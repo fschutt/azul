@@ -39,7 +39,7 @@ use openraft::{BasicNode, ChangeMembers, Config, EntryPayload, Raft, RaftMetrics
 use serde::{Deserialize, Serialize};
 
 use self::clock::gate::{deletes, Deletes};
-use self::clock::stamps::NoStamp;
+use self::clock::stamps::{Leads, NoStamp, NotSigned};
 use self::clock::{Ahead, TimeKeeper};
 pub use self::group::{Group, OwnCopy};
 use super::meta::{LogStore, StateMachine};
@@ -1239,19 +1239,18 @@ impl RaftNode {
         }
     }
 
-    /// What time it is for a server that leads: the time that the next entry would get. Another server says its own clock.
+    /// The time for a paper that this server signs now, and for no other question ([`TimeKeeper::to_sign`]).
     ///
-    /// Whoever signs a paper goes by it, see [`TimeKeeper::about_now`].
-    #[must_use]
-    pub fn time_now(&self) -> LeaderTime {
-        let led = self.term_that_i_lead();
-        let time = led.map(|(term, voters)| self.time.about_now(term, &voters));
-        match time {
-            Ok(Ok(time)) => time,
-            // it cannot log anything now, so what it signs comes to no more than a wrong date
-            Ok(Err(_)) | Err(_) => {
-                LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
-            }
+    /// # Errors
+    ///
+    /// This server signs none now, and whoever wants one asks again.
+    pub fn time_to_sign(&self) -> Result<LeaderTime, NotSigned> {
+        match self.term_that_i_lead() {
+            Ok((term, voters)) => self.time.to_sign(Leads::Me {
+                term,
+                voters: &voters,
+            }),
+            Err(_) => self.time.to_sign(Leads::NotMe),
         }
     }
 

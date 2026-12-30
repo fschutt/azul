@@ -11,6 +11,7 @@ use azlin_client::{
     enroll::{
         DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, SpaceNote, TakeOut, Whom, WithKey,
     },
+    new_keys::names::{EntryNames, Name},
     signed_in::{
         read_team, BadList, List, MemberList, NewSpace, NoSpaceKey, NotRead, OpensWith, Remembered,
         SpaceKeys, TeamLog, Who, WhyNot,
@@ -70,6 +71,15 @@ fn drawn(seed: u64) -> Drawn {
     Drawn(Rng::new(seed))
 }
 
+/// The names with which somebody opens an account. Her device has none here.
+fn called(person: &str) -> EntryNames {
+    EntryNames::Person {
+        name: Name::new(person).unwrap(),
+        mail: None,
+        device: None,
+    }
+}
+
 fn at(seconds: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + seconds)
 }
@@ -93,7 +103,8 @@ struct Anna {
 impl Anna {
     /// The phone opens the account. After a minute it lets the laptop in.
     fn new() -> Anna {
-        let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
+        let new =
+            NewAccount::draw(AccountKind::Personal, &called("Anna"), at(0), &mut drawn(1)).unwrap();
         let laptop = NewDevice::draw(None, Instant::now(), &mut drawn(2)).unwrap();
         let code = laptop.code(Instant::now()).unwrap();
         let mut anna = Anna {
@@ -443,7 +454,8 @@ fn an_entry_of_a_space_is_judged_by_the_team_of_its_own_time() {
 #[test]
 fn an_entry_by_a_device_of_another_account_does_not_count() {
     let anna = Anna::new();
-    let eve = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(20)).unwrap();
+    let eve =
+        NewAccount::draw(AccountKind::Personal, &called("Eve"), at(0), &mut drawn(20)).unwrap();
     let change = eve.first_change(WayForm::ForTests, &mut drawn(21)).unwrap();
     let rows = change.entries.as_slice().iter().zip(1..);
     let rows: Vec<TeamRow> = rows
@@ -599,7 +611,8 @@ fn a_person_opens_the_key_that_the_list_names_and_nobody_else_does() {
     let not_given = NoSpaceKey::NotGiven {
         epoch: Epoch::FIRST,
     };
-    let eve = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(20)).unwrap();
+    let eve =
+        NewAccount::draw(AccountKind::Personal, &called("Eve"), at(0), &mut drawn(20)).unwrap();
     let keys = opens(&anna, &anna.wraps, [eve.person()]);
     assert_eq!(keys.newest().err(), Some(not_given));
     // The server keeps the envelope back.

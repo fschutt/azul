@@ -1,7 +1,7 @@
 //! A server that leads the metadata group: its state machine, its folder, the signed map, and the real keys of the group. Every order goes
 //! through the state machine as an entry of the log. What it has not is the other servers and the wire between them.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use azlin_proto::keys::Seed;
@@ -49,6 +49,8 @@ pub(crate) struct Leader {
     log: AtomicU64,
     /// What the clock of the server shows, also to the keys.
     now: Arc<AtomicU64>,
+    /// Whether the server can say that this is the time.
+    knows_the_time: AtomicBool,
 }
 
 impl Leads for Leader {
@@ -56,8 +58,12 @@ impl Leads for Leader {
         &self.keys
     }
 
-    fn now(&self) -> LeaderTime {
-        LeaderTime::from_secs(self.now.load(Ordering::SeqCst))
+    fn now(&self) -> Result<LeaderTime, NodeError> {
+        if self.knows_the_time.load(Ordering::SeqCst) {
+            Ok(self.now())
+        } else {
+            Err(NodeError::Unavailable("the clock is wrong".into()))
+        }
     }
 
     async fn look_with<T: Send + 'static>(
@@ -140,6 +146,7 @@ impl Leader {
             keys,
             log: AtomicU64::new(0),
             now,
+            knows_the_time: AtomicBool::new(true),
         }
     }
 
@@ -189,6 +196,16 @@ impl Leader {
         SqlRegistry::new(&self.sm.lock().conn)
             .commit(changes)
             .unwrap();
+    }
+
+    /// What the clock shows, for the test itself.
+    pub(crate) fn now(&self) -> LeaderTime {
+        LeaderTime::from_secs(self.now.load(Ordering::SeqCst))
+    }
+
+    /// From now on the server cannot say whether its clock is right (`false`), or it can again.
+    pub(crate) fn knows_the_time(&self, knows: bool) {
+        self.knows_the_time.store(knows, Ordering::SeqCst);
     }
 
     pub(crate) fn days_later(&self, days: u64) {

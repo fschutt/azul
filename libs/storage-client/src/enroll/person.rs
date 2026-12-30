@@ -64,9 +64,18 @@ pub(super) fn change_of(
     person: &Person,
     note: Setting<SealedNote>,
 ) -> Result<TeamChange, NoEntry> {
+    change_with(entries, all_wrapped(envelopes, person)?, note)
+}
+
+/// A change with these entries and these keys beside them.
+pub(super) fn change_with(
+    entries: Vec<TeamEntry>,
+    keys: Vec<WrappedKey>,
+    note: Setting<SealedNote>,
+) -> Result<TeamChange, NoEntry> {
     Ok(TeamChange {
         entries: List::new(entries).ok_or(TooLong)?,
-        keys: List::new(all_wrapped(envelopes, person)?).ok_or(TooLong)?,
+        keys: List::new(keys).ok_or(TooLong)?,
         note,
     })
 }

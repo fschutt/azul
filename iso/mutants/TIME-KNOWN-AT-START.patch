@@ -1,0 +1,18 @@
+# row: time-of-the-group
+# why: the first answers after a start are held against no earlier ones, so whoever controls the network for a moment ends every retention
+# killers: azinit:s3d::raft::clock::node_test::after_a_restart_the_gate_is_closed_until_the_time_is_known
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-KNOWN-AT-START.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/clock/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/clock/mod.rs
+@@ -592,7 +592,10 @@
+                     now: moment.steady,
+                     check: &known.last_round,
+                     voters: &clocks,
+-                    last: known.first,
++                    last: LastCheck::At {
++                        time: moment.wall,
++                        at: moment.steady,
++                    },
+                 },
+                 &self.rules,
+             );

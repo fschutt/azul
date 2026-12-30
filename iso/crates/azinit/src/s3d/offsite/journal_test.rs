@@ -75,7 +75,7 @@ impl Copy {
         keep(&Told::default(), &dav, all, through, today).await
     }
 
-    async fn reads(&self) -> Result<Journal, String> {
+    async fn reads(&self) -> Result<Beside, String> {
         let groups = [GroupDir::legacy(), self.group.clone()];
         read(&self.root, &groups, &self.group, noon(SNAPSHOT)).await
     }
@@ -99,7 +99,7 @@ async fn whoever_was_thrown_out_since_the_snapshot_is_in_the_list() {
         .await
         .unwrap();
 
-    let read = copy.reads().await.unwrap();
+    let read = copy.reads().await.unwrap().lines;
     assert_eq!(read.outs().copied().collect::<Vec<_>>(), new);
     assert_eq!(read.lines().count(), 1);
     // the old line lies there too: an older snapshot can be the one that is taken
@@ -129,7 +129,8 @@ async fn the_same_lines_are_one_file_and_its_name_says_nothing() {
     }
 }
 
-/// RED when a storage comes back although nobody can say who was thrown out: the file of the day is not there, and the folder can be lost.
+/// RED when a storage comes back although nobody can say who was thrown out: the file of the day is not there, and the folder can be lost. RED too
+/// when the operator does not hear how far the list goes.
 #[tokio::test]
 async fn without_the_list_the_storage_does_not_come_back() {
     let copy = Copy::new().await;
@@ -139,7 +140,8 @@ async fn without_the_list_the_storage_does_not_come_back() {
     let why = copy.reads().await.unwrap_err();
     assert!(why.contains(DIR), "a later day says nothing about this one");
     copy.keeps(&all, None, SNAPSHOT).await.unwrap();
-    assert_eq!(copy.reads().await.unwrap(), all);
+    let read = copy.reads().await.unwrap();
+    assert_eq!((read.lines, read.through), (all, SNAPSHOT + 1));
 }
 
 /// RED when a damaged file is passed over. Its line is the stolen phone.
@@ -177,7 +179,7 @@ async fn the_lists_of_all_groups_count_together() {
     let groups = [copy.group.clone(), second];
     for of in &groups {
         let all = read(&copy.root, &groups, of, noon(SNAPSHOT)).await;
-        assert_eq!(all.unwrap(), list_of(&[old, new]));
+        assert_eq!(all.unwrap().lines, list_of(&[old, new]));
     }
 }
 
@@ -194,7 +196,7 @@ async fn a_line_never_goes() {
     assert!(dav.delete(path).await.is_err());
     // no file may leave this copy at all, and the second writing is fine
     dav.put_meta(path, bytes).await.unwrap();
-    assert_eq!(copy.reads().await.unwrap(), all);
+    assert_eq!(copy.reads().await.unwrap().lines, all);
     let parts = files_in(&copy.dav);
     assert!(parts.iter().all(|name| name.ends_with(END)), "{parts:?}");
 }

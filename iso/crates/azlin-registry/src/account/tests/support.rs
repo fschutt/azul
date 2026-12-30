@@ -378,6 +378,11 @@ pub fn op_facts(account: AccountId, action: OperatorAction, seq: u64) -> Operato
     }
 }
 
+/// The same row, signed on this day.
+pub fn signed_on(facts: OperatorFacts, signed_at: DayStart) -> OperatorFacts {
+    OperatorFacts { signed_at, ..facts }
+}
+
 /// A registry that has taken a map: it knows the root key and two map keys. It gives also what every check of a
 /// word of the operator gets of it.
 pub fn with_map_keys(reg: &mut MemRegistry) -> MapTrust {

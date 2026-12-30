@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [features]
 default = ["host"]
-host = ["dep:clap", "dep:azlin-clusterkeys", "dep:azlin-keycert", "dep:azlin-metasafety", "dep:azlin-regbase", "dep:azlin-client", "dep:azlin-creds", "dep:azlin-keys", "dep:azlin-seams", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix", "dep:azlin-pair"]
+host = ["dep:clap", "dep:azlin-clusterkeys", "dep:azlin-keycert", "dep:azlin-metasafety", "dep:azlin-oprows", "dep:azlin-regbase", "dep:azlin-client", "dep:azlin-creds", "dep:azlin-keys", "dep:azlin-seams", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix", "dep:azlin-pair"]
 # The local test cluster (`azctl dev up --processes`): its load balancer, databases, CA and payment sandbox, and the
 # node role `s3d` for loopback addresses only. AzCtl ships with it. It trusts and makes no key: a build with this
 # feature alone is a release build (`release::trusted_pubkeys`, `relkey::signer_with` ask for `dev`).
@@ -65,6 +65,8 @@ azlin-keys = { workspace = true, features = ["os-rng"], optional = true }
 # The orders that set up a server which was started from the ISO (`ctl/iso.rs`), and the link they go over.
 azlin-mesh = { workspace = true }
 azlin-metasafety = { workspace = true, optional = true }
+# the signed text of an order about an account (`ctl/account_order.rs`)
+azlin-oprows = { workspace = true, optional = true }
 azlin-orders = { workspace = true }
 azlin-regbase = { workspace = true, optional = true }
 azlin-registry = { workspace = true, optional = true }

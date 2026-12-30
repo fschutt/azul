@@ -16,11 +16,12 @@ use azlin_wire::{
 use azul_crypto::policy::Policy;
 
 use super::{
-    entry::{Inside, NoEntry, WithKey},
+    entry::{Inside, NoEntry, Order, WithKey},
     note::DeviceNote,
     own_keys::{NoKeys, OwnDevice},
     person::{change_of, older_of, person_in, seal, strong_of},
 };
+use crate::new_keys::names::{EntryNames, Name};
 
 /// How long a new device shows its code. Then it makes new keys and a new code.
 pub const CODE_LIFE: Duration = Duration::from_secs(OWN_DEVICE_LIFE.as_secs());
@@ -165,14 +166,20 @@ impl SeenCode {
     /// calls this.
     #[must_use]
     pub fn same_words(self) -> Vouched {
-        Vouched(self.0)
+        Vouched {
+            code: self.0,
+            name: None,
+        }
     }
 }
 
 /// A code of which a person has said that it is the one on the screen of her new device. Only such a code gets an
 /// entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Vouched(JoinCode);
+pub struct Vouched {
+    code: JoinCode,
+    name: Option<Name>,
+}
 
 /// Why a device was not let in.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -187,12 +194,24 @@ pub enum NotLetIn {
 impl Vouched {
     #[must_use]
     pub const fn code(&self) -> &JoinCode {
-        &self.0
+        &self.code
+    }
+
+    /// What the person calls the new device, for example "Anna's laptop". It is sealed, and only the people of the account read
+    /// it. A device without a name stands in each list with the first digits of its number.
+    #[must_use]
+    pub fn called(self, name: Name) -> Vouched {
+        Vouched {
+            name: Some(name),
+            ..self
+        }
     }
 
     /// What lets the new device in, made by another device of the same person: the signed entry, and her key sealed to
     /// the new device. `note` goes with it: what the new device has to know to notice when it is shown an older state,
     /// sealed to it. The entry names its hash, so no server can put another one in its place.
+    ///
+    /// The name of the device goes along when `inside` has the key of the names ([`Inside::with_names`]).
     ///
     /// # Errors
     ///
@@ -227,17 +246,25 @@ impl Vouched {
         inside: &Inside<'_>,
         note: &DeviceNote,
         ent: &mut dyn Entropy,
-    ) -> Result<(Op, SealedNote), NotLetIn> {
-        let keys = PublicKeys::from_columns(self.0.keys.clone()).map_err(|_| NotLetIn::Keys)?;
+    ) -> Result<(Order, SealedNote), NotLetIn> {
+        let device = self.code.device;
+        let keys = PublicKeys::from_columns(self.code.keys.clone()).map_err(|_| NotLetIn::Keys)?;
         let kem = strong_of(&keys).map_err(|_| NotLetIn::Keys)?.kem;
         let policy = Policy::strongest().at(inside.now.as_secs());
         let account = inside.log.account();
-        let (note, hash) = note.seal(&policy, &account, (&self.0.device, &kem), ent)?;
+        let (note, hash) = note.seal(&policy, &account, (&device, &kem), ent)?;
         let order = Op::DeviceAdd {
             member,
-            device: self.0.device,
+            device,
             keys,
             note: Some(hash),
+        };
+        let order = match (&self.name, inside.names) {
+            (Some(name), Some(key)) => {
+                let name = EntryNames::Device { name: name.clone() };
+                Order::named(order, &name, key, ent).map_err(NoEntry::from)?
+            }
+            (Some(_), None) | (None, _) => order.into(),
         };
         Ok((order, note))
     }

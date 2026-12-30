@@ -1226,6 +1226,27 @@ Examples:
 azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt
 ```
 
+### `azdrive cloud sign-out`
+
+Sign out on this computer and delete its keys.
+
+```text
+azdrive cloud sign-out --yes [--leave-uploads]
+```
+
+For a computer that you sell or give away, in an account on storage servers. It takes itself out of the account and deletes its keys and what it has seen of the storage. The files in your folders stay. When some files have not reached the storage yet, nothing is done and it says how many. Another device of yours, your paper or your cards let you in again. For a computer that is gone, use azdrive cloud lockdown on another one.
+
+Flags:
+
+- `--yes`: do it
+- `--leave-uploads`: also when some files have not reached the storage; your other devices never get them
+
+Examples:
+
+```bash
+azdrive cloud sign-out --yes
+```
+
 ### `azdrive cloud rotate`
 
 Lock the drive down and make a new drive key.
