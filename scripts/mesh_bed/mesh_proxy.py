@@ -133,12 +133,12 @@ def install(node, binary=NEW, network="bed"):
 
 
 def lists():
-    """What each server holds of the signed list: serial and names."""
+    """What each server holds of the signed list: serial and names. Its file has the newest list first, up to the line `sig`; older ones may stand behind it."""
     out = {}
     for n in NODES:
-        code, text, _ = on(n, f"cat ~/{ROOT}/proxylist/bed.txt")
-        lines = text.splitlines() if code == 0 else []
-        out[n] = (next((l.split()[1] for l in lines if l.startswith("serial ")), "none"), tuple(l.split()[1] for l in lines if l.startswith("proxy ")))
+        code, text, _ = on(n, f"cat ~/{ROOT}/network/bed.txt")
+        lines = text.partition("\nsig ")[0].splitlines() if code == 0 else []
+        out[n] = (next((l.split()[1] for l in lines if l.startswith("serial ")), "none"), tuple(l.split()[1] for l in lines if l.startswith("server ")))
     return out
 
 
@@ -433,33 +433,33 @@ def t_second(rows):
 
     def learned(out):
         return next((l.strip() for l in out.splitlines() if "holds a newer server list" in l), "says nothing of a newer list")
-    code, out = az("network", "add", "bed", "n1", may_fail=True, home=other)
+    code, out = az("network", "move", "n1", "bed", may_fail=True, home=other)
     time.sleep(2 * POLL)
-    shown = az("network", "show", "bed", may_fail=True, home=other)[1]
-    rows.add("a computer that knows n1 alone runs `network add bed n1`", "the three stay in, and it says which ones it learned of", f"exit {code}; lists {lists()}; {learned(out)[-260:]}",
+    shown = az("network", may_fail=True, home=other)[1]
+    rows.add("a computer that knows n1 alone runs `network move n1 bed`", "the three stay in, and it says which ones it learned of", f"exit {code}; lists {lists()}; {learned(out)[-260:]}",
              all(lists()[n][1] == ("n1", "n2", "n3") for n in NODES) and "n2" in learned(out) and "n3" in learned(out) and "n2" in shown and "n3" in shown)
     key = peer_key(VICTIM)
-    code, out = az("network", "remove", "bed", VICTIM, may_fail=True, home=other)
+    code, out = az("network", "remove", VICTIM, may_fail=True, home=other)
     took = hold(OTHERS, ("n1", "n2"))
     rows.add(f"it takes {VICTIM} out by name", "n1 and n2 hold one list without it, n2 has it from n1", f"exit {code}; {took} s; {[lists()[n] for n in OTHERS]}", took is not None)
     asked = peer_code(VICTIM, LO[VICTIM], key)
     rows.add(f"{VICTIM} asks n1 for the versions with its key", "403", asked, asked == "403")
-    code, out = az("network", "add", "bed", "n2", may_fail=True)
+    code, out = az("network", "move", "n2", "bed", may_fail=True)
     time.sleep(2 * POLL)
-    rows.add(f"the first computer, whose list still names {VICTIM}, runs `network add bed n2`", f"{VICTIM} stays out, and it says so", f"exit {code}; {[lists()[n] for n in OTHERS]}; {learned(out)[-260:]}",
+    rows.add(f"the first computer, whose list still names {VICTIM}, runs `network move n2 bed`", f"{VICTIM} stays out, and it says so", f"exit {code}; {[lists()[n] for n in OTHERS]}; {learned(out)[-260:]}",
              all(lists()[n][1] == ("n1", "n2") for n in OTHERS) and "No longer in it: " + VICTIM in learned(out))
-    code, out = az("network", "add", "bed", VICTIM, may_fail=True)
+    code, out = az("network", "move", VICTIM, "bed", may_fail=True)
     took = hold(NODES, ("n1", "n2", "n3"))
     rows.add(f"it takes {VICTIM} in again by name", "three servers hold one list of three", f"exit {code}; {took} s; {lists()}", took is not None)
     # one that the owner does not reach now, and that the others do
     unreachable("stop")
-    code, out = az("network", "remove", "bed", "n2", may_fail=True)
+    code, out = az("network", "remove", "n2", may_fail=True)
     named = next((l.strip() for l in out.splitlines() if l.startswith(f"azproxy: {VICTIM} did not say")), "no word about it")
     took = hold(["n1", VICTIM], ("n1", "n3"))
     unreachable("CONT")
     rows.add(f"{VICTIM} takes no ssh while n2 is taken out", f"the command names {VICTIM} and goes on, and {VICTIM} has the new list from n1", f"exit {code}; {took} s; {lists()}; {named[:200]}", took is not None and named != "no word about it")
     must("n3", "bash wipe.sh second")
-    code, out = az("network", "add", "bed", "n2", may_fail=True)
+    code, out = az("network", "move", "n2", "bed", may_fail=True)
     took = hold(NODES, ("n1", "n2", "n3"))
     rows.add("n2 is in again", "three servers hold one list of three", f"exit {code}; {took} s; {lists()}", took is not None)
 
@@ -530,7 +530,7 @@ def peer_code(node, source, key, what="live", to="127.0.1.1"):
 
 def t_remove(rows):
     """A member is taken out, by each of the two commands."""
-    for how in (("network", "remove", "bed", VICTIM), ("remove", VICTIM, "--forget", "--yes")):
+    for how in (("network", "remove", VICTIM), ("remove", VICTIM, "--forget", "--yes")):
         word = "azproxy " + " ".join(how)
         fresh()
         key, before = peer_key(VICTIM), lists()["n1"][0]
@@ -550,9 +550,9 @@ def t_remove(rows):
         rows.add(f"{word}: it asks n1 for the versions with its key", "403", asked, asked == "403")
         rows.add(f"{word}: it knows that it is out", "its list says so", f"serial {lists()[VICTIM][0]}: {' '.join(lists()[VICTIM][1])}", "NOTE")
         if how[0] == "network":
-            code, out = az("network", "add", "bed", VICTIM, may_fail=True)
+            code, out = az("network", "move", VICTIM, "bed", may_fail=True)
             when, _ = when_each(MAIN, f"mesh v{v}", [VICTIM], 60)
-            rows.add("azproxy network add takes it in again", "it is in the list and catches up", f"exit {code}; lists {lists()['n1']}, {VICTIM} {lists()[VICTIM]}; v{v} there after {when[VICTIM]} s", when[VICTIM] is not None and VICTIM in lists()["n1"][1])
+            rows.add("azproxy network move takes it in again", "it is in the list and catches up", f"exit {code}; lists {lists()['n1']}, {VICTIM} {lists()[VICTIM]}; v{v} there after {when[VICTIM]} s", when[VICTIM] is not None and VICTIM in lists()["n1"][1])
 
 
 def t_rollback(rows):
@@ -602,8 +602,8 @@ def t_clock(rows):
     when, odd = when_each(MAIN, f"mesh v{v}", NODES, 60)
     rows.add("a version from the server whose clock is behind", "all three", f"{when}", all(w is not None for w in when.values()))
     before = lists()["n1"][0]
-    az("network", "remove", "bed", "n2", may_fail=True)
-    code, out = az("network", "add", "bed", "n2", may_fail=True)
+    az("network", "remove", "n2", may_fail=True)
+    code, out = az("network", "move", "n2", "bed", may_fail=True)
     ok = until(lambda: len(set(lists().values())) == 1 and lists()["n1"][0] > before, 60)
     rows.add("a new signed list with clocks 10 minutes apart", "all take it", f"serial {before} -> {lists()['n1'][0]}, all after {ok} s", ok is not None)
     mode(MAIN, "staged")

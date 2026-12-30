@@ -213,8 +213,8 @@ install_both "$other_redirect"
 for unit in azproxy.service azproxy-two.service; do
   test "$(systemctl is-active "$unit")" = active || die "$unit is not active"
 done
-good "$base/network.log" "$azproxy" network show main
-has 'proxies 2 of at most 15' "$base/network.log"
+good "$base/network.log" "$azproxy" network
+has 'main: 2 servers' "$base/network.log"
 # the servers trust the root of the test authority for their authority
 for root in /var/lib/azproxy /var/lib/azproxy-two; do
   user="$(basename "$root")"
@@ -346,7 +346,7 @@ if sudo test -e "/var/lib/azproxy/sites/$host/acme.txt" || sudo test -e "/var/li
 { [ "$(served 127.0.0.1 "$host")" = "$second1" ] && [ "$(served 127.0.0.2 "$host")" = "$second2" ]; } || fail "acme off changed the certificate that is served"
 
 step "a server that leaves: the line that makes the account good for nothing for it, and a new account for the one that stays"
-good "$base/leave.log" "$azproxy" network remove main two
+good "$base/leave.log" "$azproxy" network remove two
 has "Next: azproxy cert HOST --acme --network main --new-account" "$base/leave.log"
 has 'the account key of the certificate authority is still on two' "$base/leave.log"
 good "$base/cert4.log" "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$directory" --new-account --wait 120

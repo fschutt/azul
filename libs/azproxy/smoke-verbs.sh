@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The verbs of the list, against the sshd of a CI runner: install without --key (the key of ~/.ssh), install --lan, list
-# --json, install again over a server that is there, discover and announce on the runner's own network, and remove (refused while a
-# proxy is in a network; then the service is stopped and does not start again, nothing on the server is deleted). Two proxies
+# --json, install again over a server that is there, discover and announce on the runner's own network, and remove (a server
+# that is in a network leaves it first; then the service, the settings, the user and the program are gone). Two proxies
 # are installed as in smoke-rollout.sh (the first has the old names, the second is an instance). It edits ~/.ssh, adds two
 # users and two services, and opens two ports. Runners only. Run it on its own runner.
 #   bash libs/azproxy/smoke-verbs.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features --features server)>
@@ -115,12 +115,10 @@ wait "$announcer" || true
 cat "$base/announce.log"
 has 'answered' "$base/announce.log"
 
-echo "== remove: refused while the proxy is in a network, then taken away with nothing left but what is kept"
-if "$azproxy" remove one --yes > "$base/remove-refused.log" 2>&1; then echo "FAIL: a proxy of a network was removed"; exit 1; fi
-cat "$base/remove-refused.log"
-has 'azproxy network remove main one' "$base/remove-refused.log"
-test "$(active azproxy.service)" = active
-"$azproxy" network remove main one two > "$base/network-remove.log" 2>&1
+echo "== remove: a server in no network and one that leaves its network first, with nothing left but what is kept"
+"$azproxy" network remove two > "$base/network-remove.log" 2>&1 || { cat "$base/network-remove.log"; exit 1; }
+has 'network main: two is out of it, 1 server' "$base/network-remove.log"
+test "$(active azproxy-two.service)" = active
 "$azproxy" remove two --yes > "$base/remove2.log" 2>&1 || { cat "$base/remove2.log"; exit 1; }
 cat "$base/remove2.log"
 has 'the service azproxy-two.service' "$base/remove2.log"
@@ -133,6 +131,7 @@ test "$(active azproxy.service)" = active
 "$azproxy" remove one --yes --json > "$base/remove1.json" 2> "$base/remove1.log" || { cat "$base/remove1.log" "$base/remove1.json"; exit 1; }
 cat "$base/remove1.log" "$base/remove1.json"
 has '"state": "gone"' "$base/remove1.json"
+has 'network main: one left, 0 servers now' "$base/remove1.log"
 for left in /var/lib/azproxy /var/lib/azrun /etc/azproxy /etc/systemd/system/azproxy.service /etc/systemd/system/azrun.service /usr/local/bin/azproxy /usr/local/bin/azrun /usr/local/lib/azrun; do
   if sudo test -e "$left"; then echo "FAIL: $left is still there after remove"; exit 1; fi
 done

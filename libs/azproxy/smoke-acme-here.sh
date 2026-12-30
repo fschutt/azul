@@ -261,7 +261,8 @@ for node in one two; do
   pids+=($!)
   wait_for 30 curl -s -o /dev/null "http://127.0.0.1:$plain_port/" || die "the proxy of $node does not answer"
 done
-run "$base/network.log" "$azproxy" network create main one two
+run "$base/network.log" "$azproxy" network create main
+for node in one two; do run "$base/network-$node.log" "$azproxy" network move "$node" main; done
 at() { https="${https_of[$1]}"; } # the functions above look at the proxy of this server from now on
 issuer() { leaf "$host" | openssl x509 -noout -issuer; }
 orders() { grep -c 'POST /order-plz' "$base/pebble-long.log" || true; }
