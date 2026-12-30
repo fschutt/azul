@@ -607,6 +607,11 @@ impl Visit {
         self.state = stopped(Stop::NotForYou);
     }
 
+    /// This program opens no envelopes at all. The link was made by a newer one.
+    pub fn no_envelopes_here(&mut self) {
+        self.state = stopped(Stop::Newer);
+    }
+
     /// Asks for a new credential while the old one is good, see [`GO_ON_AFTER`]. The files stay as they are. Of a live
     /// folder a newer list may come.
     pub fn go_on(&mut self) {

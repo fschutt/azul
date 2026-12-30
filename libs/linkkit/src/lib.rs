@@ -55,7 +55,7 @@ pub mod unpack;
 pub mod visit;
 
 use azlin_cluster_map::address::{AzlinText, StorageAddress};
-use azlin_links::{PublicLinkId, Slug};
+pub use azlin_links::{PublicLinkId, Slug};
 use azlin_wire::verbs::AskedLink;
 use azul_crypto::kdf::{kdf, Context};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};

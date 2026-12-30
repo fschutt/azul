@@ -18,6 +18,7 @@ mod domains;
 mod entitlement_tests;
 mod expiry;
 mod fields;
+mod given_out_tests;
 mod holder;
 mod hostile;
 mod issuer_probe;

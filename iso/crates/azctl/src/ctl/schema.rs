@@ -557,7 +557,7 @@ pub async fn migrate(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
     let steps = steps_after(from, STEPS, VERSION).map_err(|e| anyhow::Error::new(Mismatch(e)))?;
     // the schema files' tables, the tax tables among them (a step may read the books: 007 keeps the copy of a
     // payment event the tax journal booked)
-    let tables: Vec<Stmt> = split_sql(ctl.schema_sql())
+    let tables: Vec<Stmt> = split_sql(&ctl.schema_sql())
         .into_iter()
         .filter(|s| table_of(s).is_some())
         .map(|s| Stmt::new(s, vec![]))
@@ -565,7 +565,7 @@ pub async fn migrate(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
     for chunk in tables.chunks(40) {
         ctl.client.execute_many(chunk).await?;
     }
-    ctl.client.add_missing_columns(ctl.schema_sql()).await?;
+    ctl.client.add_missing_columns(&ctl.schema_sql()).await?;
     for sql in steps {
         let stmts: Vec<Stmt> = split_sql(sql)
             .into_iter()

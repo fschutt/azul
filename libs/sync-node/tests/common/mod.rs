@@ -181,8 +181,8 @@ pub fn after(place: Option<RecordPlace>) -> BeforeRecord {
 pub struct Log {
     pub id: LogId,
     pub rows: Vec<LoggedRecord>,
-    /// How often the storage came back from a copy since the last record.
-    restores: u64,
+    /// The newest restore of the whole storage; 0 without one.
+    restore: u64,
 }
 
 impl Log {
@@ -190,7 +190,7 @@ impl Log {
         Log {
             id,
             rows: Vec::new(),
-            restores: 0,
+            restore: 0,
         }
     }
 
@@ -200,15 +200,10 @@ impl Log {
 
     /// Puts a record at the end.
     pub fn take(&mut self, record: SignedRecord, at_secs: u64) -> RecordPlace {
-        let (last, before) = match self.end() {
-            Some(place) => (place.number.get(), place.running),
-            None => (0, Hash48::ZERO),
-        };
-        let number = match self.restores {
-            0 => last + 1,
-            times => last + times * 4_294_967_296,
-        };
-        self.restores = 0;
+        let before = self.end().map_or(Hash48::ZERO, |last| last.running);
+        // The places count on, whatever restores there were.
+        let place = self.rows.len() as u64 + 1;
+        let number = self.restore * 4_294_967_296 + place;
         let row = LoggedRecord {
             seq: seq(number),
             at: at(at_secs),
@@ -227,27 +222,41 @@ impl Log {
         self.take(record, at_secs)
     }
 
-    /// The server burns down and comes back from a copy with the first `kept` records.
-    pub fn comes_back_with(&mut self, kept: usize) {
-        self.rows.truncate(kept);
-        self.restores += 1;
+    /// The server burns down and comes back with a copy, by the restore with this number.
+    pub fn comes_back_with(&mut self, copy: &[LoggedRecord], restore: u64) {
+        self.rows = copy.to_vec();
+        self.restore = restore;
     }
 }
 
-/// What the devices know that have read the signed records of these restores of the whole storage.
-pub fn storage_restores(numbers: &[u64]) -> Restores {
+/// The number of the record at this place that was written after this restore, counted by hand.
+pub fn after_restore(restore: u64, place: u64) -> RecordNumber {
+    seq(restore * 4_294_967_296 + place)
+}
+
+/// What the devices know that have read the signed records of these restores of the whole storage: the number of each, and
+/// the one of the restore before its copy. The member list of space 1 is in all of them.
+pub fn storage_restores(restores: &[(u64, u64)]) -> Restores {
     let mut known = Restores::new();
-    for number in numbers {
+    for (number, before) in restores {
+        let members = RestoreRow::Chain {
+            head: Head {
+                chain: ChainId::space(space(1)),
+                seq: ChainSeq::new(1),
+                hash: hash_of_fill(1),
+            },
+            before: epoch(*before),
+        };
+        let rows = RestoreRows::new([members]).expect("one row");
         known
-            .add(verified(*number, 1_000 + number, &[1]))
+            .add(witness(&rows, *number))
             .expect("they fit together");
     }
     known
 }
 
-/// The restore `number` of the files of space 1 alone, back to before the first entry.
-pub fn restore_of_a_space(number: u64) -> VerifiedRestore {
-    let rows = RestoreRows::of_space(space(1), LogEnd::Empty, epoch(0)).expect("one row");
+/// The restore with these rows, signed by the map key.
+fn witness(rows: &RestoreRows, number: u64) -> VerifiedRestore {
     let notice = map_signed(RestoreNotice {
         record: rows
             .record(epoch(number), at(1_000 + number))
@@ -255,6 +264,12 @@ pub fn restore_of_a_space(number: u64) -> VerifiedRestore {
         rows: rows.show(|_| true).expect("the proofs of a tree in memory"),
     });
     verify_record(&notice, &StrictTrust::new(&FakeRestoreVerifier)).expect("signed by the map key")
+}
+
+/// The restore `number` of the files of space 1 alone, back to before the first entry.
+pub fn restore_of_a_space(number: u64) -> VerifiedRestore {
+    let rows = RestoreRows::of_space(space(1), LogEnd::Empty, epoch(0)).expect("one row");
+    witness(&rows, number)
 }
 
 // ---------------------------------------------------------------------------------------------
