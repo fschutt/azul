@@ -70,12 +70,13 @@ pub trait Inbox {
     /// The storage did not answer.
     fn read(&self, piece: &Sent) -> Result<Option<Vec<u8>>, DriveError>;
 
-    /// Deletes these pieces with one signed order. Pieces that are gone already are no error.
+    /// Deletes these pieces with one signed order, and says which of them stay all the same, for example because nothing in this space may
+    /// be deleted during a lawsuit. Pieces that are gone already are gone.
     ///
     /// # Errors
     ///
-    /// The storage did not answer, or it refused. Some of them may be gone.
-    fn delete(&self, pieces: &[Sent]) -> Result<(), DriveError>;
+    /// The storage did not answer. Some of them may be gone.
+    fn delete(&self, pieces: &[Sent]) -> Result<Vec<Sent>, DriveError>;
 }
 
 /// Why something stays in the request.
@@ -107,6 +108,8 @@ pub enum Stays {
     Changed,
     /// The storage lists it and does not give it.
     NotGiven,
+    /// The mail is in its folder, and the storage keeps the pieces. Each pass asks once more to have them deleted.
+    Kept,
 }
 
 impl Stays {
@@ -118,7 +121,8 @@ impl Stays {
             | Stays::NotOpened
             | Stays::Newer
             | Stays::NoMail
-            | Stays::TooLong => true,
+            | Stays::TooLong
+            | Stays::Kept => true,
             Stays::ByHand(_) | Stays::NoSender | Stays::NoFirst | Stays::Changed | Stays::NotGiven => false,
         }
     }
@@ -182,25 +186,35 @@ impl MailIn {
         };
         let mut stayed = BTreeMap::new();
         let mut not_given = BTreeSet::new();
+        // Pieces of mails that are in their folders, or were at one time.
+        let mut over = sorted.again;
         for (first, pieces) in sorted.mails {
-            if let Some(same) = self.stayed.remove(&first).filter(|stay| stay.pieces == pieces) {
-                done.stay.push(same.clone());
-                stayed.insert(first, same);
+            if let Some(same) = self.stayed.get(&first).filter(|stay| stay.pieces == pieces) {
+                if same.why == Stays::Kept {
+                    over.extend(pieces);
+                } else {
+                    done.stay.push(same.clone());
+                }
+                stayed.insert(first, same.clone());
                 continue;
             }
             let why = match read(inbox, keys, first, &pieces)? {
                 Read::Whole { mail, of, others } => {
                     file_drop(drive, &mail)?;
-                    inbox.delete(&of)?;
                     done.delivered += 1;
+                    let is_kept = !inbox.delete(&of)?.is_empty();
                     if !others.is_empty() {
                         done.stay.push(Stay {
                             first,
                             pieces: others,
                             why: Stays::DoesNotFit,
                         });
+                        continue;
                     }
-                    continue;
+                    if !is_kept {
+                        continue;
+                    }
+                    Stays::Kept
                 }
                 Read::Stays(why) => why,
                 Read::Gone(piece) => {
@@ -218,8 +232,13 @@ impl MailIn {
             }
             done.stay.push(stay);
         }
-        for old in sorted.again.chunks(ORDER_MOST) {
-            inbox.delete(old)?;
+        for pieces in over.chunks(ORDER_MOST) {
+            let kept = inbox.delete(pieces)?;
+            done.stay.extend(kept.into_iter().map(|piece| Stay {
+                first: piece.drop,
+                pieces: vec![piece],
+                why: Stays::Kept,
+            }));
         }
         self.stayed = stayed;
         self.not_given = not_given;

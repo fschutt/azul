@@ -1,13 +1,14 @@
 //! The registry in SQLite answers like the registry in memory that all rules are tested with. If the two differ in one
 //! question, a rule that is right in its tests is wrong on a server.
 
-use azlin_regbase::{CredentialNonce, KeyEpoch, SmallText, TokenHash, VoterId};
-use azlin_registry::rows::{KeyKind, KeyState, LogAction, LogActor};
+use azlin_regbase::{CredentialNonce, KeyEpoch, SignedBytes, SmallText, VoterId};
+use azlin_registry::rows::{KeyKind, KeyState, LastGiven, LogAction, LogActor};
 use azlin_registry::testkit::{golden_changes, Fixture, SeededRng};
 use azlin_registry::{
     registry_digest, AccountState, GroupKind, GroupRole, GroupState, MemRegistry, MemberState,
     PolicyRest, RevokeReason,
 };
+use azlin_seams::RestoreEpoch;
 
 use super::*;
 
@@ -32,7 +33,6 @@ struct Ids {
     accounts: Vec<AccountId>,
     members: Vec<MemberId>,
     devices: Vec<DeviceId>,
-    families: Vec<FamilyId>,
     groups: Vec<UserGroupId>,
 }
 
@@ -53,16 +53,21 @@ impl Ids {
             accounts: raw(1).into_iter().map(AccountId::from_bytes).collect(),
             members: raw(3).into_iter().map(MemberId::from_bytes).collect(),
             devices: raw(6).into_iter().map(DeviceId::from_bytes).collect(),
-            families: raw(6).into_iter().map(FamilyId::from_bytes).collect(),
             groups: raw(3).into_iter().map(UserGroupId::from_bytes).collect(),
         }
+    }
+
+    /// The hashes of the secrets of the invitations.
+    fn secret_hashes(&self) -> Vec<Hash48> {
+        [[0; 48], [7; 48], [0xff; 48]]
+            .map(Hash48::from_bytes)
+            .into()
     }
 
     /// The subjects of the revocations: one of each kind for some of the ids.
     fn subjects(&self) -> Vec<RevocationSubject> {
         let mut subjects = Vec::new();
-        for (family, device) in self.families.iter().zip(&self.devices) {
-            subjects.push(RevocationSubject::Family(*family));
+        for device in &self.devices {
             subjects.push(RevocationSubject::Device(*device));
         }
         for account in &self.accounts {
@@ -91,11 +96,10 @@ fn some_change(rng: &mut SeededRng, ids: &Ids, base: &Fixture, key: &KeyEpochRow
     let account = pick(rng, &ids.accounts);
     let member = pick(rng, &ids.members);
     let device = pick(rng, &ids.devices);
-    let family = pick(rng, &ids.families);
     let group = pick(rng, &ids.groups);
     let someday = day(rng.below(4));
     let maybe = |yes: u64, day: DayStart| (yes == 0).then_some(day);
-    match rng.below(17) {
+    match rng.below(19) {
         0 => {
             let mut row = base.account_row(account, azlin_regbase::AccountKind::Business);
             row.step_due = maybe(rng.below(2), someday);
@@ -107,26 +111,19 @@ fn some_change(rng: &mut SeededRng, ids: &Ids, base: &Fixture, key: &KeyEpochRow
             azlin_regbase::AccountRole::Member,
             pick(rng, MemberState::VARIANTS),
         )),
-        2..=4 => {
+        2..=7 => {
             let state = pick(rng, DeviceState::VARIANTS);
             let mut row = base.device_row(account, member, device, state);
             row.last_seen = someday;
             row.hold_until = (rng.below(2) == 0).then(|| at(rng.below(4)));
+            row.last_given = (rng.below(2) == 0).then(|| LastGiven {
+                named: None,
+                gave: CredentialNonce::from_bytes(rng.bytes()),
+                restores: RestoreEpoch::ZERO,
+            });
+            row.twice_on = maybe(rng.below(3), someday);
             Change::PutDevice(row)
         }
-        5 | 6 => Change::PutFamily(FamilyRow {
-            last_used: someday,
-            revoked_at: maybe(rng.below(3), someday),
-            ..azlin_registry::family::first(
-                account,
-                member,
-                device,
-                family,
-                TokenHash::from_bytes(rng.bytes()),
-                day(0),
-            )
-        }),
-        7 => Change::DeleteFamily(family),
         8 | 9 => Change::PutRevocation(RevocationRow {
             subject: pick(rng, &ids.subjects()),
             at: someday,
@@ -161,8 +158,16 @@ fn some_change(rng: &mut SeededRng, ids: &Ids, base: &Fixture, key: &KeyEpochRow
             ends_at: maybe(rng.below(2), someday),
             name_sealed: None,
             key_epoch: azlin_keys::Epoch::new(1).unwrap(),
+            key: None,
             log_seq: rng.next_u64(),
         }),
+        16 => Change::PutInvitation(InvitationRow {
+            secret_hash: pick(rng, &ids.secret_hashes()),
+            signed: SignedBytes::new(rng.bytes::<9>().to_vec()).unwrap(),
+            used_by: (rng.below(2) == 0).then_some(account),
+            over_from: someday,
+        }),
+        17 => Change::DeleteInvitation(pick(rng, &ids.secret_hashes())),
         14 | 15 => match rng.below(3) {
             0 => Change::DeleteGroupMember {
                 account,
@@ -232,7 +237,6 @@ fn answers_are_the_same(sql: &SqlRegistry<'_>, mem: &MemRegistry, ids: &Ids) {
         same!(account(account));
         same_pages!(members_page(account), |row| row.member);
         same_pages!(devices_page(account), |row| row.device);
-        same_pages!(families_page(account), |row| row.family);
         same_pages!(groups_page(account), |row| row.group);
         same_pages!(group_policies_page(account), |row| row.group);
         same_pages!(group_members_page(account), GroupMemberKey::of);
@@ -257,13 +261,12 @@ fn answers_are_the_same(sql: &SqlRegistry<'_>, mem: &MemRegistry, ids: &Ids) {
     }
     for device in &ids.devices {
         same!(device(device));
-        same!(families_of_device(device));
-    }
-    for family in &ids.families {
-        same!(family(family));
     }
     for subject in &ids.subjects() {
         same!(revocation(subject));
+    }
+    for secret_hash in &ids.secret_hashes() {
+        same!(invitation(secret_hash));
     }
     for group in [0, 1, 2, 256] {
         same!(key_epochs(MetaGroupId::new(group)));
@@ -272,6 +275,7 @@ fn answers_are_the_same(sql: &SqlRegistry<'_>, mem: &MemRegistry, ids: &Ids) {
     same!(voters());
     same_pages!(accounts_page(), |row| row.account);
     same_pages!(revocations_page(), |row| row.subject);
+    same_pages!(invitations_page(), |row| row.secret_hash);
     same_pages!(key_epochs_page(), KeyEpochKey::of);
     for limit in [1, 3, 1_000] {
         let limit = PageLimit::new(limit).unwrap();
@@ -279,8 +283,8 @@ fn answers_are_the_same(sql: &SqlRegistry<'_>, mem: &MemRegistry, ids: &Ids) {
             same!(devices_hold_due(at(n), limit));
             same!(devices_unapproved_before(day(n), limit));
             same!(accounts_step_due(at(n * 86_400), limit));
-            same!(families_idle_before(day(n), limit));
             same!(revocations_prunable(day(n), limit));
+            same!(invitations_over(day(n), limit));
         }
     }
 }
@@ -453,7 +457,7 @@ fn a_question_that_fails_is_an_error_and_not_an_empty_answer() {
     let base = Fixture::new();
     let sql = SqlRegistry::new(&conn);
     conn.execute_batch(
-        "drop table reg_device; drop table reg_family; drop table reg_revocation; drop table reg_account;
+        "drop table reg_device; drop table reg_revocation; drop table reg_account;
          drop table reg_account_log; drop table reg_state",
     )
     .unwrap();
@@ -461,8 +465,6 @@ fn a_question_that_fails_is_an_error_and_not_an_empty_answer() {
     assert_eq!(sql.device(&base.device), Err(gone));
     assert_eq!(sql.devices_of_member(&base.account, &base.owner), Err(gone));
     assert_eq!(sql.devices_page(&base.account, None, limit), Err(gone));
-    assert_eq!(sql.family(&base.family), Err(gone));
-    assert_eq!(sql.families_of_device(&base.device), Err(gone));
     let subject = RevocationSubject::Device(base.device);
     assert_eq!(sql.revocation(&subject), Err(gone));
     assert_eq!(sql.revocations_prunable(day(1), limit), Err(gone));
@@ -536,12 +538,12 @@ fn the_work_lists_read_an_index_and_not_the_table() {
             "reg_account_due",
         ),
         (
-            "select id from reg_family where idle_since < ?1 order by idle_since, id limit ?2",
-            "reg_family_idle",
-        ),
-        (
             "select id from reg_revocation where prune_after <= ?1 order by prune_after, id limit ?2",
             "reg_revocation_prune",
+        ),
+        (
+            "select id from reg_invitation where over_from <= ?1 order by over_from, id limit ?2",
+            "reg_invitation_over",
         ),
     ] {
         let mut ask = conn.prepare(&format!("explain query plan {sql}")).unwrap();

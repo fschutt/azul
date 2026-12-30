@@ -13,6 +13,7 @@
 //! with a line in the log. A call is never left for a link: while one is on (or a meeting is being
 //! opened) the window says so and the link is dropped.
 
+use azlin_cluster_map::address::{App, AzlinText};
 use azul::dialog::{OpenedKind, ShareRequest, ShareStatus};
 
 use super::*;
@@ -21,32 +22,22 @@ use super::*;
 /// (`azlin://meet/<26 characters>#<26 characters>`); more is something else.
 pub(crate) const MAX_LINK_CHARS: usize = 2048;
 
-/// The host of the `azlin` links this app opens (`azlin://meet/<room>`); the links of the other
-/// Azlin apps (`azlin://drive/...`) are theirs.
-pub(crate) const LINK_HOST: &str = "meet";
-
-/// The scheme of the links this app opens, with its separator.
-const SCHEME: &str = "azlin://";
-
 /// How many characters of what arrived a log line quotes.
 const QUOTED_CHARS: usize = 60;
 
 /// The room link `text` is, as it is to be opened: `Some` for an `azlin://meet/...` link that
-/// reads as a room (an id or a code, its invite secret behind `#`), `None` for another host of the
-/// scheme, a text over [`MAX_LINK_CHARS`], or a link no room has.
+/// reads as a room (an id or a code, its invite secret behind `#`), `None` for the link of another
+/// app (`azlin://drive/...`) or of a storage, a text over [`MAX_LINK_CHARS`], or a link no room has.
 #[must_use]
 pub(crate) fn room_link_of(text: &str) -> Option<String> {
     let link = text.trim();
     if link.chars().count() > MAX_LINK_CHARS {
         return None;
     }
-    // `get` and not a slice: a text that is not ASCII there is no scheme, and no boundary panics
-    let head = link.get(..SCHEME.len())?;
-    if !head.eq_ignore_ascii_case(SCHEME) {
+    let Ok(AzlinText::App(for_app)) = AzlinText::read(link) else {
         return None;
-    }
-    let host = link[SCHEME.len()..].split(['/', '?', '#']).next().unwrap_or("");
-    (host.eq_ignore_ascii_case(LINK_HOST) && rooms::parse_room_link(link).is_some()).then(|| link.to_string())
+    };
+    (for_app.app() == App::Meet && rooms::parse_room_link(link).is_some()).then(|| link.to_string())
 }
 
 /// The key of the button that hands a link out: "Copied" after a copy, else "Share link" on a

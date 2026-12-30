@@ -2,11 +2,9 @@
 
 use azlin_keys::{ChainSeq, Epoch};
 use azlin_links::PublicLinkId;
-use azlin_regbase::{
-    AccountId, DeviceId, FamilyId, LogIndex, MemberId, PolicyEpoch, SmallText, SpaceId,
-};
+use azlin_regbase::{AccountId, DeviceId, LogIndex, MemberId, PolicyEpoch, SmallText, SpaceId};
 use azlin_registry::events::{Audience, EventKind, EventSubject, LogSubject};
-use azlin_wire::ids::{HeadNumber, RequestId};
+use azlin_wire::ids::{DropId, HeadNumber, ObjectName, RequestId};
 use azlin_wire::values::Amount;
 use azlin_wire::verbs::{Ended, KeyOwner, News};
 
@@ -22,6 +20,7 @@ const BERT: AccountId = AccountId::from_bytes([0xb0; 16]);
 const S1: SpaceId = SpaceId::from_bytes([1; 16]);
 const S2: SpaceId = SpaceId::from_bytes([2; 16]);
 const ALL: Audience = Audience::AllDevicesOfAccount;
+const REQUEST: RequestId = RequestId::from_bytes([5; 16]);
 
 fn read(group: &Memory, scope: Scope, from: u64) -> Page {
     let wanted = Wanted {
@@ -71,25 +70,24 @@ fn rounds(group: &Memory, mut since: Since) -> (Vec<(Scope, Part, u64)>, usize, 
 }
 
 #[test]
-fn a_new_head_and_a_file_that_came_in_are_found_without_anybody_telling() {
+fn a_new_head_and_a_file_that_came_in_are_told_once() {
     let group = Memory::new();
     let (marks, _, start) = rounds(&group, Since::Start);
     assert_eq!(marks, []);
-    let request = RequestId::from_bytes([5; 16]);
     let head = group.head(ANNA, S1, 1).get();
-    let first = group.drops(ANNA, S1, request, 1).get();
+    let first = group.drops(ANNA, S1, REQUEST, 1).get();
     let (marks, _, since) = rounds(&group, start);
     let space = Scope::Space(S1);
     assert_eq!(
         marks,
-        [(space, Part::Head, head), (space, Part::Drops, first)]
+        [(space, Part::Drops, first), (space, Part::Head, head)]
     );
 
-    let second = group.drops(ANNA, S1, request, 2).get();
+    let second = group.drops(ANNA, S1, REQUEST, 2).get();
     let (marks, _, _) = rounds(&group, since);
     assert_eq!(marks, [(space, Part::Drops, second)]);
     let two_wait = News::InboxItem {
-        request,
+        request: REQUEST,
         waiting: Amount::of(2),
     };
     let number = HeadNumber::new(1).unwrap();
@@ -102,23 +100,48 @@ fn a_new_head_and_a_file_that_came_in_are_found_without_anybody_telling() {
     assert_eq!(news(&read(&group, space, second + 1)), []);
 }
 
+/// Three devices have saved something. One row says where the space stands now, and a device that has the space off the
+/// screen reads the other rows without it.
+#[test]
+fn a_space_has_one_row_for_its_newest_head() {
+    let group = Memory::new();
+    for number in 1..=3 {
+        group.head(ANNA, S1, number);
+    }
+    group.says(ANNA, EventKind::LogAppended, EventSubject::Space(S1), ALL);
+    let number = HeadNumber::new(3).unwrap();
+    let is_new = News::HeadChanged { space: S1, number };
+    let entry = News::SpaceLog { space: S1 };
+    let whole = read(&group, Scope::Space(S1), 0);
+    assert_eq!(news(&whole), [entry.clone(), is_new]);
+    let wanted = Wanted {
+        scope: Scope::Space(S1),
+        owner: ANNA,
+        from: LogIndex::ZERO,
+        parts: Parts::of(Part::Rows),
+    };
+    let without = group.0.with_db(|db| page(db, &wanted)).unwrap();
+    assert_eq!(news(&without), [entry]);
+}
+
 /// The address of a file request is all that one needs to send files there.
 #[test]
 fn only_whoever_may_write_hears_of_a_file_request() {
     let group = Memory::new();
     group.head(ANNA, S1, 1);
-    group.drops(ANNA, S1, RequestId::from_bytes([5; 16]), 1);
+    group.drops(ANNA, S1, REQUEST, 1);
     let whole = read(&group, Scope::Space(S1), 0);
     let sees: Vec<Sees> = whole.items.iter().map(|item| item.sees).collect();
     assert_eq!(sees, [Sees::Readers(S1), Sees::Writers(S1)]);
 }
 
-/// A space of Anna's that has the id of one of Bert's: each hears of his own.
+/// What lies with another account under the number of this space is none of its files and none of its heads.
 #[test]
-fn a_space_is_read_in_the_bucket_of_its_owner() {
+fn a_space_is_read_where_its_owner_has_it() {
     let group = Memory::new();
-    group.head(BERT, S1, 9);
+    group.drops(BERT, S1, REQUEST, 1);
     assert_eq!(news(&read(&group, Scope::Space(S1), 0)), []);
+    group.head(BERT, S1, 9);
     let both = [(ANNA, S1), (BERT, S1)];
     let numbers = group.0.with_db(|db| heads(db, &both)).unwrap();
     assert_eq!(numbers, [(S1, None), (S1, HeadNumber::new(9))]);
@@ -131,8 +154,10 @@ fn many_versions_are_read_in_several_rounds_and_none_is_left_out() {
     let many = u64::from(VERSIONS_MOST) + 10;
     let mut expected = Vec::new();
     for number in 1..=many {
-        let at = group.head(ANNA, S1, number).get();
-        expected.push((Scope::Space(S1), Part::Head, at));
+        let drop = DropId::from_bytes(u128::from(number).to_be_bytes());
+        let request = REQUEST;
+        let at = group.object(ANNA, S1, &ObjectName::Drop { request, drop });
+        expected.push((Scope::Space(S1), Part::Drops, at.get()));
     }
     let (marks, count, _) = rounds(&group, start);
     assert_eq!(count, 2);
@@ -147,12 +172,12 @@ fn a_page_that_ends_in_the_middle_of_an_entry_does_not_say_that_it_is_whole() {
         up_to: group.applied(),
         reached: Reached::Whole(group.applied()),
     };
-    let at = group.head(ANNA, S1, 1);
+    let at = group.drops(ANNA, S1, REQUEST, 1);
     // one restore brings back more objects than a page has, all with the number of its entry
     group.0.with_db(|db| {
         let copy = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 5000)
             insert into objects(bucket, key, version, size, etag, created_at, chunks)
-            select bucket, 's/' || printf('%032x', i + 100) || '/.azlin/head', version, size, etag, 0, x''
+            select bucket, 's/' || printf('%032x', i + 100) || substr(key, 35), version, size, etag, 0, x''
             from objects, n";
         db.conn.execute(copy, []).unwrap();
     });
@@ -202,18 +227,32 @@ fn the_newest_row_says_all_that_the_older_ones_said() {
 }
 
 #[test]
-fn whoever_was_let_into_a_space_hears_it_without_listening_to_it() {
+fn whoever_was_let_in_or_taken_out_hears_it_without_listening_to_the_space() {
     let group = Memory::new();
     let bob = Audience::MemberDevices(MemberId::from_bytes([1; 16]));
-    let subject = EventSubject::Space(S1);
-    group.says(ANNA, EventKind::LogAppended, subject.clone(), bob);
-    let is_new = News::SpaceLog { space: S1 };
-    for scope in [Scope::Space(S1), Scope::Account(ANNA)] {
-        assert_eq!(news(&read(&group, scope, 0)), [is_new.clone()]);
-    }
-    let whom = read(&group, Scope::Account(ANNA), 0).items[0].whom;
-    assert_eq!(whom, Whom::Devices(bob));
-    // an entry for everybody in the space goes to whoever listens to it, and one time only
+    let at = group.says(ANNA, EventKind::LogAppended, EventSubject::LetIn(S1), bob);
+    let let_in = Item {
+        index: at,
+        whom: Whom::Devices(bob),
+        // he may be out again when it is told
+        sees: Sees::Readers(S1),
+        news: News::SpaceLog { space: S1 },
+    };
+    assert_eq!(
+        read(&group, Scope::Account(ANNA), 0).items,
+        [let_in.clone()]
+    );
+    assert_eq!(news(&read(&group, Scope::Space(S1), 0)), []);
+    // he is out again. That stands in the place of the first one, and he hears it although he may not read there
+    let at = group.says(ANNA, EventKind::Revoked, EventSubject::Space(S1), bob);
+    let is_out = Item {
+        index: at,
+        sees: Sees::Watchers,
+        ..let_in
+    };
+    assert_eq!(read(&group, Scope::Account(ANNA), 0).items, [is_out]);
+    assert_eq!(news(&read(&group, Scope::Space(S1), 0)), []);
+    // an entry of the list goes to whoever listens to the space, and one time only
     group.says(ANNA, EventKind::LogAppended, EventSubject::Space(S2), ALL);
     assert_eq!(news(&read(&group, Scope::Space(S2), 0)).len(), 1);
     assert_eq!(news(&read(&group, Scope::Account(ANNA), 0)).len(), 1);
@@ -223,19 +262,11 @@ fn whoever_was_let_into_a_space_hears_it_without_listening_to_it() {
 fn what_no_device_has_to_hear_is_not_kept() {
     let group = Memory::new();
     let device = DeviceId::from_bytes([1; 16]);
-    let family = EventSubject::Family(FamilyId::from_bytes([1; 16]));
-    group.says(ANNA, EventKind::Revoked, family, Audience::Device(device));
     let wipe = EventSubject::Device(device);
     let only = Audience::Device(device);
     group.says(ANNA, EventKind::WipeRequested, wipe, only);
-    // the object that was written says these by itself
-    for kind in [
-        EventKind::HeadChanged,
-        EventKind::ObjectsWritten,
-        EventKind::InboxItem,
-    ] {
-        group.says(ANNA, kind, EventSubject::Space(S1), ALL);
-    }
+    // the head says it better, with its number
+    group.says(ANNA, EventKind::HeadChanged, EventSubject::Space(S1), ALL);
     let count = "select count(*) from feed";
     let rows = |db: &crate::s3d::meta::db::MetaDb| {
         db.conn
@@ -329,6 +360,7 @@ fn an_account_that_is_gone_leaves_no_row() {
         device_is_out(&group, device);
     }
     group.says(ANNA, EventKind::LogAppended, EventSubject::Space(S1), ALL);
+    group.head(ANNA, S1, 1);
     let policy = EventSubject::Policy(PolicyEpoch::new(1));
     group.says(BERT, EventKind::PolicyChanged, policy, ALL);
     group.0.with_db(|db| forget(&db.conn, &ANNA)).unwrap();
@@ -371,10 +403,13 @@ fn a_row_that_cannot_be_read_is_not_silence() {
     };
     group.0.with_db(|db| {
         db.conn.execute("update feed set news = x'00'", []).unwrap();
-        db.conn
-            .execute("update objects set etag = 'something'", [])
-            .unwrap();
         assert!(page(db, &wanted(Scope::Account(ANNA))).is_err());
         assert!(page(db, &wanted(Scope::Space(S1))).is_err());
+        // the numbers of the heads come from the registry
+        assert!(heads(db, &[(ANNA, S1)]).is_ok());
+        db.conn
+            .execute("update reg_sync_row set row = x'00'", [])
+            .unwrap();
+        assert!(heads(db, &[(ANNA, S1)]).is_err());
     });
 }

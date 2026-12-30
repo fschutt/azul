@@ -71,7 +71,7 @@ impl GroupKeys {
     }
 
     fn of(&self, group: &GroupId) -> &[NamedGroupKey] {
-        self.0.get(group).map(Vec::as_slice).unwrap_or_default()
+        self.0.get(group).map_or(&[], Vec::as_slice)
     }
 }
 

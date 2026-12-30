@@ -14,12 +14,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_keys::envelope::Ctx;
 use azlin_keys::strong::check::Expected;
-use azlin_keys::strong::{StrongEnvelope, StrongError, StrongPublic};
+use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
+use azlin_keys::strong::{Ctx, StrongEnvelope, StrongError, StrongPublic};
 use azlin_regbase::SpaceId;
 use azlin_seams::{DeviceId, Epoch, KeyId};
-use azlin_spaces::{Grantee, SpaceEffects};
+use azlin_spaces::{Grantee, SpaceEffects, SpaceOp, SpaceState};
 use azlin_teamlog::{KeysNow, NewestKey, SealsTo, TeamState};
 use azlin_wire::limits::ENVELOPES_MOST;
 use azlin_wire::verbs::{KeyOf, WhyUnsound, WrapKind, WrapPlace, WrappedKey};
@@ -143,7 +143,7 @@ pub(super) fn check(
                 if !links.remove(&epoch) {
                     return Err(KeyRefused::NotNeeded { epoch });
                 }
-                vec![KeyFor::NextKey]
+                vec![KeyFor::LaterKey]
             }
             // They belong to a person, a group or the log of the team.
             WrapKind::MemberKey
@@ -154,6 +154,7 @@ pub(super) fn check(
         };
         rows.extend(whose.into_iter().map(|to| KeyRow {
             to,
+            newest,
             key: key.clone(),
         }));
     }
@@ -178,17 +179,60 @@ pub(super) fn check(
     }
 }
 
-/// What stands on the outside of a key of a space. `None`: a key of this kind is none of a space.
-fn context(space: &SpaceId, kind: WrapKind, epoch: Epoch) -> Option<Ctx> {
-    match kind {
-        WrapKind::SpaceKey => Some(Ctx::space_epoch(space, epoch)),
-        WrapKind::Older => Some(Ctx::chain(space, epoch)),
-        WrapKind::MemberKey
-        | WrapKind::GroupKey
-        | WrapKind::Escrow
-        | WrapKind::Names
-        | WrapKind::Recovery
-        | WrapKind::RequestAddress => None,
+/// The keys of a space, as its signed list names them.
+#[derive(Clone, Copy, Debug)]
+pub struct Named<'a> {
+    pub list: &'a SpaceState,
+    /// The entry that comes with the keys and does not stand in the list yet. A new key is named there.
+    pub entry: Option<&'a SpaceOp>,
+}
+
+impl Named<'_> {
+    /// `None`: neither the list nor the entry names a key with this number.
+    fn key(&self, epoch: Epoch) -> Option<NamedSpaceKey> {
+        let new = match self.entry {
+            Some(SpaceOp::Create { key_id, .. }) => Some((Epoch::FIRST, *key_id)),
+            Some(SpaceOp::Rekey { epoch, key_id, .. }) => Some((*epoch, *key_id)),
+            Some(
+                SpaceOp::Grant { .. }
+                | SpaceOp::Revoke { .. }
+                | SpaceOp::History { .. }
+                | SpaceOp::Keep(_)
+                | SpaceOp::RequestSet(_)
+                | SpaceOp::RequestEnd { .. }
+                | SpaceOp::LogEndAdd { .. }
+                | SpaceOp::Stop { .. },
+            )
+            | None => None,
+        };
+        let new = new.filter(|(number, _)| *number == epoch);
+        let id = new.map(|(_, id)| id);
+        let id = id.or_else(|| self.list.commitment(epoch).map(|there| there.key_id))?;
+        Some(NamedSpaceKey {
+            space: self.list.id(),
+            epoch,
+            id,
+        })
+    }
+
+    /// What stands on the outside of this wrap. `None`: it is no key of a space, or no entry names it.
+    fn outside(&self, wrap: &WrapPlace) -> Option<Ctx> {
+        let WrapPlace {
+            epoch,
+            kind,
+            recipient: to,
+        } = *wrap;
+        let name = match kind {
+            WrapKind::SpaceKey => WrapName::Key { epoch, to },
+            WrapKind::Older => WrapName::Older { epoch, to },
+            WrapKind::MemberKey
+            | WrapKind::GroupKey
+            | WrapKind::Escrow
+            | WrapKind::Names
+            | WrapKind::Recovery
+            | WrapKind::RequestAddress => return None,
+        };
+        self.key(epoch).map(|key| key.ctx(&name))
     }
 }
 
@@ -200,10 +244,46 @@ pub struct Unsound {
     pub why: WhyUnsound,
 }
 
-/// Looks at the outside of every sealed key of a space and at its signature. It needs no secret.
-///
-/// `signer` is the device that signed the change, and it signed the keys too. Its public keys come from the log of the team and never from the
-/// change.
+/// The device that signed the change or brings the keys, and its public keys, as the log of the team names them.
+pub struct Sealer {
+    device: DeviceId,
+    keys: Option<StrongPublic>,
+}
+
+impl Sealer {
+    /// A device that the log does not know, or whose keys cannot be read, has sealed nothing.
+    #[must_use]
+    pub fn of(team: &TeamState, device: DeviceId) -> Sealer {
+        let row = team.device(&device);
+        let keys = row.map(|row| StrongPublic::from_bytes(&row.keys.columns().to_bytes()));
+        Sealer {
+            device,
+            keys: keys.and_then(Result::ok),
+        }
+    }
+
+    /// Looks at the outside of one sealed key of a space and at its signature. It needs no secret.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with it.
+    pub fn sound(&self, key: &WrappedKey, named: &Named<'_>) -> Result<(), WhyUnsound> {
+        let public = self.keys.as_ref().ok_or(WhyUnsound::Signer)?;
+        let context = named.outside(&key.place()).ok_or(WhyUnsound::Context)?;
+        let expected = Expected {
+            ctx: &context,
+            to: &key.recipient,
+            signer: &self.device,
+            keys: &public.verify,
+        };
+        let policy = Policy::strongest();
+        StrongEnvelope::from_bytes(&policy, key.envelope.as_bytes())
+            .and_then(|envelope| envelope.check(&policy, &expected))
+            .map_err(|why| why_unsound(&why))
+    }
+}
+
+/// Looks at every sealed key that comes with a change ([`Sealer::sound`]). `signer` is the device that signed the change, and it signed the keys too.
 ///
 /// # Errors
 ///
@@ -211,32 +291,19 @@ pub struct Unsound {
 ///
 /// Caller: the server that somebody sends a change to, before it hands it to the group.
 pub fn sound(
-    space: &SpaceId,
     signer: &DeviceId,
     keys: &[WrappedKey],
+    named: &Named<'_>,
     team: &TeamState,
 ) -> Result<(), Unsound> {
-    let device = team.device(signer);
-    let public = device.map(|device| StrongPublic::from_bytes(&device.keys.columns().to_bytes()));
-    let policy = Policy::strongest();
-    for key in keys {
-        let epoch = key.epoch;
-        let wrong = |why| Unsound { epoch, why };
-        let Some(Ok(public)) = &public else {
-            return Err(wrong(WhyUnsound::Signer));
-        };
-        let context = context(space, key.kind, epoch).ok_or(wrong(WhyUnsound::Context))?;
-        let expected = Expected {
-            ctx: &context,
-            to: &key.recipient,
-            signer,
-            keys: &public.verify,
-        };
-        StrongEnvelope::from_bytes(&policy, key.envelope.as_bytes())
-            .and_then(|envelope| envelope.check(&policy, &expected))
-            .map_err(|why| wrong(why_unsound(&why)))?;
-    }
-    Ok(())
+    let sealer = Sealer::of(team, *signer);
+    keys.iter().try_for_each(|key| {
+        let sound = sealer.sound(key, named);
+        sound.map_err(|why| Unsound {
+            epoch: key.epoch,
+            why,
+        })
+    })
 }
 
 const fn why_unsound(why: &StrongError) -> WhyUnsound {
@@ -249,13 +316,10 @@ const fn why_unsound(why: &StrongError) -> WhyUnsound {
         StrongError::Malformed(_)
         | StrongError::Crypto(_)
         | StrongError::Entropy(_)
-        | StrongError::Directory(_)
-        | StrongError::Classic(_)
+        | StrongError::BadReceiver { .. }
         | StrongError::Key(_)
-        | StrongError::ChainLink { .. }
         | StrongError::Code(_)
-        | StrongError::Ways(_)
-        | StrongError::ChainOpen { .. } => WhyUnsound::Suite,
+        | StrongError::Ways(_) => WhyUnsound::Suite,
     }
 }
 

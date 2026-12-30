@@ -84,6 +84,8 @@ struct InMemory {
     fails: Cell<bool>,
     /// The storage lists this piece and does not give it.
     hides: Cell<Option<DropId>>,
+    /// A court has put the space on hold.
+    keeps: Cell<bool>,
 }
 
 impl InMemory {
@@ -145,12 +147,15 @@ impl Inbox for InMemory {
         Ok(found.map(|(_, sealed)| sealed.clone()))
     }
 
-    fn delete(&self, pieces: &[Sent]) -> Result<(), DriveError> {
+    fn delete(&self, pieces: &[Sent]) -> Result<Vec<Sent>, DriveError> {
         if self.fails.take() {
             return Err(DriveError::Transport(String::from("no answer")));
         }
+        if self.keeps.get() {
+            return Ok(pieces.to_vec());
+        }
         self.there.borrow_mut().retain(|(lying, _)| !pieces.contains(&lying.listed.sent));
-        Ok(())
+        Ok(Vec::new())
     }
 }
 
@@ -323,6 +328,23 @@ fn a_mail_comes_once_when_its_deletion_got_no_answer() {
     assert_eq!(anna.pass(&inbox).unwrap().delivered, 1);
     assert_eq!(anna.mails("Inbox").len(), 1);
     assert_eq!(inbox.drops(), []);
+}
+
+/// During a lawsuit nothing in the space is deleted. The mail is there all the same, once, and it is not fetched each minute.
+#[test]
+fn a_mail_whose_pieces_the_storage_keeps_comes_once() {
+    let (inbox, mut anna) = (InMemory::default(), Anna::new("mail-in-kept"));
+    inbox.mail(1, plain(), b"Subject: one\r\n\r\n");
+    inbox.keeps.set(true);
+
+    let taken = anna.pass(&inbox).unwrap();
+    assert_eq!((taken.delivered, whys(&taken)), (1, vec![Stays::Kept]));
+    let reads = inbox.reads.get();
+
+    let taken = anna.pass(&inbox).unwrap();
+    assert_eq!((taken.delivered, whys(&taken)), (0, vec![Stays::Kept]));
+    assert_eq!(inbox.reads.get(), reads);
+    assert_eq!(anna.mails("Inbox").len(), 1);
 }
 
 /// The storage was set back to a copy of last week, and a mail that Anna has deleted since then lies there again.

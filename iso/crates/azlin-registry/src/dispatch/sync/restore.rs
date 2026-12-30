@@ -16,7 +16,7 @@
 use azlin_content::PackId;
 use azlin_regbase::{AccountId, Again, ObjectName, SpaceId};
 use azlin_seams::RestoreEpoch;
-use azlin_space_log::{EntryNumber, EntryRef};
+use azlin_space_log::{EntryRef, UpTo};
 use azlin_wire::head::Header;
 use azlin_wire::ids::HeadNumber;
 use azlin_wire::limits::RESTORE_SIGNERS_MOST;
@@ -29,8 +29,8 @@ use super::objects::show;
 use super::refused::NoSync;
 use super::step::{Step, Stop, Thing, OTHER_ROW};
 use super::RestoreAsOf;
+use crate::dispatch::spaces::heads as moves;
 use crate::error::{ApplyError, Invariant, StoreError};
-use crate::space_rows::{each_space_row, Droppable, Further, SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{
     each_sync_row, ByHead, GoOn, Gone, HeadPlace, HeadRow, HeadWriter, ObjectRow, ObjectSeen,
@@ -114,7 +114,11 @@ pub(super) fn set_back<V: RegistryRead>(
     for row in then.free {
         free(step, row, place);
     }
-    forget_moves(step, entry.number())?;
+    // The entries behind this one are no part of the log any more, and the next ones get their numbers again.
+    let (account, space) = (step.account.account, step.space.space);
+    let end = UpTo::Entry(entry.point);
+    let forgotten = moves::set_back(&step.rows, account, space, &end)?;
+    step.change(&forgotten);
     keep(step, asked, place)?;
     Ok(was_set_back(Again::Now, place))
 }
@@ -242,38 +246,6 @@ fn free<V: RegistryRead>(step: &mut Step<'_, V>, row: ObjectRow, by: HeadPlace) 
         };
         step.put_object(ObjectRow { by_head, ..row });
     }
-}
-
-/// The entries behind the one that the files are set back to are no part of the log any more, and the next ones get their numbers again. If their
-/// rows stayed, no key could be made any more: a new key names an entry behind which no work is lost, and there would be none.
-fn forget_moves<V: RegistryRead>(
-    step: &mut Step<'_, V>,
-    last: EntryNumber,
-) -> Result<(), StoreError> {
-    let (account, space) = (step.account.account, step.space.space);
-    let Some(behind) = last.get().checked_add(1).and_then(EntryNumber::new) else {
-        return Ok(());
-    };
-    let mut forgotten = Vec::new();
-    let from = SpaceRowKey::Of(space, SpacePart::Moved(behind));
-    each_space_row(&step.rows, &account, from, |row| match row.fact {
-        SpaceFact::Moved(of, moved) if of == space => {
-            forgotten.push(Change::DropSpaceRow {
-                account,
-                space,
-                which: Droppable::Moved(moved.entry.number),
-            });
-            Ok(Further::Yes)
-        }
-        SpaceFact::Root(_)
-        | SpaceFact::Now(_)
-        | SpaceFact::Grant(..)
-        | SpaceFact::Key(..)
-        | SpaceFact::Took(..)
-        | SpaceFact::Moved(..) => Ok::<Further, StoreError>(Further::Enough),
-    })?;
-    step.change(&forgotten);
-    Ok(())
 }
 
 // ---- the record itself ----
