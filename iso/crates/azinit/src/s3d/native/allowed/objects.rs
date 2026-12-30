@@ -6,7 +6,12 @@
 use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
-use azlin_registry::dispatch::sync::read;
+use azlin_registry::dispatch::requests::{
+    NotTaken, RequestsCmd, RequestsReply, Upload as IntoRequest,
+};
+use azlin_registry::dispatch::sync::{read, NoSync};
+use azlin_registry::dispatch::{Answer, Command};
+use azlin_registry::restore::coming::{all_back, ComesBack};
 use azlin_registry::restore::ReadBy;
 use azlin_registry::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
 use azlin_registry::{RegistryRead, StoreError};
@@ -18,6 +23,7 @@ use futures::Stream;
 use tokio::sync::mpsc;
 
 use super::{may, About, Allowed, Asker, By, Kind, NotDone, OfSpace, Part, Reach, Said};
+use crate::s3d::meta::registry::order;
 use crate::s3d::meta::registry::row::RowSays;
 use crate::s3d::native::account::{Account, Writes};
 use crate::s3d::native::answer::Refused;
@@ -302,6 +308,7 @@ impl<S: Store, R: Reads> Allowed<S, R> {
         match row.map_err(|why| Refused::by_store(&why, doing))? {
             RowSays::There(row) => return Ok(Some(*row)),
             RowSays::NotThere => return Ok(None),
+            RowSays::StillComing => return Err(NoSync::OnTheWay.into()),
             RowSays::RightGone => {}
         }
         self.catch_up().await?;
@@ -340,12 +347,28 @@ impl<S: Store> Allowed<S, may::Read> {
             place: what.place.clone(),
             mark,
         };
-        let health = self.inner.free.store.health(&object).await;
-        health.unwrap_or_else(|why| {
-            log::info!(target: "azlin::native", "azlin/1: the servers cannot say now whether an object is whole: {why}");
-            let why = WhyNotKnown::NoAnswer;
-            ObjectHealth::NotKnown { why }
-        })
+        let not_now = ObjectHealth::NotKnown {
+            why: WhyNotKnown::NoAnswer,
+        };
+        match self.inner.free.store.health(&object).await {
+            // while a storage comes back from a copy, the pieces that nobody has now can still come
+            Ok(ObjectHealth::Lost) => match self.comes_back().await {
+                Ok(ComesBack::Whole) => ObjectHealth::Lost,
+                Ok(ComesBack::StillComing) | Err(_) => not_now,
+            },
+            Ok(health) => health,
+            Err(why) => {
+                log::info!(target: "azlin::native", "azlin/1: the servers cannot say now whether an object is whole: {why}");
+                not_now
+            }
+        }
+    }
+
+    /// Whether the files of the space are all there again, when the storage was brought back from a copy.
+    async fn comes_back(&self) -> Result<ComesBack, Refused> {
+        let (account, space) = (self.held.owner, self.held.space);
+        self.look(move |rows| all_back(rows, &account, &space))
+            .await
     }
 }
 
@@ -430,6 +453,11 @@ impl<S: Store> Allowed<S, may::Read> {
             return Err(Refused::OutOfScope);
         }
         self.catch_up().await?;
+        match self.comes_back().await? {
+            ComesBack::Whole => {}
+            // a list says of each file that is not in it that it is gone
+            ComesBack::StillComing => return Err(NoSync::OnTheWay.into()),
+        }
         let shelf = Shelf::in_bucket(&self.held.bucket, &self.held.space, sought.class);
         let mut after = after.map(|name| shelf.key(name));
         let mut list = Vec::new();
@@ -529,24 +557,7 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
             self.forget(written).await;
             return Ok(Verdict::NoRight(Refused::OutOfScope));
         }
-        let object = ObjectMeta {
-            size: written.size,
-            etag: mark.to_string(),
-            chunks: written.chunks.clone(),
-            created_at: i64::try_from(self.inner.free.now().as_secs()).unwrap_or(i64::MAX),
-            ..ObjectMeta::default()
-        };
-        let place = self.place(what);
-        let bucket = place.bucket().as_str().to_string();
-        let key = place.key().to_string();
-        let only_if_nothing = true;
-        let put = written.put_request(bucket, key, object, None, only_if_nothing);
-        // A deleted object is hidden for some days. While it is, its name is taken: with a second one beside it, the end
-        // of its time would take the wrong one away.
-        let request = RaftRequest::PutIfAbsent {
-            inner: Box::new(put),
-        };
-        let said = match self.propose(request).await {
+        let said = match self.propose(self.put(written, what, mark)).await {
             Ok(said) => said,
             Err(NotDone::NoRight(refused)) => {
                 self.forget(written).await;
@@ -588,6 +599,27 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
             self.forget(written).await;
         }
         Ok(verdict)
+    }
+
+    /// The change that makes `written` the object `what`, when nobody has the name.
+    fn put(&self, written: &BodyWritten, what: &ObjectName, mark: &Mark) -> RaftRequest {
+        let object = ObjectMeta {
+            size: written.size,
+            etag: mark.to_string(),
+            chunks: written.chunks.clone(),
+            created_at: i64::try_from(self.inner.free.now().as_secs()).unwrap_or(i64::MAX),
+            ..ObjectMeta::default()
+        };
+        let place = self.place(what);
+        let bucket = place.bucket().as_str().to_string();
+        let key = place.key().to_string();
+        let only_if_nothing = true;
+        let put = written.put_request(bucket, key, object, None, only_if_nothing);
+        // A deleted object is hidden for some days. While it is, its name is taken: with a second one beside it, the end
+        // of its time would take the wrong one away.
+        RaftRequest::PutIfAbsent {
+            inner: Box::new(put),
+        }
     }
 
     /// The name is taken: whether by the same bytes, and whether they can be read.
@@ -669,6 +701,111 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
         Once {
             place: self.place(&name),
             name,
+        }
+    }
+}
+
+/// What the metadata group says to a file that comes into a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakenIn {
+    /// It is there, and the request counts it.
+    Now,
+    /// The request does not take it.
+    Refused(NotTaken),
+    /// The account has no room for it.
+    Full,
+}
+
+impl<S: Store> Allowed<S, may::Drop> {
+    /// Asks the metadata group to take a file into its request. The row of the file, the count of the request and the bytes are written in one step,
+    /// so no file lies there that its request does not count, and of two senders at the same moment one gets the last place.
+    ///
+    /// The bytes of a file that is not taken are given up.
+    ///
+    /// # Errors
+    /// [`Refused::TooFew`]: it is not there, and never will be. Every other one: nobody knows. Whoever sends the same file again hears what became of
+    /// it.
+    pub async fn take_in(
+        &self,
+        written: &BodyWritten,
+        file: IntoRequest,
+        mark: &Mark,
+    ) -> Result<TakenIn, Refused> {
+        let sent = file.coming.sent;
+        let what = ObjectName::Drop {
+            request: sent.request,
+            drop: sent.drop,
+        };
+        if !may::Drop::may_put(self.about(), &what) || file.account != self.account() {
+            self.forget(written).await;
+            return Err(Refused::OutOfScope);
+        }
+        let order = Command::Requests(RequestsCmd::Upload(file));
+        let both = order::request_with(&order, self.put(written, &what, mark));
+        let said = match self.propose(both).await {
+            Ok(said) => said,
+            Err(NotDone::NoRight(refused)) => {
+                self.forget(written).await;
+                return Err(refused);
+            }
+            Err(NotDone::Store(why)) => {
+                let refused = Refused::by_store(&why, "taking a file into a request");
+                return self.unheard(written, &what, mark, refused).await;
+            }
+        };
+        let taken = match said {
+            RaftResponse::Registry { .. } => match order::answer(said) {
+                Ok(Answer::Requests(RequestsReply::Taken)) => return Ok(TakenIn::Now),
+                Ok(Answer::Requests(RequestsReply::Refused(why))) => Ok(TakenIn::Refused(why)),
+                Ok(other) => Err(order::another(&other)),
+                Err(why) => Err(why.into()),
+            },
+            // the request would have taken it, and the change of the objects did not go: then neither of the two is done
+            RaftResponse::QuotaExceeded => Ok(TakenIn::Full),
+            RaftResponse::NoSuchSession => Err(Refused::NotNow),
+            other @ (RaftResponse::PreconditionFailed
+            | RaftResponse::Written { .. }
+            | RaftResponse::Ok
+            | RaftResponse::Deleted { .. }
+            | RaftResponse::NotFound
+            | RaftResponse::NoSuchUpload
+            | RaftResponse::InvalidPart
+            | RaftResponse::EntityTooSmall
+            | RaftResponse::Restored { .. }
+            | RaftResponse::Purged { .. }
+            | RaftResponse::PurgedPage { .. }
+            | RaftResponse::RestoredPage { .. }
+            | RaftResponse::Batch(_)
+            // `propose` has answered it already
+            | RaftResponse::RightGone
+            | RaftResponse::Error(_)) => {
+                log::error!(target: "azlin::native", "azlin/1: the metadata group answered a file for a request with {other:?}");
+                Err(Refused::NotReadable)
+            }
+        };
+        self.forget(written).await;
+        taken
+    }
+
+    /// Nobody heard whether the file was taken.
+    async fn unheard(
+        &self,
+        written: &BodyWritten,
+        what: &ObjectName,
+        mark: &Mark,
+        refused: Refused,
+    ) -> Result<TakenIn, Refused> {
+        if refused == Refused::TooFew {
+            self.forget(written).await;
+            return Err(refused);
+        }
+        if written.session.is_none() {
+            // The order can still come through, and then these are the bytes of the file.
+            return Err(refused);
+        }
+        match self.settle(written, what, mark).await? {
+            Fate::Counted(_) => Ok(TakenIn::Now),
+            Fate::Never => Err(refused),
         }
     }
 }

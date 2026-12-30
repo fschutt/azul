@@ -138,21 +138,51 @@ impl Client {
         space: SpaceId,
         request: RequestId,
     ) -> Result<Claimed<RightProof>, NotDone> {
-        let make = move |_| {
+        self.who_made_request_by(space, request, &mut Teller::default())
+            .await
+    }
+
+    /// The same for a caller who checks the entries and asks another server when they do not show it ([`Teller::doubt`]).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Client::who_made_request`].
+    pub async fn who_made_request_by(
+        &self,
+        space: SpaceId,
+        request: RequestId,
+        teller: &mut Teller,
+    ) -> Result<Claimed<RightProof>, NotDone> {
+        self.until_stopped(Box::pin(async {
+            loop {
+                match Box::pin(self.asked_who_made(space, request, teller)).await {
+                    Err(why) if teller.asks_another(&why) => {}
+                    done => return done,
+                }
+            }
+        }))
+        .await
+    }
+
+    async fn asked_who_made(
+        &self,
+        space: SpaceId,
+        request: RequestId,
+        teller: &mut Teller,
+    ) -> Result<Claimed<RightProof>, NotDone> {
+        let make = |_| {
             Ok(SpaceKeyGet {
                 of: KeysOf::Request { space, request },
                 from: Epoch::FIRST,
                 after: Setting::Unset,
             })
         };
-        self.until_stopped(Box::pin(async {
-            let answer = self
-                .ask(make, Bytes::new(), PROOF_MOST, Whom::Anybody)
-                .await;
-            let answer = answer.map_err(Unanswered::into_not_done)?;
-            Claimed::<RightProof>::read(&answer.body).map_err(odd)
-        }))
-        .await
+        let answer = self
+            .ask(make, Bytes::new(), PROOF_MOST, teller.whom())
+            .await
+            .map_err(Unanswered::into_not_done)?;
+        teller.has_answered(answer.from);
+        Claimed::<RightProof>::read(&answer.body).map_err(odd)
     }
 
     /// Leaves wraps of keys that are there already, for people who have none yet, and says which of the own ones do not open. The answer has

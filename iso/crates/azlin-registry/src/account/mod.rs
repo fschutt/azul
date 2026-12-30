@@ -12,7 +12,7 @@
 //! |---|---|
 //! | [`refusal`] | [`AccountRefusal`] (the status codes and words), [`AccountOutcome`], [`AccountReply`] |
 //! | [`lifecycle`] | [`derive_state`], the ONE derivation of an account's state; [`settle`]; the tick [`sweep_accounts`]; the closed words of the log lines |
-//! | [`mod@notices`] | the numbered unpaid notices ([`notices::notices`]) |
+//! | [`notices`] | [`notice`]: what the people of an account hear about it, for example that its paid time ends |
 //! | [`entitlement`] | [`apply_entitlement`]: a payments-key-signed entitlement applied to `reg_account`; the seams [`EntitlementVerifier`] and [`PolicyDefaults`] |
 //! | [`ban`] | the ban's rules, [`MAX_BAN_GRACE`] |
 //! | [`operator`] | [`apply_operator`]: lock, unlock, ban, unban, public links, the archive mark, each a row SIGNED by the operator and ordered by a per-account sequence number; the seam [`OperatorVerifier`] |
@@ -70,7 +70,7 @@ pub use lifecycle::{
     derive_state, settle, sweep_accounts, AccountSweep, Derived, Detail, LOCK_AFTER, PURGE_DUE_MAX,
     READ_ONLY_SPAN, WRITABLE_GRACE,
 };
-pub use notices::{notices, Notice, NoticeKind, ENDS_SOON};
+pub use notices::{notice, ENDS_SOON};
 pub use operator::{
     apply_operator, OperatorAction, OperatorError, OperatorFacts, OperatorRowCmd, OperatorVerifier,
     ORDER_AHEAD_MOST,

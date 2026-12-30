@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 
 use azlin_proto::args;
-use azlin_proto::hrana::{normalize_url, Client, HttpPost, Stmt, StmtKind, Value};
+use azlin_proto::hrana::{normalize_url, Client, HttpPost, Row, Stmt, StmtKind, Value};
 use azlin_proto::q::Db;
 
 use azinit::util::now;
@@ -25,7 +25,7 @@ const ROWS_AT_A_TIME: u32 = 20;
 
 const SAID: &str = "select url, copied_at from moved_databases where db = ?";
 const CLOSED: &str = "insert or ignore into moved_databases (db, url, closed_at) values (?, ?, ?)";
-const COPIED: &str = "update moved_databases set copied_at = ? where db = ?";
+const COPIED: &str = "update moved_databases set copied_at = ? where db = ? and url = ?";
 
 /// Where the rows of a database are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,14 +62,18 @@ async fn begun<H: HttpPost>(old: &Client<H>, db: Db) -> anyhow::Result<Option<Be
     let Some(row) = said.first() else {
         return Ok(None);
     };
-    let rows = match row.get("copied_at") {
-        Value::Integer(_) => Rows::Copied,
-        Value::Null | Value::Float(_) | Value::Text(_) | Value::Blob(_) => Rows::Closed,
-    };
     Ok(Some(Begun {
         url: row.text("url")?,
-        rows,
+        rows: rows_of(&row),
     }))
+}
+
+/// What a row of `moved_databases` says about the copy.
+fn rows_of(row: &Row<'_>) -> Rows {
+    match row.get("copied_at") {
+        Value::Integer(_) => Rows::Copied,
+        Value::Null | Value::Float(_) | Value::Text(_) | Value::Blob(_) => Rows::Closed,
+    }
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -87,30 +91,43 @@ pub async fn bring_over<A: HttpPost, B: HttpPost>(
     db: Db,
     url: &str,
 ) -> anyhow::Result<u64> {
-    match begun(old, db).await? {
-        Some(begun) if !same(&begun.url, url) => {
-            return Err(out::err(
-                out::REFUSED,
-                format!(
-                    "{0} has moved to {1}, and this computer has the address {2} for it. No row was changed. Write the first address into ctl.toml for {0}",
-                    db.name(),
-                    azlin_proto::scrub::visible(&begun.url),
-                    azlin_proto::scrub::visible(url)
-                ),
-            ));
-        }
-        Some(begun) => match begun.rows {
-            Rows::Copied => return Ok(0),
-            Rows::Closed | Rows::AtCtl => {}
-        },
+    let begun = match begun(old, db).await? {
+        Some(begun) => begun,
         None => {
             has_no_row(new, db, url).await?;
             close(old, db, url).await?;
+            // read again: somebody else may have begun in the same moment, with another address
+            let begun = begun(old, db).await?;
+            begun.ok_or_else(|| anyhow::anyhow!("moved_databases has no row of {}", db.name()))?
         }
+    };
+    if !same(&begun.url, url) {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "{0} has moved to {1}, and this computer has the address {2} for it. No row was changed. Write the first address into ctl.toml for {0}",
+                db.name(),
+                azlin_proto::scrub::visible(&begun.url),
+                azlin_proto::scrub::visible(url)
+            ),
+        ));
+    }
+    match begun.rows {
+        Rows::Copied => return Ok(0),
+        Rows::Closed | Rows::AtCtl => {}
     }
     let rows = copy_rows(old, new, db).await?;
-    old.execute(COPIED, args![now(), db.name()]).await?;
-    Ok(rows)
+    let said = args![now(), db.name(), begun.url];
+    match old.execute(COPIED, said).await? {
+        0 => Err(out::err(
+            out::REFUSED,
+            format!(
+                "the row of {} in moved_databases was changed while its rows were copied: run the command again",
+                db.name()
+            ),
+        )),
+        _ => Ok(rows),
+    }
 }
 
 /// A database that has rows of its own is not taken: nobody could say whether its row or the one at `ctl` is the right one.
@@ -266,16 +283,27 @@ async fn count_of<H: HttpPost>(client: &Client<H>, table: &str) -> anyhow::Resul
     Ok(first.int("n")?)
 }
 
-/// A database that was moved, and whose address the asking azctl does not know.
+/// Why an azctl does not use a database that was moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// It looks at another address.
+    NotKnown,
+    /// It has the address, and only a part of the rows is there. *Example:* somebody has written the address into ctl.toml by hand, and the
+    /// move was cut off.
+    HalfCopied,
+}
+
+/// A database that was moved, and that the asking azctl does not use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Elsewhere {
     /// Its name as the row has it: a later azctl may have moved a database that this one does not know.
     pub db: String,
     pub url: String,
+    pub why: Why,
 }
 
-/// The databases that were moved and that `client` looks for at another address, for example because another computer has moved them.
-/// `but`: one that the caller is about to find the address of.
+/// The databases that were moved and that `client` looks for at another address, for example because another computer has moved them, or
+/// that are not all there yet. `but`: the one that the caller is about to move or to find.
 ///
 /// # Errors
 /// The database does not answer.
@@ -283,25 +311,32 @@ pub async fn elsewhere<H: HttpPost>(
     client: &Client<H>,
     but: Option<Db>,
 ) -> Result<Vec<Elsewhere>, azlin_proto::hrana::HranaError> {
-    let sql = "select db, url from moved_databases order by db limit 20";
+    let sql = "select db, url, copied_at from moved_databases order by db limit 20";
     let rows = match client.query(sql, vec![]).await {
         Ok(rows) => rows,
         // the move makes this table before it does anything else, so without the table there was no move
         Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    let all = rows.iter().map(|row| Elsewhere {
-        db: row.str("db"),
-        url: row.str("url"),
-    });
-    let known = |moved: &Elsewhere| {
-        let db = Db::ALL.into_iter().find(|db| db.name() == moved.db);
-        db.is_some_and(|db| {
-            let place = client.moved().get(db);
-            but == Some(db) || place.is_some_and(|place| same(place.url(), &moved.url))
-        })
-    };
-    Ok(all.filter(|moved| !known(moved)).collect())
+    let mut found = Vec::new();
+    for row in rows.iter() {
+        let (name, url) = (row.str("db"), row.str("url"));
+        let db = Db::ALL.into_iter().find(|db| db.name() == name);
+        if db.is_some() && db == but {
+            continue;
+        }
+        let place = db.and_then(|db| client.moved().get(db));
+        let why = match (
+            place.is_some_and(|place| same(place.url(), &url)),
+            rows_of(&row),
+        ) {
+            (true, Rows::Copied) => continue,
+            (true, Rows::Closed | Rows::AtCtl) => Why::HalfCopied,
+            (false, Rows::Copied | Rows::Closed | Rows::AtCtl) => Why::NotKnown,
+        };
+        found.push(Elsewhere { db: name, url, why });
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

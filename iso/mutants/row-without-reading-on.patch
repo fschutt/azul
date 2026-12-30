@@ -4,8 +4,8 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/row-without-reading-on.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/native/allowed/objects.rs
 +++ b/iso/crates/azinit/src/s3d/native/allowed/objects.rs
-@@ -304,8 +304,6 @@
-             RowSays::NotThere => return Ok(None),
+@@ -311,8 +311,6 @@
+             RowSays::StillComing => return Err(NoSync::OnTheWay.into()),
              RowSays::RightGone => {}
          }
 -        self.catch_up().await?;

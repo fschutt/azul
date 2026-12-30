@@ -68,7 +68,7 @@ mod record;
 mod testkit_test;
 
 pub use answer::{Answered, Closed, Ended, NotTaken, Refused, Said, Saved};
-pub use azlin_creds::OwnDevice;
+pub use azlin_creds::{AccountNotice, OwnDevice};
 pub use issuers::{Issuers, NotGivenOut};
 pub use keep::{Keep, KeepFault, NotAlone, Stored};
 pub use outside::{HelloToSign, QuestionToSign};

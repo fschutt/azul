@@ -9,17 +9,21 @@
 //! copy, and they can be older. *Example:* Anna takes Bob out of a folder and then puts a new file there. The server that Bob talks to has heard
 //! of neither. It lets his question in, and the leader finds the new file. So the leader looks up once more whether Bob may see it, in the state
 //! from which he reads the row, and Bob gets nothing that is newer than his right.
+//!
+//! "It is not there" is said for good, and a device takes a folder for damaged then. While a storage comes back from a copy, its rows are there
+//! before its files. So the same state also says whether the files of this space are all back ([`all_back`]).
 
 use azlin_proto::raft::ObjectMeta;
 use azlin_regbase::LeaderTime;
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::check::{may, May, Whether};
+use azlin_registry::restore::coming::{all_back, ComesBack};
 use serde::{Deserialize, Serialize};
 
 use super::super::db::{MetaDb, MetaError};
 use super::super::sm::StateMachine;
 use super::look::in_one_state;
-use crate::s3d::native::names::{Bucket, Place};
+use crate::s3d::native::names::{where_lies, Place};
 use crate::s3d::NodeError;
 
 /// The question for a row, on its way from the server that somebody talks to, to the leader.
@@ -55,6 +59,8 @@ pub enum RowSays {
     There(Box<ObjectMeta>),
     /// He may see what is there, and there is no such object.
     NotThere,
+    /// He may see what is there. The object is not, and it may still come: the storage was lost, and its files are being written back.
+    StillComing,
     /// By the leader's rows he may not see it. The server that was asked reads as far as the leader has, and then finds out why.
     RightGone,
 }
@@ -97,15 +103,21 @@ fn in_the_state(
             return Ok(RowSays::RightGone);
         }
     };
-    let owner = yes.owner.as_ref().map(Bucket::of);
-    if owner.as_ref().map(Bucket::as_str) != Some(bucket) {
+    let lies = where_lies(bucket, key)
+        .ok_or_else(|| MetaError::Unread("somebody asks for an object without a name".into()))?;
+    let space = whether.about.space().or(yes.space);
+    if yes.owner != Some(lies.account) || space.is_some_and(|space| space != lies.space) {
         return Err(MetaError::Unread(
-            "somebody asks for an object of one account with a right that is about another".into(),
+            "somebody asks for an object with a right that is about another place".into(),
         ));
     }
-    Ok(match db.object(bucket, key, false)? {
-        Some(row) => RowSays::There(Box::new(row)),
-        None => RowSays::NotThere,
+    if let Some(row) = db.object(bucket, key, false)? {
+        return Ok(RowSays::There(Box::new(row)));
+    }
+    let files = in_one_state(db, |rows| all_back(rows, &lies.account, &lies.space))?;
+    Ok(match files {
+        ComesBack::Whole => RowSays::NotThere,
+        ComesBack::StillComing => RowSays::StillComing,
     })
 }
 

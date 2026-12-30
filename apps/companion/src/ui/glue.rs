@@ -3,12 +3,12 @@
 //! only turns what the engine says into an [`Action`] or a [`PadEvent`] and hands it to [`Root`]; what they do is in
 //! `ui/mod.rs` and tested there.
 
+use azlin_qr_read::frame::Luma;
 use azul::{
     app::AppLogLevel,
     callbacks::{TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType},
     dom::{DomNodeId, VirtualKeyCode},
     gesture::{HapticPattern, HapticTarget},
-    image::RawImageFormat,
     misc::{Capability, PermissionState},
     option::OptionPixelValue,
     prelude::*,
@@ -24,7 +24,6 @@ use super::{chrome, Action, EnvSource, PadEvent, Root};
 use azul::time::SystemTimeDiff;
 use crate::env::{Env, Insets, Lang, Platform};
 use crate::layout;
-use crate::scan::{Luma, Order};
 
 /// What a tap carries: the app and what to do.
 pub struct ActCtx {
@@ -91,15 +90,7 @@ pub extern "C" fn on_camera_frame(mut data: RefAny, mut info: CallbackInfo, fram
     let now = root.now();
     let texts = root.ui.reader.take();
     if !root.ui.reader.is_busy() && root.looks_at_frame(now) {
-        let order = match frame.format {
-            RawImageFormat::RGBA8 => Some(Order::Rgba),
-            RawImageFormat::BGRA8 => Some(Order::Bgra),
-            // an NV12 frame begins with its brightness, whatever its colours mean
-            RawImageFormat::NV12Rec601Video | RawImageFormat::NV12Rec601Full | RawImageFormat::NV12Rec709Video | RawImageFormat::NV12Rec709Full => Some(Order::Grey),
-            _ => None,
-        };
-        let picture = order.and_then(|order| Luma::of(frame.bytes.as_ref(), frame.width as usize, frame.height as usize, order));
-        if let Some(picture) = picture {
+        if let Some(picture) = Luma::of_video(&frame) {
             root.ui.reader.start(picture);
         }
     }

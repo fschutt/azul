@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use azlin_contract::native::Right;
 use azlin_links::{
     pause, repoint, revoke, rotate_to, unpause, update_all, Actor, Changed, Counters, KeyBound,
-    LinkRecord, OptionName, PublicLinkId, Turn, UpdateRefusal,
+    LinkRecord, OptionName, PausedBy, PublicLinkId, Turn, UpdateRefusal,
 };
 use azlin_links::{Change as OptionChange, RotationReason};
 use azlin_regbase::{AccountId, Again, LeaderTime};
@@ -24,7 +24,7 @@ use super::{
     Update, When,
 };
 use crate::apply::Applied;
-use crate::check::Known;
+use crate::check::{Known, Reach};
 use crate::dispatch::Entry;
 use crate::said::Said;
 use crate::share_rows::forms::Named;
@@ -97,9 +97,10 @@ pub(super) fn update(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Update) 
     let mut changed = row.changed.clone();
     changed.made(ask.seen.get(), asked);
     let (pauses, resumed) = match ask.change {
-        LinkUpdating::Resume => (record.pauses(), now),
-        LinkUpdating::Pause => (record.pauses(), row.resumed),
-        // A link that waits because of a lock goes on waiting, and its row says so as little as before.
+        // Only what its people said stands in the row. That a lock or the operator stops it too is looked up each time ([`look::record_of`]): if it
+        // came into the row here, the link would stay closed when the operator has opened it again.
+        LinkUpdating::Resume => (row.pauses.without(PausedBy::Owner), now),
+        LinkUpdating::Pause => (row.pauses.with(PausedBy::Owner), row.resumed),
         LinkUpdating::Options
         | LinkUpdating::Audience { .. }
         | LinkUpdating::Repoint { .. }
@@ -471,8 +472,10 @@ fn end_one(
         return Ok((LinkEnded::NotThere, None));
     };
     let who = cmd.by.who;
-    // Whoever made a link ends it also when he may not read in the space any more: it takes a right away and gives none.
-    let actor = if who.account == cmd.account && who.member == row.by {
+    let made_it = who.account == cmd.account && who.member == row.by;
+    // Whoever made a link ends it also when he may not read in the space any more: it takes a right away and gives none. That is for the devices of
+    // people. An app can have a credential for the photos alone, and with it it ends no link that it made into another space.
+    let actor = if made_it && cmd.by.reach == Reach::AllOfThePerson {
         Actor::Member {
             member: who.member,
             write: false,
