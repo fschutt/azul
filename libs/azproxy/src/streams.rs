@@ -1,7 +1,6 @@
 //! The standard streams of the program, NOT locked: each read and write takes the lock for itself. A lock held for the whole run would make
 //! every other thread that writes to the standard error stream (the notice `[tls]` of a weaker key exchange, which the thread of the
 //! certificates of a server writes before its first request) wait for the main thread for ever, with no line anywhere.
-
 //!
 //! A terminal obeys what it is sent: a name of a file, of a branch or of a site on a server can hold the bytes that empty the screen or that turn a
 //! line around. So what goes to a terminal passes [`Shown`], and what goes to a file or a program stays as it is.
