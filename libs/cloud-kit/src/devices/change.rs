@@ -207,23 +207,32 @@ impl ThisDevice {
         person: impl Fn(&TeamLog, Stamp) -> Result<Vec<KeyBundle>, Fault>,
         make: impl Fn(&WithKey<'_>, &TeamLog) -> Result<TeamChange, Fault>,
     ) -> Result<(), Fault> {
+        // Every entry that went out. The answer to one can be lost, and the server that is read next can be behind the one that has it.
+        let mut sent = Vec::with_capacity(TRIES);
+        let is_in = |team: &TeamLog, sent: &[Hash48]| sent.iter().any(|entry| team.has(entry));
+        let mut last = Fault::TooManyTries;
         for _ in 0..TRIES {
             let team = self.team()?;
+            if is_in(&team, &sent) {
+                return Ok(());
+            }
             let now = self.now()?;
             let (person, stored) = (person(&team, now)?, BTreeSet::new());
             let change = make(&self.inside(&team, &person, &stored, now)?, &team)?;
             let mine = last_of(&change).ok_or(Fault::NotConfirmed)?;
+            sent.push(mine);
             match self.send(sends, &change) {
                 Ok(added) => return self.reads_back(&mine, &added),
-                Err(Fault::NoAnswer(why)) if may_be_there(&why) => {
-                    if self.team()?.has(&mine) {
-                        return Ok(());
-                    }
-                }
+                // Nobody knows whether this one is in, so nobody says that nothing was changed.
+                Err(Fault::NoAnswer(why @ NotDone::Unknown(_))) => last = Fault::NoAnswer(why),
+                Err(Fault::NoAnswer(why)) if may_be_there(&why) => {}
                 Err(why) => return Err(why),
             }
         }
-        Err(Fault::TooManyTries)
+        if is_in(&self.team()?, &sent) {
+            return Ok(());
+        }
+        Err(last)
     }
 
     fn send(&self, sends: Sends, change: &TeamChange) -> Result<EntryAdded, Fault> {
