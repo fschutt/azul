@@ -109,6 +109,32 @@ fn what_would_need_two_databases_is_not_sent() {
     assert_eq!(asked.taken().len(), 1, "nothing has moved here");
 }
 
+/// RED when the daily backup leaves out the releases because they lie at another address, or takes the old rows that are still at the
+/// one of `ctl`.
+#[test]
+fn the_backup_asks_every_address_which_tables_are_there() {
+    let (client, asked) = rel_moved();
+    let of = |table| client.moved().of_table(table);
+    assert_eq!(of("images"), Some(Db::Rel));
+    assert_eq!([of("nodes"), of("schema_meta")], [None, None]);
+
+    // both answer that they have none: an export of that is refused, and says what it does not have
+    let refused = ready(crate::backup::read_export(&client, "trial", 1)).unwrap_err();
+    assert!(
+        refused.to_string().contains("no table of ctl, rel, ops"),
+        "{refused}"
+    );
+    let to: Vec<(String, String)> = asked
+        .taken()
+        .into_iter()
+        .map(|(url, token, _)| (url, token))
+        .collect();
+    assert_eq!(
+        to,
+        [CTL, REL].map(|(url, token)| (url.to_string(), token.to_string()))
+    );
+}
+
 #[test]
 fn no_token_is_printed() {
     let (client, _) = rel_moved();

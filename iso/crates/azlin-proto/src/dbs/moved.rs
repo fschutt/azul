@@ -65,6 +65,14 @@ impl Moved {
         self.0.iter().map(|(db, place)| (*db, place))
     }
 
+    /// The database at whose address the table `name` is read and written; none: the address of the client. A table that every database
+    /// has (`schema_meta`, `leases`) is the one at the address of the client.
+    #[must_use]
+    pub fn of_table(&self, name: &str) -> Option<Db> {
+        let home = home(name);
+        self.0.contains_key(&home).then_some(home)
+    }
+
     /// The database whose address all of `sqls` go to; none: the address of the client. A statement without a table goes with the others.
     /// A table that every database has (`schema_meta`, `leases`) is the one at the address of the client.
     ///
@@ -80,18 +88,14 @@ impl Moved {
                 if table(&name).is_none() {
                     continue;
                 }
-                let home = match home_of(&name) {
-                    Home::One(home) => home,
-                    Home::Every => Db::Ctl,
-                };
-                let here = self.0.contains_key(&home).then_some(home);
+                let here = self.of_table(&name);
                 match found {
                     None => found = Some(here),
                     Some(before) if before == here => {}
                     Some(before) => {
                         return Err(HranaError::WrongDatabase {
                             table: name,
-                            home: home.name(),
+                            home: home(&name).name(),
                             handle: before.unwrap_or(Db::Ctl).name(),
                         })
                     }
@@ -115,6 +119,14 @@ impl Moved {
             }
         }
         Ok(runs.into_iter().map(|(_, count)| count).collect())
+    }
+}
+
+/// The database of the table `name`. One that every database has is read at `ctl`.
+fn home(name: &str) -> Db {
+    match home_of(name) {
+        Home::One(home) => home,
+        Home::Every => Db::Ctl,
     }
 }
 
