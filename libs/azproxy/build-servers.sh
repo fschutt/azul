@@ -9,7 +9,7 @@
 #   OUT_DIR/azproxy-root-x86_64-linux      azlin-root, which carries out the signed orders of the owner of a server as root
 #   OUT_DIR/azproxy-root-aarch64-linux
 #   OUT_DIR/azproxy-licences               the notice for these programs, the engine and the PHP package: what is inside, and each licence
-#   OUT_DIR/built.txt                      the commit, the version, the client level, the compilers, and the SHA-256 and size of each file
+#   OUT_DIR/built.txt                      the commit, the version, the client level, the version of azlin-root, the compilers, and the SHA-256 and size of each file
 # All six are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
 #
 # The commit is fetched by its full id from https://github.com/fschutt/azul. The compilers: rustc of rust-toolchain.toml with
@@ -124,11 +124,14 @@ ended=0
 said="$("$OUT/azproxy-root-$HOST-linux" 2>&1)" || ended=$?
 case "$ended $said" in "2 azlin-root "*) ;; *) die "azlin-root does not run (it ended with $ended)" ;; esac
 level="$(sed -n 's/^pub const CLIENT_LEVEL: u32 = \([0-9]*\);$/\1/p' libs/azproxy/src/server_program.rs)"
-[ -n "$version" ] && [ -n "$level" ] || die "the build says no version or no client level"
+# servers replace azlin-root by this version, which is not the one of azproxy
+root_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' libs/root-program/Cargo.toml)"
+[ -n "$version" ] && [ -n "$level" ] && [ -n "$root_version" ] || die "the build says no version, no client level or no version of azlin-root"
 {
   echo "commit $SHA"
   echo "version $version"
   echo "client-level $level"
+  echo "root-version $root_version"
   rustc --version
   echo "clang $CC_NAME"
   for file in "$OUT"/azproxy-*; do echo "file $(basename "$file") $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file")"; done
