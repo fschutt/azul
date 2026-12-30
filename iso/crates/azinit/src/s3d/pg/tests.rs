@@ -9,7 +9,9 @@ use crate::s3d::ec::{self, Layout};
 use crate::s3d::store::faults::{DiskFault, Faults};
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
-use crate::s3d::store::shard::{BurnInGate, DiskSpec, PutError, ShardConfig, ShardStore};
+use crate::s3d::store::shard::{
+    AskDelete, BurnInGate, DiskSpec, PutError, ShardConfig, ShardStore,
+};
 use azlin_proto::pghealth::DiskSpeed;
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::{pg_of, Placement, Placer, PG_COUNT};
@@ -51,6 +53,15 @@ pub(crate) fn map12() -> ClusterMap {
 /// Twelve disks of `volume_bytes` volumes, `threads` reader threads per disk (a node's default
 /// is 4).
 pub(crate) fn store12_readers(dir: &Path, volume_bytes: u64, threads: usize) -> Arc<ShardStore> {
+    store12_asking(dir, volume_bytes, threads, AskDelete::always())
+}
+
+fn store12_asking(
+    dir: &Path,
+    volume_bytes: u64,
+    threads: usize,
+    ask: AskDelete,
+) -> Arc<ShardStore> {
     let cfg = ShardConfig {
         volume_bytes,
         preallocate: false,
@@ -75,7 +86,8 @@ pub(crate) fn store12_readers(dir: &Path, volume_bytes: u64, threads: usize) -> 
         })
         .collect();
     let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
-    Arc::new(ShardStore::open(specs, key, Arc::new(Faults::default()), cfg).unwrap())
+    let faults = Arc::new(Faults::default());
+    Arc::new(ShardStore::open_asking(specs, key, faults, cfg, ask).unwrap())
 }
 
 pub(crate) struct Stage0 {
@@ -101,8 +113,13 @@ impl Stage0 {
     }
 
     fn with(bytes: u64, threads: usize) -> Stage0 {
+        Stage0::asking(bytes, threads, AskDelete::always())
+    }
+
+    /// A stage that asks `ask` before it removes something.
+    pub fn asking(bytes: u64, threads: usize, ask: AskDelete) -> Stage0 {
         let dir = tempfile::tempdir().unwrap();
-        let store = store12_readers(dir.path(), bytes, threads);
+        let store = store12_asking(dir.path(), bytes, threads, ask);
         Stage0 {
             _dir: dir,
             store,

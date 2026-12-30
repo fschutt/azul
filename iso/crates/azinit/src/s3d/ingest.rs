@@ -36,6 +36,7 @@ use std::time::Duration;
 use azlin_proto::ingest::{bucket_id, chunk_id, AckCheck, ACK_RECEIPTS};
 use azlin_proto::placement::liveness::OutSet;
 use azlin_proto::placement::map::{ClusterMap, DiskState, ServerId};
+use azlin_proto::placement::sign::Dispute;
 use azlin_proto::placement::{
     pg_of, DiskId, Placement, Placer, DATA_SHARDS, PARITY_SHARDS, SHARDS,
 };
@@ -89,6 +90,14 @@ pub trait Views: Send + Sync + 'static {
     /// A peer holds map epoch `epoch`, newer than the view's: fetch it now. False where nothing
     /// fetches (a fixed view): the write then does not wait for it.
     fn saw_newer(&self, epoch: u64) -> bool;
+    /// The two maps of one number that this server knows of and that wait for the owner's word. A
+    /// chunk is not written meanwhile: where its shards belong is not known.
+    fn dispute(&self) -> Option<Dispute>;
+}
+
+/// What a writer hears during a dispute. It is an error and never an answer that something was saved.
+pub fn writes_wait(dispute: &Dispute) -> String {
+    format!("nothing is written now, try again later: {dispute}")
 }
 
 impl Views for Arc<Placed> {
@@ -98,6 +107,10 @@ impl Views for Arc<Placed> {
 
     fn saw_newer(&self, _epoch: u64) -> bool {
         false
+    }
+
+    fn dispute(&self) -> Option<Dispute> {
+        None
     }
 }
 
@@ -341,6 +354,10 @@ where
                     NodeError::Body("the body is longer than its declared length".into())
                 })?;
             let id = chunk_id(&nonce, 0, index);
+            // asked for each chunk: a dispute can come up in the middle of a long upload
+            if let Some(dispute) = views.dispute() {
+                return Err(NodeError::Unavailable(writes_wait(&dispute)));
+            }
             let view = views.view().ok_or_else(|| {
                 NodeError::Unavailable("this server has no cluster map yet".into())
             })?;

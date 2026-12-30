@@ -26,6 +26,7 @@ use azlin_proto::units::{Millis, Secs};
 use bytes::Bytes;
 use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
+use super::ask::{stays, AskDelete};
 use super::index::{Applied, Change, Entry, Index};
 use super::recover::recover;
 use super::volume::{
@@ -33,6 +34,7 @@ use super::volume::{
     Volume, TAKE_OUT_MAX,
 };
 use super::PutError;
+use crate::s3d::map::{Dispute, MayDelete};
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::writer::{COMMIT_BYTES, COMMIT_WINDOW};
 
@@ -46,7 +48,8 @@ pub(super) enum Job {
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<Result<Entry, PutError>>,
     },
-    /// Append a tombstone for the live shard under `key`; the answer says whether there was one.
+    /// Append a tombstone for the live shard under `key`; the answer says whether there was one. An
+    /// error, and nothing is written, while two maps are in dispute ([`AskDelete`]).
     Delete {
         key: ShardKey,
         permit: OwnedSemaphorePermit,
@@ -55,6 +58,17 @@ pub(super) enum Job {
     /// The live shard under `key` (with this hash, or any) is bad, or (`moved`) a stray copy its
     /// home holds now: mark its needle void and drop its row, so it reads as absent (a bad one
     /// gets rebuilt). Nothing is appended.
+    ///
+    /// While two maps are in dispute ([`AskDelete`]), no bytes leave the disk by this:
+    /// - A stray copy (`moved`) stays, with an error. Its home may not be the home by the other map.
+    /// - A shard that failed a read (`at` has its place) loses its row only, as [`Job::Unlist`] does.
+    ///   It reads as absent, repair writes the good one at a new place if four others are good, and
+    ///   the bad bytes stay where they are.
+    /// - A shard that does not fit its chunk (`at` is none) is marked void as always. Four checked
+    ///   shards have given the chunk by then. The mark is one bit in its header and its bytes stay.
+    ///
+    /// The bytes that stay count as dead ones of their volume. The disk's next compaction after the
+    /// dispute frees them.
     Forget {
         key: ShardKey,
         blake3: Option<[u8; 32]>,
@@ -204,6 +218,8 @@ pub(super) struct WriterState {
     pub up: Instant,
     /// The event for a capped window has been raised.
     pub cap_told: bool,
+    /// Asked before each shard is removed.
+    pub ask: AskDelete,
 }
 
 /// Starts the writer thread. `queue` bounds the jobs waiting for it, next to the byte budget
@@ -416,11 +432,23 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                 reply,
             } => {
                 let r = forget(st, &live, &killed, &key, blake3, moved, at, &mut voided);
-                if let Ok(Some(change)) = &r {
-                    changes.push(change.clone());
-                    killed.insert(key);
+                match &r {
+                    Ok(TakenOut::No) | Err(_) => {}
+                    Ok(TakenOut::Voided(change)) => {
+                        changes.push(change.clone());
+                        killed.insert(key);
+                    }
+                    Ok(TakenOut::Unlisted(u)) => {
+                        changes.push(u.change());
+                        unlisted.push(u.clone());
+                        killed.insert(key);
+                    }
                 }
-                answers.push(Answer::Delete(reply, r.map(|c| c.is_some()), permit));
+                let gone = r.map(|out| match out {
+                    TakenOut::No => false,
+                    TakenOut::Voided(_) | TakenOut::Unlisted(_) => true,
+                });
+                answers.push(Answer::Delete(reply, gone, permit));
             }
             Job::Unlist {
                 key,
@@ -460,6 +488,13 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                         continue;
                     }
                 };
+                match st.ask.now() {
+                    MayDelete::Yes => {}
+                    MayDelete::No(dispute) => {
+                        answers.push(Answer::Delete(reply, Err(stays(&dispute)), permit));
+                        continue;
+                    }
+                }
                 let tomb = ShardHeader {
                     flags: FLAG_TOMBSTONE,
                     pos: key.pos,
@@ -624,6 +659,26 @@ struct Unlisted {
     volume: u32,
     offset: u64,
     len: u32,
+    why: WhyUnlisted,
+}
+
+/// Why a shard lost its row and kept its bytes.
+#[derive(Debug, Clone)]
+enum WhyUnlisted {
+    /// No look could read it.
+    Unread,
+    /// Its bytes are wrong, and nothing is deleted while two maps are in dispute.
+    Dispute(Dispute),
+}
+
+/// What [`forget`] did with a shard.
+enum TakenOut {
+    /// There was no such shard, or it is good after all.
+    No,
+    /// Its needle is marked void and its row goes.
+    Voided(Change),
+    /// Only its row goes.
+    Unlisted(Unlisted),
 }
 
 impl Unlisted {
@@ -641,17 +696,25 @@ impl Unlisted {
 
     fn report(&self, label: &str) {
         let key = &self.key;
+        let why = match &self.why {
+            WhyUnlisted::Unread => format!(
+                "could not be read in {} looks, {} s apart",
+                super::volume::UNREAD_LOOKS,
+                super::volume::UNREAD_GAP.as_secs()
+            ),
+            WhyUnlisted::Dispute(d) => {
+                format!("is bad, and nothing is deleted now ({d})")
+            }
+        };
         crate::event!(
             log::Level::Warn,
             "shard_disk",
-            "{label}: shard {} of chunk {} in group {} (v{:08x}@{}) could not be read in {} looks, {} s apart: its row is dropped so it is rebuilt from the others; the needle and its bytes stay as they are",
+            "{label}: shard {} of chunk {} in group {} (v{:08x}@{}) {why}: its row is dropped so it is rebuilt from the others; the needle and its bytes stay as they are",
             key.pos,
             azlin_proto::hex(&key.chunk),
             key.pg,
             self.volume,
-            self.offset,
-            super::volume::UNREAD_LOOKS,
-            super::volume::UNREAD_GAP.as_secs()
+            self.offset
         );
     }
 }
@@ -877,21 +940,27 @@ fn forget(
     moved: bool,
     needle: Option<(u32, u64)>,
     voided: &mut Vec<Voided>,
-) -> io::Result<Option<Change>> {
+) -> io::Result<TakenOut> {
     if live.contains_key(key) || killed.contains(key) {
-        return Ok(None);
+        return Ok(TakenOut::No);
     }
     let Some(e) = st.index.live(key)? else {
-        return Ok(None);
+        return Ok(TakenOut::No);
     };
     if blake3.is_some_and(|b| b != e.blake3) {
-        return Ok(None);
+        return Ok(TakenOut::No);
     }
     // the shard the caller found bad lay at `needle`; one live elsewhere is a later write of the
     // same bytes (a rebuild after the bad one was taken out), and is the good copy
     if needle.is_some_and(|place| place != (e.volume, e.offset)) {
-        return Ok(None);
+        return Ok(TakenOut::No);
     }
+    // asked once there is something to take out, so a sweep over shards that are not here ends clean
+    let dispute = match st.ask.now() {
+        MayDelete::Yes => None,
+        MayDelete::No(d) if moved => return Err(stays(&d)),
+        MayDelete::No(d) => Some(d),
+    };
     let path = volume_path(&st.dir, e.volume);
     // A caller that names the place says a read of the bytes there failed a check. One read is not
     // the disk's word: a flaky cable, controller or RAM fails reads and flips bits for a while,
@@ -912,7 +981,7 @@ fn forget(
                     "{}: v{:08x}@{}: a read of the shard failed its check, and the same needle read again from the device is whole: nothing is taken out",
                     st.label, e.volume, e.offset
                 );
-                return Ok(None);
+                return Ok(TakenOut::No);
             }
             Settled::Bad => {}
             Settled::Unread(why) => {
@@ -939,6 +1008,16 @@ fn forget(
     if !moved {
         take_out_allowed(st)?;
     }
+    if let (Some(d), Some(_)) = (dispute, needle) {
+        return Ok(TakenOut::Unlisted(Unlisted {
+            key: *key,
+            blake3: e.blake3,
+            volume: e.volume,
+            offset: e.offset,
+            len: e.len,
+            why: WhyUnlisted::Dispute(d),
+        }));
+    }
     if let Some(h) = header_at(&path, e.offset)? {
         if h.pg == key.pg && h.chunk == key.chunk && h.pos == key.pos && !h.is_void() {
             void_needle_unsynced(&st.faults, &st.label, &path, e.offset, &h)?;
@@ -951,7 +1030,7 @@ fn forget(
         offset: e.offset,
         moved,
     });
-    Ok(Some(Change::Forget {
+    Ok(TakenOut::Voided(Change::Forget {
         key: *key,
         blake3: e.blake3,
         volume: e.volume,
@@ -992,6 +1071,7 @@ fn unlist(
         volume: e.volume,
         offset: e.offset,
         len: e.len,
+        why: WhyUnlisted::Unread,
     }))
 }
 
@@ -1101,6 +1181,7 @@ mod tests {
             looked: CapWindow::new(),
             up: Instant::now(),
             cap_told: false,
+            ask: AskDelete::always(),
         }
     }
 

@@ -40,6 +40,7 @@ use azlin_proto::raft::RaftRequest;
 use azlin_proto::shard::{Held, ShardKey, MAX_PEEK};
 use azlin_proto::units::{Secs, UnixSecs};
 
+use super::map::MayDelete;
 use super::meta::db::{MetaDb, MetaError};
 use super::store::shard::ShardStore;
 use super::Node;
@@ -632,6 +633,17 @@ pub async fn gc_loop(node: Arc<Node>) {
         let Some(svc) = node.shards.get().cloned() else {
             continue;
         };
+        // While two maps are in dispute the queues stay as they are. The disks' writers would refuse
+        // each shard anyway, but the leader must not end the rows either: after `GC_HOLD_MAX` it does
+        // so whatever the servers say, and the shards would then stay on the disks for good.
+        match svc.store.may_delete() {
+            MayDelete::Yes => {}
+            MayDelete::No(dispute) => {
+                log::warn!(target: "azlin::gc", "the garbage collection waits: {dispute}");
+                cursor = QueueCursor::Start;
+                continue;
+            }
+        }
         let from = cursor;
         let (q, began) = match node
             .sm
@@ -870,7 +882,7 @@ mod tests {
         );
     }
     use crate::s3d::store::faults::Faults;
-    use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig};
+    use crate::s3d::store::shard::{AskDelete, BurnInGate, DiskSpec, ShardConfig, Switch};
     use azlin_proto::raft::{ChunkRef, ObjectMeta, Proof, QuotaCheck, RaftResponse, StoredBytes};
     use azlin_proto::shard::PutShard;
     use bytes::Bytes;
@@ -890,6 +902,10 @@ mod tests {
 
     /// A store of map disks `ids` under `root`.
     fn store_of(root: &std::path::Path, ids: &[u32]) -> ShardStore {
+        store_asking(root, ids, AskDelete::always())
+    }
+
+    fn store_asking(root: &std::path::Path, ids: &[u32], ask: AskDelete) -> ShardStore {
         let cfg = ShardConfig {
             volume_bytes: 256 * 1024,
             preallocate: true,
@@ -904,11 +920,12 @@ mod tests {
             index: crate::s3d::store::shard::index::IndexConfig { cache_kib: 1024 },
             burnin: BurnInGate::Off,
         };
-        ShardStore::open(
+        ShardStore::open_asking(
             ids.iter().map(|id| spec(root, *id)).collect(),
             ed25519_dalek::SigningKey::from_bytes(&[7; 32]),
             Arc::new(Faults::default()),
             cfg,
+            ask,
         )
         .unwrap()
     }
@@ -968,6 +985,27 @@ mod tests {
         assert!(matches!(held[3], Held::Live { .. }), "{held:?}");
         // a second pass finds nothing more to drop
         assert_eq!(drop_chunks(&s, &[dead]).await.0, 0);
+    }
+
+    /// Somebody deletes a file during a dispute. Its shards stay, and they go once it is settled. RED when they go at
+    /// once, and RED when the refused pass counts them as dropped: they would then stay on the disk for good.
+    #[tokio::test]
+    async fn the_shards_of_a_deleted_file_go_after_the_dispute_and_not_during_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let switch = Switch::default();
+        let s = store_asking(dir.path(), &[1], switch.ask());
+        let dead = [1u8; 16];
+        put(&s, dead, 0).await;
+        let there = || async { s.peek(1, vec![key(dead, 0)]).await.unwrap()[0] };
+        let mut done = Dropped::default();
+        switch.begin();
+        let work = done.pass(&s, &[dead]).await;
+        assert_eq!((work.dropped, work.errors.len()), (0, 1), "{work:?}");
+        assert!(matches!(there().await, Held::Live { .. }));
+        switch.settle();
+        let work = done.pass(&s, &[dead]).await;
+        assert_eq!((work.dropped, work.errors.len()), (1, 0), "{work:?}");
+        assert!(!matches!(there().await, Held::Live { .. }));
     }
 
     /// TESTREVIEW27 (gc.rs:182): a disk out of service during a pass is not skipped for good.

@@ -35,6 +35,7 @@ use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerState};
 use azlin_proto::placement::names::MapHash;
+use azlin_proto::placement::sign::{Dispute, Pause};
 use azlin_proto::raft::{
     ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, QuotaCheck, RaftRequest, RaftResponse,
     SESSION_SECS,
@@ -47,11 +48,11 @@ use openraft::BasicNode;
 use super::cluster::shards::{MapView, ShardService};
 use super::control::Control;
 use super::ingest::{self, Placed, StoreShards};
-use super::map::MapState;
+use super::map::{MapState, MayDelete};
 use super::pg::ClusterView;
 use super::raft::ProposeError;
 use super::store::shard::index::IndexConfig;
-use super::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
+use super::store::shard::{AskDelete, BurnInGate, DiskSpec, ShardConfig, ShardStore};
 use super::{Node, NodeError};
 use crate::util::now;
 
@@ -426,6 +427,23 @@ impl MapCache {
         *self.overlay.lock().unwrap_or_else(|p| p.into_inner()) = (view, merged);
     }
 
+    /// Whether something may be deleted now, or two maps of one number wait for the owner's word
+    /// ([`MapState::may_delete`]).
+    pub fn may_delete(&self) -> MayDelete {
+        self.state.may_delete()
+    }
+
+    /// The disputes that are settled, oldest first ([`MapState::pauses`]).
+    pub fn pauses(&self) -> Vec<Pause> {
+        self.state.pauses()
+    }
+
+    /// The two maps of one number that wait for the owner's word, if there are any
+    /// ([`MapState::dispute`]). Until then this server begins no upload.
+    pub fn dispute(&self) -> Option<Dispute> {
+        self.state.dispute()
+    }
+
     /// The group's table the overlay was last made of: what the PG engine's views take.
     pub fn cluster_view(&self) -> ClusterView {
         self.overlay
@@ -516,6 +534,10 @@ impl ingest::Views for Arc<MapCache> {
     fn saw_newer(&self, epoch: u64) -> bool {
         MapView::saw_newer(&**self, epoch);
         true
+    }
+
+    fn dispute(&self) -> Option<Dispute> {
+        MapCache::dispute(self)
     }
 }
 
@@ -1308,17 +1330,21 @@ pub async fn read_part(
 }
 
 /// At the leader, before a placed commit is logged: its receipts must save every chunk under the
-/// newest map this server has. The receipts are then dropped from the entry, the positions
-/// without one recorded, and the proof marked checked. Whatever a forwarding server set is
-/// ignored: the check always runs here.
-pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeError> {
+/// newest map this server has. While two maps are in dispute nothing is confirmed. The receipts are
+/// then dropped from the entry, the positions without one recorded, and the proof marked checked.
+/// Whatever a forwarding server set is ignored: the check always runs here. A change that brings no
+/// shards (a delete, a rename) has no proof and goes on during a dispute.
+pub fn check_proof(maps: &MapCache, req: &mut RaftRequest) -> Result<(), ProposeError> {
     let Some((bucket, chunks, proof)) = req.proof_mut() else {
         return Ok(());
     };
     proof.checked = false;
     proof.missing.clear();
     proof.shards.clear();
-    let Some(view) = node.maps.view() else {
+    if let Some(dispute) = maps.dispute() {
+        return Err(ProposeError::NotProposed(ingest::writes_wait(&dispute)));
+    }
+    let Some(view) = maps.view() else {
         return Err(ProposeError::NotProposed(
             "the leader has no cluster map yet".into(),
         ));
@@ -1335,7 +1361,7 @@ pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeErro
             Ok(())
         }
         Err(AckRefusal::NewerEpoch { receipt, .. }) => {
-            node.maps.saw_newer(receipt);
+            maps.saw_newer(receipt);
             Err(ProposeError::NotProposed(format!(
                 "receipts of map epoch {receipt}: fetching it"
             )))
@@ -1481,6 +1507,10 @@ pub fn try_open(node: &Node) -> Result<bool, NotOpened> {
         node.cfg.seed.identity(),
         node.store.faults.clone(),
         cfg,
+        AskDelete::of({
+            let maps = node.maps.clone();
+            move || maps.may_delete()
+        }),
     )
     .map_err(|e| NotOpened::Failed(e.to_string()))?;
     let svc = Arc::new(ShardService {

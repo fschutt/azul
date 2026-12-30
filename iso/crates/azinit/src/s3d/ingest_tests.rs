@@ -1179,3 +1179,71 @@ async fn a_chunk_read_leaves_the_shard_on_a_draining_disk_for_last() {
     }
     assert_eq!(reads(slow), before, "the draining disk was not read");
 }
+
+/// A map view with a dispute that begins after `chunks` chunks.
+#[derive(Clone)]
+struct DisputeAfter {
+    view: Arc<Placed>,
+    asked: Arc<std::sync::atomic::AtomicU32>,
+    chunks: u32,
+}
+
+impl Views for DisputeAfter {
+    fn view(&self) -> Option<Arc<Placed>> {
+        Some(self.view.clone())
+    }
+
+    fn saw_newer(&self, _epoch: u64) -> bool {
+        false
+    }
+
+    fn dispute(&self) -> Option<Dispute> {
+        let asked = self
+            .asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (asked >= self.chunks).then(crate::s3d::store::shard::a_dispute)
+    }
+}
+
+/// RED when an upload goes on during a dispute, also one that began before it, or when the client hears anything but "try
+/// again". What was saved before reads all the while.
+#[tokio::test]
+async fn an_upload_stops_during_a_dispute_and_reads_go_on() {
+    let s = stage0();
+    let before = body(1 << 20);
+    let saved = write(&s, &before, 1).await.unwrap();
+    for chunks in [0, 1u8] {
+        let nonce = [100 + chunks; 32];
+        let views = DisputeAfter {
+            view: s.view.clone(),
+            asked: Arc::default(),
+            chunks: u32::from(chunks),
+        };
+        let b = body(9 << 20);
+        let said = write_body(
+            s.shards.clone(),
+            views,
+            BUCKET,
+            nonce,
+            3,
+            stream(&b),
+            azlin_proto::units::ByteSize::tib(1),
+        )
+        .await;
+        match said {
+            Err(NodeError::Unavailable(why)) => assert!(why.contains("try again later"), "{why}"),
+            other => panic!("{chunks}: {:?}", other.map(|w| w.chunks.len())),
+        }
+        // the chunk that the dispute came before has no shard on any disk
+        let chunk = chunk_id(&nonce, 0, u32::from(chunks));
+        let pg = pg_of(&chunk);
+        for disk in 1..=12 {
+            let keys = (0..6).map(|pos| ShardKey { pg, chunk, pos }).collect();
+            let held = s.shards.store.peek(disk, keys).await.unwrap();
+            let live =
+                |h: &azlin_proto::shard::Held| matches!(h, azlin_proto::shard::Held::Live { .. });
+            assert!(!held.iter().any(live), "disk {disk}: {held:?}");
+        }
+        assert_eq!(read_all(&s, &saved).await.unwrap(), before);
+    }
+}

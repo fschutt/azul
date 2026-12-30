@@ -22,6 +22,7 @@ use super::members::{Members, ReadFail};
 use super::plan::View;
 use crate::s3d::cluster::wrote::Others;
 use crate::s3d::cluster::Wrote;
+use crate::s3d::map::MayDelete;
 
 /// Strays settled at once (a disk has four reader threads).
 const PUSH_PARALLEL: usize = 4;
@@ -437,6 +438,18 @@ async fn push_window(
     while let Some((freed, p)) = runs.next().await {
         out.add(p);
         safe.extend(freed);
+    }
+    // while two maps are in dispute, a copy went home by the map this server holds, and by the other one
+    // the home may be here: both copies stay, and the group does not count as settled
+    match members.store.may_delete() {
+        MayDelete::Yes => {}
+        MayDelete::No(dispute) => {
+            if !safe.is_empty() {
+                out.left = out.left.saturating_add(safe.len() as u64);
+                out.error(format!("disk {disk}: the old copies stay: {dispute}"));
+            }
+            return;
+        }
     }
     // the copies are dropped, not deleted: a tombstone here would say the chunk itself was
     // deleted, and when this disk is the position's home again (its disk fails once more) the

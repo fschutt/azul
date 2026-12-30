@@ -16,7 +16,7 @@ use super::*;
 use crate::s3d::store::faults::{DiskFault, Faults};
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
-use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig};
+use crate::s3d::store::shard::{AskDelete, BurnInGate, DiskSpec, ShardConfig};
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::Placer;
 use azlin_proto::receipt::Receipt;
@@ -185,6 +185,7 @@ async fn r11_a_full_disk_gets_its_space_back_from_volumes_without_live_shards() 
         }),
         faults: Arc::new(Faults::default()),
         label: "d".into(),
+        ask: AskDelete::always(),
     };
     let mut f = JobFile {
         v: 1,
