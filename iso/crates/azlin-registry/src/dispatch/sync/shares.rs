@@ -36,18 +36,13 @@ use crate::store::RegistryRead;
 use crate::sync_rows::{AccountLogs, Person, PersonRow, RecordRow, SyncFact, SyncRow, SyncRowKey};
 
 /// The bytes that all logs of an account can have here. What lies only in packs does not count.
-pub const LOGS_OF_ALL: ByteCount = ByteCount::gib(2);
+pub const LOGS_OF_ALL: ByteCount = LOG_CAP;
 
 /// How many heads a person can write at once.
 pub const HEADS_AT_ONCE: u32 = 10_000;
 
 /// After them he can write one more each time that so much time has passed.
 pub const HEAD_EVERY: Span = Span::secs(30);
-
-const _: () = assert!(
-    LOGS_OF_ALL.get() == 2 * LOG_CAP.get(),
-    "somebody who is alone cannot use the whole room of one person"
-);
 
 /// Whose record it is. A log has none of the group itself.
 pub(super) fn author_of(space_of: AccountId, author: &RecordAuthor) -> Result<Person, NoSync> {

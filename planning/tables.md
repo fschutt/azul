@@ -317,10 +317,17 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | open upload sessions per device | 64 | `retry_after` |
 | request header | 16 KiB | `bad_request` |
 | `log_append` record | 64 KiB | `bad_request` |
-| uncompacted append-log bytes per account (they count against its quota) | 1 GiB | `quota_exceeded`; the account's devices get a notice to compact (5.13) |
+| uncompacted append-log bytes per account (they count against its quota) | 2 GiB | `quota_exceeded`; the account's devices get a notice to compact (5.13) |
 | `watch` streams per node | 50,000 | `overloaded`; the device goes to its backup home node (5.13) |
 | spaces in one `watch` subscription | 20,000 | `bad_request` |
 | queued events per watcher | one per (space, kind) | coalesced; security kinds are never dropped (5.13) |
+
+What the metadata group counts for each person of an account:
+
+| What | Default **est.** | At the limit |
+|---|---|---|
+| bytes in the logs | no more than is free afterwards, so 1 GiB for a person who is alone | `quota_exceeded`, and the answer says that it is his share |
+| new heads | 10,000 at once, then one every 30 seconds | `retry_after` |
 
 ### 2.5 table: the fields of every header and body
 
