@@ -493,6 +493,7 @@ pub fn ensure_call_runs(call: u64, info_type: &str) {
     }
     #[cfg(not(feature = "std"))]
     {
+        // drop: without std nothing counts the calls
         let _ = (call, info_type);
     }
 }

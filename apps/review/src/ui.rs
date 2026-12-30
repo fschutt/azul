@@ -824,7 +824,7 @@ fn menu_bar(data: &RefAny) -> Menu {
     ));
     items.push(MenuItem::String(view));
 
-    Menu::create(MenuItemVec::copy_from_ptr(&items[0], items.len()))
+    Menu::create(MenuItemVec::copy_from_ptr(&items))
 }
 
 const fn file_icon(name: &str) -> &'static str {
