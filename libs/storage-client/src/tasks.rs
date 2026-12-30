@@ -63,7 +63,7 @@ impl Tasks {
                 while set.try_join_next().is_some() {}
                 set.spawn_blocking_on(
                     move || {
-                        // The caller may have gone meanwhile. The work is done all the same.
+                        // drop: the caller may have gone meanwhile, and the work is done all the same
                         let _ = give.send(work());
                     },
                     &self.runtime,
