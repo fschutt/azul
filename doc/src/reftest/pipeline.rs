@@ -40,7 +40,7 @@ pub enum ChromeBackend {
 }
 
 impl ChromeBackend {
-    pub fn new(chrome_path: &str, temp_dir: &Path) -> Self {
+    pub fn new(chrome_path: &str) -> Self {
         // CDP. It honours the hermetic fontconfig — verified by pinning
         // `antialias=false` and counting colours in the rendered text band:
         // 9 distinct colours, i.e. fully aliased, exactly as asked.
@@ -52,12 +52,12 @@ impl ChromeBackend {
         // config" and is not what was happening. Both backends ignored it; only
         // the hand-run had a loadable path. Switching the reference images to
         // the process backend on that misreading cost 47/52 -> 28/52.
-        Self::new_cdp(chrome_path, temp_dir)
+        Self::new_cdp(chrome_path)
     }
 
     /// CDP-backed construction.
-    pub fn new_cdp(chrome_path: &str, temp_dir: &Path) -> Self {
-        match ChromeCdp::launch(chrome_path, temp_dir) {
+    pub fn new_cdp(chrome_path: &str) -> Self {
+        match ChromeCdp::launch(chrome_path) {
             Ok(cdp) => {
                 println!("  Chrome CDP connected");
                 ChromeBackend::Cdp(Box::new(cdp))
@@ -306,7 +306,7 @@ impl ReftestPipeline {
         );
 
         Ok(Self {
-            chrome: ChromeBackend::new(chrome_path, &settings.temp_dir),
+            chrome: ChromeBackend::new(chrome_path),
             font_context,
             text_aa,
             temp_dir: settings.temp_dir.clone(),

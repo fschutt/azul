@@ -20,7 +20,7 @@ use std::{
 use rayon::prelude::*;
 
 use super::{
-    chrome, find_test_files, generate_chrome_screenshot, get_chrome_path, pixels_similar, DebugData,
+    find_test_files, generate_chrome_screenshot, get_chrome_path, pixels_similar, DebugData,
 };
 use crate::spec::executor::{
     self, AgentResult, WorktreeSlot, CODEBASE_CONTEXT, SHUTDOWN_REQUESTED,
@@ -103,12 +103,18 @@ fn reports_dir(project_root: &Path) -> PathBuf {
 
 pub(crate) mod cdp {
     use std::{
+        io::ErrorKind,
+        net::TcpStream,
         path::Path,
-        sync::atomic::{AtomicU64, Ordering},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            mpsc,
+        },
         time::{Duration, Instant},
     };
 
-    use super::super::chrome::Open;
+    use azlin_run_program::{Cap, Env, Output, Program, Run, Running, Time, DESKTOP, SYSTEM};
+    use tungstenite::{connect, stream::MaybeTlsStream, Message, WebSocket};
 
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -151,44 +157,147 @@ pub(crate) mod cdp {
         }
     }
 
-    /// A Chrome that stays open. Its orders are those of the DevTools protocol (CDP).
+    /// What Chrome gets of our environment: the folders, the screen and the settings of the fonts. A token of a CI job stays here.
+    pub(crate) fn variables() -> Env {
+        Env::ours(&[
+            SYSTEM,
+            DESKTOP,
+            &["FONTCONFIG_FILE", "FONTCONFIG_PATH", "LD_LIBRARY_PATH"],
+        ])
+    }
+
+    /// Waits for the line `DevTools listening on ws://127.0.0.1:PORT/devtools/browser/UUID`, which comes in pieces.
+    pub(crate) fn debug_port(
+        messages: &mpsc::Receiver<Vec<u8>>,
+        limit: Duration,
+        mut runs: impl FnMut() -> bool,
+    ) -> Result<u16, String> {
+        const MARK: &str = "ws://127.0.0.1:";
+        let began = Instant::now();
+        let mut said = Vec::new();
+        while began.elapsed() < limit {
+            // asked before the wait: what Chrome printed before its end is still read
+            let running = runs();
+            match messages.recv_timeout(Duration::from_millis(100)) {
+                Ok(piece) => said.extend(piece),
+                Err(mpsc::RecvTimeoutError::Timeout) if running => continue,
+                Err(_) => {
+                    return Err(format!(
+                        "Chrome ended before it named its port: {}",
+                        String::from_utf8_lossy(&said).trim()
+                    ))
+                }
+            }
+            let text = String::from_utf8_lossy(&said);
+            let port = text
+                .split_once(MARK)
+                .and_then(|(_, after)| after.split_once('/'));
+            if let Some((port, _)) = port {
+                return port
+                    .parse()
+                    .map_err(|_| format!("Chrome named the port {port:?}"));
+            }
+        }
+        Err(format!("Chrome did not name its port within {limit:?}"))
+    }
+
+    /// A persistent Chrome instance communicating via CDP over WebSocket.
     pub struct ChromeCdp {
-        chrome: Open,
-        /// The page that we speak to. `None` until it is found: an order without it is for the browser.
-        page: Option<String>,
+        ws: WebSocket<MaybeTlsStream<TcpStream>>,
+        chrome: Running,
         page_enabled: bool,
     }
 
     impl ChromeCdp {
-        /// Starts Chrome without a window and takes the page that it opens. Its profile lies in `temp_dir`.
-        pub fn launch(chrome_path: &str, temp_dir: &Path) -> Result<Self, String> {
-            let mut cdp = ChromeCdp {
-                chrome: Open::start(chrome_path, temp_dir)?,
-                page: None,
+        /// Launch Chrome headless with remote debugging and connect via WebSocket.
+        pub fn launch(chrome_path: &str) -> Result<Self, String> {
+            let (tell, messages) = mpsc::channel();
+            let mut chrome = Run::new(
+                Program::named(chrome_path),
+                [
+                    "--headless",
+                    // Pages taller than the viewport otherwise grow a scrollbar
+                    // in CDP screenshots — a 15px x full-height strip azul never
+                    // paints (16,200 diff px on grid-alignment-001 alone).
+                    "--hide-scrollbars",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-dbus",
+                    "--disable-features=dbus",
+                    "--remote-debugging-port=0",
+                    "--disable-extensions",
+                    "--disable-background-networking",
+                    "--disable-sync",
+                    "--no-first-run",
+                    "about:blank",
+                ],
+                variables(),
+                Time::NoLimit {
+                    because: "one Chrome draws the pages of all tests, and it ends with this value",
+                },
+            )
+            .out(Output::Dropped)
+            .err(Output::Kept(Cap::first(64 * 1024)))
+            .heard(move |_, piece| {
+                let _ = tell.send(piece.to_vec()); // drop: after the port nobody waits for more
+            })
+            .start()
+            .map_err(|e| e.to_string())?;
+            let port = debug_port(&messages, Duration::from_secs(15), || chrome.runs())?;
+            // From here on its messages are read and dropped, so that Chrome does not stop at a full pipe.
+            drop(messages);
+
+            // Get the page WebSocket URL from the JSON API
+            // We need to connect to a page target, not the browser target
+            let json_url = format!("http://127.0.0.1:{}/json/list", port);
+            let agent = ureq::Agent::new_with_defaults();
+            let resp = agent
+                .get(&json_url)
+                .call()
+                .map_err(|e| format!("GET {}: {}", json_url, e))?;
+            let targets: Vec<serde_json::Value> = resp
+                .into_body()
+                .read_json()
+                .map_err(|e| format!("Parse JSON from {}: {}", json_url, e))?;
+
+            // Find the first page target
+            let page_ws_url = targets
+                .iter()
+                .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
+                .and_then(|t| t.get("webSocketDebuggerUrl").and_then(|v| v.as_str()))
+                .ok_or("No page target found in Chrome debug JSON")?
+                .to_string();
+
+            // Connect WebSocket to the page target
+            let (ws, _response) = connect(&page_ws_url)
+                .map_err(|e| format!("WebSocket connect to {}: {}", page_ws_url, e))?;
+            // `next_message` comes back after a second of silence
+            if let MaybeTlsStream::Plain(stream) = ws.get_ref() {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .map_err(|e| format!("WebSocket: {}", e))?;
+            }
+
+            Ok(ChromeCdp {
+                ws,
+                chrome,
                 page_enabled: false,
-            };
-            let page = cdp.first_page()?;
-            let session = cdp.send_command(
-                "Target.attachToTarget",
-                &serde_json::json!({ "targetId": page, "flatten": true }),
-            )?;
-            let session = session.get("sessionId").and_then(|v| v.as_str());
-            cdp.page = Some(session.ok_or("Chrome gave no session for its page")?.to_string());
-            Ok(cdp)
+            })
         }
 
-        /// The page that Chrome opens at its start, which can come a moment after the first answer.
-        fn first_page(&mut self) -> Result<String, String> {
-            let limit = Duration::from_secs(15);
-            let began = Instant::now();
-            while began.elapsed() < limit {
-                let targets = self.send_command("Target.getTargets", &serde_json::json!({}))?;
-                if let Some(page) = page_of(&targets) {
-                    return Ok(page);
+        /// The next message of Chrome, or `None` when it said nothing for a second. A page whose script never ends keeps Chrome silent;
+        /// whoever waits for an answer looks at the clock then.
+        fn next_message(&mut self) -> Result<Option<Message>, String> {
+            match self.ws.read() {
+                Ok(msg) => Ok(Some(msg)),
+                Err(tungstenite::Error::Io(e))
+                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    Ok(None)
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                Err(e) => Err(format!("WS read: {}", e)),
             }
-            Err(format!("Chrome opened no page within {limit:?}"))
         }
 
         /// Send a CDP command and return the result JSON.
@@ -198,17 +307,15 @@ pub(crate) mod cdp {
             params: &serde_json::Value,
         ) -> Result<serde_json::Value, String> {
             let id = next_id();
-            let mut order = serde_json::json!({
+            let msg = serde_json::json!({
                 "id": id,
                 "method": method,
                 "params": params,
             });
-            if let Some(page) = &self.page {
-                order["sessionId"] = page.as_str().into();
-            }
-            self.chrome
-                .order(&order)
-                .map_err(|e| format!("'{method}': {e}"))?;
+
+            self.ws
+                .send(Message::Text(msg.to_string().into()))
+                .map_err(|e| format!("WS send '{}': {}", method, e))?;
 
             // Read messages until we get our response
             let start = Instant::now();
@@ -219,18 +326,22 @@ pub(crate) mod cdp {
                     return Err(format!("Timeout waiting for CDP response to '{}'", method));
                 }
 
-                let Some(json) = self.chrome.next()? else {
+                let Some(msg) = self.next_message()? else {
                     continue;
                 };
 
-                if json.get("id").and_then(|v| v.as_u64()) == Some(id) {
-                    if let Some(err) = json.get("error") {
-                        return Err(format!("CDP error for '{}': {}", method, err));
+                if let Message::Text(text) = msg {
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if json.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                            if let Some(err) = json.get("error") {
+                                return Err(format!("CDP error for '{}': {}", method, err));
+                            }
+                            return Ok(json
+                                .get("result")
+                                .cloned()
+                                .unwrap_or(serde_json::Value::Null));
+                        }
                     }
-                    return Ok(json
-                        .get("result")
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null));
                 }
             }
         }
@@ -248,12 +359,18 @@ pub(crate) mod cdp {
                     return Ok(()); // Proceed anyway
                 }
 
-                let Some(json) = self.chrome.next()? else {
+                let Some(msg) = self.next_message()? else {
                     continue;
                 };
 
-                if json.get("method").and_then(|v| v.as_str()) == Some("Page.loadEventFired") {
-                    return Ok(());
+                if let Message::Text(text) = msg {
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if json.get("method").and_then(|v| v.as_str())
+                            == Some("Page.loadEventFired")
+                        {
+                            return Ok(());
+                        }
+                    }
                 }
             }
         }
@@ -481,8 +598,6 @@ pub(crate) mod cdp {
 
     impl Drop for ChromeCdp {
         fn drop(&mut self) {
-            // the order to close is for the browser
-            self.page = None;
             // drop: a Chrome that does not answer is ended a moment later
             let _ = self.send_command("Browser.close", &serde_json::json!({}));
             // It writes its profile down; after five seconds it is ended by the drop of `chrome`.
@@ -491,15 +606,6 @@ pub(crate) mod cdp {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-    }
-
-    /// The first page in the answer of `Target.getTargets`. A service worker or an extension is a target too.
-    pub(crate) fn page_of(targets: &serde_json::Value) -> Option<String> {
-        let all = targets.get("targetInfos")?.as_array()?;
-        let page = all
-            .iter()
-            .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))?;
-        Some(page.get("targetId")?.as_str()?.to_string())
     }
 }
 
@@ -1021,7 +1127,7 @@ pub fn discover_failing_tests(config: &AutodebugConfig) -> Result<Vec<FailingTes
 
         if !pending_jobs.is_empty() {
             // Launch a single persistent Chrome instance via CDP
-            match cdp::ChromeCdp::launch(&chrome_path, &config.settings.temp_dir) {
+            match cdp::ChromeCdp::launch(&chrome_path) {
                 Ok(mut chrome) => {
                     for (i, job) in pending_jobs.iter().enumerate() {
                         // For desktop, also extract layout JSON
@@ -1071,7 +1177,6 @@ pub fn discover_failing_tests(config: &AutodebugConfig) -> Result<Vec<FailingTes
                             &job.chrome_file,
                             job.size.width,
                             job.size.height,
-                            &config.settings.temp_dir,
                         ) {
                             eprintln!(
                                 "  Warning: Chrome failed for {} at {}: {}",
@@ -1468,6 +1573,14 @@ fn generate_chrome_layout_with_timeout(
     height: u32,
     temp_dir: &Path,
 ) -> Result<(), String> {
+    use azlin_run_program::{Cap, Output, Program, Rest, Run, Time};
+    /// The most that is read of a page that Chrome prints; the pages of the tests have a few kilobytes.
+    const DOM_BYTES: usize = 64 << 20;
+
+    let canonical_path = test_file
+        .canonicalize()
+        .map_err(|e| format!("canonicalize failed: {}", e))?;
+
     // Build temp HTML with inline layout extraction script
     let original_content =
         fs::read_to_string(test_file).map_err(|e| format!("read test file: {}", e))?;
@@ -1505,20 +1618,42 @@ fn generate_chrome_layout_with_timeout(
         original_content.clone()
     };
 
-    let folder = chrome::own_folder(temp_dir)?;
-    let page = folder.path().join("page.html");
-    fs::write(&page, &extraction_html).map_err(|e| format!("write temp html: {}", e))?;
+    let temp_html = temp_dir.join(format!("chrome_layout_{}.html", std::process::id()));
+    fs::write(&temp_html, &extraction_html).map_err(|e| format!("write temp html: {}", e))?;
 
-    let dom_output = chrome::once(
-        chrome_path,
-        &[
-            "--dump-dom",
-            &format!("--window-size={},{}", width, height),
-            &format!("file://{}", page.display()),
+    let ran = Run::new(
+        Program::named(chrome_path),
+        [
+            "--headless".to_string(),
+            "--no-sandbox".to_string(),
+            "--disable-dev-shm-usage".to_string(),
+            "--disable-dbus".to_string(),
+            "--disable-features=dbus".to_string(),
+            "--disable-gpu".to_string(),
+            "--dump-dom".to_string(),
+            format!("--window-size={},{}", width, height),
+            format!("file://{}", temp_html.display()),
         ],
-        Duration::from_secs(10),
-        temp_dir,
-    )?;
+        cdp::variables(),
+        Time::AtMost(Duration::from_secs(10)),
+    )
+    .out(Output::Kept(Cap::first(DOM_BYTES)))
+    .err(Output::Dropped)
+    .run();
+    let _ = fs::remove_file(&temp_html); // drop: a page that stays in the temporary folder harms nobody
+    let ran = ran.map_err(|e| e.to_string())?;
+    if !ran.went_well() {
+        return Err(format!("Chrome {}", ran.end));
+    }
+
+    // Parse stdout for layout data
+    let dom_output = match ran.out.rest {
+        Rest::Complete | Rest::StillOpen { dropped: 0 } => ran.out.text(),
+        Rest::Dropped(_) | Rest::StillOpen { .. } => {
+            return Err(format!("the page is larger than {} bytes", DOM_BYTES))
+        }
+        Rest::Broken(why) => return Err(format!("read output: {}", why)),
+    };
 
     if let Some(start) = dom_output.find("<pre id=\"azul-layout-data\"") {
         if let Some(content_start) = dom_output[start..].find('>') {

@@ -65,6 +65,7 @@ webpki-roots = "1.0"
 libc = "0.2"
 nanospinner = "0.3"
 rust-fontconfig = { version = "5.4", default-features = false, features = ["std", "parsing", "async-registry"] }
+tungstenite = "0.30"
 # Reads the words of the site (doc/l10n/*.ftl).
 fluent-syntax = { version = "0.12", default-features = false }
 # The hash that shows when a translation is older than its page, and the pairing code of `telegram-setup`.

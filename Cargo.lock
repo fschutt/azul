@@ -3270,6 +3270,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tiktoken-rs",
  "toml 1.2.3+spec-1.1.0",
+ "tungstenite 0.30.0",
  "ureq",
  "walkdir",
  "webpki-roots 1.0.12",
