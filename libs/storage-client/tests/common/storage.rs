@@ -148,6 +148,8 @@ pub struct State {
     pub moves: usize,
     /// The questions as they came: which node, which verb.
     pub asked: Vec<(usize, Verb)>,
+    /// The questions for a list of spaces, as they came.
+    pub lists: Vec<SpaceList>,
     /// The connections on which somebody has shown a credential, by what only the two ends of each know.
     known: BTreeSet<[u8; proof::EXPORTER_BYTES]>,
     /// The bytes of all questions, `hello` included.
@@ -321,6 +323,7 @@ impl Storage {
                 commits: Vec::new(),
                 moves: 0,
                 asked: Vec::new(),
+                lists: Vec::new(),
                 known: BTreeSet::new(),
                 heard: 0,
                 early: Vec::new(),
@@ -587,6 +590,9 @@ async fn answer(
         let mut state = node.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.asked.push((node.index, prefix.verb));
         state.heard += REQUEST_PREFIX_BYTES + header.len() + body.len();
+        if let Question::SpaceList(list) = &question {
+            state.lists.push(list.clone());
+        }
         if prefix.verb == Verb::HeadSet {
             for (set, body) in std::mem::take(&mut state.stuck) {
                 head_set(&mut state, &set, &body);
