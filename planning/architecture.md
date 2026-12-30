@@ -962,6 +962,7 @@ get a `conflict` that comes from the client's own write.
 `retry_after` says why the client waits. Two of its reasons are easy to take for each other. "Too few servers" means that
 the group cannot work now, for example because it has no leader: nothing of the question was done. "The node" means that
 the node could not read or write what it needed: a write may have landed, and the client looks before it repeats one.
+Both speak of this question only: when an earlier attempt got no answer, that one may have landed all the same.
 
 **Limits** (1.4 rule 4): `hello` returns them; the values come from the signed `node_config` and are read at start.
 Every default is an estimate (est.). There are eleven limits, each with its own behaviour at the limit:
