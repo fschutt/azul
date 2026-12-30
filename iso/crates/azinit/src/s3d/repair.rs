@@ -2181,7 +2181,7 @@ mod tests {
         let dev = retention_cutoffs(
             t,
             &[("b".into(), purge_window(30))],
-            Some(60),
+            Some(azlin_proto::units::Secs::new(60)),
             &Trash::always(),
             false,
         )
