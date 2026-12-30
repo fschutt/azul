@@ -3488,6 +3488,7 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     }
     let answers = send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)?;
     env.heard.note(&answers);
+    #[cfg_attr(not(feature = "install"), allow(unused_mut))]
     let mut whole = answers.end();
     site_gone(env, &home, parsed, host, err);
     // The site is new again when it comes back: the folder is not remembered for it.

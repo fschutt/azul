@@ -8,7 +8,6 @@ use crate::{
     commands,
     control::{trust, Trusted},
     fixtures::link,
-    mesh::Resolve,
     records::{fingerprint, generate_control_key, public_text},
 };
 
@@ -399,7 +398,7 @@ fn a_list_that_no_server_takes_any_more_is_signed_anew() {
 
     use azlin_sdt::network::Network;
 
-    use crate::scripted::Servers;
+    use crate::{mesh::Resolve, scripted::Servers};
     let (servers, home) = Servers::new(&["one", "two"], NOW);
     home.save_network(&Network { name: "main".to_string(), epoch: 1, members: vec!["one".to_string(), "two".to_string()] }).unwrap();
     let at = |now: u64, resolve: Resolve| match renew(&servers, &home, "main", "two", resolve, now, &mut OsRng, &mut Vec::new(), &mut Vec::new()) {
