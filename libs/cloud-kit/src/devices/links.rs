@@ -120,7 +120,7 @@ impl fmt::Display for LinkFault {
             LinkFault::Frozen(PausedBy::Reports) => {
                 f.write_str("this link was reported and is paused")
             }
-            LinkFault::Frozen(PausedBy::Operator | PausedBy::Owner) => {
+            LinkFault::Frozen(PausedBy::Operator | PausedBy::Owner | PausedBy::Lock) => {
                 f.write_str("this link is paused")
             }
             LinkFault::Over => f.write_str("this link has ended"),
