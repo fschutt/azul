@@ -23,8 +23,8 @@ use azlin_space_log::{
 };
 use azlin_spaces::{
     access, admit, settle, Due, DueReason, GrantRole, GrantTo, Grantee, HistoryMode, Obligation,
-    Payer, PersonSays, Principal, RekeyReason, SpaceKind, SpaceOp, SpaceRefusal, SpaceRole,
-    SpaceState, TakenOut, Writers,
+    Payer, PersonSays, Principal, RekeyReason, RoleThen, SpaceKind, SpaceOp, SpaceRefusal,
+    SpaceRole, SpaceState, TakenOut, Writers,
 };
 use azlin_teamlog::{
     entry_bytes, read_entry, DecodedEntry, DeviceState, EntryCodec, GroupKind, GroupRole,
@@ -1682,6 +1682,108 @@ fn a_role_that_waits_takes_nothing_from_the_one_before_it() {
     };
     assert!(is_yes(&answer(1)) && is_yes(&answer(2)));
     assert_eq!(answer(3), Read::Known(Writer::MayNot));
+}
+
+// ---------------------------------------------------------------------------------------------
+// What an author was
+// ---------------------------------------------------------------------------------------------
+
+fn standing(w: &World, team: &Team, who: &Author, at: Position, now: UnixTime) -> Read<RoleThen> {
+    let teams = [&team.state];
+    Writers::new(&w.state, &teams, &team.restores, now).standing(who, &at)
+}
+
+fn was(role: Option<SpaceRole>, rank: Role) -> Read<RoleThen> {
+    Read::Known(RoleThen { role, rank })
+}
+
+/// Bob (5) is a viewer, and "sales" (2) manages the space. Then he leaves the group, and later the team.
+#[test]
+fn an_author_is_what_he_was_at_the_places_that_he_names() {
+    let (w, mut team) = an_office(&[(m(5), SpaceRole::Viewer), (g(2), SpaceRole::Manager)]);
+    let in_sales = team.place();
+    team.puts(5, 2, false, 2_000);
+    let out_of_sales = team.place();
+    let leaves = Op::MemberRemove { member: member(5) };
+    team.adds(1, &[], leaves, 3_000);
+    let gone = team.place();
+    let bob = |list, log| standing(&w, &team, &author(5), places(list, log), LATER);
+    assert_eq!(
+        bob(2, in_sales),
+        was(Some(SpaceRole::Manager), Role::Member)
+    );
+    assert_eq!(bob(1, in_sales), was(Some(SpaceRole::Viewer), Role::Member));
+    assert_eq!(bob(0, in_sales), was(None, Role::Member));
+    assert_eq!(
+        bob(2, out_of_sales),
+        was(Some(SpaceRole::Viewer), Role::Member)
+    );
+    assert_eq!(bob(2, gone), Read::NotThere);
+    // Before he came, and at places that nobody has read.
+    assert_eq!(bob(2, 0), Read::NotThere);
+    let unread = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(bob(2, gone + 1), unread);
+    assert_eq!(bob(3, in_sales), unread);
+
+    // Anna opened the account and the space, and she signs with her first device.
+    let anna = Author {
+        device: device(1),
+        ..author(1)
+    };
+    let of = |who: &Author| standing(&w, &team, who, places(2, gone), LATER);
+    assert_eq!(of(&anna), was(Some(SpaceRole::Manager), Role::Owner));
+    // Carol (8) is in no group with a role. She says that she is Anna, and signs with her own device.
+    assert_eq!(of(&author(8)), was(None, Role::Member));
+    let as_anna = Author {
+        member: member(1),
+        ..author(8)
+    };
+    assert_eq!(of(&as_anna), Read::NotThere);
+}
+
+/// The owner of another account is a guest here.
+#[test]
+fn a_guest_has_the_role_of_his_grant_and_no_rank() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let team = Team::new(1);
+    let mut home = Team::new(2);
+    home.lets_in(GUEST, 1_000);
+    let grantee = Grantee::External {
+        account: account(2),
+        member: member(GUEST),
+    };
+    w.do_by(1, grant_op(grantee, SpaceRole::Editor));
+    let guest = |home_account: u8, log: u64| Author {
+        home: Home::Elsewhere {
+            account: account(home_account),
+            log: seq(log),
+        },
+        ..author(GUEST)
+    };
+    let teams = [&team.state, &home.state];
+    let writers = Writers::new(&w.state, &teams, &team.restores, LATER);
+    let editor = was(Some(SpaceRole::Editor), Role::Guest);
+    let place = places(1, 0);
+    assert_eq!(writers.standing(&guest(2, home.place()), &place), editor);
+    // Nobody of the team is a guest, and an account whose log is missing says neither yes nor no.
+    assert_eq!(writers.standing(&guest(1, 0), &place), Read::NotThere);
+    let unread = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(writers.standing(&guest(3, 0), &place), unread);
+}
+
+/// The answer rises once, at the end of the wait.
+#[test]
+fn a_role_that_waits_is_no_role_yet() {
+    let (mut w, team) = sales_wait_for_a_day();
+    let bob = |w: &World, now| standing(w, &team, &author(5), places(1, team.place()), now);
+    let none = was(None, Role::Member);
+    assert_eq!(bob(&w, a_second_before(NEXT_DAY)), none);
+    assert_eq!(bob(&w, NEXT_DAY), Read::NotKnown(Why::NoAnswer));
+    settle(&mut w.state, &w.account, NEXT_DAY).expect("the log of the team is at hand");
+    assert_eq!(
+        bob(&w, NEXT_DAY),
+        was(Some(SpaceRole::Manager), Role::Member)
+    );
 }
 
 /// The grant for a guest waits, and he leaves his own account in that time. The member list does not say it,

@@ -16,7 +16,7 @@ use azlin_mesh::{
     proof::{self, NoProof},
     NetworkKind, SUITE,
 };
-use azlin_wire::refuse::{Refusal, Revoked, WhatRevoked};
+use azlin_wire::refuse::{ProofSent, Refusal, Revoked, WhatRevoked};
 use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
 use common::{
@@ -525,7 +525,10 @@ async fn a_person_who_says_no_is_asked_once() {
 async fn a_device_that_was_taken_out_says_hello_once() {
     let storage = Storage::start(3);
     let what = WhatRevoked::Device;
-    let revoked = Refusal::from(Revoked { what });
+    let revoked = Refusal::from(Revoked {
+        what,
+        proof: ProofSent::NotHere,
+    });
     {
         let mut state = storage.state();
         state.fate(Verb::Hello, Fate::AsAlways);

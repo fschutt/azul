@@ -5,12 +5,12 @@
 diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
 --- a/iso/crates/azlin-registry/src/account/entitlement.rs
 +++ b/iso/crates/azlin-registry/src/account/entitlement.rs
-@@ -352,7 +352,7 @@
-     row: &AccountRow,
- ) -> Result<Applied<AccountOutcome>, ApplyError> {
-     let current = row.entitlement_version;
--    if facts.version < current {
-+    if facts.version < current && false {
-         return Ok(stale(current));
-     }
-     if facts.version == current {
+@@ -429,7 +429,7 @@
+     let paper = held_paper(view, row)?;
+     if let HeldPaper::Counts = paper {
+         let current = row.entitlement_version;
+-        if facts.version < current {
++        if facts.version < current && false {
+             return Ok(stale(current));
+         }
+         if facts.version == current {

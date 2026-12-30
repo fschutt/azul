@@ -170,7 +170,7 @@ fn turns_the_text(c: char) -> bool {
     matches!(u32::from(c), 0x202A..=0x202E | 0x2066..=0x2069)
 }
 
-/// A character that shows nothing.
+/// A character that shows nothing, or that begins a new line: "invoice.pdf", and below it "signed by the bank".
 #[must_use]
 pub fn is_invisible(c: char) -> bool {
     matches!(u32::from(c),

@@ -188,9 +188,15 @@ pub(crate) fn drive_answered(s: &mut DriveState) {
     }
 }
 
-/// The status line's words for the drive in view, when it has a problem to show.
+/// The status line's words for the drive in view, when it has a problem to show, or when a server of its storage is silent.
 #[must_use]
 pub(crate) fn status_of(s: &DriveState) -> Option<Text> {
     let drive_id = s.current_drive_id()?;
-    s.problems.shown(&drive_id, now_secs()).map(error_text)
+    let own = s.problems.shown(&drive_id, now_secs()).map(error_text);
+    #[cfg(feature = "encryption")]
+    let own = own.or_else(|| {
+        let (account, _) = s.slots.get(s.current_drive()?)?.entry.space()?;
+        crate::server_watch::status(&s.keyrings.accounts().boards(), account)
+    });
+    own
 }

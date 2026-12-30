@@ -85,8 +85,8 @@ op_kinds! {
     Rollout,
     /// `block rekey`: the block's new key, keyed by the block's name.
     BlockRekey,
-    /// `backup restore` (the control database) and `offsite restore` (a server from the copy):
-    /// keyed by what is restored (`database`, `server:<name>`).
+    /// `backup restore` (the control database), `offsite restore` (a server from the copy), and `meta skip` and `meta retry` (the log of
+    /// a cluster goes on): keyed by what is restored (`database`, `server:<name>`, `log:<cluster>`).
     Restore,
 }
 

@@ -16,6 +16,7 @@ use std::sync::{Arc, RwLock};
 use azlin_known::{Read as Known, Why};
 use azlin_proto::args;
 use azlin_proto::outcome::Read;
+use azlin_proto::placement::map::SignUp as InTheMap;
 use azlin_proto::placement::rows::{price_row, POLL_BUDGET};
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::prices::{verify_change, verify_ladder, Book, SignedRow, MAX_BODY, MAX_ROWS};
@@ -33,8 +34,6 @@ use crate::util::http::ControlClient;
 pub const PRICES_FILE: &str = "prices.json";
 /// So often a node reads the prices. The payments service takes a new list within ten minutes as well.
 const EVERY: Secs = Secs::mins(5);
-/// The setting of the cluster that says how somebody gets an account: `paid`, `free` or `invite`.
-const SIGN_UP: &str = "signup";
 
 /// The operator's prices, as the database lists them or as this node keeps them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,39 +264,39 @@ fn answer(trust: &MapTrust, rows: &PriceRows, said: Said, now: UnixSecs) -> Know
     }
 }
 
-/// How somebody gets an account here, by the signed setting of the cluster. Without the setting it takes an invitation.
-fn sign_up(setting: Option<&str>) -> Known<SignUp> {
-    match setting.map(str::trim) {
-        None | Some("invite") => Known::Known(SignUp::Invited),
-        Some("paid") => Known::Known(SignUp::Paid),
-        Some("free") => Known::Known(SignUp::Free),
-        Some(_) => Known::NotKnown(Why::Unreadable),
+/// The word of the answer for what the signed map says. How large a free account is, a client reads in the map itself.
+const fn sign_up(signed: &InTheMap) -> SignUp {
+    match signed {
+        InTheMap::Paid => SignUp::Paid,
+        InTheMap::Free(_) => SignUp::Free,
+        InTheMap::Invited => SignUp::Invited,
     }
 }
 
-/// What this server says about its prices, for `price_list`.
+/// What this server says about its prices, for `price_list`. How somebody gets an account stands in the map that this server took, so
+/// a server without a map says so, and nobody can turn `Invited` into `Free` with a row in the database.
 pub fn prices_of(control: &Control) -> Known<Arc<Prices>> {
-    let Some(map) = control.map() else {
+    let Some(state) = control.map() else {
         return Known::NotThere;
     };
-    let state = control.get();
-    if state.snap.fetched_at <= 0 {
+    let Some(held) = state.current() else {
         return Known::NotKnown(Why::NoAnswer);
-    }
-    sign_up(state.config(SIGN_UP))
-        .and_then(|sign_up| map.prices().map(|list| Arc::new(Prices { sign_up, list })))
+    };
+    let sign_up = sign_up(&held.map.sign_up);
+    let prices = |list| Arc::new(Prices { sign_up, list });
+    state.prices().map(prices)
 }
 
 /// The newest price lists (args: [`MAX_BODY`], [`MAX_ROWS`], [`POLL_BUDGET`]), as long as their texts add up to the budget. A text that is
 /// too long arrives empty and does not count.
-const LISTS_SQL: &str = "select version, case when length(body) <= ?1 then body else '' end as body, hash, key_gen, sig, created_at from (\
+pub(crate) const LISTS_SQL: &str = "select version, case when length(body) <= ?1 then body else '' end as body, hash, key_gen, sig, created_at from (\
      select *, row_number() over (order by version desc) as n, \
      sum(case when length(body) <= ?1 then length(body) else 0 end) over (order by version desc rows between unbounded preceding and current row) as upto \
      from price_ladders) \
      where n <= ?2 and upto <= ?3 order by version desc";
 
 /// The same for the announced changes.
-const CHANGES_SQL: &str = "select id as version, case when length(body) <= ?1 then body else '' end as body, hash, key_gen, sig, created_at from (\
+pub(crate) const CHANGES_SQL: &str = "select id as version, case when length(body) <= ?1 then body else '' end as body, hash, key_gen, sig, created_at from (\
      select *, row_number() over (order by id desc) as n, \
      sum(case when length(body) <= ?1 then length(body) else 0 end) over (order by id desc rows between unbounded preceding and current row) as upto \
      from price_changes) \

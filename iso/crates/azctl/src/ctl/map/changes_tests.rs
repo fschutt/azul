@@ -64,7 +64,10 @@ fn others(value: &Value) -> Vec<Value> {
             vec![json!(n + 1), json!(n + 2), json!(n - 1), Value::Null]
         }
         Value::String(s) => {
-            let mut all = vec![json!("removed"), json!("draining"), json!(format!("{s}x"))];
+            // a state of a server, one of a disk, a kind of an account, and a longer name
+            let words = ["removed", "draining", "family"];
+            let mut all: Vec<Value> = words.iter().map(|word| json!(word)).collect();
+            all.push(json!(format!("{s}x")));
             // one digit of a name, a key or a port: the first one, and the last one alone
             let mut chars: Vec<char> = s.chars().collect();
             if let (Some(first), Some(last)) = (chars.first().copied(), chars.last().copied()) {

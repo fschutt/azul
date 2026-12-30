@@ -322,6 +322,11 @@ pub(crate) fn dialog(
             let page = column(vec![back(app), crate::ui_operators::page(&d.operators, d.busy(), app)]);
             (t("azdrive-operators-title"), page)
         }
+        #[cfg(feature = "encryption")]
+        AddPage::Storage => {
+            let page = column(vec![back(app), crate::ui_storage_page::page(&d.storage, app)]);
+            (t("azdrive-storage-title"), page)
+        }
         AddPage::Country => (t("azdrive-add-country-title"), country(d, app)),
         AddPage::Sources => (t("azdrive-add-sources-title"), sources(app)),
         AddPage::Voucher => (t("azdrive-options-redeem-voucher"), voucher(d, app)),
@@ -392,6 +397,15 @@ fn choose(d: &AddDialog, app: &RefAny) -> Dom {
         children.push(error_line(&d.error));
     }
     children.push(buttons(vec![
+        #[cfg(feature = "encryption")]
+        button(
+            app,
+            "azdrive-storage-title",
+            ButtonType::Default,
+            AddEvent::StoragePage,
+            ids::ADD_CHOICE_STORAGE,
+            None,
+        ),
         button(
             app,
             "azdrive-operators-title",

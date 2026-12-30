@@ -10,6 +10,7 @@ use azlin_known::Read;
 use azlin_proto::control::ReadOnlyWhy;
 use azlin_regbase::ClientVersion;
 use azlin_registry::check::AccountSays;
+use azlin_registry::dispatch::sync::NoSync;
 use azlin_registry::dispatch::Stopped;
 use azlin_seams::Epoch;
 use azlin_wire::bad::Bad;
@@ -369,6 +370,14 @@ impl From<Stopped> for Refused {
                 Refused::Bad(Bad::NotAllowed { field: "order" })
             }
         }
+    }
+}
+
+/// The registry did not do an order about files, logs, locks or holds.
+impl From<NoSync> for Refused {
+    fn from(why: NoSync) -> Refused {
+        let (refusal, body) = why.told();
+        Refused::ByTheRegistry(refusal, Bytes::from(body))
     }
 }
 

@@ -16,7 +16,7 @@ use crate::{
     values::{Amount, HeadBytes, HeadCount, List, Setting, Switch},
     verbs::{
         chain::{EntryAdded, SpaceChange},
-        data::{names_rise, Pieces, Rest, RestoredRow, SignedRestore, Survived},
+        data::{names_rise, Pieces, Rest, RestoreOf, RestoredRow, SignedRestore, Survived},
     },
 };
 
@@ -347,8 +347,8 @@ header! {
     /// [`SignedRestore`], and the devices take the new head only with it. The files of today are not lost, their heads stay in the history.
     ///
     /// Example: the files of a space are to be again what they were on Thursday, with the head 4. `azctl` reads the entry that this head names out of
-    /// `head_list`, makes a restore with the next number and the one row "the log of this space ends with that entry", and signs it with the key that
-    /// signs the map.
+    /// `head_list`, makes a restore of this space ([`RestoreOf::Space`]) with the next number and the one row "the log of this space ends with that
+    /// entry", and signs it with the key that signs the map.
     ///
     /// The node takes only signatures of keys that sign the map now, anything else is `bad_request`. Then it looks whether it has the record:
     ///
@@ -390,8 +390,15 @@ impl RestoreAsOf {
     ///
     /// # Errors
     ///
-    /// [`Bad::NotAllowed`] for a record that has more than this one row, or another one: one of a chain, of another space, or of an empty log.
+    /// [`Bad::NotAllowed`] for the record of the whole storage or of another space, and for one that has more than this one row, or another one: one of
+    /// a chain, of another space, or of an empty log.
     pub fn entry(&self, record: &SignedRestore) -> Result<RestoredEntry, Bad> {
+        match record.of {
+            RestoreOf::Space { space } if space == self.space => {}
+            RestoreOf::Space { .. } | RestoreOf::Storage => {
+                return Err(Bad::NotAllowed { field: "of" })
+            }
+        }
         let one_row = record.rows.get() == 1;
         match record.shown.as_slice() {
             [RestoredRow {

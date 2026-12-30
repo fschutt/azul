@@ -1264,6 +1264,7 @@ dependencies = [
 name = "azlin-calendar-core"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-pim",
  "azlin-readcode",
  "azlin-storage",
@@ -1314,6 +1315,7 @@ dependencies = [
 name = "azlin-chat-core"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-crypto",
  "azlin-directory",
  "azlin-room-core",
@@ -1433,6 +1435,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-crypto",
+ "azlin-seams",
  "base64 0.22.1",
  "serde",
  "serde_json",
@@ -1714,13 +1717,17 @@ dependencies = [
  "azlin-pay",
  "azlin-run-program",
  "azlin-sdt",
+ "azlin-seams",
  "azlin-search",
  "azlin-search-index",
+ "azlin-session",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-termkit",
  "azlin-testroom",
+ "azlin-tls",
+ "azlin-wire",
  "azul-dll",
  "chrono",
  "ctor",
@@ -2252,6 +2259,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-cluster-map",
  "azlin-localai",
  "azlin-lookalike",
  "azlin-pim",
@@ -2650,6 +2658,7 @@ name = "azlin-room-core"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit",
+ "azlin-cluster-map",
  "azlin-crypto",
  "azlin-pim",
  "azlin-readcode",

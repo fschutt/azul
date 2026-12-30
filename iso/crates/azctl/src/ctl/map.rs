@@ -55,6 +55,7 @@ pub mod root;
 pub mod rotate;
 pub mod rows;
 pub mod settle;
+pub mod sign_up;
 pub mod unread;
 
 pub use keys::{
@@ -65,6 +66,7 @@ pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};
 pub use rows::drop_rows;
 pub use settle::{settle, Answers};
+pub use sign_up::{set_sign_up, SignUpArgs};
 pub use unread::{unread, UnreadMap};
 
 pub const DEFAULT_CLUSTER: &str = "eu1";

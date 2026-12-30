@@ -832,6 +832,27 @@ impl TeamState {
         })
     }
 
+    /// Whether the member is in this group or was in it: himself, or through a group that stands below it now. In
+    /// the group of everybody is or was every member.
+    ///
+    /// It goes by the past of the state, which a device that began with a checkpoint does not have. A node has
+    /// read the whole log.
+    ///
+    /// Implements planning/architecture.md section 5.12.
+    ///
+    /// Caller: azlin-registry (`dispatch/guests.rs`), before a node says anything about somebody in a group.
+    pub fn was_in_group(&self, member: &MemberId, group: &GroupId) -> bool {
+        let groups = self.groups();
+        if groups.kind_of(group) == GroupKind::Everyone {
+            return self.member(member).is_some();
+        }
+        groups.iter().any(|direct| {
+            let was_in = self.places_in_group(member, &direct.id).next().is_some();
+            let way = || groups.path_from_top(&direct.id);
+            was_in && way().is_some_and(|way| way.contains(group))
+        })
+    }
+
     /// The tree over this state. For the root in a signed head the state has to be settled to the time of the
     /// head: an order that waits can come to its end without a new entry.
     ///

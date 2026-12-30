@@ -1052,6 +1052,9 @@ pub struct Settings {
     /// For each drive of a space: the last time this computer left its history that the person has read about, in seconds since 1970
     /// (`space_state`).
     pub left_seen: BTreeMap<String, u64>,
+    /// The storages that this computer has used: the short form of the root key, and the name of the one who runs it. Another storage may
+    /// not call itself by one of these names (`storage_page`).
+    pub storages: BTreeMap<String, String>,
 }
 
 /// The settings file is a document several windows (processes) change: it is saved by merging
@@ -1093,6 +1096,7 @@ impl Default for Settings {
             link_page: String::from(LINK_PAGE),
             not_now: Vec::new(),
             left_seen: BTreeMap::new(),
+            storages: BTreeMap::new(),
         }
     }
 }
