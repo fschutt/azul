@@ -36,9 +36,9 @@ use azlin_wire::{
     question::{Answer, Answered, Question},
     refuse::{
         self, Conflict, Forbidden, Lagging, Leader, MapStale, Missing, NotFound, QuotaExceeded,
-        QuotaLine, Refusal, WhyForbidden,
+        QuotaLine, Refusal, RetryAfter, WhyForbidden, WhyWait,
     },
-    values::{Amount, List, NodeTime, ObjectLength, ReadBytes, ReadLength},
+    values::{Amount, List, NodeTime, ObjectLength, ReadBytes, ReadLength, Wait},
     verbs::*,
 };
 use azul_crypto::{
@@ -138,6 +138,10 @@ pub struct State {
     pub late: BTreeSet<usize>,
     /// These nodes lie: they show this head, and say that they lead.
     pub lies: BTreeMap<usize, Head>,
+    /// These nodes have lost the others of their group, and say so to every `hello`.
+    pub cut_off: BTreeSet<usize>,
+    /// Every node has these objects, and no list of a node names them.
+    pub unlisted: BTreeSet<ObjectName>,
     /// These nodes are in no map that is made from now on.
     pub taken_out: BTreeSet<usize>,
     /// The node that leads.
@@ -265,6 +269,8 @@ impl Storage {
                 stuck: Vec::new(),
                 late: BTreeSet::new(),
                 lies: BTreeMap::new(),
+                cut_off: BTreeSet::new(),
+                unlisted: BTreeSet::new(),
                 taken_out: BTreeSet::new(),
                 leader: 0,
             })),
@@ -504,7 +510,14 @@ async fn answer(
                 head_set(&mut state, &set, &body);
             }
         }
-        match state.next_fate(prefix.verb) {
+        let fate = if prefix.verb == Verb::Hello && state.cut_off.contains(&node.index) {
+            let wait = Wait::new(5).unwrap();
+            let why = WhyWait::TooFew;
+            Some(Fate::Refused(RetryAfter { wait, why }.into()))
+        } else {
+            state.next_fate(prefix.verb)
+        };
+        match fate {
             Some(Fate::QuestionLost) => Said::Cut,
             Some(Fate::Silence) => Said::Nothing,
             Some(Fate::Late) => {
@@ -883,6 +896,7 @@ fn object_list(state: &State, list: &ObjectList) -> Vec<u8> {
         .iter()
         .filter(|((space, name), _)| *space == list.space && name.class() == list.class)
         .filter(|((_, name), _)| after.is_none_or(|after| name > after))
+        .filter(|((_, name), _)| !state.unlisted.contains(name))
         .map(|((_, name), object)| Listed {
             name: name.clone(),
             length: ObjectLength::new(object.bytes.len() as u64).unwrap(),

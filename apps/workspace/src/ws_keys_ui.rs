@@ -13,9 +13,9 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Server,
     checks::Level,
-    key_list::{can_be_put, ListedKey, Made, NotDeleted, NotPut, NotReplaced, Place, Todo, UsedOn},
+    key_list::{can_be_put, ListedKey, Made, NotDeleted, NotPut, Place, Todo, UsedOn},
     ssh_audit::{ConfigIssue, KeyIssue},
-    ssh_rotate::{Spot, MAX_SPOTS},
+    ssh_rotate::Spot,
     ssh_vault::{id_of, Standing},
 };
 
@@ -26,7 +26,8 @@ use crate::{
     ws_group_sheets::said,
     ws_groups_ui::icon,
     ws_key_work::{KeyAct, KeySheet, SshField},
-    ws_look::{button, card, controls, danger, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary, secret_field},
+    ws_look::{button, card, controls, danger, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary, say, secret_field},
+    ws_orders::LockAct,
     ws_servers::KeyWork,
     ws_sshkeys::{listed, listed_key, OpenKey, OpenedFrom, SshAct, SshSheet},
     ws_updates::setting,
@@ -171,16 +172,7 @@ fn put_held(ws: &Ws, key: &ListedKey) -> Option<&'static str> {
 
 /// Why the key cannot be replaced from here.
 fn replace_held(ws: &Ws, key: &ListedKey) -> Option<String> {
-    match key.replaced_on() {
-        Ok(_) if key.public_line.is_none() => Some(t("azworkspace-key-no-public")),
-        Ok(_) => crate::ws_key_work::has_older(ws, key).map(|server| t_args("azworkspace-rotate-older-first", &[("server", Arg::from(server))])),
-        Err(NotReplaced::NoServer) => Some(t("azworkspace-key-replace-no-server")),
-        Err(NotReplaced::TwoPlaces) => Some(t("azworkspace-key-replace-two-places")),
-        Err(NotReplaced::NotForTerminal) => Some(t("azworkspace-keys-todo-no-terminal")),
-        Err(NotReplaced::OtherProgram) => Some(t("azworkspace-key-other-program")),
-        Err(NotReplaced::HasNewer) => Some(t("azworkspace-keys-todo-replaced")),
-        Err(NotReplaced::TooMany) => Some(t_args("azworkspace-rotate-too-many", &[("max", Arg::from(MAX_SPOTS))])),
-    }
+    crate::ws_key_work::can_replace(ws, key).err().map(|words| say(&words))
 }
 
 /// Why the key cannot be deleted from here: it names the servers that the app would be locked out of.
@@ -429,12 +421,14 @@ pub(crate) fn server_keys(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
     let can_sign_in = server.key.as_ref().and_then(|key| key.store_name()).is_some();
     let mut sign_in = Commands::of(format!("workspace-server-login-{}", server.id), server.name.as_str());
     if can_sign_in {
-        sign_in = sign_in
-            .with(ask("workspace-server-first-login", "azworkspace-first-login-button", "login", KeyAct::FirstLoginAsk(server.id.clone())))
-            .with(ask("workspace-server-password-off", "azworkspace-password-off-button", "password", KeyAct::PasswordOffAsk(server.id.clone())));
+        sign_in = sign_in.with(ask("workspace-server-first-login", "azworkspace-first-login-button", "login", KeyAct::FirstLoginAsk(server.id.clone())));
+    }
+    if server.key.is_some() {
+        sign_in = sign_in.with(ask("workspace-server-lock-down", "azworkspace-lock-button", "lock", KeyAct::Lock(LockAct::Ask(server.id.clone()))));
     }
     let title = pieces::block("flex-grow: 1; min-width: 0px;", heading(&t("azworkspace-keys-of-server-title")));
-    let mut rows = vec![pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![title, card_bar(app, &sign_in)])];
+    let mut rows = vec![pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![title, card_bar(app, &sign_in)]), crate::ws_orders_ui::state(ws, app, server)];
+    rows.extend(ws.ssh_ui.signers.get(&server.id).into_iter().flat_map(|signers| crate::ws_orders_ui::others(app, server, signers)));
     let keys: Vec<ListedKey> = listed(ws).into_iter().filter(|key| key.opens(&server.id)).collect();
     if keys.is_empty() {
         rows.push(plain(&t("azworkspace-keys-none")));
@@ -504,6 +498,11 @@ fn put_sheet(ws: &Ws, app: &RefAny, key: &ListedKey) -> Dom {
 /// "Delete key": what goes, and which servers it opens no longer. A key that the app signs in with does not come this far.
 fn delete_sheet(ws: &Ws, app: &RefAny, key: &ListedKey) -> Dom {
     let mut rows = vec![plain(&t_args("azworkspace-key-delete-ask", &[("key", Arg::from(key.name.as_str()))]))];
+    // by its name alone a file that a wrong `.pub` puts on this line would go unseen
+    let files: Vec<&str> = key.files().collect();
+    if !files.is_empty() {
+        rows.push(plain(&t_args("azworkspace-key-delete-files", &[("files", Arg::from(files.join(", ")))])).with_id("workspace-key-delete-files"));
+    }
     let servers: Vec<String> = key.shown_on().filter(|used| **used != UsedOn::AnyHost).map(used_words).collect();
     if !servers.is_empty() {
         rows.push(plain(&t_args("azworkspace-key-delete-locks", &[("servers", Arg::from(servers.join(", ")))])).with_id("workspace-key-delete-locks"));
@@ -566,20 +565,8 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &KeySheet) -> (&'static str, D
             );
             ("azworkspace-first-login-title", body)
         }
-        KeySheet::PasswordOff { server } => {
-            let body = sheet_body(
-                "workspace-password-off",
-                vec![
-                    plain(&t_args("azworkspace-password-off-ask", &[("server", Arg::from(name_of(server)))])),
-                    controls(vec![
-                        cancel(app),
-                        danger(app, "azworkspace-password-off-yes", "workspace-password-off-yes", act(KeyAct::PasswordOff(server.clone()))),
-                        button(app, "azworkspace-password-on-button", "workspace-password-on", act(KeyAct::PasswordOn(server.clone()))),
-                    ]),
-                ],
-            );
-            ("azworkspace-password-off-title", body)
-        }
+        KeySheet::LockDown { server } => crate::ws_orders_ui::sheet(ws, app, server),
+        KeySheet::NewKey => crate::ws_new_key::sheet(ws, app),
     }
 }
 

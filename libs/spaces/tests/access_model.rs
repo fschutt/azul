@@ -10,7 +10,7 @@
 mod common;
 
 use azlin_seams::sim::Rng;
-use azlin_seams::{AccountKind, FakeScheme};
+use azlin_seams::AccountKind;
 use azlin_spaces::{
     access, apply, capability_hash, replay, verify_entry, Grantee, HistoryMode, Payer, Principal,
     ReplayRefusal, ReplayStep, SignerFacts, SpaceEntry, SpaceKind, SpaceOp, SpaceRefusal,
@@ -359,7 +359,7 @@ fn steps_of(w: &World, recorded: &[Recorded]) -> Vec<ReplayStep> {
     recorded
         .iter()
         .map(|record| ReplayStep {
-            proposal: verify_entry(&record.entry, &w.dir, &FakeScheme, record.now)
+            proposal: verify_entry(&record.entry, &w.dir, &FakeSets, record.now)
                 .expect("the signatures hold"),
             who: record.facts,
             now: record.now,
@@ -456,7 +456,7 @@ fn a_damaged_chain_does_not_replay() {
     let entry = forged.build(device(5), grant_op(m(6), SpaceRole::Viewer), &[]);
     let mut steps = steps_of(&forged, &r);
     steps.push(ReplayStep {
-        proposal: verify_entry(&entry, &forged.dir, &FakeScheme, forged.now()).expect("signed"),
+        proposal: verify_entry(&entry, &forged.dir, &FakeSets, forged.now()).expect("signed"),
         who: forged.facts(device(5)),
         now: forged.now(),
     });

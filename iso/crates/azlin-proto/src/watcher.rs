@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use azlin_contract::silent;
 use serde_json::{json, Value};
 
 use crate::alerts::{self, Alert, Mark, Mute, Notice, PageRow, Problem, Step};
@@ -18,6 +19,19 @@ use crate::control::{Block, Count, Node, NodeStatus};
 use crate::events::{EventClass, EventKind};
 use crate::hrana::{Client, HranaError, HttpPost, Row, Rows, Stmt};
 use crate::paging::{self, BlockHealth, HEARTBEAT_DOWN_SECS};
+
+/// Whether a node whose last report is `age` seconds old is silent. The rule is that of the apps, [`azlin_contract::silent`];
+/// here the sign of life is the report in the database.
+///
+/// `None`: it never reported. A negative age: its clock runs ahead of the one that is read here.
+#[must_use]
+pub fn is_silent(age: Option<i64>, limit: crate::units::Secs) -> bool {
+    let limit = std::time::Duration::from_secs(limit.get());
+    match silent::voice(silent::LastSign::from_age(age), limit) {
+        silent::Voice::Silent => true,
+        silent::Voice::Heard => false,
+    }
+}
 
 /// What one run did and what it wants sent.
 #[derive(Debug, Clone, Default)]

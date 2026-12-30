@@ -1,138 +1,230 @@
-//! The signed documents that travel in more than one message: what the metadata group says about a list, the receipt of a server for a pack, the
-//! address of a device, and the proof that a right has ended.
+//! The signed documents that travel in more than one message: what the metadata group says about a list, the receipt of a server for a pack, and the proof
+//! that a right has ended.
 //!
-//! `TeamHead`, `SpaceHead`, `SignedTime` and `SignedEnds` are checked by `azlin_chain`, `PeerAddress` by `azlin_regbase`. Here is only their form in a
-//! message, and a value of these types says nothing about a signature.
+//! The heads, the time and the ends of the logs are types of `azlin_chain`, which also checks them. Here is only the form that they have in a message.
+//! Reading one says nothing about its signature.
 
+use core::num::NonZeroU64;
+
+use azlin_cbor::Value;
+use azlin_chain::{
+    LastEntry, LogRecordEnd, Signed, SignedEnds, SignedTime, SpaceHead, SpaceLog, TeamHead,
+    TimeAnswer,
+};
 use azlin_content::PackName;
-use azlin_regbase::{AccountId, DeviceId, Domain, LeaderTime, MetaGroupId, SignerId, SpaceId};
-use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
+use azlin_merkle::{LeafIndex, TreeSize};
+use azlin_regbase::{AccountId, Domain, LeaderTime, MetaGroupId, SignerId, SpaceId};
+use azlin_seams::{Hash48, RestoreEpoch, Stamp};
 
 use crate::{
     bad::Bad,
     body::Body,
-    ids::{HeadNumber, MapMark, NodeId, ObjectName, PeerId, TreeHash},
+    head::{Entries, Header, Parts, Worth},
+    ids::{HeadNumber, LogName, MapMark, NodeId, ObjectName, Place, RecordPlace},
     limits::{LOG_ENDS_MOST, PROOF_ENTRIES_MOST, RECEIPTS_MOST, SHARDS_MOST, TIME_PATH_MOST},
+    shape::Kind,
     values::{List, Setting, ShardPlace, Signatures, TreePlace, TreeRows},
-    verbs::{
-        chain::{SpaceEntry, TeamEntry},
-        places::{RecordPlace, WhichLog},
-    },
+    verbs::chain::{SpaceEntry, TeamEntry},
 };
 
 // ---- what the metadata group signs ----
 
-header! {
+/// The signatures of a document of `azlin_chain`, which keeps them as plain bytes.
+fn signatures_of(bytes: &[u8]) -> Value {
+    Value::Bytes(bytes.to_vec())
+}
+
+foreign_header! {
     /// The newest entry of the team log, and the root of the tree over everybody who belongs to the account now (`azlin-team-head-v1`).
     ///
     /// A device gives a key to somebody only when it has one of these that is at most ten minutes old: a server that keeps the newest entries for
     /// itself cannot make it give the key to a member who was removed.
-    TeamHead {
-        1 must account: AccountId,
-        2 must seq: ChainSeq,
-        3 must hash: Hash48,
-        /// The newest restore that brought back the metadata.
-        4 must restores: RestoreEpoch,
-        /// The root of the tree over the rows of now: members, devices, groups. [`crate::verbs::MemberProof`] shows single rows of it.
-        5 must state: TreeHash,
-        6 must signed: LeaderTime,
-        7 must signer: SignerId,
-        8 must signatures: Signatures,
+    "TeamHead" for Signed<TeamHead> as head {
+        1 account: AccountId = head.says.account.to_value(),
+        2 place: Place = head.says.place.to_value(),
+        3 state: Hash48 = head.says.state.to_value(),
+        4 signed: Stamp = head.says.signed.to_value(),
+        5 signer: SignerId = head.signer.to_value(),
+        6 signatures: Signatures = signatures_of(&head.signatures),
+    } => Signed {
+        says: TeamHead { account, place, state, signed },
+        signer,
+        signatures: signatures.as_bytes().to_vec(),
     }
 }
 
-choice! {
-    /// How far the log of a space goes, the one of its files. `restores` counts for this space: a `restore_as_of` of this one space is in it too.
-    #[derive(Copy)]
-    LogOfFiles {
-        /// It has no entry. `next` is the number that the first one gets: a space that was set back to empty goes on counting.
-        1 Never { next: HeadNumber, restores: RestoreEpoch },
-        2 At { entry: HeadNumber, restores: RestoreEpoch },
+/// The number of an entry of the files, which `azlin_chain` keeps as a plain number. 0 is none.
+impl Worth for NonZeroU64 {
+    const KIND: Kind = HeadNumber::KIND;
+
+    fn to_value(&self) -> Value {
+        Value::Uint(self.get())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        HeadNumber::from_value(value, field).map(HeadNumber::non_zero)
     }
 }
 
-header! {
+/// The newest entry of the files of a space, its number and the hash of the opened entry.
+impl Worth for LastEntry {
+    const KIND: Kind = group! {
+        1 number: NonZeroU64,
+        2 hash: Hash48,
+    };
+
+    fn to_value(&self) -> Value {
+        azlin_cbor::IntMapBuilder::new()
+            .put(1, self.number.to_value())
+            .put(2, self.hash.to_value())
+            .build()
+            // The two keys differ, so this cannot fail.
+            .unwrap_or(Value::Null)
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let map = Entries::of(value, field)?;
+        Ok(LastEntry {
+            number: map.must(1, "number")?,
+            hash: map.must(2, "hash")?,
+        })
+    }
+}
+
+/// How far the files of a space go. `restores` counts for this space: a `restore_as_of` of this one space is in it too.
+impl Worth for SpaceLog {
+    const KIND: Kind = cases! {
+        1 Never { next: NonZeroU64, restores: RestoreEpoch },
+        2 At { entry: LastEntry, restores: RestoreEpoch },
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Array(match self {
+            SpaceLog::Never { next, restores } => {
+                vec![Value::Uint(1), next.to_value(), restores.to_value()]
+            }
+            SpaceLog::At { entry, restores } => {
+                vec![Value::Uint(2), entry.to_value(), restores.to_value()]
+            }
+        })
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let (number, mut parts) = Parts::of(value, field)?;
+        let log = match number {
+            1 => SpaceLog::Never {
+                next: parts.take("next")?,
+                restores: parts.take("restores")?,
+            },
+            2 => SpaceLog::At {
+                entry: parts.take("entry")?,
+                restores: parts.take("restores")?,
+            },
+            _ => return Err(Bad::UnknownWord { field }),
+        };
+        parts.end(field)?;
+        Ok(log)
+    }
+}
+
+foreign_header! {
     /// The newest entry of the list of the members of a space, and how far its files go (`azlin-space-head-v1`).
-    SpaceHead {
-        1 must account: AccountId,
-        2 must space: SpaceId,
-        3 must seq: ChainSeq,
-        4 must hash: Hash48,
-        /// The newest restore that brought back the metadata. A `restore_as_of` does not count here: its record has no row for a list of members.
-        5 must restores: RestoreEpoch,
-        6 must log: LogOfFiles,
-        7 must signed: LeaderTime,
-        8 must signer: SignerId,
-        9 must signatures: Signatures,
+    ///
+    /// The `restores` in `place` is the newest restore that brought back the metadata. A `restore_as_of` does not count there: its record has no row for a
+    /// list of members.
+    "SpaceHead" for Signed<SpaceHead> as head {
+        1 account: AccountId = head.says.account.to_value(),
+        2 space: SpaceId = head.says.space.to_value(),
+        3 place: Place = head.says.place.to_value(),
+        4 log: SpaceLog = head.says.log.to_value(),
+        5 signed: Stamp = head.says.signed.to_value(),
+        6 signer: SignerId = head.signer.to_value(),
+        7 signatures: Signatures = signatures_of(&head.signatures),
+    } => Signed {
+        says: SpaceHead { account, space, place, log, signed },
+        signer,
+        signatures: signatures.as_bytes().to_vec(),
     }
 }
 
-header! {
+foreign_header! {
     /// The time, signed by the metadata group for whoever asked (`azlin-time-v1`). The group signs once for many who asked: `root` is over all
-    /// their random numbers, and `path` shows that the one of this device is among them. So nobody can show it an old time.
-    SignedTime {
-        1 must group: MetaGroupId,
-        2 must time: LeaderTime,
-        /// How many asked.
-        3 must rows: TreeRows,
-        4 must root: TreeHash,
-        5 must signer: SignerId,
-        6 must signatures: Signatures,
-        /// The place of this device's number in the tree. This and the path belong to the one who asked, and are not signed.
-        7 must place: TreePlace,
-        8 must path: List<TreeHash, 0, TIME_PATH_MOST>,
+    /// their random numbers, and `path` shows that the one of this device is among them. So nobody can show it an old time. `place` and `path` belong to
+    /// the one who asked, and are not signed.
+    "TimeAnswer" for TimeAnswer as answer {
+        1 group: MetaGroupId = answer.time.says.group.to_value(),
+        2 time: Stamp = answer.time.says.time.to_value(),
+        3 rows: TreeRows = Value::Uint(answer.time.says.rows.0),
+        4 root: Hash48 = answer.time.says.root.to_value(),
+        5 signer: SignerId = answer.time.signer.to_value(),
+        6 signatures: Signatures = signatures_of(&answer.time.signatures),
+        7 place: TreePlace = Value::Uint(answer.place.0),
+        8 path: List<Hash48, 0, TIME_PATH_MOST> = Value::Array(answer.path.iter().map(Worth::to_value).collect()),
+    } => TimeAnswer {
+        time: Signed {
+            says: SignedTime { group, time, rows: TreeSize(rows.get()), root },
+            signer,
+            signatures: signatures.as_bytes().to_vec(),
+        },
+        place: LeafIndex(place.get()),
+        path: path.into_vec(),
     }
 }
 
-header! {
-    /// How far one log goes.
-    #[derive(Copy)]
-    EndOfLog {
-        1 must log: WhichLog,
-        2 must end: RecordPlace,
+/// How far one log goes.
+impl Worth for LogRecordEnd {
+    const KIND: Kind = group! {
+        1 log: LogName,
+        2 end: RecordPlace,
+    };
+
+    fn to_value(&self) -> Value {
+        azlin_cbor::IntMapBuilder::new()
+            .put(1, Worth::to_value(&self.log))
+            .put(2, Worth::to_value(&self.end))
+            .build()
+            // The two keys differ, so this cannot fail.
+            .unwrap_or(Value::Null)
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let map = Entries::of(value, field)?;
+        Ok(LogRecordEnd {
+            log: map.must(1, "log")?,
+            end: map.must(2, "end")?,
+        })
     }
 }
 
-header! {
+foreign_header! {
     /// How far each log of a space goes (`azlin-log-ends-v1`). A new key of the space names this table, and what somebody who was removed writes behind
-    /// an end counts for nobody. The logs stand in the order of their names; one that has no record is not among them.
-    SignedEnds {
-        1 must account: AccountId,
-        2 must space: SpaceId,
-        3 must at: LeaderTime,
-        4 must ends: List<EndOfLog, 0, LOG_ENDS_MOST>,
-        5 must signer: SignerId,
-        6 must signatures: Signatures,
+    /// an end counts for nobody.
+    "SignedEnds" for Signed<SignedEnds> as table {
+        1 account: AccountId = table.says.account.to_value(),
+        2 space: SpaceId = table.says.space.to_value(),
+        3 at: Stamp = table.says.at.to_value(),
+        4 ends: List<LogRecordEnd, 0, LOG_ENDS_MOST> = Value::Array(table.says.ends.iter().map(Worth::to_value).collect()),
+        5 signer: SignerId = table.signer.to_value(),
+        6 signatures: Signatures = signatures_of(&table.signatures),
+    } => Signed {
+        says: SignedEnds { account, space, at, ends: ends.into_vec() },
+        signer,
+        signatures: signatures.as_bytes().to_vec(),
     }
 }
 
-impl Body for SignedEnds {
+impl Body for Signed<SignedEnds> {
     fn check(&self) -> Result<(), Bad> {
-        ends_rise(self.ends.as_slice())
+        ends_rise(&self.says.ends)
     }
 }
 
-/// Each log once and in order.
-pub(crate) fn ends_rise(ends: &[EndOfLog]) -> Result<(), Bad> {
+/// Each log once and in the order of the names.
+pub(crate) fn ends_rise(ends: &[LogRecordEnd]) -> Result<(), Bad> {
     if ends.is_sorted_by(|one, next| one.log < next.log) {
         Ok(())
     } else {
         Err(Bad::NotAllowed { field: "ends" })
-    }
-}
-
-// ---- the address of a device ----
-
-header! {
-    /// Where a device answers other devices of the same people directly (`azlin-peer-v1`). The device signs it itself, so a server cannot say that
-    /// Anna's phone is at the server's own address. Whoever reads it also looks whether the device is still in the team log.
-    PeerAddress {
-        1 must device: DeviceId,
-        2 must peer: PeerId,
-        /// At most an hour ahead.
-        3 must until: LeaderTime,
-        /// Over the three fields above.
-        4 must signatures: Signatures,
     }
 }
 
@@ -142,21 +234,8 @@ header! {
 pub const PACK_RECEIPT_V1: Domain = Domain::new("azlin-pack-receipt-v1");
 
 header! {
-    /// What a server signs in a [`PackReceipt`], as [`crate::head::Header::encode`] writes it, under [`PACK_RECEIPT_V1`].
+    /// What a server signs in a [`PackReceipt`], as [`Header::encode`] writes it, under [`PACK_RECEIPT_V1`].
     ReceiptText {
-        1 must node: NodeId,
-        2 must space: SpaceId,
-        3 must name: ObjectName,
-        4 must hash: PackName,
-        5 must parts: List<ShardPlace, 1, SHARDS_MOST>,
-        6 must map: MapMark,
-        7 must time: LeaderTime,
-    }
-}
-
-header! {
-    /// One server says that these parts of the object lie on its disks. How many different parts are enough stands in the signed map.
-    PackReceipt {
         1 must node: NodeId,
         2 must space: SpaceId,
         3 must name: ObjectName,
@@ -167,23 +246,14 @@ header! {
         /// The map by which this server checked the request.
         6 must map: MapMark,
         7 must time: LeaderTime,
-        8 must signatures: Signatures,
     }
 }
 
-impl PackReceipt {
-    /// What the signatures are over.
-    #[must_use]
-    pub fn text(&self) -> ReceiptText {
-        ReceiptText {
-            node: self.node,
-            space: self.space,
-            name: self.name.clone(),
-            hash: self.hash,
-            parts: self.parts.clone(),
-            map: self.map,
-            time: self.time,
-        }
+header! {
+    /// One server says that these parts of the object lie on its disks. How many different parts are enough stands in the signed map.
+    PackReceipt {
+        1 must text: ReceiptText,
+        2 must signatures: Signatures,
     }
 }
 
@@ -198,19 +268,19 @@ impl Body for PackReceipts {
     /// One server has one receipt, and in it each part once. So the same receipt five times is not five servers.
     fn check(&self) -> Result<(), Bad> {
         let receipts = self.receipts.as_slice();
-        if !receipts.is_sorted_by(|one, next| one.node < next.node) {
+        if !receipts.is_sorted_by(|one, next| one.text.node < next.text.node) {
             return Err(Bad::NotAllowed { field: "receipts" });
         }
         receipts
             .iter()
-            .try_for_each(|receipt| receipt.parts.rises("parts"))
+            .try_for_each(|receipt| receipt.text.parts.rises("parts"))
     }
 }
 
 // ---- the proof that a right has ended ----
 
 header! {
-    /// The body of `revoked` and of `forbidden` with [`crate::refuse::WhyForbidden::Ended`]: the signed entry that ended the right, those that gave its
+    /// The body of `revoked`, and of `forbidden` with [`crate::refuse::WhyForbidden::Ended`]: the signed entry that ended the right, those that gave its
     /// signer the right to do it, back to the first one, and the signed heads. A device that is told to erase itself, or that it is out, checks this and
     /// acts. Without it the device closes and deletes nothing: a server alone cannot empty the computers of a company.
     ///
@@ -221,8 +291,8 @@ header! {
         1 must team: List<TeamEntry, 0, PROOF_ENTRIES_MOST>,
         /// The entries of the list of the members of the space, when the right was one in a space.
         2 must space: List<SpaceEntry, 0, PROOF_ENTRIES_MOST>,
-        3 must team_head: TeamHead,
-        4 must space_head: Setting<SpaceHead>,
+        3 must team_head: Signed<TeamHead>,
+        4 must space_head: Setting<Signed<SpaceHead>>,
     }
 }
 

@@ -14,7 +14,7 @@
 //! a day at most ([`crate::metrics::gather::REPUTATION_STEP`]): the lists answer a computer that asks
 //! too often with a refusal, which is not a listing.
 
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use azlin_metrics::Kind;
 
@@ -22,15 +22,11 @@ use crate::{
     admin_model::{Server, ServerRole, Workspace},
     dns::DnsLookup,
     limits::Limits as CoreLimits,
-    metrics::{
-        gather::target_of,
-        source::{Collected, Context, Gap, Part, Source},
-    },
-    rep_dmarc::summarise,
+    metrics::source::{Collected, Context, Gap, Part, Source},
     rep_dnsbl::BlStatus,
     rep_look,
-    reputation::{Rdns, MIN_SAMPLE},
-    ssh::{SshTransport, Target},
+    reputation::{total, Rdns, MIN_SAMPLE},
+    server_orders::watch::Asks,
 };
 
 /// What the id of every reputation source starts with.
@@ -46,8 +42,7 @@ pub struct ReputationSource {
     pub relay: bool,
     /// The public address of the server, when it is known.
     pub ip: Option<String>,
-    pub ssh: Arc<dyn SshTransport>,
-    pub target: Target,
+    pub asks: Arc<dyn Asks>,
     /// The DNS that reads reverse names.
     pub dns: Arc<dyn DnsLookup>,
 }
@@ -71,7 +66,7 @@ impl Source for ReputationSource {
     }
 
     fn collect(&self, ctx: &Context) -> Collected {
-        let found = rep_look::look(self.ssh.as_ref(), self.dns.as_ref(), &self.target, &self.domain, self.ip.clone(), self.relay, &CoreLimits::default());
+        let found = rep_look::look(self.asks.as_ref(), self.dns.as_ref(), &self.domain, self.ip.clone(), self.relay, &CoreLimits::default());
         let labels = [("server", self.server.as_str()), ("domain", self.domain.as_str())];
         let mut out = Collected::default();
         if let Some(why) = found.server {
@@ -86,14 +81,11 @@ impl Source for ReputationSource {
             let listed = found.lists.iter().filter(|r| matches!(r.status, BlStatus::Listed(_))).count();
             out.put(&ctx.limits, "mail.rep.listed.count", &labels, Kind::Gauge, listed as f64);
         }
-        if let Some(delivery) = found.delivery.filter(|d| d.total() >= MIN_SAMPLE) {
-            out.put(&ctx.limits, "mail.rep.bounce.percent", &labels, Kind::Gauge, percent(u64::from(delivery.bounced), u64::from(delivery.total())));
+        if let Some(delivery) = found.delivery.filter(|d| total(d) >= MIN_SAMPLE) {
+            out.put(&ctx.limits, "mail.rep.bounce.percent", &labels, Kind::Gauge, percent(u64::from(delivery.bounced), u64::from(total(&delivery))));
         }
-        if let Some(read) = &found.dmarc {
-            let sum = summarise(&read.reports);
-            if sum.messages > 0 {
-                out.put(&ctx.limits, "mail.rep.dmarc.pass.percent", &labels, Kind::Gauge, percent(sum.passed, sum.messages));
-            }
+        if let Some(sum) = found.dmarc.filter(|sum| sum.messages > 0) {
+            out.put(&ctx.limits, "mail.rep.dmarc.pass.percent", &labels, Kind::Gauge, percent(sum.passed, sum.messages));
         }
         out
     }
@@ -115,22 +107,21 @@ fn address_of(server: &Server) -> Option<String> {
     server.ipv4.clone().or_else(|| server.host.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string()))
 }
 
-/// The reputation sources of a workspace: one for each domain whose mail server has a key and a
-/// confirmed code (the two things every action on a server needs). `relay_domains` are the domains that
+/// The reputation sources of a workspace: one for each domain whose mail server can be asked. `servers`
+/// are the ways there, by the id of the server ([`crate::metrics::gather::Env::servers`]). `relay_domains` are the domains that
 /// send through a relay.
 #[must_use]
-pub fn sources(workspace: &Workspace, known_hosts: &Path, ssh: &Arc<dyn SshTransport>, dns: &Arc<dyn DnsLookup>, relay_domains: &[String]) -> Vec<Arc<dyn Source>> {
+pub fn sources(workspace: &Workspace, servers: &BTreeMap<String, Arc<dyn Asks>>, dns: &Arc<dyn DnsLookup>, relay_domains: &[String]) -> Vec<Arc<dyn Source>> {
     let mut out: Vec<Arc<dyn Source>> = Vec::new();
     for domain in &workspace.domains {
         let Some(server) = mail_server_of(workspace, &domain.name) else { continue };
-        let Some(target) = target_of(server, known_hosts) else { continue };
+        let Some(asks) = servers.get(&server.id) else { continue };
         out.push(Arc::new(ReputationSource {
             server: server.id.clone(),
             domain: domain.name.clone(),
             relay: relay_domains.iter().any(|d| d.eq_ignore_ascii_case(&domain.name)),
             ip: address_of(server),
-            ssh: ssh.clone(),
-            target,
+            asks: asks.clone(),
             dns: dns.clone(),
         }));
     }

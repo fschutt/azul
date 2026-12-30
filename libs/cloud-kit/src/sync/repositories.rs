@@ -355,7 +355,7 @@ impl<'a> Places<'a> {
         if self.config_here(folder).map_err(|why| why.to_string())?.as_deref() != Some(text.as_bytes()) {
             // this text is ours, so git is no question
             let (dir, name) = names::make_parent_of(&ways, policy, &inside(folder, "config"), &|_, _| Ok(())).map_err(said)?;
-            super::replace_checked(&dir, &name, None, &mut text.as_bytes(), false, 0).map_err(|error| match error {
+            super::replace_checked(&dir, &name, None, &mut text.as_bytes(), super::Version::made_now(false)).map_err(|error| match error {
                 Replace::Changed => String::from("a config turned up in this git repository here; it stays as it is"),
                 Replace::Failed(error) => error.to_string(),
             })?;

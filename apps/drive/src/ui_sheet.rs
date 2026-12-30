@@ -18,6 +18,7 @@ use crate::{
     new_website::NewIn,
     browse::Entry,
     fileops::TransferKind,
+    page_deploy::PageOf,
     ui_more, ui_overlays, ui_sidebar, with_state, DriveState,
 };
 
@@ -103,11 +104,11 @@ pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<Item
     // A folder of this computer can be made a page, before Properties and Delete.
     if entry.is_folder && !cloud {
         let at = rows.len() - 2;
-        rows.insert(at, row("azdrive-menu-package-page", "web", ItemAct::Do(Action::PackageAsPage), false));
+        rows.insert(at, row("azdrive-menu-package-page", "web", ItemAct::Do(Action::PackageAsPage(PageOf::Shown)), false));
     }
     if !cloud && (entry.is_folder || crate::page_send::is_page(&entry.name)) {
         let at = rows.len() - 2;
-        rows.insert(at, row("azdrive-menu-send-page", "how_to_reg", ItemAct::Do(Action::SendPage), false));
+        rows.insert(at, row("azdrive-menu-send-page", "how_to_reg", ItemAct::Do(Action::SendPage(PageOf::Shown)), false));
     }
     // An item in the trash goes back from here: a phone has no context menu.
     if crate::fileops::is_in_trash(&entry.key) && !cloud {
@@ -135,9 +136,9 @@ fn versions_row() -> ItemRow {
 
 /// "Deploy to AzPages" in the place of "Package as website", for a folder that is a website. The tag of the row stays.
 fn for_website(s: &DriveState, row: ItemRow) -> ItemRow {
-    let is_deployed = row.act == ItemAct::Do(Action::PackageAsPage) && crate::website_folder::offer(s) == crate::website_folder::Offer::Deploy;
+    let is_deployed = row.act == ItemAct::Do(Action::PackageAsPage(PageOf::Shown)) && crate::website_folder::offer(s) == crate::website_folder::Offer::Deploy;
     if is_deployed {
-        ItemRow { label: "azdrive-menu-deploy-azpages", icon: "cloud_upload", act: ItemAct::Do(Action::DeployToAzPages), danger: false }
+        ItemRow { label: "azdrive-menu-deploy-azpages", icon: "cloud_upload", act: ItemAct::Do(Action::DeployToAzPages(PageOf::Shown)), danger: false }
     } else {
         row
     }

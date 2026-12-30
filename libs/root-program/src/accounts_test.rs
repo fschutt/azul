@@ -32,8 +32,31 @@ fn a_fingerprint_has_one_form() {
 }
 
 #[test]
+fn a_key_that_is_to_be_let_in_is_two_words() {
+    let line = |text: &str| KeyLine::try_from(text.to_string());
+    for good in ["ssh-ed25519 AAAA+/09==", "sk-ssh-ed25519@openssh.com AAAA", "ecdsa-sha2-nistp256 AAAA"] {
+        assert_eq!(line(good).unwrap().as_str(), good);
+    }
+    for bad in HOSTILE.iter().copied().chain([
+        "",
+        "ssh-ed25519",
+        "ssh-ed25519 ",
+        "ssh-ed25519  AAAA",
+        "ssh-ed25519 AAAA clara@laptop",
+        "ssh-ed25519 AAAA\nssh-ed25519 BBBB",
+        "command=\"reboot\" ssh-ed25519 AAAA",
+        "no-pty,ssh-ed25519 AAAA",
+        "# AAAA",
+        "-ed25519 AAAA",
+        &format!("ssh-rsa {}", "A".repeat(9000)),
+    ]) {
+        assert_eq!(line(bad), Err(NoKeyLine), "{bad:?}");
+    }
+}
+
+#[test]
 fn an_order_with_a_word_too_many_is_none() {
-    for bad in [r#"{"end":{"account":"clara","command":"reboot"}}"#, r#"{"take-keys":{"keys":[]}}"#, r#"{"run":{"command":"reboot"}}"#] {
+    for bad in [r#"{"end":{"account":"clara","command":"reboot"}}"#, r#"{"take-keys":{"keys":[]}}"#, r#"{"let-in":{"key":"ssh-ed25519 AAAA"}}"#, r#"{"run":{"command":"reboot"}}"#] {
         assert!(serde_json::from_str::<Order>(bad).is_err(), "{bad}");
     }
     assert_eq!(serde_json::from_str::<Order>("\"look\"").unwrap(), Order::Look);

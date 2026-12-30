@@ -5,6 +5,7 @@ use std::fmt;
 use azlin_cbor::Value;
 use azlin_known::{Read, Why};
 use azlin_regbase::{ClientVersion, Features, LeaderTime, SmallText, FEATURES_MAX};
+use azlin_seams::Stamp;
 
 use crate::{
     bad::Bad,
@@ -27,6 +28,19 @@ impl Worth for LeaderTime {
 
     fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
         number(value, field).map(LeaderTime::from_secs)
+    }
+}
+
+/// The same seconds in the documents that the metadata group signs (`azlin_chain`).
+impl Worth for Stamp {
+    const KIND: Kind = LeaderTime::KIND;
+
+    fn to_value(&self) -> Value {
+        Value::Uint(self.as_secs())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        number(value, field).map(Stamp::from_secs)
     }
 }
 
@@ -92,6 +106,8 @@ amount! {
     HeadCount = 1, HEADS_MOST as u64;
     /// The records that somebody wants in one answer to `log_get`.
     RecordCount = 1, RECORDS_MOST as u64;
+    /// The files that somebody wants in one answer to `inbox_list`.
+    InboxCount = 1, INBOX_MOST as u64;
     /// The entries of a signed log that somebody wants in one answer.
     EntryCount = 1, ENTRIES_MOST as u64;
     /// Days, for a lock.
@@ -276,12 +292,13 @@ carried! {
     TeamEntryBytes = TEAM_ENTRY_MOST;
     /// The names and mail addresses of an entry in the team log, sealed with a key that only the members have.
     SealedNames = NAMES_SEALED_MOST;
-    /// The id of a passkey, as the phone or the browser gave it.
-    PasskeyId = PASSKEY_ID_MOST;
-    /// `clientDataJSON` or `authenticatorData` of a passkey.
-    PasskeyDocument = PASSKEY_DOCUMENT_MOST;
-    /// The signature of a passkey, in the form that its algorithm has.
-    PasskeySignature = PASSKEY_SIGNATURE_MOST;
+    /// Where a device answers other devices of the same people directly: which device, its address, until when (at most an hour ahead), and its
+    /// signatures, as `azlin_regbase` writes them under `azlin-peer-v1`. So a server cannot say that Anna's phone is at the server's own address.
+    /// Whoever reads it also looks whether the device is still in the team log.
+    PeerAddress = PEER_ADDRESS_MOST;
+    /// One row of the tree over an account: a member, a device or a group, as they are after the newest entry of the team log. `azlin_teamlog`
+    /// writes and reads it.
+    TeamStateRow = TEAM_STATE_ROW_MOST;
     /// What the server keeps of the password of a link.
     PasswordRecord = PASSWORD_RECORD_MOST;
     /// What the device that lets a new one in tells it, sealed to the new one: how far both lists go, and the last entry of each space. The hash

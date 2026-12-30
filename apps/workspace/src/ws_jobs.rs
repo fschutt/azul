@@ -9,7 +9,7 @@
 //! A pasted private key goes into a job and nowhere else: [`WsJob`] prints no more than its name,
 //! so the key is in no log.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
 use azul::{
     prelude::*,
@@ -17,8 +17,7 @@ use azul::{
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    access::mail::{Ended, GONE, UNSURE},
-    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, Went, Workspace},
+    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, TakesOrders, Went, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
     cloudflare::{Endpoints, InTheWay},
@@ -30,17 +29,23 @@ use azworkspace_core::{
     drift,
     key_store::{KeyStore, MemoryKeyStore},
     limits::Limits,
+    mail_setup::{look_at_host, MailServer, SetUp},
     page_link::SharePart,
     rdap::{Bootstrap, Rdap},
+    server_orders::{
+        mail::{EndedSignIns, Got, Made, GONE, UNSURE},
+        ports,
+        watch::Asks,
+    },
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, KeyRef},
     ssh_vault::Name,
     stalwart_approved::Approved,
-    stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
-    stalwart_ssh::{self, Event, Health, HostCheck, Resume, Resumed},
+    stalwart_plan::{CheckReport, Secret, Spec, StepId},
+    stalwart_ssh::{self, Event, HostCheck},
     test_mail,
     upgrade::{self, Refresh, RefreshState, ReleaseCache, ServerFacts},
-    words::Words,
+    words::{Outcome, Words},
     zone_net::CheckSource,
 };
 
@@ -49,6 +54,8 @@ use crate::{
     ws_claims::{self, Claim, Word},
     ws_keystore::KeyringKeys,
     ws_onboard::Quick,
+    ws_orders::{self, Door, Place, Told, Way, Whose},
+    ws_password::Asked,
     ws_sign_out,
 };
 
@@ -99,29 +106,29 @@ pub(crate) enum WsJob {
     /// Remember the key the user confirmed.
     PinHostKey { server: String, known_hosts: PathBuf, key: HostKey },
     /// Look at the server: system, space, ports.
-    HostCheck { server: String, target: Target, services: Services },
+    HostCheck { server: String, asked: AskHost, services: Services },
     /// Installs the mail server. Steps that an earlier run finished are kept, the others are done now. First the job downloads the signed
     /// list that names the approved version (for example 1.4.0) and saves it in the folder `lists`. A run with sample data has `None` there
     /// and uses the version built into the app.
-    Install { server: String, target: Target, domain: String, install: Box<Install>, lists: Option<PathBuf>, services: Services },
+    Install { server: String, way: Way, domain: String, install: Box<Install>, lists: Option<PathBuf>, services: Services },
     /// Look at the running mail server: from inside (service, ports, disk, certificate) and from here
     /// (whether the mail ports answer). It changes nothing.
-    Health { server: String, target: Target, domain: String, services: Services },
+    Health { server: String, host: String, way: Way, domain: String, services: Services },
     /// Do what a fix says on the server (start the service again, open the ports, ask for the
     /// certificate). The look at the server follows.
-    ServerFix { server: String, fix: Fix, target: Target, domain: String, services: Services },
-    /// Make the mailbox `local@domain` on the server. The server makes the password; the answer
+    ServerFix { server: String, fix: Fix, way: Way, domain: String, services: Services },
+    /// Make the mailbox `local@domain` on the server, or give it a new password. The server makes the password; the answer
     /// carries it once.
-    MakeMailbox { target: Target, domain: String, local: String, again: Option<bool>, services: Services },
+    MakeMailbox { of: Whose, at: Place, door: Arc<dyn Door>, domain: String, local: String, asked: Asked },
     /// Send one mail to a mailbox that was just made and read it back from there. The password is in
     /// this job and nowhere else.
-    TestMail { target: Target, address: String, password: Secret, services: Services },
+    TestMail { way: Way, address: String, password: Secret },
     /// Ask for the newest published version of the mail program (a conditional request to the
     /// project's public release list; nothing of the user is sent). `previous` is the last answer,
     /// `store` the file it is kept in (none in a sample run).
     Releases { previous: Option<ReleaseCache>, store: Option<PathBuf>, services: Services },
     /// Read the versions and the system state on a server (nothing is changed).
-    Facts { server: String, target: Target, domain: String, services: Services },
+    Facts { server: String, way: Way, domain: String, services: Services },
     /// Work of the Sync tab of Mail: look at the copy program, write its rule, stop its deleting.
     Sync(Box<crate::ws_sync::Job>),
     /// Keep the part of a share link that opens a page in the key store (`Some`), or forget what was
@@ -190,9 +197,18 @@ pub(crate) enum WsJob {
     Proof(Box<crate::ws_proof::Job>),
     Team(Box<crate::ws_team_work::Job>),
     /// Look at the steps of the install on the server, change nothing.
-    LookInstall { server: String, target: Target, domain: String, services: Services },
+    LookInstall { server: String, way: Way, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
-    ApplyStep { server: String, target: Target, domain: String, step: StepId, services: Services },
+    ApplyStep { server: String, way: Way, domain: String, step: StepId, services: Services },
+}
+
+/// How a server is asked what it is made of.
+#[derive(Clone)]
+pub(crate) enum AskHost {
+    /// It takes orders.
+    Order(Way),
+    /// It has no program for orders yet. A script that is the same for every server asks it, and leaves nothing there.
+    Script(Target),
 }
 
 impl WsJob {
@@ -300,11 +316,13 @@ pub(crate) enum WsResult {
     HostPinned { server: String, fingerprint: String, result: Result<(), Words> },
     HostChecked { server: String, result: Result<HostCheck, Words>, at: u64 },
     /// The look at the running server ended.
-    Healthy { server: String, result: Result<Box<Health>, Words>, at: u64 },
+    Healthy { server: String, result: Result<Vec<Check>, Words>, at: u64 },
     /// A fix ran on the server.
     Fixed { server: String, fix: Fix, result: Result<(), Words>, at: u64 },
+    /// What servers that take orders said of themselves while a piece of work ran.
+    Heard(Vec<Told>),
     /// A mailbox was made, or why not. The password is the one the server made: it is shown once.
-    MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words>, ended: Option<Box<Ended>> },
+    MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words>, ended: Option<Box<EndedSignIns>> },
     /// What the test mail found: one line of the checks.
     MailTested { address: String, check: Check },
     /// The answer about the newest published version, or the reason there is none.
@@ -370,7 +388,7 @@ pub(crate) enum WsResult {
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
-    Installed { server: String, domain: String, install: Box<Install>, result: Result<Box<(HostCheck, Resumed)>, Words> },
+    Installed { server: String, domain: String, install: Box<Install>, result: Result<Box<(HostCheck, SetUp)>, Words> },
     /// The look at the install ended.
     InstallLooked { server: String, result: Result<StepReports, Words>, at: u64 },
     /// One step was done again.
@@ -507,7 +525,7 @@ pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
     entry.host_key.as_ref()?;
     Some(WsJob::Install {
         server: server.to_string(),
-        target: target_of(ws, server)?,
+        way: Way::to(ws, server)?,
         domain: mail_domain_of(ws, server)?,
         install: Box::new(entry.install.clone()),
         lists: ws.services.sample_dns.is_none().then(|| ws.dir.clone()),
@@ -518,7 +536,7 @@ pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
 /// The job that runs `fix` on `server`: it needs the key and the confirmed code of the server.
 pub(crate) fn fix_job(ws: &Ws, server: &str, fix: Fix) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::ServerFix { server: server.to_string(), fix, target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
+    Some(WsJob::ServerFix { server: server.to_string(), fix, way: Way::to(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
 }
 
 /// The mail of the person whose address is `local@domain`.
@@ -527,18 +545,19 @@ fn mail_at<'a>(ws: &'a mut Ws, local: &str, domain: &str) -> Option<&'a mut Pers
 }
 
 /// The job that makes the mailbox of `local@domain` on `server`.
-pub(crate) fn mailbox_job(ws: &Ws, server: &str, domain: &str, local: &str, again: Option<bool>) -> Option<WsJob> {
+pub(crate) fn mailbox_job(ws: &Ws, server: &str, domain: &str, local: &str, asked: Asked) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::MakeMailbox { target: target_of(ws, server)?, domain: domain.to_string(), local: local.to_string(), again, services: ws.services_for(server) })
+    let (of, at) = ws_orders::place_of(ws, server)?;
+    Some(WsJob::MakeMailbox { of, at, door: ws.services.door.clone(), domain: domain.to_string(), local: local.to_string(), asked })
 }
 
 /// The job that sends a test mail to `address`, a mailbox of `domain` that was just made, with the
 /// password the server made. It asks the page to say "sending".
 fn test_mail_job(ws: &mut Ws, domain: &str, address: &str, password: Secret) -> Option<WsJob> {
     let server = mail_server_of(ws, domain)?;
-    let target = target_of(ws, &server)?;
+    let way = Way::to(ws, &server)?;
     ws.mail_test = Some(MailTest { address: address.to_string(), check: None });
-    Some(WsJob::TestMail { target, address: address.to_string(), password, services: ws.services_for(&server) })
+    Some(WsJob::TestMail { way, address: address.to_string(), password })
 }
 
 /// The server that holds the mail of `domain`: the one the domain names, else the one of the first
@@ -550,15 +569,18 @@ pub(crate) fn mail_server_of(ws: &Ws, domain: &str) -> Option<String> {
     named.or(setup).or(first)
 }
 
-/// What a fix does on the server.
-fn server_fix(services: &Services, target: &Target, domain: &str, fix: Fix, limits: &Limits) -> Result<(), Words> {
+/// Does `work` with the mail server of `domain` on the server of `way`.
+pub(crate) fn with_mail<T>(services: &Services, way: &Way, domain: &str, limits: &Limits, work: impl FnOnce(&MailServer<'_>) -> Outcome<T>) -> Outcome<T> {
     let spec = Spec::approved(domain, &services.approved, limits)?;
-    let ssh = services.ssh.as_ref();
+    work(&MailServer { orders: way, http: services.http.as_ref(), spec: &spec })
+}
+
+/// What a fix does on the server.
+fn server_fix(mail: &MailServer<'_>, fix: Fix) -> Outcome<()> {
     match fix {
-        Fix::RestartService => stalwart_ssh::restart(ssh, target, limits),
-        Fix::OpenPorts => stalwart_ssh::open_ports(ssh, target, &spec, limits).map(|_| ()),
-        // the authority writes to this address about the certificate; postmaster is the one every domain has
-        Fix::GetCertificate => stalwart_ssh::enable_certificate(ssh, target, &spec, &format!("postmaster@{}", spec.domain), limits).map(|_| ()),
+        Fix::RestartService => mail.restart(),
+        Fix::OpenPorts => mail.open_ports(),
+        Fix::GetCertificate => mail.get_certificate(),
         Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey | Fix::SendAgain | Fix::SaveBackup => Err(Words::new("azworkspace-fix-not-here")),
     }
 }
@@ -575,7 +597,7 @@ pub(crate) fn releases_job(ws: &Ws) -> WsJob {
 /// The job that reads the versions on `server`: it needs the key and the confirmed code of the server.
 pub(crate) fn facts_job(ws: &Ws, server: &str) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::Facts { server: server.to_string(), target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
+    Some(WsJob::Facts { server: server.to_string(), way: Way::to(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
 }
 
 /// The job that looks at the install of `server`.
@@ -583,7 +605,7 @@ pub(crate) fn look_install_job(ws: &Ws, server: &str) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
     Some(WsJob::LookInstall {
         server: server.to_string(),
-        target: target_of(ws, server)?,
+        way: Way::to(ws, server)?,
         domain: mail_domain_of(ws, server)?,
         services: ws.services_for(server),
     })
@@ -591,8 +613,9 @@ pub(crate) fn look_install_job(ws: &Ws, server: &str) -> Option<WsJob> {
 
 /// The job that looks at the running mail server.
 pub(crate) fn health_job(ws: &Ws, server: &str) -> Option<WsJob> {
-    ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::Health { server: server.to_string(), target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
+    let entry = ws.workspace.server(server)?;
+    entry.host_key.as_ref()?;
+    Some(WsJob::Health { server: server.to_string(), host: entry.host.clone(), way: Way::to(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
 }
 
 /// The look a press of "Check" on a server starts: the health of the mail server when the install
@@ -616,30 +639,11 @@ pub(crate) fn apply_step_job(ws: &Ws, server: &str, step: StepId) -> Option<WsJo
     ws.workspace.server(server)?.host_key.as_ref()?;
     Some(WsJob::ApplyStep {
         server: server.to_string(),
-        target: target_of(ws, server)?,
+        way: Way::to(ws, server)?,
         domain: mail_domain_of(ws, server)?,
         step,
         services: ws.services_for(server),
     })
-}
-
-/// The server's triple and the spec of the install: what the steps are looked at and done with.
-fn install_facts(services: &Services, target: &Target, domain: &str, limits: &Limits) -> Result<(HostCheck, Spec, &'static str), Words> {
-    let host = stalwart_ssh::check_host(services.ssh.as_ref(), target, limits)?;
-    let spec = Spec::approved(domain, &services.approved, limits)?;
-    let triple = stalwart_plan::triple_for(&host.report.arch)?;
-    Ok((host, spec, triple))
-}
-
-/// What a server says about its versions, its system and its certificate.
-fn read_facts(services: &Services, target: &Target, domain: &str, limits: &Limits) -> Result<ServerFacts, Words> {
-    let host = Spec::approved(domain, &services.approved, limits)?.mail_host;
-    let script = upgrade::facts_script(&host).ok_or_else(|| Words::new("azworkspace-versions-facts-failed"))?;
-    let output = services.ssh.run(target, &script, Duration::from_secs(60))?;
-    if output.code != 0 {
-        return Err(Words::new("azworkspace-versions-facts-failed"));
-    }
-    Ok(upgrade::parse_facts(&output.stdout))
 }
 
 /// Keeps the last answer about the newest version in its file, so that "last checked" outlives a
@@ -725,13 +729,20 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = ssh::pin(&known_hosts, &key);
             WsResult::HostPinned { server, fingerprint: key.fingerprint, result }
         }
-        WsJob::HostCheck { server, target, services } => {
-            let result = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits);
+        WsJob::HostCheck { server, asked, services } => {
+            let result = match &asked {
+                AskHost::Order(way) => {
+                    let result = look_at_host(way);
+                    way.tell(emit);
+                    result
+                }
+                AskHost::Script(target) => stalwart_ssh::check_host(services.ssh.as_ref(), target, limits),
+            };
             WsResult::HostChecked { server, result, at: now() }
         }
-        WsJob::Install { server, target, domain, mut install, lists, mut services } => {
-            let result: Result<Box<(HostCheck, Resumed)>, Words> = (|| {
-                let host = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits)?;
+        WsJob::Install { server, way, domain, mut install, lists, mut services } => {
+            let result: Result<Box<(HostCheck, SetUp)>, Words> = (|| {
+                let host = look_at_host(&way)?;
                 let time = i64::try_from(now()).unwrap_or(i64::MAX);
                 if let Some(list) = lists.zip(services.azlin.as_deref()).and_then(|(dir, azlin)| crate::ws_mail_release::fetch(azlin, &dir, services.approved.serial, time)) {
                     services.approved = Arc::new(Approved::default().with_list(Some(list.clone())));
@@ -739,39 +750,51 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
                 }
                 // the version Azlin checked last, not the one a first try wrote down: its files may be gone. A server that has
                 // a version keeps it (the Download step)
-                let spec = Spec::approved(&domain, &services.approved, limits)?;
-                let resume = Resume { ssh: services.ssh.as_ref(), target: &target, spec: &spec, host: &host, put_back: false, limits };
-                let resumed = resume.run(&mut install, &mut |step, event| {
-                    let status = match event {
-                        Event::Started => StepStatus::Running,
-                        Event::Done(state) => StepStatus::Done(*state),
-                        Event::Failed(words) => StepStatus::Failed(words.clone()),
-                    };
-                    emit(WsResult::InstallStep { server: server.clone(), step, status });
+                let set_up = with_mail(&services, &way, &domain, limits, |mail| {
+                    mail.set_up(&host, time, &mut install, &mut |step, event| {
+                        let status = match event {
+                            Event::Started => StepStatus::Running,
+                            Event::Done(state) => StepStatus::Done(*state),
+                            Event::Failed(words) => StepStatus::Failed(words.clone()),
+                        };
+                        emit(WsResult::InstallStep { server: server.clone(), step, status });
+                    })
                 })?;
-                Ok(Box::new((host, resumed)))
+                Ok(Box::new((host, set_up)))
             })();
+            way.tell(emit);
             WsResult::Installed { server, domain, install, result }
         }
-        WsJob::Health { server, target, domain, services } => {
-            let result = Spec::approved(&domain, &services.approved, limits)
-                .and_then(|spec| stalwart_ssh::health(services.ssh.as_ref(), &target, &spec, services.reach.as_ref(), limits))
-                .map(Box::new);
-            WsResult::Healthy { server, result, at: now() }
+        WsJob::Health { server, host, way, domain, services } => {
+            let at = now();
+            let time = i64::try_from(at).unwrap_or(i64::MAX);
+            let result = with_mail(&services, &way, &domain, limits, |mail| mail.health(&host, services.reach.as_ref(), time));
+            way.tell(emit);
+            WsResult::Healthy { server, result, at }
         }
-        WsJob::ServerFix { server, fix, target, domain, services } => {
-            let result = server_fix(&services, &target, &domain, fix, limits);
+        WsJob::ServerFix { server, fix, way, domain, services } => {
+            let result = with_mail(&services, &way, &domain, limits, |mail| server_fix(mail, fix));
+            way.tell(emit);
             WsResult::Fixed { server, fix, result, at: now() }
         }
-        WsJob::MakeMailbox { target, domain, local, again, services } => {
-            let (result, ended) = crate::ws_password::run(&services, &target, &domain, &local, again, limits);
+        WsJob::MakeMailbox { of, at, door, domain, local, asked } => {
+            let came = door.password(&at, &format!("{local}@{domain}"), asked);
+            // the number of the order is used up also when the server refused it
+            emit(WsResult::Heard(vec![Told { of, orders: came.orders, met: came.met }]));
+            let (result, ended) = match came.result {
+                Ok(Got::NewPassword { password, ended }) => (Ok(Some(password)), Some(ended)),
+                Ok(Got::Mailbox(Made::ByTheServer(password))) => (Ok(Some(password)), None),
+                Ok(Got::Mailbox(Made::AsTyped)) => (Ok(None), None),
+                Err(words) => (Err(words), None),
+            };
             WsResult::MailboxMade { domain, local, result, ended }
         }
-        WsJob::TestMail { target, address, password, services } => {
-            let check = match test_mail::test_mail(services.ssh.as_ref(), &target, &address, &password, limits) {
+        WsJob::TestMail { way, address, password } => {
+            let check = match way.give(|door, at| door.try_mailbox(at, &address, &password)) {
                 Ok(found) => test_mail::check_of(&found),
                 Err(words) => Check::new("test-mail", Level::Fail, words),
             };
+            way.tell(emit);
             WsResult::MailTested { address, check }
         }
         WsJob::Releases { previous, store, services } => {
@@ -786,16 +809,17 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let list = folder.zip(services.azlin.as_deref()).and_then(|(dir, azlin)| crate::ws_mail_release::fetch(azlin, &dir, services.approved.serial, time));
             WsResult::Released { refresh: Box::new(refresh), list: list.map(Box::new) }
         }
-        WsJob::Facts { server, target, domain, services } => {
-            let result = read_facts(&services, &target, &domain, limits).map(Box::new);
+        WsJob::Facts { server, way, domain, services } => {
+            let result = way.look_drive().and_then(|drive| with_mail(&services, &way, &domain, limits, |mail| mail.facts(&drive))).map(Box::new);
+            way.tell(emit);
             WsResult::Facts { server, result, at: now() }
         }
-        WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, limits))),
-        WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits))),
-        WsJob::Drive(job) => WsResult::Drive(Box::new(crate::ws_drive::run(*job, limits, emit))),
+        WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, emit))),
+        WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits, emit))),
+        WsJob::Drive(job) => WsResult::Drive(Box::new(crate::ws_drive::run(*job, emit))),
         WsJob::GroupsFile(job) => WsResult::GroupsFile(Box::new(crate::ws_groups_file::run(*job))),
         WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),
-        WsJob::Upgrade(job) => WsResult::Upgrade(Box::new(crate::ws_upgrade::run(*job, limits, &mut |answer| emit(WsResult::Upgrade(Box::new(answer)))))),
+        WsJob::Upgrade(job) => WsResult::Upgrade(Box::new(crate::ws_upgrade::run(*job, limits, emit))),
         WsJob::Move(job) => WsResult::Move(Box::new(crate::ws_move_dns::run(*job, limits))),
         WsJob::Buy(job) => WsResult::Buy(Box::new(crate::ws_buy_jobs::run(*job, limits))),
         WsJob::Runs(job) => WsResult::Runs(Box::new(crate::ws_runs::run(*job))),
@@ -809,7 +833,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Fleet(job) => WsResult::Fleet(Box::new(crate::ws_fleet::run(*job, &mut |said| emit(WsResult::Fleet(Box::new(said)))))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
         WsJob::Login(job) => WsResult::Login(Box::new(crate::ws_login::run(*job, limits))),
-        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits))),
+        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, emit))),
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
         WsJob::Zone(job) => WsResult::Zone { flow: job.flow, answer: Box::new(crate::ws_zone::run(*job)) },
@@ -827,16 +851,14 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Team(job) => WsResult::Team(crate::ws_team_work::run(*job)),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
-        WsJob::LookInstall { server, target, domain, services } => {
-            let result = install_facts(&services, &target, &domain, limits).map(|(_host, spec, triple)| {
-                stalwart_ssh::check_install(services.ssh.as_ref(), &target, &spec, triple, limits)
-            });
+        WsJob::LookInstall { server, way, domain, services } => {
+            let result = with_mail(&services, &way, &domain, limits, |mail| mail.check_all());
+            way.tell(emit);
             WsResult::InstallLooked { server, result, at: now() }
         }
-        WsJob::ApplyStep { server, target, domain, step, services } => {
-            let result = install_facts(&services, &target, &domain, limits)
-                .and_then(|(_host, spec, triple)| stalwart_ssh::apply_step(services.ssh.as_ref(), &target, &spec, step, triple, limits))
-                .map(StepStatus::Done);
+        WsJob::ApplyStep { server, way, domain, step, services } => {
+            let result = with_mail(&services, &way, &domain, limits, |mail| mail.apply_step(step)).map(StepStatus::Done);
+            way.tell(emit);
             WsResult::StepApplied { server, step, result }
         }
     }
@@ -844,7 +866,12 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
 
 /// Puts an answer into the state. The jobs that follow are counted by the one that starts them, not here.
 pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
-    ws.uncounted(|ws| put_in(ws, result))
+    let next = ws.uncounted(|ws| put_in(ws, result));
+    // whatever the job was: a key that it made or took away changes what a backup still needs
+    if ws.services.proven.take_changed() {
+        ws.look_keys();
+    }
+    next
 }
 
 #[allow(clippy::too_many_lines)] // one match: an answer, its effect
@@ -983,7 +1010,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 }
                 Ok(key) => {
                     // the pasted text is let go
-                    ws.drafts.key_text.clear();
+                    azworkspace_core::secrets_flow::wipe(&mut ws.drafts.key_text);
                     ws.key_more = crate::ws_servers::KeyMore::Shut;
                     // back to the page that asked
                     if ws.sheet == Sheet::Key {
@@ -1003,7 +1030,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 }
                 Err(words) => {
                     // a pasted text is let go whatever came of it
-                    ws.drafts.key_text.clear();
+                    azworkspace_core::secrets_flow::wipe(&mut ws.drafts.key_text);
                     ws.key_work = crate::ws_servers::KeyWork::Idle;
                     ws.notice = Some(words);
                 }
@@ -1065,6 +1092,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 Next::save()
             }
         },
+        WsResult::Heard(heard) => {
+            ws_orders::keep_all(ws, heard);
+            Next::save()
+        }
         WsResult::MailboxMade { domain, local, result, ended } => {
             ws.password_runs = false;
             let address = format!("{local}@{domain}");
@@ -1218,7 +1249,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             };
             entry.checked_at = at;
             entry.checks = match result {
-                Ok(found) => found.checks,
+                Ok(checks) => checks,
                 Err(words) => vec![no_connection(words)],
             };
             Next::save()
@@ -1266,41 +1297,44 @@ pub(crate) fn no_connection(words: Words) -> Check {
 }
 
 /// The install ended: what the steps came to, the keys the server made, the lines to add.
-fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: Result<Box<(HostCheck, Resumed)>, Words>) -> Next {
+fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: Result<Box<(HostCheck, SetUp)>, Words>) -> Next {
     let Some(entry) = ws.workspace.server_mut(server) else {
         return Next::nothing();
     };
     entry.install = install;
+    let mut next = Next::save();
     match result {
         Ok(done) => {
-            let (host, resumed) = *done;
-            entry.checks = resumed.installed.checks.clone();
+            let (host, SetUp { installed, drift }) = *done;
+            let version = format!("stalwart {}", installed.version);
+            entry.checks = installed.checks;
             entry.checked_at = now();
-            entry.install.version = Some(resumed.installed.version.clone());
-            entry.note(now(), Went::Well, Words::new("azworkspace-history-mail").arg("version", &resumed.installed.version));
+            entry.note(now(), Went::Well, Words::new("azworkspace-history-mail").arg("version", &version));
+            entry.install.version = Some(version);
             if !host.report.ipv4.is_empty() {
                 entry.ipv4 = Some(host.report.ipv4.clone());
             }
             if let Some(found) = ws.workspace.domain_mut(domain) {
-                found.dkim = resumed.installed.keys.clone();
+                found.dkim = installed.keys;
             }
             let _planned = ws.workspace.plan_mail_records(domain, server);
             // the steps that are done but differ from what this version writes stay as they are
             ws.drift.retain(|look| look.server != server);
-            if !resumed.drift.is_empty() {
-                let reports: Vec<(StepId, Result<CheckReport, Words>)> = resumed.drift.iter().map(|(step, report)| (*step, Ok(report.clone()))).collect();
-                install_looked(ws, server, Ok(reports), now());
+            if !drift.is_empty() {
+                install_looked(ws, server, Ok(drift.into_iter().map(|(step, report)| (step, Ok(report))).collect()), now());
             }
             if ws.onboarding_open && ws.workspace.onboarding.page == admin_model::Page::Install {
                 ws.workspace.onboarding.next();
             }
+            // a server that was locked down before lets in no mail yet
+            next.jobs.extend(crate::ws_orders::open_for(ws, server, ports::mail()));
         }
         Err(words) => {
             entry.note(now(), Went::Wrong, words.clone());
             ws.notice = Some(words);
         }
     }
-    Next::save()
+    next
 }
 
 /// Keeps what a look at the install found, as the rows of the drift view.
@@ -1351,19 +1385,11 @@ fn host_scanned(ws: &mut Ws, server: &str, result: Result<HostTrust, Words>) -> 
 
 /// The job that looks at `server`, when it has a key to sign in with.
 pub(crate) fn host_check_job(ws: &Ws, server: &str) -> Option<WsJob> {
-    let entry = ws.workspace.server(server)?;
-    let key = entry.key.as_ref()?;
-    Some(WsJob::HostCheck {
-        server: entry.id.clone(),
-        target: Target {
-            host: entry.host.clone(),
-            port: entry.port,
-            user: entry.user.clone(),
-            key_path: PathBuf::from(&key.path),
-            known_hosts: ws.known_hosts(),
-        },
-        services: ws.services_for(server),
-    })
+    let asked = match ws.workspace.server(server)?.orders {
+        TakesOrders::Yes { .. } => AskHost::Order(Way::to(ws, server)?),
+        TakesOrders::NotYet => AskHost::Script(target_of(ws, server)?),
+    };
+    Some(WsJob::HostCheck { server: server.to_string(), asked, services: ws.services_for(server) })
 }
 
 /// What a job takes with it to its thread.

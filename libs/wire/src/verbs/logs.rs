@@ -1,45 +1,71 @@
-//! The logs inside a space, for small things that come often, such as the messages of a conversation: `log_append`, `log_get`.
+//! The logs inside a space, for small things that come often, such as the messages of a conversation: `log_append`, `log_get`. The log of orders is one of
+//! them: who deleted, locked or held what.
 //!
-//! The metadata group numbers the records. A device that reads them all into a pack says so in `pack_commit` ([`crate::verbs::Covers`]), and the
-//! records are gone from the group.
+//! The metadata group numbers the records. Each place of a log has a running hash over everything before it, and a record names the last place that its
+//! author had read. So a record that a server leaves out, repeats or puts in is noticed by whoever reads a later one.
+//!
+//! A device that reads the records of a log into a pack says so with a record of its own (`TidyUp`), and the records are gone from the group.
 
-use azlin_contract::native::Verb;
-use azlin_regbase::{DeviceId, LeaderTime, SpaceId};
+use azlin_chain::LogRecordEnd;
+use azlin_contract::native::{Right, Verb};
+use azlin_regbase::{LeaderTime, SpaceId};
+use azlin_seams::{Epoch, Hash48};
 
 use crate::{
-    body::BodyLength,
+    bad::Bad,
+    body::{Body, BodyLength},
     head::Header,
-    ids::{LogName, RecordNumber},
-    limits::{RECORDS_BODY_MOST, RECORDS_MOST},
+    ids::{Again, LogName, PasskeyProof, RecordNumber},
+    limits::{
+        COSIGNERS_MOST, LOG_APPEND_MOST, LOG_ENDS_BODY_MOST, LOG_ENDS_MOST, RECORDS_BODY_MOST,
+        RECORDS_MOST,
+    },
     question::{Answer, Ask},
-    values::{List, RecordBytes, RecordCount, Signatures},
-    verbs::data::Rest,
+    values::{List, RecordCount, RecordText, Signatures},
+    verbs::{data::Rest, papers::ends_rise},
 };
 
 header! {
     /// One record, as its author made it.
     Record {
-        1 must author: DeviceId,
-        2 must sealed: RecordBytes,
-        /// Over `azlin_sync_node::record_preimage`: the log, the author and the sealed bytes.
-        3 must signatures: Signatures,
+        /// What the signatures are over, `azlin-log-record-v2`: the space, the log, the author, the place that he had read, and the message or the order.
+        1 must text: RecordText,
+        2 must signatures: Signatures,
+        /// For an order that needs a person at the keyboard. Each passkey signs the hash of `text`.
+        3 must passkeys: List<PasskeyProof, 0, COSIGNERS_MOST>,
     }
 }
 
 // ---- log_append ----
 
-header! {
-    /// Adds a record to a log. The body is a [`Record`].
-    LogAppend {
-        1 must space: SpaceId,
-        2 must log: LogName,
+words! {
+    /// What somebody adds to a log. The node looks at it before it reads the record, and refuses a record that is something else.
+    LogEntryKind {
+        1 Message,
+        /// The word that a pack has all records up to a place now, so the node deletes them in the log. Whoever may only comment may not say it.
+        2 TidyUp,
     }
 }
 
 header! {
+    /// Adds a record to a log. The body is a [`Record`]. An order does not come this way: it is the body of `object_delete`, `object_restore`, `lock_set` or
+    /// `hold_set`.
+    LogAppend {
+        1 must space: SpaceId,
+        2 must log: LogName,
+        3 must kind: LogEntryKind,
+    }
+}
+
+header! {
+    /// Where the record stands.
     LogAppendAnswer {
         1 must number: RecordNumber,
         2 must time: LeaderTime,
+        /// The running hash at this place. The device computes it too, from the records that it has read.
+        3 must running: Hash48,
+        /// `Already` when these same bytes stood there before. A message whose answer got lost does not stand there twice.
+        4 must again: Again,
     }
 }
 
@@ -47,8 +73,15 @@ impl Ask for LogAppend {
     const VERB: Verb = Verb::LogAppend;
     type Answer = LogAppendAnswer;
 
+    fn right(&self) -> Right {
+        match self.kind {
+            LogEntryKind::Message => Right::Append,
+            LogEntryKind::TidyUp => Right::Change,
+        }
+    }
+
     fn body(&self) -> BodyLength {
-        BodyLength::UpTo(Record::MOST)
+        BodyLength::UpTo(LOG_APPEND_MOST)
     }
 }
 
@@ -56,24 +89,52 @@ impl Answer for LogAppendAnswer {}
 
 // ---- log_get ----
 
-header! {
-    /// Reads a log. A log that nobody has written to has no records, and that is no error.
-    LogGet {
-        1 must space: SpaceId,
-        2 must log: LogName,
-        3 must from: RecordNumber,
-        4 must most: RecordCount,
+choice! {
+    /// Which records.
+    #[derive(Copy)]
+    RecordsOf {
+        1 Named { log: LogName },
+        /// The log of comments that a link names. Whoever has only the link may read this one and no other.
+        2 Comments { log: LogName },
+        /// The log of orders. The managers of the space read it, and the admins of the account.
+        3 Orders,
     }
 }
 
 choice! {
-    /// What a node has from a place of a log on.
+    /// What `log_get` reads.
+    #[derive(Copy)]
+    LogWanted {
+        /// The body of the answer is [`Records`].
+        1 Records { of: RecordsOf, from: RecordNumber, most: RecordCount },
+        /// How far each log of the space goes now, signed by the metadata group. A device that makes a new key for the space asks for it. The body is
+        /// `azlin_chain::Signed<SignedEnds>`.
+        2 Ends,
+        /// The same table as it stood when this key was made. A reader compares: what somebody who was removed wrote behind an end counts for nobody.
+        3 SignedEnds { key_epoch: Epoch },
+    }
+}
+
+header! {
+    /// Reads a log, or how far all of them go. A log that nobody has written to has no records, and that is no error.
+    LogGet {
+        1 must space: SpaceId,
+        2 must what: LogWanted,
+    }
+}
+
+choice! {
+    /// What a node has.
     #[derive(Copy)]
     LogPage {
         /// The body is a [`Records`].
         1 Records { rest: Rest },
         /// The records up to this one lie in packs now. The device reads them there and asks again for the ones after it.
         2 InPacks { through: RecordNumber },
+        /// The body is the table with its signature.
+        3 Ends,
+        /// There was no log with a record when this key was made, or the key is the first one.
+        4 NoEnds,
     }
 }
 
@@ -84,7 +145,7 @@ header! {
 }
 
 header! {
-    /// A record with the number and the time that the metadata group gave it.
+    /// A record with the number and the time that the metadata group gave it. Neither is signed: the running hash of the next record covers the order.
     LoggedRecord {
         1 must number: RecordNumber,
         2 must time: LeaderTime,
@@ -93,22 +154,67 @@ header! {
 }
 
 header! {
-    /// The body of the answer to `log_get`.
+    /// The body of the answer to `log_get`, in the order of the numbers.
     Records {
         1 must records: List<LoggedRecord, 0, RECORDS_MOST>,
+    }
+}
+
+impl Body for Records {
+    fn check(&self) -> Result<(), Bad> {
+        let records = self.records.as_slice();
+        if records.is_sorted_by(|one, next| one.number < next.number) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "records" })
+        }
+    }
+}
+
+header! {
+    /// The logs that a refused new key has to name with a later end, or that it does not name at all. The body of `conflict` with
+    /// [`crate::refuse::Lost::Ends`].
+    LogEnds {
+        1 must ends: List<LogRecordEnd, 1, LOG_ENDS_MOST>,
+    }
+}
+
+impl Body for LogEnds {
+    fn check(&self) -> Result<(), Bad> {
+        ends_rise(self.ends.as_slice())
     }
 }
 
 impl Ask for LogGet {
     const VERB: Verb = Verb::LogGet;
     type Answer = LogGetAnswer;
+
+    fn right(&self) -> Right {
+        match self.what {
+            LogWanted::Records {
+                of: RecordsOf::Comments { .. },
+                ..
+            } => Right::Append,
+            LogWanted::Records {
+                of: RecordsOf::Orders,
+                ..
+            } => Right::Manage,
+            LogWanted::Records {
+                of: RecordsOf::Named { .. },
+                ..
+            }
+            | LogWanted::Ends
+            | LogWanted::SignedEnds { .. } => Right::Read,
+        }
+    }
 }
 
 impl Answer for LogGetAnswer {
     fn body(&self) -> BodyLength {
         match self.page {
             LogPage::Records { .. } => BodyLength::UpTo(RECORDS_BODY_MOST),
-            LogPage::InPacks { .. } => BodyLength::None,
+            LogPage::Ends => BodyLength::UpTo(LOG_ENDS_BODY_MOST),
+            LogPage::InPacks { .. } | LogPage::NoEnds => BodyLength::None,
         }
     }
 }

@@ -679,6 +679,8 @@ fn the_catalog_keeps_each_saved_chunks_shard_hashes_until_the_chunk_goes() {
         (0u8, 7u32, [0xa0; 32]),
         (1, 8, [0xa1; 32]),
         (2, 9, [0xa2; 32]),
+        // shard 0 once more, on another server
+        (0, 10, [0xa0; 32]),
     ];
     let mut req = commit(1, "k", 100, 11);
     if let RaftRequest::Commit { proof, .. } = &mut req {

@@ -1,16 +1,16 @@
 //! The session: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`.
 
+use azlin_chain::{TimeAnswer, TimeQuestion};
 use azlin_contract::native::{LimitId, LimitValue, Right, Verb};
 use azlin_regbase::{ClientVersion, Features, LeaderTime, LogIndex, SmallText};
 
 use crate::{
     body::BodyLength,
     head::Header,
-    ids::{HardwareSignature, MapMark, NodeId, Nonce, PricesNumber},
+    ids::{HardwareSignature, MapMark, NodeId, Place, PricesNumber},
     limits::{HELLO_BODY_MOST, MAP_MOST, PRICES_MOST, REFRESH_ANSWER_MOST, REFRESH_BODY_MOST},
     question::{Answer, Ask},
     values::{Amount, CredentialBytes, PublicKey, Setting, Signatures, Told, Uptime},
-    verbs::{papers::SignedTime, places::Place},
 };
 
 // ---- hello ----
@@ -186,7 +186,7 @@ header! {
     /// Is somebody there? It also keeps a connection open, and it brings the time.
     Ping {
         /// The device draws it. The signed time in the answer is over this number, so it is not one of yesterday.
-        1 must nonce: Nonce,
+        1 must nonce: TimeQuestion,
     }
 }
 
@@ -232,7 +232,7 @@ header! {
         2 must says: NodeSays,
         /// The time as the metadata group signed it. Somebody without a credential gets `NotThere`: a signature for each stranger would cost more than
         /// his question. `NotKnown` says that the group did not answer this server.
-        3 must time: Told<SignedTime>,
+        3 must time: Told<TimeAnswer>,
     }
 }
 

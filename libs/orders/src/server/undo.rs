@@ -26,7 +26,7 @@ use super::{
     machine::{Boot, Machine, NoTimer},
     place::{Content, Place},
 };
-use crate::{frame, HexBytes, Number, Refusal, StatePart};
+use crate::{frame, Digest, HexBytes, Number, Refusal, StatePart};
 
 /// The largest file that can go back.
 const FILE_MOST: u64 = 1 << 20;
@@ -44,6 +44,9 @@ pub(crate) enum Undone<A> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Plan<A> {
     pub of: Number,
+    /// The key that gave the order ([`crate::PublicKey::print`]). The yes has to come from it too: that somebody else gets in says nothing about this
+    /// person.
+    pub by: Digest,
     pub boot: Boot,
     pub until: Moment,
     pub phase: Phase,
@@ -102,7 +105,7 @@ pub(crate) enum Due {
     Later,
 }
 
-/// A clock that cannot be read counts as "now": the old settings let the owner in, and the new ones may not.
+/// A clock that cannot be read counts as "now": the old settings let the person in, and the new ones may not.
 pub(crate) fn due(phase: Phase, boot: &Boot, until: Moment, machine: &dyn Machine) -> Due {
     match phase {
         Phase::Open => Due::Now,
@@ -181,7 +184,7 @@ pub struct Undoable<'a, A> {
 
 impl<'a, A: Serialize> Undoable<'a, A> {
     /// Writes down what `files` hold now, and starts the timer.
-    pub(crate) fn begin(home: &'a Home, machine: &'a dyn Machine, of: Number, files: &[&Path], again: Vec<A>, limit: Duration) -> Result<Undoable<'a, A>, NoUndo> {
+    pub(crate) fn begin(home: &'a Home, machine: &'a dyn Machine, (of, by): (Number, Digest), files: &[&Path], again: Vec<A>, limit: Duration) -> Result<Undoable<'a, A>, NoUndo> {
         let mut old = Vec::new();
         for path in files {
             let was = match home.place().read(path, FILE_MOST) {
@@ -193,7 +196,7 @@ impl<'a, A: Serialize> Undoable<'a, A> {
         }
         let Read::Known(boot) = machine.boot() else { return Err(NoUndo::NoClock) };
         let until = after(machine, limit).ok_or(NoUndo::NoClock)?;
-        let change = Undoable { home, machine, limit, plan: Plan { of, boot, until, phase: Phase::Open, files: old, again } };
+        let change = Undoable { home, machine, limit, plan: Plan { of, by, boot, until, phase: Phase::Open, files: old, again } };
         change.save().map_err(|_| NoUndo::NotRecorded)?;
         match machine.wake(home.name()) {
             Ok(()) => Ok(change),

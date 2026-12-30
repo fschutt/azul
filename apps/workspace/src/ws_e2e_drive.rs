@@ -3,8 +3,8 @@
 //! failed, a member who may not press, and the sheets. The scenes of the other sections are in
 //! `ws_e2e`.
 //!
-//! The server of a scene is the sample server (`ws_fakes::SampleSsh`): it answers the look at the
-//! host, the programs and the link as a server would, and nothing leaves this computer. The drop
+//! The server of a scene is the sample server (`ws_fakes::SampleDoor`): it takes the orders for the
+//! program and the drive as a server would, and nothing leaves this computer. The drop
 //! key the scenes type is made up.
 
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use crate::{
     ws_actions::Act,
     ws_drive::{act, DriveAct, DriveSheet},
     ws_e2e::{made_key, press, reset},
-    ws_fakes::{SampleSsh, SyncSample},
+    ws_fakes::{SampleDoor, SyncSample},
     ws_nav::Section,
     ws_sync::SyncAct,
 };
@@ -61,7 +61,7 @@ fn start(ws: &mut Ws, running: bool) {
         server.key = Some(made_key());
     }
     ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
-    ws.services.ssh = Arc::new(SampleSsh::with_sync(if running { SyncSample::Running } else { SyncSample::Missing }));
+    ws.services.door = Arc::new(SampleDoor::with_sync(if running { SyncSample::Running } else { SyncSample::Missing }));
     // a scene before this one may have put lines into the sample DNS: this one starts with none
     ws.services.sample_dns = Some(0);
     ws.open_section(Section::Mail);

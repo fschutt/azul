@@ -15,10 +15,9 @@ use crate::{
         STRANGER_BODY_MOST,
     },
     question::{Answer, Ask},
-    values::{DeviceKeys, EvidenceBytes, List, SealedLabel, Setting, Signatures},
+    values::{DeviceKeys, EvidenceBytes, List, PeerAddress, SealedLabel, Setting, Signatures},
     verbs::{
         chain::{EntryAdded, TeamChange},
-        papers::PeerAddress,
         session::Hardware,
     },
 };

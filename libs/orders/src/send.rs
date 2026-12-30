@@ -13,7 +13,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     claim::{Claim, ClaimEnded},
-    copied_path, frame, home_path, program_path, read_answer, seal, Act, Digest, Ended, NoAnswer, NotSealed, Number, OrderSet, OwnerKey, Refusal, ServerId, Unsure,
+    copied_path, frame, home_path, program_path, read_answer, seal, Act, Digest, Ended, Keys, Line, NoAnswer, NotSealed, Number, OrderSet, PublicKey, Refusal, ServerId, Shown,
+    Unsure,
 };
 
 /// How the app signs in on the machine.
@@ -53,7 +54,53 @@ pub enum Door {
     Order,
     /// Say whether the program is there.
     IsThere,
+    /// Put a public key into the file of the SSH keys of an account. For a machine that has no program for orders yet.
+    LetKeyIn(Account),
+    /// Take a public key out of that file, for the account that signs in.
+    TakeKeyOut,
+    /// Run this text of the app in `sh`, for a machine or an account that has no program for orders. The text is a constant.
+    Fixed(&'static str),
 }
+
+/// Whose file of SSH keys it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Account {
+    /// Of the account that signs in.
+    Own,
+    /// Of this one. Root signs in, and the account itself writes its file: in its folder a link could lead root anywhere.
+    Other(&'static str),
+}
+
+/// The work of [`Door::LetKeyIn`]. The standard input has three lines: the line for the file, the key in it, and the type and the key that signed in. The
+/// third one is empty when somebody signed in with a password, or when the file is of another account.
+///
+/// The options that stand before the key that signed in (`from="192.0.2.1"`, `restrict`) are put before the new line too. So a new key may never do more
+/// than the one it comes after.
+///
+/// It prints `added`, or `there` when a line has the key already. A last line without an end gets one first, or the new key would become a part of it.
+/// There is no `'` and no `!` in it, because it stands between two `'` in the words for a shell that can be any.
+static LET_KEY_IN: &str = r#"set -eu; umask 077; IFS= read -r line; IFS= read -r key; IFS= read -r like || like=; test -n "$key"; front=; seen=no; file="$HOME/.ssh/authorized_keys"; mkdir -p "$HOME/.ssh"; touch "$file"; while read -r one || test -n "$one"; do case "$one" in *"$key"*) echo there; exit 0;; esac; if test -n "$like" && test "$seen" = no; then case "$one" in [#]*) ;; *"${like#* }"*) front=${one%%"${like#* }"*}; front=${front%"${like%% *}"*}; seen=yes;; esac; fi; done < "$file"; if test -s "$file" && test -n "$(tail -c 1 "$file")"; then echo >> "$file"; fi; printf "%s%s\n" "$front" "$line" >> "$file"; echo added"#;
+
+/// The work of [`Door::TakeKeyOut`]. The standard input has two lines: the key that goes, and the one that has to stay there.
+///
+/// It prints `removed`. It changes nothing and ends with 3 when the key that stays is not there, with 4 when one line has both keys, and with 5 when the
+/// new file could not be written whole.
+static TAKE_KEY_OUT: &str = r#"set -eu; umask 077; IFS= read -r old; IFS= read -r keep; test -n "$old"; test -n "$keep"; file="$HOME/.ssh/authorized_keys"; kept=no; while IFS= read -r one || test -n "$one"; do case "$one" in *"$old"*"$keep"* | *"$keep"*"$old"*) exit 4;; *"$keep"*) kept=yes;; esac; done < "$file"; test "$kept" = yes || exit 3; new="$file.azlin-$$"; trap "rm -f \"\$new\"" 0; while IFS= read -r one || test -n "$one"; do case "$one" in *"$old"*) ;; *) printf "%s\n" "$one" || exit 5;; esac; done < "$file" > "$new" || exit 5; if test -L "$file"; then cat "$new" > "$file"; else mv -f "$new" "$file"; fi; echo removed"#;
+
+/// Whether `text` can stand between two `'` for a shell that can be any. `'` ends the words, `!` is a command of its own for some shells, and some take
+/// no line break there.
+const fn is_one_word(text: &str) -> bool {
+    let (letters, mut at) = (text.as_bytes(), 0);
+    while at < letters.len() {
+        if matches!(letters[at], b'\'' | b'!' | b'\n' | 0) {
+            return false;
+        }
+        at += 1;
+    }
+    at > 0
+}
+
+const _: () = assert!(is_one_word(LET_KEY_IN) && is_one_word(TAKE_KEY_OUT));
 
 /// Whether `name` has letters, digits and `-` only, and at least one of them: `azlin-root` has, `a b` and `a;b` have not.
 const fn is_plain_name(name: &str) -> bool {
@@ -107,6 +154,43 @@ impl Command {
         Command::of::<S>(Login::Root, Door::IsThere)
     }
 
+    /// Puts a public key into the file of the SSH keys of `account`.
+    ///
+    /// The name of an account with a space or a quote does not compile in a constant.
+    #[must_use]
+    pub const fn let_key_in(account: Account) -> Command {
+        match account {
+            Account::Own => {}
+            Account::Other(name) => assert!(is_plain_name(name), "the name of an account of ours has letters, digits and `-` only"),
+        }
+        Command { name: "", login: Login::Root, door: Door::LetKeyIn(account) }
+    }
+
+    /// Takes a public key out of the file of the SSH keys of the account that signs in, and only while another one stays there.
+    #[must_use]
+    pub const fn take_key_out() -> Command {
+        Command { name: "", login: Login::Root, door: Door::TakeKeyOut }
+    }
+
+    /// Runs `text` in `sh` in the account that signs in. What it works on comes on its standard input, for example one value in each line that
+    /// `IFS= read -r name` takes, and never stands in the text:
+    ///
+    /// ```
+    /// use azlin_orders::Command;
+    /// static FREE: Command = Command::fixed("IFS= read -r folder; df -Pk -- \"$folder\"");
+    /// ```
+    ///
+    /// Give it to a `static`: a text that has a `'`, a `!` or a line break then does not compile. `concat!` makes one line of many.
+    ///
+    /// # Panics
+    ///
+    /// The text has one of these and is no constant.
+    #[must_use]
+    pub const fn fixed(text: &'static str) -> Command {
+        assert!(is_one_word(text), "the text stands between two quotes: it has no single quote, no exclamation mark and no line break");
+        Command { name: "", login: Login::Root, door: Door::Fixed(text) }
+    }
+
     /// What it is for.
     #[must_use]
     pub fn door(&self) -> Door {
@@ -130,6 +214,10 @@ impl Command {
             Door::Claim => format!("{sudo}{copied} claim"),
             Door::Order => format!("{sudo}{program} order"),
             Door::IsThere => format!("test -x {program} && echo there || echo missing"),
+            Door::LetKeyIn(Account::Own) => format!("sh -c '{LET_KEY_IN}'"),
+            Door::LetKeyIn(Account::Other(name)) => format!("runuser -u {name} -- env HOME=\"$(getent passwd {name} | cut -d: -f6)\" sh -c '{LET_KEY_IN}'"),
+            Door::TakeKeyOut => format!("sh -c '{TAKE_KEY_OUT}'"),
+            Door::Fixed(text) => format!("sh -c '{text}'"),
         }
     }
 }
@@ -226,13 +314,21 @@ pub trait Way {
     fn start(&self, command: Command, input: Input<'_>) -> Reached<Self::Error>;
 }
 
-/// What the app keeps about a machine that it owns.
+/// What the app keeps about a machine that takes its orders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Known {
     pub server: ServerId,
-    /// The highest number that this computer has used. Another computer of the owner can be further.
+    /// The highest number that this computer has used. Another computer can be further.
     pub last: Number,
+    /// The number of the last order that changed something, as the machine said it at the last look. When it says a lower one later, its disk was set back
+    /// to an older copy.
+    #[serde(default = "before_the_first")]
+    pub changed: Number,
+}
+
+const fn before_the_first() -> Number {
+    Number::NONE
 }
 
 /// What came of sending an order.
@@ -251,7 +347,8 @@ pub enum Sent<D, N, E> {
 }
 
 /// A machine that a program can be made for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Processor {
     X86_64,
     Aarch64,
@@ -323,9 +420,10 @@ pub enum Brought<E> {
     TooLong,
 }
 
-/// Copies `program` to a new machine and makes `owner` its owner. It can be done again after any failure: a machine that has this owner says so.
-pub fn bring<S: OrderSet, W: Way>(way: &W, login: Login, program: &[u8], owner: OwnerKey) -> Brought<W::Error> {
-    let Some(claim) = (Claim { program: Digest::of(program), owner }).to_bytes() else { return Brought::TooLong };
+/// Copies `program` to a new machine and makes the computer with this `key` its owner. It can be done again after any failure: a machine that has the
+/// key in its list says so.
+pub fn bring<S: OrderSet, W: Way>(way: &W, login: Login, program: &[u8], name: Shown, key: PublicKey) -> Brought<W::Error> {
+    let Some(claim) = (Claim { program: Digest::of(program), name, key }).to_bytes() else { return Brought::TooLong };
     match way.start(Command::place::<S>(login), Input { first: Zeroizing::new(Vec::new()), file: Behind::Bytes(program) }) {
         Reached::Ran { code: 0, .. } => {}
         Reached::Ran { code, .. } => return Brought::NotCopied { code },
@@ -338,11 +436,13 @@ pub fn bring<S: OrderSet, W: Way>(way: &W, login: Login, program: &[u8], owner: 
     }
 }
 
-/// The owner of a machine, on one of its computers.
+/// The computer of an owner or an admin.
 pub struct Sender<'a, W> {
     pub way: &'a W,
     pub login: Login,
     pub keys: &'a SigningKeys,
+    /// How this computer is called in the list of a machine that it sets up, for example `Anna, laptop`.
+    pub name: &'a str,
 }
 
 impl<W: Way> Sender<'_, W> {
@@ -363,18 +463,29 @@ impl<W: Way> Sender<'_, W> {
         self.send::<S, _, _>(known, &Act::Frame(order), Behind::Bytes(file), rng)
     }
 
+    /// Gives the machine another list of keys. `was` is the list that the person saw and that `lines` began as. When it is another one by now, the
+    /// machine changes nothing and says so ([`frame::No::ListChanged`]).
+    pub fn set_keys<S: OrderSet>(&self, known: &mut Known, was: &Keys, lines: Vec<Line>, rng: &mut dyn Rng) -> Sent<frame::Done, frame::No, W::Error> {
+        self.frame::<S>(known, frame::Order::SetKeys { was: was.digest(), keys: lines }, &[], rng)
+    }
+
     fn send<S: OrderSet, D: DeserializeOwned, N: DeserializeOwned>(&self, known: &mut Known, act: &Act<S>, file: Behind<'_>, rng: &mut dyn Rng) -> Sent<D, N, W::Error> {
-        let first = self.once(known, act, file, rng);
-        match first {
-            // another computer of the owner has given orders since. This one was not carried out, and goes once more with the next number
-            Sent::Ended(Ended::Refused(Refusal::Used { last })) if last >= known.last => match last.next() {
-                Some(_) => {
-                    known.last = last;
-                    self.once(known, act, file, rng)
-                }
-                None => Sent::NoNumber,
-            },
-            other => other,
+        // an order that was refused for its number was not carried out, and goes once more with the next one
+        let last = match self.once(known, act, file, rng) {
+            // another computer has given orders since
+            Sent::Ended(Ended::Refused(Refusal::Used { last })) if last >= known.last => last,
+            // This one counts on from a number that another server named in the place of this one, or the disk was set back to a copy that is years old. In
+            // the second case somebody may have kept the orders since then, and each number in between would fit again. So this goes as far as the machine
+            // lets it, and not to the next number.
+            Sent::Ended(Ended::Refused(Refusal::TooFar { last })) if last < known.last => last.furthest(),
+            other => return other,
+        };
+        match last.next() {
+            Some(_) => {
+                known.last = last;
+                self.once(known, act, file, rng)
+            }
+            None => Sent::NoNumber,
         }
     }
 

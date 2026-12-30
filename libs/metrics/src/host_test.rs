@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use crate::{
-    host::{self, Options},
+    host::{self, Ended, Got, Machine, Paper, Question, Role, UnitName, UnitState},
     model::{Kind, Sample},
     Limits,
 };
@@ -33,20 +35,76 @@ LISTEN 0      1024            [::]:993           [::]:*\n\
 LISTEN 0      4096       127.0.0.1:8080       0.0.0.0:*\n\
 LISTEN 0      4096           [::1]:5432          [::]:*\n";
 
-fn output(ss: &str, failed: &str, units: &str) -> String {
-    format!(
-        "AZ-BEGIN stat1\n{STAT1}AZ-END stat1\nAZ-BEGIN stat2\n{STAT2}AZ-END stat2\n\
-         AZ-BEGIN loadavg\n0.42 0.30 0.21 1/312 40411\nAZ-END loadavg\n\
-         AZ-BEGIN meminfo\n{MEMINFO}AZ-END meminfo\n\
-         AZ-BEGIN uptime\n864001.77 1700000.12\nAZ-END uptime\n\
-         AZ-BEGIN netdev\n{NETDEV}AZ-END netdev\n\
-         AZ-BEGIN df\n{DF}AZ-END df\nAZ-BEGIN dfi\n{DFI}AZ-END dfi\n\
-         AZ-BEGIN reboot\n1\nAZ-END reboot\n\
-         AZ-BEGIN failed\n{failed}\nAZ-END failed\n\
-         AZ-BEGIN units\n{units}AZ-END units\n\
-         AZ-BEGIN ss\n{ss}AZ-END ss\n\
-         AZ-BEGIN journal\n3\nAZ-END journal\n"
-    )
+const LOAD: &str = "0.42 0.30 0.21 1/312 40411\n";
+
+/// A machine that answers with the texts it was given. A paper or a question without a text is not there.
+#[derive(Default)]
+struct Told {
+    papers: BTreeMap<Paper, Got>,
+    answers: BTreeMap<Question, Got>,
+    waited: usize,
+}
+
+fn text(text: &str) -> Got {
+    Got::Text(text.to_string())
+}
+
+fn unit(name: &str) -> UnitName {
+    UnitName::new(name).unwrap()
+}
+
+impl Told {
+    fn paper(mut self, paper: Paper, got: Got) -> Told {
+        self.papers.insert(paper, got);
+        self
+    }
+
+    fn says(mut self, question: Question, got: Got) -> Told {
+        self.answers.insert(question, got);
+        self
+    }
+
+    fn unit(self, name: &str, answer: &str) -> Told {
+        self.says(Question::Unit(unit(name)), text(answer))
+    }
+}
+
+impl Machine for Told {
+    fn read(&mut self, paper: Paper) -> Got {
+        // a second later the counters of the processor have moved on
+        if paper == Paper::Stat && self.waited > 0 && self.papers.contains_key(&paper) {
+            return text(STAT2);
+        }
+        self.papers.get(&paper).cloned().unwrap_or(Got::NotThere)
+    }
+
+    fn ask(&mut self, question: &Question) -> Got {
+        self.answers.get(question).cloned().unwrap_or(Got::NotThere)
+    }
+
+    fn wait(&mut self) {
+        self.waited += 1;
+    }
+}
+
+fn whole() -> Told {
+    Told::default()
+        .paper(Paper::Stat, text(STAT1))
+        .paper(Paper::LoadAverage, text(LOAD))
+        .paper(Paper::Memory, text(MEMINFO))
+        .paper(Paper::Uptime, text("864001.77 1700000.12\n"))
+        .paper(Paper::Network, text(NETDEV))
+        .paper(Paper::RestartNeeded, text("*** System restart required ***\n"))
+        .says(Question::Disks, text(DF))
+        .says(Question::Inodes, text(DFI))
+        .says(Question::FailedUnits, text("nginx.service loaded failed failed A high performance web server\n"))
+        .says(Question::Listening, text(SS))
+        .says(Question::JournalErrors, text("one\ntwo\nthree\n"))
+}
+
+fn look(machine: &mut Told, role: Role, units: &[&str]) -> Vec<Sample> {
+    let units: Vec<UnitName> = units.iter().map(|name| unit(name)).collect();
+    host::look(machine, role, &units, &Limits::default())
 }
 
 fn find<'a>(samples: &'a [Sample], name: &str, label: Option<(&str, &str)>) -> Option<&'a Sample> {
@@ -127,18 +185,23 @@ fn the_listening_ports_leave_out_the_loopback() {
 }
 
 #[test]
-fn the_sections_are_found_even_when_a_name_starts_another() {
-    let parts = host::sections("AZ-BEGIN df\nA\nAZ-END df\nAZ-BEGIN dfi\nB\nAZ-END dfi\n");
-    assert_eq!(parts.get("df").copied(), Some("A\n"));
-    assert_eq!(parts.get("dfi").copied(), Some("B\n"));
-    // a part that is not closed is not a part
-    assert_eq!(host::sections("AZ-BEGIN a\nx\n").len(), 0);
+fn the_number_of_disks_is_capped() {
+    let mut text = String::from("Filesystem 1024-blocks Used Available Capacity Mounted on\n");
+    for i in 0..30 {
+        text.push_str(&format!("/dev/x{i} 1000 500 500 50% /m{i}\n"));
+    }
+    assert_eq!(host::df(&text).len(), host::MOUNTS_MAX);
 }
 
 #[test]
-fn a_whole_run_gives_the_samples() {
-    let text = output(SS, "1", "stalwart-mail active\nnginx inactive\nunknown-thing unknown\nslow-one activating\n");
-    let s = host::parse(&text, &Options { mail: true }, &Limits::default());
+fn a_whole_look_gives_the_samples() {
+    let mut machine = whole()
+        .unit("stalwart.service", "LoadState=loaded\nConditionResult=yes\nActiveState=active\n")
+        .unit("nginx", "LoadState=loaded\nConditionResult=yes\nActiveState=failed\n")
+        .unit("unknown-thing", "LoadState=not-found\nConditionResult=no\nActiveState=inactive\n")
+        .unit("slow-one", "LoadState=loaded\nConditionResult=yes\nActiveState=activating\n");
+    let s = look(&mut machine, Role::Mail, &["stalwart.service", "nginx", "unknown-thing", "slow-one"]);
+    assert_eq!(machine.waited, 1, "the processor is looked at twice, a second apart");
     let cpu = find(&s, "server.cpu.pct", None).unwrap();
     assert_eq!((cpu.kind, cpu.value), (Kind::Gauge, 37.5));
     assert_eq!(find(&s, "server.load.5m", None).unwrap().value, 0.30);
@@ -157,7 +220,7 @@ fn a_whole_run_gives_the_samples() {
     assert_eq!(find(&s, "server.units.failed", None).unwrap().value, 1.0);
     assert_eq!(find(&s, "server.journal.errors", None).unwrap().value, 3.0);
     // the units: active is fine (0), anything else is broken (2), an unknown unit is not there
-    assert_eq!(find(&s, "server.unit.failed", Some(("unit", "stalwart-mail"))).unwrap().value, 0.0);
+    assert_eq!(find(&s, "server.unit.failed", Some(("unit", "stalwart.service"))).unwrap().value, 0.0);
     assert_eq!(find(&s, "server.unit.failed", Some(("unit", "nginx"))).unwrap().value, 2.0);
     assert!(find(&s, "server.unit.failed", Some(("unit", "unknown-thing"))).is_none());
     assert_eq!(find(&s, "server.unit.failed", Some(("unit", "slow-one"))).unwrap().value, 1.0);
@@ -169,74 +232,101 @@ fn a_whole_run_gives_the_samples() {
 
 #[test]
 fn a_machine_that_is_not_a_mail_server_has_no_port_samples() {
-    let text = output(SS, "0", "");
-    let s = host::parse(&text, &Options::default(), &Limits::default());
+    let s = look(&mut whole(), Role::Other, &[]);
     assert!(find(&s, "mail.port.closed", None).is_none());
     assert!(find(&s, "server.cpu.pct", None).is_some());
 }
 
 #[test]
 fn a_missing_part_gives_no_sample_and_the_others_stay() {
-    let text = "AZ-BEGIN loadavg\n1.00 2.00 3.00 1/2 3\nAZ-END loadavg\nAZ-BEGIN meminfo\nbroken\nAZ-END meminfo\n";
-    let s = host::parse(text, &Options::default(), &Limits::default());
-    assert_eq!(s.len(), 3);
-    assert!(find(&s, "server.mem.used.pct", None).is_none());
-    assert!(host::parse("", &Options::default(), &Limits::default()).is_empty());
-    assert!(host::parse("login: no such command\n", &Options::default(), &Limits::default()).is_empty());
+    let mut machine = Told::default().paper(Paper::LoadAverage, text("1.00 2.00 3.00 1/2 3\n")).paper(Paper::Memory, text("broken\n"));
+    let s = look(&mut machine, Role::Mail, &["stalwart.service"]);
+    // the three load averages, and that no update asks for a restart
+    let names: Vec<&str> = s.iter().map(|s| s.key.name.as_str()).collect();
+    assert_eq!(names, ["server.load.1m", "server.load.5m", "server.load.15m", "server.reboot.needed"]);
+    assert_eq!(s[3].value, 0.0, "the file is not there");
+}
+
+#[test]
+fn a_program_that_fails_gives_no_number_and_never_a_zero_or_a_closed_port() {
+    let silent = Got::printed(String::new(), Ended::WithError);
+    assert_eq!(silent, Got::NotKnown);
+    let mut machine = whole()
+        .paper(Paper::RestartNeeded, Got::NotKnown)
+        .says(Question::FailedUnits, silent.clone())
+        .says(Question::Listening, silent.clone())
+        .says(Question::JournalErrors, silent.clone())
+        .says(Question::Unit(unit("stalwart.service")), silent);
+    let s = look(&mut machine, Role::Mail, &["stalwart.service"]);
+    for name in ["server.units.failed", "mail.port.closed", "server.journal.errors", "server.reboot.needed", "server.unit.failed"] {
+        assert!(find(&s, name, None).is_none(), "{name}");
+    }
+    // df could not read one disk, said so with its exit code, and printed the others
+    assert_eq!(Got::printed(DF.to_string(), Ended::WithError), text(DF));
+    // a program that ended well and printed nothing says: none
+    let mut quiet = whole().says(Question::FailedUnits, Got::printed(String::new(), Ended::Well));
+    assert_eq!(find(&look(&mut quiet, Role::Other, &[]), "server.units.failed", None).unwrap().value, 0.0);
 }
 
 #[test]
 fn no_swap_is_no_swap_sample() {
-    let text = "AZ-BEGIN meminfo\nMemTotal: 1000 kB\nMemAvailable: 500 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\nAZ-END meminfo\n";
-    let s = host::parse(text, &Options::default(), &Limits::default());
+    let mut machine = Told::default().paper(Paper::Memory, text("MemTotal: 1000 kB\nMemAvailable: 500 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"));
+    let s = look(&mut machine, Role::Other, &[]);
     assert!(find(&s, "server.swap.used.pct", None).is_none());
     assert_eq!(find(&s, "server.mem.used.pct", None).unwrap().value, 50.0);
 }
 
 #[test]
-fn only_plain_unit_names_go_into_the_script() {
-    let kept = host::plain_units(&["stalwart-mail", "azlin-deliver@a.service", "x; reboot", "$(id)", "", "-rf", "ok_1"]);
-    assert_eq!(kept, vec!["stalwart-mail", "azlin-deliver@a.service", "ok_1"]);
-    let script = host::script(&["stalwart-mail", "x; reboot"]);
-    assert!(script.contains("for u in stalwart-mail; do"));
-    assert!(!script.contains("x; reboot"));
-}
-
-#[test]
-fn the_script_changes_nothing_and_asks_for_no_privilege() {
-    let script = host::script(&["stalwart-mail"]);
-    for banned in ["sudo", "rm ", "kill", "systemctl restart", "systemctl start", "systemctl stop", "> /", ">>", "curl", "wget", "nc "] {
-        assert!(!script.contains(banned), "the script holds {banned:?}");
-    }
-    // a unit that is not installed, or whose condition is not met, is "unknown", never "inactive"
-    assert!(script.contains("LoadState") && script.contains("ConditionResult"));
-    // every part is opened and closed
-    for part in ["stat1", "stat2", "loadavg", "meminfo", "uptime", "netdev", "df", "dfi", "reboot", "failed", "units", "ss", "journal"] {
-        assert!(script.contains(&format!("p {part};")) && script.contains(&format!("q {part}\n")), "{part}");
+fn the_state_of_a_unit_is_read_from_the_three_properties() {
+    for (answer, state) in [
+        ("LoadState=loaded\nConditionResult=yes\nActiveState=active\n", UnitState::Runs),
+        // systemd prints them in an order of its own
+        ("ActiveState=active\nLoadState=loaded\nConditionResult=yes\n", UnitState::Runs),
+        ("LoadState=loaded\nConditionResult=yes\nActiveState=reloading\n", UnitState::Changes),
+        ("LoadState=loaded\nConditionResult=yes\nActiveState=inactive\n", UnitState::Stopped),
+        ("LoadState=loaded\nConditionResult=no\nActiveState=inactive\n", UnitState::NotMeant),
+        ("LoadState=masked\nConditionResult=no\nActiveState=inactive\n", UnitState::NotMeant),
+        ("LoadState=loaded\n", UnitState::NotKnown),
+        ("", UnitState::NotKnown),
+        ("NotLoadState=loaded\n", UnitState::NotKnown),
+    ] {
+        assert_eq!(host::unit_state(answer), state, "{answer:?}");
     }
 }
 
 #[test]
-fn the_number_of_disks_is_capped() {
-    let mut text = String::from("Filesystem 1024-blocks Used Available Capacity Mounted on\n");
-    for i in 0..30 {
-        text.push_str(&format!("/dev/x{i} 1000 500 500 50% /m{i}\n"));
+fn only_a_plain_name_is_the_name_of_a_unit() {
+    for good in ["stalwart-mail", "azlin-deliver@a.service", "ok_1"] {
+        assert_eq!(UnitName::new(good).unwrap().as_str(), good);
     }
-    assert_eq!(host::df(&text).len(), host::MOUNTS_MAX);
+    for bad in ["x; reboot", "$(id)", "", "-rf", "a b", "a\nb", "a'b", "a\"b", "ä", "../x/y", &"u".repeat(65)] {
+        assert!(UnitName::new(bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]
-fn an_output_of_nothing_but_markers_is_read_in_bounded_time_and_gives_no_part_that_is_not_closed() {
-    let noise = "AZ-BEGIN x\n".repeat(300_000);
-    let started = std::time::Instant::now();
-    let parts = host::sections(&noise);
-    assert!(parts.is_empty(), "no marker is closed");
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
-    assert!(host::parse(&noise, &Options { mail: true }, &Limits::default()).is_empty());
-    // closed parts still read when the noise comes after them
-    let text = format!("AZ-BEGIN loadavg\n0.5 0.4 0.3 1/2 3\nAZ-END loadavg\n{noise}");
-    assert_eq!(host::sections(&text).get("loadavg").map(|s| s.trim()), Some("0.5 0.4 0.3 1/2 3"));
-    // and an output longer than the cap is cut, not read to its end
-    let long = format!("{}AZ-BEGIN uptime\n5.0 1.0\nAZ-END uptime\n", " ".repeat(host::OUTPUT_MAX));
-    assert!(host::sections(&long).is_empty());
+fn the_questions_change_nothing_and_a_name_stays_one_word() {
+    let all = [Question::Disks, Question::Inodes, Question::FailedUnits, Question::Unit(unit("stalwart.service")), Question::Listening, Question::JournalErrors];
+    for question in &all {
+        let (program, args) = question.command();
+        match program {
+            "df" | "ss" | "journalctl" => {}
+            "systemctl" => assert!(["list-units", "show"].contains(&args[0]), "{args:?}"),
+            other => panic!("{other} is started"),
+        }
+    }
+    let one = Question::Unit(unit("stalwart.service"));
+    assert_eq!(one.command().1.last(), Some(&"stalwart.service"));
+}
+
+#[test]
+fn the_number_of_units_is_capped() {
+    let names: Vec<String> = (0..30).map(|i| format!("u{i}.service")).collect();
+    let mut machine = Told::default();
+    for name in &names {
+        machine = machine.unit(name, "LoadState=loaded\nActiveState=active\n");
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let s = look(&mut machine, Role::Other, &names);
+    assert_eq!(s.iter().filter(|s| s.key.name == "server.unit.failed").count(), host::UNITS_MAX);
 }

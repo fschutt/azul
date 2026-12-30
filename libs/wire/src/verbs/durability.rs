@@ -1,16 +1,21 @@
 //! Whether objects are safe, and for how long nobody can delete them: `object_verify`, `lock_set`, `lock_get`, `hold_set`.
 
-use azlin_contract::native::Verb;
+use azlin_contract::native::{Right, Verb};
+use azlin_content::PackName;
 use azlin_regbase::{LeaderTime, SpaceId};
 
 use crate::{
     bad::Bad,
     body::BodyLength,
     head::Header,
-    ids::ObjectName,
+    ids::{Again, Named, ObjectName},
     limits::NAMES_MOST,
     question::{Answer, Ask},
     values::{Days, List, Setting, ShardCount, Told, WhyNotKnown},
+    verbs::{
+        data::{paired, Held, Pieces},
+        logs::Record,
+    },
 };
 
 // ---- object_verify ----
@@ -33,8 +38,8 @@ choice! {
     /// How an object is. `read` is when its bytes were read and compared with their hashes the last time.
     #[derive(Copy)]
     ObjectHealth {
-        /// All its shards are there.
-        1 Whole { read: Setting<LeaderTime> },
+        /// It can be read, and nothing is missing that has to be made again.
+        1 Whole { read: Setting<LeaderTime>, pieces: Pieces },
         /// It can be read, and some shards are missing. `spare` more can go before it cannot be read any more. The servers are making them again.
         2 Short { missing: ShardCount, spare: ShardCount, read: Setting<LeaderTime> },
         /// Too many shards are gone.
@@ -67,18 +72,17 @@ impl Healths {
         &'a self,
         asked: &'a ObjectVerifyBody,
     ) -> Result<Vec<(&'a ObjectName, &'a ObjectHealth)>, Bad> {
-        let (names, outcomes) = (asked.names.as_slice(), self.outcomes.as_slice());
-        if names.len() == outcomes.len() {
-            Ok(names.iter().zip(outcomes).collect())
-        } else {
-            Err(Bad::NotAllowed { field: "outcomes" })
-        }
+        paired(asked.names.as_slice(), self.outcomes.as_slice())
     }
 }
 
 impl Ask for ObjectVerify {
     const VERB: Verb = Verb::ObjectVerify;
     type Answer = ObjectVerifyAnswer;
+
+    fn right(&self) -> Right {
+        Right::Read
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(ObjectVerifyBody::MOST)
@@ -94,7 +98,7 @@ impl Answer for ObjectVerifyAnswer {
 // ---- lock_set, lock_get ----
 
 choice! {
-    /// The rule for new objects of a space.
+    /// The rule for new objects of a space. An entry of its member list sets it (`retention_set`).
     #[derive(Copy)]
     LockRule {
         1 None,
@@ -106,34 +110,75 @@ choice! {
 }
 
 choice! {
-    /// What a lock is for.
-    LockChange {
-        /// Every object that is written from now on.
-        1 NewObjects { rule: LockRule },
-        /// One object that is there. An earlier time than the one it has needs the right to pass over a lock, and answers `locked` without it.
-        2 Object { name: ObjectName, until: Setting<LeaderTime> },
+    /// What became of a lock, a hold or an "erase this now" for one object.
+    #[derive(Copy)]
+    Ordered {
+        1 Now,
+        /// It counts from this time on, and until then a manager can stop it. Example: a lock that nobody can shorten waits 48 hours, because a thief could
+        /// otherwise lock everything for ten years.
+        2 Waits { until: LeaderTime },
+        3 NotThere,
+        /// Another lock or a hold does not allow it.
+        4 Locked { held: Held },
+        5 NotKnown { why: WhyNotKnown },
+        /// The object with this name has another hash.
+        6 Changed { hash: PackName },
     }
 }
 
 header! {
+    /// The body of the answers to `lock_set` and `hold_set`: one outcome for each name, in the order of the record. An order that names no object, such as a
+    /// hold on the whole space, has one.
+    Outcomes {
+        1 must outcomes: List<Ordered, 1, NAMES_MOST>,
+    }
+}
+
+impl Outcomes {
+    /// Each name of the order with its outcome.
+    ///
+    /// # Errors
+    ///
+    /// Another number of outcomes than names. Nobody knows then which belongs to which.
+    pub fn pairs<'a>(&'a self, names: &'a [Named]) -> Result<Vec<(&'a Named, &'a Ordered)>, Bad> {
+        paired(names, self.outcomes.as_slice())
+    }
+}
+
+header! {
+    /// Locks objects, or erases them now. The body is a [`Record`] of the log of orders with the order `Lock`, `Erase` or `Stop`: who wants it stands there
+    /// with his signature. The rule for all new objects is an entry of the member list (`retention_set`), because it is true for everybody.
     LockSet {
         1 must space: SpaceId,
-        2 must change: LockChange,
     }
 }
 
 header! {
+    /// The body is [`Outcomes`].
     LockSetAnswer {
-        1 must time: LeaderTime,
+        /// `Already` when the log of orders has this record.
+        1 must again: Again,
     }
 }
 
 impl Ask for LockSet {
     const VERB: Verb = Verb::LockSet;
     type Answer = LockSetAnswer;
+
+    fn right(&self) -> Right {
+        Right::Signed
+    }
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(Record::MOST)
+    }
 }
 
-impl Answer for LockSetAnswer {}
+impl Answer for LockSetAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(Outcomes::MOST)
+    }
+}
 
 choice! {
     /// A space as a whole, or one of its objects.
@@ -172,45 +217,47 @@ header! {
 impl Ask for LockGet {
     const VERB: Verb = Verb::LockGet;
     type Answer = LockGetAnswer;
+
+    fn right(&self) -> Right {
+        Right::Read
+    }
 }
 
 impl Answer for LockGetAnswer {}
 
 // ---- hold_set ----
 
-words! {
-    Hold {
-        1 Set,
-        2 Lift,
-    }
-}
-
 header! {
-    /// Keeps everything as it is, for a court or an authority, until somebody lifts it.
+    /// Keeps everything as it is, for a court or an authority, until somebody ends it. The body is a [`Record`] of the log of orders with the order `Hold`,
+    /// `HoldEnd` or `Stop`, signed by an admin of the account.
     HoldSet {
         1 must space: SpaceId,
-        2 must on: HeldThing,
-        3 must hold: Hold,
-    }
-}
-
-words! {
-    HoldChanged {
-        1 Now,
-        /// It was like this before.
-        2 Already,
     }
 }
 
 header! {
+    /// The body is [`Outcomes`].
     HoldSetAnswer {
-        1 must outcome: HoldChanged,
+        /// `Already` when the log of orders has this record.
+        1 must again: Again,
     }
 }
 
 impl Ask for HoldSet {
     const VERB: Verb = Verb::HoldSet;
     type Answer = HoldSetAnswer;
+
+    fn right(&self) -> Right {
+        Right::Signed
+    }
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(Record::MOST)
+    }
 }
 
-impl Answer for HoldSetAnswer {}
+impl Answer for HoldSetAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(Outcomes::MOST)
+    }
+}

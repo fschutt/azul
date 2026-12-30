@@ -462,6 +462,14 @@ fn a_restored_sqlite_file_that_nobody_can_judge_never_takes_the_place_of_the_old
     assert!(over.stderr.contains("is as it was") && over.stderr.contains(&kept.display().to_string()), "{}", over.stderr);
     assert!(kept.is_file(), "the restored file is there under another name");
 
+    // The person opened it, as the message says, and worked in it. A second restore takes another name.
+    fs::write(&kept, b"the work of the person").unwrap();
+    let again = restore(&mut w, &["sqlite", &backup, "--to", &to, "--overwrite-confirm", &to]);
+    let second = PathBuf::from(format!("{}-2", kept.display()));
+    assert_eq!(again.code, 65, "{}", again.stderr);
+    assert_eq!(fs::read(&kept).unwrap(), b"the work of the person");
+    assert!(second.is_file() && again.stderr.contains(&second.display().to_string()), "{}", again.stderr);
+
     // Where no file was, nothing can be lost: the file gets the name, and the person hears that nobody could check it.
     let new = w.path("new.db");
     let fresh = restore(&mut w, &["sqlite", &backup, "--to", &new.display().to_string()]);

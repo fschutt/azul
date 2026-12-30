@@ -5,7 +5,7 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Added, ConnectPath, Goal, MailDomain, Page, Person, Role, ServerRole},
+    admin_model::{Added, ConnectPath, Goal, Lock, MailDomain, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     cloudflare::InTheWay,
@@ -13,6 +13,7 @@ use azworkspace_core::{
     dns_records::{self, Expected, MailSpec},
     half::{self, Stand, Thing},
     presets,
+    server_orders::ports,
     stalwart_plan::{Secret, StepId},
     wants::{Want, Wants},
     words::{Outcome, Words},
@@ -27,6 +28,8 @@ use crate::{
     ws_lock::{Locked, Why},
     ws_look,
     ws_nav::Section,
+    ws_orders,
+    ws_password::Asked,
     ws_people::Whose,
     ws_picker::{self, Mode, Pick},
     ws_proof,
@@ -367,6 +370,15 @@ fn what_it_needs(ws: &Ws, server: &str) -> Words {
     Words::new(if is_ready { "azworkspace-fix-needs-domain" } else { "azworkspace-fix-needs-key" })
 }
 
+/// Installs the mail server on `server`. One that is not locked down is locked down first, and the install goes on after that.
+pub(crate) fn install_mail(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
+    let job = ws_jobs::install_job(ws, server);
+    match ws_orders::lock_noted(ws, server) {
+        Lock::Open if job.is_some() => ws_orders::before_mail(ws, server.to_string(), out),
+        Lock::Open | Lock::Down { .. } => start_or_say(ws, "azworkspace-busy-install", server, job, out),
+    }
+}
+
 /// Starts `job` on `server`, or says what the server needs first: no button does nothing in silence.
 fn start_or_say(ws: &mut Ws, words: &str, server: &str, job: Option<WsJob>, out: &mut Vec<Effect>) {
     match job {
@@ -511,17 +523,21 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// Starts the job that makes the mailbox of `local@domain` on the server that holds the mail of the
 /// domain. Without a server that is ready, the notice says so and the person stays without a mailbox.
-pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, again: Option<bool>, out: &mut Vec<Effect>) {
+pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, asked: Asked, out: &mut Vec<Effect>) {
     if ws.password_runs {
         // its answer is a password that is shown once: a second one would take its place
         ws.notice = Some(Words::new("azworkspace-password-wait"));
         return;
     }
-    let job = ws_jobs::mail_server_of(ws, domain).and_then(|server| ws_jobs::mailbox_job(ws, &server, domain, local, again));
+    let job = ws_jobs::mail_server_of(ws, domain).and_then(|server| ws_jobs::mailbox_job(ws, &server, domain, local, asked));
     match job {
         Some(job) => {
             ws.password_runs = true;
-            work(ws, if again.is_some() { "azworkspace-busy-password" } else { "azworkspace-busy-mailbox" }, job, out);
+            let busy = match asked {
+                Asked::Mailbox => "azworkspace-busy-mailbox",
+                Asked::NewPassword(_) => "azworkspace-busy-password",
+            };
+            work(ws, busy, job, out);
         }
         None => ws.notice = Some(Words::new("azworkspace-mailbox-needs-server")),
     }
@@ -539,8 +555,18 @@ fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
         ask_password_once(ws, server);
         return;
     }
+    if fix == Fix::InstallAgain {
+        install_mail(ws, server, out);
+        return;
+    }
     let (job, busy) = match fix {
-        Fix::InstallAgain => (ws_jobs::install_job(ws, server), "azworkspace-busy-install"),
+        Fix::OpenPorts => {
+            let job = match ws_orders::lock_noted(ws, server) {
+                Lock::Down { .. } => ws_orders::open_for(ws, server, ports::mail()),
+                Lock::Open => ws_jobs::fix_job(ws, server, fix),
+            };
+            (job, "azworkspace-busy-fix")
+        }
         _ => (ws_jobs::fix_job(ws, server, fix), "azworkspace-busy-fix"),
     };
     start_or_say(ws, busy, server, job, out);
@@ -581,7 +607,7 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
     ws.workspace.onboarding.first_address.clone_from(&local);
     out.push(Effect::Save);
-    make_mailbox(ws, &domain, &local, None, out);
+    make_mailbox(ws, &domain, &local, Asked::Mailbox, out);
 }
 
 /// Adds a person. Whoever is added is a member; only the one who made the workspace gets the entry of an owner, their own, and only when the form says
@@ -634,7 +660,7 @@ fn mailbox_if_ready(ws: &mut Ws, person: String, out: &mut Vec<Effect>) {
 fn mailbox_of(ws: &mut Ws, person: &str, out: &mut Vec<Effect>) {
     let mail = ws.workspace.people.iter().find(|one| one.is(person)).and_then(|one| one.mail.as_ref());
     if let Some((domain, local)) = mail.and_then(|mail| Some((mail.domain.name()?.to_string(), mail.local_part.clone()))) {
-        make_mailbox(ws, &domain, &local, None, out);
+        make_mailbox(ws, &domain, &local, Asked::Mailbox, out);
     }
 }
 
@@ -882,6 +908,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::People => ws.open_section(Section::People),
         crate::ws_lines::Place::Backup => crate::ws_recovery::to_backup(ws, out),
         crate::ws_lines::Place::Recovery(_) => out.extend(reduce(ws, Act::Recovery(crate::ws_recovery::RecoveryAct::Open))),
+        crate::ws_lines::Place::NewKey => crate::ws_new_key::reduce(ws, crate::ws_new_key::NewKeyAct::Open, out),
         crate::ws_lines::Place::OldKeys => out.extend(reduce(ws, Act::OldKeys(crate::ws_old_keys::OldKeysAct::Open))),
     }
 }
@@ -1348,11 +1375,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::InstallNow => {
             let server = ws.workspace.onboarding.server.clone().or_else(|| ws.server_open.clone());
-            match server.as_deref().and_then(|id| ws_jobs::install_job(ws, id)) {
-                Some(job) => {
-                    // the steps start again from what the server says
-                    work(ws, "azworkspace-busy-install", job, &mut out);
-                }
+            match server.filter(|id| ws_jobs::install_job(ws, id).is_some()) {
+                // the steps start again from what the server says
+                Some(id) => install_mail(ws, &id, &mut out),
                 None => ws.notice = Some(Words::new("azworkspace-ob-install-needs-server")),
             }
         }

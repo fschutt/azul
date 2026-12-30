@@ -557,6 +557,24 @@ async fn a_leader_that_is_far_away_is_reached() {
     client.stop().await;
 }
 
+/// The near server is cut off from the others and says so to the `hello`. The two that are far away are
+/// good. The near one is not tried again in place of them, or it would use up every attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_near_server_that_is_cut_off_does_not_hide_the_others() {
+    let mut storage = Storage::without_map();
+    storage.add_node(Proving::Honestly);
+    for _ in 0..2 {
+        storage.add_node(Proving::Late(Duration::from_secs(1)));
+    }
+    storage.state().cut_off.insert(0);
+    storage.publish_map(1);
+    let folder = Room::new("client");
+    let client = as_in_an_app(&storage, &folder, storage.nodes()).await;
+    client.ping().await.unwrap();
+    assert_ne!(storage.state().asked.last().unwrap().0, 0);
+    client.stop().await;
+}
+
 /// Both servers are slow, and the one that loses the race leads. The write goes to it right afterwards:
 /// that it was slower a moment ago does not count against it.
 #[tokio::test(flavor = "multi_thread")]

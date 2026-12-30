@@ -3,7 +3,7 @@
 
 use std::{fs, sync::Arc};
 
-use crate::tools_harness::{Effect, Out, Program, StdoutWhen, World};
+use crate::tools_harness::{sqlite_file, Effect, Out, Program, StdoutWhen, World};
 
 fn tool(stdout: &[u8], version: &str) -> Program {
     Program {
@@ -189,4 +189,31 @@ fn a_backup_of_a_command_cannot_be_tested() {
     assert_eq!(w.run(&["backup", "command", "--set", "s", "--", "tar", "-c"], b"").code, 0);
     let out = test(&mut w, &[]);
     assert_eq!(out.code, 64, "{}", out.stderr);
+}
+
+/// SQLite counts the rows of a table whose collation it lacks, and cannot check them: the test called such a
+/// backup proven.
+#[test]
+fn a_sqlite_backup_that_nobody_could_check_is_not_called_proven() {
+    let mut w = World::new("proof-sqlite-unchecked");
+    w.keygen("backups");
+    let db = w.path("app.db");
+    let schema = "CREATE TABLE t(a TEXT COLLATE nocase, b, c, d); INSERT INTO t VALUES('x', 1, 2, 3); CREATE INDEX i ON t(a);";
+    sqlite_file(&db, schema);
+    let path = db.display().to_string();
+    assert_eq!(w.run(&["backup", "db", "sqlite", &path, "--set", "s"], b"").code, 0);
+    let whole = test(&mut w, &["--json"]);
+    assert_eq!(whole.code, 0, "{}", whole.stderr);
+    assert!(whole.json()["restore_test"]["not_checked"].is_null(), "{}", whole.json());
+
+    sqlite_file(&db, "PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql = replace(sql, 'COLLATE nocase', 'COLLATE icu_root');");
+    w.clock.set(crate::tools_harness::NOW + 60);
+    assert_eq!(w.run(&["backup", "db", "sqlite", &path, "--set", "s"], b"").code, 0);
+    let out = test(&mut w, &["--json"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let proof = &out.json()["restore_test"];
+    assert_eq!(proof["rows"].as_u64(), Some(1), "{proof}");
+    assert!(proof["not_checked"].as_str().is_some_and(|why| why.contains("no such collation")), "{proof}");
+    let told = test(&mut w, &[]);
+    assert!(told.stderr.contains("could not say whether the database is whole"), "{}", told.stderr);
 }

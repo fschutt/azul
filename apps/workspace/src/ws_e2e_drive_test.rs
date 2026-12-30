@@ -89,7 +89,7 @@ fn the_refused_scene_shows_the_words_of_the_check_and_keeps_nothing() {
 #[test]
 fn the_key_the_scenes_type_is_made_up() {
     assert!(MADE_UP_KEY.contains("0123456789abcdef0123456789abcdef"));
-    assert!(azworkspace_core::drive_setup::parse_drop_key(MADE_UP_KEY, "", &Limits::default()).is_ok(), "it is a valid record, of nobody");
+    assert!(azworkspace_core::drive_setup::parse_drop_key(MADE_UP_KEY, "").is_ok(), "it is a valid record, of nobody");
 }
 
 #[test]

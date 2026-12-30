@@ -4,9 +4,6 @@
 2 apps/drive-cli/src/tools/completions.rs | SH079: stays
 1 apps/drive/src/command_line.rs | SH068: stays
 3 apps/workspace/src/model.rs | SH042, SH075
-3 apps/workspace/src/ws_ci_server_real.rs | SH019, SH020
-1 apps/workspace/src/ws_install_real.rs | SH011
-2 apps/workspace/src/ws_sync.rs | SH021
 1 doc/src/mobile/toolchain.rs | SH049
 2 iso/crates/azctl/src/ctl/daily.rs | SH075
 1 iso/crates/azctl/src/ctl/devenv.rs | SH075
@@ -40,9 +37,9 @@
 1 libs/azci/src/tag_wait.rs | SH075
 3 libs/azci/src/update.rs | SH034, SH063
 1 libs/azci/src/verdict.rs | SH075
-14 libs/azproxy/azproxy-on-host.sh | SH056
+14 libs/azproxy/azproxy-on-host.sh | SH056: stays, whoever starts the script writes the words, and the machine is their own
 1 libs/azproxy/compat/azl-compat.php | SH070: stays
-2 libs/azproxy/release-servers.sh | SH056
+2 libs/azproxy/release-servers.sh | SH056: stays, whoever starts the script writes the words, and the machine is their own
 6 libs/azproxy/src/acme_owner.rs | SH027
 3 libs/azproxy/src/alert.rs | SH028
 3 libs/azproxy/src/app_install.rs | SH024
@@ -67,44 +64,18 @@
 1 libs/azproxy/src/visitor/owner.rs | SH031
 1 libs/foreign-folder/src/hostile.rs | SH074
 2 libs/mail-core/src/rules.rs | SH080: stays
-1 libs/metrics/src/host.rs | SH048
-2 libs/orders/src/send.rs | SH061: stays, the one value in both is the name of our program, a constant of letters, digits and `-` that is checked when it is compiled
+4 libs/orders/src/send.rs | SH061: stays, the values are the names of our program and of an account of ours and a constant text; they are checked when they are compiled
 1 libs/php-client/runtime/build.sh | SH057
+2 libs/root-program/src/server/mail/relays.rs | SH013: stays, no shell reads it: these are rules of the mail server, and a domain has only letters, digits, dots and dashes
 1 libs/sdt/src/browser_check.rs | SH071: stays
-6 libs/workspace-core/src/access/mail.rs | SH005, SH006
-1 libs/workspace-core/src/access/model.rs | SH075
-1 libs/workspace-core/src/access/password.rs | SH006
-1 libs/workspace-core/src/access/shell.rs | SH007
-4 libs/workspace-core/src/mail_back.rs | SH010
-2 libs/workspace-core/src/mail_relay.rs | SH072
-1 libs/workspace-core/src/metrics/source_drive.rs | SH016
-1 libs/workspace-core/src/metrics/source_mail.rs | SH016
-2 libs/workspace-core/src/metrics/source_server.rs | SH016
-2 libs/workspace-core/src/port25_probe.rs | SH017
-1 libs/workspace-core/src/rep_dnsbl.rs | SH017
-2 libs/workspace-core/src/rep_look.rs | SH017
-1 libs/workspace-core/src/reputation.rs | SH017
-14 libs/workspace-core/src/server_files.rs | SH014
-3 libs/workspace-core/src/server_key.rs | SH015
-1 libs/workspace-core/src/ssh_russh.rs | SH008
-2 libs/workspace-core/src/ssh_upgrade.rs | SH011
-2 libs/workspace-core/src/stalwart_doors.rs | SH061
-2 libs/workspace-core/src/stalwart_plan.rs | SH004, SH008, SH018, SH061
-1 libs/workspace-core/src/stalwart_postmaster.rs | SH061
-1 libs/workspace-core/src/stalwart_ssh.rs | SH008
-1 libs/workspace-core/src/test_mail.rs | SH017
-1 libs/workspace-core/src/upgrade.rs | SH009
-1 libs/workspace-core/src/upgrade_run.rs | SH009
-3 libs/workspace-testbeds/src/bin/azworkspace-mailcopy.rs | SH060
-10 libs/workspace-testbeds/src/bin/azworkspace-vmrelay.rs | SH060
-6 libs/workspace-testbeds/src/bin/azworkspace-vmtest.rs | SH060
-2 libs/workspace-testbeds/src/bin/azworkspace-vmupgrade.rs | SH060
+1 libs/workspace-core/src/ssh_russh.rs | SH063: the path of a copied program, for the install of azproxy only
+1 libs/workspace-testbeds/src/bin/azworkspace-mailcopy.rs | SH060: stays, the text is a `Command`, which holds only what was written in our source
 1 scripts/azdrive_fullsim_e2e.py | SH058: stays, the shell runs the command that the person gave
 5 scripts/build_registry_mirrors.sh | SH057
 2 scripts/check.sh | SH057: stays, the texts are constants and read the folders from variables
 1 scripts/ci/api_stub_check.py | SH058: stays, the shell runs the command that the person gave
 1 scripts/e2e_language_matrix.sh | SH057: stays, `opam env` is made for eval
-1 scripts/mesh_bed/bed.sh | SH056
+1 scripts/mesh_bed/bed.sh | SH056: stays, whoever starts the script writes the words, and the machine is their own
 1 scripts/native_optionals_smoke.sh | SH057: stays, `opam env` is made for eval
 1 scripts/run_install_steps.py | SH059: stays
 2 sync-chaos/synchaos/harness.py | SH058: stays, the shell runs the command that the scenario holds

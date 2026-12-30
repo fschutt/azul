@@ -108,7 +108,7 @@ pub use new_key::{
     WithTheKey,
 };
 pub use origins::{Doubt, NewTable, NoAuthor, NoTable, NotReadOn, Origins};
-pub use part::{part, Deletions, Ours, Part, Parting};
+pub use part::{part, Deletions, Ours, Part, Parting, PassedOver};
 pub use space::{KeyChange, Members, Place, Space, Writer};
 pub use versions::{FileVersion, ListFault, Lists, TooManyVersions, VersionId, VersionList};
 pub use walk::{goes_on, Entries, GoesOn, Remembered, Step, Walk};

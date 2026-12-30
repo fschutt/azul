@@ -3,6 +3,7 @@
 use std::{fmt, num::NonZeroU64};
 
 use azlin_cbor::{IntMapBuilder, Value};
+use azlin_chain::TimeQuestion;
 pub use azlin_cluster_map::{
     mark::{MapEpoch, MapMark},
     names::MapHash,
@@ -10,16 +11,16 @@ pub use azlin_cluster_map::{
 use azlin_content::{PackId, PackName};
 use azlin_links::{PublicLinkId, Slug, ID_BITS, SLUG_MAX_LEN, SLUG_MIN_LEN};
 use azlin_regbase::{
-    AccountId, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId,
-    RegionId, SignerId, SpaceId, UserGroupId,
+    AccountId, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, NotRead,
+    RegionId, SignatureSet, SignerId, SpaceId, UserGroupId, Written,
 };
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, PolicyEpoch, RestoreEpoch};
 
 use crate::{
     bad::Bad,
     head::{Entries, Worth},
-    limits::{REPOSITORY_NAME_MOST, REPOSITORY_NAME_PARTS},
-    shape::{Field, Kind, Need},
+    limits::SIGNATURES_MOST,
+    shape::Kind,
 };
 
 pub(crate) fn number(value: &Value, field: &'static str) -> Result<u64, Bad> {
@@ -60,6 +61,7 @@ foreign_id! {
     KeyId = 32,
     SignerId = 48,
     Hash48 = 48,
+    TimeQuestion = 32,
 }
 
 /// A number of another crate, made with `new`, read with `get`. All its numbers are allowed.
@@ -190,12 +192,6 @@ id! {
     NodeId = 48,
     /// One upload, from `pack_put` until its `pack_commit`. The node draws it.
     UploadId = 16,
-    /// A file request: a place in a space where somebody can put files without reading any. The device that makes it draws the id.
-    RequestId = 16,
-    /// One file that was put there. The one who sends it draws the id.
-    DropId = 16,
-    /// The name of a log inside a space, such as the log of one conversation. It is random and says nothing about it.
-    LogName = 16,
     /// A stripe, a part of an object of at most 4 MiB. The node draws it, so nobody chooses the disks on which it lies.
     StripeId = 16,
     /// The BLAKE3 hash of a stripe or of a shard.
@@ -206,10 +202,6 @@ id! {
     Fingerprint = 32,
     /// The public key of a chip on P-256 as SEC1 writes it without compression: the byte 4 and the two coordinates.
     ChipPublic = 65,
-    /// Where a device answers other devices of the same people directly: its iroh id.
-    PeerId = 32,
-    /// 32 random bytes that a device draws for one question, so that it knows the answer to be new.
-    Nonce = 32,
     /// What a browser or an app keeps so that a link can count devices. It is random, and no address.
     DeviceToken = 16,
     /// One check of the password of a link, from its first message to its second.
@@ -287,8 +279,6 @@ counter! {
     ObjectVersion,
     /// The number of a head. Each change raises it by one, a restore too.
     HeadNumber,
-    /// The place of a record in its log.
-    RecordNumber,
     /// How often a link was changed. Whoever changes a link names the number that he saw, so nobody undoes the change of somebody else.
     LinkRevision,
     /// The number of a signed list of prices.
@@ -329,20 +319,10 @@ impl Worth for MapHash {
 /// Which map somebody means: its number and its hash, because two maps can have one number. Whoever has none says [`crate::verbs::HasMap::Never`]; the
 /// hash of no map, 48 zeros, is refused here.
 impl Worth for MapMark {
-    const KIND: Kind = Kind::Group(&[
-        Field {
-            key: 1,
-            name: "number",
-            need: Need::Must,
-            kind: MapEpoch::KIND,
-        },
-        Field {
-            key: 2,
-            name: "hash",
-            need: Need::Must,
-            kind: MapHash::KIND,
-        },
-    ]);
+    const KIND: Kind = group! {
+        1 number: MapEpoch,
+        2 hash: MapHash,
+    };
 
     fn to_value(&self) -> Value {
         let map = IntMapBuilder::new()
@@ -413,93 +393,101 @@ impl Worth for Epoch {
     }
 }
 
-/// The name of an object of a space's repository, `log/00000000000000a7-3f9c`: one to four parts between slashes, each of lower case
-/// letters, digits, `.`, `_` and `-`, and each beginning with a letter or a digit.
-///
-/// It comes from a stranger, so it can say nothing else: no `..`, no slash at an end, no capital letter that a Mac would take for the small
-/// one. It is a key in a database. There is no way from here to a path; a program that keeps such objects as files makes one with
-/// `azlin_beneath::Rel::parse`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RepositoryName(String);
+/// What signed things name too belongs to azlin-regbase, and a message reads and writes it in the same form: the names of the objects, a place in a signed
+/// list, the end of a log, who signs beside the author.
+pub use azlin_regbase::{
+    Again, CosignedBy, Cosigner, DropId, LogName, Named, NoName, ObjectClass, ObjectName,
+    PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, Place, RecordNumber, RecordPlace,
+    RepositoryName, RequestId, Way,
+};
 
-/// Why a text is no [`RepositoryName`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum NoName {
-    #[error("it is empty or has more than 160 bytes")]
-    Length,
-    #[error("it has more than four parts")]
-    Parts,
-    #[error("a part is empty or does not begin with a small letter or a digit")]
-    Begin,
-    #[error(
-        "it has something else than small letters, digits, `.`, `_` and `-` between its slashes"
-    )]
-    Sign,
-}
-
-impl RepositoryName {
-    /// # Errors
-    ///
-    /// The first rule that the text breaks.
-    pub fn parse(text: &str) -> Result<RepositoryName, NoName> {
-        if text.is_empty() || text.len() > REPOSITORY_NAME_MOST as usize {
-            return Err(NoName::Length);
-        }
-        let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-        for (at, part) in text.split('/').enumerate() {
-            if at >= REPOSITORY_NAME_PARTS {
-                return Err(NoName::Parts);
-            }
-            if !part.bytes().next().is_some_and(plain) {
-                return Err(NoName::Begin);
-            }
-            if !part
-                .bytes()
-                .all(|byte| plain(byte) || b"._-".contains(&byte))
-            {
-                return Err(NoName::Sign);
-            }
-        }
-        Ok(RepositoryName(text.to_string()))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+fn not_read(why: NotRead, field: &'static str) -> Bad {
+    match why {
+        NotRead::OtherKind | NotRead::Fields => Bad::OtherKind { field },
+        NotRead::OverLimit => Bad::OverLimit { field },
+        NotRead::UnknownCase => Bad::UnknownWord { field },
+        NotRead::NotAllowed => Bad::NotAllowed { field },
     }
 }
 
-impl fmt::Display for RepositoryName {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(&self.0)
-    }
-}
+/// A type that azlin-regbase writes. Here it gets only its limits, which [`crate::scan`] checks before anything is read.
+macro_rules! written {
+    ($($name:ident: $kind:expr,)+) => {
+        $(impl Worth for $name {
+            const KIND: Kind = $kind;
 
-impl Worth for RepositoryName {
-    const KIND: Kind = Kind::Text {
-        least: 1,
-        most: REPOSITORY_NAME_MOST,
+            fn to_value(&self) -> Value {
+                Written::to_value(self)
+            }
+
+            fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+                <$name as Written>::from_value(value).map_err(|why| not_read(why, field))
+            }
+        })+
     };
-
-    fn to_value(&self) -> Value {
-        Value::Text(self.0.clone())
-    }
-
-    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
-        let text = value.as_text().ok_or(Bad::OtherKind { field })?;
-        RepositoryName::parse(text).map_err(|_| Bad::NotAllowed { field })
-    }
 }
 
-choice! {
-    /// Which object of a space.
-    #[derive(PartialOrd, Ord, Hash)]
-    ObjectName {
-        /// A pack with the pieces of files.
+written! {
+    RequestId: Kind::Exactly(16),
+    DropId: Kind::Exactly(16),
+    LogName: Kind::Exactly(16),
+    RecordNumber: Kind::Number {
+        least: 1,
+        most: u64::MAX,
+    },
+    RepositoryName: Kind::Text {
+        least: 1,
+        most: RepositoryName::MOST as u32,
+    },
+    ObjectClass: Kind::Word(&[(1, "Pack"), (2, "Repository"), (3, "Drop"), (4, "Records")]),
+    ObjectName: cases! {
         1 Pack { id: PackId },
-        /// A part of the repository: an entry of its log, a checkpoint.
         2 Repository { name: RepositoryName },
-        /// A file that came in through a file request, as its sender sealed it. `request_upload` makes it and never `pack_commit`.
         3 Drop { request: RequestId, drop: DropId },
-    }
+    },
+    Named: group! {
+        1 name: ObjectName,
+        2 hash: PackName,
+    },
+    Place: group! {
+        1 seq: ChainSeq,
+        2 hash: Hash48,
+        3 restores: RestoreEpoch,
+    },
+    RecordPlace: group! {
+        1 number: RecordNumber,
+        2 running: Hash48,
+    },
+    Again: Kind::Word(&[(1, "Now"), (2, "Already")]),
+    Way: Kind::Word(&[(1, "Code"), (2, "Contacts")]),
+    PasskeyId: Kind::Bytes {
+        least: 1,
+        most: PasskeyId::MOST as u32,
+    },
+    PasskeyDocument: Kind::Bytes {
+        least: 1,
+        most: PasskeyDocument::MOST as u32,
+    },
+    PasskeySignature: Kind::Bytes {
+        least: 1,
+        most: PasskeySignature::MOST as u32,
+    },
+    PasskeyProof: group! {
+        1 passkey: PasskeyId,
+        2 client_data: PasskeyDocument,
+        3 authenticator_data: PasskeyDocument,
+        4 signature: PasskeySignature,
+    },
+    CosignedBy: cases! {
+        1 Device { device: DeviceId },
+        2 Recovery { member: MemberId, way: Way },
+    },
+    SignatureSet: Kind::Bytes {
+        least: 1,
+        most: SIGNATURES_MOST,
+    },
+    Cosigner: group! {
+        1 by: CosignedBy,
+        2 signatures: SignatureSet,
+    },
 }

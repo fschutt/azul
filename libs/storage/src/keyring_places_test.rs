@@ -142,6 +142,7 @@ fn what_belongs_to_an_account_says_whose_it_is() {
     let ssh = format!("azlin-workspace-ssh-vps1-{BEN}");
     let table = [
         ("azlin-workspace-runner-settings-signing", AccountKey::Signing, "", "io.azlin.workspace", "Azlin: key that signs the settings of your servers, account 2f55"),
+        ("azlin-workspace-runner-settings-signing-before-0", AccountKey::Signing, "", "io.azlin.workspace", "Azlin: earlier key that signed the settings of your servers, account 2f55"),
         (ssh.as_str(), AccountKey::Ssh, "vps1", "io.azlin.ssh", "Azlin: SSH key vps1, account 2f55"),
         ("azlin-workspace-page-p1", AccountKey::PageLink, "", "io.azlin.hosting", "Azlin: key of the private link of a page, account 2f55"),
         ("azworkspace.relay.example.org", AccountKey::MailRelay, "example.org", "io.azlin.mail", "Azlin: password for sending mail of example.org, account 2f55"),

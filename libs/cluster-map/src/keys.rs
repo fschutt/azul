@@ -1,12 +1,19 @@
 //! The keys behind a map, all of suite 3: Ed25519 and ML-DSA-87, and a signature counts only when both hold.
 //!
-//! - The **root key** signs nothing but its word for a map key: "generation 2 is this key, from this second on". The operator keeps
-//!   it away from every machine that is used daily. Its name, a hash, is the one thing a reader has to know beforehand.
-//! - A **map key** signs maps, the operator's price lists and the record of a restore. There is one generation after the other: when
-//!   generation 2 begins, generation 1 signs for one more day and then no more.
+//! - The **root key** signs nothing but its word for a map key: "generation 2 of the cluster eu1 is this key, from this second on, and
+//!   it may sign maps and prices". The operator keeps it away from every machine that is used daily. Its name, a hash, and the name of
+//!   the cluster are what a reader has to know beforehand ([`Issuer`]).
+//! - A **map key** signs maps, the operator's price lists and the record of a restore, as far as the root says so ([`Uses`]). There is
+//!   one generation after the other: when generation 2 begins, generation 1 signs for one more day and then no more.
 //!
 //! The root vouches for every generation itself. So a stolen map key cannot name its own successor: the operator takes the root key
 //! out once, vouches for the next generation, and the stolen one ends.
+//!
+//! The word also says which generation is the lowest that still signs. When key 1 was stolen, the word for key 2 says "from 2 on", and key 1
+//! ends for everybody who has that word, whatever the clock says there. Without a theft it says "from 1 on", and the day of overlap stays.
+//!
+//! The word is for one cluster. An operator can have a cluster for trials and one for customers under one root key, and what the key of
+//! the first one signs counts nowhere in the second.
 
 use std::fmt;
 use std::sync::Arc;
@@ -21,7 +28,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::names::{digest, MapKeyId, RootId, SignerId};
+use crate::names::{digest, ClusterName, MapKeyId, RootId, SignerId};
 
 /// The bytes of a public key pair of suite 3: 32 of Ed25519 and 2,592 of ML-DSA-87.
 pub const PUBLIC_BYTES: usize = 2_624;
@@ -45,8 +52,8 @@ pub enum Purpose {
     Seeds,
     /// The root's word for a map key.
     Vouch,
-    /// Another document of the operator: a price list.
-    Document,
+    /// What the operator says about money: a price list, a change of prices, the table of other vendors' prices.
+    Prices,
     /// The record of a restore: the storage was set back to a copy, and this says how far everything in it goes.
     Restore,
     /// The root's word about two maps with one number ([`crate::dispute`]).
@@ -58,11 +65,133 @@ impl Purpose {
         match self {
             Purpose::Map => "azlin-map-v1",
             Purpose::Seeds => "azlin-seeds-v1",
-            Purpose::Vouch => "azlin-root-vouch-v1",
-            Purpose::Document => "azlin-operator-document-v1",
+            Purpose::Vouch => "azlin-root-vouch-v2",
+            Purpose::Prices => "azlin-operator-document-v1",
             Purpose::Restore => "azlin-restore-record-v1",
             Purpose::Settle => "azlin-map-settle-v1",
         }
+    }
+
+    /// What the root has to allow for it. A map key never vouches for another key and never settles which of two maps counts, so there
+    /// is no such use.
+    const fn allowed_by(self) -> Option<Use> {
+        match self {
+            Purpose::Map => Some(Use::Map),
+            Purpose::Seeds => Some(Use::Seeds),
+            Purpose::Prices => Some(Use::Prices),
+            Purpose::Restore => Some(Use::Restores),
+            Purpose::Vouch | Purpose::Settle => None,
+        }
+    }
+}
+
+/// A thing that a map key may sign when the root key says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    Map,
+    Seeds,
+    Prices,
+    Restores,
+}
+
+impl Use {
+    /// In the order in which they are written.
+    const ALL: [Use; 4] = [Use::Map, Use::Seeds, Use::Prices, Use::Restores];
+
+    const fn word(self) -> &'static str {
+        match self {
+            Use::Map => "map",
+            Use::Seeds => "seeds",
+            Use::Prices => "prices",
+            Use::Restores => "restores",
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        match self {
+            Use::Map => 1,
+            Use::Seeds => 2,
+            Use::Prices => 4,
+            Use::Restores => 8,
+        }
+    }
+}
+
+/// What a map key may sign. Written `map,seeds,prices,restores`: at least one of the four, in this order, each once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Uses(u8);
+
+/// A text that does not say what a map key may sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("what a map key may sign is written as map,seeds,prices,restores or a part of it")]
+pub struct NotUses;
+
+impl Uses {
+    /// All four: what the key of a cluster gets that has one key for everything.
+    pub const ALL: Uses = Uses::of(&Use::ALL);
+
+    /// A key with none of them signs nothing that counts.
+    #[must_use]
+    pub const fn of(uses: &[Use]) -> Uses {
+        let mut bits = 0;
+        let mut rest = uses;
+        while let [first, others @ ..] = rest {
+            bits |= first.bit();
+            rest = others;
+        }
+        Uses(bits)
+    }
+
+    #[must_use]
+    pub const fn holds(self, one: Use) -> bool {
+        self.0 & one.bit() != 0
+    }
+
+    /// # Errors
+    /// Any other text, also the same words in another order.
+    pub fn parse(text: &str) -> Result<Uses, NotUses> {
+        let named = |word: &str| Use::ALL.into_iter().find(|one| one.word() == word);
+        let uses: Option<Vec<Use>> = text.split(',').map(named).collect();
+        let uses = Uses::of(&uses.ok_or(NotUses)?);
+        // one spelling: the word of the root is signed over exactly this text
+        if uses.to_string() == text {
+            Ok(uses)
+        } else {
+            Err(NotUses)
+        }
+    }
+}
+
+impl fmt::Display for Uses {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let words = Use::ALL.into_iter().filter(|one| self.holds(*one));
+        for (at, one) in words.enumerate() {
+            if at > 0 {
+                out.write_str(",")?;
+            }
+            out.write_str(one.word())?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for Uses {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "Uses({self})")
+    }
+}
+
+/// Whose word counts for a reader: the root key, and the one of the operator's clusters that the reader is about. A server has both in
+/// `node.toml`, a program that shows prices has them from its build or from the operator's card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Issuer {
+    pub root: RootId,
+    pub cluster: ClusterName,
+}
+
+impl fmt::Display for Issuer {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "cluster {} of root key {}", self.cluster, self.root)
     }
 }
 
@@ -128,11 +257,12 @@ impl PublicKeys {
         ))
     }
 
-    /// Whether both keys signed `message` for `purpose`.
+    /// Whether both keys signed `message` for `purpose`. What a map key signed is asked of its [`MapPin`], which knows what the root
+    /// allows it.
     ///
     /// # Errors
     /// One of the two signatures does not hold or is missing, or the text is no signature of suite 3.
-    pub fn verify(
+    pub(crate) fn verify(
         &self,
         purpose: Purpose,
         message: &[u8],
@@ -284,24 +414,31 @@ impl RootKey {
         self.0.public.root_id()
     }
 
-    /// The root's word for `key`: this is generation `key.gen`, from `activated_at` (unix seconds) on. Everybody who knows the root's
-    /// name can check the row; whoever stores it can change nothing in it.
+    /// The root's word for `key`: this is generation `key.gen` of its cluster, from `activated_at` (unix seconds) on, and it may sign
+    /// `uses`. No key below the generation `lowest` signs any more for whoever has the row. Everybody who knows the root's name can
+    /// check the row; whoever stores it can change nothing in it.
     ///
     /// # Errors
     /// The random source fails.
-    pub fn vouch(&self, key: &MapKey, activated_at: i64) -> Result<KeyRow, CryptoError> {
-        let pubkey = key.public().to_string();
-        let word = vouch_message(key.gen, &pubkey, activated_at);
-        Ok(KeyRow {
+    pub fn vouch(
+        &self,
+        key: &MapKey,
+        uses: Uses,
+        lowest: u32,
+        activated_at: i64,
+    ) -> Result<KeyRow, CryptoError> {
+        let mut row = KeyRow {
             gen: key.gen,
-            vouch: format!(
-                "{}.{}",
-                self.0.public,
-                self.0.sign(Purpose::Vouch, word.as_bytes())?
-            ),
-            pubkey,
+            cluster: key.issuer.cluster.to_string(),
+            uses: uses.to_string(),
+            lowest,
+            pubkey: key.public().to_string(),
+            vouch: String::new(),
             activated_at,
-        })
+        };
+        let signature = self.0.sign(Purpose::Vouch, row.vouched_text().as_bytes())?;
+        row.vouch = format!("{}.{signature}", self.0.public);
+        Ok(row)
     }
 }
 
@@ -316,17 +453,12 @@ impl RootKey {
     }
 }
 
-/// What the root signs for a map key: three lines, none of which can hold a line break.
-fn vouch_message(gen: u32, pubkey: &str, activated_at: i64) -> String {
-    format!("{gen}\n{activated_at}\n{pubkey}")
-}
-
 /// A map key of one generation, as the operator's computer holds it.
 #[derive(Clone)]
 pub struct MapKey {
     /// The generation: rows name it (`key_gen`).
     pub gen: u32,
-    root: RootId,
+    issuer: Issuer,
     secret: SecretKeys,
 }
 
@@ -338,28 +470,38 @@ impl fmt::Debug for MapKey {
 
 /// Why a stored map key does not read. It never repeats the text, which holds the secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a map key is written as g<N>:<secret in base64>:<name of the root key>")]
+#[error(
+    "a map key is written as g<N>:<secret in base64>:<name of the root key>:<name of the cluster>"
+)]
 pub struct NotAnEntry;
 
 impl MapKey {
-    /// A new key of generation `gen` for the cluster of the root key `root`.
+    /// A new key of generation `gen` for the cluster of `issuer`.
     ///
     /// # Errors
     /// The random source fails.
-    pub fn generate(gen: u32, root: RootId) -> Result<MapKey, CryptoError> {
+    pub fn generate(gen: u32, issuer: Issuer) -> Result<MapKey, CryptoError> {
         let secret = SecretKeys::generate(MAP_CONTEXT)?;
-        Ok(MapKey { gen, root, secret })
+        Ok(MapKey {
+            gen,
+            issuer,
+            secret,
+        })
     }
 
     /// # Errors
     /// The crypto library does not take the setup (a test of every build would show it).
     pub fn from_seed(
         gen: u32,
-        root: RootId,
+        issuer: Issuer,
         seed: &[u8; SEED_BYTES],
     ) -> Result<MapKey, CryptoError> {
         let secret = SecretKeys::from_seed(MAP_CONTEXT, seed)?;
-        Ok(MapKey { gen, root, secret })
+        Ok(MapKey {
+            gen,
+            issuer,
+            secret,
+        })
     }
 
     /// Reads what [`MapKey::entry`] wrote.
@@ -369,26 +511,33 @@ impl MapKey {
     pub fn from_entry(text: &str) -> Result<MapKey, NotAnEntry> {
         let rest = text.trim().strip_prefix('g').ok_or(NotAnEntry)?;
         let (gen, rest) = rest.split_once(':').ok_or(NotAnEntry)?;
-        let (seed, root) = rest.split_once(':').ok_or(NotAnEntry)?;
+        let (seed, issuer) = rest.split_once(':').ok_or(NotAnEntry)?;
         let gen = gen.parse().map_err(|_| NotAnEntry)?;
-        let root = RootId::parse(root).map_err(|_| NotAnEntry)?;
+        let issuer = issuer_in(issuer).ok_or(NotAnEntry)?;
         let bytes = Zeroizing::new(STANDARD.decode(seed).map_err(|_| NotAnEntry)?);
         let seed = <[u8; SEED_BYTES]>::try_from(bytes.as_slice()).map_err(|_| NotAnEntry)?;
-        MapKey::from_seed(gen, root, &Zeroizing::new(seed)).map_err(|_| NotAnEntry)
+        MapKey::from_seed(gen, issuer, &Zeroizing::new(seed)).map_err(|_| NotAnEntry)
     }
 
-    /// `g<N>:<secret in base64>:<name of the root key>`, the form of the Keychain. The root's name stands in it, so a second computer
-    /// of the operator that gets the map key knows which root to believe.
+    /// `g<N>:<secret in base64>:<name of the root key>:<name of the cluster>`, the form of the Keychain. The two names stand in it, so
+    /// a second computer of the operator that gets the map key knows which root to believe and for which cluster.
     #[must_use]
     pub fn entry(&self) -> Zeroizing<String> {
         let seed = Zeroizing::new(STANDARD.encode(self.secret.seed.expose()));
-        Zeroizing::new(format!("g{}:{}:{}", self.gen, seed.as_str(), self.root))
+        let Issuer { root, cluster } = self.issuer;
+        Zeroizing::new(format!("g{}:{}:{root}:{cluster}", self.gen, seed.as_str()))
+    }
+
+    /// The root key that vouches for it, and the one cluster that it signs for.
+    #[must_use]
+    pub const fn issuer(&self) -> Issuer {
+        self.issuer
     }
 
     /// The root key of the cluster this key signs for.
     #[must_use]
     pub const fn root(&self) -> RootId {
-        self.root
+        self.issuer.root
     }
 
     /// What may be shown of it.
@@ -396,7 +545,7 @@ impl MapKey {
     pub fn card(&self) -> MapKeyCard {
         MapKeyCard {
             gen: self.gen,
-            root: self.root,
+            issuer: self.issuer,
             key: self.public().map_key_id(),
         }
     }
@@ -406,12 +555,12 @@ impl MapKey {
         &self.secret.public
     }
 
-    /// The signature of a document of the operator that is no map: a price list. It does not count as the signature of a map.
+    /// The signature of a price list. It does not count as the signature of a map.
     ///
     /// # Errors
     /// The random source fails.
-    pub fn sign_document(&self, bytes: &[u8]) -> Result<String, CryptoError> {
-        self.secret.sign(Purpose::Document, bytes)
+    pub fn sign_prices(&self, bytes: &[u8]) -> Result<String, CryptoError> {
+        self.secret.sign(Purpose::Prices, bytes)
     }
 
     /// The signature of the record of a restore, for [`MapTrust::check_restore`]. In bytes and not in base64: it lies in a CBOR
@@ -432,19 +581,29 @@ impl MapKey {
     }
 }
 
-/// What a map key may tell everybody: its generation, its root and its own name. The operator's computer keeps it beside the key, so
-/// that a look at the map asks for no fingerprint. Written `g<N>:<name of the root key>:<name of the map key>`.
+/// `<name of the root key>:<name of the cluster>`, as it stands in a stored map key and in its card.
+fn issuer_in(text: &str) -> Option<Issuer> {
+    let (root, cluster) = text.split_once(':')?;
+    Some(Issuer {
+        root: RootId::parse(root).ok()?,
+        cluster: ClusterName::parse(cluster).ok()?,
+    })
+}
+
+/// What a map key may tell everybody: its generation, its root, its cluster and its own name. The operator's computer keeps it beside
+/// the key, so that a look at the map asks for no fingerprint. Written
+/// `g<N>:<name of the map key>:<name of the root key>:<name of the cluster>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapKeyCard {
     pub gen: u32,
-    pub root: RootId,
+    pub issuer: Issuer,
     pub key: MapKeyId,
 }
 
 /// A text that is no [`MapKeyCard`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "the public half of a map key is written as g<N>:<name of the root key>:<name of the map key>"
+    "the public half of a map key is written as g<N>:<name of the map key>:<name of the root key>:<name of the cluster>"
 )]
 pub struct NotACard;
 
@@ -454,10 +613,10 @@ impl MapKeyCard {
     pub fn parse(text: &str) -> Result<MapKeyCard, NotACard> {
         let rest = text.trim().strip_prefix('g').ok_or(NotACard)?;
         let (gen, rest) = rest.split_once(':').ok_or(NotACard)?;
-        let (root, key) = rest.split_once(':').ok_or(NotACard)?;
+        let (key, issuer) = rest.split_once(':').ok_or(NotACard)?;
         Ok(MapKeyCard {
             gen: gen.parse().map_err(|_| NotACard)?,
-            root: RootId::parse(root).map_err(|_| NotACard)?,
+            issuer: issuer_in(issuer).ok_or(NotACard)?,
             key: MapKeyId::parse(key).map_err(|_| NotACard)?,
         })
     }
@@ -465,7 +624,8 @@ impl MapKeyCard {
 
 impl fmt::Display for MapKeyCard {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(out, "g{}:{}:{}", self.gen, self.root, self.key)
+        let Issuer { root, cluster } = self.issuer;
+        write!(out, "g{}:{}:{root}:{cluster}", self.gen, self.key)
     }
 }
 
@@ -474,9 +634,15 @@ impl fmt::Display for MapKeyCard {
 #[serde(deny_unknown_fields)]
 pub struct KeyRow {
     pub gen: u32,
+    /// The cluster that the key signs for ([`ClusterName`]).
+    pub cluster: String,
+    /// What it may sign ([`Uses`]).
+    pub uses: String,
+    /// The lowest generation that still signs beside this one, at most `gen`.
+    pub lowest: u32,
     /// The public key, base64.
     pub pubkey: String,
-    /// The root's public key and its signature over the generation, both base64, with a dot between them. Empty: nobody vouches.
+    /// The root's public key and its signature over the rest of the row, both base64, with a dot between them. Empty: nobody vouches.
     pub vouch: String,
     /// When the generation begins, unix seconds.
     pub activated_at: i64,
@@ -490,27 +656,61 @@ impl KeyRow {
             && PublicKeys::parse(&self.pubkey).is_ok_and(|k| k.map_key_id() == card.key)
     }
 
-    /// The name of the root key that this row claims to come from, unchecked. A program for development takes the first one it sees.
+    /// The root key and the cluster that this row claims to come from, unchecked. A program for development takes the first one it
+    /// sees.
     #[must_use]
-    pub fn claimed_root(&self) -> Option<RootId> {
+    pub fn claimed_issuer(&self) -> Option<Issuer> {
         let (root, _) = self.vouch.split_once('.')?;
-        PublicKeys::parse(root).ok().map(|k| k.root_id())
+        Some(Issuer {
+            root: PublicKeys::parse(root).ok()?.root_id(),
+            cluster: ClusterName::parse(&self.cluster).ok()?,
+        })
     }
 
-    fn check(&self, root: &RootId) -> Result<MapPin, KeyFault> {
+    /// The trust that this row alone gives, for the cluster that it names itself. For whoever holds one map and the row of its key: the
+    /// map names its cluster as well, and [`crate::open::open`] has compared the two.
+    #[must_use]
+    pub fn trust_alone(&self, root: &RootId) -> MapTrust {
+        let issuer = ClusterName::parse(&self.cluster).map(|cluster| Issuer {
+            root: *root,
+            cluster,
+        });
+        key_trust(issuer.ok().as_ref(), &[], std::slice::from_ref(self))
+    }
+
+    /// What the root signs: six lines. The public key comes last, and [`KeyRow::check`] takes no row in which one of the others holds
+    /// a line break.
+    fn vouched_text(&self) -> String {
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            self.gen, self.lowest, self.activated_at, self.cluster, self.uses, self.pubkey
+        )
+    }
+
+    /// The one place that says whether the root key of `issuer` vouches for this key: for the servers, for azctl, for the token server
+    /// and for the apps.
+    fn check(&self, issuer: &Issuer) -> Result<MapPin, KeyFault> {
         let key = PublicKeys::parse(&self.pubkey).map_err(|_| KeyFault::NotAKey)?;
         let (voucher, signature) = self.vouch.split_once('.').ok_or(KeyFault::NoVouch)?;
         let voucher = PublicKeys::parse(voucher).map_err(|_| KeyFault::NoVouch)?;
-        if voucher.root_id() != *root {
+        if voucher.root_id() != issuer.root {
             return Err(KeyFault::OtherRoot);
         }
-        let word = vouch_message(self.gen, &self.pubkey, self.activated_at);
+        let uses = Uses::parse(&self.uses).map_err(|_| KeyFault::NoUses)?;
+        if ClusterName::parse(&self.cluster) != Ok(issuer.cluster) {
+            return Err(KeyFault::OtherCluster);
+        }
+        if self.lowest > self.gen {
+            return Err(KeyFault::EndsItself);
+        }
         voucher
-            .verify(Purpose::Vouch, word.as_bytes(), signature)
+            .verify(Purpose::Vouch, self.vouched_text().as_bytes(), signature)
             .map_err(|_| KeyFault::BadVouch)?;
         Ok(MapPin {
             gen: self.gen,
             key,
+            uses,
+            lowest: self.lowest,
             activated_at: self.activated_at,
         })
     }
@@ -521,7 +721,53 @@ impl KeyRow {
 pub struct MapPin {
     pub gen: u32,
     pub key: PublicKeys,
+    /// What the root lets it sign.
+    pub uses: Uses,
+    /// No generation below this one signs any more.
+    pub lowest: u32,
     pub activated_at: i64,
+}
+
+/// Why a signature by a map key does not count, whatever the time is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotSigned {
+    /// The root key does not let it sign such a thing.
+    NotItsUse,
+    BadSignature,
+}
+
+impl MapPin {
+    /// Whether this key signed `message` for `purpose`, and may sign such a thing.
+    pub(crate) fn verify(
+        &self,
+        purpose: Purpose,
+        message: &[u8],
+        signature: &str,
+    ) -> Result<(), NotSigned> {
+        self.may_sign(purpose)?;
+        self.key
+            .verify(purpose, message, signature)
+            .map_err(|_| NotSigned::BadSignature)
+    }
+
+    fn verify_bytes(
+        &self,
+        purpose: Purpose,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), NotSigned> {
+        self.may_sign(purpose)?;
+        self.key
+            .verify_bytes(purpose, message, signature)
+            .map_err(|_| NotSigned::BadSignature)
+    }
+
+    fn may_sign(&self, purpose: Purpose) -> Result<(), NotSigned> {
+        match purpose.allowed_by() {
+            Some(one) if self.uses.holds(one) => Ok(()),
+            Some(_) | None => Err(NotSigned::NotItsUse),
+        }
+    }
 }
 
 /// Why a row of `map_keys` gives no map key.
@@ -533,6 +779,14 @@ pub enum KeyFault {
     NoVouch,
     #[error("another root key vouches for it")]
     OtherRoot,
+    /// The root key vouches for it in another of the operator's clusters.
+    #[error("it is a key of another cluster")]
+    OtherCluster,
+    #[error("it does not say what the key may sign")]
+    NoUses,
+    /// The lowest generation that still signs is above its own.
+    #[error("it ends its own generation")]
+    EndsItself,
     #[error("the root's signature does not hold")]
     BadVouch,
     /// The root vouched for two keys under one number. The one seen first stays.
@@ -553,6 +807,8 @@ pub enum RestoreSigRefusal {
     /// The root vouched for no such key, or this reader has not got its row yet.
     #[error("no map key that this reader trusts has the name {key}")]
     UnknownKey { key: MapKeyId },
+    #[error("the root key does not let map key {key_gen} sign a restore")]
+    NotItsUse { key_gen: u32 },
     #[error("the signature of map key {key_gen} does not hold")]
     BadSignature { key_gen: u32 },
     #[error("map key {key_gen} was replaced and no longer signs")]
@@ -562,22 +818,22 @@ pub enum RestoreSigRefusal {
 /// Which map keys a reader believes: those that its root vouched for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MapTrust {
-    root: Option<RootId>,
+    issuer: Option<Issuer>,
     trusted: Vec<MapPin>,
     rows: Vec<KeyRow>,
     refused: Vec<KeyRefusal>,
 }
 
-/// The map keys that `root` vouched for, among the rows this reader has `held` since before and the `offered` ones. A row it held comes
-/// first: whoever deletes generation 2 from the database does not bring generation 1 back, and a second key under the same number is
-/// not taken. Without a root no key counts.
+/// The map keys that the root key of `issuer` vouched for in its cluster, among the rows this reader has `held` since before and the
+/// `offered` ones. A row it held comes first: whoever deletes generation 2 from the database does not bring generation 1 back, and a
+/// second key under the same number is not taken. A reader that was told no issuer believes no key.
 #[must_use]
-pub fn key_trust(root: Option<&RootId>, held: &[KeyRow], offered: &[KeyRow]) -> MapTrust {
-    let Some(root) = root else {
+pub fn key_trust(issuer: Option<&Issuer>, held: &[KeyRow], offered: &[KeyRow]) -> MapTrust {
+    let Some(issuer) = issuer else {
         return MapTrust::default();
     };
     let mut out = MapTrust {
-        root: Some(*root),
+        issuer: Some(*issuer),
         ..MapTrust::default()
     };
     for row in held.iter().chain(offered) {
@@ -586,7 +842,7 @@ pub fn key_trust(root: Option<&RootId>, held: &[KeyRow], offered: &[KeyRow]) -> 
         }
         let checked = match out.pin(row.gen) {
             Some(_) => Err(KeyFault::Taken),
-            None => row.check(root),
+            None => row.check(issuer),
         };
         match checked {
             Ok(pin) => {
@@ -602,10 +858,10 @@ pub fn key_trust(root: Option<&RootId>, held: &[KeyRow], offered: &[KeyRow]) -> 
 }
 
 impl MapTrust {
-    /// The root it starts from; none when this reader was told none.
+    /// The root key and the cluster it starts from; none when this reader was told none.
     #[must_use]
-    pub const fn root(&self) -> Option<&RootId> {
-        self.root.as_ref()
+    pub const fn issuer(&self) -> Option<&Issuer> {
+        self.issuer.as_ref()
     }
 
     /// The keys it believes, oldest first.
@@ -636,19 +892,36 @@ impl MapTrust {
         self.trusted.iter().map(|p| p.gen).max()
     }
 
-    /// When `gen` stops to count: a day after the next generation begins. `None` while it is the newest.
+    /// The lowest generation that still signs, as far as the root has said so. 0 while it believes no key.
     #[must_use]
-    pub fn retires_at(&self, gen: u32) -> Option<i64> {
-        let next = self.trusted.iter().filter(|p| p.gen > gen);
-        let begins = next.map(|p| p.activated_at).min()?;
-        Some(begins.saturating_add(KEY_OVERLAP_SECS))
+    pub fn lowest(&self) -> u32 {
+        self.trusted.iter().map(|p| p.lowest).max().unwrap_or(0)
     }
 
-    /// Whether `gen` still signs at `now`. A clock that is behind lets an old generation go on; for maps the chain decides as well
-    /// ([`crate::sign::accept`]), and there no clock brings it back.
+    /// When `gen` stops to count: a day after the next generation begins, or with the first one whose word ends it at once. `None` while
+    /// it is the newest.
+    #[must_use]
+    pub fn retires_at(&self, gen: u32) -> Option<i64> {
+        let later = self.trusted.iter().filter(|p| p.gen > gen);
+        later
+            .map(|p| {
+                if p.lowest > gen {
+                    p.activated_at
+                } else {
+                    p.activated_at.saturating_add(KEY_OVERLAP_SECS)
+                }
+            })
+            .min()
+    }
+
+    /// Whether `gen` still signs at `now`. A generation that the root has ended counts at no time. For the day of overlap the clock
+    /// decides, and one that is behind lets an old generation go on; for maps the chain decides as well ([`crate::sign::accept`]), and
+    /// there no clock brings it back.
     #[must_use]
     pub fn accepts(&self, gen: u32, now: i64) -> bool {
-        self.pin(gen).is_some() && self.retires_at(gen).is_none_or(|end| now < end)
+        self.pin(gen).is_some()
+            && gen >= self.lowest()
+            && self.retires_at(gen).is_none_or(|end| now < end)
     }
 
     /// Whether `signature` is that of the map key `key` under `bytes`, the record of a restore, and this key still signs at `now`.
@@ -656,7 +929,7 @@ impl MapTrust {
     /// A restore is the one thing that takes a device back to an older state. So a key that was replaced counts here no longer than
     /// it does for a map: whoever finds generation 1 a week after generation 2 began sets nobody back with it. This holds for a
     /// reader that knows generation 2 and whose clock is right. An app builds its trust from the key of its newest map alone
-    /// ([`crate::open::Opened::key`]), and then no clock brings generation 1 back.
+    /// ([`crate::open::Opened::key`], [`KeyRow::trust_alone`]), and then no clock brings generation 1 back.
     ///
     /// # Errors
     /// Why it does not count.
@@ -673,13 +946,11 @@ impl MapTrust {
             return Err(RestoreSigRefusal::UnknownKey { key: *key });
         };
         let key_gen = pin.gen;
-        if pin
-            .key
-            .verify_bytes(Purpose::Restore, bytes, signature)
-            .is_err()
-        {
-            return Err(RestoreSigRefusal::BadSignature { key_gen });
-        }
+        pin.verify_bytes(Purpose::Restore, bytes, signature)
+            .map_err(|why| match why {
+                NotSigned::NotItsUse => RestoreSigRefusal::NotItsUse { key_gen },
+                NotSigned::BadSignature => RestoreSigRefusal::BadSignature { key_gen },
+            })?;
         if !self.accepts(key_gen, now) {
             return Err(RestoreSigRefusal::RetiredKey { key_gen });
         }

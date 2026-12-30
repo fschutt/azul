@@ -4,71 +4,44 @@
 //! ([`crate::verbs::Wanted::Drop`]), takes it into a folder, and deletes it.
 
 use azlin_content::PackName;
-use azlin_contract::native::Verb;
+use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{LeaderTime, SpaceId};
 
 use crate::{
     body::BodyLength,
     head::Header,
     ids::{DropId, RequestId},
-    limits::NAMES_MOST,
+    limits::INBOX_MOST,
     question::{Answer, Ask},
-    values::{BytesLimit, Count, CountLimit, List, ObjectLength, PublicKey, SealKey, Setting},
-    verbs::data::Rest,
+    values::{InboxCount, List, ObjectLength, Setting, Signatures},
+    verbs::{
+        chain::{EntryAdded, SpaceChange},
+        data::{Pieces, Rest},
+    },
 };
 
 // ---- request_create ----
 
 header! {
-    /// Makes a file request.
+    /// Makes a file request. The body is a [`SpaceChange`] with the entry `request_set`: the key to which the files are sealed, who may send some, until
+    /// when, and how many. A manager signs it, so a server cannot put a key of its own there and read what people send.
     RequestCreate {
         1 must space: SpaceId,
-        /// The device draws it.
-        2 must request: RequestId,
-        /// The files are sealed to this key. Only the devices of the space have the other half.
-        3 must key: SealKey,
-        /// The only one who may send something, by the key with which he signs his files, such as the server that takes mail in. Without it everybody who
-        /// has the address may.
-        4 must writer: Setting<PublicKey>,
-        5 must expires: Setting<LeaderTime>,
-        6 must most_files: Setting<CountLimit>,
-        7 must most_bytes: Setting<BytesLimit>,
-    }
-}
-
-words! {
-    /// The rule of the account's policy that a file request breaks.
-    RequestRule {
-        1 NoRequests,
-        2 Expires,
-        3 Files,
-        4 Bytes,
-    }
-}
-
-choice! {
-    #[derive(Copy)]
-    RequestMade {
-        /// It is there. The same question again gets the same answer.
-        1 Now { time: LeaderTime },
-        /// Another request has this id. The device draws a new one.
-        2 IdTaken,
-        3 PolicyForbids { rule: RequestRule },
-    }
-}
-
-header! {
-    RequestCreateAnswer {
-        1 must outcome: RequestMade,
     }
 }
 
 impl Ask for RequestCreate {
     const VERB: Verb = Verb::RequestCreate;
-    type Answer = RequestCreateAnswer;
-}
+    type Answer = EntryAdded;
 
-impl Answer for RequestCreateAnswer {}
+    fn right(&self) -> Right {
+        Right::Signed
+    }
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(SpaceChange::MOST)
+    }
+}
 
 // ---- request_upload ----
 
@@ -81,15 +54,19 @@ header! {
         3 must length: ObjectLength,
         /// The BLAKE3 hash of the body.
         4 must hash: PackName,
+        /// For a request that takes files from one sender only, such as the server that takes mail in: his signatures under `azlin-drop-v1`, over the
+        /// request, the id, the hash and the length.
+        5 must sender: Setting<Signatures>,
     }
 }
 
-words! {
+choice! {
     /// What became of a file that somebody sent.
+    #[derive(Copy)]
     Dropped {
-        1 Now,
-        /// The same file with the same id is there.
-        2 Already,
+        1 Now { pieces: Pieces },
+        /// The same file with the same id is there. `pieces` is how safe it is now.
+        2 Already { pieces: Pieces },
         /// Another file with this id is there.
         3 IdTaken,
         /// The request is over: it was ended, its time has passed, or its link was ended.
@@ -111,6 +88,10 @@ impl Ask for RequestUpload {
     const VERB: Verb = Verb::RequestUpload;
     type Answer = RequestUploadAnswer;
 
+    fn right(&self) -> Right {
+        Right::Drop
+    }
+
     fn body(&self) -> BodyLength {
         BodyLength::Exactly(self.length.get())
     }
@@ -121,32 +102,24 @@ impl Answer for RequestUploadAnswer {}
 // ---- request_revoke ----
 
 header! {
-    /// Ends a file request. The files that came in stay.
+    /// Ends a file request. The body is a [`SpaceChange`] with the entry `request_end`. The files that came in stay.
     RequestRevoke {
-        1 must request: RequestId,
-    }
-}
-
-words! {
-    RequestEnded {
-        1 Now,
-        /// It was over before.
-        2 Already,
-    }
-}
-
-header! {
-    RequestRevokeAnswer {
-        1 must outcome: RequestEnded,
+        1 must space: SpaceId,
     }
 }
 
 impl Ask for RequestRevoke {
     const VERB: Verb = Verb::RequestRevoke;
-    type Answer = RequestRevokeAnswer;
-}
+    type Answer = EntryAdded;
 
-impl Answer for RequestRevokeAnswer {}
+    fn right(&self) -> Right {
+        Right::Signed
+    }
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(SpaceChange::MOST)
+    }
+}
 
 // ---- inbox_list ----
 
@@ -175,7 +148,7 @@ header! {
     InboxList {
         1 must of: InboxOf,
         2 must after: AfterDrop,
-        3 must most: Count,
+        3 must most: InboxCount,
     }
 }
 
@@ -193,20 +166,29 @@ header! {
         2 must drop: DropId,
         3 must space: SpaceId,
         4 must length: ObjectLength,
-        5 must time: LeaderTime,
+        /// The BLAKE3 hash of the sealed file.
+        5 must hash: PackName,
+        6 must time: LeaderTime,
+        /// The signatures that came with [`RequestUpload`]. The device checks them again with the key in the entry `request_set`, and takes a file without
+        /// them only when the request is open for everybody.
+        7 must sender: Setting<Signatures>,
     }
 }
 
 header! {
     /// The body of the answer to `inbox_list`.
     Inbox {
-        1 must files: List<InboxFile, 0, NAMES_MOST>,
+        1 must files: List<InboxFile, 0, INBOX_MOST>,
     }
 }
 
 impl Ask for InboxList {
     const VERB: Verb = Verb::InboxList;
     type Answer = InboxListAnswer;
+
+    fn right(&self) -> Right {
+        Right::Change
+    }
 }
 
 impl Answer for InboxListAnswer {

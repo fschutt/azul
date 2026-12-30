@@ -197,7 +197,7 @@ pub(crate) struct Tour {
     whom: Whom,
     order: Vec<NodeAt>,
     at: usize,
-    /// The nodes that the question was sent to.
+    /// The nodes that the question was sent to, and those that refused the `hello` before it.
     had: Vec<NodeId>,
 }
 
@@ -250,7 +250,7 @@ impl Tour {
         }
     }
 
-    /// The question goes to this node.
+    /// The question goes to this node, or this node has refused the `hello` for it.
     pub(crate) fn goes_to(&mut self, node: &NodeAt) {
         self.is_at(node);
         self.had.push(node.id);

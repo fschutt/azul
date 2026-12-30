@@ -7,7 +7,7 @@
 //!
 //! An event never says more than that something changed. What it is, the device reads itself, with its own rights.
 
-use azlin_contract::native::Verb;
+use azlin_contract::native::{Right, Verb};
 use azlin_links::PublicLinkId;
 use azlin_regbase::{
     AccountId, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, SmallText,
@@ -19,10 +19,10 @@ use crate::{
     bad::Bad,
     body::BodyLength,
     head::Header,
-    ids::{Fingerprint, HeadNumber, ObjectName, PeerId, RequestId},
+    ids::{Fingerprint, HeadNumber, ObjectName, RequestId},
     limits::{GROUPS_MOST, RANGES_MOST, WATCHED_MOST, WRITTEN_MOST},
     question::{Answer, Ask},
-    values::{Amount, List, Seconds},
+    values::{Amount, List, PeerAddress, Seconds},
 };
 
 header! {
@@ -137,8 +137,10 @@ choice! {
 }
 
 choice! {
-    /// What a node says while a device watches. The cases 4, 5, 6 and 11 come to every device of the person, whatever it asked for, and none of them is
+    /// What a node says while a device watches. The cases 4, 5 and 6 come to every device of the person, whatever it asked for, and none of them is
     /// ever left out. When a device is slow, the cases 8, 9 and 10 are left out first.
+    ///
+    /// All of it is only the server's word. After `Revoked` the device asks for the proof and does nothing before it has read it.
     News {
         1 HeadChanged { space: SpaceId, number: HeadNumber },
         /// The team log has a new entry. `op` is the name of what it does, such as `device_add`: it is to show, and the entry itself decides.
@@ -152,16 +154,14 @@ choice! {
         7 InboxItem { request: RequestId, waiting: Amount },
         /// Another device sent these, and has not committed them yet. This one can fetch them in advance.
         8 ObjectsWritten { space: SpaceId, names: List<ObjectName, 1, WRITTEN_MOST> },
-        /// Another device of the same people is there, and answers directly.
-        9 PeerOnline { device: DeviceId, peer: PeerId },
+        /// Another device of the same people is there, and answers directly. It has signed its address itself.
+        9 PeerOnline { address: PeerAddress },
         10 LinkUsed { link: PublicLinkId, downloads: Amount },
-        /// This device was asked to delete what it has.
-        11 WipeRequested { device: DeviceId },
         /// The node does not know what happened in this group since the place that the device named.
-        12 Resync,
+        11 Resync,
         /// The answer to [`Wish::Compare`]: the parts that are not the same. An empty list says that all of them are.
-        13 Differ { spans: List<SpaceSpan, 0, RANGES_MOST> },
-        14 Alive,
+        12 Differ { spans: List<SpaceSpan, 0, RANGES_MOST> },
+        13 Alive,
     }
 }
 
@@ -177,6 +177,10 @@ header! {
 impl Ask for Watch {
     const VERB: Verb = Verb::Watch;
     type Answer = WatchAnswer;
+
+    fn right(&self) -> Right {
+        Right::Own
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::Frames {

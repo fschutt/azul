@@ -4,6 +4,7 @@
 //! What an entry says stands in its signed bytes, and `azlin_teamlog` and `azlin_spaces` read them. Nothing of it is said a second time in a
 //! header, because then the two could differ.
 
+use azlin_chain::{Signed, SignedEnds, SpaceHead, TeamHead};
 use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{AccountId, LeaderTime, MemberId, SpaceId, UserGroupId};
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId};
@@ -12,7 +13,7 @@ use crate::{
     bad::Bad,
     body::{Body, BodyLength},
     head::Header,
-    ids::Voucher,
+    ids::{Again, Cosigner, PasskeyProof, Place, Voucher},
     limits::{
         COSIGNERS_MOST, ENVELOPES_MOST, FIRST_CHANGE_MOST, GUESTS_MOST, LOG_ENDS_BODY_MOST,
         TEAM_CHANGE_ENTRIES_MOST,
@@ -22,11 +23,7 @@ use crate::{
         EntryCount, Envelope, List, Rows, SealedNames, SealedNote, Setting, Signatures,
         SpaceEntryBytes, TeamEntryBytes,
     },
-    verbs::{
-        data::Rest,
-        papers::{SignedEnds, SpaceHead, TeamHead},
-        places::{Again, Cosigner, PasskeyProof, Place},
-    },
+    verbs::data::Rest,
 };
 
 // ---- entries ----
@@ -81,6 +78,18 @@ words! {
     }
 }
 
+choice! {
+    /// Whose key it is.
+    #[derive(Copy)]
+    KeyOf {
+        1 Member { member: MemberId },
+        2 Group { group: UserGroupId },
+        3 Space { space: SpaceId },
+        /// The key of the names in the team log.
+        4 Names,
+    }
+}
+
 header! {
     /// One wrapped key.
     WrappedKey {
@@ -89,7 +98,10 @@ header! {
         2 must epoch: Epoch,
         /// The key to which it is wrapped.
         3 must recipient: KeyId,
-        4 must envelope: Envelope,
+        /// Whose key. The number and the recipient do not say it. Example: Bob is in two groups, both get key 7 in one change, and both are wrapped to him.
+        /// Nobody signs this field, so the node compares it with the entries that the wrap came with.
+        4 must of: KeyOf,
+        5 must envelope: Envelope,
     }
 }
 
@@ -204,7 +216,7 @@ header! {
 header! {
     /// A part of the team log. The body is a row of [`TeamRow`], one for each entry.
     TeamLogGetAnswer {
-        1 must head: TeamHead,
+        1 must head: Signed<TeamHead>,
         /// How many entries follow. When fewer come, the answer broke off.
         2 must rows: Rows,
         3 must rest: Rest,
@@ -256,7 +268,7 @@ header! {
         1 must entry: SpaceEntry,
         2 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
         /// How far each log of the space went when the key was made. The entry of a new key names the hash of this.
-        3 must ends: Setting<SignedEnds>,
+        3 must ends: Setting<Signed<SignedEnds>>,
         /// For a new key of a space with guests, each account once and in order. The entry names the hash of this too.
         4 must guests: Setting<List<GuestPlace, 0, GUESTS_MOST>>,
     }
@@ -281,7 +293,7 @@ impl Body for SpaceChange {
 }
 
 const _: () = assert!(
-    SignedEnds::MOST <= LOG_ENDS_BODY_MOST,
+    <Signed<SignedEnds> as Header>::MOST <= LOG_ENDS_BODY_MOST,
     "the longest table of the ends does not fit into its limit"
 );
 
@@ -403,7 +415,7 @@ header! {
 header! {
     /// A part of the chain of a space. The body is a row of [`SpaceRow`], one for each entry.
     SpaceChainGetAnswer {
-        1 must head: SpaceHead,
+        1 must head: Signed<SpaceHead>,
         /// How many entries follow. When fewer come, the answer broke off.
         2 must rows: Rows,
         3 must rest: Rest,
@@ -448,7 +460,7 @@ choice! {
 }
 
 header! {
-    /// One wrap of the list that `space_key_get` gives, by the three values that the list goes by. No two wraps have the same three.
+    /// One wrap of the list that `space_key_get` gives, by the three values that the list goes by. No two wraps of one [`KeysOf`] have the same three.
     #[derive(Copy, PartialOrd, Ord)]
     WrapPlace {
         1 must epoch: Epoch,

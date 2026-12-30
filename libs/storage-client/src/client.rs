@@ -27,6 +27,7 @@ use tokio::{
 use crate::{
     account::Account,
     chart::{nodes_of, Chart, NotKept},
+    claimed::Claimed,
     disk::{Folder, Name, Trouble},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Sending},
@@ -98,7 +99,7 @@ impl std::error::Error for NoStart {}
 /// An answer, and the node that gave it.
 pub(crate) struct Answer<A> {
     pub(crate) from: NodeId,
-    pub(crate) said: A,
+    pub(crate) said: Claimed<A>,
     pub(crate) body: Vec<u8>,
 }
 
@@ -107,7 +108,11 @@ pub(crate) enum Unanswered {
     /// It may have been done, and a repeat could do it twice: read first.
     Look(Lost),
     /// The node refused. The body is the head that won, or the refused refresh.
-    Refused(Refusal, Vec<u8>),
+    Refused {
+        why: Refusal,
+        body: Vec<u8>,
+        from: NodeId,
+    },
     Over(NotDone),
 }
 
@@ -122,7 +127,7 @@ impl Unanswered {
     pub(crate) fn into_not_done(self) -> NotDone {
         match self {
             Unanswered::Look(lost) => NotDone::Unknown(lost),
-            Unanswered::Refused(why, _) => NotDone::Refused(why),
+            Unanswered::Refused { why, .. } => NotDone::Refused(why),
             Unanswered::Over(why) => why,
         }
     }
@@ -352,7 +357,7 @@ impl Client {
                     self.nodes.has_answered(node);
                     return Ok(Answer {
                         from: node.id,
-                        said,
+                        said: Claimed::new(said),
                         body,
                     });
                 }
@@ -361,7 +366,9 @@ impl Client {
                     self.learn(&why);
                     match attempts.refused(Q::VERB, why, &mut OsRng) {
                         Next::Over(NotDone::Refused(why)) => {
-                            return Err(Stop::Unanswered(Unanswered::Refused(why, body)));
+                            let from = node.id;
+                            let refused = Unanswered::Refused { why, body, from };
+                            return Err(Stop::Unanswered(refused));
                         }
                         next => next,
                     }
@@ -399,8 +406,12 @@ impl Client {
                 link
             }
             Err((node, why)) => {
-                if let Some(node) = node {
-                    tour.is_at(&node);
+                match (node, &why) {
+                    // It has answered, so it had the question as far as the tour goes. It does not stand in
+                    // for another one that takes longer: it would say the same again.
+                    (Some(node), NoLink::Refused(_)) => tour.goes_to(&node),
+                    (Some(node), _) => tour.is_at(&node),
+                    (None, _) => {}
                 }
                 return Err(NotAsked::NoLink(why));
             }
@@ -470,7 +481,7 @@ impl Client {
                 // Nothing that a node may answer to this question.
                 Err(Stop::NewMap { .. }) => return Err(NotDone::NoAnswer(Lost::Odd)),
             };
-            match answer.said.body {
+            match answer.said.to_ask_next().body {
                 MapBody::Same | MapBody::Seeds if before.is_some() => {
                     self.chart.is_newest();
                     return Ok(());

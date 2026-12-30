@@ -73,17 +73,14 @@ ssh-key = { version = "=0.7.0-rc.13", default-features = false, features = ["std
 libc = "0.2"
 
 [features]
-# The tests of a removed person against a real Stalwart (`AZ_ACCESS_STALWART`) and a real OpenSSH (`AZ_ACCESS_SSHD`) run; off, they are ignored.
-real-stalwart-tests = []
-real-sshd-tests = []
 # The tests that a person starts by name: one changes the key files of the server it runs on and has to be root (`on_this_server_as_root`), one writes
 # the scripts of a mail server into a folder (`the_scripts_of_an_install_as_files`). Off, they are ignored.
 tests-by-hand = []
 russh = ["dep:russh", "dep:tokio", "dep:ssh-key"]
 
 [dev-dependencies]
-# Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.
-azlin-testroom = { path = "../testroom" }
+# Names that a shell would take for a command (azlin_orders::testing::HOSTILE).
+azlin-orders = { path = "../orders", features = ["testing"] }
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azlin-storage = { path = "../storage", features = ["testing"] }
 # The localization check (every key the source names is in both resources).

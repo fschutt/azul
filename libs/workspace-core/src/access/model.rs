@@ -20,6 +20,8 @@ pub const MAX_STEPS: usize = 2_000;
 pub const MAX_HOLDINGS: usize = 20_000;
 /// The most things taken away that are remembered, so that one that comes back is noticed.
 pub const MAX_GONE: usize = 5_000;
+/// The most accounts with stopped programs that are remembered. The oldest is dropped first, and its server still has the list.
+pub const MAX_STOPPED: usize = 100;
 /// The most things of [`Seen::outside`] that are named.
 pub const MAX_OUTSIDE: usize = 100;
 /// The most things one look reports. A system with more is [`Seen::cut`], and nothing is proven by it.
@@ -512,46 +514,45 @@ pub struct Step {
     /// More was added while a worker had it: it runs once more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
-    /// What was stopped with the accounts of this step.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kept: Vec<Aside>,
 }
 
-/// What was stopped with an account of a server, so that it can start again.
+/// What was stopped with an account of a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Aside {
+    /// For example `clara`.
+    pub account: String,
+    /// For example `site.service`. Not known when there is too much of it.
+    pub programs: Names,
+}
+
+/// Programs that a server stopped when it ended an account, and that can start again
+/// ([`crate::server_orders::OwnedServer::bring_back`]). The server has the list as well.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Aside {
-    /// A folder on the server, for example `/var/lib/azlin-ended/clara`. `back.sh` in it starts everything again.
-    Folder(String),
-    /// The program on the server has the list, and starts it again after [`crate::server_orders::OwnedServer::bring_back`].
-    Account {
-        name: String,
-        /// For example `site.service`. Not known when there is too much of it.
-        stopped: Names,
-    },
+pub struct Stopped {
+    pub server: Id,
+    /// For example `clara`.
+    pub account: String,
+    pub programs: Names,
+    /// The id of the person whose access ended with it.
+    pub person: String,
+    #[serde(skip)]
+    pub state: StoppedState,
+}
+
+/// Whether somebody pressed "Start again".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StoppedState {
+    /// Also after a restart of this program: starting twice does no harm.
+    #[default]
+    Rests,
+    /// A worker asks the server now.
+    Starts,
 }
 
 impl Step {
     #[must_use]
     pub fn is_done(&self) -> bool {
         matches!(self.state, StepState::Done { .. })
-    }
-
-    /// What was stopped with an account. `None` when nothing was.
-    #[must_use]
-    pub fn kept_words(&self) -> Option<Words> {
-        let (mut folders, mut stopped): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
-        for aside in &self.kept {
-            match aside {
-                Aside::Folder(folder) => folders.push(folder.as_str()),
-                Aside::Account { name: _, stopped: Names::Of(names) } => stopped.extend(names.iter().map(String::as_str)),
-                Aside::Account { name, stopped: Names::NotKnown } => stopped.push(name),
-            }
-        }
-        if !stopped.is_empty() {
-            return Some(Words::new("azworkspace-access-stopped").arg("names", stopped.join(", ")));
-        }
-        let commands: Vec<String> = folders.iter().map(|folder| format!("sudo sh {folder}/back.sh")).collect();
-        (!commands.is_empty()).then(|| Words::new("azworkspace-access-kept").arg("folders", folders.join(", ")).arg("commands", commands.join("; ")))
     }
 }
 
@@ -652,6 +653,8 @@ pub struct Book {
     pub jobs: Vec<Job>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Kept>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped: Vec<Stopped>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gone: Vec<Gone>,
     /// Entries of the log that are not in its file yet.

@@ -1,7 +1,10 @@
-//! Packs and the objects of a space's repository: `pack_put`, `pack_commit`, `object_get`, `object_delete`, `pack_cancel`, `object_list`.
+//! Packs and the objects of a space's repository: `pack_put`, `pack_commit`, `object_get`, `object_delete`, `object_restore`, `pack_cancel`,
+//! `object_list`.
+//!
+//! An object never changes. The same name with other bytes is refused ([`crate::refuse::Lost::OtherBytes`]), and with the same bytes it is there already.
 
 use azlin_content::{pack::pack_id, PackId, PackName};
-use azlin_contract::native::Verb;
+use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
@@ -10,7 +13,7 @@ use crate::{
     body::BodyLength,
     head::Header,
     ids::{
-        DropId, HeadNumber, LogName, MapEpoch, ObjectName, ObjectVersion, RecordNumber,
+        Again, DropId, HeadNumber, MapMark, Named, ObjectClass, ObjectName, RecordPlace,
         RepositoryName, RequestId, TreeHash, UploadId,
     },
     limits::{
@@ -19,9 +22,10 @@ use crate::{
     },
     question::{Answer, Ask},
     values::{
-        Count, List, ObjectLength, ReadBytes, ReadLength, Rows, Signatures, TreePlace, TreeRows,
-        WhyNotKnown,
+        Count, List, ObjectLength, ReadBytes, ReadLength, Rows, Setting, Signatures, TreePlace,
+        TreeRows, WhyNotKnown,
     },
+    verbs::{logs::Record, papers::PackReceipts},
 };
 
 // ---- pack_put ----
@@ -37,9 +41,10 @@ header! {
         /// The BLAKE3 hash of the body.
         4 must hash: PackName,
         /// The map by which the client chose this node.
-        5 must map: MapEpoch,
+        5 must map: MapMark,
         /// The class of the name that `pack_commit` will give it. An account that is full can still delete: the deletion is an entry of the repository,
-        /// and the node takes that a little beyond the quota. With the class it refuses a file before the body comes.
+        /// and the node takes that a little beyond the quota. With the class it refuses a file before the body comes. `Records` is a pack with the messages
+        /// of a log.
         6 must class: ObjectClass,
     }
 }
@@ -64,6 +69,10 @@ impl Ask for PackPut {
     const VERB: Verb = Verb::PackPut;
     type Answer = PackPutAnswer;
 
+    fn right(&self) -> Right {
+        Right::Change
+    }
+
     fn body(&self) -> BodyLength {
         BodyLength::Exactly(self.length.get())
     }
@@ -72,11 +81,11 @@ impl Ask for PackPut {
         if pack_id(&self.hash) != self.pack {
             return Err(Bad::NotAllowed { field: "pack" });
         }
-        match self.class {
-            ObjectClass::Pack | ObjectClass::Repository => Ok(()),
-            // `pack_commit` refuses the name of a drop, so the whole body would be sent and written for nothing.
-            ObjectClass::Drop => Err(Bad::NotAllowed { field: "class" }),
+        // `pack_commit` refuses the name of a drop, so the whole body would be sent and written for nothing.
+        if self.class == ObjectClass::Drop {
+            return Err(Bad::NotAllowed { field: "class" });
         }
+        Ok(())
     }
 }
 
@@ -84,26 +93,27 @@ impl Answer for PackPutAnswer {}
 
 // ---- pack_commit ----
 
-choice! {
-    /// What has to be true for a new version to count.
-    #[derive(Copy)]
-    Condition {
-        /// There is no object of this name.
-        1 New,
-        /// The object has this version.
-        2 Replaces { version: ObjectVersion },
-        /// Nothing: whatever is there, this one is the next version.
-        3 Any,
+words! {
+    /// How many servers can be lost at this moment without losing the data.
+    MayLose {
+        1 NoServer,
+        2 OneServer,
+        3 TwoServers,
+        4 ThreeServers,
     }
 }
 
 choice! {
-    /// Whether a pack takes the place of records of a log.
+    /// Where the parts of an object are. The server tells it, and it is no proof: the receipts are. Of several objects the worst one counts.
+    ///
+    /// Example: three servers, one is away. A pack is written to the two others and confirmed, `NotHome { may_lose: NoServer }`. A program that
+    /// wants to be careful keeps its own copy until a later question answers `Home`.
     #[derive(Copy)]
-    Covers {
-        1 Nothing,
-        /// The pack has all records of this log up to this one, so the node deletes them there. This is how a log becomes shorter.
-        2 Log { log: LogName, through: RecordNumber },
+    Pieces {
+        /// All of them lie where the map puts them.
+        1 Home { may_lose: MayLose },
+        /// The last ones are still being sent, or a server is away.
+        2 NotHome { may_lose: MayLose },
     }
 }
 
@@ -114,21 +124,28 @@ header! {
         1 must space: SpaceId,
         2 must upload: UploadId,
         3 must name: ObjectName,
-        4 must condition: Condition,
-        5 must covers: Covers,
     }
 }
 
 header! {
+    /// The body is a [`PackReceipts`]: the servers that have the parts say so themselves, each with its own signature.
     PackCommitAnswer {
-        1 must version: ObjectVersion,
+        /// `Already` when an object with this name and these bytes was there.
+        1 must again: Again,
+        /// When it got its name.
         2 must time: LeaderTime,
+        /// How safe it is now, and not when it got its name.
+        3 must pieces: Pieces,
     }
 }
 
 impl Ask for PackCommit {
     const VERB: Verb = Verb::PackCommit;
     type Answer = PackCommitAnswer;
+
+    fn right(&self) -> Right {
+        Right::Change
+    }
 
     fn check(&self) -> Result<(), Bad> {
         match self.name {
@@ -138,7 +155,11 @@ impl Ask for PackCommit {
     }
 }
 
-impl Answer for PackCommitAnswer {}
+impl Answer for PackCommitAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(PackReceipts::MOST)
+    }
+}
 
 // ---- object_get ----
 
@@ -205,9 +226,8 @@ header! {
         1 must whole: ReadLength,
         /// The BLAKE3 hash of the whole object. A part cannot be checked with it.
         2 must hash: PackName,
-        3 must version: ObjectVersion,
         /// The length of the body.
-        4 must length: ReadBytes,
+        3 must length: ReadBytes,
     }
 }
 
@@ -305,6 +325,10 @@ impl SignedRestore {
 impl Ask for ObjectGet {
     const VERB: Verb = Verb::ObjectGet;
     type Answer = ObjectGetAnswer;
+
+    fn right(&self) -> Right {
+        Right::Open
+    }
 }
 
 impl Answer for ObjectGetAnswer {
@@ -327,22 +351,22 @@ impl Answer for ObjectGetAnswer {
 // ---- object_delete ----
 
 header! {
-    /// Deletes objects. The names are in the body, a [`ObjectDeleteBody`]: 1,000 of them do not fit into a header.
+    /// Hides objects, and deletes them for good when their time is over. The body is a [`Record`] of the log of orders with the order `Delete`: the names,
+    /// each with its hash, and the signature of the one who wants it. So everybody can see later who deleted what. The node writes the record and hides
+    /// the objects in one step.
+    ///
+    /// A node hides only what nobody needs: no newest entry, no link, no log.
     ObjectDelete {
         1 must space: SpaceId,
     }
 }
 
 header! {
-    /// The body of `object_delete`.
-    ObjectDeleteBody {
-        1 must names: List<ObjectName, 1, NAMES_MOST>,
-    }
-}
-
-header! {
     /// The body is a [`Deletions`].
-    ObjectDeleteAnswer {}
+    ObjectDeleteAnswer {
+        /// `Already` when the log of orders has this record. Then nothing happens a second time, and the outcomes say how the objects are now.
+        1 must again: Again,
+    }
 }
 
 choice! {
@@ -355,42 +379,67 @@ choice! {
     }
 }
 
+words! {
+    /// What still needs an object.
+    NeededBy {
+        /// The newest entry of the files.
+        1 Head,
+        /// A link that works.
+        2 Link,
+        /// A log whose messages were packed into it.
+        3 Record,
+    }
+}
+
 choice! {
     /// What became of one object of an `object_delete`.
     #[derive(Copy)]
     Deleted {
-        /// It was there, and it is gone.
+        /// It is hidden. `object_restore` can bring it back until its time is over.
         1 Gone,
         2 NotThere,
         3 Locked { held: Held },
-        /// The node could not read whether it is there or locked, so it deleted nothing.
+        /// The node could not read whether it is there, locked or needed, so it did nothing.
         4 NotKnown { why: WhyNotKnown },
+        /// The object with this name has another hash, so it is not the one that somebody meant.
+        5 Changed { hash: PackName },
+        6 StillNeeded { by: NeededBy },
+        /// It is so new that the entry which needs it may still be on its way.
+        7 TooFresh { until: LeaderTime },
     }
 }
 
 header! {
-    /// The body of the answer to `object_delete`: one outcome for each name, in the order of the question.
+    /// The body of the answer to `object_delete`: one outcome for each name, in the order of the record.
     Deletions {
         1 must outcomes: List<Deleted, 1, NAMES_MOST>,
     }
 }
 
+/// Each name of an order with its outcome.
+///
+/// # Errors
+///
+/// Another number of outcomes than names. Which outcome belongs to which name is not known then, so there are no pairs at all.
+pub(crate) fn paired<'a, N, O>(
+    names: &'a [N],
+    outcomes: &'a [O],
+) -> Result<Vec<(&'a N, &'a O)>, Bad> {
+    if names.len() == outcomes.len() {
+        Ok(names.iter().zip(outcomes).collect())
+    } else {
+        Err(Bad::NotAllowed { field: "outcomes" })
+    }
+}
+
 impl Deletions {
-    /// Each name with its outcome.
+    /// Each name of the order with its outcome.
     ///
     /// # Errors
     ///
     /// Another number of outcomes than names. Which outcome belongs to which name is not known then, so there are no pairs at all.
-    pub fn pairs<'a>(
-        &'a self,
-        asked: &'a ObjectDeleteBody,
-    ) -> Result<Vec<(&'a ObjectName, &'a Deleted)>, Bad> {
-        let (names, outcomes) = (asked.names.as_slice(), self.outcomes.as_slice());
-        if names.len() == outcomes.len() {
-            Ok(names.iter().zip(outcomes).collect())
-        } else {
-            Err(Bad::NotAllowed { field: "outcomes" })
-        }
+    pub fn pairs<'a>(&'a self, names: &'a [Named]) -> Result<Vec<(&'a Named, &'a Deleted)>, Bad> {
+        paired(names, self.outcomes.as_slice())
     }
 }
 
@@ -398,14 +447,87 @@ impl Ask for ObjectDelete {
     const VERB: Verb = Verb::ObjectDelete;
     type Answer = ObjectDeleteAnswer;
 
+    fn right(&self) -> Right {
+        Right::Change
+    }
+
     fn body(&self) -> BodyLength {
-        BodyLength::UpTo(ObjectDeleteBody::MOST)
+        BodyLength::UpTo(Record::MOST)
     }
 }
 
 impl Answer for ObjectDeleteAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(Deletions::MOST)
+    }
+}
+
+// ---- object_restore ----
+
+header! {
+    /// Brings hidden objects back. The body is a [`Record`] of the log of orders with the order `Back`, so the way back stands beside the way out. Whoever
+    /// may delete may bring back.
+    ObjectRestore {
+        1 must space: SpaceId,
+    }
+}
+
+header! {
+    /// The body is a [`Returns`].
+    ObjectRestoreAnswer {
+        /// See [`ObjectDeleteAnswer`].
+        1 must again: Again,
+    }
+}
+
+choice! {
+    /// What became of one object of an `object_restore`.
+    #[derive(Copy)]
+    Returned {
+        /// It is there, whether it was hidden before or not.
+        1 There,
+        /// It was erased by an order, so nobody can bring it back.
+        2 Erased { by: RecordPlace },
+        /// There is none with this name and this hash, not even a hidden one.
+        3 NotThere,
+        4 NotKnown { why: WhyNotKnown },
+    }
+}
+
+header! {
+    /// The body of the answer to `object_restore`: one outcome for each name, in the order of the record.
+    Returns {
+        1 must outcomes: List<Returned, 1, NAMES_MOST>,
+    }
+}
+
+impl Returns {
+    /// Each name of the order with its outcome.
+    ///
+    /// # Errors
+    ///
+    /// See [`Deletions::pairs`].
+    pub fn pairs<'a>(&'a self, names: &'a [Named]) -> Result<Vec<(&'a Named, &'a Returned)>, Bad> {
+        paired(names, self.outcomes.as_slice())
+    }
+}
+
+impl Ask for ObjectRestore {
+    const VERB: Verb = Verb::ObjectRestore;
+    type Answer = ObjectRestoreAnswer;
+
+    fn right(&self) -> Right {
+        Right::Change
+    }
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(Record::MOST)
+    }
+}
+
+impl Answer for ObjectRestoreAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(Returns::MOST)
     }
 }
 
@@ -439,31 +561,15 @@ header! {
 impl Ask for PackCancel {
     const VERB: Verb = Verb::PackCancel;
     type Answer = PackCancelAnswer;
+
+    fn right(&self) -> Right {
+        Right::OwnUpload
+    }
 }
 
 impl Answer for PackCancelAnswer {}
 
 // ---- object_list ----
-
-words! {
-    /// The kinds of objects of a space.
-    ObjectClass {
-        1 Pack,
-        2 Repository,
-        3 Drop,
-    }
-}
-
-impl ObjectName {
-    #[must_use]
-    pub const fn class(&self) -> ObjectClass {
-        match self {
-            ObjectName::Pack { .. } => ObjectClass::Pack,
-            ObjectName::Repository { .. } => ObjectClass::Repository,
-            ObjectName::Drop { .. } => ObjectClass::Drop,
-        }
-    }
-}
 
 choice! {
     /// Where a part of a list begins.
@@ -474,14 +580,24 @@ choice! {
     }
 }
 
+words! {
+    /// Which objects a list has.
+    WhichObjects {
+        1 There,
+        /// Those that somebody deleted and that can still be brought back.
+        2 Hidden,
+    }
+}
+
 header! {
     /// The objects of a space in the order of their names. With it a device finds the packs that a broken upload left, and builds a lost index
     /// of its chunks again.
     ObjectList {
         1 must space: SpaceId,
         2 must class: ObjectClass,
-        3 must after: After,
-        4 must most: Count,
+        3 must which: WhichObjects,
+        4 must after: After,
+        5 must most: Count,
     }
 }
 
@@ -489,7 +605,8 @@ words! {
     /// Whether a list goes on.
     Rest {
         1 End,
-        /// The next question names the last row of this answer, so this answer has at least one.
+        /// The next question names the last row of this answer, so this answer has at least one. Where the rows stand in the body (`object_list`,
+        /// `head_list`, `log_get`, `inbox_list`, `space_key_get`), the client checks this when it has read the body.
         2 More,
     }
 }
@@ -504,6 +621,18 @@ impl Rest {
             Rest::More | Rest::End => Ok(()),
         }
     }
+
+    /// The same for an answer whose rows stand in its body: `rows` is how many the client read there.
+    ///
+    /// # Errors
+    ///
+    /// More is to come, and the body has no row.
+    pub fn check_count(self, rows: usize) -> Result<(), Bad> {
+        match self {
+            Rest::More if rows == 0 => Err(Bad::NotAllowed { field: "rest" }),
+            Rest::More | Rest::End => Ok(()),
+        }
+    }
 }
 
 header! {
@@ -513,13 +642,27 @@ header! {
     }
 }
 
+choice! {
+    /// Whether an object may be deleted.
+    #[derive(Copy)]
+    Needed {
+        1 Free,
+        2 Needed { by: NeededBy },
+        /// No entry has named it since this time. When it is long enough ago, it is what a broken upload left.
+        3 Unnamed { since: LeaderTime },
+    }
+}
+
 header! {
     /// One object of a list.
     Listed {
         1 must name: ObjectName,
         2 must length: ObjectLength,
-        3 must version: ObjectVersion,
+        3 must hash: PackName,
         4 must time: LeaderTime,
+        /// For a hidden one: until when it can be brought back.
+        5 must hidden_until: Setting<LeaderTime>,
+        6 must needed: Needed,
     }
 }
 
@@ -534,6 +677,10 @@ impl Ask for ObjectList {
     const VERB: Verb = Verb::ObjectList;
     type Answer = ObjectListAnswer;
 
+    fn right(&self) -> Right {
+        Right::Read
+    }
+
     fn check(&self) -> Result<(), Bad> {
         match &self.after {
             After::Name { name } if name.class() != self.class => {
@@ -547,5 +694,14 @@ impl Ask for ObjectList {
 impl Answer for ObjectListAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(Objects::MOST)
+    }
+}
+
+/// Whether each object stands once and in order, so there is one way to write the list.
+pub(crate) fn names_rise(names: &[Named], field: &'static str) -> Result<(), Bad> {
+    if names.is_sorted_by(|one, next| one.name < next.name) {
+        Ok(())
+    } else {
+        Err(Bad::NotAllowed { field })
     }
 }

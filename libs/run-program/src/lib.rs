@@ -70,7 +70,7 @@ use std::{
 };
 
 pub use env::{Env, DESKTOP, GIT, NETWORK, SSH, SYSTEM};
-pub use find::{find, find_in, NotFound, Places};
+pub use find::{find, find_in, installed_with, NotFound, Places};
 pub use running::Running;
 use variables::{NotSet, Variables};
 pub use zeroize::Zeroizing;

@@ -322,19 +322,38 @@ pub trait DeviceDirectory {
     /// The signing key of `device` at `at`.
     fn verify_key(&self, device: &DeviceId, at: VerifyAt) -> Result<VerifyKey, DirectoryError>;
 
-    /// The signing bundle of suite 3 of `device` at `at` (`VerifyKeys::to_bytes`, 2,624 bytes: the
-    /// Ed25519 key of [`DeviceDirectory::verify_key`] and the ML-DSA-87 key), when the device has one.
-    /// A device that has one signs with a signature set of suite 3 and with nothing else, so the
-    /// directory is where a signature is held to the strongest suite of its key. The answer is `None`
-    /// for a device with an Ed25519 key only, and that is the answer of a directory that does not know
-    /// bundles. The errors are those of `verify_key`.
-    fn strong_key(
-        &self,
-        _device: &DeviceId,
-        _at: VerifyAt,
-    ) -> Result<Option<Vec<u8>>, DirectoryError> {
-        Ok(None)
-    }
+    /// The signing bundle of suite 3 of `device` at `at`. The errors are those of `verify_key`.
+    ///
+    /// Every directory has to answer this itself, there is no default. A default "it has none" would let
+    /// a directory that forgot the question turn the check of the post-quantum signature off for all its
+    /// devices. So a directory without an answer does not compile:
+    ///
+    /// ```compile_fail,E0046
+    /// // a_directory_without_an_answer_about_the_strong_key_does_not_compile
+    /// use azlin_keys::{DeviceDirectory, DeviceId, DirectoryError, VerifyAt, VerifyKey};
+    ///
+    /// struct Forgot(VerifyKey);
+    /// impl DeviceDirectory for Forgot {
+    ///     fn verify_key(&self, _: &DeviceId, _: VerifyAt) -> Result<VerifyKey, DirectoryError> {
+    ///         Ok(self.0)
+    ///     }
+    /// }
+    /// ```
+    fn strong_key(&self, device: &DeviceId, at: VerifyAt) -> Result<StrongKey, DirectoryError>;
+}
+
+/// What a directory says about the signing key of suite 3 of a device.
+///
+/// Caller: `DeviceDirectory::strong_key`; `azlin_spaces::verify_entry` takes an entry only from a device
+/// with a [`StrongKey::Bundle`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StrongKey {
+    /// The Ed25519 key of [`DeviceDirectory::verify_key`] and the ML-DSA-87 key, as
+    /// `VerifyKeys::to_bytes` writes them (2,624 bytes). The device signs with a signature set of
+    /// suite 3 and with nothing else.
+    Bundle(Vec<u8>),
+    /// The device has an Ed25519 key and no other. An entry of a signed list that it signed is refused.
+    OnlyClassic,
 }
 
 /// Verifies `sig` over `msg` under `domain` with the key the directory names for `device` at `at`.
@@ -483,5 +502,10 @@ impl DeviceDirectory for MapDirectory {
                 }
             }
         }
+    }
+
+    /// The devices of this directory have an Ed25519 key only.
+    fn strong_key(&self, device: &DeviceId, at: VerifyAt) -> Result<StrongKey, DirectoryError> {
+        self.verify_key(device, at).map(|_| StrongKey::OnlyClassic)
     }
 }

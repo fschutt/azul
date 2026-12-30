@@ -27,13 +27,11 @@ pub const TREE_ROWS_MOST: u64 = MAX_LEAVES.0;
 /// The most hashes in the proof of one row.
 pub const TREE_PATH_MOST: u32 = MAX_PROOF_HASHES as u32;
 
+/// The files in one answer to `inbox_list`. Each brings the signatures of its sender.
+pub const INBOX_MOST: u32 = 256;
+
 /// The most names in one order, such as the one of an `object_delete`, and the most entries in one answer to `object_list`.
 pub const NAMES_MOST: u32 = 1000;
-
-/// The most bytes of the name of an object of the repository, `log/00000000000000a7-3f9c`.
-pub const REPOSITORY_NAME_MOST: u32 = 160;
-/// The most parts between the slashes of such a name.
-pub const REPOSITORY_NAME_PARTS: usize = 4;
 
 /// The most bytes of the body of `hello`: the three below and what CBOR adds.
 pub const HELLO_BODY_MOST: u64 = 36 * KIB as u64;
@@ -105,12 +103,13 @@ pub const RECEIPT_MOST: u64 = 8 * KIB as u64;
 pub const HEADS_MOST: u32 = HISTORY_PAGE_MAX as u32;
 /// The sealed bytes of one message in a log.
 pub const RECORD_MOST: u32 = RECORD_MAX.get() as u32;
-/// The signed bytes of one record. An order that names 1,000 objects with their hashes is the longest.
-pub const RECORD_TEXT_MOST: u32 = 256 * KIB;
-/// The body of `log_append`: a message, what its text says besides, and one set of signatures. An order does not come this way and may be longer.
-pub const LOG_APPEND_MOST: u64 = (RECORD_MOST + 16 * KIB) as u64;
+/// The signed bytes of one record: a sealed message or the names of an order, and beside them who wrote it, when, and what he had read. An order names at
+/// most 1,000 objects, and not so many when they have long names.
+pub const RECORD_TEXT_MOST: u32 = RECORD_MOST + 4 * KIB;
+/// The body of `log_append`: a message and one set of signatures. An order does not come this way; it may bring passkeys and is longer.
+pub const LOG_APPEND_MOST: u64 = (RECORD_TEXT_MOST + SIGNATURES_MOST + KIB) as u64;
 /// The logs in one table of ends, and the bytes of the table.
-pub const LOG_ENDS_MOST: u32 = 20_000;
+pub const LOG_ENDS_MOST: u32 = azlin_chain::LOG_ENDS_MOST as u32;
 pub const LOG_ENDS_BODY_MOST: u64 = 4 * MIB;
 /// The logs that a refused new key names, because its table does not have them.
 pub const LOGS_NAMED_MOST: u32 = 1000;
@@ -145,19 +144,15 @@ pub const PROOF_ROWS_MOST: u32 = 4;
 /// The bytes of one such row.
 pub const TEAM_STATE_ROW_MOST: u32 = 16 * KIB;
 /// The hashes on the way from one device's number to the root of the signed time: a million may ask at once.
-pub const TIME_PATH_MOST: u32 = 20;
-/// The id of a passkey. WebAuthn allows no longer one.
-pub const PASSKEY_ID_MOST: u32 = 1023;
+pub const TIME_PATH_MOST: u32 = azlin_chain::TIME_PATH_MOST as u32;
+/// The signed address at which a device answers other devices of the same people.
+pub const PEER_ADDRESS_MOST: u32 = 8 * KIB;
 /// The other signers of one entry, and its passkeys.
 pub const COSIGNERS_MOST: u32 = 16;
 /// The sealed names of an entry of the team log.
 pub const NAMES_SEALED_MOST: u32 = 4 * KIB;
 /// The entries in one answer to `team_log_get` or `space_chain_get`.
 pub const ENTRIES_MOST: u32 = 256;
-/// What a browser or a phone signs for a passkey (`azlin_webauthn`): two documents, and the signature.
-pub const PASSKEY_DOCUMENT_MOST: u32 = 16 * KIB;
-pub const PASSKEY_SIGNATURE_MOST: u32 = KIB;
-
 /// The objects and parts of objects that one link may read.
 pub const LINK_GRANTS_MOST: u32 = links::MAX_GRANTS as u32;
 /// The people to whom the key of one link is wrapped.
@@ -166,8 +161,10 @@ pub const LINK_WRAPS_MOST: u32 = links::MAX_WRAPS as u32;
 pub const LINK_PEOPLE_MOST: u32 = links::MAX_PEOPLE as u32;
 /// What the server keeps of a password. Nobody can guess the password from it without the server's own key.
 pub const PASSWORD_RECORD_MOST: u32 = links::OPAQUE_RECORD_MAX_LEN as u32;
-/// One message of the check of a password.
+/// The salt of a password and how much work a guess is.
 pub const LOGIN_MOST: u64 = 4 * KIB as u64;
+/// The proof that somebody knows the password of a link.
+pub const LOGIN_PROOF: u64 = 32;
 pub const TITLE_MOST: u32 = links::TITLE_MAX_LEN as u32;
 pub const MESSAGE_MOST: u32 = links::MESSAGE_MAX_LEN as u32;
 /// The changes in one `link_update`: each option once.

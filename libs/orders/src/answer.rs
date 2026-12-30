@@ -2,7 +2,7 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::{Digest, Number};
+use crate::{Digest, Number, Role};
 
 /// The end of an order. `D` is what it answers when it was carried out, `N` the reasons of the program.
 #[must_use]
@@ -61,8 +61,10 @@ pub enum Refusal {
     NotRoot,
     /// The machine has no owner yet.
     NotClaimed,
-    /// The owner of this machine did not sign it.
+    /// No key in the list of this machine signed it.
     NotSigned,
+    /// The key that signed it is in the list, and its role may not give this order.
+    NotAllowed { needs: Role },
     /// It is for another machine, or for this one before it was set up again.
     OtherServer,
     /// It is for another program.
@@ -71,6 +73,9 @@ pub enum Refusal {
     OtherVersion { have: u32 },
     /// An order with this number or a higher one was here already.
     Used { last: Number },
+    /// Its number is far above the last one ([`crate::Number::AHEAD_MOST`]). Nobody who counts gets there. An order with the highest number of all would
+    /// otherwise be the last one that this machine ever takes, from anybody.
+    TooFar { last: Number },
     /// Another order is being carried out, and it did not end in time.
     Busy,
     /// New settings wait for a yes ([`crate::frame::Order::Keep`]), and until then nothing else is changed.
@@ -85,8 +90,8 @@ pub enum Refusal {
     ReadOnly,
     /// The disk of the machine answered with an error when the attached file was written.
     DiskFailed,
-    /// The files in which the program keeps its owner and the last number are damaged or were changed by others. It does nothing until a person has
-    /// looked at them.
+    /// The files in which the program keeps the list of keys and the last number are damaged or were changed by others. It does nothing until a person
+    /// has looked at them.
     State(StatePart),
     /// The program could not give up the rights that this order does not need.
     RightsStay,
@@ -110,7 +115,8 @@ pub enum Part {
 pub enum StatePart {
     /// The folder is missing in part, or somebody else than root can write in it.
     Folder,
-    Owner,
+    /// The list of keys.
+    Keys,
     LastOrder,
     /// The settings from before a change that waits for a yes.
     Undo,

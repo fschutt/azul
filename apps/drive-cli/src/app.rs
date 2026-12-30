@@ -135,7 +135,7 @@ pub fn run(args: &[String]) -> i32 {
                 64
             }
             Ok(command) => {
-                let output = monitor::execute(&command, &monitor::Parts::system());
+                let output = monitor::execute(&command, &mut monitor::Parts::system());
                 print!("{}", output.stdout);
                 eprint!("{}", output.stderr);
                 output.code

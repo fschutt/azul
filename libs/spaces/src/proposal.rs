@@ -20,7 +20,7 @@
 //! ```
 
 use azlin_chain::ChainRefusal;
-use azlin_keys::DirectoryError;
+use azlin_keys::{DirectoryError, StrongKey};
 use azlin_seams::{
     hash48, max_sig_len, mutant, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Domain, Hash48,
     RestoreEpoch, SignatureVerifier, SignerKey, SpaceId, Stamp, VerifyAt,
@@ -184,8 +184,11 @@ fn key_refusal(why: DirectoryError) -> SpaceRefusal {
     }
 }
 
-/// The key a device signs with at `at`: its signing bundle of suite 3 when the directory has one, else
-/// its Ed25519 key. The bundle decides, so a classic signature of a device that has one is refused.
+/// The key a device signs with at `at`: its signing bundle of suite 3. An entry holds only with both
+/// signatures of that suite, so a device that has an Ed25519 key alone signs none.
+///
+/// Example: somebody has the Ed25519 key of a laptop and not its ML-DSA-87 key. The set that he makes
+/// lacks one signature, and the bare signature of 64 bytes is no set.
 ///
 /// Implements planning/architecture.md section 5.9 (every entry is signed by a device, with the
 /// strongest suite its key has).
@@ -196,25 +199,25 @@ fn signer_key(
     device: &DeviceId,
     at: Stamp,
 ) -> Result<SignerKey, SpaceRefusal> {
-    let key = keys
-        .verify_key(device, VerifyAt::Time(at))
-        .map_err(key_refusal)?;
-    match keys
-        .strong_key(device, VerifyAt::Time(at))
-        .map_err(key_refusal)?
-    {
-        Some(bundle) => Ok(SignerKey::strong(bundle)),
-        None => Ok(SignerKey::ed25519(*key.as_bytes())),
+    let answer = keys.strong_key(device, VerifyAt::Time(at));
+    match answer.map_err(key_refusal)? {
+        StrongKey::Bundle(bundle) => Ok(SignerKey::strong(bundle)),
+        StrongKey::OnlyClassic if mutant!("spaces_classic_key_taken") => {
+            let key = keys.verify_key(device, VerifyAt::Time(at));
+            key.map(|key| SignerKey::ed25519(*key.as_bytes()))
+                .map_err(key_refusal)
+        }
+        StrongKey::OnlyClassic => Err(SpaceRefusal::OnlyClassicKey),
     }
 }
 
 /// Checks the signatures of an entry and makes the `SpaceProposal` that `admit` takes. `keys` is the
 /// device directory (the key valid for a device at the stamp `at`), `v` the signature seam
-/// (`azlin_seams::Ed25519Verifier` in production, `FakeScheme` in tests).
+/// (`azlin_seams::MixedVerifier` in production; the tests have one of their own that signs with a hash).
 ///
 /// The order of the checks: the size of every part, the integrity of the copy (a copy that is not intact
-/// is `Chain(Corrupt)`: fetch it again), the signer's key (unknown, not active, or unreadable are three
-/// different refusals), the signer's signature (`BadSignature`), then each cosignature (the ones that
+/// is `Chain(Corrupt)`: fetch it again), the signer's key (unknown, not active, unreadable, or one of the
+/// old kind are four different refusals), the signer's signature (`BadSignature`), then each cosignature (the ones that
 /// hold are kept, the others dropped).
 ///
 /// Implements planning/architecture.md section 5.9 (`sig`, `cosigs`; "an entry that fails its hash or
