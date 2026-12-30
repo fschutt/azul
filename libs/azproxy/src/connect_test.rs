@@ -93,7 +93,7 @@ fn connecting_on_this_computer_writes_the_files_and_forgets_the_old_looks() {
 
 #[test]
 fn the_drive_file_of_a_site_on_a_server_is_in_the_folder_of_the_site_and_needs_its_name() {
-    assert_eq!(server_drive_file(&Instance::default(), Some("pages.test")).unwrap(), PathBuf::from("/var/lib/azproxy/sites/pages.test/drive.json"));
+    assert_eq!(server_drive_file(&Instance::default(), Some("pages.test")).unwrap(), PathBuf::from("/var/lib/azproxy/now/sites/pages.test/drive.json"));
     assert_eq!(server_drive_file(&Instance::default(), None).unwrap_err().exit, 64);
     assert_eq!(server_drive_file(&Instance::default(), Some("../x")).unwrap_err().exit, 64);
     assert_eq!(server_drive_file(&Instance::default(), Some("Pages.test")).unwrap_err().exit, 64);
@@ -131,7 +131,7 @@ mod remote {
         let user = Instance::default().in_mode(crate::unit::Mode::User);
         let script = connect_script(&folder_bundle("a.sdt"), Some("pages.test"), &user, &mut SeqRng::new(&[0xab; 64])).unwrap();
         assert!(script.contains(HOME_IN_PLACE) && script.contains("systemctl --user restart azproxy.service") && script.contains("BIN=$HOME/.local/bin/azproxy"), "{script}");
-        assert!(script.find(HOME_IN_PLACE).unwrap() < script.find("az_put 0600 \"$ROOT/sites/$SITE/place.txt\"").unwrap(), "{script}");
+        assert!(script.find(HOME_IN_PLACE).unwrap() < script.find("az_put 0600 \"$ROOM/sites/$SITE/place.txt\"").unwrap(), "{script}");
         assert!(!connect_script(&folder_bundle("a.sdt"), Some("pages.test"), &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap().contains("place.home"));
         // The lines run: a home with the characters sed reads as its own is written as it is.
         let dir = azul_storage::testing::TempDir::new("home-in-place");
@@ -149,10 +149,10 @@ mod remote {
         let script = connect_script(&bundle, Some("pages.test"), &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap();
         assert!(script.contains("<<'AZPROXY_END_ABABABABABABABAB'\nazproxy-place 1\nfolder /srv/drive\nobject a.sdt\nfollow latest\nAZPROXY_END_ABABABABABABABAB\n"), "{script}");
         assert!(script.contains("{\"x\":1}\n"));
-        assert!(script.contains("az_put 0600 \"$ROOT/sites/$SITE/drive.json\" < \"$TMP/drive\""));
+        assert!(script.contains("az_put 0600 \"$ROOM/sites/$SITE/drive.json\" < \"$TMP/drive\""));
         assert!(script.contains("systemctl restart azproxy.service"));
         assert!(script.contains("AZ-ERROR=not-installed"));
-        assert!(script.contains("SITE=pages.test\n") && script.contains("az_put 0600 \"$ROOT/sites/$SITE/place.txt\" < \"$TMP/place\""), "{script}");
+        assert!(script.contains("SITE=pages.test\n") && script.contains("az_put 0600 \"$ROOM/sites/$SITE/place.txt\" < \"$TMP/place\""), "{script}");
         assert!(script.contains("status --root \"$ROOT\" --site \"$SITE\""), "{script}");
         assert!(!script.contains("$ROOT/place.txt") && !script.contains("$ROOT/drive.json"), "nothing is written outside the folder of the site: {script}");
     }
@@ -160,7 +160,7 @@ mod remote {
     #[test]
     fn without_a_name_the_script_finds_the_only_site_on_the_server_and_a_bad_name_is_no_script() {
         let script = connect_script(&folder_bundle("a.sdt"), None, &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap();
-        assert!(script.contains("sites/*") && script.contains("AZ-ERROR=site-needed"), "{script}");
+        assert!(script.contains("ls -1 \"$ROOM/sites\"") && script.contains("AZ-ERROR=site-needed"), "{script}");
         assert_eq!(connect_script(&folder_bundle("a.sdt"), Some("a b"), &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap_err().exit, 64);
         assert_eq!(connect_script(&folder_bundle("a.sdt"), Some("$(reboot)"), &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap_err().exit, 64);
     }
@@ -283,7 +283,7 @@ mod instance {
     #[test]
     fn the_script_of_an_instance_uses_its_own_folder_user_service_and_settings() {
         let script = connect_script(&bundle(), Some("pages.test"), &two(), &mut SeqRng::new(&[0xab; 64])).unwrap();
-        for line in ["ROOT=/var/lib/azproxy-two\n", "AS='runuser -u azproxy-two --'", "az_put 0600 \"$ROOT/sites/$SITE/place.txt\" < \"$TMP/place\"", "systemctl restart azproxy-two.service", "status --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
+        for line in ["ROOT=/var/lib/azproxy-two\n", "AS='runuser -u azproxy-two --'", "az_put 0600 \"$ROOM/sites/$SITE/place.txt\" < \"$TMP/place\"", "systemctl restart azproxy-two.service", "status --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
             assert!(script.contains(line), "{line:?}\n{script}");
         }
         for never in ["azproxy.service", "ROOT=/var/lib/azproxy\n", "-o azproxy -g", "azproxy.conf"] {
@@ -293,7 +293,7 @@ mod instance {
 
     #[test]
     fn the_drive_file_of_an_instance_is_in_its_own_folder() {
-        assert_eq!(server_drive_file(&two(), Some("pages.test")).unwrap(), PathBuf::from("/var/lib/azproxy-two/sites/pages.test/drive.json"));
+        assert_eq!(server_drive_file(&two(), Some("pages.test")).unwrap(), PathBuf::from("/var/lib/azproxy-two/now/sites/pages.test/drive.json"));
     }
 
     #[test]

@@ -514,17 +514,17 @@ fn a_closed_gate_turns_the_control_key_away_and_a_damaged_one_in_the_keyring_is_
 
 #[test]
 fn every_command_that_signs_opens_the_gate() {
-    for command in ["package", "deploy", "connect", "install", "control-key", "site", "set", "preview", "rollback", "network", "remove"] {
+    for command in ["package", "deploy", "connect", "install", "control-key", "site", "set", "rollback", "network", "remove"] {
         assert!(NEEDS_OWNER_KEYS.contains(&command), "{command} signs with a key of the owner and needs the gate open");
     }
     let words = |line: &str| -> Vec<String> { line.split_whitespace().map(str::to_string).collect() };
-    for line in ["serve --file site", "serve --port 8080 --file=site.sdt", "package x", "site remove a.test --proxy web"] {
+    for line in ["package x", "site preview a.test", "site remove a.test --proxy web"] {
         assert!(needs_owner_key(&words(line)), "{line}");
     }
-    for line in ["serve", "serve --root /var/lib/azproxy --limit sites=4", "sync", "status", "", "serve --filex"] {
+    for line in ["serve", "serve --root /var/lib/azproxy --limit sites=4", "sync", "status", "", "preview my-site"] {
         assert!(!needs_owner_key(&words(line)), "{line}");
     }
-    for command in ["follow", "accept", "status", "cert", "keygen", "help"] {
+    for command in ["preview", "follow", "accept", "status", "cert", "keygen", "help"] {
         assert!(!NEEDS_OWNER_KEYS.contains(&command), "{command} needs no key of the owner");
     }
 }

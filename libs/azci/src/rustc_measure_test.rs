@@ -72,25 +72,10 @@ fn the_peak_is_read_from_what_time_wrote() {
     assert_eq!(parse_peak_kb("nothing here", true), None);
 }
 
-const FAKE_TIME: &str = r#"#!/bin/sh
-# [-f %M | -l] -o FILE command args; a call without -o (the probe of `script`) does nothing
-while [ $# -gt 0 ] && [ "$1" != "-o" ]; do shift; done
-[ $# -ge 2 ] || exit 0
-out="$2"
-shift 2
-"$@"
-code=$?
-case "$(uname)" in
-  Darwin) echo "  126418944  maximum resident set size" > "$out";;
-  *) echo 123456 > "$out";;
-esac
-exit $code
-"#;
-
-const FAKE_RUSTC: &str = r#"#!/bin/sh
-echo "warning: from the fake compiler" >&2
-exit 3
-"#;
+/// Puts a compiler into `folder` that fails with a message.
+fn compiler(folder: &Path) -> String {
+    azul_testroom::stand_in(folder, "rustc", &["err", "warning: from the fake compiler", "code", "3"]).display().to_string()
+}
 
 fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-measure-{name}-{}", std::process::id()));
@@ -98,30 +83,14 @@ fn folder(name: &str) -> Scratch {
     Scratch::new(folder)
 }
 
-fn script(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    // a program that was just written can be busy for a moment when another test forks
-    for _ in 0..100 {
-        if Command::new(path).arg("-vV").output().is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn a_call_behind_time_leaves_one_line_with_the_peak_the_exit_and_the_time() {
     let dir = folder("run");
-    script(&dir.join("time.sh"), FAKE_TIME);
-    script(&dir.join("rustc.sh"), FAKE_RUSTC);
+    // it takes the words of `time` and says a memory of its own, as the program of this system writes it
+    let time = azul_testroom::stand_in(&dir, "time", &["time", if cfg!(target_os = "macos") { "  126418944  maximum resident set size" } else { "123456" }]);
     let file = dir.join("records.jsonl");
-    let rustc = dir.join("rustc.sh").display().to_string();
+    let rustc = compiler(&dir);
     let mut args = vec![rustc.clone()];
     args.extend(words(LIB));
     let env = vec![
@@ -132,7 +101,7 @@ fn a_call_behind_time_leaves_one_line_with_the_peak_the_exit_and_the_time() {
         ("AZCI_MEASURE_LABEL".to_string(), "dll".to_string()),
         ("SECRET_TOKEN".to_string(), "must-not-be-copied".to_string()),
     ];
-    let plan = Plan::new(&args[1..], &file, Some(dir.join("time.sh")), env).unwrap();
+    let plan = Plan::new(&args[1..], &file, Some(time), env).unwrap();
     let (code, _) = run_real_with(&args, &[], false, Some(plan)).unwrap();
     assert_eq!(code, 3);
     let text = fs::read_to_string(&file).unwrap();
@@ -158,9 +127,8 @@ fn a_call_behind_time_leaves_one_line_with_the_peak_the_exit_and_the_time() {
 #[test]
 fn without_a_time_program_the_line_has_no_peak_and_says_so() {
     let dir = folder("notime");
-    script(&dir.join("rustc.sh"), FAKE_RUSTC);
     let file = dir.join("records.jsonl");
-    let mut args = vec![dir.join("rustc.sh").display().to_string()];
+    let mut args = vec![compiler(&dir)];
     args.extend(words(LIB));
     let plan = Plan::new(&args[1..], &file, None, Vec::new()).unwrap();
     let (code, kept) = run_real_with(&args, &[], true, Some(plan)).unwrap();
@@ -176,8 +144,7 @@ fn without_a_time_program_the_line_has_no_peak_and_says_so() {
 #[test]
 fn a_call_that_is_not_measured_runs_as_it_was_and_writes_nothing() {
     let dir = folder("off");
-    script(&dir.join("rustc.sh"), FAKE_RUSTC);
-    let args = vec![dir.join("rustc.sh").display().to_string(), "-vV".to_string()];
+    let args = vec![compiler(&dir), "-vV".to_string()];
     assert!(Plan::new(&args[1..], &dir.join("records.jsonl"), None, Vec::new()).is_none());
     let (code, _) = run_real_with(&args, &[], false, None).unwrap();
     assert_eq!(code, 3);

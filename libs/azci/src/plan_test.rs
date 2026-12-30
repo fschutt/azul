@@ -166,8 +166,7 @@ fn a_file_over_the_limit_is_refused_by_every_reader_of_files() {
 fn a_pipe_and_a_device_are_refused_at_once() {
     let dir = scratch_folder("pipe");
     let pipe = dir.join("costs.fifo");
-    let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
-    assert!(made.success());
+    azul_testroom::named_pipe(&pipe);
     let began = std::time::Instant::now();
     for path in [pipe.as_path(), Path::new("/dev/zero"), Path::new("/dev/null")] {
         for why in [Costs::read(path).unwrap_err(), FakeNetwork::read(path).unwrap_err(), LaneModel::read(path).unwrap_err()] {

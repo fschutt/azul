@@ -58,10 +58,10 @@ fn a_bundle_is_signed_with_the_control_key_and_every_record_opens_with_the_publi
     let dir = TempDir::new("azproxy-issue");
     let (owner, secret) = keys();
     let file = dir.path().join("issued").join("p.txt");
-    let bundle = issue(&secret, PROXY, &file, vec![removal("a.example.org"), Body::Proxy { limits: vec![("sites".to_string(), 4)] }], 1_800_000_000, &mut OsRng).unwrap();
+    let bundle = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org"), Body::Proxy { limits: vec![("sites".to_string(), 4)] }], 1_800_000_000, &mut OsRng).unwrap();
     let records = opened(&owner, &bundle, 1_800_000_000);
     assert_eq!(records.len(), 2);
-    assert!(records.iter().all(|record| record.proxy == PROXY && record.issued == 1_800_000_000 && record.seq == 1_800_000_000));
+    assert!(records.iter().all(|record| record.proxy.id == PROXY && record.issued == 1_800_000_000 && record.seq == 1_800_000_000));
     let (other, _) = keys();
     for entry in parse_bundle(&bundle).unwrap() {
         assert_eq!(open(&other, 1_800_000_000, &entry).unwrap_err().code, "record-signature", "another key does not open it");
@@ -75,16 +75,16 @@ fn the_counter_is_the_time_or_one_above_the_last_and_each_counter_goes_on_alone(
     let file = dir.path().join("issued").join("p.txt");
     let now = 1_800_000_000;
     let seqs = |bundle: &str| opened(&owner, bundle, now + 100).iter().map(|record| record.seq).collect::<Vec<_>>();
-    let one = issue(&secret, PROXY, &file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
+    let one = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
     assert_eq!(seqs(&one), [now]);
-    let two = issue(&secret, PROXY, &file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
+    let two = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
     assert_eq!(seqs(&two), [now + 1], "the same second again is one above");
-    let three = issue(&secret, PROXY, &file, vec![removal("b.example.org"), removal("a.example.org")], now, &mut OsRng).unwrap();
+    let three = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("b.example.org"), removal("a.example.org")], now, &mut OsRng).unwrap();
     assert_eq!(seqs(&three), [now, now + 2], "a site has its own counter");
-    let later = issue(&secret, PROXY, &file, vec![removal("a.example.org")], now + 50, &mut OsRng).unwrap();
+    let later = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], now + 50, &mut OsRng).unwrap();
     assert_eq!(seqs(&later), [now + 50], "a later time is the counter");
     let other = dir.path().join("issued").join("q.txt");
-    assert_eq!(seqs(&issue(&secret, PROXY, &other, vec![removal("a.example.org")], now, &mut OsRng).unwrap()), [now], "another file of counters starts over at the time");
+    assert_eq!(seqs(&issue(&secret, &crate::records::ForServer::alone(PROXY), &other, vec![removal("a.example.org")], now, &mut OsRng).unwrap()), [now], "another file of counters starts over at the time");
 }
 
 #[test]
@@ -92,15 +92,15 @@ fn the_counters_are_written_before_the_bundle_is_given_back_and_a_damaged_file_s
     let dir = TempDir::new("azproxy-issue");
     let (_, secret) = keys();
     let file = dir.path().join("issued").join("p.txt");
-    issue(&secret, PROXY, &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("azproxy-seen 1\n") && text.contains("page:a.example.org 1800000000\n"), "{text}");
     std::fs::write(&file, "damaged\n").unwrap();
-    let failure = issue(&secret, PROXY, &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap_err();
+    let failure = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (78, "seen-damaged"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "damaged\n", "a damaged file is left as it is");
     for bodies in [Vec::new(), (0..=MAX_RECORDS).map(|_| removal("a.example.org")).collect()] {
-        assert_eq!(issue(&secret, PROXY, &dir.path().join("issued").join("n.txt"), bodies, 1, &mut OsRng).unwrap_err().exit, 64);
+        assert_eq!(issue(&secret, &crate::records::ForServer::alone(PROXY), &dir.path().join("issued").join("n.txt"), bodies, 1, &mut OsRng).unwrap_err().exit, 64);
     }
 }
 
@@ -111,7 +111,7 @@ fn the_folder_of_the_counters_is_private() {
     let dir = TempDir::new("azproxy-issue");
     let (_, secret) = keys();
     let file = dir.path().join("issued").join("p.txt");
-    issue(&secret, PROXY, &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
     assert_eq!(std::fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o077, 0);
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
 }
@@ -123,7 +123,7 @@ fn a_proxy_takes_what_the_owner_issued_once_and_the_next_bundle_after_it() {
     store.ensure().unwrap();
     let bridge = crate::fixtures::keyset().bridge;
     azdrive_cli::tools::perm::write_file(&store.bridge_key_file(), bridge.to_text().as_bytes(), 0o600, true).unwrap();
-    let proxy = crate::control::proxy_fingerprint(&store).unwrap();
+    let proxy = crate::serverlist::here(&store).unwrap();
     let (owner, secret) = keys();
     crate::control::trust(&store, &public_text(&owner), false).unwrap();
     store.ensure_site("a.example.org").unwrap();
@@ -153,8 +153,8 @@ fn records_added_to_a_file_follow_the_ones_in_it_and_the_oldest_go_when_it_is_fu
     let dir = TempDir::new("azproxy-issue");
     let (owner, secret) = keys();
     let file = dir.path().join("issued.txt");
-    let one = issue(&secret, PROXY, &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
-    let two = issue(&secret, PROXY, &file, vec![removal("b.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    let one = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    let two = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("b.example.org")], 1_800_000_000, &mut OsRng).unwrap();
     let (text, count) = merge(&one, &two, PROXY).unwrap();
     assert_eq!(count, 2);
     let hosts: Vec<String> = opened(&owner, &text, 1_800_000_000).into_iter().map(|record| record.counter()).collect();
@@ -164,7 +164,7 @@ fn records_added_to_a_file_follow_the_ones_in_it_and_the_oldest_go_when_it_is_fu
     let mut last = String::new();
     for number in 0..30 {
         last = format!("h{number}.example.org");
-        let next = issue(&secret, PROXY, &file, vec![removal(&last)], 1_800_000_000, &mut OsRng).unwrap();
+        let next = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal(&last)], 1_800_000_000, &mut OsRng).unwrap();
         text = merge(&text, &next, PROXY).unwrap().0;
     }
     let held = opened(&owner, &text, 1_800_000_000);
@@ -178,10 +178,10 @@ fn a_file_that_is_no_bundle_or_is_for_another_proxy_is_not_added_to() {
     let dir = TempDir::new("azproxy-issue");
     let (_, secret) = keys();
     let file = dir.path().join("issued.txt");
-    let new = issue(&secret, PROXY, &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    let new = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
     let failure = merge("hello\n", &new, PROXY).unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (2, "out-not-a-bundle"));
-    let other = issue(&secret, "ffeeddccbbaa99887766554433221100", &dir.path().join("other.txt"), vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    let other = issue(&secret, &crate::records::ForServer::alone("ffeeddccbbaa99887766554433221100"), &dir.path().join("other.txt"), vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
     let failure = merge(&other, &new, PROXY).unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (2, "out-other-proxy"));
 }
@@ -341,7 +341,7 @@ fn eight_commands_that_sign_for_one_proxy_at_the_same_moment_never_give_one_numb
                 scope.spawn(move || {
                     (0..3)
                         .map(|_| {
-                            let bundle = issue(secret, PROXY, file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
+                            let bundle = issue(secret, &crate::records::ForServer::alone(PROXY), file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
                             opened(owner, &bundle, now)[0].seq
                         })
                         .collect()
@@ -364,17 +364,17 @@ fn records_signed_with_days_name_their_end_and_a_number_of_days_that_is_none_is_
     let (owner, secret) = keys();
     let file = dir.path().join("issued").join("p.txt");
     let now = 1_800_000_000;
-    let plain = issue(&secret, PROXY, &file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
+    let plain = issue(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], now, &mut OsRng).unwrap();
     assert_eq!(opened(&owner, &plain, now)[0].until, None);
     for days in [1u64, 90, 366] {
-        let text = issue_valid(&secret, PROXY, &file, vec![removal("a.example.org"), removal("b.example.org")], now, Some(days), &mut OsRng).unwrap();
+        let text = issue_valid(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org"), removal("b.example.org")], now, Some(days), &mut OsRng).unwrap();
         let records = opened(&owner, &text, now);
         assert_eq!(records.len(), 2);
         assert!(records.iter().all(|record| record.until == Some(now + days * 86_400)), "{days}: {records:?}");
     }
     let before = std::fs::read_to_string(&file).unwrap();
     for days in [0u64, 367, u64::MAX] {
-        let failure = issue_valid(&secret, PROXY, &file, vec![removal("a.example.org")], now, Some(days), &mut OsRng).unwrap_err();
+        let failure = issue_valid(&secret, &crate::records::ForServer::alone(PROXY), &file, vec![removal("a.example.org")], now, Some(days), &mut OsRng).unwrap_err();
         assert_eq!(failure.exit, 64, "{days}");
         assert!(failure.message.contains("from 1 to 366"), "{}", failure.message);
     }

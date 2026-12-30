@@ -67,14 +67,14 @@ impl PagesBackend for LocalPages {
         if *self.down.lock().unwrap() || network == "dark" {
             return Err(PagesError::Unreachable);
         }
-        let rows = azproxy::sitelist::collect(&Store::new(&self.root), azproxy::clock::now(), None).map_err(|failure| PagesError::Failed(failure.message))?;
+        let rows = Store::open(&self.root).and_then(|proxy| azproxy::sitelist::collect(&proxy, azproxy::clock::now(), None)).map_err(|failure| PagesError::Failed(failure.message))?;
         Ok(StandingRead { sites: rows.into_iter().map(|row| StandingSite { proxy: "one".to_string(), host: row.host, live: row.live.map(|live| (live.version, live.root)), approval: row.approval, publisher: row.publisher, follows: row.follows.is_some() }).collect(), silent: Vec::new() })
     }
     fn read_sites(&self, _: &str) -> Result<Vec<SiteReport>, PagesError> {
         if *self.down.lock().unwrap() {
             return Err(PagesError::Unreachable);
         }
-        let rows = azproxy::sitelist::collect(&Store::new(&self.root), azproxy::clock::now(), None).map_err(|failure| PagesError::Failed(failure.message))?;
+        let rows = Store::open(&self.root).and_then(|proxy| azproxy::sitelist::collect(&proxy, azproxy::clock::now(), None)).map_err(|failure| PagesError::Failed(failure.message))?;
         Ok(rows.into_iter().map(|row| SiteReport { host: row.host, proxies: vec![ProxySite { proxy: "one".to_string(), reachable: true, live: row.live.map(|one| one.version), ..ProxySite::default() }] }).collect())
     }
     fn deploy(&self, _: &azworkspace_core::pages_net::DeployPlan, _: &azworkspace_core::pages_net::DeploySource) -> Result<Delivery, PagesError> {
@@ -103,7 +103,7 @@ impl PagesBackend for LocalPages {
 
 /// What a running proxy does by itself: it applies the plans that signed records left.
 fn turn(root: &Path) {
-    let proxy = Store::new(root);
+    let proxy = Store::open(root).unwrap();
     for host in proxy.site_names() {
         let store = proxy.site(&host).unwrap();
         let live = store.current().unwrap().map(|dir| azproxy::site::Site::load(&dir).unwrap());
@@ -128,8 +128,8 @@ fn bench() -> Bench {
     let home = dir.path().join("azproxy");
     let keyring: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
     let root = dir.path().join("proxy");
-    let proxy = Store::new(&root);
-    azproxy::commands::keygen(&root, &mut Vec::new()).unwrap();
+    azproxy::commands::keygen(&root, azproxy::commands::Keys::Missing, &mut Vec::new()).unwrap();
+    let proxy = Store::open(&root).unwrap();
     let control = Keychain::in_keyring(keyring.clone()).control_keys(&Home::new(home.clone()), true).unwrap();
     control::trust(&proxy, &records::public_text(&control.keys.verify_keys()), false).unwrap();
     let pages = Arc::new(LocalPages { azproxy: AzproxyConnect::at(home.clone(), dir.path().join("ssh"), Some(keyring.clone())), root, down: Mutex::new(false), lame: Mutex::new(false) });

@@ -92,7 +92,7 @@ pub(crate) fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
         return Err(Failure::new(exit::USAGE, "relay-server", format!("{what}: say which server: --proxy NAME or --network NAME (on the server itself: --root DIR)")));
     };
     let root = std::path::absolute(dir).map_err(|error| Failure::io(dir, &error))?;
-    if root.join("bridge.key").is_file() || root.join("sites").is_dir() {
+    if crate::store::rooms::is_server(&root) {
         as_owner(&root, own_user())?;
         Ok(root)
     } else {
@@ -156,8 +156,8 @@ pub(crate) fn secret_input(parsed: &Parsed, env: &Env, what: &str) -> Result<Zer
 /// # Errors
 ///
 /// A usage failure for a name that is none, an IO failure (74).
-pub fn write_secret(root: &Path, host: &str, name: &str, value: &[u8]) -> Result<(), Failure> {
-    store::secret_write(&root.join("secrets"), host, name, value).map(|_| ())
+pub fn write_secret(store: &Store, host: &str, name: &str, value: &[u8]) -> Result<(), Failure> {
+    store::secret_write(&store.secrets_dir(), host, name, value).map(|_| ())
 }
 
 /// `azproxy set --site HOST --secret NAME`.
@@ -189,9 +189,9 @@ pub fn set_secret(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
 }
 
 fn set_secret_here(parsed: &Parsed, env: &Env, host: &str, name: &str, out: &mut dyn Write) -> Result<i32, Failure> {
-    let root = root_of(parsed, "set --secret")?;
-    write_secret(&root, host, name, &secret_input(parsed, env, "set --secret")?)?;
-    changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::SECRET, site: host, name, more: "" });
+    let proxy = Store::open(&root_of(parsed, "set --secret")?)?;
+    write_secret(&proxy, host, name, &secret_input(parsed, env, "set --secret")?)?;
+    changes::note_or_say(proxy.base_root(), env.now, &Change { who: &changes::login(env), what: changes::what::SECRET, site: host, name, more: "" });
     told(parsed, out, &format!("secret {name} written for {host}"), Vec::new())
 }
 
@@ -236,9 +236,9 @@ pub fn set_seat(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, 
 }
 
 fn set_seat_here(parsed: &Parsed, env: &Env, host: &str, server: &str, out: &mut dyn Write) -> Result<i32, Failure> {
-    let root = root_of(parsed, "set --runs-on")?;
-    crate::peers::seat::move_to(&root, host, server)?;
-    changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::RUNS_ON, site: host, name: server, more: "" });
+    let proxy = Store::open(&root_of(parsed, "set --runs-on")?)?;
+    crate::peers::seat::move_to(&proxy, host, server)?;
+    changes::note_or_say(proxy.base_root(), env.now, &Change { who: &changes::login(env), what: changes::what::RUNS_ON, site: host, name: server, more: "" });
     told(parsed, out, &format!("{host} runs on {server}. Its files stay where they are: what is not on {server} has to be brought there"), Vec::new())
 }
 
@@ -400,9 +400,9 @@ const ASK_MOST: Duration = Duration::from_secs(20);
 /// where the grammar wants a written text and not a value (`SEPARATOR ?`), or a table that is not there, is found here and not by a
 /// visitor.
 #[must_use]
-pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
+pub fn look(cfg: &RelayConfig, proxy: &Store, host: &str) -> Health {
     let started = Instant::now();
-    let (relay_dir, secrets) = (Store::new(root).site(host).map(|site| site.relay_dir()).unwrap_or_default(), root.join("secrets"));
+    let (relay_dir, secrets) = (proxy.site(host).map(|site| site.relay_dir()).unwrap_or_default(), proxy.secrets_dir());
     let checked = |backend: BackendConfig| super::check_pool(&backend).and_then(|pool| pool.check().map(|()| pool)).map_err(|error| error.to_string());
     let result = store::backend_of(cfg, &secrets, host).and_then(checked);
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -477,8 +477,8 @@ fn failing_json(health: &Health) -> Vec<Value> {
 
 /// `unbind`: the secret that the configuration names goes, the password of the app, the authority, and last the configuration, so that a
 /// call that was cut short finds the names again. The statements and the audit log stay.
-fn unbind(root: &Path, relay_dir: &Path, host: &str) -> Result<bool, Failure> {
-    let secrets = root.join("secrets").join(host);
+fn unbind(store: &Store, relay_dir: &Path, host: &str) -> Result<bool, Failure> {
+    let secrets = store.secrets_dir().join(host);
     let named = store::secrets_named(relay_dir);
     let secret_files = named.names.into_iter().chain([APP_SECRET.to_string()]).map(|name| secrets.join(name));
     let files = secret_files.chain([relay_dir.join(CA_FILE), relay_dir.join("config.toml")]);
@@ -684,14 +684,14 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
 
 /// The command on the server itself.
 fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
-    let root = root_of(parsed, "relay")?;
-    let site = Store::new(&root).site(host)?;
+    let proxy = Store::open(&root_of(parsed, "relay")?)?;
+    let site = proxy.site(host)?;
     if !site.root().is_dir() {
-        return Err(Failure::new(exit::REFUSED, "no-site", format!("{host} is not a site of this server: publish it first")));
+        return Err(crate::store::served::no_site(&proxy, host));
     }
     let relay_dir = site.relay_dir();
     let done = |out: &mut dyn Write, text: String| told(parsed, out, &text, Vec::new());
-    let note = |what: &str, name: &str, more: &str| changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what, site: host, name, more });
+    let note = |what: &str, name: &str, more: &str| changes::note_or_say(proxy.base_root(), env.now, &Change { who: &changes::login(env), what, site: host, name, more });
     match sub {
         "settings" => {
             let words = &parsed.positionals[1..];
@@ -721,10 +721,10 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
             done(out, format!("{host} uses {} ({}, TLS {}){changes}{live}", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
         }
         "unbind" => {
-            let unsure = unbind(&root, &relay_dir, host)?;
+            let unsure = unbind(&proxy, &relay_dir, host)?;
             note(changes::what::NO_DATABASE, "", "");
             // What is left may be the password of a configuration that named another secret: the owner sees the names.
-            let left: Vec<String> = std::fs::read_dir(root.join("secrets").join(host)).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+            let left: Vec<String> = std::fs::read_dir(proxy.secrets_dir().join(host)).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
             if left.is_empty() {
                 return done(out, format!("{host} has no database any more"));
             }
@@ -738,7 +738,7 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
         }
         "check" => {
             let cfg = config_of(&relay_dir)?;
-            let health = look(&cfg, &root, host);
+            let health = look(&cfg, &proxy, host);
             let value = health_json(host, &cfg.alias, &health);
             say(out, &if parsed.has("json") { crate::json::pretty(&value) } else { format!("{host}: {}", answer_text(&value)) })?;
             Ok(if health.ok { Answer::with_left((), health.left).end().code() } else { exit::REFUSED })
@@ -751,7 +751,7 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
             let (count, kept) = store::push_keeping(&relay_dir, manifest.as_bytes(), text.as_bytes(), &listed).map_err(refused)?;
             note(changes::what::STATEMENTS, &count.to_string(), "");
             let kept = if kept == 0 { String::new() } else { format!(", {kept} of them for versions that are still here") };
-            told(parsed, out, &format!("{host} has {count} approved statements{kept}"), unrun(&relay_dir, &root, host))
+            told(parsed, out, &format!("{host} has {count} approved statements{kept}"), unrun(&relay_dir, &proxy, host))
         }
         "statements" => {
             let value = statements_json(&relay_dir)?;
@@ -783,11 +783,11 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
 
 /// What of the approved statements does not run on the database of the site, after the list is in place. A site without a database has none that
 /// could refuse them.
-fn unrun(relay_dir: &Path, root: &Path, host: &str) -> Vec<Left> {
+fn unrun(relay_dir: &Path, proxy: &Store, host: &str) -> Vec<Left> {
     let unasked = |why: String| vec![Left::Open(Reason::new(Cause::StatementsUnasked, format!("the database could not be asked whether they run: {why}")))];
     match config_of(relay_dir) {
         Ok(cfg) => {
-            let health = look(&cfg, root, host);
+            let health = look(&cfg, proxy, host);
             health.message.map_or(health.left, unasked)
         }
         Err(failure) if failure.code == outcome::NO_DATABASE => Vec::new(),

@@ -29,6 +29,7 @@ use azlin_sdt::{
 use serde_json::Value;
 
 use crate::{
+    bring::Brings,
     client::{self, Reply},
     forward::{is_own_header, FILE_HEADER, REFUSAL_HEADER, VERSION_HEADER},
     functions::{
@@ -37,6 +38,7 @@ use crate::{
         wire,
     },
     http::{self, Framing, ReadError, Request},
+    network::{Network, HEADER},
     plan::Announce,
     stands::Stands,
 };
@@ -203,10 +205,11 @@ pub struct NoAnswer {
     pub why: String,
 }
 
-/// The calls to a runner.
+/// The calls to a runner, about the sites of one network.
 #[derive(Clone, Debug)]
 pub struct Link {
     socket: PathBuf,
+    network: Network,
 }
 
 fn checked(reply: &Reply) -> Result<Value, String> {
@@ -233,8 +236,34 @@ pub enum Handed {
 
 impl Link {
     #[must_use]
-    pub fn new(socket: impl Into<PathBuf>) -> Link {
-        Link { socket: socket.into() }
+    pub fn new(socket: impl Into<PathBuf>, network: Network) -> Link {
+        Link { socket: socket.into(), network }
+    }
+
+    /// The same runner about the sites of another network of this server.
+    #[must_use]
+    pub fn about(&self, network: Network) -> Link {
+        Link { socket: self.socket.clone(), network }
+    }
+
+    /// The header with the name of the network, for a request that is written by hand.
+    #[must_use]
+    pub fn header(&self) -> (&'static str, &str) {
+        (HEADER, self.network.as_str())
+    }
+
+    /// The network whose sites it calls about.
+    #[must_use]
+    pub fn network(&self) -> &Network {
+        &self.network
+    }
+
+    fn get(&self, target: &str) -> Result<Reply, String> {
+        client::get(&self.socket, &self.network, target)
+    }
+
+    fn post(&self, target: &str, body: &str) -> Result<Reply, String> {
+        client::post_json(&self.socket, &self.network, target, body)
     }
 
     #[must_use]
@@ -245,7 +274,7 @@ impl Link {
     /// Whether the runner takes calls.
     #[must_use]
     pub fn alive(&self) -> bool {
-        client::get(&self.socket, "/v1/health").is_ok_and(|reply| reply.status == 200)
+        client::get_of_all(&self.socket, "/v1/health").is_ok_and(|reply| reply.status == 200)
     }
 
     /// Announces a version.
@@ -254,12 +283,12 @@ impl Link {
     ///
     /// The sentence of the runner or of the socket.
     pub fn announce(&self, call: &Announce) -> Result<Value, String> {
-        checked(&client::post_json(&self.socket, "/v1/version", &call.to_json())?)
+        checked(&self.post("/v1/version", &call.to_json())?)
     }
 
     /// Hands over an order of the owner: the setup of a site, or a new password.
     pub fn set_up(&self, order: &crate::setup::Order) -> Handed {
-        let reply = match client::post_json(&self.socket, "/v1/setup", &order.to_json()) {
+        let reply = match self.post("/v1/setup", &order.to_json()) {
             Ok(reply) => reply,
             Err(why) => return Handed::NoAnswer(why),
         };
@@ -276,7 +305,7 @@ impl Link {
     ///
     /// The sentence of the runner or of the socket.
     pub fn announce_functions(&self, set: &FunctionSet) -> Result<Value, String> {
-        checked(&client::post_json(&self.socket, "/v1/functions", &set.to_json())?)
+        checked(&self.post("/v1/functions", &set.to_json())?)
     }
 
     /// Ends the sandboxes that stand by for a version.
@@ -298,7 +327,7 @@ impl Link {
         let lost = |why: String| NoAnswer { sent: true, why };
         // The runner itself keeps the time; this is for one that hangs.
         let wait = call.until.saturating_duration_since(std::time::Instant::now()) + Duration::from_secs(5);
-        let reply = client::call_on(stream, &self.socket, "POST", "/v1/call", &[("Content-Type", "application/octet-stream")], &wire::write_call(call), wait).map_err(lost)?;
+        let reply = client::call_on(stream, &self.socket, "POST", "/v1/call", &[("Content-Type", "application/octet-stream"), (HEADER, self.network.as_str())], &wire::write_call(call), wait).map_err(lost)?;
         if reply.status == 503 {
             // The call never ran.
             return Ok(Err(Failure::Busy { retry_after_s: reply.header("Retry-After").and_then(|text| text.parse().ok()).unwrap_or(2) }));
@@ -311,7 +340,7 @@ impl Link {
 
     fn target(&self, verb: &str, site: &str, version: u64) -> Result<Value, String> {
         let body = serde_json::json!({ "site": site, "version": version }).to_string();
-        checked(&client::post_json(&self.socket, &format!("/v1/{verb}"), &body)?)
+        checked(&self.post(&format!("/v1/{verb}"), &body)?)
     }
 
     /// Makes a ready version the live one.
@@ -338,7 +367,7 @@ impl Link {
     ///
     /// The sentence of the runner or of the socket.
     pub fn stop_within(&self, site: &str, version: u64, wait: Duration) -> Result<(), String> {
-        self.post_within("/v1/stop", &serde_json::json!({ "site": site, "version": version }), wait)
+        self.post_within("/v1/stop", &serde_json::json!({ "site": site, "version": version }), wait).map(drop)
     }
 
     /// Ends the process of a version and starts it again.
@@ -356,15 +385,26 @@ impl Link {
     ///
     /// The sentence of the runner or of the socket.
     pub fn state(&self, site: Option<&str>) -> Result<Value, String> {
-        checked(&client::get(&self.socket, &site.map_or_else(|| "/v1/state".to_string(), |site| format!("/v1/state?site={site}")))?)
+        checked(&self.get(&site.map_or_else(|| "/v1/state".to_string(), |site| format!("/v1/state?site={site}")))?)
     }
 
     fn get_within(&self, target: &str, wait: Duration) -> Result<Value, String> {
-        checked(&client::call(&self.socket, "GET", target, &[], &[], wait)?)
+        checked(&client::call(&self.socket, "GET", target, &[(HEADER, self.network.as_str())], &[], wait)?)
     }
 
-    fn post_within(&self, target: &str, body: &Value, wait: Duration) -> Result<(), String> {
-        checked(&client::call(&self.socket, "POST", target, &[("Content-Type", "application/json")], body.to_string().as_bytes(), wait)?).map(|_| ())
+    fn post_within(&self, target: &str, body: &Value, wait: Duration) -> Result<Value, String> {
+        checked(&client::call(&self.socket, "POST", target, &[("Content-Type", "application/json"), (HEADER, self.network.as_str())], body.to_string().as_bytes(), wait)?)
+    }
+
+    /// Has the files of a site come over from `from`, an earlier network of this server, and says how that stands
+    /// ([`crate::networks::Networks::bring`]).
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket: then nobody knows.
+    pub fn bring(&self, site: &str, from: &Network, wait: Duration) -> Result<Brings, String> {
+        let said = self.post_within("/v1/bring", &serde_json::json!({ "site": site, "from": from.as_str() }), wait)?;
+        Brings::from_json(&said).ok_or_else(|| "the runner does not say how the files come over".to_string())
     }
 
     /// The state of the runner, from one that answers within `wait`.
@@ -391,7 +431,7 @@ impl Link {
     ///
     /// The sentence of the runner or of the socket.
     pub fn pause_jobs(&self, site: &str, seconds: u64, wait: Duration) -> Result<(), String> {
-        self.post_within("/v1/pause-jobs", &serde_json::json!({ "site": site, "seconds": seconds }), wait)
+        self.post_within("/v1/pause-jobs", &serde_json::json!({ "site": site, "seconds": seconds }), wait).map(drop)
     }
 
     /// Leaves the jobs on a clock of a site to another server for `seconds`; 0 takes them back.
@@ -400,7 +440,7 @@ impl Link {
     ///
     /// The sentence of the runner or of the socket.
     pub fn hold_jobs(&self, site: &str, seconds: u64, wait: Duration) -> Result<(), String> {
-        self.post_within("/v1/hold-jobs", &serde_json::json!({ "site": site, "seconds": seconds }), wait)
+        self.post_within("/v1/hold-jobs", &serde_json::json!({ "site": site, "seconds": seconds }), wait).map(drop)
     }
 
     /// The last lines of the log of a site.
@@ -409,7 +449,7 @@ impl Link {
     ///
     /// The sentence of the runner or of the socket.
     pub fn logs(&self, site: &str, lines: usize) -> Result<String, String> {
-        let reply = client::get(&self.socket, &format!("/v1/logs?site={site}&lines={lines}"))?;
+        let reply = self.get(&format!("/v1/logs?site={site}&lines={lines}"))?;
         if reply.status == 200 {
             Ok(reply.text())
         } else {
@@ -520,7 +560,7 @@ fn new_request_id() -> String {
 }
 
 /// The head of the request that goes to the runner. `body` is the framing of the body that follows.
-fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
+fn runner_head(request: &Request, network: &Network, visit: &Visit<'_>, body: &Framing) -> String {
     let host = request.header("Host").unwrap_or("").to_string();
     let mut head = format!("{} {} HTTP/1.1\r\n", request.method, request.target);
     head.push_str(&format!("Host: {host}\r\n"));
@@ -537,7 +577,7 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
         head.push_str("Accept-Encoding: gzip\r\n");
     }
     head.push_str(&format!("X-Forwarded-Proto: {}\r\nX-Forwarded-For: {}\r\nX-Forwarded-Host: {host}\r\n", if visit.https { "https" } else { "http" }, visit.peer));
-    head.push_str(&format!("X-Request-Id: {}\r\nX-Azrun-Site: {}\r\n", new_request_id(), visit.site));
+    head.push_str(&format!("X-Request-Id: {}\r\n{HEADER}: {network}\r\nX-Azrun-Site: {}\r\n", new_request_id(), visit.site));
     if let Some(version) = visit.version {
         head.push_str(&format!("X-Azrun-Version: {version}\r\n"));
     }
@@ -633,7 +673,7 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
         let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = writer.flush();
     }
-    if out.write_all(runner_head(request, visit, &framing).as_bytes()).is_err() {
+    if out.write_all(runner_head(request, &link.network, visit, &framing).as_bytes()).is_err() {
         return refuse_as(marked, writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit, Stands::NotKnown);
     }
     let mut body = body_of(reader, visit, Instant::now);

@@ -86,7 +86,9 @@ if command -v cargo-vet > /dev/null; then
     (cd "$(dirname "$lock")" && cargo vet --locked) || rc=1
   done
 else
-  echo "cargo-vet not installed — skipping (cargo install cargo-vet --version 0.10.2 --locked)"
+  # a gate that did not run has not passed
+  echo "cargo-vet is not installed, so its gate did not run (cargo install cargo-vet --version 0.10.2 --locked)" >&2
+  rc=1
 fi
 
 if [ "$COOLDOWN" = "1" ]; then
@@ -95,7 +97,7 @@ if [ "$COOLDOWN" = "1" ]; then
 fi
 
 step "The storage server and AzCtl, by their own policy"
-bash iso/scripts/supply-chain/run_all.sh || rc=1
+AZ_SC_REQUIRE=1 bash iso/scripts/supply-chain/run_all.sh || rc=1
 
 printf '\n'
 if [ "$rc" = "0" ]; then

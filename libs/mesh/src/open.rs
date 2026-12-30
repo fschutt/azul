@@ -200,7 +200,8 @@ where
 }
 
 /// Fetches pieces of a file from the server of `link` until all are here, or until it is of no use any more. Several servers can give pieces of the same file at the
-/// same time, each with its own call. Then [`Getting::finish`].
+/// same time, each with its own call. Then [`Getting::finish`]. There is no limit for the size here: the caller looks at the size in the sheet before it begins with
+/// [`Getting::new`].
 ///
 /// # Errors
 ///

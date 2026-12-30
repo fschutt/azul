@@ -34,7 +34,7 @@ use azworkspace_core::{
 
 use crate::{
     config::{check_bind, valid_bind, Config, Https, DEFAULT_BIND, DEFAULT_PORT},
-    home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
+    home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX, NAME_RULE},
     lan::{discover, is_lan_address, DiscoverSettings},
     random::hex_token,
     remote::{link_guard, pick, pick_key, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
@@ -680,7 +680,7 @@ echo "PORT=$PORT"
 echo "HTTP=$CODE"
 if grep -q '^https-bind ' {config}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
 echo "REDIRECT=$(sed -n 's/^redirect-port //p' {config} | head -n 1)"
-if $SUDO find {root} -maxdepth 4 -name bundle.pem -path '*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
+if $SUDO find {root}/networks -maxdepth 5 -name bundle.pem -path '*/sites/*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
 FIREWALL=none
 CLOSED=''
 if command -v ufw > /dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q '^Status: active'; then
@@ -802,7 +802,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let (user, host) = split_login(&login)?;
     let name = args.name.clone().unwrap_or_else(|| default_name(host, &instance));
     if !valid_name(&name) {
-        return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX}); name it with --name")));
+        return Err(Failure::usage(format!("{name:?} cannot name a proxy: {NAME_RULE}; name it with --name")));
     }
     let key = match crate::sshkey::store_name(&args.key) {
         Some(name) if crate::sshkey::valid_store_name(name) => args.key.clone(),

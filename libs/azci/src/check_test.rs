@@ -1056,9 +1056,9 @@ fn five_scripts_that_each_call_the_next_one_fifty_times_are_checked_in_under_a_s
         .collect();
     let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let root = scripts("fifty-calls", &refs);
-    let started = std::time::Instant::now();
+    let before = azul_testroom::thread_time();
     let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./s0.sh\n", Some(&root));
-    let took = started.elapsed();
+    let took = azul_testroom::thread_time() - before;
     assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     let read: Vec<&str> = report.findings.iter().filter(|f| f.kind == Need::Script).map(|f| f.what.as_str()).collect();
     assert_eq!(read, ["s0.sh", "s1.sh", "s2.sh", "s3.sh", "s4.sh"], "each script is read once");

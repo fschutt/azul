@@ -5,8 +5,9 @@ use std::{
     fs,
     io::{Read, Write},
     os::unix::{ffi::OsStrExt, fs::symlink},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
+    time::{Duration, Instant},
 };
 
 use azul_testroom::Room as TempDir;
@@ -88,22 +89,31 @@ fn a_folder_that_is_swapped_for_a_link_leads_nowhere_else() {
     let dir = two("theirs-swap");
     let at = |name: &str| dir.path().join("own").join(name);
     symlink(dir.path().join("other"), at("link")).unwrap();
-    let (own, stop) = (Folder::open(&dir.path().join("own")).unwrap(), AtomicBool::new(false));
+    let (own, stop, swaps) = (Folder::open(&dir.path().join("own")).unwrap(), AtomicBool::new(false), AtomicU64::new(0));
+    let read = || {
+        let mut text = String::new();
+        if let Ok((mut file, _)) = own.below(["sub"]).and_then(|sub| sub.read("a")) {
+            file.read_to_string(&mut text).unwrap();
+        }
+        text
+    };
     thread::scope(|scope| {
         scope.spawn(|| {
             while !stop.load(Ordering::Relaxed) {
                 for (from, to) in [("sub", "aside"), ("link", "sub"), ("sub", "link"), ("aside", "sub")] {
                     fs::rename(at(from), at(to)).unwrap();
                 }
+                swaps.fetch_add(1, Ordering::Relaxed);
             }
         });
-        let (mut read, mut foreign) = (0, 0);
-        for _ in 0..20_000 {
-            if let Ok((mut file, _)) = own.below(["sub"]).and_then(|sub| sub.read("a")) {
-                let mut text = String::new();
-                file.read_to_string(&mut text).unwrap();
-                read += 1;
-                foreign += usize::from(text != "own");
+        // on a busy computer the other thread may get no turn for a while: the tries go on until there were a hundred swaps and a hundred good reads
+        let (began, mut tries, mut good, mut foreign) = (Instant::now(), 0, 0, 0);
+        while tries < 20_000 || ((swaps.load(Ordering::Relaxed) < 100 || good < 100) && began.elapsed() < Duration::from_secs(120)) {
+            tries += 1;
+            match read().as_str() {
+                "own" => good += 1,
+                "" => {}
+                _ => foreign += 1,
             }
             let mut walk = own.walk(100).unwrap();
             while let Some(step) = walk.step() {
@@ -114,14 +124,16 @@ fn a_folder_that_is_swapped_for_a_link_leads_nowhere_else() {
         }
         // The other thread ends before a failure is told, or the scope would wait for it.
         stop.store(true, Ordering::Relaxed);
-        assert!(read > 100 && foreign == 0, "{read} read, {foreign} of the other");
+        let swaps = swaps.load(Ordering::Relaxed);
+        assert!(swaps >= 100 && good >= 100 && foreign == 0, "{swaps} swaps, {good} good reads, {foreign} times something of the other");
     });
+    assert_eq!(read(), "own", "the folder is back in its place");
 }
 
 #[test]
 fn a_named_pipe_does_not_hold_whoever_opens_it() {
     let dir = two("theirs-pipe");
-    assert!(std::process::Command::new("mkfifo").arg(dir.path().join("own/a.png")).status().unwrap().success());
+    azul_testroom::named_pipe(&dir.path().join("own/a.png"));
     let own = Folder::open(&dir.path().join("own")).unwrap();
     assert!(matches!(own.read("a.png"), Err(Refused::Another)));
 }

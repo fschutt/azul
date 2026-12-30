@@ -183,7 +183,6 @@ const ALLOWED: &[Allow] = &[
     Allow::rule("libs/azproxy/src/home.rs", NAMES, "owner.key and control.key: the keyring has them, the file is for a computer without one (keychain.rs)"),
     Allow::rule("libs/azproxy/src/home_import.rs", NAMES, "owner.key and control.key of the command line on this computer: read into the keyring; the files stay until the person deletes them, and only what the keyring holds is deleted"),
     Allow::rule("libs/azproxy/src/numbers/key.rs", NAMES, "count.key: what the server turns addresses into numbers with, for one day; only in the service's folder under /run, which is memory, mode 0600"),
-    Allow::rule("libs/azproxy/examples/sign_list.rs", NAMES, "trial.key: the throw-away key of a test bed, made in the folder the person names"),
     Allow::rule("libs/azproxy/src/store.rs", NAMES, "the server's own bridge and account keys: a server has no keyring; the unit's credentials or a file of the service user"),
     Allow::rule("libs/azproxy/src/acme.rs", NAMES, "the server's account key at the certificate authority"),
     Allow::rule("libs/azproxy/src/package/mod.rs", NAMES, "sqlkeys/HOST.key, the key of the handles of a site's SQL statements on the computer that packages: still in the clear, for lane R (go-live SECRETS.md)"),

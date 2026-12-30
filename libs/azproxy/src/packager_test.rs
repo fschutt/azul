@@ -32,7 +32,7 @@ fn the_lines_that_say_what_was_made_name_the_folder_the_counts_the_root_the_key_
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "packaged docs: 4 files, 3 variants, 10 KiB, version 1, root 7d7d7d7d7d7d7d7d");
     assert_eq!(lines[1], format!("a link to this page ends with #pk={}", "9f".repeat(32)));
-    assert_eq!(lines[2], "Next: azproxy deploy docs.sdt");
+    assert_eq!(lines[2], "Next: azproxy preview docs.sdt   (then: azproxy deploy docs.sdt)");
     assert_eq!(lines.len(), 3);
     for (step, path, fate) in [
         (Step::Pictures, "/a.jpg", Fate::Smaller),
@@ -56,7 +56,7 @@ fn the_lines_that_say_what_was_made_name_the_folder_the_counts_the_root_the_key_
             "compressed copies: 1 smaller, 0 already small, 0 left as they are, 0 not understood, 0 failed",
             "the place where it was taken is out of 1 photo",
             "kept by a browser for a year: 1 file with a hash in the name, 12 files on the list hashed_names",
-            "Next: azproxy deploy docs.sdt",
+            "Next: azproxy preview docs.sdt   (then: azproxy deploy docs.sdt)",
         ]
     );
 }

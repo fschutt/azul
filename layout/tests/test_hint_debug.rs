@@ -4,9 +4,9 @@
 //! Phase 2 (interpretation): runs hint_glyph and dumps hinted output.
 //!
 //! Output files:
-//!   /tmp/phase1_decoding_allsorts.txt  — raw glyph data from allsorts
-//!   /tmp/phase2_hinting_allsorts.txt   — hinted point output from allsorts
-//!   /tmp/font_data_allsorts.txt        — font-level data (CVT, fpgm, prep, maxp)
+//!   target/tmp/phase1_decoding_allsorts.txt  — raw glyph data from allsorts
+//!   target/tmp/phase2_hinting_allsorts.txt   — hinted point output from allsorts
+//!   target/tmp/font_data_allsorts.txt        — font-level data (CVT, fpgm, prep, maxp)
 
 use std::{fmt::Write as FmtWrite, fs};
 
@@ -197,10 +197,10 @@ fn test_phase1_decoding() {
         writeln!(font_out, "hint_instance: None (no TrueType hinting)").unwrap();
     }
 
-    fs::write("/tmp/font_data_allsorts.txt", &font_out)
+    fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/font_data_allsorts.txt"), &font_out)
         .expect("failed to write font_data_allsorts.txt");
     eprintln!(
-        "Wrote /tmp/font_data_allsorts.txt ({} bytes)",
+        "Wrote target/tmp/font_data_allsorts.txt ({} bytes)",
         font_out.len()
     );
 
@@ -347,9 +347,9 @@ fn test_phase1_decoding() {
         }
     }
 
-    fs::write("/tmp/phase1_decoding_allsorts.txt", &decode_out).expect("failed to write");
+    fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/phase1_decoding_allsorts.txt"), &decode_out).expect("failed to write");
     eprintln!(
-        "Wrote /tmp/phase1_decoding_allsorts.txt ({} bytes)",
+        "Wrote target/tmp/phase1_decoding_allsorts.txt ({} bytes)",
         decode_out.len()
     );
 }
@@ -534,9 +534,9 @@ fn test_phase2_hinting() {
         writeln!(hint_out).unwrap();
     }
 
-    fs::write("/tmp/phase2_hinting_allsorts.txt", &hint_out).expect("failed to write");
+    fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/phase2_hinting_allsorts.txt"), &hint_out).expect("failed to write");
     eprintln!(
-        "Wrote /tmp/phase2_hinting_allsorts.txt ({} bytes)",
+        "Wrote target/tmp/phase2_hinting_allsorts.txt ({} bytes)",
         hint_out.len()
     );
 }

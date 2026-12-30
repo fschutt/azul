@@ -139,7 +139,7 @@ fn hosts_on_disk(store: &Store, version: u64) -> Vec<String> {
 ///
 /// A sentence when the key of the doors cannot be made.
 pub(crate) fn link(store: &Store, host: &str, version: u64, started: Stands, names: &[String]) -> Result<Outside, String> {
-    let key = made_secret(store.proxy_root(), host, KEY)?;
+    let key = made_secret(store, host, KEY)?;
     let caller = Caller { version, started };
     let door = |word: &str, socket| DoorLink { socket, user: caller.user(), password: caller.password(&key, word, host), port: None };
     let hosts = (!names.is_empty()).then(|| Hosts { door: door("hosts", store.hosts_socket(host)), names: names.to_vec() });
@@ -340,7 +340,7 @@ impl Service {
             *self = Service { host, ..Service::default() };
         }
         let mut why = Vec::new();
-        match made_secret(store.proxy_root(), &self.host, KEY) {
+        match made_secret(store, &self.host, KEY) {
             Ok(key) if self.key == key => {}
             // Another key, with which the apps are started again: the doors before close first.
             Ok(key) => *self = Service { host: std::mem::take(&mut self.host), key, ..Service::default() },
@@ -419,14 +419,14 @@ impl Service {
         for (at, recipients) in sent_lately(store, crate::clock::now()) {
             counts.add("mail", recipients, &[(Who::Site, smtp::hour_of(u64::MAX))], at.saturating_mul(1_000));
         }
-        let (root, of_stand, of_over, lines) = (store.proxy_root().to_path_buf(), self.host.clone(), self.host.clone(), Arc::clone(&counts));
+        let (of_settings, of_stand, of_over, lines) = (store.clone(), self.host.clone(), self.host.clone(), Arc::clone(&counts));
         let away = Arc::new(Mutex::new(None));
         let known_away = Arc::clone(&away);
         let (versions, held_in, counting) = (self.versions.clone(), store.clone(), Mutex::new(()));
         let desk = Desk {
             site: self.host.clone(),
             login: self.login("mail"),
-            stand: Arc::new(move || settings::stand(&root, &of_stand)),
+            stand: Arc::new(move || settings::stand(&of_settings, &of_stand)),
             whose: Arc::new(move |caller| versions.whose(caller, crate::clock::now())),
             away: Arc::new(move |server| away_lately(&known_away, server, Instant::now())),
             open: Arc::new(move |server| noted(&away, server, Handing::open(server, &|| mail_tls(&server.host)))),

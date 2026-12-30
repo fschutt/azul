@@ -3,10 +3,11 @@
 //! A **network** has a name, a kind and members, and the members are servers of the workspace. A Pages
 //! network is the network of `azproxy`: the proxies on its servers get the same pages (at most 15). A Runners
 //! network is the mesh of `azci`: its members are the machines that run the company's builds. One azproxy runs on a
-//! server, however many networks the server is in; a server is put into a network only when the program is on it
+//! server, and the server is in one Pages network at most; a server is put into a network only when the program is on it
 //! ([`crate::installs::ProgramRecord`]), and the network names the machine by the name the program goes by.
-//! While there is exactly one network of a kind it is called `main`, is made without being asked
-//! ([`Workspace::ensure_main_network`]) and is not shown ([`Workspace::networks_shown`]).
+//! The network that a server joins without anybody asking for one is made when it is missing ([`Workspace::ensure_first_network`]): `default` for
+//! Pages, as `azproxy install` has it, and `main` for the runners. While there is exactly one network of a kind it is not shown
+//! ([`Workspace::networks_shown`]).
 //!
 //! As with groups, a command checks who acts first (the role that manages servers, the existing check), then the
 //! shape, then the caps, changes nothing when it refuses, and raises `rev`. A refusal is [`Words`]. What the
@@ -32,9 +33,12 @@ use crate::{
 };
 
 /// The longest name of a network, in bytes (the name `azproxy` takes).
-pub const NETWORK_NAME_MAX: usize = 32;
+pub const NETWORK_NAME_MAX: usize = 64;
 
-/// The name of the network that is made when there is none.
+/// The Pages network of a server that nobody named a network for: the same name as in `azproxy install` and `azproxy deploy`.
+pub const DEFAULT_NETWORK: &str = "default";
+
+/// The name of the network of the runners that is made when there is none.
 pub const MAIN_NETWORK: &str = "main";
 
 /// Memory pool bounds matching `azproxy` (`memory-mb` and `surge-headroom-mb`).
@@ -44,12 +48,8 @@ pub const MAX_SURGE_HEADROOM_MB: u64 = 65_536;
 pub const DEFAULT_MEMORY_MB: u64 = 2048;
 pub const DEFAULT_SURGE_HEADROOM_MB: u64 = 256;
 
-/// Whether `name` can name a network or a machine in it: letters, digits, `.`, `_` and `-`, not first a dot or a
-/// dash. The rule `azproxy` applies, so that the name goes to it as it is.
-#[must_use]
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= NETWORK_NAME_MAX && !name.starts_with(['.', '-']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
+// The one rule for the name of a network and of a machine in it, which `azproxy` applies too: the name goes to it as it is.
+pub use azlin_mesh::valid_name;
 
 /// What a network is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -220,31 +220,33 @@ impl Learned {
 }
 
 impl NetworkSync {
-    /// What a terminal types to make this network: `azproxy network create NAME PROXY...`. None for a kind whose program
-    /// has no verb for it yet.
+    /// What a terminal types to see this network with its servers: `azproxy network`. None for a kind whose program has no such line yet, as for the
+    /// two below.
+    #[must_use]
+    pub fn show_command(&self) -> Option<String> {
+        self.network_line(&[], None)
+    }
+
+    /// What makes this network, without a server: `azproxy network create NAME`.
     #[must_use]
     pub fn create_command(&self) -> Option<String> {
-        self.network_line("create", &self.members.iter().map(String::as_str).collect::<Vec<_>>())
+        self.network_line(&["create"], Some(&self.name))
     }
 
-    /// `azproxy network add NAME PROXY...`.
+    /// What takes `proxy` out of this network: `azproxy network remove SERVER`. The line names no network, because a server is in one at most.
     #[must_use]
-    pub fn add_command(&self, proxies: &[&str]) -> Option<String> {
-        self.network_line("add", proxies)
+    pub fn remove_command(&self, proxy: &str) -> Option<String> {
+        self.network_line(&["remove"], Some(proxy))
     }
 
-    /// `azproxy network remove NAME PROXY...`.
-    #[must_use]
-    pub fn remove_command(&self, proxies: &[&str]) -> Option<String> {
-        self.network_line("remove", proxies)
-    }
-
-    fn network_line(&self, verb: &str, proxies: &[&str]) -> Option<String> {
-        if self.kind != NetworkKind::Pages {
-            return None;
+    fn network_line(&self, verb: &[&str], name: Option<&str>) -> Option<String> {
+        match self.kind {
+            NetworkKind::Pages => {
+                let line = verb.iter().fold(Line::new("azproxy").word("network"), |line, word| line.word(word));
+                Some(name.into_iter().fold(line, Line::arg).finish())
+            }
+            NetworkKind::Runners => None,
         }
-        let line = proxies.iter().fold(Line::new("azproxy").word("network").word(verb).arg(&self.name), |line, proxy| line.arg(proxy));
-        Some(line.finish())
     }
 }
 
@@ -427,16 +429,21 @@ impl Workspace {
         }
     }
 
-    /// The first network of a kind, made with the name `main` when there is none. The way a first server, or a first page, gets a
-    /// network without the person having asked for one.
+    /// The network that a server joins without the person having asked for one, made when it is missing. For Pages it is `default`, also when there are
+    /// others: a server never gets the sites of `shop` because `shop` is the only network. For the runners it is the first one, else `main`.
     ///
     /// # Errors
     ///
     /// As [`Workspace::add_network`] when it has to make one.
-    pub fn ensure_main_network(&mut self, c: &PagesCtx<'_>, kind: NetworkKind) -> Outcome<Id> {
-        match self.networks_of_kind(kind).first() {
-            Some(first) => Ok(first.id.clone()),
-            None => Ok(self.add_network(c, MAIN_NETWORK, kind)?.id),
+    pub fn ensure_first_network(&mut self, c: &PagesCtx<'_>, kind: NetworkKind) -> Outcome<Id> {
+        let networks = self.networks_of_kind(kind);
+        let (found, name) = match kind {
+            NetworkKind::Pages => (networks.iter().find(|network| network.name == DEFAULT_NETWORK), DEFAULT_NETWORK),
+            NetworkKind::Runners => (networks.first(), MAIN_NETWORK),
+        };
+        match found.map(|network| network.id.clone()) {
+            Some(id) => Ok(id),
+            None => Ok(self.add_network(c, name, kind)?.id),
         }
     }
 

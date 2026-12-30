@@ -313,8 +313,8 @@ impl FleetBackend for AzproxyFleet {
         home.network(network).map_err(|failure| error_of(&failure))?;
         // a list signed with a key that was made just now is taken by no server: there must be one
         home.control_keys(false).map_err(|failure| error_of(&failure))?;
-        let done = azproxy::proxylist::publish_now(self.ssh.as_ref(), &home, network).map_err(|failure| error_of(&failure))?;
-        let learned = Learned::of(shown, &azproxy::proxylist::members(&home, network));
+        let done = azproxy::serverlist::publish_now(self.ssh.as_ref(), &home, network).map_err(|failure| error_of(&failure))?;
+        let learned = Learned::of(shown, &azproxy::serverlist::members(&home, network));
         let sent = crate::ws_pages_real::sent_of(&home, network).map_err(|failure| error_of(&failure))?;
         Ok(ListSent { signed: done.list.issued, missed: done.failed.into_iter().map(|(name, _)| name).collect(), sent, learned })
     }

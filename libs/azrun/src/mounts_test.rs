@@ -188,16 +188,21 @@ fn a_copy_for_a_preview_takes_no_file_of_another_site_along() {
         std::fs::write(folder.join("a"), text).unwrap();
     }
     let app = crate::testkit::Swapper::start(&live.join("2026"), &foreign);
-    for number in 1..=5_000 {
+    let copied = std::cell::Cell::new(0);
+    for number in app.tries(5_000, &copied) {
         let to = scratch.path().join(format!("copy-{number}"));
         // drop: a folder that is on its way to another name may be an error of the copy; what counts is what was copied
         let _ = copy_tree(&live, &to, 1 << 20, 1000);
         for name in ["2026", "2026.aside"] {
             let text = std::fs::read_to_string(to.join(name).join("a")).unwrap_or_default();
             assert_ne!(text, "of the other", "copy {number}");
+            copied.set(copied.get() + u64::from(text == "of this site"));
         }
     }
-    assert!(app.stop() > 100);
+    app.stop();
+    let to = scratch.path().join("last");
+    copy_tree(&live, &to, 1 << 20, 1000).unwrap();
+    assert_eq!(std::fs::read_to_string(to.join("2026/a")).unwrap(), "of this site");
 }
 
 /// The app of `blog.test` puts a link to the folder of another site in the place of its own one.
@@ -232,6 +237,6 @@ fn a_named_pipe_beside_a_database_holds_no_job() {
     let scratch = Scratch::new("pipe");
     let home = home(&scratch);
     let paths = prepare(&home, &plan(&scratch, Mode::Live, PreviewMode::Copy), true, 1000).unwrap();
-    crate::testkit::pipe(&paths.iter().find(|path| path.persist.is_some()).unwrap().host.join("x.sqlite"));
+    azul_testroom::named_pipe(&paths.iter().find(|path| path.persist.is_some()).unwrap().host.join("x.sqlite"));
     assert!(crate::testkit::ends(move || assert!(databases(&paths).is_empty())));
 }

@@ -97,8 +97,7 @@ impl Identity {
     /// This machine for the links of `network`, which says at every record who is a member.
     pub fn me(&self, network: &Arc<Network>) -> Result<Me, String> {
         let signing = SigningKeys::from_bytes(self.signing.suite(), &self.signing.to_bytes()).map_err(s)?;
-        let network = Arc::clone(network);
-        Me::new(signing, Arc::new(azlin_tls::strict_provider()), Arc::new(move |name: &str, id: &Id| network.member(name, id))).map_err(s)
+        Me::new(signing, Arc::new(azlin_tls::strict_provider()), network.kept().members()).map_err(s)
     }
 
     /// A new device, from the operating system's randomness.
