@@ -793,7 +793,7 @@ fn run_load(
             let work = move |_: &azlin_contain::Parts<'_, ()>| build(&bytes, &name, &token);
             let built = azlin_contain::run_with_stack(ENGINE_STACK_BYTES, work, |()| true)
                 .unwrap_or_else(|fault| Err(crate::engine::keyed_error("azsheets-read-workbook-failed", &fault.to_string())));
-            // the receiver may be gone (the workbook was closed): the result is dropped with the thread
+            // drop: the receiver may be gone (the workbook was closed), and the result goes with the thread
             let _ = done_tx.send(built);
         })
     };
