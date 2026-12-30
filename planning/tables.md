@@ -219,7 +219,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 |---|---|
 | 0x00 session | `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register` |
 | 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel` (D30), `object_list`, `object_restore` |
-| 0x02 space | `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`, `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set` |
+| 0x02 space | `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`, `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add` |
 | 0x03 sharing | `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`, `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list` |
 | 0x04 team | `team_log_append`, `team_log_get`, `entitlement_put`, `member_get` |
 | 0x05 durability | `object_verify`, `lock_set`, `lock_get`, `hold_set` |
@@ -263,6 +263,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `retention_set` | `Signed` | - |
 | `space_chain_get` | `Read` | and owners and admins of the account |
 | `space_history_set` | `Signed` | - |
+| `keys_add` | `Own` | each wrap for itself, and only of a key that the sender may have too |
 | `link_create` | `Read` | and the account's rule about who may make links (5.10); never a guest of another account |
 | `link_update` | `Manage` | or whoever made the link; a newer version of the same file also with `Change` |
 | `link_revoke` | `Manage` | or whoever made the link |

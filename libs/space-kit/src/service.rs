@@ -994,7 +994,6 @@ impl Service {
                     "only the recovery code opens some spaces, and it ends with the rank. Open them on a device first, with the code. They are",
                 )?;
             }
-            self.raise()?;
             self.inner.append(&PeopleOp::Rank { member: hex(id.as_bytes()), rank }, None)?;
         }
         if before.is_none_or(|before| rank <= before) {

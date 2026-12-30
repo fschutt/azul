@@ -197,7 +197,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
     );
     let expected: BTreeSet<String> = [
         "access", "admit", "apply", "charge", "codec", "epochs", "grant", "keep", "kind", "ops",
-        "proposal", "request", "role", "state", "writers",
+        "places", "proposal", "request", "role", "state", "writers",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -685,6 +685,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_override_quorum_skipped",
         "admin_override_needs_the_admin_quorum",
+    ),
+    (
+        "spaces_place_hash_unchecked",
+        "an_invented_place_is_refused_with_a_removal_too",
     ),
     (
         "spaces_private_any_account",

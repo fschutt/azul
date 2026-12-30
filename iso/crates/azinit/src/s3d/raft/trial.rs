@@ -100,7 +100,7 @@ pub(super) fn try_entries(
     entries: Vec<Vec<RaftRequest>>,
 ) -> Result<Vec<Tried>, DryRunError> {
     let tx = db.conn.unchecked_transaction().map_err(fault)?;
-    let applied = last_applied(db)?;
+    let applied = last_applied(db).map_err(fault)?;
     // the word about the end of the log comes a moment after the entry itself
     let log_end = log_end.max(applied);
     let mut trial = Trial {
@@ -147,10 +147,11 @@ pub(super) fn try_entries(
 }
 
 /// The number of the last entry that this copy has applied. 0 before the first.
-fn last_applied(db: &MetaDb) -> Result<u64, ScratchFault> {
-    let stored = db.meta_get("last_applied").map_err(fault)?;
-    let applied: Option<LogId<u64>> = match stored {
-        Some(bytes) => postcard::from_bytes(&bytes).map_err(fault)?,
+pub(super) fn last_applied(db: &MetaDb) -> Result<u64, MetaError> {
+    let applied: Option<LogId<u64>> = match db.meta_get("last_applied")? {
+        Some(bytes) => {
+            postcard::from_bytes(&bytes).map_err(|why| MetaError::Encoding(why.to_string()))?
+        }
         None => None,
     };
     Ok(applied.map_or(0, |id| id.index))

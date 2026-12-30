@@ -261,6 +261,12 @@ fn the_codes_give_the_kit_back() {
         KitError::CodesMixed
     );
     assert!(RecoveryKit::from_codes(&[]).is_err());
+
+    // one field takes both: what a phone read, line by line, and the text of the sheet
+    let scanned = format!("\n{}\r\n", read.join("\r\n\r\n"));
+    same(&kit, &RecoveryKit::read(&scanned).unwrap());
+    same(&kit, &RecoveryKit::read(&kit.to_text()).unwrap());
+    assert_eq!(RecoveryKit::read("").unwrap_err(), KitError::NotAKit);
 }
 
 /// No secret of the kit gets into a log by `{:?}` or by an error.
