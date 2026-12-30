@@ -256,21 +256,26 @@ mod on_servers {
         assert_eq!(keys_on(&ssh, "a", net.now()), names(&["GitHub", "GitLab", "Laptop", "Phone"]));
     }
 
+    /// Puts servers of `ssh` into networks with these names and ids, on the servers and on the computer of the owner.
+    fn in_networks(home: &Home, ssh: &Ssh<'_>, networks: &[(&str, [u8; 16], &[&str])]) {
+        let owner = home.control_keys(false).unwrap().keys;
+        for (name, id, servers) in networks {
+            home.save_network(&azlin_sdt::network::Network { name: name.to_string(), epoch: 0, members: names(servers) }).unwrap();
+            let stores: Vec<&Store> = servers.iter().map(|server| &ssh.servers.iter().find(|(known, _)| known == server).unwrap().1).collect();
+            let members = servers.iter().zip(&stores).enumerate().map(|(at, (server, store))| crate::fixtures::member_of(server, store, &format!("203.0.113.{}", at + 1))).collect();
+            let list = crate::serverlist::ServerList { origin: *id, members, ..crate::fixtures::no_servers(name) };
+            crate::fixtures::give_list(&list, &owner, &stores);
+            crate::fixtures::keep_list(home, &list, &owner);
+        }
+    }
+
     /// `c` was off when a key of `main` was stopped. Then the site got a key in the other network, and the note of this computer is about that one. RED when the next
     /// change in `main`, which only `c` answers, signs the stopped key again.
     #[test]
     fn a_stop_in_one_network_holds_after_a_change_in_another_one() {
         let net = Net::new();
         let (home, ssh) = network(&net, &["a", "b", "c"], &["a", "b", "c"]);
-        let owner = home.control_keys(false).unwrap().keys;
-        for (name, id, servers) in [("main", [0xa0; 16], ["a", "c"].as_slice()), ("other", [0xb0; 16], ["b"].as_slice())] {
-            home.save_network(&azlin_sdt::network::Network { name: name.to_string(), epoch: 0, members: names(servers) }).unwrap();
-            let stores: Vec<&Store> = servers.iter().map(|server| &ssh.servers.iter().find(|(known, _)| known == server).unwrap().1).collect();
-            let members = servers.iter().zip(&stores).enumerate().map(|(at, (server, store))| crate::fixtures::member_of(server, store, &format!("203.0.113.{}", at + 1))).collect();
-            let list = crate::serverlist::ServerList { origin: id, members, ..crate::fixtures::no_servers(name) };
-            crate::fixtures::give_list(&list, &owner, &stores);
-            crate::fixtures::keep_list(&home, &list, &owner);
-        }
+        in_networks(&home, &ssh, &[("main", [0xa0; 16], &["a", "c"]), ("other", [0xb0; 16], &["b"])]);
         let changes = |servers: &[&str], what: &Change, now: u64| owner::change(&ssh, &home, &names(servers), HOST, what, now, &mut OsRng, &mut Vec::new()).unwrap();
         changes(&["a", "c"], &add("GitHub"), net.now());
         ssh.off.lock().unwrap().push("c".to_string());
@@ -290,6 +295,24 @@ mod on_servers {
         changes(&["a", "c"], &add("Haus"), net.now() + 6);
         let there = list::held(&site_on(&ssh, "c"), net.now()).unwrap().unwrap();
         assert!(there.key(&old).is_none(), "{:?}", there.keys);
+    }
+
+    /// The site is in `main` and in `other`, each with keys of its own, and the note of this computer is the list of `other`. It is taken away from `main`. RED when the
+    /// keys of `main` are not remembered as over, or when the ones of `other` are.
+    #[test]
+    fn a_site_that_leaves_one_of_two_networks_ends_the_keys_of_that_one() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        in_networks(&home, &ssh, &[("main", [0xa0; 16], &["a"]), ("other", [0xb0; 16], &["b"])]);
+        let changes = |server: &str, what: &Change, now: u64| owner::change(&ssh, &home, &names(&[server]), HOST, what, now, &mut OsRng, &mut Vec::new()).unwrap();
+        changes("a", &add("GitHub"), net.now());
+        changes("b", &add("Codeberg"), net.now() + 1);
+        let lists = owner::lists_on(&ssh, &home, &["a"], HOST, net.now() + 2);
+        let from = [crate::control::proxy_fingerprint(&ssh.servers.iter().find(|(name, _)| name == "a").unwrap().1).unwrap()];
+        std::fs::remove_dir_all(site_on(&ssh, "a").root()).unwrap();
+        assert_eq!(owner::gone(&ssh, &home, &from, &lists, HOST, net.now() + 2, &mut OsRng, &mut Vec::new()).unwrap(), End::Done);
+        let over: Vec<String> = owner::ended(&home).unwrap().into_iter().map(|key| key.name).collect();
+        assert_eq!((over, keys_on(&ssh, "b", net.now() + 3)), (names(&["GitHub"]), names(&["Codeberg"])));
     }
 
     /// RED when a key that no server took in the place of the old one ends the old one here: the job that has it would be shut out by the next change.
@@ -406,7 +429,7 @@ mod on_servers {
         assert_eq!((report.keys.keys.len(), report.keys.keys[0].name.as_str(), report.keys.stopped.contains(&old)), (1, "Forgejo", true));
         // And `site remove` forgets the list and remembers that its keys are over.
         let both: Vec<String> = ssh.servers.iter().map(|(_, proxy)| crate::control::proxy_fingerprint(proxy).unwrap()).collect();
-        let gone = |site: &str| owner::gone(&ssh, &home, &both, site, net.now(), &mut OsRng, &mut Vec::new());
+        let gone = |site: &str| owner::gone(&ssh, &home, &both, &[], site, net.now(), &mut OsRng, &mut Vec::new());
         assert_eq!(gone(HOST).unwrap(), End::Done);
         for name in ["a", "b"] {
             std::fs::remove_dir_all(list::dir(&site_on(&ssh, name))).unwrap();
@@ -428,13 +451,13 @@ mod on_servers {
         let id = |at: usize| crate::control::proxy_fingerprint(&ssh.servers[at].1).unwrap();
         // `site remove --proxy a`: its folder is gone there.
         std::fs::remove_dir_all(site_on(&ssh, "a").root()).unwrap();
-        assert_eq!(owner::gone(&ssh, &home, &[id(0)], HOST, net.now() + 1, &mut OsRng, &mut Vec::new()).unwrap(), End::Done);
+        assert_eq!(owner::gone(&ssh, &home, &[id(0)], &[], HOST, net.now() + 1, &mut OsRng, &mut Vec::new()).unwrap(), End::Done);
         let held = list::held(&site_on(&ssh, "b"), net.now()).unwrap().unwrap();
         assert_eq!((held.keys.len(), held.servers.clone()), (1, vec![crate::records::ForServer::alone(id(1))]), "a is off the list, and the key goes on");
         let read = owner::read(&ssh, &home, &names(&["b"]), HOST, net.now() + 2).unwrap();
         assert!(read.over.is_empty() && read.held.unwrap().keys.len() == 1);
         // The last one: now they are over.
-        assert_eq!(owner::gone(&ssh, &home, &[id(1)], HOST, net.now() + 2, &mut OsRng, &mut Vec::new()).unwrap(), End::Done);
+        assert_eq!(owner::gone(&ssh, &home, &[id(1)], &[], HOST, net.now() + 2, &mut OsRng, &mut Vec::new()).unwrap(), End::Done);
         let read = owner::read(&ssh, &home, &names(&["b"]), HOST, net.now() + 3).unwrap();
         assert_eq!((read.over.len(), read.held.unwrap().keys.len()), (1, 0));
     }

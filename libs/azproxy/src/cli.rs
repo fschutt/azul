@@ -47,7 +47,7 @@ use crate::{
 #[cfg(feature = "install")]
 use crate::serverlist::{About, CaughtUp, Hears, Leavers, Renewed, Saved};
 
-mod account;
+pub(crate) mod account;
 #[cfg(feature = "install")]
 mod network;
 mod uploads;
@@ -2081,8 +2081,7 @@ fn remove_steps(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, 
     // Every network is left before anything happens to the server, and one that does not work does not keep it in the others.
     let mut not_told: Vec<(&str, Failure)> = Vec::new();
     let mut no_dns: Vec<(&str, Failure)> = Vec::new();
-    crate::acme_change::will_leave(&home, &acme::Holder::proxy(name).scope, None, name)?;
-    account::before_removal(&home, name, &networks, err)?;
+    crate::acme_change::went_out(&home, &acme::Holder::proxy(name).scope, None, &[crate::acme_change::Gone { name: name.clone(), link: None }])?;
     note_leaving(&home, name, &networks)?;
     let one = [name.as_str()];
     let about = match how {
@@ -2501,11 +2500,10 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
                 }
             }
         }
+        accounts_go_on(env, &home, out, err);
         return Ok(status);
     };
-    // drop: a network without a list has no account yet
-    let id = crate::serverlist::origin_of(&home, network).ok().map(|origin| azlin_sdt::text::hex(&origin));
-    crate::acme_change::stays(&home, &installed.name, id.as_deref())?;
+    crate::acme_change::stays(&home, &installed.name)?;
     // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
     let changed = network_changed(&home, &ssh, env, network, caught, Leavers::NOBODY, &mesh_request.dns, token.as_ref(), out, err)?;
     if crate::serverlist::undelivered(&home, network).contains(&installed.name) {
@@ -3772,6 +3770,14 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
             return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }
     }
+    // Read before the site goes: afterwards no server can say which deploy keys it had.
+    #[cfg(feature = "install")]
+    let deploy_keys = if parsed.value("out").is_none() {
+        let servers: Vec<&str> = aims.iter().filter_map(|aim| aim.proxy.as_deref()).collect();
+        crate::deploykey::owner::lists_on(&CliSsh::of(env), &home, &servers, host, env.now)
+    } else {
+        Vec::new()
+    };
     let answers = send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)?;
     env.heard.note(&answers);
     #[cfg_attr(not(feature = "install"), allow(unused_mut))]
@@ -3804,7 +3810,7 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     #[cfg(feature = "install")]
     if parsed.value("out").is_none() && aims.iter().all(|aim| aim.root.is_none()) {
         let from: Vec<String> = aims.iter().map(|aim| aim.fingerprint.clone()).collect();
-        whole = whole.and(match crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, host, env.now, &mut azul_crypto::rng::OsRng, err) {
+        whole = whole.and(match crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, &deploy_keys, host, env.now, &mut azul_crypto::rng::OsRng, err) {
             Ok(end) => end,
             Err(failure) => {
                 // drop: a reader that went away ends no command that is under way, and the status says it too

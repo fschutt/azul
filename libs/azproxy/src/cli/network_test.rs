@@ -33,10 +33,15 @@ fn typed_words(servers: &Servers, home: &Home, words: &[&str]) -> (Typed, Vec<(S
     typed_by(servers, home, words, true)
 }
 
+/// What the command line reads around the words, on the computer `home`.
+fn env_of(home: &Home) -> Env {
+    let patience = crate::shows::Patience { soon: std::time::Duration::from_millis(40), ready: std::time::Duration::from_millis(400), pause: std::time::Duration::from_millis(5) };
+    Env { home: Some(home.dir().to_path_buf()), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: Vars::default(), resolve: Some(no_names), now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience, cloudflare_api: None, colour: false }
+}
+
 /// [`typed_words`] of a person who answers every question with yes, or with no.
 fn typed_by(servers: &Servers, home: &Home, words: &[&str], agrees: bool) -> (Typed, Vec<(String, String)>) {
-    let patience = crate::shows::Patience { soon: std::time::Duration::from_millis(40), ready: std::time::Duration::from_millis(400), pause: std::time::Duration::from_millis(5) };
-    let env = Env { home: Some(home.dir().to_path_buf()), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: Vars::default(), resolve: Some(no_names), now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience, cloudflare_api: None, colour: false };
+    let env = env_of(home);
     let words: Vec<String> = words.iter().map(ToString::to_string).collect();
     let parsed = match args::parse(help::find("network").unwrap(), &words) {
         Ok(parsed) => parsed,
@@ -837,7 +842,7 @@ fn a_removal_holds_when_the_authority_is_away_and_the_old_account_is_named_until
     let (status, out, err) = typed(&servers, &home, "remove two");
     assert_eq!((status.unwrap(), kept(&home).unwrap().1), (exit::TRY_LATER, names(&["one"])), "{out}{err}");
     assert!(err.contains("is not ended yet") && err.contains("azproxy acme go-on"), "{err}");
-    assert!(out.contains("The new ACME account of the network main is on one\n"), "{out}");
+    assert!(out.contains("The ACME account of the network main is on one\n"), "{out}");
     let new = acme::read_key(&acme::account_file(&home, &scope, directory).unwrap(), "the new key").unwrap();
     assert_ne!(acme::thumbprint(&new), acme::thumbprint(&old));
     let there = std::fs::read_to_string(servers.store("one").acme_thumbprint_file(&account)).unwrap();
@@ -904,6 +909,109 @@ fn a_network_gets_a_new_account_each_time_a_server_leaves_it() {
     assert!(crate::acme_change::leaving(&home).unwrap().is_empty());
 }
 
+/// The entry of a note about `name`, which a list names by the key that it has now.
+fn gone(servers: &Servers, name: &str) -> crate::acme_change::Gone {
+    crate::acme_change::Gone { name: name.to_string(), link: Some(servers.record(name).link) }
+}
+
+/// `three` was taken out while `two` was off. By its old list `two` still takes `three` for a member. RED when `two` has the new key before it has the list
+/// without `three`: whatever a server gives to a member goes to `three` then.
+#[test]
+fn a_server_that_was_off_gets_the_list_before_the_new_key() {
+    let (servers, home) = Servers::new(&["one", "three", "two"]);
+    servers.found(&home, "main", &["one", "three", "two"]);
+    let account = Account::of(&servers, &home, "main", &["one", "three", "two"]);
+    let old = account.here();
+    servers.silence("two", true);
+    let _open = typed(&servers, &home, "remove three");
+    let new = account.here();
+    assert!(new != old && account.on(&servers, "one") == new && account.on(&servers, "two") == old);
+    assert_eq!((account.open(&home), servers.held("two")), (Some(names(&["two"])), listed(1, &["one", "three", "two"])));
+    servers.silence("two", false);
+    servers.given();
+    let _open = account::go_on(&env_of(&home), &servers, &home, &mut Vec::new(), &mut Vec::new());
+    assert_eq!((servers.given(), servers.held("two")), (names(&["two"]), listed(2, &["one", "two"])));
+    assert_eq!((account.on(&servers, "two"), account.open(&home)), (new, Some(Vec::new())));
+}
+
+/// The same, and `two` takes no list of this computer any more. RED when it gets the key all the same.
+#[test]
+fn a_server_that_does_not_take_the_list_gets_no_key() {
+    let (servers, home) = Servers::new(&["one", "three", "two"]);
+    servers.found(&home, "main", &["one", "three", "two"]);
+    let account = Account::of(&servers, &home, "main", &["one", "three", "two"]);
+    let old = account.here();
+    servers.silence("two", true);
+    let _open = typed(&servers, &home, "remove three");
+    servers.silence("two", false);
+    let stranger = Home::new(home.dir().with_file_name("stranger"));
+    stranger.control_keys(true).unwrap();
+    servers.trusts("two", &stranger);
+    let mut err = Vec::new();
+    let left = account::go_on(&env_of(&home), &servers, &home, &mut Vec::new(), &mut err);
+    assert_eq!((left, account.on(&servers, "two"), account.open(&home)), (Left::Something, old, Some(names(&["two"]))), "{}", String::from_utf8_lossy(&err));
+}
+
+/// The first computer made the account, and the second one takes `three` out. RED when nobody ends the account that `three` knows, because the computer that
+/// has the key never compares the lists, or when the second one says that all is done.
+#[test]
+fn a_server_that_another_computer_took_out_ends_the_account_too() {
+    let (servers, first) = Servers::new(&["one", "three", "two"]);
+    servers.found(&first, "main", &["one", "three", "two"]);
+    let account = Account::of(&servers, &first, "main", &["one", "three", "two"]);
+    let old = account.here();
+    let second = second(&servers, &first, &["one", "three", "two"], "one");
+    let (status, out, err) = typed(&servers, &second, "remove three");
+    assert_eq!(status.unwrap(), exit::TRY_LATER, "{out}{err}");
+    let next = "three still knows its key. On that computer: azproxy acme new-account --network main";
+    assert!(err.contains(next), "{err}");
+    let shown = |home: &Home| account::open_lines(home).iter().any(|line| line.contains(next));
+    assert!(shown(&second), "{:?}", account::open_lines(&second));
+    // Typed again before the first computer did its part.
+    assert_eq!(typed(&servers, &second, "move one main").0.unwrap(), exit::TRY_LATER);
+    assert!(shown(&second) && account.here() == old);
+
+    let (_, out, err) = typed(&servers, &first, "move one main");
+    let new = account.here();
+    assert!(new.is_some() && new != old, "{out}{err}");
+    assert_eq!((account.on(&servers, "one"), account.on(&servers, "two"), account.open(&first)), (new.clone(), new, Some(Vec::new())), "{out}{err}");
+    done(&servers, &second, "move one main");
+    assert_eq!(account::open_lines(&second), Vec::<String>::new());
+}
+
+/// The list of the first computer is damaged, so it cannot compare. RED when the account goes on that `three` knows.
+#[test]
+fn with_a_damaged_list_every_server_that_was_ever_taken_out_counts() {
+    let (servers, first) = Servers::new(&["one", "three", "two"]);
+    servers.found(&first, "main", &["one", "three", "two"]);
+    let account = Account::of(&servers, &first, "main", &["one", "three", "two"]);
+    let old = account.here();
+    let second = second(&servers, &first, &["one", "three", "two"], "one");
+    let _open = typed(&servers, &second, "remove three");
+    std::fs::write(first.dir().join("lists/main.txt"), "torn").unwrap();
+    let (_, out, err) = typed(&servers, &first, "move one main");
+    let new = account.here();
+    assert!(new.is_some() && new != old && account.on(&servers, "two") == new, "{out}{err}");
+}
+
+/// A move of `two` out of `main` stopped after it was noted, so the list still names `two`. Then `three` is taken out. RED when the account waits for the end of the
+/// move although `three` is out, or when nothing is known of `two` any more.
+#[test]
+fn a_removal_changes_the_account_although_an_earlier_move_stopped() {
+    let (servers, home) = Servers::new(&["one", "three", "two"]);
+    servers.found(&home, "main", &["one", "three", "two"]);
+    let account = Account::of(&servers, &home, "main", &["one", "three", "two"]);
+    let first = account.here();
+    crate::acme_change::went_out(&home, &account.scope, Some("main"), &[gone(&servers, "two")]).unwrap();
+    let _open = typed(&servers, &home, "remove three");
+    let second = account.here();
+    assert!(second != first && account.on(&servers, "two") == second);
+    assert_eq!(crate::acme_change::leaving_of(&home, &account.scope).unwrap().unwrap().servers, [gone(&servers, "two")]);
+    let _open = typed(&servers, &home, "remove two");
+    assert!(account.here() != second && account.on(&servers, "one") == account.here());
+    assert_eq!(crate::acme_change::leaving_of(&home, &account.scope).unwrap(), None);
+}
+
 /// The note about `blog` was cut off. RED when `two` stays in `main` because of it, or `main` keeps its account.
 #[test]
 fn a_torn_note_of_one_network_keeps_no_server_in_another_one() {
@@ -913,7 +1021,7 @@ fn a_torn_note_of_one_network_keeps_no_server_in_another_one() {
     done(&servers, &home, "move far blog");
     let (main, blog) = (Account::of(&servers, &home, "main", &["one", "two"]), Account::of(&servers, &home, "blog", &["far"]));
     let (old, other) = (main.here(), blog.here());
-    crate::acme_change::will_leave(&home, &blog.scope, Some("blog"), "gone").unwrap();
+    crate::acme_change::went_out(&home, &blog.scope, Some("blog"), &[gone(&servers, "one")]).unwrap();
     std::fs::write(home.dir().join("acme/leaves").join(&blog.scope), "network bl").unwrap();
     let (status, out, err) = typed(&servers, &home, "remove two");
     assert_eq!((status.unwrap(), kept(&home).unwrap().1), (exit::TRY_LATER, names(&["one"])), "{out}{err}");

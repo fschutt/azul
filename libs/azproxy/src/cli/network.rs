@@ -192,8 +192,16 @@ fn delete(home: &Home, name: &str, which: Delete, ask: &mut dyn FnMut(&str) -> b
         // No server is in it any more, so nobody needs its account. It is ended before the name goes: a stop in between leaves the network here.
         Delete::WhenEmpty => {
             if let Some(scope) = &list {
-                // drop: an account whose key file is damaged cannot be ended by anybody
-                let _changed = acme_change::begin(home, scope, &[], &mut azul_crypto::rng::OsRng)?;
+                // drop: a note that cannot be read goes with the network
+                let noted = acme_change::leaving_of(home, scope).ok().flatten();
+                let gone = noted.as_ref().map(|noted| noted.servers.clone()).unwrap_or_default();
+                // An account whose key file is damaged cannot be ended by anybody.
+                if acme_change::begin(home, scope, &gone, &[], &mut azul_crypto::rng::OsRng)?.is_empty() {
+                    if noted.is_some_and(|noted| !noted.keys.is_empty()) {
+                        say(out, &format!("Another computer of yours made the ACME account of {name}, and the servers that were in it still know its key. On that computer: azproxy network delete {name}\n"))?;
+                    }
+                    acme_change::settled(home, scope, &gone)?;
+                }
             }
         }
     }
@@ -401,9 +409,7 @@ impl Servers<'_> {
         if !stays {
             self.agree(server, network, ask, out)?;
         }
-        let scope = |network: &str| serverlist::origin_of(self.home, network).ok().map(|origin| azlin_sdt::text::hex(&origin));
-        acme_change::stays(self.home, server, scope(network).as_deref())?;
-        account::before_removal(self.home, server, &olds, err)?;
+        acme_change::stays(self.home, server)?;
         let left = self.leave(server, &olds, &place.says, &again, out, err)?;
         let joined = self.change(&Step { network, server, way: Way::In, again: &again, says: &place.says }, out, err)?;
         // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
@@ -460,7 +466,11 @@ impl Servers<'_> {
         let networks = match self.meant(server, &place)? {
             Meant::Networks(networks) => networks,
             Meant::MovedTo(now) => match self.moved_meanwhile(server, &now, &place.here, out, err)? {
-                Moved::Yes(refusal) => return Err(refusal),
+                Moved::Yes(refusal) => {
+                    // drop: the lists that were read may say that somebody is out; what is open after this is said, and `azproxy status` names it
+                    let _ = account::go_on(self.env, self.ssh, self.home, out, err);
+                    return Err(refusal);
+                }
                 Moved::StillNamedIn(networks) => {
                     // drop: a reader that went away ends no command that is under way
                     let _ = writeln!(err, "azproxy: {server} says that it is in the network {now}, and the newest list of {} still names it. It is taken out of {}. To take it out of {now} as well: the same command again", networks.join(", "), networks.join(", "));
@@ -472,7 +482,6 @@ impl Servers<'_> {
             // One that does not answer may be in a network that another computer put it in.
             return Err(place.silent.unwrap_or_else(|| Failure::new(exit::REFUSED, "not-a-member", format!("{server} is in no network"))));
         }
-        account::before_removal(self.home, server, &networks, err)?;
         let left = self.leave(server, &networks, &place.says, &format!("azproxy network remove {server}"), out, err);
         // Also when not everybody could be told: it is out here, and it knows the accounts.
         let after = account::after_removal(self.env, self.ssh, self.home, out, err);

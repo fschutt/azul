@@ -341,8 +341,10 @@ mod ssh_flow {
         }
         home.save_network(&network).unwrap();
         let owner = crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1;
-        crate::fixtures::keep_list(&home, &crate::fixtures::no_servers("main"), &owner);
+        let list = crate::fixtures::no_servers("main");
+        crate::fixtures::keep_list(&home, &list, &owner);
         let ssh = Scripted::new(1).answering(answers);
+        *ssh.list.lock().unwrap() = Some(crate::fixtures::signed_list(&list, &owner));
         pin(&home.known_hosts(), &ssh.key).unwrap();
         (dir, home, ssh)
     }
@@ -452,6 +454,29 @@ mod ssh_flow {
         assert!(text.contains("<<'AZPROXY_END_CDCDCDCDCDCDCDCD'"), "{text}");
         plan.host = "../x".to_string();
         assert_eq!(script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&[1; 64])).unwrap_err().exit, exit::USAGE);
+    }
+
+    /// `web1` still holds the list of before a server was taken out. RED when `cert HOST --acme` puts the key of the account on it before it has the newest one.
+    #[test]
+    fn a_server_with_an_old_list_gets_no_account_key() {
+        let (dir, home, ssh) = setup(Vec::new());
+        let owner = crate::records::generate_control_key(&mut rng()).unwrap().1;
+        let before = crate::fixtures::no_servers("main");
+        let now = crate::serverlist::ServerList { serial: before.serial + 1, ..before.clone() };
+        crate::fixtures::keep_list(&home, &now, &owner);
+        *ssh.list.lock().unwrap() = Some(crate::fixtures::signed_list(&before, &owner));
+        let plan = Plan { network: Some("main".to_string()), ..plan_of(&dir, false) };
+        for step in [Step::Check, Step::Arm] {
+            // It says that it took the list, and holds the old one all the same.
+            ssh.answers.lock().unwrap().push(output(0, "AZ-RC=0\nAZ-LINE=taken\nAZ-STATE=changed\n", ""));
+            assert_eq!(run_on(&ssh, &home, "web1", &plan, step, &mut rng(), &mut Vec::new()).unwrap_err().code, "list-not-there");
+        }
+        let scripts = ssh.scripts();
+        assert!(scripts.len() == 2 && scripts.iter().all(|script| script.contains(crate::serverlist::LIST_START) && !script.contains("PRIVATE KEY")), "{scripts:?}");
+        *ssh.list.lock().unwrap() = Some(crate::fixtures::signed_list(&now, &owner));
+        ssh.answers.lock().unwrap().push(output(0, &armed(&plan.thumbprint), ""));
+        run_on(&ssh, &home, "web1", &plan, Step::Arm, &mut rng(), &mut Vec::new()).unwrap();
+        assert!(ssh.scripts().last().unwrap().contains("PRIVATE KEY"));
     }
 
     #[test]

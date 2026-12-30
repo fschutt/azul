@@ -345,7 +345,7 @@ so and the same command finishes it.
   that was approved. A server keeps the texts (`network-sites/HOST.txt` in the folder of the network, `store/rooms.rs`), makes each site it does not have and takes the highest
   version the others show. `site remove --network` signs that the site is gone, and a server that was off removes it then. A site given to
   one server with `--proxy` stays there. The certificate comes from the others too (`certshare.rs`),
-  sealed to the key of the server that asks: for a server that has none, or whose own ends within 30 days. So a renewal on one server
+  sealed to the key of the server that asks, and without the key of the ACME account, which comes from your computer alone: for a server that has none, or whose own ends within 30 days. So a renewal on one server
   is one on all, and one that was exchanged early stays exchanged.
 * `--dns NAME` gives the network a name in DNS (kept once on your computer, in the notes about this network: `rooms/ID/dns`): an address record for each address of each server,
   so a browser that finds one address dead tries the next. After every `install --network` and `remove` a line names the
@@ -506,9 +506,10 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
 * **Status.** `azproxy status` shows the days left, the next try and the words of the authority on the line `cert note`, and
   `status --network NAME` and `site list` have a few words in each row: `renews by itself`, `WARNING: renewal failed 2 times`, `URGENT: ...` (a sixth of
   the lifetime or less is left, or there is no certificate).
-* **A server that leaves.** A server that is taken out of a network, or taken out of the list with `remove --forget`, still holds the account key;
-  `azproxy remove` and `azproxy network remove` print the line that makes a new account (`azproxy cert HOST --acme --network NAME
-  --new-account`), and the servers that stay get the new key. `remove` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
+* **A server that leaves.** A server that is taken out of a network still knows the account key. So the network gets a new account at that moment: the servers that
+  stay get the new key, and the old account ends at the authority (`acme_change.rs`). The key goes from this computer to each server, never from one server to
+  another, and only to a server that holds the newest server list. It does not matter which of your computers took the server out: the one that has the key
+  compares the lists. `remove` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
   run `azproxy acme off HOST --proxy NAME` before it leaves, or make a new token at the DNS host and delete the old one.
 * **When it orders.** When there is no certificate, with `--renew`, and when the one in place is not what is asked for: another name, proof,
   authority or token than before, a file that no authority gave (one made by hand that is its own issuer), or a last try that failed. New

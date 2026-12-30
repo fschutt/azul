@@ -284,7 +284,7 @@ pub fn new_key_for(site: &str, word: &str, by: &str, rng: &mut dyn Rng) -> Resul
 }
 
 #[cfg(feature = "install")]
-pub use remote::{change, ended, give, gone, read, remember_ended, Ended, Given, Holding, Read, Report};
+pub use remote::{change, ended, give, gone, lists_on, read, remember_ended, Ended, Given, Holding, Read, Report};
 
 #[cfg(feature = "install")]
 mod remote {
@@ -443,14 +443,24 @@ mod remote {
         std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     }
 
-    /// The site was taken away from the servers with the fingerprints `from`. Is it nowhere else, this computer forgets the list and remembers
-    /// its keys as over. Else the servers that still have it get a list without the ones that do not; the lines say which did not take it, and the
+    /// The lists of the deploy keys of `site` that `servers` hold. The note of this computer is about one network, and the site may be in several with keys of its own.
+    /// A server that does not answer is left out: it does not hear that the site goes either.
+    #[must_use]
+    pub fn lists_on(ssh: &dyn SshTransport, home: &Home, servers: &[&str], site: &str, now: u64) -> Vec<Keys> {
+        servers.iter().filter_map(|name| on_server(ssh, home, name, site, now).ok()?.keys).collect()
+    }
+
+    /// The site was taken away from the servers with the fingerprints `from`, which held `lists` ([`lists_on`]). Every key of a list that names no other server is over.
+    /// Is the site nowhere else, this computer forgets the list and remembers its keys as over. Else the servers that still have it get a list without the ones that do not; the lines say which did not take it, and the
     /// end says whether all did.
     ///
     /// # Errors
     ///
     /// An IO failure (74), a note that cannot be read (78): then it stays. The failures of [`change`].
-    pub fn gone(ssh: &dyn SshTransport, home: &Home, from: &[String], site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<End, Failure> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn gone(ssh: &dyn SshTransport, home: &Home, from: &[String], lists: &[Keys], site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<End, Failure> {
+        let over = lists.iter().filter(|keys| keys.servers.iter().all(|server| from.contains(&server.id)));
+        remember_ended(home, &over.flat_map(|keys| all_of(site, keys)).collect::<Vec<_>>())?;
         let Some(keys) = remembered(home, site, now)? else { return Ok(End::Done) };
         if keys.servers.iter().all(|server| from.contains(&server.id)) {
             return forget(home, site, now).map(|()| End::Done);
@@ -471,11 +481,16 @@ mod remote {
         Ok(report.answers.end())
     }
 
+    /// The keys of a list, and the ones that it names as stopped.
+    fn all_of(site: &str, keys: &Keys) -> Vec<Ended> {
+        let stopped = keys.stopped.iter().map(|id| Ended { id: *id, site: site.to_string(), name: String::new() });
+        keys.keys.iter().map(|key| end_of(site, key)).chain(stopped).collect()
+    }
+
     fn forget(home: &Home, site: &str, now: u64) -> Result<(), Failure> {
         let _alone = alone(home, site)?;
         let Some(keys) = remembered(home, site, now)? else { return Ok(()) };
-        let stopped = keys.stopped.iter().map(|id| Ended { id: *id, site: site.to_string(), name: String::new() });
-        remember_ended(home, &keys.keys.iter().map(|key| end_of(site, key)).chain(stopped).collect::<Vec<_>>())?;
+        remember_ended(home, &all_of(site, &keys))?;
         let path = note_file(home, site);
         std::fs::remove_file(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))
     }

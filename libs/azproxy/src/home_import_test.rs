@@ -199,6 +199,27 @@ fn the_list_of_a_network_comes_over_with_the_key_of_its_owner_and_never_beside_a
     assert_eq!((saved(&mine, "mesh").unwrap(), saved(&mine, "blog").unwrap()), (Saved::Nothing, Saved::List(blog)));
 }
 
+/// The old computer took `vps2` out of the network, and this one has the key of its ACME account. RED when the list comes over and nobody ends the account that
+/// `vps2` knows.
+#[test]
+fn a_list_that_comes_over_says_who_was_taken_out_there() {
+    let dir = TempDir::new("azproxy-import");
+    let old = old_home(&dir);
+    let owner = old.control_keys(false).unwrap().keys;
+    let member = |name: &str, byte: u8| crate::serverlist::Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec!["203.0.113.7".parse().unwrap()], place: None, port: None };
+    let list = crate::serverlist::ServerList { members: vec![member("vps1", 4), member("vps2", 5)], ..crate::fixtures::no_servers("mesh") };
+    crate::fixtures::keep_list(&old, &list, &owner);
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    let new = Home::new(dir.path().join("new"));
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(crate::acme_change::leaving(&new).unwrap().len(), 0);
+    let _account = crate::acme::account_key(&new, &list.id(), crate::acme::LETS_ENCRYPT, &mut azul_crypto::rng::OsRng, false).unwrap();
+    crate::fixtures::keep_list(&old, &crate::serverlist::ServerList { serial: 2, members: vec![member("vps1", 4)], ..list.clone() }, &owner);
+    import(old.dir(), &new, &keychain).unwrap();
+    let noted = crate::acme_change::leaving_of(&new, &list.id()).unwrap().unwrap();
+    assert_eq!((noted.network.as_deref(), noted.servers), (Some("mesh"), vec![crate::acme_change::Gone { name: "vps2".to_string(), link: Some(crate::fixtures::link(5)) }]));
+}
+
 /// Finding 1 of the second review: the servers were added first and found by themselves, so each had a name of its own; the folder came
 /// second, and its networks know the proxies by other names.
 #[test]

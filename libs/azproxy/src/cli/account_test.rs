@@ -18,7 +18,7 @@ fn typed(env: &Env, line: &str) -> (Result<i32, Failure>, String) {
     (done, String::from_utf8(out).unwrap())
 }
 
-/// RED when the new key does not take the place of the old one, or when a server gets the key of an account that it does not have.
+/// RED when the new key does not take the place of the old one, or when a server that came in later gets none.
 #[test]
 fn a_server_puts_the_new_key_in_the_place_of_the_old_one() {
     let bed = bed();
@@ -32,10 +32,10 @@ fn a_server_puts_the_new_key_in_the_place_of_the_old_one() {
     let had = |out: &str| Had::of_word(serde_json::from_str::<serde_json::Value>(out).unwrap()["had"].as_str().unwrap()).unwrap();
     let (done, out) = typed(&env, &take);
     assert_eq!((done.unwrap(), had(&out)), (exit::OK, Had::None));
-    assert!(!now.acme_account_file(&account).exists());
+    assert_eq!(acme_site::thumbprint_of(&now, &account), Some(acme::thumbprint(&new)));
     acme_site::keep_account(&now, &account, &acme::key_pem(&old), &acme::thumbprint(&old)).unwrap();
     let (_, out) = typed(&env, &format!("accounts --root {root} --json"));
-    assert!(out.contains(account.as_str()), "{out}");
+    assert!(out.contains(account.as_str()) && out.contains(&acme::thumbprint(&old)), "{out}");
     let (_, out) = typed(&env, &take);
     assert_eq!(had(&out), Had::Key(acme::thumbprint(&old)));
     assert_eq!(std::fs::read_to_string(now.acme_thumbprint_file(&account)).unwrap().trim(), acme::thumbprint(&new));
@@ -56,7 +56,8 @@ fn a_server_has_the_accounts_of_the_network_of_now_only() {
     assert_eq!(acme_site::accounts(&first).unwrap(), [account.clone()]);
     let b = bed.goes_to(B);
     assert_eq!(acme_site::accounts(&b).unwrap(), []);
-    assert_eq!(acme_site::change_account(&b, &account, &acme::key_pem(&new)).unwrap(), Had::None);
+    assert_eq!(acme_site::change_account(&b, &account, &acme::key_pem(&new)).unwrap_err().code, "acme-network");
+    assert_eq!(acme_site::accounts(&b).unwrap(), []);
     assert_eq!(std::fs::read_to_string(first.acme_thumbprint_file(&account)).unwrap().trim(), acme::thumbprint(&old));
 }
 

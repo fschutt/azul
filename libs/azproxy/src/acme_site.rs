@@ -680,24 +680,43 @@ pub fn account_key_of_site(site: &Store) -> Result<azul_crypto::compat::Es256Key
 pub fn keep_account(proxy: &Store, account: &AccountName, key_pem: &str, thumbprint: &str) -> Result<(), Failure> {
     perm::make_private_dir(&proxy.acme_dir())?;
     perm::write_file(&proxy.acme_account_file(account), key_pem.as_bytes(), 0o600, true)?;
-    perm::write_file(&proxy.acme_thumbprint_file(account), format!("{thumbprint}\n").as_bytes(), 0o600, true)
+    keep_thumbprint(proxy, account, thumbprint)
 }
 
-/// Puts another key in the place of the one of `account`, for every site that is kept with it, and says which one was there. A server that has no such account
-/// gets no key. The folders of the networks that it was in before keep the old one: it is good for nothing, and their copies order no certificate.
+/// Keeps the thumbprint alone: with it this server answers the authority for the others, and without the key it orders nothing.
 ///
 /// # Errors
 ///
-/// A failure (65) for text that is no key, an IO failure (74).
+/// An IO failure (74).
+pub fn keep_thumbprint(proxy: &Store, account: &AccountName, thumbprint: &str) -> Result<(), Failure> {
+    perm::make_private_dir(&proxy.acme_dir())?;
+    perm::write_file(&proxy.acme_thumbprint_file(account), format!("{thumbprint}\n").as_bytes(), 0o600, true)
+}
+
+/// Puts the key of `account` on this server, for every site that is kept with it, and says which one was there. The folders of the networks that it was in before
+/// keep the old one: it is good for nothing, and their copies order no certificate.
+///
+/// # Errors
+///
+/// A failure (65) for text that is no key, (2, `acme-network`) for the account of a network that this server is not in, (78) for a server list that cannot be read,
+/// an IO failure (74).
 pub fn change_account(proxy: &Store, account: &AccountName, key_pem: &str) -> Result<Had, Failure> {
     let thumbprint = acme::thumbprint(&acme::key_from_pem(key_pem, "the new key")?);
-    let file = proxy.acme_account_file(account);
-    if !file.exists() {
-        return Ok(Had::None);
+    if let Some(network) = account.network() {
+        if crate::serverlist::mine(proxy)?.is_none_or(|list| list.id() != network) {
+            return Err(Failure::new(exit::REFUSED, "acme-network", "this server is not in the network of this account"));
+        }
     }
-    let had = acme::read_key(&file, "the account key").map_or(Had::Unread, |old| Had::Key(acme::thumbprint(&old)));
+    let file = proxy.acme_account_file(account);
+    let had = if file.exists() { acme::read_key(&file, "the account key").map_or(Had::Unread, |old| Had::Key(acme::thumbprint(&old))) } else { Had::None };
     keep_account(proxy, account, key_pem, &thumbprint)?;
     Ok(had)
+}
+
+/// The thumbprint of the key that this server has of `account`. `None` for a file that cannot be read.
+#[must_use]
+pub fn thumbprint_of(proxy: &Store, account: &AccountName) -> Option<String> {
+    acme::read_key(&proxy.acme_account_file(account), "the account key").ok().map(|key| acme::thumbprint(&key))
 }
 
 /// The accounts that this server has a key of, in the network that it is in now.

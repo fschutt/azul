@@ -79,6 +79,8 @@ pub struct Plan {
     pub orderer: Option<String>,
     /// What writes the record of the proof over DNS. `None` with [`Way::Dns`] in the settings is a server that keeps what it has.
     pub dns: Option<acme_dns::Config>,
+    /// The network whose account it is; `None` for the account of one proxy. A server gets the key of a network when it holds the newest list of it.
+    pub network: Option<String>,
 }
 
 impl Plan {
@@ -91,7 +93,7 @@ impl Plan {
             return Err(Failure::usage(format!("{host:?} is not a host name for a certificate: lower case letters, digits, - and . with at least one dot")));
         }
         let name = acme::AccountName::of(scope, &settings.directory)?;
-        Ok(Plan { host: host.to_string(), settings, account: name, key_pem: acme::key_pem(account), thumbprint: acme::thumbprint(account), renew, wait_seconds, orderer: None, dns: None })
+        Ok(Plan { host: host.to_string(), settings, account: name, key_pem: acme::key_pem(account), thumbprint: acme::thumbprint(account), renew, wait_seconds, orderer: None, dns: None, network: None })
     }
 
     /// The plan for a server that takes the certificate of the server `orderer` and does not ask the authority for it: the same key and
@@ -999,6 +1001,14 @@ echo 'AZ-STATE=changed'
     #[allow(clippy::too_many_arguments)]
     pub fn run_on(ssh: &dyn SshTransport, home: &Home, name: &str, plan: &Plan, step: Step, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Reply, Failure> {
         let (remote, instance) = reach(ssh, home, name)?;
+        // These two carry the key of the account.
+        let has_key = match step {
+            Step::Check | Step::Arm => true,
+            Step::Look | Step::Go | Step::Take => false,
+        };
+        if let Some(network) = plan.network.as_ref().filter(|_| has_key) {
+            crate::serverlist::bring_newest(ssh, home, network, name)?;
+        }
         let text = script(plan, &instance, step, rng)?;
         let words = match step {
             Step::Check if plan.settings.way == Way::Dns => "is HTTPS on?",
@@ -1050,7 +1060,11 @@ echo 'AZ-STATE=changed'
         if let Some(failure) = unconfirmed(ask, &before, count, &scope.flag()) {
             return Err(failure);
         }
-        let plan = prepare(home, &holder, ask, &before, agreed, rng, out, err)?;
+        let network = match scope {
+            Scope::Network(network) => Some(network.to_string()),
+            Scope::Proxy(_) => None,
+        };
+        let plan = Plan { network, ..prepare(home, &holder, ask, &before, agreed, rng, out, err)? };
         let ordering: Option<String> = if count > 1 { orderer::orderer(&names, &plan.host).map(str::to_string) } else { None };
         let steps = if ordering.is_some() { 4 } else { 3 };
         let way = plan.settings.way;

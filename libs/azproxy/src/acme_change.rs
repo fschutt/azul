@@ -11,13 +11,20 @@
 //! - `ended/ACCOUNT.THUMBPRINT.key`: an old key whose account is not ended yet. Then it becomes the empty file `ended/ACCOUNT.THUMBPRINT.done`. As long as it is
 //!   there, `ended/ACCOUNT.THUMBPRINT.who` names the servers that went out and know it.
 //! - `waits/ACCOUNT`: the servers that do not have the new key, one in each line.
-//! - `leaves/SCOPE`: the servers that are being taken out, written before the first step of the removal. A removal that is cut off is made up for by this file.
+//! - `leaves/SCOPE`: the servers that went out and whose account is not changed yet. It is written before the list without them is kept, whoever took them out: a
+//!   list that comes from another computer of the owner passes the same place ([`crate::serverlist`]). A change that is cut off is made up for by this file.
 //! - `ACCOUNT.directory`: the address of the authority.
 //!
 //! A note that cannot be read stops the change of its own account and no other one. `azproxy acme new-account` writes it anew.
 //!
 //! Each later command about the network tries the rest again ([`finish`]), and `azproxy status` names it. The old account is ended first and waits for nobody: a
 //! server that still has the old key renews nothing until it gets the new one, and its certificates are good for weeks.
+//!
+//! The key goes from this computer to each server, and never from one server to another. A server gets it only when it holds the signed list without the ones that
+//! went out: one with an older list still takes them for members ([`crate::serverlist::bring_newest`]).
+//!
+//! The key may be on another computer of the owner. Then this one can neither end the account nor replace it. It notes the thumbprint of the old key in
+//! `leaves/SCOPE`, and `azproxy status` says what to type on the other computer until no server has that key any more.
 
 use std::{collections::BTreeSet, fs, io::Write, path::PathBuf};
 
@@ -29,6 +36,7 @@ use crate::{
     acme::{self, AccountName, Client, Ended, Settings},
     acme_owner::Connect,
     home::Home,
+    serverlist::LinkId,
 };
 
 /// The most bytes of a file with an address or with names of servers.
@@ -95,29 +103,90 @@ fn torn(file: &std::path::Path) -> Failure {
     Failure::config("acme-note", format!("{} belongs to a change of an ACME account and cannot be read", file.display()))
 }
 
-/// A removal whose accounts are not changed yet ([`will_leave`]).
+/// A server that went out of a network, or that is taken out of the list of this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gone {
+    pub name: String,
+    /// The key of its links, which says which machine is meant: another one may have the name later. `None` for the account of one proxy alone.
+    pub link: Option<LinkId>,
+}
+
+/// The servers that know the accounts of a scope and are to know them no more, while the accounts are not changed yet ([`went_out`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaving {
     /// [`acme::Holder::scope`].
     pub scope: String,
     /// The name of the network, `None` for the account of one proxy alone.
     pub network: Option<String>,
-    pub servers: Vec<String>,
+    pub servers: Vec<Gone>,
+    /// The thumbprints of the old keys, when another computer of the owner made the account. Empty until a server said them.
+    pub keys: Vec<String>,
 }
 
-/// Notes that `server` is being taken out, before anything of it is done: it knows the accounts of `scope`. The note goes with [`begin`], or when the server
-/// stays ([`stays`]).
+/// Notes that `servers` go out, before the list without them is kept: they know the accounts of `scope`. The note goes with [`begin`], or when the server stays
+/// ([`stays`]).
 ///
 /// # Errors
 ///
 /// An IO failure (74).
-pub fn will_leave(home: &Home, scope: &str, network: Option<&str>, server: &str) -> Result<(), Failure> {
-    // A note that cannot be read is written anew, so that it keeps no server in. Nothing is lost by it: the new key goes to the servers that are in the network then.
-    let mut servers = leaving_of(home, scope).ok().flatten().map(|leaving| leaving.servers).unwrap_or_default();
-    if !servers.iter().any(|name| name == server) {
-        servers.push(server.to_string());
+pub fn went_out(home: &Home, scope: &str, network: Option<&str>, servers: &[Gone]) -> Result<(), Failure> {
+    if servers.is_empty() {
+        return Ok(());
     }
-    write_leaving(home, &Leaving { scope: scope.to_string(), network: network.map(str::to_string), servers })
+    let _lock = home.lock()?;
+    // A note that cannot be read is written anew, so that it keeps no server in. Nothing is lost by it: the new key goes to the servers that are in the network then.
+    let before = leaving_of(home, scope).ok().flatten();
+    let (mut all, keys) = before.map(|leaving| (leaving.servers, leaving.keys)).unwrap_or_default();
+    all.extend(servers.iter().filter(|server| !all.contains(server)).cloned().collect::<Vec<_>>());
+    write_leaving(home, &Leaving { scope: scope.to_string(), network: network.map(str::to_string), servers: all, keys })
+}
+
+/// Notes that the servers `names` came into the network with the id `scope`: they wait for the key of each account of it that this computer has.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn came_in(home: &Home, scope: &str, names: &[String]) -> Result<(), Failure> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    for account in accounts_of(home, scope)? {
+        let _lock = home.lock()?;
+        // drop: a note that cannot be read is said by [`finish`], and `azproxy acme new-account` gives the key to every server
+        let Ok(mut waiting) = waits(home, &account) else { continue };
+        waiting.extend(names.iter().filter(|name| !waiting.contains(name)).cloned().collect::<Vec<_>>());
+        write_waits(home, &account, &waiting)?;
+    }
+    Ok(())
+}
+
+/// Notes the thumbprints of the old keys that the servers of the network named, for an account that another computer of the owner made.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn note_keys(home: &Home, leaving: &Leaving, keys: Vec<String>) -> Result<(), Failure> {
+    let _lock = home.lock()?;
+    // drop: a note that was damaged meanwhile is written anew
+    let now = leaving_of(home, &leaving.scope).ok().flatten().unwrap_or_else(|| leaving.clone());
+    write_leaving(home, &Leaving { keys, ..now })
+}
+
+/// The accounts of `scope` are changed for the servers `gone`, or there is none. A server that is noted besides them stays noted.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn settled(home: &Home, scope: &str, gone: &[Gone]) -> Result<(), Failure> {
+    let _lock = home.lock()?;
+    match leaving_of(home, scope) {
+        Ok(None) => Ok(()),
+        Ok(Some(leaving)) => {
+            let servers = leaving.servers.iter().filter(|server| !gone.contains(server)).cloned().collect();
+            write_leaving(home, &Leaving { servers, keys: Vec::new(), ..leaving })
+        }
+        Err(_) => remove(&leaves_file(home, scope)),
+    }
 }
 
 fn write_leaving(home: &Home, leaving: &Leaving) -> Result<(), Failure> {
@@ -129,7 +198,34 @@ fn write_leaving(home: &Home, leaving: &Leaving) -> Result<(), Failure> {
         perm::make_private_dir(&folder)?;
     }
     let whose = leaving.network.as_ref().map_or_else(|| "alone".to_string(), |network| format!("network {network}"));
-    perm::write_file(&file, format!("{whose}\n{}\n", leaving.servers.join("\n")).as_bytes(), 0o600, true)
+    let servers = leaving.servers.iter().map(|server| match &server.link {
+        Some(link) => format!("out {} {link}\n", server.name),
+        None => format!("out {}\n", server.name),
+    });
+    let keys = leaving.keys.iter().map(|key| format!("key {key}\n"));
+    perm::write_file(&file, format!("{whose}\n{}", servers.chain(keys).collect::<String>()).as_bytes(), 0o600, true)
+}
+
+/// A line of the note of [`Leaving`].
+enum Noted {
+    Out(Gone),
+    Key(String),
+}
+
+impl Noted {
+    fn read(line: &str) -> Option<Noted> {
+        match line.split_once(' ')? {
+            ("out", rest) => {
+                let (name, link) = match rest.split_once(' ') {
+                    Some((name, link)) => (name, Some(LinkId::parse(link)?)),
+                    None => (rest, None),
+                };
+                crate::home::valid_name(name).then(|| Noted::Out(Gone { name: name.to_string(), link }))
+            }
+            ("key", key) => is_thumbprint(key).then(|| Noted::Key(key.to_string())),
+            _ => None,
+        }
+    }
 }
 
 /// The removal whose accounts of `scope` are not changed yet.
@@ -145,12 +241,20 @@ pub fn leaving_of(home: &Home, scope: &str) -> Result<Option<Leaving>, Failure> 
     let bytes = perm::read_capped(&file, TEXT_MAX).map_err(|_| torn(&file))?;
     let text = String::from_utf8_lossy(&bytes);
     let read = || {
-        let (first, names) = text.split_once('\n')?;
+        let mut lines = text.strip_suffix('\n')?.lines();
+        let first = lines.next()?;
         let network = match first.strip_prefix("network ") {
             Some(name) => Some(name.to_string()).filter(|name| crate::home::valid_name(name)).map(Some)?,
             None => (first == "alone").then_some(None)?,
         };
-        Some(Leaving { scope: scope.to_string(), network, servers: names_in(names)? })
+        let (mut servers, mut keys) = (Vec::new(), Vec::new());
+        for line in lines {
+            match Noted::read(line)? {
+                Noted::Out(server) => servers.push(server),
+                Noted::Key(key) => keys.push(key),
+            }
+        }
+        (!servers.is_empty()).then(|| Leaving { scope: scope.to_string(), network, servers, keys })
     };
     read().map(Some).ok_or_else(|| torn(&file))
 }
@@ -166,22 +270,19 @@ pub fn leaving(home: &Home) -> Result<Vec<(String, Result<Leaving, Failure>)>, F
     Ok(scopes.filter_map(|scope| leaving_of(home, &scope).transpose().map(|leaving| (scope, leaving))).collect())
 }
 
-/// The owner put `server` into the network with the id `network`: a removal from it, or from this computer, that was begun does not count any more. One from another
-/// network does.
+/// The owner put `server` in again: a removal from the list of this computer that was begun does not count any more. The one from a network goes by the list of the
+/// network.
 ///
 /// # Errors
 ///
 /// An IO failure (74).
-pub fn stays(home: &Home, server: &str, network: Option<&str>) -> Result<(), Failure> {
-    let own = acme::Holder::proxy(server).scope;
-    for scope in network.into_iter().chain([own.as_str()]) {
+pub fn stays(home: &Home, server: &str) -> Result<(), Failure> {
+    let scope = acme::Holder::proxy(server).scope;
+    match leaving_of(home, &scope) {
+        Ok(Some(leaving)) => settled(home, &scope, &leaving.servers),
         // drop: a note that cannot be read is named by the commands that need it
-        if let Ok(Some(mut leaving)) = leaving_of(home, scope) {
-            leaving.servers.retain(|name| name != server);
-            write_leaving(home, &leaving)?;
-        }
+        Ok(None) | Err(_) => Ok(()),
     }
-    Ok(())
 }
 
 /// This computer lets go of the network with the id `scope`, whose servers go on: what is open about its accounts is forgotten, and nothing is asked of the authority.
@@ -218,7 +319,7 @@ pub struct Rest {
     old: Vec<OldKey>,
     /// The servers that do not have the new key.
     pub waits: Vec<String>,
-    /// The note of these servers cannot be read, and why. The change does not go on then.
+    /// The note of these servers cannot be read, and why. Then nobody gets the new key. The old account is ended all the same.
     pub torn: Option<String>,
 }
 
@@ -242,7 +343,7 @@ impl Rest {
             parts.push(format!("{} {} the key of the new account, and {} no certificate until then", self.waits.join(", "), if self.waits.len() == 1 { "does not have" } else { "do not have" }, if self.waits.len() == 1 { "renews" } else { "renew" }));
         }
         if let Some(why) = &self.torn {
-            parts.push(format!("its change does not go on: {why}. Next: azproxy acme new-account"));
+            parts.push(format!("which servers wait for the key of the new account is not known: {why}. Next: azproxy acme new-account"));
         }
         format!("ACME account of {whose}: {}", parts.join("; "))
     }
@@ -324,17 +425,20 @@ pub enum OldAccount {
     Lost(String),
 }
 
-/// Makes a new key for every account of `scope`; `staying` are the servers that get it. Without one the key goes, and the next certificate makes a new one. The
-/// accounts; none when this computer has no key of the scope. A note of `scope` that cannot be read is written anew.
+/// Makes a new key for every account of `scope`, because the servers `gone` know the one of now; `staying` are the servers that get it. Without one the key goes, and
+/// the next certificate makes a new one. The accounts. None when this computer has no key of the scope: then the note about `gone` stays.
 ///
 /// # Errors
 ///
 /// An IO failure (74).
-pub fn begin(home: &Home, scope: &str, staying: &[String], rng: &mut dyn Rng) -> Result<Vec<Changed>, Failure> {
+pub fn begin(home: &Home, scope: &str, gone: &[Gone], staying: &[String], rng: &mut dyn Rng) -> Result<Vec<Changed>, Failure> {
     let found = accounts_of(home, scope)?;
-    let gone = leaving_of(home, scope).ok().flatten().map(|leaving| leaving.servers).unwrap_or_default();
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: Vec<&str> = gone.iter().map(|server| server.name.as_str()).collect();
     let mut changed = Vec::new();
-    if !found.is_empty() {
+    {
         let _lock = home.lock()?;
         for account in found {
             let key = readable(read_key(home, &account))?;
@@ -343,9 +447,9 @@ pub fn begin(home: &Home, scope: &str, staying: &[String], rng: &mut dyn Rng) ->
             let old = match key {
                 Ok(key) => {
                     keep_old(home, &account, &key)?;
-                    if !gone.is_empty() {
+                    if !names.is_empty() {
                         let who = who_file(home, &format!("{}.{}", account.as_str(), acme::thumbprint(&key)));
-                        perm::write_file(&who, format!("{}\n", gone.join("\n")).as_bytes(), 0o600, true)?;
+                        perm::write_file(&who, format!("{}\n", names.join("\n")).as_bytes(), 0o600, true)?;
                     }
                     OldAccount::IsEnded
                 }
@@ -355,7 +459,7 @@ pub fn begin(home: &Home, scope: &str, staying: &[String], rng: &mut dyn Rng) ->
             changed.push(Changed { account, old });
         }
     }
-    remove(&leaves_file(home, scope))?;
+    settled(home, scope, gone)?;
     Ok(changed)
 }
 
@@ -372,10 +476,10 @@ fn read_key(home: &Home, account: &AccountName) -> Result<Es256Key, Failure> {
     acme::read_key(&key_file(home, account), &format!("the key of the {}", account.as_str()))
 }
 
-/// Puts a new key in the place of an old one, or takes the old one away when nobody waits for a key.
+/// Puts a new key in the place of an old one, or takes the old one away when nobody waits for a key. A note that cannot be read may name somebody.
 fn renew(home: &Home, account: &AccountName, rng: &mut dyn Rng) -> Result<(), Failure> {
     let file = key_file(home, account);
-    if waits(home, account)?.is_empty() {
+    if waits(home, account).is_ok_and(|waits| waits.is_empty()) {
         return remove(&file);
     }
     perm::write_file(&file, acme::key_pem(&acme::new_key(rng)?).as_bytes(), 0o600, true)
@@ -384,7 +488,7 @@ fn renew(home: &Home, account: &AccountName, rng: &mut dyn Rng) -> Result<(), Fa
 /// Which key a server had until now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Had {
-    /// It has no such account, and got no key: it orders no certificate with it.
+    /// It had no such account.
     None,
     /// The one with this thumbprint.
     Key(String),
@@ -407,10 +511,15 @@ impl Had {
         match word {
             "none" => Some(Had::None),
             "unread" => Some(Had::Unread),
-            // SHA-256 in base64url.
-            _ => (word.len() == 43 && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))).then(|| Had::Key(word.to_string())),
+            _ => is_thumbprint(word).then(|| Had::Key(word.to_string())),
         }
     }
+}
+
+/// Whether `word` is written as a thumbprint: SHA-256 in base64url.
+#[must_use]
+pub fn is_thumbprint(word: &str) -> bool {
+    word.len() == 43 && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// Whose an account is, as the computer of the owner knows it now.
@@ -425,7 +534,7 @@ pub struct Whose {
 pub struct Ways<'a> {
     pub connect: Connect<'a>,
     pub sleep: &'a dyn Fn(u64),
-    /// Puts the key (PEM) on a server.
+    /// Puts the key (PEM) on a server that holds the newest list of its network.
     #[allow(clippy::type_complexity)]
     pub give: &'a dyn Fn(&str, &AccountName, &str) -> Result<Had, Failure>,
     pub whose: &'a dyn Fn(&AccountName) -> Whose,
@@ -449,11 +558,6 @@ pub fn finish(home: &Home, ways: &Ways<'_>, rng: &mut dyn Rng, out: &mut dyn Wri
     let mut left = Left::Nothing;
     for rest in open(home)? {
         let whose = (ways.whose)(&rest.account);
-        if rest.torn.is_some() {
-            left = Left::Something;
-            say(err, &format!("azproxy: {}\n", rest.line(&whose.name)))?;
-            continue;
-        }
         let own: Vec<String> = known(home, &rest)?;
         go_on(home, &rest, rng)?;
         for old in &rest.old {
@@ -465,6 +569,12 @@ pub fn finish(home: &Home, ways: &Ways<'_>, rng: &mut dyn Rng, out: &mut dyn Wri
                     say(err, &format!("azproxy: the old ACME account of {} is not ended yet: {}\n", whose.name, failure.message))?;
                 }
             }
+        }
+        // The old account needs nobody of this note to be ended.
+        if let Some(why) = &rest.torn {
+            left = Left::Something;
+            say(err, &format!("azproxy: which servers wait for the new ACME account of {} is not known: {why}. Next: azproxy acme new-account\n", whose.name))?;
+            continue;
         }
         let waits = give(home, &rest, &whose, &own, ways, out, err)?;
         if !waits.is_empty() {
@@ -520,10 +630,7 @@ fn end(home: &Home, account: &AccountName, old: &OldKey, ways: &Ways<'_>) -> Res
     Ok(how)
 }
 
-/// Gives the key of now to the servers that wait for it, and then to all others that may have one. The ones that wait after it.
-///
-/// The others are asked too because they may have got the old key again. Example: `eu2` was off at the change. `eu4` came into the network later, and got the
-/// certificate of a site with the account key from `eu2`.
+/// Gives the key of now to the servers that wait for it. The ones that wait after it.
 fn give(home: &Home, rest: &Rest, whose: &Whose, own: &[String], ways: &Ways<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<String>, Failure> {
     let all = match &whose.servers {
         Ok(all) => all,
@@ -539,15 +646,13 @@ fn give(home: &Home, rest: &Rest, whose: &Whose, own: &[String], ways: &Ways<'_>
     if waiting.is_empty() || !key_file(home, &rest.account).exists() {
         return Ok(Vec::new());
     }
-    let servers = waiting.iter().copied().chain(all.iter().filter(|name| !waiting.contains(name)));
     let key = read_key(home, &rest.account)?;
     let (now, pem): (String, Zeroizing<String>) = (acme::thumbprint(&key), acme::key_pem(&key));
     let (mut waits, mut took) = (Vec::new(), Vec::new());
-    for server in servers {
+    for server in waiting {
         match (ways.give)(server, &rest.account, &pem) {
-            Ok(Had::None) => {}
             Ok(Had::Key(before)) if before == now => {}
-            Ok(Had::Unread) => took.push(server.as_str()),
+            Ok(Had::None | Had::Unread) => took.push(server.as_str()),
             Ok(Had::Key(before)) => {
                 took.push(server.as_str());
                 if !own.contains(&before) {
@@ -561,7 +666,7 @@ fn give(home: &Home, rest: &Rest, whose: &Whose, own: &[String], ways: &Ways<'_>
         }
     }
     if !took.is_empty() {
-        say(out, &format!("The new ACME account of {} is on {}\n", whose.name, took.join(", ")))?;
+        say(out, &format!("The ACME account of {} is on {}\n", whose.name, took.join(", ")))?;
     }
     Ok(waits)
 }

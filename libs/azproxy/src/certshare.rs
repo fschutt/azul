@@ -11,9 +11,10 @@
 //!   one that is its own issuer never takes the place of any.
 //! * The answer comes over a link on which the other server has proved the key that the owner's list names for it. So somebody on the way between two servers
 //!   can neither read it nor give a certificate or an account of his own.
-//! * A site that is kept by ACME brings its settings and the account of the network, so that a new server answers the authority as the others
-//!   do. It takes the certificate of the server that orders ([`crate::orderer`]) and asks the authority by itself only when that one fails. The
-//!   token of a DNS company never travels: a new server then takes the certificate and orders none.
+//! * A site that is kept by ACME brings its settings and the thumbprint of the account of the network, so that a new server answers the authority as the others
+//!   do. It takes the certificate of the server that orders ([`crate::orderer`]) and asks the authority by itself only when that one fails. For that it needs the key
+//!   of the account, and this one comes from the computer of the owner alone ([`crate::acme_change`]): a server with an old list still takes one that was taken out
+//!   for a member, and would hand it the key. The token of a DNS company never travels either: a new server then takes the certificate and orders none.
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
@@ -106,13 +107,11 @@ pub fn export(proxy: &Store, host: &str, list: &ServerList, own: Option<&Member>
     shown(&site, limits)?;
     let bundle = Zeroizing::new(perm::read_capped(&site.bundle_file(), certs::bundle_cap(limits) as u64).ok()?);
     certs::check(&bundle, limits, Policy::Hybrid, now, Some(host)).ok()?;
-    let text = |path: &std::path::Path| Store::read_text(path).ok().map(Zeroizing::new);
     let authority = Settings::load(&site).ok().filter(|settings| settings.way == Way::Http).and_then(|settings| {
         let orderer = acme_site::orderer_of_site(&site).or_else(|| own.map(|member| member.name.clone()))?;
-        // The account of this network and no other one: with the key of another one, its servers would get certificates for websites that are
-        // not theirs.
+        // The account of this network and no other one: the servers of another one prove other websites with it.
         let account = AccountName::of(&list.id(), &settings.directory).ok().filter(|own| acme_site::account_of_site(&site).is_ok_and(|kept| kept == *own))?;
-        Some(json!({"settings": settings.to_text(), "orderer": orderer, "account": text(&proxy.acme_account_file(&account))?.as_str(), "thumbprint": text(&proxy.acme_thumbprint_file(&account))?.as_str()}))
+        Some(json!({"settings": settings.to_text(), "orderer": orderer, "thumbprint": Store::read_text(&proxy.acme_thumbprint_file(&account)).ok()?.trim()}))
     });
     Some(Zeroizing::new(json!({"v": 1, "bundle": std::str::from_utf8(&bundle).ok()?, "acme": authority}).to_string().into_bytes()))
 }
@@ -150,8 +149,6 @@ enum Joined {
     Now,
     /// The other server has the site under no authority.
     NothingToJoin,
-    /// This server has another account of this network at the authority: only the certificate is taken.
-    OtherAccount,
 }
 
 /// Takes what a server of the network handed over for `host`.
@@ -190,7 +187,7 @@ pub fn take(proxy: &Store, host: &str, list: &ServerList, bytes: &[u8], limits: 
     match joined {
         // The certificate is here, so the hold on the first order ends.
         Joined::Now => remove_if_there(&site.acme_hold_file())?,
-        Joined::NothingToJoin | Joined::OtherAccount => {}
+        Joined::NothingToJoin => {}
     }
     Ok(Shared::Taken(format!("{host}: certificate {} taken ({} days left)", &hex(&theirs.leaf_sha256)[..16], theirs.days_left(now))))
 }
@@ -216,30 +213,28 @@ fn remove_if_there(path: &std::path::Path) -> Result<(), Failure> {
     }
 }
 
-/// Puts the site under the authority as it is on the server that answered, when this server has no other account. The certificate must name the
-/// names of the settings, so that this server never orders a certificate for a name that the settings do not have.
+/// Puts the site under the authority as it is on the server that answered. The certificate must name the names of the settings, so that this server never orders a
+/// certificate for a name that the settings do not have.
 ///
 /// The settings are written before the certificate, with a hold on the first order, so that a server that ends in between does not have one
 /// without the other for good: it has no certificate then, and asks again.
 fn join_authority(site: &Store, theirs: &Loaded, network_id: &str, acme: &Value, now: u64) -> Result<Joined, Failure> {
     let part = |name: &str| acme.get(name).and_then(Value::as_str);
-    let (Some(settings), Some(orderer), Some(account), Some(thumbprint)) = (part("settings"), part("orderer"), part("account"), part("thumbprint")) else { return Ok(Joined::NothingToJoin) };
+    let (Some(settings), Some(orderer), Some(thumbprint)) = (part("settings"), part("orderer"), part("thumbprint")) else { return Ok(Joined::NothingToJoin) };
     let bad = |what: &str| Failure::new(exit::REFUSED, "certificate-share", format!("the settings of the authority that came with it are not right: {what}"));
     let settings = Settings::parse(settings).map_err(|failure| bad(&failure.message))?;
-    let key = crate::acme::key_from_pem(account, "the account")?;
-    if settings.way != Way::Http || crate::acme::thumbprint(&key) != thumbprint.trim() || !settings.names.iter().all(|name| tls::names_host(&theirs.facts.names, name)) {
+    if settings.way != Way::Http || !crate::acme_change::is_thumbprint(thumbprint) || !settings.names.iter().all(|name| tls::names_host(&theirs.facts.names, name)) {
         return Err(bad("they do not go together"));
     }
     if orderer.is_empty() || orderer.len() > 64 || !orderer.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
         return Err(bad("the name of the server that orders"));
     }
-    // One account for each network, under the name that this server gives it: the one that answered cannot put its key in the place of the one
-    // of another network. With another one here the certificate serves, and is taken again when the others renew it.
+    // One account for each network, under the name that this server gives it. A thumbprint that is here came with the key from the owner, and stays: the server
+    // that answered may have the one of before.
     let name = AccountName::of(network_id, &settings.directory)?;
     match Store::read_text(&site.acme_thumbprint_file(&name)) {
-        Ok(have) if have.trim() != thumbprint.trim() => return Ok(Joined::OtherAccount),
         Ok(_) => {}
-        Err(failure) if failure.code == "file-missing" => acme_site::keep_account(site, &name, account, thumbprint.trim())?,
+        Err(failure) if failure.code == "file-missing" => acme_site::keep_thumbprint(site, &name, thumbprint)?,
         // Which account is here is not known then, and its key is never written over.
         Err(failure) => return Err(failure),
     }

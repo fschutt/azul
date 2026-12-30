@@ -30,6 +30,8 @@ pub struct Scripted {
     pub scripts: Mutex<Vec<String>>,
     pub copies: Mutex<Vec<(String, String)>>,
     pub answers: Mutex<Vec<Outcome<Output>>>,
+    /// The text of the server list `main` that the server says it holds whenever it is asked, besides the answers in turn.
+    pub list: Mutex<Option<String>>,
 }
 
 /// Standard base64 with padding, as `known_hosts` writes a key.
@@ -64,7 +66,7 @@ impl Scripted {
     pub fn on(host: &str, port: u16, seed: u8) -> Scripted {
         let line = ed25519_line(host, port, seed);
         let fingerprint = azworkspace_core::ssh_keys::fingerprint_of_line(&line).unwrap();
-        Scripted { key: HostKey { line, algorithm: "ssh-ed25519".to_string(), fingerprint }, scripts: Mutex::new(Vec::new()), copies: Mutex::new(Vec::new()), answers: Mutex::new(Vec::new()) }
+        Scripted { key: HostKey { line, algorithm: "ssh-ed25519".to_string(), fingerprint }, scripts: Mutex::new(Vec::new()), copies: Mutex::new(Vec::new()), answers: Mutex::new(Vec::new()), list: Mutex::new(None) }
     }
 
     pub fn new(seed: u8) -> Scripted {
@@ -78,6 +80,10 @@ impl SshTransport for Scripted {
     }
 
     fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
+        if let Some(list) = self.list.lock().unwrap().as_ref().filter(|_| script.contains("LIST_READ=yes")) {
+            let lines: String = list.lines().map(|line| format!("LISTED={line}\n")).collect();
+            return output(0, &format!("\nLISTED={}main.txt\n{lines}\nLIST_READ=yes\n", crate::fleet::LIST_MARK), "");
+        }
         self.scripts.lock().unwrap().push(script.to_string());
         let mut answers = self.answers.lock().unwrap();
         if answers.is_empty() {
@@ -281,8 +287,7 @@ pub fn said(list: &ServerList) -> (u64, Vec<String>) {
 /// What the program on a server does for `acme take-account ACCOUNT` and `acme accounts`.
 fn accounts_answer(store: &crate::store::Store, script: &str) -> serde_json::Value {
     let Some((_, rest)) = script.split_once("take-account") else {
-        let names: Vec<String> = crate::acme_site::accounts(store).unwrap().iter().map(|account| account.as_str().to_string()).collect();
-        return serde_json::json!({ "ok": true, "accounts": names });
+        return crate::cli::account::accounts_of(store).unwrap();
     };
     let name: String = rest.trim_start_matches(|char: char| !char.is_ascii_alphanumeric()).chars().take_while(|char| char.is_ascii_alphanumeric() || matches!(char, '-' | '_' | '.')).collect();
     let end = "-----END PRIVATE KEY-----\n";

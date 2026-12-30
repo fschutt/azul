@@ -69,7 +69,12 @@ fn a_new_server_answers_the_authority_as_the_others_do_and_orders_nothing() {
     assert_eq!((host, digest.to_string(), end), (HOST, hex(&shown.sha256.unwrap()), shown.not_after));
     assert!(super::line(&a, HOST, &crate::fixtures::no_servers("other"), &limits).is_none() && wants(&b, HOST, &crate::fixtures::no_servers("main"), digest, end, NOW) && !wants(&b, HOST, &crate::fixtures::no_servers("other"), digest, end, NOW) && !wants(&b, HOST, &crate::fixtures::no_servers("main"), digest, NOW - 1, NOW));
     let given = export(&a, HOST, &crate::fixtures::no_servers("main"), Some(&member("eu1")), &limits, NOW).unwrap();
+    // RED when a server that still has an old list hands the key of the account to one that was taken out.
+    let key = std::fs::read_to_string(a.acme_account_file(&main_account())).unwrap();
+    let value: Value = serde_json::from_slice(&given).unwrap();
+    assert!(!value["acme"].to_string().contains("PRIVATE KEY") && !String::from_utf8_lossy(&given).contains(key.lines().nth(1).unwrap()));
     assert!(matches!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).unwrap(), Shared::Taken(line) if line.contains("taken")));
+    assert!(!b.acme_account_file(&main_account()).exists(), "the key comes from the owner");
     let site = b.site(HOST).unwrap();
     assert_eq!(Settings::load(&site).unwrap(), Settings::load(&a.site(HOST).unwrap()).unwrap());
     assert_eq!(Store::read_text(&b.acme_thumbprint_file(&main_account())).unwrap().trim(), thumbprint);
@@ -117,7 +122,7 @@ fn what_does_not_go_together_is_refused_and_the_self_signed_one_is_never_handed_
     for (what, bytes) in bad {
         assert!(take(&b, HOST, &crate::fixtures::no_servers("main"), &bytes, &limits, NOW).is_err(), "{what}");
         let site = b.site(HOST).unwrap();
-        assert!(!site.bundle_file().exists() && !site.acme_file().exists() && !b.acme_account_file(&main_account()).exists(), "{what}: nothing is left of it");
+        assert!(!site.bundle_file().exists() && !site.acme_file().exists() && !b.acme_thumbprint_file(&main_account()).exists(), "{what}: nothing is left of it");
     }
     let other = pki::make(&["b.test"], pki::LONG, 1);
     let foreign = json!({"v": 1, "bundle": String::from_utf8(certs::join_bundle(&other.chain_pem, &other.key_pem)).unwrap(), "acme": null}).to_string();
@@ -125,8 +130,7 @@ fn what_does_not_go_together_is_refused_and_the_self_signed_one_is_never_handed_
 }
 
 /// The hostile act: a server of the network `main` asks for the certificate of a site that this server keeps with the account of another
-/// network. It gets the certificate, and not the key of that account, which is good for all websites of the other network. The other one may have the same name: it
-/// was deleted and founded again.
+/// network. It gets the certificate, and nothing about that account. The other network may have the same name: it was deleted and founded again.
 #[test]
 fn the_account_of_another_network_is_never_handed_out() {
     let dir = TempDir::new("azproxy-certshare");
@@ -146,9 +150,10 @@ fn the_account_of_another_network_is_never_handed_out() {
     assert!(b.site(HOST).unwrap().bundle_file().exists() && !b.site(HOST).unwrap().acme_file().exists());
 }
 
-/// A server that already works with an account of its own keeps it: it takes the certificate and orders none.
+/// The owner gave `b` the new key of the account, and `a` still has the old one. RED when the old thumbprint takes the place of the new one, or when `b` does not
+/// come under the authority because the two are not the same.
 #[test]
-fn a_server_with_another_account_takes_the_certificate_alone() {
+fn a_server_that_has_the_account_already_keeps_its_own() {
     let dir = TempDir::new("azproxy-certshare");
     let limits = Limits::default();
     let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
@@ -160,8 +165,9 @@ fn a_server_with_another_account_takes_the_certificate_alone() {
     let given = export(&a, HOST, &crate::fixtures::no_servers("main"), Some(&member("eu1")), &limits, NOW).unwrap();
     assert!(matches!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).unwrap(), Shared::Taken(_)));
     let site = b.site(HOST).unwrap();
-    assert!(site.bundle_file().exists() && !site.acme_file().exists() && !site.acme_hold_file().exists());
-    assert_eq!(Store::read_text(&b.acme_thumbprint_file(&main_account())).unwrap().trim(), own);
+    assert!(site.bundle_file().exists() && site.acme_file().exists() && !site.acme_hold_file().exists());
+    assert_eq!(acme_site::orderer_of_site(&site).as_deref(), Some("eu1"));
+    assert_eq!((Store::read_text(&b.acme_thumbprint_file(&main_account())).unwrap().trim(), acme_site::thumbprint_of(&b, &main_account())), (own.as_str(), Some(own.clone())));
 }
 
 /// The file that says which account is here cannot be read (a bad place of the disk, too many open files): that is no server without an account.

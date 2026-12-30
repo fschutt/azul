@@ -24,6 +24,7 @@ use azworkspace_core::ssh::SshTransport;
 
 use super::{refusal, unread, Member, Origin, ServerList, MOST_ADDRESSES};
 use crate::{
+    acme_change::{self, Gone},
     fleet::Holding,
     home::{proxy_failure, Home, NetworkNotes},
     mesh::Resolve,
@@ -54,6 +55,11 @@ pub(crate) fn owner_text(home: &Home) -> Option<(&'static str, Vec<u8>)> {
     let bytes = perm::read_capped(&owner_file(home), crate::records::MAX_BUNDLE_BYTES as u64).ok()?;
     crate::records::public_from_text(std::str::from_utf8(&bytes).ok()?).ok()?;
     Some((OWNER_FILE, bytes))
+}
+
+fn owner_of_lists(home: &Home) -> Option<VerifyKeys> {
+    let bytes = perm::read_capped(&owner_file(home), crate::records::MAX_BUNDLE_BYTES as u64).ok()?;
+    crate::records::public_from_text(std::str::from_utf8(&bytes).ok()?).ok()
 }
 
 /// Keeps `owner` as the key that signs the lists here. The lists of another key count as damaged from then on.
@@ -107,8 +113,7 @@ fn mine(home: &Home, network: &str) -> Result<Mine, Failure> {
         Err(error) => return Err(Failure::io(&path.display().to_string(), &error)),
         Ok(_) => {}
     }
-    let owner = perm::read_capped(&owner_file(home), crate::records::MAX_BUNDLE_BYTES as u64).ok().and_then(|bytes| String::from_utf8(bytes).ok()).and_then(|text| crate::records::public_from_text(&text).ok());
-    let Some(owner) = owner else { return Ok(Mine::Damaged(format!("{}: {} does not say whose key signed it", path.display(), owner_file(home).display()))) };
+    let Some(owner) = owner_of_lists(home) else { return Ok(Mine::Damaged(format!("{}: {} does not say whose key signed it", path.display(), owner_file(home).display()))) };
     match kept(home, network, owner).read() {
         Ok(None) => Ok(Mine::Nothing),
         Ok(Some(known)) => Ok(match ServerList::of(known.list()) {
@@ -287,7 +292,7 @@ pub fn is_leaving(home: &Home, network: &str, server: &str) -> bool {
 }
 
 /// Notes that the servers `names` were taken out of `network`: the next lists go without them, until every server has one. [`catch_up`] for a command that
-/// puts such a server in takes its note away.
+/// puts such a server in takes its note away. Their account at the certificate authority ends now, also when nobody is there to take a list without them.
 ///
 /// # Errors
 ///
@@ -295,7 +300,104 @@ pub fn is_leaving(home: &Home, network: &str, server: &str) -> bool {
 pub fn will_leave(home: &Home, network: &str, names: &[&str]) -> Result<(), Failure> {
     let mut all = leaving(home, network)?;
     all.extend(names.iter().map(ToString::to_string));
-    save_leaving(home, network, all)
+    save_leaving(home, network, all)?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    match mine(home, network)? {
+        Mine::List(known) => {
+            let gone: Vec<Gone> = known.list().servers.iter().filter(|server| names.contains(&server.name.as_str())).map(gone).collect();
+            acme_change::went_out(home, &azlin_sdt::text::hex(&known.list().origin), Some(network), &gone)
+        }
+        // Without a list no certificate was ordered. In the place of a damaged one comes the one of a server, and [`note_members`] compares that.
+        Mine::Nothing | Mine::Damaged(_) => Ok(()),
+    }
+}
+
+fn gone(server: &azlin_mesh::list::Server) -> Gone {
+    Gone { name: server.name.clone(), link: Some(server.id) }
+}
+
+/// Notes what the list `next` changes for the ACME accounts of the network, before this computer keeps it. A server that is not in it any more knows the key of the
+/// account, so the network gets a new one, and a server that is new waits for the key. Every list that this computer signs or takes over passes here, so it does
+/// not matter which computer of the owner took the server out.
+fn note_members(home: &Home, last: &Mine, next: &azlin_mesh::list::List) -> Result<(), Failure> {
+    let scope = azlin_sdt::text::hex(&next.origin);
+    let before: &[azlin_mesh::list::Server] = match last {
+        Mine::List(known) => &known.list().servers,
+        Mine::Nothing | Mine::Damaged(_) => &[],
+    };
+    let is_in = |servers: &[azlin_mesh::list::Server], id: &super::LinkId| servers.iter().any(|server| server.id == *id);
+    let mut out: Vec<Gone> = before.iter().filter(|server| !is_in(&next.servers, &server.id)).map(gone).collect();
+    if let (Mine::Damaged(_), false) = (last, acme_change::accounts_of(home, &scope)?.is_empty()) {
+        // Nobody can say who was in the damaged list. Each server that was ever taken out counts, and the network gets one new account too many at the worst.
+        let names: Vec<(String, super::LinkId)> = home.names().into_iter().filter_map(|name| home.record(&name).ok().map(|record| (name, record.link))).collect();
+        out.extend(next.removed.iter().map(|removed| {
+            let known = names.iter().find(|(_, link)| *link == removed.id).map(|(name, _)| name.clone());
+            // This computer has no name for it. The first digits of its key tell it from the others.
+            let name = known.unwrap_or_else(|| format!("server-{}", removed.id.to_string().chars().take(8).collect::<String>()));
+            Gone { name, link: Some(removed.id) }
+        }));
+    }
+    acme_change::went_out(home, &scope, Some(&next.network), &out)?;
+    let new: Vec<String> = next.servers.iter().filter(|server| !is_in(before, &server.id)).map(|server| server.name.clone()).collect();
+    acme_change::came_in(home, &scope, &new)
+}
+
+/// [`note_members`] for the list of `network` that comes from the home `from`, which another computer of the owner had ([`crate::home_import`]).
+///
+/// # Errors
+///
+/// The disk.
+pub(crate) fn note_import(home: &Home, from: &Home, network: &str) -> Result<(), Failure> {
+    match mine(from, network)? {
+        Mine::List(theirs) => note_members(home, &mine(home, network)?, theirs.list()),
+        Mine::Nothing | Mine::Damaged(_) => Ok(()),
+    }
+}
+
+/// Whether the server that `gone` names is out of the network of `list`, which is the one of this computer: the list does not have it, or a person took it out here
+/// and no list says it yet.
+#[must_use]
+pub fn is_out(home: &Home, list: &ServerList, gone: &Gone) -> bool {
+    let is_named = gone.link.is_some_and(|link| list.members.iter().any(|member| member.link == link));
+    !is_named || is_leaving(home, &list.network, &gone.name)
+}
+
+/// Makes sure that `server` holds the newest signed list of `network` before it gets something that only the servers of now may know, like the key of the ACME
+/// account. Example: `three` was taken out while `two` was off. By its old list, `two` still takes `three` for a member. So `two` gets the list first, and the
+/// key after it.
+///
+/// # Errors
+///
+/// (75, `list-not-there`) when the server did not take the list, or when no list says yet that somebody is out; (78, `no-list`) without a list here; the failure of a
+/// server that does not answer.
+pub fn bring_newest(ssh: &dyn SshTransport, home: &Home, network: &str, server: &str) -> Result<(), Failure> {
+    let (Mine::List(known), Some(owner)) = (mine(home, network)?, owner_of_lists(home)) else {
+        return Err(Failure::config("no-list", format!("this computer has no server list of the network {network} that it can read. Next: azproxy network move SERVER {network}, with a server that is in it")));
+    };
+    let ours = known.list();
+    let out = leaving(home, network)?;
+    if let Some(name) = ours.servers.iter().map(|one| &one.name).find(|name| out.contains(name)) {
+        return Err(Failure::new(exit::TRY_LATER, "list-not-there", format!("no server list of {network} says yet that {name} is out. Next: azproxy network remove {name}")));
+    }
+    let holds_it = || -> Result<bool, Failure> {
+        Ok(match crate::fleet::read_list(ssh, home, server, network, &owner)? {
+            Holding::List(theirs) => {
+                let theirs = theirs.list();
+                theirs.origin == ours.origin && theirs.serial >= ours.serial && !theirs.servers.iter().any(|one| ours.is_removed(&one.id) || out.contains(&one.name))
+            }
+            Holding::NoList | Holding::OfAnotherKey | Holding::Damaged | Holding::Elsewhere(_) => false,
+        })
+    };
+    if holds_it()? {
+        return Ok(());
+    }
+    let _done = crate::issue::deliver(ssh, home, server, &known.text(), false, &mut azul_crypto::rng::OsRng, &mut std::io::sink(), &mut std::io::sink())?;
+    if holds_it()? {
+        return Ok(());
+    }
+    Err(Failure::new(exit::TRY_LATER, "list-not-there", format!("it holds another server list of {network} than this computer and did not take the newest one. Next: azproxy network move {server} {network}")))
 }
 
 /// Takes the notes of [`will_leave`] away: no list names these servers.
@@ -705,6 +807,11 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
         Mine::List(known) => Some(ServerList::of(known.list()).map_err(|why| Failure::config("list-damaged", why))?),
         Mine::Nothing | Mine::Damaged(_) => None,
     };
+    // Its account may have been changed while it was out, and no list was signed without it.
+    let back: Vec<String> = free.iter().filter(|server| !caught.leaves.contains(server)).cloned().collect();
+    if let Some(own) = &own {
+        acme_change::came_in(home, &own.id(), &back)?;
+    }
     let mut newer = Newer::of(&mine);
     newer.seen.extend(own.clone());
     let is_put_in = |server: &str| matches!(about, About::Servers(names) if names.contains(&server));
@@ -839,6 +946,7 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
     if is_new {
         // Who missed the list of before does not matter any more.
         save_undelivered(home, name, &[])?;
+        note_members(home, &mine, known.list())?;
         let offered = kept(home, name, key).offer(&known.text()).map_err(|refused| refusal(&refused))?;
         if let Stored::Not(why) = offered.stored {
             return Err(unread(&file(home, name), &why));
@@ -1117,7 +1225,7 @@ fn sign(home: &Home, network: &str, last: &Mine, keys: &azul_crypto::sig::Signin
                     return Err(Failure::new(exit::TRY_LATER, "list-older", format!("another program has signed a server list of {network} meanwhile: the same command again")));
                 }
                 list.servers = servers;
-                Ok(())
+                note_members(home, last, list)
             })
         }
         Mine::Nothing | Mine::Damaged(_) => {

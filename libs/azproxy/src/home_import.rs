@@ -29,7 +29,7 @@ use crate::{
     home::{valid_name, Home, NetworkNotes, ProxyRecord},
     keychain::Keychain,
     machines::networks_of,
-    serverlist::{owner::owner_text, saved, Saved},
+    serverlist::{owner::{note_import, owner_text}, saved, Saved},
 };
 
 /// The most files of one folder that are read.
@@ -93,6 +93,9 @@ struct Planned {
     owner: Option<Zeroizing<String>>,
     control: Option<Zeroizing<String>>,
     files: Vec<Write>,
+    /// The networks whose server list comes over, and the home that it comes from.
+    lists: Vec<String>,
+    from: Home,
     /// The counters of the records: the file name with the higher numbers of both homes.
     counters: Vec<(String, Seen)>,
     /// The confirmed host keys of the servers that come over and have none here.
@@ -214,6 +217,7 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
     if let (Some((name, bytes)), None) = (their_owner, my_owner) {
         found.push(Write { folder: "lists".into(), name: name.to_string(), bytes });
     }
+    let mut lists = Vec::new();
     for network in done.networks.iter().filter(|_| is_one_owner) {
         let (theirs, mine) = (saved(&from, &network.name)?, saved(to, &network.name)?);
         // The notes go by the id of the network, so the ones of two networks with one name lie apart.
@@ -230,12 +234,14 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
             let name = format!("{}.txt", network.name);
             let bytes = perm::read_capped(&dir.join("lists").join(&name), FILE_MAX)?;
             found.push(Write { folder: "lists".into(), name, bytes });
+            lists.push(network.name.clone());
         }
     }
     let hosts = host_keys(&from, to, &done.proxies)?;
     // Read here too, so that a damaged list of either computer refuses the import before anything is written.
     let _mine = ended(to)?;
-    Ok(Planned { done, owner, control, files: found, counters, hosts, renamed, ended: ended(&from)? })
+    let ended = ended(&from)?;
+    Ok(Planned { done, owner, control, files: found, lists, from, counters, hosts, renamed, ended })
 }
 
 /// When a note about a site was signed, as it says itself.
@@ -289,6 +295,10 @@ pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported,
     }
     for network in &plan.done.networks {
         to.save_network(network)?;
+    }
+    // A server that was taken out there may know the key of an ACME account that this computer has.
+    for network in &plan.lists {
+        note_import(to, &plan.from, network)?;
     }
     let _lock = to.lock()?;
     for file in &plan.files {

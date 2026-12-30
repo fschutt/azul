@@ -348,7 +348,7 @@ if sudo test -e "/var/lib/azproxy/now/sites/$host/acme.txt" || sudo test -e "/va
 
 step "a server that leaves: the account whose key it knows is ended, and the one that stays has a new account"
 good "$base/leave.log" "$azproxy" network remove two
-has 'The new ACME account of the network main is on one' "$base/leave.log"
+has 'The ACME account of the network main is on one' "$base/leave.log"
 has 'The old ACME account of the network main is ended: its key is good for nothing' "$base/leave.log"
 has 'What two still shows of the websites from before gets no new certificate there' "$base/leave.log"
 left_sha="$(sha_of "$account")"
