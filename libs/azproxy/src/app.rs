@@ -1086,7 +1086,7 @@ fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, s
     match hub.filter(|hub| hub.decides(passed.site)) {
         Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, stands, root: site.root, request, signed_in, visit: passed }, reader, writer),
         None => {
-            let _running = hub.map(|hub| hub.begin(passed.site));
+            let _running = hub.map(|hub| hub.running(passed.site));
             let whose = hub.map(|hub| hub.whose(passed.site, request, passed.peer));
             let mut writer = Heard::new(writer, whose.as_ref());
             // A page that is made ahead of the visitors (`peer` is nobody) comes again by itself.

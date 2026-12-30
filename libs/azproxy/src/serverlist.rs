@@ -332,7 +332,7 @@ pub fn accept(store: &Store, text: &str) -> Result<Taken, Failure> {
     // An older list may take the server out as well: a removal always counts.
     let serial = offered.taken.held.list().serial;
     if offered.taken.held.list().server(&own).is_none() {
-        let Left::Now | Left::Before = kept.leave().map_err(|trouble| unread(&file(store.root(), &network), &trouble))?;
+        let (Left::Now | Left::Before) = kept.leave().map_err(|trouble| unread(&file(store.root(), &network), &trouble))?;
         return Ok(Taken::Out { network, serial });
     }
     Ok(match (offered.stored, offered.taken.news) {
@@ -366,7 +366,7 @@ pub(crate) fn leave_when_out(store: &Store, network: &str) -> Result<Stays, Fail
     if list.member(&control::proxy_fingerprint(store)?).is_some() || list.members.iter().any(|member| member.link == link) {
         return Ok(Stays::WithKey(link));
     }
-    let Left::Now | Left::Before = kept(store, network)?.leave().map_err(|trouble| unread(&file(store.root(), network), &trouble))?;
+    let (Left::Now | Left::Before) = kept(store, network)?.leave().map_err(|trouble| unread(&file(store.root(), network), &trouble))?;
     Ok(Stays::Out)
 }
 

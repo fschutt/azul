@@ -2925,10 +2925,10 @@ fn the_dns_token_comes_on_the_standard_input_and_is_checked_before_anything_is_d
     let with = Env { stdin: Some(Input::new(token_in)), ..plain.clone() };
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --token -");
     assert_eq!(code, 64);
-    assert!(err.contains("the network main has no DNS name yet: give it once with --dns NAME"), "the first server makes the network: {err}");
+    assert!(err.contains("give --network NAME") && !err.contains("tok-very"), "which network the server is in is known only after the install: {err}");
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --network main --token -");
     assert_eq!(code, 64);
-    assert!(err.contains("has no DNS name yet"), "{err}");
+    assert!(err.contains("the network main has no DNS name yet: give it once with --dns NAME"), "{err}");
     // A program that calls run itself (AzWorkspace) hands over the token it holds in memory: no file, no argument, no variable.
     let held = b"tok-in-memory\n".to_vec();
     let memory = Env { stdin: Some(Input::new(move |cap| Ok(held.iter().copied().take(cap).collect()))), ..plain.clone() };

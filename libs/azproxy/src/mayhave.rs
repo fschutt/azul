@@ -1,8 +1,8 @@
 //! What another server of a network may have of the sites that are here. This is the one place that decides it: `crate::peers::shares` makes every
 //! answer from a [`Peer`] or from a [`Shared`], and neither of them gives out the folder of this server or of a site.
 //!
-//! Example: this server is in the networks `agency` and `clinic`, and the owner put `intranet.clinic.example` on `clinic`. A server of `agency`
-//! asks which versions are live here, and for the file of that site. It hears the same as for a name that does not exist.
+//! Example: this server is in the network `agency`, and it has the site `intranet.clinic.example` from the time when it was in `clinic`. A server of
+//! `agency` asks which versions are live here, and for the file of that site. It hears the same as for a name that does not exist.
 //!
 //! * A site belongs to a network by a word that the owner signed: the text that puts it there ([`crate::netsite`]), or a release for that network
 //!   ([`crate::released`]). A site that the owner gave to this server alone is told to no other one.

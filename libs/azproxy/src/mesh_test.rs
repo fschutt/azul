@@ -414,18 +414,15 @@ fn a_network_that_cannot_be_read_stops_an_install_without_a_network_before_the_s
 #[cfg(feature = "install")]
 #[test]
 fn a_server_that_only_the_signed_list_of_a_network_names_does_not_join_default() {
-    use crate::proxylist::{sign, Member, ProxyList};
+    use crate::serverlist::{Member, ServerList};
     let (_dir, home) = home_with(&["web2", "web3"]);
     let mut shop = Network::new("shop").unwrap();
     shop.add("web2").unwrap();
     home.save_network(&shop).unwrap();
     let member = |name: &str, byte: u8| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None };
-    let list = ProxyList { network: "shop".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("web2", 5), member("web3", 7)] };
-    let mut rng = azul_crypto::rng::OsRng;
-    let signed = sign(&list, &crate::records::generate_control_key(&mut rng).unwrap().1, 1_800_000_000, &mut rng).unwrap();
-    std::fs::create_dir_all(home.dir().join("lists")).unwrap();
+    let list = ServerList { network: "shop".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("web2", 5), member("web3", 7)] };
+    crate::fixtures::keep_list(&home, &list, &crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1);
     let path = home.dir().join("lists/shop.txt");
-    std::fs::write(&path, signed).unwrap();
     let request = Request::read(&parsed(&["root@web3"]), &home).unwrap();
     assert_eq!(request.clone().or_default(&home, "web3").unwrap().network, None);
     std::fs::write(&path, "no list").unwrap();

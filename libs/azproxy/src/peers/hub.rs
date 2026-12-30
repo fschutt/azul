@@ -1,4 +1,4 @@
-//! What one server knows of its networks: the servers of the signed lists, how they stand, and the apps that run here. One thread keeps
+//! What one server knows of its network: the servers of the signed list, how they stand, and the apps that run here. One thread keeps
 //! it fresh ([`Hub::run`]), one more for each other server asks how it stands.
 
 use std::{
@@ -500,7 +500,7 @@ impl Hub {
 
     /// Counts a request that runs here.
     #[must_use]
-    pub fn begin(&self, name: &str) -> Running<'_> {
+    pub fn running(&self, name: &str) -> Running<'_> {
         let app = self.app(name);
         app.running.fetch_add(1, Ordering::Relaxed);
         self.running.fetch_add(1, Ordering::Relaxed);
@@ -528,8 +528,10 @@ impl Hub {
                 stay.push(have.map_or_else(|| Arc::new(Peer::new(joined.net.me(), &links, &id)), Arc::clone));
             }
         }
+        // One that the list names no more has ended for good in the crate, with the question above. Any other one may be asked again by the same links: its links end
+        // for now, when this server cannot say at this moment who is in its network.
         for gone in peers.iter().filter(|have| !stay.iter().any(|keep| Arc::ptr_eq(keep, have))) {
-            gone.dismiss();
+            gone.cut();
         }
         *peers = stay;
     }

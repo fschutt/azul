@@ -25,7 +25,7 @@ struct Bench {
 fn bench() -> Bench {
     let dir = TempDir::new("azproxy-app-database");
     let proxy = Store::new(dir.path().join("root"));
-    crate::commands::keygen(proxy.root(), &mut Vec::new()).unwrap();
+    crate::commands::keygen(proxy.root(), crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
     std::fs::write(proxy.root().join("azrun.sock"), b"").unwrap();
     let site = proxy.ensure_site(HOST).unwrap();
     Bench { dir, proxy, site, keys: keyset() }

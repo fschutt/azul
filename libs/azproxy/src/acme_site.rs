@@ -649,7 +649,7 @@ impl Wanted {
     }
 }
 
-/// The account that a site is kept with. A server that is in two networks answers and orders for the websites of each with its own account.
+/// The account that a site is kept with. A server that keeps websites of the network it was in before answers and orders for those with the account of that network.
 ///
 /// # Errors
 ///

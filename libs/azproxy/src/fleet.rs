@@ -72,7 +72,7 @@ pub struct Seen {
     pub tools: Vec<String>,
     /// azci of the user that signs in, or of the system.
     pub azci: Option<Running>,
-    /// The networks whose signed server list the proxy holds, with the serial of each.
+    /// The networks whose signed server list the proxy holds, with the time when each was signed (seconds since 1970).
     pub lists: Vec<(String, u64)>,
     /// The sites of the proxy.
     pub sites: Vec<String>,

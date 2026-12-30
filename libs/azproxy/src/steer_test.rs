@@ -1,7 +1,7 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{args, help, proxylist::Member};
+use crate::{args, help, serverlist::Member};
 
 fn parsed(words: &[&str]) -> Parsed {
     let words: Vec<String> = words.iter().map(|word| (*word).to_string()).collect();

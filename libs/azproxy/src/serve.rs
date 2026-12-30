@@ -508,7 +508,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         scope.spawn({
             let (flag, tx, uploads, hub) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(started.fleet.sites.uploads()), started.fleet.sites.hub().cloned());
             move || crate::fault::again("what the others of the network have", &|| flag.load(Ordering::SeqCst), &mut || {
-                let mut say = |line: &str| {
+                let say = |line: &str| {
                     // drop: nobody reads the log only when the program ends
                     let _ = tx.send(format!("list: {line}"));
                 };

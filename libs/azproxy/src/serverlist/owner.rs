@@ -32,6 +32,9 @@ use crate::{
 /// Below this many the owner hears how many servers can still be taken out of a network: the list names every one of them for ever.
 const FEW_REMOVALS: usize = 100;
 
+/// The file of [`owner_file`].
+const OWNER_FILE: &str = "owner.pub";
+
 fn lists(home: &Home) -> PathBuf {
     home.dir().join("lists")
 }
@@ -42,7 +45,14 @@ fn file(home: &Home, network: &str) -> PathBuf {
 
 /// The public half of the key that signed the lists here. A command that only reads a list checks it with this one, so it asks the keyring for nothing.
 fn owner_file(home: &Home) -> PathBuf {
-    lists(home).join("owner.pub")
+    lists(home).join(OWNER_FILE)
+}
+
+/// The public key with which the lists here are read, as its file has it: the name of the file in the folder `lists`, and the text. `None` without one that is a key.
+pub(crate) fn owner_text(home: &Home) -> Option<(&'static str, Vec<u8>)> {
+    let bytes = perm::read_capped(&owner_file(home), crate::records::MAX_BUNDLE_BYTES as u64).ok()?;
+    crate::records::public_from_text(std::str::from_utf8(&bytes).ok()?).ok()?;
+    Some((OWNER_FILE, bytes))
 }
 
 /// Keeps `owner` as the key that signs the lists here. The lists of another key count as damaged from then on.
@@ -506,7 +516,8 @@ impl Newer {
 /// # Errors
 ///
 /// A name that cannot be a network, a damaged file of the network, the disk. A server that the command puts in under the name of another machine of the
-/// network (2, `name-taken`), or that is in another network (2, `other-network`, `list-founded-again`): nothing was changed then.
+/// network (2, `name-taken`), or that is in another network (2, `other-network`, `list-founded-again`): it was not put in. After `name-taken` this computer has the
+/// newest list, so that `network remove` can take the other machine out.
 pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<CaughtUp, Failure> {
     let turn = Turn(Some(std::sync::Arc::new(home.turn(name)?)));
     let there = home.network_names().iter().any(|known| known == name);
@@ -589,14 +600,15 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
     let waits = |server: &String| own.as_ref().is_some_and(|own| !names(own).any(|name| name == server));
     // A name that another machine has in the network is not free, whoever put that one in. A server that this computer had in the network itself may
     // come back with another key: it was set up anew.
+    let mut refused = None;
     if let About::Servers(_) = about {
         let is_ours = |server: &String| free.contains(server) || (before.members.contains(server) && !waits(server));
         let is_out = |member: &Member| newer.known.as_ref().is_some_and(|known| known.list().is_removed(&member.link));
         let of_others = newer.seen.iter().flat_map(|list| &list.members).find(|member| named.contains(&member.name.as_str()) && !is_out(member) && !is_ours(&member.name) && is_another_machine(home, member));
-        if let Some(member) = of_others {
-            return Err(name_is_taken(name, member));
-        }
+        refused = of_others.map(|member| name_is_taken(name, member));
     }
+    // The name means the machine of the list then, and not the one of this computer.
+    let named: &[&str] = if refused.is_some() { &[] } else { named };
     // A list that the owner signed counts, whoever holds it.
     if !newer.heard {
         if let Some(silent) = who_was_silent(home, &before, &mine, named, skipped, &caught.bare) {
@@ -618,7 +630,7 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
             home.save_network(&network)?;
         }
         save_leaving(home, name, caught.leaves.clone())?;
-        return Ok(caught);
+        return refused.map_or(Ok(caught), Err);
     };
     let list = ServerList::of(known.list()).map_err(|why| Failure::config("list-damaged", why))?;
     caught.bare.retain(|server| names(&list).any(|name| name == server));
@@ -674,7 +686,7 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
         out.write_all(taken.line(name).as_bytes()).map_err(|error| Failure::io("the output", &error))?;
         caught.found = Found::Newer(taken);
     }
-    Ok(caught)
+    refused.map_or(Ok(caught), Err)
 }
 
 /// The address in a login that names no host but an address.
@@ -944,11 +956,16 @@ fn sign(home: &Home, network: &str, last: &Mine, keys: &azul_crypto::sig::Signin
             })
         }
     };
+    let not_signed = |why: &str| Failure::new(exit::FAILED, "list-signature", format!("the server list of {network} is not signed: {why}"));
     let changed = changed.map_err(|why| match why {
         NotChanged::Stopped(failure) => failure,
         NotChanged::Trouble(Trouble::Refused(refused)) => refusal(&refused),
         NotChanged::Trouble(trouble) => unread(&path, &trouble),
-        why @ (NotChanged::NotTheOwner | NotChanged::NoList | NotChanged::IsThere | NotChanged::NoRandomness | NotChanged::NumbersUsedUp) => Failure::new(exit::FAILED, "list-signature", why.to_string()),
+        NotChanged::NotTheOwner => not_signed("the control key of this computer is not the one of this network"),
+        NotChanged::NoList => not_signed("its last list was taken away meanwhile"),
+        NotChanged::IsThere => not_signed("another program has signed one meanwhile"),
+        NotChanged::NoRandomness => not_signed("the system gave no randomness"),
+        NotChanged::NumbersUsedUp => not_signed("there is no number after the one of the last list"),
     })?;
     match changed.stored {
         Stored::Safe | Stored::InPlaceOfDamaged(_) => Ok(Known::clone(&changed.known)),

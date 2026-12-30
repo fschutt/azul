@@ -27,6 +27,13 @@ impl Roster {
         self.list.iter().flat_map(|list| &list.members).find(|member| member.link == *link).map(|member| member.id.clone())
     }
 
+    /// Whether the server with this link id has the address `from` in the list. A key that somebody copied out of a backup opens nothing from another place.
+    #[must_use]
+    pub fn comes_from(&self, link: &Id, from: IpAddr) -> bool {
+        let from = from.to_canonical();
+        self.list.iter().flat_map(|list| &list.members).any(|member| member.link == *link && member.addresses.iter().any(|address| address.to_canonical() == from))
+    }
+
     /// Whether another server than `own` has the address `from`.
     #[must_use]
     pub fn is_at(&self, from: IpAddr, own: &str) -> bool {

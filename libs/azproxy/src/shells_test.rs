@@ -379,15 +379,15 @@ fn what_a_server_has_is_read_as_it_is_and_nothing_is_written() {
 #[test]
 fn the_list_that_a_server_holds_is_read_whole_and_none_is_said_too() {
     let tree = tree();
-    let ask = |root: &Path| run(&as_this_user(&crate::fleet::list_script(&Instance::default(), "main"), &Instance::default().user(), root, &tree.bin));
+    let ask = |root: &Path| run(&as_this_user(&crate::fleet::list_script(&Instance::default()), &Instance::default().user(), root, &tree.bin));
     let lines = |ran: Ran| (ran.status, ran.stdout.lines().filter(|line| !line.is_empty()).map(str::to_string).collect::<Vec<_>>());
     assert_eq!(lines(ask(&tree.root)), (0, vec!["LIST_READ=yes".to_string()]));
-    fs::create_dir_all(tree.root.join("proxylist")).unwrap();
+    fs::create_dir_all(tree.root.join("network")).unwrap();
     // The end of the file is no end of a line: a damaged one is read as well.
-    for text in ["azproxy-proxy-list 2\nnetwork main\nsig 00\n", "azproxy-proxy-list 2\nnetwork main\nsig 00"] {
-        fs::write(tree.root.join("proxylist/main.txt"), text).unwrap();
-        fs::write(tree.root.join("proxylist/other.txt"), "another network\n").unwrap();
-        assert_eq!(lines(ask(&tree.root)), (0, ["LISTED=--", "LISTED=azproxy-proxy-list 2", "LISTED=network main", "LISTED=sig 00", "LIST_READ=yes"].map(str::to_string).to_vec()));
+    for text in ["azlin-servers 2\nnetwork main\nsig 00\n", "azlin-servers 2\nnetwork main\nsig 00"] {
+        fs::write(tree.root.join("network/main.txt"), text).unwrap();
+        fs::write(tree.root.join("network/other.txt"), "another network\n").unwrap();
+        assert_eq!(lines(ask(&tree.root)), (0, ["LISTED=--main.txt", "LISTED=azlin-servers 2", "LISTED=network main", "LISTED=sig 00", "LISTED=--other.txt", "LISTED=another network", "LIST_READ=yes"].map(str::to_string).to_vec()));
     }
     assert_eq!(ask(&tree.outside.join("nothing")).status, 40);
 }

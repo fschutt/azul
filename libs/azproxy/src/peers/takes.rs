@@ -43,6 +43,8 @@ const LOOK_TIME: Duration = Duration::from_secs(60);
 /// A version that was refused is asked for again after this many seconds: what stood against it (no app runner, no room, no approval) may be
 /// gone then, and a large file is not sent every minute until that.
 const REFUSED_SECONDS: u64 = 6 * 3600;
+/// How the name of a file begins that comes from another server, in the folder of its site for files that come in.
+pub(crate) const SHARED: &str = "shared-";
 /// The most lines of a server that are read for certificates.
 const MOST_SITES_TOLD: usize = 4 * netsite::MOST;
 
@@ -395,7 +397,17 @@ impl Takes<'_> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(format!("{}: {error}", folder.display())),
         }
-        let to = folder.join(format!("shared-{}.sdt", hex(&id[..16])));
+        let name = format!("{SHARED}{}.sdt", hex(&id[..16]));
+        // At most one file that did not come whole stays for each site, and the next try goes on with it. A server that names another file at every look does not
+        // fill the disk.
+        for entry in fs::read_dir(&folder).map_err(|error| format!("{}: {error}", folder.display()))? {
+            let entry = entry.map_err(|error| format!("{}: {error}", folder.display()))?;
+            let other = entry.file_name().to_string_lossy().to_string();
+            if other.starts_with(SHARED) && !other.starts_with(&name) {
+                fs::remove_file(entry.path()).map_err(|error| format!("{}: {error}", entry.path().display()))?;
+            }
+        }
+        let to = folder.join(name);
         peer.fetch(&id, &to, most, deadline).map_err(|why| why.to_string())?;
         Ok(to)
     }

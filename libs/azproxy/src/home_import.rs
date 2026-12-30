@@ -28,7 +28,7 @@ use crate::{
     home::{valid_name, Home, ProxyRecord},
     keychain::Keychain,
     machines::networks_of,
-    serverlist::{saved, Saved},
+    serverlist::{owner::owner_text, saved, Saved},
 };
 
 /// The most files of one folder that are read.
@@ -205,7 +205,13 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
         mine.raise(&theirs);
         counters.push((name, mine));
     }
-    for network in &done.networks {
+    // A list is read with the key beside it. One that another key signed is of no use here.
+    let (their_owner, my_owner) = (owner_text(&from), owner_text(to));
+    let is_one_owner = my_owner.is_none() || my_owner == their_owner;
+    if let (Some((name, bytes)), None) = (their_owner, my_owner) {
+        found.push(Write { folder: "lists", name: name.to_string(), bytes });
+    }
+    for network in done.networks.iter().filter(|_| is_one_owner) {
         let newer = match (saved(&from, &network.name)?, saved(to, &network.name)?) {
             (Saved::List(theirs), Saved::List(mine)) => theirs.serial > mine.serial,
             (Saved::List(_), Saved::Nothing | Saved::Damaged(_)) => true,
