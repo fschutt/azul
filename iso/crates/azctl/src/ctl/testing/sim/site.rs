@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azinit::s3d::control::Looked;
+use azinit::s3d::feed::rows::{Page, Round, Since, Wanted as Scope};
+use azinit::s3d::feed::source::{Coming, Source};
+use azinit::s3d::feed::{Feed, Room};
 use azinit::s3d::map::Signed;
 use azinit::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use azinit::s3d::native::account::{Account, Around, Home, Move};
@@ -29,6 +32,7 @@ use azinit::s3d::native::session::Guest;
 use azinit::s3d::native::store::{Moves, Standing, Store, TooFast, Way as Direction};
 use azinit::s3d::native::verbs::{Rules, Verbs};
 use azinit::s3d::placed::{session_open, BodyWritten};
+use azinit::s3d::raft::OwnCopy;
 use azinit::s3d::stored::{Stored, Wanted};
 use azinit::s3d::{used_in, NodeError};
 use azlin_chain::{TimeAnswer, TimeQuestion};
@@ -56,7 +60,7 @@ use azlin_registry::check::Places;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_seams::{hash48, Epoch, RestoreEpoch};
 use azlin_wire::body::Body as _;
-use azlin_wire::ids::{NodeId, ObjectClass, ObjectName, UploadId};
+use azlin_wire::ids::{HeadNumber, NodeId, ObjectClass, ObjectName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
 use azlin_wire::refuse::{Leader, Refusal};
 use azlin_wire::values::{CredentialBytes, List, ObjectLength, PublicKey, ShardPlace, Signatures};
@@ -126,6 +130,36 @@ struct Front {
     rows: Arc<ControlSnapshot>,
     /// Its places and its disk, and how they are shared out.
     machine: Arc<Machine>,
+    feed: Arc<Feed>,
+}
+
+/// No device of these simulations asks to `watch`, so the feed has nowhere to read.
+struct NoNews;
+
+fn no_news<T: Send + 'static>() -> Coming<T> {
+    let why = "nobody watches in this simulation".to_string();
+    Box::pin(std::future::ready(Err(NodeError::Unavailable(why))))
+}
+
+impl Source for NoNews {
+    fn copy(&self) -> OwnCopy {
+        OwnCopy::NotKnown
+    }
+
+    fn round(&self, _since: Since) -> Coming<Round> {
+        no_news()
+    }
+
+    fn pages(&self, _wanted: Vec<Scope>) -> Coming<Vec<Page>> {
+        no_news()
+    }
+
+    fn heads(
+        &self,
+        _spaces: Vec<(AccountId, SpaceId)>,
+    ) -> Coming<Vec<(SpaceId, Option<HeadNumber>)>> {
+        no_news()
+    }
 }
 
 fn row(account: &AccountId) -> Row {
@@ -256,6 +290,10 @@ impl Store for Front {
 
     fn prices(&self) -> Read<Arc<Prices>> {
         Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn feed(&self) -> &Arc<Feed> {
+        &self.feed
     }
 
     async fn leader(&self) -> Leader {
@@ -693,6 +731,7 @@ impl Site {
             disks: Arc::clone(&disks),
             rows: Arc::clone(&rows),
             machine: Machine::start(setup),
+            feed: Feed::new(Arc::new(NoNews), Room::STANDARD),
         };
         let servers =
             (1..=servers).map(|me| Verbs::new(front(me), authority.judge(), Rules::STANDARD));
