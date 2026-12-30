@@ -15,30 +15,30 @@ fn seat(number: u64, letter: char) -> Seat {
 #[test]
 fn a_seat_is_written_down_once_and_only_a_higher_number_takes_its_place() {
     let dir = TempDir::new("seats");
-    assert_eq!((Seat::read(dir.path(), APP), all(dir.path())), (Ok(None), Ok(BTreeMap::new())));
-    assert_eq!(take(dir.path(), APP, &seat(1, 'b')), Ok(seat(1, 'b')));
-    assert_eq!(Seat::read(dir.path(), APP), Ok(Some(seat(1, 'b'))));
+    assert_eq!((Seat::read(&Store::new(dir.path()), APP), all(&Store::new(dir.path()))), (Ok(None), Ok(BTreeMap::new())));
+    assert_eq!(take(&Store::new(dir.path()), APP, &seat(1, 'b')), Ok(seat(1, 'b')));
+    assert_eq!(Seat::read(&Store::new(dir.path()), APP), Ok(Some(seat(1, 'b'))));
     // The same number: the lower id, in whatever order they come.
-    assert_eq!(take(dir.path(), APP, &seat(1, 'c')), Ok(seat(1, 'b')));
-    assert_eq!(take(dir.path(), APP, &seat(1, 'a')), Ok(seat(1, 'a')));
+    assert_eq!(take(&Store::new(dir.path()), APP, &seat(1, 'c')), Ok(seat(1, 'b')));
+    assert_eq!(take(&Store::new(dir.path()), APP, &seat(1, 'a')), Ok(seat(1, 'a')));
     // A person moves it, and what others still say of before is no news.
-    assert_eq!(set(dir.path(), APP, &id('c'), Said::Network), Ok(seat(2, 'c')));
-    assert_eq!(take(dir.path(), APP, &seat(1, 'a')), Ok(seat(2, 'c')));
-    assert_eq!(take(dir.path(), APP, &seat(5, 'b')), Ok(seat(5, 'b')));
-    assert_eq!(all(dir.path()).unwrap(), BTreeMap::from([(APP.to_string(), Ok(seat(5, 'b')))]));
+    assert_eq!(set(&Store::new(dir.path()), APP, &id('c'), Said::Network), Ok(seat(2, 'c')));
+    assert_eq!(take(&Store::new(dir.path()), APP, &seat(1, 'a')), Ok(seat(2, 'c')));
+    assert_eq!(take(&Store::new(dir.path()), APP, &seat(5, 'b')), Ok(seat(5, 'b')));
+    assert_eq!(all(&Store::new(dir.path())).unwrap(), BTreeMap::from([(APP.to_string(), Ok(seat(5, 'b')))]));
 }
 
 #[test]
 fn what_a_server_that_was_alone_was_told_takes_the_app_from_nobody_and_is_not_taken_from_it() {
     let dir = TempDir::new("seats");
-    let here = set(dir.path(), APP, &id('b'), Said::Alone).unwrap();
-    assert_eq!(Seat::read(dir.path(), APP), Ok(Some(here.clone())));
+    let here = set(&Store::new(dir.path()), APP, &id('b'), Said::Alone).unwrap();
+    assert_eq!(Seat::read(&Store::new(dir.path()), APP), Ok(Some(here.clone())));
     for theirs in [seat(1, 'a'), seat(9, 'a')] {
         assert!(!theirs.beats(&here) && !here.beats(&theirs) && here.clashes(&theirs));
-        assert_eq!(take(dir.path(), APP, &theirs), Ok(here.clone()));
+        assert_eq!(take(&Store::new(dir.path()), APP, &theirs), Ok(here.clone()));
     }
     // A person says it to every server: no clash any more.
-    let said = set(dir.path(), APP, &id('a'), Said::Network).unwrap();
+    let said = set(&Store::new(dir.path()), APP, &id('a'), Said::Network).unwrap();
     assert!(!said.clashes(&seat(1, 'a')) && said.beats(&seat(1, 'a')));
 }
 
@@ -47,9 +47,9 @@ fn what_a_server_that_was_alone_was_told_takes_the_app_from_nobody_and_is_not_ta
 fn what_a_person_said_comes_before_the_rule_with_the_same_number() {
     let dir = TempDir::new("seats");
     let rule = Seat { said: Said::Given, ..seat(1, 'a') };
-    let person = set(dir.path(), APP, &id('b'), Said::Network).unwrap();
+    let person = set(&Store::new(dir.path()), APP, &id('b'), Said::Network).unwrap();
     assert_eq!(person, seat(1, 'b'));
-    assert_eq!(take(dir.path(), APP, &rule), Ok(person.clone()));
+    assert_eq!(take(&Store::new(dir.path()), APP, &rule), Ok(person.clone()));
     assert!(person.beats(&rule) && !rule.beats(&person));
     assert!(!Seat { number: 2, ..rule }.clashes(&person));
 }
@@ -58,14 +58,14 @@ fn what_a_person_said_comes_before_the_rule_with_the_same_number() {
 fn a_file_that_cannot_be_read_is_not_the_same_as_none() {
     let dir = TempDir::new("seats");
     for text in ["", "azproxy-seat 2\nnumber 1\nserver x\n", "azproxy-seat 1\nnumber 1\nserver x\nsaid network\n", "azproxy-seat 1\nnumber 0\nserver 0\nsaid network\n", "azproxy-seat 1\n"] {
-        fs::create_dir_all(file(dir.path(), APP).parent().unwrap()).unwrap();
-        perm::write_file(&file(dir.path(), APP), text.as_bytes(), 0o600, true).unwrap();
-        assert!(Seat::read(dir.path(), APP).is_err(), "{text:?}");
-        assert!(all(dir.path()).unwrap()[APP].is_err());
+        fs::create_dir_all(file(&Store::new(dir.path()), APP).parent().unwrap()).unwrap();
+        perm::write_file(&file(&Store::new(dir.path()), APP), text.as_bytes(), 0o600, true).unwrap();
+        assert!(Seat::read(&Store::new(dir.path()), APP).is_err(), "{text:?}");
+        assert!(all(&Store::new(dir.path())).unwrap()[APP].is_err());
     }
     // What the others know puts it right.
-    assert_eq!(take(dir.path(), APP, &seat(4, 'b')), Ok(seat(4, 'b')));
-    assert_eq!(Seat::read(dir.path(), APP), Ok(Some(seat(4, 'b'))));
+    assert_eq!(take(&Store::new(dir.path()), APP, &seat(4, 'b')), Ok(seat(4, 'b')));
+    assert_eq!(Seat::read(&Store::new(dir.path()), APP), Ok(Some(seat(4, 'b'))));
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn a_word_reads_back_and_one_that_leaves_no_room_for_a_move_is_none() {
     let given = Seat { said: Said::Given, ..seat(1, 'e') };
     assert_eq!(Seat::parse(&given.to_word()), Some(given.clone()));
     let dir = TempDir::new("seats");
-    assert_eq!((take(dir.path(), APP, &given), Seat::read(dir.path(), APP)), (Ok(given.clone()), Ok(Some(given.clone()))));
+    assert_eq!((take(&Store::new(dir.path()), APP, &given), Seat::read(&Store::new(dir.path()), APP)), (Ok(given.clone()), Ok(Some(given.clone()))));
     assert!(seat(2, 'a').beats(&given) && !given.clashes(&seat(2, 'a')), "a person comes after the rule");
     let last = format!("{}:{}", u64::MAX, id('a'));
     for bad in ["", "1", "1:", "1:xyz", "0:00000000000000000000000000000000", &last, &format!("1:{}", id('G')), &format!("1:{}:2", id('a')), &format!("1:{}:network", id('a'))] {

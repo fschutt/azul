@@ -8,6 +8,7 @@ The server here is a stand-in that writes down what it was sent; no app is start
 
 import contextlib
 import http.server
+import importlib.util
 import json
 import os
 import pathlib
@@ -99,7 +100,11 @@ class PythonTests(unittest.TestCase):
     def test_a_proxy_of_the_environment_does_not_see_the_key(self):
         with stand_in() as proxy, stand_in() as server:
             with unittest.mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:%d" % proxy.server_port, "no_proxy": ""}):
-                debug_key.urlopen("http://127.0.0.1:%d/" % server.server_port, timeout=LIMIT).close()
+                # Python reads the proxies when the opener is made, and that is while the module loads: a script that starts with a proxy in
+                # its environment loads the module after the proxy is there, so this test does too.
+                started_behind_the_proxy = importlib.util.module_from_spec(debug_key.__spec__)
+                debug_key.__spec__.loader.exec_module(started_behind_the_proxy)
+                started_behind_the_proxy.urlopen("http://127.0.0.1:%d/" % server.server_port, timeout=LIMIT).close()
         self.assertEqual((len(proxy.seen), len(server.seen)), (0, 1))
 
     def test_a_server_that_sends_the_script_away_does_not_send_the_key_away(self):

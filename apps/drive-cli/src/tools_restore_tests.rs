@@ -434,6 +434,41 @@ fn a_restored_sqlite_file_that_is_not_whole_never_takes_the_place_of_the_old_one
     assert_eq!(in_sqlite_file(&target, "SELECT a FROM t"), ["the good row"]);
 }
 
+/// One damaged letter in the schema, and SQLite says the same as about the words of a newer SQLite. The restore took that for "no damage", and
+/// the file replaced the good database.
+#[test]
+fn a_restored_sqlite_file_that_nobody_can_judge_never_takes_the_place_of_the_old_one() {
+    let mut w = world("restore-sqlite-unjudged");
+    let db = w.path("app.db");
+    sqlite_file(&db, "CREATE TABLE t(a); INSERT INTO t VALUES('the new row');");
+    let mut bytes = fs::read(&db).unwrap();
+    let schema = b"CREATE TABLE t(a)";
+    let at = bytes.windows(schema.len()).position(|part| part == schema).expect("the schema is text in the file");
+    // One bit, and `TABLE` is `TABLD`.
+    bytes[at + 11] ^= 1;
+    fs::write(&db, bytes).unwrap();
+    let made = w.run(&["backup", "db", "sqlite", &db.display().to_string(), "--set", "app"], b"");
+    assert_eq!(made.code, 0, "{}", made.stderr);
+    assert!(made.stderr.contains("could not check the copy") && made.stderr.contains("syntax error"), "{}", made.stderr);
+
+    let old = w.path("old.db");
+    let to = old.display().to_string();
+    let kept = PathBuf::from(format!("{to}.{}.unchecked", stamp(NOW)));
+    let backup = object_key("backups/app", NOW, "sqlite");
+    sqlite_file(&old, "CREATE TABLE t(a); INSERT INTO t VALUES('the good row');");
+    let over = restore(&mut w, &["sqlite", &backup, "--to", &to, "--overwrite-confirm", &to]);
+    assert_eq!(in_sqlite_file(&old, "SELECT a FROM t"), ["the good row"]);
+    assert_eq!(over.code, 65, "{}", over.stderr);
+    assert!(over.stderr.contains("is as it was") && over.stderr.contains(&kept.display().to_string()), "{}", over.stderr);
+    assert!(kept.is_file(), "the restored file is there under another name");
+
+    // Where no file was, nothing can be lost: the file gets the name, and the person hears that nobody could check it.
+    let new = w.path("new.db");
+    let fresh = restore(&mut w, &["sqlite", &backup, "--to", &new.display().to_string()]);
+    assert_eq!(fresh.code, 0, "{}", fresh.stderr);
+    assert!(new.is_file() && fresh.stderr.contains("integrity_check says nothing: "), "{}", fresh.stderr);
+}
+
 #[test]
 fn sql_text_goes_into_a_new_sqlite_file_only() {
     let mut w = world("restore-sqlite-sql");

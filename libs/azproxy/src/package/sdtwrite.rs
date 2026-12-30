@@ -136,7 +136,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     }
     text.push_str(&format!("[routes]\ndeny = {}\n", list(&deny)));
     if !preview_only.is_empty() {
-        text.push_str(&format!("# Only a browser that holds the preview link of the site (azproxy preview) reaches these.\npreview_only = {}\n", list(&preview_only)));
+        text.push_str(&format!("# Only a browser that holds the preview link of the site (azproxy site preview) reaches these.\npreview_only = {}\n", list(&preview_only)));
     }
     if !spec.rules.index.is_empty() {
         text.push_str(&format!("index = {}\n", list(&spec.rules.index)));

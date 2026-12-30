@@ -3,13 +3,14 @@
 //! - [`azlin_mesh`]: the link between two servers, proved by the keys that the signed list names, and when one counts as down.
 //! - [`health`]: what a server says about itself.
 //! - [`choose`]: which server runs a request, a pure function.
-//! - [`roster`]: who is in the networks of this server.
+//! - [`joined`]: the network of this server, with its links and its door. [`roster`]: who is in it.
 //! - [`peer`]: one other server and its load.
 //! - [`hub`]: all of them, and the apps that run here.
 //! - [`pass`]: a request on its way to a server that can run it. [`answer`] is the other side.
 //!
 //! - [`changes`]: what was written on any of them, for the pages and answers that are kept. [`numbers`]: that nobody misses a change. [`told`]:
 //!   how they tell each other. [`neighbour`]: a page that another server has already.
+//! - [`takes`]: what a server that was off takes from the others: sites, settings, releases, certificates and versions. [`shares`] is the other side.
 //! - [`files`]: the uploads of an app, which every server has. [`seat`]: the one server that runs an app that keeps other files. [`secrets`]: what an app needs to be the same on every server.
 //!
 //! **Trust.** The servers of one network trust each other with the visitors of every app and the secrets that azproxy made for it. A server
@@ -18,19 +19,12 @@
 //! of the network with their keys, as each server that shows them has. It cannot get secrets that a person set, or the password of a database, cannot read or
 //! change the files an app stores on another server but the ones of a folder that every server has (it can add, replace and take away uploads
 //! there, never one that runs as code, and what it takes away is kept for thirty days), and cannot bring a version that the publisher did not
-//! sign. That is why a server in
-//! two networks shares no apps ([`roster::Roster::shares_apps`]), and why the owner's list is the only way in.
+//! sign. That is why a server is in
+//! one network at most, and why the owner's list is the only way in.
 //!
 //! A request goes over a link once: the server that takes it runs it or refuses it, and never passes it on, so there is no loop to break.
 
-#[cfg(feature = "server")]
-use std::sync::Arc;
-
-#[cfg(feature = "server")]
-use azdrive_cli::tools::exit::Failure;
 use azdrive_cli::tools::perm;
-#[cfg(feature = "server")]
-use azlin_mesh::{Me, Members};
 use serde_json::Value;
 
 use crate::store::Store;
@@ -50,6 +44,8 @@ pub mod health;
 #[cfg(feature = "server")]
 pub mod hub;
 #[cfg(feature = "server")]
+pub mod joined;
+#[cfg(feature = "server")]
 pub mod neighbour;
 #[cfg(feature = "server")]
 pub mod numbers;
@@ -57,27 +53,27 @@ pub mod numbers;
 pub mod pass;
 #[cfg(feature = "server")]
 pub mod peer;
+#[cfg(feature = "server")]
 pub mod roster;
 pub mod seat;
-#[cfg(feature = "server")]
 pub mod secrets;
+#[cfg(feature = "server")]
+pub mod shares;
 #[cfg(feature = "server")]
 pub mod stay;
 #[cfg(feature = "server")]
 pub mod tables;
 #[cfg(feature = "server")]
+pub mod takes;
+#[cfg(feature = "server")]
 pub mod told;
 
-/// This server, ready to make links to the others of its networks: with the link key of `store` and the TLS that every link has. `members` says who is in a
-/// network now. A link has no certificate, so the authorities that a person has blocked have no part in it: the signed list of the owner says who may be at the
-/// other end.
-///
-/// # Errors
-///
-/// The failure of the link key.
-#[cfg(feature = "server")]
-pub fn me_of(store: &Store, members: Members) -> Result<Me, Failure> {
-    Me::new(store.link_key()?, Arc::new(azlin_tls::strict_provider()), members).map_err(|why| Failure::config("link-key", why.to_string()))
+/// Whether the server of `store` is in a network with others: they run the apps it has no runner for. A list that cannot be read names nobody.
+#[must_use]
+pub fn has_others(store: &Store) -> bool {
+    let proxy = store.proxy();
+    let Ok(own) = crate::control::proxy_fingerprint(&proxy) else { return false };
+    crate::serverlist::mine(&proxy).is_ok_and(|list| list.is_some_and(|list| list.member(&own).is_some() && list.members.len() > 1))
 }
 
 /// The file in the folder of the proxy that says how the servers stand, written every five seconds by `azproxy serve`.
@@ -89,7 +85,7 @@ const FRESH_SECONDS: u64 = 30;
 /// How the servers stand, as the proxy of `store` wrote it last; `None` when it does not run, or is alone and has nothing to say.
 #[must_use]
 pub fn status(store: &Store, now: u64) -> Option<Value> {
-    let bytes = perm::read_capped(&store.proxy_root().join(STATUS_FILE), MOST_STATUS_BYTES).ok()?;
+    let bytes = perm::read_capped(&store.room_root().join(STATUS_FILE), MOST_STATUS_BYTES).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let fresh = value["checked"].as_u64().is_some_and(|checked| checked.abs_diff(now) <= FRESH_SECONDS);
     // A server that is alone has something to say when an app must not run on it.
@@ -122,3 +118,6 @@ pub fn lines(name: &str, seen: &Value) -> String {
 #[cfg(test)]
 #[path = "hub_test.rs"]
 mod hub_tests;
+#[cfg(test)]
+#[path = "joined_test.rs"]
+mod joined_tests;

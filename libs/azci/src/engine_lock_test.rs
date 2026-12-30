@@ -70,7 +70,7 @@ fn a_job_names_a_package_or_what_lies_in_its_own_folders() {
         assert!(named(&work.join("netrc.webc")).unwrap_err().contains("a package of Wasmer"));
         assert_eq!(named(&work.join("tool.webc")), Ok(()));
         // a pipe that nobody writes to: azci does not wait for it
-        assert!(std::process::Command::new("mkfifo").arg(home.join("pipe.webc")).status().unwrap().success());
+        azul_testroom::named_pipe(&home.join("pipe.webc"));
         assert!(named(&home.join("pipe.webc")).unwrap_err().contains("a package of Wasmer"));
     }
 }
@@ -221,7 +221,7 @@ mod inside {
             ("AF_PACKET or a raw socket", socket(17, 3) || socket(2, 3)),
             // the kernel
             ("a namespace", raw(libc::SYS_unshare, libc::CLONE_NEWUSER as u64, 0, 0)),
-            ("start a program", Command::new("/bin/true").status().is_ok()),
+            ("start a program", Command::new(azul_testroom::child()).status().is_ok()),
             // SAFETY: the child ends at once.
             ("make a process", unsafe {
                 match libc::fork() {
@@ -277,7 +277,7 @@ mod inside {
         std::os::unix::fs::symlink(place.join("loop/0/5432"), place.join("loop/job/5432")).unwrap();
         let sockets = ["node/azci.sock", "loop/0/5432", "loop/0/9999", "loop/job/3000"].map(|name| UnixListener::bind(place.join(name)).unwrap()).into();
         let port = || TcpListener::bind("127.0.0.1:0").unwrap();
-        Bed { door: port(), other: port(), _sockets: sockets, _log: UnixDatagram::bind(place.join("node/log.sock")).unwrap(), outside: Command::new("sleep").arg("60").spawn().unwrap(), place }
+        Bed { door: port(), other: port(), _sockets: sockets, _log: UnixDatagram::bind(place.join("node/log.sock")).unwrap(), outside: Command::new(azul_testroom::child()).args(["wait", "60000"]).spawn().unwrap(), place }
     }
 
     fn tried(bed: &Bed, lock: Lock) -> BTreeMap<String, bool> {

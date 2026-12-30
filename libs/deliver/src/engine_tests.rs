@@ -1212,8 +1212,9 @@ fn a_pipe_or_a_link_in_place_of_a_note_is_not_waited_for() {
     h.pass();
     let name = h.sealed_names().remove(0);
     let spool = crate::spool::Spool::open(&h.paths.spool).unwrap();
-    let made = std::process::Command::new("mkfifo").args([h.paths.spool.join(format!("{name}.err")), h.paths.spool.join(format!("{name}.ack"))]).status().unwrap();
-    assert!(made.success());
+    for end in ["err", "ack"] {
+        azul_testroom::named_pipe(&h.paths.spool.join(format!("{name}.{end}")));
+    }
     assert_eq!(spool.note_code(&name), None);
     assert!(spool.read_ack(&name).is_err());
     fs::remove_file(h.paths.spool.join(format!("{name}.err"))).unwrap();

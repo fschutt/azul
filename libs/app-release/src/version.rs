@@ -59,14 +59,21 @@ fn parts(a: &str, b: &str) -> Ordering {
 
 /// Whether `text` is a version a list may name: `1.2.3` with at most a pre-release and a build part, a word that a file name can
 /// carry, at most 64 characters.
+///
+/// A part of the pre-release is a number or a word, not both: `1.0.0-rc.10` is a version and `1.0.0-rc10` is none. The order compares
+/// `rc10` as a word and would put it before `rc9`.
 #[must_use]
 pub fn is_version(text: &str) -> bool {
-    let (core, _) = split(text);
+    let (core, pre) = split(text);
+    let is_mixed = |part: &str| {
+        part.bytes().any(|b| b.is_ascii_digit()) && !part.bytes().all(|b| b.is_ascii_digit())
+    };
     crate::text::is_word(text, 64)
         && core.split('.').count() >= 2
         && core
             .split('.')
             .all(|part| crate::text::number(part).is_some())
+        && !pre.is_some_and(|pre| pre.split('.').any(is_mixed))
 }
 
 #[cfg(test)]

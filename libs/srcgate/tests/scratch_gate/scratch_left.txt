@@ -160,7 +160,6 @@ temp-dir 1 layout/src/e2e/interface_tests.rs
 temp-dir 1 layout/src/e2e/project_tests.rs
 temp-dir 1 layout/src/e2e/shot_dir_tests.rs
 temp-dir 1 layout/src/e2e/tooling_tests.rs
-temp-dir 1 layout/src/fetch.rs
 temp-dir 1 layout/src/file.rs
 temp-dir 1 layout/src/fluent.rs
 temp-dir 1 layout/src/managers/share_area_test.rs

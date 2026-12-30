@@ -21,12 +21,12 @@ fn save(home: &Path, name: &str, text: &str) {
 }
 
 #[test]
-fn a_name_is_plain_and_short_and_a_host_is_lower_case() {
+fn a_name_is_one_plain_part_of_a_path_and_a_host_is_lower_case() {
     for good in ["web", "my-site.1", "a_b", "A"] {
-        assert!(valid_name(good), "{good}");
+        assert!(plain_part(good), "{good}");
     }
-    for bad in ["", ".hidden", "-x", "a b", "a/b", "ü", &"x".repeat(NAME_MAX + 1)] {
-        assert!(!valid_name(bad), "{bad:?}");
+    for bad in ["", ".hidden", "-x", "a b", "a/b", "..", "ü", &"x".repeat(254)] {
+        assert!(!plain_part(bad), "{bad:?}");
     }
     for good in ["pages.example.org", "a", "a-b.c1", "127.0.0.1"] {
         assert!(valid_host(good), "{good}");

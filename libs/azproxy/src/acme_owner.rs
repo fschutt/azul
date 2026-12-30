@@ -8,7 +8,7 @@
 //! program and by no other. The command stops with one sentence for each server that cannot, with the command that fixes it.
 //!
 //! **What is sent.** The account key, over the standard input of `sh -s` (never an argument, never printed, never logged), into a
-//! folder of the server that only the service user can read: `<state>/acme/account-NETWORK-AUTHORITY.key`, mode 0600, owner the service user, folder 0700.
+//! folder of the server that only the service user can read: `<state>/acme/account-ID-AUTHORITY.key` (the id of the network), mode 0600, owner the service user, folder 0700.
 //! The thumbprint of that key (public text) beside it. The settings of the site (`sites/HOST/acme.txt`): the authority's directory, the
 //! contact address when the person typed one, the terms the person agreed to.
 //!
@@ -79,6 +79,8 @@ pub struct Plan {
     pub orderer: Option<String>,
     /// What writes the record of the proof over DNS. `None` with [`Way::Dns`] in the settings is a server that keeps what it has.
     pub dns: Option<acme_dns::Config>,
+    /// The network whose account it is; `None` for the account of one proxy. A server gets the key of a network when it holds the newest list of it.
+    pub network: Option<String>,
 }
 
 impl Plan {
@@ -91,7 +93,7 @@ impl Plan {
             return Err(Failure::usage(format!("{host:?} is not a host name for a certificate: lower case letters, digits, - and . with at least one dot")));
         }
         let name = acme::AccountName::of(scope, &settings.directory)?;
-        Ok(Plan { host: host.to_string(), settings, account: name, key_pem: acme::key_pem(account), thumbprint: acme::thumbprint(account), renew, wait_seconds, orderer: None, dns: None })
+        Ok(Plan { host: host.to_string(), settings, account: name, key_pem: acme::key_pem(account), thumbprint: acme::thumbprint(account), renew, wait_seconds, orderer: None, dns: None, network: None })
     }
 
     /// The plan for a server that takes the certificate of the server `orderer` and does not ask the authority for it: the same key and
@@ -343,7 +345,7 @@ pub enum Scope<'a> {
 }
 
 impl Scope<'_> {
-    /// The name of the network or of the proxy: it names the account key.
+    /// The name of the network or of the proxy.
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
@@ -524,29 +526,29 @@ pub fn agree(ask: &Ask<'_>, connect: Connect<'_>, rng: &mut dyn Rng, sleep: &dyn
     Ok(Agreed { directory, terms })
 }
 
-/// The settings and the account key for a request, before anything is put on a server: the account key of `scope` (a network or a proxy) is
+/// The settings and the account key for a request, before anything is put on a server: the account key of `holder` is
 /// made when there is none. `before` are the settings that the servers have for the host.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for names that cannot be proven the way that was asked for; an IO failure (74).
 #[allow(clippy::too_many_arguments)]
-pub fn prepare(home: &Home, scope: &str, ask: &Ask<'_>, before: &[Before], agreed: Agreed, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Plan, Failure> {
+pub fn prepare(home: &Home, holder: &acme::Holder, ask: &Ask<'_>, before: &[Before], agreed: Agreed, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Plan, Failure> {
     let (way, names) = way_and_names(ask, before, err);
     acme::names_of(ask.host, &names)?;
     let settings = acme_site::Settings { directory: agreed.directory, contact: ask.email.map(str::to_string), terms: agreed.terms, way, names };
     settings.check_names()?;
     let directory = settings.directory.clone();
-    let (account, created) = acme::account_key(home, scope, &directory, rng, ask.new_account)?;
+    let (account, created) = acme::account_key(home, &holder.scope, &directory, rng, ask.new_account)?;
     if created {
-        let _ = writeln!(err, "a new account key for {} is in {} (mode 0600): it goes to every server of {scope}, and nowhere else", acme::host_name(&directory), acme::account_file(home, scope, &directory)?.display());
+        let _ = writeln!(err, "a new account key for {} is in {} (mode 0600): it goes to every server of {}, and nowhere else", acme::host_name(&directory), acme::account_file(home, &holder.scope, &directory)?.display(), holder.name);
     }
     // The server waits after it wrote the record, before the authority looks: that time comes on top. Without a word about it here it is the
     // longest that a server has.
     let kept = || before.iter().filter_map(|one| one.dns_wait).max().unwrap_or(acme::DNS_WAIT_DEFAULT).min(acme::DNS_WAIT_MAX);
     let dns_wait = if way == Way::Dns { ask.dns.as_ref().map_or_else(kept, |dns| dns.wait) } else { 0 };
-    let plan = Plan { dns: ask.dns.clone(), ..Plan::new(ask.host, scope, settings, &account, ask.renew, ask.wait_seconds + dns_wait)? };
-    let _ = writeln!(out, "account of {scope} at {}: key {}", acme::host_name(&plan.settings.directory), plan.thumbprint);
+    let plan = Plan { dns: ask.dns.clone(), ..Plan::new(ask.host, &holder.scope, settings, &account, ask.renew, ask.wait_seconds + dns_wait)? };
+    let _ = writeln!(out, "account of {} at {}: key {}", holder.name, acme::host_name(&plan.settings.directory), plan.thumbprint);
     Ok(plan)
 }
 
@@ -563,7 +565,7 @@ pub fn run_local(home: &Home, proxy: &Store, ask: &Ask<'_>, connect: Connect<'_>
     let (way, names) = way_and_names(ask, &before, &mut std::io::sink());
     acme_site::Settings { directory: String::new(), contact: None, terms: None, way, names }.check_names()?;
     let agreed = agree(ask, connect, rng, sleep, err)?;
-    let plan = prepare(home, "root", ask, &before, agreed, rng, out, err)?;
+    let plan = prepare(home, &acme::Holder::proxy("root"), ask, &before, agreed, rng, out, err)?;
     let host = ask.host;
     if install_local(proxy, &plan, ask.now)? {
         let _ = writeln!(out, "in place for {host}: the account key and the settings. The proxy asks {} for the certificate at its next pass (about {} seconds) and renews it by itself", acme::host_name(&plan.settings.directory), acme_serve::PASS_SECONDS);
@@ -571,7 +573,7 @@ pub fn run_local(home: &Home, proxy: &Store, ask: &Ask<'_>, connect: Connect<'_>
         let left = acme_site::held_of_site(&site, host, &crate::limits::Limits::default(), ask.now).map_or(0, |held| held.not_after.saturating_sub(ask.now) / acme_site::DAY);
         let _ = writeln!(out, "in place for {host} already: a certificate with these names, {left} days left. The proxy renews it by itself; --renew asks for a new one now");
     }
-    let _ = writeln!(out, "Next: azproxy status --root {}   (the line cert note says what came of it)", proxy.root().display());
+    let _ = writeln!(out, "Next: azproxy status --root {}   (the line cert note says what came of it)", proxy.base_root().display());
     Ok(exit::OK)
 }
 
@@ -597,7 +599,7 @@ pub fn off_local(proxy: &Store, host: &str, now: u64, out: &mut dyn Write) -> Re
         return Err(Failure::new(exit::REFUSED, "unknown-site", format!("acme off: this proxy has no site {host}")));
     }
     let was = acme_site::leave(&site)?;
-    let root = proxy.root().display().to_string();
+    let root = proxy.base_root().display().to_string();
     let certificate = acme_site::held_of_site(&site, host, &crate::limits::Limits::default(), now).map_or_else(|| "none: the self-signed pair answers".to_string(), |held| format!("serving until {}", crate::der::utc_text(held.not_after)));
     let _ = writeln!(out, "{}", off_words(&root, host, was, &certificate));
     let _ = writeln!(out, "{}", off_next(host, &format!("--root {root}")));
@@ -605,7 +607,7 @@ pub fn off_local(proxy: &Store, host: &str, now: u64, out: &mut dyn Write) -> Re
 }
 
 #[cfg(feature = "install")]
-pub use remote::{bundle_of, off_script, run_off, run_on, run_remote, script, Reply, Step};
+pub use remote::{bundle_of, keys_on, off_script, only_one_account, run_off, run_on, run_remote, script, Reply, Step};
 
 #[cfg(feature = "install")]
 mod remote {
@@ -614,6 +616,7 @@ mod remote {
 
     use super::{agree, off_next, off_words, over_dns, prepare, unconfirmed, Ask, Before, Connect, Facts, Plan, Reported, Scope};
     use crate::{
+        acme,
         acme_site::{self, Way},
         certs,
         home::{split_login, Home},
@@ -675,13 +678,13 @@ mod remote {
             Step::Take => text.push_str(TAKE),
         }
         let orderer_lines = match &plan.orderer {
-            Some(name) => format!("printf '%s\\n' '{name}' > \"$TMP/orderer\"\naz_put 0600 \"$ROOT/sites/$SITE/acme-orderer\" < \"$TMP/orderer\"\n"),
-            None => "az_rm \"$ROOT/sites/$SITE/acme-orderer\"\n".to_string(),
+            Some(name) => format!("printf '%s\\n' '{name}' > \"$TMP/orderer\"\naz_put 0600 \"$ROOM/sites/$SITE/acme-orderer\" < \"$TMP/orderer\"\n"),
+            None => "az_rm \"$ROOM/sites/$SITE/acme-orderer\"\n".to_string(),
         };
         let newline = |text: &str| if text.ends_with('\n') { "" } else { "\n" };
         // Whether the authority is asked: what the server compared, and here the token, which the check does not carry. The request is written
         // before the token and the settings: a command that ends in between has asked, and the next one does not take it for done.
-        let site_dir = "$ROOT/sites/$SITE";
+        let site_dir = "$ROOM/sites/$SITE";
         // Another number of seconds to wait is no other token.
         let token = if dns.is_some() { format!("if [ \"$($AS sed '/^wait /d' \"{site_dir}/acme-dns.txt\" 2> /dev/null)\" != \"$(sed '/^wait /d' \"$TMP/dns\")\" ]; then ORDER=changed; fi\n") } else { String::new() };
         let ask_now = match &plan.orderer {
@@ -690,7 +693,7 @@ mod remote {
             Some(_) => format!("az_rm \"{site_dir}/state/acme-now\" \"{site_dir}/state/acme-open\"\n"),
         };
         let order_lines = format!("{token}if [ \"$ORDER\" = changed ]; then az_rm \"{site_dir}/state/acme.txt\"; fi\n{ask_now}");
-        let dns_file = "\"$ROOT/sites/$SITE/acme-dns.txt\"";
+        let dns_file = "\"$ROOM/sites/$SITE/acme-dns.txt\"";
         let dns_lines = match (&dns, plan.settings.way) {
             (Some(dns), _) => format!("cat > \"$TMP/dns\" <<'{marker}'\n{}{marker}\n{order_lines}az_put 0600 {dns_file} < \"$TMP/dns\"\n", dns.as_str()),
             (None, Way::Dns) => order_lines,
@@ -736,7 +739,12 @@ chmod 0700 "$TMP"
 chmod 0600 "$TMP/key"
 cat > "$TMP/settings" <<'@MARKER@'
 @SETTINGS@@MARKER@
-if ! $SUDO "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$TMP/key" --settings-file "$TMP/settings" > "$TMP/check" 2> "$TMP/why"; then echo "AZ-ERROR=$(head -c 400 "$TMP/why" | tr '\n' ' ')" >&2; exit 43; fi
+# The program follows the link to the folder of the network, so it runs as the user that can change this link, and reads files of its own.
+OWN=$($AS mktemp -d)
+trap '$AS rm -rf "$OWN"; rm -rf "$TMP"' EXIT
+az_put 0600 "$OWN/key" < "$TMP/key"
+az_put 0600 "$OWN/settings" < "$TMP/settings"
+if ! $AS "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$OWN/key" --settings-file "$OWN/settings" > "$TMP/check" 2> "$TMP/why"; then echo "AZ-ERROR=$(head -c 400 "$TMP/why" | tr '\n' ' ')" >&2; exit 43; fi
 cat "$TMP/check"
 if command -v ss > /dev/null 2>&1; then
   P80=$($SUDO ss -H -ltnp 'sport = :80' 2> /dev/null | head -n 1) || P80=''
@@ -750,65 +758,66 @@ else
 fi
 "##;
 
-    const ARM: &str = r##"az_dir "$ROOT/sites" "$ROOT/sites/$SITE" "$ROOT/sites/$SITE/state" "$ROOT/sites/$SITE/tls" "$ROOT/acme"
+    const ARM: &str = r##"az_dir "$ROOM/sites" "$ROOM/sites/$SITE" "$ROOM/sites/$SITE/state" "$ROOM/sites/$SITE/tls" "$ROOM/acme"
 printf '%s\n' "$START" > "$TMP/hold"
-az_put 0600 "$ROOT/sites/$SITE/state/acme-hold" < "$TMP/hold"
+az_put 0600 "$ROOM/sites/$SITE/state/acme-hold" < "$TMP/hold"
 cat > "$TMP/account" <<'@MARKER@'
 @ACCOUNT@
 @MARKER@
 ACCOUNT=$(cat "$TMP/account")
-az_put 0600 "$ROOT/acme/$ACCOUNT.key" < "$TMP/key"
+az_put 0600 "$ROOM/acme/$ACCOUNT.key" < "$TMP/key"
 sed -n 's/^AZ-ACME-THUMBPRINT=//p' "$TMP/check" > "$TMP/thumb"
-az_put 0600 "$ROOT/acme/$ACCOUNT.thumbprint" < "$TMP/thumb"
-az_put 0600 "$ROOT/sites/$SITE/acme-account" < "$TMP/account"
+az_put 0600 "$ROOM/acme/$ACCOUNT.thumbprint" < "$TMP/thumb"
+az_put 0600 "$ROOM/sites/$SITE/acme-account" < "$TMP/account"
 ORDER=$(sed -n 's/^AZ-ACME-ORDER=//p' "$TMP/check")
 if [ -z "$ORDER" ]; then
-  if [ "$($AS cat "$ROOT/sites/$SITE/acme.txt" 2> /dev/null)" = "$(cat "$TMP/settings")" ]; then ORDER=no; else ORDER=changed; fi
+  if [ "$($AS cat "$ROOM/sites/$SITE/acme.txt" 2> /dev/null)" = "$(cat "$TMP/settings")" ]; then ORDER=no; else ORDER=changed; fi
 fi
-@DNS@az_put 0600 "$ROOT/sites/$SITE/acme.txt" < "$TMP/settings"
-@ORDERER@echo "AZ-SITE=$SITE"
+@DNS@az_put 0600 "$ROOM/sites/$SITE/acme.txt" < "$TMP/settings"
+@ORDERER@az_stays
+echo "AZ-SITE=$SITE"
 echo 'AZ-STATE=armed'
 "##;
 
     /// A file that is there and cannot be read ends the script (`set -e`): it is never taken for no file.
     const LOOK: &str = r##"$AS true
 echo 'AZ-SETTINGS-BEGIN'
-if $AS test -e "$ROOT/sites/$SITE/acme.txt"; then $AS cat "$ROOT/sites/$SITE/acme.txt"; fi
+if $AS test -e "$ROOM/sites/$SITE/acme.txt"; then $AS cat "$ROOM/sites/$SITE/acme.txt"; fi
 echo 'AZ-SETTINGS-END'
-echo "AZ-DNS-WAIT=$($AS sed -n 's/^wait //p' "$ROOT/sites/$SITE/acme-dns.txt" 2> /dev/null | head -n 1)"
+echo "AZ-DNS-WAIT=$($AS sed -n 's/^wait //p' "$ROOM/sites/$SITE/acme-dns.txt" 2> /dev/null | head -n 1)"
 echo "AZ-SITE=$SITE"
 "##;
 
-    const TAKE: &str = r##"if ! $AS test -f "$ROOT/sites/$SITE/tls/bundle.pem"; then echo 'AZ-ERROR=no-certificate' >&2; exit 44; fi
+    const TAKE: &str = r##"if ! $AS test -f "$ROOM/sites/$SITE/tls/bundle.pem"; then echo 'AZ-ERROR=no-certificate' >&2; exit 44; fi
 echo 'AZ-BUNDLE-BEGIN'
-$AS cat "$ROOT/sites/$SITE/tls/bundle.pem"
+$AS cat "$ROOM/sites/$SITE/tls/bundle.pem"
 echo 'AZ-BUNDLE-END'
 echo "AZ-SITE=$SITE"
 "##;
 
     const GO: &str = r##"NEED=1
 TRY=yes
-open() { $AS test -f "$ROOT/sites/$SITE/state/acme-now" || $AS test -f "$ROOT/sites/$SITE/state/acme-open"; }
-ACCOUNT=$($AS cat "$ROOT/sites/$SITE/acme-account")
-order() { $AS "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$ROOT/acme/$ACCOUNT.key" --settings-file "$ROOT/sites/$SITE/acme.txt" 2> /dev/null | sed -n 's/^AZ-ACME-ORDER=//p' | head -n 1; }
+open() { $AS test -f "$ROOM/sites/$SITE/state/acme-now" || $AS test -f "$ROOM/sites/$SITE/state/acme-open"; }
+ACCOUNT=$($AS cat "$ROOM/sites/$SITE/acme-account")
+order() { $AS "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$ROOM/acme/$ACCOUNT.key" --settings-file "$ROOM/sites/$SITE/acme.txt" 2> /dev/null | sed -n 's/^AZ-ACME-ORDER=//p' | head -n 1; }
 # A program that compares also keeps a request until it is fulfilled; one of an earlier version takes it away before it asks.
 KEEPS=$(order) || KEEPS=''
-if [ @RENEW@ = 0 ] && $AS test -f "$ROOT/sites/$SITE/tls/bundle.pem" && ! open; then NEED=0; fi
+if [ @RENEW@ = 0 ] && $AS test -f "$ROOM/sites/$SITE/tls/bundle.pem" && ! open; then NEED=0; fi
 if [ @RENEW@ = 1 ]; then
   : > "$TMP/empty"
-  az_put 0600 "$ROOT/sites/$SITE/state/acme-now" < "$TMP/empty"
+  az_put 0600 "$ROOM/sites/$SITE/state/acme-now" < "$TMP/empty"
 fi
-az_rm "$ROOT/sites/$SITE/state/acme-hold"
+az_rm "$ROOM/sites/$SITE/state/acme-hold"
 if [ "$NEED" = 1 ]; then
   TRY=no
   for _ in $(seq 1 @TRIES@); do
-    TRIED=$($AS sed -n 's/^tried //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || TRIED=0
+    TRIED=$($AS sed -n 's/^tried //p' "$ROOM/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || TRIED=0
     case "$TRIED" in ''|*[!0-9]*) TRIED=0 ;; esac
     if [ "$TRIED" -ge "$START" ]; then TRY=yes; break; fi
     # An order that ran already when this command came has fulfilled it.
     if [ -n "$KEEPS" ] && ! open; then TRY=yes; break; fi
     # A limit of the authority that is still on is waited out by the server, for longer than this command waits.
-    NEXT=$($AS sed -n '/^outcome limit$/,$s/^next //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || NEXT=0
+    NEXT=$($AS sed -n '/^outcome limit$/,$s/^next //p' "$ROOM/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || NEXT=0
     case "$NEXT" in ''|*[!0-9]*) NEXT=0 ;; esac
     if [ "$NEXT" -gt "$(date +%s)" ]; then TRY=yes; break; fi
     sleep 2
@@ -816,20 +825,22 @@ if [ "$NEED" = 1 ]; then
   sleep 3
 fi
 OUT=$($AS "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
+az_stays
 echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head -n 1)"
 echo "AZ-ACME-NOTE=$(printf '%s\n' "$OUT" | sed -n 's/^cert note  *//p' | head -n 1)"
 echo "AZ-ACME-DONE=$(order)"
 echo "AZ-ACME-TRIED=$TRY"
-echo "AZ-ACME-OUTCOME=$($AS sed -n 's/^outcome //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1)"
+echo "AZ-ACME-OUTCOME=$($AS sed -n 's/^outcome //p' "$ROOM/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1)"
 echo "AZ-SITE=$SITE"
 echo 'AZ-STATE=changed'
 "##;
 
     /// Takes a site off ACME: the settings go first, so that a pass of the renewer that comes between finds a site that is not kept by it.
     const OFF: &str = r##"WAS=no
-if $AS test -f "$ROOT/sites/$SITE/acme.txt"; then WAS=yes; fi
-az_rm "$ROOT/sites/$SITE/acme.txt" "$ROOT/sites/$SITE/acme-dns.txt" "$ROOT/sites/$SITE/acme-account" "$ROOT/sites/$SITE/acme-orderer" "$ROOT/sites/$SITE/state/acme-now" "$ROOT/sites/$SITE/state/acme-open" "$ROOT/sites/$SITE/state/acme-hold" "$ROOT/sites/$SITE/state/acme.txt"
+if $AS test -f "$ROOM/sites/$SITE/acme.txt"; then WAS=yes; fi
+az_rm "$ROOM/sites/$SITE/acme.txt" "$ROOM/sites/$SITE/acme-dns.txt" "$ROOM/sites/$SITE/acme-account" "$ROOM/sites/$SITE/acme-orderer" "$ROOM/sites/$SITE/state/acme-now" "$ROOM/sites/$SITE/state/acme-open" "$ROOM/sites/$SITE/state/acme-hold" "$ROOM/sites/$SITE/state/acme.txt"
 OUT=$($AS "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
+az_stays
 echo "AZ-ACME-WAS=$WAS"
 echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head -n 1)"
 echo "AZ-SITE=$SITE"
@@ -867,6 +878,67 @@ echo 'AZ-STATE=changed'
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
         let instance = record.server()?;
         Ok((remote, instance))
+    }
+
+    /// The accounts that `server` has in the network that it is in now, each with the thumbprint of its key.
+    fn accounts_on(ssh: &dyn SshTransport, home: &Home, server: &str) -> Result<Vec<(acme::AccountName, String)>, Failure> {
+        let unread = || Failure::new(exit::TRY_LATER, "answer-unread", format!("{server} did not say which ACME accounts it has"));
+        let answer = crate::relay::remote::ask(ssh, home, server, &["acme", "accounts", "--json"], None)?;
+        let one = |one: &serde_json::Value| -> Option<(acme::AccountName, String)> {
+            let thumbprint = one["thumbprint"].as_str().filter(|word| crate::acme_change::is_thumbprint(word))?;
+            Some((acme::AccountName::parse(one["name"].as_str()?).ok()?, thumbprint.to_string()))
+        };
+        answer["accounts"].as_array().ok_or_else(unread)?.iter().map(|account| one(account).ok_or_else(unread)).collect()
+    }
+
+    /// The thumbprints of the accounts of the network `scope` on `server`. `None` when it did not say them, and for a server that this computer has no login for.
+    pub fn keys_on(ssh: &dyn SshTransport, home: &Home, server: &str, scope: &str) -> Option<Vec<String>> {
+        let all = accounts_on(ssh, home, server).ok()?;
+        Some(all.into_iter().filter(|(account, _)| account.network() == Some(scope)).map(|(_, key)| key).collect())
+    }
+
+    /// A network has one account at an authority. When this computer has no key of it, another computer of the owner may have made it. A second one would take the place
+    /// of the first on every server, and nobody would end the first. So this is refused, unless the owner says with `--new-account` that the other computer is gone.
+    ///
+    /// # Errors
+    ///
+    /// (2, `account-elsewhere`) when a server has an account of it; (75) when a server does not answer, so that nobody knows.
+    pub fn only_one_account(ssh: &dyn SshTransport, home: &Home, network: &str, directory: &str, is_new: bool, err: &mut dyn Write) -> Result<(), Failure> {
+        let holder = holder_of(home, Scope::Network(network))?;
+        if acme::account_file(home, &holder.scope, directory)?.exists() {
+            return Ok(());
+        }
+        let account = acme::AccountName::of(&holder.scope, directory)?;
+        for server in servers_of(home, Scope::Network(network))? {
+            let has_it = match accounts_on(ssh, home, &server) {
+                Ok(all) => all.iter().any(|(name, _)| *name == account),
+                Err(_) if is_new => false,
+                Err(failure) => return Err(Failure::new(exit::TRY_LATER, "account-not-known", format!("cert: whether another computer of yours made the ACME account of {network} is not known: {}. Nothing was changed. Next: the same command when {server} answers", failure.message))),
+            };
+            match (has_it, is_new) {
+                (false, _) => {}
+                (true, false) => {
+                    return Err(Failure::new(
+                        exit::REFUSED,
+                        "account-elsewhere",
+                        format!("cert: another computer of yours made the ACME account of {network}, and this one does not have its key. Nothing was changed. Run this command on that computer. When that computer is gone: the same command here with --new-account"),
+                    ));
+                }
+                (true, true) => {
+                    // drop: a reader that went away ends no command that is under way
+                    let _ = writeln!(err, "azproxy: {network} gets an ACME account of this computer. The old one is not ended, because its key is on another computer of yours: a server that was taken out before can order certificates for your websites with it until the authority forgets the proofs (30 days at Let's Encrypt). To end it at once, on that computer: azproxy acme new-account --network {network}");
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn holder_of(home: &Home, scope: Scope<'_>) -> Result<crate::acme::Holder, Failure> {
+        match scope {
+            Scope::Network(network) => crate::serverlist::origin_of(home, network).map(|origin| crate::acme::Holder::network(network, &origin)),
+            Scope::Proxy(name) => Ok(crate::acme::Holder::proxy(name)),
+        }
     }
 
     fn servers_of(home: &Home, scope: Scope<'_>) -> Result<Vec<String>, Failure> {
@@ -984,6 +1056,14 @@ echo 'AZ-STATE=changed'
     #[allow(clippy::too_many_arguments)]
     pub fn run_on(ssh: &dyn SshTransport, home: &Home, name: &str, plan: &Plan, step: Step, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Reply, Failure> {
         let (remote, instance) = reach(ssh, home, name)?;
+        // These two carry the key of the account.
+        let has_key = match step {
+            Step::Check | Step::Arm => true,
+            Step::Look | Step::Go | Step::Take => false,
+        };
+        if let Some(network) = plan.network.as_ref().filter(|_| has_key) {
+            crate::serverlist::bring_newest(ssh, home, network, name)?;
+        }
         let text = script(plan, &instance, step, rng)?;
         let words = match step {
             Step::Check if plan.settings.way == Way::Dns => "is HTTPS on?",
@@ -1017,6 +1097,8 @@ echo 'AZ-STATE=changed'
     #[allow(clippy::too_many_arguments)]
     pub fn run_remote(ssh: &dyn SshTransport, home: &Home, scope: Scope<'_>, ask: &Ask<'_>, connect: Connect<'_>, rng: &mut dyn Rng, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
         let names = servers_of(home, scope)?;
+        // Before anybody is asked: without the list of the network nobody can say whose account it is.
+        let holder = holder_of(home, scope)?;
         let agreed = agree(ask, connect, rng, sleep, err)?;
         let count = names.len();
         let _ = writeln!(err, "reading what {count} server{} {} for {}", if count == 1 { "" } else { "s" }, if count == 1 { "has" } else { "have" }, ask.host);
@@ -1033,7 +1115,14 @@ echo 'AZ-STATE=changed'
         if let Some(failure) = unconfirmed(ask, &before, count, &scope.flag()) {
             return Err(failure);
         }
-        let plan = prepare(home, scope.name(), ask, &before, agreed, rng, out, err)?;
+        let network = match scope {
+            Scope::Network(network) => Some(network.to_string()),
+            Scope::Proxy(_) => None,
+        };
+        if let Some(network) = &network {
+            only_one_account(ssh, home, network, &agreed.directory, ask.new_account, err)?;
+        }
+        let plan = Plan { network, ..prepare(home, &holder, ask, &before, agreed, rng, out, err)? };
         let ordering: Option<String> = if count > 1 { orderer::orderer(&names, &plan.host).map(str::to_string) } else { None };
         let steps = if ordering.is_some() { 4 } else { 3 };
         let way = plan.settings.way;

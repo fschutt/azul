@@ -277,7 +277,7 @@ mod https {
 
     fn redirecting_acme(sites: Arc<Sites>, certificates: &Arc<Certificates>, https_port: u16, acme: Option<Arc<Responder>>) -> Running {
         let clock: Clock = Arc::new(|| 784_111_777);
-        let mode = Mode::Redirect { https_port, certificates: Arc::clone(certificates), acme, lists: None };
+        let mode = Mode::Redirect { https_port, certificates: Arc::clone(certificates), acme };
         let server = Server::bind_mode("127.0.0.1", 0, mode, sites, Limits::default(), clock).unwrap();
         let (addr, stop, watch) = (server.addr(), server.stop_handle(), server.watch());
         Running { addr, stop, watch, thread: Some(thread::spawn(move || server.run())) }
@@ -486,7 +486,7 @@ mod https {
         }
         let tls_mode = Mode::Tls { config, certificates: Arc::clone(&certificates) };
         assert!(Server::bind_mode("0.0.0.0", 0, tls_mode, Arc::new(Sites::new()), Limits::default(), Arc::clone(&clock)).is_ok());
-        let redirect = Mode::Redirect { https_port: 443, certificates, acme: None, lists: None };
+        let redirect = Mode::Redirect { https_port: 443, certificates, acme: None };
         assert!(Server::bind_mode("0.0.0.0", 0, redirect, Arc::new(Sites::new()), Limits::default(), clock).is_ok());
     }
 
@@ -623,6 +623,11 @@ mod https {
         }
         let other = talk(running.addr, b"GET /.well-known/acme-challenge HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(other.starts_with("HTTP/1.1 503 "), "the path without a token is an ordinary path: {other}");
+        // What the servers of a network tell each other goes over their links alone.
+        for path in ["azproxy-list/main", "azproxy-peer/live"] {
+            let answer = talk(running.addr, format!("GET /.well-known/{path} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").as_bytes());
+            assert!(answer.starts_with("HTTP/1.1 503 "), "{path} is an ordinary path: {answer}");
+        }
         running.finish();
     }
 

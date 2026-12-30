@@ -112,7 +112,7 @@ impl Running {
 }
 
 fn running_file(store: &Store) -> PathBuf {
-    store.proxy_root().join("serving.lock")
+    store.base_root().join("serving.lock")
 }
 
 /// Whether a server runs for the folder that the site is in.

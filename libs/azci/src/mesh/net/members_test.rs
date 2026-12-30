@@ -38,6 +38,7 @@ fn a_new_network_has_its_founder_alone_and_is_founded_once() {
     assert_eq!(view.founder(), Some(&Member::of(&identity, "lead", Role::Founder)));
     assert_eq!((view.in_file.clone(), view.kept_out.len()), (InFile::Yes, 0));
     assert_eq!(view.id(), network_id(&owner.verify));
+    assert_eq!(network.kept.held().known().unwrap().list().kind, NetworkKind::Ci, "no proxy and no storage server takes this list");
     assert!(view.id().starts_with(&view.short_id()) && view.short_id().len() == SHORT_ID);
     assert_eq!(own(&home, &view).unwrap().map(|member| member.id), Some(identity.id()));
     assert!(found(&home, &owner, &identity, "lead", "home").unwrap_err().contains("earlier network"));

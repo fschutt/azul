@@ -70,10 +70,10 @@ fn a_program_is_put_on_a_server_and_the_server_joins_the_first_network_of_its_ki
     assert_eq!(ws.sheet, Sheet::Programs(ProgramSheet::Install));
     let run = ws.programs_ui.run.as_ref().expect("the run");
     assert!(matches!(run.ended, Some(Ok(_))));
-    assert_eq!(run.joined.as_deref(), Some("main"));
+    assert_eq!(run.joined.as_deref(), Some("default"));
     let nets = ws.workspace.networks_of_server(&server);
     assert_eq!(nets.len(), 1);
-    assert_eq!(nets[0].name, "main");
+    assert_eq!(nets[0].name, "default");
     assert!(!ws.workspace.networks_shown(NetworkKind::Pages), "one network is not shown");
 }
 
@@ -150,14 +150,14 @@ fn a_server_that_cannot_be_locked_down_gets_a_program_only_after_another_yes() {
 }
 
 #[test]
-fn with_two_networks_the_server_is_left_for_the_person_to_place() {
+fn beside_other_networks_the_server_joins_default() {
     let mut ws = window_on(sample_world().0);
     let server = mail_server(&mut ws);
     press(&mut ws, install(&server, Program::Azproxy));
     let run = ws.programs_ui.run.as_ref().expect("the run");
     assert!(matches!(run.ended, Some(Ok(_))));
-    assert_eq!(run.joined, None);
-    assert!(ws.workspace.networks_of_server(&server).is_empty());
+    assert_eq!(run.joined.as_deref(), Some("default"));
+    assert_eq!(ws.workspace.networks_of_server(&server).iter().map(|net| net.name.as_str()).collect::<Vec<_>>(), ["default"]);
 }
 
 #[test]

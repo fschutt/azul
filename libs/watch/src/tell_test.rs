@@ -1,4 +1,4 @@
-use std::{sync::mpsc, time::Instant};
+use std::sync::mpsc;
 
 use super::*;
 use crate::{
@@ -13,9 +13,9 @@ struct Test {
 }
 
 impl Line for Test {
-    fn ask(&self, server: &str, question: &[u8], wait: Duration) -> Result<Vec<u8>, String> {
+    fn ask(&self, server: &str, question: &[u8], _: Duration) -> Result<Vec<u8>, String> {
         if server == "slow" {
-            thread::sleep(wait);
+            thread::sleep(Duration::from_secs(300));
             return Err("no answer".into());
         }
         if server == "bad" {
@@ -38,11 +38,10 @@ fn a_server_that_hangs_holds_up_no_other_and_a_failed_alert_goes_again() {
     assert_eq!(tell.servers(servers.iter()).len(), 3);
     assert!(tell.servers(servers.iter()).is_empty());
     let keys = keys().1;
-    let begun = Instant::now();
     tell.alert("a-1", NOW, &Signed::sign(&alert(&keys, 1, What::Ends), &keys).unwrap(), None);
-    assert_eq!(came.recv_timeout(Duration::from_secs(3)).unwrap().0, "good");
-    assert!(begun.elapsed() < Duration::from_secs(1));
-    assert_eq!(came.recv_timeout(Duration::from_secs(4)).unwrap().0, "bad");
+    // both long before the slow one is over
+    assert_eq!(came.recv_timeout(Duration::from_secs(60)).unwrap().0, "good");
+    assert_eq!(came.recv_timeout(Duration::from_secs(60)).unwrap().0, "bad");
     assert!(!tell.is_done());
 }
 

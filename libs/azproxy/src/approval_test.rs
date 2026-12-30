@@ -31,7 +31,7 @@ struct Setup {
 fn setup() -> Setup {
     let dir = TempDir::new("azproxy-approval");
     let proxy = Store::new(dir.path().join("root"));
-    crate::commands::keygen(proxy.root(), &mut Vec::new()).unwrap();
+    crate::commands::make_keys(&proxy, crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
     let site = proxy.ensure_site(HOST).unwrap();
     Setup { dir, proxy, site, keys: keyset() }
 }
@@ -184,10 +184,10 @@ fn the_record_is_signed_text_that_reads_back_and_reaches_the_proxy() {
     let setup = setup();
     let (public, secret) = records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap();
     crate::control::trust(&setup.proxy, &records::public_text(&public), false).unwrap();
-    let fingerprint = crate::control::proxy_fingerprint(&setup.proxy).unwrap();
+    let server = crate::serverlist::here(&setup.proxy).unwrap();
     let (one, root) = setup.file(1, CLOSED);
     let build = ApprovedBuild { publisher: setup.keys.owner.publisher(), root, later: true };
-    let record = Record { proxy: fingerprint, seq: 7, issued: NOW, until: None, body: Body::Approval { host: HOST.to_string(), build: Some(build.clone()) } };
+    let record = Record { proxy: server, seq: 7, issued: NOW, until: None, body: Body::Approval { host: HOST.to_string(), build: Some(build.clone()) } };
     assert_eq!(Record::from_line(&record.to_line()).unwrap(), record);
     let off = Record { body: Body::Approval { host: HOST.to_string(), build: None }, ..record.clone() };
     assert_eq!(Record::from_line(&off.to_line()).unwrap(), off);
@@ -334,7 +334,7 @@ fn ask_again_closes_a_site_that_never_had_an_approval() {
 #[test]
 fn an_approval_that_was_held_back_does_not_open_what_was_closed_after_it() {
     let build = ApprovedBuild { publisher: [1; 32], root: [2; 32], later: true };
-    let record = |body| Record { proxy: "ab".repeat(16), seq: 1, issued: NOW, until: None, body };
+    let record = |body| Record { proxy: crate::records::ForServer::alone("ab".repeat(16)), seq: 1, issued: NOW, until: None, body };
     let (open, close) = (record(Body::Approval { host: HOST.to_string(), build: Some(build) }), record(Body::AskAgain { host: HOST.to_string(), publisher: [1; 32] }));
     assert_eq!(open.counter(), close.counter());
     assert_eq!((close.kind(), close.to_line().contains("build")), ("ask-again", false));

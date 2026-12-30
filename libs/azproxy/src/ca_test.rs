@@ -65,6 +65,8 @@ pub struct State {
     pub ari_window: Option<(&'static str, &'static str)>,
     pub ari_retry_after: Option<&'static str>,
     pub orders: u32,
+    /// The public keys of the accounts that were ended.
+    pub ended: Vec<Vec<u8>>,
 }
 
 /// The proof of one name.
@@ -117,6 +119,7 @@ pub fn ca(zone: &Zone) -> Ca {
             ari_window: None,
             ari_retry_after: None,
             orders: 0,
+            ended: Vec::new(),
         }),
     }
 }
@@ -297,12 +300,26 @@ impl State {
         match path {
             "/new-acct" => {
                 let payload = payload.unwrap();
+                if self.ended.contains(&public) {
+                    return self.answer(problem(403, "unauthorized", "An account with the provided public key exists but is deactivated"));
+                }
+                if payload["onlyReturnExisting"] == true && self.account_public.as_deref() != Some(&public[..]) {
+                    return self.answer(problem(400, "accountDoesNotExist", "unable to find existing account for only-return-existing request"));
+                }
+                if payload["onlyReturnExisting"] == true {
+                    return self.reply(200, "{\"status\":\"valid\"}", Some(ACCOUNT_URL), None);
+                }
                 if self.terms.is_some() && payload["termsOfServiceAgreed"] != true {
                     return self.answer(problem(403, "userActionRequired", "you must agree to the terms of service"));
                 }
                 let known = self.account_public.as_deref() == Some(&public[..]);
                 self.account_public = Some(public);
                 self.reply(if known { 200 } else { 201 }, "{\"status\":\"valid\"}", Some(ACCOUNT_URL), None)
+            }
+            "/acct/1" => {
+                assert_eq!(payload.unwrap()["status"], "deactivated");
+                self.ended.push(public);
+                self.reply(200, "{\"status\":\"deactivated\"}", None, None)
             }
             "/new-order" => {
                 if self.rate_limited {

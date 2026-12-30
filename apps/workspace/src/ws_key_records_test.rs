@@ -15,7 +15,7 @@ fn record(name: &str, nr: u8, key: PathBuf) -> ProxyRecord {
         bind: "127.0.0.1".to_string(),
         port: 8080,
         bridge_public: vec![nr; 32],
-        link: azproxy::proxylist::LinkId::parse(&format!("{nr:02x}").repeat(48)).expect("96 digits"),
+        link: azproxy::serverlist::LinkId::parse(&format!("{nr:02x}").repeat(48)).expect("96 digits"),
         version: "v".to_string(),
         object: None,
         drive: None,

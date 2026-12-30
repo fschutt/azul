@@ -303,7 +303,7 @@ fn sqlite_file(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, limits: sqlite::Li
         Sink::File => {
             write_scratch(test, &path)?;
             let mut allowance = sqlite::Allowance::of(limits, &path);
-            restore::check_file(&path, &mut allowance, WHAT)?.map_err(|why| restore::damaged(WHAT, &why, "The copy of this test is removed"))?;
+            restore::in_words(restore::check_file(&path, &mut allowance, WHAT)?, WHAT, "The copy of this test is removed")?;
             allowance
         }
         Sink::Sqlite => {

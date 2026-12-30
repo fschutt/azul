@@ -306,7 +306,7 @@ fn maps_render_paints_header_pixels() {
 
     // Dump the rendered frame for visual inspection on failure analysis.
     if let Ok(bytes) = out.encode_png() {
-        let _ = std::fs::write("/tmp/maps-pixel-test.png", bytes);
+        let _ = std::fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/maps-pixel-test.png"), bytes);
     }
 
     let px = |x: usize, y: usize| -> (u8, u8, u8) {
