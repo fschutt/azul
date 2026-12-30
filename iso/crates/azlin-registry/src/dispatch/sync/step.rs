@@ -3,31 +3,29 @@
 //! Everything is written into an overlay, so the second name of an order sees what the first one did. The caller gets the changes at the end
 //! and commits them together, or gets none of them when the order is refused.
 
+use core::cell::Cell;
+
 use azlin_regbase::{AccountId, LeaderTime, Named, ObjectName, SpaceId};
 use azlin_seams::Span;
 use azlin_spaces::{HistoryDays, SpaceRow};
-use azlin_wire::limits::TIME_MOST;
 
 use super::refused::NoSync;
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{settles_to, Applied, ApplyCtx, Sure};
 use crate::check::{rows, NoRow};
 use crate::error::{ApplyError, Invariant, StoreError};
+use crate::restore::coming::{all_back, ComesBack};
 use crate::rows::AccountRow;
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, Overlay, RegistryRead};
+/// The time so much later, and never one that no message can carry.
+pub(super) use crate::sync_rows::later as after;
 use crate::sync_rows::{
-    Gone, ObjectAt, ObjectChange, ObjectFact, ObjectMove, ObjectRow, ObjectSeen, SpaceSync,
-    SyncFact, SyncPart, SyncRow, SyncRowKey,
+    ByHead, Gone, ObjectAt, ObjectChange, ObjectFact, ObjectMove, ObjectRow, ObjectSeen, SpaceSync,
+    SyncFact, SyncPart, SyncRow, SyncRowKey, Then,
 };
 
 /// For how long a deleted object can come back at least, whatever the space says.
 pub(super) const HIDDEN_LEAST: Span = Span::days(14);
-
-/// The time so much later, and never one that no message can carry.
-pub(super) fn after(time: LeaderTime, by: Span) -> LeaderTime {
-    let last = LeaderTime::from_secs(TIME_MOST);
-    time.checked_add(by).map_or(last, |later| later.min(last))
-}
 
 /// Why an order ends here.
 #[derive(Debug)]
@@ -67,9 +65,23 @@ pub(super) struct Thing {
 pub(super) struct Step<'a, V: RegistryRead> {
     pub rows: Overlay<'a, V>,
     pub ctx: ApplyCtx,
+    /// The time that is written down.
     pub now: LeaderTime,
+    /// The time by which something is over. It is an older one than `now` while the servers do not agree on the time: otherwise a false clock could end
+    /// a lock.
+    pub settled: LeaderTime,
     pub account: AccountRow,
     pub space: SpaceRow,
+    /// Whether an object was asked for that is not here and may still come out of the copy. See [`Step::unless_on_its_way`].
+    misses: Misses,
+}
+
+/// What a step knows about files that are still on their way.
+#[derive(Debug, Default)]
+struct Misses {
+    /// Whether the space has all its files. `None`: nobody has asked yet, because no object was missing.
+    space: Cell<Option<ComesBack>>,
+    one: Cell<bool>,
 }
 
 impl<'a, V: RegistryRead> Step<'a, V> {
@@ -90,13 +102,42 @@ impl<'a, V: RegistryRead> Step<'a, V> {
                 return Err(ApplyError::from(Invariant::new("space_without_its_account")).into())
             }
         };
+        let settled = match ctx.sure {
+            Sure::Agreed => ctx.now,
+            Sure::NotAgreed => settles_to(view, ctx.now)?,
+        };
         Ok(Step {
             rows: Overlay::new(view),
             ctx: *ctx,
             now: ctx.now,
+            settled,
             account,
             space: row,
+            misses: Misses::default(),
         })
+    }
+
+    /// The answer of the order, unless it asked for an object that may still come out of the copy.
+    ///
+    /// Example: the servers burnt down, the rows are back, and the files are written back one by one. Anna deletes a file that comes in an hour.
+    /// "It is not there" would be wrong, and the file would be there again tomorrow. So the whole order changes nothing, and her device sends it
+    /// again later. This is asked here, once for all orders, whatever they say about an object that they do not find.
+    pub fn unless_on_its_way<R>(&self, reply: Result<R, Stop>) -> Result<R, Stop> {
+        match reply {
+            Err(Stop::Failed(why)) => Err(Stop::Failed(why)),
+            Ok(_) | Err(Stop::No(_)) if self.misses.one.get() => Err(NoSync::OnTheWay.into()),
+            answer @ (Ok(_) | Err(Stop::No(_))) => answer,
+        }
+    }
+
+    /// Whether files of the space may still come out of the copy.
+    pub fn comes_back(&self) -> Result<ComesBack, StoreError> {
+        if let Some(known) = self.misses.space.get() {
+            return Ok(known);
+        }
+        let says = all_back(&self.rows, &self.account.account, &self.space.space)?;
+        self.misses.space.set(Some(says));
+        Ok(says)
     }
 
     /// The changes, with the answer.
@@ -170,9 +211,14 @@ impl<'a, V: RegistryRead> Step<'a, V> {
         object_row(&self.rows, &self.at(name))
     }
 
-    /// The object with this name. `None`: nobody can bring one back.
+    /// The object with this name. `None`: nobody can bring one back, or it is still on its way and the order ends with that
+    /// ([`Step::unless_on_its_way`]).
     pub fn thing(&self, name: &ObjectName) -> Result<Option<Thing>, StoreError> {
-        thing(&self.rows, &self.at(name))
+        let found = thing(&self.rows, &self.at(name))?;
+        if found.is_none() && self.comes_back()? == ComesBack::StillComing {
+            self.misses.one.set(true);
+        }
+        Ok(found)
     }
 
     pub fn put_object(&mut self, row: ObjectRow) {
@@ -191,7 +237,7 @@ impl<'a, V: RegistryRead> Step<'a, V> {
 }
 
 /// The row of a space of this account.
-pub(super) fn space_row(
+pub(crate) fn space_row(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
     space: &SpaceId,
@@ -226,16 +272,53 @@ pub(super) fn sync_of(
 /// A row whose key says something else than the row itself.
 pub(super) const OTHER_ROW: StoreError = StoreError::Corrupt("a row about files in another place");
 
-pub(super) fn object_row(
+pub(crate) fn object_row(
     rows: &(impl RegistryRead + ?Sized),
     at: &ObjectAt,
 ) -> Result<Option<ObjectRow>, StoreError> {
     let key = SyncRowKey::Of(at.space, SyncPart::Object(at.name.clone()));
     match rows.sync_row(&at.account, &key)?.map(|row| row.fact) {
         None => Ok(None),
-        Some(SyncFact::Object(_, row)) => Ok(Some(row)),
+        Some(SyncFact::Object(_, row)) => restored(rows, &at.account, &at.space, row).map(Some),
         Some(_) => Err(OTHER_ROW),
     }
+}
+
+/// The row as it is after the restore that was prepared in it. As long as that one is not done, the row is as it was. Whoever reads the row of an object
+/// goes this way, so all of them see the same: the state before the last step of the restore, or the one after it.
+pub(super) fn restored(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    row: ObjectRow,
+) -> Result<ObjectRow, StoreError> {
+    let Some(prepared) = row.prepared else {
+        return Ok(row);
+    };
+    let key = SyncRowKey::Of(*space, SyncPart::Restore(prepared.restore));
+    let head = match rows.sync_row(account, &key)?.map(|row| row.fact) {
+        None => return Ok(row),
+        Some(SyncFact::Restore(_, restore)) => restore.head.ok_or(OTHER_ROW)?,
+        Some(_) => return Err(OTHER_ROW),
+    };
+    let by_head = match (prepared.then, row.by_head) {
+        (Then::Needed, ByHead::Needs { since } | ByHead::Freed { since, .. }) => {
+            ByHead::Needs { since }
+        }
+        (Then::Free, ByHead::Needs { since }) => ByHead::Freed {
+            since,
+            by: head.number,
+            time: head.time,
+        },
+        (Then::Needed, ByHead::Never) | (Then::Free, ByHead::Never | ByHead::Freed { .. }) => {
+            row.by_head
+        }
+    };
+    Ok(ObjectRow {
+        by_head,
+        prepared: None,
+        ..row
+    })
 }
 
 /// See [`Step::thing`].

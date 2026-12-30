@@ -43,8 +43,7 @@ pub fn request_key(
     from.extend_from_slice(request.as_bytes());
     let seed = blake3_derive_key(SEED, &from);
     let (public, secret) = kem_keygen_from_seed(suite, &seed).map_err(|_| SealError::NotSealed)?;
-    let public =
-        SealPublic::new(public.suite, public.bytes).map_err(|_| SealError::NotSealed)?;
+    let public = SealPublic::new(public.suite, public.bytes).map_err(|_| SealError::NotSealed)?;
     Ok((public, secret))
 }
 

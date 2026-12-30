@@ -4944,7 +4944,8 @@ async fn run(
             cmd: DbCmd::Move { args },
         } => {
             let e = env_of(&cfg, &env)?;
-            let ctl = ctl_for(&cfg, &e).await?;
+            // not `ctl_for`, which refuses on a computer that does not know the address after a move: this command finds it
+            let ctl = Ctl::connect(&cfg, &e)?;
             let mut cfg = cfg.clone();
             let (cluster, db) = (&args.cluster, args.database);
             let a = dbmove::move_database(&mut cfg, &ctl, cluster, db, yes, args.dry_run).await?;

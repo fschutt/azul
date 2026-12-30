@@ -19,7 +19,7 @@ use crate::roles::Role;
 
 /// The words of the 30 fixed ops of the table of planning/architecture.md section 5.9, typed here
 /// from the plan and not from `OpName::as_str`.
-const TABLE_WORDS: [&str; 30] = [
+const TABLE_WORDS: [&str; 31] = [
     "genesis",
     "device_add",
     "device_remove",
@@ -50,6 +50,7 @@ const TABLE_WORDS: [&str; 30] = [
     "recovery_set",
     "stop",
     "account_delete",
+    "member_resume",
 ];
 
 #[test]
@@ -58,10 +59,10 @@ fn every_word_of_the_table_is_an_op_and_only_those() {
         let op = OpName::from_wire(word).expect("a word of the table");
         assert_eq!(op.as_str(), word);
     }
-    // 30 fixed words and `app`: the 31 ops.
-    assert_eq!(OpName::ALL.len(), 31);
+    // 31 fixed words and `app`: the 32 ops.
+    assert_eq!(OpName::ALL.len(), 32);
     let words: BTreeSet<&str> = OpName::ALL.iter().map(|op| op.as_str()).collect();
-    assert_eq!(words.len(), 31, "no two ops share a word");
+    assert_eq!(words.len(), 32, "no two ops share a word");
     for word in TABLE_WORDS {
         assert!(words.contains(word));
     }
@@ -248,6 +249,7 @@ pub(crate) fn one_of_every_op() -> Vec<Op> {
             },
         },
         Op::AccountDelete,
+        Op::MemberResume { member: member(2) },
     ]
 }
 
