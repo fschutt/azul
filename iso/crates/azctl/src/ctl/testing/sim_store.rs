@@ -65,6 +65,9 @@ const TRIES_PER_DISK: u8 = 2;
 const DISKS_PER_POSITION: usize = 6;
 /// Candidates a disk server accepts a shard for: the home and the next ones in the order.
 const CANDIDATE_DEPTH: usize = 12;
+/// How many candidates of a position a real server takes the servers from that it asks on a read
+/// (`READ_CANDIDATES` in azinit's s3d/ingest.rs). Only the text of a failed stale read uses it.
+const SERVER_READ_CANDIDATES: usize = 4;
 /// Repair work one server does per tick.
 const REPAIR_BUDGET: usize = 64;
 /// The bounds the invariants check: events queued, writes open at one ingest, map rows.
@@ -2106,6 +2109,7 @@ impl Sim {
                 .count()
         };
         let mut missing = Vec::new();
+        let mut where_it_lies = String::new();
         for obj in self.acked.keys() {
             for c in self.meta.objects.get(obj).into_iter().flatten() {
                 if at(self, c, &old) < DATA_SHARDS && at(self, c, &new) < DATA_SHARDS {
@@ -2120,6 +2124,9 @@ impl Sim {
                         })
                         .count();
                     if exist >= DATA_SHARDS && reachable >= DATA_SHARDS {
+                        if missing.is_empty() {
+                            where_it_lies = self.describe_pieces(c);
+                        }
                         missing.push(format!("object {obj}"));
                     }
                 }
@@ -2127,10 +2134,74 @@ impl Sim {
         }
         if let Some(first) = missing.first() {
             self.report.problems.push(format!(
-                "a reader with a stale map did not find {} chunks even after refreshing, first {first}",
+                "a reader with a stale map did not find {} chunks even after refreshing, first {first}; {where_it_lies}",
                 missing.len()
             ));
         }
+    }
+
+    /// Where the pieces of a chunk lie at this moment, and where a reader looks for them, for the text of a failed
+    /// check. An example of one position: `position 2: home disk 14 (server 2), a server asks 2, lies on disk 31
+    /// (server 3, in)`.
+    fn describe_pieces(&self, c: &CommittedChunk) -> String {
+        let pg = pg_of(&c.id);
+        let newest = self.current();
+        let mut servers = Vec::new();
+        for (sid, s) in &self.servers {
+            let up = if self.server_up(*sid) { "up" } else { "down" };
+            servers.push(format!("{sid} {up} with map {}", s.map.epoch));
+        }
+        let mut text = format!(
+            "at minute {} (faults end at minute {}), newest map {}, open dispute: {:?}, servers: {}",
+            self.now / MIN,
+            self.faults_end / MIN,
+            newest.epoch,
+            self.disputed,
+            servers.join(", ")
+        );
+        let placer = Placer::with_out(newest, &self.overlay_sets().0);
+        let placement = placer.place(pg);
+        for pos in 0..SHARDS as u8 {
+            let looked = match &placement {
+                Ok(pl) => {
+                    let mut asked: Vec<ServerId> = Vec::new();
+                    for d in placer.candidates(pg, pl, pos, SERVER_READ_CANDIDATES) {
+                        if let Some((sid, _)) = placer.location(d) {
+                            if !asked.contains(&sid) {
+                                asked.push(sid);
+                            }
+                        }
+                    }
+                    let home = pl.disks.get(usize::from(pos)).copied().unwrap_or(0);
+                    let on = self.disks.get(&home).map(|d| d.server).unwrap_or(0);
+                    format!("home disk {home} (server {on}), a server asks {asked:?}")
+                }
+                Err(e) => format!("no placement ({e})"),
+            };
+            let mut lies = Vec::new();
+            for (id, d) in &self.disks {
+                if !d.shards.contains_key(&(c.id, pos)) {
+                    continue;
+                }
+                let state = match newest.disk(*id) {
+                    Some(k) => k.state.as_str(),
+                    None => "not in the map",
+                };
+                let answers = if self.disk_answers(*id) {
+                    ""
+                } else {
+                    ", does not answer"
+                };
+                lies.push(format!("disk {id} (server {}, {state}{answers})", d.server));
+            }
+            let lies = if lies.is_empty() {
+                "nowhere".to_string()
+            } else {
+                lies.join(" and ")
+            };
+            text.push_str(&format!("; position {pos}: {looked}, lies on {lies}"));
+        }
+        text
     }
 
     fn heal(&mut self, f: Fault) {
