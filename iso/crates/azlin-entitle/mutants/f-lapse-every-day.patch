@@ -4,11 +4,11 @@
 diff --git a/iso/crates/azlin-entitle/src/store.rs b/iso/crates/azlin-entitle/src/store.rs
 --- a/iso/crates/azlin-entitle/src/store.rs
 +++ b/iso/crates/azlin-entitle/src/store.rs
-@@ -318,7 +318,7 @@
+@@ -319,7 +319,7 @@
      pub fn lapse_due(&self, day: Day) -> bool {
          self.version > 0
              && matches!(self.period_until, Some(end) if end < day)
--            && self.registry_state() == EntState::Active
+-            && self.registry_state() == EntitlementState::Active
 +            && true
      }
  

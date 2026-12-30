@@ -100,7 +100,8 @@ pub use body::{
     Author, Before, Body, FilesRoot, Flaw, Home, Kind, Pack, Position, Sealed, Versions,
 };
 pub use check::{
-    check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown, MOST_LEFT_OUT,
+    check, named_body, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown,
+    MOST_LEFT_OUT,
 };
 pub use entry::{MakeError, Written, ENTRY_V1};
 pub use kind::{Losses, PathHash, Row};
