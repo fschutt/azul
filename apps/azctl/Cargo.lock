@@ -706,6 +706,7 @@ dependencies = [
 name = "azlin-appkit-config"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-crypto",
  "azlin-storage",
  "azlin-trust",

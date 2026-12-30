@@ -15,6 +15,8 @@ description = """
 publish = false
 
 [dependencies]
+# The root key of a storage, and the keys it vouches for: the operator's card names them.
+azlin-cluster-map = { path = "../cluster-map" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 azlin-storage = { path = "../storage" }

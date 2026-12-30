@@ -1029,6 +1029,7 @@ dependencies = [
 name = "azlin-appkit-config"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-crypto",
  "azlin-storage",
  "azlin-trust",
@@ -1371,6 +1372,7 @@ name = "azlin-cloud-kit"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
+ "azlin-cluster-map",
  "azlin-contract",
  "azlin-crypto",
  "azlin-foreign-folder",
