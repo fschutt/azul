@@ -5,28 +5,105 @@
 
 use azlin_keys::ChainSeq;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
-use azlin_regbase::{ClientVersion, CredentialNonce, TokenHash};
+use azlin_regbase::{
+    AccountKind, AnchorSet, ClientVersion, CredentialNonce, KeyEpoch, SignedBytes, SignerId,
+    TokenHash,
+};
+use azlin_registry::account::{
+    EntitlementError, EntitlementFacts, EntitlementVerifier, KeyRevocationFacts,
+    KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier, PolicyDefaults,
+};
 use azlin_registry::devices::{
     apply_device, DeviceCmd, DeviceOutcome, DeviceRemoveFacts, DeviceReply,
 };
+use azlin_registry::dispatch::{Answer, Answered, Checks, Command, Entry, Refresh, Stopped};
+use azlin_registry::rows::{KeyKind, KeyState};
 use azlin_registry::session::{
-    apply_refresh, DeviceProof, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
+    DeviceProof, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
-use azlin_registry::testkit::{Fixture, TestToken};
-use azlin_registry::{registry_digest, ApplyCtx};
+use azlin_registry::testkit::{filler_signer, Fixture, TestToken};
+use azlin_registry::{registry_digest, AccountPolicy};
 use rusqlite::Transaction;
 
 use super::super::db::MetaDb;
-use super::order::{alone, both, Objects, Outcome};
+use super::order::{both, Outcome};
 use super::*;
 
+/// No order of these tests carries the signature of a service.
+struct NoService;
+
+impl EntitlementVerifier for NoService {
+    fn verify(
+        &self,
+        _signed: &SignedBytes,
+        _anchors: &AnchorSet,
+        _now: LeaderTime,
+    ) -> Result<EntitlementFacts, EntitlementError> {
+        Err(EntitlementError::KeyRevoked)
+    }
+}
+
+impl OperatorVerifier for NoService {
+    fn verify(
+        &self,
+        _signed: &SignedBytes,
+        _anchors: &AnchorSet,
+        _now: LeaderTime,
+    ) -> Result<OperatorFacts, OperatorError> {
+        Err(OperatorError::KeyRevoked)
+    }
+}
+
+impl KeyRevocationVerifier for NoService {
+    fn verify(
+        &self,
+        _signed: &SignedBytes,
+        _anchors: &AnchorSet,
+        _now: LeaderTime,
+    ) -> Result<KeyRevocationFacts, OperatorError> {
+        Err(OperatorError::KeyRevoked)
+    }
+}
+
+impl PolicyDefaults for NoService {
+    fn policy_for(&self, kind: AccountKind) -> AccountPolicy {
+        let base = Fixture::new();
+        base.account_row(base.account, kind).policy
+    }
+}
+
+const CHECKS: Checks<'static> = Checks {
+    entitlement: &NoService,
+    defaults: &NoService,
+    operator: &NoService,
+    key_revocation: &NoService,
+};
+
 const BUCKET: &str = "drive";
+
+/// A key with which the group signs credentials.
+fn credential_key(number: u8, state: KeyState) -> KeyEpochRow {
+    KeyEpochRow {
+        group: MetaGroupId::FIRST,
+        kind: KeyKind::Credential,
+        epoch: KeyEpoch::new(u32::from(number)),
+        public: filler_signer(number),
+        cert: None,
+        not_before: LeaderTime::from_secs(1_799_000_000),
+        not_after: LeaderTime::from_secs(1_808_000_000),
+        state,
+        failure: None,
+        sealed: Vec::new(),
+    }
+}
 
 /// An account with two devices of the same person. The first one has a session.
 struct Bed {
     db: MetaDb,
     base: Fixture,
     second: DeviceId,
+    /// The key that this leader has open.
+    signs_with: SignerId,
     /// The number of the last entry.
     index: u64,
 }
@@ -46,11 +123,15 @@ impl Bed {
         changes.extend(devices.into_iter().map(Change::PutDevice));
         let families = base.reg.families_page(&base.account, None, limit).unwrap();
         changes.extend(families.into_iter().map(Change::PutFamily));
+        let key = credential_key(1, KeyState::Active);
+        let signs_with = key.public.id();
+        changes.push(Change::PutKeyEpoch(key));
         SqlRegistry::new(&db.conn).commit(&changes).unwrap();
         Bed {
             db,
             base,
             second,
+            signs_with,
             index: 0,
         }
     }
@@ -59,46 +140,52 @@ impl Bed {
     /// is there.
     fn entry<R>(
         &mut self,
-        apply: impl FnOnce(&Transaction<'_>, &ApplyCtx) -> Result<R, MetaError>,
+        apply: impl FnOnce(&Transaction<'_>, &Entry<'_>) -> Result<R, MetaError>,
     ) -> Result<R, MetaError> {
         self.index += 1;
-        let ctx = self.base.ctx(self.index, 1_800_000_000 + self.index);
+        let entry = Entry {
+            ctx: self.base.ctx(self.index, 1_800_000_000 + self.index),
+            checks: &CHECKS,
+        };
         let tx = self.db.conn.transaction().unwrap();
-        let answer = apply(&tx, &ctx)?;
+        let answer = apply(&tx, &entry)?;
         tx.commit().unwrap();
         Ok(answer)
     }
 
     /// The first device shows `token`, and writes the object `key` if it may.
-    fn write(&mut self, token: TokenHash, next: TokenHash, key: &str) -> Outcome<RefreshOutcome> {
-        let order = self.refresh(token, next);
+    fn write(&mut self, token: TokenHash, next: TokenHash, key: &str) -> Outcome {
+        let order = self.refresh(token, Some(next));
         let put = put(key);
         let index = self.index + 1;
-        self.entry(|tx, ctx| written(tx, ctx, &order, |tx| MetaDb::apply(tx, index, &put)))
+        self.entry(|tx, entry| both(tx, entry, &order, |tx| MetaDb::apply(tx, index, &put)))
             .unwrap()
     }
 
-    fn refresh(&self, token: TokenHash, next: TokenHash) -> RefreshCmd {
-        RefreshCmd {
-            account: self.base.account,
-            subject: RefreshSubject::Device {
-                device: self.base.device,
-                proof: DeviceProof::Token {
-                    family: self.base.family,
-                    hash: token,
+    fn refresh(&self, token: TokenHash, next: Option<TokenHash>) -> Command {
+        Command::Refresh(Refresh {
+            cmd: RefreshCmd {
+                account: self.base.account,
+                subject: RefreshSubject::Device {
+                    device: self.base.device,
+                    proof: DeviceProof::Token {
+                        family: self.base.family,
+                        hash: token,
+                    },
                 },
+                new_hash: next,
+                new_family: None,
+                nonce: CredentialNonce::from_bytes([1; 16]),
+                client: ClientVersion::new(1, 0, 0),
+                sso: None,
+                attestation: None,
             },
-            new_hash: Some(next),
-            new_family: None,
-            nonce: CredentialNonce::from_bytes([1; 16]),
-            client: ClientVersion::new(1, 0, 0),
-            sso: None,
-            attestation: None,
-        }
+            signs_with: self.signs_with,
+        })
     }
 
-    /// The second device removes the first one.
-    fn remove(&mut self) -> Outcome<DeviceOutcome> {
+    /// The second device removes the first one, in an entry of its own.
+    fn remove(&mut self) {
         let order = DeviceCmd::Remove(DeviceRemoveFacts {
             account: self.base.account,
             device: self.base.device,
@@ -107,8 +194,22 @@ impl Bed {
             entry_seq: ChainSeq::new(9),
             entry_hash: [0; 32],
         });
-        self.entry(|tx, ctx| alone(tx, |registry| apply_device(registry, ctx, &order)))
-            .unwrap()
+        let applied = self
+            .entry(|tx, entry| {
+                let mut registry = SqlRegistry::new(tx);
+                let applied = apply_device(&registry, &entry.ctx, &order).unwrap();
+                registry.commit(&applied.changes).unwrap();
+                Ok(applied)
+            })
+            .unwrap();
+        assert_eq!(
+            applied.reply,
+            DeviceOutcome::Done(DeviceReply::Revoked { devices: 1 })
+        );
+        assert!(
+            !applied.events.is_empty(),
+            "the devices of the person hear of it"
+        );
     }
 
     fn token(&mut self) -> TokenHash {
@@ -145,45 +246,35 @@ fn put(key: &str) -> RaftRequest {
     }
 }
 
-/// The refresh, and after a yes the objects.
-fn written(
-    tx: &Transaction<'_>,
-    ctx: &ApplyCtx,
-    order: &RefreshCmd,
-    objects: impl FnOnce(&Transaction<'_>) -> Result<RaftResponse, MetaError>,
-) -> Result<Outcome<RefreshOutcome>, MetaError> {
-    let refresh = |registry: &SqlRegistry<'_>| {
-        let applied = apply_refresh(registry, ctx, order)?;
-        let then = match applied.reply {
-            RefreshOutcome::Granted(_) => Objects::Change,
-            RefreshOutcome::Refused(_) => Objects::Leave,
-        };
-        Ok((applied, then))
-    };
-    both(tx, refresh, objects)
-}
-
 /// The device was let in and its object is there.
-fn is_written(outcome: &Outcome<RefreshOutcome>) -> bool {
+fn is_written(outcome: &Outcome) -> bool {
     matches!(
         outcome,
-        Outcome::Done {
-            reply: RefreshOutcome::Granted(_),
+        Outcome::Answered {
+            answered: Answered {
+                answer: Answer::Refresh(RefreshOutcome::Granted(_)),
+                ..
+            },
             objects: Some(RaftResponse::Written { .. }),
-            ..
         }
     )
 }
 
-/// The device was refused, and nobody touched the objects.
-fn refusal(outcome: Outcome<RefreshOutcome>) -> RefreshRefusal {
+/// What the registry said to an order that it refused. Nobody touched the objects.
+fn refused(outcome: Outcome) -> Answer {
     match outcome {
-        Outcome::Done {
-            reply: RefreshOutcome::Refused(why),
+        Outcome::Answered {
+            answered,
             objects: None,
-            ..
-        } => why,
+        } => answered.answer,
         other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn refusal(outcome: Outcome) -> RefreshRefusal {
+    match refused(outcome) {
+        Answer::Refresh(RefreshOutcome::Refused(why)) => why,
+        other => panic!("not refused by the session: {other:?}"),
     }
 }
 
@@ -192,37 +283,13 @@ fn refusal(outcome: Outcome<RefreshOutcome>) -> RefreshRefusal {
 /// written.
 #[test]
 fn a_removed_device_is_refused_in_both_orders_of_the_two_commits() {
-    let removed = Outcome::Done {
-        reply: DeviceOutcome::Done(DeviceReply::Revoked { devices: 1 }),
-        events: Vec::new(),
-        effects: Vec::new(),
-        objects: None,
-    };
-    let without_news = |outcome: Outcome<DeviceOutcome>| match outcome {
-        Outcome::Done {
-            reply,
-            events,
-            effects,
-            objects,
-        } => {
-            assert!(!events.is_empty(), "the devices of the person hear of it");
-            Outcome::Done {
-                reply,
-                events: Vec::new(),
-                effects,
-                objects,
-            }
-        }
-        other => other,
-    };
-
     // the file first
     let mut bed = Bed::new();
     let (first, second, third) = (bed.first_token(), bed.token(), bed.token());
     assert!(is_written(&bed.write(first, second, "before")));
-    assert_eq!(without_news(bed.remove()), removed);
-    let refused = bed.write(second, third, "after");
-    assert_eq!(refusal(refused), RefreshRefusal::CredentialsRevoked);
+    bed.remove();
+    let late = bed.write(second, third, "after");
+    assert_eq!(refusal(late), RefreshRefusal::CredentialsRevoked);
     assert!(
         bed.has("before"),
         "what was written before the removal stays"
@@ -231,9 +298,9 @@ fn a_removed_device_is_refused_in_both_orders_of_the_two_commits() {
 
     // the removal first
     let mut bed = Bed::new();
-    assert_eq!(without_news(bed.remove()), removed);
-    let refused = bed.write(first, second, "before");
-    assert_eq!(refusal(refused), RefreshRefusal::CredentialsRevoked);
+    bed.remove();
+    let late = bed.write(first, second, "before");
+    assert_eq!(refusal(late), RefreshRefusal::CredentialsRevoked);
     assert!(!bed.has("before"));
 
     // the row says it, whatever is asked next
@@ -280,6 +347,29 @@ fn what_a_refusal_writes_down_stays() {
     assert_eq!(refusal(own), RefreshRefusal::CredentialsRevoked);
 }
 
+/// A leader that was away has an old key open. It gives out nothing that every server would refuse, the token of the
+/// device still counts, and no object is written.
+#[test]
+fn a_leader_with_an_old_key_changes_nothing() {
+    let mut bed = Bed::new();
+    let (first, second) = (bed.first_token(), bed.token());
+    let new = credential_key(2, KeyState::Active);
+    let new_id = new.public.id();
+    SqlRegistry::new(&bed.db.conn)
+        .commit(&[
+            Change::PutKeyEpoch(credential_key(1, KeyState::Retired)),
+            Change::PutKeyEpoch(new),
+        ])
+        .unwrap();
+    let before = bed.registry();
+    let old = bed.write(first, second, "a");
+    assert_eq!(refused(old), Answer::Stopped(Stopped::AnotherKeyIsActive));
+    assert_eq!(bed.registry(), before);
+    assert!(!bed.has("a"));
+    bed.signs_with = new_id;
+    assert!(is_written(&bed.write(first, second, "a")));
+}
+
 /// An entry that no server may apply is answered, and the next one goes on. If it were an error, every server of the
 /// group would stop at the same entry.
 #[test]
@@ -287,12 +377,15 @@ fn an_entry_that_breaks_a_rule_changes_nothing_and_stops_nobody() {
     let mut bed = Bed::new();
     let (first, second) = (bed.first_token(), bed.token());
     let before = bed.registry();
-    let mut order = bed.refresh(first, second);
-    order.new_hash = None;
+    let order = bed.refresh(first, None);
     let broken = bed
-        .entry(|tx, ctx| written(tx, ctx, &order, |_| panic!("no object is written")))
+        .entry(|tx, entry| both(tx, entry, &order, |_| panic!("no object is written")))
         .unwrap();
-    assert!(matches!(broken, Outcome::Broken(_)), "{broken:?}");
+    let answer = refused(broken);
+    assert!(
+        matches!(answer, Answer::Stopped(Stopped::Contradiction(_))),
+        "{answer:?}"
+    );
     assert_eq!(bed.registry(), before);
     assert!(is_written(&bed.write(first, second, "a")));
 }
@@ -305,21 +398,21 @@ fn a_database_that_fails_leaves_neither_half() {
     let mut bed = Bed::new();
     let (first, second) = (bed.first_token(), bed.token());
     let before = bed.registry();
-    let order = bed.refresh(first, second);
+    let order = bed.refresh(first, Some(second));
     let broken = |tx: &Transaction<'_>| {
         MetaDb::apply(tx, 1, &put("a"))?;
         tx.execute_batch("insert into no_such_table values(1)")?;
         Ok(RaftResponse::Ok)
     };
-    let failed = bed.entry(|tx, ctx| written(tx, ctx, &order, broken));
+    let failed = bed.entry(|tx, entry| both(tx, entry, &order, broken));
     assert!(matches!(failed, Err(MetaError::Sql(_))), "{failed:?}");
     assert_eq!(bed.registry(), before);
     assert!(!bed.has("a"));
 
     // while the registry is asked
     bed.db.conn.execute_batch("drop table reg_member").unwrap();
-    let failed = bed.entry(|tx, ctx| {
-        written(tx, ctx, &order, |_| {
+    let failed = bed.entry(|tx, entry| {
+        both(tx, entry, &order, |_| {
             panic!("no object is written when the registry did not answer")
         })
     });
@@ -345,6 +438,7 @@ fn two_servers_agree_after_every_entry() {
         assert_eq!(one.registry(), other.registry());
         assert_eq!(one.has(&key), other.has(&key));
     }
-    assert_eq!(one.remove(), other.remove());
+    one.remove();
+    other.remove();
     assert_eq!(one.registry(), other.registry());
 }
