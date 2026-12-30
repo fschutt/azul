@@ -23,7 +23,7 @@ use azlin_regbase::{
 };
 use azlin_seams::{DeviceId, Entropy, Epoch, GroupId, Hash48, KeyId, MemberId, Stamp};
 use azlin_teamlog::{
-    names_hash, open_names, seal_names, About, Op, PublicKeys, SealError, SealKey, SealsTo,
+    names_hash, open_names, seal_names, About, Op, PublicKeys, SealError, SealKey, SealsTo, TooLong,
 };
 use azlin_wire::{
     values::{Envelope, SealedNames},
@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 
 use super::{space::in_parts, tell_damaged, Damaged, NoNewKey, NotKept, TeamJustRead};
 use crate::{
-    enroll::OwnDevice,
+    enroll::{NoEntry, NoKeys, OwnDevice},
     signed_in::{NotRead, OpensWith, TeamLog},
     Client, NotDone,
 };
@@ -443,7 +443,7 @@ pub fn names_key_for(
     me: &OwnDevice,
     now: Stamp,
     ent: &mut dyn Entropy,
-) -> Result<WrappedKey, NoNewKey> {
+) -> Result<WrappedKey, NoEntry> {
     let columns = person.columns();
     let to = KemPublic {
         suite: columns.suite(),
@@ -458,20 +458,20 @@ fn wrapped(
     me: &OwnDevice,
     now: Stamp,
     ent: &mut dyn Entropy,
-) -> Result<WrappedKey, NoNewKey> {
+) -> Result<WrappedKey, NoEntry> {
     let (device, keys) = (me.id(), me.strong()?);
     let signer = Signer {
         device: &device,
         keys: &keys,
     };
     let policy = Policy::strongest().at(now.as_secs());
-    let envelope = wrap_names_key(&policy, key, to, &signer, ent)?;
+    let envelope = wrap_names_key(&policy, key, to, &signer, ent).map_err(NoKeys::from)?;
     Ok(WrappedKey {
         kind: WrapKind::Names,
         epoch: Epoch::FIRST,
         recipient: KeyId::of_kem(to),
         of: KeyOf::Names,
-        envelope: Envelope::new(envelope.to_bytes()).ok_or(NoNewKey::TooLong)?,
+        envelope: Envelope::new(envelope.to_bytes()).ok_or(TooLong)?,
     })
 }
 
