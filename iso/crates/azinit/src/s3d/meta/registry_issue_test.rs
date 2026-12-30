@@ -644,10 +644,10 @@ async fn a_question_that_comes_late_changes_nothing_and_hears_the_number() {
     assert_eq!(twice_on(&leader, carol.laptop).await, None);
 }
 
-/// What an app reaches is not looked up yet, so it gets no credential. An empty list of scopes would be a credential for nothing, and none
-/// at all one for everything.
+/// The credential of the mail server says "an app", and names no space: what it may do say its grants, at the moment when it asks. The word
+/// is for apps alone. Carol asks for it with her own key and her own number, and gets nothing.
 #[tokio::test]
-async fn an_app_gets_no_credential_that_reaches_more_than_its_own_spaces() {
+async fn an_app_gets_a_credential_for_an_app_and_a_person_gets_none() {
     let leader = Leader::founded().await;
     let carol = Carol::on(&leader, 1);
     let app = MemberId::from_bytes([240; 16]);
@@ -662,28 +662,37 @@ async fn an_app_gets_no_credential_that_reaches_more_than_its_own_spaces() {
         ..Fixture::new().member_row(carol.account, app, AccountRole::Member, MemberState::Active)
     };
     leader.commit(&[Change::PutMember(row)]);
-    let signed = key_proof(&AsksFrom::App(app), &carol.account, OPEN, &carol.key);
-    let shown = Shown {
-        account: carol.account,
-        from: RefreshFrom::App {
-            member: app,
-            proof: signed.proof,
-        },
-        client: ClientVersion::new(1, 0, 0),
+    let asks = |member| {
+        let signed = key_proof(&AsksFrom::App(member), &carol.account, OPEN, &carol.key);
+        let shown = Shown {
+            account: carol.account,
+            from: RefreshFrom::App {
+                member,
+                proof: signed.proof,
+            },
+            client: ClientVersion::new(1, 0, 0),
+        };
+        AskedRefresh {
+            shown: shown.encode().unwrap(),
+            exporter: signed.exporter.as_bytes().to_vec(),
+        }
     };
-    let asked = AskedRefresh {
-        shown: shown.encode().unwrap(),
-        exporter: signed.exporter.as_bytes().to_vec(),
-    };
-    let entries = leader.entries();
-    assert_eq!(refresh(&leader, &asked).await.unwrap(), Refreshed::NotNow);
-    assert_eq!(leader.entries(), entries);
+    let (paper, own) = granted_answer(refresh(&leader, &asks(app)).await.unwrap());
+    assert!(own.is_empty(), "an app has no devices");
+    let paper = Credential::decode(&paper).unwrap();
+    let claims = paper.claims();
+    assert_eq!((claims.member, claims.device), (app, None));
+    let itself = Scopes::new(vec![Scope::AppItself]).unwrap();
+    assert_eq!(claims.scopes, Some(itself));
+
+    let word = no_credential(&leader, &asks(carol.member)).await;
+    assert_eq!(word, RefusalWord::Unauthorized);
 }
 
 /// What a grant reaches, as the scopes of the credential. `None` in a credential means "whatever the person may do", so it stands there for
 /// the person's own devices alone.
 #[test]
-fn somebody_who_comes_back_with_his_paper_gets_that_one_scope() {
+fn an_app_and_somebody_who_comes_back_get_one_scope_each() {
     let facts = |reaches| GrantFacts {
         account: AccountId::from_bytes([1; 16]),
         member: MemberId::from_bytes([2; 16]),
@@ -707,5 +716,6 @@ fn somebody_who_comes_back_with_his_paper_gets_that_one_scope() {
     assert_eq!(scopes(Reaches::Recovering), Ok(Some(recovering)));
     assert_eq!(scopes(Reaches::AllOfThePerson), Ok(None));
     let mail = AppScopes::new(b"mail".to_vec()).unwrap();
-    assert_eq!(scopes(Reaches::Apps(mail)), Err(NoClaims::SpacesOfAnApp));
+    let itself = Scopes::new(vec![Scope::AppItself]).unwrap();
+    assert_eq!(scopes(Reaches::Apps(mail)), Ok(Some(itself)));
 }
