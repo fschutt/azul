@@ -7,12 +7,15 @@ use azlin_links::{ChangeMark, Changed, Pauses};
 use azlin_proto::raft::Sure;
 use azlin_regbase::{DropId, LogIndex, MetaGroupId, RequestId, SpaceId};
 use azlin_registry::check::{SignedWith, Who};
+use azlin_registry::dispatch::links::look::used;
 use azlin_registry::share_rows::{ShareFact, ShareRowOf};
 use azlin_registry::{ApplyCtx, Change};
+use azlin_seams::ByteCount;
 use azlin_wire::ids::ObjectName;
-use azlin_wire::values::{List, PasswordRecord, SealedLinkKey, Switch};
+use azlin_wire::values::{BytesLimit, List, PasswordRecord, SealedLinkKey, Switch};
 use azlin_wire::verbs::{
-    Audience, LinkCreate, LinkKind, LinkOptions, LinkParts, Notify, OpenLink, Rights,
+    Audience, LinkCreate, LinkGrant, LinkKind, LinkOptions, LinkParts, Notify, OpenLink,
+    PartOfObject, Rights,
 };
 
 use super::super::bed_tests::{opened_by, take_out, DEVICE};
@@ -227,6 +230,7 @@ fn with_its_credential(open: &OpenLink) -> Known {
         reach: Reach::Only(claims.scopes.clone().unwrap()),
         since: claims.issued_at,
         until: claims.expires_at,
+        signed_in: None,
     }
 }
 
@@ -415,6 +419,160 @@ async fn whoever_was_taken_out_does_not_go_on_with_a_link_for_people() {
         .hears(SIGNED_IN, LinkStep::GoOn, &shows_the_newer)
         .await;
     assert_eq!(out, LinkOpened::SignIn);
+}
+
+// ---- what goes out over a link ----
+
+/// Two files, as a link shows them.
+const PHOTO: u8 = 1;
+const FILM: u8 = 2;
+
+/// The link 5 of Anna with both files.
+const SHOWS_BOTH: u8 = 5;
+
+fn file(n: u8) -> ObjectName {
+    ObjectName::Drop {
+        request: RequestId::from_bytes([1; 16]),
+        drop: DropId::from_bytes([n; 16]),
+    }
+}
+
+/// So many bytes of a file of 100, from its beginning.
+fn piece(n: u8, to: u64) -> Piece {
+    Piece {
+        object: file(n),
+        from: ByteCount::ZERO,
+        to: ByteCount::new(to),
+        whole: ByteCount::new(100),
+    }
+}
+
+impl Site {
+    fn shows_both(&self, options: impl FnOnce(&mut LinkOptions)) {
+        let row = link(SHOWS_BOTH, Audience::Anyone, Setting::Unset);
+        let mut what = row.what.clone().into_header();
+        options(&mut what.options);
+        let grants = [PHOTO, FILM].map(|n| LinkGrant {
+            object: file(n),
+            part: PartOfObject::Whole,
+        });
+        let parts = LinkParts {
+            grants: List::new(grants.to_vec()).unwrap(),
+            ..row.parts.clone().into_header()
+        };
+        self.leader.commit(&[Change::PutShareRow(ShareRowOf {
+            account: self.anna.who.account,
+            fact: ShareFact::Link(LinkNow {
+                what: Said::new(what).unwrap(),
+                parts: Said::new(parts).unwrap(),
+                ..row
+            }),
+        })]);
+    }
+
+    /// Somebody opens the link, and a server is shown his credential.
+    async fn opens_both(&self, n: u8) -> Known {
+        let said = self.asks(SHOWS_BOTH, LinkStep::Open, &stranger(n)).await;
+        with_its_credential(&is_open(&said))
+    }
+
+    async fn sends(&self, known: &Known, piece: &Piece) -> Visited {
+        let asked = AskedVisit::sent(piece, known);
+        visit(&self.leader, &self.visits, &asked).await.unwrap()
+    }
+
+    /// The downloads and the bytes in the row of the link.
+    async fn counted(&self) -> (u64, u64) {
+        let account = self.anna.who.account;
+        let read = move |view: &dyn RegistryRead| used(view, &account, &id(SHOWS_BOTH));
+        let used = self.leader.look(read).await.unwrap();
+        (used.downloads, used.bytes_served.get())
+    }
+}
+
+/// Bob and Carl have both opened a link for one download, and both have the photo. RED when both get the end of the film, or when the one whose last piece
+/// got lost does not get it again.
+#[tokio::test]
+async fn of_two_visitors_one_gets_the_only_download() {
+    let site = Site::new().await;
+    site.shows_both(|options| options.one_time = Switch::On);
+    let (bob, carl) = (site.opens_both(1).await, site.opens_both(2).await);
+    for him in [&bob, &carl] {
+        let said = site.sends(him, &piece(PHOTO, 100)).await;
+        assert!(
+            matches!(said, Visited::GoesOn | Visited::Later { .. }),
+            "{said:?}"
+        );
+    }
+    let end = piece(FILM, 100);
+    assert_eq!(site.sends(&bob, &end).await, Visited::GoesOn);
+    assert_eq!(site.counted().await.0, 1);
+    assert_eq!(site.sends(&carl, &end).await, Visited::NoMore);
+    assert!(matches!(
+        site.sends(&bob, &end).await,
+        Visited::GoesOn | Visited::Later { .. }
+    ));
+    assert_eq!(site.counted().await.0, 1);
+    let third = site.hears(SHOWS_BOTH, LinkStep::Open, &stranger(3)).await;
+    assert_eq!(third, LinkOpened::Used);
+}
+
+/// RED when a large file is never a download, because its last piece goes out with another credential than its first one.
+#[tokio::test]
+async fn a_download_goes_on_with_a_newer_credential() {
+    let site = Site::new().await;
+    site.shows_both(|options| options.one_time = Switch::On);
+    let first = site.opens_both(1).await;
+    site.sends(&first, &piece(PHOTO, 100)).await;
+    let shows_it = Stands {
+        known: Some(&first),
+        ..stranger(1)
+    };
+    let on = site.asks(SHOWS_BOTH, LinkStep::GoOn, &shows_it).await;
+    let second = with_its_credential(&is_open(&on));
+    assert_ne!(second.nonce, first.nonce);
+    let end = site.sends(&second, &piece(FILM, 100)).await;
+    assert_eq!(end, Visited::GoesOn);
+    assert_eq!(site.counted().await.0, 1);
+}
+
+/// The maker has allowed 150 bytes, and each of the files has 100.
+#[tokio::test]
+async fn a_link_gives_no_more_bytes_than_its_maker_said() {
+    let site = Site::new().await;
+    let most = BytesLimit::new(150).unwrap();
+    site.shows_both(|options| options.most_bytes = Setting::Is(most));
+    let him = site.opens_both(1).await;
+    let first = site.sends(&him, &piece(PHOTO, 100)).await;
+    assert_eq!(first, Visited::GoesOn);
+    let second = site.sends(&him, &piece(FILM, 100)).await;
+    assert_eq!(second, Visited::NoMore);
+    // the row says it now, so every server says no by itself
+    assert!(site.counted().await.1 >= 150);
+}
+
+/// RED when each picture on a page costs an entry of the log on the disks of all voters, or when what waited gets lost.
+#[tokio::test]
+async fn many_pieces_are_written_with_one_entry() {
+    let site = Site::new().await;
+    site.shows_both(|_| {});
+    let him = site.opens_both(1).await;
+    let before = site.leader.entries();
+    let photo = piece(PHOTO, 10);
+    assert_eq!(site.sends(&him, &photo).await, Visited::GoesOn);
+    assert_eq!(site.leader.entries(), before + 1);
+    let second = site.sends(&him, &photo).await;
+    assert!(matches!(second, Visited::Later { .. }), "{second:?}");
+    for _ in 0..20 {
+        assert_eq!(site.sends(&him, &photo).await, Visited::GoesOn);
+    }
+    assert_eq!(site.leader.entries(), before + 1);
+    assert_eq!(site.counted().await, (0, 10));
+
+    let asked = AskedVisit::write_what_waits(&him);
+    visit(&site.leader, &site.visits, &asked).await.unwrap();
+    assert_eq!(site.leader.entries(), before + 2);
+    assert_eq!(site.counted().await, (0, 220));
 }
 
 /// RED when somebody can try addresses as fast as he likes.

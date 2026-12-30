@@ -205,7 +205,7 @@ impl Office {
         row.expect("the database").map(|object| object.size.get())
     }
 
-    async fn stranger_sends(&self, drop: u8, file: &[u8]) -> Got {
+    pub(crate) async fn stranger_sends(&self, drop: u8, file: &[u8]) -> Got {
         let (stranger, _) = self.bed.stranger();
         self.bed.ask(&stranger, meter(drop, file), file).await
     }
