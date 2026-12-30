@@ -35,7 +35,7 @@
 
 use std::collections::BTreeSet;
 
-use azlin_chain::{ChainRefusal, Placement, RefusalClass};
+use azlin_chain::{ChainRefusal, Placement, RefusalClass, StampedBeforeHead};
 use azlin_policy::{
     apply as apply_patch, check_tightens, effective, next_epoch, quorum_met, AdminQuorum, Loosened,
     PolicyPatch, QuorumClass, Signatory,
@@ -270,6 +270,10 @@ pub enum Refusal {
         /// The time of the head.
         head: Stamp,
     },
+    /// An entry is older than a signed head that this device has seen, and that head does not cover it. Only a device
+    /// that reads the log says it. An alarm.
+    #[error("{0}")]
+    StampedBeforeHead(StampedBeforeHead),
     /// A signature of the entry does not verify, or the entry is not what was signed: its preimage is
     /// not a team-log entry's bytes, or a typed field (the account, the position, the claimed time, the
     /// restore epoch, the signer, the op) differs from what the signed bytes say (X-DELTA-W1S47A-1).
@@ -393,7 +397,9 @@ impl Refusal {
     pub fn class(&self) -> RefusalClass {
         match self {
             Refusal::Chain(why) => why.class(),
-            Refusal::EpochNotAnnounced { .. } | Refusal::StampedAhead { .. } => RefusalClass::Alarm,
+            Refusal::EpochNotAnnounced { .. }
+            | Refusal::StampedAhead { .. }
+            | Refusal::StampedBeforeHead(_) => RefusalClass::Alarm,
             Refusal::BadSignature => RefusalClass::Refetch,
             Refusal::SignedAhead { .. }
             | Refusal::SignerUnknown
@@ -1227,7 +1233,8 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     };
     check_chain(state, &meta, now)?;
     check_first_entry(state, e)?;
-    match what_it_does(state, &e.op) {
+    let gives = what_it_does(state, &e.op);
+    match gives {
         Gives::Gives => check_signed_time(e.at, now)?,
         Gives::Takes => {}
     }
@@ -1261,6 +1268,7 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     Ok(
         Admitted::new(meta, now, c.actor(), counted, e.op.clone(), e.names_here()).counting(
             when,
+            gives,
             helpers,
             person::seen(&c),
         ),
