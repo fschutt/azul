@@ -1227,6 +1227,34 @@ Examples:
 azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt
 ```
 
+### `azdrive cloud new-key`
+
+Find your key with the paper, or make a new one.
+
+```text
+azdrive cloud new-key --paper FILE | --contacts FILE | [--recovery-out FILE] [--lock-others [--erase]] --yes
+```
+
+For an account on storage servers, when a colleague has let this computer in and it does not have your key. As long as another device of yours is in the account, that one gives the key when you open AzDrive there. Otherwise --paper or --contacts finds it, also with a paper that does not count any more, and nothing is lost.
+
+Without both the command makes a new key. The files that only you could open stay closed then, until you find a paper of yours and run the command again with it. Files that others have too open again. --recovery-out writes a new paper; without it the paper that you have stays the one that brings you back. Only --yes makes a key.
+
+Flags:
+
+- `--paper FILE`: the text of your paper; - reads standard input
+- `--contacts FILE`: the texts of the cards of two people, one below the other; - reads standard input
+- `--recovery-out FILE`: the new paper; only this user can read the file
+- `--lock-others`: take every other device of yours out with it, for example a stolen phone that has the key
+- `--erase`: these devices also delete the files of the account, a day later
+- `--yes`: do it
+
+Examples:
+
+```bash
+azdrive cloud new-key --paper ./paper.txt
+azdrive cloud new-key --recovery-out ./new-paper.txt --yes
+```
+
 ### `azdrive cloud sign-out`
 
 Sign out on this computer and delete its keys.

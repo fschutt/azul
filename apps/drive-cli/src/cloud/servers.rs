@@ -39,6 +39,7 @@ use super::{
     args::Args,
     files,
     mail_server::mail_server,
+    new_key::new_key,
     people::{self, Keys},
     Output,
 };
@@ -91,6 +92,7 @@ pub(super) fn run(command: &str, settings: &Settings, args: &Args) -> Result<Out
         "invite" => with_device(settings, args, |device| invite(device, args)),
         "recover" => recover(settings, args),
         "way-back" => with_device(settings, args, |device| way_back(device, args)),
+        "new-key" => with_device(settings, args, |device| new_key(device, args)),
         "lockdown" => with_device(settings, args, |device| lockdown(device, settings, args)),
         "sign-out" => leaves(settings, args),
         "refresh" => with_device(settings, args, refresh),
@@ -216,7 +218,8 @@ fn account_keys(device: &ThisDevice) -> Option<String> {
         Ok(KeysNow::Good) => None,
         Ok(KeysNow::NoSignedTime) => Some(String::from(NO_TIME)),
         Ok(KeysNow::NobodyHasHerKey) => Some(String::from(
-            "this computer does not have your key, and you have no other computer in the account that could give it. Your paper has it",
+            "this computer does not have your key, and you have no other computer in the account that could give it. Your paper has it: azdrive \
+             cloud new-key --paper FILE",
         )),
         Err(why) => Some(format!("the keys of the account: {why}")),
     }
@@ -469,12 +472,12 @@ fn recover(settings: &Settings, args: &Args) -> Result<Output> {
 }
 
 /// Writes a text that lets somebody into the account, into a file that only the user can read.
-fn write_secret(file: &OutFile, text: &str) -> Result<(), Fault> {
+pub(super) fn write_secret(file: &OutFile, text: &str) -> Result<(), Fault> {
     file.write(text.as_bytes()).map_err(|why| Fault::Computer(format!("{}: {why}", file.path().display())))
 }
 
 /// `None`: it counts already.
-fn starts_later(counts: Counts) -> Option<String> {
+pub(super) fn starts_later(counts: Counts) -> Option<String> {
     match counts {
         Counts::AtOnce => None,
         Counts::From(from) => Some(azul_storage::time::iso8601(from.as_secs())),
