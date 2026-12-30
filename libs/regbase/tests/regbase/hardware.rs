@@ -3,9 +3,9 @@
 
 use azlin_regbase::{
     check_hardware, hello_message, proof_message, sign_hello_proof, sign_key_proof,
-    verify_hello_proof, verify_key_proof, AccountId, BoundError, Challenge, DeviceId, DocumentKey,
-    Exporter, HardwareChip, HardwareKey, HardwareKind, HardwareRefusal, HardwareSignature,
-    HelloFrom, HelloProof, KeyProof, ProofError, ProofKeys, ProofPurpose,
+    verify_hello_proof, verify_key_proof, AccountId, BoundError, DeviceId, DocumentKey, Exporter,
+    HardwareChip, HardwareKey, HardwareKind, HardwareRefusal, HardwareSignature, HelloFrom,
+    HelloProof, KeyProof, ProofError, ProofKeys, ProofPurpose,
 };
 use azul_crypto::compat::Es256Key;
 use azul_crypto::rng::testing::SeqRng;
@@ -42,7 +42,7 @@ fn refresh_message() -> Vec<u8> {
         ProofPurpose::Refresh,
         &ACCOUNT,
         DEVICE.as_bytes(),
-        &Challenge::from_bytes([3; 16]),
+        &Exporter::from_bytes([3; Exporter::LEN]),
     )
 }
 
@@ -51,7 +51,7 @@ fn refresh_proof(key: &DocumentKey) -> KeyProof {
         ProofPurpose::Refresh,
         &ACCOUNT,
         DEVICE.as_bytes(),
-        &Challenge::from_bytes([3; 16]),
+        &Exporter::from_bytes([3; Exporter::LEN]),
         key,
         &mut Counting(80),
     )
@@ -71,6 +71,7 @@ fn check_refresh(
         ProofPurpose::Refresh,
         &ACCOUNT,
         DEVICE.as_bytes(),
+        &Exporter::from_bytes([3; Exporter::LEN]),
         &keys,
         proof,
     )

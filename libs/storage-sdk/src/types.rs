@@ -667,6 +667,8 @@ pub struct StorageLinkOptions {
     pub max_bytes: u64,
     /// On how many devices it opens. 0 for no limit.
     pub max_devices: u16,
+    /// How many bytes visitors may add with it, all files together. 0 for the usual 10 GB.
+    pub max_upload_bytes: u64,
     /// Shown by the visitor's program, not saved.
     pub preview_only: bool,
     /// Whether the visitor's program offers to pass it on.
@@ -698,6 +700,7 @@ impl fmt::Debug for StorageLinkOptions {
             max_downloads,
             max_bytes,
             max_devices,
+            max_upload_bytes,
             preview_only,
             allow_reshare,
             watermark,
@@ -719,6 +722,7 @@ impl fmt::Debug for StorageLinkOptions {
             .field("max_downloads", max_downloads)
             .field("max_bytes", max_bytes)
             .field("max_devices", max_devices)
+            .field("max_upload_bytes", max_upload_bytes)
             .field("preview_only", preview_only)
             .field("allow_reshare", allow_reshare)
             .field("watermark", watermark)
@@ -745,6 +749,7 @@ impl Default for StorageLinkOptions {
             max_downloads: 0,
             max_bytes: 0,
             max_devices: 0,
+            max_upload_bytes: 0,
             preview_only: false,
             allow_reshare: false,
             watermark: false,

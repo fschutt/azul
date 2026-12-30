@@ -64,7 +64,7 @@ use azul_storage::{
         join::{is_sealed_by, join_states, put_back, Joined},
         keys::MANIFEST,
         repo::cached_floor,
-        Bucket as _, DriveBucket, IndexProfile, MetaIndexProvider, MetaStore, ReclaimOptions,
+        Bucket as _, DriveBucket, IndexProfile, Manifest, MetaIndexProvider, MetaRepo, MetaStore, ReclaimOptions,
     },
     ops::list_all,
     rotation::rewrap_index_with,
@@ -81,7 +81,7 @@ use crate::{
     log::Reached,
     names::{Carried, NameKey, NameRule, Names},
     older::{not_arrived, KeyOf, Older},
-    own_index::{NotedDrive, OwnIndex},
+    own_index::{opened, LostChanges, NotedDrive, OwnIndex, WhyLost},
     people::{People, PeopleOp},
     places::{Added, Kept},
     service::{check_pin, Host, Inner, Service, Work},
@@ -1368,10 +1368,101 @@ impl Space {
     /// `epoch`, and `floor` the revision that the index had at least. What fails is in [`Service::unfinished`], and the next opening tries it again: a space
     /// opens all the same.
     fn bring_in_own_index(&self, live: &Live, (epoch, key): (u32, &DriveKey), older: &Older, (role, floor): (Role, u64)) {
-        if matches!(role, Role::Manager | Role::Editor) {
-            let done = self.try_bring_in(live, (epoch, key), older, floor);
-            self.svc.note(Work::TakeInIndex { space: self.id_text() }, &done);
+        let done = match role {
+            Role::Manager | Role::Editor => self.try_bring_in(live, (epoch, key), older, floor),
+            Role::Viewer | Role::Uploader => self.note_what_stays_out(live, (epoch, key), older),
+        };
+        self.svc.note(Work::TakeInIndex { space: self.id_text() }, &done);
+        self.tell_lost_changes();
+    }
+
+    /// Whoever wrote without a connection and has lost the right to write meanwhile brings nothing in. What he wrote waits on this device, and he hears that.
+    fn note_what_stays_out(&self, live: &Live, (epoch, key): (u32, &DriveKey), older: &Older) -> Result<()> {
+        let Some(newest) = self.own_index.newest() else { return Ok(()) };
+        let bucket = DriveBucket::new(Arc::clone(&self.bucket));
+        let Some((there, _)) = bucket.read(MANIFEST).map_err(of_meta)? else { return Ok(()) };
+        if newest == there || !is_sealed_by(&there, key) {
+            return Ok(());
         }
+        self.own_index.set_aside()?;
+        let mut waiting = self.own_index.waiting();
+        waiting.retain(|(at, _)| !self.own_index.is_noted(at));
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let keys = [std::slice::from_ref(key), older.known(), &self.strays_beside((epoch, key), &live.chain.named_keys())?].concat();
+        let mut done = Vec::new();
+        for (at, own) in waiting {
+            match self.what_is_lost(&own, &keys, key)? {
+                None => done.push(at),
+                Some(lost) => self.own_index.lose(&at, LostChanges { why: WhyLost::MayNotWrite, ..lost })?,
+            }
+        }
+        if done.is_empty() {
+            return Ok(());
+        }
+        self.settle_own_index(&done, &there, key)
+    }
+
+    /// The index has what the copies `done` name, and `there` is its manifest under `key`. This device goes on from that one as from one of its own, so it
+    /// keeps the step that says the last change of it, too.
+    fn settle_own_index(&self, done: &[String], there: &[u8], key: &DriveKey) -> Result<()> {
+        let manifest: Manifest = opened(key, MANIFEST, there).ok_or_else(|| corrupt(MANIFEST, "it does not open under the key of the space"))?;
+        let steps = manifest.log.iter().rev().map(|step| &step.key).chain(manifest.checkpoint.iter().map(|checkpoint| &checkpoint.key));
+        for at in steps {
+            if self.own_index.last_change(&manifest, key).is_some() {
+                break;
+            }
+            // One that has gone since: another device wrote on meanwhile, and the next opening looks again.
+            let Some((step, _)) = DriveBucket::new(Arc::clone(&self.bucket)).read(at).map_err(of_meta)? else { return Err(missing(at.as_str())) };
+            self.own_index.keep_step(at, &step)?;
+        }
+        self.own_index.settle(done, there)
+    }
+
+    /// What the person has to hear about the copy `own` of the index, whose parts the drive does not have any more. `None` when nothing of it is lost: the
+    /// index went on from it, and another device sealed it again since, or made one part of many.
+    fn what_is_lost(&self, own: &[u8], keys: &[DriveKey], key: &DriveKey) -> Result<Option<LostChanges>> {
+        let Some((own, under)) = keys.iter().find_map(|under| Some((opened::<Manifest>(under, MANIFEST, own)?, under))) else {
+            return Ok(Some(LostChanges { at: None, why: WhyLost::NotKnown }));
+        };
+        // Nothing was ever written into that one.
+        if own.head_seq == 0 {
+            return Ok(None);
+        }
+        let at = Some(own.updated_at);
+        let Some(change) = self.own_index.last_change(&own, under) else {
+            return Ok(Some(LostChanges { at, why: WhyLost::NotKnown }));
+        };
+        let device = &self.svc.host.device;
+        let index = MetaRepo::open(DriveBucket::new(Arc::clone(&self.bucket)), key.clone(), device, device).map_err(of_meta)?;
+        Ok((!index.holds_published(&change)).then_some(LostChanges { at, why: WhyLost::ClearedAway }))
+    }
+
+    /// The changes that this device made to the files of this space, and that are not in it: another state of the space took the place of the one that had
+    /// them, or the person lost the right to write before they came in. The list stays until [`Space::lost_changes_are_known`].
+    #[must_use]
+    pub fn lost_changes(&self) -> Vec<LostChanges> {
+        self.own_index.lost()
+    }
+
+    /// The person has read [`Space::lost_changes`].
+    ///
+    /// # Errors
+    ///
+    /// Those of the disk of this device.
+    pub fn lost_changes_are_known(&self) -> Result<()> {
+        self.own_index.lost_is_known()?;
+        self.tell_lost_changes();
+        Ok(())
+    }
+
+    fn tell_lost_changes(&self) {
+        let told = match self.lost_changes().len() {
+            0 => Ok(()),
+            _ => Err(missing("changes of this device in the space")),
+        };
+        self.svc.note(Work::TellLostChanges { space: self.id_text() }, &told);
     }
 
     fn try_bring_in(&self, live: &Live, (epoch, key): (u32, &DriveKey), older: &Older, floor: u64) -> Result<()> {
@@ -1413,7 +1504,17 @@ impl Space {
                 None => Joined::Gone,
             };
             match joined {
-                Joined::Follows | Joined::Both | Joined::Gone => done.push(at),
+                Joined::Follows | Joined::Both => {
+                    self.own_index.found_again(&at)?;
+                    done.push(at);
+                }
+                Joined::Gone => {
+                    let keys = [std::slice::from_ref(key), &others].concat();
+                    if let Some(lost) = self.what_is_lost(&own, &keys, key)? {
+                        self.own_index.lose(&at, lost)?;
+                    }
+                    done.push(at);
+                }
                 Joined::Older => {}
             }
         }
@@ -1421,7 +1522,7 @@ impl Space {
             return Ok(());
         }
         let Some((there, _)) = bucket.read(MANIFEST).map_err(of_meta)? else { return Ok(()) };
-        self.own_index.settle(&done, &there)
+        self.settle_own_index(&done, &there, key)
     }
 
     /// Puts the index that this device wrote last under the newest key back, where another one lies that is not the index of this space any more. It is under

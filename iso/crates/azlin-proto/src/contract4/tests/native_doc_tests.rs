@@ -49,10 +49,10 @@ fn the_golden_frames_are_the_plans_layout_written_out_by_hand() {
     let by_hand = [
         // u16 verb 0x0001 | u16 flags 0 | u32 header length 1 | header a0
         "0001000000000001a0",
-        // verb 0x0101 | flags 0x0001 | header length 4 | header a1 02 61 78 | body "ab"
-        "0101000100000004a10261786162",
-        // verb 0x0102 | flags 0x0003 | header length 1 | header a0 | body "x"
-        "0102000300000001a078",
+        // verb 0x0101 | flags 0 | header length 4 | header a1 02 61 78 | body "ab"
+        "0101000000000004a10261786162",
+        // verb 0x0102 | flags 0x0002 | header length 1 | header a0 | body "x"
+        "0102000200000001a078",
         // u16 status 1 | u32 header length 1 | header a0 | body "z"
         "000100000001a07a",
     ];

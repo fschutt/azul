@@ -21,8 +21,9 @@ use azlin_registry::rows::{KeyKind, KeyState};
 use azlin_registry::session::{
     DeviceProof, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
-use azlin_registry::testkit::{filler_signer, Fixture, TestToken};
+use azlin_registry::testkit::{filler_signer, first_entry, Fixture, TestToken};
 use azlin_registry::{registry_digest, AccountPolicy};
+use azlin_seams::RestoreEpoch;
 use rusqlite::Transaction;
 
 use super::super::db::MetaDb;
@@ -126,6 +127,8 @@ impl Bed {
         let key = credential_key(1, KeyState::Active);
         let signs_with = key.public.id();
         changes.push(Change::PutKeyEpoch(key));
+        // a credential names the newest entry of the team's log
+        changes.push(Change::AddEntry(first_entry(base.account)));
         SqlRegistry::new(&db.conn).commit(&changes).unwrap();
         Bed {
             db,
@@ -177,6 +180,7 @@ impl Bed {
                 new_family: None,
                 nonce: CredentialNonce::from_bytes([1; 16]),
                 client: ClientVersion::new(1, 0, 0),
+                restores: RestoreEpoch::ZERO,
                 sso: None,
                 attestation: None,
             },
