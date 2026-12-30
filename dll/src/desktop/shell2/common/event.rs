@@ -8524,7 +8524,12 @@ pub trait PlatformWindow {
 
                 for filter in &event_filters {
                     match filter {
-                        EventFilter::Hover(_) => {
+                        // FocusIn and FocusOut say "this element or one inside it": the box around a field hears them too.
+                        EventFilter::Hover(_)
+                        | EventFilter::Focus(
+                            azul_core::events::FocusEventFilter::FocusIn
+                            | azul_core::events::FocusEventFilter::FocusOut,
+                        ) => {
                             // W3C Capture -> Target -> Bubble propagation across DOMs (continuing from a VirtualView root to its host).
                             let layout_results = &layout_window.layout_results;
                             let virtual_views = &layout_window.virtual_view_manager;
@@ -8551,8 +8556,8 @@ pub trait PlatformWindow {
                         }
                         EventFilter::Focus(_) => {
                             // Target focus events to the originating seat's focus, except focus-transition
-                            // events (`Blur`, `FocusOut`, `Change`, `Focus`, `FocusIn`) which name their own node, and
-                            // the text of a field, which its own callbacks hear.
+                            // events (`Blur`, `Change`, `Focus`) which name their own node, and the text of a field,
+                            // which its own callbacks hear.
                             let event_seat = azul_layout::managers::hover::seat_of_event(event);
                             let seat_focus = if is_focus_transition(event.event_type) {
                                 Some(event.target)
@@ -10375,6 +10380,8 @@ pub trait PlatformWindow {
                 &w.media_session_manager,
                 // Include media-player playback provider.
                 &w.media_player_manager,
+                // The reports of HID devices (`HidReport`).
+                &w.hid_manager,
                 // Include the answer to a copy a callback asked for.
                 &w.clipboard_manager,
             )
@@ -10396,7 +10403,7 @@ pub trait PlatformWindow {
         if let Some(p) = system_style_provider.as_ref() {
             event_providers.push(p as &dyn azul_core::events::EventProvider);
         }
-        if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player, copy)) =
+        if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player, hid, copy)) =
             providers_ref
         {
             event_providers.push(tm as &dyn azul_core::events::EventProvider);
@@ -10413,6 +10420,7 @@ pub trait PlatformWindow {
             event_providers.push(dial as &dyn azul_core::events::EventProvider);
             event_providers.push(media as &dyn azul_core::events::EventProvider);
             event_providers.push(player as &dyn azul_core::events::EventProvider);
+            event_providers.push(hid as &dyn azul_core::events::EventProvider);
             event_providers.push(copy as &dyn azul_core::events::EventProvider);
         }
 
@@ -10502,6 +10510,8 @@ pub trait PlatformWindow {
             w.file_drop_manager.mark_events_delivered();
             w.sensor_manager.clear_pending_event();
             w.gamepad_manager.clear_pending_event();
+            // The reports themselves stay for the callback (`CallbackInfo::get_hid_reports`) until the next pump.
+            w.hid_manager.clear_pending_event();
             w.media_session_manager.clear_pending_requests();
             w.geolocation_manager.clear_pending_event();
             // The answer to a request is an event for a callback of the window's DOM. One that came
@@ -10666,6 +10676,12 @@ pub trait PlatformWindow {
                 None
             }
         };
+
+        // A gamepad moves the focus only in the window that has the keyboard, since every window of the
+        // app gets the presses. Not in the pass that brings the keyboard either: a window that slept
+        // reads the presses of that time now.
+        let presses_are_for_this_window =
+            activation_result.is_none() && self.get_current_window_state().window_focused;
 
         // Pause caret blink while unfocused and resume when refocused if editing remains active.
         {
@@ -11782,7 +11798,7 @@ pub trait PlatformWindow {
         let gamepad_pressed = self
             .get_layout_window_mut()
             .map_or(0, |lw| lw.gamepad_manager.take_pending_pressed());
-        if !prevent_default && gamepad_pressed != 0 {
+        if !prevent_default && gamepad_pressed != 0 && presses_are_for_this_window {
             use azul_layout::managers::focus_cursor::FocusResolution;
 
             let action =

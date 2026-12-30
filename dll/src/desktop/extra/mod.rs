@@ -42,6 +42,9 @@ pub mod keyring;
 pub mod map;
 pub mod media_keys;
 pub mod natural_scroll;
+/// Which window waits for which answer of a Java helper.
+#[cfg(any(target_os = "android", test))]
+mod open_requests;
 /// What the system asks the app to open (a file shared to it, "Open with", a link of a declared scheme): the pump of the app's
 /// handler and the platform entry points. See `open_files/mod.rs`.
 pub mod open_files;
