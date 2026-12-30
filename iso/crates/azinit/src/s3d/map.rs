@@ -42,9 +42,12 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use super::control::read_json_state;
+use super::native::pay::Listed;
 use super::BuildKind;
 use crate::util::http::ControlClient;
 use azlin_proto::units::{Secs, UnixSecs};
+
+pub mod prices;
 
 /// The map this node took last and its memory, in the state home.
 pub const MAP_FILE: &str = "cluster-map.json";
@@ -289,6 +292,8 @@ pub struct MapState {
     last: RwLock<Option<PollReport>>,
     /// Files that exist but did not read at the start ([`MapState::unreadable_state`]).
     unreadable: Vec<String>,
+    /// The prices, which the same map keys sign.
+    prices: prices::PriceState,
 }
 
 /// Writes `v` to `p` durably; the error names the file.
@@ -352,6 +357,9 @@ impl MapState {
             log::error!(target: "azlin::map", "{MAP_FILE}: the copy of map {} does not count ({why}); waiting for the next poll", memory.epoch);
         }
         let unreadable = files.unreadable;
+        let trust = key_trust(root.issuer(cluster).as_ref(), &[], &remembered);
+        let now = UnixSecs::new(crate::util::now());
+        let prices = prices::PriceState::load(dir.clone(), &trust, now);
         MapState {
             cluster: cluster.to_string(),
             root: RwLock::new(root),
@@ -366,6 +374,7 @@ impl MapState {
             logged: Mutex::new(HashSet::new()),
             last: RwLock::new(None),
             unreadable,
+            prices,
         }
     }
 
@@ -432,6 +441,11 @@ impl MapState {
     /// The signed list of the seeds, for a caller without a credential; the three answers are those of [`MapState::signed`].
     pub fn seeds(&self) -> Known<Arc<Signed>> {
         self.handed(|current| current.seeds.clone())
+    }
+
+    /// What the operator signed about prices. `NotKnown`: this node has read none yet, or none of what is there counts.
+    pub fn prices(&self) -> Known<Listed> {
+        self.prices.listed()
     }
 
     fn handed(&self, pick: impl FnOnce(&Current) -> Arc<Signed>) -> Known<Arc<Signed>> {
@@ -732,7 +746,14 @@ impl MapState {
         };
         let keys: Vec<KeyRow> = keys.iter().filter_map(key_row).collect();
         let maps: Vec<MapRow> = maps.iter().map(map_row).collect();
-        self.judge(&keys, &maps, now)
+        let report = self.judge(&keys, &maps, now);
+        let trust = self.trust(&keys);
+        for line in self.prices.poll(c, &trust, UnixSecs::new(now)).await {
+            if self.first_time(format!("prices {line}")) {
+                log::warn!(target: "azlin::map", "{line}");
+            }
+        }
+        report
     }
 
     /// For `/admin/status` `cluster_map`: the epoch in use, its hash, and the last poll.
