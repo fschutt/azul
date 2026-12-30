@@ -209,6 +209,53 @@ impl TeamLogCmd {
     pub fn says_what_it_is(&self) -> Result<(), NotAdded> {
         says_what_it_is(self, &read(self.change())?)
     }
+
+    /// Whether somebody can be out after this. Then the server writes his line beside the off-site copies before it answers, so he stays out
+    /// when the storage comes back from one ([`crate::restore::out`]).
+    ///
+    /// Caller: the server that somebody sends the message to.
+    #[must_use]
+    pub fn takes_somebody_out(&self) -> bool {
+        read(self.change()).is_ok_and(|sent| sent.iter().any(|one| takes_out(&one.raw.op)))
+    }
+}
+
+const fn takes_out(op: &Op) -> bool {
+    match op {
+        Op::DeviceRemove { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::MemberRemove { .. }
+        // it can stop a new device that waits
+        | Op::Stop { .. } => true,
+        // The files of an erased account go two weeks later, and its line is written then.
+        Op::AccountDelete
+        | Op::Genesis { .. }
+        | Op::DeviceAdd { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberRole { .. }
+        | Op::MemberSuspend { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMember { .. }
+        | Op::GroupMove { .. }
+        | Op::PolicySet { .. }
+        | Op::EscrowSet { .. }
+        | Op::AuditKeySet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::EscrowOpen { .. }
+        | Op::Delegate { .. }
+        | Op::Entitlement { .. }
+        | Op::App { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::PasskeysSet { .. }
+        | Op::RecoverySet { .. } => false,
+    }
 }
 
 impl Reply for TeamLogReply {

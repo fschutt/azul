@@ -82,6 +82,8 @@ azlin-orders = { workspace = true }
 azlin-regbase = { workspace = true }
 # The number of restores in a head's answer.
 azlin-seams = { workspace = true }
+# The list of erased accounts and removed devices that lies beside the off-site copies.
+azlin-erasure = { workspace = true }
 tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
