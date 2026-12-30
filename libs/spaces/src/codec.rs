@@ -19,8 +19,10 @@ use core::num::NonZeroU32;
 
 use azlin_cbor::{decode, encode, DecodeError, Limits, Value};
 use azlin_regbase::written::{case, case_of, fields, group, parts};
-use azlin_regbase::{LeaderTime, NotRead, Place, RequestId, SealPublic, SignerPublic, Written};
-use azlin_seams::{AccountId, ByteCount, ChainSeq, Epoch, Hash32, Hash48, KeyId, RestoreEpoch};
+use azlin_regbase::{
+    LeaderTime, NotRead, OwnNumber, Place, RequestId, SealPublic, SignerPublic, Written,
+};
+use azlin_seams::{AccountId, ByteCount, Epoch, Hash32, Hash48, KeyId, RestoreEpoch};
 use azlin_space_log::{EntryNumber, LogPoint, UpTo};
 
 use crate::grant::{Grantee, Payer};
@@ -260,7 +262,7 @@ impl Written for EntryText {
     fn to_value(&self) -> Value {
         group([
             self.space.to_value(),
-            self.seq.to_value(),
+            OwnNumber(self.seq).to_value(),
             self.prev.to_value(),
             self.epoch.to_value(),
             self.signer.to_value(),
@@ -273,7 +275,7 @@ impl Written for EntryText {
         let [space, seq, prev, epoch, signer, team, op] = fields(value)?;
         Ok(EntryText {
             space: Written::from_value(space)?,
-            seq: ChainSeq::from_value(seq)?,
+            seq: OwnNumber::from_value(seq)?.0,
             // Zeros are right in the first entry, and the check of the chain says so.
             prev: Hash48::from_value(prev)?,
             epoch: RestoreEpoch::from_value(epoch)?,
