@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use azlin_chain::{verify_record, RestoreNotice, RestoreRefusal, StrictTrust, VerifiedRestore};
 use azlin_cluster_map::{
-    keys::{key_trust, KeyRow},
+    keys::{KeyRow, MapTrust},
     open::{open, Anchors, Opened, Refused, Seen},
 };
 use azlin_known::Read;
@@ -104,7 +104,10 @@ impl Chart {
     {
         let trust = {
             let known = held(&self.known);
-            key_trust(Some(&known.anchors.root), &[], known.key.as_slice())
+            match &known.key {
+                Some(key) => key.trust_alone(&known.anchors.root),
+                None => MapTrust::default(),
+            }
         };
         move |notice| verify_record(notice, &StrictTrust::new(&ByMapKey(trust)))
     }
