@@ -383,6 +383,8 @@ pub fn owners(cx: &Ctx<'_, '_>, set: &str) -> Result<Vec<Own>, Failure> {
     let mut dirs = vec![cx.settings.state_dir.clone(), root.clone()];
     let jobs = fs::read_dir(&root).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir());
     dirs.extend(jobs.take(JOBS_MAX));
+    // On Windows somebody else may have made such a folder. No backup is taken for one of this computer because he says so.
+    dirs.retain(|dir| config::check_place(&cx.settings.vars, dir).is_ok());
     dirs.sort();
     dirs.dedup();
     for dir in dirs {
