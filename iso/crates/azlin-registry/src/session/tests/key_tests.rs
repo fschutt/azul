@@ -3,8 +3,8 @@
 
 use azlin_contract::DriveAccess;
 use azlin_regbase::{
-    Challenge, ClientVersion, DeviceId, DocumentKey, FamilyId, Generation, HardwareChip,
-    HardwareSignature, KeyProof, MemberKind, ProofPurpose, UsedHashes,
+    ClientVersion, DeviceId, DocumentKey, FamilyId, Generation, HardwareChip, HardwareSignature,
+    MemberKind, ProofPurpose, UsedHashes,
 };
 
 use crate::apply::Refusal;
@@ -12,11 +12,12 @@ use crate::digest::registry_digest;
 use crate::error::{ApplyError, Invariant};
 use crate::family;
 use crate::rows::{
-    AccountState, DeviceState, FamilyRow, LogAction, LogActor, LogLine, MemberState, RevokeReason,
+    AccountState, DeviceState, FamilyRow, LogAction, LogActor, LogLine, MemberState,
+    ProofOnConnection, RevokeReason,
 };
 use crate::session::{apply_refresh, RefreshCmd, RefreshOutcome, RefreshRefusal};
 use crate::store::{Change, Overlay, RegistryRead};
-use crate::testkit::{key_proof, keys_with, public_point, Fixture};
+use crate::testkit::{connection, key_proof, keys_with, public_point, Fixture};
 
 use super::support::{
     add_app, app_cmd, app_proof, at, changes_nothing, commit, day, edit_account, edit_device,
@@ -36,7 +37,7 @@ fn with_device_key(seed: u8) -> (Fixture, DocumentKey, DeviceId) {
     (fx, key, device)
 }
 
-/// The command of a key refresh: a proof over a challenge byte, a new token and a drawn family.
+/// The command of a key refresh: a proof on a connection, a new token and a drawn family.
 fn key_refresh(fx: &mut Fixture, device: DeviceId, key: &DocumentKey) -> (RefreshCmd, FamilyId) {
     let proof = super::support::device_proof(fx, device, key, 0x51);
     let new = next_token(fx);
@@ -243,7 +244,7 @@ fn s9b_14_a_key_proof_never_revives_a_family() {
 }
 
 /// S9B-14 (what the signature must cover): a wrong signature, a signature over another device, over
-/// another challenge, another account or another purpose, a revoked device, an unknown device, a
+/// another connection, another account or another purpose, a revoked device, an unknown device, a
 /// device of another account and a key of another device are all `Unauthorized` with nothing spent
 /// and nothing written. [M] mutant (d): the signature check skipped.
 #[test]
@@ -259,17 +260,17 @@ fn s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing() {
     let (other_account, other_account_device, _, _) = second_account(&mut fx);
 
     let good = super::support::device_proof(&fx, device, &key, 0x51);
-    let wrong_challenge = KeyProof {
-        challenge: Challenge::from_bytes([0x61; 16]),
+    let other_connection = ProofOnConnection {
+        exporter: connection(0x61),
         ..good.clone()
     };
-    let proofs: Vec<(&str, DeviceId, KeyProof)> = vec![
+    let proofs: Vec<(&str, DeviceId, ProofOnConnection)> = vec![
         (
             "another key",
             device,
             super::support::device_proof(&fx, device, &other_key, 0x51),
         ),
-        ("another challenge", device, wrong_challenge),
+        ("another connection", device, other_connection),
         (
             "the other device's subject, signed with this key",
             device,
@@ -655,7 +656,7 @@ fn s9b_15_who_may_refresh_as_an_app() {
     let member = add_app(&mut fx, &key, day(30), MemberState::Active, None);
     let good = app_proof(&fx, member, &key, 0x73);
     let (account, owner) = (fx.account, fx.owner);
-    let proofs: Vec<(&str, azlin_regbase::MemberId, KeyProof)> = vec![
+    let proofs: Vec<(&str, azlin_regbase::MemberId, ProofOnConnection)> = vec![
         (
             "another key",
             member,
@@ -673,10 +674,10 @@ fn s9b_15_who_may_refresh_as_an_app() {
             ),
         ),
         (
-            "another challenge",
+            "another connection",
             member,
-            KeyProof {
-                challenge: Challenge::from_bytes([0x74; 16]),
+            ProofOnConnection {
+                exporter: connection(0x74),
                 ..good.clone()
             },
         ),

@@ -24,15 +24,17 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_keys::{Entropy, EntropyError, Epoch, Secret, Span, UnixTime};
 use azlin_regbase::{
     bundle_lens, new_key_suite, sign_key_proof, AccountId, AccountKind, AccountRole, AnchorSet,
-    Challenge, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, FamilyId, Features,
-    Generation, GroupId, HardwareChip, HardwareKey, HardwareKind, KeyEpoch, KeyProof, KeyWindow,
-    LeaderTime, LogIndex, MemberId, MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch,
-    ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerId, SignerPublic,
-    SmallText, StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
+    AnchorsFrom, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, Exporter,
+    FamilyId, Features, Generation, GroupId, HardwareChip, HardwareKey, HardwareKind,
+    HardwareSignature, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MapEpoch, MapHash, MapMark,
+    MemberId, MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, ProofPurpose, RegionId,
+    RegionSet, SealPublic, SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText,
+    StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
 };
-use azlin_seams::ByteCount;
+use azlin_seams::{hash48, ByteCount};
 
 use crate::apply::{Applied, ApplyCtx};
+use crate::entries::{EntryKey, EntryRow, LogOf};
 use crate::error::StoreError;
 use crate::events::DerivedEvent;
 use crate::family;
@@ -43,7 +45,7 @@ use crate::rows::{
     AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow, DeviceState,
     EnrolledBy, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow,
     KeyFailure, KeyKind, KeyState, LogAction, LogActor, LogLine, MemberRow, MemberState,
-    RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    ProofOnConnection, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
 use crate::store::{
     Change, GroupMemberKey, KeyEpochKey, LogSeq, LoggedLine, MemRegistry, PageLimit, RegistryRead,
@@ -364,25 +366,64 @@ pub fn signing_key(seed: u8) -> DocumentKey {
     made(DocumentKey::generate(&mut SeededEntropy::new(seed)))
 }
 
-/// The proof somebody with `key` makes for a challenge of one repeated byte. The same arguments give the
-/// same proof.
+/// The connection of a test: its exporter is one repeated byte.
+pub fn connection(byte: u8) -> Exporter {
+    Exporter::from_bytes([byte; Exporter::LEN])
+}
+
+/// The proof somebody with `key` makes on the connection of this byte. The same arguments give the same
+/// proof.
 ///
 /// Caller: the tests of S9b and S9c.
 pub fn key_proof(
     purpose: ProofPurpose,
     account: &AccountId,
     subject: &[u8; 16],
-    challenge: u8,
+    connection: u8,
     key: &DocumentKey,
-) -> KeyProof {
-    made(sign_key_proof(
+) -> ProofOnConnection {
+    let exporter = self::connection(connection);
+    let proof = made(sign_key_proof(
         purpose,
         account,
         subject,
-        &Challenge::from_bytes([challenge; 16]),
+        &exporter,
         key,
         &mut SeededEntropy::new(0x7072_6f6f),
+    ));
+    ProofOnConnection { exporter, proof }
+}
+
+impl ProofOnConnection {
+    /// The same proof with the signature of a chip beside it.
+    pub fn with_hardware(self, signature: HardwareSignature) -> ProofOnConnection {
+        ProofOnConnection {
+            proof: self.proof.with_hardware(signature),
+            ..self
+        }
+    }
+}
+
+/// A cluster map with this number. Maps with the same number are the same one, unless a test says otherwise
+/// ([`another_map`]).
+pub fn map_mark(number: u64) -> MapMark {
+    made(MapMark::new(
+        made(MapEpoch::new(number).ok_or("a map has a number from 1 on")),
+        MapHash::of(&format!("map {number}")),
     ))
+}
+
+/// Another map with this number.
+pub fn another_map(number: u64) -> MapMark {
+    made(MapMark::new(
+        map_mark(number).number(),
+        MapHash::of(&format!("another map {number}")),
+    ))
+}
+
+/// Anchors from the map with this number.
+pub fn from_map(number: u64) -> AnchorsFrom {
+    AnchorsFrom::Map(map_mark(number))
 }
 
 /// The bundles of a row whose owner signs with `key`: the real signing bundle beside a KEM bundle that is
@@ -962,6 +1003,18 @@ pub struct Fixture {
     next_seq: u64,
 }
 
+/// The first entry of the team log of `account`. A credential names the newest entry, so an account whose
+/// devices get one has at least this.
+pub fn first_entry(account: AccountId) -> EntryRow {
+    EntryRow {
+        account,
+        key: EntryKey::first_of(LogOf::Team),
+        time: UnixTime::from_secs(1_800_000_000),
+        hash: hash48("azlin-registry-test-entry", &[account.as_bytes()]),
+        entry: vec![1; 20],
+    }
+}
+
 impl Fixture {
     /// An empty registry with spare ids.
     pub fn new() -> Fixture {
@@ -1008,6 +1061,7 @@ impl Fixture {
             Change::PutMember(owner_row),
             Change::PutDevice(device_row),
             Change::PutFamily(family_row),
+            Change::AddEntry(first_entry(account)),
         ]);
         fixture
     }
@@ -1025,6 +1079,7 @@ impl Fixture {
             Change::PutAccount(account_row),
             Change::PutMember(owner_row),
             Change::PutDevice(device_row),
+            Change::AddEntry(first_entry(account)),
         ]);
         fixture.add_device(account, owner, DeviceState::Active);
         for _ in 0..admins {
@@ -1486,7 +1541,7 @@ pub fn golden_changes() -> Vec<Change> {
                 revoked_from: None,
             },
         )],
-        map_epoch: 6,
+        from: from_map(6),
     };
     let key_row = KeyEpochRow {
         group: MetaGroupId::FIRST,
