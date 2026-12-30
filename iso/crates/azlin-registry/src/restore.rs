@@ -22,6 +22,7 @@
 //! | [`numbers`] | the number of a restore, the number of a head after it, the clocks |
 //! | `history` | the restores read back, where a place in a team log is judged |
 //! | [`plan`] | the table: read out of the copy, the same on every computer |
+//! | [`out`] | who was taken out after the copy, and stays out |
 //! | [`write`] | the rows of the new storage |
 //!
 //! `restore_as_of`, which sets back the files of one space while everything else goes on, is
@@ -29,6 +30,7 @@
 
 pub(crate) mod history;
 pub mod numbers;
+pub mod out;
 pub mod plan;
 pub mod write;
 

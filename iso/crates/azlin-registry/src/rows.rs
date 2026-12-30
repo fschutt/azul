@@ -212,6 +212,9 @@ closed_enum! {
         Operator = 5 => "operator",
         /// A key is compromised.
         Compromised = 6 => "compromised",
+        /// It was out already when the storage came back from an older copy, by the list beside the copies
+        /// ([`crate::restore::out`]). The team log of the copy can still call it active.
+        BeforeRestore = 7 => "before_restore",
     }
 }
 

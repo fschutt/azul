@@ -58,6 +58,7 @@ use crate::apply::{Applied, Refusal};
 use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::{ApplyError, CanonError, StoreError};
+use crate::restore::out::needs_somebody_out;
 use crate::store::{Overlay, RegistryRead};
 
 use keys::NotKept;
@@ -548,6 +549,9 @@ fn append(
     due::catch_up(&mut rows, &mut state, now).map_err(due::of_the_tables)?;
 
     let raw: Vec<RawEntry> = sent.iter().map(|one| one.raw.clone()).collect();
+    if needs_somebody_out(rows.seen(), &account, &raw)? {
+        return Err(NotAdded::Rules(RuleSays::SignerRevoked).into());
+    }
     check_change(&state, &raw, now).map_err(NotAdded::from)?;
     let trusted = trusted_keys(view, entry)?;
     let mut last = None;
