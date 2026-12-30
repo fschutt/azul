@@ -1,6 +1,7 @@
 use azlin_keys::SeededEntropy;
-use azlin_linkkit::testing::{manifest, send_to, Connection, Storage, DEVICE, NOON, PIECE};
+use azlin_linkkit::testing::{elsewhere, manifest, refused, send_to, Connection, Storage, DEVICE, NOON, PIECE};
 use azlin_wire::{
+    refuse::{Missing, NotFound, Refusal},
     values::{Seconds, Setting},
     verbs::{Guesses, LinkExpiry, LinkOpened, LoginOutcome},
 };
@@ -22,11 +23,11 @@ struct Page {
 
 impl Page {
     fn new() -> Page {
-        Page {
-            visitor: Visitor::new(Storage::link("https://open.example.org")),
-            connections: Vec::new(),
-            seen: Vec::new(),
-        }
+        Page::of(Storage::link("https://open.example.org"))
+    }
+
+    fn of(link: LinkUrl) -> Page {
+        Page { visitor: Visitor::new(link), connections: Vec::new(), seen: Vec::new() }
     }
 
     fn talk(&mut self, storage: &mut Storage, number: u32, frame: &[u8]) -> Vec<u8> {
@@ -222,6 +223,25 @@ fn a_link_for_the_apps_is_not_opened_here() {
     assert_eq!(page.does(Act::Open, &mut storage)["why"], "app");
 }
 
+/// Example: the company has servers of its own, and a page of its own that asks them. Its links name these servers, because AzDrive does not know them. The
+/// page of the company opens such a link, and the page of Azlin, which asks other servers, leads to AzDrive.
+#[test]
+fn a_link_that_names_its_storage_opens_where_the_host_asks_that_storage() {
+    let link = || Storage::link("https://open.example.org").at_storage(elsewhere());
+    let mut storage = storage(None);
+    let mut page = Page::of(link());
+    page.forward(&mut storage);
+    assert_eq!(page.does(Act::Open, &mut storage)["show"], "files");
+
+    for (link, why) in [(link(), "app"), (Storage::link("https://open.example.org"), "gone")] {
+        let mut page = Page::of(link);
+        assert!(matches!(page.visitor.next(), Turn::Ask { .. }));
+        page.visitor.heard(Some(&refused(Refusal::NotFound(NotFound { what: Missing::Link }))));
+        let Turn::Show(json) = page.visitor.next() else { panic!("there is an answer") };
+        assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["why"], why);
+    }
+}
+
 /// The key is sealed to devices of a person, and a page has no key of a person.
 #[test]
 fn a_link_for_named_people_is_for_others_here() {
@@ -310,7 +330,6 @@ fn the_page_knows_every_word_and_every_number() {
         ("NO_KEY", abi::NO_KEY),
         ("NO_MEMORY", abi::NO_MEMORY),
         ("NEWER", abi::NEWER),
-        ("OTHER_STORAGE", abi::OTHER_STORAGE),
     ] {
         assert!(worker.contains(&format!("\nconst {name} = {number};\n")), "{name}");
     }
