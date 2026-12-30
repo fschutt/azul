@@ -67,7 +67,7 @@ const PACKS_AT_MOST: u32 = 30;
 /// A server does not get the metadata or does not serve, something confirmed is gone or cannot be read although
 /// enough of it is there, or pieces that were deleted are not rebuilt.
 pub async fn round(bench: &mut Bench<'_>, test: &str, round: u32) -> Result<Evidence, String> {
-    let mut run = Round::begin(bench, format!("grow-{round}"))?;
+    let mut run = Round::begin(bench, format!("grow-{round}")).await?;
     let mut packs = 0;
     for _ in 0..FIRST_PACKS {
         run.write_one(&mut packs).await?;
