@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{key_trust, KeyRow, Purpose};
+use crate::keys::{KeyRow, Purpose};
 use crate::map::{ClusterMap, DiskState, LaterRelease, MapError, ServerId};
 use crate::names::{LinkId, MapHash, RootId};
 use crate::seeds::SeedList;
@@ -107,7 +107,8 @@ pub struct Anchors {
     /// The root key, from the `azlin://` text or from `node.toml`.
     pub root: RootId,
     /// The name of the cluster. `None` only at the first contact: the `azlin://` text does not name it, and an operator can have
-    /// several clusters under one root. Keep the name of the first map and give it from then on.
+    /// several clusters under one root. The root's word for the key names the cluster too, so a key of one of them signs no map of
+    /// another, also at the first contact. Keep the name of the first map and give it from then on.
     pub cluster: Option<String>,
 }
 
@@ -155,7 +156,7 @@ pub enum Refused {
 pub struct Opened {
     pub hash: MapHash,
     pub map: ClusterMap,
-    /// The map key that signed it, with the root's word. [`key_trust`] over this one row gives the trust that
+    /// The map key that signed it, with the root's word. [`KeyRow::trust_alone`] gives the trust that
     /// [`crate::keys::MapTrust::check_restore`] needs.
     pub key: KeyRow,
 }
@@ -241,7 +242,7 @@ pub fn open(signed: &[u8], anchors: &Anchors, seen: &Seen) -> Result<Opened, Ref
     let SignedMap { key, body, .. } = checked(signed, anchors, Purpose::Map)?;
     let map = crate::sign::read(&body)?;
     let hash = MapHash::of(&body);
-    belongs(anchors, &map.root, &map.cluster)?;
+    belongs(anchors, &key, &map.root, &map.cluster)?;
     not_older(seen, map.epoch, hash, key.gen)?;
     Ok(Opened { hash, map, key })
 }
@@ -254,7 +255,7 @@ pub fn open(signed: &[u8], anchors: &Anchors, seen: &Seen) -> Result<Opened, Ref
 pub fn open_seeds(signed: &[u8], anchors: &Anchors, seen: &Seen) -> Result<SeedList, Refused> {
     let SignedMap { key, body, .. } = checked(signed, anchors, Purpose::Seeds)?;
     let list = crate::seeds::read(&body)?;
-    belongs(anchors, &list.root, &list.cluster)?;
+    belongs(anchors, &key, &list.root, &list.cluster)?;
     not_older(seen, list.epoch, list.map, key.gen)?;
     Ok(list)
 }
@@ -262,16 +263,21 @@ pub fn open_seeds(signed: &[u8], anchors: &Anchors, seen: &Seen) -> Result<SeedL
 /// What is in `signed`, whose text the operator signed exactly like this. Nobody reads the text before.
 fn checked(signed: &[u8], anchors: &Anchors, purpose: Purpose) -> Result<SignedMap, Refused> {
     let signed = SignedMap::from_bytes(signed).map_err(|e| Refused::Unreadable { why: e.0 })?;
-    let trust = key_trust(Some(&anchors.root), &[], std::slice::from_ref(&signed.key));
+    let trust = signed.key.trust_alone(&anchors.root);
     let pin = trust.pin(signed.key.gen).ok_or(Refused::NotSigned)?;
-    pin.key
-        .verify(purpose, signed.body.as_bytes(), &signed.sig)
+    pin.verify(purpose, signed.body.as_bytes(), &signed.sig)
         .map_err(|_| Refused::NotSigned)?;
     Ok(signed)
 }
 
-fn belongs(anchors: &Anchors, root: &RootId, cluster: &str) -> Result<(), Refused> {
-    if *root != anchors.root {
+/// The text names the root key and the cluster for which the key that signed it is good, and they are the ones that the reader asked for.
+fn belongs(
+    anchors: &Anchors,
+    key: &KeyRow,
+    root: &RootId,
+    cluster: &str,
+) -> Result<(), Refused> {
+    if *root != anchors.root || cluster != key.cluster {
         return Err(Refused::NotSigned);
     }
     match &anchors.cluster {

@@ -1,6 +1,6 @@
 //! The hashes that name something: the key of a server, the root key, one state of the map. Each is SHA-384 and has a type of its
 //! own, so the hash of a map is never taken for the name of a server. All are written as 96 hexadecimal digits in lower case, and
-//! nothing else reads: a name has one spelling.
+//! nothing else reads: a name has one spelling. The name of a cluster is the one here that the operator chooses ([`ClusterName`]).
 
 use std::fmt;
 
@@ -133,6 +133,75 @@ name!(
     MapHash,
     "the hash of a map"
 );
+
+/// The most characters of a cluster's name.
+const CLUSTER_NAME_MAX: usize = 32;
+
+/// A text that is no name of a cluster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the name of a cluster is 1 to {CLUSTER_NAME_MAX} of a-z, 0-9 and -")]
+pub struct NotAClusterName;
+
+/// The name of a cluster, such as `eu1`: 1 to 32 of `a-z`, `0-9` and `-`. The operator chooses it. An operator can have several
+/// clusters under one root key, and this name is what tells them apart.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ClusterName {
+    /// The name, and zeros behind it.
+    text: [u8; CLUSTER_NAME_MAX],
+    len: usize,
+}
+
+impl ClusterName {
+    /// # Errors
+    /// Any other text.
+    pub fn parse(name: &str) -> Result<ClusterName, NotAClusterName> {
+        let of_a_name = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        if name.is_empty() || !name.bytes().all(of_a_name) {
+            return Err(NotAClusterName);
+        }
+        let mut text = [0; CLUSTER_NAME_MAX];
+        text.get_mut(..name.len())
+            .ok_or(NotAClusterName)?
+            .copy_from_slice(name.as_bytes());
+        Ok(ClusterName {
+            text,
+            len: name.len(),
+        })
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        let text = self.text.get(..self.len).unwrap_or_default();
+        std::str::from_utf8(text).unwrap_or_default()
+    }
+}
+
+impl fmt::Display for ClusterName {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for ClusterName {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "ClusterName({self})")
+    }
+}
+
+impl TryFrom<String> for ClusterName {
+    type Error = NotAClusterName;
+
+    fn try_from(text: String) -> Result<ClusterName, NotAClusterName> {
+        ClusterName::parse(&text)
+    }
+}
+
+impl From<ClusterName> for String {
+    fn from(name: ClusterName) -> String {
+        name.to_string()
+    }
+}
 
 impl MapHash {
     /// What the first map names, which has none before it.

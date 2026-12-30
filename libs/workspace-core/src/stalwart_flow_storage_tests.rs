@@ -1,104 +1,60 @@
-//! The four steps of the mail to the drive run alone, for a server whose mail is installed: the
-//! order, the wait for the names of the domain, what a second run does not repeat, and where a
-//! failure stops. No network, no process.
+//! The four steps of the mail to the drive, for a server whose mail is set up: the order, the wait for the names of the domain, what a second run does
+//! not repeat, and where a failure stops.
 
-use std::{cell::RefCell, path::{Path, PathBuf}, sync::Mutex, time::Duration};
+use std::cell::RefCell;
 
 use crate::{
     admin_model::{Install, StepStatus},
-    limits::Limits,
-    server_files::{DriveLink, DropFile, DropKey, Rules, ServerBinary},
-    ssh::{HostKey, Output, SshTransport, Target},
-    stalwart_flow::{Flow, StorageInputs, StorageRun, STORAGE_STEPS},
-    stalwart_plan::{parse_probe, Release, Spec, StepId, StepState},
-    stalwart_ssh::{Event, HostCheck},
+    stalwart_flow::{run_storage, AppSteps, StorageRun, STORAGE_STEPS},
+    stalwart_plan::{StepId, StepState},
+    stalwart_ssh::Event,
     words::{Outcome, Words},
 };
 
-const PROBE_OUTPUT: &str = "KERNEL=Linux\nARCH=x86_64\nOS=Debian GNU/Linux 12\nRAM_KB=2035000\nDISK_KB=31457280\nIPV4=203.0.113.7\nPRIVILEGE=root\nSYSTEMD=1\nPACKAGES=apt-get\nLISTEN=0.0.0.0:22 users:((\"sshd\",pid=1,fd=3))\nINSTALLED=\nSERVICE=inactive\n";
-
+/// A server that writes down which orders it got.
 struct Fake {
-    log: Mutex<Vec<String>>,
+    log: RefCell<Vec<String>>,
     fail_on: Option<&'static str>,
 }
 
 impl Fake {
     fn new(fail_on: Option<&'static str>) -> Fake {
-        Fake { log: Mutex::new(Vec::new()), fail_on }
+        Fake { log: RefCell::default(), fail_on }
     }
 
     fn calls(&self) -> Vec<String> {
-        self.log.lock().unwrap().clone()
+        self.log.borrow().clone()
     }
 
-    /// The step a script belongs to, by what it writes.
-    fn step_of(script: &str) -> &'static str {
-        if script.contains("AZLIN_DRIVE_LINK") {
-            "drive"
-        } else if script.contains("AZLIN_SYNC_RULES") {
-            "sync-rule"
-        } else {
-            "deliver"
-        }
+    /// Whether the step may go on.
+    fn note(&self, step: &'static str) -> Outcome<StepState> {
+        self.log.borrow_mut().push(step.to_string());
+        if self.fail_on == Some(step) { Err(Words::new("azworkspace-orders-refused")) } else { Ok(StepState::Changed) }
     }
 }
 
-impl SshTransport for Fake {
-    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
-        Err(Words::new("azworkspace-ssh-unreachable"))
+struct App<'a> {
+    server: &'a Fake,
+    names: Outcome<Option<StepState>>,
+    events: &'a RefCell<Vec<String>>,
+}
+
+impl AppSteps for App<'_> {
+    fn deliver(&mut self) -> Outcome<StepState> {
+        self.server.note("deliver")
     }
 
-    fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
-        let step = Fake::step_of(script);
-        self.log.lock().unwrap().push(step.to_string());
-        if self.fail_on == Some(step) {
-            return Ok(Output { code: 1, stderr: "no".to_string(), ..Output::default() });
-        }
-        Ok(Output { code: 0, stdout: "AZ-STATE=changed\n".to_string(), ..Output::default() })
-    }
-}
-
-fn target() -> Target {
-    Target { host: "203.0.113.7".to_string(), port: 22, user: "root".to_string(), key_path: PathBuf::from("/keys/id"), known_hosts: PathBuf::from("/keys/known_hosts") }
-}
-
-fn host() -> HostCheck {
-    let report = parse_probe(PROBE_OUTPUT, &Limits::default());
-    let checks = crate::stalwart_plan::host_checks(&report);
-    HostCheck { report, checks }
-}
-
-fn binary(target: &str) -> ServerBinary {
-    ServerBinary {
-        name: "azdrive".to_string(),
-        version: "0.3.0".to_string(),
-        target: target.to_string(),
-        url: format!("https://github.com/fschutt/azul/releases/download/server-tools-0.3.0/azdrive-{target}"),
-        sha256: "2".repeat(64),
-        size: 4_000_000,
-        local_path: None,
-    }
-}
-
-struct Inputs {
-    binaries: Vec<ServerBinary>,
-    link: DriveLink,
-    drop: DropFile,
-    rules: Rules,
-}
-
-impl Inputs {
-    fn new() -> Inputs {
-        Inputs {
-            binaries: vec![binary("x86_64-unknown-linux-musl"), binary("aarch64-unknown-linux-musl")],
-            link: DriveLink::new("d_1234", "https://storage.example.org", "eu-1", "bucket-1"),
-            drop: DropFile::new("d_1234", DropKey { suite: 5, key_id: "0123456789abcdef0123456789abcdef".to_string(), public: "QUJDRA==".to_string() }),
-            rules: Rules::default(),
-        }
+    fn names(&mut self) -> Outcome<Option<StepState>> {
+        self.events.borrow_mut().push("names-asked".to_string());
+        self.names.clone()
     }
 
-    fn storage(&self) -> StorageInputs<'_> {
-        StorageInputs { binaries: &self.binaries, list_dir: Path::new("."), link: &self.link, drop: &self.drop, rules: &self.rules, now: 1_800_000_000 }
+    fn drive(&mut self) -> Outcome<StepState> {
+        self.server.note("drive")
+    }
+
+    fn rules(&mut self) -> Outcome<StepState> {
+        self.server.note("sync-rule")
     }
 }
 
@@ -113,54 +69,41 @@ fn installed_with_storage() -> Install {
 }
 
 /// Runs the four steps; `names` is asked for the zone.
-fn run(ssh: &Fake, state: &mut Install, inputs: &Inputs, names: Outcome<Option<StepState>>) -> (Outcome<StorageRun>, Vec<String>) {
+fn run(server: &Fake, state: &mut Install, names: Outcome<Option<StepState>>) -> (Outcome<StorageRun>, Vec<String>) {
     let events = RefCell::new(Vec::new());
-    let spec = Spec::new("example.org", Release::default(), &Limits::default()).unwrap();
-    let host = host();
-    let target = target();
-    let storage = inputs.storage();
-    let limits = Limits::default();
-    let flow = Flow { ssh, target: &target, spec: &spec, host: &host, storage: &storage, limits: &limits };
-    let result = flow.run_storage(
-        state,
-        &mut || {
-            events.borrow_mut().push("names-asked".to_string());
-            names.clone()
-        },
-        &mut |step, event| {
-            let what = match event {
-                Event::Started => "started",
-                Event::Done(_) => "done",
-                Event::Failed(_) => "failed",
-            };
-            events.borrow_mut().push(format!("{}:{what}", step.name()));
-        },
-    );
+    let result = run_storage(state, &mut App { server, names, events: &events }, &mut |step, event| {
+        let what = match event {
+            Event::Started => "started",
+            Event::Done(_) => "done",
+            Event::Failed(_) => "failed",
+        };
+        events.borrow_mut().push(format!("{}:{what}", step.name()));
+    });
     (result, events.into_inner())
 }
 
 #[test]
 fn the_four_steps_run_in_order_and_each_is_told_before_and_after() {
-    let ssh = Fake::new(None);
+    let server = Fake::new(None);
     let mut state = installed_with_storage();
-    let (result, events) = run(&ssh, &mut state, &Inputs::new(), Ok(Some(StepState::Unchanged)));
+    let (result, events) = run(&server, &mut state, Ok(Some(StepState::Unchanged)));
     assert_eq!(result, Ok(StorageRun::Done));
     assert_eq!(
         events,
         ["deliver:started", "deliver:done", "names:started", "names-asked", "names:done", "drive:started", "drive:done", "sync-rule:started", "sync-rule:done"]
     );
-    assert_eq!(ssh.calls(), ["deliver", "drive", "sync-rule"], "the names are no script on the server");
+    assert_eq!(server.calls(), ["deliver", "drive", "sync-rule"], "the names are no order");
     assert!(STORAGE_STEPS.iter().all(|s| matches!(state.status(*s), StepStatus::Done(_))));
     assert_eq!(state.next_storage_step(), None);
 }
 
 #[test]
 fn lines_that_are_not_all_there_stop_the_run_quietly_and_leave_the_rest_as_it_was() {
-    let ssh = Fake::new(None);
+    let server = Fake::new(None);
     let mut state = installed_with_storage();
-    let (result, events) = run(&ssh, &mut state, &Inputs::new(), Ok(None));
+    let (result, events) = run(&server, &mut state, Ok(None));
     assert_eq!(result, Ok(StorageRun::WaitingForNames));
-    assert_eq!(ssh.calls(), ["deliver"], "nothing of the drive was written yet");
+    assert_eq!(server.calls(), ["deliver"], "nothing of the drive was written yet");
     assert!(matches!(state.status(StepId::Deliver), StepStatus::Done(_)));
     for step in [StepId::Names, StepId::Drive, StepId::SyncRule] {
         assert_eq!(state.status(step), &StepStatus::Pending, "{step:?}");
@@ -171,24 +114,23 @@ fn lines_that_are_not_all_there_stop_the_run_quietly_and_leave_the_rest_as_it_wa
 
 #[test]
 fn a_second_run_after_the_names_are_there_does_not_repeat_the_step_that_is_done() {
-    let ssh = Fake::new(None);
+    let server = Fake::new(None);
     let mut state = installed_with_storage();
-    let inputs = Inputs::new();
-    let _first = run(&ssh, &mut state, &inputs, Ok(None));
-    let (result, events) = run(&ssh, &mut state, &inputs, Ok(Some(StepState::Changed)));
+    let _first = run(&server, &mut state, Ok(None));
+    let (result, events) = run(&server, &mut state, Ok(Some(StepState::Changed)));
     assert_eq!(result, Ok(StorageRun::Done));
-    assert_eq!(ssh.calls(), ["deliver", "drive", "sync-rule"], "deliver ran once, in the first run");
+    assert_eq!(server.calls(), ["deliver", "drive", "sync-rule"], "deliver ran once, in the first run");
     assert!(!events.iter().any(|e| e.starts_with("deliver:")), "{events:?}");
     // a third run has nothing to do
-    let (again, quiet) = run(&ssh, &mut state, &inputs, Ok(None));
+    let (again, quiet) = run(&server, &mut state, Ok(None));
     assert_eq!((again, quiet.len()), (Ok(StorageRun::Done), 0));
-    assert_eq!(ssh.calls().len(), 3);
+    assert_eq!(server.calls().len(), 3);
     // asked to run them again it does all of them, so that the server gets the program of today
     state.storage_again();
     assert_eq!(state.next_storage_step(), Some(StepId::Deliver));
-    let (all, _) = run(&ssh, &mut state, &inputs, Ok(Some(StepState::Unchanged)));
+    let (all, _) = run(&server, &mut state, Ok(Some(StepState::Unchanged)));
     assert_eq!(all, Ok(StorageRun::Done));
-    assert_eq!(ssh.calls()[3..], ["deliver", "drive", "sync-rule"]);
+    assert_eq!(server.calls()[3..], ["deliver", "drive", "sync-rule"]);
     // while one is open the others stay done, and an install without the drive gets no steps
     state.set(StepId::Drive, StepStatus::Pending);
     state.storage_again();
@@ -200,32 +142,31 @@ fn a_second_run_after_the_names_are_there_does_not_repeat_the_step_that_is_done(
 
 #[test]
 fn a_step_that_fails_is_marked_with_its_words_and_the_later_ones_stay_pending() {
-    let ssh = Fake::new(Some("drive"));
+    let server = Fake::new(Some("drive"));
     let mut state = installed_with_storage();
-    let (result, events) = run(&ssh, &mut state, &Inputs::new(), Ok(Some(StepState::Unchanged)));
+    let (result, events) = run(&server, &mut state, Ok(Some(StepState::Unchanged)));
     assert!(result.is_err());
     assert!(matches!(state.status(StepId::Drive), StepStatus::Failed(_)));
     assert_eq!(state.status(StepId::SyncRule), &StepStatus::Pending);
     assert!(events.contains(&"drive:failed".to_string()), "{events:?}");
     assert_eq!(state.next_storage_step(), Some(StepId::Drive));
     // the run after the repair goes on at the failed step
-    let ssh = Fake::new(None);
+    let server = Fake::new(None);
     state.reset_unfinished();
-    let (result, _) = run(&ssh, &mut state, &Inputs::new(), Ok(Some(StepState::Unchanged)));
+    let (result, _) = run(&server, &mut state, Ok(Some(StepState::Unchanged)));
     assert_eq!(result, Ok(StorageRun::Done));
-    assert_eq!(ssh.calls(), ["drive", "sync-rule"]);
+    assert_eq!(server.calls(), ["drive", "sync-rule"]);
 }
 
 #[test]
-fn a_file_that_is_not_valid_is_refused_before_the_first_script_runs() {
-    let ssh = Fake::new(None);
+fn a_zone_that_nobody_can_read_stops_the_run_before_the_server_hears_of_the_drive() {
+    let server = Fake::new(None);
     let mut state = installed_with_storage();
-    let mut inputs = Inputs::new();
-    inputs.rules.poll_seconds = 1;
-    let (result, events) = run(&ssh, &mut state, &inputs, Ok(Some(StepState::Unchanged)));
-    assert_eq!(result.expect_err("refused").key, "azworkspace-rules-bad");
-    assert!(ssh.calls().is_empty() && events.is_empty());
-    assert_eq!(state.next_storage_step(), Some(StepId::Deliver));
+    let (result, _) = run(&server, &mut state, Err(Words::new("azworkspace-dns-unreachable")));
+    assert_eq!(result.unwrap_err().key, "azworkspace-dns-unreachable");
+    assert!(matches!(state.status(StepId::Names), StepStatus::Failed(_)));
+    assert_eq!((state.status(StepId::Drive), server.calls()), (&StepStatus::Pending, vec!["deliver".to_string()]));
+    assert_eq!(&StepId::FLOW[7..], &STORAGE_STEPS);
 }
 
 #[test]

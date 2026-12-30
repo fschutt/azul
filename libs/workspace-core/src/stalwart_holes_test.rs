@@ -15,7 +15,7 @@ fn an_older_version_has_the_holes_that_were_closed_after_it() {
     assert!(names(v(1, 3, 0)).contains(&"GHSA-835h-7v8h-pvm5".to_string()));
     assert!(!names(v(1, 2, 4)).contains(&"GHSA-835h-7v8h-pvm5".to_string()), "only 1.3.0 has it");
     assert!(!names(v(1, 2, 4)).contains(&"GHSA-xw2w-jwmw-v6g9".to_string()), "closed in 1.2.4 itself");
-    assert_eq!(names(v(1, 1, 1)).len(), KNOWN.len() - 2, "all but the ones that came with 1.2.0 and 1.3.0");
+    assert_eq!(names(v(1, 1, 1)).len(), KNOWN.len() - 4, "all but the ones that came with 1.2.0 and 1.3.0");
     assert_eq!(of(&known, v(1, 2, 4)).iter().filter(|h| h.severity == Severity::Serious).count(), 4);
 }
 

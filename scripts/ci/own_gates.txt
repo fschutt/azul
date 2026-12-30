@@ -7,7 +7,7 @@ demo-apps | python3 scripts/app_meta_check.py && python3 scripts/demo_apps.py ch
 site-screens | python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
 dead-links | python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_check_documented_downloads.py && python3 scripts/test_check_site_links.py
 contracts-of-the-gates | python3 scripts/test_preflight_contracts.py && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
-signing-scripts | python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py && python3 scripts/test_sign_release.py && python3 scripts/test_sign_apps.py && python3 scripts/test_release_keys.py
+signing-scripts | python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py && python3 scripts/test_sign_release.py && python3 scripts/test_check_no_test_hooks.py && python3 scripts/test_sign_apps.py && python3 scripts/test_release_keys.py
 localai-bundle | python3 scripts/test_check_localai_bundle.py
 docs-lock-script | python3 scripts/test_docs_lock.py
 docs-lock | python3 scripts/docs_lock.py check
@@ -23,6 +23,7 @@ worker-deploys | python3 scripts/workers/test/cloudflare_test.py && python3 libs
 azproxy-action | node --test libs/azproxy/action/deploy.test.mjs
 git-in-one-place | python3 scripts/ci/git_gate.py
 temp-names | python3 scripts/ci/temp_names_gate.py
+features | python3 scripts/test_features_gate.py && python3 scripts/ci/features_gate.py
 workflow-rights | python3 scripts/ci/workflow_rights_gate.py && bash scripts/ci/pick_manylinux_image_test.sh
 shell-limits | python3 scripts/ci/shell_gate.py
 https-lines | python3 scripts/ci/https_lines_gate.py

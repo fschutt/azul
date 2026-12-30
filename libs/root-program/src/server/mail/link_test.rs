@@ -33,7 +33,7 @@ fn listens(answer: &'static str) -> (SocketAddr, JoinHandle<String>) {
 }
 
 fn post(to: SocketAddr, end: &dyn Fn(SocketAddr, SocketAddr) -> Read<OtherEnd>) -> Posted {
-    Link { to, user: MAIL, other_end: end }.post("/jmap", "Basic c2VjcmV0", b"{\"a\":1}")
+    Link { to, user: MAIL, other_end: end, patience: PATIENCE }.post("/jmap", "Basic c2VjcmV0", b"{\"a\":1}")
 }
 
 fn held(_: SocketAddr, _: SocketAddr) -> Read<OtherEnd> {
@@ -74,6 +74,22 @@ fn a_connection_that_nobody_has_taken_yet_is_waited_for() {
     assert_eq!(post(at, &end), Posted::Answer(Zeroizing::new(b"{}".to_vec())));
     assert_eq!(asked.get(), 3);
     got.join().unwrap();
+}
+
+#[test]
+fn an_answer_that_never_ends_is_given_up() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = listener.local_addr().unwrap();
+    let drips = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        // one byte at a time, until the other side is gone
+        while stream.write_all(b"H").is_ok() {
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let link = Link { to, user: MAIL, other_end: &held, patience: Duration::from_millis(300) };
+    assert_eq!(link.post("/jmap", "Basic c2VjcmV0", b"{}"), Posted::NotKnown);
+    drips.join().unwrap();
 }
 
 #[test]

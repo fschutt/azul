@@ -120,7 +120,7 @@ fn the_computer_is_looked_at_when_the_page_opens_and_once_at_a_time() {
     // the sample reads no file of this computer
     let job = jobs.remove(0);
     assert!(matches!(job, SshJob::Audit { sample: true }));
-    let answer = run(job, &Limits::default());
+    let answer = run(job, &Limits::default(), &mut |_| panic!("no server was asked"));
     let _next = apply(&mut ws, answer);
     assert!(!ws.ssh_ui.looking);
     assert_eq!(ws.ssh_ui.audit, Some(sample_audit()));

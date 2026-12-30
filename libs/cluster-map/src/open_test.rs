@@ -1,6 +1,7 @@
 use super::*;
 use crate::fixture::{
-    even, grid, link, map_key, map_key_of, root, root_of, vouched, vouched_by, PORT,
+    even, grid, issuer_for, link, map_key, map_key_for, map_key_of, root, root_of, vouched,
+    vouched_by, PORT,
 };
 use crate::keys::{MapKey, RestoreSigRefusal};
 use crate::map::{ClusterMap, Rule, ServerState};
@@ -110,7 +111,7 @@ fn a_map_by_a_replaced_key_is_refused() {
     }
 
     // the key that signed the map of the app is the one whose restore it follows
-    let trust = key_trust(Some(&anchors().root), &[], &[taken.key]);
+    let trust = taken.key.trust_alone(&anchors().root);
     let check = |key: &MapKey| {
         let signature = key.sign_restore(b"restore 1").expect("signs");
         let name = key.public().map_key_id();
@@ -133,8 +134,10 @@ fn a_map_of_another_operator_or_cluster_is_refused() {
     assert_eq!(why(&foreign, &anchors(), &Seen::Never), Refused::NotSigned);
     let mut second = map(4);
     second.cluster = "us1".into();
+    let us1 = map_key_for(issuer_for(&root(), "us1"), 0, 1);
+    let second = signed(&us1, &second).to_bytes().expect("bytes");
     assert_eq!(
-        why(&bytes(&second), &anchors(), &Seen::Never),
+        why(&second, &anchors(), &Seen::Never),
         Refused::OtherCluster {
             named: "us1".into()
         }
@@ -144,7 +147,7 @@ fn a_map_of_another_operator_or_cluster_is_refused() {
         cluster: None,
         ..anchors()
     };
-    assert!(open(&bytes(&second), &first, &Seen::Never).is_ok());
+    assert!(open(&second, &first, &Seen::Never).is_ok());
 }
 
 /// Any byte of the text, a signature of another key, and the root's word for another key: not signed. Cut bytes: not readable.
