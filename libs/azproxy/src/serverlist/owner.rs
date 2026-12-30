@@ -310,7 +310,7 @@ pub fn will_leave(ssh: &dyn SshTransport, home: &Home, network: &str, names: &[&
 fn note_the_accounts(ssh: &dyn SshTransport, home: &Home, network: &str, names: &[&str]) -> Result<(), Failure> {
     let known = match mine(home, network)? {
         Mine::List(known) => known,
-        // Without a list no certificate was ordered. In the place of a damaged one comes the one of a server, and [`note_members`] compares that.
+        // Which network it is stands in the list alone. When one of a server comes in its place, [`note_members`] notes these servers.
         Mine::Nothing | Mine::Damaged(_) => return Ok(()),
     };
     let list = known.list();
@@ -340,7 +340,8 @@ fn shown_by<'a>(ssh: &dyn SshTransport, home: &Home, scope: &str, servers: impl 
     keys.sort_unstable();
     keys.dedup();
     match (keys.is_empty(), is_whole) {
-        (false, _) => Some(Shown::Keys(keys)),
+        (false, true) => Some(Shown::Keys(keys)),
+        (false, false) => Some(Shown::Partly(keys)),
         (true, true) => None,
         (true, false) => Some(Shown::NotKnown),
     }
@@ -356,7 +357,10 @@ fn gone(server: &azlin_mesh::list::Server) -> Gone {
 fn note_members(home: &Home, last: &Mine, next: &azlin_mesh::list::List) -> Result<(), Failure> {
     let scope = azlin_sdt::text::hex(&next.origin);
     if acme_change::accounts_of(home, &scope)?.is_empty() {
-        return Ok(());
+        return match last {
+            Mine::List(_) => Ok(()),
+            Mine::Nothing | Mine::Damaged(_) => note_the_unasked(home, &scope, next),
+        };
     }
     let is_in = |servers: &[azlin_mesh::list::Server], id: &super::LinkId| servers.iter().any(|server| server.id == *id);
     let (before, out): (&[azlin_mesh::list::Server], Vec<Gone>) = match last {
@@ -381,6 +385,17 @@ fn note_members(home: &Home, last: &Mine, next: &azlin_mesh::list::List) -> Resu
     acme_change::went_out(home, &scope, Some(&next.network), &out)?;
     let new: Vec<String> = next.servers.iter().filter(|server| !is_in(before, &server.id)).map(|server| server.name.clone()).collect();
     acme_change::came_in(home, &scope, &new)
+}
+
+/// Notes the servers that were taken out here while this computer had no list that it could read, so that [`note_the_accounts`] could ask nobody. `next` is the
+/// first list since. Whether there is an account of another computer is not known then.
+fn note_the_unasked(home: &Home, scope: &str, next: &azlin_mesh::list::List) -> Result<(), Failure> {
+    let link_of = |name: &String| next.servers.iter().find(|server| server.name == *name).map(|server| server.id).or_else(|| home.record(name).ok().map(|record| record.link));
+    let out: Vec<Gone> = leaving(home, &next.network)?.into_iter().map(|name| Gone { link: link_of(&name), name }).filter(|gone| gone.link.is_some()).collect();
+    if out.is_empty() {
+        return Ok(());
+    }
+    acme_change::went_out_elsewhere(home, scope, &next.network, &out, &Shown::NotKnown)
 }
 
 /// [`note_members`] for the list of `network` that comes from the home `from`, which another computer of the owner had ([`crate::home_import`]).
