@@ -83,12 +83,10 @@
 1 libs/azci/src/native_linux.rs
 1 libs/azci/src/native_policy.rs
 1 libs/azci/src/node.rs
-3 libs/azci/src/nodejs.rs
+1 libs/azci/src/nodejs.rs
 2 libs/azci/src/own_box.rs
-1 libs/azci/src/own_box_setup.rs
 2 libs/azci/src/own_jail_linux.rs
 3 libs/azci/src/own_lane.rs
-1 libs/azci/src/own_limits.rs
 1 libs/azci/src/person.rs
 1 libs/azci/src/private.rs
 1 libs/azci/src/processor.rs

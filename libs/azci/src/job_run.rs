@@ -1109,6 +1109,13 @@ pub(crate) fn left_out_text(left: &[String]) -> String {
     format!("AzCI: {list}; left out: {shown}{more}. A step reads one of them when the workflow sets it in env:, or when {KEEP_VARIABLE} names it on this machine")
 }
 
+/// The line that tells which variables reach the steps only because this machine names them in [`KEEP_VARIABLE`]. One of them can hold a key, and the person
+/// who reads the log of a job is not always the one who wrote that list. `None` when there are none.
+pub(crate) fn kept_text(kept: &[(String, String)], keep: Option<&str>) -> Option<String> {
+    let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).filter(|name| is_kept(name, keep) && !step_gets(name, None)).collect();
+    (!names.is_empty()).then(|| format!("AzCI: the steps of this job also get {}: {KEEP_VARIABLE} names them on this machine. A step can read their values", names.join(", ")))
+}
+
 impl Exec for NativeExec {
     fn place(&self) -> Place {
         Place::Native
@@ -1150,13 +1157,17 @@ impl Exec for NativeExec {
         };
         let vars = crate::environment::variables();
         let own = std::env::current_exe().ok();
-        let (mut kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref(), own.as_deref());
+        let keep = std::env::var(KEEP_VARIABLE).ok();
+        let (mut kept, left) = step_environment(vars, keep.as_deref(), own.as_deref());
         if let Some(auth) = &self.jobserver {
             kept.retain(|(name, _)| name != "CARGO_MAKEFLAGS" && name != "MAKEFLAGS");
             kept.extend(jobserver_env(auth));
         }
         if !self.told && !left.is_empty() {
             eprintln!("{}", left_out_text(&left));
+        }
+        if let Some(text) = kept_text(&kept, keep.as_deref()).filter(|_| !self.told) {
+            eprintln!("{text}");
         }
         self.told = true;
         let mut pass = None;

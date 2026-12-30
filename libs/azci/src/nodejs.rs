@@ -11,8 +11,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
+use azlin_run_program::{Env, Output, Program, Run, Time, SYSTEM};
 use azul_crypto::hash::{HashAlg, Hasher};
 use serde_json::Value;
 
@@ -157,14 +159,21 @@ pub fn judge(answer: &str, major: u32) -> Seen {
 
 /// The answer of `node --version` of the program that the path of this node finds, `None` when the program is absent or fails.
 pub fn system_answer() -> Option<String> {
-    let output = Command::new("node").arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    says(Program::on_path("node"))
 }
 
 /// The answer of `--version` of the program at `program`.
 pub fn answer_of(program: &Path) -> Option<String> {
-    let output = Command::new(program).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    says(Program::file(program))
+}
+
+/// How long a node may think about its version.
+static ANSWERS_WITHIN: Duration = Duration::from_secs(60);
+
+/// It gets the plain variables of the system: `NODE_OPTIONS` of the person could load other code, and no key of azci is for it.
+fn says(program: Program) -> Option<String> {
+    let ran = Run::new(program, ["--version"], Env::ours(&[SYSTEM]), Time::AtMost(ANSWERS_WITHIN)).err(Output::Dropped).run().ok()?;
+    ran.went_well().then(|| ran.out.text().trim().to_string())
 }
 
 /// Whether the folder of the pin in `store` holds the unpacked pinned archive: the digest file names the digest of the pin, and the

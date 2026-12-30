@@ -9,8 +9,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    time::Duration,
 };
+
+use azlin_run_program::{Env, Program, Run, Time, DESKTOP, SYSTEM};
 
 use crate::{
     own_end::{Limit, NoBox},
@@ -127,12 +129,14 @@ pub fn slice() -> Result<(), String> {
     }
     fs::create_dir_all(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
     crate::fsio::write_whole(&file, text)?;
-    let mut command = Command::new("systemctl");
+    // the address of the systemd of this user stands among the variables of the desktop
+    let mut reload = Run::new(Program::on_path("systemctl"), ["--user", "daemon-reload"], Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(Duration::from_secs(60)));
     if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        command.env("XDG_RUNTIME_DIR", format!("/run/user/{}", crate::native_linux::current_uid()));
+        reload = reload.variable("XDG_RUNTIME_DIR", format!("/run/user/{}", crate::native_linux::current_uid()));
     }
-    let done = command.args(["--user", "daemon-reload"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    done.ok().filter(|status| status.success()).map(drop).ok_or_else(|| "the systemd of this user does not answer, and the limits of all jobs together are its".to_string())
+    let failed = |why: String| format!("the systemd of this user does not answer, and the limits of all jobs together are its ({why})");
+    let ran = reload.run().map_err(|why| failed(why.to_string()))?;
+    if ran.went_well() { Ok(()) } else { Err(failed(format!("systemctl {}: {}", ran.end, ran.err.text().trim()))) }
 }
 
 /// Room for a box beside the others. The one that asks holds the file behind it while its box stands; what a job wants stands in the file.

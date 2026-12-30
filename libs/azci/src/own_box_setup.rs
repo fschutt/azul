@@ -15,10 +15,10 @@
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
+use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
 use serde_json::{json, Value};
 
 use crate::{
@@ -317,9 +317,13 @@ fn of_root_alone(path: &Path, is: Entry, look: &dyn Fn(&Path) -> io::Result<Stoo
     Ok(())
 }
 
+/// For one command of the set-up. systemd reads all its files again, which takes long on a machine with many.
+static LONGEST: Duration = Duration::from_secs(5 * 60);
+
 fn run(words: &[String]) -> Result<(), String> {
-    let out = Command::new(&words[0]).args(&words[1..]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", words[0]))?;
-    if out.status.success() { Ok(()) } else { Err(format!("{}: {}", words.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
+    let Some((program, rest)) = words.split_first() else { return Err("no program is named".to_string()) };
+    let ran = Run::new(Program::named(program), rest, Env::ours(&[SYSTEM]), Time::AtMost(LONGEST)).run().map_err(|why| why.to_string())?;
+    if ran.went_well() { Ok(()) } else { Err(format!("{} {}: {}", words.join(" "), ran.end, ran.err.text().trim())) }
 }
 
 fn put(path: &Path, text: &str) -> Result<(), String> {

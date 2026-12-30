@@ -1366,7 +1366,12 @@ fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
         ["ACTIONS_RUNTIME_TOKEN", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AZCI_SOMETHING_KEY", "AZCI_TURSO_TOKEN", "DATABASE_URL", "GITHUB_PAT", "GITHUB_TOKEN", "NPM_AUTH", "RUNNER_LOGIN", "SSH_AUTH_SOCK"]
     );
     // this machine names more variables: the case of a name is free, and a name that looks like a secret may be named too
-    let (kept, left) = step_environment(vars, Some("ssh_auth_sock, AZCI_TURSO_TOKEN,,"), None);
+    let keep = Some("ssh_auth_sock, AZCI_TURSO_TOKEN,, PATH");
+    let (kept, left) = step_environment(vars, keep, None);
+    let text = kept_text(&kept, keep).unwrap();
+    assert!(text.contains("also get") && ["SSH_AUTH_SOCK", "AZCI_TURSO_TOKEN"].iter().all(|name| text.contains(name)), "{text}");
+    assert!(!text.contains("PATH"), "every step has it: {text}");
+    assert_eq!(kept_text(&kept, None), None);
     let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
     assert!(names.contains(&"SSH_AUTH_SOCK") && names.contains(&"AZCI_TURSO_TOKEN"), "{names:?}");
     assert_eq!(left.len(), 9);

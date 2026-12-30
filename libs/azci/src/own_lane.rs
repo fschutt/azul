@@ -1761,7 +1761,11 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
     let vars = crate::environment::variables();
     let kept = match outside.by {
         By::Person { .. } => {
-            let (kept, left) = job_run::step_environment(vars, std::env::var(job_run::KEEP_VARIABLE).ok().as_deref(), std::env::current_exe().ok().as_deref());
+            let keep = std::env::var(job_run::KEEP_VARIABLE).ok();
+            let (kept, left) = job_run::step_environment(vars, keep.as_deref(), std::env::current_exe().ok().as_deref());
+            if let Some(text) = job_run::kept_text(&kept, keep.as_deref()) {
+                crate::ci_log::line(job, &text);
+            }
             if !left.is_empty() {
                 crate::ci_log::line(job, &job_run::left_out_text(&left));
             }
