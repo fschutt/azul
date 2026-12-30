@@ -93,7 +93,8 @@ impl OwnedServer<'_> {
             Role::Admin => taken.stuck_with(listed, Off::unreachable(self.words("azworkspace-orders-only-owner"))),
             Role::Owner => {
                 let keys: Vec<Digest> = before.unknown().filter(|signer| listed.iter().any(|item| item_of(signer).same(item))).map(|signer| signer.key.print()).collect();
-                match self.take_all_out(known, &before, &keys, rng).map_err(Off::unreachable).and_then(|()| self.signers(known, rng)) {
+                // What counts is the list that the server has now, and not the one that was sent to it.
+                match self.take_all_out(known, &before, &keys, rng).map_err(Off::unreachable).and_then(|_sent| self.signers(known, rng)) {
                     Ok(now) => {
                         let (left, gone): (Vec<Ref>, Vec<Ref>) = listed.into_iter().partition(|item| is_listed(&now, item));
                         taken.left = left;

@@ -17,8 +17,9 @@
 //! until it ends: `sites/HOST/tls/known/LEAF.pem`, mode 0600. When a server is taken out, these are taken back as well.
 //!
 //! A server that has an old list still takes the one that went for a member and hands it the new certificate. As soon as it has the new list it counts its own
-//! certificate as out and tells the others (`out HOST LEAF` in the list of what it has live), which have the same one. Such a word counts once for each removal: a
-//! server that a stranger took over cannot make the others order without an end.
+//! certificate as out and tells the others (`out HOST LEAF` in the list of what it has live), which have the same one. It says so until that certificate ends, also when
+//! it has a new one itself: a server that was off meanwhile still shows the old one. Such a word counts once for each removal: a server that a stranger took over
+//! cannot make the others order without an end.
 //!
 //! `sites/HOST/state/cert-out.txt` holds what is known. A certificate that a person put there has no authority that this server could ask: it is marked, and
 //! `azproxy status` says what to do.
@@ -34,7 +35,7 @@ use crate::{
     acme_site::{self, Settings, DAY},
     certs,
     limits::Limits,
-    serverlist::ServerList,
+    serverlist::{Origin, ServerList},
     store::Store,
     tls::Policy,
 };
@@ -89,12 +90,20 @@ struct Known {
     directory: Option<String>,
 }
 
+/// How many servers were ever taken out of a network. The number of one network only rises, and it says nothing about another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Removals {
+    /// The network. Its name does not say which one it is: one that was deleted and founded again has the same.
+    pub origin: Origin,
+    pub count: usize,
+}
+
 /// What a server knows about the certificates of a website.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
-    /// How many servers were ever taken out of the network when this was written. The number only rises.
-    removals: usize,
-    /// The number of removals at which the word of another server counted last.
+    /// The removals when this was written.
+    removals: Removals,
+    /// The number of removals of this network at which the word of another server counted last.
     heard_at: Option<usize>,
     certificates: Vec<Known>,
 }
@@ -155,13 +164,14 @@ impl Note {
     fn to_text(&self) -> String {
         let heard = self.heard_at.map_or_else(|| "-".to_string(), |at| at.to_string());
         let line = |known: &Known| format!("{} {} {} {}\n", hex(&known.leaf), known.end, known.directory.as_deref().unwrap_or("-"), known.stand.words());
-        format!("{HEADER}\nremovals {}\nheard {heard}\n{}", self.removals, self.certificates.iter().map(line).collect::<String>())
+        format!("{HEADER}\nremovals {} {}\nheard {heard}\n{}", self.removals.count, hex(&self.removals.origin), self.certificates.iter().map(line).collect::<String>())
     }
 
     fn parse(text: &str) -> Option<Note> {
         let mut lines = text.strip_suffix('\n')?.lines();
         lines.next().filter(|line| *line == HEADER)?;
-        let removals = lines.next()?.strip_prefix("removals ")?.parse().ok()?;
+        let (count, origin) = lines.next()?.strip_prefix("removals ")?.split_once(' ')?;
+        let removals = Removals { origin: unhex::<16>(origin)?, count: count.parse().ok()? };
         let heard_at = match lines.next()?.strip_prefix("heard ")? {
             "-" => None,
             at => Some(at.parse().ok()?),
@@ -212,20 +222,29 @@ pub fn is_out(site: &Store, leaf: &[u8; 32]) -> bool {
     note_of(site).is_some_and(|note| note.find(leaf).is_some_and(|known| known.stand.is_out()))
 }
 
-/// The certificate that the website shows and whose key a server has that went, for the other servers.
+/// The certificate that the website showed at the last look, when a server that went has its key.
 #[must_use]
 pub fn shown_out(site: &Store) -> Option<[u8; 32]> {
     note_of(site)?.certificates.iter().find(|known| matches!(known.stand, Stand::Out { .. })).map(|known| known.leaf)
 }
 
+/// The certificates of the website whose keys a server has that went, for the other servers: the one in use, and the ones of before that have not ended at `now`.
+/// Another server may still show one of these.
+#[must_use]
+pub fn told_out(site: &Store, now: u64) -> Vec<[u8; 32]> {
+    let Some(note) = note_of(site) else { return Vec::new() };
+    note.certificates.iter().filter(|known| known.stand.is_out() && known.end > now).map(|known| known.leaf).collect()
+}
+
 /// Another server of the network says that a server that went has the key of the certificate `leaf`. It counts for the one that is in use here, at the next pass.
+/// The others name the ones of before too. There is room for one word, so one about a certificate that is not in use here is not written down.
 ///
 /// # Errors
 ///
 /// An IO failure (74).
-pub fn hear(site: &Store, leaf: &[u8; 32]) -> Result<(), Failure> {
+pub fn hear(site: &Store, host: &str, leaf: &[u8; 32], limits: &Limits, now: u64) -> Result<(), Failure> {
     let Some(note) = note_of(site) else { return Ok(()) };
-    if note.heard_at == Some(note.removals) || note.find(leaf).is_none_or(|known| known.stand != Stand::Good) {
+    if note.heard_at == Some(note.removals.count) || note.find(leaf).is_none_or(|known| known.stand != Stand::Good) || acme_site::leaf_of_site(site, host, limits, now) != Some(*leaf) {
         return Ok(());
     }
     perm::write_file(&heard_file(site), format!("{}\n", hex(leaf)).as_bytes(), 0o600, true)
@@ -240,10 +259,13 @@ pub fn has_work(site: &Store, now: u64) -> bool {
 /// Compares what is noted about `host` with the certificate that is there now and with the number of servers that were ever taken out of the network. The lines are
 /// for the log.
 ///
+/// Example: the note has 3 removals of `main`, and this server is in `shop` now, from which nobody went. The note then has 0 of `shop`, and the first server that goes
+/// from there counts.
+///
 /// # Errors
 ///
 /// An IO failure (74).
-pub fn look(site: &Store, host: &str, removals: usize, limits: &Limits, now: u64) -> Result<Vec<String>, Failure> {
+pub fn look(site: &Store, host: &str, removals: Removals, limits: &Limits, now: u64) -> Result<Vec<String>, Failure> {
     let bundle = match perm::read_capped(&site.bundle_file(), certs::bundle_cap(limits) as u64) {
         Ok(bundle) => Zeroizing::new(bundle),
         // Without a certificate nothing is out.
@@ -260,32 +282,39 @@ pub fn look(site: &Store, host: &str, removals: usize, limits: &Limits, now: u64
         Read::Note(note) => note.clone(),
         Read::Nothing => Note { removals, heard_at: None, certificates: Vec::new() },
         // What was out is not known any more, so the one in use counts as out.
-        Read::Damaged => Note { removals: 0, heard_at: None, certificates: vec![Known { leaf, end: loaded.facts.not_after, stand: Stand::Out { since: now, from: From::List }, directory: directory_of(site) }] },
+        Read::Damaged => Note { removals, heard_at: None, certificates: vec![Known { leaf, end: loaded.facts.not_after, stand: Stand::Out { since: now, from: From::List }, directory: directory_of(site) }] },
     };
+    let is_same_network = removals.origin == note.removals.origin;
+    let has_removal = is_same_network && removals.count > note.removals.count;
     for known in &mut note.certificates {
         let is_shown = known.leaf == leaf;
         known.stand = match known.stand {
-            Stand::Good if removals > note.removals && is_shown => {
+            Stand::Good if has_removal && is_shown => {
                 lines.push(format!("{host}: a server that was taken out of the network has the key of the certificate: {}", if known.directory.is_some() { "a new one is ordered" } else { "it needs a new one" }));
                 Stand::Out { since: now, from: From::List }
             }
-            Stand::Good if removals > note.removals => Stand::ToRevoke { at: now + LATER },
+            Stand::Good if has_removal => Stand::ToRevoke { at: now + LATER },
             Stand::Out { .. } if !is_shown => Stand::ToRevoke { at: now + LATER },
             // Somebody put it back.
             Stand::ToRevoke { .. } | Stand::Over if is_shown => Stand::Out { since: now, from: From::List },
             stand => stand,
         };
     }
-    note.removals = note.removals.max(removals);
+    if is_same_network {
+        note.removals.count = note.removals.count.max(removals.count);
+    } else {
+        note.removals = removals;
+        note.heard_at = None;
+    }
     if note.find(&leaf).is_none() {
         let directory = directory_of(site);
         note.certificates.push(Known { leaf, end: loaded.facts.not_after, stand: Stand::Good, directory });
     }
     let heard = Store::read_text(&heard_file(site)).ok().and_then(|text| unhex::<32>(text.trim()));
     if let Some(known) = note.certificates.iter_mut().find(|known| heard == Some(known.leaf) && known.leaf == leaf && known.stand == Stand::Good) {
-        if note.heard_at != Some(note.removals) {
+        if note.heard_at != Some(note.removals.count) {
             known.stand = Stand::Out { since: now, from: From::Peer };
-            note.heard_at = Some(note.removals);
+            note.heard_at = Some(note.removals.count);
             lines.push(format!("{host}: another server says that one that was taken out of the network has the key of the certificate: a new one is needed"));
         }
     }
@@ -330,14 +359,17 @@ fn place(site: &Store, host: &str, list: &ServerList, own: &str) -> u64 {
     (at + usize::from(is_there)) as u64
 }
 
-/// The time at which this server orders a new certificate, because a server that went has the key of the one in use. `None` when nobody has. `sites`: how many
-/// websites this server has.
+/// The time at which this server orders a new certificate, because a server that went has the key of the one in use. `None` when nobody has. `in_use` is the digest
+/// of the certificate in the file of the website, `sites` says how many websites this server has.
+///
+/// The note alone does not say which one is in use: when the state folder cannot be written, the new certificate is in its place and the note still has the old one as
+/// the one that is shown. Each pass would order one more, and the authority gives five in a week.
 #[must_use]
-pub fn order_due(site: &Store, host: &str, list: &ServerList, own: &str, sites: usize) -> Option<u64> {
-    let since = note_of(site)?.certificates.iter().find_map(|known| match known.stand {
-        Stand::Out { since, .. } => Some(since),
-        Stand::Good | Stand::ToRevoke { .. } | Stand::Over => None,
-    })?;
+pub fn order_due(site: &Store, host: &str, list: &ServerList, own: &str, sites: usize, in_use: &[u8; 32]) -> Option<u64> {
+    let since = match note_of(site)?.find(in_use)?.stand {
+        Stand::Out { since, .. } => since,
+        Stand::Good | Stand::ToRevoke { .. } | Stand::Over => return None,
+    };
     let span = (sites as u64).saturating_mul(APART).min(MOST_SPREAD);
     // By the website alone: all servers have the same order of the websites.
     Some(since + FIRST + acme_site::spread(host.as_bytes(), span) + NEXT_SERVER * place(site, host, list, own))

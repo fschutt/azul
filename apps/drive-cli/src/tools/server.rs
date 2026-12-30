@@ -27,7 +27,7 @@ use azul_storage::verbs::retention::Own;
 use serde_json::{json, Value};
 
 use super::{
-    config::{self, Settings},
+    config::{self, Settings, Vars},
     exit::{self, Failure},
     perm,
     platform::Platform,
@@ -259,13 +259,14 @@ fn plain_file(path: &Path) -> io::Result<()> {
     Err(io::Error::other("it is no file"))
 }
 
-fn read(path: &Path) -> Result<Found, Failure> {
+/// On Windows somebody else may have made the state folder of the computer. No backup is taken for one of this computer because he says so.
+fn read(vars: &Vars, path: &Path) -> Result<Found, Failure> {
     match plain_file(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Found::Nothing),
         Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
         Ok(()) => {}
     }
-    let bytes = match perm::read_capped(path, FILE_MAX) {
+    let bytes = match config::open_file(vars, path).and_then(|file| file.read(FILE_MAX)) {
         Ok(bytes) => bytes,
         Err(failure) if failure.code == "file-missing" => return Ok(Found::Nothing),
         Err(failure) if failure.code == "file-too-big" => return Ok(Found::Unusable),
@@ -295,7 +296,7 @@ pub fn this(cx: &mut Ctx<'_, '_>) -> Result<Option<Server>, Failure> {
     }
     let path = cx.settings.state_dir.join(FILE);
     let here = computer(&cx.parts.platform);
-    let first = match read(&path)? {
+    let first = match read(&cx.settings.vars, &path)? {
         Found::Kept(server, computer) if computer == here => return Ok(Some(server)),
         Found::Nothing => true,
         Found::Kept(..) | Found::Unusable => false,
@@ -321,7 +322,7 @@ pub fn this(cx: &mut Ctx<'_, '_>) -> Result<Option<Server>, Failure> {
             path.display()
         );
     }
-    match read(&path)? {
+    match read(&cx.settings.vars, &path)? {
         Found::Kept(server, _) => Ok(Some(server)),
         Found::Nothing | Found::Unusable => Err(Failure::io(&path.display().to_string(), &io::Error::other("it cannot be read back"))),
     }
@@ -386,7 +387,7 @@ pub fn owners(cx: &Ctx<'_, '_>, set: &str) -> Result<Vec<Own>, Failure> {
     dirs.sort();
     dirs.dedup();
     for dir in dirs {
-        match read(&dir.join(FILE)) {
+        match read(&cx.settings.vars, &dir.join(FILE)) {
             Ok(Found::Kept(server, computer)) if computer == here => all.push(Own {
                 mark: server.mark(),
                 made: Some(made_in(&dir, set)),

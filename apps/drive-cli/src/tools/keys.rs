@@ -12,9 +12,10 @@ use azlin_drop::{secretfile, DropPublic, DropPublicRecord, DropSecret};
 use serde_json::json;
 
 use super::{
-    config::Settings,
+    config::{self, Settings},
     exit::{self, Failure},
-    perm, Ctx,
+    perm::{self, OpenFile},
+    Ctx,
 };
 
 /// The longest name of a key pair.
@@ -42,9 +43,14 @@ fn bad_key(code: &str, path: &Path) -> Failure {
 ///
 /// A failure (2 for a file that is not there, 78 for one that others can change and for one that is not a public key).
 pub fn load_recipient(path: &Path) -> Result<DropPublic, Failure> {
+    recipient_in(&OpenFile::open(path)?, path)
+}
+
+/// The public key in a file that is open already; `path` names it in a message.
+fn recipient_in(file: &OpenFile<'_>, path: &Path) -> Result<DropPublic, Failure> {
     // Whoever can put a key of his own there reads every backup from then on.
-    perm::check_not_writable(path, "backups are sealed to the key in it")?;
-    let bytes = perm::read_capped(path, dropfile::MAX_FILE_BYTES as u64)?;
+    file.check_not_writable("backups are sealed to the key in it")?;
+    let bytes = file.read(dropfile::MAX_FILE_BYTES as u64)?;
     dropfile::load_drop(&bytes).map(|drop| drop.key).map_err(|code| bad_key(&code, path))
 }
 
@@ -54,8 +60,9 @@ pub fn load_recipient(path: &Path) -> Result<DropPublic, Failure> {
 ///
 /// A failure (2 for a file that is not there, 78 for one that is too open or not a secret key).
 pub fn load_secret(path: &Path) -> Result<DropSecret, Failure> {
-    perm::check_private(path, "it holds the secret key")?;
-    let bytes = perm::read_capped(path, secretfile::MAX_FILE_BYTES as u64)?;
+    let file = OpenFile::open(path)?;
+    file.check_private("it holds the secret key")?;
+    let bytes = file.read(secretfile::MAX_FILE_BYTES as u64)?;
     secretfile::from_json(&bytes).map_err(|code| {
         Failure::config(
             &code,
@@ -68,7 +75,7 @@ pub fn load_secret(path: &Path) -> Result<DropSecret, Failure> {
 ///
 /// # Errors
 ///
-/// A failure (78, `no-recipient`) when there is none, and the ones of [`load_recipient`].
+/// A failure (78, `no-recipient`) when there is none, and the ones of [`config::open_file`] and [`load_recipient`].
 pub fn recipient(settings: &Settings) -> Result<(PathBuf, DropPublic), Failure> {
     let path = settings
         .recipient_candidates()
@@ -82,7 +89,7 @@ or store one with azdrive login --recipient FILE. For data that is meant to stay
                     .to_string(),
             )
         })?;
-    let public = load_recipient(&path)?;
+    let public = recipient_in(&config::open_file(&settings.vars, &path)?, &path)?;
     Ok((path, public))
 }
 

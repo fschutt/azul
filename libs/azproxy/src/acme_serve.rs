@@ -109,8 +109,8 @@ pub struct Memory {
     unsaved: BTreeSet<String>,
     /// The network as the list says that was read last, with the stamp of its file.
     network: Option<(Stamp, Network)>,
-    /// The certificate of each site and the number of removals when they were last compared ([`cert_out::look`]).
-    noted: BTreeMap<String, (Stamp, usize)>,
+    /// The certificate of each site and the removals of the network when they were last compared ([`cert_out::look`]).
+    noted: BTreeMap<String, (Stamp, cert_out::Removals)>,
     /// For a site that a certificate of another one names: the two files as they were when they were last compared, and the day.
     compared: BTreeMap<String, (Stamp, Stamp, u64)>,
 }
@@ -120,7 +120,7 @@ pub struct Memory {
 struct Network {
     list: ServerList,
     /// How many servers were ever taken out of it.
-    removals: usize,
+    removals: cert_out::Removals,
     /// The name of this server in it.
     own: String,
 }
@@ -174,7 +174,12 @@ impl Renewer<'_> {
                 self.keys(host, &site, network, clock(), memory, log);
             }
             if site.acme_file().is_file() {
-                let out = is_shared.and_then(|network| cert_out::order_due(&site, host, &network.list, &network.own, hosts.len()));
+                let out = is_shared.and_then(|network| {
+                    // Each read of a certificate proves its key, which takes time. So it is read only when the note has one that is out.
+                    cert_out::shown_out(&site)?;
+                    let in_use = acme_site::leaf_of_site(&site, host, self.limits, clock())?;
+                    cert_out::order_due(&site, host, &network.list, &network.own, hosts.len(), &in_use)
+                });
                 self.site(host, &site, out, clock(), rng, memory, log);
                 self.share(host, &site, clock(), memory, log);
             }
@@ -189,7 +194,8 @@ impl Renewer<'_> {
             return Some(network.clone());
         }
         let read = serverlist::mine_with_removals(self.proxy).and_then(|mine| {
-            let Some((list, removals)) = mine else { return Ok(None) };
+            let Some((list, count)) = mine else { return Ok(None) };
+            let removals = cert_out::Removals { origin: list.origin, count };
             let id = crate::control::proxy_fingerprint(self.proxy)?;
             Ok(list.member(&id).map(|member| member.name.clone()).map(|own| Network { list, removals, own }))
         });

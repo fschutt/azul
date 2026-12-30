@@ -7,9 +7,9 @@
 use crate::{
     beneath::{self, Fingerprint, Kind, Tri},
     win::{
-        fat_cap, file_index, filetime_ns, is_held_open, is_held_open_code, is_sid_string,
-        is_transparent_tag, is_under, kind_of, means_no_acls, others, private_sddl, verbatim_text,
-        Grant, Info, Others, Right,
+        computers_sddl, fat_cap, file_index, filetime_ns, is_held_open, is_held_open_code, is_sid_string,
+        is_transparent_tag, is_under, kind_of, means_no_acls, needs_an_administrator, of_the_computer, others,
+        private_sddl, verbatim_text, Grant, Info, Listed, NotTheComputers, Others, Right,
         ATTR_DIRECTORY, ATTR_OFFLINE, ATTR_READONLY, ATTR_RECALL_ON_DATA_ACCESS,
         ATTR_REPARSE_POINT, FAT_FILE_MAX, HELD_BACKOFF_MS,
     },
@@ -377,6 +377,65 @@ fn s0332_a_file_that_others_can_read_or_change_is_not_private() {
     // who may write the list, or owns the file, gives himself the rest
     let someone = "S-1-5-21-1-2-3-1002";
     assert_eq!(others(Some(&[grant(someone, 0x4_0000)]), USER, Right::ReadOrChange), these(&[someone]));
+}
+
+const SYSTEM: &str = "S-1-5-18";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+const BOB: &str = "S-1-5-21-1-2-3-1002";
+
+/// A task that runs as the system asks for the system alone. Bob can change his file at any time: if the task took it, its next backup could go to
+/// his drive, sealed to his key.
+#[test]
+fn a_task_of_the_system_takes_no_file_of_a_person() {
+    let grants = Some(vec![grant(SYSTEM, FULL), grant(ADMINISTRATORS, FULL)]);
+    let of = |owner: &str| Listed { owner: owner.to_string(), grants: grants.clone() };
+    for right in [Right::ReadOrChange, Right::Change, Right::TakeAway, Right::AddOrTakeAway] {
+        assert_eq!(of(ADMINISTRATORS).others(SYSTEM, right), Others::Nobody);
+        // his name stands nowhere in the list, and he may write the list
+        assert_eq!(of(BOB).others(SYSTEM, right), Others::These(vec![BOB.to_string()]));
+        assert_eq!(of(USER).others(USER, right), Others::Nobody, "a person still takes a file of her own");
+    }
+}
+
+/// `C:\ProgramData\azdrive` counts for every user. The owner decides, and it does not matter who asks: Anna gets the same answer as a task of the
+/// system, also for a file that she made there herself.
+#[test]
+fn what_counts_for_the_whole_computer_belongs_to_its_administrators() {
+    let closed = vec![grant(SYSTEM, FULL), grant(ADMINISTRATORS, FULL)];
+    let of = |owner: &str, more: &[Grant]| Listed {
+        owner: owner.to_string(),
+        grants: Some(closed.iter().chain(more).cloned().collect()),
+    };
+    let judged = |listed: &Listed, right: Right| of_the_computer(Some(listed), right);
+    for owner in [SYSTEM, ADMINISTRATORS, "S-1-5-21-7-8-9-512"] {
+        for right in [Right::Change, Right::AddOrTakeAway] {
+            assert_eq!(judged(&of(owner, &[]), right), Ok(()));
+            assert_eq!(judged(&of(owner, &[grant(USERS, READS)]), right), Ok(()), "others may read what is no secret");
+        }
+    }
+    for person in [BOB, USER, USERS] {
+        assert_eq!(judged(&of(person, &[]), Right::Change), Err(NotTheComputers::Owner(person.to_string())));
+    }
+    let open_to = |sid: &str| -> Result<(), NotTheComputers> { Err(NotTheComputers::OpenTo(Others::These(vec![sid.to_string()]))) };
+    assert_eq!(judged(&of(ADMINISTRATORS, &[grant(BOB, MODIFIES)]), Right::Change), open_to(BOB));
+    // A folder that an administrator makes with "New folder" takes this over from `C:\ProgramData`: every user may put a file into it.
+    let made_by_hand = of(ADMINISTRATORS, &[grant(USERS, READS), grant(USERS, 0x116)]);
+    assert_eq!(judged(&made_by_hand, Right::AddOrTakeAway), open_to(USERS));
+    assert_eq!(judged(&made_by_hand, Right::TakeAway), Ok(()), "and take nothing out of it");
+    // no list at all, and a disk that keeps none
+    let everybody: Result<(), NotTheComputers> = Err(NotTheComputers::OpenTo(Others::Everybody));
+    assert_eq!(judged(&Listed { owner: SYSTEM.to_string(), grants: None }, Right::Change), everybody);
+    assert_eq!(of_the_computer(None, Right::Change), everybody);
+}
+
+/// The list names no person, and the owner is the group: the administrator who makes the folder is a person too.
+#[test]
+fn what_is_made_for_the_whole_computer_names_no_person() {
+    assert_eq!(computers_sddl(true), "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+    assert_eq!(computers_sddl(false), "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)");
+    // access denied, a group that this user may not make the owner, a right that he does not have
+    assert!([5, 1307, 1314].into_iter().all(needs_an_administrator));
+    assert!(![0, 2, 3, 183].into_iter().any(needs_an_administrator));
 }
 
 #[test]
