@@ -31,6 +31,8 @@ use crate::ws_connect_real::AzproxyConnect;
 
 const SHOP: &str = "shop.example.org";
 const BLOG: &str = "blog.example.org";
+/// A network of which nobody can say what is on it.
+const REFUSES: &str = "refuses";
 
 struct Servers {
     azproxy: AzproxyConnect,
@@ -62,7 +64,10 @@ impl PagesBackend for Servers {
     fn is_sample(&self) -> bool {
         false
     }
-    fn standing(&self, _: &str) -> Result<StandingRead, PagesError> {
+    fn standing(&self, network: &str) -> Result<StandingRead, PagesError> {
+        if network == REFUSES {
+            return Err(PagesError::Failed("the answer is no answer".to_string()));
+        }
         let list = self.list.lock().unwrap().clone();
         if list.iter().all(|(.., on)| !on) {
             return Err(PagesError::Unreachable);
@@ -192,8 +197,13 @@ impl Bench {
     }
 
     fn take(&self, key: &str) -> Taken {
+        self.take_on(&["main"], key)
+    }
+
+    fn take_on(&self, networks: &[&str], key: &str) -> Taken {
         let items = vec![Ref::new(RefKind::PageSender, key, "Sam Sender")];
-        take(&self.workspace, &["main".to_string()], self.servers.as_ref(), &Take { place: Place::Pages, person: sam(), items, whole: true }, azproxy::clock::now()).unwrap()
+        let networks: Vec<String> = networks.iter().map(ToString::to_string).collect();
+        take(&self.workspace, &networks, self.servers.as_ref(), &Take { place: Place::Pages, person: sam(), items, whole: true }, azproxy::clock::now())
     }
 }
 
@@ -232,6 +242,29 @@ fn a_removed_sender_gets_no_version_live_on_any_server_also_on_one_that_was_off(
     assert!(entries.iter().any(|entry| entry.item.id == other));
     assert!(bench.takes("one", &bench.page(&kim, BLOG, 2), BLOG));
     assert!(bench.servers.asked.lock().unwrap().iter().all(|host| host == SHOP));
+}
+
+/// The sender stays named with the reason, and the servers that can be reached take nothing of them from now on.
+#[test]
+fn a_network_that_refuses_and_a_damaged_list_do_not_keep_the_servers_open() {
+    let bench = bench();
+    let sam = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap();
+    bench.approved(&sam, SHOP);
+    let key = hex(&sam.publisher());
+    let taken = bench.take_on(&[REFUSES, "main"], &key);
+    assert_eq!((taken.gone.len(), taken.stuck.len(), taken.stuck[0].items[0].id.as_str()), (0, 1, key.as_str()), "{taken:?}");
+    let two = bench.page(&sam, SHOP, 2);
+    assert!(!bench.takes("one", &two, SHOP) && !bench.takes("two", &two, SHOP));
+    assert_eq!(bench.take(&key).gone.len(), 1);
+
+    // the list of the senders on this computer cannot be read
+    let bench = self::bench();
+    bench.approved(&sam, BLOG);
+    std::fs::write(bench.workspace.join("page-approvals.json"), "{ damaged").unwrap();
+    let taken = bench.take(&key);
+    assert!(taken.gone.is_empty() && !taken.stuck.is_empty(), "{taken:?}");
+    let two = bench.page(&sam, BLOG, 2);
+    assert!(!bench.takes("one", &two, BLOG) && !bench.takes("two", &two, BLOG));
 }
 
 #[test]
@@ -317,6 +350,6 @@ fn a_site_that_takes_versions_of_nobody_knows_whom_is_no_answer() {
     }
     let dir = TempDir::new("azworkspace-access-pages-old");
     let item = Ref::new(RefKind::PageSender, "ab".repeat(32), "Sam Sender");
-    let taken = take(dir.path(), &["main".to_string()], &Old, &Take { place: Place::Pages, person: sam(), items: vec![item], whole: true }, 5).unwrap();
+    let taken = take(dir.path(), &["main".to_string()], &Old, &Take { place: Place::Pages, person: sam(), items: vec![item], whole: true }, 5);
     assert_eq!(taken.missed, ["old"], "an older program does not say whose the next version is");
 }

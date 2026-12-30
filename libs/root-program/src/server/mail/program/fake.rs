@@ -61,6 +61,8 @@ pub struct World {
     pub says: RefCell<String>,
     /// Commands that end with an error, by their beginning.
     pub fails: RefCell<BTreeSet<&'static str>>,
+    /// Commands that get no answer, by their beginning.
+    pub no_answer: RefCell<BTreeSet<&'static str>>,
     /// The kind of setting that it does not take.
     pub refuses: Cell<Option<&'static str>>,
     /// The kind of setting after which the connection ends without an answer.
@@ -230,7 +232,7 @@ impl World {
                 well("")
             }
             [_, "--config=/etc/stalwart/config.json"] => {
-                for wanted in ["--unit=stalwart-recovery", "--property=User=stalwart", "--setenv=STALWART_RECOVERY_MODE_BIND=127.0.0.1"] {
+                for wanted in ["--unit=stalwart-recovery", "--property=RuntimeMaxSec=1h", "--property=User=stalwart", "--setenv=STALWART_RECOVERY_MODE_BIND=127.0.0.1"] {
                     assert!(properties.contains(&wanted), "{wanted} is not in {properties:?}");
                 }
                 // this run reads what the network sends as well as the service does, so it stands behind the same walls
@@ -313,6 +315,9 @@ impl System for Rc<World> {
         if self.fails.borrow().iter().any(|begin| call.starts_with(begin)) {
             return Answered::Badly.into();
         }
+        if self.no_answer.borrow().iter().any(|begin| call.starts_with(begin)) {
+            return Said::NoAnswer;
+        }
         let well = || Said::from(Answered::Well(String::new()));
         match (&command[..], at) {
             (command, Some(at)) => self.service(&words[..at], command),
@@ -359,6 +364,10 @@ impl System for Rc<World> {
                 self.now_in(Mode::Off);
                 well()
             }
+            (["systemctl", "is-active", "--quiet", "stalwart-recovery.service"], _) => match self.mode.get() {
+                Mode::Recovery => well(),
+                Mode::Off | Mode::Service => Answered::Badly.into(),
+            },
             (["systemctl", "stop", "stalwart-recovery.service"], _) => match self.mode.get() {
                 Mode::Recovery => {
                     self.now_in(Mode::Off);
@@ -424,6 +433,7 @@ pub fn bed(name: &str) -> (Bed, Rc<World>) {
         kept: RefCell::new(BTreeMap::from([("x:Http".to_string(), BTreeMap::from([("singleton".to_string(), json!({ "allowedEndpoints": { "match": {}, "else": "200" } }))]))])),
         says: RefCell::new("1.4.0\n".to_string()),
         fails: RefCell::default(),
+        no_answer: RefCell::default(),
         refuses: Cell::new(None),
         silent: Cell::new(None),
         calls: RefCell::default(),

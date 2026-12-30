@@ -33,7 +33,7 @@ use crate::{
     answer_line,
     claim::{Claim, ClaimEnded, ClaimNo, Claimed},
     frame::{self, BuiltFor, CameTo, Facts, Last, LastOrder, Looked, Undo, PROGRAM_MOST},
-    Act, Attached, Digest, Does, Ended, Keys, Left, Line, NotRead, Number, OrderSet, Refusal, Role, Sealed, Signer, StatePart,
+    Act, Attached, Digest, Does, Ended, Keys, Left, Line, NotRead, Number, OrderSet, PublicKey, Refusal, Role, Sealed, ServerId, Signer, StatePart,
 };
 
 /// How long the other side may take to send an order, and an attached file.
@@ -174,15 +174,14 @@ fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut d
     let act = checked.act::<W::Orders>(&head)?;
 
     machine.limit(Limit::Off);
-    let _held = home.lock()?;
-    let access = home.access()?;
-    if access.server != before.server {
-        return Err(Refusal::OtherServer);
-    }
-    // the role that the key has now, and not the one from before the order in front of this one
-    let entry = access.keys.entry(&signed.key).ok_or(Refusal::NotSigned)?;
-    let (by, role) = (entry.signer(), entry.role);
-    let waits = settle(work, home, machine)?;
+    // two files at once could fill the disk together
+    let _only_file = match act.attached() {
+        Attached::Nothing => None,
+        Attached::File { .. } => Some(home.lock_for_a_file()?),
+    };
+    let mut held = home.lock()?;
+    let (mut access, by, role) = who(home, before.server, &signed.key)?;
+    let mut waits = settle(work, home, machine)?;
     let mut record = home.record()?;
     if head.number <= record.number {
         return Err(Refusal::Used { last: record.number });
@@ -199,7 +198,31 @@ fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut d
     }
     home.set_record(&record)?;
 
-    let (answer, came_to) = match ready::<W>(&act, role, waits, home, machine, input) {
+    let file = match may_begin::<W>(&act, role, waits) {
+        Err(refusal) => Err(refusal),
+        Ok(Attached::Nothing) => Ok(FileOf::Nothing),
+        Ok(Attached::File { sha384, bytes }) => {
+            // a file may take an hour. An admin who sends one byte by byte must not hold up the order that takes their key out
+            drop(held);
+            machine.limit(Limit::After(FOR_THE_FILE));
+            let file = home.receive(input, sha384, bytes);
+            machine.limit(Limit::Off);
+            held = home.lock()?;
+            // what was looked at before the file may be another thing now
+            let (now, _, role) = who(home, before.server, &signed.key)?;
+            access = now;
+            waits = settle(work, home, machine)?;
+            // orders that only look came in between, and their numbers stay. After another change this one is not begun any more: the record is its record
+            let begun = record.last;
+            record = home.record()?;
+            if record.last != begun {
+                return Err(Refusal::Busy);
+            }
+            file.and_then(|file| may_begin::<W>(&act, role, waits).map(|_| FileOf::Here(file)))
+        }
+    };
+    let ready = file.and_then(|file| machine.keep_only(rights::<W>(&act)).map(|()| file).map_err(|_| Refusal::RightsStay));
+    let (answer, came_to) = match ready {
         Err(refusal) => (Answer::Refused(refusal), CameTo::Nothing),
         Ok(file) => match act {
             Act::Frame(order) => {
@@ -222,11 +245,30 @@ fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut d
         // drop: the order has ended and its answer goes out. The record then says "begun", which the app shows as not known
         let _ = home.set_record(&record);
     }
+    drop(held);
     Ok(answer)
 }
 
-/// The last steps before an order begins.
-fn ready<W: Work>(act: &Act<W::Orders>, role: Role, waits: Undo, home: &Home, machine: &dyn Machine, input: &mut dyn Input) -> Result<FileOf, Refusal> {
+/// The list of keys as it is now, and what the key of the order is in it. The order in front of this one may have taken it out.
+fn who(home: &Home, server: ServerId, key: &PublicKey) -> Result<(Access, Signer, Role), Refusal> {
+    let access = home.access()?;
+    if access.server != server {
+        return Err(Refusal::OtherServer);
+    }
+    let entry = access.keys.entry(key).ok_or(Refusal::NotSigned)?;
+    let (by, role) = (entry.signer(), entry.role);
+    Ok((access, by, role))
+}
+
+fn rights<W: Work>(act: &Act<W::Orders>) -> &'static [Right] {
+    match act {
+        Act::Frame(_) => &[],
+        Act::Own(order) => W::rights(order),
+    }
+}
+
+/// Whether an order may begin, and which file it brings.
+fn may_begin<W: Work>(act: &Act<W::Orders>, role: Role, waits: Undo) -> Result<Attached, Refusal> {
     let needs = act.least();
     if role < needs {
         return Err(Refusal::NotAllowed { needs });
@@ -239,22 +281,14 @@ fn ready<W: Work>(act: &Act<W::Orders>, role: Role, waits: Undo, home: &Home, ma
         | (Undo::Fails { .. }, Act::Frame(frame::Order::Look | frame::Order::Keep { .. } | frame::Order::NewProgram { .. } | frame::Order::SetKeys { .. }))
         | (Undo::Quiet | Undo::CameBack { .. }, Act::Own(_) | Act::Frame(_)) => {}
     }
-    let (most, rights) = match act {
-        Act::Frame(_) => (PROGRAM_MOST, &[][..]),
-        Act::Own(order) => (W::FILE_MOST, W::rights(order)),
+    let most = match act {
+        Act::Frame(_) => PROGRAM_MOST,
+        Act::Own(_) => W::FILE_MOST,
     };
-    let file = match act.attached() {
-        Attached::Nothing => FileOf::Nothing,
-        Attached::File { bytes, .. } if bytes > most => return Err(Refusal::NoRoom),
-        Attached::File { sha384, bytes } => {
-            machine.limit(Limit::After(FOR_THE_FILE));
-            let file = home.receive(input, sha384, bytes);
-            machine.limit(Limit::Off);
-            FileOf::Here(file?)
-        }
-    };
-    machine.keep_only(rights).map_err(|_| Refusal::RightsStay)?;
-    Ok(file)
+    match act.attached() {
+        Attached::File { bytes, .. } if bytes > most => Err(Refusal::NoRoom),
+        attached @ (Attached::Nothing | Attached::File { .. }) => Ok(attached),
+    }
 }
 
 /// What became of a change of this order that was begun with [`Desk::with_undo`].

@@ -101,6 +101,19 @@ fn a_folder_that_others_can_write_in_is_not_used() {
     assert_eq!(send(&bed, VERSION, &archive(b"program")), no(ProgramNo::NotWritten));
 }
 
+/// The owner of the server closed `/opt`. The folder stays as it is, and the person hears why the mail server cannot run there.
+#[test]
+fn the_mode_of_opt_is_a_choice_of_the_owner() {
+    let (bed, _) = bed("mail-bring-closed");
+    let folder = bed.owned.bed.at("/opt");
+    fs::create_dir_all(&folder).unwrap();
+    for (mode, ended) in [(0o750, no(ProgramNo::FolderClosed)), (0o711, did(ProgramDone::Brought))] {
+        fs::set_permissions(&folder, Permissions::from_mode(mode)).unwrap();
+        assert_eq!(send(&bed, VERSION, &archive(b"program")), ended);
+        assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o7777, mode, "nobody opens it");
+    }
+}
+
 #[test]
 fn a_new_mail_server_gets_everything_and_the_second_order_changes_nothing() {
     let (bed, world) = ready("mail-set-up");
@@ -266,6 +279,85 @@ fn the_mail_stays_when_the_mail_server_goes() {
     // and it comes back with its password
     assert_eq!(stand(set_up(&bed)).differs, vec![]);
     assert_eq!(bed.owned.bed.text(CLI), password);
+}
+
+/// The program for orders was killed while the mail server had its first settings to get. That one has the mail, and it goes too.
+#[test]
+fn the_mail_server_of_a_set_up_that_was_cut_off_goes_too() {
+    let (bed, world) = whole("mail-take-away-recovery");
+    world.mode.set(Mode::Recovery);
+    let before = world.called("systemctl stop stalwart-recovery.service");
+    world.fails.borrow_mut().insert("systemctl stop stalwart-recovery");
+    assert!(matches!(own(&bed, Order::TakeAway), Ended::Stopped { .. }));
+    assert!(bed.has(UNIT));
+    world.fails.borrow_mut().clear();
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    assert_eq!((world.called("systemctl stop stalwart-recovery.service") - before, world.mode.get(), bed.has(UNIT)), (2, Mode::Off, false));
+}
+
+/// 1.5.0 changed the mail when it started and was taken away. An older AzWorkspace knows only 1.4.0, which cannot read that mail.
+#[test]
+fn an_older_version_does_not_start_on_the_mail_of_a_newer_one() {
+    const NOTE: &str = "/var/lib/azlin-root/mail/data-version";
+    let (bed, world) = whole("mail-set-up-older");
+    // a mail server that was set up before the version was noted
+    bed.owned.bed.home.place().remove(Path::new(NOTE)).unwrap();
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    assert_eq!(bed.owned.bed.text(NOTE), "1.4.0\n");
+    bed.owned.bed.put(NOTE, "1.5.0\n");
+    assert_eq!(set_up(&bed), no(ProgramNo::OlderThanData(Version { major: 1, minor: 5, patch: 0 })));
+    // nobody knows the version: a file that is not whole, and mail from before the file
+    bed.owned.bed.put(NOTE, "1.5\n");
+    assert_eq!(set_up(&bed), no(ProgramNo::DataNotKnown));
+    bed.owned.bed.home.place().remove(Path::new(NOTE)).unwrap();
+    assert_eq!(set_up(&bed), no(ProgramNo::DataNotKnown));
+    assert!(!bed.has(UNIT) && world.mode.get() == Mode::Off);
+    // a newer one starts on a copy of older mail (below), and without mail there is nothing to break
+    bed.owned.bed.put(NOTE, "1.3.0\n");
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    assert_eq!(bed.owned.bed.text(NOTE), "1.4.0\n");
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    fs::remove_dir_all(bed.owned.bed.at("/var/lib/stalwart")).unwrap();
+    bed.owned.bed.put(NOTE, "1.5.0\n");
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    assert_eq!(bed.owned.bed.text(NOTE), "1.4.0\n", "a note about mail that is gone does not count");
+}
+
+/// 1.3.0 was taken away and its mail stayed. 1.4.0 changes that mail at its first start, and after an error nobody could go back without the copy.
+#[test]
+fn older_mail_is_copied_before_a_newer_version_starts_on_it() {
+    const NOTE: &str = "/var/lib/azlin-root/mail/data-version";
+    let (bed, world) = whole("mail-set-up-on-older");
+    let copies = |bed: &Bed| -> Vec<String> {
+        let names = fs::read_dir(bed.owned.bed.at("/var/lib/azlin-root/mail")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.starts_with("1.3.0-")).collect()
+    };
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    bed.owned.bed.put(NOTE, "1.3.0\n");
+    // what is in the way of the copy: nothing starts, and the note stays
+    let refused = |why: Own| {
+        assert_eq!(set_up(&bed), why);
+        assert_eq!((world.mode.get(), bed.has(UNIT), bed.owned.bed.text(NOTE), copies(&bed)), (Mode::Off, false, "1.3.0\n".to_string(), vec![]));
+    };
+    world.size.set(1_400_000);
+    refused(no(ProgramNo::NoRoom));
+    world.size.set(1000);
+    world.fails.borrow_mut().insert("cp");
+    refused(Ended::No(RootNo::Mail(No::NotWritten)));
+    world.fails.borrow_mut().clear();
+    // a mail server that runs without its service would change the mail under the copy
+    world.listen(998, &[22, 25]);
+    refused(no(ProgramNo::PortTaken(25)));
+    world.listen(0, &[22]);
+
+    let found = stand(set_up(&bed));
+    assert_eq!((found.differs, found.old_data, copies(&bed).len()), (vec![], Seen::Known(world.size.get() * 1024), 1));
+    assert!(bed.has(&format!("/var/lib/azlin-root/mail/{}/data/kept", copies(&bed)[0])));
+    assert_eq!(bed.owned.bed.text(NOTE), "1.4.0\n");
+    // the second order finds mail of its own version
+    assert_eq!((stand(set_up(&bed)).differs, copies(&bed).len()), (vec![], 1));
+    assert_eq!(own(&bed, Order::DeleteOldData), did(ProgramDone::OldDataDeleted));
+    assert_eq!(copies(&bed), Vec::<String>::new());
 }
 
 #[test]

@@ -51,6 +51,29 @@ fn read<T>(result: io::Result<T>) -> Read<T> {
     }
 }
 
+/// The content of an open file of at most `most` bytes.
+fn read_whole(file: Read<File>, most: u64) -> Read<Content> {
+    file.and_then(|file| {
+        // one byte more than allowed, to see whether there is more
+        let mut bytes = Zeroizing::new(Vec::new());
+        let taken = file.metadata().and_then(|about| {
+            bytes.reserve_exact(usize::try_from(about.len().min(most).saturating_add(1)).map_err(|_| io::ErrorKind::OutOfMemory)?);
+            (&file).take(most.saturating_add(1)).read_to_end(&mut bytes)?;
+            Ok(about.mode() & 0o7777)
+        });
+        match taken {
+            Ok(_) if bytes.len() as u64 > most => Read::NotKnown(Why::TooLong { most }),
+            Ok(mode) => Read::Known(Content { bytes, mode }),
+            Err(error) => Read::NotKnown(why(&error)),
+        }
+    })
+}
+
+/// Whether it belongs to one of these users, and nobody else can write in it.
+fn only_of(users: &[u32], about: &Metadata) -> Result<(), Why> {
+    if users.contains(&about.uid()) && about.mode() & 0o022 == 0 { Ok(()) } else { Err(Why::Refused) }
+}
+
 impl Place {
     /// The whole machine, and root owns it.
     #[must_use]
@@ -77,7 +100,7 @@ impl Place {
 
     /// Whether it belongs to the owner and nobody else can write in it.
     fn ours(&self, about: &Metadata) -> Result<(), Why> {
-        if about.uid() == self.user && about.mode() & 0o022 == 0 { Ok(()) } else { Err(Why::Refused) }
+        only_of(&[self.user], about)
     }
 
     /// Whether `path` is a folder that only the owner can change, with every folder above it.
@@ -113,25 +136,56 @@ impl Place {
         }
     }
 
-    /// Makes the folder `path` when it is missing. The one above it has to be there.
+    /// Makes the folder `path` when it is missing, and gives it this mode. The one above it has to be there.
+    ///
+    /// One that is there can have another mode: this program was ended between the two steps below, and the folder that a service has to enter stayed
+    /// closed for it.
     ///
     /// # Errors
     ///
     /// Something else is there, or the disk refused.
     pub fn make_folder(&self, path: &Path, mode: u32) -> Result<(), Why> {
         match self.folder(path) {
-            Read::Known(()) => Ok(()),
-            Read::NotKnown(why) => Err(why),
-            Read::NotThere => {
-                self.parent(path)?;
+            Read::Known(()) => {
+                // nobody else can put a link here, because the folder above is only ours too
                 let at = self.at(path);
-                DirBuilder::new().mode(0o700).create(&at).and_then(|()| fs::set_permissions(&at, Permissions::from_mode(mode))).map_err(|error| why(&error))
+                let is = fs::symlink_metadata(&at).map_err(|error| why(&error))?.mode() & 0o7777;
+                // the bits above say to which group new files belong, and that stays
+                let wanted = is & 0o7000 | mode;
+                if is == wanted { Ok(()) } else { fs::set_permissions(&at, Permissions::from_mode(wanted)).map_err(|error| why(&error)) }
             }
+            Read::NotKnown(why) => Err(why),
+            Read::NotThere => self.new_folder(path, mode),
         }
+    }
+
+    /// As [`Place::make_folder`], for a folder that belongs to the owner of the machine and not to this program, for example `/opt`. One that is there keeps
+    /// its mode: `0750` can be somebody's wish. The answer is the mode that it has.
+    ///
+    /// # Errors
+    ///
+    /// Something else is there, or the disk refused.
+    pub fn find_or_make_folder(&self, path: &Path, mode: u32) -> Result<u32, Why> {
+        match self.folder(path) {
+            Read::Known(()) => fs::symlink_metadata(self.at(path)).map(|about| about.mode() & 0o7777).map_err(|error| why(&error)),
+            Read::NotKnown(why) => Err(why),
+            Read::NotThere => self.new_folder(path, mode).map(|()| mode),
+        }
+    }
+
+    fn new_folder(&self, path: &Path, mode: u32) -> Result<(), Why> {
+        self.parent(path)?;
+        let at = self.at(path);
+        DirBuilder::new().mode(0o700).create(&at).and_then(|()| fs::set_permissions(&at, Permissions::from_mode(mode))).map_err(|error| why(&error))
     }
 
     /// Opens a file for reading. Without waiting, because a named pipe could stand there.
     pub fn open(&self, path: &Path) -> Read<File> {
+        self.open_of(path, &[self.user])
+    }
+
+    /// As [`Place::open`], for a file of one of these users. The folders above it have to be ours.
+    fn open_of(&self, path: &Path, users: &[u32]) -> Read<File> {
         if let Some(parent) = path.parent() {
             match self.folder(parent) {
                 Read::Known(()) => {}
@@ -140,7 +194,7 @@ impl Place {
         }
         read(OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(self.at(path))).and_then(|file| match file.metadata() {
             Ok(about) if !about.is_file() => Read::NotKnown(Why::Refused),
-            Ok(about) => match self.ours(&about) {
+            Ok(about) => match only_of(users, &about) {
                 Ok(()) => Read::Known(file),
                 Err(why) => Read::NotKnown(why),
             },
@@ -150,20 +204,13 @@ impl Place {
 
     /// Reads a file of at most `most` bytes.
     pub fn read(&self, path: &Path, most: u64) -> Read<Content> {
-        self.open(path).and_then(|file| {
-            // one byte more than allowed, to see whether there is more
-            let mut bytes = Zeroizing::new(Vec::new());
-            let taken = file.metadata().and_then(|about| {
-                bytes.reserve_exact(usize::try_from(about.len().min(most).saturating_add(1)).map_err(|_| io::ErrorKind::OutOfMemory)?);
-                (&file).take(most.saturating_add(1)).read_to_end(&mut bytes)?;
-                Ok(about.mode() & 0o7777)
-            });
-            match taken {
-                Ok(_) if bytes.len() as u64 > most => Read::NotKnown(Why::TooLong { most }),
-                Ok(mode) => Read::Known(Content { bytes, mode }),
-                Err(error) => Read::NotKnown(why(&error)),
-            }
-        })
+        read_whole(self.open(path), most)
+    }
+
+    /// As [`Place::read`], for a file that [`Place::put_for`] gave to another account. That account can have changed it since: this says what a service
+    /// goes by, and not what root wrote.
+    pub fn read_for(&self, path: &Path, most: u64, owner: Account) -> Read<Content> {
+        read_whole(self.open_of(path, &[self.user, owner.user]), most)
     }
 
     /// Opens the lock file `path`, and makes it when it is missing.

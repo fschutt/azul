@@ -239,14 +239,31 @@ pub enum TakesOrders {
         known: Known,
         lock: Lock,
         /// What the SSH key of this computer opens there.
-        #[serde(default = "a_shell")]
-        opens: Opens,
+        #[serde(default)]
+        opens: KeyOpens,
     },
 }
 
-/// A new key opens a shell. So does a key of which this was not written down.
-fn a_shell() -> Opens {
-    Opens::Shell
+/// What the SSH key of this computer opens on a server, as this computer wrote it down last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyOpens {
+    /// As a new key does, and one of which nothing was written down.
+    #[default]
+    Shell,
+    OnlyOrders,
+    /// A shell for one script of this app, and only orders again after it. It is written down with the start of the script. When the app ends in between, the
+    /// next look at the server closes the shell.
+    ShellForAScript,
+}
+
+impl From<Opens> for KeyOpens {
+    fn from(opens: Opens) -> KeyOpens {
+        match opens {
+            Opens::Shell => KeyOpens::Shell,
+            Opens::OnlyOrders => KeyOpens::OnlyOrders,
+        }
+    }
 }
 
 /// Whether a server was locked down.

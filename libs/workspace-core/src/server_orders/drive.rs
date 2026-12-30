@@ -188,6 +188,7 @@ impl OwnedServer<'_> {
                 MailboxSays::Password => "azworkspace-back-password",
                 MailboxSays::Down => "azworkspace-sync-code-jmap-down",
                 MailboxSays::TooMuch => "azworkspace-back-quota",
+                MailboxSays::Upgrading => return self.words("azworkspace-mail-program-upgrading"),
                 MailboxSays::Other => return self.refused(&no),
             },
             No::OtherVersion | No::DoesNotStart => return self.words("azworkspace-drive-program-no-start"),

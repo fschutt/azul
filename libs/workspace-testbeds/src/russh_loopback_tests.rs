@@ -57,6 +57,8 @@ enum Reply {
     Silent,
     /// This many bytes on the standard output.
     Flood(usize),
+    /// The key opens only the program for orders, and that is what answers.
+    OnlyOrders,
 }
 
 #[derive(Clone)]
@@ -135,6 +137,10 @@ impl server::Handler for Conn {
                 }
                 Reply::Flood(count) => {
                     session.data(channel, vec![b'x'; *count])?;
+                    return finish(session, channel, 0);
+                }
+                Reply::OnlyOrders => {
+                    session.data(channel, b"AZANSWER1 {\"refused\":{\"unreadable\":\"envelope\"}}\n".to_vec())?;
                     return finish(session, channel, 0);
                 }
                 Reply::Silent => {}
@@ -305,6 +311,12 @@ fn a_script_goes_to_the_standard_input_the_exit_code_and_both_texts_come_back_an
     assert_eq!(output.kex.as_deref(), Some("mlkem768x25519-sha256"), "the first exchange of the policy was used");
     assert_eq!(f.server.scripts(), vec![SCRIPT.to_string()], "the server read the whole script on its standard input");
     assert_eq!(f.server.sign_ins(), 1);
+}
+
+#[test]
+fn a_script_that_met_the_program_for_orders_did_not_run() {
+    let f = fixture(Reply::OnlyOrders, None).pinned();
+    assert_eq!(f.ssh.run(&f.target, SCRIPT, Duration::from_secs(20)).unwrap_err().key, "azworkspace-ssh-only-orders");
 }
 
 #[test]

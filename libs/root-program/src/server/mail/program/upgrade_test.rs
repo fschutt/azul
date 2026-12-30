@@ -65,6 +65,7 @@ fn to_the_end(bed: &Bed, world: &Rc<World>) -> Upgrade {
         Upgrade::None | Upgrade::Works { .. } | Upgrade::NotKnown => panic!("{ended:?}"),
     };
     assert_eq!(files::program(place), Program::Is(version));
+    assert_eq!(data::version(place), Read::Known(version), "the mail is from the version that runs");
     assert_eq!((world.mode.get(), world.enabled.get(), world.alone.get()), (Mode::Service, true, false), "everybody reaches it");
     let has: BTreeSet<String> = world.letters().into_iter().collect();
     assert!(world.took.borrow().iter().all(|letter| has.contains(letter)), "a letter is lost: {has:?} of {:?}", world.took.borrow());
@@ -230,6 +231,16 @@ fn nothing_else_changes_the_mail_server_meanwhile() {
     bed.owned.bed.put(PLAN, "{");
     assert_eq!(own(&bed, ProgramOrder::Restart), no(ProgramNo::UpgradeNotKnown));
     assert_eq!((look(&bed).upgrade, run(&bed, &world)), (Upgrade::NotKnown, Some(Went::Again)));
+}
+
+/// systemd got the word to begin, and the answer did not come. The service may be copying the mail already.
+#[test]
+fn a_start_without_an_answer_leaves_the_plan() {
+    let (bed, world) = with_newer("mail-upgrade-no-answer");
+    world.no_answer.borrow_mut().insert("systemctl start --no-block azlin-mail-upgrade");
+    assert_eq!(upgrade(&bed), did(ProgramDone::UpgradeBegun));
+    assert_eq!(own(&bed, ProgramOrder::TakeAway), no(ProgramNo::Upgrading));
+    assert!(matches!(to_the_end(&bed, &world), Upgrade::Done { .. }));
 }
 
 #[test]
