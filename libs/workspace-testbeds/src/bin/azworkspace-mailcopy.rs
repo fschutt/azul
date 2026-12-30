@@ -38,7 +38,7 @@ use azul_storage::{
     Credentials, Drive, S3Config, S3Drive,
 };
 use azworkspace_core::{
-    server_files::{DropKey, DELIVER_USER, SYNC_USER},
+    server_files::{DropKey, DELIVER_USER},
     server_orders::{
         drive::{self, Back, Batch, Copies, GoOn, OldMail, Progress, Seconds, Then},
         mail::{Got, Made},
@@ -60,6 +60,8 @@ const DRIVE: &str = "d_bed";
 const BUCKET: &str = "d-bed";
 const JMAP: &str = "http://127.0.0.1:8080";
 const DROP: &str = ".azlin/drop/";
+/// The account of the program that brings the mail to the storage.
+const SYNC_USER: &str = "azlin-sync";
 
 /// How often the first key of the storage is in a file, in the log of the system, or with a process, and who may read the file that has it sealed. The
 /// pattern does not match itself, or the look would find its own arguments.
