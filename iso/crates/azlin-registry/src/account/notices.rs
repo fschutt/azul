@@ -1,5 +1,5 @@
 //! What the people of an account hear about it with each new credential: that its paid time ends, or that it is
-//! going to be closed.
+//! closed.
 //!
 //! No e-mail reminds anybody, so the line in the app is the only word. It follows the same days as
 //! [`derive_state`](super::derive_state), and changes nothing itself:
@@ -11,10 +11,12 @@
 //! | the first second after these two weeks | [`AccountNotice::ReadOnly`], until somebody pays |
 //!
 //! Nobody hears of the money where a payment would change nothing, because the line has a button "Pay" beside it.
-//! Of an account that is banned the people hear the day on which it closes. Of one that its owner is deleting, or that
-//! we have marked for the archive, they hear nothing here. An account that nobody pays for, and one that is paid for
-//! long enough, have no notice either.
+//! Of an account that is banned the people hear the day on which it closes. Of one whose files lie in the archive its
+//! owners and admins hear just that: nobody else gets a credential for it, and theirs opens no file, so without a word
+//! an empty window would be all that they see. Of one that its owner is deleting they hear nothing here. An account
+//! that nobody pays for, and one that is paid for long enough, have no notice either.
 
+use azlin_contract::ReadOnlyWhy;
 use azlin_creds::AccountNotice;
 use azlin_keys::Span;
 use azlin_regbase::{DayStart, LeaderTime};
@@ -33,8 +35,13 @@ pub fn notice(account: &AccountRow, now: LeaderTime) -> Option<AccountNotice> {
         return Some(AccountNotice::Banned { closes_on });
     }
     match account.state {
-        // A payment ends neither of the two.
-        AccountState::Deleting | AccountState::Archived => None,
+        AccountState::Archived => Some(AccountNotice::Archived),
+        // Whoever stops this deletion finds the files still in the archive.
+        AccountState::Deleting if account.holds.contains(ReadOnlyWhy::Archived) => {
+            Some(AccountNotice::Archived)
+        }
+        // A payment does not end a deletion.
+        AccountState::Deleting => None,
         AccountState::Writable | AccountState::ReadOnly | AccountState::Locked => {
             paid_until(account.period_until?, now)
         }
