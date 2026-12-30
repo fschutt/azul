@@ -220,6 +220,43 @@ fn leaving(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
     }
 }
 
+/// The file that says what the servers that this computer moved into the network have from the one before: `SERVER HOST` in a line, for each site with files of
+/// its visitors or secrets of its app.
+fn came_file(home: &Home, network: &str) -> PathBuf {
+    home.dir().join("lists").join(format!("{network}.came"))
+}
+
+fn came(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
+    let path = came_file(home, network);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(text.lines().map(str::to_string).collect()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(Failure::io(&path.display().to_string(), &error)),
+    }
+}
+
+/// Notes that `server` has files or secrets of the sites `hosts` from the network before, in the place of what was noted about it. A deploy goes by this when the
+/// server does not answer: the site must not begin without them unsaid.
+///
+/// # Errors
+///
+/// The disk.
+pub fn note_came(home: &Home, network: &str, server: &str, hosts: &[String]) -> Result<(), Failure> {
+    let mut lines = came(home, network)?;
+    lines.retain(|line| line.split_once(' ').is_none_or(|(name, _)| name != server));
+    lines.extend(hosts.iter().map(|host| format!("{server} {host}")));
+    save_names(&came_file(home, network), &lines)
+}
+
+/// The servers that came into `network` with files or secrets of `host` ([`note_came`]).
+///
+/// # Errors
+///
+/// The disk.
+pub fn came_with(home: &Home, network: &str, host: &str) -> Result<Vec<String>, Failure> {
+    Ok(came(home, network)?.iter().filter_map(|line| line.split_once(' ')).filter(|(_, of)| *of == host).map(|(server, _)| server.to_string()).collect())
+}
+
 /// Whether `server` was taken out of `network` here, and not every server has a list without it yet ([`will_leave`]).
 #[must_use]
 pub fn is_leaving(home: &Home, network: &str, server: &str) -> bool {
@@ -1229,7 +1266,7 @@ pub fn who_waits(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
 ///
 /// The disk.
 pub fn forget(home: &Home, network: &str) -> Result<(), Failure> {
-    for end in ["txt", "txt.left", "txt.damaged", "undelivered", "leaving"] {
+    for end in ["txt", "txt.left", "txt.damaged", "undelivered", "leaving", "came"] {
         save_names(&lists(home).join(format!("{network}.{end}")), &[])?;
     }
     Ok(())

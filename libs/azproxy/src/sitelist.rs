@@ -19,6 +19,7 @@ use azlin_sdt::text::hex;
 use crate::{
     certs::CertStatus,
     commands::ago,
+    former::{self, Former},
     limits::Limits,
     memory::{measure_version_memory, PinnedList},
     plan::{Mode, Plan},
@@ -820,6 +821,8 @@ pub struct ProxySites {
     pub peers: Option<Value>,
     /// That its disk is nearly full ([`crate::deploykey::room::problem`]).
     pub disk: Option<String>,
+    /// The copies of sites that it has from the networks before, or why it does not know them.
+    pub before: Result<Vec<Former>, String>,
 }
 
 /// What the proxies answered, side by side.
@@ -1096,6 +1099,7 @@ impl Listing {
                 }
             }
         }
+        text.push_str(&self.formers_text(None));
         text.push_str(&format!("{}\n", self.next_line(None, scope)));
         text
     }
@@ -1107,6 +1111,10 @@ impl Listing {
     /// A refusal (2) when no server that answered has the site.
     pub fn show_text(&self, host: &str, now: u64, scope: &str) -> Result<String, Failure> {
         if !self.hosts().iter().any(|name| name == host) {
+            // Only copies from the network before: they are no sites of the servers, and they are what visitors see.
+            if self.formers().iter().any(|(_, former)| former.host == host) {
+                return Ok(format!("{host}\n{}Next: azproxy deploy FOLDER --site {host}{}   (publishes it in the network of now)\n", self.formers_text(Some(host)), for_deploy(scope)));
+            }
             let known = self.hosts();
             return Err(Failure::new(exit::REFUSED, "unknown-site", format!("no server has a site {host}{}", if known.is_empty() { String::new() } else { format!(" (the sites: {})", known.join(", ")) })));
         }
@@ -1161,6 +1169,7 @@ impl Listing {
                 }
             }
         }
+        text.push_str(&self.formers_text(Some(host)));
         text.push_str(&format!("{}\n{}\n", self.agreement(host), self.next_line(Some(host), scope)));
         Ok(text)
     }
@@ -1237,6 +1246,7 @@ impl Listing {
         if !closing.is_empty() {
             text.push_str(&format!("{}\n", closing.join(" ")));
         }
+        text.push_str(&self.formers_text(None));
         let next = match (failed.first(), hurt.first(), disagree.first(), hosts.first()) {
             (Some((name, _)), _, _, _) => format!("Next: azproxy status --long {name}"),
             (None, Some(name), _, _) => format!("Next: azproxy status --long {name}"),
@@ -1304,6 +1314,7 @@ impl Listing {
                     if let Some(disk) = &proxy.disk {
                         obj["disk"] = json!(disk);
                     }
+                    obj["before"] = former::written(&proxy.before);
                     obj
                 }
                 Err(why) => json!({ "name": proxy.proxy, "address": proxy.address, "reachable": false, "sites": Value::Null, "error": why }),
@@ -1364,7 +1375,7 @@ pub fn list_root(proxy: &Store, now: u64, only: Option<&str>) -> Result<Listing,
     // Settings that cannot be read are said where they are applied.
     let _ = crate::control::load_limits(proxy, &mut limits);
     let disk = crate::deploykey::room::problem(proxy, &limits);
-    Ok(Listing { proxies: vec![ProxySites { proxy: label, address: String::new(), sites: Ok(sites), memory, peers: crate::peers::status(proxy, now), disk }] })
+    Ok(Listing { proxies: vec![ProxySites { proxy: label, address: String::new(), sites: Ok(sites), memory, peers: crate::peers::status(proxy, now), disk, before: former::collect(proxy, now, only).map_err(|failure| failure.message) }] })
 }
 
 /// Reads what `azproxy site list --root DIR --json` printed on a server: the listing of that one proxy, plus its optional memory object.
@@ -1373,11 +1384,21 @@ pub fn list_root(proxy: &Store, now: u64, only: Option<&str>) -> Result<Listing,
 ///
 /// A failure (1) for text that is not that, or for a proxy that says it could not list its sites.
 pub fn read_server_json_with_memory(text: &str) -> Result<(Vec<SiteInfo>, Option<ProxyMemory>), Failure> {
-    read_server_json_whole(text).map(|(sites, memory, _, _)| (sites, memory))
+    read_server_json_whole(text).map(|answer| (answer.sites, answer.memory))
 }
 
-/// What one server answers: its sites, its memory, how it sees the other servers, and that its disk is nearly full.
-pub type ServerAnswer = (Vec<SiteInfo>, Option<ProxyMemory>, Option<Value>, Option<String>);
+/// What one server answers.
+#[derive(Clone, Debug)]
+pub struct ServerAnswer {
+    pub sites: Vec<SiteInfo>,
+    pub memory: Option<ProxyMemory>,
+    /// How it sees the other servers.
+    pub peers: Option<Value>,
+    /// That its disk is nearly full.
+    pub disk: Option<String>,
+    /// As in [`ProxySites`].
+    pub before: Result<Vec<Former>, String>,
+}
 
 /// [`read_server_json_with_memory`] with how the proxy sees the other servers.
 ///
@@ -1396,7 +1417,7 @@ pub fn read_server_json_whole(text: &str) -> Result<ServerAnswer, Failure> {
     let memory = proxy.get("memory").filter(|v| v.is_object()).and_then(ProxyMemory::from_json);
     let peers = proxy.get("mesh").filter(|v| v.is_object()).cloned();
     let disk = proxy.get("disk").and_then(Value::as_str).map(|text| azlin_sdt::asks::written(&cut(text, 200)));
-    Ok((sites, memory, peers, disk))
+    Ok(ServerAnswer { sites, memory, peers, disk, before: former::read(proxy) })
 }
 
 /// Reads what `azproxy site list --root DIR --json` printed on a server: the listing of that one proxy.
@@ -1529,7 +1550,7 @@ mod remote_list {
     /// standard error, such as a warning of the loader, is not part of it and is named only when the JSON does not read), else
     /// the words of its standard error.
     pub(crate) fn answer_of(code: i32, json: &str, said: &str) -> Result<Vec<super::SiteInfo>, Failure> {
-        answer_of_whole(code, json, said).map(|(sites, _, _, _)| sites)
+        answer_of_whole(code, json, said).map(|answer| answer.sites)
     }
 
     /// Asks the proxies of `scope` for their sites, one after the other, and puts the answers side by side. A proxy that cannot
@@ -1569,18 +1590,18 @@ mod remote_list {
         let proxies = names
             .iter()
             .map(|name| {
-                let (sites, memory, peers, disk) = match ask(ssh, home, name, site) {
-                    Ok((mut rows, memory, peers, disk)) => {
+                let (sites, memory, peers, disk, before) = match ask(ssh, home, name, site) {
+                    Ok(super::ServerAnswer { sites: mut rows, memory, peers, disk, before }) => {
                         // A server that has no such site is a row that says so, not a failure.
                         if let Some(host) = site {
                             rows.retain(|info| info.host == host);
                         }
-                        (Ok(rows), memory, peers, disk)
+                        (Ok(rows), memory, peers, disk, before)
                     }
-                    Err(failure) => (Err(failure.message), None, None, None),
+                    Err(failure) => (Err(failure.message.clone()), None, None, None, Err(failure.message)),
                 };
                 let address = home.record(name).ok().and_then(|record| split_login(&record.login).ok().map(|(_, host)| host.to_string())).unwrap_or_default();
-                ProxySites { proxy: name.clone(), address, sites, memory, peers, disk }
+                ProxySites { proxy: name.clone(), address, sites, memory, peers, disk, before }
             })
             .collect();
         super::Listing { proxies }
@@ -1589,4 +1610,4 @@ mod remote_list {
 
 #[cfg(test)]
 #[path = "sitelist_test.rs"]
-mod tests;
+pub(crate) mod tests;

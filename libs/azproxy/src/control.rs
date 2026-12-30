@@ -32,7 +32,7 @@ use crate::{
     records::{self, Body, Entry, ForServer, NotFor, PageState, PreviewGrant, Record, Refusal, MAX_SKEW_SECONDS},
     released::Database,
     site::AppOf,
-    store::Store,
+    store::{served, Store},
 };
 
 /// The first line of `control/seen.txt`.
@@ -399,6 +399,9 @@ fn site_of(store: &Store, host: &str) -> Result<Store, Refusal> {
     let site = store.site(host).map_err(|failure| Refusal::new("record-apply", failure.message))?;
     if site.root().is_dir() {
         Ok(site)
+    } else if served::is_former(store, host) {
+        // Not one that waits: when the site comes, what this order says may not fit it any more.
+        Err(Refusal::new("record-former", served::no_site(store, host).message))
     } else {
         Err(Refusal::new("record-wait", format!("this proxy has no site {host} yet: follow it first (azproxy follow LINK --site {host}); a bundle of a control link is read again at the next look")))
     }
@@ -613,16 +616,77 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
     crate::released::forget(store, host, issued)?;
     crate::netsite::forget(store, host, issued)?;
     // The copies in the folders of the networks before this one do not come up in its place.
-    crate::store::served::end_before(store, host)?;
+    served::end_before(store, host)?;
     if !from.is_dir() {
+        let former = remove_from_before(store, Some(host), now)?;
         crate::netsite::followed(store, host)?;
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
         }
         crate::pause::forget(store, host)?;
         drop_keys(store, host)?;
-        return Ok(format!("site {host} was not there"));
+        return Ok(if former.is_empty() { format!("site {host} was not there") } else { former.join("; ") });
     }
+    let to = take_out(store, host, now)?;
+    // After the site of now, which may still show the certificate of such a copy.
+    let also = remove_from_before(store, Some(host), now)?.iter().fold(String::new(), |all, line| format!("{all}; {line}"));
+    crate::netsite::followed(store, host)?;
+    if crate::memory::pinned_file(store).is_file() {
+        crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
+    }
+    // Last: while the folder is there, the pause is.
+    crate::pause::forget(store, host)?;
+    drop_keys(store, host)?;
+    Ok(format!("site {host} taken away; its folder is kept as {}{also}", to.display()))
+}
+
+/// Ends the copies of `host` from the networks before this one, or of every site that has one, and says which ones went. As with a site of now, the folders and
+/// what the apps wrote stay on the server, and the certificates and the passwords of other services are deleted. A copy that the site of now still needs stays, and
+/// the line about it says why.
+///
+/// # Errors
+///
+/// An IO failure (74), and a folder of a network before that cannot be read.
+pub(crate) fn remove_from_before(store: &Store, host: Option<&str>, now: u64) -> Result<Vec<String>, Failure> {
+    let served = served::Served::look(store)?;
+    let mut gone = Vec::new();
+    for name in served.hosts_of_before().into_keys().filter(|name| host.is_none_or(|host| host == name)) {
+        if let Some(why) = still_needed(store, &served, &name)? {
+            gone.push(format!("the copy of {name} from the network before stays: {why}"));
+            continue;
+        }
+        // The mark first: when the power goes after it, the copy is over, and the same order does the rest.
+        served::end_before(store, &name)?;
+        for room in served.older() {
+            if room.store().site(&name)?.root().is_dir() {
+                let to = take_out(room.store(), &name, now)?;
+                gone.push(format!("the copy of {name} from the network before is taken away; its folder is kept as {}", to.display()));
+            }
+            drop_keys(room.store(), &name)?;
+        }
+    }
+    Ok(gone)
+}
+
+/// Why the site of now needs the copy from before still; `None` when it does not, or when there is no site of now.
+fn still_needed(store: &Store, served: &served::Served, host: &str) -> Result<Option<String>, Failure> {
+    let site = store.site(host)?;
+    if !site.root().is_dir() {
+        return Ok(None);
+    }
+    if let Some(old) = served.before(host)? {
+        if served::waits(store, host, &old) == Some(served::Waits::ForTheUploads) {
+            return Ok(Some(format!("the site is about to take its files over. To begin without them: azproxy site uploads {host} --empty")));
+        }
+    }
+    let has_one = |room: &Store| room.site(host).is_ok_and(|site| site.bundle_file().is_file());
+    let shows_the_old_one = crate::store::live_of(&site).is_some() && !has_one(store) && served.older().iter().any(|room| has_one(room.store()));
+    Ok(shows_the_old_one.then(|| format!("the site still shows its certificate. Order one first: azproxy cert {host} --acme --network NAME")))
+}
+
+/// Moves the folder of a site to the ones that were taken away, and says where it is.
+fn take_out(store: &Store, host: &str, now: u64) -> Result<std::path::PathBuf, Failure> {
+    let from = store.site(host)?.root().to_path_buf();
     // The folder is kept, so what renews its certificate goes first, the token of its DNS zone with it.
     crate::acme_site::leave(&store.site(host)?)?;
     let graveyard = store.sites_dir().join(".removed");
@@ -637,14 +701,7 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
         to = graveyard.join(format!("{host}-{now}-{number}"));
     }
     fs::rename(&from, &to).map_err(|error| Failure::io(&from.display().to_string(), &error))?;
-    crate::netsite::followed(store, host)?;
-    if crate::memory::pinned_file(store).is_file() {
-        crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
-    }
-    // Last: while the folder is there, the pause is.
-    crate::pause::forget(store, host)?;
-    drop_keys(store, host)?;
-    Ok(format!("site {host} taken away; its folder is kept as {}", to.display()))
+    Ok(to)
 }
 
 /// Deletes what opens a door elsewhere and is of no use to a site that is gone: the private key of its certificate, and the passwords of other

@@ -28,7 +28,7 @@ fn bench(servers: &[&str]) -> (TempDir, Home) {
 fn listing(home: &Home, silent: &[&str]) -> Listing {
     let one = |name: String| {
         let sites = if silent.contains(&name.as_str()) { Err("no route to it".to_string()) } else { Ok(Vec::new()) };
-        ProxySites { address: format!("{name}.example.org"), proxy: name, sites, memory: None, peers: None, disk: None }
+        ProxySites { address: format!("{name}.example.org"), proxy: name, sites, memory: None, peers: None, disk: None, before: Ok(Vec::new()) }
     };
     Listing { proxies: home.names().into_iter().map(one).collect() }
 }

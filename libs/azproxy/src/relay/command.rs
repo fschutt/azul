@@ -687,7 +687,7 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
     let proxy = Store::open(&root_of(parsed, "relay")?)?;
     let site = proxy.site(host)?;
     if !site.root().is_dir() {
-        return Err(Failure::new(exit::REFUSED, "no-site", format!("{host} is not a site of this server: publish it first")));
+        return Err(crate::store::served::no_site(&proxy, host));
     }
     let relay_dir = site.relay_dir();
     let done = |out: &mut dyn Write, text: String| told(parsed, out, &text, Vec::new());

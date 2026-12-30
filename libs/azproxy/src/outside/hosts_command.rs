@@ -105,7 +105,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
 fn here(parsed: &Parsed, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let site = Store::open(&root_of(parsed, "hosts")?)?.site(host)?;
     if !site.root().is_dir() {
-        return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));
+        return Err(crate::store::served::no_site(&site.proxy(), host));
     }
     let answer = status(&site, host)?;
     say(out, &if parsed.has("json") { crate::json::pretty(&answer) } else { answer_text(&answer) })?;

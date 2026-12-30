@@ -61,7 +61,7 @@ pub static COLUMNS: [(&str, What); 24] = [
 pub fn view(store: &Store, host: &str, days: u32, now: u64) -> Result<View, Failure> {
     let site = store.site(host)?;
     if !site.root().is_dir() {
-        return Err(Failure::new(azdrive_cli::tools::exit::REFUSED, "no-site", format!("{host} is not a site of this server")));
+        return Err(crate::store::served::no_site(store, host));
     }
     let ask = Ask::last(days, azlin_metrics::tally::cell::hour_of(now));
     let dir = site.numbers_dir();

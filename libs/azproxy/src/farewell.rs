@@ -352,6 +352,12 @@ impl Found {
         text
     }
 
+    /// What it has of each website, for the ones that a move leaves in the folder of the network before.
+    #[must_use]
+    pub fn kept_sites(&self) -> &[SiteHas] {
+        &self.sites.sites
+    }
+
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({ "login": self.login, "goes": self.goes, "stays": self.shared, "kept": self.sites.to_json()["sites"], "kept_in": self.to, "kept_before": self.kept_before })

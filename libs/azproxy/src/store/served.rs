@@ -377,6 +377,31 @@ fn waits_for_files(now: &Store, host: &str, old: &OldSite) -> Result<Option<Wait
     Ok(old.has_something_to_take_over()?.then_some(wait))
 }
 
+/// Whether the owner has still to say what happens to the files and the secrets of the copy of before.
+///
+/// # Errors
+///
+/// As [`OldSite::has_something_to_take_over`], and for an answer that cannot be read.
+pub fn waits_for_the_answer(now: &Store, host: &str, old: &OldSite) -> Result<bool, Failure> {
+    Ok(waits_for_files(now, host, old)? == Some(Waits::ForTheAnswerAboutTheUploads))
+}
+
+/// Whether visitors of `host` get a copy from a network before on this server.
+#[must_use]
+pub fn is_former(store: &Store, host: &str) -> bool {
+    Served::look(store).is_ok_and(|served| matches!(served.copy(host), Ok(Some(Copy::Before(_)))))
+}
+
+/// Why this server has no site `host` for an order: a copy from before is no site of the network of now, and takes no order that opens or changes something.
+#[must_use]
+pub fn no_site(store: &Store, host: &str) -> Failure {
+    Failure::new(exit::REFUSED, "no-site", if is_former(store, host) {
+        format!("{host} is shown here by the copy from the network before, which can only be paused, closed or taken away. Publish the site in this network first (azproxy deploy FOLDER --site {host}), or take the copy away: azproxy site remove {host} --from-before")
+    } else {
+        format!("this server has no site {host}: publish it first (azproxy deploy FOLDER --site {host})")
+    })
+}
+
 /// How a copy of before runs its app.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -470,10 +495,14 @@ impl OldSite {
     ///
     /// An IO failure (74) for a folder that cannot be read: nobody may take that for a site without them.
     pub fn has_something_to_take_over(&self) -> Result<bool, Failure> {
-        // A cache, which a preview begins without, is nothing to take over.
+        Ok(self.keeps_files() || !secrets::made(&self.site.proxy(), &self.host)?.is_empty())
+    }
+
+    /// Whether its app keeps files that visitors made. A cache, which a preview begins without, is none.
+    #[must_use]
+    pub fn keeps_files(&self) -> bool {
         let is_kept = |mount: &Mount| matches!(&mount.source, MountSource::Persist { version_scope: false, preview, .. } if *preview != PreviewMode::Empty);
-        let keeps_files = self.of_its_app(&|meta| meta.run.as_ref().is_some_and(|run| run.mounts.iter().any(is_kept)));
-        Ok(keeps_files || !secrets::made(&self.site.proxy(), &self.host)?.is_empty())
+        self.of_its_app(&|meta| meta.run.as_ref().is_some_and(|run| run.mounts.iter().any(is_kept)))
     }
 
     /// What `asks` finds in the head of its live version. One that cannot be read may name anything: true.

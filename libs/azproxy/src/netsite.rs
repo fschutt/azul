@@ -554,11 +554,9 @@ pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Op
         let is_about = is_about(store, &text)?;
         if !there || !is_about {
             // It is followed: a site of that name that the owner puts here later stays, and a copy from the network before does not come back with it.
-            if is_about {
-                crate::store::served::end_before(store, host)?;
-            }
+            let gone = if is_about { control::remove_from_before(store, Some(host), now)? } else { Vec::new() };
             followed(store, host)?;
-            return Ok(None);
+            return Ok((!gone.is_empty()).then(|| format!("{}: the owner took the site away from the network {}", gone.join("; "), text.network)));
         }
         let said = control::remove_site(store, host, now, text.issued)?;
         return Ok(Some(format!("{said}: the owner took it away from the network {}", text.network)));

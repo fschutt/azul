@@ -89,7 +89,7 @@ fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zer
     let proxy = Store::open(&root_of(parsed, "mail")?)?;
     let site = proxy.site(host)?;
     if !site.root().is_dir() {
-        return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));
+        return Err(crate::store::served::no_site(&proxy, host));
     }
     let root = proxy.base_root();
     let note = |name: &str, more: &str| changes::note_or_say(root, env.now, &Change { who: &changes::login(env), what: changes::what::MAIL, site: host, name, more });

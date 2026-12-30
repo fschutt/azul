@@ -42,7 +42,7 @@ fn typed_words(servers: &Servers, home: &Home, words: &[&str]) -> (Typed, Vec<(S
         brought.borrow_mut().push((network.to_string(), server.to_string()));
         Ok(exit::OK)
     };
-    let done = with(servers, &bring, &parsed, &env, &mut out, &mut err);
+    let done = with(servers, &bring, &parsed, &env, &mut |_| true, &mut out, &mut err);
     ((done, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap()), brought.into_inner())
 }
 

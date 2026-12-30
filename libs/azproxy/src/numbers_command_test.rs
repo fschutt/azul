@@ -104,7 +104,7 @@ fn a_network_is_asked_server_by_server_and_the_one_that_is_down_is_named() {
     let (_, answers) = fetch(&ssh, &home, &Servers::Network("main".to_string()), "pages.example.org", 30).unwrap();
     assert_eq!(answers.end().code(), 1);
     let trouble = answers.rows()[1].1.trouble().unwrap();
-    assert!(trouble.contains("is not a site of this server") && !trouble.contains("update"), "{trouble}");
+    assert!(trouble.contains("this server has no site") && !trouble.contains("update"), "{trouble}");
     let none = LocalServer { keys: Scripted::new(1), homes: Vec::new(), scripts: std::sync::Mutex::default() };
     assert_eq!(fetch(&none, &home, &Servers::Network("main".to_string()), "pages.example.org", 30).unwrap_err().exit, 75);
 }

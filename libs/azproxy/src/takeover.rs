@@ -121,4 +121,4 @@ fn step(old: &OldSite, now: &Store, again: Duration, ask: &dyn Fn() -> Result<Br
 
 #[cfg(test)]
 #[path = "takeover_test.rs"]
-mod tests;
+pub(crate) mod tests;

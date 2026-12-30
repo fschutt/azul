@@ -301,6 +301,14 @@ impl SshTransport for Servers {
         if script.contains("LIST_READ=yes") {
             return output(0, &format!("{}\nLIST_READ=yes\n", server.lists()), "");
         }
+        if script.contains("AZ-JSON=") {
+            let said = crate::sitelist::list_root(&server.store, 1_800_000_000, None).unwrap().to_json();
+            return output(0, &format!("AZ-RC=0\nAZ-JSON={said}\nAZ-ERR=\n"), "");
+        }
+        if script.contains("echo 'LOOKED=yes'") {
+            let kept = crate::takeaway::look(&server.store, None, None).unwrap().to_json();
+            return output(0, &format!("HAS=unit\nDATA=yes\nKEEP={kept}\nLOOKED=yes\n"), "");
+        }
         assert!(script.contains("sites-unread"), "a list is asked for or given, a key is made, or the sites are looked at: {script}");
         let sites: String = server.store.site_names().iter().map(|site| format!("SITE={site}\n")).collect();
         output(0, &format!("ARCH=x86_64\n{sites}"), "")

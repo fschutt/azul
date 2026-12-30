@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The site runs with uploads and a key that azproxy made, and the server goes to network B, where the owner publishes it again.
-fn moved() -> (Bed, Store) {
+pub(crate) fn moved() -> (Bed, Store) {
     let bed = bed();
     bed.publishes_app(7, UPLOADS);
     let before = bed.now();

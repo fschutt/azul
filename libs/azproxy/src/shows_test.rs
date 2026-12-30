@@ -26,7 +26,7 @@ fn live(version: u64) -> Gives {
 }
 
 fn server(name: &str, sites: Result<Vec<SiteInfo>, String>) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: String::new(), sites, memory: None, peers: None, disk: None }
+    ProxySites { proxy: name.to_string(), address: String::new(), sites, memory: None, peers: None, disk: None, before: Ok(Vec::new()) }
 }
 
 /// The rows after a command that all of `servers` took, when a look finds what `found` gives for the number of the look.

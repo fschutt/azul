@@ -14,7 +14,7 @@ fn words(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()
 }
 
-fn env(dir: &TempDir) -> Env {
+pub(super) fn env(dir: &TempDir) -> Env {
     Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: crate::shows::Patience { soon: std::time::Duration::from_millis(40), ready: std::time::Duration::from_millis(400), pause: std::time::Duration::from_millis(5) }, cloudflare_api: None, colour: false }
 }
 
@@ -2608,7 +2608,7 @@ fn a_site_that_was_taken_from_the_network_is_not_brought_to_a_new_server() {
     let home = Home::new(dir.path().join("home"));
     let shown = |host: &str| SiteInfo::from_json(&serde_json::json!({"host": host, "mode": "auto", "live": {"version": 1, "root": "00"}, "staged": [], "previews": {"count": 0, "open": 0, "last_end": 0}, "bytes": 0, "changed": 0})).unwrap();
     let hosts = ["both.test", "gone.test", "here.test", "never.test", "torn.test"];
-    let server = |name: &str, sites: Vec<SiteInfo>| ProxySites { proxy: name.to_string(), address: String::new(), sites: Ok(sites), memory: None, peers: None, disk: None };
+    let server = |name: &str, sites: Vec<SiteInfo>| ProxySites { proxy: name.to_string(), address: String::new(), sites: Ok(sites), memory: None, peers: None, disk: None, before: Ok(Vec::new()) };
     for network in ["main", "other"] {
         home.save_network(&azlin_sdt::network::Network { name: network.to_string(), epoch: 1, members: vec!["fra1".to_string()] }).unwrap();
     }

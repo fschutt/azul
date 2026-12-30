@@ -135,7 +135,7 @@ fn here(parsed: &Parsed, env: &Env, word: &str, host: Option<&str>, out: &mut dy
     let server = Store::open(&root_of(parsed, "http2")?)?;
     let site = host.map(|host| server.site(host)).transpose()?;
     if let Some(host) = host.filter(|_| site.as_ref().is_some_and(|site| !site.root().is_dir())) {
-        return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));
+        return Err(crate::store::served::no_site(&server, host));
     }
     let folder = site.as_ref().map_or_else(|| server.base_root(), Store::root);
     let path = file(folder);
@@ -146,7 +146,7 @@ fn here(parsed: &Parsed, env: &Env, word: &str, host: Option<&str>, out: &mut dy
         _ => {}
     }
     if word != "status" && was != (word == "off") {
-        changes::note_or_say(server.root(), env.now, &Change { who: &changes::login(env), what: changes::what::SETTINGS, site: host.unwrap_or_default(), name: "http2", more: word });
+        changes::note_or_say(server.base_root(), env.now, &Change { who: &changes::login(env), what: changes::what::SETTINGS, site: host.unwrap_or_default(), name: "http2", more: word });
     }
     let (on, text) = match (host, site) {
         (Some(host), Some(site)) => match said(&site) {
@@ -154,7 +154,7 @@ fn here(parsed: &Parsed, env: &Env, word: &str, host: Option<&str>, out: &mut dy
             Said::Off => (false, format!("HTTP/2 is off for {host}")),
             Said::OffForServer => (false, format!("HTTP/2 is off for {host}, as for every site of the server")),
         },
-        _ if is_off(server.root()) == Some(true) => (false, "HTTP/2 is off for every site of the server".to_string()),
+        _ if is_off(server.base_root()) == Some(true) => (false, "HTTP/2 is off for every site of the server".to_string()),
         _ => {
             let off: Vec<String> = server.site_names().into_iter().filter(|host| server.site(host).is_ok_and(|site| said(&site) == Said::Off)).collect();
             (true, if off.is_empty() { "HTTP/2 is on".to_string() } else { format!("HTTP/2 is on, and off for {}", off.join(", ")) })

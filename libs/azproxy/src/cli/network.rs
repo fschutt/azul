@@ -18,18 +18,19 @@ use crate::{
     home::{proxy_failure, Home},
     networks,
     serverlist::{self, About, Hears, Leavers, Saved, ServerList},
+    sitelist,
 };
 
-pub(super) fn command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+pub(super) fn command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let ssh = CliSsh::of(env);
-    with(&ssh, &|home, network, server, out, err| bring_sites(home, &ssh, env, network, server, out, err), parsed, env, out, err)
+    with(&ssh, &|home, network, server, out, err| bring_sites(home, &ssh, env, network, server, out, err), parsed, env, ask, out, err)
 }
 
 /// Brings the sites of a network (the second word) to its new server (the third), as [`bring_sites`].
 pub(super) type Bring<'a> = dyn Fn(&Home, &str, &str, &mut dyn Write, &mut dyn Write) -> Result<i32, Failure> + 'a;
 
 /// [`command`] over any way to the servers.
-pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     if parsed.has("json") {
         return Err(Failure::usage("network: --json goes with azproxy network alone, which shows every network with its servers"));
@@ -37,10 +38,14 @@ pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, e
     if parsed.has("forget") && parsed.positionals.first().is_none_or(|word| word != "delete") {
         return Err(Failure::usage("network: --forget goes with delete alone: azproxy network delete NAME --forget"));
     }
+    if parsed.has("yes") && parsed.positionals.first().is_none_or(|word| word != "move") {
+        return Err(Failure::usage("network: --yes goes with move alone: azproxy network move SERVER NAME --yes"));
+    }
+    let mut ask = |question: &str| parsed.has("yes") || ask(question);
     let to = Servers { ssh, bring, home: &home, env };
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["move", server, network] => to.move_to(server, network, out, err),
+        ["move", server, network] => to.move_to(server, network, &mut ask, out, err),
         ["move", ..] => Err(Failure::usage("network move: say which server and which network: azproxy network move SERVER NAME")),
         ["remove", server] => to.remove(server, out, err),
         ["remove", ..] => Err(Failure::usage("network remove: say which server: azproxy network remove SERVER")),
@@ -259,7 +264,7 @@ impl Servers<'_> {
         Ok(Moved::Yes(Failure::new(exit::REFUSED, "other-network", format!("{server} is in the network {now} now: another computer put it there. It stays there, and this computer has read the lists again. To take it out of {now}: azproxy network remove {server}"))))
     }
 
-    fn move_to(&self, server: &str, network: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    fn move_to(&self, server: &str, network: &str, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
         self.home.record(server)?;
         if network != networks::DEFAULT || self.home.network_names().iter().any(|name| name == network) {
             // Before anything is changed: a server that left its network has to find a place in the other one.
@@ -286,6 +291,11 @@ impl Servers<'_> {
         olds.sort();
         olds.dedup();
         olds.retain(|old| old != network);
+        // One that is in the network already is told again, and keeps the folder that it works in.
+        let stays = matches!(&place.says, Says::In(now) if now == network);
+        if !stays {
+            self.agree(server, network, ask, out)?;
+        }
         let left = self.leave(server, &olds, &place.says, &again, out, err)?;
         let joined = self.change(&Step { network, server, way: Way::In, again: &again, says: &place.says }, out, err)?;
         // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
@@ -295,8 +305,46 @@ impl Servers<'_> {
         } else {
             (self.bring)(self.home, network, server, out, err)?
         };
-        self.say_what_stays(server, Some(network), out)?;
+        self.say_what_stays(server, Some(network), out, err)?;
         Ok([joined, brought, left].into_iter().find(|status| *status != exit::OK).unwrap_or(exit::OK))
+    }
+
+    /// Names the sites that the server shows, because none of them gets anything new in the other network before it is published there, and asks. A server without a
+    /// site is not asked about.
+    fn agree(&self, server: &str, network: &str, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write) -> Result<(), Failure> {
+        let unchanged = |failure: Failure| Failure { message: format!("{}. Nothing was changed", failure.message), ..failure };
+        let listing = sitelist::listing_of(self.ssh, self.home, &[server.to_string()], None);
+        if let Some((_, why)) = listing.formers_unknown().first() {
+            return Err(Failure::new(exit::TRY_LATER, "sites-unread", format!("{server} did not say which sites it shows: {why}. Nothing was changed")));
+        }
+        let rows: Vec<&sitelist::SiteInfo> = listing.proxies.iter().flat_map(|proxy| proxy.sites.iter().flatten()).collect();
+        let mut hosts: Vec<&str> = rows.iter().map(|row| row.host.as_str()).chain(listing.formers().iter().map(|(_, former)| former.host.as_str())).collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        if hosts.is_empty() {
+            return Ok(());
+        }
+        let mut text = format!("{server} shows these sites: {}\nIn {network} each of them goes on with the version that it has, and gets nothing new until it is published there: azproxy deploy FOLDER --site HOST --network {network}\n", hosts.join(", "));
+        for site in crate::farewell::look(self.ssh, self.home, server).map_err(unchanged)?.kept_sites().iter().filter(|site| hosts.contains(&site.host.as_str())) {
+            let mut parts = Vec::new();
+            if !site.data.is_empty() {
+                parts.push("files that its app wrote".to_string());
+            }
+            if !site.keys.is_empty() {
+                parts.push(format!("the secrets {} of its app", site.keys.join(", ")));
+            }
+            if !parts.is_empty() {
+                text.push_str(&format!("  {} has {}: the deploy asks whether it takes them over\n", site.label(), parts.join(" and ")));
+            }
+        }
+        for row in rows.iter().filter(|row| row.paused.is_some()) {
+            text.push_str(&format!("  {} is paused, and stays so until it is published in {network}. To let it go on: azproxy site go-on {} before the move\n", row.host, row.host));
+        }
+        say(out, &text)?;
+        if ask(&format!("Move {server} to {network}?")) {
+            return Ok(());
+        }
+        Err(Failure::new(exit::REFUSED, "not-agreed", format!("network move: nothing was changed. Without a terminal to ask on: azproxy network move {server} {network} --yes")))
     }
 
     fn remove(&self, server: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -317,7 +365,7 @@ impl Servers<'_> {
             return Err(place.silent.unwrap_or_else(|| Failure::new(exit::REFUSED, "not-a-member", format!("{server} is in no network"))));
         };
         let status = self.leave(server, &networks, &place.says, &format!("azproxy network remove {server}"), out, err)?;
-        self.say_what_stays(server, None, out)?;
+        self.say_what_stays(server, None, out, err)?;
         if crate::acme::acme_dir(self.home).is_dir() {
             say(out, &super::acme_key_left(server, &format!("azproxy cert HOST --acme --network {first} --new-account")))?;
         }
@@ -339,7 +387,7 @@ impl Servers<'_> {
     }
 
     /// Which sites `server` keeps that no deploy reaches any more. `network`: the one that it is in now, whose sites come to it.
-    fn say_what_stays(&self, server: &str, network: Option<&str>, out: &mut dyn Write) -> Result<(), Failure> {
+    fn say_what_stays(&self, server: &str, network: Option<&str>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
         let of_network: Vec<String> = match network {
             Some(network) => folders::of_network(self.home, network)?.into_iter().map(|binding| binding.host).collect(),
             None => Vec::new(),
@@ -358,7 +406,21 @@ impl Servers<'_> {
                     say(out, &format!("{server} still answers for these sites, and they get no new version there any more: {}. To take one away:\n{commands}", stay.join(", ")))?;
                 }
             }
-            Err(failure) => say(out, &format!("{server} did not say which sites it keeps ({}). It still answers with the ones that it has. To take one away: azproxy site remove HOST --proxy {server}\n", failure.message))?,
+            Err(failure) => return say(out, &format!("{server} did not say which sites it keeps ({}). It still answers with the ones that it has. To take one away: azproxy site remove HOST --proxy {server}\n", failure.message)),
+        }
+        // What it shows from the network before. A deploy goes by the note when the server does not answer.
+        let listing = sitelist::listing_of(self.ssh, self.home, &[server.to_string()], None);
+        let formers = listing.formers();
+        if let (Some(network), true) = (network, listing.formers_unknown().is_empty()) {
+            let hosts: Vec<String> = formers.iter().filter(|(_, former)| former.asks).map(|(_, former)| former.host.clone()).collect();
+            serverlist::note_came(self.home, network, server, &hosts)?;
+        }
+        for (_, why) in listing.formers_unknown() {
+            // drop: a reader that went away ends no command that is under way
+            let _ = writeln!(err, "azproxy: {server} did not say what it shows from the network before: {why}");
+        }
+        if !formers.is_empty() {
+            say(out, &format!("{}To take one away: azproxy site remove HOST --from-before --proxy {server}\n", listing.formers_text(None)))?;
         }
         Ok(())
     }
