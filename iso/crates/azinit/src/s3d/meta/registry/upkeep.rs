@@ -4,6 +4,8 @@
 //! - **The keys of the group.** The key that signs the credentials lives for thirty days. Seven days before its end the leader makes the
 //!   next one, tries it, and lets it take over on the day. A server that has a vote since a minute ago gets its sealed copies.
 //! - **What is due.** The rows of a device that nobody let in end after a week, and a step that waited for its day counts.
+//! - **What the operator says.** His orders about accounts, and the keys that he has ended, come from the control
+//!   database ([`Operator`]).
 //! - **The accounts that go.** What their owners have deleted fourteen days ago goes, some hundred rows with each entry ([`deletions`]).
 //!
 //! Every look begins with the rows, so there is no place where the work could be stopped half way: a leader that dies between two steps
@@ -23,7 +25,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_regbase::{LogIndex, MetaGroupId};
+use azlin_regbase::{LeaderTime, LogIndex, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::dispatch::tick::{tick, TickCmd, Ticked};
 use azlin_registry::dispatch::{Answer, Broken, Command, Entry, Stopped};
@@ -39,6 +41,7 @@ use super::deletions;
 use super::issue::Leads;
 use super::look::follows;
 use super::map::Bringer;
+use super::operator::Operator;
 use crate::s3d::keyholder::ask::{the_others, Voters};
 use crate::s3d::keyholder::{Keys, NoStep, Step};
 use crate::s3d::meta::StateMachine;
@@ -130,6 +133,7 @@ pub async fn run(node: Arc<Node>) {
     let mut keys = Report::default();
     let mut due: Vec<String> = Vec::new();
     let mut bringer = Bringer::default();
+    let mut operator = Operator::default();
     let mut stranger = None;
     let mut number: u32 = 0;
     loop {
@@ -157,11 +161,15 @@ pub async fn run(node: Arc<Node>) {
                 hand_over_identity(&node).await;
                 due.clear();
                 bringer = Bringer::default();
+                operator = Operator::default();
                 number = 0;
                 continue;
             }
         }
         if number % LOOKS_TO_WHAT_IS_DUE == 0 {
+            for notice in operator.look(&*node, &*node).await {
+                notice.write();
+            }
             let mut faults = do_what_is_due(&*node).await;
             faults.extend(deletions::go_on(&*node, &*node).await);
             for fault in faults.iter().filter(|fault| !due.contains(fault)) {
@@ -273,10 +281,20 @@ fn steps(plan: &RotationPlan) -> Vec<Do> {
 
 /// Does everything that is to do for the keys of the group now. After each step it asks for a new plan, because the step has changed the
 /// rows.
+///
+/// A server that does not know what time it is makes no key and certifies none. It has nothing to report then: that its clock is wrong is told
+/// by whoever looks after the clock, and another server leads soon.
 pub async fn look_after_keys(leader: &impl Leads, keys: &Keys) -> Report {
     let mut faults = Vec::new();
     for _ in 0..STEPS_MOST {
-        let plan = match keys.plan(leader.now()).await {
+        let now = match leader.now() {
+            Ok(now) => now,
+            Err(why) => {
+                log::warn!(target: "azlin::group_keys", "the work for the keys of the metadata group waits: {why}");
+                return Report::default();
+            }
+        };
+        let plan = match keys.plan(now).await {
             Ok(plan) => plan,
             Err(why) => {
                 faults.push(format!(
@@ -292,7 +310,7 @@ pub async fn look_after_keys(leader: &impl Leads, keys: &Keys) -> Report {
         faults.clear();
         let mut went_on = false;
         for step in steps(&plan) {
-            match carry_out(leader, keys, step).await {
+            match carry_out(leader, keys, step, now).await {
                 Ok(Went::On) => {
                     went_on = true;
                     break;
@@ -302,7 +320,7 @@ pub async fn look_after_keys(leader: &impl Leads, keys: &Keys) -> Report {
             }
         }
         if !went_on {
-            match keys.status(leader.now()).await {
+            match keys.status(now).await {
                 Ok(status) => faults.extend(troubles(&status)),
                 Err(why) => faults.push(format!(
                     "the state of the keys of the metadata group is not known: {why}"
@@ -392,10 +410,15 @@ enum Went {
 }
 
 /// Does one step. An error is one line for the operator.
-async fn carry_out(leader: &impl Leads, keys: &Keys, step: Do) -> Result<Went, String> {
+async fn carry_out(
+    leader: &impl Leads,
+    keys: &Keys,
+    step: Do,
+    now: LeaderTime,
+) -> Result<Went, String> {
     let cmd = match step {
         Do::Log(cmd) => cmd,
-        Do::Make(step) => match keys.step(step, leader.now()).await {
+        Do::Make(step) => match keys.step(step, now).await {
             Ok(cmd) => cmd,
             // it waits for the operator, or for the server that has made the key
             Err(NoStep::NotNamed) => return Ok(Went::Nowhere),
@@ -425,7 +448,14 @@ async fn log_key(leader: &impl Leads, cmd: KeyCmd) -> Result<Went, String> {
 
 /// Gives the leader the identity key that this server has made, when the newest map names it.
 async fn hand_over_identity(node: &Node) {
-    let plan = match node.keys.plan(node.now()).await {
+    let now = match node.now() {
+        Ok(now) => now,
+        Err(why) => {
+            log::debug!(target: "azlin::group_keys", "the identity key of this server is not handed over now: {why}");
+            return;
+        }
+    };
+    let plan = match node.keys.plan(now).await {
         Ok(plan) => plan,
         // the leader says it if it is so there too
         Err(why) => {
@@ -436,7 +466,7 @@ async fn hand_over_identity(node: &Node) {
     if !plan.needs.iter().any(|need| wants_an_identity(*need)) {
         return;
     }
-    let cmd = match node.keys.step(Step::Identity, node.now()).await {
+    let cmd = match node.keys.step(Step::Identity, now).await {
         Ok(cmd) => cmd,
         Err(NoStep::NotNamed) => return,
         Err(why) => {
@@ -490,13 +520,16 @@ pub async fn do_what_is_due(leader: &impl Leads) -> Vec<String> {
     };
     let mut faults = Vec::new();
     for _ in 0..PAGES_MOST {
+        let now = match leader.now() {
+            Ok(now) => now,
+            // The next look tries again, and by then another server may lead.
+            Err(why) => {
+                log::warn!(target: "azlin::registry", "what is due in the registry waits: {why}");
+                break;
+            }
+        };
         // What would be due if the servers agree on the time. Without that the entry is not logged (`raft::clock::gate`).
-        let ctx = ApplyCtx::new(
-            MetaGroupId::FIRST,
-            LogIndex::new(0),
-            leader.now(),
-            Sure::Agreed,
-        );
+        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), now, Sure::Agreed);
         let due = leader
             .look_with(move |view, checks| would_do(view, &Entry { ctx, checks }, &order))
             .await;

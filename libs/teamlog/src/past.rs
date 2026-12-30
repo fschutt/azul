@@ -39,10 +39,10 @@ use crate::groups::{GroupFacts, Groups, MemberFacts, Until};
 use crate::member_keys::MemberKeys;
 use crate::members::MemberState;
 use crate::ops::{GroupKind, Op};
-use crate::roles::{is_admin_class, Role};
-use crate::settle::settled_to;
+use crate::roles::{is_admin_class, outranks, Role};
+use crate::settle::{held, settled_to};
 use crate::state::TeamState;
-use crate::waiting::Waiting;
+use crate::waiting::{WaitEnd, Waiting};
 
 /// One thing in the log: each place where it changed, and what held from there on until the next one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,6 +209,17 @@ pub enum LostBy {
 enum Will {
     Be(MemberState),
     Have(Role),
+}
+
+impl Will {
+    /// Whether it takes something from somebody who stood so when it was asked for.
+    fn takes_from(self, had: &MemberThen) -> bool {
+        match self {
+            Will::Be(MemberState::Suspended | MemberState::Removed) => true,
+            Will::Be(MemberState::Active | MemberState::Invited | MemberState::Pending) => false,
+            Will::Have(role) => outranks(had.role, role),
+        }
+    }
 }
 
 /// An order about a member that did not count at once.
@@ -430,6 +441,7 @@ impl Past {
         let (member, will) = match &waiting.order {
             Op::MemberRemove { member } => (*member, Will::Be(MemberState::Removed)),
             Op::MemberSuspend { member } => (*member, Will::Be(MemberState::Suspended)),
+            Op::MemberResume { member } => (*member, Will::Be(MemberState::Active)),
             Op::MemberRole { member, role, .. } => (*member, Will::Have(*role)),
             _ => return,
         };
@@ -443,10 +455,43 @@ impl Past {
 
     /// The order of the entry `asked` is over from `place` on: it was stopped, or it counts and the row of
     /// the member says it.
-    pub(crate) fn note_waiting_over(&mut self, asked: ChainSeq, place: ChainSeq) {
+    ///
+    /// Somebody who names a place before the stop is judged by the order, as far as it takes something away. An order
+    /// that would have given something never counted for anybody. Example: entry 41 would bring Bob back on Friday, and
+    /// entry 42 stops it. On Saturday his laptop signs something and says that it has read up to 41. It does not count.
+    pub(crate) fn note_waiting_over(&mut self, asked: ChainSeq, how: WaitEnd, place: ChainSeq) {
+        let counted = match how {
+            WaitEnd::Counts => true,
+            WaitEnd::Stopped
+            | WaitEnd::DeviceOut
+            | WaitEnd::NotAllowedAnyMore
+            | WaitEnd::Replaced => false,
+        };
+        for (member, line) in &mut self.coming {
+            let had = self.members.get(member).and_then(|line| line.at(asked));
+            line.retain(|coming| {
+                coming.asked != asked
+                    || counted
+                    || had.is_some_and(|had| coming.will.takes_from(had))
+            });
+            for coming in line {
+                if coming.asked == asked {
+                    coming.over = Some(place);
+                }
+            }
+        }
+    }
+
+    /// See [`crate::settle_and_hold`]: a wait that is open at `until` has no end in this copy.
+    pub(crate) fn hold_the_waits(&mut self, until: Stamp) {
         for coming in self.coming.values_mut().flatten() {
-            if coming.asked == asked {
-                coming.over = Some(place);
+            coming.from = held(coming.from, until);
+        }
+        for line in self.devices.values_mut() {
+            for (_, state) in &mut line.0 {
+                if let DeviceState::Pending { hold_until } = state {
+                    *hold_until = held(*hold_until, until);
+                }
             }
         }
     }
@@ -490,6 +535,7 @@ impl TeamState {
             | Op::DeviceAdd { .. }
             | Op::MemberInvite { .. }
             | Op::MemberJoin { .. }
+            | Op::MemberResume { .. }
             | Op::MemberManaged { .. }
             | Op::GroupCreate { .. }
             | Op::PolicySet { .. }

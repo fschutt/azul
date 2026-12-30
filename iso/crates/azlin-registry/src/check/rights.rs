@@ -53,12 +53,14 @@ use azlin_teamlog::{DeviceState as TeamDevice, MemberState as TeamMember, TeamSt
 use azlin_wire::refuse::WhatRevoked;
 
 use super::asked::{About, Asker, Known, May, Places, Reach, Whether, Yes};
+use super::key::SignedWith;
 use super::{account, rows, NoRow};
 use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
 use crate::entries::{EntryKey, LogOf};
 use crate::erase_rows::{kept, open_to, OpenTo, Owner};
 use crate::error::StoreError;
-use crate::rows::{DeviceState, MemberState};
+use crate::rows::{DeviceState, MemberState, RevocationSubject};
+use crate::session::rules::{Given, GoesOn, Rules};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::RegistryRead;
 
@@ -395,10 +397,24 @@ impl Look<'_> {
         if self.now >= known.until {
             return Err(No::Is(May::Expired));
         }
+        // Whoever has stolen the key of the group makes credentials in the name of anybody. When the
+        // operator takes that key back, all of them end, also on a connection that is open. The devices
+        // get their next credential from the new key.
+        let SignedWith { group, epoch } = known.signed_with;
+        let key = RevocationSubject::KeyEpoch(group, epoch);
+        if self.view.revocation(&key)?.is_some() {
+            return Err(No::Is(May::Expired));
+        }
         let with = with(known)?;
         match self.open_to(who.account)? {
             // Whose account has spaces that stay, still reads them.
             OpenTo::All | OpenTo::KeptSpaces => {}
+            // The operator has closed it. Whoever comes back with his paper goes on, and the device of the thief does not.
+            OpenTo::WaysBack => {
+                if !matches!(with, With::ComingBack) {
+                    return Err(No::Is(May::Expired));
+                }
+            }
             // The answer to `session_refresh` says that the account is gone.
             OpenTo::Nobody => return Err(No::Is(May::Expired)),
         }
@@ -419,6 +435,7 @@ impl Look<'_> {
         if row.policy_epoch != known.rules || shut {
             return Err(No::Is(May::Expired));
         }
+        let of_account = Rules::from(&row);
 
         let revoked = |what| Err(No::Is(May::Revoked(what)));
         if let With::Link(_) = with {
@@ -463,6 +480,20 @@ impl Look<'_> {
             // whoever has it took it from somewhere else.
             if row.is_lost(&known.nonce) {
                 return Err(No::Is(May::Expired));
+            }
+        }
+        if let With::Device = with {
+            // The rules are the same, and others hold for him: he was put into a group since, or is no
+            // owner any more. Asked with the role in his row, as the refresh does it. So a credential
+            // that he gets now is not refused at once.
+            let rules = of_account.with_team(&team, &who.member, self.now);
+            let given = Given {
+                since: known.since,
+                signed_in: known.signed_in,
+            };
+            match rules.go_on(row.role, given, self.now) {
+                GoesOn::Yes => {}
+                GoesOn::No => return Err(No::Is(May::Expired)),
             }
         }
         match (row.kind, &with, &row.app) {
@@ -578,7 +609,7 @@ impl Look<'_> {
         Ok(match self.open_to(account)? {
             OpenTo::All => true,
             OpenTo::KeptSpaces => kept(&self.view, account, space)?.is_some(),
-            OpenTo::Nobody => false,
+            OpenTo::WaysBack | OpenTo::Nobody => false,
         })
     }
 
@@ -795,7 +826,7 @@ impl Look<'_> {
     fn takes_somebody_in(&self, account: &AccountId) -> Result<(), No> {
         match self.open_to(*account)? {
             OpenTo::All => Ok(()),
-            OpenTo::KeptSpaces | OpenTo::Nobody => Err(No::Is(May::Never)),
+            OpenTo::KeptSpaces | OpenTo::WaysBack | OpenTo::Nobody => Err(No::Is(May::Never)),
         }
     }
 

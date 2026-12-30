@@ -33,7 +33,9 @@ impl<'a> JustRead<'a> {
     ///
     /// # Errors
     ///
-    /// [`NoNewKey::ListsOld`], [`NoNewKey::ListsShort`], [`NoNewKey::NotIn`].
+    /// [`NoNewKey::ListsOld`], [`NoNewKey::ListsShort`], [`NoNewKey::NotIn`]. The last one is also the answer for a guest: the
+    /// space belongs to another account, so `team` says who is in the team of the guest and not who gets a key here. The
+    /// devices of the account of the space make the keys and seal them, also for the guests.
     pub fn of(
         team: &'a TeamLog,
         list: &MemberList,
@@ -41,6 +43,9 @@ impl<'a> JustRead<'a> {
         me: &'a OwnDevice,
         now: Stamp,
     ) -> Result<JustRead<'a>, NoNewKey> {
+        if list.account() != team.account() {
+            return Err(NoNewKey::NotIn);
+        }
         signed_just_now(team.signed(), now)?;
         signed_just_now(list.signed(), now)?;
         // What waited until this morning counts in it.
@@ -101,6 +106,16 @@ impl<'a> TeamJustRead<'a> {
             known,
             now,
         })
+    }
+
+    /// The team, with everything in it that counts by now.
+    pub(crate) const fn team(&self) -> &TeamState {
+        &self.team
+    }
+
+    /// The time up to which the log is known. By it somebody's time in a group is over or not.
+    pub(crate) const fn known(&self) -> Stamp {
+        self.known
     }
 
     pub(super) fn keys(&self) -> Result<KeysNow<'_>, NoNewKey> {

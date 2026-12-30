@@ -42,6 +42,8 @@ pub enum TargetKind {
     Bucket,
     /// A drive of the file service.
     Drive,
+    /// An account of the storage.
+    Account,
     /// A database: the control database, a restore into it.
     Database,
     /// A folder on this computer.

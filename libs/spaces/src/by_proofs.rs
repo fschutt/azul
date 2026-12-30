@@ -23,10 +23,11 @@
 //! - The rules of the company: whether it lets guests in, how many administrators an order needs and how many there are,
 //!   which kind of space somebody makes.
 //! - A passkey that lies beside an order is one of the person's list. So an order counts at once when there is one, and
-//!   after its wait when there is none. A server cannot make an order of a stranger out of that: it still needs the
-//!   signature of a manager's device.
-//! - Since when somebody is in a group, that a group exists, and that nobody left it while an order waited that gives
-//!   the group a right. Rows have no time for it.
+//!   after its wait when there is none.
+//! - Since when somebody is in a group, and that nobody left it while an order waited that gives the group a right.
+//!   Rows have no time for it.
+//! - That a group exists that gets a right. When an order of an administrator would not count only because a group
+//!   manages the space already, that is "not known" and no alarm, for the group can be gone.
 //! - What the grant of another guest says about that guest's own account.
 //!
 //! ## What nobody has shown
@@ -59,9 +60,9 @@ use crate::guests::{Belongs, InGroup, Moment, OtherTeam, Stood, ToAsk, Whose};
 use crate::keep::HistoryDays;
 use crate::kind::SpaceKind;
 use crate::ops::{GrantTo, SpaceOp};
-use crate::proposal::{verify_entry, SpaceEntry};
+use crate::proposal::{verify_entry, SpaceEntry, SpaceProposal};
 use crate::state::{Actor, SpaceState};
-use crate::waits::settle;
+use crate::waits::{came_before, settle};
 use crate::writers::Writers;
 
 /// What a guest has to check a member list with.
@@ -101,6 +102,74 @@ pub enum NotTaken {
 
 fn ask(question: ToAsk) -> NotTaken {
     NotTaken::Ask(BTreeSet::from([question]))
+}
+
+/// Somebody of another account, as the order names him that lets him into a space.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: `guest_let_in`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LetIn {
+    /// His account, and he in it.
+    pub who: Actor,
+    /// The hash of the first entry of the team log of his account. A manager has signed it, so what a server shows of that
+    /// account has to lead back to it.
+    pub first_entry: Hash48,
+    /// How far the manager had read that log.
+    pub log: Place,
+}
+
+/// The guest whom this order lets in, or whose right it changes. `None`: it is about nobody of another account, or it takes
+/// a right away.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: a device that reads a member list, so that it knows with which entry the log of his account begins.
+#[must_use]
+pub fn guest_let_in(op: &SpaceOp) -> Option<LetIn> {
+    match op {
+        SpaceOp::Grant {
+            to:
+                GrantTo::Guest {
+                    account,
+                    member,
+                    first_entry,
+                    log,
+                },
+            ..
+        } => Some(LetIn {
+            who: Actor {
+                account: *account,
+                member: *member,
+            },
+            first_entry: *first_entry,
+            log: *log,
+        }),
+        SpaceOp::Grant { .. }
+        | SpaceOp::Create { .. }
+        | SpaceOp::Revoke { .. }
+        | SpaceOp::Rekey { .. }
+        | SpaceOp::History { .. }
+        | SpaceOp::Keep(_)
+        | SpaceOp::RequestSet(_)
+        | SpaceOp::RequestEnd { .. }
+        | SpaceOp::LogEndAdd { .. }
+        | SpaceOp::Stop { .. } => None,
+    }
+}
+
+/// The times of the two signed heads that a guest goes by.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: `settle_by_proofs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadsOf {
+    /// When the head of the member list was signed.
+    pub list: Stamp,
+    /// When the newest head of the team log was signed that came with a proof about the account of the space.
+    pub team: Stamp,
 }
 
 /// Whoever signed an entry.
@@ -148,59 +217,131 @@ impl<'a> ByProofs<'a> {
         others.find(|other| other.account() == account)
     }
 
-    /// Whose device it is, for an entry of this list from the time `at`.
-    fn signer(&self, device: &DeviceId, list: &SpaceState, at: Stamp) -> Result<Signer, NotTaken> {
-        for team in self.logs {
+    /// Whose device it is in this account, for something that it signed at `at`. [`Read::NotThere`]: the account has no
+    /// such device.
+    fn in_account(&self, account: AccountId, device: &DeviceId, at: Stamp) -> Read<Signer> {
+        let signer = |member, kind, key| Signer {
+            actor: Actor { account, member },
+            kind,
+            key,
+        };
+        if let Some(team) = self.log(account) {
             let row = team.device(device);
-            let Some((row, member)) = row.and_then(|row| Some((row, team.member(&row.member)?)))
-            else {
-                continue;
-            };
-            return Ok(Signer {
-                actor: Actor {
-                    account: team.account(),
-                    member: row.member,
-                },
-                kind: member.kind,
-                key: row.keys.signer().clone(),
-            });
-        }
-        let mut open = Vec::new();
-        for other in self.others {
-            match other.whose(device, at) {
-                Read::Known(Whose { member, kind, key }) => {
-                    return Ok(Signer {
-                        actor: Actor {
-                            account: other.account(),
-                            member,
-                        },
-                        kind,
-                        key,
-                    });
+            let found = row.and_then(|row| Some((row, team.member(&row.member)?)));
+            return match found {
+                Some((row, member)) => {
+                    let key = row.keys.signer().clone();
+                    Read::Known(signer(row.member, member.kind, key))
                 }
-                Read::NotThere => {}
-                Read::NotKnown(_) => open.push(other.account()),
-            }
+                None => Read::NotThere,
+            };
         }
-        // Of the company of the space, or of the one of a guest, nobody has asked anything yet. A guest signs when he
-        // leaves.
-        let here = list.account();
+        let Some(other) = self.other(account) else {
+            return Read::NotKnown(Why::NoAnswer);
+        };
+        match other.whose(device, at) {
+            Read::Known(Whose { member, kind, key }) => Read::Known(signer(member, kind, key)),
+            Read::NotThere => Read::NotThere,
+            Read::NotKnown(why) => Read::NotKnown(why),
+        }
+    }
+
+    /// Who signed the next entry of this list, with the entry after the check of the signature.
+    ///
+    /// A device draws its number itself, so two accounts can have the same one. The account of the space comes first, and
+    /// the key decides. Example: Carol's phone has the number of Anna's laptop. When Carol leaves the folder, Anna's key
+    /// does not fit the entry, and Carol's does.
+    fn signer_of(
+        &self,
+        entry: &SpaceEntry,
+        list: &SpaceState,
+        at: Stamp,
+        signatures: &dyn SignatureVerifier,
+    ) -> Result<(Signer, SpaceProposal), NotTaken> {
+        let mut accounts = vec![list.account()];
+        accounts.extend(self.guests_of(list));
+        self.whose_key_fits(&accounts, entry, list.account(), at, signatures)
+    }
+
+    /// The accounts beside the one of the space of which somebody can have signed an entry of the list: a guest signs when
+    /// he leaves, and when he manages the space.
+    fn guests_of(&self, list: &SpaceState) -> BTreeSet<AccountId> {
         let guests = list.grants().filter_map(|grant| match grant.grantee {
             Grantee::External { account, .. } => Some(account),
             Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => None,
         });
-        let is_new =
-            |account: &AccountId| self.log(*account).is_none() && self.other(*account).is_none();
-        open.extend([here].into_iter().chain(guests).filter(is_new));
-        // The company of the space is the likely one.
-        let account = open.iter().find(|account| **account == here);
-        match account.or(open.first()) {
-            Some(account) => Err(ask(ToAsk::Device {
-                account: *account,
-                device: *device,
-            })),
-            None => Err(SpaceRefusal::SignerUnknown.into()),
+        let logs = self.logs.iter().map(|team| team.account());
+        let others = self.others.iter().map(|other| other.account());
+        let all = logs.chain(others).chain(guests);
+        all.filter(|account| *account != list.account()).collect()
+    }
+
+    /// Looks the device up in these accounts, until the key of one fits the entry. `here` is the account of the space.
+    fn whose_key_fits(
+        &self,
+        accounts: &[AccountId],
+        entry: &SpaceEntry,
+        here: AccountId,
+        at: Stamp,
+        signatures: &dyn SignatureVerifier,
+    ) -> Result<(Signer, SpaceProposal), NotTaken> {
+        let device = entry.text.signer;
+        let mut refused = None;
+        let mut open = Vec::new();
+        for account in accounts.iter().copied() {
+            let signer = match self.in_account(account, &device, at) {
+                Read::Known(signer) => signer,
+                Read::NotThere => continue,
+                Read::NotKnown(_) => {
+                    open.push(account);
+                    continue;
+                }
+            };
+            let its_key = OneKey {
+                device,
+                key: &signer.key,
+            };
+            match verify_entry(entry, &its_key, signatures, at) {
+                Ok(proposal) => return Ok((signer, proposal)),
+                Err(why) => {
+                    refused.get_or_insert(why);
+                }
+            }
         }
+        // A key that does not fit in one account says only that the entry is not from there. So the accounts that are not
+        // known yet are asked before the entry is refused: the company of the space first, it is the likely one, and then
+        // all others at once, for one of them may never answer.
+        // Example: Dave is a guest too and gives his phone the number of Anna's laptop on purpose. When he leaves, Carol
+        // asks his company, and reads on.
+        let is_first = open.first() == Some(&here);
+        let questions = open
+            .into_iter()
+            .filter(|account| !is_first || *account == here)
+            .map(|account| ToAsk::Device { account, device })
+            .collect::<BTreeSet<_>>();
+        if !questions.is_empty() {
+            return Err(NotTaken::Ask(questions));
+        }
+        Err(refused.unwrap_or(SpaceRefusal::SignerUnknown).into())
+    }
+
+    /// Whoever signed an entry, as somebody of another account than the space's: what he may do there is said by his grant
+    /// alone, and not by what he is at home.
+    fn facts_of_a_guest(
+        &self,
+        signer: &Signer,
+        device: DeviceId,
+        at: Stamp,
+    ) -> Result<SignerFacts, NotTaken> {
+        Ok(SignerFacts {
+            device,
+            member: signer.actor.member,
+            account: signer.actor.account,
+            member_kind: signer.kind,
+            device_active: self.was_there(&signer.actor, &device, at)?,
+            member_active: true,
+            account_role: AccountRole::Guest,
+        })
     }
 
     /// Whether this device was there at `at`: it had come, and neither it nor its person was out.
@@ -339,34 +480,8 @@ impl<'a> Host<'a> {
 
     /// The guest whom the order lets in, with the hash of the first entry of his account.
     fn guest_of_the_order(&self) -> Option<(Actor, Hash48)> {
-        match self.op? {
-            SpaceOp::Grant {
-                to:
-                    GrantTo::Guest {
-                        account,
-                        member,
-                        first_entry,
-                        log: _,
-                    },
-                ..
-            } => {
-                let guest = Actor {
-                    account: *account,
-                    member: *member,
-                };
-                Some((guest, *first_entry))
-            }
-            SpaceOp::Grant { .. }
-            | SpaceOp::Create { .. }
-            | SpaceOp::Revoke { .. }
-            | SpaceOp::Rekey { .. }
-            | SpaceOp::History { .. }
-            | SpaceOp::Keep(_)
-            | SpaceOp::RequestSet(_)
-            | SpaceOp::RequestEnd { .. }
-            | SpaceOp::LogEndAdd { .. }
-            | SpaceOp::Stop { .. } => None,
-        }
+        let guest = guest_let_in(self.op?)?;
+        Some((guest.who, guest.first_entry))
     }
 
     fn needs<T>(&self, question: ToAsk) -> Read<T> {
@@ -418,17 +533,10 @@ impl<'a> Host<'a> {
     /// Whoever signed the entry, at the place and at the time that count for it.
     fn facts(&self, signer: &Signer, device: DeviceId) -> Result<SignerFacts, NotTaken> {
         let Actor { account, member } = signer.actor;
-        let was_there = self.known.was_there(&signer.actor, &device, self.time)?;
-        let mut facts = SignerFacts {
-            device,
-            member,
-            account,
-            member_kind: signer.kind,
-            device_active: was_there,
-            member_active: true,
-            account_role: AccountRole::Guest,
-        };
-        if account != self.here() {
+        let mut facts = self.known.facts_of_a_guest(signer, device, self.time)?;
+        // Whoever was out at the time of the entry has no right, whatever place he names. So an entry that a suspended
+        // person signed is refused at once, and nobody has to ask first where he was at that place.
+        if account != self.here() || !facts.device_active {
             return Ok(facts);
         }
         let not_known = || ask(ToAsk::Device { account, device });
@@ -461,7 +569,8 @@ impl<'a> Host<'a> {
         match why {
             SpaceRefusal::NotAManager { .. }
             | SpaceRefusal::MayNotStop
-            | SpaceRefusal::LastManager => {
+            | SpaceRefusal::LastManager
+            | SpaceRefusal::ManagesTooShortly => {
                 let behind = self.behind.take();
                 if !behind.is_empty() {
                     return Err(NotTaken::Ask(behind));
@@ -513,6 +622,8 @@ impl AccountView for Host<'_> {
         }
     }
 
+    /// Yes. A group that manages the space can be gone, and then an administrator may do more than he may here. That is no
+    /// false alarm: nobody shows that he is in such a group, so the answer stays "not known" ([`Doubt::InAGroup`]).
     fn has_group(&self, _: GroupId) -> bool {
         true
     }
@@ -596,26 +707,25 @@ impl AccountView for Host<'_> {
 
     fn signer_at(&self, device: DeviceId, time: Stamp) -> Read<SignerThen> {
         let here = self.here();
-        let found = self
-            .known
-            .signer(&device, self.state, time)
-            .and_then(|signer| {
-                let was_there = self.known.was_there(&signer.actor, &device, time)?;
-                Ok((signer, was_there))
-            });
-        let signer = match found {
-            Ok((signer, true)) => signer,
-            Ok((_, false)) => return Read::NotThere,
-            Err(why) => {
-                self.needs_all(why);
-                return Read::NotKnown(Why::NoAnswer);
-            }
-        };
-        let member = signer.actor.member;
         let question = ToAsk::Device {
             account: here,
             device,
         };
+        // A guest with the same number for his device has another account, so he is not looked for.
+        let signer = match self.known.in_account(here, &device, time) {
+            Read::Known(signer) => signer,
+            Read::NotThere => return Read::NotThere,
+            Read::NotKnown(_) => return self.needs(question),
+        };
+        match self.known.was_there(&signer.actor, &device, time) {
+            Ok(true) => {}
+            Ok(false) => return Read::NotThere,
+            Err(why) => {
+                self.needs_all(why);
+                return Read::NotKnown(Why::NoAnswer);
+            }
+        }
+        let member = signer.actor.member;
         let entries = self.state.chain().entries();
         let last = entries.iter().rev().find(|entry| entry.at < time);
         let place = last.map(|last| self.known.highest(self.state, ChainSeq::MIN, last.seq));
@@ -699,6 +809,41 @@ impl AccountView for Host<'_> {
     }
 }
 
+/// Who of the guests signed an entry of this list, for a device that has the team log of the space's account and has found
+/// none of its devices that counts at that time and whose key fits. `list` is the list before the entry, `at` the time that the servers gave to it. The
+/// result is for [`admit`], with a view of the account of the space.
+///
+/// Example: Carol leaves the folder, and her phone signs that. Anna's laptop has the log of Anna's company, and Carol's
+/// phone does not stand in it. So it asks about the phone in Carol's company, and takes the entry with the key that the
+/// proof shows.
+///
+/// # Errors
+///
+/// [`NotTaken::Ask`]: about these somebody has to ask first. [`NotTaken::Refused`]: the key of no guest fits either, or it is
+/// that of a device of the company itself. Example: Bob's laptop was taken out and signs once more. That is an alarm, and
+/// nobody is asked whether the laptop belongs to a guest.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: a member's device, for an entry of `space_chain_get`.
+pub fn signed_by_a_guest(
+    list: &SpaceState,
+    entry: &SpaceEntry,
+    at: Stamp,
+    known: &ByProofs<'_>,
+    signatures: &dyn SignatureVerifier,
+) -> Result<(SignerFacts, SpaceProposal), NotTaken> {
+    let here = list.account();
+    let own = known.whose_key_fits(&[here], entry, here, at, signatures);
+    if own.is_ok() {
+        return Err(SpaceRefusal::SignerNotActive.into());
+    }
+    let guests: Vec<AccountId> = known.guests_of(list).into_iter().collect();
+    let (signer, proposal) = known.whose_key_fits(&guests, entry, here, at, signatures)?;
+    let facts = known.facts_of_a_guest(&signer, entry.text.signer, at)?;
+    Ok((facts, proposal))
+}
+
 /// The member of the company who gets a right by this order.
 fn member_of(op: &SpaceOp) -> Option<MemberId> {
     match op {
@@ -722,10 +867,43 @@ fn member_of(op: &SpaceOp) -> Option<MemberId> {
     }
 }
 
-/// Ends every wait that is over at `until`, as [`settle`] does for a member.
+/// The list after every wait that is over at `until`. `None`: none is.
 ///
-/// Whoever calls it gives no later time than that of the oldest signed head that he goes by: that of the member list,
-/// and that of the team. Until then somebody can have stopped an order of which he has not heard.
+/// They end one after the other, because each of them can change who manages the space. Example: at noon the group
+/// "leads" becomes a manager, and at one o'clock an order of Bob's is over, who is in it.
+fn after_the_waits(
+    state: &SpaceState,
+    until: Stamp,
+    known: &ByProofs<'_>,
+) -> Result<Option<SpaceState>, NotTaken> {
+    let mut done: Option<SpaceState> = None;
+    loop {
+        let before = done.as_ref().unwrap_or(state);
+        let ends = before.waiting.values().map(|waiting| waiting.counts_from);
+        let Some(next) = ends.min().filter(|next| *next <= until) else {
+            return Ok(done);
+        };
+        let account = before.account();
+        let newest = known.other(account).map(OtherTeam::newest);
+        let Some(Read::Known(place)) = newest else {
+            return Err(ask(ToAsk::HowFar { account }));
+        };
+        let mut after = before.clone();
+        {
+            let host = Host::new(*known, before, place, next, None);
+            let _what_counts_now = host.verdict(settle(&mut after, &host, next))?;
+        }
+        // The time stands still in an archived space.
+        if after.waiting.len() == before.waiting.len() {
+            return Ok(done);
+        }
+        done = Some(after);
+    }
+}
+
+/// Checks that the list ends before its signed head, and ends every wait that is over, as [`crate::settle_to_head`] does
+/// for a member. It goes up to the older one of the two heads: after that somebody can have stopped an order, or can have
+/// been taken out, of which the guest has not heard.
 ///
 /// Example: a program on Anna's laptop makes Mallory a manager on Monday at noon. In the evening the company takes the
 /// laptop out. Carol asks about the laptop, hears that it went on Monday evening, and on Tuesday at noon Mallory is no
@@ -733,32 +911,28 @@ fn member_of(op: &SpaceOp) -> Option<MemberId> {
 ///
 /// # Errors
 ///
-/// [`NotTaken::Ask`]: how somebody stood at the end of a wait has to be known first. The list is as it was before.
+/// [`SpaceRefusal::AfterHead`]: the time of the last entry is later than the head that covers it. [`NotTaken::Ask`]: how
+/// somebody stood at the end of a wait has to be known first. The list is as it was before.
 ///
 /// Implements planning/architecture.md section 5.12 and section 7.5 (a hold ends by itself).
 ///
 /// Caller: a guest's device, before it asks [`Writers`].
 pub fn settle_by_proofs(
     state: &mut SpaceState,
-    until: Stamp,
+    heads: HeadsOf,
     known: &ByProofs<'_>,
 ) -> Result<(), NotTaken> {
-    if state.waiting().next().is_none() {
-        return Ok(());
+    if let Some(entry) = state.chain().last_at() {
+        came_before(entry, heads.list)?;
     }
-    let before = state.clone();
-    let here = known.other(before.account()).map(OtherTeam::newest);
-    let Some(Read::Known(place)) = here else {
-        let account = before.account();
-        return Err(ask(ToAsk::HowFar { account }));
-    };
-    let host = Host::new(*known, &before, place, until, None);
-    let _what_counts_now = host.verdict(settle(state, &host, until))?;
+    if let Some(after) = after_the_waits(state, heads.list.min(heads.team), known)? {
+        *state = after;
+    }
     Ok(())
 }
 
 /// Checks the next entry of a member list with proofs, and adds it. `at` is the time that the servers gave to it. That
-/// it is not later than the signed head with which it came is checked by the caller, as for a member.
+/// it is not later than the signed head with which it came is checked by [`settle_by_proofs`] at the end of the list.
 ///
 /// Example: a file in the folder is signed by Bob. The list says that Anna let him in. Carol's device has asked who
 /// Anna is, knows that she was a manager then, and takes the entry. From now on it knows that Bob may write.
@@ -777,20 +951,27 @@ pub fn take_by_proofs(
     known: &ByProofs<'_>,
     signatures: &dyn SignatureVerifier,
 ) -> Result<(), NotTaken> {
-    let device = entry.text.signer;
-    let signer = known.signer(&device, state, at)?;
-    let place = known.place_for(state, entry, &signer)?;
-    let its_key = OneKey {
-        device,
-        key: &signer.key,
-    };
-    let proposal = verify_entry(entry, &its_key, signatures, at)?;
+    // A right that waited until now counts for this entry already.
+    let settled = after_the_waits(state, at, known)?;
+    let before = settled.as_ref().unwrap_or(&*state);
+    let (signer, proposal) = known.signer_of(entry, before, at, signatures)?;
+    let place = known.place_for(before, entry, &signer)?;
     let admitted = {
-        let host = Host::new(*known, state, place, at, Some(&entry.text.op));
-        let facts = host.facts(&signer, device)?;
-        host.verdict(admit(state, &proposal, &facts, &host, at))?
+        let host = Host::new(*known, before, place, at, Some(&entry.text.op));
+        let facts = host.facts(&signer, entry.text.signer)?;
+        host.verdict(admit(before, &proposal, &facts, &host, at))?
     };
-    if apply(state, admitted).applied {
+    let applied = match settled {
+        Some(mut after) => {
+            let applied = apply(&mut after, admitted).applied;
+            if applied {
+                *state = after;
+            }
+            applied
+        }
+        None => apply(state, admitted).applied,
+    };
+    if applied {
         Ok(())
     } else {
         // The rules took it, and the list does not: its number does not follow.

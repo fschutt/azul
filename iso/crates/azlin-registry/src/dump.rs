@@ -279,6 +279,7 @@ impl AccountDump {
                         ShareFact::Request(request) => has(&request.space),
                         // They name no space. A store takes them only behind the row of their link or request.
                         ShareFact::Used(..)
+                        | ShareFact::Block(_)
                         | ShareFact::Replaced(_)
                         | ShareFact::Name(_)
                         | ShareFact::Here(_)
@@ -290,6 +291,7 @@ impl AccountDump {
                     && match row.key() {
                         SyncRowKey::Of(space, _) => has(&space),
                         SyncRowKey::Account
+                        | SyncRowKey::Person(_)
                         | SyncRowKey::Restores
                         | SyncRowKey::Signed(_)
                         | SyncRowKey::OfTeam(_) => true,

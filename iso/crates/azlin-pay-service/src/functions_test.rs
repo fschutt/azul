@@ -89,7 +89,7 @@ fn every_setting_is_used_by_a_function() {
 #[test]
 fn a_site_that_gives_away_a_key_is_named() {
     type Change = fn(&mut Value);
-    let wrong: [(&str, Change, &str); 13] = [
+    let wrong: [(&str, Change, &str); 14] = [
         (
             "pay.heard.stripe",
             |one| one["env"]["PAYMENTS_KEY"] = json!("${secret:PAY_PAYMENTS_KEY}"),
@@ -97,8 +97,17 @@ fn a_site_that_gives_away_a_key_is_named() {
         ),
         (
             "pay.heard.stripe",
-            |one| one["env"]["BOOKS_URL"] = json!("https://books.pay.example"),
+            |one| one["env"]["BOOKS_URL"] = json!("https://ctl.pay.example"),
             "it has BOOKS_URL",
+        ),
+        // Orders in a database of their own, which the daily backup does not read.
+        (
+            "pay.order",
+            |one| {
+                one["env"]["BOOKS_URL"] = json!("https://books.pay.example");
+                one["reach"] = json!(["https://ctl.pay.example", "https://books.pay.example"]);
+            },
+            "write the same address",
         ),
         (
             "pay.heard.stripe",
@@ -112,12 +121,12 @@ fn a_site_that_gives_away_a_key_is_named() {
         ),
         (
             "pay.heard.stripe",
-            |one| one["env"]["INBOX_URL"] = json!("https://books.pay.example"),
+            |one| one["env"]["INBOX_URL"] = json!("https://ctl.pay.example"),
             "a database of the books",
         ),
         (
             "pay.sign",
-            |one| one["reach"] = json!(["https://books.pay.example"]),
+            |one| one["reach"] = json!(["https://ctl.pay.example"]),
             "may not reach",
         ),
         (
@@ -147,8 +156,8 @@ fn a_site_that_gives_away_a_key_is_named() {
         ),
         (
             "pay.order",
-            |one| one["reach"] = json!(["https://ctl.pay.example"]),
-            "reach lacks https://books.pay.example",
+            |one| one["reach"] = json!([]),
+            "reach lacks https://ctl.pay.example",
         ),
         (
             "pay.begin",

@@ -18,7 +18,7 @@ pub mod auth;
 mod auth_tests;
 pub mod errors;
 #[cfg(test)]
-mod fake_turso_tests;
+pub(crate) mod fake_turso_tests;
 #[cfg(test)]
 mod front_tests;
 pub mod limits;
@@ -34,6 +34,7 @@ use std::time::Instant;
 
 use azlin_proto::budget::{Budget, Over};
 use azlin_proto::errors::AzlinError;
+use azlin_proto::keys::HasStoreKeys;
 use azlin_proto::outcome::ReadFailed;
 use azlin_proto::placement::names::MapHash;
 use azlin_proto::raft::{
@@ -105,7 +106,7 @@ pub fn usage_proof(
     bucket: &str,
     held: u64,
     retained: u64,
-    seed: &azlin_proto::keys::Seed,
+    keys: &impl HasStoreKeys,
     now: i64,
 ) -> String {
     azlin_proto::usage::UsageProof {
@@ -115,7 +116,7 @@ pub fn usage_proof(
         retained: Some(retained),
         at: now,
     }
-    .header(seed)
+    .header(keys)
 }
 
 /// HeadBucket's statement for the drive's owner: `held` and the retained bytes of `bucket` in
@@ -128,13 +129,13 @@ pub fn owner_usage_proof(
     node_id: i64,
     bucket: &str,
     held: u64,
-    seed: &azlin_proto::keys::Seed,
+    keys: &impl HasStoreKeys,
     now: i64,
 ) -> Result<String, ReadFailed> {
     let retained = db
         .retained(bucket)
         .required("the drive's retained versions")?;
-    Ok(usage_proof(node_id, bucket, held, retained, seed, now))
+    Ok(usage_proof(node_id, bucket, held, retained, keys, now))
 }
 
 /// How far a request's signing time may be from the node's clock, either way (SigV4's 15 minutes).
@@ -1783,13 +1784,14 @@ impl S3 for AzlinS3 {
                 // the bytes held and the retained bytes as the write gate counts them; either
                 // unread signs nothing and answers 503 (K5-1, K1-3)
                 // both from one state of meta.db
-                let (b, snap, seed) = (bucket.clone(), st.clone(), self.node.cfg.seed.clone());
+                let (b, snap) = (bucket.clone(), st.clone());
+                let keys = self.node.store_keys.clone();
                 let read = self
                     .node
                     .sm
                     .read(move |db| {
                         let held = super::held_in(db, &snap.snap, &b)?;
-                        Ok((held, owner_usage_proof(db, node_id, &b, held, &seed, now)?))
+                        Ok((held, owner_usage_proof(db, node_id, &b, held, &keys, now)?))
                     })
                     .await;
                 let (held, proof) = match read {
@@ -2251,9 +2253,7 @@ pub fn map_epoch_answer(header: Option<&str>, held: Option<(u64, MapHash)>) -> M
         return MapAnswer::Serve;
     };
     match asked.cmp(&epoch) {
-        std::cmp::Ordering::Less => {
-            MapAnswer::Stale(format!("{epoch} {hash}"))
-        }
+        std::cmp::Ordering::Less => MapAnswer::Stale(format!("{epoch} {hash}")),
         std::cmp::Ordering::Equal => MapAnswer::Serve,
         std::cmp::Ordering::Greater => MapAnswer::Newer(asked),
     }

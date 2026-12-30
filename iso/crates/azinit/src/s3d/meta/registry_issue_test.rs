@@ -8,7 +8,7 @@ use azlin_creds::{
     verify_credential_bytes, CredError, Credential, InstalledAccount, OwnDevice, RefreshFrom,
     Shown as OnThis, VerifierNow, VerifyRules,
 };
-use azlin_keys::ChainSeq;
+use azlin_keys::{ChainSeq, Span};
 use azlin_regbase::{
     sign_hello_proof, AccountId, AccountKind, AccountRole, AsksFrom, ClientVersion,
     CredentialNonce, DayStart, DeviceId, DocumentKey, HelloFrom, MemberId, MemberKind, Place,
@@ -170,6 +170,20 @@ async fn gets(leader: &impl Leads, asked: &AskedRefresh) -> Credential {
     Credential::decode(&paper).unwrap()
 }
 
+/// The credential, and what the person hears about her account with it.
+async fn hears(leader: &impl Leads, asked: &AskedRefresh) -> (Credential, Option<AccountNotice>) {
+    let answer = match refresh(leader, asked).await.unwrap() {
+        Refreshed::Granted(answer) => RefreshAnswerWire::decode(&answer).unwrap(),
+        other => panic!("no credential: {other:?}"),
+    };
+    match answer {
+        RefreshAnswerWire::Granted {
+            credential, notice, ..
+        } => (Credential::decode(&credential).unwrap(), notice),
+        other => panic!("the answer says something else: {other:?}"),
+    }
+}
+
 /// The word of the refusal. A credential, also one beside a refusal, is a failure of the test.
 async fn no_credential(leader: &impl Leads, asked: &AskedRefresh) -> RefusalWord {
     match refresh(leader, asked).await.unwrap() {
@@ -210,8 +224,8 @@ impl Leads for Behind<'_> {
         &self.papers
     }
 
-    fn now(&self) -> LeaderTime {
-        self.group.now()
+    fn now(&self) -> Result<LeaderTime, NodeError> {
+        Leads::now(self.group)
     }
 
     async fn look_with<T: Send + 'static>(
@@ -409,6 +423,49 @@ async fn an_account_in_its_last_days_gives_out_credentials_and_a_closed_one_none
     }
 }
 
+/// No e-mail reminds anybody. So in the last week the laptop hears it with each new credential, and later on which day something changes.
+/// Nobody goes without a credential for that. After a payment the next one says no more of it.
+#[tokio::test]
+async fn whoever_signs_in_hears_that_the_paid_time_ends() {
+    let leader = Leader::founded().await;
+    let carol = Carol::on(&leader, 1);
+    let today = DayStart::of(leader.now());
+    let later = |days| today.plus_days(Span::days(days)).unwrap();
+    let earlier = |days| today.minus_days(Span::days(days)).unwrap();
+    let (first, said) = hears(&leader, &carol.asks_with(carol.laptop, OPEN, None)).await;
+    assert_eq!(said, None, "nobody pays for this account");
+
+    let mut has = first;
+    for (paid_until, expected) in [
+        (later(30), None),
+        (
+            later(5),
+            Some(AccountNotice::EndsSoon { ends_on: later(5) }),
+        ),
+        (
+            earlier(3),
+            Some(AccountNotice::Ended {
+                ended_on: earlier(3),
+                read_only_from: later(11),
+            }),
+        ),
+        (
+            earlier(20),
+            Some(AccountNotice::ReadOnly {
+                ended_on: earlier(20),
+            }),
+        ),
+        (later(365), None),
+    ] {
+        let mut row = Fixture::new().account_row(carol.account, AccountKind::Business);
+        row.period_until = Some(paid_until);
+        leader.commit(&[Change::PutAccount(row)]);
+        let (next, said) = hears(&leader, &carol.asks(&has)).await;
+        assert_eq!(said, expected, "paid until {paid_until:?}");
+        has = next;
+    }
+}
+
 /// "I could not read it" is never a yes, whichever row it is.
 #[tokio::test]
 async fn a_row_that_does_not_read_is_an_error_and_no_credential() {
@@ -515,8 +572,8 @@ async fn a_key_that_was_replaced_on_the_way_is_not_used() {
             self
         }
 
-        fn now(&self) -> LeaderTime {
-            self.group.now()
+        fn now(&self) -> Result<LeaderTime, NodeError> {
+            Leads::now(self.group)
         }
 
         async fn look_with<T: Send + 'static>(
@@ -561,6 +618,22 @@ async fn a_leader_without_the_key_gives_out_nothing() {
     let asked = carol.asks_with(carol.laptop, OPEN, None);
     assert_eq!(refresh(&leader, &asked).await.unwrap(), Refreshed::NotNow);
     assert_eq!(leader.entries(), entries);
+}
+
+/// With a clock that is a year ahead a credential for some hours would be good for a year. The laptop asks again, and when the clock is right
+/// it gets one.
+#[tokio::test]
+async fn a_leader_that_does_not_know_the_time_signs_no_credential() {
+    let leader = Leader::founded().await;
+    let carol = Carol::on(&leader, 1);
+    let asked = carol.asks_with(carol.laptop, OPEN, None);
+    let entries = leader.entries();
+    leader.knows_the_time(false);
+    let said = refresh(&leader, &asked).await;
+    assert!(matches!(said, Err(NodeError::Unavailable(_))), "{said:?}");
+    assert_eq!(leader.entries(), entries, "and no entry says that he did");
+    leader.knows_the_time(true);
+    gets(&leader, &asked).await;
 }
 
 /// The day on which two computers seem to have asked with the key of `device`.

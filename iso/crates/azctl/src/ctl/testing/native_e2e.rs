@@ -1,6 +1,6 @@
 //! `azctl test native`: real storage servers and the real client, each in a process of its own.
 //!
-//! Eight tests, each `--rounds` times, the fifth and the sixth once. The last two need `--azdrive`:
+//! Ten tests, each `--rounds` times, the fifth and the sixth once. The last four need `--azdrive`:
 //!
 //! 1. `a_pack_goes_in_and_comes_back`: a client stores a pack, commits it, moves the head to a new signed entry
 //!    of the log and ends. A head that needs a pack which nobody has stored is refused. A second client on another
@@ -22,13 +22,18 @@
 //! 7. `one_device_signs_in_and_syncs_a_folder_on_a_real_node`: the program `azdrive`, as a person has it, gets
 //!    the line of the storage, makes an account and syncs a folder. A second computer gets every byte, and one
 //!    that was taken out gets nothing ([`devices`]).
-//! 8. `a_synced_folder_survives_kills`: the same on three servers, and `--sync-kills` times a server or the
+//! 8. `a_second_person_gets_the_files_and_loses_them`: somebody else comes in with an invitation, gets the files, and
+//!    then loses them, and after that the account too ([`colleagues`]).
+//! 9. `the_paper_locks_the_old_devices_out_and_waits`: every computer is stolen, and a new one comes back with the paper
+//!    ([`lost`]).
+//! 10. `a_synced_folder_survives_kills`: the seventh on three servers, and `--sync-kills` times a server or the
 //!    program is killed in the middle of a sync ([`device_kills`]).
 //!
 //! In each round of the first six a person opens an account of his own and lets a second computer in, as with the apps
 //! ([`people`]). No node trusts a key of the test.
 //!
 //! ```text
+//! cargo build -p azctl --features dev,native-test
 //! azctl test native --folder /tmp/native-1
 //! azctl test native --folder /tmp/native-2 --only a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged --kills 50 --seed 7
 //! azctl test native --folder /tmp/native-3 --only one_device_signs_in_and_syncs_a_folder_on_a_real_node --azdrive target/debug/azdrive
@@ -42,6 +47,7 @@
 //! test fails, the run ends there and the environment stays, stopped, with the logs of its nodes.
 
 pub mod client;
+pub mod colleagues;
 pub mod computer;
 pub mod computers;
 pub mod device;
@@ -53,6 +59,8 @@ pub mod home;
 pub mod joining;
 pub mod keys;
 pub mod kills;
+pub mod leaving;
+pub mod lost;
 pub mod nodes;
 pub mod opening;
 pub mod orders;
@@ -98,6 +106,8 @@ pub enum Which {
     ThreeDatacentersGoOnWithoutOne,
     AClusterGrowsFromTwoServersToFour,
     OneDeviceSignsInAndSyncsAFolderOnARealNode,
+    ASecondPersonGetsTheFilesAndLosesThem,
+    ThePaperLocksTheOldDevicesOutAndWaits,
     ASyncedFolderSurvivesKills,
 }
 
@@ -122,7 +132,11 @@ const PLAN: [(Cluster, &[Which]); 6] = [
     ),
     (
         Cluster::OneServer,
-        &[Which::OneDeviceSignsInAndSyncsAFolderOnARealNode],
+        &[
+            Which::OneDeviceSignsInAndSyncsAFolderOnARealNode,
+            Which::ASecondPersonGetsTheFilesAndLosesThem,
+            Which::ThePaperLocksTheOldDevicesOutAndWaits,
+        ],
     ),
     (Cluster::ThreeServers, &[Which::ASyncedFolderSurvivesKills]),
 ];
@@ -140,6 +154,8 @@ impl Which {
             | Which::AWrongKeyGetsNothing
             | Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData
             | Which::OneDeviceSignsInAndSyncsAFolderOnARealNode
+            | Which::ASecondPersonGetsTheFilesAndLosesThem
+            | Which::ThePaperLocksTheOldDevicesOutAndWaits
             | Which::ASyncedFolderSurvivesKills => asked,
         }
     }
@@ -148,6 +164,8 @@ impl Which {
     fn needs_azdrive(self) -> bool {
         match self {
             Which::OneDeviceSignsInAndSyncsAFolderOnARealNode
+            | Which::ASecondPersonGetsTheFilesAndLosesThem
+            | Which::ThePaperLocksTheOldDevicesOutAndWaits
             | Which::ASyncedFolderSurvivesKills => true,
             Which::APackGoesInAndComesBack
             | Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged
@@ -173,6 +191,12 @@ impl Which {
             Which::OneDeviceSignsInAndSyncsAFolderOnARealNode => {
                 "one_device_signs_in_and_syncs_a_folder_on_a_real_node"
             }
+            Which::ASecondPersonGetsTheFilesAndLosesThem => {
+                "a_second_person_gets_the_files_and_loses_them"
+            }
+            Which::ThePaperLocksTheOldDevicesOutAndWaits => {
+                "the_paper_locks_the_old_devices_out_and_waits"
+            }
             Which::ASyncedFolderSurvivesKills => "a_synced_folder_survives_kills",
         }
     }
@@ -190,7 +214,7 @@ pub struct Args {
     pub second_kills: u32,
     /// How often in each round of the eighth test something is killed in the middle of a sync.
     pub sync_kills: u32,
-    /// The program `azdrive`, a build with `test-hooks`: the devices of the last two tests.
+    /// The program `azdrive`, a build with `test-hooks`: the devices of the last four tests.
     pub azdrive: Option<PathBuf>,
     /// The number that the plan of the kills is made from.
     pub seed: u64,
@@ -348,6 +372,14 @@ impl Bench<'_> {
                     }
                     Which::OneDeviceSignsInAndSyncsAFolderOnARealNode => match &args.azdrive {
                         Some(program) => devices::round(self, program, round).await,
+                        None => Err(NO_AZDRIVE.to_string()),
+                    },
+                    Which::ASecondPersonGetsTheFilesAndLosesThem => match &args.azdrive {
+                        Some(program) => colleagues::round(self, program, round).await,
+                        None => Err(NO_AZDRIVE.to_string()),
+                    },
+                    Which::ThePaperLocksTheOldDevicesOutAndWaits => match &args.azdrive {
+                        Some(program) => lost::round(self, program, round).await,
                         None => Err(NO_AZDRIVE.to_string()),
                     },
                     Which::ASyncedFolderSurvivesKills => match &args.azdrive {

@@ -36,6 +36,7 @@ use azlin_proto::hrana::{split_sql, table_of, ColumnError, HranaError, Stmt, Stm
 use azlin_proto::q::{self, Checked, Col, Db, FromRow, Kind, Select, Strict, TrustedCol};
 
 use super::control::Ctl;
+use super::dbmove::rows::{elsewhere, Elsewhere, Why};
 // the tests of this module and its gap tests take it from here
 #[cfg(test)]
 use super::control::SCHEMA_SQL;
@@ -63,7 +64,7 @@ pub const FIRST: i64 = 1;
 /// written by the test `rf12_pin_schema_hashes` under `UPDATE_PINS=1`, never by hand. It carries on the pin that was
 /// control.sql's alone up to version 4.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "992f75019aae53ec544605776050990538dee0cc18d88d4a3f1889596f0a1518";
+pub const SCHEMA_SHA256: &str = "4a33d20bb4eab4d66cb36704ae27ed8d2038751991bc9f740b8c30f039357fa0";
 
 /// The same for `rel`: `common.sql` and `rel.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -510,14 +511,66 @@ pub async fn gate_for_apply(ctl: &Ctl) -> anyhow::Result<Gated> {
     gate_with(ctl, true).await
 }
 
+/// [`gate`] for `azctl db move`, which finds the address of `db` when another computer has moved it.
+pub async fn gate_for_move(ctl: &Ctl, db: Db) -> anyhow::Result<Gated> {
+    gate_on(ctl, false, (EPOCH, VERSION), Some(db)).await
+}
+
 async fn gate_with(ctl: &Ctl, applying: bool) -> anyhow::Result<Gated> {
     gate_at(ctl, applying, (EPOCH, VERSION)).await
+}
+
+/// These databases are not where this computer looks for them, or not all of their rows are there yet. Whoever went on would find no image,
+/// or write one where no server reads it, and `schema apply` would make the old tables anew.
+fn not_known(moved: &[Elsewhere]) -> anyhow::Error {
+    let visible = azlin_proto::scrub::visible;
+    let all: Vec<String> = moved
+        .iter()
+        .map(|m| {
+            let (db, url) = (visible(&m.db), visible(&m.url));
+            match m.why {
+                Why::NotKnown => format!(
+                    "{db} lies at {url}, and this computer does not know it: another one has moved it there, or a move was cut off"
+                ),
+                Why::HalfCopied => format!("{db} moves to {url}, and not all of its rows are there yet"),
+            }
+        })
+        .collect();
+    let commands: Vec<String> = moved
+        .iter()
+        .map(|m| format!("`azctl db move {}`", visible(&m.db)))
+        .collect();
+    super::out::err(
+        super::out::NOT_CONFIGURED,
+        format!(
+            "{}. Run {} here. No table was read or changed",
+            all.join("; "),
+            commands.join(", ")
+        ),
+    )
 }
 
 /// [`gate_with`] for a build of schema `ours` (epoch, version): this build's, or in the tests a
 /// later epoch's (the squash's path before there is one).
 pub(crate) async fn gate_at(ctl: &Ctl, applying: bool, ours: (i64, i64)) -> anyhow::Result<Gated> {
+    gate_on(ctl, applying, ours, None).await
+}
+
+/// `moves`: the database that this run is about to find the new address of.
+async fn gate_on(
+    ctl: &Ctl,
+    applying: bool,
+    ours: (i64, i64),
+    moves: Option<Db>,
+) -> anyhow::Result<Gated> {
     let found = found(ctl).await?;
+    if found != Found::Empty {
+        // before a migration: it would make the tables of a moved database at the old address
+        let moved = elsewhere(&ctl.client, moves).await?;
+        if !moved.is_empty() {
+            return Err(not_known(&moved));
+        }
+    }
     let local = super::env::Env::of(&ctl.env).is_dev();
     if found == Found::Empty {
         if local {

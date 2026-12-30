@@ -33,12 +33,13 @@
 
 use azlin_chain::Admitted as ChainAdmitted;
 use azlin_keys::CommitKind;
-use azlin_regbase::{LogName, Place, RecordPlace, RequestId};
+use azlin_regbase::{LogName, Place, RecordPlace};
 use azlin_seams::{
     mutant, AccountId, ByteCount, ChainSeq, DeviceId, Epoch, Hash48, KeyId, MemberId, SpaceId,
     Stamp,
 };
 use azlin_space_log::{KeyChange, Position, UpTo};
+use azlin_teamlog::Heads;
 
 use crate::admit::{admit, check_chain, AccountView, SignerFacts, SpaceRefusal};
 use crate::epochs::EpochRecord;
@@ -240,22 +241,9 @@ pub struct WrapNeed {
     pub epoch: Epoch,
 }
 
-/// The address of a file request that an uploader needs: the id of the request and the secret with which a
-/// file is sealed to it. It comes to him sealed, like a key.
-///
-/// Implements planning/architecture.md section 5.12 (Requests).
-///
-/// Caller: `SpaceEffects::request_wraps`; the wraps of the kind `RequestAddress` (SPACES-APPLY).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RequestWrapNeed {
-    /// Who needs it.
-    pub to: Grantee,
-    /// The file request to which he sends.
-    pub request: RequestId,
-}
-
-/// The keys that nobody has brought yet, because the entry that gives them to somebody waited and counts only
-/// now. The next device that may read the space brings them (`keys_add`).
+/// The keys that nobody has brought yet. The entry that gives them to somebody waited and counts only now, or an
+/// owner or admin of the account signed it who has no key of the space himself. The next device that may read
+/// the space brings them (`keys_add`).
 ///
 /// Implements planning/architecture.md section 5.5 (wraps) and section 7.5.
 ///
@@ -264,8 +252,6 @@ pub struct RequestWrapNeed {
 pub struct KeysLater {
     /// The wraps that must exist.
     pub wraps: Vec<WrapNeed>,
-    /// The addresses of file requests.
-    pub request_wraps: Vec<RequestWrapNeed>,
 }
 
 /// The chain wrap of a rotation: the key of epoch `of` wrapped under the key of epoch `under`, so that
@@ -362,13 +348,13 @@ pub struct SpaceEffects {
     pub applied: bool,
     /// The registry changes, in the order to apply them.
     pub rows: Vec<SpaceDelta>,
-    /// The wraps that must exist.
+    /// The wraps that must exist. Somebody who may only send files needs none: he reads nothing, and the key to which
+    /// he seals a file stands in the order of the file request ([`SpaceOp::RequestSet`]).
     pub wraps: Vec<WrapNeed>,
     /// The chain wrap of a rotation.
     pub chain_wraps: Vec<ChainWrapNeed>,
-    /// The addresses of file requests that must exist: one when the entry makes somebody an uploader.
-    pub request_wraps: Vec<RequestWrapNeed>,
-    /// The keys for the grants whose wait is over now. Whoever wrote this entry has not to bring them.
+    /// The keys for the grants whose wait is over now, and for a manager whom an administrator from outside has named.
+    /// Whoever wrote this entry has not to bring them.
     pub later: KeysLater,
     /// The wraps to stop serving.
     pub stop_serving: Vec<StopServing>,
@@ -386,7 +372,6 @@ impl SpaceEffects {
             rows: Vec::new(),
             wraps: Vec::new(),
             chain_wraps: Vec::new(),
-            request_wraps: Vec::new(),
             later: KeysLater::default(),
             stop_serving: Vec::new(),
             notices: Vec::new(),
@@ -407,9 +392,7 @@ impl SpaceEffects {
         self.rows.extend(next.rows);
         self.wraps.extend(next.wraps);
         self.chain_wraps.extend(next.chain_wraps);
-        self.request_wraps.extend(next.request_wraps);
         self.later.wraps.extend(next.later.wraps);
-        self.later.request_wraps.extend(next.later.request_wraps);
         self.stop_serving.extend(next.stop_serving);
         self.notices.extend(next.notices);
         self.obligations.extend(next.obligations);
@@ -668,8 +651,36 @@ pub(crate) struct Counted {
     pub(crate) actor: Actor,
     /// How far its author had read the log of the team.
     pub(crate) team: Place,
-    /// Whether it had to wait. Then nobody has brought the keys that it gives.
-    pub(crate) waited: bool,
+    /// When the keys come that it gives to somebody.
+    pub(crate) keys: KeysCome,
+}
+
+/// When the keys come that an entry gives to somebody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeysCome {
+    /// In the same message. Whoever signed it has the key of the space, and seals it for the newcomer.
+    WithTheEntry,
+    /// From another device that has the key (`keys_add`). Either the entry had to wait, and the computer that signed it is
+    /// switched off by now. Or it is the one with which an administrator from outside gives a space a new manager, and he
+    /// has no key of it.
+    Later,
+}
+
+impl KeysCome {
+    /// For an entry that counts as soon as it is in the list.
+    fn at_once(authority: Authority) -> KeysCome {
+        match authority {
+            Authority::AdminOverride if !mutant!("spaces_override_brings_the_key") => {
+                KeysCome::Later
+            }
+            Authority::Creator
+            | Authority::Manager
+            | Authority::SelfLeave
+            | Authority::AdminRevoke
+            | Authority::AdminOverride
+            | Authority::OwnOrder => KeysCome::WithTheEntry,
+        }
+    }
 }
 
 /// Applies an admitted entry to the state, once, in order.
@@ -730,7 +741,7 @@ fn append(state: &mut SpaceState, record: EntryRecord, counts_from: Stamp) -> Sp
         signer: record.signer,
         actor: record.actor,
         team: record.team,
-        waited: false,
+        keys: KeysCome::at_once(record.authority),
     };
     let waiting = Waiting {
         place: Place {
@@ -778,7 +789,7 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
         signer,
         actor,
         team,
-        waited,
+        keys,
     } = *entry;
     match plan {
         Plan::Create {
@@ -854,9 +865,6 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
                 .as_ref()
                 .is_some_and(|grant| grant.caps().can_make_entries());
             let new_writes = role_caps(role.word()).can_make_entries();
-            let old_request = was_active
-                .as_ref()
-                .and_then(|grant| its_request(&grant.role));
             let mut grant = new_grant(grantee, role, cap_bytes, (payer, deletes), since, now);
             // An update that keeps the grantee's read access keeps where the access began; gaining read
             // access is a new beginning (the position `chain_visible_to` is asked about).
@@ -880,17 +888,6 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
                 }
             }
             out.rows.push(SpaceDelta::Grant(grant));
-            if let Some(request) = its_request(&role).filter(|new| old_request != Some(*new)) {
-                let need = RequestWrapNeed {
-                    to: grantee,
-                    request,
-                };
-                if waited {
-                    out.later.request_wraps.push(need);
-                } else {
-                    out.request_wraps.push(need);
-                }
-            }
             if new_reads && !old_reads {
                 match mode {
                     HistoryMode::Full => {
@@ -901,10 +898,9 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
                                 to: grantee,
                                 epoch: current,
                             };
-                            if waited {
-                                out.later.wraps.push(need);
-                            } else {
-                                out.wraps.push(need);
+                            match keys {
+                                KeysCome::WithTheEntry => out.wraps.push(need),
+                                KeysCome::Later => out.later.wraps.push(need),
                             }
                         }
                     }
@@ -1072,14 +1068,6 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
     }
 }
 
-/// The file request to which somebody with this role sends.
-fn its_request(role: &GrantRole) -> Option<RequestId> {
-    match role {
-        GrantRole::Uploader { request } => Some(*request),
-        GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => None,
-    }
-}
-
 /// One entry of a chain to replay, with the facts the check needs.
 ///
 /// Implements planning/architecture.md section 5.9 (a device verifies the chain entry by entry).
@@ -1126,9 +1114,10 @@ pub enum ReplayRefusal {
 /// the glue replays step by step with the facts as of each entry instead, and calls `admit` and `apply`
 /// itself, and [`crate::settle_to_head`] at the end.
 ///
-/// `head` is the time of the signed head that covers the entries. An entry that lies after it is refused
-/// ([`SpaceRefusal::AfterHead`]). The state stands at the time of the newest entry: [`crate::settle`] brings it to the
-/// time of the head.
+/// `heads` has the time of the signed head that covers the entries, and the newest head that this device has seen before.
+/// An entry that does not lie between them is refused ([`crate::fits_the_heads`]). A [`Stamp`] alone is the first one of
+/// the two, for whoever has never seen another. The state stands at the time of the newest entry: [`crate::settle`]
+/// brings it to the time of the head.
 ///
 /// Implements planning/architecture.md section 5.9 ("the chain authenticates itself, any copy can
 /// restore it") and section 12 E1 (every device runs its own check).
@@ -1140,12 +1129,14 @@ pub fn replay(
     account: AccountId,
     steps: Vec<ReplayStep>,
     view: &dyn AccountView,
-    head: Stamp,
+    heads: impl Into<Heads>,
 ) -> Result<SpaceState, ReplayRefusal> {
+    let heads = heads.into();
     let mut state = SpaceState::new(space, account);
     for step in steps {
-        let at = step.proposal.entry().text.seq;
-        let admitted = waits::came_before(step.now, head)
+        let text = &step.proposal.entry().text;
+        let at = text.seq;
+        let admitted = waits::fits_the_heads(text, step.now, heads)
             .and_then(|()| admit(&state, &step.proposal, &step.who, view, step.now))
             .map_err(|why| ReplayRefusal::Refused { at, why })?;
         let effects = apply(&mut state, admitted);

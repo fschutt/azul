@@ -78,6 +78,8 @@ use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
 use self::meta::registry::member::{self, AskedPaper, Paper};
+use self::meta::registry::row::{self, AskedRow, RowSays};
+use self::meta::registry::visitors::{self, AskedVisit, Visited, Visits};
 use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
@@ -343,6 +345,8 @@ pub fn node_shape(kind: BuildKind, cfg: &NodeToml, flags: &[String]) -> Vec<Stri
 pub struct Node {
     /// node.toml as s3d read it at start (its `[dev]` part only in a dev build).
     pub cfg: NodeToml,
+    /// What signs the rows of this server and names its disks. The seed itself is with the keyholder.
+    pub store_keys: azlin_proto::keys::StoreKeys,
     /// Where [`Node::cfg`] comes from, for `/admin/status` `node_toml`: the security suite checks that it
     /// is a file the guest cannot change (ARCH27 K9-3).
     pub node_toml: PathBuf,
@@ -422,6 +426,8 @@ pub struct Node {
     pub signs: Arc<dyn meta::registry::issue::Signs>,
     /// The keys of the metadata group on this server. `signs` is the half of it that writes papers.
     pub keys: keyholder::Keys,
+    /// What this server remembers of the visitors of links while it leads the metadata group. In memory only.
+    pub visits: Visits,
     /// The row version each `bucket_frozen` record is of ([`status::refrozen`]).
     pub frozen_gens: crate::util::durable::Durable<std::collections::BTreeMap<String, i64>>,
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
@@ -724,10 +730,12 @@ impl Node {
             }
             let st = self.control.get();
             let until = st.bucket(bucket).and_then(|b| b.lockdown_until);
+            // the pause is a wait: it ends at a time that the servers agree on
+            let agreed = self.raft.agreed_now().await?;
             if let Some(why) = delete_pause_refusal(
                 self.control.is_fresh(),
                 until,
-                azlin_proto::units::UnixSecs::new(now()),
+                azlin_proto::units::UnixSecs::new(raft::clock::stamps::in_an_entry(agreed)),
             ) {
                 return Err(ProposeError::NotProposed(why));
             }
@@ -811,12 +819,15 @@ impl Node {
         }
         // the rest is the leader's own seal over its state machine and control rows (seal_entry)
         let speaks = self.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await;
-        let sealed = self.seal(req.clone(), from, id, speaks).await;
+        // the time comes from the clocks of the group and not from this server's own: a leader whose clock jumps
+        // ahead would end every wait at once
+        let stamp = self.raft.stamp().await?;
+        let sealed = self.seal(req.clone(), from, id, speaks, &stamp).await;
         let sealed = match sealed {
             Err(SealRefusal::UnknownBucket(_)) => {
                 // a bucket made a moment ago may be newer than this leader's last poll
                 self.control.refresh_now().await;
-                self.seal(req, from, id, speaks).await
+                self.seal(req, from, id, speaks, &stamp).await
             }
             other => other,
         };
@@ -829,46 +840,32 @@ impl Node {
         self.raft.propose_to_log(req).await
     }
 
-    /// [`seal_entry`] over this node's state machine and control rows, at its clock.
+    /// [`seal_entry`] over this node's state machine and control rows, with the time of the group.
     async fn seal(
         &self,
         req: RaftRequest,
         from: u64,
         id: Option<[u8; 16]>,
         group_speaks_6: bool,
+        stamp: &azlin_timeguard::Stamp,
     ) -> Result<RaftRequest, SealRefusal> {
         let st = self.control.get();
         let me = self.node_id;
+        let (now, sure) = (raft::clock::stamps::in_an_entry(stamp.time), stamp.sure);
         self.sm
             .read(move |db| {
                 let view = LeaderView {
                     db,
                     snap: &st.snap,
                     frozen_bytes: &st.frozen_bytes,
-                    now: now(),
+                    now,
+                    sure,
                     me,
                     group_speaks_6,
                 };
                 seal_entry(&view, req, from, id)
             })
             .await
-    }
-
-    /// The time this leader stamps into an entry (K8-8): its clock, but no earlier than the
-    /// latest time the group's applied entries carry, so a leader whose clock is a little behind
-    /// never stamps a write before one already applied (a restore "as of" would then take the
-    /// older version for the newer). A floor that does not read leaves the clock's time, as
-    /// before the floor.
-    pub async fn leader_now(&self) -> i64 {
-        let clock = now();
-        match self
-            .sm
-            .read(move |db| Read::Found(leader_now_over(db, clock)))
-            .await
-        {
-            Read::Found(n) => n,
-            Read::Absent | Read::Failed(_) => clock,
-        }
     }
 
     /// At the leader, before a `PieceRelocated { locator: None }`: no other mark of the chunk
@@ -1002,8 +999,30 @@ impl Node {
         .await
     }
 
-    /// The time of the metadata group: the clock of the server that leads it now, and never less than the time of an entry
-    /// that counts. So a device that hears it finds no entry of the future in a list.
+    /// Has the leader of the metadata group answer somebody who has the address of a link.
+    pub async fn visit(&self, asked: &AskedVisit) -> Result<Visited, NodeError> {
+        self.at_leader("/rpc/registry/visit", asked, || async {
+            visitors::visit(self, &self.visits, asked).await
+        })
+        .await
+    }
+
+    /// Has the leader of the metadata group look for an object for somebody. Whether he may see it is looked up beside it.
+    pub async fn row_for(&self, asked: &AskedRow) -> Result<RowSays, NodeError> {
+        self.at_leader("/rpc/registry/row", asked, || async {
+            row::row(&self.sm, asked, self.clock()).await
+        })
+        .await
+    }
+
+    /// What time it is on this server.
+    fn clock(&self) -> azlin_regbase::LeaderTime {
+        azlin_regbase::LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
+    }
+
+    /// The time of the metadata group: what the server that leads it would write into an entry now. So a device that hears it finds no
+    /// entry of the future in a list. While the servers do not agree on the time nobody gets one: a device that waits for the end of its
+    /// 48 hours would take a false one for the end.
     pub async fn group_time(&self) -> Result<azlin_regbase::LeaderTime, NodeError> {
         let seconds: u64 = self
             .at_leader("/rpc/registry/time", &(), || self.time_here())
@@ -1013,10 +1032,14 @@ impl Node {
 
     /// What this server says while it leads the group.
     async fn time_here(&self) -> Result<u64, NodeError> {
-        let newest = self.sm.read(|db| db.leader_time()).await;
-        let newest = newest.map_err(|e| NodeError::Internal(e.to_string()))?;
-        u64::try_from(newest.max(crate::util::now()))
-            .map_err(|_| NodeError::Internal("the clock stands before 1970".into()))
+        let stamp = self.raft.stamp().await;
+        let stamp = stamp.map_err(|why| NodeError::Unavailable(why.to_string()))?;
+        match stamp.sure {
+            Sure::Agreed => Ok(stamp.time.as_secs()),
+            Sure::NotAgreed => Err(NodeError::Unavailable(
+                "the servers do not agree on the time now".into(),
+            )),
+        }
     }
 
     /// Linearizable read of an object's metadata.
@@ -1636,6 +1659,28 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
+            ("POST", "/rpc/registry/visit") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let said = visitors::visit(self, &self.visits, &asked).await;
+                        Some(said.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/rpc/registry/row") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let said = row::row(&self.sm, &asked, self.clock()).await;
+                        Some(said.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
             ("POST", "/rpc/registry/identity") => {
                 let order: Vec<u8> = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
@@ -2072,20 +2117,14 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     // the kernel log joins the ring under init only
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
-    // before anything starts: a key in node.toml that is none is a fault of the configuration
-    let judge = match &cfg.native {
-        Some(native) => Some(
-            native::credential::Judge::new(&native.anchors)
-                .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?,
-        ),
-        None => None,
-    };
     let beside = node_rows::Beside::take(&mut handed.lines)
         .map_err(|e| anyhow::anyhow!("a line from init: {e}"))?;
+    let has_door = cfg.native.is_some();
     let node = start_beside(cfg, a, beside).await?;
-    let native = match judge {
-        Some(judge) => native_door(handed, judge, &node)?,
-        None => None,
+    let native = if has_door {
+        native_door(handed, &node)?
+    } else {
+        None
     };
     disks::resume(&node);
     #[cfg(feature = "dev")]
@@ -2185,11 +2224,7 @@ impl NativeDoor {
 }
 
 /// Takes the questions of the program `door` when init gave the lines to it, and opens the door here when init gave its sockets. None: it gave neither.
-fn native_door(
-    handed: Handed,
-    judge: native::credential::Judge,
-    node: &Arc<Node>,
-) -> anyhow::Result<Option<NativeDoor>> {
+fn native_door(handed: Handed, node: &Arc<Node>) -> anyhow::Result<Option<NativeDoor>> {
     let Handed {
         native: sockets,
         mut lines,
@@ -2216,6 +2251,7 @@ fn native_door(
     let sizes = native::limits::Sizes::of(memory, &limits);
     let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
     let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
+    let judge = native::credential::Judge::new();
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
     let front = match connections {
         #[cfg(target_os = "linux")]
@@ -2395,7 +2431,8 @@ async fn start_beside(
     // listener, in a loop. Only the first small reads of the disks (the owner marks, the state
     // home's marker) come before it, so that an inconsistent start is refused before any port is
     // opened; everything that takes time comes after.
-    let identity = cfg.seed.identity();
+    let store_keys = azlin_proto::keys::HasStoreKeys::store_keys(&cfg.seed);
+    let identity = store_keys.identity();
     let (cert, key) = cluster::tls::node_identity(&identity, &name)
         .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
     let admin_tls =
@@ -2675,6 +2712,19 @@ async fn start_beside(
     // its group it speaks only the base protocol, so no entry of a newer format is logged in that
     // window either (X-DELTA-NODE2-4). Without init (process mode) nothing is ever pending.
     raft.set_upgrade_pending(!platform.is_process());
+    // the time servers stand in the map of the cluster. They are looked up for every round, so a new map needs no restart
+    raft.time().begin(raft::clock::ask::SignedServers::new(
+        {
+            let (control, kind) = (control.clone(), a.kind);
+            move || {
+                control.map().map_or_else(
+                    || raft::clock::servers::listed(None, kind),
+                    |map| raft::clock::servers::by_the_map(&map.held(), kind),
+                )
+            }
+        },
+        dns.clone(),
+    ));
 
     status::start_step("building the node");
     let admin_hash = cfg.admin_token_sha256.clone();
@@ -2697,7 +2747,7 @@ async fn start_beside(
     let burnin_cfg = burnin::config_for(health_files.process_mode());
     let burnins = burnin::BurnIns::new(
         node_id,
-        cfg.seed.clone(),
+        store_keys.clone(),
         health_files,
         store.faults.clone(),
         burnin_cfg,
@@ -2720,6 +2770,7 @@ async fn start_beside(
     }
     let node = Arc::new(Node {
         admin,
+        store_keys,
         node_id,
         name: name.clone(),
         release,
@@ -2756,6 +2807,8 @@ async fn start_beside(
         jobs: leader_jobs::LeaderJobs::load(Some(leader_jobs_file)),
         signs: Arc::new(keys.clone()),
         keys,
+        visits: Visits::new()
+            .map_err(|why| anyhow::anyhow!("the limits for visitors of links: {why}"))?,
         frozen_gens,
         refusals: Default::default(),
         shards: OnceLock::new(),
@@ -3748,7 +3801,7 @@ pub(crate) fn relay_ca_config(policy: &crate::util::trust::TrustPolicy) -> iroh:
 #[cfg(feature = "iroh")]
 async fn s3_serve_iroh(node: Arc<Node>) {
     pub const IROH_ALPN: &[u8] = azlin_proto::s3req::IROH_ALPN;
-    let sk = iroh::SecretKey::from_bytes(&node.cfg.seed.identity().to_bytes());
+    let sk = iroh::SecretKey::from_bytes(&node.store_keys.identity().to_bytes());
     let builder = match iroh_builder(&node.cfg.iroh) {
         Ok(b) => b,
         Err(e) => {
@@ -4113,14 +4166,17 @@ pub fn share_write_fits(
 }
 
 /// What the leader reads while it makes a proposed entry ready for its log ([`seal_entry`]): its
-/// state machine, its control rows, its clock, who it is, and whether every node of the group
-/// reads protocol 6. The node builds it in `propose_local`; a test builds it over a MetaDb.
+/// state machine, its control rows, the time of the group, who it is, and whether every node of
+/// the group reads protocol 6. The node builds it in `propose_local`; a test builds it over a MetaDb.
 pub struct LeaderView<'a> {
     pub db: &'a meta::db::MetaDb,
     pub snap: &'a azlin_proto::control::ControlSnapshot,
     /// The read-only buckets' bytes at their freeze, as unsealed ([`control::Unsealed`]).
     pub frozen_bytes: &'a std::collections::HashMap<String, u64>,
+    /// The time that every entry gets ([`raft::RaftNode::stamp`]).
     pub now: i64,
+    /// Whether the servers agree on it. No wait begins or ends with an entry whose time they do not agree on.
+    pub sure: Sure,
     pub me: u64,
     pub group_speaks_6: bool,
 }
@@ -4173,12 +4229,6 @@ impl<T> meta::sm::Unread for Result<T, SealRefusal> {
     fn unread(why: String) -> Self {
         Err(SealRefusal::Failed(why))
     }
-}
-
-/// The time a leader stamps over `db` at clock `now` (K8-8): no earlier than the group's leader
-/// time ([`azlin_proto::raft::leader_stamp`]); a floor that does not read leaves the clock's.
-pub fn leader_now_over(db: &meta::db::MetaDb, now: i64) -> i64 {
-    azlin_proto::raft::leader_stamp(now, db.leader_time().unwrap_or(0))
 }
 
 /// What `bucket` holds against its owner's quota: the owner's stored bytes, the parts of its
@@ -4253,7 +4303,8 @@ pub fn used_in(
 /// are checked:
 /// - an upload session uses at most one entry's chunk ids, under a nonce no other write holds
 ///   (K2-2);
-/// - every time in it is the leader's, no earlier than the group's leader time (K8-8);
+/// - every time in it is the group's, with the word whether the servers agree on it
+///   ([`raft::RaftNode::stamp`]);
 /// - a share's write stays in its grant's bucket and prefix, a part by its upload's key, and
 ///   gets the grant's cap (K12-1);
 /// - a write that adds bytes gets its bucket's quota; only the leader's own keeps an
@@ -4296,9 +4347,8 @@ pub fn seal_entry(
             ));
         }
     }
-    let at = leader_now_over(v.db, v.now);
-    // the clocks of the voters are not asked here yet: until they are, no order of the registry begins or ends a wait
-    req.stamp(at, Sure::NotAgreed);
+    let at = v.now;
+    req.stamp(at, v.sure);
     // a write through a share fits the cap its signed grant names; a share revoked or
     // read-only meanwhile writes nothing (S14)
     if let RaftRequest::Charged {

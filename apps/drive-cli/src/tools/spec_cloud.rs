@@ -78,25 +78,27 @@ code is shown once: on the screen, or in the file --recovery-out names, which on
 Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the \
 test stops the command before any drive is made. With --storage the account is opened on the storage \
 servers of that azlin:// line, and --recovery-out is needed: the paper in that file brings the account \
-back when every computer of it is lost. A line with an invitation holds a secret, so it is read from \
+back when every computer of it is lost. It also needs --name, the name that the people whom you let into \
+your spaces read, and --device-name can name this computer. Both are sealed: no server can read them, and \
+they cannot be changed later. A line with an invitation holds a secret, so it is read from \
 standard input: --storage -",
         flags: &[
             valued("storage", "LINE", "open the account on these storage servers: the azlin:// line of the storage, or - for a line on standard input"),
             valued("tier", "SIZE", "the size of the drive; default 100GB"),
-            valued("name", "NAME", "the name of the drive; default Azlin Storage"),
+            valued("name", "NAME", "the name of the drive; default Azlin Storage. With --storage it is your own name"),
             valued("recovery-out", "FILE", "write the recovery code into this file"),
             valued("operator", "NAME", "the storage operator to sign up at, by its name or fingerprint; default: Azlin"),
         ],
         examples: &[
             "azdrive cloud signup --recovery-out ./recovery.txt",
-            "azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --recovery-out ./paper.txt",
-            "azdrive cloud signup --storage - --recovery-out ./paper.txt < invitation.txt",
+            "azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --name Anna --recovery-out ./paper.txt",
+            "azdrive cloud signup --storage - --name Anna --recovery-out ./paper.txt < invitation.txt",
         ],
     },
     CommandSpec {
         name: "cloud invite",
         summary: "make a join code for another device",
-        usage: "cloud invite [--member NAME] [--code-file FILE --words WORDS] [--out FILE]",
+        usage: "cloud invite [--member NAME] [--code-file FILE --words WORDS [--new-device-name NAME]] [--out FILE]",
         details: "Makes a join code for another device. The code is a secret: whoever has it joins \
 the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that \
 device reads the files too. The code is printed, or with --out it goes into a file that only you \
@@ -107,6 +109,7 @@ answer is a line that it needs. That line is no secret.",
         flags: &[
             valued("code-file", "FILE", "the file with the code that the new computer shows; - reads standard input"),
             valued("words", "WORDS", "the six words on the screen of the new computer"),
+            valued("new-device-name", "NAME", "what your list of devices calls the new computer; it cannot be changed later"),
             valued("member", "NAME", "the member the code is for: a family of tokens of its own"),
             valued("out", "FILE", "write the code, or the line, into this file instead of printing it"),
         ],
@@ -124,7 +127,8 @@ standard input with a dash. A code on the command line would show in ps and in t
 shell, so it is refused there. Without --code-file this computer comes into an account on storage \
 servers: it makes its keys, shows a code and six words, and waits for the line that `azdrive cloud \
 invite` gives on a computer of that account. The line comes on standard input. After a quarter of an \
-hour the code is too old.",
+hour the code is too old. When a colleague has let this computer in, it counts a day later: run the \
+command again then, and it goes on without a code.",
         flags: &[
             valued("code-file", "FILE", "the file with the join code"),
             valued("out", "FILE", "write the code and the words of this computer into this file (JSON) instead of showing them"),
@@ -184,23 +188,81 @@ it in the bucket. Use it when azdrive cloud encryption says locked.",
     },
     CommandSpec {
         name: "cloud recover",
-        summary: "get the drive key with the recovery code, or come back with the paper",
-        usage: "cloud recover --code-file FILE | - | --paper FILE [--lockdown --yes] [--recovery-out FILE]",
+        summary: "get the drive key with the recovery code, or come back with the paper or two cards",
+        usage: "cloud recover --code-file FILE | - | --paper FILE | --contacts FILE [--yes] [--recovery-out FILE]",
         details: "This device gets the key of the drive with the recovery code. The code is read \
 from a file, or from standard input with a dash; a code on the command line is refused.\n\n\
-In an account on storage servers the paper brings you back when every computer of yours is lost. The \
-first run lets this computer in. It then waits for two days, so that you hear of it when somebody else \
-has found your paper. Run the same command again after that time. With --lockdown every other device \
-of yours is out from the first run on: use it when one was stolen. There is a new key after the wait \
-then, and a new paper with it, for which --recovery-out names the file.",
+In an account on storage servers the paper brings you back when every computer of yours is lost. So do \
+the cards of two people (azdrive cloud way-back): put the text of both into one file. The first run takes \
+every other device of yours out and lets this computer in, and it needs --yes for that. This computer \
+then waits, two days with the paper and two weeks with the cards, so that somebody can say no when it is \
+not you. Run the same command again after that time. It makes a new key and a new paper, for which \
+--recovery-out names the file. The cards go on to work.",
         flags: &[
             valued("code-file", "FILE", "the file with the recovery code"),
             valued("paper", "FILE", "the file with the text of the paper; - reads standard input"),
-            switch("lockdown", "take every other device of yours out at once"),
-            switch("yes", "do that"),
+            valued("contacts", "FILE", "the file with the texts of two cards; - reads standard input"),
+            switch("yes", "take every other device of yours out"),
             valued("recovery-out", "FILE", "write the new paper into this file"),
         ],
-        examples: &["azdrive cloud recover --code-file ./recovery.txt", "azdrive cloud recover --paper ./paper.txt"],
+        examples: &[
+            "azdrive cloud recover --code-file ./recovery.txt",
+            "azdrive cloud recover --paper ./paper.txt --yes",
+            "azdrive cloud recover --contacts ./two-cards.txt --recovery-out ./new-paper.txt",
+        ],
+    },
+    CommandSpec {
+        name: "cloud way-back",
+        summary: "make a new paper, or cards for three people who can bring you back",
+        usage: "cloud way-back --recovery-out FILE | --cards-out FILE [--yes]",
+        details: "Makes what brings you back when every device of yours is lost, in an account on storage \
+servers. --recovery-out names the file for a new paper. --cards-out makes cards for three people whom you \
+trust: for ./card.txt they are ./card.txt.1, ./card.txt.2 and ./card.txt.3. One card alone is worth \
+nothing. Two together bring you back, and could also take over your account, so give each to another \
+person. Print the files, then delete them. What one device alone has made counts after thirty days, \
+because it could be a stolen one; what you had before counts until then. When something new waits \
+already, --yes puts this in its place.",
+        flags: &[
+            valued("recovery-out", "FILE", "write a new paper into this file"),
+            valued("cards-out", "FILE", "write three cards into files with this name and a number"),
+            switch("yes", "also when others wait that would then never count"),
+        ],
+        examples: &["azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt"],
+    },
+    CommandSpec {
+        name: "cloud new-key",
+        summary: "find your key with the paper, or make a new one",
+        usage: "cloud new-key --paper FILE | --contacts FILE | [--recovery-out FILE] [--lock-others [--erase]] --yes",
+        details: "For an account on storage servers, when a colleague has let this computer in and it does not have your key. As long as another \
+device of yours is in the account, that one gives the key when you open AzDrive there. Otherwise --paper or --contacts finds it, also with a paper \
+that does not count any more, and nothing is lost.\n\nWithout both the command makes a new key. The files that only you could open stay closed then, \
+until you find a paper of yours and run the command again with it. Files that others have too open again. --recovery-out writes a new paper; without \
+it the paper that you have stays the one that brings you back. Only --yes makes a key.",
+        flags: &[
+            valued("paper", "FILE", "the text of your paper; - reads standard input"),
+            valued("contacts", "FILE", "the texts of the cards of two people, one below the other; - reads standard input"),
+            valued("recovery-out", "FILE", "the new paper; only this user can read the file"),
+            switch("lock-others", "take every other device of yours out with it, for example a stolen phone that has the key"),
+            switch("erase", "these devices also delete the files of the account, a day later"),
+            switch("yes", "do it"),
+        ],
+        examples: &["azdrive cloud new-key --paper ./paper.txt", "azdrive cloud new-key --recovery-out ./new-paper.txt --yes"],
+    },
+    CommandSpec {
+        name: "cloud sign-out",
+        summary: "sign out on this computer and delete its keys",
+        usage: "cloud sign-out --yes [--leave-uploads] [--closed]",
+        details: "For a computer that you sell or give away, in an account on storage servers. It takes itself \
+out of the account and deletes its keys and what it has seen of the storage. The files in your folders \
+stay. When some files have not reached the storage yet, nothing is done and it says how many. Another \
+device of yours, your paper or your cards let you in again. For a computer that is gone, use azdrive cloud \
+lockdown on another one.",
+        flags: &[
+            switch("yes", "do it"),
+            switch("leave-uploads", "also when some files have not reached the storage; your other devices never get them"),
+            switch("closed", "also when the storage says that the account is closed, and shows no proof"),
+        ],
+        examples: &["azdrive cloud sign-out --yes"],
     },
     CommandSpec {
         name: "cloud rotate",
@@ -267,6 +329,38 @@ settings on the server. This line is a secret: whoever has it can sign in as thi
 command a second time for the same server gives it a new key: the mailbox stays, and the key before does not count any more.",
         flags: &[valued("out", "FILE", "the file for the line that AzWorkspace takes")],
         examples: &["azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt"],
+    },
+    CommandSpec {
+        name: "cloud people",
+        summary: "the people of your account on storage servers: list, invite, let in, remove",
+        usage: "cloud people [invite --name NAME [--mail ADDRESS] [--as member|guest] --out FILE | let-in --code-file FILE [--words WORDS] [--out FILE] | \
+withdraw PERSON --yes | role PERSON ROLE --yes | suspend PERSON --yes | remove PERSON --yes | come --invitation FILE --recovery-out FILE [--out FILE] \
+--yes | come --code-file FILE | come --end --yes]",
+        details: "Without more words it lists the people as the signed list of the account has them. PERSON is a name in it, or the first eight \
+digits of a number. The role is owner, admin, member or guest.\n\nSomebody comes in with three texts. invite writes a line into a file. The line is \
+a secret, so send it to that person alone. The other person runs people come --invitation on a computer that is in no account: it shows six words, \
+writes the answer for you and the paper that brings this person back when the computer is lost. let-in shows the six words of the answer. When the \
+other person reads the same ones to you, give them with --words, and send the text that you get. people come --code-file ends it. The answer and the \
+last text are no secret. When somebody changes the account in between, run let-in again with the same answer.\n\nsuspend locks every device of a \
+person out, and nobody can undo that: whoever is suspended can only be removed. An order that waits says from when on it counts.",
+        flags: &[
+            valued("name", "NAME", "what the people of the account read; no server can read it, and it cannot be changed later"),
+            valued("mail", "ADDRESS", "the address to which the invitation goes, for the list"),
+            valued("as", "ROLE", "member or guest: as what the person is invited"),
+            valued("code-file", "FILE", "the text of the other person; - reads standard input"),
+            valued("words", "WORDS", "the six words that the other person has read to you"),
+            valued("invitation", "FILE", "the line that you got; - reads standard input"),
+            valued("recovery-out", "FILE", "the paper of the person who comes in; only this user can read the file"),
+            valued("out", "FILE", "write the line or the text into this file"),
+            switch("end", "forget the invitation that was begun on this computer"),
+            switch("yes", "do it"),
+        ],
+        examples: &[
+            "azdrive cloud people",
+            "azdrive cloud people invite --name Bob --out ./for-bob.txt",
+            "azdrive cloud people come --invitation ./for-bob.txt --recovery-out ./paper.txt --out ./answer.txt --yes",
+            "azdrive cloud people let-in --code-file ./answer.txt --words 'tamo rida pelo nuka sibo vera' --out ./welcome.txt",
+        ],
     },
     CommandSpec {
         name: "cloud git-remote",
@@ -351,20 +445,32 @@ goes through the encryption: use the sync of AzDrive for a folder.",
     },
     CommandSpec {
         name: "cloud share",
-        summary: "refused: Share in AzDrive makes a link through the encryption",
-        usage: "cloud share",
-        details: "Refused, and it exits 1. An Azlin drive is always encrypted, and Share in AzDrive \
-goes through the encryption: use Share in AzDrive for a link.",
-        flags: &[],
-        examples: &[],
+        summary: "say who has your files, give them to somebody, or take them away",
+        usage: "cloud share [PERSON --as viewer|editor|manager | PERSON --end --yes]",
+        details: "For an account on storage servers. Without more words it says with whom the files are shared. PERSON is a name in the list of \
+azdrive cloud people, or the first eight digits of a number. A new manager counts a day later, and until then another manager can stop it. With \
+--end the storage gives that person nothing more, and the files that are saved from then on get a new key; what the person has copied stays \
+there.\n\nFor a drive of the token server it is refused, and it exits 1: such a drive is always encrypted, and Share in AzDrive goes through the \
+encryption.",
+        flags: &[
+            valued("as", "ROLE", "viewer reads, editor writes too, manager also says who else has the files"),
+            switch("end", "take the files away from this person"),
+            switch("yes", "do it"),
+        ],
+        examples: &["azdrive cloud share", "azdrive cloud share Bob --as editor"],
     },
     CommandSpec {
         name: "cloud lockdown",
         summary: "revoke every other device, key and link of the drive",
-        usage: "cloud lockdown --yes",
+        usage: "cloud lockdown --yes [--erase]",
         details: "Revokes every other device, key and public link of the drive at once. This device \
-goes on with new credentials; every other one must join again. Only --yes revokes.",
-        flags: &[switch("yes", "do it")],
+goes on with new credentials; every other one must join again. Only --yes revokes. In an account on storage \
+servers --erase also tells the others to delete the files of the account that lie on them. That counts a \
+day later, and until then a device of yours that is in the account can stop it.",
+        flags: &[
+            switch("yes", "do it"),
+            switch("erase", "the other devices also delete the files of the account, a day later"),
+        ],
         examples: &["azdrive cloud lockdown --yes"],
     },
     CommandSpec {

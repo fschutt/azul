@@ -26,13 +26,17 @@
 use azlin_known::Read;
 use azlin_policy::ExternalSharing;
 use azlin_seams::{mutant, AccountRole, ChainSeq, Stamp};
+use azlin_teamlog::Heads;
 
 use crate::admit::{caps_of, AccountView, SpaceRefusal};
-use crate::apply::{perform, plan, Counted, ReplayRefusal, SpaceDelta, SpaceEffects, WaitEnd};
+use crate::apply::{
+    perform, plan, Counted, KeysCome, ReplayRefusal, SpaceDelta, SpaceEffects, WaitEnd,
+};
 use crate::grant::Grantee;
 use crate::keep::Keep;
 use crate::ops::{GrantTo, SpaceOp};
 use crate::places;
+use crate::proposal::EntryText;
 use crate::role::SpaceRole;
 use crate::state::{Actor, Authority, EntryRecord, SpaceState, WaitOver, Waiting};
 
@@ -236,9 +240,9 @@ fn may_still_sign(
         | Authority::AdminRevoke
         | Authority::OwnOrder => false,
     };
-    let lets_guests_in = match &record.op {
+    let shares_outside = match &record.op {
         SpaceOp::Grant {
-            to: GrantTo::Guest { .. },
+            to: GrantTo::Guest { .. } | GrantTo::Capability(_),
             ..
         } => then.external_sharing == ExternalSharing::Allowed,
         SpaceOp::Grant { .. }
@@ -252,7 +256,7 @@ fn may_still_sign(
         | SpaceOp::LogEndAdd { .. }
         | SpaceOp::Stop { .. } => true,
     };
-    Ok(is_there && has_the_right && lets_guests_in)
+    Ok(is_there && has_the_right && shares_outside)
 }
 
 /// Whether the space has a manager after this order. A grant can take the role from its grantee.
@@ -313,7 +317,7 @@ pub(crate) fn end(
                 signer: record.signer,
                 actor: record.actor,
                 team: record.team,
-                waited: true,
+                keys: KeysCome::Later,
             };
             perform(state, plan, &counted, out);
             overtake(state, &record.op, seq, out);
@@ -410,6 +414,35 @@ pub fn settle_to_head(
         came_before(entry, head)?;
     }
     settle(state, account, head)
+}
+
+/// Whether an entry fits the signed heads that a device goes by. It is not later than the head that came with it, and not
+/// older than a head from before that does not cover it. Ask this for every entry that a server sends, before
+/// [`crate::admit`].
+///
+/// Example: Anna's telephone has seen the list of last night, and Bob was in it. Today a server shows the entry that took
+/// him out, with the time of last month. The head of last night says that this is not true.
+///
+/// # Errors
+///
+/// [`SpaceRefusal::AfterHead`] and [`SpaceRefusal::StampedBeforeHead`], both alarms.
+///
+/// Implements planning/architecture.md section 5.9 (a device verifies the chain it keeps).
+///
+/// Caller: [`crate::replay`]; a device that reads a member list entry by entry (CLIENT, SPACE-KIT).
+pub fn fits_the_heads(
+    entry: &EntryText,
+    stamp: Stamp,
+    heads: impl Into<Heads>,
+) -> Result<(), SpaceRefusal> {
+    let Heads { seen, now } = heads.into();
+    came_before(stamp, now)?;
+    match seen {
+        Some(seen) if !mutant!("spaces_seen_head_unchecked") => seen
+            .check(entry.seq, entry.epoch, stamp)
+            .map_err(SpaceRefusal::StampedBeforeHead),
+        Some(_) | None => Ok(()),
+    }
 }
 
 /// Whether an entry came before the signed head that covers it.

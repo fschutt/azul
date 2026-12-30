@@ -2,10 +2,10 @@
 //! a real one.
 
 use azlin_groupkeys::KeyRing;
-use azlin_keys::strong::{KeyBundle, StrongKeys};
+use azlin_keys::strong::{Fault, KeyBundle, StrongKeys};
 use azlin_regbase::StrongColumns;
 use azlin_seams::{Epoch, GroupId, KeyId, Stamp};
-use azlin_spaces::{EntryText, GrantRole, GrantTo, Payer, SpaceOp};
+use azlin_spaces::{GrantRole, GrantTo, Grantee, HistoryMode, Payer, SpaceOp};
 use azlin_teamlog::{GroupKeyReason, NextMemberKeys, Op, PublicKeys, Signer};
 use azlin_wire::{
     body::Body,
@@ -13,10 +13,10 @@ use azlin_wire::{
 };
 
 use super::{
+    damaged_test::{rubbish, Said},
     groups::open_groups,
-    signed,
-    space_test::{at, drawn, key_of, Anna, PLANS},
-    NextGroupKeys, NextSpaceKey, NoNewKey, Outcome, TeamJustRead, Why,
+    space_test::{at, drawn, key_of, second, Anna},
+    NextGroupKeys, NoNewKey, Outcome, TeamJustRead, Why,
 };
 use crate::{
     enroll::Signed,
@@ -28,10 +28,6 @@ const BERLIN: GroupId = GroupId::from_bytes([0xbe; 16]);
 
 /// The numbers of the first two keys.
 const FIRST: Epoch = Epoch::FIRST;
-
-fn second() -> Epoch {
-    FIRST.next().unwrap()
-}
 
 fn new_group(group: GroupId, parent: Option<GroupId>) -> Op {
     Op::GroupCreate { group, parent }
@@ -56,7 +52,7 @@ impl Anna {
     }
 
     /// Both groups have their first key since 111.
-    fn in_berlin() -> Anna {
+    pub(super) fn in_berlin() -> Anna {
         let mut anna = Anna::with_plans();
         let orders = vec![
             new_group(SALES, None),
@@ -71,7 +67,11 @@ impl Anna {
     }
 
     /// Reads the log on the phone, and does something with it at once.
-    fn reads_the_team<T>(&self, now: Stamp, does: impl FnOnce(&TeamJustRead<'_>) -> T) -> T {
+    pub(super) fn reads_the_team<T>(
+        &self,
+        now: Stamp,
+        does: impl FnOnce(&TeamJustRead<'_>) -> T,
+    ) -> T {
         does(&TeamJustRead::of(&self.log(now), self.phone(), now).unwrap())
     }
 
@@ -97,17 +97,29 @@ impl Anna {
     fn ring(&self, person: &KeyBundle, now: Stamp) -> KeyRing {
         let keys = StrongKeys::from_bundle(person).unwrap();
         let team = self.log(now).at(now);
-        open_groups(&team, &[keys.kem_secret()], &self.wraps, now).unwrap()
+        let opened = open_groups(&team, &[keys.kem_secret()], &self.wraps, now).unwrap();
+        assert!(opened.failed.is_empty(), "{:?}", opened.failed);
+        opened.ring
     }
 
-    fn held(&self, person: &KeyBundle, now: Stamp) -> Vec<(GroupId, Epoch)> {
+    pub(super) fn held(&self, person: &KeyBundle, now: Stamp) -> Vec<(GroupId, Epoch)> {
         self.ring(person, now).held().collect()
     }
 
     /// Anna with this key, and with the keys of the groups that it opens.
-    fn with(&self, person: &KeyBundle, now: Stamp) -> OpensWith {
+    pub(super) fn with(&self, person: &KeyBundle, now: Stamp) -> OpensWith {
         let opens = OpensWith::new(self.new.member(), [person]).unwrap();
-        opens.with_groups(self.ring(person, now))
+        opens.with_groups(self.ring(person, now), Vec::new())
+    }
+}
+
+/// "Plans" is shared with "Sales".
+fn with_sales(role: GrantRole) -> SpaceOp {
+    SpaceOp::Grant {
+        to: GrantTo::Group(SALES),
+        role,
+        cap_bytes: None,
+        payer: Payer::Owner,
     }
 }
 
@@ -179,24 +191,7 @@ fn after_a_theft_the_groups_have_keys_that_the_thief_does_not_have() {
 #[test]
 fn whoever_is_in_a_space_through_a_group_opens_its_key() {
     let mut anna = Anna::in_berlin();
-    let list = anna.list(at(130));
-    let place = list.place().unwrap();
-    let text = EntryText {
-        space: PLANS,
-        seq: list.next().unwrap(),
-        prev: place.hash,
-        epoch: place.restores,
-        signer: anna.phone().id(),
-        team: anna.log(at(130)).place().unwrap(),
-        op: SpaceOp::Grant {
-            to: GrantTo::Group(SALES),
-            role: GrantRole::Editor,
-            cap_bytes: None,
-            payer: Payer::Owner,
-        },
-    };
-    let entry = signed(&text, anna.phone(), &mut drawn(22)).unwrap();
-    anna.plans_takes(entry, at(130));
+    anna.orders_for_plans(with_sales(GrantRole::Editor), at(130));
 
     let now = at(140);
     let keys = anna.opens_all(now);
@@ -274,6 +269,30 @@ fn a_member_with_a_new_key_gets_the_keys_of_his_groups() {
     assert_eq!(anna.held(&anna.person[0], now).len(), 2);
 }
 
+/// The laptop is Anna's own here. What it seals counts like the envelope of somebody else.
+#[test]
+fn rubbish_as_the_key_of_a_group_does_not_open_and_names_the_device() {
+    let mut anna = Anna::in_berlin();
+    let now = at(120);
+    let said = Said::Group(BERLIN, key_id(&anna, BERLIN, now));
+    let sealed = rubbish(&said, &anna.person[0], &anna.laptop);
+    let berlin = KeyOf::Group { group: BERLIN };
+    anna.wraps.retain(|wrap| wrap.of != berlin);
+    anna.wraps.push(sealed);
+
+    let keys = StrongKeys::from_bundle(&anna.person[0]).unwrap();
+    let team = anna.log(now).at(now);
+    let opened = open_groups(&team, &[keys.kem_secret()], &anna.wraps, now).unwrap();
+    assert!(opened.ring.is_empty(), "\"Sales\" opens with \"Berlin\"");
+    let [failed] = opened.failed.as_slice() else {
+        panic!("one envelope: {:?}", opened.failed);
+    };
+    let to = key_of(&anna.person[0]);
+    assert_eq!(failed.slot, (BERLIN, FIRST, to));
+    assert_eq!(failed.made_by, anna.laptop.id());
+    assert_eq!(failed.why.fault(), Fault::Envelope);
+}
+
 /// Two devices see the same at once. The log takes the entries of one of them.
 #[test]
 fn whoever_was_too_late_makes_the_keys_again() {
@@ -285,70 +304,48 @@ fn whoever_was_too_late_makes_the_keys_again() {
     assert_eq!(anna.due(at(212)), [BERLIN, SALES]);
 }
 
-/// What the phone makes next.
-enum Made {
-    Groups(NextGroupKeys),
-    Space(NextSpaceKey),
-}
-
-/// First the groups, because the key of a space is sealed to theirs. `None`: no key is due.
-fn made(anna: &Anna, now: Stamp) -> Option<Made> {
-    if !anna.due(now).is_empty() {
-        return Some(Made::Groups(anna.next_keys(now)));
-    }
-    let due = anna.reads(anna.phone(), now, |lists| lists.space_key_due());
-    let reason = due.unwrap().unwrap().first()?.reason;
-    let next = anna.next_key(Why::Due(reason), now).unwrap();
-    Some(Made::Space(next))
-}
-
-fn sent(anna: &mut Anna, made: &Made, now: Stamp) {
-    match made {
-        Made::Groups(next) => anna.servers_take_keys(next, now),
-        Made::Space(next) => anna.servers_take(next, now),
-    }
-}
-
-/// After a theft the phone makes the keys of the groups and then the key of the space. It keeps no list of what is still to
-/// do: that stands in the lists. No old envelope goes, so in between Anna opens everything too.
+/// Anna leaves "Plans" herself, and then only "Sales" manages it. When "Sales" needs a new key, nobody could open the next key of
+/// "Plans": it would be gone with the phone, and without it there is none after it.
 #[test]
-fn the_power_goes_off_after_each_step_and_the_next_start_ends_the_work() {
-    for steps in 0..=2 {
-        for is_one_more_lost in [false, true] {
-            let mut anna = Anna::in_berlin();
-            anna.loses_the_laptop(at(200));
-            let mut seconds = 210..;
-            let mut now = || at(seconds.next().unwrap());
-            for _ in 0..steps {
-                let next = made(&anna, now()).unwrap();
-                sent(&mut anna, &next, now());
-            }
-            if is_one_more_lost {
-                // Made, and the power goes off before it is sent.
-                drop(made(&anna, now()));
-            }
+fn a_key_of_a_space_that_nobody_could_open_is_not_made() {
+    let mut anna = Anna::in_berlin();
+    anna.orders_for_plans(with_sales(GrantRole::Manager), at(130));
+    // Without a passkey a new manager counts a day later.
+    let day = 24 * 60 * 60;
+    let herself = Grantee::Member(anna.new.member());
+    anna.orders_for_plans(SpaceOp::Revoke { grantee: herself }, at(day + 200));
+    anna.loses_the_laptop(at(day + 300));
 
-            let time = now();
-            assert!(anna.opens_all(time).newest().is_ok(), "after {steps}");
-            let held =
-                anna.held(&anna.person[1], time).len() + anna.held(&anna.person[0], time).len();
-            assert!(
-                held >= 2,
-                "after {steps}: both groups have a key that she opens"
-            );
+    let made = anna.next_key(Why::Wanted, at(day + 310));
+    assert_eq!(made.err(), Some(NoNewKey::NobodyOpens));
 
-            let mut still_to_do = 0;
-            while let Some(next) = made(&anna, now()) {
-                sent(&mut anna, &next, now());
-                still_to_do += 1;
-            }
-            assert_eq!(steps + still_to_do, 2);
-            let time = now();
-            assert!(anna.opens(&[&anna.person[0]], time).newest().is_ok());
-            assert!(anna.opens(&[&anna.person[1]], time).newest().is_err());
-            assert_eq!(anna.held(&anna.person[0], time).len(), 2);
-        }
-    }
+    let groups = anna.next_keys(at(day + 310));
+    anna.servers_take_keys(&groups, at(day + 311));
+    let next = anna.next_key(Why::Wanted, at(day + 320)).unwrap();
+    let sales = key_id(&anna, SALES, at(day + 320));
+    let sealed = next.change().keys.as_slice().iter();
+    let to = sealed.filter(|wrap| wrap.kind == WrapKind::SpaceKey);
+    assert_eq!(to.map(|wrap| wrap.recipient).collect::<Vec<_>>(), [sales]);
+}
+
+/// Newcomers do not read here what is older. "Sales" comes in at 140, so it gets the key that is made after that, and not the one
+/// of yesterday, also when a server names it as somebody who misses that one.
+#[test]
+fn whoever_may_not_read_what_is_older_gets_no_older_key() {
+    let mut anna = Anna::in_berlin();
+    let forward = HistoryMode::Forward;
+    anna.orders_for_plans(SpaceOp::History { mode: forward }, at(130));
+    anna.orders_for_plans(with_sales(GrantRole::Editor), at(140));
+    let sales = misses(WrapKind::SpaceKey, key_id(&anna, SALES, at(150)));
+    let keys = anna.opens_all(at(150));
+    let given = anna.reads(anna.phone(), at(150), |lists| {
+        lists.space_keys_for_others(&keys, &[sales], &mut drawn(23))
+    });
+    assert_eq!(given.unwrap(), Ok(Vec::new()));
+
+    let next = anna.next_key(Why::Wanted, at(160)).unwrap();
+    let mut sealed = next.change().keys.as_slice().iter();
+    assert!(sealed.any(|wrap| wrap.recipient == sales.recipient));
 }
 
 #[test]

@@ -383,7 +383,7 @@ async fn the_first_entry_of_an_account_goes_on_when_somebody_has_paid() {
     {
         let mut around = bed.desk.around();
         around.registry.seed(&[Change::PutAccount(paid)]);
-        let says = Answer::TeamLog(TeamLogReply::Added(added));
+        let says = Answer::TeamLog(TeamLogReply::Added(added.clone()));
         around.replies.push_back(says);
     }
     // another company sends its own first entry under this number
@@ -543,6 +543,10 @@ fn a_refusal_says_what_the_device_can_do() {
         kind: WrapKind::Escrow,
         recipient: a_key(),
     };
+    let of_names = WrapPlace {
+        kind: WrapKind::Names,
+        ..place
+    };
     let alice = member(ALICE);
     let (seq, hash) = (ChainSeq::new(4), Hash48::from_bytes([2; 48]));
     let nobody = |why| Refused::Forbidden(WhyForbidden::NewAccount { why });
@@ -559,6 +563,16 @@ fn a_refusal_says_what_the_device_can_do() {
             Refused::Lost(Lost::NoWrap {
                 of: KeyOf::Member { member: alice },
                 place,
+            }),
+        ),
+        (
+            NotAdded::LeftOut {
+                member: alice,
+                place: of_names,
+            },
+            Refused::Lost(Lost::NoWrap {
+                of: KeyOf::Names,
+                place: of_names,
             }),
         ),
         (NotAdded::NoAccount, nobody(WhyNoAccount::NobodyPaid)),
@@ -588,6 +602,15 @@ fn a_refusal_says_what_the_device_can_do() {
         (
             NotAdded::Together(Apart::LockWithoutNewKey),
             Refused::Bad(Bad::NotAllowed { field: "entries" }),
+        ),
+        (NotAdded::TimeNotAgreed, Refused::TimeNotKnown),
+        (
+            NotAdded::SofterRules {
+                kind: AccountKind::Business,
+            },
+            nobody(WhyNoAccount::SofterRules {
+                kind: AccountKind::Business,
+            }),
         ),
     ];
     for (says, hears) in cases {

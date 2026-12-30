@@ -545,6 +545,7 @@ dependencies = [
  "azlin-known",
  "azlin-mesh",
  "azlin-metasafety",
+ "azlin-oprows",
  "azlin-orders",
  "azlin-pair",
  "azlin-pay-methods",
@@ -612,6 +613,7 @@ dependencies = [
  "aws-lc-rs",
  "azlin-chain",
  "azlin-content",
+ "azlin-contract",
  "azlin-creds",
  "azlin-erasure",
  "azlin-guest-proof",
@@ -778,6 +780,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-enroll",
  "azlin-groupkeys",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -1007,7 +1010,6 @@ dependencies = [
 name = "azlin-keys"
 version = "0.1.0"
 dependencies = [
- "azlin-cbor",
  "azlin-crypto",
  "getrandom 0.2.17",
  "subtle",
@@ -1113,6 +1115,7 @@ dependencies = [
 name = "azlin-oprows"
 version = "0.1.0"
 dependencies = [
+ "azlin-links",
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
@@ -1264,6 +1267,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-erasure",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-links",

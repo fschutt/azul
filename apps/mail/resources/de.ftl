@@ -357,6 +357,53 @@ azmail-acct-enter-address = Geben Sie Ihre E-Mail-Adresse ein.
 azmail-acct-enter-token = Geben Sie das Laufwerkstoken ein oder erstellen Sie ein Laufwerk.
 azmail-acct-paste-token = Fügen Sie Ihr OAuth-Zugriffstoken ein.
 azmail-acct-enter-password = Geben Sie Ihr Passwort oder App-Passwort ein.
+azmail-space-way = Postfach
+azmail-space-way-token = Laufwerkstoken
+azmail-space-way-account = Azlin-Konto
+azmail-space-connect = Dieses Gerät verbinden
+azmail-space-connect-again = Erneut verbinden
+azmail-space-connecting = Bitte warten…
+azmail-space-connected = Dieses Gerät gehört zum Konto.
+azmail-space-counts-from = Dieses Gerät wurde hinzugefügt. Es zählt ab { $when }.
+azmail-space-counts-later = Dieses Gerät wurde hinzugefügt und muss noch warten, bis es zählt.
+azmail-space-how = Öffnen Sie auf einem Computer mit Ihrem Konto AzDrive und das Menü des Laufwerks, dann „Computer des Kontos…“ und „Computer hinzufügen“. Geben Sie dort diesen Code ein. Beide Bildschirme müssen dieselben sechs Wörter zeigen.
+azmail-space-copy-code = Code kopieren
+azmail-space-new-code = Neuer Code
+azmail-space-line = Zeile vom anderen Computer
+azmail-space-continue = Weiter
+azmail-space-no-line = Das ist nicht die Zeile vom anderen Computer. Kopieren Sie sie noch einmal.
+azmail-space-not-let-in = Der andere Computer hat diesen noch nicht hinzugefügt.
+azmail-space-not-connected = Dieses Gerät ist nicht in das Konto gekommen: { $why }
+azmail-space-connect-first = Verbinden Sie zuerst dieses Gerät.
+azmail-space-summary = Ihr Azlin-Konto
+azmail-space-still-sends = { $count ->
+    [one] 1 Datei dieses Geräts ist noch auf dem Weg zum Server. Senden und empfangen Sie zuerst.
+   *[other] { $count } Dateien dieses Geräts sind noch auf dem Weg zum Server. Senden und empfangen Sie zuerst.
+}
+azmail-space-false-key = { $count ->
+    [one] 1 neue E-Mail ist mit einem Schlüssel verschlossen, der nicht aus Ihrem Konto stammt. Vielleicht liest jemand Ihre neuen E-Mails mit. Prüfen Sie den Mailserver.
+   *[other] { $count } neue E-Mails sind mit einem Schlüssel verschlossen, der nicht aus Ihrem Konto stammt. Vielleicht liest jemand Ihre neuen E-Mails mit. Prüfen Sie den Mailserver.
+}
+azmail-space-waits-manager = { $count ->
+    [one] 1 neue Datei kommt nicht von Ihrem Mailserver. Wer das Laufwerk verwaltet, entscheidet darüber.
+   *[other] { $count } neue Dateien kommen nicht von Ihrem Mailserver. Wer das Laufwerk verwaltet, entscheidet darüber.
+}
+azmail-space-waits-key = { $count ->
+    [one] 1 neue E-Mail wartet, weil dieses Gerät keinen Schlüssel dafür hat.
+   *[other] { $count } neue E-Mails warten, weil dieses Gerät keinen Schlüssel dafür hat.
+}
+azmail-space-waits-update = { $count ->
+    [one] 1 neue E-Mail braucht ein neueres AzMail. Bitte aktualisieren Sie es.
+   *[other] { $count } neue E-Mails brauchen ein neueres AzMail. Bitte aktualisieren Sie es.
+}
+azmail-space-waits-damaged = { $count ->
+    [one] 1 neue E-Mail ist beschädigt und bleibt auf dem Server.
+   *[other] { $count } neue E-Mails sind beschädigt und bleiben auf dem Server.
+}
+azmail-space-waits-pieces = { $count ->
+    [one] Von 1 neuen E-Mail fehlt ein Teil. AzMail zeigt sie, sobald der Rest da ist.
+   *[other] Von { $count } neuen E-Mails fehlen Teile. AzMail zeigt sie, sobald der Rest da ist.
+}
 azmail-form-bad-email = Geben Sie Ihre E-Mail-Adresse ein (name@example.org).
 azmail-form-no-imap-host = Geben Sie den IMAP-Server ein.
 azmail-form-no-incoming-host = Geben Sie den { $protocol }-Server ein.

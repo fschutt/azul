@@ -195,6 +195,7 @@ const fn money(path: &'static str) -> CommandSpec {
 }
 
 const CMD: Flight = Flight::Command;
+const ACCOUNT: Flight = Flight::Target("account");
 const ALERTS: Flight = Flight::Target("alerts");
 const APPROVERS: Flight = Flight::Target("approvers");
 const AUTHORITY: Flight = Flight::Target("authority");
@@ -234,8 +235,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("schema apply").on(ENV).asks(),
     read("db check-scope"),
     change("db setup").on(ENV),
-    change("db token rotate").on(ENV).plan(),
-    destructive("db move").on(ENV).plan(),
+    change("db token rotate").on(ENV).plan().asks(),
+    destructive("db move").on(ENV).plan().asks(),
     change("block create").on(BLOCK),
     read("block list"),
     read("block placement"),
@@ -356,6 +357,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("map rule").on(MAP),
     local("map operator").on(MAP),
     local("map sign-up").on(MAP),
+    local("map pay-at").on(MAP),
+    local("map time-servers").on(MAP),
     local("map group-key set").on(MAP),
     change("map group-key revoke").on(MAP).plan(),
     local("map payments-key set").on(MAP),
@@ -403,6 +406,17 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("reports add").on(REPORT),
     change("reports decide").on(REPORT).plan(),
     change("account invite"),
+    destructive("account lock").on(ACCOUNT).plan(),
+    change("account unlock").on(ACCOUNT).plan(),
+    destructive("account ban").on(ACCOUNT).plan(),
+    change("account unban").on(ACCOUNT).plan(),
+    destructive("account close").on(ACCOUNT).plan(),
+    change("account reopen").on(ACCOUNT).plan(),
+    destructive("account links-off").on(ACCOUNT).plan(),
+    change("account links-on").on(ACCOUNT).plan(),
+    destructive("account archive").on(ACCOUNT).plan(),
+    change("account unarchive").on(ACCOUNT).plan(),
+    destructive("account erase-again").on(ACCOUNT).plan(),
     change("pay deliver").arm(),
     change("pay sign-again").arm(),
     read("payments list"),

@@ -1,5 +1,6 @@
 //! Files come into a request, and devices take them out. What a stranger can do with the address of a request meets one refusal each.
 
+use azlin_links::{PausedBy, Pauses};
 use azlin_regbase::{sign_sender, AccountId, DocumentKey, DropId, SpaceId};
 use azlin_requests::Coming;
 use azlin_seams::ByteCount;
@@ -18,8 +19,10 @@ use crate::dispatch::Order;
 use crate::share_rows::example::{
     coming, link, link_id, none_set, parts, request_row, wrap_of, REQUEST,
 };
-use crate::share_rows::{LinkNow, Replaced, RequestNow, ShareFact, ShareRowOf};
-use crate::store::{Change, RegistryRead};
+use crate::share_rows::{
+    BlockRow, LinkBlock, LinkNow, Replaced, RequestNow, ShareFact, ShareRowOf,
+};
+use crate::store::{Change, RegistryRead, RegistryStore as _};
 use crate::testkit::{signing_key, Fixture, SeededEntropy};
 
 const SPACE: SpaceId = SpaceId::from_bytes([2; 16]);
@@ -248,6 +251,37 @@ fn the_request_of_a_link_ends_with_the_link() {
     };
     put(&mut fx, ShareFact::Replaced(replaced));
     is_refused(&fx, 0, &two, NotTaken::Over);
+}
+
+/// Anna pauses a link. Whoever has opened it before still knows the number of its request.
+#[test]
+fn the_request_of_a_link_waits_with_the_link() {
+    let mut fx = with(open_for_all());
+    let shown = RequestNow {
+        link: Some(link_id(8)),
+        ..now(&fx)
+    };
+    put(&mut fx, ShareFact::Request(shown));
+    let paused = LinkNow {
+        pauses: Pauses::NONE.with(PausedBy::Owner),
+        ..link_row(false)
+    };
+    put(&mut fx, ShareFact::Link(paused));
+    let one = upload(&fx, coming(1, 10, None));
+    is_refused(&fx, 0, &one, NotTaken::Over);
+
+    put(&mut fx, ShareFact::Link(link_row(false)));
+    let block = |is| {
+        ShareFact::Block(BlockRow {
+            link: link_id(8),
+            is,
+            at: entry(&with(open_for_all()), 0).ctx.now,
+        })
+    };
+    put(&mut fx, block(LinkBlock::Blocked));
+    is_refused(&fx, 0, &one, NotTaken::Over);
+    put(&mut fx, block(LinkBlock::NotBlocked));
+    assert_eq!(give(&mut fx, 0, &one), RequestsReply::Taken);
 }
 
 /// A manager gives the request more room. What came in before still counts, and it still belongs to its link.

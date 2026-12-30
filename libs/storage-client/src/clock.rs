@@ -18,15 +18,19 @@ use azlin_chain::{
     AskAgain, AskedTime, Document, Fresh, GroupTime, NotFresh, Proven, Running, TimeAnswer,
     TimeRefusal,
 };
-use azlin_regbase::MetaGroupId;
+use azlin_creds::{Certificate, Credential};
+use azlin_regbase::{AccountId, MetaGroupId};
 use azlin_seams::{Span, Stamp};
-use azlin_wire::{values::Told, verbs::Ping};
+use azlin_wire::{
+    values::{CertificateBytes, Told},
+    verbs::Ping,
+};
 use bytes::Bytes;
 
 use crate::{
     client::{Client, Unanswered},
     fault::{NoLink, NotDone},
-    group::{GroupKey, NoGroupKey},
+    group::{GroupKey, GroupKeys, Home, NoGroupKey},
     nodes::Whom,
     signs::ping,
     turns::held,
@@ -80,6 +84,11 @@ impl Now {
     #[must_use]
     pub fn group(&self) -> MetaGroupId {
         self.signed.group()
+    }
+
+    /// The signed time and the clock that only runs forward, for a check of another crate that wants both.
+    pub(crate) const fn parts(&self) -> (GroupTime, Running) {
+        (self.signed, self.at)
     }
 
     /// The document, when the group signed it a moment ago. Whoever gives a key to somebody needs that.
@@ -233,13 +242,39 @@ impl Client {
     pub(crate) fn group_key(
         &self,
     ) -> impl FnOnce() -> Result<GroupKey, NoGroupKey> + Send + 'static {
+        let known = self.map_and_credential();
+        move || {
+            let (groups, credential) = known()?;
+            groups.of_credential(&credential)
+        }
+    }
+
+    /// The key that signed the heads of a proof about `account`. The certificate of it came with the proof, because whoever is out of the account gets
+    /// no new credential, and the key changes every 30 days.
+    pub(crate) fn key_of_a_proof(
+        &self,
+        account: AccountId,
+        certificate: CertificateBytes,
+    ) -> impl FnOnce() -> Result<GroupKey, NoGroupKey> + Send + 'static {
+        let known = self.map_and_credential();
+        move || {
+            let (groups, credential) = known()?;
+            let certificate = Certificate::decode(certificate.as_bytes());
+            let certificate = certificate.map_err(|_| NoGroupKey::NoCertificate)?;
+            groups.of_a_proof(&certificate, Home::of(&credential), account)
+        }
+    }
+
+    /// What this device goes by when it looks for the key of the metadata group.
+    fn map_and_credential(
+        &self,
+    ) -> impl FnOnce() -> Result<(GroupKeys, Credential), NoGroupKey> + Send + 'static {
         let (groups, credential) = (self.chart.groups(), self.pool.credential());
         move || {
             let groups = groups.ok_or(NoGroupKey::NoMap)?;
             let credential = credential.ok_or(NoGroupKey::NoCredential)?;
-            let credential = azlin_creds::Credential::decode(credential.as_bytes());
-            let credential = credential.map_err(|_| NoGroupKey::NoCredential)?;
-            groups.of_credential(&credential)
+            let credential = Credential::decode(credential.as_bytes());
+            Ok((groups, credential.map_err(|_| NoGroupKey::NoCredential)?))
         }
     }
 

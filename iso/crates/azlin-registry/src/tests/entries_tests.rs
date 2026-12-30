@@ -3,7 +3,7 @@
 
 use azlin_keys::{ChainSeq, UnixTime};
 use azlin_regbase::{AccountId, DeviceId, SpaceId};
-use azlin_seams::Hash48;
+use azlin_seams::{hash48, Hash48};
 
 use crate::canon::{from_slice, to_vec};
 use crate::digest::registry_digest;
@@ -188,6 +188,24 @@ fn a_failed_read_ends_the_reading_of_a_log_with_an_error() {
         }
     });
     assert_eq!(result, Err(StoreError::Corrupt("the sixth entry")));
+}
+
+/// What the digest of the entries hashes, put together here once more: 1 and an entry for each of them, and behind the last entry of a log 2
+/// and the mark of that log. This log has no mark yet.
+#[test]
+fn an_entry_and_a_mark_cannot_be_taken_for_each_other() {
+    let a = account(1);
+    let mut reg = MemRegistry::new();
+    reg.commit(&log(a, LogOf::Team, 2)).unwrap();
+    let part = |first: u8, bytes: Vec<u8>| [vec![first], bytes].concat();
+    let parts = [
+        part(1, to_vec(&entry(a, LogOf::Team, 0))),
+        part(1, to_vec(&entry(a, LogOf::Team, 1))),
+        part(2, to_vec(&None::<LogMark>)),
+    ];
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    let by_hand = hash48("azlin-account-entries-v1", &parts);
+    assert_eq!(entries_digest(&reg, &a), Ok(Some(by_hand)));
 }
 
 /// The dry run of a batch sees the entries that stand before it in the batch, and leaves the store alone.

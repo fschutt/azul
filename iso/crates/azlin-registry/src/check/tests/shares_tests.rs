@@ -4,12 +4,12 @@ use std::num::NonZeroU32;
 
 use azlin_contract::native::Right;
 use azlin_creds::{LinkRef, LogRef, Scope, Scopes};
-use azlin_links::{ChangeMark, Changed, PausedBy, Pauses, PublicLinkId};
+use azlin_links::{ChangeMark, Changed, Counters, PausedBy, Pauses, PublicLinkId};
 use azlin_regbase::{DropId, LeaderTime, LogName, MemberId, ObjectName, RequestId, SpaceId};
 use azlin_requests::Counted;
 use azlin_seams::ByteCount;
 use azlin_spaces::{Actor, FileRequest, GrantRole, GrantState, RequestRow};
-use azlin_wire::values::{List, ReadBytes, ReadLength, SealedLinkKey, Setting, Switch};
+use azlin_wire::values::{BytesLimit, List, ReadBytes, ReadLength, SealedLinkKey, Setting, Switch};
 use azlin_wire::verbs::{
     Audience, LinkCreate, LinkGrant, LinkKind, LinkOptions, LinkParts, Notify, PartOfObject, Rights,
 };
@@ -18,9 +18,9 @@ use super::bed::{
     account, at, is_yes, member, person, Bed, ANNA, BOB, CARL, DIARY, DORA, GUEST, NOW, PHOTOS,
 };
 use crate::check::{link_of, link_ref, About, Asker, Known, May, Part, Reach};
-use crate::rows::MemberState;
+use crate::rows::{AccountDoor, MemberState};
 use crate::said::Said;
-use crate::share_rows::{LinkNow, Replaced, RequestNow, ShareFact};
+use crate::share_rows::{BlockRow, LinkBlock, LinkNow, Replaced, RequestNow, ShareFact};
 use crate::testkit::filler_seal_key;
 
 const LINK: [u8; 8] = [0, 2, 3, 4, 5, 6, 7, 8];
@@ -107,6 +107,36 @@ fn link(by: MemberId) -> LinkNow {
         changed: Changed::first(),
         asked: ChangeMark::from_bytes([1; 32]),
         forced: Vec::new(),
+    }
+}
+
+/// A request of Anna for one file, which goes to the photos.
+fn request() -> RequestNow {
+    let ended_at: Option<LeaderTime> = None;
+    RequestNow {
+        space: PHOTOS,
+        row: RequestRow {
+            request: FileRequest {
+                request: REQUEST,
+                key: filler_seal_key(1),
+                writer: None,
+                expires: None,
+                most_files: NonZeroU32::MIN,
+                most_bytes: ByteCount::new(1_000),
+            },
+            made_at: at(0),
+            by: Actor {
+                account: account(),
+                member: member(ANNA),
+            },
+            set_at: at(0),
+            ended_at,
+        },
+        counted: Counted {
+            files: 0,
+            bytes: ByteCount::ZERO,
+        },
+        link: None,
     }
 }
 
@@ -233,13 +263,19 @@ fn a_link_that_ended_or_has_a_new_key_opens_nothing_more() {
     assert_eq!(opens(&bed), May::Never, "the old address names no link");
 }
 
-/// The credential of a link counts for a quarter of an hour. What ends in that time ends for a comment at once.
+/// The credential of a link counts for a quarter of an hour. What ends in that time ends at once, for a
+/// comment and for the next object.
 #[test]
-fn no_comment_comes_in_over_a_link_that_is_shut_since() {
+fn a_link_that_is_shut_since_shows_no_more_and_takes_no_comment() {
     let comments = |bed: &Bed| {
         let about = About::Log(PHOTOS, COMMENTS);
         bed.with(visitor(bed), Right::Append, about)
     };
+    let reads = |bed: &Bed| {
+        let about = About::Object(PHOTOS, object(1));
+        bed.with(visitor(bed), Right::Open, about)
+    };
+    let both = |bed: &Bed| [comments(bed), reads(bed)];
     let with = |change: &dyn Fn(&mut LinkNow)| {
         let mut bed = Bed::new();
         let mut now = link(member(CARL));
@@ -247,7 +283,7 @@ fn no_comment_comes_in_over_a_link_that_is_shut_since() {
         bed.share(ShareFact::Link(now));
         bed
     };
-    assert!(is_yes(&comments(&with(&|_| {}))));
+    assert!(both(&with(&|_| {})).iter().all(is_yes));
 
     let ends = |secs| {
         with(&|now: &mut LinkNow| {
@@ -256,27 +292,61 @@ fn no_comment_comes_in_over_a_link_that_is_shut_since() {
             now.what = Said::new(what).expect("a short question");
         })
     };
-    assert!(is_yes(&comments(&ends(NOW + 1))), "its last second");
-    assert_eq!(comments(&ends(NOW)), May::Ended);
+    let last_second = both(&ends(NOW + 1));
+    assert!(last_second.iter().all(is_yes), "{last_second:?}");
+    assert_eq!(both(&ends(NOW)), [May::Ended, May::Ended]);
     let paused = with(&|now| now.pauses = Pauses::NONE.with(PausedBy::Owner));
     assert_eq!(
-        comments(&paused),
-        May::Smaller,
+        both(&paused),
+        [May::Smaller, May::Smaller],
         "somebody can go on with it"
     );
 
+    // whoever has its address still reads what lies in an archived space
     let mut archived = with(&|_| {});
     archived.space(PHOTOS, Some(NOW));
     assert_eq!(comments(&archived), May::Smaller);
+    assert!(is_yes(&reads(&archived)));
 
     // his links wait with somebody who is suspended, and go with somebody who is out
     let mut suspended = with(&|_| {});
     suspended.member_is(CARL, MemberState::Suspended);
-    assert_eq!(comments(&suspended), May::Smaller);
+    assert_eq!(both(&suspended), [May::Smaller, May::Smaller]);
     let mut out = with(&|_| {});
     out.leaves(CARL);
     out.member_is(CARL, MemberState::Removed);
-    assert_eq!(comments(&out), May::Ended);
+    assert_eq!(both(&out), [May::Ended, May::Ended]);
+}
+
+/// The servers have counted what went out. A limit of the link holds for whoever has opened it before, too.
+#[test]
+fn whoever_has_opened_a_link_stops_at_its_limits() {
+    let opens = |change: &dyn Fn(&mut LinkOptions), downloads, bytes_served| {
+        let mut bed = Bed::new();
+        let mut now = link(member(ANNA));
+        let mut what = now.what.header().clone();
+        change(&mut what.options);
+        now.what = Said::new(what).expect("a short question");
+        bed.share(ShareFact::Link(now));
+        let used = Counters {
+            downloads,
+            bytes_served: ByteCount::new(bytes_served),
+            ..Counters::zero()
+        };
+        bed.share(ShareFact::Used(id(LINK), used));
+        let about = About::Object(PHOTOS, object(1));
+        bed.with(visitor(&bed), Right::Open, about)
+    };
+    let once = |options: &mut LinkOptions| options.one_time = Switch::On;
+    assert!(is_yes(&opens(&once, 0, 0)));
+    assert_eq!(opens(&once, 1, 0), May::Ended);
+
+    let some_bytes = |options: &mut LinkOptions| {
+        options.most_bytes = Setting::Is(BytesLimit::new(60).expect("a limit"));
+    };
+    assert!(is_yes(&opens(&some_bytes, 0, 59)));
+    assert_eq!(opens(&some_bytes, 0, 60), May::Smaller);
+    assert!(is_yes(&opens(&|_| {}, 7, 60)), "without a limit");
 }
 
 /// A link still opens when its space is archived, so somebody has to be able to end it.
@@ -322,32 +392,7 @@ fn whoever_knows_the_address_of_a_file_request_sends_to_it() {
     let sends =
         |bed: &Bed, request| bed.may_as(Asker::Stranger, Right::Drop, About::Request(request));
     assert_eq!(sends(&bed, REQUEST), May::Never);
-    let ended_at: Option<LeaderTime> = None;
-    bed.share(ShareFact::Request(RequestNow {
-        space: PHOTOS,
-        row: RequestRow {
-            request: FileRequest {
-                request: REQUEST,
-                key: filler_seal_key(1),
-                writer: None,
-                expires: None,
-                most_files: NonZeroU32::MIN,
-                most_bytes: ByteCount::new(1_000),
-            },
-            made_at: at(0),
-            by: Actor {
-                account: account(),
-                member: ANNA,
-            },
-            set_at: at(0),
-            ended_at,
-        },
-        counted: Counted {
-            files: 0,
-            bytes: ByteCount::ZERO,
-        },
-        link: None,
-    }));
+    bed.share(ShareFact::Request(request()));
     let May::Yes(yes) = sends(&bed, REQUEST) else {
         panic!("the request is there");
     };
@@ -359,6 +404,44 @@ fn whoever_knows_the_address_of_a_file_request_sends_to_it() {
     assert!(is_yes(&ends(ANNA)));
     assert_eq!(ends(BOB), May::Smaller);
     assert_eq!(ends(DORA), May::Never);
+}
+
+/// Somebody has opened a link a moment ago, and his credential counts for a quarter of an hour. Then the
+/// operator closes the account of its maker, or blocks this one link.
+#[test]
+fn what_the_operator_ends_is_over_for_whoever_has_a_credential() {
+    let mut bed = Bed::new();
+    bed.share(ShareFact::Link(link(member(ANNA))));
+    bed.share(ShareFact::Request(request()));
+    let visitor = visitor(&bed);
+    let reads_and_writes = |bed: &Bed| {
+        [
+            (Right::Open, About::Object(PHOTOS, object(1))),
+            (Right::Append, About::Log(PHOTOS, COMMENTS)),
+        ]
+        .map(|(right, about)| is_yes(&bed.with(visitor.clone(), right, about)))
+    };
+    let sends = |bed: &Bed| {
+        let about = About::Request(REQUEST);
+        is_yes(&bed.may_as(Asker::Stranger, Right::Drop, about))
+    };
+    let block = |is| {
+        ShareFact::Block(BlockRow {
+            link: id(LINK),
+            is,
+            at: at(NOW),
+        })
+    };
+    assert_eq!((reads_and_writes(&bed), sends(&bed)), ([true; 2], true));
+    bed.the_operator_makes_it(AccountDoor::Closed);
+    assert_eq!((reads_and_writes(&bed), sends(&bed)), ([false; 2], false));
+    bed.the_operator_makes_it(AccountDoor::Open);
+    assert_eq!((reads_and_writes(&bed), sends(&bed)), ([true; 2], true));
+
+    bed.share(block(LinkBlock::Blocked));
+    assert_eq!(reads_and_writes(&bed), [false; 2]);
+    bed.share(block(LinkBlock::NotBlocked));
+    assert_eq!(reads_and_writes(&bed), [true; 2]);
 }
 
 #[test]

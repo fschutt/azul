@@ -165,8 +165,7 @@ pub fn register(
     rng.fill(&mut salt).map_err(CryptoError::from)?;
     let challenge = Challenge { salt, cost };
     let answer = answer(policy, password, url_key, &challenge)?;
-    let stored = stored_of(&answer.proof)?;
-    Ok((Record { challenge, stored }, answer))
+    Ok((Record::of(challenge, &answer.proof)?, answer))
 }
 
 /// What `password` gives for a link. A wrong password gives an answer too; the server refuses it.
@@ -201,6 +200,16 @@ pub fn answer(
 }
 
 impl Record {
+    /// The record for the password that gives `proof` with this challenge.
+    ///
+    /// # Errors
+    ///
+    /// What azlin-crypto says.
+    pub fn of(challenge: Challenge, proof: &[u8; 32]) -> Result<Record, PassError> {
+        let stored = stored_of(proof)?;
+        Ok(Record { challenge, stored })
+    }
+
     /// What the server tells whoever wants to open the link.
     #[must_use]
     pub fn challenge(&self) -> Challenge {

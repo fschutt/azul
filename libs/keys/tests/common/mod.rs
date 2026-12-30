@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod fuzz_entry;
+pub mod strong_entry;
 
 use std::path::PathBuf;
 

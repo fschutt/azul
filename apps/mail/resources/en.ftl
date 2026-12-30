@@ -357,6 +357,53 @@ azmail-acct-enter-address = Enter your email address.
 azmail-acct-enter-token = Enter the drive token, or create a drive.
 azmail-acct-paste-token = Paste your OAuth access token.
 azmail-acct-enter-password = Enter your password or app password.
+azmail-space-way = Mailbox
+azmail-space-way-token = Drive token
+azmail-space-way-account = Azlin account
+azmail-space-connect = Connect this device
+azmail-space-connect-again = Connect again
+azmail-space-connecting = Please wait…
+azmail-space-connected = This device is in the account.
+azmail-space-counts-from = This device was let in. It counts from { $when }.
+azmail-space-counts-later = This device was let in and has to wait until it counts.
+azmail-space-how = On a computer with your account, open AzDrive and the menu of the drive, then Computers of the account… and Add a computer. Put this code in. Both screens have to show the same six words.
+azmail-space-copy-code = Copy code
+azmail-space-new-code = New code
+azmail-space-line = Line from the other computer
+azmail-space-continue = Continue
+azmail-space-no-line = This is not the line from the other computer. Copy it again.
+azmail-space-not-let-in = The other computer has not let this one in yet.
+azmail-space-not-connected = This device did not get into the account: { $why }
+azmail-space-connect-first = Connect this device first.
+azmail-space-summary = your Azlin account
+azmail-space-still-sends = { $count ->
+    [one] 1 file of this device is still on its way to the server. Send and receive first.
+   *[other] { $count } files of this device are still on their way to the server. Send and receive first.
+}
+azmail-space-false-key = { $count ->
+    [one] 1 new mail is sealed with a key that is not from your account. Somebody may be reading your new mails. Check the mail server.
+   *[other] { $count } new mails are sealed with a key that is not from your account. Somebody may be reading your new mails. Check the mail server.
+}
+azmail-space-waits-manager = { $count ->
+    [one] 1 new file is not from your mail server. Whoever manages the drive decides about it.
+   *[other] { $count } new files are not from your mail server. Whoever manages the drive decides about them.
+}
+azmail-space-waits-key = { $count ->
+    [one] 1 new mail waits, because this device has no key for it.
+   *[other] { $count } new mails wait, because this device has no key for them.
+}
+azmail-space-waits-update = { $count ->
+    [one] 1 new mail needs a newer AzMail. Please update.
+   *[other] { $count } new mails need a newer AzMail. Please update.
+}
+azmail-space-waits-damaged = { $count ->
+    [one] 1 new mail is damaged and stays on the server.
+   *[other] { $count } new mails are damaged and stay on the server.
+}
+azmail-space-waits-pieces = { $count ->
+    [one] A part of 1 new mail is missing. AzMail shows it when the rest is here.
+   *[other] Parts of { $count } new mails are missing. AzMail shows them when the rest is here.
+}
 azmail-form-bad-email = Enter your email address (name@example.org).
 azmail-form-no-imap-host = Enter the IMAP server.
 azmail-form-no-incoming-host = Enter the { $protocol } server.

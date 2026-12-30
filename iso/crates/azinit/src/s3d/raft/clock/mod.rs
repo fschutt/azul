@@ -165,19 +165,12 @@ fn millis_of(wall: WallTime) -> Millis {
     wall.seen_from(WallTime::from_millis(Millis::ZERO)).size()
 }
 
-/// Why nobody was asked for the time.
+/// Nobody was asked for the time, because the list in the map of the cluster has this fault.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum NoServers {
-    /// The settings of the cluster have an empty list.
-    #[error(
-        "the settings of the cluster name no time servers (`azctl node-config {}`)",
-        servers::KEY
-    )]
-    NotNamed,
-    /// They have one, and it does not read.
-    #[error("the time servers in the settings do not read: {0}")]
-    NotReadable(String),
-}
+#[error(
+    "the time servers in the map of the cluster cannot be asked (`azctl map time-servers`): {0}"
+)]
+pub struct NoServers(pub String);
 
 /// What one round of questions brought.
 #[derive(Clone, Debug)]
@@ -198,7 +191,7 @@ pub enum Round {
 pub struct Asked {
     /// Its number in the list.
     pub source: SourceId,
-    /// Its address in the settings.
+    /// Its address.
     pub address: String,
     /// Who runs it.
     pub operator: String,
@@ -248,8 +241,7 @@ impl Doubt {
     /// The word in the status.
     const fn word(&self) -> ClockDoubt {
         match self {
-            Doubt::NoServers(NoServers::NotNamed) => ClockDoubt::NoServers,
-            Doubt::NoServers(NoServers::NotReadable(_)) => ClockDoubt::ServersNotReadable,
+            Doubt::NoServers(NoServers(_)) => ClockDoubt::NoServers,
             Doubt::NotCompared(why) | Doubt::Wrong(why) => match why {
                 UntrustedWhy::NoTime(NoTime::NotAsked) | UntrustedWhy::NotTheSameClock => {
                     ClockDoubt::NotAsked
@@ -290,7 +282,7 @@ impl Waits {
     }
 }
 
-/// Whether there is somebody to ask, by the last look at the settings.
+/// Whether there is somebody to ask, by the last look at the map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Whom {
     /// Nobody has looked yet.
@@ -332,6 +324,8 @@ struct Known {
     peers: BTreeMap<VoterId, Heard>,
     /// Whether this server makes the times of the entries.
     office: Office,
+    /// The latest time on which the group agreed while this server led it.
+    agreed: LeaderTime,
     clock_of: ClockOf,
     /// The permits that were given. Each is good for some minutes.
     permits: Vec<Arc<MassPermit>>,
@@ -398,6 +392,7 @@ impl TimeKeeper {
                 said: Vec::new(),
                 peers: BTreeMap::new(),
                 office: Office::NotTaken,
+                agreed: LeaderTime::from_secs(0),
                 clock_of: ClockOf::Machine,
                 permits: Vec::new(),
                 clock: (Certainty::NotCompared, now),
@@ -444,7 +439,7 @@ impl TimeKeeper {
     fn says(&self, known: &Known, moment: Moment) -> TimeSays {
         match (self.health(known, moment), &known.whom) {
             (ClockHealth::Trusted(offset), _) => TimeSays::Certain(offset),
-            // the settings are the reason that nobody answered
+            // the list in the map is the reason that nobody answered
             (ClockHealth::NotCompared(_), Whom::Nobody(why)) => {
                 TimeSays::NotCertain(Doubt::NoServers(why.clone()))
             }
@@ -706,6 +701,7 @@ impl TimeKeeper {
             known.permits.clear();
             known.peers.clear();
             known.office = Office::NotTaken;
+            known.agreed = LeaderTime::from_secs(0);
         }
         self.ask().await;
         self.keep_first();

@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: a leader that hands over goes on asking the voters for each read, and they elect nobody while they hear it
+# killers: azinit:s3d::raft::members_test::a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-READS-KEEP-THE-LEAD.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -1707,7 +1707,7 @@
+         let Some(raft) = self.handle() else {
+             return Err(ProposeError::NotLeader(None));
+         };
+-        if self.silent.load(Ordering::Acquire) {
++        if self.silent.load(Ordering::Acquire) && self.handle().is_none() {
+             // the reader asks again in a moment, and by then another server leads
+             return Err(ProposeError::NotLeader(None));
+         }

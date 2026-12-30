@@ -1,7 +1,10 @@
 //! The rows of the journal and of the deletions that are under way, in the store.
 
+use azlin_regbase::AccountRole;
+
 use super::*;
 use crate::canon::{from_slice, to_vec};
+use crate::rows::MemberState;
 use crate::store::{MemRegistry, Overlay, RegistryStore};
 use crate::testkit::{FaultyRead, Fixture, SeededRng};
 
@@ -245,6 +248,43 @@ fn what_an_account_is_says_the_journal_first() {
     assert_eq!(is(&fixture.reg), both(Standing::Gone, OpenTo::Nobody));
 }
 
+/// The operator closes an account, and opens it again. RED when a deletion that is under way becomes a way back in, or when the account of
+/// somebody else closes with it.
+#[test]
+fn a_closed_account_is_open_to_a_way_back_only() {
+    let mut fixture = Fixture::personal();
+    let anna = fixture.account;
+    let mut row = fixture.reg.account(&anna).unwrap().unwrap();
+    let mut turn = |reg: &mut MemRegistry, door| {
+        row.door = door;
+        reg.commit(&[Change::PutAccount(row.clone())]).unwrap();
+        open_to(reg, anna)
+    };
+    let reg = &mut fixture.reg;
+    assert_eq!(turn(reg, AccountDoor::Closed), Ok(OpenTo::WaysBack));
+    let bob = AccountId::from_bytes([0xff; 16]);
+    assert_eq!(open_to(reg, bob), Ok(OpenTo::All));
+    assert_eq!(turn(reg, AccountDoor::Open), Ok(OpenTo::All));
+
+    let line = Erased {
+        account: anna,
+        ..line(1, 3, 0)
+    };
+    let erasing = Erasing {
+        account: anna,
+        stage: Stage::NextSpace { after: None },
+    };
+    for row in [
+        EraseRow::Line(line),
+        EraseRow::Under(erasing),
+        EraseRow::Kept(anna, Kept::by_hold(space(7), at(1))),
+    ] {
+        reg.commit(&[Change::PutEraseRow(row)]).unwrap();
+    }
+    assert_eq!(turn(reg, AccountDoor::Open), Ok(OpenTo::KeptSpaces));
+    assert_eq!(turn(reg, AccountDoor::Closed), Ok(OpenTo::Nobody));
+}
+
 #[test]
 fn a_deletion_without_its_line_is_damage() {
     let registry = registry(&[under(1, Stage::NextSpace { after: None })]);
@@ -363,6 +403,24 @@ fn the_digest_has_these_rows_only_when_there_is_one() {
         assert!(!seen.contains(&now));
         seen.push(now);
     }
+}
+
+/// Anna's account is erased. On one server a person of it stayed in the table: its registry must not look like that of the others.
+#[test]
+fn a_person_who_stayed_behind_an_erased_account_changes_the_digest() {
+    let anna = account(1);
+    let erased = EraseRow::Line(line(1, 3, 1));
+    let mut registry = registry(&[erased]);
+    let clean = crate::digest::registry_digest(&registry).unwrap();
+    let person = Fixture::new().member_row(
+        anna,
+        MemberId::from_bytes([9; 16]),
+        AccountRole::Member,
+        MemberState::Active,
+    );
+    registry.commit(&[Change::PutMember(person)]).unwrap();
+    assert_eq!(registry.account(&anna), Ok(None));
+    assert_ne!(crate::digest::registry_digest(&registry), Ok(clean));
 }
 
 #[test]

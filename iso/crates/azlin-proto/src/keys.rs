@@ -28,6 +28,9 @@ use zeroize::Zeroizing;
 
 use crate::{b64, b64_decode, random_bytes};
 
+mod store;
+pub use store::{HasStoreKeys, StoreKeys};
+
 /// What the texts of the strong form start with: a public key, a sealed secret, a key as the
 /// keychain keeps it, and (as bytes) a block's key as it is sealed to a node.
 pub const STRONG: &str = "s3:";

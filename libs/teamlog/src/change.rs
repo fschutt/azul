@@ -6,6 +6,7 @@
 
 use azlin_seams::{MemberId, MemberKind, Stamp};
 
+use crate::admit::MAX_AHEAD;
 use crate::apply::Actor;
 use crate::ops::Op;
 use crate::proposal::{RawEntry, Signer};
@@ -35,7 +36,8 @@ pub enum BadChange {
     /// only device.
     #[error("a new member brings his ways back in with the first entry")]
     NoWayBackIn,
-    /// A device takes another device of the person out and does not name the person's next key.
+    /// A device takes another device of the person out and does not name the person's next key, although the servers know
+    /// the time.
     #[error("the lock without the new key behind it is refused")]
     LockWithoutNewKey,
     /// A device signs itself out and names the next key of the person. It would know that key, and so it would
@@ -67,13 +69,11 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
         }
         match &entry.op {
             Op::Genesis { owner, .. } => needs_ways(entries, owner)?,
-            Op::MemberJoin { member, .. } => {
-                match state.member(member).map(|found| found.kind) {
-                    Some(MemberKind::Person) => needs_ways(entries, member)?,
-                    // `admit` refuses a join without an invitation.
-                    Some(MemberKind::App) | None => {}
-                }
-            }
+            Op::MemberJoin { member, .. } => match kind_of(state, entries, member) {
+                Some(MemberKind::Person) => needs_ways(entries, member)?,
+                // `admit` refuses a join without an invitation.
+                Some(MemberKind::App) | None => {}
+            },
             Op::DeviceRemove { .. } => {
                 let (before, from_here) = entries.split_at(index);
                 new_key_behind_a_lock(state, before, from_here, entry, now)?;
@@ -82,6 +82,19 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
         }
     }
     Ok(())
+}
+
+/// Whether a person comes or a program. He is in the log as invited, or the change invites him before he joins. Example: Bob
+/// stands beside Anna in the kitchen, and her laptop sends his invitation and his first device together.
+fn kind_of(state: &TeamState, entries: &[RawEntry], who: &MemberId) -> Option<MemberKind> {
+    let invited_here = || {
+        entries.iter().find_map(|entry| match &entry.op {
+            Op::MemberInvite { member, kind, .. } if member == who => Some(*kind),
+            _ => None,
+        })
+    };
+    let known = state.member(who).map(|found| found.kind);
+    known.or_else(invited_here)
 }
 
 fn needs_ways(entries: &[RawEntry], of: &MemberId) -> Result<(), BadChange> {
@@ -98,6 +111,11 @@ fn needs_ways(entries: &[RawEntry], of: &MemberId) -> Result<(), BadChange> {
 /// A device that takes another one of its person out names the next key behind it: a key that comes before would be
 /// sealed while the stolen phone still counts, and a moment later it would be due again. A device that goes itself
 /// names none. Whoever has no key of the person, an admin or the code on the paper, cannot name one: then it is due.
+///
+/// While the servers do not know the time, the lock comes alone. Example: they have lost it at eleven, and at three Anna
+/// locks her stolen phone. Her laptop writes down 15:00, and `admit` takes that for the lock. A next key gives something,
+/// so it has to wait until there is a time again. Until then it is due, as after a lock by an admin, and the first device
+/// of Anna that can makes it. Somebody who writes down a later time on purpose gets no more than that.
 fn new_key_behind_a_lock(
     state: &TeamState,
     before: &[RawEntry],
@@ -134,7 +152,10 @@ fn new_key_behind_a_lock(
             .device(id)
             .is_some_and(|device| device.member == person && device.state.is_active_at(now))
     });
-    if had_the_key && !names_a_key(from_here) {
+    let nobody_knows_the_time = now
+        .checked_add(MAX_AHEAD)
+        .is_some_and(|latest| lock.at > latest);
+    if had_the_key && !names_a_key(from_here) && !nobody_knows_the_time {
         return Err(BadChange::LockWithoutNewKey);
     }
     Ok(())

@@ -17,7 +17,8 @@ use crate::columns::{ColumnKind, TimeKind, REGISTRY_COLUMNS};
 use crate::digest::registry_digest;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{
-    AccountState, DeviceRow, DeviceState, Holds, LastGiven, LostCredential, MemberState,
+    AccountDoor, AccountState, DeviceRow, DeviceState, Holds, LastGiven, LostCredential,
+    MemberState,
 };
 use crate::session::{
     apply_refresh, Grant, GrantFacts, Match, Reaches, RefreshCmd, RefreshOutcome, RefreshRefusal,
@@ -300,6 +301,11 @@ fn hurdles() -> Vec<Hurdle> {
             RefreshRefusal::AccountLocked,
         ),
         (
+            "an account that the operator has closed",
+            |fx| edit_account(fx, |row| row.door = AccountDoor::Closed),
+            RefreshRefusal::AccountLocked,
+        ),
+        (
             "a ban whose grace is over",
             |fx| edit_account(fx, |row| row.ban_until = Some(day(2))),
             RefreshRefusal::AccountBanned { until: day(2) },
@@ -454,7 +460,7 @@ fn an_account_in_its_fourteen_days_still_reads() {
     });
     assert_eq!(
         grant_of(&applied).access,
-        DriveAccess::ReadOnly(ReadOnlyWhy::Unknown)
+        DriveAccess::ReadOnly(ReadOnlyWhy::Closing)
     );
 }
 
@@ -518,7 +524,7 @@ fn s9b_09_a_device_in_its_hold_asks_again_after_it() {
 /// granted `ReadOnly(why)` for its strictest hold; a deleting account reads but does not write.
 #[test]
 fn s9b_10_account_state_and_credentials() {
-    use ReadOnlyWhy::{LockdownPending, Moving, Operator, Unknown, Unpaid};
+    use ReadOnlyWhy::{Closing, LockdownPending, Moving, Operator, Unknown, Unpaid};
     let cases: [(AccountState, &[ReadOnlyWhy], DriveAccess); 11] = [
         (AccountState::Writable, &[], DriveAccess::Writable),
         (
@@ -553,11 +559,11 @@ fn s9b_10_account_state_and_credentials() {
             DriveAccess::ReadOnly(LockdownPending),
         ),
         (AccountState::ReadOnly, &[], DriveAccess::ReadOnly(Unknown)),
-        (AccountState::Deleting, &[], DriveAccess::ReadOnly(Unknown)),
+        (AccountState::Deleting, &[], DriveAccess::ReadOnly(Closing)),
         (
             AccountState::Deleting,
             &[Unpaid],
-            DriveAccess::ReadOnly(Unpaid),
+            DriveAccess::ReadOnly(Closing),
         ),
         // the hold wins over the state
         (

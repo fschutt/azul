@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
 --- a/iso/crates/azlin-registry/src/check/rights.rs
 +++ b/iso/crates/azlin-registry/src/check/rights.rs
-@@ -702,10 +702,9 @@
+@@ -733,10 +733,9 @@
              return self.signs_in(caller, space);
          }
          let reaches = match &caller.with {

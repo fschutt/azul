@@ -222,6 +222,9 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
                 admin_scope: scope,
             }
         }
+        8 if chance(rng, 1, 2) => Op::MemberResume {
+            member: member(any_of(rng, &members, 160)),
+        },
         8 => Op::MemberSuspend {
             member: member(any_of(rng, &members, 160)),
         },
@@ -584,11 +587,13 @@ fn word(refusal: &Refusal) -> &'static str {
         Refusal::SubjectUnknown => "subject_unknown",
         Refusal::ConsentMissing => "consent",
         Refusal::StampedAhead { .. } => "stamped_ahead",
+        Refusal::StampedBeforeHead(_) => "stamped_before_head",
         Refusal::Passkey(_) => "passkey",
         Refusal::NotItsNumber => "not_its_number",
         Refusal::TooNewInTheRole { .. } => "too_new",
         Refusal::LastDevice => "last_device",
         Refusal::KeyRefused => "key_refused",
+        Refusal::WayIsBarred { .. } => "way_is_barred",
         Refusal::AnotherOneWaits => "another_one_waits",
         Refusal::AccountDeleted => "account_deleted",
         Refusal::Invalid(_) => "invalid",

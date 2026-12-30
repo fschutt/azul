@@ -5,7 +5,7 @@ use azlin_seams::ByteCount;
 
 use super::support::{account_id, at, day, facts, paid_row, World};
 use crate::account::{files, AccountOutcome, Files};
-use crate::rows::AccountState;
+use crate::rows::{AccountRow, AccountState};
 use crate::store::MemRegistry;
 use crate::testkit::FaultyRead;
 
@@ -101,20 +101,40 @@ fn an_unpaid_account_keeps_in_mind_what_it_held() {
     assert_eq!((row.state, row.held), (AccountState::Writable, None));
 }
 
-/// Without a byte there is nothing to delete, so nothing is written down.
+/// An account that stops before its first file holds 0, and it stays at 0 whatever is written afterwards. With "what is
+/// stored now" in the place of the 0, each head would allow the next one.
 #[test]
 fn an_empty_account_holds_nothing() {
     let mut world = with_400_of_1000();
     world.reg.store_bytes(account_id(1), ByteCount::ZERO);
     world.sweep(at(114, 1), 10);
     let row = world.account(&account_id(1));
-    assert_eq!((row.state, row.held), (AccountState::ReadOnly, None));
-    assert_eq!(
-        files(&row, ByteCount::ZERO),
-        Files::Stopped {
-            held: ByteCount::ZERO
-        }
-    );
+    let nothing = Some(ByteCount::ZERO);
+    assert_eq!((row.state, row.held), (AccountState::ReadOnly, nothing));
+    let none_held = Files::Stopped {
+        held: ByteCount::ZERO,
+    };
+    assert_eq!(files(&row, ByteCount::ZERO), none_held);
+    // heads of a megabyte and of a gigabyte have come since
+    assert_eq!(files(&row, ByteCount::new(1 << 20)), none_held);
+    assert_eq!(files(&row, ByteCount::gib(1)), none_held);
+    // also when the row has lost the number
+    let without = AccountRow { held: None, ..row };
+    assert_eq!(files(&without, ByteCount::gib(1)), none_held);
+}
+
+/// A full account writes the entries of its deletes above its plan. No step has stopped its files, so its row says
+/// nothing, and what counts is the plan and not the bytes that grow with each entry.
+#[test]
+fn a_full_account_holds_its_plan() {
+    let world = with_400_of_1000();
+    let row = world.account(&account_id(1));
+    assert_eq!(row.held, None);
+    assert_eq!(takes(&world, 1_000), Files::Fit(ByteCount::ZERO));
+    let held = ByteCount::gib(1_000);
+    for stored in [1_001, 1_002] {
+        assert_eq!(takes(&world, stored), Files::Stopped { held });
+    }
 }
 
 /// How much it holds could not be read. Then the smaller plan does not begin to count, instead of leaving the owner

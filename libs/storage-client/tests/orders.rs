@@ -5,8 +5,11 @@ use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 use azlin_chain::Restores;
 use azlin_client::{
-    enroll::{DeviceNote, Inside, NewAccount, NewDevice, OwnDevice, SeenCode},
-    new_keys::JustRead,
+    enroll::{DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, WithKey},
+    new_keys::{
+        names::{EntryNames, Name},
+        JustRead,
+    },
     signed_in::{
         orders::{
             add_log_end, end_request, keep, set_history, stop, Counts, KeepOrder, NoOrder,
@@ -54,6 +57,15 @@ fn drawn(seed: u64) -> Drawn {
     Drawn(Rng::new(seed))
 }
 
+/// The names with which somebody opens an account. Her device has none here.
+fn called(person: &str) -> EntryNames {
+    EntryNames::Person {
+        name: Name::new(person).unwrap(),
+        mail: None,
+        device: None,
+    }
+}
+
 fn at(seconds: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + seconds)
 }
@@ -69,7 +81,8 @@ struct Anna {
 impl Anna {
     /// The phone opens the account, lets the laptop in at 60, and makes a group at 70. The laptop makes "Plans" at 100.
     fn with_plans() -> Anna {
-        let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
+        let new =
+            NewAccount::draw(AccountKind::Personal, &called("Anna"), at(0), &mut drawn(1)).unwrap();
         let laptop = NewDevice::draw(None, Instant::now(), &mut drawn(2)).unwrap();
         let code = laptop.code(Instant::now()).unwrap();
         let mut anna = Anna {
@@ -88,7 +101,7 @@ impl Anna {
         let change = {
             let (log, stored) = (anna.log(at(60)), BTreeSet::new());
             let person = anna.new.person();
-            let inside = Inside::of(&log, anna.phone(), person, &stored, at(60)).unwrap();
+            let inside = WithKey::of(&log, anna.phone(), person, &stored, at(60)).unwrap();
             let change = vouched.let_in(&inside, &note, &mut drawn(4));
             change.unwrap()
         };
@@ -108,14 +121,14 @@ impl Anna {
 
     fn team_takes(&mut self, entries: &[TeamEntry], time: Stamp) {
         for entry in entries {
-            let seq = ChainSeq::new(self.team.len() as u64 + 1);
+            let seq = ChainSeq::new(self.team.len() as u64);
             let entry = entry.clone();
             self.team.push(TeamRow { seq, time, entry });
         }
     }
 
     fn plans_takes(&mut self, entry: &SpaceEntry, time: Stamp) {
-        let seq = ChainSeq::new(self.plans.len() as u64 + 1);
+        let seq = ChainSeq::new(self.plans.len() as u64);
         let entry = entry.clone();
         self.plans.push(SpaceRow { seq, time, entry });
     }
@@ -133,6 +146,7 @@ impl Anna {
                 group: LEADS,
                 parent: None,
             },
+            names: None,
         });
         let bytes = bytes.unwrap();
         let key = self.phone().signing_key().unwrap();

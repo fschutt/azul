@@ -295,19 +295,21 @@ fn health_after(first: &Look, second: &Look) -> ObjectHealth {
     let said = second.health();
     match said {
         ObjectHealth::Lost => {}
-        ObjectHealth::Whole { .. } | ObjectHealth::Short { .. } | ObjectHealth::NotKnown { .. } => {
-            return said
-        }
+        ObjectHealth::Whole { .. }
+        | ObjectHealth::Short { .. }
+        | ObjectHealth::NotThere
+        | ObjectHealth::NotKnown { .. } => return said,
     }
     let both = first.answers.iter().chain(&second.answers);
     let both: Vec<Option<Holds>> = both.cloned().collect();
     match health_of(second.stripes, &second.here, &both) {
         ObjectHealth::Lost => ObjectHealth::Lost,
-        ObjectHealth::Whole { .. } | ObjectHealth::Short { .. } | ObjectHealth::NotKnown { .. } => {
-            ObjectHealth::NotKnown {
-                why: WhyNotKnown::NoAnswer,
-            }
-        }
+        ObjectHealth::Whole { .. }
+        | ObjectHealth::Short { .. }
+        | ObjectHealth::NotThere
+        | ObjectHealth::NotKnown { .. } => ObjectHealth::NotKnown {
+            why: WhyNotKnown::NoAnswer,
+        },
     }
 }
 
@@ -618,9 +620,10 @@ pub async fn health(node: &Node, wanted: &Wanted) -> Result<ObjectHealth, NodeEr
     match said {
         // an app takes this word as the last one
         ObjectHealth::Lost => {}
-        ObjectHealth::Whole { .. } | ObjectHealth::Short { .. } | ObjectHealth::NotKnown { .. } => {
-            return Ok(said)
-        }
+        ObjectHealth::Whole { .. }
+        | ObjectHealth::Short { .. }
+        | ObjectHealth::NotThere
+        | ObjectHealth::NotKnown { .. } => return Ok(said),
     }
     let second = look_everywhere(node, wanted).await?;
     Ok(health_after(&first, &second))

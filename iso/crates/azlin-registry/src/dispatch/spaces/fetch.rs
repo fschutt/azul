@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 
 use azlin_chain::{LastEntry, SpaceHead, SpaceLog};
 use azlin_regbase::{AccountId, LeaderTime, Place, RequestId, SpaceId};
-use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
+use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId, Span};
 use azlin_space_log::EntryRef;
 use azlin_spaces::{
     chain_visible_to, EpochChainView, Grant, GrantRole, Grantee, Source, SpaceRole, SpaceState,
@@ -20,10 +20,11 @@ use azlin_wire::verbs::{
 use super::keys::seals_to;
 use super::lists::list_now;
 use super::sealed::Inside;
+use crate::apply::settles_to;
 use crate::dispatch::sync::read::head_now;
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
-use crate::entries::{EntryKey, LogOf};
+use crate::entries::{EntryKey, LogMark, LogOf};
 use crate::error::StoreError;
 use crate::space_rows::{
     each_space_row, Further, KeyFor, KeyRow, SpaceFact, SpacePart, SpaceRowKey,
@@ -46,7 +47,7 @@ pub struct Reader {
 pub struct NoRight;
 
 /// Which keys of a space somebody gets: those that are wrapped to him or to a group in which he is now, and the older ones that his rights
-/// reach back to. Whoever only sends files gets the address of his file request and no key.
+/// reach back to. Whoever only sends files gets no key: the key of his file request stands in the entry that made it.
 #[derive(Clone, Debug)]
 pub struct MayFetch {
     manages: BTreeSet<Grantee>,
@@ -102,9 +103,19 @@ pub fn may_fetch(
 }
 
 impl MayFetch {
-    /// Whether he may have the key of the space himself, and not only the address of a file request.
+    /// Whether they may have the key of the space, and do not only send files.
     pub(super) fn has_the_key(&self) -> bool {
         !self.reads.is_empty()
+    }
+
+    /// The names under which they read in the space: their own and those of their groups. A wrap for one of these is a wrap for them.
+    pub(super) const fn names(&self) -> &BTreeSet<Grantee> {
+        &self.reads
+    }
+
+    /// Whether they may give the space a new key at any time.
+    pub(super) fn manages(&self) -> bool {
+        !self.manages.is_empty()
     }
 
     /// Whether he may send files to this request.
@@ -115,22 +126,13 @@ impl MayFetch {
 
     /// Whether he may seal this older key to the newest one: he may change the key of the space, and by the list he may read that far back himself.
     pub(super) fn links(&self, older: Epoch) -> bool {
-        !self.manages.is_empty() && self.older.iter().any(|view| view.contains(older))
+        self.manages() && self.older.iter().any(|view| view.contains(older))
     }
 
     /// Whoever may read key 6 and not key 5 gets key 6 itself, and not key 5 wrapped to it.
     fn reaches(&self, to: KeyFor, place: &WrapPlace) -> bool {
         match to {
-            KeyFor::Somebody(to) => match place.kind {
-                WrapKind::RequestAddress => self.reads.contains(&to) || self.sends.contains(&to),
-                WrapKind::MemberKey
-                | WrapKind::GroupKey
-                | WrapKind::SpaceKey
-                | WrapKind::Escrow
-                | WrapKind::Older
-                | WrapKind::Names
-                | WrapKind::Recovery => self.reads.contains(&to),
-            },
+            KeyFor::Somebody(to) => self.reads.contains(&to),
             KeyFor::LaterKey => self.older.iter().any(|view| view.contains(place.epoch)),
         }
     }
@@ -189,8 +191,7 @@ pub fn part(
 ) -> Result<Part, StoreError> {
     let most = most.max(1);
     let (account, space) = (list.account(), list.id());
-    let whose = may.reads.iter().chain(&may.sends).copied();
-    let whose = whose.map(KeyFor::Somebody);
+    let whose = may.reads.iter().copied().map(KeyFor::Somebody);
     let mut first: BTreeMap<WrapPlace, WrappedKey> = BTreeMap::new();
     for to in whose.chain([KeyFor::LaterKey]) {
         let mut found = 0usize;
@@ -273,9 +274,8 @@ pub(super) fn each_key_from(
     each_key(rows, account, space, to, begin.place(), each)
 }
 
-/// Everybody who should have the newest key of a space and has no wrap of it, and everybody who sends to a file request and does not have its
-/// address. They come in the order of [`MissingWrap`], from the one behind `after` on. Whoever has no good public key at the moment is not among
-/// them: nobody could seal to him.
+/// Everybody who should have the newest key of a space and has no wrap of it, or one that does not open. They come in the order of [`MissingWrap`],
+/// from the one behind `after` on. Whoever has no good public key at the moment is not among them: nobody could seal to them.
 ///
 /// # Errors
 ///
@@ -290,20 +290,24 @@ pub fn missing(
     let Some(newest) = list.key_epoch() else {
         return Ok((Vec::new(), Rest::End));
     };
-    let mut should: BTreeMap<MissingWrap, (Grantee, Inside)> = BTreeMap::new();
-    for grant in list.active_grants() {
-        let inside = should_have(grant, newest);
+    let mut should: BTreeMap<MissingWrap, (Grantee, WrapPlace)> = BTreeMap::new();
+    for grant in who_should_have(list, newest) {
         if let Some(NewestKey::Good { id }) = seals_to(&grant.grantee).map(|to| now.of(to)) {
-            let WrapPlace {
-                kind, recipient, ..
-            } = inside.place(id);
-            should.insert(MissingWrap { kind, recipient }, (grant.grantee, inside));
+            let place = Inside::Key(newest).place(id);
+            let wrap = MissingWrap {
+                kind: place.kind,
+                recipient: place.recipient,
+            };
+            should.insert(wrap, (grant.grantee, place));
         }
     }
     let mut wraps = Vec::new();
-    for (wrap, (to, inside)) in should {
-        if after.is_some_and(|after| wrap <= *after) || has(rows, list, to, inside, wrap.recipient)?
-        {
+    for (wrap, (to, place)) in should {
+        if after.is_some_and(|after| wrap <= *after) {
+            continue;
+        }
+        // One that somebody calls damaged is given out, and counts as missing.
+        if wrap_at(rows, list, to, place)?.is_some_and(|row| !row.called.is_missing()) {
             continue;
         }
         if wraps.len() >= most.max(1) {
@@ -314,42 +318,39 @@ pub fn missing(
     Ok((wraps, Rest::End))
 }
 
-/// What somebody with this right should have: the newest key of the space, or the address of his file request.
-pub(super) const fn should_have(grant: &Grant, newest: Epoch) -> Inside {
-    match grant.role {
-        GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => Inside::Key(newest),
-        GrantRole::Uploader { request } => Inside::Address(request),
-    }
+/// The grants of a list that give this key, the newest one of the space.
+///
+/// Example: in a space without a look back Bob was let in today, and the key is from yesterday. Files that he may not read are sealed to it, so he gets the
+/// next one and not this one.
+pub(super) fn who_should_have(list: &SpaceState, newest: Epoch) -> impl Iterator<Item = &Grant> {
+    let gives = move |grant: &&Grant| match grant.source {
+        Source::Chain(since) => chain_visible_to(list, since).contains(newest),
+        // It names no entry since which they are in.
+        Source::Share(_) => true,
+    };
+    let readers = list.active_grants().filter(|grant| grant.reads());
+    readers.filter(gives)
 }
 
-/// Whether this key lies there for somebody, sealed to this public key of his.
-pub(super) fn has(
+/// What lies at this place for somebody.
+pub(super) fn wrap_at(
     rows: &(impl RegistryRead + ?Sized),
     list: &SpaceState,
     to: Grantee,
-    inside: Inside,
-    recipient: KeyId,
-) -> Result<bool, StoreError> {
-    let part = SpacePart::Key {
-        to: KeyFor::Somebody(to),
-        place: inside.place(recipient),
-    };
-    let key = SpaceRowKey::Of(list.id(), part);
+    place: WrapPlace,
+) -> Result<Option<KeyRow>, StoreError> {
+    let to = KeyFor::Somebody(to);
+    let key = SpaceRowKey::Of(list.id(), SpacePart::Key { to, place });
     let row = rows.space_row(&list.account(), &key)?;
-    match (row.map(|row| row.fact), inside) {
-        (None, _) => Ok(false),
-        // The number of a key stands in its place. The address of every file request has the same place.
-        (Some(SpaceFact::Key(..)), Inside::Key(_) | Inside::Older(_)) => Ok(true),
-        (Some(SpaceFact::Key(_, row)), Inside::Address(_)) => Ok(inside.is_in(&row.key, list)),
-        (
-            Some(
-                SpaceFact::Root(_)
-                | SpaceFact::Now(_)
-                | SpaceFact::Grant(..)
-                | SpaceFact::Took(..)
-                | SpaceFact::Moved(..),
-            ),
-            _,
+    match row.map(|row| row.fact) {
+        None => Ok(None),
+        Some(SpaceFact::Key(_, row)) => Ok(Some(row)),
+        Some(
+            SpaceFact::Root(_)
+            | SpaceFact::Now(_)
+            | SpaceFact::Grant(..)
+            | SpaceFact::Took(..)
+            | SpaceFact::Moved(..),
         ) => Err(StoreError::Corrupt("a key of a space")),
     }
 }
@@ -454,7 +455,8 @@ pub fn list_part(
 ///
 /// `now` is the clock of this server before it has read as far as the leader. The clocks of two servers never show the same second, and the time of
 /// the leader stands in the entries, so the head is at least as late as the rows. Example: the leader took an entry at 12:00:03, and the clock here
-/// says 12:00:02. With that time each device would report a head that is older than its newest entry.
+/// says 12:00:02. With that time each device would report a head that is older than its newest entry. While the servers do not agree on the time it can
+/// be earlier than `now`: [`right_until`].
 ///
 /// # Errors
 ///
@@ -488,8 +490,31 @@ pub fn space_head_of(
             restores: team.tip().epoch(),
         },
         log: files_now(rows, account, space)?,
-        signed: now.max(mark.settled),
+        signed: right_until(rows, &mark, now)?,
     }))
+}
+
+/// The time up to which a member list is right as it stands, for whoever looks at `now`. The next entry of the list would get this time too.
+///
+/// As a rule that is `now`. While the servers cannot agree how late it is, no wait ends, and it is the last second before the end of the first one.
+/// Example: Carol becomes a manager at noon, the servers lost the time at eleven, and somebody asks at three. The head says 11:59:59. Then Anna stops
+/// the order, and her entry says 11:59:59 as well. A head of three o'clock would make her entry look like one that a server has put back: each device
+/// refuses a new entry that is older than a head without it.
+///
+/// Such a head is good for ten minutes at most. No server signs a time that is further from its clock, and no device takes an older head. So from ten
+/// past twelve on this list has no head, and the devices hear "ask again" until the servers agree on the time.
+///
+/// Caller: [`space_head_of`].
+fn right_until(
+    rows: &(impl RegistryRead + ?Sized),
+    mark: &LogMark,
+    now: LeaderTime,
+) -> Result<LeaderTime, StoreError> {
+    let now = now.max(mark.settled);
+    let until = settles_to(rows, now)?;
+    let first_end = mark.due.filter(|due| *due > until);
+    let last = first_end.and_then(|end| end.checked_sub(Span::secs(1)));
+    Ok(last.map_or(now, |last| now.min(last)))
 }
 
 /// How far the files of a space are. The number and the hash are those of the entry in the log of the space, which the head names.

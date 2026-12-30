@@ -18,6 +18,18 @@
 //!
 //! No head is taken away: 8 and 9 stay in the history. Objects of the older state can be gone for good. Then only their number is told, and the
 //! operator says whether he wants the rest.
+//!
+//! **In steps.** A space can have a million objects, and one order looks at 500 of them ([`Went::GoesOn`]). The server sends the same order again until
+//! the last one is done:
+//!
+//! ```text
+//!  1. count what cannot come back      nothing has changed yet, so the operator can still say no
+//!  2. write into the row of each object what it is afterwards ([`Prepared`]), and show again what was deleted
+//!  3. the new head and the record of the restore: from here on each row means what was prepared in it
+//! ```
+//!
+//! Everybody sees the old state until the third part, which is one order. While the steps go on nobody writes a new head. A server that stops in the
+//! middle leaves the old state: a minute later there are new heads again, and an hour later the regular work takes back what was prepared.
 
 use azlin_chain::{
     verify_record, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreTrust, Restores,
@@ -27,7 +39,7 @@ use azlin_cluster_map::keys::{key_trust, MapTrust, RestoreSigRefusal};
 use azlin_cluster_map::names::MapKeyId;
 use azlin_content::PackId;
 use azlin_regbase::{AccountId, Again, LeaderTime, ObjectName, SpaceId};
-use azlin_seams::{Hash48, RestoreEpoch};
+use azlin_seams::{Hash48, RestoreEpoch, Span};
 use azlin_space_log::{EntryRef, UpTo};
 use azlin_wire::head::Header;
 use azlin_wire::ids::HeadNumber;
@@ -37,17 +49,30 @@ use azlin_wire::verbs as wire;
 use azlin_wire::verbs::Restoring;
 
 use super::heads::{head_is, head_row, locked_by_the_rule, put_head, NextHead};
-use super::objects::show;
+use super::objects::{needed_by, show};
 use super::refused::NoSync;
-use super::step::{Step, Stop, Thing, OTHER_ROW};
-use super::RestoreAsOf;
+use super::step::{after, restored, Step, Stop, Thing, OTHER_ROW};
+use super::{FilesAreBack, RestoreAsOf};
 use crate::dispatch::spaces::heads as moves;
 use crate::error::{ApplyError, Invariant, StoreError};
+use crate::restore::numbers::NUMBER_MOST;
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{
-    each_sync_row, ByHead, GoOn, Gone, HeadPlace, HeadRow, HeadWriter, NewestRestores, ObjectRow,
-    ObjectSeen, RestoreRow, SignedRow, SyncFact, SyncPart, SyncRow, SyncRowKey, CLUSTER,
+    each_sync_row, ByHead, FilesBack, GoOn, Gone, HeadPlace, HeadRow, HeadWriter, NewestRestores,
+    ObjectMove, ObjectRow, ObjectSeen, Prepared, RestoreRow, SetsBackRow, SettingBack, SignedRow,
+    SyncFact, SyncPart, SyncRow, SyncRowKey, Then, CLUSTER,
 };
+
+/// How many objects one order looks at. Each of them is one small row, so an order stays far below a second.
+pub(super) const AT_ONCE: usize = 500;
+
+/// What became of an order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Went {
+    Done(wire::Restored),
+    /// There are more objects. Until the last one the old state counts.
+    GoesOn,
+}
 
 /// The keys that sign the map, as they are at one moment. The operator signs a restore with one of them.
 ///
@@ -123,7 +148,7 @@ impl MapKeys {
 pub(super) fn set_back<V: RegistryRead>(
     step: &mut Step<'_, V>,
     asked: &RestoreAsOf,
-) -> Result<wire::Restored, Stop> {
+) -> Result<Went, Stop> {
     let number = asked.record.number;
     let keys = MapKeys::read(&step.rows, step.now)?;
     if keys.check(&asked.record).is_err() {
@@ -136,10 +161,10 @@ pub(super) fn set_back<V: RegistryRead>(
         }
         let again = sign(step, kept, asked, &keys)?;
         return match asked.ask.what {
-            Restoring::SignAgain => Ok(wire::Restored::Signed { again }),
+            Restoring::SignAgain => Ok(Went::Done(wire::Restored::Signed { again })),
             Restoring::SetBack { .. } => {
                 match restore_row(step, number)?.and_then(|row| row.head) {
-                    Some(at) => Ok(was_set_back(Again::Already, at)),
+                    Some(at) => Ok(Went::Done(was_set_back(Again::Already, at))),
                     // the record is about another space
                     None => Err(NoSync::BadRestore.into()),
                 }
@@ -155,6 +180,10 @@ pub(super) fn set_back<V: RegistryRead>(
             without_the_gone,
         } => (now, hash, from, without_the_gone),
     };
+    // Somebody who signs a time in milliseconds would leave no number for the next restore, and none for the records of a log.
+    if number > NUMBER_MOST {
+        return Err(NoSync::BadRestore.into());
+    }
     // The number is the time in seconds, or one more than the last one. So there are gaps.
     if number <= newest {
         return Err(NoSync::OtherRestore { newest }.into());
@@ -177,12 +206,32 @@ pub(super) fn set_back<V: RegistryRead>(
         return Err(NoSync::BadRestore.into());
     }
 
-    let then = objects_at(step, from)?;
-    if then.gone > 0 && without_the_gone == Switch::Off {
-        return Ok(wire::Restored::Missing {
-            count: Amount::of(then.gone),
-        });
-    }
+    let begun = sets_back(step)?;
+    let work = match &begun {
+        Some(row) if (row.number, row.now, row.from) == (number, now, from) => SetsBackRow {
+            time: step.now,
+            ..row.clone()
+        },
+        Some(row) => {
+            quiet(row, step.now)?;
+            begins(number, now, from, step.now)
+        }
+        None => begins(number, now, from, step.now),
+    };
+    let prepared = match look(step, work, without_the_gone)? {
+        Looked::More(work) => {
+            step.put(SyncFact::SetsBack(step.space.space, work));
+            return Ok(Went::GoesOn);
+        }
+        Looked::Missing { count } => {
+            if begun.is_some() {
+                step.drop_row(SyncPart::SetsBack);
+            }
+            let count = Amount::of(count);
+            return Ok(Went::Done(wire::Restored::Missing { count }));
+        }
+        Looked::All { prepared } => prepared,
+    };
     let locked = locked_by_the_rule(step.space.new_objects, step.now);
     let place = put_head(
         step,
@@ -196,19 +245,38 @@ pub(super) fn set_back<V: RegistryRead>(
             value: old.value,
         },
     )?;
-    for thing in then.again {
-        needed_again(step, thing);
-    }
-    for row in then.free {
-        free(step, row, place);
-    }
     // The entries behind this one are no part of the log any more, and the next ones get their numbers again.
     let (account, space) = (step.account.account, step.space.space);
     let end = UpTo::Entry(entry.point);
     let forgotten = moves::set_back(&step.rows, account, space, &end)?;
     step.change(&forgotten);
     keep(step, asked, place)?;
-    Ok(was_set_back(Again::Now, place))
+    // From here on every row means what was prepared in it. Those of this order get it written down at once, the others by the regular work.
+    for name in prepared {
+        if let Some(row) = step.object_row(&name)? {
+            step.put_object(row);
+        }
+    }
+    if begun.is_some() {
+        step.drop_row(SyncPart::SetsBack);
+    }
+    Ok(Went::Done(was_set_back(Again::Now, place)))
+}
+
+/// All files of the space are back that the copy has. From now on an object that is not there is gone. A second order like this changes nothing.
+pub(super) fn files_are_back<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    said: &FilesAreBack,
+) -> Result<(), Stop> {
+    let row = restore_row(step, said.restore)?.ok_or(NoSync::NoSuchRestore)?;
+    match row.files {
+        FilesBack::All => {}
+        FilesBack::OnTheWay => {
+            let files = FilesBack::All;
+            step.put(SyncFact::Restore(said.space, RestoreRow { files, ..row }));
+        }
+    }
+    Ok(())
 }
 
 const fn was_set_back(again: Again, at: HeadPlace) -> wire::Restored {
@@ -241,99 +309,275 @@ fn stands_in<V: RegistryRead>(
     Ok(restores == before)
 }
 
-/// What a former head means for the objects of the space.
-struct Then {
-    /// It needed these, and they are here.
-    again: Vec<Thing>,
-    /// It did not need these yet.
-    free: Vec<ObjectRow>,
-    /// It needed so many that nobody can bring back.
-    gone: u64,
+// ---- the steps ----
+
+/// How far the servers are with setting back this space.
+fn sets_back<V: RegistryRead>(step: &Step<'_, V>) -> Result<Option<SetsBackRow>, StoreError> {
+    match step.row(SyncPart::SetsBack)? {
+        None => Ok(None),
+        Some(SyncFact::SetsBack(_, row)) => Ok(Some(row)),
+        Some(_) => Err(OTHER_ROW),
+    }
 }
 
-/// Looks at every object of the space that a head ever named. It is the one order whose work grows with the space, and only the operator gives it.
-fn objects_at<V: RegistryRead>(step: &Step<'_, V>, from: HeadNumber) -> Result<Then, StoreError> {
-    let mut then = Then {
-        again: Vec::new(),
-        free: Vec::new(),
+/// Refuses a new head while the files of the space are being set back. The restore begins with the head that is the newest one, so each new head would
+/// make it begin again.
+pub(super) fn being_set_back<V: RegistryRead>(step: &Step<'_, V>) -> Result<(), Stop> {
+    match sets_back(step)? {
+        Some(row) => Ok(quiet(&row, step.now)?),
+        None => Ok(()),
+    }
+}
+
+fn quiet(row: &SetsBackRow, now: LeaderTime) -> Result<(), NoSync> {
+    let wait = row.quiet_until().as_secs().saturating_sub(now.as_secs());
+    if wait == 0 {
+        return Ok(());
+    }
+    let wait = Span::secs(wait);
+    Err(NoSync::BeingSetBack { wait })
+}
+
+/// Whether the restore with this number is still at work here.
+pub(super) fn goes_on<V: RegistryRead>(
+    step: &Step<'_, V>,
+    number: RestoreEpoch,
+) -> Result<bool, StoreError> {
+    let row = sets_back(step)?;
+    Ok(row.is_some_and(|row| row.number == number && row.given_up() > step.now))
+}
+
+const fn begins(
+    number: RestoreEpoch,
+    now: HeadNumber,
+    from: HeadNumber,
+    time: LeaderTime,
+) -> SetsBackRow {
+    SetsBackRow {
+        number,
+        now,
+        from,
+        part: SettingBack::Counts,
+        after: None,
         gone: 0,
-    };
-    let mut rows = Vec::new();
-    each_object_row(step, |row| rows.push(row))?;
-    for row in rows {
-        let needed = match row.by_head {
-            ByHead::Never => continue,
-            ByHead::Needs { since } if since > from => {
-                then.free.push(row);
-                continue;
-            }
-            ByHead::Needs { .. } => true,
-            ByHead::Freed { since, by, .. } => since <= from && from < by,
-        };
-        if !needed {
-            continue;
+        time,
+    }
+}
+
+/// How far one order came.
+enum Looked {
+    /// This is where the next order goes on.
+    More(SetsBackRow),
+    /// So many objects cannot come back, and the operator has not said that he wants the rest.
+    Missing { count: u64 },
+    /// Every object is prepared, and these ones in this order.
+    All { prepared: Vec<ObjectName> },
+}
+
+/// Looks at the next objects of the space.
+fn look<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    mut work: SetsBackRow,
+    without_the_gone: Switch,
+) -> Result<Looked, StoreError> {
+    let mut left = AT_ONCE;
+    let mut prepared = Vec::new();
+    loop {
+        let (rows, further) = next_objects(step, work.after.as_ref(), left)?;
+        left = left.saturating_sub(rows.len());
+        if let Some(last) = rows.last() {
+            work.after = Some(last.object.name.clone());
         }
-        let thing = step.thing(&row.object.name)?;
-        match thing.filter(|thing| thing.fact.hash == row.object.hash) {
-            None => then.gone = then.gone.saturating_add(1),
-            // Somebody ordered to erase it. Setting the files back does not take that order back.
-            Some(thing) if matches!(thing.row.gone, Gone::Erasing { .. }) => {
-                then.gone = then.gone.saturating_add(1);
+        for row in rows {
+            let row = restored(&step.rows, &step.account.account, &step.space.space, row)?;
+            let meaning = meaning(step, &row, work.from)?;
+            if matches!(meaning, Meaning::Gone) {
+                work.gone = work.gone.saturating_add(1);
             }
-            Some(thing) => then.again.push(thing),
+            match work.part {
+                SettingBack::Counts => {}
+                SettingBack::Prepares => {
+                    prepared.push(row.object.name.clone());
+                    prepare(step, row, meaning, work.number)?;
+                }
+            }
+        }
+        match further {
+            Further::More => return Ok(Looked::More(work)),
+            Further::Ended => {}
+        }
+        // An object can go for good while the steps go on, so this is asked after both parts.
+        if work.gone > 0 && without_the_gone == Switch::Off {
+            return Ok(Looked::Missing { count: work.gone });
+        }
+        match work.part {
+            SettingBack::Prepares => return Ok(Looked::All { prepared }),
+            SettingBack::Counts => {
+                work = SetsBackRow {
+                    part: SettingBack::Prepares,
+                    after: None,
+                    gone: 0,
+                    ..work
+                }
+            }
         }
     }
-    Ok(then)
 }
 
-/// The rows of all objects of the space, in the order of their names.
-fn each_object_row<V: RegistryRead>(
+/// Whether there are objects behind the ones of this order.
+enum Further {
+    More,
+    Ended,
+}
+
+/// The rows of the next objects of the space, in the order of their names. They are as they stand there, see [`restored`].
+fn next_objects<V: RegistryRead>(
     step: &Step<'_, V>,
-    mut each: impl FnMut(ObjectRow),
-) -> Result<(), StoreError> {
+    behind: Option<&ObjectName>,
+    most: usize,
+) -> Result<(Vec<ObjectRow>, Further), StoreError> {
     let space = step.space.space;
     let first = ObjectName::Pack {
         id: PackId::from_bytes([0; 16]),
     };
-    let from = SyncRowKey::Of(space, SyncPart::Object(first));
+    let from = behind.cloned().unwrap_or(first);
+    let from = SyncRowKey::Of(space, SyncPart::Object(from));
+    let mut rows = Vec::new();
+    let mut further = Further::Ended;
     each_sync_row(&step.rows, &step.account.account, from, |row| {
-        let SyncFact::Object(of, row) = row.fact else {
-            return Ok(GoOn::Enough);
+        let row = match row.fact {
+            SyncFact::Object(of, row) if of == space => row,
+            // here begin the other rows of the space
+            _ => return Ok(GoOn::Enough),
         };
-        if of != space {
+        if behind == Some(&row.object.name) {
+            return Ok(GoOn::Yes);
+        }
+        if rows.len() >= most {
+            further = Further::More;
             return Ok(GoOn::Enough);
         }
-        each(row);
+        rows.push(row);
         Ok::<GoOn, StoreError>(GoOn::Yes)
-    })
+    })?;
+    Ok((rows, further))
 }
 
-fn needed_again<V: RegistryRead>(step: &mut Step<'_, V>, thing: Thing) {
-    let since = match thing.row.by_head {
-        ByHead::Needs { since } | ByHead::Freed { since, .. } => since,
-        ByHead::Never => return,
-    };
-    let hidden = matches!(thing.fact.seen, ObjectSeen::Hidden { .. });
-    let row = ObjectRow {
-        by_head: ByHead::Needs { since },
-        ..thing.row
-    };
-    if hidden {
-        show(step, Thing { row, ..thing });
-    } else {
-        step.put_object(row);
-    }
+/// What a former head means for one object of the space.
+enum Meaning {
+    /// The row says already what holds afterwards.
+    Stays,
+    /// The older state needed it, and it is here.
+    Needed(Thing),
+    /// The older state did not need it yet.
+    Free,
+    /// The older state needed it, and nobody can bring it back.
+    Gone,
 }
 
-fn free<V: RegistryRead>(step: &mut Step<'_, V>, row: ObjectRow, by: HeadPlace) {
-    if let ByHead::Needs { since } = row.by_head {
-        let by_head = ByHead::Freed {
-            since,
-            by: by.number,
-            time: by.time,
-        };
-        step.put_object(ObjectRow { by_head, ..row });
+fn meaning<V: RegistryRead>(
+    step: &Step<'_, V>,
+    row: &ObjectRow,
+    from: HeadNumber,
+) -> Result<Meaning, StoreError> {
+    let needed_now = match row.by_head {
+        ByHead::Never => return Ok(Meaning::Stays),
+        ByHead::Needs { since } if since > from => return Ok(Meaning::Free),
+        ByHead::Needs { .. } => true,
+        ByHead::Freed { since, by, .. } if since <= from && from < by => false,
+        ByHead::Freed { .. } => return Ok(Meaning::Stays),
+    };
+    let thing = step.thing(&row.object.name)?;
+    Ok(
+        match thing.filter(|thing| thing.fact.hash == row.object.hash) {
+            None => Meaning::Gone,
+            // Somebody ordered to erase it. Setting the files back does not take that order back.
+            Some(thing) if matches!(thing.row.gone, Gone::Erasing { .. }) => Meaning::Gone,
+            Some(thing)
+                if needed_now && row.prepared.is_none() && thing.fact.seen == ObjectSeen::There =>
+            {
+                Meaning::Stays
+            }
+            Some(thing) => Meaning::Needed(thing),
+        },
+    )
+}
+
+/// Writes into the row what the object is after the restore. `row` can still have what an earlier restore prepared that did not go to its end.
+fn prepare<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    row: ObjectRow,
+    meaning: Meaning,
+    restore: RestoreEpoch,
+) -> Result<(), StoreError> {
+    let look = after(step.now, SetsBackRow::GIVEN_UP);
+    let prepared = |then, hidden| {
+        Some(Prepared {
+            restore,
+            then,
+            hidden,
+            look,
+        })
+    };
+    match meaning {
+        Meaning::Stays | Meaning::Gone => {
+            if row.prepared.is_some() {
+                take_back(step, row)?;
+            }
+        }
+        Meaning::Free => {
+            let row = match row.prepared {
+                Some(_) => take_back(step, row)?,
+                None => row,
+            };
+            step.put_object(ObjectRow {
+                prepared: prepared(Then::Free, None),
+                ..row
+            });
+        }
+        Meaning::Needed(thing) => match thing.row.gone {
+            Gone::Hidden { since, until } => {
+                let row = ObjectRow {
+                    prepared: prepared(Then::Needed, Some((since, until))),
+                    ..thing.row
+                };
+                show(step, Thing { row, ..thing });
+            }
+            Gone::No | Gone::Erasing { .. } | Gone::Purged { .. } | Gone::Erased { .. } => {
+                // An earlier one can have shown it already.
+                let hidden = thing.row.prepared.and_then(|earlier| earlier.hidden);
+                step.put_object(ObjectRow {
+                    prepared: prepared(Then::Needed, hidden),
+                    ..thing.row
+                });
+            }
+        },
     }
+    Ok(())
+}
+
+/// Takes away what a restore has prepared that did not go to its end. What it had shown again is deleted as before, unless somebody needs it by now.
+pub(super) fn take_back<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    row: ObjectRow,
+) -> Result<ObjectRow, StoreError> {
+    let hidden = row.prepared.and_then(|prepared| prepared.hidden);
+    let mut row = ObjectRow {
+        prepared: None,
+        ..row
+    };
+    if let (Some((since, until)), None) = (hidden, needed_by(&row)) {
+        let name = row.object.name.clone();
+        let there = step.thing(&name)?.filter(|thing| {
+            thing.fact.hash == row.object.hash && thing.fact.seen == ObjectSeen::There
+        });
+        if let Some(thing) = there {
+            step.move_object(&name, thing.fact, ObjectMove::Hide { since });
+            row.gone = Gone::Hidden { since, until };
+        }
+    }
+    step.put_object(row.clone());
+    Ok(row)
 }
 
 // ---- the record itself ----
@@ -386,7 +630,8 @@ fn restore_row<V: RegistryRead>(
     row_of(&step.rows, &step.account.account, &step.space.space, number)
 }
 
-fn row_of(
+/// What the registry knows about one restore in one space. `None`: that restore did not touch the space.
+pub(crate) fn row_of(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
     space: &SpaceId,
@@ -521,6 +766,7 @@ fn keep<V: RegistryRead>(
         number,
         document: written(&asked.record)?,
         head: Some(head),
+        files: FilesBack::All,
     };
     step.put(SyncFact::Restore(step.space.space, row));
     let alone = wire::SignedRestore {

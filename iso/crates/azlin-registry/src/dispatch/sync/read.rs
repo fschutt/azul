@@ -22,12 +22,13 @@ pub use super::restore::document as restore_document;
 use super::objects::needed_by;
 use super::records::page;
 use super::step::{object_row, space_row, sync_of, thing, with, OTHER_ROW};
+use crate::apply::settles_to;
 use crate::error::StoreError;
 use crate::store::{Change, PageLimit, RegistryRead, PAGE_MAX};
 use crate::sync_rows::{
     each_sync_row, pack_object, ByHead, EndsRow, GoOn, Gone, HeadRow, HeadWriter, HoldRow,
     LogEndRow, ObjectAt, ObjectFact, ObjectSeen, RecordRow, SyncFact, SyncPart, SyncRow,
-    SyncRowKey,
+    SyncRowKey, Waiting,
 };
 
 const DAMAGED: StoreError = StoreError::Corrupt("a record or a head that cannot be read");
@@ -223,6 +224,8 @@ pub fn lock_now(
     let Some(row) = space_row(rows, account, space)? else {
         return Ok(None);
     };
+    // While the servers do not agree on the time, a lock counts as long as it could still count.
+    let now = settles_to(rows, now)?;
     let (until, name) = match of {
         HeldThing::Space => (None, None),
         HeldThing::Object { name } => {
@@ -334,7 +337,11 @@ pub fn log_page(
             break;
         }
         bytes = bytes.saturating_add(size);
-        records.push(logged(row)?);
+        let without_effect = match log {
+            WhichLog::Orders => without_effect(rows, account, space, row.place.number)?,
+            WhichLog::Named { .. } => Setting::Unset,
+        };
+        records.push(logged(row, without_effect)?);
     }
     Ok(LogRead::Records {
         records: Records {
@@ -347,12 +354,33 @@ pub fn log_page(
 /// What a record in an answer has beside its own bytes: its number, its time, and a few bytes around them.
 const ROW_MOST: u64 = 64;
 
-fn logged(row: RecordRow) -> Result<LoggedRecord, StoreError> {
+fn logged(row: RecordRow, without_effect: Setting<LeaderTime>) -> Result<LoggedRecord, StoreError> {
     Ok(LoggedRecord {
         number: row.place.number,
         time: row.time,
         record: wire::Record::decode(&row.record).map_err(|_| DAMAGED)?,
+        without_effect,
     })
+}
+
+/// When it was found that whoever gave this order could not give it any more. See the head of the file `orders`.
+fn without_effect(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    number: RecordNumber,
+) -> Result<Setting<LeaderTime>, StoreError> {
+    let key = SyncRowKey::Of(*space, SyncPart::Waits(number));
+    match rows.sync_row(account, &key)?.map(|row| row.fact) {
+        None => Ok(Setting::Unset),
+        Some(SyncFact::Waits(_, row)) => Ok(match row.what {
+            Waiting::WithoutEffect => Setting::Is(row.until),
+            Waiting::Lock { .. } | Waiting::Erase { .. } | Waiting::HoldEnd { .. } => {
+                Setting::Unset
+            }
+        }),
+        Some(_) => Err(OTHER_ROW),
+    }
 }
 
 fn log_end(
@@ -529,8 +557,12 @@ pub fn not_in_the_table(
                     .is_fine()
             }
             Some(_) => false,
-            // Nobody named it. It can be so new that it was not there when the table was signed.
-            None => behind(rows, account, space, log, None, loses, &mut left)?.is_fine(),
+            // Nobody named it. It can be so new that it was not there when the table was signed. One with a pack is older than that.
+            None => {
+                let end = log_end(rows, account, space, log)?;
+                let is_new = end.is_none_or(|end| end.packed.is_none());
+                is_new && behind(rows, account, space, log, None, loses, &mut left)?.is_fine()
+            }
         };
         if !holds {
             wrong.push(now.log);

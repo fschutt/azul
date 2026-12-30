@@ -1,0 +1,16 @@
+# row: session-an-erased-account-goes-on
+# why: a device gets a new credential for an account whose files are being erased
+# killers: azlin-registry:an_account_that_is_erased_gets_no_new_credential,
+#   azlin-registry:s9b_02_a_refusal_changes_nothing_and_uses_nothing_up
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -516,7 +516,7 @@
+                 return Err(RefreshRefusal::AccountLocked.into())
+             }
+         },
+-        OpenTo::Nobody => return Err(RefreshRefusal::AccountLocked.into()),
++        OpenTo::Nobody => Left::All,
+     };
+     let row = view.account(&cmd.account)?.ok_or(missing)?;
+     Ok(Account { row, left })

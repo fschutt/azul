@@ -18,7 +18,7 @@
 //! Example: the operator turns the private network on with a wrong number, and the server cannot be reached any more. Nobody says yes over a new
 //! connection, and ten minutes later the old settings are back.
 
-use azlin_known::Read;
+use azlin_links::PublicLinkId;
 use azlin_mesh::Id;
 use azlin_orders::{
     Attached, Digest, Does, Entry, HexBytes, Keys, NoKeys, OrderSet, PublicKey, Release, Role,
@@ -26,8 +26,8 @@ use azlin_orders::{
 };
 use azlin_proto::admin_doc::{
     AllowDowngradeRequest, BurnInAborting, BurnInAnswer, DiskLifeDoc, DiskRescan, DisksDoc,
-    KeyRequest, LogEntryName, MetaRetryAnswer, MetaSkipAnswer, MetaSkipRequest, NetStatus,
-    NodeAdminStatus, OffsiteLocate, OffsiteStatus,
+    FirewallState, KeyRequest, LogEntryName, MetaRetryAnswer, MetaSkipAnswer, MetaSkipRequest,
+    NetStatus, NodeAdminStatus, OffsiteLocate, OffsiteStatus, VlanState,
 };
 use azlin_proto::node_toml::{remove_key, set_key, NodeToml, Vswitch};
 use azlin_proto::placement::sign::{MapTrust, PublicKeys};
@@ -35,6 +35,9 @@ use azlin_regbase::AccountId;
 use azlin_wire::ids::DeskSalt;
 use azlin_wire::verbs::OrderDesk;
 use serde::{Deserialize, Serialize};
+
+pub mod desk;
+pub mod passed_on;
 
 // ---- for which desk, and by whom ------------------------------------------------------------------------------------------------
 
@@ -133,8 +136,14 @@ pub enum StoreOrder {
     Logs,
     /// The entitlement that this account has, as it was signed.
     ShowAccount {
-        #[serde(with = "account")]
+        #[serde(with = "as_text")]
         account: AccountId,
+    },
+    /// Which account a public link belongs to. Somebody reported the link, and the order that blocks it names the account. The id that the link had
+    /// before its owner gave it a new key works too.
+    WhoseLink {
+        #[serde(with = "as_text")]
+        link: PublicLinkId,
     },
     /// The map and the lists of the databases, for a cluster whose control database is gone. The file is a [`crate::s3d::papers::Bundle`]. Each paper
     /// in it has a signature of its own, so this order brings papers and decides about none of them.
@@ -210,6 +219,7 @@ pub enum StoreDone {
         lines: String,
     },
     Account(ItsPaper),
+    LinkOf(ItsAccount),
     Papers(PapersCame),
     DowngradeAllowed {
         version: String,
@@ -253,6 +263,18 @@ pub enum ItsPaper {
     None,
     /// The storage has no such account.
     NoAccount,
+}
+
+/// Whom a link belongs to. That the server could not read its rows is none of these ([`StoreNo::NotNow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ItsAccount {
+    Is {
+        #[serde(with = "as_text")]
+        account: AccountId,
+    },
+    /// There is no link with this id, and there was none.
+    NoLink,
 }
 
 /// What became of the papers in the file.
@@ -336,6 +358,7 @@ impl OrderSet for StoreOrder {
             StoreOrder::Status => "status",
             StoreOrder::Logs => "logs",
             StoreOrder::ShowAccount { .. } => "show-account",
+            StoreOrder::WhoseLink { .. } => "whose-link",
             StoreOrder::TakePapers { .. } => "take-papers",
             StoreOrder::AllowDowngrade(_) => "allow-downgrade",
             StoreOrder::Drain => "drain",
@@ -372,6 +395,7 @@ impl OrderSet for StoreOrder {
             StoreOrder::Status
             | StoreOrder::Logs
             | StoreOrder::ShowAccount { .. }
+            | StoreOrder::WhoseLink { .. }
             | StoreOrder::Disks
             | StoreOrder::DiskLives
             | StoreOrder::Offsite
@@ -406,6 +430,7 @@ impl OrderSet for StoreOrder {
             StoreOrder::Status
             | StoreOrder::Logs
             | StoreOrder::ShowAccount { .. }
+            | StoreOrder::WhoseLink { .. }
             | StoreOrder::AllowDowngrade(_)
             | StoreOrder::Drain
             | StoreOrder::Undrain
@@ -431,19 +456,24 @@ impl OrderSet for StoreOrder {
     }
 }
 
-/// An account in an order: its 32 hexadecimal digits.
-mod account {
-    use std::str::FromStr as _;
+/// The number of an account or of a link, as a person sees it. There is one way to write it, and another one is refused.
+mod as_text {
+    use std::fmt::Display;
+    use std::str::FromStr;
 
-    use azlin_regbase::AccountId;
     use serde::{de::Error as _, Deserialize as _, Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(id: &AccountId, to: S) -> Result<S::Ok, S::Error> {
-        to.collect_str(id)
+    pub(super) fn serialize<T: Display, S: Serializer>(it: &T, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(it)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<AccountId, D::Error> {
-        AccountId::from_str(&String::deserialize(from)?).map_err(D::Error::custom)
+    pub(super) fn deserialize<'de, T, D>(from: D) -> Result<T, D::Error>
+    where
+        T: FromStr,
+        T::Err: Display,
+        D: Deserializer<'de>,
+    {
+        T::from_str(&String::deserialize(from)?).map_err(D::Error::custom)
     }
 }
 
@@ -484,25 +514,91 @@ pub enum PrivateNet {
     Is(Vswitch),
 }
 
+/// The two sections of a `node.toml` that an order can change, as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetSettings {
+    pub filter: Filter,
+    pub private: PrivateNet,
+}
+
+impl NetSettings {
+    #[must_use]
+    pub fn of(node: &NodeToml) -> NetSettings {
+        NetSettings {
+            filter: if node.firewall.enabled {
+                Filter::On
+            } else {
+                Filter::Off
+            },
+            private: node
+                .vswitch
+                .clone()
+                .map_or(PrivateNet::None, PrivateNet::Is),
+        }
+    }
+}
+
+impl NetSettings {
+    /// These settings after `change`.
+    #[must_use]
+    pub fn with(self, change: &NetChange) -> NetSettings {
+        match change {
+            NetChange::Firewall(filter) => NetSettings {
+                filter: *filter,
+                ..self
+            },
+            NetChange::Vswitch(private) => NetSettings {
+                private: private.clone(),
+                ..self
+            },
+        }
+    }
+}
+
 /// Why a change does not get into a `node.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct NoSuchNet(String);
 
 impl NetChange {
-    /// What has to be ordered so that a server with the settings `now` is as before this change.
+    /// The change after which the server is as it was with the settings `now`.
     #[must_use]
-    pub fn back(&self, now: &NodeToml) -> NetChange {
+    pub fn back(&self, now: &NetSettings) -> NetChange {
         match self {
-            NetChange::Firewall(_) => NetChange::Firewall(if now.firewall.enabled {
-                Filter::On
-            } else {
-                Filter::Off
-            }),
-            NetChange::Vswitch(_) => NetChange::Vswitch(match &now.vswitch {
-                Some(section) => PrivateNet::Is(section.clone()),
-                None => PrivateNet::None,
-            }),
+            NetChange::Firewall(_) => NetChange::Firewall(now.filter),
+            NetChange::Vswitch(_) => NetChange::Vswitch(now.private.clone()),
+        }
+    }
+
+    /// Whether the network of a server is as this change wants it, by what init says about it.
+    #[must_use]
+    pub fn is_seen_in(&self, net: &NetStatus) -> bool {
+        match self {
+            NetChange::Firewall(Filter::On) => net.firewall.state == FirewallState::On,
+            NetChange::Firewall(Filter::Off) => net.firewall.state == FirewallState::Off,
+            NetChange::Vswitch(PrivateNet::None) => net.vswitch.state == VlanState::Off,
+            NetChange::Vswitch(PrivateNet::Is(wanted)) => {
+                let is = &net.vswitch;
+                is.state == VlanState::Up
+                    && is.vlan_id == Some(wanted.vlan_id)
+                    && is.address.as_ref() == Some(&wanted.address)
+                    && is.mtu == Some(wanted.mtu)
+            }
+        }
+    }
+
+    /// Whether a server can have it at all.
+    ///
+    /// # Errors
+    /// It is no private network: the number or the address does not fit.
+    pub fn check(&self) -> Result<(), NoSuchNet> {
+        match self {
+            NetChange::Vswitch(PrivateNet::Is(section)) => {
+                let checked = azlin_proto::netops::validate_vswitch(section);
+                checked.map(drop).map_err(NoSuchNet)
+            }
+            NetChange::Vswitch(PrivateNet::None) | NetChange::Firewall(_) => Ok(()),
         }
     }
 
@@ -513,6 +609,7 @@ impl NetChange {
     pub fn apply(&self, text: &str) -> Result<String, NoSuchNet> {
         let no = |why: &dyn std::fmt::Display| NoSuchNet(why.to_string());
         let as_toml = |section: Result<toml::Value, toml::ser::Error>| section.map_err(|e| no(&e));
+        self.check()?;
         match self {
             NetChange::Firewall(filter) => {
                 let mut section = NodeToml::parse(text).map_err(|e| no(&e))?.firewall;
@@ -524,7 +621,6 @@ impl NetChange {
                 set_key(text, "firewall", section).map_err(|e| no(&e))
             }
             NetChange::Vswitch(PrivateNet::Is(section)) => {
-                azlin_proto::netops::validate_vswitch(section).map_err(|e| no(&e))?;
                 let section = as_toml(toml::Value::try_from(section))?;
                 set_key(text, "vswitch", section).map_err(|e| no(&e))
             }
@@ -589,15 +685,6 @@ impl OrderSet for MachineOrder {
             MachineOrder::SetNet(_) => Does::Changes,
         }
     }
-}
-
-/// Reads the salt of a desk out of its file.
-#[must_use]
-pub fn salt_of(bytes: Read<Vec<u8>>) -> Read<DeskSalt> {
-    bytes.and_then(|bytes| match <[u8; 32]>::try_from(bytes) {
-        Ok(salt) => Read::Known(DeskSalt::from_bytes(salt)),
-        Err(_) => Read::NotKnown(azlin_known::Why::Unreadable),
-    })
 }
 
 #[cfg(test)]

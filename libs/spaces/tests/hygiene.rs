@@ -562,12 +562,20 @@ const MUTANTS: &[(&str, &str)] = &[
         "presented_secret_gets_the_role_and_a_wrong_secret_nothing",
     ),
     (
+        "spaces_capability_counts_at_once",
+        "only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person",
+    ),
+    (
         "spaces_capability_manager_allowed",
         "a_capability_cannot_be_a_manager_and_is_paid_by_the_owner",
     ),
     (
         "spaces_capability_paid_by_grantee",
         "a_capability_cannot_be_a_manager_and_is_paid_by_the_owner",
+    ),
+    (
+        "spaces_capability_policy_unchecked",
+        "a_company_that_shares_with_nobody_outside_gives_no_secret",
     ),
     (
         "spaces_chain_unchecked",
@@ -712,6 +720,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "admin_override_adds_managers_only_and_only_to_an_orphaned_space",
     ),
     (
+        "spaces_override_brings_the_key",
+        "an_admin_names_a_manager_without_the_key",
+    ),
+    (
         "spaces_override_for_external",
         "an_external_member_never_gets_the_admin_override",
     ),
@@ -793,6 +805,10 @@ const MUTANTS: &[(&str, &str)] = &[
     ),
     ("spaces_root_anywhere", "root_kind_only_at_account_creation"),
     ("spaces_second_create_allowed", "second_create_refused"),
+    (
+        "spaces_seen_head_unchecked",
+        "a_head_from_before_refuses_an_older_stamp",
+    ),
     (
         "spaces_signature_unchecked",
         "a_bad_unknown_or_unusable_signature_is_refused",

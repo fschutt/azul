@@ -280,7 +280,7 @@ fn a_guest_sees_no_row_of_somebody_else() {
             let size = proof.size.get();
             for row in proof.rows.as_slice() {
                 let row = open(&way_of(row), size, &root).expect("a right row");
-                let is_about = match row {
+                let is_about = match &row {
                     Row::Member(row) => [member(1), member(n)].contains(&row.id),
                     Row::Device(row) => [member(1), member(n)].contains(&row.member),
                     Row::InGroup(row) => row.member == member(n),

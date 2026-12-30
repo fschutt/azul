@@ -15,7 +15,8 @@
 //! 1. the chain: the account, the position, `prev`, the leader's stamp, the restore epoch (below the
 //!    floor: `Refusal::Chain`; above it: `Refusal::EpochNotAnnounced`, only an announced restore moves
 //!    the floor); the first entry is a genesis and nothing but the first entry is; and the time that the
-//!    signer gave does not lie ahead of the stamp (`Refusal::SignedAhead`);
+//!    signer gave does not lie ahead of the stamp (`Refusal::SignedAhead`), except for an order that only
+//!    takes away: there it is asked last, and only when the order waits;
 //! 2. the signer: its device exists and is Active (or Pending with its hold over) and its member is
 //!    Active (`SignerUnknown`, `SignerNotActive`, `MemberNotActive`); a delegate key has a live
 //!    delegation that names the op (`DelegationDoesNotCover`, `DelegationExpired`); the payments key
@@ -34,7 +35,7 @@
 
 use std::collections::BTreeSet;
 
-use azlin_chain::{ChainRefusal, Placement, RefusalClass};
+use azlin_chain::{ChainRefusal, Placement, RefusalClass, StampedBeforeHead};
 use azlin_policy::{
     apply as apply_patch, check_tightens, effective, next_epoch, quorum_met, AdminQuorum, Loosened,
     PolicyPatch, QuorumClass, Signatory,
@@ -46,7 +47,7 @@ use azlin_seams::{
 };
 
 use crate::account::account_number;
-use crate::apply::{Actor, Admitted, EntryMeta, Link, Seen};
+use crate::apply::{Actor, Admitted, Bars, EntryMeta, Link, Seen};
 use crate::authority::{
     role_assignable, role_touchable, row, Gives, Grant, Person, PersonFacts, QuorumFacts, Reach,
     Row,
@@ -54,7 +55,7 @@ use crate::authority::{
 use crate::delegate::{is_delegable, live_delegation};
 use crate::devices::{Device, DeviceState};
 use crate::invite::{check_join, JoinArgs};
-use crate::members::{Member, MemberState};
+use crate::members::{Member, MemberState, MOST_AWAY};
 use crate::ops::{
     names_hash, AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op,
     OpName, PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
@@ -64,7 +65,7 @@ use crate::order::{
 };
 use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{Proposal, RawEntry, VerifiedSigner};
-use crate::roles::{at_most, is_admin_class, needs_scope, Role};
+use crate::roles::{at_most, is_admin_class, needs_scope, outranks, Role};
 use crate::settle::settled_to;
 use crate::state::{
     Delegation, Life, TeamState, MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS,
@@ -124,6 +125,11 @@ pub const MUTANT_IDS: [&str; 12] = [
 /// a hacked server could end a hold of 48 hours at once. The signer wrote down the true time, so a device
 /// that reads the entry notices it. An earlier time is always right: an entry that was signed without a
 /// network arrives later.
+///
+/// An order that only takes away and counts at once is taken with any later time. Example: at eleven the servers lose
+/// the time, and from then on every stamp is 11:59:59. A thief's phone waits until noon. At three Anna presses "Stop",
+/// and her laptop writes down 15:00. With the ten minutes nobody could stop the phone. When the order waits, like the
+/// removal of an owner, the ten minutes hold: with an old stamp he would be out before he can say no.
 ///
 /// Implements planning/architecture.md section 5.9 and section 7.5.
 ///
@@ -264,6 +270,10 @@ pub enum Refusal {
         /// The time of the head.
         head: Stamp,
     },
+    /// An entry is older than a signed head that this device has seen, and that head does not cover it. Only a device
+    /// that reads the log says it. An alarm.
+    #[error("{0}")]
+    StampedBeforeHead(StampedBeforeHead),
     /// A signature of the entry does not verify, or the entry is not what was signed: its preimage is
     /// not a team-log entry's bytes, or a typed field (the account, the position, the claimed time, the
     /// restore epoch, the signer, the op) differs from what the signed bytes say (X-DELTA-W1S47A-1).
@@ -309,6 +319,13 @@ pub enum Refusal {
     /// A passkey that came with the entry does not hold.
     #[error("{0}")]
     Passkey(PasskeyRefusal),
+    /// Somebody who stands higher has stopped what this way back in had begun. Until this time it signs no order but
+    /// `stop`.
+    #[error("this way back in was stopped, and until {} it signs only a stop", .until.as_secs())]
+    WayIsBarred {
+        /// From when on it signs again.
+        until: Stamp,
+    },
     /// The first entry of an account names another account than its key and its random bytes give.
     /// Somebody else may have known the number of the account before it was opened.
     #[error("the number of the account does not belong to the key of its first device")]
@@ -387,7 +404,9 @@ impl Refusal {
     pub fn class(&self) -> RefusalClass {
         match self {
             Refusal::Chain(why) => why.class(),
-            Refusal::EpochNotAnnounced { .. } | Refusal::StampedAhead { .. } => RefusalClass::Alarm,
+            Refusal::EpochNotAnnounced { .. }
+            | Refusal::StampedAhead { .. }
+            | Refusal::StampedBeforeHead(_) => RefusalClass::Alarm,
             Refusal::BadSignature => RefusalClass::Refetch,
             Refusal::SignedAhead { .. }
             | Refusal::SignerUnknown
@@ -398,6 +417,7 @@ impl Refusal {
             | Refusal::QuorumShort { .. }
             | Refusal::AssertionMissing
             | Refusal::Passkey(_)
+            | Refusal::WayIsBarred { .. }
             | Refusal::NotItsNumber
             | Refusal::TooNewInTheRole { .. }
             | Refusal::LastDevice
@@ -955,6 +975,62 @@ fn check_first_entry(state: &TeamState, e: &RawEntry) -> Result<(), Refusal> {
     }
 }
 
+/// Whether an order only takes away. Such an order may come with any later time of its signer, as long as it counts at
+/// once ([`MAX_AHEAD`]).
+///
+/// Implements planning/architecture.md section 7.5.
+fn what_it_does(state: &TeamState, op: &Op) -> Gives {
+    let takes = match op {
+        Op::Stop { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::DeviceRemove { .. }
+        | Op::MemberSuspend { .. }
+        | Op::MemberRemove { .. } => true,
+        Op::GroupMember { present, .. } => !*present,
+        Op::MemberRole {
+            member,
+            role,
+            admin_scope,
+        } => state.member(member).is_some_and(|there| {
+            // An admin of the group "Sales" who becomes the helpdesk of "Finance" gets something there.
+            let nowhere_new = !needs_scope(*role)
+                || is_admin_class(there.role)
+                || there.admin_scope == *admin_scope;
+            outranks(there.role, *role) && nowhere_new
+        }),
+        Op::Genesis { .. }
+        | Op::DeviceAdd { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberResume { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMove { .. }
+        | Op::PolicySet { .. }
+        | Op::EscrowSet { .. }
+        | Op::AuditKeySet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::EscrowOpen { .. }
+        | Op::Delegate { .. }
+        | Op::Entitlement { .. }
+        | Op::App { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::PasskeysSet { .. }
+        | Op::RecoverySet { .. }
+        | Op::AccountDelete => false,
+    };
+    if takes {
+        Gives::Takes
+    } else {
+        Gives::Gives
+    }
+}
+
 /// The time that the signer gave does not lie ahead of the leader's stamp ([`MAX_AHEAD`]).
 fn check_signed_time(signed: Stamp, now: Stamp) -> Result<(), Refusal> {
     match now.checked_add(MAX_AHEAD) {
@@ -982,6 +1058,7 @@ fn signs_with_a_way_back(op: OpName) -> MaySign {
         | OpName::MemberJoin
         | OpName::MemberRole
         | OpName::MemberSuspend
+        | OpName::MemberResume
         | OpName::MemberRemove
         | OpName::MemberManaged
         | OpName::GroupCreate
@@ -1094,6 +1171,13 @@ fn resolve_signer<'a>(
                     state: member.state,
                 });
             }
+            let set = member.recovery.as_ref();
+            match set.and_then(|set| set.barred_until(*way, now)) {
+                Some(until) if op.name() != OpName::Stop => {
+                    return Err(Refusal::WayIsBarred { until });
+                }
+                Some(_) | None => {}
+            }
             Ok(Who::Recovery { member, way: *way })
         }
         VerifiedSigner::Device { device, key } => {
@@ -1166,7 +1250,11 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     };
     check_chain(state, &meta, now)?;
     check_first_entry(state, e)?;
-    check_signed_time(e.at, now)?;
+    let gives = what_it_does(state, &e.op);
+    match gives {
+        Gives::Gives => check_signed_time(e.at, now)?,
+        Gives::Takes => {}
+    }
     match state.life() {
         Life::Open => {}
         Life::Deleted { .. } => return Err(Refusal::AccountDeleted),
@@ -1189,14 +1277,16 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     }
     seal_keys::can_be_sealed_to(c.op)?;
     let when = person::when(&c, &counted)?;
+    match when {
+        When::From(_) => check_signed_time(e.at, now)?,
+        When::AtOnce => {}
+    }
     let helpers = person::helpers(&c, &counted);
-    Ok(
-        Admitted::new(meta, now, c.actor(), counted, e.op.clone(), e.names_here()).counting(
-            when,
-            helpers,
-            person::seen(&c),
-        ),
-    )
+    let bars = orders::bars(&c);
+    let admitted = Admitted::new(meta, now, c.actor(), counted, e.op.clone(), e.names_here());
+    Ok(admitted
+        .counting(when, gives, helpers, person::seen(&c))
+        .barring(bars))
 }
 
 /// Whether an order whose wait is over is still allowed. Its signers are judged again, and by the rules of
@@ -1241,6 +1331,7 @@ pub(crate) fn still_allowed(
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberManaged { .. }
         | Op::GroupCreate { .. }
@@ -1352,6 +1443,7 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
         } => member_role(c, member, *role, admin_scope.as_ref()),
         Op::MemberSuspend { member } => member_suspend(c, member),
         Op::MemberRemove { member } => member_remove(c, member),
+        Op::MemberResume { member } => member_resume(c, member),
         Op::MemberManaged { member, managed } => member_managed(c, member, *managed),
         Op::GroupCreate { group, parent } => group_create(c, group, parent.as_ref()),
         Op::GroupMember {
@@ -1529,6 +1621,30 @@ fn member_suspend(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refus
         ..QuorumFacts::default()
     };
     require(c, row(OpName::MemberSuspend), facts)
+}
+
+/// `member_resume` | admin; no group_admin, no helpdesk, no key of a service | somebody who is suspended, and for the
+/// 16th time at most; an owner only by another owner | AdminChange for an admin or owner subject.
+///
+/// Whoever is new in his role may do it: he brings back what was there, and the one who comes back begins his first 7
+/// days anew.
+fn member_resume(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refusal> {
+    gate(c, row(OpName::MemberResume), None)?;
+    let subject = c.subject(member)?;
+    if subject.state != MemberState::Suspended {
+        return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
+    }
+    if subject.away.len() >= MOST_AWAY {
+        return Err(limit("times that one person was suspended and came back"));
+    }
+    if !may_touch(c, subject.role) {
+        return Err(c.no_role());
+    }
+    let facts = QuorumFacts {
+        subject_is_admin_class: is_admin_class(subject.role),
+        ..QuorumFacts::default()
+    };
+    require(c, row(OpName::MemberResume), facts)
 }
 
 /// `member_remove` | admin, group_admin in scope (helpdesk never) [v0] | not the last owner |

@@ -43,7 +43,7 @@ use azlin_wire::refuse::{BadRequest, Lost, Missing, WhyBad, WhyForbidden, WhyNoA
 use azlin_wire::values::{Rows, Setting};
 use azlin_wire::verbs::{
     Adding, DeviceRemove, EntryAdded, KeyOf, Rest, TeamChange, TeamEntry, TeamLogAppend,
-    TeamLogGet, TeamLogGetAnswer, TeamRow,
+    TeamLogGet, TeamLogGetAnswer, TeamRow, WrapKind,
 };
 use bytes::Bytes;
 
@@ -288,10 +288,18 @@ fn refused(why: NotAdded) -> Refused {
         NotAdded::Account(says) => Stopped::Account(says).into(),
         NotAdded::Deletion(_) => Refused::ReadOnly,
         NotAdded::NotNewest { seq, hash } => Refused::Lost(Lost::Entry { seq, hash }),
-        NotAdded::LeftOut { member, place } => Refused::Lost(Lost::NoWrap {
-            of: KeyOf::Member { member },
-            place,
-        }),
+        NotAdded::LeftOut { member, place } => {
+            let of = match place.kind {
+                WrapKind::Names => KeyOf::Names,
+                WrapKind::MemberKey
+                | WrapKind::GroupKey
+                | WrapKind::SpaceKey
+                | WrapKind::Escrow
+                | WrapKind::Older
+                | WrapKind::Recovery => KeyOf::Member { member },
+            };
+            Refused::Lost(Lost::NoWrap { of, place })
+        }
         NotAdded::Key(why) => {
             // The change fits to the newest entry, so the device had the same log before its eyes.
             log::info!(target: "azlin::native", "azlin/1: a wrapped key in a change of a team log: {}", why.as_str());
@@ -314,6 +322,8 @@ fn refused(why: NotAdded) -> Refused {
             not_allowed("entries")
         }
         NotAdded::Rules(rule) => by_a_rule(rule),
+        NotAdded::TimeNotAgreed => Refused::TimeNotKnown,
+        NotAdded::SofterRules { kind } => nobody_opens(WhyNoAccount::SofterRules { kind }),
     }
 }
 
@@ -329,9 +339,11 @@ fn by_a_rule(rule: RuleSays) -> Refused {
         | RuleSays::SignerNotActive
         | RuleSays::SignerRevoked
         | RuleSays::KeyWasRefused => forbidden(WhyForbidden::EntrySignature),
-        RuleSays::Role | RuleSays::RoleTooNew | RuleSays::OutOfScope | RuleSays::Delegation => {
-            forbidden(WhyForbidden::Role)
-        }
+        RuleSays::Role
+        | RuleSays::RoleTooNew
+        | RuleSays::OutOfScope
+        | RuleSays::Delegation
+        | RuleSays::WayIsBarred => forbidden(WhyForbidden::Role),
         RuleSays::QuorumShort | RuleSays::ConsentMissing => forbidden(WhyForbidden::Quorum),
         RuleSays::Passkey | RuleSays::PersonMissing => Refused::NoPerson,
         RuleSays::Policy => forbidden(WhyForbidden::Policy),

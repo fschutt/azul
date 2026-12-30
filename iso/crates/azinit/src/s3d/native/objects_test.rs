@@ -1,10 +1,13 @@
 //! Objects that are there: how they are read, deleted and listed.
 
+use azlin_content::pack::pack_name;
 use azlin_creds::AppPerms;
 use azlin_proto::contract4::native::Status;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_regbase::LeaderTime;
 use azlin_registry::dispatch::sync::NoSync;
+use azlin_registry::sync_rows::FilesBack;
+use azlin_seams::ByteCount;
 use azlin_wire::ids::Again;
 use azlin_wire::refuse::{Forbidden, NotFound, Refusal, WhyForbidden, WhyWait};
 use azlin_wire::values::{Count, ObjectLength, Setting, WhyNotKnown};
@@ -224,9 +227,13 @@ async fn a_delete_without_an_answer_is_not_known() {
 async fn an_order_that_the_registry_refuses_is_refused() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    bed.desk.will_say(SyncReply::No(NoSync::LogsFull));
+    let full = NoSync::LogsFull {
+        used: ByteCount::new(9),
+        most: ByteCount::new(8),
+    };
+    bed.desk.will_say(SyncReply::No(full.clone()));
     let got = delete(&bed, &alice).await;
-    let (told, body) = NoSync::LogsFull.told();
+    let (told, body) = full.told();
     assert_eq!((got.refused(), &got.body), (told, &body));
 }
 
@@ -313,7 +320,7 @@ async fn a_list_in_parts_is_the_whole_list() {
     let line = Listed {
         name: config,
         length: ObjectLength::new(bytes.len() as u64).unwrap(),
-        hash: PackName::of(&bytes),
+        hash: pack_name(&bytes),
         time: told.time,
         hidden_until: Setting::Unset,
         // no head has named it yet
@@ -386,4 +393,33 @@ async fn an_old_list_is_no_answer() {
     };
     let got = bed.ask(&alice, ask, b"").await;
     assert_eq!(got.waits(), WhyWait::TooFew);
+}
+
+/// The storage was lost, and its files come back out of a copy one by one. RED when somebody hears "it is not there" of a file that comes in an hour:
+/// his device then takes the folder for damaged. RED too when the servers go on like that after the last file has come.
+#[tokio::test]
+async fn a_file_that_is_still_on_its_way_is_not_called_gone() {
+    let bed = Bed::new();
+    let laptop = bed.laptop().await;
+    let (here, _) = bed.store(&laptop, HERS, &pack(1_000)).await;
+    let coming = name_of(&pack(2_000));
+    bed.desk.around().comes_back();
+    assert_eq!(bed.read(&laptop, &here).await.status(), Status::Ok);
+    let later = bed.read(&laptop, &coming).await.waits();
+    assert_eq!(later, WhyWait::SetBack);
+    let ask = ObjectList {
+        space: HERS,
+        class: ObjectClass::Pack,
+        which: WhichObjects::There,
+        after: After::Start,
+        most: Count::new(10).unwrap(),
+    };
+    let later = bed.ask(&laptop, ask, b"").await.waits();
+    assert_eq!(later, WhyWait::SetBack);
+
+    bed.desk.around().files_of_the_copy(FilesBack::All);
+    let gone = bed.read(&laptop, &coming).await;
+    assert_eq!(gone.status(), Status::NotFound);
+    let (objects, _) = list(&bed, &laptop, ObjectClass::Pack, After::Start, 10).await;
+    assert_eq!(objects.len(), 1);
 }

@@ -43,8 +43,9 @@ use azlin_registry::{
 use azlin_seams::{ByteCount, Hash48};
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
-use super::db::MetaError;
+use super::db::{agreed_time_of, MetaDb, MetaError};
 
+mod as_guest;
 pub mod checks;
 pub mod deletions;
 mod erase;
@@ -52,12 +53,15 @@ pub mod issue;
 pub mod look;
 pub mod map;
 pub mod member;
+pub mod operator;
 pub mod order;
 mod parts;
 pub mod right;
+pub mod row;
 mod signed;
 pub mod sync;
 pub mod upkeep;
+pub mod visitors;
 
 #[cfg(test)]
 #[path = "registry_bed_test.rs"]
@@ -107,6 +111,8 @@ create table if not exists reg_sync_row(id blob primary key, due blob, row blob 
 create index if not exists reg_sync_row_due on reg_sync_row(due, id) where due is not null;
 create table if not exists reg_space_row(id blob primary key, row blob not null);
 create table if not exists reg_space_owner(id blob primary key, account blob not null);
+create table if not exists reg_as_guest(account blob not null, member blob not null, space blob not null,
+  primary key(account, member, space));
 create table if not exists reg_share_row(id blob primary key, row blob not null);
 create table if not exists reg_share_owner(id blob primary key, account blob not null);
 create table if not exists reg_team_row(id blob primary key, row blob not null);
@@ -606,6 +612,12 @@ impl RegistryStore for SqlRegistry<'_> {
 }
 
 impl RegistryRead for SqlRegistry<'_> {
+    /// It is written with each entry on whose time the servers agree, before the order in it is done ([`MetaDb::apply_logged`]).
+    fn agreed_time(&self) -> Result<LeaderTime, StoreError> {
+        let row = self.ran(MetaDb::agreed_time_row(self.conn))?;
+        agreed_time_of(row).map_err(|_| StoreError::Corrupt("sm_meta"))
+    }
+
     fn account(&self, id: &AccountId) -> Result<Option<AccountRow>, StoreError> {
         self.one(&to_vec(id))
     }
@@ -909,6 +921,16 @@ impl RegistryRead for SqlRegistry<'_> {
 
     fn space_owner(&self, space: &SpaceId) -> Result<Option<Owner>, StoreError> {
         self.owner_of_space(space)
+    }
+
+    fn spaces_as_guest(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+        after: Option<&SpaceId>,
+        limit: PageLimit,
+    ) -> Result<Vec<SpaceId>, StoreError> {
+        self.as_guest_behind((account, member), after, limit)
     }
 
     fn team_row(

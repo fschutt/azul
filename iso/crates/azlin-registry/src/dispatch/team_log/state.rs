@@ -4,16 +4,21 @@
 //! servers with the same entries have the same state. Reading a long log takes time (50,000 entries are about 400 MB), so a server keeps
 //! the states that it used last in its memory ([`TeamStates`]). A state that is not there is read again, with the same result.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use azlin_policy::Policy;
 use azlin_regbase::{AccountId, LeaderTime, MemberId};
-use azlin_teamlog::{apply_stored, read_entry, settle, NotAnEntry, RawEntry, SentEntry, TeamState};
+use azlin_seams::Span;
+use azlin_teamlog::{
+    apply_stored, next_end, read_entry, settle, settle_and_hold, InRole, Member, NotAnEntry,
+    RawEntry, Role, SentEntry, TeamState,
+};
 use azlin_wire::head::Header;
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::TeamEntry;
 
-use crate::apply::{Code, Refusal};
+use crate::apply::{settles_to, Code, Refusal};
 use crate::entries::{each_entry, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::StoreError;
 use crate::restore::history::Floors;
@@ -62,10 +67,79 @@ impl Refusal for NoTeam {
     }
 }
 
+/// The team of `account` with its newest entry, and the latest time up to `now` for which this state is right.
+///
+/// As a rule that is `now`. It is earlier while the servers cannot agree how late it is and the end of a wait lies between: then it is the last
+/// second before that end. Example: a phone waits until noon, the servers lost the time at eleven, and somebody asks at three. The phone still
+/// waits, and that is right up to 11:59:59. The next entry of the log gets this time too.
+///
+/// Ten minutes later nobody can sign that state any more: the program that holds the keys refuses a head whose time is that far from its own clock,
+/// and a device would refuse it as too old. So a team in which a wait would have ended gets no new head until the servers agree about the time.
+///
+/// # Errors
+///
+/// See [`NoTeam`].
+///
+/// Caller: [`team_now`]; whoever has the state signed. Each device lets the orders count up to the time in the signed head and compares its
+/// state with the one there. With the time of three o'clock and a phone that waits it would say that the server lies.
+pub fn team_as_it_stands(
+    rows: &(impl RegistryRead + ?Sized),
+    teams: &dyn TeamStates,
+    account: &AccountId,
+    now: LeaderTime,
+) -> Result<(Arc<TeamState>, LeaderTime), NoTeam> {
+    let mark = rows
+        .log_mark(account, &LogOf::Team)?
+        .ok_or(NoTeam::NotBegun)?;
+    let mut state = team_at(rows, teams, &mark)?;
+    let until = settles_to(rows, now)?;
+    if mark.due.is_some_and(|due| due <= until) {
+        let mut later = TeamState::clone(&state);
+        settle(&mut later, until);
+        state = Arc::new(later);
+    }
+    if until == now {
+        return Ok((state, now));
+    }
+    let before_the_end = next_end(&state, until).and_then(|end| end.checked_sub(Span::secs(1)));
+    let right_until = before_the_end.map_or(now, |last| now.min(last));
+    Ok((state, right_until))
+}
+
+/// Since when everybody who is an owner or an admin now has been one, against whom it counts. Whoever opened the account is not there.
+///
+/// The first seven days in such a role are a wait: before that nobody of the same role has to give way. An entry begins one when somebody
+/// stands here after it who did not before. Example: while the servers cannot agree how late it is, Alice makes Bob an admin with her finger on
+/// the passkey. When they know the time again it is two days later, and Bob's seven days would be five.
+pub(super) fn since_when_above(state: &TeamState) -> BTreeSet<(MemberId, Role, InRole)> {
+    let above = |member: &Member| {
+        let (against_owners, against_others) = (
+            (member.id, Role::Owner, member.in_role),
+            (member.id, Role::Admin, member.admin_since),
+        );
+        match member.role {
+            Role::Owner => vec![against_owners, against_others],
+            Role::Admin => vec![against_others],
+            Role::GroupAdmin | Role::Helpdesk | Role::Member | Role::Guest => Vec::new(),
+        }
+    };
+    state
+        .members()
+        .flat_map(above)
+        .filter(|(_, _, since)| match since {
+            InRole::FromTheStart => false,
+            InRole::Since(_) => true,
+        })
+        .collect()
+}
+
 /// The state of the team of `account` at `now`: after the newest entry, with every order that waited and counts since then.
 ///
 /// Example: a second owner is taken out on Friday, and that counts 48 hours later. On Sunday evening he is out for whoever asks here, also
 /// when the regular work of the group has not come to this account yet.
+///
+/// While the servers cannot agree how late it is, no wait ends. The state is a copy then in which the open waits have no end, so it does not
+/// matter that somebody asks it with his own clock whether a phone is in. Nobody signs this copy: for that there is [`team_as_it_stands`].
 ///
 /// # Errors
 ///
@@ -78,16 +152,13 @@ pub fn team_now(
     account: &AccountId,
     now: LeaderTime,
 ) -> Result<Arc<TeamState>, NoTeam> {
-    let mark = rows
-        .log_mark(account, &LogOf::Team)?
-        .ok_or(NoTeam::NotBegun)?;
-    let state = team_at(rows, teams, &mark)?;
-    if mark.due.is_none_or(|due| now < due) {
+    let (state, right_until) = team_as_it_stands(rows, teams, account, now)?;
+    if right_until == now {
         return Ok(state);
     }
-    let mut later = TeamState::clone(&state);
-    settle(&mut later, now);
-    Ok(Arc::new(later))
+    let mut without_an_end = TeamState::clone(&state);
+    settle_and_hold(&mut without_an_end, right_until);
+    Ok(Arc::new(without_an_end))
 }
 
 /// The rules that hold for somebody in the team, see [`TeamState::policy_for`].

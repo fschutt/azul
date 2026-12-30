@@ -18,8 +18,8 @@ use crate::{
     head::Header,
     ids::{Again, Cosigner, PasskeyProof, Place, RequestId, Voucher},
     limits::{
-        COSIGNERS_MOST, ENVELOPES_MOST, FIRST_CHANGE_MOST, GUESTS_MOST, LOG_ENDS_BODY_MOST,
-        PROOF_MOST, TEAM_CHANGE_ENTRIES_MOST,
+        COSIGNERS_MOST, DAMAGED_MOST, ENVELOPES_MOST, FIRST_CHANGE_MOST, GUESTS_MOST,
+        LOG_ENDS_BODY_MOST, PROOF_MOST, TEAM_CHANGE_ENTRIES_MOST,
     },
     question::{Answer, Ask},
     values::{
@@ -60,7 +60,8 @@ header! {
 // ---- wrapped keys ----
 
 words! {
-    /// Which key is wrapped, and to whom. The answer to `space_key_get` goes by the order of these numbers.
+    /// Which key is wrapped, and to whom. The answer to `space_key_get` goes by the order of these numbers. The number 8 stays free: it was the key of a
+    /// file request, which comes with its proof now ([`KeysOf::Request`]).
     WrapKind {
         /// The key of a person, wrapped to one of his devices.
         1 MemberKey,
@@ -76,8 +77,6 @@ words! {
         6 Names,
         /// The key of a person, wrapped to one of his ways back: his printed code, or his contacts.
         7 Recovery,
-        /// The address of a file request, sealed to somebody who may only send files into the space.
-        8 RequestAddress,
     }
 }
 
@@ -117,7 +116,7 @@ impl WrapKind {
                 matches!(of, KeyOf::Member { .. })
             }
             WrapKind::GroupKey => matches!(of, KeyOf::Group { .. }),
-            WrapKind::SpaceKey | WrapKind::RequestAddress => matches!(of, KeyOf::Space { .. }),
+            WrapKind::SpaceKey => matches!(of, KeyOf::Space { .. }),
             WrapKind::Older => matches!(of, KeyOf::Member { .. } | KeyOf::Space { .. }),
             WrapKind::Names => matches!(of, KeyOf::Names),
         }
@@ -127,16 +126,21 @@ impl WrapKind {
 /// The one rule for the wraps that a change brings: the kind of each fits to whose key it is, and no wrap is there twice. Of two wraps of one key to
 /// one recipient the server would keep one, and the sender would not know which.
 fn wraps_once(keys: &[WrappedKey]) -> Result<(), Bad> {
-    if !keys.iter().all(|key| key.kind.fits(key.of)) {
-        return Err(Bad::NotAllowed { field: "of" });
+    places_once(keys.iter().map(WrappedKey::at))
+}
+
+/// The same rule for the places alone.
+fn places_once(wraps: impl Iterator<Item = WrapAt>) -> Result<(), Bad> {
+    let mut places = BTreeSet::new();
+    for wrap in wraps {
+        if !wrap.place.kind.fits(wrap.of) {
+            return Err(Bad::NotAllowed { field: "of" });
+        }
+        if !places.insert(wrap) {
+            return Err(Bad::NotAllowed { field: "keys" });
+        }
     }
-    let places: BTreeSet<(KeyOf, WrapPlace)> =
-        keys.iter().map(|key| (key.of, key.place())).collect();
-    if places.len() == keys.len() {
-        Ok(())
-    } else {
-        Err(Bad::NotAllowed { field: "keys" })
-    }
+    Ok(())
 }
 
 // ---- the answers that these verbs have together ----
@@ -506,12 +510,12 @@ choice! {
         /// key, and when a newer one is there the answer is `conflict`. Example: a group has a new key, and nobody has wrapped it to Anna's new
         /// phone yet. It is the word of the server, so the device wraps only for people whom its own lists name.
         5 Missing { of: KeyOf },
-        /// The proof that the key of a file request comes from somebody who manages the space, for those who may only send files to it and cannot read
-        /// the list of the space. The body is a [`crate::verbs::RightProof`] of at most [`PROOF_MOST`] bytes, and its last entry of the space is the
+        /// The key of a file request, with the proof that somebody who manages the space has made it. It is for those who may only send files to it and
+        /// cannot read the list of the space. The body is a [`crate::verbs::RightProof`] of at most [`PROOF_MOST`] bytes, and its last entry of the space is the
         /// `request_set` of this request. `not_found` says that there is no such request, or that it is not open to the one who asks.
         ///
-        /// Example: Bob may send files to the request "invoices". Its key came to him sealed, and he cannot tell who sealed it. He asks this, checks
-        /// that a manager signed the entry with that key, and sends his files. Another key in the entry is an alarm, and he sends nothing.
+        /// Example: Bob may send files to the request "invoices". He asks this and checks that a manager signed the entry with the key. Then he seals
+        /// his files to it. With a key that nobody vouches for, a hacked server could read them.
         6 Request { space: SpaceId, request: RequestId },
     }
 }
@@ -602,7 +606,25 @@ header! {
     }
 }
 
+header! {
+    /// Where a wrap lies: whose key it is, and its place among the wraps of that key. No two wraps of an account have the same.
+    #[derive(Copy, PartialOrd, Ord)]
+    WrapAt {
+        1 must of: KeyOf,
+        2 must place: WrapPlace,
+    }
+}
+
 impl WrappedKey {
+    /// Where the wrap lies.
+    #[must_use]
+    pub const fn at(&self) -> WrapAt {
+        WrapAt {
+            of: self.of,
+            place: self.place(),
+        }
+    }
+
     /// Where the wrap stands in the list.
     #[must_use]
     pub const fn place(&self) -> WrapPlace {
@@ -701,19 +723,35 @@ header! {
     /// Example: Anna's laptop is stolen, and the group "sales" gets a new key while Anna's own key is due, so nobody can wrap it to her. An hour later
     /// her phone makes her new key, and from then on every member of the group can leave her a wrap with this message. It gives nobody a right:
     /// the node takes a wrap only for somebody who should have the key now, and from somebody who may have it himself.
+    ///
+    /// The same message says which wraps do not open. Example: a program on Mallory's laptop seals rubbish to Anna as "the key of sales". What lies there
+    /// is not replaced, so nobody would hear that Anna has no key. Her phone calls the wrap damaged. The node notes it, and Anna is again in the
+    /// list of those who miss the key ([`KeysOf::Missing`]). Who may then bring another one says [`WrapAdded::AlreadyThere`].
     KeysAdd {}
 }
 
 header! {
-    /// The body of `keys_add`. The wraps may belong to several groups and spaces.
+    /// The body of `keys_add`. The wraps may belong to several groups and spaces. One of the two lists may be empty.
     NewWraps {
-        1 must keys: List<WrappedKey, 1, ENVELOPES_MOST>,
+        1 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
+        /// Where wraps lie that do not open. Only the one to whom a wrap is sealed can say so: a device for its own, a person for his newest key, and
+        /// for a group somebody who is in it, when the group may read the space.
+        ///
+        /// Nothing is taken away for it. Example: Mallory has Anna's laptop for an hour and calls the links to her older keys damaged. They still
+        /// lie there when Anna comes back with her printed code, and she reads the files of last year.
+        2 must damaged: List<WrapAt, 0, DAMAGED_MOST>,
     }
 }
 
 impl Body for NewWraps {
+    /// No place stands in both lists: whoever calls a wrap damaged can never bring the next one with the same device ([`WrapAdded::AlreadyThere`]).
     fn check(&self) -> Result<(), Bad> {
-        wraps_once(self.keys.as_slice())
+        let (keys, damaged) = (self.keys.as_slice(), self.damaged.as_slice());
+        if keys.is_empty() && damaged.is_empty() {
+            return Err(Bad::NotAllowed { field: "keys" });
+        }
+        let places = keys.iter().map(WrappedKey::at);
+        places_once(places.chain(damaged.iter().copied()))
     }
 }
 
@@ -737,6 +775,17 @@ choice! {
     WrapAdded {
         1 Stored,
         /// There is a wrap of this key to this recipient, and it stays. A thief with a device could otherwise replace the only good one.
+        ///
+        /// Only a wrap that was called damaged ([`NewWraps::damaged`]) makes room for another one, and not for one of any device:
+        ///
+        /// | the wrap is sealed to | who may bring the next one |
+        /// |---|---|
+        /// | a person or a device | another device than the one that called it damaged, if it may bring this wrap at all |
+        /// | a group, and it is the key of a space | the same, and it has to be a device of a manager of the space |
+        /// | a group, and it is the key of another group | the same, and it has to be a device of an admin |
+        ///
+        /// Example: Mallory may only read the space, through "sales". Her phone calls the wrap for "sales" damaged, though it is good, and her
+        /// laptop brings rubbish for it. It hears `AlreadyThere`. Otherwise nobody in "sales" could open the space any more.
         2 AlreadyThere,
         /// No signed entry names this key, or there is a newer one.
         3 NotNewest,
@@ -748,6 +797,21 @@ choice! {
     }
 }
 
+words! {
+    /// What became of the word that a wrap is damaged.
+    CalledDamaged {
+        /// The node keeps the word beside the wrap. The wrap is still given out, until a new one has taken its place. Who may bring that one says
+        /// [`WrapAdded::AlreadyThere`].
+        1 Noted,
+        /// It is sealed to somebody else. The node says this before it looks whether such a wrap is there, so nobody learns who has which key.
+        2 NotYours,
+        /// No wrap lies there.
+        3 NotThere,
+        /// A wrap of this place was called damaged three times today already. Tomorrow it can be said again.
+        4 TooOften,
+    }
+}
+
 header! {
     /// The body is a [`WrapsAdded`].
     KeysAddAnswer {}
@@ -756,12 +820,14 @@ header! {
 header! {
     /// The body of the answer to `keys_add`: what became of each wrap, in the order in which they were sent.
     WrapsAdded {
-        1 must outcomes: List<WrapAdded, 1, ENVELOPES_MOST>,
+        1 must outcomes: List<WrapAdded, 0, ENVELOPES_MOST>,
+        /// The same for the wraps that were called damaged.
+        2 must damaged: List<CalledDamaged, 0, DAMAGED_MOST>,
     }
 }
 
 impl WrapsAdded {
-    /// Each wrap with what became of it.
+    /// Each new wrap with what became of it.
     ///
     /// # Errors
     ///
@@ -771,6 +837,18 @@ impl WrapsAdded {
         asked: &'a NewWraps,
     ) -> Result<Vec<(&'a WrappedKey, &'a WrapAdded)>, Bad> {
         paired(asked.keys.as_slice(), self.outcomes.as_slice())
+    }
+
+    /// Each place that was called damaged with the answer for it.
+    ///
+    /// # Errors
+    ///
+    /// As for [`WrapsAdded::pairs`].
+    pub fn damaged_pairs<'a>(
+        &'a self,
+        asked: &'a NewWraps,
+    ) -> Result<Vec<(&'a WrapAt, &'a CalledDamaged)>, Bad> {
+        paired(asked.damaged.as_slice(), self.damaged.as_slice())
     }
 }
 

@@ -57,6 +57,7 @@ pub fn deletes(request: &RaftRequest) -> Deletes {
         RaftRequest::Registry {
             from: _,
             at,
+            sure: _,
             order,
             objects,
         } => match (of_the_registry(order), objects) {
@@ -124,7 +125,7 @@ fn of_the_registry(order: &[u8]) -> Regular {
             Regular::Work(MassKind::AccountErase)
         }
         Sender::Cluster(Job::Tick) => Regular::Work(MassKind::Purge),
-        Sender::Cluster(Job::Keys | Job::LinkCounts | Job::Map)
+        Sender::Cluster(Job::Keys | Job::LinkCounts | Job::Map | Job::Restore)
         | Sender::People(..)
         | Sender::Service(_) => Regular::Other,
     }

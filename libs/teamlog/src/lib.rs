@@ -132,7 +132,9 @@ pub use groups::{Group, GroupFacts, Groups, MemberFacts};
 pub use hash::{entry_hash, policy_patch_bytes, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
 pub use invite::{invite_hash, INVITE_HASH_DOMAIN};
 pub use member_keys::{MemberKeyNow, MemberKeyReason, NamedMemberKey, WaysNow, WaysStand};
-pub use members::{AppSpec, InRole, Invite, KeyStands, Member, MemberState, WaySet};
+pub use members::{
+    AppSpec, Away, InRole, Invite, KeyStands, LogMoment, Member, MemberState, WaySet, MOST_AWAY,
+};
 pub use ops::{
     names_hash, note_hash, About, AppName, BadAppName, EntitlementState, EntitlementVersion,
     EscrowReason, GroupKind, GroupRole, GroupState, InviteSecret, Names, NextGroupKey,
@@ -140,8 +142,9 @@ pub use ops::{
     APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, NAMES_DOMAIN, NOTE_DOMAIN, SEALED_MAX,
 };
 pub use order::{
-    wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY, BEFORE_THE_ACCOUNT_IS_DELETED,
-    NEW_IN_THE_ROLE, ONE_DEVICE_ALONE, WITH_THE_PAPER, WITH_TWO_CONTACTS,
+    counts_in_the_order, wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY,
+    BARRED_AFTER_A_STOP, BEFORE_THE_ACCOUNT_IS_DELETED, NEW_IN_THE_ROLE, ONE_DEVICE_ALONE,
+    WITH_THE_PAPER, WITH_TWO_CONTACTS,
 };
 pub use passkeys::{BadPasskeyKey, PasskeyKey, PasskeyParty, PasskeyRefusal, PASSKEY_KEY_MOST};
 pub use past::{Counts, DeviceThen, Loss, LostBy, MemberThen, NotReadSoFar, Then};
@@ -151,10 +154,10 @@ pub use proposal::{
     TEAM_LOG_DOMAIN,
 };
 pub use receivers::{Claim, KeysNow, NewestKey, SealsTo};
-pub use replay::{apply_stored, replay, replay_stored};
+pub use replay::{apply_stored, replay, replay_stored, Heads};
 pub use roles::{MemberKind, Role};
 pub use sealed::{open_names, seal_names, SealError, SealKey};
-pub use settle::{settle, settle_to_head, EntryAfterHead};
+pub use settle::{next_end, settle, settle_and_hold, settle_to_head, EntryAfterHead};
 pub use state::{
     Delegation, EntitlementFacts, Life, MayBeErased, PendingOpen, RefusedKey, StateView, TeamState,
     MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS, MAX_GROUPS_PER_MEMBER,
@@ -177,6 +180,7 @@ mod tests {
     mod state_tests;
 
     mod admit_tests;
+    mod barred_tests;
     mod delegate_tests;
     mod determinism_tests;
     mod directory_tests;
@@ -189,6 +193,7 @@ mod tests {
     mod passkeys_tests;
     mod person_tests;
     mod replay_tests;
+    mod resume_tests;
     mod sealed_format_tests;
     mod sealed_tests;
     mod strong_tests;

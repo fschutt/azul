@@ -1213,6 +1213,11 @@ azdrive-unlock-locked-detail = Unlock reads its keys from this computer's keycha
 azdrive-account-closed = This drive is not open
 azdrive-account-again = Try again
 azdrive-account-offline = The storage does not answer.
+azdrive-account-not-paid = This storage takes a new account only after a payment or with an invitation.
+azdrive-account-invite-unknown = The storage does not know this invitation. Copy the whole line once more, or ask for a new one.
+azdrive-account-invite-used = Somebody has opened an account with this invitation already. If that was not you, tell the person who sent it.
+azdrive-account-invite-over = This invitation is no longer valid. Ask for a new one.
+azdrive-account-no-space = This computer does not know yet where the files of the account are. Open the account on another computer of yours, or try again later.
 azdrive-account-in-use = Another program has this account open. Close it first.
 azdrive-account-later = The account could not be opened: { $why }.
 azdrive-account-waits = This computer was let in and has to wait until it counts.
@@ -1254,6 +1259,10 @@ azdrive-storage-have-account = I have an account
 azdrive-storage-begun = You began a new account here before. “New account” goes on with it.
 azdrive-storage-in-already = This computer already has an account here.
 azdrive-storage-again-drives = Show my drives
+azdrive-storage-name = Your name
+azdrive-storage-name-empty = Type your name.
+azdrive-storage-name-long = This name is too long.
+azdrive-storage-name-hidden = This name has a character that cannot be shown.
 azdrive-storage-paper-why = Print or save this page first. It brings your account back when no computer with it is left. Whoever has it can take over the account.
 azdrive-storage-paper-first = Print or save the page first
 azdrive-storage-paper-title = The way back to your account
@@ -1269,6 +1278,80 @@ azdrive-storage-no-line = This is not the line from the other computer. Copy it 
 azdrive-storage-other-line = This line is for another storage.
 azdrive-storage-code-anew = The code was too old. This is a new one.
 azdrive-storage-not-let-in = The other computer has not let this one in yet.
+azdrive-camera-use = Use camera
+azdrive-camera-stop = Turn camera off
+azdrive-camera-point = Point the camera at the code on the other computer.
+azdrive-camera-squares = { $have } of { $of }
+azdrive-camera-newer = The other computer has a newer version of AzDrive. Update AzDrive on this one.
+# A link that somebody has sent (link_window.rs)
+azdrive-openlink-title = Open a link
+azdrive-openlink-where = The files are in the storage { $storage }.
+azdrive-openlink-open = Open
+azdrive-openlink-wait = One moment…
+azdrive-openlink-not-whole = This link is incomplete. Ask for the whole link.
+azdrive-openlink-no-storage = This link does not say which storage it belongs to. Ask for a new one.
+azdrive-openlink-in-browser = This link opens in the browser.
+azdrive-openlink-browser = Open in the browser
+azdrive-openlink-no-browser = The browser did not open.
+azdrive-openlink-named = Whoever sent this link sees that you open it.
+azdrive-openlink-password = Password
+azdrive-openlink-left = { $count ->
+    [one] The password is wrong. 1 try left.
+   *[other] The password is wrong. { $count } tries left.
+}
+azdrive-openlink-show = Show
+azdrive-openlink-save = Save
+azdrive-openlink-save-all = Save all
+azdrive-openlink-more = { $count ->
+    [one] and 1 more file
+   *[other] and { $count } more files
+}
+azdrive-openlink-look-only = These files cannot be saved.
+azdrive-openlink-unseen = This file cannot be shown here.
+azdrive-openlink-mark = Link { $id } · { $day }
+azdrive-openlink-send = Send files
+azdrive-openlink-sent = { $count ->
+    [one] 1 file sent
+   *[other] { $count } files sent
+}
+azdrive-openlink-not-sent = { $name } was not sent.
+azdrive-openlink-broken = This link cannot take files. Ask for a new one.
+azdrive-openlink-takes-none = This link takes no files.
+azdrive-openlink-full = This link has all the files that it takes.
+azdrive-openlink-other-sender = This link takes files from somebody else only.
+azdrive-openlink-once-more = Send it again.
+azdrive-openlink-too-long = The file or its name is too long.
+azdrive-openlink-cancelled = Cancelled
+azdrive-openlink-err-other = That did not work: { $why }
+azdrive-openlink-ask-message = Your message
+azdrive-openlink-ask = Send
+azdrive-openlink-ask-file = Please let me in.txt
+azdrive-openlink-asked = Sent. Try again when you have an answer.
+azdrive-openlink-again = Try again
+azdrive-openlink-with-account = Open with my account
+azdrive-openlink-stop-gone = This link does not work. It may have ended.
+azdrive-openlink-stop-ended = This link has ended.
+azdrive-openlink-stop-used = This link was for one download, and it has been used.
+azdrive-openlink-stop-blocked = This link is blocked.
+azdrive-openlink-stop-paused = This link is paused. Try again later.
+azdrive-openlink-stop-early = This link opens on { $when }.
+azdrive-openlink-stop-expired = This link has expired.
+azdrive-openlink-stop-used-up = This link has reached its limit of downloads.
+azdrive-openlink-stop-devices = This link has been opened on too many devices.
+azdrive-openlink-stop-today = This link has reached its limit for today. Try again tomorrow.
+azdrive-openlink-stop-sign-in = This link is for people with an account. Open it with yours.
+azdrive-openlink-stop-no-account = This link is for people with an account at this storage. Add the storage under “Add drive” first.
+azdrive-openlink-stop-others = This link is for other people.
+azdrive-openlink-stop-ask-first = Whoever sent this link decides who opens it. Say who you are.
+azdrive-openlink-stop-newer = This link needs a newer AzDrive. Update it.
+azdrive-openlink-stop-tries = Too many wrong passwords. Try again on { $when }.
+azdrive-openlink-stop-tries-of-all = Too many wrong passwords were typed for this link. Nobody can open it until { $when }.
+azdrive-openlink-stop-memory = This computer has too little free memory for the password. Close other programs and try again.
+azdrive-openlink-stop-offline = The storage does not answer. Try again.
+azdrive-openlink-stop-busy = The storage is busy. Try again in a moment.
+azdrive-openlink-stop-odd = The storage gave an odd answer. Try again.
+azdrive-weblink-err-few = Too few servers have kept the link. Try again.
+
 azdrive-devices-menu = Computers of the account…
 azdrive-devices-title = Computers of the account
 azdrive-devices-loading = Loading…
@@ -3197,6 +3280,28 @@ azdrive-weblink-files = { $count ->
 azdrive-weblink-until = Until { $date }
 azdrive-weblink-with-password = Password
 azdrive-weblink-and-more = { $name } and { $count } more
+azdrive-weblink-downloads = { $count ->
+        [one] 1 download
+       *[other] { $count } downloads
+    }
+azdrive-weblink-no-name = Link { $id }
+azdrive-weblink-key-later = Not readable yet. Open My links again in a moment.
+azdrive-weblink-no-copy = This link cannot be copied. Stop it and make a new one.
+azdrive-weblink-paused = Paused
+azdrive-weblink-paused-operator = Paused by the people who run the storage
+azdrive-weblink-reported = Paused, because people have reported it
+azdrive-weblink-resume = Resume
+azdrive-weblink-more = There are more links than fit into this list.
+azdrive-weblink-renew-ask = Give the links of this drive new addresses? The old ones stop working.
+azdrive-weblink-renew = New addresses
+azdrive-weblink-err-empty = There is no file in it.
+azdrive-weblink-err-rules = The rules of this account do not allow this link.
+azdrive-weblink-err-key-due = The drive gets a new key first. Try again in a moment.
+azdrive-weblink-err-changed = Somebody has changed this link in the meantime.
+azdrive-weblink-err-over = This link has ended.
+azdrive-weblink-err-others = One of these links is somebody else’s, and you may not stop it.
+azdrive-weblink-err-old-address = These links keep their old address: { $names }. Stop them and make new ones.
+azdrive-weblink-err-other = The link could not be made or changed: { $why }.
 azdrive-weblink-changed = Changed since: the link opens the old file.
 azdrive-weblink-gone = Moved or deleted: the link opens the old files.
 azdrive-weblink-other-page = Leads to another page than your links do.

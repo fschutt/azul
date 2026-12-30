@@ -21,7 +21,7 @@ use azlin_wire::ids::LinkRevision;
 use azlin_wire::values::{Amount, List, Setting, Switch};
 use azlin_wire::verbs::{AfterLink, Link, LinkList, LinkState, LinkUse, LinksOf, PausedBy, Rest};
 
-use super::look::{has, may_change, used, waits, when_locked};
+use super::look::{has, may_change, used, waits, when_locked, with_the_block};
 use crate::check::Known;
 use crate::dispatch::team_log::TeamStates;
 use crate::erase_rows::Owner;
@@ -137,7 +137,7 @@ pub fn list<R: RegistryRead + ?Sized>(
         (LinksOf::One { link }, AfterLink::Start) => {
             Bound::Included(ShareRowKey::Link(*link, LinkPart::Now))
         }
-        (_, AfterLink::Link { link }) => Bound::Excluded(ShareRowKey::Link(*link, LinkPart::Used)),
+        (_, AfterLink::Link { link }) => Bound::Excluded(ShareRowKey::Link(*link, LinkPart::Block)),
         (LinksOf::Everything | LinksOf::Space { .. }, AfterLink::Start) => Bound::Unbounded,
     };
     let most = usize::try_from(ask.most.get()).unwrap_or(usize::MAX);
@@ -146,13 +146,13 @@ pub fn list<R: RegistryRead + ?Sized>(
         rest: Rest::End,
     };
     each_share_row(view, account, from.as_ref(), |row| {
-        let row = match row {
+        let mut row = match row {
             ShareRowOf {
                 fact: ShareFact::Link(row),
                 ..
             } => row,
             ShareRowOf {
-                fact: ShareFact::Used(..) | ShareFact::Replaced(_),
+                fact: ShareFact::Used(..) | ShareFact::Block(_) | ShareFact::Replaced(_),
                 ..
             } => return Ok(Further::Yes),
             // the rows of the names and of the requests come behind all links
@@ -181,6 +181,7 @@ pub fn list<R: RegistryRead + ?Sized>(
         }
         let counts = used(view, account, &row.link())?;
         let waits = eyes.waits(&row)?;
+        row.pauses = with_the_block(view, account, &row)?;
         found.links.push(shown(&row, waits, &counts, sees)?);
         Ok::<Further, StoreError>(Further::Yes)
     })?;

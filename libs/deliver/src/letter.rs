@@ -171,7 +171,7 @@ impl NotSealed {
 fn why(error: SealError) -> NotSealed {
     match error {
         SealError::NotSealed => NotSealed::Key,
-        SealError::TooLong | SealError::NotOpened | SealError::Newer | SealError::NoFile => NotSealed::Form,
+        SealError::TooLong | SealError::NotOpened | SealError::OtherKey | SealError::Newer | SealError::NoFile => NotSealed::Form,
     }
 }
 

@@ -219,7 +219,7 @@ impl World {
             self.books(),
             DriveMacs::new(&held, false),
             order,
-            drive,
+            drive.map_or(On::Nobody, On::Drive),
             fill,
             None,
             Now::new(now),

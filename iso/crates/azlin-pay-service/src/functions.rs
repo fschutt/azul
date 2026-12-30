@@ -332,6 +332,14 @@ pub fn rules(site: &Value) -> Vec<String> {
                 ));
             }
         }
+        let at = |wanted: &str| env.iter().find(|(name, _)| *name == wanted);
+        if let (Some((_, books)), Some((_, ctl))) = (at("BOOKS_URL"), at("CTL_URL")) {
+            if books.trim_end_matches('/') != ctl.trim_end_matches('/') {
+                say(format!(
+                    "BOOKS_URL is {books}, and CTL_URL is {ctl}: write the same address, because the daily backup and azctl read only CTL_URL"
+                ));
+            }
+        }
         for what in reach_of(function, entry, &env) {
             say(what);
         }

@@ -7,13 +7,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use azlin_keys::strong::request::request_ctx;
 use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope};
 use azlin_policy::Policy;
 use azlin_regbase::{
-    bundle_lens, new_key_suite, AccountId, AccountKind, AccountRole, Again, CosignedBy, LogName,
-    MemberKind, Place, RequestId, SealPublic, SignerPublic, StrongColumns,
+    bundle_lens, document_verifier, new_key_suite, AccountId, AccountKind, AccountRole, Again,
+    CosignedBy, LogName, MemberKind, Place, RequestId, SealPublic, SignerPublic, StrongColumns,
 };
 use azlin_seams::{
     ChainSeq, DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, RestoreEpoch, SigAlg,
@@ -33,8 +32,8 @@ use azlin_wire::ids::Cosigner;
 use azlin_wire::refuse::LogNames;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes};
 use azlin_wire::verbs::{
-    KeyOf, NewWraps, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapAdded, WrapKind,
-    WrapPlace, WrappedKey,
+    CalledDamaged, KeyOf, NewWraps, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapAdded,
+    WrapAt, WrapKind, WrapPlace, WrappedKey, WrapsAdded,
 };
 use azul_crypto::header::{Header, Kind as HeaderKind};
 use azul_crypto::kem::kem_keygen_from_seed;
@@ -164,7 +163,8 @@ fn signatures(n: u8, preimage: &[u8]) -> Signatures {
     Signatures::new(sign(n, preimage)).expect("a short signature")
 }
 
-/// A set of signatures is here the hash that [`FakeScheme`] makes with the first 32 bytes of the public key.
+/// The set of signatures of a device is here the hash that [`FakeScheme`] makes with the first 32 bytes of the public key. What the metadata group signs has
+/// real signatures.
 pub struct Sets;
 
 impl SignatureVerifier for Sets {
@@ -178,7 +178,8 @@ impl SignatureVerifier for Sets {
         match alg {
             SigAlg::Set(_) => {
                 let key = public_key.get(..KeyId::LEN).ok_or(VerifyError::BadKey)?;
-                FakeScheme.verify(SigAlg::Ed25519, key, preimage, sig)
+                let faked = FakeScheme.verify(SigAlg::Ed25519, key, preimage, sig);
+                faked.or_else(|_| document_verifier().verify(alg, public_key, preimage, sig))
             }
             // Nobody here has a key of the old kind alone.
             SigAlg::Ed25519 | SigAlg::MlDsa65 | SigAlg::EcdsaP256 => {
@@ -205,10 +206,6 @@ pub fn wrapped(kind: WrapKind, recipient: KeyId, number: u32) -> WrappedKey {
     let (epoch, to) = (named.epoch, recipient);
     let about = match kind {
         WrapKind::Older => named.ctx(&WrapName::Older { epoch, to }),
-        WrapKind::RequestAddress => {
-            let key = seal_public(DAVE);
-            request_ctx(&INBOX, &KeyId::of_sealing(key.suite(), key.keys()))
-        }
         WrapKind::SpaceKey
         | WrapKind::MemberKey
         | WrapKind::GroupKey
@@ -425,6 +422,7 @@ pub fn every_refusal() -> Vec<Refused> {
         KeyRefused::OfSomethingElse { epoch: epoch(4) },
         KeyRefused::NoPublicKey(team_of(SALES)),
         KeyRefused::NotAnyMore(person(DAVE)),
+        KeyRefused::NobodyOpens { epoch: epoch(6) },
         KeyRefused::Envelope(Unsound {
             epoch: epoch(5),
             why: WhyUnsound::Signer,
@@ -595,6 +593,11 @@ impl Bed {
     }
 
     pub fn joins(&mut self, n: u8) {
+        self.joins_by(ALICE, n);
+    }
+
+    /// `by` invites him.
+    pub fn joins_by(&mut self, by: u8, n: u8) {
         let secret = InviteSecret([n; 32]);
         let invite = Op::MemberInvite {
             member: member(n),
@@ -604,7 +607,7 @@ impl Bed {
             groups: std::collections::BTreeSet::new(),
             app: None,
         };
-        self.team_adds(ALICE, &[], invite);
+        self.team_adds(by, &[], invite);
         let join = Op::MemberJoin {
             member: member(n),
             device: device(n),
@@ -612,7 +615,7 @@ impl Bed {
             device_keys: keys(n),
             secret,
         };
-        self.team_adds(n, &[ALICE], join);
+        self.team_adds(n, &[by], join);
         self.person_has_the_row(n, MemberState::Active);
         self.has_the_row(n, n, DeviceState::Active);
     }
@@ -835,12 +838,34 @@ impl Bed {
 
     /// Keys come without an entry. The answer says for each one what became of it.
     pub fn brings(&mut self, by: u8, keys: Vec<WrappedKey>) -> Vec<WrapAdded> {
+        let said = self.says_of_keys(by, by, keys, Vec::new());
+        said.outcomes.into_vec()
+    }
+
+    /// The laptop of `by` says that the wrap at this place does not open.
+    pub fn calls_damaged(&mut self, by: u8, at: WrapAt) -> CalledDamaged {
+        let said = self.says_of_keys(by, by, Vec::new(), vec![at]);
+        match said.damaged.as_slice() {
+            [one] => *one,
+            other => panic!("an answer for one place: {other:?}"),
+        }
+    }
+
+    /// One message with new keys and with places of keys that do not open. It comes from this device of the person.
+    pub fn says_of_keys(
+        &mut self,
+        by: u8,
+        with: u8,
+        keys: Vec<WrappedKey>,
+        damaged: Vec<WrapAt>,
+    ) -> WrapsAdded {
         let new = NewKeys {
             account: account(),
             member: member(by),
-            device: device(by),
+            device: device(with),
             keys: NewWraps {
                 keys: List::new(keys).expect("a few keys"),
+                damaged: List::new(damaged).expect("a few places"),
             },
         };
         let applied = self
@@ -849,7 +874,7 @@ impl Bed {
         self.commits(&applied.changes);
         self.now += 10;
         match applied.reply {
-            Answer::Spaces(SpacesReply::Keys(said)) => said.outcomes.as_slice().to_vec(),
+            Answer::Spaces(SpacesReply::Keys(said)) => said,
             other => panic!("no answer about keys: {other:?}"),
         }
     }

@@ -14,8 +14,9 @@
 //! | the laptop takes out every other device, then writes a new file | |
 //! | the phone asks, reads, syncs and tries to come in again | refused each time, and its folder stays as it was |
 //! | a tablet is let in | it has everything, and nothing that the phone wrote after it was taken out |
+//! | the tablet signs out | it has no key any more, and its files stay ([`leaving`](super::leaving)) |
 //!
-//! The last line is there because a node that refuses everybody would pass the one before it. At the end nobody
+//! The line of the tablet that is let in is there because a node that refuses everybody would pass the one before it. At the end nobody
 //! has asked for a token server or for S3, and no server answers at its old port.
 //!
 //! The nodes run as `azctl dev up` makes them. They take no key of the test: whoever is let in has signed in.
@@ -29,6 +30,7 @@ use azlin_proto::units::{ByteSize, Millis};
 
 use super::computers::{Came, Computer, OldDoor, Why};
 use super::joining::{Begins, Shown, Waiting};
+use super::leaving::{are_called, signs_out};
 use super::nodes::Nodes;
 use super::relay::{Passed, Relay};
 use super::report::Event;
@@ -43,7 +45,7 @@ pub const DONE_WITHIN: Duration = Duration::from_secs(300);
 /// The pause between two tries.
 const AGAIN: Duration = Duration::from_secs(2);
 /// How long the file is that a removed device must not get. What a refusal costs on the line is far less.
-const SECRET: ByteSize = ByteSize::mb(3);
+pub const SECRET: ByteSize = ByteSize::mb(3);
 
 /// The lines from the computers to the nodes. The signed map leads to them and to nothing else, so all that a
 /// computer says to the storage over `azlin/1` is counted here.
@@ -173,7 +175,14 @@ impl<'a, 'b> Household<'a, 'b> {
         let computer = self.computer(name).await?;
         let paper = computer.beside("recovery.txt");
         let (line, paper) = (self.bench.nodes.line().await?, paper.display().to_string());
-        let words = ["--storage", &line, "--recovery-out", &paper];
+        let words = [
+            "--storage",
+            &line,
+            "--name",
+            "Anna",
+            "--recovery-out",
+            &paper,
+        ];
         computer.does("signup", &words).await?;
         if !look::present(Path::new(&paper)).map_err(|e| format!("{e:#}"))? {
             return Err(format!("{name} has an account and no recovery code"));
@@ -352,7 +361,16 @@ async fn invites(
     let fault = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     std::fs::write(&code, &shown.code).map_err(|e| fault(&code, e))?;
     let (read, into) = (code.display().to_string(), line.display().to_string());
-    let more = ["--code-file", &read, "--words", words, "--out", &into];
+    let more = [
+        "--code-file",
+        &read,
+        "--words",
+        words,
+        "--new-device-name",
+        name,
+        "--out",
+        &into,
+    ];
     match who.asks("invite", &more).await? {
         Came::Done(_) => {
             let text = std::fs::read_to_string(&line).map_err(|e| fault(&line, e))?;
@@ -397,6 +415,7 @@ pub async fn round(bench: &mut Bench<'_>, program: &Path, round: u32) -> Result<
     let down = house.syncs_until_done(&phone, &lines).await?;
     house.are_the_same(&laptop, &phone)?;
     went_over("the first sync of the phone", down.down, &whole)?;
+    are_called(&phone, &["laptop", "phone"]).await?;
 
     // the other way round, with every kind of change
     tree::write(
@@ -414,7 +433,12 @@ pub async fn round(bench: &mut Bench<'_>, program: &Path, round: u32) -> Result<
 
     not_let_in(&house, &laptop, &lines, &line).await?;
 
-    laptop.does("lockdown", &["--yes"]).await?;
+    let said = laptop.does("lockdown", &["--yes", "--erase"]).await?;
+    if said["files_go_from"].as_str().is_none() {
+        return Err(format!(
+            "the lockdown does not say from when on the phone deletes its files: {said}"
+        ));
+    }
     let before = Tree::of(&phone.folder())?;
     tree::write(&laptop.folder(), "after.bin", SECRET, &text)?;
     house.versions.note(&Tree::of(&laptop.folder())?);
@@ -429,6 +453,8 @@ pub async fn round(bench: &mut Bench<'_>, program: &Path, round: u32) -> Result<
             last.files()
         ));
     }
+    are_called(&tablet, &["laptop", "tablet"]).await?;
+    signs_out(&tablet, &laptop).await?;
     house.the_old_door_is_gone().await?;
     let detail = format!(
         "{} files on three computers, {asked} questions of a removed one refused",
@@ -526,7 +552,7 @@ async fn gets_nothing(
 /// # Errors
 /// A computer that was taken out did what it asked for, heard another reason, or the bytes went to it all the
 /// same.
-fn got_nothing(
+pub fn got_nothing(
     verb: &str,
     came: &Came,
     reasons: &[Why],
@@ -553,7 +579,7 @@ fn got_nothing(
 
 /// # Errors
 /// The command did its work, or it gave another reason.
-fn refused(what: &str, came: &Came, reasons: &[Why]) -> Result<(), String> {
+pub fn refused(what: &str, came: &Came, reasons: &[Why]) -> Result<(), String> {
     match came {
         Came::NotDone { why, .. } if reasons.contains(why) => Ok(()),
         other => Err(format!(

@@ -133,7 +133,7 @@ impl Reader<'_> {
         proof: &RightProof,
         heads: &Heads<'_>,
     ) -> Result<MadeBy, NoProof> {
-        let ends = self.ends(proof, heads, Some(space))?;
+        let ends = self.ends(proof, heads, space)?;
         let both = (proof.team.as_slice(), proof.space.as_slice());
         let mut list = self.space(space, both, &ends)?;
         list.requests.remove(request).ok_or(NoProof::NotAsked)
@@ -160,7 +160,7 @@ impl Reader<'_> {
         proof: &RightProof,
         heads: &Heads<'_>,
     ) -> Result<OutOfSpace, NoProof> {
-        let ends = self.ends(proof, heads, Some(space))?;
+        let ends = self.ends(proof, heads, space)?;
         let own = self.list.ok_or(NoProof::OwnLogNotRead)?;
         let newest = own.space.chain_head().ok_or(NoProof::OwnLogNotRead)?.seq;
         let is_the_same_history = Some(own.log.restores()) == ends.space.map(|end| end.restores);
@@ -219,7 +219,10 @@ impl Reader<'_> {
         let mut known = own.and_then(|own| Some((own.space, own.space.chain_head()?.seq)));
         let mut walk = Walk {
             end,
-            own: self.list.map(|own| own.log),
+            own: self
+                .list
+                .filter(|own| own.space.id() == id)
+                .map(|own| own.log),
             before: None,
         };
         let mut list = List::new();

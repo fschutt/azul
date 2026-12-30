@@ -30,6 +30,7 @@ use azlin_wire::verbs::{TeamChange, WrapKind, WrapPlace};
 
 use super::outside::context;
 use super::rows::{broken, NotTaken, Rows};
+use crate::damaged::Called;
 use crate::dispatch::spaces::sealed::outside;
 use crate::error::StoreError;
 use crate::space_rows::Further;
@@ -119,6 +120,14 @@ impl About<'_> {
         })
     }
 
+    /// Whoever opens the account with this change.
+    fn first_owner(&self) -> Option<MemberId> {
+        self.ops.iter().find_map(|op| match op {
+            Op::Genesis { owner, .. } => Some(*owner),
+            _ => None,
+        })
+    }
+
     fn new_key_of_person(&self, id: &MemberId) -> bool {
         let new = |op: &Op| matches!(op, Op::MemberRekey { member, .. } if member == id);
         self.ops.iter().any(new)
@@ -184,8 +193,7 @@ impl<'s> Claims<'s> {
                 if place.epoch != Epoch::FIRST {
                     return Err(KeyRefused::NotNewest);
                 }
-                let persons = self.state.members().map(|member| member.id);
-                let mut persons = persons.filter(|member| about.person(member));
+                let mut persons = self.keys.receivers_of_names().filter(|id| about.person(id));
                 let is_his = |member: MemberId| {
                     self.newest(SealsTo::Member(member)) == Some(place.recipient)
                 };
@@ -202,8 +210,7 @@ impl<'s> Claims<'s> {
                 | WrapKind::Escrow
                 | WrapKind::Older
                 | WrapKind::Names
-                | WrapKind::Recovery
-                | WrapKind::RequestAddress,
+                | WrapKind::Recovery,
             )
             | (
                 TeamKeyOf::Names,
@@ -212,8 +219,7 @@ impl<'s> Claims<'s> {
                 | WrapKind::SpaceKey
                 | WrapKind::Escrow
                 | WrapKind::Older
-                | WrapKind::Recovery
-                | WrapKind::RequestAddress,
+                | WrapKind::Recovery,
             ) => Err(KeyRefused::NotOfTheTeam),
         }
     }
@@ -265,10 +271,9 @@ impl<'s> Claims<'s> {
                 }
                 return link(place, member.key_epoch, id_of(keys));
             }
-            WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::Names
-            | WrapKind::RequestAddress => return Err(KeyRefused::NotOfTheTeam),
+            WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => {
+                return Err(KeyRefused::NotOfTheTeam)
+            }
         };
         if claim {
             Ok(())
@@ -338,6 +343,30 @@ impl<'s> Claims<'s> {
             kind,
             recipient,
         })
+    }
+
+    /// Whether the key of the names comes with the account. The account has one for life, and at this time only the first device has it. When
+    /// it keeps the key for itself and is stolen, nobody ever sees a name in this account.
+    fn check_names(
+        &self,
+        seen: &impl RegistryRead,
+        account: &AccountId,
+        owner: &MemberId,
+    ) -> Result<(), NotKept> {
+        let recipient = self.newest(SealsTo::Member(*owner));
+        let place = WrapPlace {
+            epoch: Epoch::FIRST,
+            kind: WrapKind::Names,
+            recipient: recipient.ok_or(KeyRefused::Unusable)?,
+        };
+        let of = TeamKeyOf::Names;
+        match seen.team_row(account, &TeamRowKey::Key { of, place })? {
+            Some(_) => Ok(()),
+            None => Err(NotKept::LeftOut {
+                member: *owner,
+                place,
+            }),
+        }
     }
 
     /// Whether everybody who opens this person's newest key has a wrap of it. When the company may open his files on the day on which he
@@ -420,10 +449,7 @@ fn stored_of(
                 epoch: place.epoch,
                 to: place.recipient,
             },
-            WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::Names
-            | WrapKind::RequestAddress => return Ok(Further::Yes),
+            WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => return Ok(Further::Yes),
         };
         stored.entry(name).or_default().push(key);
         Ok(Further::Yes)
@@ -466,12 +492,16 @@ pub(super) fn take<V: RegistryRead>(
                 of,
                 place,
                 envelope: wrap.envelope.clone(),
+                called: Called::Never,
             });
         }
     }
     for member in &complete {
         let stored = stored_of(rows.seen(), &rows.account(), member)?;
         claims.check_complete(member, &stored)?;
+    }
+    if let Some(owner) = about.first_owner() {
+        claims.check_names(rows.seen(), &rows.account(), &owner)?;
     }
     Ok(())
 }

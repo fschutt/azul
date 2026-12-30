@@ -69,7 +69,7 @@ use crate::apply::{Applied, ApplyCtx};
 use crate::erase_rows::erased;
 use crate::error::{ApplyError, StoreError};
 use crate::policy::AccountPolicy;
-use crate::rows::{AccountRow, AccountState, Holds, InvitationRow, LogActor};
+use crate::rows::{AccountDoor, AccountRow, AccountState, Holds, InvitationRow, LogActor};
 use crate::store::{Change, RegistryRead};
 
 /// How far ahead of the leader's day the day of an entitlement may lie: one day (the payments
@@ -242,8 +242,8 @@ fn kind_move(from: AccountKind, to: AccountKind) -> KindMove {
     }
 }
 
-/// Whether the day an entitlement was issued lies more than one day ahead of the leader's day.
-fn issued_too_late(issued_at: DayStart, now: LeaderTime) -> bool {
+/// Whether the day on which an entitlement was issued, or an order was signed, lies more than one day ahead of the leader's day.
+pub(super) fn issued_too_late(issued_at: DayStart, now: LeaderTime) -> bool {
     match DayStart::of(now).plus_days(ISSUE_AHEAD) {
         Some(latest) => issued_at > latest,
         None => false,
@@ -439,6 +439,7 @@ fn without_a_plan<D: PolicyDefaults + ?Sized>(
         holds: Holds::empty(),
         ban_until: None,
         links_disabled: false,
+        door: AccountDoor::Open,
         opaque_setup: None,
         entitlement: None,
         entitlement_version: 0,

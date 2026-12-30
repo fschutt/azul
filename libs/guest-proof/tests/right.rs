@@ -10,11 +10,11 @@ use azlin_guest_proof::{
     show_out, show_out_of_a_space, show_request, Disk, Heads, MadeBy, Me, NoProof, NotShown,
     OrderedBy, Out, OutOfSpace, OwnList, OwnLog, Reader, RightEntries, RowSays, What, WhoIsWrong,
 };
-use azlin_regbase::{document_verifier, Place, RequestId};
-use azlin_seams::{ChainSeq, DeviceId, MemberId, SignatureVerifier, Span};
+use azlin_regbase::{document_verifier, Place, RequestId, Way};
+use azlin_seams::{ChainSeq, DeviceId, Epoch, MemberId, SignatureVerifier, Span, Stamp};
 use azlin_spaces::{Authority, FileRequest, GrantRole, GrantTo, Grantee, Payer, SpaceOp};
-use azlin_teamlog::{entry_hash, DecodedEntry, GroupRole, Op, Role, Signer, Which, Wipe};
-use azlin_wire::values::{List, Setting};
+use azlin_teamlog::{entry_hash, DecodedEntry, GroupRole, Op, Role, Signer, WayKeys, Which, Wipe};
+use azlin_wire::values::{CertificateBytes, List, Setting};
 use azlin_wire::verbs::{RightProof, SpaceEntry, TeamEntry};
 
 /// Anna and her laptop.
@@ -63,9 +63,14 @@ fn shown(company: &Company, says: RowSays) -> Result<RightEntries, NotShown<NoSu
     )
 }
 
+/// What stands where the certificate of the servers' key belongs. In this crate nobody reads it: whoever calls the check has looked at the heads before.
+fn certificate() -> CertificateBytes {
+    CertificateBytes::new(vec![1]).expect("a short one")
+}
+
 /// The proof with the heads that the servers sign for it.
 fn signed(company: &Company, servers: &Servers, entries: RightEntries) -> RightProof {
-    let proof = entries.with_heads(company.head(servers), None);
+    let proof = entries.with_heads(company.head(servers), None, certificate());
     proof.expect("few entries")
 }
 
@@ -88,19 +93,15 @@ fn with_heads<T>(
     let account = company.account();
     let team = proof.team_head.check(account, servers.documents());
     let team = team.expect("signed").fresh(&time, running).expect("of now");
-    let space = match &proof.space_head {
-        Setting::Unset => None,
-        Setting::Is(head) => {
-            let known = head.check(account, head.told().space, servers.documents());
-            Some(
-                known
-                    .expect("signed")
-                    .fresh(&time, running)
-                    .expect("of now"),
-            )
-        }
+    let Setting::Is(head) = &proof.space_head else {
+        panic!("a proof about a space has two heads");
     };
-    ask(&Heads { team, space })
+    let space = head.check(account, head.told().space, servers.documents());
+    let space = space.expect("signed").fresh(&time, running);
+    ask(&Heads {
+        team,
+        space: space.expect("of now"),
+    })
 }
 
 /// What Anna's laptop says. `read` is the company as it was when the laptop read the log last.
@@ -111,50 +112,81 @@ fn laptop(
     read: Option<&Company>,
 ) -> Result<Out, NoProof> {
     let signatures = document_verifier();
-    let read = read.map(Company::read_so_far);
+    let read = read.map(|read| (read.read_so_far(), read.now()));
     let reader = Reader {
         account: company.account(),
         signatures: &signatures,
-        own: read.as_ref().map(|read| OwnLog {
+        own: read.as_ref().map(|(read, signed)| OwnLog {
             team: &read.state,
             log: read,
+            signed: *signed,
         }),
         list: None,
         passkeys: None,
     };
-    with_heads(company, servers, proof, |heads| {
-        reader.out_of_the_account(&ANNA, proof, heads)
-    })
+    let head = proof
+        .team_head
+        .check(company.account(), servers.documents());
+    reader.out_of_the_account(&ANNA, proof, head.expect("signed"))
+}
+
+/// An entry that no honest server would take. `along` are the devices that sign beside, and `at` is the time that the signer
+/// writes into it.
+struct MadeUp {
+    signer: Signer,
+    key: u8,
+    along: Vec<u8>,
+    at: Stamp,
+    op: Op,
+}
+
+/// The same, of this device with its own key.
+fn of_device(by: u8, along: &[u8], at: Stamp, op: Op) -> MadeUp {
+    MadeUp {
+        signer: Signer::Device(device(by)),
+        key: by,
+        along: along.to_vec(),
+        at,
+        op,
+    }
 }
 
 /// An entry behind the end of the log that says it is from device `by`, signed with the key of device `key`, and a head
 /// that names it.
 fn made_up(company: &Company, servers: &Servers, (by, key): (u8, u8), op: Op) -> RightProof {
-    let last = company.place();
-    let entry = DecodedEntry {
-        account: company.account(),
-        seq: last.seq.next().expect("a short log"),
-        prev: last.hash,
-        at: company.now(),
-        epoch: last.restores,
-        signer: Signer::Device(device(by)),
-        op,
-        names: None,
-    };
-    let sent = company.signed(&entry, &device(key), &[]);
-    let mut head = company.head_with(company.head(servers).told().state);
-    head.place = Place {
-        seq: entry.seq,
-        hash: entry_hash(sent.entry.as_bytes()),
-        restores: last.restores,
-    };
+    let entry = of_device(by, &[], company.now(), op);
+    all_made_up(company, servers, vec![MadeUp { key, ..entry }])
+}
+
+/// Entries behind the end of the log, and a head of now that names the last one.
+fn all_made_up(company: &Company, servers: &Servers, entries: Vec<MadeUp>) -> RightProof {
+    let mut last = company.place();
     let mut team: Vec<TeamEntry> = company.entries().cloned().collect();
-    team.push(sent);
+    for new in entries {
+        let entry = DecodedEntry {
+            account: company.account(),
+            seq: last.seq.next().expect("a short log"),
+            prev: last.hash,
+            at: new.at,
+            epoch: last.restores,
+            signer: new.signer,
+            op: new.op,
+            names: None,
+        };
+        let along: Vec<DeviceId> = new.along.iter().map(|n| device(*n)).collect();
+        let sent = company.signed(&entry, &device(new.key), &along);
+        last.seq = entry.seq;
+        last.hash = entry_hash(sent.entry.as_bytes());
+        team.push(sent);
+    }
+    let mut head = company.head_with(company.head(servers).told().state);
+    head.place = last;
     RightProof {
         team: List::new(team).expect("few entries"),
         space: List::new(Vec::new()).expect("none"),
         team_head: servers.sign(head),
         space_head: Setting::Unset,
+        certificate: certificate(),
     }
 }
 
@@ -260,18 +292,19 @@ fn a_server_alone_erases_no_device() {
         assert!(matches!(why, NoProof::AnotherAccount { .. }), "{why:?}");
     }
     // Another head than the one that was checked.
-    let heads = with_heads(&company, &servers, &quiet, |heads| {
-        let signatures = document_verifier();
-        let reader = Reader {
-            account: company.account(),
-            signatures: &signatures,
-            own: None,
-            list: None,
-            passkeys: None,
-        };
-        reader.out_of_the_account(&ANNA, &of_carl, heads)
-    });
-    assert_eq!(heads, Err(NoProof::HeadNotSigned));
+    let signatures = document_verifier();
+    let reader = Reader {
+        account: company.account(),
+        signatures: &signatures,
+        own: None,
+        list: None,
+        passkeys: None,
+    };
+    let head = quiet
+        .team_head
+        .check(company.account(), servers.documents());
+    let why = reader.out_of_the_account(&ANNA, &of_carl, head.expect("signed"));
+    assert_eq!(why, Err(NoProof::HeadNotSigned));
 }
 
 /// Dora is a member like every other one, and works together with the servers. She signs that Anna's laptop is out.
@@ -302,6 +335,7 @@ fn an_order_about_somebody_else_ends_nothing() {
         space: List::new(Vec::new()).expect("none"),
         team_head: company.head(&servers),
         space_head: Setting::Unset,
+        certificate: certificate(),
     };
     let why = laptop(&company, &servers, &proof, None).expect_err("it is about Dora");
     assert_eq!(why, NoProof::NotAsked);
@@ -347,6 +381,173 @@ fn an_administrator_who_was_let_go_orders_nothing() {
     let why = laptop(&company, &servers, &proof, Some(&company));
     let why = why.expect_err("he was gone");
     assert_eq!(why, NoProof::SignerWasOut { place });
+}
+
+/// The order that makes Dora an administrator.
+fn dora_becomes_an_admin() -> Op {
+    Op::MemberRole {
+        member: member(5),
+        role: Role::Admin,
+        admin_scope: None,
+    }
+}
+
+/// The owner works together with the servers. He makes Dora an administrator, and a minute later she takes Anna's laptop out.
+/// In the log Dora has to wait for seven days. The owner writes last week into his entry, and that does not help him: the
+/// laptop has read the log today, and there Dora was none.
+#[test]
+fn an_admin_of_today_takes_out_nobodys_laptop() {
+    let servers = Servers::default();
+    let mut company = company();
+    let today = company.now();
+    let place = company.place().seq.next().and_then(ChainSeq::next);
+    let place = place.expect("a short log");
+    let last_week = Stamp::from_secs(today.as_secs() - A_WEEK);
+    let lies = |company: &Company, given: Stamp| {
+        let role = of_device(1, &[], given, dora_becomes_an_admin());
+        let order = of_device(5, &[], company.now(), takes_the_laptop(Wipe::Erase));
+        all_made_up(company, &servers, vec![role, order])
+    };
+    let read = company.clone();
+    for (given, read) in [
+        (today, None),
+        (today, Some(&read)),
+        (last_week, Some(&read)),
+    ] {
+        let why = laptop(&company, &servers, &lies(&company, given), read);
+        assert_eq!(why, Err(NoProof::NoRight { place }));
+    }
+    // A week later nobody can see the difference any more. The owner could have taken the laptop out himself.
+    company.waits(A_WEEK);
+    let out = laptop(&company, &servers, &lies(&company, today), Some(&read));
+    assert_eq!(out.expect("a week later").by, OrderedBy::Member(member(5)));
+}
+
+/// Anna is an administrator, and whoever takes out her laptop needs a second one beside him. The owner makes one up: a friend
+/// to whom he gives the role, or "a new telephone of Carl". The laptop counts only whom it knows.
+#[test]
+fn one_administrator_does_not_become_two() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.gets_role(4, Role::Admin);
+    company.asks_for(2);
+    let read = company.clone();
+    let since = company.now();
+    company.waits(2 * A_WEEK);
+    let next = company.place().seq.next();
+    let place = next.and_then(ChainSeq::next).expect("a short log");
+    let with = |helps: Op, along: u8| {
+        let first = of_device(1, &[], since, helps);
+        let order = takes_the_laptop(Wipe::Erase);
+        let order = of_device(1, &[along], company.now(), order);
+        let proof = all_made_up(&company, &servers, vec![first, order]);
+        laptop(&company, &servers, &proof, Some(&read))
+    };
+    let not_enough = Err(NoProof::NoRight { place });
+    assert_eq!(with(dora_becomes_an_admin(), 5), not_enough);
+    assert_eq!(with(company.device_add(3, 33), 33), not_enough);
+    // Carl himself, with the telephone that the laptop knows.
+    let out = with(company.device_add(3, 33), 3).expect("two people");
+    assert_eq!(out.by, OrderedBy::Member(member(1)));
+}
+
+/// The owner lets in "a new laptop of Anna", which stands on his own desk, and with that one he takes her laptop out. She is
+/// an administrator, so he needs a second one for it.
+#[test]
+fn a_device_that_an_owner_let_in_is_not_the_word_of_its_member() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.gets_role(4, Role::Admin);
+    company.asks_for(2);
+    let read = company.clone();
+    let since = company.now();
+    company.waits(2 * A_WEEK);
+    let next = company.place().seq.next();
+    let place = next.and_then(ChainSeq::next).expect("a short log");
+    let let_in_by = |by: u8| {
+        let new = of_device(by, &[], since, company.device_add(4, 44));
+        let order = of_device(44, &[], company.now(), takes_the_laptop(Wipe::Erase));
+        let proof = all_made_up(&company, &servers, vec![new, order]);
+        laptop(&company, &servers, &proof, Some(&read))
+    };
+    assert_eq!(let_in_by(1), Err(NoProof::NoRight { place }));
+    let out = let_in_by(4).expect("her own");
+    assert_eq!(out.by, OrderedBy::Member(member(4)));
+}
+
+/// Anna has lost her laptop. Carl lets in a new one for her, and with that she tells the lost one to delete its files. She is no
+/// administrator, so Carl could order that alone.
+#[test]
+fn a_lost_laptop_hears_of_the_new_one() {
+    let servers = Servers::default();
+    let mut company = company();
+    let lost = company.clone();
+    company.adds(3, &[], company.device_add(4, 44));
+    company.waits(A_WEEK);
+    company.adds(44, &[], takes_the_laptop(Wipe::Erase));
+    company.waits(A_WEEK);
+    let entries = shown(&company, RowSays::Erase).expect("an entry of Anna");
+    let proof = signed(&company, &servers, entries);
+    for read in [None, Some(&lost)] {
+        let out = laptop(&company, &servers, &proof, read).expect("a right proof");
+        assert_eq!(out.by, OrderedBy::Member(member(4)));
+        let disk = Disk::EraseInADay;
+        assert_eq!(out.what, What::Device { disk });
+    }
+}
+
+/// Carl is thrown out, and as he was an administrator that waits for a day. The laptop has read the log a week later. Then Carl
+/// signs an order and writes the hour into it in which he was still there.
+#[test]
+fn nobody_orders_something_for_yesterday() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.takes_out(3);
+    let (_, thrown_out) = company.log().last().expect("an entry");
+    let an_hour_later = Stamp::from_secs(thrown_out.at.as_secs() + 3600);
+    let place = company.place().seq.next().expect("a short log");
+    let order = of_device(3, &[], an_hour_later, takes_the_laptop(Wipe::Erase));
+    let proof = all_made_up(&company, &servers, vec![order]);
+    let said = laptop(&company, &servers, &proof, Some(&company));
+    assert_eq!(said, Err(NoProof::SignerWasOut { place }));
+}
+
+/// Anna has written a new paper code, and somebody finds the old paper. He signs with it that her laptop is out. The laptop has
+/// read that the old one is good for nothing.
+#[test]
+fn an_old_paper_ends_nothing() {
+    let servers = Servers::default();
+    let mut company = company();
+    for (number, paper) in [(1, 61), (2, 62)] {
+        let keys = WayKeys {
+            sign: company.signer(&device(paper)),
+            seal: seal_key(paper),
+        };
+        let ways = Op::RecoverySet {
+            member: ANNA.member,
+            number: Epoch::new(number).expect("not 0"),
+            ways: [(Way::Code, keys)].into(),
+        };
+        company.adds(4, &[], ways);
+        // One device alone waits for 30 days with it.
+        company.waits(5 * A_WEEK);
+    }
+    let place = company.place().seq.next().expect("a short log");
+    let with_paper = |key: u8| {
+        let (member, way) = (ANNA.member, Way::Code);
+        let order = MadeUp {
+            signer: Signer::Recovery { member, way },
+            key,
+            along: Vec::new(),
+            at: company.now(),
+            op: takes_the_laptop(Wipe::Keep),
+        };
+        let proof = all_made_up(&company, &servers, vec![order]);
+        laptop(&company, &servers, &proof, Some(&company))
+    };
+    assert_eq!(with_paper(61), Err(NoProof::NoRight { place }));
+    let out = with_paper(62).expect("the newest paper");
+    assert_eq!(out.by, OrderedBy::WayBack);
 }
 
 /// A server leaves one entry out. Whichever it is, the rest shows nothing.
@@ -427,7 +628,7 @@ fn of_space(
     entries: RightEntries,
 ) -> RightProof {
     let heads = (company.head(servers), space.head(company, servers));
-    let proof = entries.with_heads(heads.0, Some(heads.1));
+    let proof = entries.with_heads(heads.0, Some(heads.1), certificate());
     proof.expect("few entries")
 }
 
@@ -639,6 +840,7 @@ fn out_of_the_space(
         own: Some(OwnLog {
             team: &log.state,
             log: &log,
+            signed: company.now(),
         }),
         list: list.as_ref().map(|list| OwnList {
             space: &list.state,

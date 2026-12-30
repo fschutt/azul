@@ -41,6 +41,8 @@ dev = ["local"]
 fuzzing = []
 
 [dependencies]
+# what somebody asks to do in the storage: read, write or manage
+azlin-contract = { workspace = true }
 # whether somebody of another account still belongs to his team
 azlin-guest-proof = { workspace = true }
 # the signed prices that a server shows (`price_list`)
@@ -70,7 +72,7 @@ azlin-known = { workspace = true }
 azlin-chain = { workspace = true }
 # what time it is, by signed time servers and the clocks of the voters
 azlin-timeguard = { workspace = true }
-# the steps in which an account goes that its owner has deleted
+# the steps in which an account goes that its owner has deleted, and the list of what is gone that lies beside the off-site copies
 azlin-erasure = { workspace = true }
 # the operator's signed rows, and the key that signs them (s3d/meta/registry/signed.rs)
 azlin-keycert = { workspace = true }
@@ -82,8 +84,6 @@ azlin-orders = { workspace = true }
 azlin-regbase = { workspace = true }
 # The number of restores in a head's answer.
 azlin-seams = { workspace = true }
-# The list of erased accounts and removed devices that lies beside the off-site copies.
-azlin-erasure = { workspace = true }
 tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

@@ -38,6 +38,7 @@ use crate::account::{
     KeyRevocationVerifier, OperatorError, RevokedKind,
 };
 use crate::apply::{Applied, ApplyCtx, Sure};
+use crate::check::SignedWith;
 use crate::devices::{device_revoked_events, revoke_device, revoke_member, Cut, DeviceOutcome};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
@@ -46,10 +47,11 @@ use crate::policy::{
     AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest,
 };
 use crate::rows::{
-    AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow, DeviceState,
-    EnrolledBy, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow, KeyFailure, KeyKind,
-    KeyState, LastGiven, LogAction, LogActor, LogLine, LostCredential, MemberRow, MemberState,
-    ProofOnConnection, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    AccountDoor, AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow,
+    DeviceState, EnrolledBy, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow,
+    KeyFailure, KeyKind, KeyState, LastGiven, LogAction, LogActor, LogLine, LostCredential,
+    MemberRow, MemberState, ProofOnConnection, RevocationRow, RevocationSubject, RevokeReason,
+    VoterSet,
 };
 use crate::store::{
     Change, GroupMemberKey, KeyEpochKey, LogSeq, LoggedLine, MemRegistry, PageLimit, RegistryRead,
@@ -368,6 +370,13 @@ pub fn signing_key(seed: u8) -> DocumentKey {
     let seed = 0x6b65_7900 | (u64::from(seed) << 1);
     made(DocumentKey::generate(&mut SeededEntropy::new(seed)))
 }
+
+/// The first key of the first metadata group, for a test that writes down who has shown a credential. The
+/// registry of a test says nothing about this key, unless the test puts it there.
+pub const FIRST_KEY: SignedWith = SignedWith {
+    group: MetaGroupId::FIRST,
+    epoch: KeyEpoch::new(1),
+};
 
 /// The connection of a test: its exporter is one repeated byte.
 pub fn connection(byte: u8) -> Exporter {
@@ -1057,6 +1066,7 @@ impl Fixture {
             holds: Holds::empty(),
             ban_until: None,
             links_disabled: false,
+            door: AccountDoor::Open,
             opaque_setup: None,
             entitlement: None,
             entitlement_version: 0,
@@ -1282,6 +1292,7 @@ pub fn golden_changes() -> Vec<Change> {
         holds: Holds::sample(),
         ban_until: Some(day(40)),
         links_disabled: true,
+        door: AccountDoor::Closed,
         opaque_setup: Some(blob(0xa1, 40)),
         entitlement: Some(signed(0xe1, 90)),
         entitlement_version: 3,

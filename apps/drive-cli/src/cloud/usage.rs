@@ -18,11 +18,12 @@ commands:
                                  operator O (dev servers: POST /v1/drives),
                                  encrypted as it is made: its RECOVERY CODE shows once (or goes
                                  into F, readable by you only)
-  signup --storage L --recovery-out F
-                                 the same on storage servers: L is their azlin:// line
+  signup --storage L --name N --recovery-out F
+                                 the same on storage servers: L is their azlin:// line, N is what
+                                 the people whom you let in read (--device-name: this computer)
   invite [--member M] [--out F]  a join code for another device (a member token family of its own;
                                  it holds a secret: --out writes it to a file only you can read)
-  invite --code-file F --words W [--out F]
+  invite --code-file F --words W [--new-device-name N] [--out F]
                                  an account on storage servers: lets in the computer whose code is in
                                  the first F when W are its six words, and gives the line for it
   join [--out F]                 this computer shows its code and six words for `invite`, and waits
@@ -37,9 +38,20 @@ commands:
   unlock                         the drive key from this device's own wrap in the bucket
   recover --code-file F | -      this device gets the drive key with the recovery code (F or
                                  stdin; a code on the command line is refused)
-  recover --paper F [--lockdown --yes] [--recovery-out F]
+  recover --paper F | --contacts F [--yes] [--recovery-out F]
                                  an account on storage servers, when every computer is lost: lets
-                                 this one in with the paper, and once more after two days
+                                 this one in with the paper (and once more after two days) or with
+                                 the cards of two people (two weeks); every other device is out
+  way-back --recovery-out F | --cards-out F [--yes]
+                                 an account on storage servers: a new paper, or cards for three
+                                 people, two of whom together can bring you back
+  new-key --paper F | --contacts F | [--recovery-out F] [--lock-others [--erase]] --yes
+                                 an account on storage servers, when a colleague has let this
+                                 computer in and no other one of yours is left: finds your key
+                                 with the paper or the cards, or makes a new one
+  sign-out --yes [--leave-uploads] [--closed]
+                                 an account on storage servers: this computer goes out of it and
+                                 deletes its keys; the files in your folders stay
   rotate --yes [--out F]         \"I was hacked\": locks the drive down (every other device, key and
                                  link), then a new drive key; the new RECOVERY CODE shows once
   reencrypt [--erase-old-versions --yes]
@@ -58,6 +70,12 @@ commands:
                                  an account on storage servers. The file has the line of `azdrive
                                  deliver key` on the server; F gets the line for AzWorkspace, a
                                  secret that only you can read. Once more: a new key, same mailbox
+  people                         who is in an account on storage servers. people invite --name N
+                                 --out F invites somebody: F gets a line that is a secret. That
+                                 person runs people come --invitation F --recovery-out P --yes,
+                                 you run people let-in --code-file F [--words W], and people come
+                                 --code-file F ends it. Also people withdraw | role | suspend |
+                                 remove PERSON
   git-remote <remote> <url>      git's remote helper over the drive index (git-remote-azlin
                                  runs it for `git clone azlin::drive://<drive id>`)
                                  (encryption .. git-remote: builds with the feature `encryption`)
@@ -75,8 +93,12 @@ commands:
   ls [prefix]                    lists the files under a prefix
   rm <key>                       deletes a file
   sync, share                    refused: AzDrive's sync and Share take an Azlin drive through
-                                 the encryption
-  lockdown --yes                 revokes every other device, key and link of the drive
+                                 the encryption. In an account on storage servers share says who
+                                 has your files; share PERSON --as viewer|editor|manager gives
+                                 them, share PERSON --end --yes takes them away
+  lockdown --yes [--erase]       revokes every other device, key and link of the drive; with
+                                 --erase they also delete its files a day later (an account on
+                                 storage servers)
   lockdown-cancel --code-file F | -
                                  cancels a pending recovery-key lockdown (the recovery code signs)
   restore <prefix> --as-of T     restores objects as they were at T (RFC 3339)

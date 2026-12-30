@@ -6,22 +6,26 @@
 //! Who sealed it is asked only to name somebody when the key is wrong. Example: Ben's laptop sealed the key of "Plans"
 //! to Anna and was taken out a year later. Anna still opens the envelope.
 
-use std::{collections::BTreeMap, fmt, iter::successors};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    iter::successors,
+};
 
 use azlin_groupkeys::KeyRing;
 use azlin_keys::strong::{
     person::open_person_keys,
-    space::{open_space_keys, NamedSpaceKey, SpaceKey},
-    KeyBundle, KeyError, StrongError, StrongKeys, StrongPublic,
+    space::{open_space_keys, KeyWrap, NamedSpaceKey, Opened, SpaceKey, WrapName},
+    Fault, KeyBundle, KeyError, StrongError, StrongKeys, StrongPublic,
 };
 use azlin_known::{Read, Why};
-use azlin_seams::{DeviceId, Epoch, MemberId, SpaceId, Stamp};
+use azlin_seams::{DeviceId, Epoch, KeyId, MemberId, SpaceId, Stamp};
 use azlin_spaces::{chain_visible_to, Grantee, Source, SpaceState};
 use azlin_teamlog::PublicKeys;
 use azlin_wire::verbs::{KeyOf, WrappedKey};
 use azul_crypto::{kem::KemSecret, policy::Policy};
 
-use crate::enroll::wraps_of;
+use crate::{enroll::wraps_of, new_keys::Damaged};
 
 use super::team::TeamLog;
 
@@ -34,6 +38,8 @@ pub struct OpensWith {
     member: MemberId,
     keys: Vec<StrongKeys>,
     groups: KeyRing,
+    /// Envelopes for the person with keys of groups.
+    damaged: Vec<Damaged>,
 }
 
 impl OpensWith {
@@ -52,12 +58,25 @@ impl OpensWith {
             member,
             keys: keys.collect::<Result<_, StrongError>>()?,
             groups: KeyRing::new(),
+            damaged: Vec::new(),
         })
     }
 
-    /// The same person with the keys of her groups.
-    pub(crate) fn with_groups(self, groups: KeyRing) -> OpensWith {
-        OpensWith { groups, ..self }
+    /// The same person with the keys of her groups, and with the envelopes that gave none.
+    pub(crate) fn with_groups(self, groups: KeyRing, damaged: Vec<Damaged>) -> OpensWith {
+        OpensWith {
+            groups,
+            damaged,
+            ..self
+        }
+    }
+
+    /// The envelopes with keys of groups that are for this person and give no key. [`keep_groups`] tells the servers.
+    ///
+    /// [`keep_groups`]: crate::new_keys::keep_groups
+    #[must_use]
+    pub fn damaged(&self) -> &[Damaged] {
+        &self.damaged
     }
 
     pub(crate) const fn member(&self) -> MemberId {
@@ -72,6 +91,17 @@ impl OpensWith {
     pub(crate) fn own_secrets(&self) -> Vec<&KemSecret> {
         self.keys.iter().map(StrongKeys::kem_secret).collect()
     }
+
+    /// The ids of the keys of the person alone.
+    pub(crate) fn own_ids(&self) -> Vec<KeyId> {
+        ids_of(&self.own_secrets())
+    }
+}
+
+/// The ids to which something is sealed that these keys open.
+fn ids_of(secrets: &[&KemSecret]) -> Vec<KeyId> {
+    let public = secrets.iter().filter_map(|secret| secret.public().ok());
+    public.map(|public| KeyId::of_kem(&public)).collect()
 }
 
 impl fmt::Debug for OpensWith {
@@ -110,6 +140,11 @@ pub struct SpaceKeys {
     first: Option<Epoch>,
     opened: BTreeMap<Epoch, SpaceKey>,
     wrong: BTreeMap<Epoch, DeviceId>,
+    damaged: Vec<Damaged>,
+    /// The links that came: the number of an older key, and the id of the later one that opens it.
+    links: BTreeSet<WrapName>,
+    /// The older keys that are here although their links are rubbish.
+    unlinked: BTreeSet<Epoch>,
 }
 
 impl SpaceKeys {
@@ -136,7 +171,8 @@ impl SpaceKeys {
                 Some(NamedSpaceKey { space, epoch, id })
             });
         let named: Vec<NamedSpaceKey> = named.collect();
-        let stored = wraps_of(&policy, wraps, &KeyOf::Space { space });
+        let of = KeyOf::Space { space };
+        let stored = wraps_of(&policy, wraps, &of);
         let mut mine = person.own_secrets();
         mine.extend(person.groups.secrets());
         let opened = open_space_keys(&policy, &named, &stored, &mine)?;
@@ -146,11 +182,17 @@ impl SpaceKeys {
                 && !opened.keys.contains_key(&failed.name.epoch())
         });
         let wrong = wrong.map(|failed| (failed.name.epoch(), failed.made_by));
+        let ids = person.own_ids();
+        let damaged = opened.failed.iter();
+        let damaged = damaged.filter_map(|failed| Damaged::of_failed(of, failed, &ids));
         Ok(SpaceKeys {
             space,
             newest,
             first: first_for(list, &person.member),
             wrong: wrong.collect(),
+            damaged: damaged.collect(),
+            unlinked: unlinked(&stored, &opened),
+            links: links_of(&stored).collect(),
             opened: opened.keys,
         })
     }
@@ -158,6 +200,26 @@ impl SpaceKeys {
     #[must_use]
     pub const fn space(&self) -> SpaceId {
         self.space
+    }
+
+    /// The envelopes that are for this person and give no key of the space. [`keep_space`] tells the servers.
+    ///
+    /// [`keep_space`]: crate::new_keys::keep_space
+    #[must_use]
+    pub fn damaged(&self) -> &[Damaged] {
+        &self.damaged
+    }
+
+    /// The older keys that this device has and that nobody else gets through a link.
+    /// [`JustRead::older_keys_again`](crate::new_keys::JustRead::older_keys_again) seals them again.
+    pub(crate) fn unlinked(&self) -> impl Iterator<Item = &SpaceKey> {
+        let epochs = self.unlinked.iter();
+        epochs.filter_map(|epoch| self.opened.get(epoch))
+    }
+
+    /// The links that the servers have, good and bad ones.
+    pub(crate) const fn links(&self) -> &BTreeSet<WrapName> {
+        &self.links
     }
 
     /// The newest key that the list names. Whatever is new is sealed with it, and with no other: somebody who was taken
@@ -218,6 +280,27 @@ impl fmt::Debug for SpaceKeys {
     }
 }
 
+fn links_of(stored: &[KeyWrap]) -> impl Iterator<Item = WrapName> + '_ {
+    stored.iter().filter_map(|wrap| match wrap.name {
+        WrapName::Older { .. } => Some(wrap.name),
+        WrapName::Key { .. } => None,
+    })
+}
+
+/// The older keys that were opened, although every link that came for them is rubbish. A link that this device could not try,
+/// because it does not have the later key, may be good.
+fn unlinked(stored: &[KeyWrap], opened: &Opened<SpaceKey>) -> BTreeSet<Epoch> {
+    let failed = opened.failed.iter();
+    let rubbish = failed.filter(|failed| failed.why.fault() == Fault::Envelope);
+    let rubbish: BTreeSet<WrapName> = rubbish.map(|failed| failed.name).collect();
+    let (bad, good): (Vec<WrapName>, Vec<WrapName>) =
+        links_of(stored).partition(|link| rubbish.contains(link));
+    let good: BTreeSet<Epoch> = good.iter().map(WrapName::epoch).collect();
+    let bad = bad.iter().map(WrapName::epoch);
+    bad.filter(|epoch| opened.keys.contains_key(epoch) && !good.contains(epoch))
+        .collect()
+}
+
 /// The oldest key that this person gets by a grant of his own. `None`: he is in the space through a group, and what is
 /// missing counts as on its way.
 fn first_for(list: &SpaceState, member: &MemberId) -> Option<Epoch> {
@@ -233,22 +316,39 @@ pub(super) fn strong_of(keys: &PublicKeys) -> Result<StrongPublic, StrongError> 
     StrongPublic::from_bytes(&keys.columns().to_bytes())
 }
 
-/// Every key of a person that a device of hers opens, the newest first. The newest one opens the one before it, and so
+/// What a device opened of the keys of its person.
+pub(crate) struct PersonKeys {
+    /// The newest first.
+    pub(crate) keys: Vec<KeyBundle>,
+    /// The envelopes for this device or this person that give no key.
+    pub(super) damaged: Vec<Damaged>,
+}
+
+/// Every key of a person that `mine` opens, the newest first. `mine` is the secret of a device of hers or of a way back. The newest one opens the one before it, and so
 /// on. One that did not come, or that is not the one of the log, is left out. What is sealed to it stays closed until
 /// somebody of the space seals it to the newest.
 ///
 /// Example: Anna's phone was stolen, and she has new keys since. The key of the space "Plans" is still sealed to her
 /// first one.
-pub(super) fn keys_of_person(
+pub(crate) fn keys_of_person(
     log: &TeamLog,
     member: &MemberId,
-    device: &StrongKeys,
+    mine: &KemSecret,
     wraps: &[WrappedKey],
     now: Stamp,
-) -> Result<Vec<KeyBundle>, StrongError> {
+) -> Result<PersonKeys, StrongError> {
     let policy = Policy::strongest().at(now.as_secs());
     let named = log.keys_of(member);
-    let stored = wraps_of(&policy, wraps, &KeyOf::Member { member: *member });
-    let opened = open_person_keys(&policy, member, &named, &stored, &[device.kem_secret()])?;
-    Ok(opened.keys.into_values().rev().collect())
+    let of = KeyOf::Member { member: *member };
+    let stored = wraps_of(&policy, wraps, &of);
+    let mine = [mine];
+    let opened = open_person_keys(&policy, member, &named, &stored, &mine)?;
+    let mut ids = ids_of(&mine);
+    ids.extend(named.iter().map(|named| KeyId::of_kem(&named.keys.kem)));
+    let damaged = opened.failed.iter();
+    let damaged = damaged.filter_map(|failed| Damaged::of_failed(of, failed, &ids));
+    Ok(PersonKeys {
+        damaged: damaged.collect(),
+        keys: opened.keys.into_values().rev().collect(),
+    })
 }

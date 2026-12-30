@@ -13,6 +13,7 @@
 //! | [`entitlement`] | [`EntitlementClaims`], [`SignedEntitlement`], `sign_entitlement`, `verify_entitlement` |
 //! | [`documents`] | `sign_team_head`, `sign_space_head`, `sign_time`, `sign_ends`: the documents of azlin-chain that a metadata group signs |
 //! | [`refresh`] | [`RefreshRequest`] and [`RefreshAnswerWire`]: the frames of a refresh (a signature over the connection; a grant, a refusal, or "you have asked again since") |
+//! | [`notice`] | [`AccountNotice`]: what the servers say about the account itself beside a new credential |
 //! | [`scopes`] | [`Scopes`]: what a credential may do at most (only narrows) |
 //! | [`order`] | [`SignOrder`], [`SignFor`]: what a key is asked to sign: a typed document, never loose bytes |
 //! | [`signer`] | [`Signer`], the seam of the key holder; [`SeedSigner`] |
@@ -72,6 +73,7 @@ pub mod entitlement;
 pub mod error;
 pub mod groups;
 pub mod issuer;
+pub mod notice;
 pub mod order;
 pub mod probe;
 pub mod refresh;
@@ -106,10 +108,11 @@ pub use error::{
 };
 pub use groups::{AccountGroups, InstalledAccount};
 pub use issuer::{AssertionIssuer, CredentialIssuer};
+pub use notice::AccountNotice;
 pub use order::{SignFor, SignOrder};
 pub use probe::{sign_probe, verify_probe, KeyProbe, ProbedKey};
 pub use refresh::{
-    OwnDevice, RefreshAnswerWire, RefreshFrom, RefreshRequest, CREDENTIAL_MAX, MAX_NOTICES, MAX_OWN,
+    OwnDevice, RefreshAnswerWire, RefreshFrom, RefreshRequest, CREDENTIAL_MAX, MAX_OWN,
 };
 pub use scopes::{
     AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, ScopedOp, Scopes, ScopesError,

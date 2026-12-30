@@ -1,16 +1,20 @@
 //! Which right lets whom do what, and what happens when it ends while something is under way. What a credential gives says
 //! the registry, and it has the tests of that (`azlin_registry::check`).
 
+use azlin_creds::{LinkRef, Scopes};
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::{LogName, Place as PlaceInLog, RequestId};
+use azlin_regbase::{LogName, MemberId, Place as PlaceInLog, RequestId};
+use azlin_registry::check::Places;
 use azlin_registry::dispatch::sync::{HeadDone, SyncReply};
 use azlin_registry::sync_rows::HeadPlace;
 use azlin_seams::{Epoch, Hash48};
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::{Again, DropId, HeadHash, HeadNumber, ObjectName, UploadId};
 use azlin_wire::refuse::{Forbidden, HowEnded, Refusal};
+use azlin_wire::values::Setting;
 use azlin_wire::verbs::{
-    Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet, HeadSetAnswer, Newest, ObjectDelete,
+    Adding, Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet, HeadSetAnswer, Newest,
+    ObjectDelete, TeamLogAppend,
 };
 use bytes::Bytes;
 
@@ -21,7 +25,7 @@ use super::objects::{Reads, WritesObjects};
 use super::*;
 
 /// Who somebody is in his account.
-fn member(guest: &Guest) -> azlin_regbase::MemberId {
+fn member(guest: &Guest) -> MemberId {
     guest.session().unwrap().known.who.member
 }
 
@@ -182,6 +186,34 @@ fn taken() -> SyncReply {
     })
 }
 
+/// Somebody was taken out. The leader knows it, and this server still has what he could do before.
+fn only_the_leader_knows(bed: &Bed, who: MemberId, before: &May) {
+    let mut around = bed.desk.around();
+    around.rights.insert(who, before.clone());
+    around.rights_of_the_leader.insert(who, May::Ended);
+}
+
+/// Bob is taken out of the space. In the same second his program asks another server for a file, which has not heard of it. RED when he gets
+/// one: it can be newer than the entry that took him out. RED too when he hears which files are not there.
+#[tokio::test]
+async fn who_was_taken_out_gets_no_file_over_another_server() {
+    let bed = Bed::new();
+    let guest = bed.laptop().await;
+    let bob = member(&guest);
+    let yes = bed.desk.around().rights[&bob].clone();
+    bed.desk.around().ended = Some(Ended {
+        how: HOW,
+        proof: Bytes::from_static(b"the entries of the list"),
+    });
+    let (kept, _) = bed.store(&guest, HERS, &pack(1_000)).await;
+    assert_eq!(bed.read(&guest, &kept).await.status(), Status::Ok);
+    for name in [kept, name_of(&pack(2_000))] {
+        only_the_leader_knows(&bed, bob, &yes);
+        let got = bed.read(&guest, &name).await;
+        assert_eq!(got.refused(), ended(), "{name:?}");
+    }
+}
+
 /// Bob is taken out of the space. In the same second his program sends a file to another server, which has not heard of it.
 /// The leader has, and he decides. RED when the server that was asked decides: the file, the head and the delete then
 /// count.
@@ -198,12 +230,7 @@ async fn who_was_taken_out_writes_nothing_over_another_server() {
     let (kept, _) = bed.store(&guest, HERS, &pack(1_000)).await;
     let bytes = pack(2_000);
     let upload = bed.upload(&guest, HERS, &bytes).await;
-    // the leader knows, and this server does not yet
-    let out = |bed: &Bed| {
-        let mut around = bed.desk.around();
-        around.rights.insert(bob, yes.clone());
-        around.rights_of_the_leader.insert(bob, May::Ended);
-    };
+    let out = |bed: &Bed| only_the_leader_knows(bed, bob, &yes);
 
     out(&bed);
     let ask = commit(HERS, upload, name_of(&bytes));
@@ -275,6 +302,75 @@ async fn a_question_makes_the_right_that_it_needs_and_no_other() {
     assert_eq!(smaller.err(), Some(Refused::NotReadable));
     let right: Result<Allowed<_, may::Change>, Refused> = inner.enter(&alice, &delete).await;
     assert!(right.is_ok());
+}
+
+/// Anybody may send the first entry of an account and name an account in it that has been here for years. RED when that takes a place from this
+/// account: 256 such questions whose bodies come slowly, and no computer of the customer gets its files.
+#[tokio::test]
+async fn a_stranger_takes_no_place_of_the_account_that_he_names() {
+    let bed = Bed::new();
+    let yes = May::Yes(Yes {
+        owner: Some(ALICE),
+        space: None,
+        places: Places::default(),
+    });
+    bed.desk.around().strangers = Some(yes);
+    let (stranger, _) = bed.stranger();
+    let adding = Adding::First {
+        account: ALICE,
+        voucher: Setting::Unset,
+    };
+    let first = TeamLogAppend { adding };
+    let inner = bed.verbs.inner();
+    let entered: Result<Allowed<_, may::Joining>, Refused> = inner.enter(&stranger, &first).await;
+    assert!(entered.is_ok());
+    let seats = std::mem::take(&mut bed.desk.around().seats);
+    assert_eq!(seats, [Share::Network(HERE)]);
+
+    let app = bed.alice().await;
+    let delete = ObjectDelete { space: HERS };
+    let entered: Result<Allowed<_, may::Change>, Refused> = inner.enter(&app, &delete).await;
+    assert!(entered.is_ok());
+    let seats = std::mem::take(&mut bed.desk.around().seats);
+    assert_eq!(seats, [Share::Of(Bucket::of(&ALICE))]);
+}
+
+/// RED when a new right lets somebody without a credential count for a customer, or when the visitors of a link count as the customer himself.
+#[tokio::test]
+async fn the_share_of_an_account_is_for_its_credentials() {
+    let bed = Bed::new();
+    let laptop = bed.laptop().await;
+    let known = laptop.session().unwrap().known.clone();
+    let link = LinkRef::from_bytes([3; 16]);
+    let through_a_link = Known {
+        reach: Reach::Only(Scopes::new(vec![Scope::LinkRead { link }]).unwrap()),
+        ..known.clone()
+    };
+    let hers = Bucket::of(&ALICE);
+    let share = |asker: Asker, right| {
+        let whether = Whether {
+            asker,
+            right,
+            about: About::Space(HERS),
+        };
+        share_of(HERE, &whether, Some(hers.clone()))
+    };
+    for &right in Right::ALL {
+        let network = Some(Share::Network(HERE));
+        assert_eq!(share(Asker::Stranger, right), network, "{right:?}");
+        assert_eq!(share(Asker::OtherNode, right), None, "{right:?}");
+        let (device, visitor) = match hangs_on(right) {
+            HangsOn::SomethingElse => (network.clone(), network),
+            HangsOn::TheCredential => (
+                Some(Share::Of(hers.clone())),
+                Some(Share::VisitorsOf(hers.clone())),
+            ),
+        };
+        let asker = Asker::Known(Box::new(known.clone()));
+        assert_eq!(share(asker, right), device, "{right:?}");
+        let asker = Asker::Known(Box::new(through_a_link.clone()));
+        assert_eq!(share(asker, right), visitor, "{right:?}");
+    }
 }
 
 /// A question that goes on for hours asks again. RED when the answer of the first time is kept.

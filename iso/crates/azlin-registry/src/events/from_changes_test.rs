@@ -2,7 +2,7 @@
 
 use azlin_chain::{ChainId, Head};
 use azlin_keys::{ChainSeq, KeyId, UnixTime};
-use azlin_regbase::{LeaderTime, RecordNumber, RequestId};
+use azlin_regbase::{DeviceId, LeaderTime, RecordNumber, RequestId};
 use azlin_seams::{GroupId, Hash32, Hash48};
 use azlin_spaces::{
     Deletes, GrantRole, GrantState, HistoryMode, LockRule, Payer, Source, SpaceKind,
@@ -13,6 +13,7 @@ use azlin_wire::values::Envelope;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrappedKey};
 
 use super::*;
+use crate::damaged::{Called, Room, Whose as WhoseWrap, Word};
 use crate::entries::EntryKey;
 use crate::space_rows::KeyRow;
 use crate::store::{MemRegistry, RegistryStore};
@@ -79,6 +80,10 @@ fn right(grantee: Grantee, role: GrantRole, state: GrantState) -> Change {
 }
 
 fn key(to: KeyFor, number: u32) -> Change {
+    key_that_is(to, number, Called::Never)
+}
+
+fn key_that_is(to: KeyFor, number: u32, called: Called) -> Change {
     let key = WrappedKey {
         kind: WrapKind::SpaceKey,
         epoch: epoch(number),
@@ -86,7 +91,27 @@ fn key(to: KeyFor, number: u32) -> Change {
         of: KeyOf::Space { space: PHOTOS },
         envelope: Envelope::new(vec![0xe5; 200]).unwrap(),
     };
-    of_photos(SpaceFact::Key(PHOTOS, KeyRow { to, key }))
+    let row = KeyRow {
+        to,
+        newest: key.epoch,
+        called,
+        key,
+    };
+    of_photos(SpaceFact::Key(PHOTOS, row))
+}
+
+fn entry(log: LogOf) -> Change {
+    let key = EntryKey {
+        log,
+        seq: ChainSeq::new(1),
+    };
+    Change::AddEntry(EntryRow {
+        account: ANNA,
+        key,
+        time: LeaderTime::from_secs(1),
+        hash: Hash48::from_bytes([1; 48]),
+        entry: vec![1],
+    })
 }
 
 fn head(number: u64, holds: u32) -> Change {
@@ -169,19 +194,6 @@ fn a_new_head_is_told_whoever_wrote_it_and_a_hold_on_the_space_is_none() {
 #[test]
 fn an_entry_of_a_member_list_is_told_to_the_space_and_the_team_log_tells_for_itself() {
     let mut rows = anna();
-    let entry = |log| {
-        let key = EntryKey {
-            log,
-            seq: ChainSeq::new(1),
-        };
-        Change::AddEntry(EntryRow {
-            account: ANNA,
-            key,
-            time: LeaderTime::from_secs(1),
-            hash: Hash48::from_bytes([1; 48]),
-            entry: vec![1],
-        })
-    };
     let subject = EventSubject::Space(PHOTOS);
     assert_eq!(
         next(&mut rows, &[entry(LogOf::Space(PHOTOS))]),
@@ -283,8 +295,21 @@ fn another_key_is_told_once_to_the_account_and_to_each_guest_in_his() {
     assert_eq!(events, []);
 }
 
+fn comes_for(account: AccountId, to: KeyPeople) -> Heard {
+    let at = KeysAt::Space { space: PHOTOS };
+    let subject = EventSubject::KeyArrived { at, to };
+    (account, EventKind::KeyArrived, subject, to.audience())
+}
+
+fn waited_for_by(from: KeyPeople) -> Heard {
+    let at = KeysAt::Space { space: PHOTOS };
+    let subject = EventSubject::KeyAwaited { at, from };
+    (ANNA, EventKind::KeyAwaited, subject, ALL)
+}
+
+/// The space has the key that it had, and somebody gets what he missed. Which key it is, he sees when he looks.
 #[test]
-fn whoever_gets_his_keys_later_is_told_of_the_newest() {
+fn whoever_gets_his_keys_later_is_told_once() {
     let mut rows = anna();
     let bobs = KeyFor::Somebody(Grantee::Member(BOB));
     let order = [
@@ -293,10 +318,64 @@ fn whoever_gets_his_keys_later_is_told_of_the_newest() {
         key(bobs, 2),
         key(KeyFor::LaterKey, 1),
     ];
-    assert_eq!(
-        next(&mut rows, &order),
-        [new_key(ANNA, 3, Audience::MemberDevices(BOB))]
-    );
+    let told = [
+        comes_for(ANNA, KeyPeople::Person(BOB)),
+        comes_for(ANNA, KeyPeople::Readers(PHOTOS)),
+    ];
+    assert_eq!(next(&mut rows, &order), told);
+    assert_eq!(next(&mut rows, &order), []);
+}
+
+/// Rubbish was sealed to somebody, and his phone says so. RED when only the first row in a place is told: then he hears of the good key that another
+/// device leaves there only when he asks again. RED too when the word "damaged" is told to nobody: then it takes longer until there is a good key.
+#[test]
+fn a_damaged_key_is_told_to_whoever_may_bring_another_and_a_good_one_to_its_reader() {
+    let phone = DeviceId::from_bytes([1; 16]);
+    let word = Called::Never.damaged(phone, LeaderTime::from_secs(5));
+    let Word::Noted(damaged) = word else {
+        panic!("{word:?}");
+    };
+    let laptop = DeviceId::from_bytes([2; 16]);
+    let room = damaged.room_for(laptop, WhoseWrap::OfAPerson);
+    let Room::Open(renewed) = room else {
+        panic!("{room:?}");
+    };
+    let sales = GroupId::from_bytes([4; 16]);
+    let link = Grantee::Capability(Hash32::from_bytes([6; 32]));
+    let readers = KeyPeople::Readers(PHOTOS);
+    let managers = KeyPeople::Managers(PHOTOS);
+    let cases = [
+        (
+            Grantee::Member(BOB),
+            vec![comes_for(ANNA, KeyPeople::Person(BOB))],
+            readers,
+        ),
+        // he hears of it in his own account, and whoever can help is in Anna's
+        (
+            GUEST,
+            vec![comes_for(CARLS, KeyPeople::Person(CARL))],
+            readers,
+        ),
+        (
+            Grantee::Group(sales),
+            vec![comes_for(ANNA, KeyPeople::Circle(Circle::Group(sales)))],
+            managers,
+        ),
+        // whoever has the link has no device here
+        (link, vec![], managers),
+    ];
+    for (who, told, bringers) in cases {
+        let mut rows = anna();
+        let to = KeyFor::Somebody(who);
+        assert_eq!(next(&mut rows, &[key(to, 1)]), told, "{who:?}");
+        let says = [key_that_is(to, 1, damaged)];
+        let waits = [waited_for_by(bringers)];
+        assert_eq!(next(&mut rows, &says), waits, "{who:?}");
+        assert_eq!(next(&mut rows, &says), [], "{who:?}");
+        let good = [key_that_is(to, 1, renewed)];
+        assert_eq!(next(&mut rows, &good), told, "{who:?}");
+        assert_eq!(next(&mut rows, &good), [], "{who:?}");
+    }
 }
 
 #[test]

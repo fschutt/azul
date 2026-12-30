@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use azlin_proto::creds::Perms;
-use azlin_proto::node_toml::{AnchorsToml, Dev, ListenAddress, NativeToml, Ports};
+use azlin_proto::node_toml::{Dev, ListenAddress, NativeToml, Ports};
 use azlin_proto::placement::map::{AccountKind, FreeAccount, SignUp};
 use azlin_proto::placement::names::RootId;
 use azlin_proto::units::ByteSize;
@@ -1680,6 +1680,36 @@ async fn first_map(
         }
         say!("{}: placed storage on", nd.name);
     }
+    name_the_group_key(ctl, &key, &m, deadline).await
+}
+
+/// Puts the key of the metadata group into the map. A server makes it when it has the first map, so it can stand only in the second one. As
+/// long as no map names it nobody gets a credential: the client has no key with which it could check one.
+async fn name_the_group_key(
+    ctl: &Ctl,
+    key: &azlin_proto::placement::sign::MapKey,
+    first: &azlin_proto::placement::map::ClusterMap,
+    deadline: std::time::Instant,
+) -> anyhow::Result<()> {
+    use super::map::trusted;
+    let found = loop {
+        match trusted::first_group_key(ctl, first, None).await {
+            Ok(found) => break found,
+            Err(why) if std::time::Instant::now() > deadline => return Err(why),
+            Err(_not_made_yet) => tokio::time::sleep(Duration::from_secs(1)).await,
+        }
+    };
+    let mut next = first.successor(azinit::util::now());
+    let from = next.created_at;
+    trusted::name_group_key(&mut next, &found.key, from)?;
+    let signed = key
+        .sign(&next)
+        .map_err(|e| anyhow::anyhow!("signing the map with the key of the metadata group: {e}"))?;
+    super::map::publish(ctl, &signed).await?;
+    say!(
+        "the map names the key of the metadata group, which {} has made",
+        found.name
+    );
     Ok(())
 }
 
@@ -1824,12 +1854,10 @@ pub async fn register_node(
 /// restarts, so a client finds it again. A VM is a machine of its own and listens as a server does; it
 /// has no port here, because QEMU passes it the TCP ports of [`spawn_vm`] only.
 fn native_of(vm: bool, idx: u16) -> (NativeToml, Option<u16>) {
-    let anchors = AnchorsToml::default();
     if vm {
         let native = NativeToml {
             address: ListenAddress::Every,
             port: azlin_proto::node_toml::NATIVE_PORT,
-            anchors,
         };
         return (native, None);
     }
@@ -1837,7 +1865,6 @@ fn native_of(vm: bool, idx: u16) -> (NativeToml, Option<u16>) {
     let native = NativeToml {
         address: ListenAddress::Only(std::net::Ipv4Addr::LOCALHOST.into()),
         port: here,
-        anchors,
     };
     (native, Some(here))
 }

@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 use azlin_chain::{
     verify_record, ChainId, Head, RestoreNotice, RestoreRefusal, StrictTrust, VerifiedRestore,
 };
-use azlin_cluster_map::keys::Uses;
+use azlin_cluster_map::keys::{MapTrust, Uses};
 use azlin_contract::native::Right;
 use azlin_escalate_e2::account::{verifier, Account};
 use azlin_escalate_e2::people::{party, Device, Dice, HasKey as _, Keys, OpenWay};
@@ -55,20 +55,20 @@ use azlin_registry::rows::ProofOnConnection;
 use azlin_registry::session::{
     apply_refresh, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
-use azlin_registry::testkit::{connection, first_entry, Fixture};
+use azlin_registry::testkit::{connection, first_entry, Fixture, FIRST_KEY};
 use azlin_registry::{
     each_team_row, registry_digest, AccountPolicy, ApplyCtx, Change, Further, LogOf, MemRegistry,
     PageLimit, RegistryRead as _, StoreError, Sure, TeamKeyOf, TeamRowKey,
 };
-use azlin_seams::{Epoch, KeyId, RestoreEpoch, SetVerifier, Span};
+use azlin_seams::{Epoch, Hash48, KeyId, RestoreEpoch, SetVerifier, Span};
 use azlin_teamlog::{
     apply_stored, settle, Op, PasskeyParty, PublicKeys, RawEntry, Signer, TeamState,
 };
 use azlin_timeguard::rules::TimeRules;
+use azlin_timeguard::sources::{SourceId, SourceKind};
 use azlin_timeguard::{
-    assess_sources, time_has_passed, How, Leadership, OperatorId, Passed, SourceCheck, SourceId,
-    SourceKind, SourceReading, Stamp, Stamper, SteadyTime, Sure as Fits, VoterClocks, VoterSays,
-    WallTime,
+    assess_sources, time_has_passed, How, Leadership, OperatorId, Passed, SourceCheck,
+    SourceReading, Stamp, Stamper, SteadyTime, Sure as Fits, VoterClocks, VoterSays, WallTime,
 };
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{KeyOf, KeysOf, SpaceKeyGet, TeamChange, TeamEntry, WrapKind, WrappedKey};
@@ -243,7 +243,7 @@ impl Server {
         Ok(last)
     }
 
-    fn digest(&self) -> Result<[u8; 32], Fault> {
+    fn digest(&self) -> Result<Hash48, Fault> {
         registry_digest(&self.rows).map_err(Fault::at("the hash over all rows"))
     }
 
@@ -347,7 +347,7 @@ impl OperatorVerifier for SaysNo {
     fn verify(
         &self,
         _: &SignedBytes,
-        _: &AnchorSet,
+        _: &MapTrust,
         _: LeaderTime,
     ) -> Result<OperatorFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)
@@ -358,7 +358,7 @@ impl KeyRevocationVerifier for SaysNo {
     fn verify(
         &self,
         _: &SignedBytes,
-        _: &AnchorSet,
+        _: &MapTrust,
         _: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)
@@ -422,12 +422,14 @@ impl Asks {
         Ok(Known {
             who: self.who(),
             nonce: NONCE,
+            signed_with: FIRST_KEY,
             rules: rules_of(server, &self.account)?,
             place,
             reach: Reach::AllOfThePerson,
             since: LeaderTime::from_secs(0),
             // Its time never ends. What says no has to be something else.
             until: LeaderTime::from_secs(u64::MAX),
+            signed_in: None,
         })
     }
 }
@@ -713,7 +715,7 @@ impl Group {
         }
         self.log.push((written, order));
         self.last = written.time;
-        let mut first: Option<(Option<Answer>, [u8; 32])> = None;
+        let mut first: Option<(Option<Answer>, Hash48)> = None;
         for server in &mut self.servers {
             if server.runs == Runs::No {
                 continue;
@@ -797,8 +799,8 @@ impl Group {
         keys.push(self.seals.wrapped(
             &after,
             who_seals(&entries),
-            KeyOfAPerson {
-                member: member.id,
+            OneKey {
+                of: KeyOf::Member { member: member.id },
                 kind: WrapKind::MemberKey,
                 epoch: member.key_epoch,
             },
@@ -990,8 +992,7 @@ impl Group {
             | WrapKind::Recovery
             | WrapKind::Escrow
             | WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::RequestAddress => true,
+            | WrapKind::SpaceKey => true,
         };
         Ok(if part.keys.iter().any(can_be_opened) {
             HandsOut::AKey
@@ -1033,12 +1034,16 @@ impl Group {
     }
 
     fn may(&self, server: &Server, known: Known, right: Right) -> Result<May, Fault> {
+        let now = server.wall(self.truth).whole_secs();
         let whether = Whether {
-            asker: Asker::Known(Box::new(known)),
+            // given out a moment ago
+            asker: Asker::Known(Box::new(Known {
+                since: now,
+                ..known
+            })),
             right,
             about: About::Account,
         };
-        let now = server.wall(self.truth).whole_secs();
         may(&server.rows, &server.teams, &whether, now).map_err(Fault::at("asking for a right"))
     }
 
@@ -1086,11 +1091,13 @@ impl Group {
                     device: None,
                 },
                 nonce: NONCE,
+                signed_with: FIRST_KEY,
                 rules: rules_of(server, &self.account)?,
                 place: self.end_of_the_log(server)?,
                 reach: reach.clone(),
                 since: LeaderTime::from_secs(0),
                 until: LeaderTime::from_secs(u64::MAX),
+                signed_in: None,
             };
             self.may(server, known, right)
         };
@@ -1182,10 +1189,10 @@ fn sent(entry: &RawEntry) -> Result<TeamEntry, Fault> {
     })
 }
 
-/// A key of a person, which somebody seals.
+/// A key of a person, or the key of the names in the log, which somebody seals.
 #[derive(Clone, Copy, Debug)]
-struct KeyOfAPerson {
-    member: MemberId,
+struct OneKey {
+    of: KeyOf,
     kind: WrapKind,
     epoch: Epoch,
 }
@@ -1243,23 +1250,19 @@ impl Seals {
         &mut self,
         team: &TeamState,
         by: Option<DeviceId>,
-        key: KeyOfAPerson,
+        key: OneKey,
         to: &Receiver,
     ) -> Result<WrappedKey, Fault> {
         let by = by.ok_or_else(|| Fault::new("a key that no device can have sealed"))?;
         let envelope = |bytes: Vec<u8>| {
             Envelope::new(bytes).ok_or_else(|| Fault::new("an envelope that is too long"))
         };
-        let KeyOfAPerson {
-            member,
-            kind,
-            epoch,
-        } = key;
+        let OneKey { of, kind, epoch } = key;
         let empty = WrappedKey {
             kind,
             epoch,
             recipient: to.id,
-            of: KeyOf::Member { member },
+            of,
             envelope: envelope(vec![0; 40])?,
         };
         let says = outside_of(team, &empty)
@@ -1285,7 +1288,7 @@ impl Seals {
     }
 
     /// The keys that go with a change: whoever makes it wraps the key of the person to each of her devices that counts, and to each of her
-    /// ways back.
+    /// ways back. Whoever opens the account wraps the key of its names to its owner.
     fn keys_with(
         &mut self,
         entries: &[RawEntry],
@@ -1295,9 +1298,13 @@ impl Seals {
         let by = who_seals(entries);
         let mut persons = BTreeSet::new();
         let mut rekeyed = BTreeSet::new();
+        let mut opens = None;
         for entry in entries {
             if let Op::MemberRekey { member, .. } = &entry.op {
                 rekeyed.insert(*member);
+            }
+            if let Op::Genesis { owner, .. } = &entry.op {
+                opens = Some(*owner);
             }
             if let Op::Genesis { owner: member, .. }
             | Op::MemberJoin { member, .. }
@@ -1321,8 +1328,8 @@ impl Seals {
                 .keys
                 .as_ref()
                 .ok_or_else(|| Fault::new("a person without a key"))?;
-            let of = |kind, epoch| KeyOfAPerson {
-                member: person,
+            let of = |kind, epoch| OneKey {
+                of: KeyOf::Member { member: person },
                 kind,
                 epoch,
             };
@@ -1345,6 +1352,14 @@ impl Seals {
             if let Some(before) = row.key_epoch.prev().filter(|_| rekeyed.contains(&person)) {
                 let to = Receiver::holding(newest);
                 keys.push(self.wrapped(team, by, of(WrapKind::Older, before), &to)?);
+            }
+            if opens == Some(person) {
+                let names = OneKey {
+                    of: KeyOf::Names,
+                    kind: WrapKind::Names,
+                    epoch: Epoch::FIRST,
+                };
+                keys.push(self.wrapped(team, by, names, &Receiver::holding(newest))?);
             }
         }
         Ok(keys)

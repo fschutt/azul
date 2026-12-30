@@ -14,8 +14,13 @@
 //!        keys kept in the secret store. `--recovery-out` makes FILE (readable by you only) before
 //!        the drive is made and puts the code into it instead (`AZUL_BRIDGE_RECOVERY_CODE_FILE
 //!        <path>`); a file that cannot be written then does not lose the code: it is printed.
+//!   join [--out FILE]
+//!        Joins an account on Azlin servers. It shows a code and six words (or puts them into FILE),
+//!        `azdrive cloud invite --code-file CODE --words WORDS` on a computer of the account answers
+//!        with a line, and the bridge reads that line from its standard input.
 //!   join --code-file FILE
-//!        Joins a drive with a code from `azdrive cloud invite` (a token family of the bridge's own).
+//!        Joins a drive in a bucket with a code from `azdrive cloud invite` (a token family of the
+//!        bridge's own).
 //!   serve [--imap-port N] [--smtp-port N] [--dav-port N] [--pim-port N] [--folder DIR | --memory]
 //!         [--calendar-folder DIR] [--idle-poll SECS]
 //!        Serves IMAP, SMTP submission, WebDAV and CalDAV / CardDAV on 127.0.0.1 (port 0: any free
@@ -90,7 +95,10 @@ pub struct Options {
     pub account: Option<String>,
     pub aliases: Vec<String>,
     pub sending: Option<PathBuf>,
+    /// The code of a drive in a bucket. Without it `join` shows a code of its own, for an account on Azlin servers.
     pub code_file: Option<PathBuf>,
+    /// Where `join` puts the code and the words that it shows.
+    pub out: Option<PathBuf>,
     /// Where `signup` puts the new recovery code (made before the drive is).
     pub recovery_out: Option<PathBuf>,
     pub name: Option<String>,
@@ -126,7 +134,7 @@ pub const USAGE: &str = "usage: azul-bridge [--state-dir DIR] [--token-url URL] 
      [--allow-plain-secrets] [--quiet] <init --address ADDR [--account ID] [--alias ADDR]... [--sending FILE] [--imap-port N] \
      [--smtp-port N] [--dav-port N] [--pim-port N] | password | stop | signup [--name NAME] [--tier TIER] \
      [--recovery-out FILE] | \
-     join --code-file FILE | autostart enable|disable|status | serve [--imap-port N] [--smtp-port N] [--dav-port N] \
+     join [--out FILE | --code-file FILE] | autostart enable|disable|status | serve [--imap-port N] [--smtp-port N] [--dav-port N] \
      [--pim-port N] [--folder DIR | --memory] [--calendar-folder DIR] [--idle-poll SECS] | status>";
 
 /// Reads the arguments (without the program's name).
@@ -158,6 +166,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             "--alias" => options.aliases.push(value(&mut i, arg)?),
             "--sending" => options.sending = Some(PathBuf::from(value(&mut i, arg)?)),
             "--code-file" => options.code_file = Some(PathBuf::from(value(&mut i, arg)?)),
+            "--out" => options.out = Some(PathBuf::from(value(&mut i, arg)?)),
             "--recovery-out" => options.recovery_out = Some(PathBuf::from(value(&mut i, arg)?)),
             "--name" => options.name = Some(value(&mut i, arg)?),
             "--tier" => options.tier = Some(value(&mut i, arg)?),
@@ -218,8 +227,8 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
     if options.command == "autostart" && options.action.is_none() {
         return Err(String::from("autostart needs enable, disable or status"));
     }
-    if options.command == "join" && options.code_file.is_none() {
-        return Err(String::from("join needs --code-file (the join code, in a file only you can read)"));
+    if options.code_file.is_some() && options.out.is_some() {
+        return Err(String::from("--code-file reads a code and --out writes one: not both"));
     }
     if options.memory && options.folder.is_some() {
         return Err(String::from("--folder or --memory, not both"));
@@ -528,6 +537,7 @@ pub fn run(options: &Options) -> Result<(), Failed> {
                 say(&format!("AZUL_BRIDGE_DRIVE {}", account.record().id));
             }
         }
+        "join" if options.code_file.is_none() => join_account(options, &state, &state_dir, &secrets)?,
         "join" => {
             let (token_url, _) = endpoints(options);
             let token_url = token_url.ok_or("no token server: pass --token-url or set AZLIN_TOKEN_URL")?;
@@ -635,6 +645,46 @@ fn init(
     }
     say(&format!("AZUL_BRIDGE_CONFIG {}", state.join(config::CONFIG_FILE).display()));
     Ok(())
+}
+
+/// Brings the bridge into an account on Azlin servers. From its next start on it serves the drive of that account, also when it was a device
+/// of a drive in a bucket before.
+#[cfg(feature = "encryption")]
+fn join_account(
+    options: &Options,
+    state: &Path,
+    state_dir: &StateDir,
+    secrets: &Arc<dyn KeyringStore>,
+) -> Result<(), String> {
+    use azmail_core::space_account::Came;
+
+    let came = crate::space::join(state_dir, secrets, |shown| {
+        crate::space::ask(shown, options.out.as_deref(), std::io::stdin().lock())
+    })
+    .map_err(|why| why.to_string())?;
+    let joined = match came {
+        Came::In(joined) => joined,
+        Came::Waits { until } => {
+            let until = until.map(|until| azul_storage::time::iso8601(until.as_secs()));
+            say(&format!("AZUL_BRIDGE_ACCOUNT waits_until={}", until.as_deref().unwrap_or("unknown")));
+            say("The bridge is let in, and it counts from then on. The next join or serve after that goes on by itself.");
+            return Ok(());
+        }
+    };
+    say(&format!("AZUL_BRIDGE_ACCOUNT {} device={}", joined.account, joined.device));
+    match single::now(state) {
+        Now::Free => {}
+        Now::Serves(_) | Now::Starting => {
+            say("The bridge that runs goes on with what it served before, until it is started again.");
+        }
+    }
+    Ok(())
+}
+
+/// The drive of such an account is always encrypted, and this build cannot open one.
+#[cfg(not(feature = "encryption"))]
+fn join_account(_: &Options, _: &Path, _: &StateDir, _: &Arc<dyn KeyringStore>) -> Result<(), String> {
+    Err(String::from("this build of the bridge has no encryption, so it cannot join an account on Azlin servers"))
 }
 
 /// Spends the join code `code`: the bridge is a device of its drive from now on.
@@ -1361,7 +1411,8 @@ fn new_password(secrets: &dyn KeyringStore) -> Result<(), String> {
     Ok(())
 }
 
-/// What the bridge serves: an Azlin drive - its account's bytes, a `PlainBucket` (no drive: nothing reads or writes a
+/// What the bridge serves: the first space of an account on Azlin servers, whose files are sealed below the drive that it gives; an Azlin drive
+/// in a bucket - its account's bytes, a `PlainBucket` (no drive: nothing reads or writes a
 /// file through it) over which no gate has been made yet - or a drive of this computer. The two were one `Arc<dyn Drive>`
 /// in a tuple beside an `Option` id and an `Option` restore source, and the arm `_ => (drive, None)` of the match that made
 /// the gate returned the bare account drive for any pair that was not `(Some, Some)` (X-DELTA-STRUCT4-6): an Azlin drive
@@ -1375,6 +1426,9 @@ enum Backing {
         id: String,
         restore: azul_storage::meta::RestoreSource,
     },
+    /// An account on Azlin servers.
+    #[cfg(feature = "encryption")]
+    Space(Arc<azmail_core::space_account::Mailbox>),
     /// A folder on this computer, or the demo's memory: no Azlin drive, no encryption.
     Local(Arc<dyn Drive>),
 }
@@ -1400,6 +1454,10 @@ fn served_drive(
                     azmail_core::mail_drive::wrap_auto(bucket, &id, secrets.clone(), restore);
                 let incoming = crate::store::drops_incoming(Arc::clone(&auto), secrets.clone());
                 (auto as Arc<dyn Drive>, Some(incoming))
+            }
+            Backing::Space(mailbox) => {
+                let files = Arc::clone(mailbox.mail().files());
+                (files as Arc<dyn Drive>, Some(crate::space::incoming(mailbox)))
             }
             Backing::Local(drive) => (drive, None),
         }
@@ -1586,6 +1644,21 @@ struct Ready {
     submitter: Arc<AzMailSubmitter>,
 }
 
+/// The account on Azlin servers that the bridge is in, when it is in one.
+#[cfg(feature = "encryption")]
+fn account_here(state_dir: &StateDir, secrets: &Arc<dyn KeyringStore>) -> Result<Option<Backing>, String> {
+    let Some(mailbox) = crate::space::open(state_dir, secrets).map_err(|why| why.to_string())? else {
+        return Ok(None);
+    };
+    say(&format!("AZUL_BRIDGE_DRIVE {}", mailbox.mail().drive().id()));
+    Ok(Some(Backing::Space(Arc::new(mailbox))))
+}
+
+#[cfg(not(feature = "encryption"))]
+fn account_here(_: &StateDir, _: &Arc<dyn KeyringStore>) -> Result<Option<Backing>, String> {
+    Ok(None)
+}
+
 fn prepare(
     options: &Options,
     state: &Path,
@@ -1632,6 +1705,8 @@ fn prepare(
             Backing::Local(Arc::new(LocalDrive::without_manifest(folder.clone()))),
             UidMaps::in_folder(state.join(UIDS_DIR)),
         )
+    } else if let Some(account) = account_here(&state_dir, &secrets)? {
+        (account, UidMaps::in_folder(state.join(UIDS_DIR)))
     } else {
         let (token_url, s3_url) = endpoints(options);
         let token_url = token_url.ok_or("no token server: pass --token-url or set AZLIN_TOKEN_URL")?;
@@ -1658,6 +1733,8 @@ fn prepare(
     // The id of the account's drive: the key of its swap records, below (a `Backing::Local` has none).
     let drive_id: Option<String> = match &backing {
         Backing::Azlin { id, .. } => Some(id.clone()),
+        #[cfg(feature = "encryption")]
+        Backing::Space(mailbox) => Some(mailbox.mail().drive().id().to_string()),
         Backing::Local(_) => None,
     };
     // An Azlin drive goes through the encryption, as AzMail's does (azlin-mail-core's mail_drive:
@@ -1669,8 +1746,11 @@ fn prepare(
     // or refused, whatever else it holds: X-DELTA-STRUCT4-6).
     #[cfg(feature = "encryption")]
     if matches!(backing, Backing::Azlin { .. }) {
-        azmail_core::mail_drive::set_device_name("Azlin Bridge");
+        azmail_core::mail_drive::set_device_name(crate::space::PROGRAM.name);
         azmail_core::mail_drive::set_index_cache_root(Some(state.join(config::INDEX_CACHE_DIR)));
+    }
+    #[cfg(feature = "encryption")]
+    if matches!(backing, Backing::Azlin { .. } | Backing::Space(_)) {
         // The poison pill of the analysis of a file and of the decode of a stored transform:
         // the bridge serves the JPEGs, PDFs and archives any member of the drive wrote over
         // WebDAV, and a crafted stream that ended it three times is stored as it is from then
@@ -2064,13 +2144,17 @@ mod tests {
         assert!(parse_args(&args("autostart sometimes")).is_err());
         let serve = parse_args(&args("serve --memory --dav-port 8080")).unwrap();
         assert!(serve.memory && serve.dav_port == Some(8080));
+        let joins = parse_args(&args("join --out /tmp/shown.json")).unwrap();
+        assert_eq!((joins.code_file, joins.out), (None, Some(PathBuf::from("/tmp/shown.json"))));
+        assert_eq!(parse_args(&args("join")).unwrap().out, None);
         let pim = parse_args(&args("serve --pim-port 0 --calendar-folder /data/AzCalendar")).unwrap();
         assert_eq!(pim.pim_port, Some(0));
         assert_eq!(pim.calendar_folder, Some(PathBuf::from("/data/AzCalendar")));
         for bad in [
             "",
             "init",
-            "join",
+            "join --out",
+            "join --code-file /x --out /y",
             "serve --imap-port 70000",
             "serve --folder /x --memory",
             "serve status",

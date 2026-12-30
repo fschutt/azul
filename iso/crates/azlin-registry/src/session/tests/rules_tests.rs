@@ -1,13 +1,15 @@
 //! By which rules a person gets a credential, over a real team log. Alice is the owner, Bob is a member, and there is
 //! a group whose rules are stricter than the ones of the account.
 
+use azlin_contract::native::Right;
 use azlin_keys::Span;
 use azlin_policy::{PolicyPatch, ANY_CLIENT};
 use azlin_regbase::{AsksFrom, ClientVersion};
 use azlin_seams::RestoreEpoch;
-use azlin_teamlog::{Op, PolicyScope};
+use azlin_teamlog::{Op, PolicyScope, Role};
 
 use crate::apply::Applied;
+use crate::check::{may, About, Asker, Known, May, Reach, Whether, Who};
 use crate::dispatch::team_log::bed::{
     at, device, group, into_group, member, new_group, says, Bed, ALICE, ALICES_LAPTOP, A_DAY, BOB,
     BOBS_LAPTOP, PROGRAM,
@@ -16,9 +18,11 @@ use crate::dispatch::team_log::AddsAs;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::DeviceState;
 use crate::session::SsoFacts;
-use crate::session::{apply_refresh, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject};
+use crate::session::{
+    apply_refresh, GrantFacts, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
+};
 use crate::store::{Change, RegistryRead};
-use crate::testkit::{key_proof, keys_with, signing_key, CountingRead, FaultyRead};
+use crate::testkit::{key_proof, keys_with, signing_key, CountingRead, FaultyRead, FIRST_KEY};
 
 use super::support::{grant_of, memory, nonce, refusal_of, settles, text};
 
@@ -247,6 +251,143 @@ fn an_owner_with_an_old_program_takes_the_rule_back() {
     settles(&mut bed, after);
     let granted = asks(&mut bed, BOBS_LAPTOP, after);
     assert_eq!(grant_of(&granted).facts.member, member(BOB));
+}
+
+// ---- a credential from before -------------------------------------------------------------------------
+
+/// What a server says at `now` to the laptop that has this credential and asks for something of its own.
+fn uses(bed: &Bed, credential: &GrantFacts, now: u64) -> May {
+    let known = Known {
+        who: Who {
+            account: credential.account,
+            member: credential.member,
+            device: credential.device,
+        },
+        nonce: credential.nonce,
+        signed_with: FIRST_KEY,
+        rules: credential.policy_epoch,
+        place: credential.place,
+        reach: Reach::AllOfThePerson,
+        since: credential.issued_at,
+        until: credential.expires_at,
+        signed_in: credential.sso.as_ref().map(|sso| sso.auth_time),
+    };
+    let whether = Whether {
+        asker: Asker::Known(Box::new(known)),
+        right: Right::Own,
+        about: About::Account,
+    };
+    may(&bed.fx.reg, &memory(), &whether, at(now)).unwrap()
+}
+
+/// The credential that this laptop gets now, without a sign-in at the company.
+fn gets(bed: &mut Bed, laptop: u8, now: u64) -> GrantFacts {
+    grant_of(&asks(bed, laptop, now)).facts.clone()
+}
+
+/// The same with a sign-in one hour ago.
+fn gets_after_a_sign_in(bed: &mut Bed, laptop: u8, now: u64) -> GrantFacts {
+    let rows = bed.fx.reg.clone();
+    let mut cmd = question(bed, laptop);
+    cmd.sso = Some(SsoFacts {
+        provider: text("acme"),
+        auth_time: at(now - 3_600),
+    });
+    let ctx = bed.fx.ctx(7, at(now).as_secs());
+    let applied = apply_refresh(&bed.fx.reg, &memory(), &ctx, &cmd).unwrap();
+    bed.fx.reg = rows;
+    grant_of(&applied).facts.clone()
+}
+
+/// Bob has his credential since the morning. At noon he comes into finance, which has to sign in at the company: he is
+/// put into it, or the group in which he is becomes a part of it. No rule has changed, so the number of the rules in
+/// his credential is still the right one. It ends all the same, and his laptop hears what is missing.
+#[test]
+fn whoever_comes_into_a_stricter_group_signs_in_at_the_company() {
+    let below_finance = Op::GroupMove {
+        group: group(BOOKING),
+        new_parent: group(FINANCE),
+    };
+    for (what, comes) in [
+        ("he is put into it", into_group(FINANCE, BOB)),
+        ("his group becomes a part of it", below_finance),
+    ] {
+        let mut bed = team(&[], company());
+        ordered(
+            &mut bed,
+            vec![new_group(BOOKING), into_group(BOOKING, BOB)],
+            40,
+        );
+        settles(&mut bed, NOW);
+        let of_bob = gets(&mut bed, BOBS_LAPTOP, NOW);
+        let of_alice = gets(&mut bed, ALICES_LAPTOP, NOW);
+        assert!(
+            matches!(uses(&bed, &of_bob, NOW + 50), May::Yes(_)),
+            "{what}"
+        );
+
+        ordered(&mut bed, vec![comes], NOW + 60);
+        let noon = NOW + 120;
+        assert_eq!(uses(&bed, &of_bob, noon), May::Expired, "{what}");
+        assert!(matches!(uses(&bed, &of_alice, noon), May::Yes(_)), "{what}");
+        let refused = asks(&mut bed, BOBS_LAPTOP, noon);
+        assert_eq!(refusal_of(&refused), RefreshRefusal::SsoRequired, "{what}");
+
+        // the next one says that he did, and goes on until its end
+        let next = gets_after_a_sign_in(&mut bed, BOBS_LAPTOP, noon);
+        assert_eq!(next.policy_epoch, of_bob.policy_epoch, "{what}");
+        let last = noon + 12 * 3_600 - 1;
+        assert!(matches!(uses(&bed, &next, last), May::Yes(_)), "{what}");
+    }
+}
+
+/// The whole company signs in, and an owner gets a credential without that. When Bob is an owner no more, the one that
+/// he has ends.
+#[test]
+fn a_former_owner_signs_in_like_everybody() {
+    let becomes = |role| Op::MemberRole {
+        member: member(BOB),
+        role,
+        admin_scope: None,
+    };
+    let mut bed = Bed::with_bob();
+    let of_account = Op::PolicySet {
+        scope: PolicyScope::Account,
+        patch: company(),
+    };
+    ordered(&mut bed, vec![of_account], 30);
+    // He is there for a while before he becomes an owner, and that has to wait as long as it has to.
+    ordered(&mut bed, vec![becomes(Role::Owner)], 40 * A_DAY);
+    let owner = 80 * A_DAY;
+    settles(&mut bed, owner);
+    let without = gets(&mut bed, BOBS_LAPTOP, owner);
+    assert_eq!(without.sso, None);
+    assert!(matches!(uses(&bed, &without, owner + 50), May::Yes(_)));
+
+    ordered(&mut bed, vec![becomes(Role::Member)], owner + 60);
+    let later = owner + 120;
+    assert_eq!(uses(&bed, &without, later), May::Expired);
+    let refused = asks(&mut bed, BOBS_LAPTOP, later);
+    assert_eq!(refusal_of(&refused), RefreshRefusal::SsoRequired);
+    let with = gets_after_a_sign_in(&mut bed, BOBS_LAPTOP, later);
+    assert!(matches!(uses(&bed, &with, later), May::Yes(_)));
+}
+
+/// A credential lives twelve hours, and in finance half an hour. Bob comes into finance with one that he has for ten
+/// minutes. It ends after half an hour, as if he had got it there.
+#[test]
+fn a_shorter_life_counts_for_a_credential_from_before() {
+    let half_an_hour = PolicyPatch {
+        credential_ttl: Some(Span::minutes(30)),
+        ..PolicyPatch::default()
+    };
+    let mut bed = team(&[], half_an_hour);
+    settles(&mut bed, NOW);
+    let before = gets(&mut bed, BOBS_LAPTOP, NOW);
+    ordered(&mut bed, vec![into_group(FINANCE, BOB)], NOW + 600);
+    let hears = |now| uses(&bed, &before, now);
+    assert!(matches!(hears(NOW + 1_799), May::Yes(_)));
+    assert_eq!(hears(NOW + 1_800), May::Expired);
 }
 
 /// A server that cannot read the log does not know in which groups Bob is. It gives him no credential by the rules of

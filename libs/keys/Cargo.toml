@@ -8,11 +8,10 @@ edition = "2021"
 rust-version = "1.100"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
-description = "Azlin keys: typed ids, secrets, entropy and clock seams, key derivation, signatures, envelopes, key hierarchy, recovery"
+description = "Azlin keys: typed ids, secrets, entropy and clock seams, key derivation, signatures, the keys of persons, groups and spaces and the envelopes they travel in, recovery"
 publish = false
 
 [dependencies]
-azlin-cbor = { path = "../cbor" }
 # Every primitive (the AEAD, the hashes, the curves, ML-KEM, Argon2id) is a role of azlin-crypto: this crate names no
 # primitive crate in its code (crypto audit 2026-12-09, rule R2).
 azlin-crypto = { path = "../crypto", default-features = false }
@@ -29,10 +28,4 @@ ed25519-dalek = { version = "2.2", default-features = false, features = ["std", 
 [features]
 default = ["os-rng"]
 os-rng = ["dep:getrandom"]
-# Envelope algorithm 2 (X25519 + ML-KEM-768, a suite-2 envelope that is still read and written for a named peer).
-# NOT a default feature (ARCH29 9.13 decision 3). ML-KEM-768 itself is the compatibility helper of azlin-crypto, so the
-# feature adds no dependency. New writes use the strong suite of `strong`, with or without it.
-pq = []
-# The hardware binding of S15e (an empty module until that lane lands). P-256 was never used here and is gone.
-binding = []
 test-support = []

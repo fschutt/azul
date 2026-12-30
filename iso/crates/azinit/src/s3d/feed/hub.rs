@@ -13,7 +13,7 @@
 //! `S1` perhaps, and still its place is 101: when the line breaks now, it asks for everything after 101, and
 //! hears of `S9`. It may hear a thing twice, and never misses one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -40,6 +40,9 @@ const CUT_OFF: Duration = Duration::from_secs(30);
 
 /// How long a device waits when it knows a later place than this server has reached.
 const CATCHES_UP: Duration = Duration::from_secs(5);
+
+/// How often this server says of one space or one account that somebody waits for a key there.
+const AWAITED_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// How many scopes a connection takes in hand at a time.
 const IN_HAND_MOST: usize = 64;
@@ -221,6 +224,61 @@ impl Hears {
     }
 }
 
+/// Whether the connections hear of a change with this round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tells {
+    Now,
+    Later,
+}
+
+/// That somebody waits for a key is said once in [`AWAITED_EVERY`] at most for each scope: the first time at once, and all that comes in between
+/// together, when the hour is over.
+///
+/// Example: a program on Bob's phone calls each of his thirty keys of a space damaged, three times a day. Each device of that space would ask ninety
+/// times who misses a key. So it asks for the first one, and one hour later once for all the others.
+///
+/// The place of a connection does not wait for it. A device that is away when the hour ends finds out who waits when it asks by itself, which it does
+/// from time to time.
+#[derive(Default)]
+struct Seldom {
+    /// The scopes of which it was said in the last hour, each with the first change since then.
+    since: HashMap<Scope, Option<LogIndex>>,
+    /// When the hour of each of them ends. All hours are equally long, so the first one here ends first.
+    ends: VecDeque<(Instant, Scope)>,
+}
+
+impl Seldom {
+    fn says(&mut self, scope: Scope, index: LogIndex, now: Instant) -> Tells {
+        match self.since.get_mut(&scope) {
+            Some(first) => {
+                first.get_or_insert(index);
+                Tells::Later
+            }
+            None => {
+                self.begins(scope, now);
+                Tells::Now
+            }
+        }
+    }
+
+    fn begins(&mut self, scope: Scope, now: Instant) {
+        self.since.insert(scope, None);
+        self.ends.push_back((now + AWAITED_EVERY, scope));
+    }
+
+    /// What is said now, because its hour is over. The next hour begins with it.
+    fn over(&mut self, now: Instant) -> Vec<(Scope, Part, LogIndex)> {
+        let mut marks = Vec::new();
+        while let Some((_, scope)) = self.ends.pop_front_if(|(ends, _)| *ends <= now) {
+            if let Some(Some(first)) = self.since.remove(&scope) {
+                marks.push((scope, Part::Awaited, first));
+                self.begins(scope, now);
+            }
+        }
+        marks
+    }
+}
+
 /// How far this server has read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Has {
@@ -241,6 +299,7 @@ struct Now {
     spaces_of: HashMap<AccountId, usize>,
     spaces: usize,
     next: EarId,
+    seldom: Seldom,
 }
 
 impl Now {
@@ -253,6 +312,7 @@ impl Now {
             spaces_of: HashMap::new(),
             spaces: 0,
             next: 0,
+            seldom: Seldom::default(),
         }
     }
 
@@ -265,6 +325,7 @@ impl Now {
         self.watches_of.clear();
         self.spaces_of.clear();
         self.spaces = 0;
+        self.seldom = Seldom::default();
     }
 
     fn take_in(&mut self, round: Round) {
@@ -275,7 +336,21 @@ impl Now {
                 self.let_go();
             }
         }
+        let now = Instant::now();
+        let mut marks = self.seldom.over(now);
         for (scope, part, index) in round.marks {
+            let tells = match part {
+                Part::Head | Part::Rows | Part::Drops => Tells::Now,
+                // it is said to somebody, or it was not said
+                Part::Awaited if !self.by_scope.contains_key(&scope) => Tells::Later,
+                Part::Awaited => self.seldom.says(scope, index, now),
+            };
+            match tells {
+                Tells::Now => marks.push((scope, part, index)),
+                Tells::Later => {}
+            }
+        }
+        for (scope, part, index) in marks {
             let due = Due {
                 first: index,
                 parts: Parts::of(part),

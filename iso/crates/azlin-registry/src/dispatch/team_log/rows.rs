@@ -155,6 +155,11 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         }
     }
 
+    /// The time of everything that is written from here on.
+    pub(super) fn goes_on_at(&mut self, now: LeaderTime) {
+        self.ctx.now = now;
+    }
+
     pub(super) fn account(&self) -> AccountId {
         self.account
     }
@@ -723,6 +728,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                 | log::Subject::Entry(_) => (LogSubject::Account, None),
             };
             let audience = match (notice.audience, person) {
+                (log::Audience::Everybody, _) => Audience::AllDevicesOfAccount,
                 (log::Audience::Both, Some(person)) => Audience::AdminsAndMemberDevices(person),
                 (log::Audience::SubjectDevices, Some(person)) => Audience::MemberDevices(person),
                 (log::Audience::AllAdmins, _)
@@ -869,6 +875,7 @@ fn what_the_rows_show(order: &Op) -> Shows {
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberManaged { .. }
         | Op::MemberRekey { .. }

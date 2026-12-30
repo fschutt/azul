@@ -17,7 +17,7 @@ use azlin_chain::{
     SpaceHead, SpaceLog, TeamHead, TimeQuestion, TimeQuestions,
 };
 use azlin_merkle::LeafIndex;
-use azlin_policy::Policy;
+use azlin_policy::{AdminQuorum, Policy};
 use azlin_regbase::{
     document_verifier, CosignedBy, DocumentKey, EntryRead, Kept, MetaGroupId, Place, ReadList,
     SealPublic, SignatureSet, SignerPublic, StrongColumns,
@@ -123,6 +123,11 @@ impl Servers {
             credential,
             algorithms: document_verifier(),
         }
+    }
+
+    /// The public key of the group, for whoever makes a certificate of it.
+    pub fn key(&self) -> &SignerPublic {
+        self.key.public()
     }
 
     /// Signs any head, also a wrong one.
@@ -389,7 +394,8 @@ impl Company {
         self.waits(A_WEEK);
     }
 
-    /// The owner gives this member a role, and the day goes by that such an order can take.
+    /// The owner gives this member a role, and the time goes by until he may do everything in it: the day that such an order
+    /// can take, and the first seven days.
     pub fn gets_role(&mut self, n: u8, role: Role) {
         let op = Op::MemberRole {
             member: member(n),
@@ -397,6 +403,14 @@ impl Company {
             admin_scope: None,
         };
         self.adds(1, &[], op);
+        self.waits(A_WEEK + 24 * 3600);
+    }
+
+    /// The owner makes the rule that so many owners and administrators have to sign what is important, and any wait of it
+    /// goes by.
+    pub fn asks_for(&mut self, admins: u8) {
+        let quorum = AdminQuorum::new(admins).expect("a number that is allowed");
+        self.adds(1, &[], Op::AdminQuorumSet { quorum });
         self.waits(A_WEEK);
     }
 

@@ -27,7 +27,7 @@
 use core::slice;
 
 use azlin_cluster_map::keys::{key_trust, Issuer, KeyFault, KeyRow, MapTrust, PublicKeys};
-use azlin_cluster_map::map::ClusterMap;
+use azlin_cluster_map::map::{ClusterMap, NotForTheRegistry};
 use azlin_cluster_map::sign::{accept, MapMemory, MapRow, Outcome, Refusal as Why};
 use azlin_regbase::{
     AnchorSet, AnchorsFrom, KeyWindow, LeaderTime, MapMark, MetaGroupId, SignerPublic, SuiteId,
@@ -42,7 +42,7 @@ use crate::rows::VoterSet;
 use crate::store::{Change, RegistryRead};
 
 /// Every key in a map is of this suite: Ed25519 and ML-DSA-87.
-const KEYS_OF_A_MAP: SuiteId = SuiteId(3);
+pub(super) const KEYS_OF_A_MAP: SuiteId = SuiteId(3);
 
 /// A signed map, and what a server needs to check it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -371,6 +371,11 @@ fn keys_and_voters(
     stored: &AnchorSet,
     revoked: &RevokedKeys,
 ) -> Result<(AnchorSet, VoterSet), MapRefused> {
+    // `azctl map plan` asks the same function, so the operator hears it before he signs
+    map.fits_the_registry().map_err(|why| match why {
+        NotForTheRegistry::NoPaymentsKey => MapRefused::NoPaymentsKey,
+        NotForTheRegistry::NoVoters => MapRefused::NoVoters,
+    })?;
     let mark = row.mark().map_err(|_| MapRefused::Unreadable)?;
     let named = keys_of(map, mark, stored)?;
     let mut anchors = carry_revocations(stored, named);
@@ -384,32 +389,43 @@ fn keys_and_voters(
         .map(|server| VoterId::new(u64::from(server)))
         .collect();
     let voters = VoterSet::new(voting).map_err(|_| MapRefused::Unreadable)?;
-    if voters.is_empty() {
-        return Err(MapRefused::NoVoters);
-    }
     Ok((anchors, voters))
 }
 
 /// The keys that `map` names, each with its time.
 fn keys_of(map: &ClusterMap, mark: MapMark, stored: &AnchorSet) -> Result<AnchorSet, MapRefused> {
-    if map.payments.is_empty() {
-        return Err(MapRefused::NoPaymentsKey);
-    }
     let mut payments = Vec::with_capacity(map.payments.len());
     for one in &map.payments {
         payments.push(window(&one.key, one.from, one.until)?);
     }
-    // There may be none: the servers that vote make the key of their group, and for that they need the
-    // first map.
+    Ok(AnchorSet {
+        payments,
+        // the map does not say which key signs the orders of the operator, so it changes none
+        operator: stored.operator.clone(),
+        ..identity_keys(map, mark)?
+    })
+}
+
+/// The identity keys of the metadata groups that `map` names, and no other keys. `mark` is the number and
+/// the hash of this map.
+///
+/// There may be none: the servers that vote make the key of their group, and for that they need the first
+/// map.
+///
+/// # Errors
+///
+/// [`MapRefused::Unreadable`]: one of them is no key, or its time is before 1970.
+///
+/// Caller: a server that checks a credential with its own newest map, [`apply_map`].
+pub fn identity_keys(map: &ClusterMap, mark: MapMark) -> Result<AnchorSet, MapRefused> {
     let mut identity = Vec::with_capacity(map.groups.len());
     for one in &map.groups {
         let key = window(&one.key, one.from, one.until)?;
         identity.push((MetaGroupId::new(one.group), key));
     }
     Ok(AnchorSet {
-        payments,
-        // the map does not say which key signs the orders of the operator, so it changes none
-        operator: stored.operator.clone(),
+        payments: Vec::new(),
+        operator: Vec::new(),
         identity,
         from: AnchorsFrom::Map(mark),
     })

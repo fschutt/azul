@@ -917,6 +917,10 @@ azctl-mapedit-field-group-bits = Platzierungsgruppen als Zweierpotenz
 azctl-mapedit-field-votes = Anzahl der Stimmen
 azctl-mapedit-field-receipts = Server, die eine Datei bestätigen
 azctl-mapedit-field-sign-up = Weg zu einem Konto
+azctl-mapedit-field-pay-at = Seite zum Bezahlen
+azctl-mapedit-pay-at-nobody = keine
+azctl-mapedit-field-time-servers = Liste der Zeitserver
+azctl-mapedit-time-servers-program = die Liste der Version
 azctl-mapedit-sign-up-paid = nur gegen Bezahlung
 azctl-mapedit-sign-up-invited = nur mit Einladung
 azctl-mapedit-field-pieces = Teile mit Daten + Reserve
@@ -4109,6 +4113,7 @@ azctl-setup-alert-class-offsite-snapshot-stale = Der neueste Snapshot der extern
 azctl-setup-alert-class-restore-altered = Eine Wiederherstellungsanfrage stimmt nicht oder blieb halb fertig liegen
 azctl-setup-alert-class-restore-unreported = Zu einer Wiederherstellungsanfrage eines Kunden gibt es noch keinen Bericht
 azctl-setup-alert-class-memory-unread = Ein Server kann nicht lesen, wie viel Arbeitsspeicher er noch hat
+azctl-setup-alert-class-operator-orders = Mit den signierten Anweisungen des Betreibers stimmt etwas nicht
 azctl-setup-alert-class-unknown = Eine Warnung unbekannten Typs ist offen
 
 ## stack-card: die Karte „Lokaler Stack“ der Seite Lokale Umgebung (der ganze lokale Stack auf einer Karte)

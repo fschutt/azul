@@ -16,6 +16,7 @@ use azlin_wire::limits::ENVELOPES_MOST;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
 use super::sealed::{Inside, Unsound};
+use crate::damaged::Called;
 use crate::space_rows::{KeyFor, KeyRow};
 
 /// Whose public key a key for this one is sealed to.
@@ -52,8 +53,8 @@ pub(super) fn id_of(keys: &PublicKeys) -> KeyId {
 /// What is wrong with the keys of a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum KeyRefused {
-    /// This one is missing: a key for somebody who stays, the address of a file request for somebody who may only send files there, or the key before,
-    /// for whoever may read what is older. The device makes this one and sends the change again.
+    /// This one is missing: a key for somebody who stays, or the key before, for whoever may read what is older. The device makes this one and sends the
+    /// change again.
     #[error("no key came for {to:?} at {place:?}")]
     NotThere {
         space: SpaceId,
@@ -71,15 +72,14 @@ pub enum KeyRefused {
     /// His time in the team or in the group is over, or a new public key of his is due.
     #[error("{0:?} gets no key any more")]
     NotAnyMore(Grantee),
+    /// The change makes this key, and nobody could open it. Example: only the group "sales" manages the space, and its own key is due since somebody was
+    /// taken out of it this morning. The new key of the space would be lost with the device that made it, and without it nobody can make the next one.
+    /// The group gets its key first.
+    #[error("nobody could open the new key {epoch}")]
+    NobodyOpens { epoch: Epoch },
     /// The envelope itself says something else than the entry.
     #[error(transparent)]
     Envelope(#[from] Unsound),
-}
-
-/// A key that has to come with a change.
-struct Needed {
-    to: Grantee,
-    inside: Inside,
 }
 
 /// Checks that exactly the needed keys came, and says which rows they are. `list` is the list with the change in it, and `signer` the device that
@@ -90,6 +90,8 @@ struct Needed {
 /// its key without "sales", and the wrap for "sales" comes later with `keys_add`. A removal never waits for the key of a group.
 ///
 /// Whoever has left the team keeps his row in the list of the space until a manager takes it out. He gets no key either.
+///
+/// When everybody is left out, the change is refused ([`KeyRefused::NobodyOpens`]).
 ///
 /// A change has room for 1,000 keys. A space with more people gets the first 1,000 with the change and the others with `keys_add` as well.
 ///
@@ -106,17 +108,10 @@ pub(super) fn check(
     now: &KeysNow<'_>,
 ) -> Result<Vec<KeyRow>, KeyRefused> {
     let space = list.id();
-    let of_the_space = effects.wraps.iter().map(|need| Needed {
-        to: need.to,
-        inside: Inside::Key(need.epoch),
-    });
-    let addresses = effects.request_wraps.iter().map(|need| Needed {
-        to: need.to,
-        inside: Inside::Address(need.request),
-    });
-    let mut wanted: BTreeMap<WrapPlace, Vec<Needed>> = BTreeMap::new();
+    let mut wanted: BTreeMap<WrapPlace, Vec<(Grantee, Inside)>> = BTreeMap::new();
     let mut left_out: BTreeMap<KeyId, Grantee> = BTreeMap::new();
-    for need in of_the_space.chain(addresses) {
+    for need in &effects.wraps {
+        let inside = Inside::Key(need.epoch);
         let whom = match need.to {
             // Whoever has a link has the key in the link. Example: a folder has a link that is open to everybody, and Bob is taken out. The new key has to
             // come all the same, or Bob would keep the only one there is.
@@ -127,12 +122,17 @@ pub(super) fn check(
         };
         match now.of(whom) {
             NewestKey::Good { id } => {
-                wanted.entry(need.inside.place(id)).or_default().push(need);
+                let whose = wanted.entry(inside.place(id)).or_default();
+                whose.push((need.to, inside));
             }
             NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => {
                 left_out.extend(last_public_key(team, whom).map(|old| (old, need.to)));
             }
         }
+    }
+    let made_now = list.epoch_record(newest).map(|record| record.seq);
+    if wanted.is_empty() && made_now == list.chain_head().map(|head| head.seq) {
+        return Err(KeyRefused::NobodyOpens { epoch: newest });
     }
     let mut links: BTreeSet<Epoch> = effects.chain_wraps.iter().map(|link| link.of).collect();
     let mut rows = Vec::new();
@@ -142,7 +142,7 @@ pub(super) fn check(
             return Err(KeyRefused::OfSomethingElse { epoch });
         }
         let whose: Vec<(KeyFor, Inside)> = match key.kind {
-            WrapKind::SpaceKey | WrapKind::RequestAddress => {
+            WrapKind::SpaceKey => {
                 let whose = wanted.remove(&key.place());
                 let whose = whose.ok_or_else(|| match left_out.get(&key.recipient) {
                     Some(to) => KeyRefused::NotAnyMore(*to),
@@ -150,7 +150,7 @@ pub(super) fn check(
                 })?;
                 let whose = whose.into_iter();
                 whose
-                    .map(|need| (KeyFor::Somebody(need.to), need.inside))
+                    .map(|(to, inside)| (KeyFor::Somebody(to), inside))
                     .collect()
             }
             WrapKind::Older => {
@@ -172,6 +172,7 @@ pub(super) fn check(
             rows.push(KeyRow {
                 to,
                 newest,
+                called: Called::Never,
                 key: key.clone(),
             });
         }
@@ -188,7 +189,7 @@ pub(super) fn check(
     let is_full = u32::try_from(keys.len()).is_ok_and(|came| came >= ENVELOPES_MOST);
     let left = wanted
         .into_iter()
-        .find_map(|(place, needs)| Some((place, needs.first()?.to)));
+        .find_map(|(place, whose)| Some((place, whose.first()?.0)));
     match left {
         Some((place, to)) if !is_full => Err(KeyRefused::NotThere {
             space,

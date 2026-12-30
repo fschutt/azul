@@ -3,7 +3,9 @@
 //! What an entry may do, who gets which key and what becomes of keys that come later has its tests in the registry
 //! (`azlin_registry::dispatch::spaces`). Here is which order this server makes of a message, and what a device hears.
 
+use azlin_creds::AppPerms;
 use azlin_regbase::LeaderTime;
+use azlin_registry::check::Places;
 use azlin_registry::dispatch::spaces::refused::ListSays;
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, MemberId, RestoreEpoch, SpaceId};
 use azlin_spaces::{EntryText, Grantee, HistoryMode, SpaceOp};
@@ -11,11 +13,12 @@ use azlin_wire::body::Body as _;
 use azlin_wire::ids::{Again, LogName};
 use azlin_wire::question::{Ask, Question};
 use azlin_wire::refuse::{
-    BadRequest, Conflict, Forbidden, LogNames, Lost, Refusal, WhyBad, WhyWait,
+    BadRequest, Conflict, Forbidden, LogNames, Lost, NotFound, Refusal, WhyBad, WhyWait,
 };
-use azlin_wire::values::{Envelope, Setting, Signatures, SpaceEntryBytes};
+use azlin_wire::values::{EntryCount, Envelope, Setting, Signatures, SpaceEntryBytes};
 use azlin_wire::verbs::{SpaceChange, SpaceEntry, WrapKind};
 
+use super::super::allowed::{May, Yes};
 use super::super::test_bed::*;
 use super::*;
 
@@ -257,6 +260,7 @@ async fn keys_from_a_laptop_that_nobody_knows_go_nowhere() {
 
     let later = NewWraps {
         keys: List::new(vec![a_key()]).expect("one key"),
+        damaged: List::new(Vec::new()).expect("no place"),
     };
     let later = later.write().expect("a short body");
     let got = bed.ask(&laptop, KeysAdd {}, &later).await;
@@ -323,4 +327,42 @@ fn every_key_has_its_answer_at_its_own_place() {
     assert_eq!(together(unsound.clone(), says[..2].to_vec()), None);
     let more = [says.as_slice(), &[WrapAdded::Stored]].concat();
     assert_eq!(together(unsound, more), None);
+}
+
+/// Bob is a guest in a space of Alice, and her account is closed. RED when he still reads who else is in the space. RED too when Alice does not see the
+/// list while her account is locked: she has to know the newest entry before she can take somebody out.
+#[tokio::test]
+async fn a_closed_account_shows_its_people_to_no_guest() {
+    let bed = Bed::new();
+    let alice = bed.laptop().await;
+    let person = bed.authority.app(BOB, &[(HERS, AppPerms::READ)]);
+    let yes = May::Yes(Yes {
+        owner: Some(ALICE),
+        space: Some(HERS),
+        places: Places::default(),
+    });
+    {
+        let mut around = bed.desk.around();
+        around.rights.insert(person.member, yes.clone());
+        around.rights_of_the_leader.insert(person.member, yes);
+    }
+    let bob = bed.guest(&person).await;
+    let ask = || SpaceChainGet {
+        space: HERS,
+        from: ChainSeq::MIN,
+        most: EntryCount::new(10).unwrap(),
+    };
+    // this server has no such list, and that is what both hear as long as the account is open
+    let no_list = Refusal::from(NotFound {
+        what: Missing::Space,
+    });
+    assert_eq!(bed.ask(&bob, ask(), b"").await.refused(), no_list);
+    for until in [1, NOW as i64 + 1_000] {
+        bed.desk.change(&ALICE, |row| row.ban_until = Some(until));
+        let got = bed.ask(&bob, ask(), b"").await;
+        assert_ne!(got.refused(), no_list, "{until}");
+        assert!(got.body.is_empty());
+        let got = bed.ask(&alice, ask(), b"").await;
+        assert_eq!(got.refused(), no_list, "{until}");
+    }
 }

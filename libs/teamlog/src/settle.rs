@@ -18,8 +18,11 @@ use azlin_seams::{ChainSeq, Stamp};
 use crate::admit::still_allowed;
 use crate::apply::{apply_op, effects_of, note_losses, take_back, Admitted, Mark, Out};
 use crate::devices::DeviceState;
-use crate::effects::{Effects, RegistryDelta, RevocationReason, RevocationSubject};
+use crate::effects::{subject_of, Effects, RegistryDelta, RevocationReason, RevocationSubject};
+use crate::members::InRole;
 use crate::ops::{Op, Wipe};
+use crate::order::NEW_IN_THE_ROLE;
+use crate::roles::Role;
 use crate::state::{Life, TeamState};
 use crate::waiting::{WaitEnd, Waiting};
 
@@ -70,6 +73,123 @@ pub fn settle(state: &mut TeamState, now: Stamp) -> Effects {
         all = all.and_then(count(state, &waiting));
     }
     all
+}
+
+/// Later than every time that somebody asks for.
+const NEVER: Stamp = Stamp::from_secs(u64::MAX);
+
+/// When a wait is over in a copy that [`settle_and_hold`] made with the last agreed time `until`.
+pub(crate) fn held(end: Stamp, until: Stamp) -> Stamp {
+    if end > until {
+        NEVER
+    } else {
+        end
+    }
+}
+
+/// [`settle`] for a server that asks "how is the team now?" while the servers cannot agree how late it is. `until` is the
+/// last time that they agreed on. Every wait that is open then has no end in this copy, whatever time somebody passes
+/// later.
+///
+/// Example: a phone that somebody brought in with Anna's paper waits until noon. From eleven on the servers do not know
+/// the time. The clock of this one says three, and that may be wrong or a lie. Settled to eleven alone, the phone would
+/// be in at once, because [`DeviceState::is_active_at`] compares the end of its wait with the clock of whoever asks.
+///
+/// What only takes away with the time goes on: a project ends, a delegation is over.
+///
+/// The root of such a copy belongs to no head. Nobody signs it, and nobody keeps it.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: the registry glue (`team_now`).
+pub fn settle_and_hold(state: &mut TeamState, until: Stamp) {
+    settle(state, until);
+    for waiting in state.waiting.values_mut() {
+        waiting.counts_from = held(waiting.counts_from, until);
+    }
+    for device in state.devices.values_mut() {
+        if let DeviceState::Pending { hold_until } = &mut device.state {
+            *hold_until = held(*hold_until, until);
+        }
+        device.hold = device.hold.map(|end| held(end, until));
+    }
+    for open in state.pending_opens.values_mut() {
+        open.ready_at = open.ready_at.map(|end| held(end, until));
+    }
+    for member in state.members.values_mut() {
+        for since in [&mut member.in_role, &mut member.admin_since] {
+            // The first days in a role are a wait too. It is over when they have passed.
+            let is_new = match since {
+                InRole::FromTheStart => false,
+                InRole::Since(at) => at
+                    .checked_add(NEW_IN_THE_ROLE)
+                    .is_none_or(|end| end > until),
+            };
+            if is_new {
+                *since = InRole::Since(NEVER);
+            }
+        }
+        let missed = member.passkey_missed_until;
+        member.passkey_missed_until = missed.map(|end| held(end, until));
+        for set in &mut member.recovery {
+            for end in set.barred.values_mut() {
+                *end = held(*end, until);
+            }
+        }
+    }
+    state.past.hold_the_waits(until);
+}
+
+/// When the next wait of this state is over, after `until`. `None`: no more is open. It looks at the same waits as
+/// [`settle_and_hold`].
+///
+/// Example: Bob became an admin last Monday and a new phone waits until Sunday at noon. On Saturday the answer is Sunday at
+/// noon, and on Sunday evening it is Monday, when his first seven days in the role are over.
+///
+/// Up to this time a state that was settled to `until` says for every clock what counts. So a server that cannot say how
+/// late it is needs the copy of [`settle_and_hold`] only for a later one, and gives a new entry a time before it.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: the registry glue (`append`, `team_now`).
+pub fn next_end(state: &TeamState, until: Stamp) -> Option<Stamp> {
+    let orders = state.waiting.values().map(|waiting| waiting.counts_from);
+    let devices = state
+        .devices
+        .values()
+        .filter_map(|device| match device.state {
+            DeviceState::Pending { hold_until } => Some(hold_until),
+            DeviceState::Active | DeviceState::Revoked => None,
+        });
+    let opens = state
+        .pending_opens
+        .values()
+        .filter_map(|open| open.ready_at);
+    let people = state.members.values().flat_map(|member| {
+        let first_days = match member.role {
+            Role::Owner | Role::Admin => [member.in_role, member.admin_since],
+            // No order asks how long somebody has one of these.
+            Role::GroupAdmin | Role::Helpdesk | Role::Member | Role::Guest => {
+                [InRole::FromTheStart; 2]
+            }
+        };
+        let first_days = first_days.map(|since| match since {
+            InRole::FromTheStart => None,
+            InRole::Since(at) => at.checked_add(NEW_IN_THE_ROLE),
+        });
+        let barred = member.recovery.iter().flat_map(|set| set.barred.values());
+        first_days
+            .into_iter()
+            .chain([member.passkey_missed_until])
+            .flatten()
+            .chain(barred.copied())
+    });
+    orders
+        .chain(devices)
+        .chain(opens)
+        .chain(people)
+        .filter(|end| *end > until)
+        .min()
 }
 
 /// The newest entry of the log is later than the signed head that covers it.
@@ -126,7 +246,9 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
     };
     let (mut out, how) = match done {
         Some(out) => {
-            state.past.note_waiting_over(asked, mark.place);
+            state
+                .past
+                .note_waiting_over(asked, WaitEnd::Counts, mark.place);
             (out, WaitEnd::Counts)
         }
         None => {
@@ -145,7 +267,7 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
         &out.registry,
         &state.groups,
     );
-    effects_of(&waiting.order, out)
+    effects_of(&waiting.order, subject_of(&waiting.order).1, out)
 }
 
 /// What is still to be done of an order: a part of three of them was done with the entry.

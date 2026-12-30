@@ -18,7 +18,7 @@
 
 use std::{fmt, sync::Arc};
 
-use azlin_client::{Beside, Found, LinkPage, NotDone};
+use azlin_client::{Beside, Found, LinkPage, NotDone, TooFewReceipts};
 use azlin_content::{
     pack::{SealKey, SealedPack},
     PackId,
@@ -97,6 +97,9 @@ pub enum LinkFault {
     NoList,
     /// Somebody was taken out of the space, and the new key of the space is not made yet. A device of a manager does that by itself.
     KeyDue,
+    /// Too few servers of the storage have signed that they hold the list of the files. A link whose list gets lost opens nothing, so none is
+    /// made.
+    TooFewServers(TooFewReceipts),
 }
 
 impl fmt::Display for LinkFault {
@@ -136,6 +139,9 @@ impl fmt::Display for LinkFault {
             LinkFault::NoList => f.write_str("the storage does not have the list of this link"),
             LinkFault::KeyDue => {
                 f.write_str("the space gets a new key first; try it again in a moment")
+            }
+            LinkFault::TooFewServers(_) => {
+                f.write_str("too few servers of the storage have kept the link; try it again")
             }
         }
     }
@@ -257,8 +263,8 @@ pub struct Renewed {
 
 /// What this module asks the storage. In the program it is [`ThisDevice`].
 pub(super) trait LinkStorage: Send + Sync {
-    /// Stores the sealed list of a link.
-    fn store(&self, space: SpaceId, list: SealedPack) -> Result<(), Fault>;
+    /// Stores the sealed list of a link on as many servers as every object of the storage.
+    fn store(&self, space: SpaceId, list: SealedPack) -> Result<(), LinkFault>;
     /// Reads it. The bytes are those of this id.
     fn read(&self, space: SpaceId, list: PackId) -> Result<Found<Vec<u8>>, Fault>;
     /// A link names the list now, so this computer need not remember that it has sent it.
@@ -272,11 +278,13 @@ pub(super) trait LinkStorage: Send + Sync {
 }
 
 impl LinkStorage for ThisDevice {
-    fn store(&self, space: SpaceId, list: SealedPack) -> Result<(), Fault> {
-        self.asked(|| {
-            let _committed = block_on(self.client().store(space, list.clone()))??;
-            Ok(())
-        })
+    fn store(&self, space: SpaceId, list: SealedPack) -> Result<(), LinkFault> {
+        let stored = self.asked(|| Ok(block_on(self.client().store(space, list.clone()))??))?;
+        // This computer keeps no copy of the list.
+        stored
+            .stored
+            .map(|_receipts| ())
+            .map_err(LinkFault::TooFewServers)
     }
 
     fn read(&self, space: SpaceId, list: PackId) -> Result<Found<Vec<u8>>, Fault> {
@@ -316,9 +324,9 @@ impl LinkStorage for ThisDevice {
 /// The links of one space.
 #[derive(Clone)]
 pub struct SpaceLinks {
-    storage: Arc<dyn LinkStorage>,
-    keys: Arc<dyn Keys>,
-    space: SpaceId,
+    pub(super) storage: Arc<dyn LinkStorage>,
+    pub(super) keys: Arc<dyn Keys>,
+    pub(super) space: SpaceId,
 }
 
 impl fmt::Debug for SpaceLinks {

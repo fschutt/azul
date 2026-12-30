@@ -7,7 +7,8 @@ use azlin_erasure::{Erasing, OncePart, Stage, Table, Went};
 use azlin_proto::raft::{ChunkRef, ObjectMeta};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{
-    AccountKind, AccountRole, DropId, LeaderTime, RepositoryName, RequestId, SmallText, UserGroupId,
+    AccountKind, AccountRole, DayStart, DeviceId, DropId, LeaderTime, MemberId, RepositoryName,
+    RequestId, SmallText, UserGroupId,
 };
 use azlin_registry::dispatch::team_log::RecentTeams;
 use azlin_registry::entries::{EntryRow, LogMark};
@@ -21,9 +22,10 @@ use azlin_registry::sync_rows::{ObjectSeen, SpaceSync, SyncFact, SyncRow};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::{registry_digest, Change, MemRegistry, RegistryRead, RegistryStore};
 use azlin_seams::{ByteCount, Hash48};
-use azlin_spaces::{HistoryDays, HistoryMode, LockRule, SpaceKind, SpaceRow};
+use azlin_spaces::{GrantState, Grantee, HistoryDays, HistoryMode, LockRule, SpaceKind, SpaceRow};
 
 use super::super::super::db::{insert_object, MetaDb};
+use super::super::as_guest::tests::grant;
 use super::super::SCHEMA;
 use super::*;
 use crate::s3d::native::mark::{Holds, Mark};
@@ -256,6 +258,19 @@ fn every_step_of_a_deletion_leaves_the_same_rows_in_both_stores() {
             )
             .unwrap();
     }
+    // Dora of a third company is a guest of both
+    let (company, dora) = (
+        AccountId::from_bytes([0xc0; 16]),
+        MemberId::from_bytes([0xd0; 16]),
+    );
+    let guest = Grantee::External {
+        account: company,
+        member: dora,
+    };
+    let let_in =
+        [ANNA, BOB].map(|account| grant(account, space_of(account), guest, GrantState::Active));
+    sql.commit(&let_in).unwrap();
+    mem.commit(&let_in).unwrap();
     let begun = [line(ANNA), under(ANNA)];
     sql.commit(&begun).unwrap();
     mem.commit(&begun).unwrap();
@@ -287,6 +302,15 @@ fn every_step_of_a_deletion_leaves_the_same_rows_in_both_stores() {
     let whose = news.query_map([], |row| row.get(0)).unwrap();
     let whose: Vec<Vec<u8>> = whose.collect::<Result<_, _>>().unwrap();
     assert_eq!(whose, [BOB.as_bytes().to_vec()]);
+    let hers = Ok(vec![space_of(BOB)]);
+    assert_eq!(
+        sql.spaces_as_guest(&company, &dora, None, PageLimit::MAX),
+        hers
+    );
+    assert_eq!(
+        mem.spaces_as_guest(&company, &dora, None, PageLimit::MAX),
+        hers
+    );
     // The number of her space stays taken, and it says no more whose it was.
     let gone = space_of(ANNA);
     assert_eq!(sql.space_owner(&gone), Ok(Some(Owner::Nobody)));
@@ -362,13 +386,15 @@ fn an_object_without_a_name_stops_the_list() {
 /// A new table of the registry has rows of accounts or it has none. Its writer says which, here or in `azlin_erasure::Table`.
 #[test]
 fn every_table_of_the_registry_is_known_to_the_deletion() {
-    // The keys, the trust and the voters of the group, who has which number, and the journal, which stays.
+    // The keys, the trust and the voters of the group, who has which number, who is a guest where, which goes with the grant, and the
+    // journal, which stays.
     let others = [
         "reg_key_epoch",
         "reg_map_key",
         "reg_state",
         "reg_space_owner",
         "reg_share_owner",
+        "reg_as_guest",
         "reg_erase_row",
     ];
     let db = database();

@@ -1,7 +1,7 @@
 //! Lists that come in parts: no part repeats or leaves out a row, and none leads to the same question again.
 
 use azlin_content::PackId;
-use azlin_regbase::{AccountId, SpaceId, UserGroupId};
+use azlin_regbase::{AccountId, MemberId, SpaceId, UserGroupId};
 use azlin_seams::{Epoch, KeyId, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
@@ -182,12 +182,14 @@ fn the_list_of_spaces_goes_on_after_the_last_one() {
     let more = SpaceListAnswer { rest: Rest::More };
     let end = SpaceListAnswer { rest: Rest::End };
     let first = SpaceList {
+        which: WhichSpaces::Mine,
         after: Setting::Unset,
     };
     assert_eq!(more.next(&first, &body(&[1, 2])), Ok(Some(space(2))));
     assert_eq!(end.next(&first, &body(&[])), Ok(None), "he has no space");
 
     let second = SpaceList {
+        which: WhichSpaces::Mine,
         after: Setting::Is(space(2)),
     };
     assert_eq!(end.next(&second, &body(&[3])), Ok(None));
@@ -198,6 +200,61 @@ fn the_list_of_spaces_goes_on_after_the_last_one() {
     assert_eq!(
         more.next(&second, &body(&[])),
         Err(Bad::NotAllowed { field: "rest" })
+    );
+    let other = SpaceList {
+        which: WhichSpaces::WithoutManager {
+            without: Setting::Unset,
+        },
+        after: Setting::Unset,
+    };
+    assert_eq!(
+        end.next(&other, &body(&[1])),
+        Err(Bad::NotAllowed { field: "which" })
+    );
+}
+
+/// A space that is left out of this list keeps nobody who can invite somebody, and the admin takes its last manager out of the company.
+#[test]
+fn the_list_of_the_spaces_without_a_manager_goes_on_after_the_last_one() {
+    let space = |number| SpaceId::from_bytes([number; 16]);
+    let one = |number| UnmanagedSpace {
+        space: space(number),
+        state: SpaceIs::InUse,
+        others: Others::SomebodyIsIn,
+    };
+    let body = |numbers: &[u8]| UnmanagedSpaces {
+        spaces: list(numbers.iter().copied().map(one).collect()),
+    };
+    let asked = |after| SpaceList {
+        which: WhichSpaces::WithoutManager {
+            without: Setting::Is(MemberId::from_bytes([0x12; 16])),
+        },
+        after,
+    };
+    let more = SpaceListAnswer { rest: Rest::More };
+    let end = SpaceListAnswer { rest: Rest::End };
+    let first = asked(Setting::Unset);
+    let next = more.next_unmanaged(&first, &body(&[1, 2]));
+    assert_eq!(next, Ok(Some(space(2))));
+    assert_eq!(end.next_unmanaged(&first, &body(&[])), Ok(None));
+
+    let second = asked(Setting::Is(space(2)));
+    assert_eq!(end.next_unmanaged(&second, &body(&[3])), Ok(None));
+    let wrong = Err(Bad::NotAllowed { field: "spaces" });
+    assert_eq!(end.next_unmanaged(&second, &body(&[2, 3])), wrong);
+    assert_eq!(end.next_unmanaged(&first, &body(&[2, 1])), wrong);
+    assert_eq!(end.next_unmanaged(&first, &body(&[1, 1])), wrong);
+    assert_eq!(
+        more.next_unmanaged(&second, &body(&[])),
+        Err(Bad::NotAllowed { field: "rest" })
+    );
+    let mine = SpaceList {
+        which: WhichSpaces::Mine,
+        after: Setting::Unset,
+    };
+    assert_eq!(
+        end.next_unmanaged(&mine, &body(&[1])),
+        Err(Bad::NotAllowed { field: "which" })
     );
 }
 
@@ -242,15 +299,30 @@ fn what_is_no_list_has_no_later_part() {
 fn each_wrap_that_was_added_has_one_outcome() {
     let asked = NewWraps {
         keys: list(wraps()[..2].to_vec()),
+        damaged: list(vec![wraps()[2].at()]),
     };
     let answer = |outcomes: Vec<WrapAdded>| WrapsAdded {
         outcomes: List::new(outcomes).unwrap(),
+        damaged: list(vec![CalledDamaged::Noted]),
     };
     let both = answer(vec![WrapAdded::Stored, WrapAdded::KeyDue]);
     let pairs = both.pairs(&asked).unwrap();
     assert_eq!(pairs[1], (&asked.keys.as_slice()[1], &WrapAdded::KeyDue));
     assert_eq!(
         answer(vec![WrapAdded::Stored]).pairs(&asked),
+        Err(Bad::NotAllowed { field: "outcomes" })
+    );
+    let bad_one = &asked.damaged.as_slice()[0];
+    assert_eq!(
+        both.damaged_pairs(&asked),
+        Ok(vec![(bad_one, &CalledDamaged::Noted)])
+    );
+    let says_nothing = WrapsAdded {
+        damaged: list(vec![]),
+        ..both.clone()
+    };
+    assert_eq!(
+        says_nothing.damaged_pairs(&asked),
         Err(Bad::NotAllowed { field: "outcomes" })
     );
 }

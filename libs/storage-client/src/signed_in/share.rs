@@ -17,15 +17,19 @@
 //!
 //! Somebody of another account comes in by another way: his keys stand in the log of his own account.
 
+use std::collections::BTreeMap;
+
 use azlin_keys::strong::space::OlderKey;
+use azlin_regbase::Place;
 use azlin_seams::{Entropy, GroupId, MemberId, Stamp};
-use azlin_spaces::{
-    EntryText, GrantRole, GrantTo, Grantee, HistoryMode, Payer, SpaceOp, SpaceState,
-};
+use azlin_spaces::{GrantRole, GrantTo, Grantee, HistoryMode, Payer, SpaceOp, SpaceState, Takes};
 use azlin_teamlog::SealsTo;
 use azlin_wire::verbs::WrappedKey;
 
-use super::{BadList, MemberList, SpaceKeys};
+use super::{
+    orders::{needs, next_entry, NoOrder},
+    MemberList, SpaceKeys,
+};
 use crate::new_keys::{sealed, signed, with, JustRead, NoNewKey};
 
 /// With whom a space is shared. Both are of the account that has the space.
@@ -37,6 +41,16 @@ pub enum SharedWith {
 }
 
 impl SharedWith {
+    /// `None`: somebody of another account, or whoever has the secret of a right that is bound to no person.
+    #[must_use]
+    pub const fn of(grantee: Grantee) -> Option<SharedWith> {
+        match grantee {
+            Grantee::Member(member) => Some(SharedWith::Member(member)),
+            Grantee::Group(group) => Some(SharedWith::Group(group)),
+            Grantee::External { .. } | Grantee::Capability(_) => None,
+        }
+    }
+
     /// The row of the member list for it.
     #[must_use]
     pub const fn grantee(self) -> Grantee {
@@ -116,16 +130,8 @@ impl RightStands {
             .filter(|grant| grant.is_active());
         let now = grant.and_then(|grant| SharedAs::of(grant.role));
         // The newest order of those that wait. The older ones end when it counts.
-        let waits = list.waiting().filter_map(|waiting| {
-            let entry = list.chain().get(waiting.place.seq)?;
-            let SpaceOp::Grant { to, role, .. } = entry.op() else {
-                return None;
-            };
-            let role = SharedAs::of(*role).filter(|_| to.grantee() == whom.grantee())?;
-            Some((role, waiting.counts_from))
-        });
-        match (waits.last(), now) {
-            (Some((role, until)), now) if now != Some(role) => {
+        match (waits_for(list, whom).last(), now) {
+            (Some(Waits { role, until, .. }), now) if now != Some(role) => {
                 RightStands::Waits { role, until, now }
             }
             (_, Some(role)) => RightStands::Counts(role),
@@ -134,24 +140,46 @@ impl RightStands {
     }
 }
 
-/// Why a right is not given. Nothing was sent.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum NotShared {
-    /// The rules of the space do not take the entry. The servers would say the same. Example: Bob reads "Plans" and does not manage it.
-    #[error("the space does not allow this: {0}")]
-    Refused(BadList),
-    /// This device does not have the newest key of the space, or its lists are too old to seal by.
-    #[error(transparent)]
-    Key(NoNewKey),
+/// Everybody of the account with whom the space is shared, or will be. A program shows it before it asks who else comes in.
+#[must_use]
+pub fn shared(list: &SpaceState) -> BTreeMap<SharedWith, RightStands> {
+    let counts = list.active_grants().map(|grant| grant.grantee);
+    let waits = list.waiting().filter_map(|waiting| {
+        let entry = list.chain().get(waiting.place.seq)?;
+        let SpaceOp::Grant { to, .. } = entry.op() else {
+            return None;
+        };
+        Some(to.grantee())
+    });
+    counts
+        .chain(waits)
+        .filter_map(SharedWith::of)
+        .map(|with| (with, RightStands::of(list, with)))
+        .filter(|(_, stands)| *stands != RightStands::NotThere)
+        .collect()
 }
 
-impl From<NoNewKey> for NotShared {
-    fn from(why: NoNewKey) -> NotShared {
-        match why {
-            NoNewKey::Refused(why) => NotShared::Refused(why),
-            why => NotShared::Key(why),
-        }
-    }
+/// An order that gives somebody a right later.
+struct Waits {
+    place: Place,
+    role: SharedAs,
+    until: Stamp,
+}
+
+/// The orders that wait and would let `whom` read, the oldest first.
+fn waits_for(list: &SpaceState, whom: SharedWith) -> impl Iterator<Item = Waits> + '_ {
+    list.waiting().filter_map(move |waiting| {
+        let entry = list.chain().get(waiting.place.seq)?;
+        let SpaceOp::Grant { to, role, .. } = entry.op() else {
+            return None;
+        };
+        let role = SharedAs::of(*role).filter(|_| to.grantee() == whom.grantee())?;
+        Some(Waits {
+            place: waiting.place,
+            role,
+            until: waiting.counts_from,
+        })
+    })
 }
 
 /// The order for the member list of a space, and the sealed keys that the servers want to have with it.
@@ -159,6 +187,8 @@ impl From<NoNewKey> for NotShared {
 pub struct RightChange {
     pub op: SpaceOp,
     pub keys: Vec<WrappedKey>,
+    /// Whether it counts at once. The screen says it before the person gives the order.
+    pub needs: Takes,
 }
 
 impl RightChange {
@@ -168,16 +198,19 @@ impl RightChange {
     /// now: not when he had it before, not when the right waits, and not in a space where newcomers do not read what is older. There the
     /// space gets a new key for him, and that is a change of its own ([`JustRead::space_key_due`]).
     ///
+    /// The change is made for an entry without a passkey. With one beside it a new manager would count at once, and the servers would want
+    /// his key with it. So whoever adds a passkey seals the key as well.
+    ///
     /// # Errors
     ///
-    /// See [`NotShared`].
+    /// See [`NoOrder`].
     pub fn gives(
         lists: &JustRead<'_>,
         keys: &SpaceKeys,
         to: SharedWith,
         role: SharedAs,
         ent: &mut dyn Entropy,
-    ) -> Result<RightChange, NotShared> {
+    ) -> Result<RightChange, NoOrder> {
         // A device that has an older key only would not know what it shares.
         let newest = lists.newest(keys).map_err(NoNewKey::from)?;
         let op = SpaceOp::Grant {
@@ -203,19 +236,39 @@ impl RightChange {
         };
         Ok(RightChange {
             keys: sealed(lists, newest, OlderKey::Stored, receivers, ent)?,
+            needs: needs(lists, &op)?,
             op,
         })
     }
 
-    /// Takes the space away from somebody.
-    #[must_use]
-    pub const fn ends(whom: SharedWith) -> RightChange {
-        RightChange {
-            op: SpaceOp::Revoke {
-                grantee: whom.grantee(),
-            },
+    /// Takes the space away from somebody. Whatever would give him another right later ends with it.
+    ///
+    /// Somebody who has no right yet and would get one tomorrow has nothing that could be taken away. Then the order that waits is stopped,
+    /// the oldest one first. Two orders can wait for one person, and one call ends one of them. So the button reads the list again when the
+    /// servers have the entry, and asks again until [`RightStands::of`] says [`RightStands::NotThere`].
+    ///
+    /// # Errors
+    ///
+    /// See [`NoOrder`]. Example: he is the last manager of the space.
+    pub fn ends(
+        lists: &JustRead<'_>,
+        whom: SharedWith,
+        ent: &mut dyn Entropy,
+    ) -> Result<RightChange, NoOrder> {
+        let list = lists.who.list().state();
+        let grantee = whom.grantee();
+        let has_none = !list.grant(&grantee).is_some_and(|grant| grant.is_active());
+        let op = match waits_for(list, whom).next() {
+            Some(waits) if has_none => SpaceOp::Stop { entry: waits.place },
+            Some(_) | None => SpaceOp::Revoke { grantee },
+        };
+        // Judged by the same rules as at the servers, so a person hears it before anything is sent.
+        tried(lists, &op, ent)?;
+        Ok(RightChange {
             keys: Vec::new(),
-        }
+            needs: needs(lists, &op)?,
+            op,
+        })
     }
 }
 
@@ -231,18 +284,6 @@ fn tried(
     op: &SpaceOp,
     ent: &mut dyn Entropy,
 ) -> Result<MemberList, NoNewKey> {
-    let list = lists.who.list();
-    let place = list
-        .place()
-        .ok_or(NoNewKey::NotMine(super::NoSpaceKey::NoneNamed))?;
-    let text = EntryText {
-        space: list.space(),
-        seq: list.next().ok_or(NoNewKey::Full)?,
-        prev: place.hash,
-        epoch: place.restores,
-        signer: lists.me.id(),
-        team: lists.team.place().ok_or(NoNewKey::NotIn)?,
-        op: op.clone(),
-    };
+    let text = next_entry(lists, op.clone())?;
     with(lists, &text, &signed(&text, lists.me, ent)?)
 }

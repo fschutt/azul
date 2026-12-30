@@ -304,7 +304,7 @@ fn the_limits_have_distinct_names_and_the_defaults_the_plan_lists() {
     );
     assert_eq!(
         LimitId::UncompactedLogBytesPerAccount.default_value(),
-        LimitValue::Bytes(1 << 30)
+        LimitValue::Bytes(2 << 30)
     );
     assert_eq!(
         LimitId::BytesInFlightPerConnection.default_value(),
@@ -1420,6 +1420,7 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-tax-journal-v1", "hash: a sale in euros"),
     ("azlin-tax-journal-v2", "hash: a sale in another currency"),
     ("azlin-teamlog-entry-v1", "hash: an entry of a team log"),
+    ("azlin-team-names-v1", "hash: the sealed names of an entry"),
     ("azlin-teamlog-invite-v1", "hash: an invitation"),
     ("azlin-teamlog-state-v1", "hash: the state of a team"),
     (
@@ -1461,11 +1462,14 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "azlin-link-own-v1",
         "seal: the keys of a link, for whoever manages it",
     ),
-    ("azlin-teamlog-sealed-v1", "seal: a field of a team log"),
+    ("azlin-team-names-seal-v1", "seal: the names in a team log"),
     ("azlin-workspace-copy-v1", "seal: the copy of a workspace"),
     // The first line or the first bytes of a file.
     ("azlin-account-dump-v3", "file: an account, written out"),
-    ("azlin-account-dump-hash-v1", "hash: all rows of an account, written out"),
+    (
+        "azlin-account-dump-hash-v1",
+        "hash: all rows of an account, written out",
+    ),
     (
         "azlin-approvers-v1",
         "file: the phones that may approve; signed as azlin-approvers-sig-v1",
@@ -1494,10 +1498,9 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "hash: what a row of the tree over a team says",
     ),
     (
-        "azlin-erased-v1",
-        "file: the journal of the accounts that are erased",
+        "azlin-journal-v2",
+        "hash: over the journal of who was erased or taken out",
     ),
-    ("azlin-erased-journal-v1", "hash: over that journal"),
     (
         "azlin-link-message-v1",
         "hash: the mark by which a message to a link is known again",

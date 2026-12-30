@@ -1,7 +1,7 @@
 use azlin_proto::hrana::Call;
 
 use super::*;
-use crate::s3d::node_rows::program::Question;
+use crate::s3d::node_rows::program::{Question, Uses};
 
 #[tokio::test]
 async fn a_message_and_the_bytes_after_it_arrive_whole() {
@@ -68,6 +68,7 @@ async fn the_error_for_a_damaged_message_does_not_repeat_it() {
         &Question::Rows {
             call: Call::Each,
             steps: Vec::new(),
+            uses: Uses::NodeToml,
         },
     )
     .await

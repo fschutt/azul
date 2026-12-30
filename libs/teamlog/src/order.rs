@@ -15,6 +15,7 @@
 //! thief who is admin for a minute cannot set them to zero.
 
 use core::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use azlin_regbase::{CosignedBy, Way};
 use azlin_seams::{MemberId, Span, Stamp};
@@ -53,6 +54,22 @@ pub const WITH_TWO_CONTACTS: Span = Span::days(14);
 ///
 /// Caller: `wait_of`.
 pub const ONE_DEVICE_ALONE: Span = Span::days(30);
+
+/// For how long a way back in signs no order but `stop` after somebody who stands higher has stopped what it began.
+///
+/// Example: somebody has a copy of Anna's paper. Bob, the second owner, stops his laptop, and without this time the thief
+/// would bring in the next one a second later. In these days Anna makes new ways back in, and Bob signs them along. They
+/// count at once, and the old paper is worth no more. A set that only her laptop signs would wait for 30 days, and whoever
+/// has the old paper could stop it.
+///
+/// The way does not end for good: its key may open files that only Anna has. And it goes on saying no, for example to
+/// the removal of its owner. That is why it keeps its `stop`: when Bob is wrong, or his laptop is hacked, and somebody has
+/// Anna's phone too, her good paper still ends the new set of the thief.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `apply` (`stop`).
+pub const BARRED_AFTER_A_STOP: Span = ONE_DEVICE_ALONE;
 
 /// The time in which an owner can say no to his removal.
 ///
@@ -189,8 +206,15 @@ pub(crate) fn counts_in_the_order_from(member: &Member, against: Role) -> Option
     }
 }
 
-/// Whether somebody has been in his role for long enough to count.
-pub(crate) fn counts_in_the_order(member: &Member, against: Role, now: Stamp) -> bool {
+/// Whether an owner or an admin has been in his role for long enough to count against somebody with the role `against`:
+/// seven days.
+///
+/// Example: a thief makes a friend an admin on Monday. Until the next Monday the friend takes out nobody's laptop.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `admit`; the check of a proof that a right ended (`azlin-guest-proof`).
+pub fn counts_in_the_order(member: &Member, against: Role, now: Stamp) -> bool {
     counts_in_the_order_from(member, against).is_some_and(|from| from <= now)
 }
 
@@ -220,6 +244,7 @@ pub(crate) fn whom_it_is_about(state: &TeamState, op: &Op) -> Option<MemberId> {
         | Op::MemberJoin { member, .. }
         | Op::MemberRole { member, .. }
         | Op::MemberSuspend { member }
+        | Op::MemberResume { member }
         | Op::MemberRemove { member }
         | Op::MemberManaged { member, .. }
         | Op::EscrowOpen { member, .. }
@@ -275,6 +300,23 @@ impl Waiting {
             }),
             None => began,
         }
+    }
+
+    /// The ways back in whose signature it needed: the one that began it, and those that signed a set of ways along.
+    ///
+    /// Implements planning/architecture.md section 7.5.
+    ///
+    /// Caller: `apply` (`stop`); a program that shows which way a stop would end.
+    pub fn ways(&self) -> BTreeSet<Way> {
+        let began = match &self.by {
+            Actor::Recovery { way, .. } => Some(*way),
+            Actor::Device { .. } | Actor::Delegate(_) | Actor::Payments => None,
+        };
+        let helped = self.helpers.iter().filter_map(|by| match by {
+            CosignedBy::Recovery { way, .. } => Some(*way),
+            CosignedBy::Device { .. } => None,
+        });
+        began.into_iter().chain(helped).collect()
     }
 
     /// Whether one device began it and nobody signed along whose signature counts ([`Waiting::helpers`]). Such
