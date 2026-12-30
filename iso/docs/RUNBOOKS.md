@@ -478,10 +478,13 @@ Data is safe against the loss of one server as soon as its pieces are home. Data
 against the loss of another server only after the repair.
 
 - **All servers in one datacenter**: reading and writing go on at once.
-- **Three datacenters with one server each**: reading goes on at once. Writing may wait up to 5 minutes; in that time the
-  apps hear "wait" and send again by themselves.
-- **When the server is back**, look at `azctl disk repair status` and let the backlog end before you restart or switch
-  off another server. Until then what was written during the outage lies on two servers only.
+- **Three datacenters with one server each**: reading goes on at once. Writing may wait up to 5 minutes; the apps keep what
+  is not confirmed and send it again.
+- **When the server is back**, wait two minutes, then look at `azctl repair status` until every group is in place on every
+  server. The answer shows the last pass of each server, so an earlier look can still show the time before the outage.
+  Only then restart, update or switch off the next server. Until then what was written during the outage lies on two
+  servers only.
+- **For an update with `azctl rollout` or `azctl image push`** look in the same way before each server.
 - **When a second server fails before that**, some of the new files cannot be read. Bring that server back **with its
   disks**: everything is there again. Do not wipe or replace it while the backlog is open: that data may exist nowhere
   else.
