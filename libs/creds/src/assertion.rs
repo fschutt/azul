@@ -3,24 +3,30 @@
 //! fetches one and presents it (meet org mode, the mail sending relay, the identity service's admin API).
 //! A removed member gets no new one, so offboarding takes effect within the assertion lifetime. Services
 //! verify it against the cluster's map anchors (static config) and the account id set at install"
-//! (planning/architecture.md section 5.11 "Member assertion (`azlin-member-assert-v1`, `member_assert`
+//! (planning/architecture.md section 5.11 "Member assertion (`azlin-member-assert-v2`, `member_assert`
 //! verb)").
 //!
 //! An [`Assertion`] has the shape of a credential (`credential.rs`): the signed payload kept verbatim,
 //! the certificate of the credential key that signed it, the signature. It is signed by the SAME
-//! credential key under its OWN domain (`azlin-member-assert-v1`), so a signature of one is never a
+//! credential key under its OWN domain (`azlin-member-assert-v2`), so a signature of one is never a
 //! signature of the other. It lives at most ten minutes (DRIFT D-12), and a verifier REFUSES a list of
 //! groups that is not strictly ascending or has more than `MAX_GROUPS` entries: two encodings of one set
 //! never both verify.
 //!
-//! [`VerifiedAssertion`] is a witness: only `verify_assertion` makes one.
+//! WHO SHOWS IT signs with the key that the assertion names, and says to whom he shows it
+//! ([`crate::shown::ShownTo`]). Example: Anna shows her assertion to the computer of a colleague, to fetch a
+//! file from it. That computer is hacked and shows the same assertion to a meeting. The meeting sees that
+//! it was shown to somebody else, and Anna is not in the room.
+//!
+//! [`VerifiedAssertion`] is a witness: only `verify_assertion` makes one, and it takes the assertion and the
+//! signature of its holder together. There is no function that takes the assertion alone.
 
 use core::fmt;
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder};
 use azlin_regbase::{
     document_verifier, AccountId, AccountRole, AnchorSet, DeviceId, LeaderTime, MemberId,
-    MetaGroupId, SignatureSet, UserGroupId,
+    MetaGroupId, Place, SignatureSet, SignerId, UserGroupId,
 };
 use azlin_seams::SignatureVerifier;
 
@@ -29,6 +35,7 @@ use crate::cert::Certificate;
 use crate::claims::AssertionClaims;
 use crate::error::{AssertError, CanonicalError, WireError};
 use crate::groups::{check_placement, AccountGroups};
+use crate::shown::{check_shown, ShownPaper};
 use crate::verify::{check_lifetime, check_times, VerifierNow, VerifyRules};
 
 /// The wire keys of an assertion.
@@ -239,6 +246,16 @@ impl VerifiedAssertion {
         self.claims.expires
     }
 
+    /// The key of the holder. It signed to whom the assertion is shown.
+    pub fn holder(&self) -> SignerId {
+        self.claims.holder
+    }
+
+    /// The newest entry of the team log when the assertion was made.
+    pub fn place(&self) -> Place {
+        self.claims.place
+    }
+
     /// The metadata group whose identity key certified the credential key, and, because
     /// `verify_assertion` checked it against the verifier's `AccountGroups`, the group the account
     /// lives on (drift row X-DELTA-W1S9E-3: a voter of another group is `GroupMismatch`).
@@ -273,9 +290,13 @@ impl fmt::Debug for VerifiedAssertion {
 /// an identity key of its group in the anchors (`UnknownIdentity`) whose window covers the certificate's
 /// `not_before` and the node's now (`IdentityWindow`); the identity key's signature over the
 /// certificate (`BadCert`) and the credential key's signature over the claims (`BadSignature`) verify;
-/// and last, once the chain is authentic, the placement: `groups` knows the account (`UnknownAccount`)
-/// and names the group whose identity key certified the credential key (`GroupMismatch`, an ALARM: a
-/// voter of another group is vouching for an account that is not its own).
+/// then, once the chain is authentic, the placement: `groups` knows the account (`UnknownAccount`) and
+/// names the group whose identity key certified the credential key (`GroupMismatch`, an ALARM: a voter of
+/// another group is vouching for an account that is not its own); and last the holder: the key that the
+/// assertion names has signed that it is shown to exactly `shown.to` (`Proof`).
+///
+/// `shown.to` is what the receiver sees himself, never what the other side says: the exporter of this
+/// connection, his own room and the key of the one who wants to come in, the challenge that he drew.
 ///
 /// `groups` is REQUIRED (drift row X-DELTA-W1S9E-3, decision D-W1S9E3), and a service builds it from its
 /// install config: an `InstalledAccount` of the account id and the group the map places it on. The
@@ -291,6 +312,7 @@ impl fmt::Debug for VerifiedAssertion {
 /// API), with `InstalledAccount` as `groups`.
 pub fn verify_assertion(
     a: &Assertion,
+    shown: &ShownPaper<'_>,
     anchors: &AnchorSet,
     groups: &dyn AccountGroups,
     now: VerifierNow,
@@ -300,6 +322,7 @@ pub fn verify_assertion(
     verify_assertion_with(
         &document_verifier(),
         a,
+        shown,
         anchors,
         groups,
         now,
@@ -311,9 +334,14 @@ pub fn verify_assertion(
 /// `verify_assertion` over a signature verifier of the caller's (see `verify_credential_with`).
 ///
 /// Seam: tests; production uses [`verify_assertion`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each of them is a fact that the caller has to have"
+)]
 pub fn verify_assertion_with(
     verifier: &dyn SignatureVerifier,
     a: &Assertion,
+    shown: &ShownPaper<'_>,
     anchors: &AnchorSet,
     groups: &dyn AccountGroups,
     now: VerifierNow,
@@ -323,6 +351,7 @@ pub fn verify_assertion_with(
     let (claims, certified) =
         verify_chain_with(verifier, a, anchors, now, rules, installed_account)?;
     check_placement(groups, &claims.account, certified)?;
+    check_shown(verifier, a.payload(), &claims.holder, shown).map_err(AssertError::Proof)?;
     Ok(VerifiedAssertion::new(claims, certified))
 }
 
@@ -370,6 +399,7 @@ pub(crate) fn verify_chain_with(
 /// Caller: the services A2 to A5: the bytes a device presents, in one call.
 pub fn verify_assertion_bytes(
     bytes: &[u8],
+    shown: &ShownPaper<'_>,
     anchors: &AnchorSet,
     groups: &dyn AccountGroups,
     now: VerifierNow,
@@ -378,5 +408,13 @@ pub fn verify_assertion_bytes(
 ) -> Result<VerifiedAssertion, AssertError> {
     now.decide()?;
     let assertion = Assertion::decode(bytes)?;
-    verify_assertion(&assertion, anchors, groups, now, rules, installed_account)
+    verify_assertion(
+        &assertion,
+        shown,
+        anchors,
+        groups,
+        now,
+        rules,
+        installed_account,
+    )
 }

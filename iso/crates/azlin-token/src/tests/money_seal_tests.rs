@@ -1,6 +1,5 @@
 //! What somebody who can write one of the databases gets out of it: nothing. Each test is one attack on a
-//! real SQLite with the schema files, with the switch on; the last ones are the switch off and what an honest
-//! customer must not notice.
+//! real SQLite with the schema files; the last ones are what an honest customer must not notice.
 
 use serde_json::{json, Value};
 
@@ -27,7 +26,7 @@ fn strict() -> (Service<Sqlite>, Sqlite, String) {
     {
         let mut cfg = svc.cfg.lock().unwrap();
         cfg.year = 2026;
-        cfg.money_seal_required = true;
+        cfg.unsealed_rows_count = false;
     }
     let held = Issuer::from_pem(&issuer.to_pem().expect("a pem")).expect("the key again");
     svc.state
@@ -49,6 +48,9 @@ fn paid(db: &Sqlite, id: &str, months: i64) -> String {
         issue_key_hash: Some(hash.clone()),
         approved_at: Some(azlin_proto::units::UnixSecs::new(at)),
         recurring: false,
+        amount_cents: 2990,
+        currency: Some("EUR".into()),
+        ladder_version: None,
     };
     let mac = seal(&master(), &sale.msg());
     db.exec(&format!(
@@ -109,6 +111,9 @@ fn a_checkout_that_somebody_set_to_paid_gets_nothing() {
     // each field that decides, changed on a real row
     for (n, change) in [
         "months = 24",
+        "amount_cents = 1",
+        "currency = 'PLN'",
+        "ladder_version = 1",
         "tier = '1TB'",
         "approved_at = approved_at - 31536000",
         "recurring = 1",
@@ -241,6 +246,7 @@ fn an_order_that_changed_before_it_was_paid_is_not_approved() {
         provider: None,
         recurring: false,
         tokens_only: true,
+        ladder_version: None,
     };
     let (_, public) = azlin_proto::claim::generate();
     let named = json!({"claim_key": azlin_proto::b64(&public)});
@@ -258,6 +264,8 @@ fn an_order_that_changed_before_it_was_paid_is_not_approved() {
         "amount_cents = 1",
         "tokens_only = 0",
         "recurring = 1",
+        "ladder_version = 1",
+        "claim_key = null",
     ] {
         db.exec(&format!("update checkouts set {change}"));
         let e = ready(crate::payments::approve(&svc, "ck_1", T)).expect_err(change);
@@ -267,7 +275,8 @@ fn an_order_that_changed_before_it_was_paid_is_not_approved() {
             0,
             "{change}: nothing is booked"
         );
-        db.exec("update checkouts set months = 1, tier = '100GB', amount_cents = 99, tokens_only = 1, recurring = 0");
+        db.exec("update checkouts set months = 1, tier = '100GB', amount_cents = 99, tokens_only = 1, recurring = 0, ladder_version = null");
+        db.exec(&format!("update checkouts set claim_key = '{claim_key}'"));
     }
     ready(crate::payments::approve(&svc, "ck_1", T)).expect("as it was ordered");
     assert_eq!(
@@ -285,6 +294,9 @@ fn an_order_that_changed_before_it_was_paid_is_not_approved() {
             azlin_proto::time::day_start(T),
         )),
         recurring: false,
+        amount_cents: 99,
+        currency: Some("EUR".into()),
+        ladder_version: None,
     };
     let mac = db.column("select mac from checkouts")[0].clone();
     assert!(azlin_proto::rowsig::mac_ok(
@@ -292,6 +304,68 @@ fn an_order_that_changed_before_it_was_paid_is_not_approved() {
         &sale.msg(),
         mac.as_deref()
     ));
+}
+
+/// The row of an unpaid order of one month: `claim_key` and `mac` as SQL has them.
+fn ordered(db: &Sqlite, id: &str, claim_key: &str, mac: &str) {
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, tokens_only, claim_key, mac) \
+         values('{id}', '100GB', 'card', 1, 99, 'pending', {T}, 'EUR', 1, {claim_key}, {mac})"
+    ));
+}
+
+/// What the server seals on the order that [`ordered`] writes.
+fn seal_of_the_order(id: &str) -> String {
+    let order = crate::money_seal::Order {
+        id: id.into(),
+        tier: "100GB".into(),
+        method: "card".into(),
+        months: 1,
+        amount_cents: 99,
+        currency: Some("EUR".into()),
+        renews: None,
+        provider: None,
+        recurring: false,
+        tokens_only: true,
+        ladder_version: None,
+    };
+    format!("'{}'", seal(&master(), &order.msg()))
+}
+
+/// Every order names the key that its drive is sealed to. One without it would be paid for a drive that nobody can open: it
+/// is not approved and not booked, and it stays as it is, so that the provider's next try finds it again.
+#[test]
+fn an_order_without_a_claim_key_is_refused_and_never_booked() {
+    let (svc, db, _) = strict();
+    ordered(&db, "ck_1", "null", &seal_of_the_order("ck_1"));
+    let e = ready(crate::payments::approve(&svc, "ck_1", T)).expect_err("not approved");
+    assert_eq!(e.status, 500);
+    assert_eq!(db.count("from payment_events"), 0, "nothing is booked");
+    assert_eq!(db.count("from checkouts where status = 'pending'"), 1);
+}
+
+/// There is no switch that lets a row without a seal through: not for an order, and not for a voucher.
+#[test]
+fn an_order_or_voucher_without_a_seal_is_refused() {
+    let (svc, db, _) = strict();
+    let (_, public) = azlin_proto::claim::generate();
+    let named = json!({"claim_key": azlin_proto::b64(&public)});
+    let claim_key = crate::claim_key::ClaimKey::of_order(&named)
+        .unwrap_or_else(|e| panic!("a claim key: {}", e.status))
+        .to_row(&master(), "ck_1");
+    ordered(&db, "ck_1", &format!("'{claim_key}'"), "null");
+    let e = ready(crate::payments::approve(&svc, "ck_1", T)).expect_err("not approved");
+    assert_eq!(e.status, 500);
+    assert_eq!(db.count("from payment_events"), 0, "nothing is booked");
+
+    seed_drive(&db, "active", T + 30 * DAY, T);
+    let until = db.column("select period_until from drives where id = 'd_x'");
+    let body = json!({"code": new_voucher(&db, 1, false), "drive_id": "d_x"}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+    assert_eq!(r.status, 500, "{}", body_of(&r));
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 0);
+    let after = db.column("select period_until from drives where id = 'd_x'");
+    assert_eq!(after, until, "the drive has no month more");
 }
 
 /// A key of one's own in `issuer_keys` would make every token signed with it worth a month.
@@ -326,7 +400,7 @@ fn a_token_of_a_key_that_somebody_put_there_is_worth_nothing() {
 #[test]
 fn a_redeemed_token_gives_no_second_month_when_its_note_is_gone() {
     let (svc, db, _) = strict();
-    svc.cfg.lock().unwrap().money_seal_required = false;
+    svc.cfg.lock().unwrap().unsealed_rows_count = true;
     svc.state.lock().unwrap().issuer_keys.clear();
     seed_drive(&db, "active", T + 30 * DAY, T);
     let body = period_token(&db).to_string();
@@ -425,17 +499,6 @@ fn a_voucher_whose_redemption_was_cut_can_be_redeemed() {
         db.count("from entitlement_marks where kind = 'voucher' and finished = 1"),
         1
     );
-}
-
-/// The switch off: a row without its seal counts as before, and a seal is not made for it.
-#[test]
-fn with_the_switch_off_a_row_without_a_seal_counts_and_stays_without_one() {
-    let (svc, db, pem) = strict();
-    svc.cfg.lock().unwrap().money_seal_required = false;
-    let key = paid(&db, "ck_1", 1);
-    db.exec("update checkouts set mac = null");
-    assert_eq!(Ask::new(&pem, "ck_1", &key).send(&svc, T).0, 200);
-    assert_eq!(db.count("from checkouts where mac is not null"), 0);
 }
 
 /// The token master is changed: what this server sealed is sealed again, or a paid order and a voucher would be

@@ -11,7 +11,8 @@
 //! The kinds are a closed list. The link, request and log scopes name one 16-byte id of the unit that
 //! owns it (S16c's link record, S16f's paired request, S16a's comment log); an app principal's scope
 //! names a space and the permissions on it ([`AppPerms`]: read, write, manage, the three capabilities
-//! of the registry's grants). A later unit adds a kind by a new number here, in a new version of this
+//! of the registry's grants). The scope of a recovery way ([`Scope::Recovering`]) names nothing: it is
+//! about the account and the member of the credential, and stands alone. A later unit adds a kind by a new number here, in a new version of this
 //! crate: an older verifier refuses it.
 //!
 //! [`Scopes`] is canonical by construction: sorted, without duplicates, at most [`MAX_SCOPES`], and at
@@ -36,6 +37,7 @@ const KIND_LINK_READ: u64 = 1;
 const KIND_REQUEST_UPLOAD: u64 = 2;
 const KIND_LOG_APPEND: u64 = 3;
 const KIND_APP: u64 = 4;
+const KIND_RECOVERING: u64 = 5;
 
 /// One 16-byte reference of a scope: bytes, a `Debug` that prints four of them, no `Default`.
 macro_rules! scope_ref {
@@ -187,6 +189,10 @@ pub enum Scope {
     },
     /// An app principal's permissions on a space.
     App(AppScope),
+    /// Somebody without a working device, who has shown the key of a recovery way. He may read the team
+    /// log of his account and send the entries that a way may sign: throw out his own devices, bring one
+    /// in, stop what stands lower. No files, no grants, no rules.
+    Recovering,
 }
 
 impl fmt::Debug for Scope {
@@ -196,6 +202,7 @@ impl fmt::Debug for Scope {
             Scope::RequestUpload { request } => write!(f, "RequestUpload({request:?})"),
             Scope::LogAppend { log } => write!(f, "LogAppend({log:?})"),
             Scope::App(app) => write!(f, "App({app:?})"),
+            Scope::Recovering => f.write_str("Recovering"),
         }
     }
 }
@@ -229,6 +236,9 @@ pub enum ScopedOp {
         /// The permissions the operation needs.
         need: AppPerms,
     },
+    /// Reading the team log, or sending an entry to it, with a recovery way. Whether the way may sign this
+    /// entry is decided where the entry is checked.
+    Recovering,
     /// An operation that no scope names.
     Unscoped,
 }
@@ -289,6 +299,7 @@ fn covers(scope: &Scope, op: &ScopedOp) -> bool {
         (Scope::App(app), ScopedOp::App { space, need }) => {
             app.space == *space && app.perms.contains(*need)
         }
+        (Scope::Recovering, ScopedOp::Recovering) => true,
         _ => false,
     }
 }
@@ -299,7 +310,8 @@ fn scope_within(inner: &Scope, outer: &Scope) -> bool {
         (Scope::App(a), Scope::App(b)) => a.space == b.space && b.perms.contains(a.perms),
         (Scope::LinkRead { .. }, Scope::LinkRead { .. })
         | (Scope::RequestUpload { .. }, Scope::RequestUpload { .. })
-        | (Scope::LogAppend { .. }, Scope::LogAppend { .. }) => inner == outer,
+        | (Scope::LogAppend { .. }, Scope::LogAppend { .. })
+        | (Scope::Recovering, Scope::Recovering) => inner == outer,
         _ => false,
     }
 }
@@ -318,6 +330,7 @@ fn meet(a: &Scope, b: &Scope) -> Option<Scope> {
         (Scope::LinkRead { .. }, Scope::LinkRead { .. })
         | (Scope::RequestUpload { .. }, Scope::RequestUpload { .. })
         | (Scope::LogAppend { .. }, Scope::LogAppend { .. })
+        | (Scope::Recovering, Scope::Recovering)
             if a == b =>
         {
             Some(*a)
@@ -366,7 +379,21 @@ impl Scopes {
     pub(crate) fn names_app(&self) -> bool {
         self.0.iter().any(|scope| match scope {
             Scope::App(_) => true,
-            Scope::LinkRead { .. } | Scope::RequestUpload { .. } | Scope::LogAppend { .. } => false,
+            Scope::LinkRead { .. }
+            | Scope::RequestUpload { .. }
+            | Scope::LogAppend { .. }
+            | Scope::Recovering => false,
+        })
+    }
+
+    /// Whether some scope is the one of a recovery way. The way has a key of its own.
+    pub(crate) fn names_recovery(&self) -> bool {
+        self.0.iter().any(|scope| match scope {
+            Scope::Recovering => true,
+            Scope::LinkRead { .. }
+            | Scope::RequestUpload { .. }
+            | Scope::LogAppend { .. }
+            | Scope::App(_) => false,
         })
     }
 
@@ -432,6 +459,7 @@ impl Scopes {
                         bytes_of(app.space.as_bytes()),
                         uint_of(u64::from(app.perms.bits())),
                     ]),
+                    Scope::Recovering => Value::Array(vec![uint_of(KIND_RECOVERING)]),
                 })
                 .collect(),
         )
@@ -486,9 +514,10 @@ fn scope_from_value(item: &Value) -> Result<Scope, WireError> {
                 perms,
             }))
         }
-        [Value::Uint(KIND_LINK_READ | KIND_REQUEST_UPLOAD | KIND_LOG_APPEND | KIND_APP), ..] => {
-            Err(WireError::Malformed)
-        }
+        [Value::Uint(KIND_RECOVERING)] => Ok(Scope::Recovering),
+        [Value::Uint(
+            KIND_LINK_READ | KIND_REQUEST_UPLOAD | KIND_LOG_APPEND | KIND_APP | KIND_RECOVERING,
+        ), ..] => Err(WireError::Malformed),
         [Value::Uint(_), ..] => Err(WireError::UnknownScope),
         _ => Err(WireError::Malformed),
     }

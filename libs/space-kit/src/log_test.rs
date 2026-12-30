@@ -1,8 +1,9 @@
 use azlin_seams::{hash48, Hash48};
 use azul_storage::{crypto::DriveKey, Drive as _};
+use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::{line_key, place, Body, Entry, Log, OldBody, Reached, LINE_DOMAIN, LINE_HASH, LINE_LIMIT, LINE_VERSION};
+use super::{line_key, place, Body, Entry, Log, Reached, LINE_DOMAIN, LINE_LIMIT, LINE_VERSION};
 use crate::{
     chain::ChainOp,
     older::KeyOf,
@@ -114,25 +115,26 @@ pub(crate) fn key(log: &Log<'_>, number: u64) -> String {
     log.key_of(number)
 }
 
-/// Writes the next line of `log` in the form of version 1, under the key of `epoch`, after whatever lies there.
+/// Writes the next line of `log` in the form of version 1, under the key of `epoch`, after whatever lies there. Such a line did not name the state that it
+/// was written in, so whoever had left the space could write one at any time.
 pub(crate) fn put_old_line(log: &Log<'_>, by: &Service, epoch: u32) {
     let end = ending(log);
     let keys = &by.inner.me.keys;
     let last = place(log.space.bucket.as_ref(), &log.key_of(end.lines.max(1)), LINE_LIMIT).unwrap();
-    let prev = last.map_or(Hash48::ZERO, |bytes| hash48(LINE_HASH, &[&super::parts(&bytes).unwrap().0]));
+    let prev = last.map_or(Hash48::ZERO, |bytes| hash48("azlin-space-kit log line v1", &[&super::parts(&bytes).unwrap().0]));
     let ready = log.space.ready().unwrap();
     let sealed = seal("x", &key_in(&ready, epoch), &log.context(end.lines + 1), b"hostile").unwrap();
-    let body = OldBody {
-        v: 1,
-        space: hex(log.space.id.as_bytes()),
-        log: log.folder.clone(),
-        number: end.lines + 1,
-        prev: hex(prev.as_bytes()),
-        at: now(),
-        by: hex(keys.id.as_bytes()),
-        epoch,
-        text: b64(&sealed),
-    };
+    let body = json!({
+        "v": 1,
+        "space": hex(log.space.id.as_bytes()),
+        "log": log.folder,
+        "number": end.lines + 1,
+        "prev": hex(prev.as_bytes()),
+        "at": now(),
+        "by": hex(keys.id.as_bytes()),
+        "epoch": epoch,
+        "text": b64(&sealed),
+    });
     let raw = serde_json::to_vec(&body).unwrap();
     let entry = Entry { body: b64(&raw), sig: b64(&keys.sign(LINE_DOMAIN, &raw).unwrap()) };
     log.space.bucket.put(&log.key_of(end.lines + 1), &serde_json::to_vec(&entry).unwrap()).unwrap();

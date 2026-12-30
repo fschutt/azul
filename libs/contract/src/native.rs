@@ -9,12 +9,12 @@
 //! The plan lists the verbs "per range" and the statuses by name; the numbers follow two rules that the drift
 //! register records (X-DELTA-W1S5-1 and -2) and the doc tests hold to the plan's tables:
 //!
-//! - a **verb number** is `(range << 8) | position`, the position counted from 1 in the range's row of the
-//!   verb table (0 is never a verb, so an all-zero frame is no verb);
+//! - a **verb number** is `(range << 8) | position`, the position counted from 1 (0 is never a verb, so an
+//!   all-zero frame is no verb). The positions of a range rise and may have holes ([`FREED_VERBS`]): a
+//!   number whose verb went is not given out a second time;
 //! - a **status number** is the status's position in the status table, counted from 0 (`ok`) in reading order.
 //!
-//! Both are append-only: a row added in the middle of a table renumbers the rows after it, and the doc tests
-//! fail until the numbers are renumbered on purpose.
+//! Both are append-only: a new verb gets the number after the last one that its range ever had.
 
 // ---- verbs --------------------------------------------------------------------------------------
 
@@ -67,8 +67,7 @@ impl VerbRange {
 
 macro_rules! verbs {
     ($($variant:ident = $num:literal, $name:literal, $range:ident;)+) => {
-        /// A verb of `azlin/1`: the only verb table (2.5). A number is its range and its position in the
-        /// range's row, so a number is part of the contract.
+        /// A verb of `azlin/1`: the only verb table (2.5). A number is part of the contract.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u16)]
         pub enum Verb {
@@ -127,7 +126,6 @@ verbs! {
     PriceList = 0x0004, "price_list", Session;
     SessionRefresh = 0x0005, "session_refresh", Session;
     Watch = 0x0006, "watch", Session;
-    AccountLockdown = 0x0007, "account_lockdown", Session;
     DeviceEnrollBegin = 0x0008, "device_enroll_begin", Session;
     DeviceEnrollFinish = 0x0009, "device_enroll_finish", Session;
     DeviceRemove = 0x000a, "device_remove", Session;
@@ -142,6 +140,7 @@ verbs! {
     ObjectDelete = 0x0107, "object_delete", Data;
     PackCancel = 0x0108, "pack_cancel", Data;
     ObjectList = 0x0109, "object_list", Data;
+    ObjectRestore = 0x010a, "object_restore", Data;
     HeadGet = 0x0201, "head_get", Space;
     HeadSet = 0x0202, "head_set", Space;
     HeadList = 0x0203, "head_list", Space;
@@ -169,7 +168,6 @@ verbs! {
     TeamLogAppend = 0x0401, "team_log_append", Team;
     TeamLogGet = 0x0402, "team_log_get", Team;
     EntitlementPut = 0x0403, "entitlement_put", Team;
-    AuditGet = 0x0404, "audit_get", Team;
     MemberGet = 0x0405, "member_get", Team;
     ObjectVerify = 0x0501, "object_verify", Durability;
     LockSet = 0x0502, "lock_set", Durability;
@@ -180,41 +178,20 @@ verbs! {
     SpacePromote = 0x0703, "space_promote", Region;
 }
 
-/// The verbs whose write the client must find out about before it repeats them: a lost connection or a
-/// timeout is not `elsewhere` for them (2.5: "For the others (`head_set`, ..) the client first reads
-/// whether the write landed"). Each of them would happen twice, or its repeat would be refused with a
-/// `conflict` that comes from the client's own write. Example: a second `link_create` makes a second link.
-pub const READ_BEFORE_REPEAT: &[Verb] = &[
-    Verb::HeadSet,
-    Verb::LogAppend,
-    Verb::TeamLogAppend,
-    Verb::DeviceRemove,
-    Verb::SpaceCreate,
-    Verb::SpaceKeyRotate,
-    Verb::SpaceHistorySet,
-    Verb::GrantSet,
-    Verb::GrantRevoke,
-    Verb::LinkCreate,
-    Verb::LinkUpdate,
-    Verb::SpacePromote,
-];
+/// Numbers that a verb had once: `account_lockdown` (a `device_remove` that leaves one device does it) and
+/// `audit_get` (what it said stands in the team log). No verb gets one of them again, so an old program that
+/// still sends one is refused and never understood as something else.
+pub const FREED_VERBS: &[u16] = &[0x0007, 0x0404];
 
 /// The verbs that may carry the 0-RTT flag: a shard is named by (pack id, position) and verified by its
 /// BLAKE3 hash, so a repeated write is harmless (2.5 "Idempotent by construction").
 pub const ZERO_RTT_VERBS: &[Verb] = &[Verb::ShardPut];
 
 impl Verb {
-    /// Whether a lost connection on this verb may simply be repeated elsewhere without first reading
-    /// whether the write landed (2.5).
-    #[must_use]
-    pub fn repeats_without_reading(self) -> bool {
-        !READ_BEFORE_REPEAT.contains(&self)
-    }
-
     /// Whether a question with this verb only reads. When its answer gets lost, the storage is as it was before, so the client
     /// says "no answer" and not "it may have been done". A server may still count the question, for example as a download.
     ///
-    /// It is not the opposite of [`READ_BEFORE_REPEAT`]: `pack_commit` may be repeated without a look, and it writes. A verb that
+    /// Every verb may be sent again, the ones that write too: the second time the answer says that it is there already. A verb that
     /// gives out a credential or opens a stream that goes on (`hello`, `link_resolve`, `watch`) is not among those that only read.
     #[must_use]
     pub const fn only_reads(self) -> bool {
@@ -233,7 +210,6 @@ impl Verb {
             | Verb::LinkList
             | Verb::InboxList
             | Verb::TeamLogGet
-            | Verb::AuditGet
             | Verb::MemberGet
             | Verb::ObjectVerify
             | Verb::LockGet
@@ -241,7 +217,6 @@ impl Verb {
             Verb::Hello
             | Verb::SessionRefresh
             | Verb::Watch
-            | Verb::AccountLockdown
             | Verb::DeviceEnrollBegin
             | Verb::DeviceEnrollFinish
             | Verb::DeviceRemove
@@ -252,6 +227,7 @@ impl Verb {
             | Verb::ShardForward
             | Verb::PackCommit
             | Verb::ObjectDelete
+            | Verb::ObjectRestore
             | Verb::PackCancel
             | Verb::HeadSet
             | Verb::RestoreAsOf
@@ -283,6 +259,97 @@ impl Verb {
     #[must_use]
     pub fn allows_zero_rtt(self) -> bool {
         ZERO_RTT_VERBS.contains(&self)
+    }
+}
+
+// ---- rights ---------------------------------------------------------------------------------------
+
+/// What somebody needs before a node looks at the body of his question (2.5 "The rights"). Each question says itself which one it needs,
+/// `azlin_wire::question::Ask::right`, so a new verb does not compile before it has one. There is no "none": a question that strangers may ask
+/// says [`Right::Anybody`].
+///
+/// Two verbs with one right are not the same door: [`Right::Signed`] says that the signature in the body decides, and by which table is the
+/// matter of the verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Right {
+    /// Everybody, without a credential too.
+    Anybody = 1,
+    /// A device or an app, and only about itself, its person and its spaces. Never a link.
+    Own = 2,
+    /// A device of an active member of the account. No app and no guest of the account: neither of them sees the team log.
+    Member = 3,
+    /// Whoever reads in this space: a viewer, an editor, a manager, an app with that permission.
+    Read = 4,
+    /// [`Right::Read`], or a link whose record names exactly this object.
+    Open = 5,
+    /// Whoever reads and writes in this space: an editor, a manager, an app with both.
+    Change = 6,
+    /// [`Right::Change`], or a link for its own log of comments.
+    Append = 7,
+    /// Whoever holds the address of the file request.
+    Drop = 8,
+    /// A manager of the space, or an app with that permission.
+    Manage = 9,
+    /// Somebody known sends it, and the signature in the body decides.
+    Signed = 10,
+    /// Whoever began this upload, with the same device.
+    OwnUpload = 11,
+    /// A server of this cluster, by its key in the signed map.
+    OtherNode = 12,
+    /// The payments service or the operator, by a key that the signed map names.
+    Service = 13,
+    /// Somebody without a credential who names an open invitation, or an account that has no first entry yet. Both are looked up before the
+    /// body is read.
+    Joining = 14,
+    /// Whoever proved a way back into his account, for ten minutes: he reads the team log and sends his new device, and nothing else.
+    Recovering = 15,
+}
+
+impl Right {
+    pub const ALL: &'static [Right] = &[
+        Right::Anybody,
+        Right::Own,
+        Right::Member,
+        Right::Read,
+        Right::Open,
+        Right::Change,
+        Right::Append,
+        Right::Drop,
+        Right::Manage,
+        Right::Signed,
+        Right::OwnUpload,
+        Right::OtherNode,
+        Right::Service,
+        Right::Joining,
+        Right::Recovering,
+    ];
+
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        self as u8
+    }
+
+    /// The word that the plan writes in backticks.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Right::Anybody => "Anybody",
+            Right::Own => "Own",
+            Right::Member => "Member",
+            Right::Read => "Read",
+            Right::Open => "Open",
+            Right::Change => "Change",
+            Right::Append => "Append",
+            Right::Drop => "Drop",
+            Right::Manage => "Manage",
+            Right::Signed => "Signed",
+            Right::OwnUpload => "OwnUpload",
+            Right::OtherNode => "OtherNode",
+            Right::Service => "Service",
+            Right::Joining => "Joining",
+            Right::Recovering => "Recovering",
+        }
     }
 }
 
@@ -389,12 +456,10 @@ pub const RESPONSE_LAYOUT: &str = "u16 status | u32 header length | header | bod
 pub const REQUEST_PREFIX_BYTES: usize = 8;
 /// The fixed part of a response: `u16 status | u32 header length`.
 pub const RESPONSE_PREFIX_BYTES: usize = 6;
-/// "flag bits: idempotent, 0-RTT allowed" (2.5): bit 0.
-pub const FLAG_IDEMPOTENT: u16 = 0x0001;
-/// Bit 1.
+/// The one flag, "0-RTT allowed" (2.5): bit 1. Bit 0 said once that a question may be sent again; every question may.
 pub const FLAG_ZERO_RTT: u16 = 0x0002;
 /// Every other bit is reserved and a frame that sets one is `bad_request`.
-pub const FLAGS_KNOWN: u16 = FLAG_IDEMPOTENT | FLAG_ZERO_RTT;
+pub const FLAGS_KNOWN: u16 = FLAG_ZERO_RTT;
 
 /// Why bytes are not the start of a frame of `azlin/1`, and the status a node answers for it. The header
 /// bytes stay opaque at this layer: the fields of each verb are in `azlin-wire`, which refuses a header with a
@@ -521,11 +586,6 @@ impl RequestPrefix {
         let f = self.flags.to_be_bytes();
         let h = self.header_len.to_be_bytes();
         [v[0], v[1], f[0], f[1], h[0], h[1], h[2], h[3]]
-    }
-
-    #[must_use]
-    pub const fn idempotent(&self) -> bool {
-        self.flags & FLAG_IDEMPOTENT != 0
     }
 
     #[must_use]

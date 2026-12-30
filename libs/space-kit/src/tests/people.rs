@@ -215,9 +215,9 @@ fn what_a_service_loses_is_put_back_and_another_account_is_refused() {
     owner.invite_member("anna").unwrap();
     drop(owner);
     let entry = |number| dir.path().join(format!("people/{number:012}.json"));
-    // One entry says that the account needs programs of this version.
+    // The account, the space and the invitation.
     let count = people_entries(dir.path());
-    assert_eq!(count, 4);
+    assert_eq!(count, 3);
     // Any entry goes missing, or is changed, also the first one: this device puts back what it has read.
     for number in 0..count {
         let kept = std::fs::read(entry(number)).unwrap();

@@ -324,6 +324,7 @@ async fn evidence<H: HttpPost>(
         .map_or_else(|| json!({}), |c| json!({"country": c}));
     let vat = crate::tax::provisional(
         &svc.dbs.biz,
+        &svc.tax_trust(now.get()).await?,
         req,
         &declared,
         None,

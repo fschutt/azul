@@ -53,16 +53,26 @@ pub struct Place {
 impl Place {
     #[must_use]
     pub fn object(account: &AccountId, space: &SpaceId, name: &ObjectName) -> Place {
+        Place::object_in(&Bucket::of(account), space, name)
+    }
+
+    #[must_use]
+    pub fn object_in(bucket: &Bucket, space: &SpaceId, name: &ObjectName) -> Place {
         Place {
-            bucket: Bucket::of(account),
+            bucket: bucket.clone(),
             key: key_of(space, name),
         }
     }
 
     #[must_use]
     pub fn head(account: &AccountId, space: &SpaceId) -> Place {
+        Place::head_in(&Bucket::of(account), space)
+    }
+
+    #[must_use]
+    pub fn head_in(bucket: &Bucket, space: &SpaceId) -> Place {
         Place {
-            bucket: Bucket::of(account),
+            bucket: bucket.clone(),
             key: format!("s/{space}/.azlin/head"),
         }
     }
@@ -111,8 +121,13 @@ pub struct Shelf {
 impl Shelf {
     #[must_use]
     pub fn of(account: &AccountId, space: &SpaceId, class: ObjectClass) -> Shelf {
+        Shelf::in_bucket(&Bucket::of(account), space, class)
+    }
+
+    #[must_use]
+    pub fn in_bucket(bucket: &Bucket, space: &SpaceId, class: ObjectClass) -> Shelf {
         Shelf {
-            bucket: Bucket::of(account),
+            bucket: bucket.clone(),
             space: *space,
             class,
             prefix: before(space, class),

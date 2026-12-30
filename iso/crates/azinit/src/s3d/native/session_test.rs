@@ -1,18 +1,20 @@
 //! Who gets in, and how far.
 
-use azlin_creds::{GrantClaims, LinkRef, Scope, Scopes};
+use azlin_creds::{AppPerms, GrantClaims, LinkRef, Scope, Scopes};
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::{ClientVersion, DeviceId, HelloFrom, LeaderTime};
+use azlin_regbase::{ClientVersion, DeviceId, HelloFrom, LeaderTime, SpaceId};
 use azlin_seams::RestoreEpoch;
 use azlin_wire::ids::{HeadNumber, UploadId};
 use azlin_wire::refuse::{
-    BadRequest, ClientTooOld, Forbidden, Overloaded, Refusal, RetryAfter, Revoked, WhatRevoked,
-    WhyBad, WhyForbidden,
+    BadRequest, ClientTooOld, Forbidden, Lagging, Leader, Missing, NotFound, Overloaded, Refusal,
+    RetryAfter, Revoked, WhatRevoked, WhyBad, WhyForbidden,
 };
 use azlin_wire::values::{Count, CredentialBytes, List, ReadBytes};
 use azlin_wire::verbs::*;
 
+use super::super::allowed::May;
 use super::super::between::After as Then;
+use super::super::store::Standing;
 use super::super::test_bed::*;
 use super::super::verbs::Rules;
 use super::*;
@@ -20,6 +22,13 @@ use crate::s3d::control::Looked;
 
 fn forbidden(why: WhyForbidden) -> Refusal {
     Forbidden { why }.into()
+}
+
+fn no_space() -> Refusal {
+    NotFound {
+        what: Missing::Space,
+    }
+    .into()
 }
 
 fn head(space: SpaceId) -> HeadGet {
@@ -79,9 +88,9 @@ fn questions(bed: &Bed, space: SpaceId) -> Vec<(azlin_wire::question::Question, 
 }
 
 /// RED when `enter` does not look at the scopes: Alice then reads and writes under the id of a space that she
-/// knows and was never given.
+/// knows and was never given. She hears that there is no such space, the same as for an id that nobody has.
 #[tokio::test]
-async fn a_space_of_another_account_is_forbidden() {
+async fn a_space_of_another_account_is_not_there() {
     let bed = Bed::new();
     let alice = bed.alice().await;
     let bob = bed.authority.app(BOB, &[(HIS, ALL)]);
@@ -90,7 +99,11 @@ async fn a_space_of_another_account_is_forbidden() {
     let before = bed.desk.entries();
     for (question, body) in questions(&bed, HIS) {
         let got = bed.ask(&alice, question.clone(), &body).await;
-        assert_eq!(got.refused(), forbidden(WhyForbidden::Role), "{question:?}");
+        assert_eq!(got.refused(), no_space(), "{question:?}");
+    }
+    for (question, body) in questions(&bed, SpaceId::from_bytes([0x77; 16])) {
+        let got = bed.ask(&alice, question.clone(), &body).await;
+        assert_eq!(got.refused(), no_space(), "{question:?}");
     }
     assert_eq!(bed.desk.entries(), before, "something was written");
 
@@ -121,6 +134,43 @@ async fn whoever_may_read_may_not_write() {
         let got = bed.ask(&reader, question.clone(), &body).await;
         let refused = got.status() == Status::Forbidden;
         assert_eq!(refused, !reads, "{question:?}: {got:?}");
+    }
+    assert!(bed.desk.entries().is_empty());
+}
+
+/// Whoever makes a new state has to know the old one. RED when writing alone is enough: a program that only drops files
+/// then replaces the head of the space.
+#[tokio::test]
+async fn whoever_may_only_write_changes_nothing() {
+    let bed = Bed::new();
+    let writer = bed.authority.app(ALICE, &[(HERS, AppPerms::WRITE)]);
+    let writer = bed.guest(&writer).await;
+    for (question, body) in questions(&bed, HERS) {
+        let got = bed.ask(&writer, question.clone(), &body).await;
+        assert_eq!(got.refused(), forbidden(WhyForbidden::Role), "{question:?}");
+    }
+    assert!(bed.desk.entries().is_empty());
+}
+
+/// "There is none", "not with your role", "not any more" and "I have not read that yet" are four answers to four people.
+/// RED when two of them are one: an app then says "this project does not exist" to somebody who was let in a second ago.
+#[tokio::test]
+async fn never_smaller_ended_and_behind_are_four_answers() {
+    let bed = Bed::new();
+    let person = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let guest = bed.guest(&person).await;
+    let leader = Leader::Electing;
+    for (may, hears) in [
+        (May::Never, no_space()),
+        (May::Smaller, forbidden(WhyForbidden::Role)),
+        (May::Ended, forbidden(WhyForbidden::Ended)),
+        (May::Behind, Lagging { leader }.into()),
+    ] {
+        bed.desk.around().rights.insert(person.member, may);
+        for (question, body) in questions(&bed, HERS) {
+            let got = bed.ask(&guest, question.clone(), &body).await;
+            assert_eq!(got.refused(), hears, "{question:?}");
+        }
     }
     assert!(bed.desk.entries().is_empty());
 }

@@ -15,6 +15,7 @@ use bytes::Bytes;
 
 use super::way::node;
 use crate::{
+    claimed::Claimed,
     client::{unwritable, Client, NoStart},
     disk::{Name, Trouble},
     fault::{Lost, NoLink, NotDone},
@@ -211,7 +212,7 @@ impl Client {
         link.close();
         let (said, signed) = match answered {
             Ok((Answered::Done(said), signed)) => (said, signed),
-            Ok((Answered::Refused(why), _)) => return Err(NotDone::Refused(why)),
+            Ok((Answered::Refused(why), _)) => return Err(NotDone::Refused(Claimed::new(why))),
             Err(Broke::NotSent) => return Err(NotDone::NoNode(NoLink::Ended)),
             Err(Broke::Lost(lost)) => return Err(NotDone::NoAnswer(lost)),
         };
@@ -226,6 +227,11 @@ impl Client {
         let (list, signed) = checked
             .map_err(|_| NotDone::Stopped)?
             .map_err(NotDone::Map)?;
+        let names = [list.operator.as_str(), list.cluster.as_str()];
+        if !names.into_iter().all(is_shown_as_written) {
+            let why = "a name in it has signs that show it as another name".to_string();
+            return Err(NotDone::Map(NoMap::Unreadable { why }));
+        }
         Ok(Met {
             list,
             signed,
@@ -272,6 +278,13 @@ impl Client {
             self.nodes.set_mapped(nodes);
         }
     }
+}
+
+/// Whether a person sees the letters of `name` in the order in which they stand there. A stranger has written it, and she reads it
+/// before she says yes. Example: behind U+202E, `nilzA` is shown as `Azlin`.
+fn is_shown_as_written(name: &str) -> bool {
+    let turns = |c| matches!(u32::from(c), 0x2028 | 0x2029 | 0x202A..=0x202E | 0x2066..=0x2069);
+    !name.chars().any(|c| c.is_control() || turns(c))
 }
 
 /// Which of two reasons a person hears. That a server belongs to somebody else says more than that the next one is silent.

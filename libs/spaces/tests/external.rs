@@ -13,9 +13,9 @@ mod common;
 use azlin_policy::ExternalSharing;
 use azlin_seams::{AccountKind, Hash32, MemberId};
 use azlin_spaces::{
-    access, charge, Charge, ChargeRefusal, Grantee, HistoryMode, Payer, Principal, Source,
-    SpaceDelta, SpaceKind, SpaceOpName, SpaceRefusal, SpaceRole, WrapNeed, MAX_CAPABILITIES,
-    MAX_GRANTS,
+    access, charge, Charge, ChargeRefusal, GrantRole, Grantee, HistoryMode, Payer, Principal,
+    Source, SpaceDelta, SpaceKind, SpaceOpName, SpaceRefusal, SpaceRole, WrapNeed,
+    MAX_CAPABILITIES, MAX_GRANTS,
 };
 use common::*;
 
@@ -88,7 +88,7 @@ fn external_grant_allowed_when_policy_allows() {
         );
         let grant = w.state.grant(&x(1)).expect("the external grant is a row");
         assert!(grant.is_active());
-        assert_eq!(grant.role, SpaceRole::Editor);
+        assert_eq!(grant.role, GrantRole::Editor);
         assert_eq!(grant.cap_bytes, Some(bytes(1_000)));
         assert_eq!(grant.payer, Payer::Grantee);
         assert_eq!(grant.source, Source::Chain(seq(1)));
