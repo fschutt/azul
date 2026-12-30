@@ -232,11 +232,13 @@ impl Client {
 
     /// From now on the client speaks for this account.
     pub fn sign_in(&self, account: Arc<dyn Account>) {
+        self.clock.ask_again();
         self.pool.speak_for(Some(account));
     }
 
     /// From now on the client is a stranger again.
     pub fn sign_out(&self) {
+        self.clock.ask_again();
         self.pool.speak_for(None);
     }
 

@@ -467,13 +467,12 @@ fn private_member_has_no_escrow_path() {
 
 #[test]
 fn contributions_belong_to_escrow_paths_and_are_bounded() {
-    // The five other paths take no contribution.
+    // The four other paths that open take no contribution.
     for path in [
         Path::OwnDevice,
         Path::QuorumEnrollment,
         Path::RecoveryCode,
         Path::ContactShares,
-        Path::PasskeyWrap,
     ] {
         let mut scene = Scene::full();
         let mut request = scene.open(path, at(0));

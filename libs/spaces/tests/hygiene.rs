@@ -609,6 +609,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "suspended_or_removed_member_signs_nothing",
     ),
     (
+        "spaces_ended_request_reopened",
+        "an_ended_request_stays_ended",
+    ),
+    (
         "spaces_epoch_any_key",
         "epoch_authorized_only_for_committed_key_ids",
     ),
@@ -684,6 +688,7 @@ const MUTANTS: &[(&str, &str)] = &[
         "spaces_leave_any_grantee",
         "revoke_by_the_grantee_is_leave_and_allowed",
     ),
+    ("spaces_log_end_changed", "the_end_of_a_log_is_named_once"),
     (
         "spaces_lost_manager_needs_no_key",
         "who_was_a_manager_through_a_group_puts_nothing_into_the_list_afterwards",
@@ -691,6 +696,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_member_active_unchecked",
         "suspended_or_removed_member_signs_nothing",
+    ),
+    (
+        "spaces_new_manager_takes_out_an_old_one",
+        "a_new_manager_takes_the_role_from_nobody_before_him",
     ),
     (
         "spaces_override_any_role",
@@ -707,6 +716,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_override_quorum_skipped",
         "admin_override_needs_the_admin_quorum",
+    ),
+    (
+        "spaces_person_never_asked",
+        "only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person",
     ),
     (
         "spaces_place_hash_unchecked",
@@ -753,6 +766,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "a_rekey_wraps_only_the_remaining_readers_and_chains_in_full_mode",
     ),
     (
+        "spaces_request_over_the_policy",
+        "the_policy_bounds_a_file_request",
+    ),
+    (
         "spaces_revoke_needs_no_authority",
         "revoke_by_the_grantee_is_leave_and_allowed",
     ),
@@ -786,6 +803,11 @@ const MUTANTS: &[(&str, &str)] = &[
         "spaces_standing_uses_revoked",
         "a_revoked_manager_signs_nothing",
     ),
+    ("spaces_stop_by_anybody", "who_may_stop_an_order_that_waits"),
+    (
+        "spaces_table_unchecked",
+        "the_table_beside_a_key_is_the_one_that_it_names",
+    ),
     (
         "spaces_union_is_intersection",
         "a_viewer_who_is_an_uploader_too_reads_and_sends_files",
@@ -809,8 +831,16 @@ const MUTANTS: &[(&str, &str)] = &[
         "history_switch_applies_to_later_joiners_only",
     ),
     (
+        "spaces_wait_ends_unjudged",
+        "the_rules_are_asked_again_at_the_end_of_a_wait",
+    ),
+    (
         "spaces_writer_at_his_own_place",
         "who_left_the_group_before_it_got_the_role_does_not_write_with_it",
+    ),
+    (
+        "spaces_writer_ignores_the_wait",
+        "a_role_that_waits_lets_nobody_write_yet",
     ),
 ];
 

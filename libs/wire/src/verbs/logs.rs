@@ -107,7 +107,8 @@ choice! {
         /// The body of the answer is [`Records`].
         1 Records { of: RecordsOf, from: RecordNumber, most: RecordCount },
         /// How far each log of the space goes now, signed by the metadata group. A device that makes a new key for the space asks for it. The body is
-        /// `azlin_chain::Signed<SignedEnds>`.
+        /// `azlin_chain::Signed<SignedEnds>`. The server takes every log of the space that has a record, also one in which nothing happened for years. With
+        /// a log left out, a reader could not tell whether a record in it came before or after the new key.
         2 Ends,
         /// The same table as it stood when this key was made. A reader compares: what somebody who was removed wrote behind an end counts for nobody.
         3 SignedEnds { key_epoch: Epoch },

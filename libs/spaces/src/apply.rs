@@ -1150,7 +1150,7 @@ pub fn replay(
 /// time by the rules or the people of today.
 ///
 /// A wait that is over ends as `Judged::wait` of its entry says. When the last entry is there, the time of a
-/// waiting one can have come since; then [`crate::settle`] ends it, by the kept outcome too.
+/// waiting one can have come since. If the node had ended that wait, [`crate::settle_stored`] does it again.
 ///
 /// # Errors
 ///
@@ -1173,7 +1173,7 @@ pub fn apply_stored(
     let ends = match waits::settled_as_stored(state, at) {
         Ok(None) => Vec::new(),
         Ok(Some(settled)) => settled.ends,
-        Err(waits::NoOutcome) => return Err(not_applied),
+        Err(waits::NoOutcome { .. }) => return Err(not_applied),
     };
     let admitted = Admitted::new(record, Vec::new(), judged.counts_from, ends);
     let effects = apply(state, admitted);

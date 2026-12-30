@@ -1,10 +1,9 @@
 //! What follows each status and each fault, compared with the table of the protocol.
 
 use azlin_contract::native::StatusClass;
-use azlin_regbase::{ClientVersion, LeaderTime, MapEpoch};
-use azlin_seams::Hash48;
+use azlin_regbase::{ClientVersion, LeaderTime};
 use azlin_wire::{
-    ids::MapMark,
+    ids::{MapEpoch, MapHash, MapMark},
     refuse::{
         self, BadRequest, ClientTooOld, Conflict, Forbidden, HowEnded, Lagging, Leader, Locked,
         MapStale, Missing, NotFound, NotReady, NotSealed, Overloaded, QuotaExceeded, QuotaLine,
@@ -52,10 +51,7 @@ fn refusal(status: Status) -> Option<Refusal> {
         }
         .into(),
         Status::MapStale => MapStale {
-            map: MapMark {
-                number: MapEpoch::FIRST,
-                hash: Hash48::from_bytes([1; 48]),
-            },
+            map: MapMark::new(MapEpoch::FIRST, MapHash::from_bytes([1; 48])).unwrap(),
         }
         .into(),
         Status::Overloaded => Overloaded {

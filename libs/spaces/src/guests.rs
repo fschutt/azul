@@ -110,7 +110,7 @@ pub struct Moment {
 /// Implements planning/architecture.md section 5.12.
 ///
 /// Caller: `Writers::with_others`; `azlin_guest_proof::Account` implements it.
-pub trait OtherTeam: fmt::Debug {
+pub trait OtherTeam: fmt::Debug + Send + Sync {
     /// The account.
     fn account(&self) -> AccountId;
 
