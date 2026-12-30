@@ -365,6 +365,7 @@ pub mod parsed {
 
     // Mock font module for testing
     pub use crate::font::mock::MockFont;
+    use crate::glyph_parts::{size_of_cff, size_of_glyf, Size};
     use crate::text3::cache::LayoutFontMetrics;
 
     /// Cached GSUB table for glyph substitution operations.
@@ -2264,6 +2265,10 @@ pub mod parsed {
             let Ok(mut loca_glyf) = loca_glyf_arc.lock() else {
                 return record;
             };
+            // (not on the web build, which draws no glyph: below)
+            if !cfg!(feature = "web_lift") && size_of_glyf(&mut loca_glyf, gid) == Size::TooLarge {
+                return record;
+            }
 
             // Visit the outline. If this is a variable font (gvar
             // table present) AND we still have source bytes (only
@@ -2384,6 +2389,9 @@ pub mod parsed {
             let Ok(cff) = ReadScope::new(&cff_data).read::<CFF<'_>>() else {
                 return;
             };
+            if size_of_cff(&cff, gid) == Size::TooLarge {
+                return;
+            }
             let mut outlines = CFFOutlines { table: &cff };
             let mut collector = GlyphOutlineCollector::new();
             if outlines.visit(gid, None, &mut collector).is_ok() {
