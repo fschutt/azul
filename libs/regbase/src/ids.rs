@@ -12,6 +12,7 @@
 //! | [`CredentialNonce`] | the nonce of one credential (`reg_revocation` subject) | 16 bytes |
 //! | [`RequestId`], [`DropId`] | a file request, and one file in it | 16 bytes |
 //! | [`LogName`] | a log inside a space | 16 bytes |
+//! | [`PeerId`] | where a device can be reached directly | 32 bytes |
 //! | [`RecordNumber`] | the place of a record in its log, from 1 | `u64` |
 //! | [`TokenHash`] | BLAKE3 of a token secret under `azlin-token-hash-v1`: not a secret, never the token | 32 bytes |
 //! | [`VoterId`] | the Raft node id of a voter | `u64` |
@@ -253,6 +254,14 @@ byte_id! {
     ///
     /// Caller: azlin-chain (the ends of the logs at a new key), azlin-sync-node, azlin-wire.
     LogName, 16
+}
+
+byte_id! {
+    /// Where a device answers other devices of the same people directly: the public key of its network
+    /// program (iroh). It is an address and proves nothing about the device by itself.
+    ///
+    /// Caller: [`crate::peer::PeerAddress`], azlin-wire.
+    PeerId, 32
 }
 
 /// The place of a record in its log. The first one is 1. "Nothing yet" is a case of an enum and never

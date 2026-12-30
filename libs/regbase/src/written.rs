@@ -17,13 +17,14 @@
 //! ```
 
 use azlin_cbor::{IntMapBuilder, Value};
-use azlin_content::PackId;
-use azlin_keys::{DeviceId, GroupId, MemberId, SpaceId};
-use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
+use azlin_content::{PackId, PackName};
+use azlin_keys::{AccountId, DeviceId, GroupId, MemberId, SpaceId};
+use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch};
 
 use crate::{
-    document::SignatureSet,
-    ids::{DropId, LogName, RecordNumber, RequestId},
+    document::{SignatureSet, SignerId, SignerPublic},
+    ids::{DropId, LogName, MetaGroupId, PeerId, RecordNumber, RequestId},
+    time::LeaderTime,
 };
 
 /// Why a value could not be read. No case carries any of the bytes.
@@ -128,7 +129,11 @@ pub fn parts<const N: usize>(rest: &[Value]) -> Result<&[Value; N], NotRead> {
 
 /// A hash that names something. Zeros are the hash of "there is none", and a signed thing never
 /// names that.
-pub(crate) fn hash_of_something(value: &Value) -> Result<Hash48, NotRead> {
+///
+/// # Errors
+///
+/// [`NotRead::NotAllowed`] for a hash of zeros.
+pub fn hash_of_something(value: &Value) -> Result<Hash48, NotRead> {
     let hash = Hash48::from_value(value)?;
     if hash.is_zero() {
         return Err(NotRead::NotAllowed);
@@ -156,6 +161,7 @@ macro_rules! written_bytes {
 }
 
 written_bytes! {
+    AccountId,
     DeviceId,
     DropId,
     GroupId,
@@ -163,7 +169,10 @@ written_bytes! {
     LogName,
     MemberId,
     PackId,
+    PackName,
+    PeerId,
     RequestId,
+    SignerId,
     SpaceId,
 }
 
@@ -187,6 +196,47 @@ written_number! {
     RestoreEpoch,
 }
 
+impl Written for MetaGroupId {
+    fn to_value(&self) -> Value {
+        Value::Uint(u64::from(self.get()))
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        let number = value.as_uint().ok_or(NotRead::OtherKind)?;
+        u16::try_from(number)
+            .map(MetaGroupId::new)
+            .map_err(|_| NotRead::OverLimit)
+    }
+}
+
+/// Seconds since 1970 by the clock of the leader.
+impl Written for LeaderTime {
+    fn to_value(&self) -> Value {
+        Value::Uint(self.as_secs())
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        value
+            .as_uint()
+            .map(LeaderTime::from_secs)
+            .ok_or(NotRead::OtherKind)
+    }
+}
+
+/// Which key of a space or of a person. The first one is 1.
+impl Written for Epoch {
+    fn to_value(&self) -> Value {
+        Value::Uint(u64::from(self.get()))
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        let number = value.as_uint().ok_or(NotRead::OtherKind)?;
+        u32::try_from(number)
+            .map_or(None, Epoch::new)
+            .ok_or(NotRead::OverLimit)
+    }
+}
+
 impl Written for RecordNumber {
     fn to_value(&self) -> Value {
         Value::Uint(self.get())
@@ -195,6 +245,18 @@ impl Written for RecordNumber {
     fn from_value(value: &Value) -> Result<Self, NotRead> {
         let number = value.as_uint().ok_or(NotRead::OtherKind)?;
         RecordNumber::new(number).ok_or(NotRead::OverLimit)
+    }
+}
+
+/// A key with one half of two is refused here already.
+impl Written for SignerPublic {
+    fn to_value(&self) -> Value {
+        Value::Bytes(self.to_bytes())
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        let bytes = value.as_bytes().ok_or(NotRead::OtherKind)?;
+        SignerPublic::from_bytes(bytes).map_err(|_| NotRead::NotAllowed)
     }
 }
 
