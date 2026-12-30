@@ -20,9 +20,12 @@ use crate::{
     nodes::Whom,
 };
 
+/// How many servers may answer one renewal with something that does not count.
+const ROUNDS: usize = 3;
+
 /// One renewal of the credential of a device, as `azlin-session` runs it.
 ///
-/// Both functions run on a thread that may wait for a keychain or for the disk.
+/// Both functions run on a thread that may wait for a keychain or for the disk, and never two of them at the same time.
 pub trait Renewal: Send + Sync + 'static {
     type Answered: Send + 'static;
 
@@ -35,7 +38,18 @@ pub trait Renewal: Send + Sync + 'static {
     fn question(&self, exporter: &Exporter) -> Result<RefreshRequest, NoCredential>;
 
     /// Takes the answer to the last question, a refusal too, and writes the new credential down before it returns.
-    fn answered(self, answer: RefreshAnswerWire) -> Self::Answered;
+    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<Self::Answered>;
+}
+
+/// What an answer was worth to a [`Renewal`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Renewed<T> {
+    /// The renewal is over, with a new credential or with a refusal.
+    Over(T),
+    /// This answer does not count, and another server may give one that does. Example: the program was started again while its last
+    /// question was still on the way. It counts its questions from 1 again, and the server says that it has heard number 2 already.
+    AskAnother,
 }
 
 /// A paper that says who the owner of this device is, for a service that does not read the storage.
@@ -49,35 +63,53 @@ impl Client {
     /// Gets a new credential for the account of [`Client::sign_in`].
     ///
     /// The question goes over a connection of its own, on which this device is a stranger: the old credential may have run out, and then
-    /// a server lets nobody in with it. When one server does not answer, that connection is closed, and the next one is asked.
+    /// a server lets nobody in with it. When one server does not answer, that connection is closed, and the next one is asked. The same
+    /// after [`Renewed::AskAnother`], three times at most.
     ///
     /// From the end of [`Renewal::answered`] on, each new question goes over a connection with the new credential, so the program has to
     /// have it ready for [`Account::hello`](crate::Account::hello) by then.
     ///
     /// # Errors
     ///
-    /// No server could be asked, or the program could not make the question. The same can be tried again at any time. That the storage
-    /// refuses a new credential is an answer, and [`Renewal::answered`] gets it.
+    /// No server could be asked, none gave an answer that counts, or the program could not make the question. The same can be tried again
+    /// at any time. That the storage refuses a new credential is an answer, and [`Renewal::answered`] gets it.
     pub async fn refresh<R: Renewal>(&self, renewal: R) -> Result<R::Answered, NotDone> {
         let renewal = Arc::new(renewal);
         self.until_stopped(Box::pin(async {
-            let asked = Arc::clone(&renewal);
-            let write = move |exporter: &Exporter| {
-                let request = asked.question(exporter)?.encode();
-                let body = request.map_err(|_| NoCredential)?;
-                Sending::new(SessionRefresh {}, Bytes::from(body)).ok_or(NoCredential)
-            };
-            let body = match self.ask_as_stranger(write, 0, Whom::Leader).await {
-                Ok(answer) => answer.body,
-                Err(Unanswered::Refused { why, body, .. }) if is_answer(why.to_ask_next()) => body,
-                Err(why) => return Err(why.into_not_done()),
-            };
-            let answer = RefreshAnswerWire::decode(&body).map_err(odd_after_a_write)?;
-            // The questions are over, so this is the only one that holds it.
-            let renewal = Arc::into_inner(renewal).ok_or(NotDone::Unknown(Lost::Ended))?;
-            let taken = self.tasks.blocking(move || renewal.answered(answer)).await;
-            self.pool.forget_links();
-            taken.map_err(|_| NotDone::Stopped)
+            // Those whose answer did not count.
+            let mut had = Vec::new();
+            while had.len() < ROUNDS {
+                let asked = Arc::clone(&renewal);
+                let write = move |exporter: &Exporter| {
+                    let request = asked.question(exporter)?.encode();
+                    let body = request.map_err(|_| NoCredential)?;
+                    Sending::new(SessionRefresh {}, Bytes::from(body)).ok_or(NoCredential)
+                };
+                let has_others = self.nodes.servers().keys().any(|node| !had.contains(node));
+                let whom = if has_others {
+                    Whom::Others(had.clone())
+                } else {
+                    Whom::Leader
+                };
+                let (from, body) = match self.ask_as_stranger(write, 0, whom).await {
+                    Ok(answer) => (answer.from, answer.body),
+                    Err(Unanswered::Refused { why, body, from }) if is_answer(why.to_ask_next()) => {
+                        (from, body)
+                    }
+                    Err(why) => return Err(why.into_not_done()),
+                };
+                let answer = RefreshAnswerWire::decode(&body).map_err(odd_after_a_write)?;
+                let takes = Arc::clone(&renewal);
+                let taken = self.tasks.blocking(move || takes.answered(answer)).await;
+                match taken.map_err(|_| NotDone::Stopped)? {
+                    Renewed::Over(answered) => {
+                        self.pool.forget_links();
+                        return Ok(answered);
+                    }
+                    Renewed::AskAnother => had.push(from),
+                }
+            }
+            Err(NotDone::Unknown(Lost::Odd))
         }))
         .await
     }
