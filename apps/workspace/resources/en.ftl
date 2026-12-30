@@ -5030,6 +5030,10 @@ azworkspace-outside-kept-back = { $count ->
     [one] One mail from previews not sent, to { $to }
    *[other] { $count } mails from previews not sent, the last to { $to }
 }
+azworkspace-outside-kept-back-count = { $count ->
+    [one] One mail from previews not sent
+   *[other] { $count } mails from previews not sent
+}
 azworkspace-outside-kept-back-unknown = Mails from previews: number not readable
 azworkspace-outside-save = Save
 azworkspace-outside-saved = Mail server saved on every server.
