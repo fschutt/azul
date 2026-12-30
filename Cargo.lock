@@ -1711,6 +1711,7 @@ dependencies = [
  "azlin-client",
  "azlin-cloud-kit",
  "azlin-contract",
+ "azlin-enroll",
  "azlin-foreign-folder",
  "azlin-forge",
  "azlin-forge-ui",
@@ -1719,6 +1720,7 @@ dependencies = [
  "azlin-optimize",
  "azlin-page-approval",
  "azlin-pay",
+ "azlin-qr-read",
  "azlin-regbase",
  "azlin-run-program",
  "azlin-sdt",
@@ -2575,6 +2577,9 @@ dependencies = [
 [[package]]
 name = "azlin-qr-read"
 version = "0.1.0"
+dependencies = [
+ "azul-dll",
+]
 
 [[package]]
 name = "azlin-readcode"
