@@ -401,7 +401,7 @@ impl Files {
             let lines: Vec<String> = changed.iter().flat_map(|(folder, paths)| paths.iter().filter_map(|path| Some(format!("{folder} {}", line_of(path, held.get(folder)?.entries.get(path)?)))).collect::<Vec<_>>()).collect();
             if lines.len() > MOST_TOLD { format!("files {app}\nall\n") } else { format!("files {app}\n{}", lines.concat()) }
         };
-        let told: Vec<Arc<Peer>> = hub.peers().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
+        let told: Vec<Arc<Peer>> = hub.partners(app).into_iter().filter(|_| hub.is_shared(app)).filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
             // drop: one that does not take them now finds them at its next comparison
             crate::fault::hold(&azlin_contain::Wall::new(), "the word of one change", || drop(peer.ask(&word, 1024, WRITE_TIME)));
@@ -557,7 +557,7 @@ impl Files {
         if !due {
             return;
         }
-        let partners = hub.peers();
+        let partners = hub.partners(app);
         // A server without a runner, or without the site, has no files of it.
         let with_files: Vec<&Arc<Peer>> = partners.iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
         if with_files.is_empty() && !self.is_ready() && partners.iter().all(|peer| peer.is_known()) {

@@ -266,6 +266,12 @@ pub fn held(root: &Path, host: &str) -> Option<Release> {
     Release::parse_body(body).ok()
 }
 
+/// Whether a file with a release is here, also one that cannot be read.
+#[must_use]
+pub fn is_there(root: &Path, host: &str) -> bool {
+    valid_site_name(host) && file(root, host).exists()
+}
+
 /// What a server remembers for a site beside the release it holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Marks {

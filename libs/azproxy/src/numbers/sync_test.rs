@@ -48,13 +48,13 @@ impl Other for Link<'_> {
     fn ask(&self, question: &str) -> Result<(String, Vec<u8>), String> {
         self.asked.borrow_mut().push(question.to_string());
         let members = Members { own: self.to.id, others: vec![self.from] };
-        Ok(reply(&self.to.sites, &self.to.keys, &members, self.from, &question.split(' ').collect::<Vec<_>>(), self.now))
+        Ok(reply(&self.to.sites, &self.to.is_shared, &self.to.keys, &members, self.from, &question.split(' ').collect::<Vec<_>>(), self.now))
     }
 }
 
 fn pull(from: &Server, to: &Server, now: u64) -> (usize, Vec<String>) {
     let link = Link { from: from.id, to, now, asked: RefCell::default() };
-    let fresh = round(&from.sites, &from.keys, &Members { own: from.id, others: vec![to.id] }, &link, now).unwrap();
+    let fresh = round(&from.sites, &from.is_shared, &from.keys, &Members { own: from.id, others: vec![to.id] }, &link, now).unwrap();
     (fresh, link.asked.into_inner())
 }
 

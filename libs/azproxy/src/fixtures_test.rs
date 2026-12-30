@@ -46,6 +46,11 @@ pub fn link_of(store: &Store) -> azlin_mesh::Id {
 /// The day when the networks of the tests were founded. All the lists of one network have it, else they are the lists of two networks with one name.
 pub const ORIGIN: [u8; 16] = [0x5b; 16];
 
+/// A list of the network `network` that names no server, for what asks only which network it is.
+pub fn no_servers(network: &str) -> ServerList {
+    ServerList { network: network.to_string(), origin: ORIGIN, serial: 1, issued: 1_800_000_000, members: Vec::new() }
+}
+
 /// The text of `list` with the signature of `owner`, as his computer gives it to a server. The names stand in their order.
 pub fn signed_list(list: &ServerList, owner: &SigningKeys) -> String {
     let servers = list.members.iter().map(Member::server).collect();

@@ -39,15 +39,19 @@ const EVERY_SECONDS: u64 = 300;
 const ANSWER_TIME: Duration = Duration::from_secs(30);
 
 /// The folders of the numbers of the sites, by the name of the site.
-struct Folders<'a>(&'a Sites);
+struct Folders<'a> {
+    sites: &'a Sites,
+    /// Whether a site is one of the network. The numbers of any other one are neither told nor taken.
+    is_shared: &'a dyn Fn(&str) -> bool,
+}
 
 impl Shelves for Folders<'_> {
     fn names(&self) -> Vec<String> {
-        self.0.hosts()
+        self.sites.hosts().into_iter().filter(|name| (self.is_shared)(name)).collect()
     }
 
     fn with(&self, name: &str, work: &mut dyn FnMut(&mut Shelf)) -> bool {
-        let Some(shared) = Some(name).filter(|name| valid_site_name(name)).and_then(|name| self.0.get(name)) else { return false };
+        let Some(shared) = Some(name).filter(|name| valid_site_name(name) && (self.is_shared)(name)).and_then(|name| self.sites.get(name)) else { return false };
         let mut place = shared.numbers.shelf();
         place.as_mut().map(work).is_some()
     }
@@ -58,12 +62,12 @@ impl Shelves for Folders<'_> {
     }
 }
 
-/// What this server answers to a question of another one: the words after `numbers`. `from` is the server that asks.
+/// What this server answers to a question of another one: the words after `numbers`. `from` is the server that asks, and `is_shared` says which sites are of the network.
 #[must_use]
-pub fn reply(sites: &Sites, keys: &Keys, members: &Members, from: ServerId, words: &[&str], now: u64) -> (String, Vec<u8>) {
+pub fn reply(sites: &Sites, is_shared: &dyn Fn(&str) -> bool, keys: &Keys, members: &Members, from: ServerId, words: &[&str], now: u64) -> (String, Vec<u8>) {
     match words {
         ["key"] | ["key", "next"] => keys.told(now, words.len() == 2).map_or_else(none, |seed| ("ok".to_string(), seed.to_text().as_bytes().to_vec())),
-        _ => exchange::reply(&Folders(sites), members, from, words),
+        _ => exchange::reply(&Folders { sites, is_shared }, members, from, words),
     }
 }
 
@@ -76,7 +80,7 @@ fn none() -> (String, Vec<u8>) {
 /// # Errors
 ///
 /// The link broke, or the answer is none of this kind. What was taken before stays.
-pub fn round(sites: &Sites, keys: &Keys, members: &Members, other: &dyn Other, now: u64) -> Result<usize, String> {
+pub fn round(sites: &Sites, is_shared: &dyn Fn(&str) -> bool, keys: &Keys, members: &Members, other: &dyn Other, now: u64) -> Result<usize, String> {
     for question in ["key", "key next"] {
         let (word, body) = other.ask(question)?;
         let body = zeroize::Zeroizing::new(body);
@@ -84,7 +88,7 @@ pub fn round(sites: &Sites, keys: &Keys, members: &Members, other: &dyn Other, n
             keys.take(seed, now);
         }
     }
-    exchange::round(&Folders(sites), members, other, hour_of(now))
+    exchange::round(&Folders { sites, is_shared }, members, other, hour_of(now))
 }
 
 /// The servers this one shares numbers with: the others of its network.
@@ -100,7 +104,7 @@ pub(crate) fn answer(hub: &Hub, from: &str, words: &[&str]) -> (String, Vec<u8>)
         if !members.others.contains(&from) {
             return None;
         }
-        Some(reply(&sites, sites.count_keys()?, &members, from, words, hub.now()))
+        Some(reply(&sites, &|name| hub.is_shared(name), sites.count_keys()?, &members, from, words, hub.now()))
     };
     found().unwrap_or_else(none)
 }
@@ -137,7 +141,7 @@ pub fn run(sites: &Sites, hub: &Hub, stop: &AtomicBool, log: &mut dyn FnMut(&str
             if Instant::now() < *next || stop.load(Ordering::SeqCst) {
                 continue;
             }
-            let why = round(sites, keys, &members, &Linked { peer, id }, hub.now()).err().unwrap_or_default();
+            let why = round(sites, &|name| hub.is_shared(name), keys, &members, &Linked { peer, id }, hub.now()).err().unwrap_or_default();
             if why != *said {
                 log(&if why.is_empty() { format!("the numbers of {} come again", peer.name) } else { format!("no numbers from {}: {why}", peer.name) });
                 *said = why;

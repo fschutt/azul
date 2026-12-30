@@ -2102,7 +2102,7 @@ fn a_deploy_to_a_paused_site_does_not_say_that_everybody_sees_it() {
     let store = Store::new(&root);
     let keys = Home::new(env.home.clone().unwrap()).control_keys(false).unwrap();
     crate::fixtures::in_network("main", 1, &keys.keys, &[("a", &store)]);
-    let pause = crate::pause::Pause { network: "main".to_string(), host: "pages.test".to_string(), paused: true, issued: env.now };
+    let pause = crate::pause::Pause { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: "pages.test".to_string(), paused: true, issued: env.now };
     crate::pause::accept(&store, &crate::pause::sign(&pause, &keys.keys, env.now, &mut OsRng).unwrap(), env.now).unwrap();
     std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
     let (code, out, err) = go(&env, &format!("deploy {} --root {} --percent 100", site.display(), root.display()));
@@ -2605,7 +2605,7 @@ fn a_site_that_was_taken_from_the_network_is_not_brought_to_a_new_server() {
         home.save_network(&azlin_sdt::network::Network { name: network.to_string(), epoch: 1, members: vec!["fra1".to_string()] }).unwrap();
     }
     for (network, host, gone) in [("main", "gone.test", true), ("main", "both.test", true), ("other", "both.test", false), ("main", "here.test", false)] {
-        let text = NetworkSite { network: network.to_string(), host: host.to_string(), publisher: [3; 32], mode: crate::plan::Mode::Auto, closed: false, approval: None, gone, issued: 1_800_000_000 };
+        let text = NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, host: host.to_string(), publisher: [3; 32], mode: crate::plan::Mode::Auto, closed: false, approval: None, gone, issued: 1_800_000_000 };
         crate::netsite::note(&home, &text).unwrap();
     }
     let torn = home.dir().join("network-sites/main/torn.test.txt");

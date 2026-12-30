@@ -143,7 +143,7 @@ fn answer(hub: &Arc<Hub>, joined: &Joined, asker: &mut Asker, question: &str, li
         // The one that asks may have been taken out while this server was off.
         ["secret" | "files-digest" | "files-index" | "file", ..] if !joined.is_confirmed() => asker.say(shares::WAIT, b"", ""),
         // There is one form; a second one is chosen here.
-        ["health", words @ ..] if health::form_for(words).is_some() => asker.say("ok", hub.report().to_text().as_bytes(), ""),
+        ["health", words @ ..] if health::form_for(words).is_some() => asker.say("ok", hub.report_for_others().to_text().as_bytes(), ""),
         ["changed", app, boot, writes] => {
             if let (Ok(boot), Ok(writes)) = (boot.parse(), writes.parse()) {
                 hub.heard(&asker.id, app, boot, writes, Hears::All);
@@ -192,8 +192,9 @@ fn answer(hub: &Arc<Hub>, joined: &Joined, asker: &mut Asker, question: &str, li
             None => asker.say("none", b"", ""),
         },
         ["file", app, folder, path] => {
-            // Only a folder that every server has: the others hold what no other server may read.
-            let folder = if hub.shared_folders(app).iter().any(|shared| shared.name == *folder) { folder } else { return asker.say("none", b"", "") };
+            if !hub.gives_folder(app, folder) {
+                return asker.say("none", b"", "");
+            }
             super::files::send(hub, asker, app, folder, path)
         }
         #[cfg(target_os = "linux")]
@@ -331,12 +332,12 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
     let refused = |status: u16, text: &str, again: bool| Refused { status, text: text.to_string(), retry_after: again.then_some(5), again, app: Stands::NotKnown };
     let Some(mut passed) = read_pass(text) else { return Err(refused(431, "the request cannot be read on the other server", true)) };
     let not_here = || refused(503, "the app is not ready here", true);
-    let shared = hub.site(app).ok_or_else(not_here)?;
+    let shared = hub.site_for_others(app).ok_or_else(not_here)?;
     // The server that asks may not have heard of the pause. The owner sees the site through a preview link, as there.
     let query = passed.request.target.split('#').next().and_then(|target| target.split_once('?')).map(|(_, query)| query);
     let sees = |shared: &crate::server::Shared| crate::rollout::has_open_preview(shared, query, passed.request.header("Cookie"), hub.now());
     // A preview link is one of the name in the address, which may be another one than the app has.
-    let named = || passed.request.header("Host").and_then(|host| hub.site(&host.split(':').next().unwrap_or("").to_ascii_lowercase()));
+    let named = || passed.request.header("Host").and_then(|host| hub.site_for_others(&host.split(':').next().unwrap_or("").to_ascii_lowercase()));
     if shared.is_paused() && !sees(&shared) && !named().is_some_and(|other| sees(&other)) {
         return Err(refused(503, "the site is paused", false));
     }

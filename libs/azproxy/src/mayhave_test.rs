@@ -41,7 +41,7 @@ impl Bed {
 
     /// The owner says of the site what `change` makes of "it is on the network `network`".
     fn says(&self, network: &str, change: impl FnOnce(&mut NetworkSite)) {
-        let mut site = NetworkSite { network: network.to_string(), host: HOST.to_string(), publisher: self.keys.owner.publisher(), mode: Mode::Auto, closed: false, approval: None, gone: false, issued: NOW };
+        let mut site = NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: self.keys.owner.publisher(), mode: Mode::Auto, closed: false, approval: None, gone: false, issued: NOW };
         change(&mut site);
         netsite::accept(&self.here, &netsite::sign(&site, &self.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     }

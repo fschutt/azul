@@ -43,9 +43,11 @@ use crate::{
     config::NetworkPages,
     kept::word::What,
     limits::{spread, Limits},
+    mayhave::{self, OfNetwork},
     orderer,
     runner_says::{MemoryCap, Walls},
     server::Shared,
+    serverlist::Origin,
     site::Site,
     sites::Sites,
     store::Store,
@@ -76,6 +78,8 @@ const RUNNER_MISSES: u32 = 2;
 const SETTLE_TIME: Duration = Duration::from_secs(20);
 /// What a person reads when the runner does not answer the question for the files of an app: an older one does not know it.
 static RUNNER_SILENT: &str = "the runner of this server does not say whether it has files of the app: is azrun as new as azproxy?";
+/// How long it is remembered whether a site is one of the network: a visitor and each question to a database ask for it.
+const WORD_AGE: Duration = Duration::from_secs(1);
 /// The lines for the log that wait at most.
 const MOST_NOTES: usize = 100;
 
@@ -230,6 +234,15 @@ pub enum Step {
     There { peer: Arc<Peer>, exact: bool },
 }
 
+/// Whether a site was one of the network a moment ago.
+#[derive(Debug)]
+struct Asked {
+    at: Instant,
+    /// The network that was asked about. What was found for another one says nothing.
+    network: (String, Origin),
+    found: OfNetwork,
+}
+
 /// The servers of the network of this one.
 pub struct Hub {
     store: Store,
@@ -281,6 +294,8 @@ pub struct Hub {
     callers: Mutex<BTreeMap<IpAddr, String>>,
     /// When each server was asked for its list last, and why it gave none or a wrong one, which is said once.
     compared: Mutex<BTreeMap<String, (Instant, String)>>,
+    /// Which sites are of the network, as it was a moment ago ([`Hub::of_network`]).
+    of_network: Mutex<BTreeMap<String, Asked>>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -337,6 +352,7 @@ impl Hub {
             waits: Mutex::default(),
             callers: Mutex::default(),
             compared: Mutex::default(),
+            of_network: Mutex::default(),
         };
         // What is wrong with the list says the status, and the first look of [`Hub::run`].
         drop(hub.look_at_lists());
@@ -425,7 +441,9 @@ impl Hub {
         }
         let linked: Vec<Linked> = asked.into_iter().filter(|peer| !peer.is_gone()).map(|peer| Linked { joined: Arc::clone(&joined), peer }).collect();
         let partners: Vec<&dyn Partner> = linked.iter().map(|one| one as &dyn Partner).collect();
-        Takes { store: &self.store, limits, network: joined.net.network(), own: &self.own, partners: &partners, each: super::takes::LOOK_TIME }.look(self.now(), spoke)
+        let roster = self.roster();
+        let Some(list) = &roster.list else { return Vec::new() };
+        Takes { store: &self.store, limits, list, own: &self.own, partners: &partners, each: super::takes::LOOK_TIME }.look(self.now(), spoke)
     }
 
     /// Says once why a caller at an address of the signed list got no link, or why his ended.
@@ -456,10 +474,58 @@ impl Hub {
         Arc::clone(&self.roster.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The other servers of the network. Everything about an app asks them: requests, secrets, where it runs, its jobs, what is given and what is taken.
+    /// The other servers of the network. What is about one site asks [`Hub::partners`] instead.
     #[must_use]
     pub fn peers(&self) -> Vec<Arc<Peer>> {
         self.peers.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether something of the site `name` may go to the other servers now. A server that was moved to this network has sites of the one before, and those are not theirs.
+    #[must_use]
+    pub fn is_shared(&self, name: &str) -> bool {
+        self.of_network_now(name) == OfNetwork::Yes
+    }
+
+    /// Whether the site `name` is one of the network of this server, by a look at the word of the owner.
+    pub(super) fn of_network_now(&self, name: &str) -> OfNetwork {
+        self.roster().list.as_ref().map_or(OfNetwork::No, |list| mayhave::of_network(&self.store, list, name))
+    }
+
+    /// [`Hub::of_network_now`], as it was a moment ago.
+    fn of_network(&self, name: &str) -> OfNetwork {
+        let roster = self.roster();
+        let Some(list) = &roster.list else { return OfNetwork::No };
+        let network = (list.network.clone(), list.origin);
+        let before = lock(&self.of_network).get(name).filter(|asked| asked.network == network).map(|asked| (asked.at, asked.found));
+        if let Some((_, found)) = before.filter(|(at, _)| at.elapsed() < WORD_AGE) {
+            return found;
+        }
+        // What cannot be read for a moment (no more files may be open) says what it said before.
+        let found = match (mayhave::of_network(&self.store, list, name), before) {
+            (OfNetwork::NotRead, Some((_, before))) => before,
+            (found, _) => found,
+        };
+        lock(&self.of_network).insert(name.to_string(), Asked { at: Instant::now(), network, found });
+        found
+    }
+
+    /// The other servers that have to do with the site `name`: all of the network when the site is one of it, and else nobody. Everything about an app asks them: requests, secrets,
+    /// where it runs, its jobs, what is given and what is taken. A site of which nobody can say it now counts as one of the network here, so that this server does not run
+    /// it alone; what it is told of it and what it tells goes by [`Hub::is_shared`] all the same.
+    #[must_use]
+    pub fn partners(&self, name: &str) -> Vec<Arc<Peer>> {
+        match self.of_network(name) {
+            OfNetwork::Yes | OfNetwork::NotRead => self.peers(),
+            OfNetwork::No => Vec::new(),
+        }
+    }
+
+    /// What goes to another server of a report of this one, and what counts of a report of another one: the sites of the network, and no word about any other site.
+    fn of_network_alone(&self, mut report: Report) -> Report {
+        let is_told = |name: &str| self.of_network(name) == OfNetwork::Yes;
+        report.sites.retain(|site| is_told(&site.host));
+        report.seats.retain(|name, _| is_told(name));
+        report
     }
 
     pub(super) fn say(&self, line: String) {
@@ -475,10 +541,10 @@ impl Hub {
         Arc::clone(lock(&self.apps).entry(name.to_string()).or_default())
     }
 
-    /// Whether a site of this name is here. The count that another server says for any other name is not kept.
+    /// Whether a site of this name is here, and one of the network. What another server says about any other name is not kept.
     #[must_use]
     pub fn knows(&self, name: &str) -> bool {
-        self.sites.upgrade().is_some_and(|sites| sites.get(name).is_some())
+        self.sites.upgrade().is_some_and(|sites| sites.get(name).is_some()) && self.of_network(name) == OfNetwork::Yes
     }
 
     #[must_use]
@@ -490,6 +556,12 @@ impl Hub {
     #[must_use]
     pub fn is_server_at(&self, address: IpAddr) -> bool {
         self.roster().is_at(address, &self.own)
+    }
+
+    /// The site `name` here, for a question of another server.
+    #[must_use]
+    pub fn site_for_others(&self, name: &str) -> Option<Arc<Shared>> {
+        self.site(name).filter(|_| self.is_shared(name))
     }
 
     /// The site of an app here.
@@ -510,8 +582,9 @@ impl Hub {
     /// The requests of an app and of all apps that run here, as the end of an answer says them.
     #[must_use]
     pub fn load_words(&self, name: &str) -> String {
-        // A name that another server made up gets no entry here.
-        let running = lock(&self.apps).get(name).map_or(0, |app| app.running.load(Ordering::Relaxed));
+        // A name that another server made up gets no entry here, and of a site that is not of the network it hears the same.
+        let is_shared = self.is_shared(name);
+        let running = lock(&self.apps).get(name).filter(|_| is_shared).map_or(0, |app| app.running.load(Ordering::Relaxed));
         format!("{running} {}", self.running.load(Ordering::Relaxed))
     }
 
@@ -625,7 +698,13 @@ impl Hub {
         self.site(host).is_some_and(|shared| shared.get().is_none()) && self.store.site(host).is_ok_and(|store| !matches!(store.current(), Ok(None)))
     }
 
-    /// What this server says about itself.
+    /// What this server says about itself to the others.
+    #[must_use]
+    pub fn report_for_others(&self) -> Report {
+        self.of_network_alone(self.report())
+    }
+
+    /// What this server says about itself, with all of its sites: for its owner.
     #[must_use]
     pub fn report(&self) -> Report {
         // The list before the seats: whoever reads the new serial here also sees every seat that was given under the old one.
@@ -691,7 +770,7 @@ impl Hub {
     #[must_use]
     pub fn shared_folders(&self, name: &str) -> Vec<Folder> {
         let live = self.sites.upgrade().and_then(|sites| sites.get(name)).and_then(|shared| shared.get());
-        let run = live.as_ref().and_then(|live| live.meta.as_ref()).and_then(|meta| meta.run.as_ref()).filter(|_| !self.peers().is_empty());
+        let run = live.as_ref().and_then(|live| live.meta.as_ref()).and_then(|meta| meta.run.as_ref()).filter(|_| !self.partners(name).is_empty());
         let folders = run.map(|run| run.mounts.iter()).into_iter().flatten().filter_map(|mount| match &mount.source {
             MountSource::Persist { name, quota_mb, everywhere: true, .. } => Some(Folder { name: name.clone(), quota_mb: *quota_mb }),
             _ => None,
@@ -707,7 +786,7 @@ impl Hub {
     /// The word of another server about files that are new there.
     pub fn files_heard(self: &Arc<Hub>, peer: &str, name: &str, text: &str) -> bool {
         let folders = self.shared_folders(name);
-        let Some(peer) = self.peers().into_iter().find(|have| have.id == peer).filter(|_| !folders.is_empty() && self.runner.exists()) else { return false };
+        let Some(peer) = self.partners(name).into_iter().find(|have| have.id == peer).filter(|_| self.is_shared(name) && !folders.is_empty() && self.runner.exists()) else { return false };
         self.files(name).heard(self, &peer, name, &folders, text).is_ok()
     }
 
@@ -715,12 +794,18 @@ impl Hub {
     #[must_use]
     pub fn files_digests(&self, name: &str) -> Option<String> {
         let folders = self.shared_folders(name);
-        (!folders.is_empty()).then(|| self.files(name).digests(&folders)).flatten()
+        (!folders.is_empty() && self.is_shared(name)).then(|| self.files(name).digests(&folders)).flatten()
+    }
+
+    /// Whether another server may have what is in the folder `folder` of the app `name`: only one that every server has. The others hold what no other server may read.
+    #[must_use]
+    pub fn gives_folder(&self, name: &str, folder: &str) -> bool {
+        self.is_shared(name) && self.shared_folders(name).iter().any(|shared| shared.name == folder)
     }
 
     #[must_use]
     pub fn files_index(&self, name: &str, folder: &str) -> Option<String> {
-        self.shared_folders(name).iter().any(|shared| shared.name == folder).then(|| self.files(name).index_text(folder)).flatten()
+        self.gives_folder(name, folder).then(|| self.files(name).index_text(folder)).flatten()
     }
 
     /// Where an app runs that keeps nothing for itself: on every server, once the files that all of them have are here.
@@ -728,7 +813,7 @@ impl Hub {
         if self.shared_folders(name).is_empty() {
             return Place::Any;
         }
-        let (files, partners) = (self.files(name), self.peers());
+        let (files, partners) = (self.files(name), self.partners(name));
         if files.is_ready() || self.app(name).state().live.is_some() {
             return Place::Any;
         }
@@ -818,7 +903,7 @@ impl Hub {
         if folders.is_empty() {
             return (self.place_everywhere(name), Need::None);
         }
-        let partners = self.peers();
+        let partners = self.partners(name);
         let (app, seat) = (self.app(name), lock(&self.seats).known.get(name).cloned());
         let state = app.state();
         let runs = state.live.is_some();
@@ -892,7 +977,7 @@ impl Hub {
             }
             let (place, need) = self.place_of(&name, &site);
             let before = self.app(&name).settle(place.clone(), need);
-            if self.peers().is_empty() {
+            if self.partners(&name).is_empty() {
                 // The time in which the servers have to agree begins with the first other server.
                 self.app(&name).settled.write().unwrap_or_else(PoisonError::into_inner).open = None;
             }
@@ -977,7 +1062,7 @@ impl Hub {
             offers.push(Offer { local: true, fit: Fit::Same, doubtful: false, knows: knows(&self.own), running: app.running.load(Ordering::Relaxed), places: state.places, all_running: self.running.load(Ordering::Relaxed), cores: self.cores });
             steps.push(Step::Here);
         }
-        let others = self.peers();
+        let others = self.partners(name);
         for peer in others.into_iter().filter(|peer| peer.is_up() && may(peer)) {
             let Some(report) = peer.report() else { continue };
             let Some(site) = report.site(name).filter(|site| site.app == App::Ready) else { continue };
@@ -996,7 +1081,7 @@ impl Hub {
         // A server may have started the app since it said how it stands: it is asked before a visitor is turned away.
         if found.is_empty() {
             let has_site = |peer: &Arc<Peer>| peer.is_up() && may(peer) && peer.report().is_some_and(|report| report.site(name).is_some());
-            found.extend(self.peers().into_iter().filter(has_site).map(|peer| Step::There { peer, exact: apart }));
+            found.extend(self.partners(name).into_iter().filter(has_site).map(|peer| Step::There { peer, exact: apart }));
         }
         // The runner may know more than the last look at it: it is asked before a visitor is turned away.
         if here && self.runner.exists() && !found.iter().any(|step| matches!(step, Step::Here)) {
@@ -1009,7 +1094,7 @@ impl Hub {
     /// loaded later than the first look at the seats, so it is not known when this is asked for the first time.
     #[must_use]
     pub fn may_start_alone(&self, name: &str) -> bool {
-        if !self.peers().is_empty() {
+        if !self.partners(name).is_empty() {
             return false;
         }
         let seats = lock(&self.seats);
@@ -1019,13 +1104,13 @@ impl Hub {
     /// Whether a request of the app is for the hub: there are other servers, or this one alone must not run the app.
     #[must_use]
     pub fn decides(&self, name: &str) -> bool {
-        !self.peers().is_empty() || matches!(self.place(name), Place::There(_) | Place::Stuck(_))
+        !self.partners(name).is_empty() || matches!(self.place(name), Place::There(_) | Place::Stuck(_))
     }
 
     /// Whether the app runs on another server, for its files, and that one does not answer: nobody else may run it.
     #[must_use]
     pub fn waits_for_seat(&self, name: &str) -> bool {
-        matches!(self.place(name), Place::There(id) if !self.peers().iter().any(|peer| peer.id == id && peer.is_up()))
+        matches!(self.place(name), Place::There(id) if !self.partners(name).iter().any(|peer| peer.id == id && peer.is_up()))
     }
 
     /// The kept pages of an app, for every host it answers.
@@ -1083,7 +1168,7 @@ impl Hub {
     fn tell(&self, name: &str) {
         let word = format!("changed {name} {} {}", self.boot, self.app(name).writes.load(Ordering::Relaxed));
         // One that missed its last answer is not waited for: it hears of the change when it answers again.
-        let told: Vec<Arc<Peer>> = self.peers().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Counts && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
+        let told: Vec<Arc<Peer>> = self.partners(name).into_iter().filter(|_| self.is_shared(name)).filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Counts && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
             if !azlin_contain::on_this_thread(|| peer.ask(&word, 1024, WORD_TIME).is_ok()).unwrap_or(false) {
                 peer.look_soon();
@@ -1117,7 +1202,7 @@ impl Hub {
     /// The secret `secret` of the app `name` for another server: only one that azproxy made ([`secrets`]).
     #[must_use]
     pub fn secret_for_others(&self, name: &str, secret: &str) -> Option<Secret> {
-        let known = self.secret_names(name).iter().any(|have| have == secret);
+        let known = self.is_shared(name) && self.secret_names(name).iter().any(|have| have == secret);
         known.then(|| Secret::read(self.store.root(), name, secret)).flatten().filter(|secret| secret.made > 0)
     }
 
@@ -1136,7 +1221,7 @@ impl Hub {
     /// server being down and this one starting again; it goes when the secret is here, when the server says that it has it no more, and when
     /// it is no server of the network any more.
     fn note_secrets(&self, name: &str) {
-        let partners = self.peers();
+        let partners = self.partners(name);
         for secret in self.secret_names(name) {
             let set_there = partners.iter().find(|peer| Hub::told_of(peer, name, &secret) == Some(None));
             let before = secrets::elsewhere(self.store.root(), name, &secret);
@@ -1155,7 +1240,11 @@ impl Hub {
     /// minute at most; one that a person set on another server is never made up here.
     #[must_use]
     pub fn missing_secret(&self, name: &str, secret: &str) -> Missing {
-        let partners = self.peers();
+        // Asked anew: a site that came to the network a moment ago would make a second secret.
+        let partners = match self.of_network_now(name) {
+            OfNetwork::Yes | OfNetwork::NotRead => self.peers(),
+            OfNetwork::No => Vec::new(),
+        };
         if partners.is_empty() {
             return Missing::Make;
         }
@@ -1208,9 +1297,9 @@ impl Hub {
     /// starts again with the others, or runs on that server until the secret is set here too.
     pub fn settle_secrets(&self) {
         let Some(sites) = self.sites.upgrade() else { return };
-        let up: Vec<Arc<Peer>> = self.peers().into_iter().filter(|peer| peer.is_up()).collect();
         for name in sites.hosts() {
             self.note_secrets(&name);
+            let up: Vec<Arc<Peer>> = self.partners(&name).into_iter().filter(|peer| peer.is_up()).collect();
             // The ones that another server made are here before they are needed: a person may have the app run here once that server is gone.
             for secret in self.secret_names(&name) {
                 let made = |peer: &&Arc<Peer>| matches!(Hub::told_of(peer, &name, &secret), Some(Some(_)));
@@ -1304,6 +1393,7 @@ impl Hub {
         let report = answer.and_then(|body| Report::parse(&String::from_utf8_lossy(&body)).ok_or(Failed::NoAnswer(Fault::Odd(Odd::Words))));
         match report {
             Ok(report) => {
+                let report = self.of_network_alone(report);
                 peer.answer_micros.store(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
                 let hears = if peer.is_up() && !peer.is_doubtful() { Hears::All } else { Hears::NotAll };
                 let gap = match (self.network_pages, report.tells) {
@@ -1339,7 +1429,7 @@ impl Hub {
         if self.place(name) != Place::Any {
             return self.app(name).runs_here();
         }
-        let mut able: Vec<String> = self.peers().iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.site(name).is_some_and(|site| site.app == App::Ready))).map(|peer| peer.id.clone()).collect();
+        let mut able: Vec<String> = self.partners(name).iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.site(name).is_some_and(|site| site.app == App::Ready))).map(|peer| peer.id.clone()).collect();
         able.push(self.own.clone());
         orderer::orderer(&able, name) == Some(self.own.as_str())
     }
@@ -1390,7 +1480,7 @@ impl Hub {
             }
             for secret in self.secret_names(&site.host) {
                 let Some(id) = secrets::elsewhere(self.store.root(), &site.host, &secret) else { continue };
-                if let Some(peer) = self.peers().into_iter().find(|peer| peer.id == id) {
+                if let Some(peer) = self.partners(&site.host).into_iter().find(|peer| peer.id == id) {
                     found.push(format!("{}: the secret {secret} was set on {} and is not here, so the app runs there: azproxy set --site {} --secret {secret} --network {}", site.host, peer.name, site.host, peer.network));
                 }
             }

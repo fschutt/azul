@@ -221,7 +221,7 @@ fn a_damaged_list_gives_way_to_the_next_one_of_the_owner_and_to_no_other() {
     perm::make_private_dir(&super::dir(store.root())).unwrap();
     fs::write(&path, "torn\n").unwrap();
     let says_damaged = |what: &str| {
-        let answers = [held(store.root(), "main").unwrap_err(), mine(store.root()).unwrap_err(), has_to_be_in(&store, "main", "other").unwrap_err()];
+        let answers = [held(store.root(), "main").unwrap_err(), mine(store.root()).unwrap_err(), has_to_be_in(&store, "main", &ORIGIN, "other").unwrap_err()];
         for failure in answers {
             assert_eq!((failure.code.as_str(), failure.exit), ("list-damaged", 78), "{what}: {}", failure.message);
         }
@@ -373,7 +373,7 @@ fn a_word_for_a_network_counts_only_on_a_server_that_the_list_names() {
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let store = server(&dir, "a", &public);
     let (a, b) = (member_of("a", &store, "203.0.113.1"), member("b", 2));
-    let code = |network: &str| has_to_be_in(&store, network, "pause-elsewhere").map_err(|failure| (failure.code, failure.exit));
+    let code = |network: &str| has_to_be_in(&store, network, &ORIGIN, "pause-elsewhere").map_err(|failure| (failure.code, failure.exit));
     let refusal = Err(("pause-elsewhere".to_string(), exit::REFUSED));
     assert_eq!(code("main"), refusal, "without a list");
     let _taken = accept(&store, &sign(list(1, &[&a, &b]), &secret)).unwrap();

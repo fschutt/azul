@@ -21,7 +21,7 @@ fn server(dir: &TempDir, name: &str, hosts: &[&str]) -> Store {
     perm::make_private_dir(&folder).unwrap();
     for host in hosts {
         store.ensure_site(host).unwrap();
-        let text = NetworkSite { network: "main".to_string(), host: (*host).to_string(), publisher: [1; 32], mode: Mode::Auto, closed: false, approval: None, gone: false, issued: NOW };
+        let text = NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: (*host).to_string(), publisher: [1; 32], mode: Mode::Auto, closed: false, approval: None, gone: false, issued: NOW };
         perm::write_file(&folder.join(format!("{host}.txt")), format!("{}sig 00\n", text.body()).as_bytes(), 0o600, true).unwrap();
     }
     store
@@ -65,20 +65,20 @@ fn a_new_server_answers_the_authority_as_the_others_do_and_orders_nothing() {
     let thumbprint = on_authority(&a, &[WWW]);
     let shown = look(&a, HOST);
     look(&b, HOST);
-    let line = line(&a, HOST, "main", &limits).unwrap();
+    let line = line(&a, HOST, &crate::fixtures::no_servers("main"), &limits).unwrap();
     let (host, digest, end) = read_line(line.trim_end()).unwrap();
     assert_eq!((host, digest.to_string(), end), (HOST, hex(&shown.sha256.unwrap()), shown.not_after));
-    assert!(super::line(&a, HOST, "other", &limits).is_none() && wants(&b, HOST, "main", digest, end, NOW) && !wants(&b, HOST, "other", digest, end, NOW) && !wants(&b, HOST, "main", digest, NOW - 1, NOW));
-    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
-    assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(line) if line.contains("taken")));
+    assert!(super::line(&a, HOST, &crate::fixtures::no_servers("other"), &limits).is_none() && wants(&b, HOST, &crate::fixtures::no_servers("main"), digest, end, NOW) && !wants(&b, HOST, &crate::fixtures::no_servers("other"), digest, end, NOW) && !wants(&b, HOST, &crate::fixtures::no_servers("main"), digest, NOW - 1, NOW));
+    let given = export(&a, HOST, &crate::fixtures::no_servers("main"), Some(&member("eu1")), &limits, NOW).unwrap();
+    assert!(matches!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).unwrap(), Shared::Taken(line) if line.contains("taken")));
     let site = b.site(HOST).unwrap();
     assert_eq!(Settings::load(&site).unwrap(), Settings::load(&a.site(HOST).unwrap()).unwrap());
     assert_eq!(Store::read_text(&b.acme_thumbprint_file(&main_account())).unwrap().trim(), thumbprint);
     assert_eq!(acme_site::orderer_of_site(&site).as_deref(), Some("eu1"), "the server that gave it orders the next one");
     assert!(!site.acme_hold_file().exists());
     assert_eq!(look(&b, HOST).sha256, shown.sha256);
-    assert!(!wants(&b, HOST, "main", digest, end, NOW));
-    assert_eq!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::OursIsAsGood);
+    assert!(!wants(&b, HOST, &crate::fixtures::no_servers("main"), digest, end, NOW));
+    assert_eq!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).unwrap(), Shared::OursIsAsGood);
     // A person took the site off the authority here: it does not come back to it.
     for file in [site.acme_file(), site.acme_orderer_file()] {
         std::fs::remove_file(file).unwrap();
@@ -86,8 +86,8 @@ fn a_new_server_answers_the_authority_as_the_others_do_and_orders_nothing() {
     let longer = pki::make(&[HOST, WWW], pki::LONG, 1);
     put(&a, HOST, &longer);
     look(&a, HOST);
-    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
-    assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(_)));
+    let given = export(&a, HOST, &crate::fixtures::no_servers("main"), Some(&member("eu1")), &limits, NOW).unwrap();
+    assert!(matches!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).unwrap(), Shared::Taken(_)));
     assert!(!site.acme_file().exists());
 }
 
@@ -98,11 +98,11 @@ fn what_does_not_go_together_is_refused_and_the_self_signed_one_is_never_handed_
     let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
     look(&a, HOST);
     look(&b, HOST);
-    assert!(line(&a, HOST, "main", &limits).is_none() && export(&a, HOST, "main", None, &limits, NOW).is_none(), "it has only its own");
+    assert!(line(&a, HOST, &crate::fixtures::no_servers("main"), &limits).is_none() && export(&a, HOST, &crate::fixtures::no_servers("main"), None, &limits, NOW).is_none(), "it has only its own");
     put(&a, HOST, &pki::make(&[HOST], pki::LONG, 1));
     on_authority(&a, &[]);
     look(&a, HOST);
-    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
+    let given = export(&a, HOST, &crate::fixtures::no_servers("main"), Some(&member("eu1")), &limits, NOW).unwrap();
     let changed = |change: &dyn Fn(&mut Value)| {
         let mut value: Value = serde_json::from_slice(&given).unwrap();
         change(&mut value);
@@ -116,13 +116,13 @@ fn what_does_not_go_together_is_refused_and_the_self_signed_one_is_never_handed_
         ("no answer", b"nothing".to_vec()),
     ];
     for (what, bytes) in bad {
-        assert!(take(&b, HOST, "main", &bytes, &limits, NOW).is_err(), "{what}");
+        assert!(take(&b, HOST, &crate::fixtures::no_servers("main"), &bytes, &limits, NOW).is_err(), "{what}");
         let site = b.site(HOST).unwrap();
         assert!(!site.bundle_file().exists() && !site.acme_file().exists() && !b.acme_account_file(&main_account()).exists(), "{what}: nothing is left of it");
     }
     let other = pki::make(&["b.test"], pki::LONG, 1);
     let foreign = json!({"v": 1, "bundle": String::from_utf8(certs::join_bundle(&other.chain_pem, &other.key_pem)).unwrap(), "acme": null}).to_string();
-    assert_eq!(take(&b, HOST, "main", foreign.as_bytes(), &limits, NOW).unwrap_err().code, "certificate-host");
+    assert_eq!(take(&b, HOST, &crate::fixtures::no_servers("main"), foreign.as_bytes(), &limits, NOW).unwrap_err().code, "certificate-host");
 }
 
 /// The hostile act: a server of the network `main` asks for the certificate of a site that this server keeps with the account of another
@@ -138,10 +138,10 @@ fn the_account_of_another_network_is_never_handed_out() {
     acme_site::keep_account(&a, &other, "the key of the other network", "x").unwrap();
     acme_site::use_account(&a.site(HOST).unwrap(), &other).unwrap();
     look(&a, HOST);
-    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
+    let given = export(&a, HOST, &crate::fixtures::no_servers("main"), Some(&member("eu1")), &limits, NOW).unwrap();
     let value: Value = serde_json::from_slice(&given).unwrap();
     assert!(value["acme"].is_null() && !String::from_utf8_lossy(&given).contains("the key of the other network"));
-    assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(_)));
+    assert!(matches!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).unwrap(), Shared::Taken(_)));
     assert!(b.site(HOST).unwrap().bundle_file().exists() && !b.site(HOST).unwrap().acme_file().exists());
 }
 
@@ -156,8 +156,8 @@ fn a_server_with_another_account_takes_the_certificate_alone() {
     look(&a, HOST);
     let own = on_authority(&b, &[]);
     std::fs::remove_file(b.site(HOST).unwrap().acme_file()).unwrap();
-    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
-    assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(_)));
+    let given = export(&a, HOST, &crate::fixtures::no_servers("main"), Some(&member("eu1")), &limits, NOW).unwrap();
+    assert!(matches!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).unwrap(), Shared::Taken(_)));
     let site = b.site(HOST).unwrap();
     assert!(site.bundle_file().exists() && !site.acme_file().exists() && !site.acme_hold_file().exists());
     assert_eq!(Store::read_text(&b.acme_thumbprint_file(&main_account())).unwrap().trim(), own);
@@ -177,8 +177,8 @@ fn the_account_of_a_server_is_not_written_over_when_it_cannot_be_read() {
     std::fs::remove_file(site.acme_file()).unwrap();
     let key = Store::read_text(&b.acme_account_file(&main_account())).unwrap();
     perm::write_file(&b.acme_thumbprint_file(&main_account()), b"\xff\xfe", 0o600, true).unwrap();
-    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
-    assert_eq!(take(&b, HOST, "main", &given, &limits, NOW).unwrap_err().code, "file-line");
+    let given = export(&a, HOST, &crate::fixtures::no_servers("main"), Some(&member("eu1")), &limits, NOW).unwrap();
+    assert_eq!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).unwrap_err().code, "file-line");
     assert_eq!(Store::read_text(&b.acme_account_file(&main_account())).unwrap(), key);
     assert!(!site.bundle_file().exists() && !site.acme_file().exists(), "it asks again");
 }
@@ -191,10 +191,10 @@ fn a_certificate_that_cannot_be_read_is_not_replaced() {
     let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
     put(&a, HOST, &pki::make(&[HOST], pki::LONG, 1));
     look(&a, HOST);
-    let given = export(&a, HOST, "main", None, &limits, NOW).unwrap();
+    let given = export(&a, HOST, &crate::fixtures::no_servers("main"), None, &limits, NOW).unwrap();
     let site = b.site(HOST).unwrap();
     perm::make_private_dir(&site.tls_dir()).unwrap();
     perm::write_file(&site.bundle_file(), b"damaged", 0o600, true).unwrap();
-    assert!(take(&b, HOST, "main", &given, &limits, NOW).is_err());
+    assert!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).is_err());
     assert_eq!(std::fs::read(site.bundle_file()).unwrap(), b"damaged");
 }

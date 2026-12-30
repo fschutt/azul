@@ -13,6 +13,7 @@
 
 use std::{
     fmt, fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -26,7 +27,9 @@ use crate::{
     certshare,
     deploykey::ticket::Signed,
     limits::Limits,
+    mayhave,
     netsite, released,
+    serverlist::ServerList,
     store::{keeps, live_of, valid_site_name, Store, SHARED},
 };
 
@@ -43,6 +46,8 @@ pub(super) const LOOK_TIME: Duration = Duration::from_secs(60);
 /// A version that was refused is asked for again after this many seconds: what stood against it (no app runner, no room, no approval) may be
 /// gone then, and a large file is not sent every minute until that.
 const REFUSED_SECONDS: u64 = 6 * 3600;
+/// The files that were refused of one site, of which the last ones are remembered.
+const MOST_REFUSED: usize = 64;
 /// The most lines of a server that are read for certificates.
 const MOST_SITES_TOLD: usize = 4 * netsite::MOST;
 
@@ -97,19 +102,67 @@ fn refused_file(site: &Store) -> PathBuf {
     site.state_dir().join("peer-refused")
 }
 
-fn note_refused(site: &Store, version: u64, now: u64) {
+/// A file that was refused: the version it was named as, the server that gave it, and which file it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RefusedFile {
+    version: u64,
+    server: String,
+    id: Digest,
+    at: u64,
+}
+
+impl RefusedFile {
+    fn line(&self) -> String {
+        format!("{} {} {} {}\n", self.version, self.server, hex(&self.id), self.at)
+    }
+
+    fn read(line: &str) -> Option<RefusedFile> {
+        let words: Vec<&str> = line.split(' ').collect();
+        let [version, server, id, at] = words.as_slice() else { return None };
+        Some(RefusedFile { version: version.parse().ok()?, server: (*server).to_string(), id: unhex::<48>(id)?, at: at.parse().ok()? })
+    }
+}
+
+/// The files of `site` that were refused a short time ago.
+fn refused(site: &Store, now: u64) -> Vec<RefusedFile> {
+    let text = fs::read_to_string(refused_file(site)).unwrap_or_default();
+    text.lines().filter_map(RefusedFile::read).filter(|file| now.abs_diff(file.at) < REFUSED_SECONDS).collect()
+}
+
+fn note_refused(site: &Store, file: RefusedFile, now: u64) {
     // The owner may have taken the site away while the file came: no folder is made for it again.
     if !site.state_dir().is_dir() {
         return;
     }
+    let mut files = refused(site, now);
+    files.push(file);
+    let text: String = files.iter().skip(files.len().saturating_sub(MOST_REFUSED)).map(RefusedFile::line).collect();
     // drop: a note that cannot be written costs only that the file is sent again
-    let _ = azdrive_cli::tools::perm::write_file(&refused_file(site), format!("{version} {now}\n").as_bytes(), 0o600, true);
+    let _ = azdrive_cli::tools::perm::write_file(&refused_file(site), text.as_bytes(), 0o600, true);
 }
 
-fn was_refused(site: &Store, version: u64, now: u64) -> bool {
-    let text = fs::read_to_string(refused_file(site)).unwrap_or_default();
-    let Some((seen, at)) = text.trim().split_once(' ') else { return false };
-    seen.parse() == Ok(version) && at.parse::<u64>().is_ok_and(|at| now.abs_diff(at) < REFUSED_SECONDS)
+/// Whether the server `server` gave a file for this version that was refused a short time ago. Another server may have the true one.
+fn was_refused(site: &Store, server: &str, version: u64, now: u64) -> bool {
+    refused(site, now).iter().any(|file| file.version == version && file.server == server)
+}
+
+/// Why a file did not come.
+enum NotBrought {
+    Why(String),
+    /// This very file came from another server a short time ago, and it was refused.
+    RefusedBefore,
+}
+
+impl From<String> for NotBrought {
+    fn from(why: String) -> NotBrought {
+        NotBrought::Why(why)
+    }
+}
+
+impl From<&str> for NotBrought {
+    fn from(why: &str) -> NotBrought {
+        NotBrought::Why(why.to_string())
+    }
 }
 
 /// What came of a file that another server was asked for.
@@ -134,7 +187,8 @@ struct Heard<'a> {
 pub struct Takes<'a> {
     pub store: &'a Store,
     pub limits: &'a Limits,
-    pub network: &'a str,
+    /// The signed list of the network. Only what is about the sites of this network is asked for and taken.
+    pub list: &'a ServerList,
     /// The fingerprint of the key of this server.
     pub own: &'a str,
     pub partners: &'a [&'a dyn Partner],
@@ -152,6 +206,11 @@ fn spent_by(spent: &[(&str, Duration)], id: &str) -> Duration {
 }
 
 impl Takes<'_> {
+    /// Whether `host` is a site of the network. One that this server has from another network stays as it is, whatever a server says about a site of that name.
+    fn is_shared(&self, host: &str) -> bool {
+        mayhave::is_shared(self.store, self.list, host)
+    }
+
     fn over(&self, peer: &dyn Partner, rest: &str) -> String {
         format!("{} took over {} seconds: {rest}", peer.name(), self.each.as_secs())
     }
@@ -249,7 +308,7 @@ impl Takes<'_> {
             if asked.contains(&host) || !valid_site_name(host) {
                 continue;
             }
-            match netsite::is_wanted(self.store.root(), self.network, host, issued) {
+            match netsite::is_wanted(self.store.root(), self.list, host, issued) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(failure) => {
@@ -288,7 +347,7 @@ impl Takes<'_> {
                 continue;
             }
             let Ok(site) = self.store.site(host) else { continue };
-            if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) || keeps(&site, version) || netsite::waits_for_first(&site) || was_refused(&site, version, now) {
+            if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) || keeps(&site, version) || netsite::waits_for_first(&site) || !self.is_shared(host) || was_refused(&site, told.peer.id(), version, now) {
                 continue;
             }
             // Another server brings new versions of a site, never the first word on whose site it is.
@@ -303,10 +362,11 @@ impl Takes<'_> {
             }
             let (came, line) = self.version(told.peer, &site, host, version, pinned, now);
             match came {
-                Came::Taken | Came::Refused => done.push(host.to_string()),
-                Came::Nothing => {}
+                Came::Taken => done.push(host.to_string()),
+                // The next server that has it is asked in this look.
+                Came::Refused | Came::Nothing => {}
             }
-            lines.push(line);
+            lines.extend(line);
         }
     }
 
@@ -320,7 +380,7 @@ impl Takes<'_> {
             for line in &told.told {
                 let Some((host, version)) = line.split_once(' ') else { continue };
                 let Ok(version) = version.parse::<u64>() else { continue };
-                if seen.contains(&host) || told.shut.iter().any(|name| name == host) || !self.store.site(host).is_ok_and(|site| netsite::waits_for_first(&site) && !keeps(&site, version) && !was_refused(&site, version, now)) {
+                if seen.contains(&host) || told.shut.iter().any(|name| name == host) || !self.store.site(host).is_ok_and(|site| netsite::waits_for_first(&site) && !keeps(&site, version) && self.is_shared(host) && !was_refused(&site, told.peer.id(), version, now)) {
                     continue;
                 }
                 seen.push(host);
@@ -348,7 +408,7 @@ impl Takes<'_> {
             let since = Instant::now();
             let (came, line) = self.version(told.peer, &site, host, version, pinned, now);
             spent.push((peer, since.elapsed()));
-            lines.push(line);
+            lines.extend(line);
             match came {
                 Came::Taken => {
                     done.push(host.to_string());
@@ -364,57 +424,70 @@ impl Takes<'_> {
         lines
     }
 
-    /// Asks a server for the file of one version and takes it. The line for the log says what came of it.
-    fn version(&self, peer: &dyn Partner, site: &Store, host: &str, version: u64, publisher: [u8; 32], now: u64) -> (Came, String) {
-        let file = match self.bring(peer, &format!("file {host} {version}"), site, self.limits.sdt.container_bytes) {
+    /// Asks a server for the file of one version and takes it. The line for the log says what came of it; there is none for a file that was refused before.
+    fn version(&self, peer: &dyn Partner, site: &Store, host: &str, version: u64, publisher: [u8; 32], now: u64) -> (Came, Option<String>) {
+        let known = refused(site, now);
+        let (id, file) = match self.bring(peer, &format!("file {host} {version}"), site, self.limits.sdt.container_bytes, &|id| known.iter().any(|file| file.id == *id)) {
             Ok(file) => file,
-            Err(why) => return (Came::Nothing, format!("{host}: version {version} of {} did not come: {why}", peer.name())),
+            Err(NotBrought::RefusedBefore) => return (Came::Nothing, None),
+            Err(NotBrought::Why(why)) => return (Came::Nothing, Some(format!("{host}: version {version} of {} did not come: {why}", peer.name()))),
         };
         let taken = self.take(site, &file, version, publisher, now);
         // drop: what stays is taken away with the uploads that did not end
         let _ = fs::remove_file(&file);
         match taken {
-            Ok(words) => (Came::Taken, format!("{host}: version {version} taken from {} ({words})", peer.name())),
+            Ok(words) => (Came::Taken, Some(format!("{host}: version {version} taken from {} ({words})", peer.name()))),
             Err(failure) => {
-                note_refused(site, version, now);
-                (Came::Refused, format!("{host}: version {version} of {} refused: {}", peer.name(), failure.message))
+                note_refused(site, RefusedFile { version, server: peer.id().to_string(), id, at: now }, now);
+                (Came::Refused, Some(format!("{host}: version {version} of {} refused: {}", peer.name(), failure.message)))
             }
         }
     }
 
-    /// Fetches the file that the question `words` is about into the folder of `site` for files that come. It is not held in memory.
-    fn bring(&self, peer: &dyn Partner, words: &str, site: &Store, most: u64) -> Result<PathBuf, String> {
+    /// Fetches the file that the question `words` is about into the folder of `site` for files that come. It is not held in memory. `was_refused` knows the files that are not
+    /// fetched again.
+    fn bring(&self, peer: &dyn Partner, words: &str, site: &Store, most: u64, was_refused: &dyn Fn(&Digest) -> bool) -> Result<(Digest, PathBuf), NotBrought> {
         let deadline = Instant::now() + FILE_TIME;
         let said = peer.ask(words, MOST_FILE_WORDS, FILE_TIME).map_err(|why| why.to_string())?;
         let said = text_of(&said)?;
         let (id, size) = said.split_once(' ').and_then(|(id, size)| Some((unhex::<48>(id)?, size.parse::<u64>().ok()?))).ok_or("it does not say which file it is")?;
         if size > most {
-            return Err(format!("it has {size} bytes, and this server takes at most {most}"));
+            return Err(format!("it has {size} bytes, and this server takes at most {most}").into());
+        }
+        if was_refused(&id) {
+            return Err(NotBrought::RefusedBefore);
         }
         // The folder of the site is never made here: it is gone when the owner removed the site meanwhile.
         if !site.root().is_dir() {
-            return Err("the site was taken away".to_string());
+            return Err("the site was taken away".into());
         }
         let folder = site.incoming_dir();
         match fs::create_dir(&folder) {
             Ok(()) => {}
             // drop: the folder is there, which is all that is wanted
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(format!("{}: {error}", folder.display())),
+            Err(error) => return Err(format!("{}: {error}", folder.display()).into()),
         }
         let name = format!("{SHARED}{}.sdt", hex(&id[..16]));
+        let mut here = 0u64;
         // At most one file that did not come whole stays for each site, and the next try goes on with it. A server that names another file at every look does not
         // fill the disk.
         for entry in fs::read_dir(&folder).map_err(|error| format!("{}: {error}", folder.display()))? {
             let entry = entry.map_err(|error| format!("{}: {error}", folder.display()))?;
             let other = entry.file_name().to_string_lossy().to_string();
-            if other.starts_with(SHARED) && !other.starts_with(&name) {
+            if other.starts_with(&name) {
+                // It has its whole length from the start. What counts is what the disk holds of it.
+                here = here.saturating_add(entry.metadata().map_or(0, |about| about.blocks().saturating_mul(512)));
+            } else if other.starts_with(SHARED) {
                 fs::remove_file(entry.path()).map_err(|error| format!("{}: {error}", entry.path().display()))?;
             }
         }
+        // The disk belongs to all sites. What is here of the file already takes no more room.
+        crate::deploykey::room::check(site, size.saturating_sub(here), self.limits).map_err(|failure| failure.message)?;
         let to = folder.join(name);
-        peer.fetch(&id, &to, most, deadline).map_err(|why| why.to_string())?;
-        Ok(to)
+        // Not `most`: the room was looked at for the size that was named.
+        peer.fetch(&id, &to, size, deadline).map_err(|why| why.to_string())?;
+        Ok((id, to))
     }
 
     /// Takes a signed file into the site as a push is taken, when the site is still the one that the file was asked for, and the file is the version that was named.
@@ -442,7 +515,7 @@ impl Takes<'_> {
         let mut offers: Vec<(&str, u64, &dyn Partner)> = Vec::new();
         for told in heard {
             let named = told.told.iter().take(MOST_SITES_TOLD).filter_map(|line| certshare::read_line(line));
-            offers.extend(named.filter(|(host, digest, end)| valid_site_name(host) && certshare::wants(self.store, host, self.network, digest, *end, now)).map(|(host, _, end)| (host, end, told.peer)));
+            offers.extend(named.filter(|(host, digest, end)| valid_site_name(host) && self.is_shared(host) && certshare::wants(self.store, host, self.list, digest, *end, now)).map(|(host, _, end)| (host, end, told.peer)));
         }
         offers.sort_by(|left, right| right.1.cmp(&left.1));
         let mut done: Vec<&str> = Vec::new();
@@ -458,7 +531,7 @@ impl Takes<'_> {
             let answer = peer.ask(&format!("certificate {host}"), certshare::most_bytes(self.limits), PEER_TIME);
             spent.push((peer.id(), since.elapsed()));
             let Ok(bytes) = answer else { continue };
-            match certshare::take(self.store, host, self.network, &bytes, self.limits, now) {
+            match certshare::take(self.store, host, self.list, &bytes, self.limits, now) {
                 Ok(shared) => {
                     done.push(host);
                     match shared {
@@ -482,7 +555,7 @@ impl Takes<'_> {
         for (host, issued) in text.lines().take(released::MOST_RELEASES).filter_map(|line| line.split_once(' ')) {
             let Ok(issued) = issued.parse::<u64>() else { continue };
             let old = issued < released::marks(self.store.root(), host).take;
-            if old || asked.contains(&host) || !here.iter().any(|name| name == host) || crate::pause::held(self.store.root(), self.network, host).is_some_and(|held| held.issued >= issued) {
+            if old || asked.contains(&host) || !here.iter().any(|name| name == host) || crate::pause::held_in(self.store.root(), self.list, host).is_some_and(|held| held.issued >= issued) {
                 continue;
             }
             if since.elapsed() > self.each {
@@ -564,7 +637,7 @@ impl Takes<'_> {
         let mut tickets = Vec::new();
         for line in &told.told {
             let Some((host, digest)) = line.strip_prefix("deploys ").and_then(|rest| rest.split_once(' ')) else { continue };
-            if asked.contains(&host) || shut.contains(&host) || !here.iter().any(|name| name == host) {
+            if asked.contains(&host) || shut.contains(&host) || !here.iter().any(|name| name == host) || !self.is_shared(host) {
                 continue;
             }
             let Ok(site) = self.store.site(host) else { continue };
@@ -595,7 +668,8 @@ impl Takes<'_> {
         let (mut lines, since) = (Vec::new(), Instant::now());
         for signed in tickets {
             let (host, version) = (signed.ticket.site.as_str(), signed.ticket.version);
-            let Ok(site) = self.store.site(host) else { continue };
+            // The owner may have taken it away since its tickets came.
+            let Some(site) = self.store.site(host).ok().filter(|_| self.is_shared(host)) else { continue };
             match crate::deploykey::share::wants(&site, signed, now) {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -613,9 +687,10 @@ impl Takes<'_> {
                 continue;
             }
             let most = signed.ticket.bytes.min(self.limits.sdt.container_bytes);
-            let line = match self.bring(peer, &format!("build {host} {}", hex(&signed.ticket.build)), &site, most) {
-                Err(why) => format!("did not come: {why}"),
-                Ok(file) => match crate::deploykey::share::take_package(&site, &file, signed, self.limits, now) {
+            let line = match self.bring(peer, &format!("build {host} {}", hex(&signed.ticket.build)), &site, most, &|_| false) {
+                Err(NotBrought::Why(why)) => format!("did not come: {why}"),
+                Err(NotBrought::RefusedBefore) => continue,
+                Ok((_, file)) => match crate::deploykey::share::take_package(&site, &file, signed, self.limits, now) {
                     Ok(words) => words,
                     Err(failure) => format!("is refused: {}", failure.message),
                 },
@@ -628,7 +703,7 @@ impl Takes<'_> {
     /// Asks for the access settings, sign-outs and passkeys of a site when their digest is not the one of this server. The error is a line
     /// for the log: this server does not know who may see the site by the word of that server.
     fn access(&self, peer: &dyn Partner, host: &str, digest: &str, now: u64) -> Result<Vec<String>, String> {
-        if !self.store.site_names().iter().any(|name| name == host) {
+        if !self.store.site_names().iter().any(|name| name == host) || !self.is_shared(host) {
             return Ok(Vec::new());
         }
         let ours = self.store.site(host).ok().and_then(|site| crate::visitor::share::export(&site, self.own, now)).map(|bytes| crate::visitor::share::digest(&bytes));

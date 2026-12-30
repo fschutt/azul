@@ -116,7 +116,7 @@ fn a_server_that_has_just_started_gives_nothing_before_another_one_has_confirmed
 #[test]
 fn a_server_that_is_not_on_the_list_gets_nothing_not_even_a_word_of_the_owner() {
     let bed = Bed::confirmed();
-    let word = Pause { network: "main".to_string(), host: HOST.to_string(), paused: true, issued: NOW };
+    let word = Pause { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), paused: true, issued: NOW };
     pause::accept(&bed.a, &pause::sign(&word, &bed.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     assert_eq!(bed.b_hears("pauses").1, format!("{HOST} {NOW}\n"));
     assert_eq!(bed.b_hears(&format!("pause {HOST}")).0, OK);

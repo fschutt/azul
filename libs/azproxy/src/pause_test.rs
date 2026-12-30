@@ -12,7 +12,7 @@ const NOW: u64 = 1_800_000_000;
 const HOST: &str = "site.example.org";
 
 fn word(paused: bool, issued: u64) -> Pause {
-    Pause { network: "main".to_string(), host: HOST.to_string(), paused, issued }
+    Pause { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), paused, issued }
 }
 
 /// A server that trusts the owner and is in the network `main`. It has no site.
@@ -71,7 +71,7 @@ fn nobody_but_the_owner_pauses_or_ends_a_pause() {
     let body = word(false, NOW + 1).body();
     let set = sig::sign(&Policy::strongest().at(NOW), &owner, crate::released::DOMAIN, body.as_bytes(), &mut OsRng).unwrap();
     assert_eq!(code(accept(&store, &format!("{body}sig {}\n", hex(&set.to_bytes())), NOW)), "pause-signature");
-    assert_eq!(code(take(&store, &owner, &Pause { network: "other".to_string(), ..word(false, NOW + 1) })), "pause-network");
+    assert_eq!(code(take(&store, &owner, &Pause { network: "other".to_string(), origin: crate::fixtures::ORIGIN, ..word(false, NOW + 1) })), "pause-network");
     assert_eq!(code(take(&store, &owner, &word(false, NOW + MAX_SKEW_SECONDS + 60))), "pause-future");
     assert_eq!(since(store.root(), HOST), Some(NOW), "it is paused still");
 }
@@ -90,7 +90,7 @@ fn neither_a_pause_nor_its_end_gets_old() {
 #[test]
 fn a_server_that_was_moved_holds_a_word_of_each_network_and_the_latest_counts() {
     let (_dir, store, owner) = bench();
-    let side = |paused, issued| Pause { network: "side".to_string(), ..word(paused, issued) };
+    let side = |paused, issued| Pause { network: "side".to_string(), origin: crate::fixtures::ORIGIN, ..word(paused, issued) };
     take(&store, &owner, &word(true, NOW)).unwrap();
     moves_to(&store, "side", 1, &owner);
     take(&store, &owner, &side(false, NOW + 1)).unwrap();
@@ -99,7 +99,7 @@ fn a_server_that_was_moved_holds_a_word_of_each_network_and_the_latest_counts() 
     assert!(since(store.root(), HOST) == Some(NOW + 2) && any(store.root()));
     // each network hands on its own word
     store.ensure_site(HOST).unwrap();
-    assert_eq!((list_text(&store, "main"), list_text(&store, "side")), (format!("{HOST} {NOW}\n"), format!("{HOST} {}\n", NOW + 2)));
+    assert_eq!((list_text(&store, &crate::fixtures::no_servers("main")), list_text(&store, &crate::fixtures::no_servers("side"))), (format!("{HOST} {NOW}\n"), format!("{HOST} {}\n", NOW + 2)));
     forget(&store, HOST).unwrap();
     assert!(!any(store.root()) && held(store.root(), "side", HOST).is_none());
 }
@@ -119,8 +119,8 @@ fn a_site_that_was_taken_away_comes_back_without_its_pause() {
     let (_dir, store, owner) = bench();
     store.ensure_site(HOST).unwrap();
     take(&store, &owner, &word(true, NOW)).unwrap();
-    assert_eq!(list_text(&store, "main"), format!("{HOST} {NOW}\n"));
-    assert_eq!(list_text(&store, "other"), "");
+    assert_eq!(list_text(&store, &crate::fixtures::no_servers("main")), format!("{HOST} {NOW}\n"));
+    assert_eq!(list_text(&store, &crate::fixtures::no_servers("other")), "");
     crate::released::forget(&store, HOST, NOW + 5).unwrap();
     forget(&store, HOST).unwrap();
     assert_eq!(since(store.root(), HOST), None);

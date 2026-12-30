@@ -18,7 +18,7 @@ use super::{
     peer::lock,
     told::Way,
 };
-use crate::{answers::Answers, sqlgate::resultcache::Tables};
+use crate::{answers::Answers, mayhave::OfNetwork, sqlgate::resultcache::Tables};
 
 /// The most tables of one site in a word, and the most bytes of a name.
 const MOST: usize = 64;
@@ -83,6 +83,18 @@ impl Hub {
         self.sites().map(|sites| sites.hosts()).unwrap_or_default()
     }
 
+    /// The sites here that another server may have changed: the ones of the network, and the ones of which nobody can say it now.
+    pub(super) fn shared_names(&self) -> Vec<String> {
+        self.all_names().into_iter().filter(|name| self.may_be_shared(name)).collect()
+    }
+
+    fn may_be_shared(&self, name: &str) -> bool {
+        match self.of_network_now(name) {
+            OfNetwork::Yes | OfNetwork::NotRead => true,
+            OfNetwork::No => false,
+        }
+    }
+
     /// Tells the others which tables the apps wrote since the last call, and waits until they know.
     pub fn tell_of_tables(&self) {
         let _one = lock(&self.told.telling);
@@ -101,9 +113,14 @@ impl Hub {
 
     /// Tells the servers that go by counts what was written, and all of them which apps are without their database here.
     pub(super) fn tell_tables(&self, written: &[(String, Tables)]) {
-        let word: String = written.iter().map(|(name, tables)| line(name, tables)).collect();
+        let told = |(name, tables): &(String, Tables)| match self.of_network_now(name) {
+            OfNetwork::Yes => line(name, tables),
+            OfNetwork::No => String::new(),
+            OfNetwork::NotRead => "* all\n".to_string(),
+        };
+        let word: String = written.iter().map(told).collect();
         let mut away_here = lock(&self.told.away_here);
-        let away: BTreeSet<String> = self.all_names().into_iter().filter(|name| self.is_away_here(name)).collect();
+        let away: BTreeSet<String> = self.all_names().into_iter().filter(|name| self.is_away_here(name) && self.is_shared(name)).collect();
         let is_news = std::mem::replace(&mut *away_here, away.clone()) != away;
         let away = format!("! {}\n", away.into_iter().collect::<Vec<_>>().join(","));
         for peer in self.peers() {
@@ -149,12 +166,12 @@ impl Hub {
                 continue;
             }
             let Some((name, tables)) = parsed(line) else { continue };
-            for name in if name == "*" { self.all_names() } else { vec![name.to_string()] } {
+            for name in if name == "*" { self.shared_names() } else { [name.to_string()].into_iter().filter(|name| self.may_be_shared(name)).collect() } {
                 self.answers_of(&name).iter().for_each(|answers| answers.heard(&tables));
             }
             // After a word that was missed: the pages that were made meanwhile are of old answers too.
             if name == "*" {
-                self.all_names().iter().for_each(|name| self.mark_old(name));
+                self.shared_names().iter().for_each(|name| self.mark_old(name));
             }
         }
         lock(&self.told.says).insert(id.to_string(), boot);

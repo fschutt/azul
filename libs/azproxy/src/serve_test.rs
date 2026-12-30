@@ -103,7 +103,7 @@ fn while_a_version_is_not_loaded_a_pause_of_any_name_holds_for_its_site_and_no_l
     let file = dir.path().join("one.sdt");
     std::fs::write(&file, bytes).unwrap();
     crate::push::accept(&store, &limits, 1, &file, crate::push::Put::AsSet).unwrap();
-    let word = crate::pause::Pause { network: "main".to_string(), host: "www.other.test".to_string(), paused: true, issued: 1_799_999_000 };
+    let word = crate::pause::Pause { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: "www.other.test".to_string(), paused: true, issued: 1_799_999_000 };
     let folder = proxy.root().join("pauses/main");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("www.other.test.txt"), format!("{}sig 00\n", word.body())).unwrap();
@@ -192,7 +192,7 @@ fn a_pause_of_one_site_does_not_close_another_one_when_the_ports_open() {
         std::fs::write(&file, bytes).unwrap();
         crate::push::accept(&store, &limits, 1, &file, crate::push::Put::AsSet).unwrap();
     }
-    let word = crate::pause::Pause { network: "main".to_string(), host: "paused.test".to_string(), paused: true, issued: 1_799_999_000 };
+    let word = crate::pause::Pause { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: "paused.test".to_string(), paused: true, issued: 1_799_999_000 };
     let folder = proxy.root().join("pauses/main");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("paused.test.txt"), format!("{}sig 00\n", word.body())).unwrap();

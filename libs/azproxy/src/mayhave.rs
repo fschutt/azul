@@ -64,8 +64,20 @@ enum Word {
     On { closed: bool },
     /// The owner said nothing that binds the two.
     Silent,
-    /// The owner took the site away from the network, or his word cannot be read: it could be that one.
+    /// The owner took the site away from the network.
     Away,
+    /// There is a word, and it cannot be read now: it could be the one that takes the site away.
+    NotRead,
+}
+
+/// Whether a site is one of the network whose list this server holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfNetwork {
+    Yes,
+    /// It is of another network, or of this server alone, or the owner took it away.
+    No,
+    /// The word of the owner is there and cannot be read. Nothing of the site is handed over then, and this server does not take the site for one that it runs alone either.
+    NotRead,
 }
 
 /// The settings that say who may see a site, as another server has to go by them.
@@ -82,17 +94,29 @@ fn word(proxy: &Store, list: &ServerList, host: &str) -> Word {
         Ok(Some(text)) if text.gone => Word::Away,
         Ok(Some(text)) => Word::On { closed: text.closed },
         Ok(None) if released::held(proxy.root(), host).is_some_and(|release| list.is_of(&release.network, &release.origin)) => Word::On { closed: false },
+        // A release that is there and cannot be read may be one for this network.
+        Ok(None) if released::held(proxy.root(), host).is_none() && released::is_there(proxy.root(), host) => Word::NotRead,
         Ok(None) => Word::Silent,
-        Err(_) => Word::Away,
+        Err(_) => Word::NotRead,
     }
 }
 
-/// Whether `host` is a site of the network whose list this server holds. Only then something of it goes to another server or comes from one, whatever it is.
+/// Whether `host` is a site of the network whose list this server holds.
+#[must_use]
+pub fn of_network(proxy: &Store, list: &ServerList, host: &str) -> OfNetwork {
+    match word(proxy, list, host) {
+        Word::On { .. } => OfNetwork::Yes,
+        Word::Silent | Word::Away => OfNetwork::No,
+        Word::NotRead => OfNetwork::NotRead,
+    }
+}
+
+/// Whether something of `host` may go to another server of the network or come from one, whatever it is.
 #[must_use]
 pub fn is_shared(proxy: &Store, list: &ServerList, host: &str) -> bool {
-    match word(proxy, list, host) {
-        Word::On { .. } => true,
-        Word::Silent | Word::Away => false,
+    match of_network(proxy, list, host) {
+        OfNetwork::Yes => true,
+        OfNetwork::No | OfNetwork::NotRead => false,
     }
 }
 
@@ -119,7 +143,7 @@ impl<'a> Peer<'a> {
     pub fn may_have(&'a self, host: &'a str) -> MayHave<'a> {
         let Ok(site) = self.proxy.site(host) else { return MayHave::Nothing };
         let access = match (word(self.proxy, self.list, host), settings(&site, &self.id, self.now)) {
-            (Word::Away | Word::Silent, _) => return MayHave::Nothing,
+            (Word::Away | Word::Silent | Word::NotRead, _) => return MayHave::Nothing,
             // With `closed: true` and no settings: they are still to come, and only they say for whom the site is.
             (Word::On { .. }, Settings::NameOthers) | (Word::On { closed: true }, Settings::Open) => return MayHave::ThatItIsClosed,
             (Word::On { .. }, Settings::NameTheServer(access)) => Some(access),

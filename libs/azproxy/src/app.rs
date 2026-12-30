@@ -230,7 +230,7 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
         }
         // The other servers of the network run this app with the secret they have: a second one would log every visitor out at each change of
         // the server.
-        if let Some(hub) = hub.filter(|hub| !hub.peers().is_empty()) {
+        if let Some(hub) = hub {
             match hub.missing_secret(host, name) {
                 Missing::Fetched => {
                     let value = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;

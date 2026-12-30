@@ -229,7 +229,8 @@ fn true_file(other: &Other, id: &Digest, to: &Path, most: u64) -> Result<(), Not
 /// One look of `store` at `partners`.
 pub(crate) fn look_with(store: &Store, limits: &Limits, partners: &[&dyn Partner], now: u64) -> Vec<String> {
     let own = crate::control::proxy_fingerprint(store).unwrap();
-    Takes { store, limits, network: "main", own: &own, partners, each: LOOK_TIME }.look(now, &mut |_| ())
+    let list = serverlist::mine(store.root()).unwrap().unwrap();
+    Takes { store, limits, list: &list, own: &own, partners, each: LOOK_TIME }.look(now, &mut |_| ())
 }
 
 fn look(store: &Store, partners: &[&dyn Partner], now: u64) -> Vec<String> {
@@ -277,7 +278,7 @@ pub(crate) fn live_text(proxy: &Store, asker: &Store) -> String {
 
 /// The text of the owner that the site is one of the network `main`.
 pub(crate) fn on_network(keys: &Keyset, owner: &SigningKeys, change: impl FnOnce(&mut netsite::NetworkSite)) -> String {
-    let mut site = netsite::NetworkSite { network: "main".to_string(), host: HOST.to_string(), publisher: keys.owner.publisher(), mode: Mode::Staged, closed: false, approval: None, gone: false, issued: NOW };
+    let mut site = netsite::NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: keys.owner.publisher(), mode: Mode::Staged, closed: false, approval: None, gone: false, issued: NOW };
     change(&mut site);
     netsite::sign(&site, owner, NOW, &mut OsRng).unwrap()
 }
@@ -335,7 +336,7 @@ fn two_is_live_on_a(dir: &TempDir, a: &Store, keys: &Keyset) -> [u8; 32] {
 
 /// The owner lets `percent` of the visitors see the version `new`, for the network `main`.
 fn release(new: [u8; 32], old: Option<[u8; 32]>, percent: u8, issued: u64) -> released::Release {
-    released::Release { network: "main".to_string(), host: HOST.to_string(), new, old, percent, database: released::Database::NotOnAFile, issued }
+    released::Release { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), new, old, percent, database: released::Database::NotOnAFile, issued }
 }
 
 fn signed(release: &released::Release, by: &SigningKeys) -> String {
@@ -552,7 +553,7 @@ fn a_server_that_was_off_hears_of_a_pause_and_of_its_end() {
     let dir = TempDir::new("azproxy-takes");
     let ([a, b], _, owner) = staged(&dir, ["a", "b"]);
     let say = |store: &Store, paused: bool, issued: u64| {
-        let word = crate::pause::Pause { network: "main".to_string(), host: HOST.to_string(), paused, issued };
+        let word = crate::pause::Pause { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), paused, issued };
         crate::pause::accept(store, &crate::pause::sign(&word, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     };
     let of_a = Other::of(&a, &b);
@@ -866,7 +867,8 @@ fn a_slow_server_uses_up_its_own_time_and_not_that_of_the_next_one() {
     };
     let (slow, of_c) = (Bent::new(&answers, &no_file), Other::of(&c, &b));
     let own = crate::control::proxy_fingerprint(&b).unwrap();
-    let lines = Takes { store: &b, limits: &Limits::default(), network: "main", own: &own, partners: &[&slow, &of_c], each }.look(NOW, &mut |_| ());
+    let list = serverlist::mine(b.root()).unwrap().unwrap();
+    let lines = Takes { store: &b, limits: &Limits::default(), list: &list, own: &own, partners: &[&slow, &of_c], each }.look(NOW, &mut |_| ());
     assert!(slow.asked().contains(&format!("certificate {HOST}")), "it was asked, and before c");
     assert!(lines.iter().any(|line| line.contains("certificate") && line.ends_with("from c")), "{lines:?}");
     assert_eq!(certificates(&b).sha256, shown);
