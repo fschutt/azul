@@ -7,6 +7,7 @@
 //! sees that none of them has applied it. The operator signs, and AzCtl sends the signed word to one server after the other ([`skip`]).
 //! If the disk under meta.db was the fault, the operator puts a new one in and has the server try once more ([`retry`]).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,15 +16,16 @@ use azlin_metasafety::guard::{Retry, Taken};
 use azlin_metasafety::skip::SkipError;
 use azlin_metasafety::{EntryHash, GuardError, SignedSkip, SkipPlace, Stuck};
 use azlin_proto::admin_doc::{
-    parse_object, LogEntryName, LogWrites, MetaLog, MetaRetryAnswer, MetaSkipAnswer,
+    parse_object, GroupState, LogEntryName, LogWrites, MetaLog, MetaRetryAnswer, MetaSkipAnswer,
     MetaSkipRequest,
 };
 use azlin_proto::placement::names::{ClusterName, NotAClusterName};
 use azlin_proto::placement::sign::MapTrust;
 use azlin_regbase::{BoundError, LeaderTime, LogIndex, MetaGroupId, SmallText};
+use openraft::{BasicNode, StoredMembership};
 
 use super::stops::{passed_over, Halt, Stops};
-use super::RaftNode;
+use super::{Membership, RaftNode};
 use crate::s3d::map::MapState;
 use crate::s3d::meta::db::{MetaDb, MetaError};
 use crate::s3d::meta::StateMachine;
@@ -78,11 +80,22 @@ impl RaftNode {
         // The order counts. An entry that is passed over between the two reads is then named in both of them. The other way round it
         // would be in neither, and AzCtl would take it for an applied one.
         let stand = self.sm.stops()?.stand();
-        let passed = self.sm.read(|db| passed_over(&db.conn)).await;
-        let passed_over = match passed {
-            Ok(entries) => Some(entries.into_iter().map(name_of).collect()),
+        let read = self
+            .sm
+            .read(|db| Ok::<_, MetaError>((servers_in(db)?, passed_over(&db.conn)?)));
+        let state = match read.await {
+            Ok((mut servers, passed)) => {
+                // one that the group has just let in may stand in the log and not yet in meta.db
+                if let Membership::Read(members) = self.membership() {
+                    servers.extend(members.into_keys());
+                }
+                Some(GroupState {
+                    servers: servers.into_iter().collect(),
+                    passed_over: passed.into_iter().map(name_of).collect(),
+                })
+            }
             Err(why) => {
-                log::warn!(target: "azlin::raft", "which entries were passed over cannot be read: {why}");
+                log::warn!(target: "azlin::raft", "what stands about the group in meta.db cannot be read: {why}");
                 None
             }
         };
@@ -90,10 +103,20 @@ impl RaftNode {
             applied: stand.applied.get(),
             stuck: stand.stuck.map(name_of),
             skips: stand.waiting.into_iter().map(name_of).collect(),
-            passed_over,
+            state,
             writes: writes_of(&self.queue_stats()),
         })
     }
+}
+
+/// The servers in the last list of the group that this copy has applied.
+fn servers_in(db: &MetaDb) -> Result<BTreeSet<u64>, MetaError> {
+    let Some(bytes) = db.meta_get("membership")? else {
+        return Ok(BTreeSet::new());
+    };
+    let list: StoredMembership<u64, BasicNode> =
+        postcard::from_bytes(&bytes).map_err(|why| MetaError::Encoding(why.to_string()))?;
+    Ok(list.nodes().map(|(id, _)| *id).collect())
 }
 
 fn name_of(at: Stuck) -> LogEntryName {

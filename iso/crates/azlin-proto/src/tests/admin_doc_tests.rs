@@ -556,7 +556,10 @@ fn full_meta_log() -> MetaLog {
         applied: 49,
         stuck: Some(log_entry(50)),
         skips: vec![log_entry(60)],
-        passed_over: Some(vec![log_entry(12)]),
+        state: Some(GroupState {
+            servers: vec![1, 2, 3],
+            passed_over: vec![log_entry(12)],
+        }),
         writes: LogWrites {
             batches: 3,
             requests: 40,
@@ -580,11 +583,11 @@ fn how_a_node_stands_to_its_log_reads_back_whole() {
     assert_eq!(serde_json::from_value::<MetaLog>(wire).unwrap(), full);
 
     let unread = MetaLog {
-        passed_over: None,
+        state: None,
         ..full
     };
     let wire = serde_json::to_value(&unread).unwrap();
-    assert_eq!(wire["passed_over"], json!(null));
+    assert_eq!(wire["state"], json!(null));
     assert_eq!(serde_json::from_value::<MetaLog>(wire).unwrap(), unread);
 }
 
