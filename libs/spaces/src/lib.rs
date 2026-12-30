@@ -172,8 +172,8 @@ pub use admit::{
 };
 pub use apply::{
     apply, apply_stored, replay, Admitted, ChainWrapNeed, Judged, KeysLater, Obligation,
-    ReplayRefusal, ReplayStep, SpaceDelta, SpaceEffects, SpaceNotice, StopServing,
-    WaitEnd, WrapNeed,
+    ReplayRefusal, ReplayStep, SpaceDelta, SpaceEffects, SpaceNotice, StopServing, WaitEnd,
+    WrapNeed,
 };
 pub use authority::{takes, Takes};
 pub use by_proofs::{settle_by_proofs, take_by_proofs, ByProofs, HeadsOf, NotTaken};

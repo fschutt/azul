@@ -10,8 +10,7 @@ use azlin_regbase::{LogName, RecordNumber, RecordPlace, SealPublic};
 use azlin_seams::{AccountKind, AccountRole, MemberKind, Span, Stamp};
 use azlin_spaces::{
     check_tables, Actor, FileRequest, Grantee, HistoryMode, LogEndRow, RekeyReason, RequestRow,
-    SpaceDelta, SpaceKind, SpaceOp, SpaceOpName, SpaceRefusal, SpaceRole,
-    TableName, UpTo,
+    SpaceDelta, SpaceKind, SpaceOp, SpaceOpName, SpaceRefusal, SpaceRole, TableName, UpTo,
 };
 use azul_crypto::registry::SUITE_STRONG_1024;
 use common::*;
