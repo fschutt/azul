@@ -14,6 +14,8 @@ use azlin_proto::raft::CHUNK_SIZE;
 use azlin_proto::units::ByteSize;
 
 use crate::s3d::datapath::CHUNKS_IN_FLIGHT;
+use crate::s3d::native::limits::Sizes;
+use crate::s3d::native::settings;
 use crate::s3d::s3::limits;
 use crate::s3d::store::shard::reader::{ReadConfig, MAX_RUN};
 use crate::s3d::store::shard::ShardConfig;
@@ -26,8 +28,10 @@ const GIB: u64 = 1 << 30;
 const OS_BASE: u64 = 512 * MIB;
 /// Plus 1/32 of the RAM for what grows with it: page tables, the inode and dentry caches.
 const OS_SHARE: u64 = 32;
-/// What one open connection holds: hyper's and rustls's buffers.
+/// What one open connection of S3 or of the cluster holds: hyper's and rustls's buffers.
 const CONNECTION_BYTES: u64 = 64 * 1024;
+/// What an idle connection of `azlin/1` holds: its keys and its tables. An estimate, nobody has measured it yet.
+const IDLE_BYTES: u64 = 20 * 1024;
 /// The placement groups' heals (four at a time), the scrub and the compaction: each holds a few
 /// chunks with their shards.
 const EC_WORK_BYTES: u64 = 256 * MIB;
@@ -63,11 +67,58 @@ const OBJECT_MIN: u64 = 64 * MIB;
 /// whole RAM: each keeps at most this much.
 const SHARED_OBJECT_MAX: u64 = 128 * MIB;
 
-/// The kernel's free-page floor (`vm.min_freekbytes`, set by init) for `mem_total` bytes of RAM:
+/// The kernel's free-page floor (`vm.min_free_kbytes`, set by init) for `mem_total` bytes of RAM:
 /// 1/256 of it, between 8 MiB and 1 GiB. Network receive buffers are allocated in interrupt
 /// context, where nothing can be reclaimed; at 10 Gbit a burst needs this much ready.
 pub fn min_free_bytes(mem_total: u64) -> azlin_proto::units::ByteSize {
     azlin_proto::units::ByteSize::new((mem_total / 256).clamp(8 * MIB, GIB))
+}
+
+/// Why nobody knows how much memory this machine has.
+#[derive(Debug, thiserror::Error)]
+pub enum NoTotal {
+    #[error("/proc/meminfo cannot be read: {0}")]
+    File(#[from] std::io::Error),
+    #[error("/proc/meminfo has no `MemTotal`")]
+    Line,
+}
+
+/// The memory of this machine. A server that cannot read it does not start: with a guess it would take more bodies than
+/// fit, or leave most of its memory unused.
+///
+/// # Errors
+/// The kernel does not say it.
+#[cfg(target_os = "linux")]
+pub fn mem_total() -> Result<ByteSize, NoTotal> {
+    total_in(&std::fs::read_to_string("/proc/meminfo")?)
+}
+
+/// The nodes on a developer's computer, where the kernel has no such file, are as large as a server of 8 GiB.
+///
+/// # Errors
+/// None here.
+#[cfg(not(target_os = "linux"))]
+pub fn mem_total() -> Result<ByteSize, NoTotal> {
+    Ok(ByteSize::gib(8))
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn total_in(text: &str) -> Result<ByteSize, NoTotal> {
+    meminfo(text, "MemTotal")
+        .filter(|total| !total.is_zero())
+        .ok_or(NoTotal::Line)
+}
+
+/// One line of `/proc/meminfo` (`MemTotal`, `MemAvailable`). The kernel writes them in KiB: `MemTotal:  16314204 kB`.
+pub fn meminfo(text: &str, field: &str) -> Option<ByteSize> {
+    let mut lines = text.lines();
+    let rest = lines.find_map(|line| line.strip_prefix(field)?.strip_prefix(':'))?;
+    let mut words = rest.split_whitespace();
+    let number: u64 = words.next()?.parse().ok()?;
+    if words.next() != Some("kB") {
+        return None;
+    }
+    ByteSize::kib(1).checked_mul(number)
 }
 
 /// The machine the budget is for.
@@ -90,33 +141,40 @@ pub struct Reserve {
     pub min_free: u64,
     /// Every S3 and cluster connection's buffers.
     pub connections: u64,
+    /// The door for `azlin/1`: all connections it takes, and the bytes that it lends to large transfers
+    /// ([`settings::Window::all`]). The small windows of all connections are not in here: only 100,000 clients who
+    /// have shown who they are could fill them, and then the pressure guard gives them memory of the object cache.
+    pub door: u64,
     /// The heals', the scrub's and the compaction's chunks and shards.
     pub ec_work: u64,
     /// One read buffer of [`MAX_RUN`] per reader thread per disk.
     pub disk_readers: u64,
     /// The bytes each disk's write queue may hold.
     pub disk_write_queues: u64,
-    /// The PUT bodies the node admits at once ([`limits::write_slots`]), each at its peak.
+    /// The bodies that come in at the same time ([`Sizes::bodies`]), each at its peak.
     pub writes: u64,
-    /// As many GET streams, each at its peak.
+    /// As many that go out, each at its peak.
     pub reads: u64,
 }
 
 impl Reserve {
     fn of(m: Machine) -> Reserve {
         let disks = m.disks.max(1) as u64;
-        let slots = limits::write_slots(m.mem_total) as u64;
+        let memory = ByteSize::new(m.mem_total);
+        let door = settings::Limits::for_memory(memory);
+        let bodies = Sizes::of(memory, &door).bodies.get() as u64;
         let read = ReadConfig::default();
         Reserve {
             os: OS_BASE + m.mem_total / OS_SHARE,
             min_free: min_free_bytes(m.mem_total).get(),
             connections: (limits::MAX_CONNECTIONS + crate::s3d::cluster::MAX_CONNECTIONS) as u64
                 * CONNECTION_BYTES,
+            door: (door.connections as u64 * IDLE_BYTES).saturating_add(door.window.all.get()),
             ec_work: EC_WORK_BYTES,
             disk_readers: disks * read.threads.max(1) as u64 * MAX_RUN,
             disk_write_queues: disks * ShardConfig::default().queue_bytes,
-            writes: slots * WRITE_PEAK,
-            reads: slots * READ_PEAK,
+            writes: bodies * WRITE_PEAK,
+            reads: bodies * READ_PEAK,
         }
     }
 
@@ -126,6 +184,7 @@ impl Reserve {
             self.os,
             self.min_free,
             self.connections,
+            self.door,
             self.ec_work,
             self.disk_readers,
             self.disk_write_queues,
@@ -224,15 +283,16 @@ impl Budget {
 
     /// The budget for this machine: its `MemTotal`, `disks` data disks, and process mode (s3d
     /// not under the image's init) as a shared machine.
-    pub fn for_this_machine(disks: usize, cfg: &MemoryToml) -> Budget {
-        Budget::compute(
-            Machine {
-                mem_total: limits::mem_total(),
-                disks,
-                shared: crate::s3d::platform::Platform::current().is_process(),
-            },
-            cfg,
-        )
+    ///
+    /// # Errors
+    /// The kernel does not say how much memory there is.
+    pub fn for_this_machine(disks: usize, cfg: &MemoryToml) -> Result<Budget, NoTotal> {
+        let machine = Machine {
+            mem_total: mem_total()?.get(),
+            disks,
+            shared: crate::s3d::platform::Platform::current().is_process(),
+        };
+        Ok(Budget::compute(machine, cfg))
     }
 
     /// One line for the start log, in MiB.
@@ -281,27 +341,28 @@ mod tests {
     }
 
     #[test]
-    fn a_64_gib_server_with_twelve_disks_keeps_about_a_third_of_its_ram_as_object_cache() {
+    fn a_64_gib_server_with_twelve_disks_keeps_about_a_quarter_of_its_ram_as_object_cache() {
         let b = budget(64, 12);
         adds_up(&b);
         // the reserve: the kernel's 2.5 GiB, 256 MiB free-page floor, 12 disks' queues and
-        // buffers, and 256 PUTs and 256 GETs at their peak
+        // buffers, 100,000 connections with what they borrow, and 256 bodies each way at their peak
         assert_eq!(b.reserve.os, 512 * MIB + 2 * GIB);
         assert_eq!(b.reserve.min_free, 256 * MIB);
         assert_eq!(b.reserve.disk_write_queues, 12 * 64 * MIB);
         assert_eq!(b.reserve.disk_readers, 12 * 4 * MAX_RUN);
         assert_eq!(b.reserve.writes, 256 * 24 * MIB);
         assert_eq!(b.reserve.reads, 256 * 28 * MIB);
-        assert!(b.reserve_total < 18 * GIB, "{}", b.reserve_total / MIB);
+        assert_eq!(b.reserve.door, 100_000 * 20 * 1024 + 8 * GIB);
+        assert!(b.reserve_total < 28 * GIB, "{}", b.reserve_total / MIB);
         // the free budget: 5 % to 36 index connections, half of the rest to the object cache
         assert_eq!(b.index_cache_kib as u64, b.free / 100 * 5 / 36 / 1024);
         assert!(
-            (60 * 1024..80 * 1024).contains(&b.index_cache_kib),
+            (45 * 1024..60 * 1024).contains(&b.index_cache_kib),
             "{}",
             b.index_cache_kib
         );
         assert!(
-            (21 * GIB..24 * GIB).contains(&b.object_cache),
+            (16 * GIB..19 * GIB).contains(&b.object_cache),
             "{} MiB",
             b.object_cache / MIB
         );
@@ -314,21 +375,23 @@ mod tests {
     }
 
     #[test]
-    fn a_128_gib_server_gives_the_extra_64_gib_to_the_caches_not_the_reserve() {
+    fn a_128_gib_server_gives_most_of_the_extra_64_gib_to_the_caches() {
         let small = budget(64, 12);
         let b = budget(128, 12);
         adds_up(&b);
-        // the write slots stop at 256, so only the kernel's share and the floor grow
+        // the bodies stop at 256 and the connections at 100,000, so only the kernel's share, the floor and what the
+        // door lends grow
         assert_eq!(b.reserve.writes, small.reserve.writes);
         assert_eq!(b.reserve.min_free, 512 * MIB);
-        assert!(b.reserve_total < 20 * GIB, "{}", b.reserve_total / MIB);
+        assert_eq!(b.reserve.door - small.reserve.door, 8 * GIB);
+        assert!(b.reserve_total < 38 * GIB, "{}", b.reserve_total / MIB);
         assert!(
-            (50 * GIB..54 * GIB).contains(&b.object_cache),
+            (41 * GIB..45 * GIB).contains(&b.object_cache),
             "{} MiB",
             b.object_cache / MIB
         );
         assert!(
-            (150 * 1024..200 * 1024).contains(&b.index_cache_kib),
+            (120 * 1024..150 * 1024).contains(&b.index_cache_kib),
             "{}",
             b.index_cache_kib
         );
@@ -421,6 +484,40 @@ mod tests {
             huge.reserve_total, m.mem_total,
             "a reserve beyond the RAM is the RAM"
         );
+    }
+
+    /// RED when a server that cannot read its memory takes some other number for it.
+    #[test]
+    fn a_memory_that_cannot_be_read_is_an_error() {
+        let whole = "MemTotal:       16314204 kB\nMemFree:         1000 kB\n";
+        assert_eq!(total_in(whole).unwrap(), ByteSize::kib(16_314_204));
+        for broken in [
+            "",
+            "MemFree:         1000 kB\n",
+            "MemTotal:\n",
+            "MemTotal:       0 kB\n",
+            "MemTotal:       many kB\n",
+            "MemTotal:       16 GB\n",
+            "MemTotal:       18446744073709551615 kB\n",
+            "MemTotalNot:    16314204 kB\n",
+        ] {
+            assert!(matches!(total_in(broken), Err(NoTotal::Line)), "{broken:?}");
+        }
+    }
+
+    /// The reserve holds what the node lets in, and not some other number: more bodies or more connections than this
+    /// have no memory put aside. RED when one of the two is changed without the other.
+    #[test]
+    fn the_reserve_covers_what_the_node_lets_in() {
+        for gib in [1, 4, 16, 64, 256] {
+            let memory = ByteSize::gib(gib);
+            let door = settings::Limits::for_memory(memory);
+            let bodies = Sizes::of(memory, &door).bodies.get() as u64;
+            let reserve = budget(gib, 4).reserve;
+            assert_eq!(reserve.writes, bodies * WRITE_PEAK);
+            assert_eq!(reserve.reads, bodies * READ_PEAK);
+            assert!(reserve.door > door.window.all.get());
+        }
     }
 
     #[test]

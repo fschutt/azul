@@ -337,7 +337,7 @@ fn only_the_two_rows_beside_it_show_that_somebody_is_not_there() {
     let stood = phone.knows.device(&device(9), &member(9), &at);
     assert_eq!(stood, Read::NotThere);
 
-    // The neighbours of device 9 say nothing about device 3, which is there.
+    // The neighbours of device 9 are not those of device 3, which is there.
     let (head, about_nine) = theirs.answers(&servers, &whose(9));
     let mut other = Phone::of(&servers, &theirs);
     let taken = other.takes(&whose(3), &head, &about_nine, theirs.now());
@@ -428,7 +428,7 @@ fn two_histories_of_a_log_are_noticed() {
 
 /// After an answer that was refused the phone knows what it knew before.
 #[test]
-fn a_refused_answer_changes_nothing() {
+fn a_refused_answer_leaves_all_as_it_was() {
     let servers = Servers::default();
     let theirs = company();
     let mut phone = Phone::of(&servers, &theirs);

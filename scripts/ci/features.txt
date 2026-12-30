@@ -81,6 +81,16 @@ libs/keys | test-support | harmless | adds clocks and random sources that a test
 libs/orders | testing | harmless | a machine that is a folder, for tests only
 libs/page-approval | testing | harmless | makes keys for tests
 libs/tls-server | testing | harmless | makes throwaway certificates for tests
+iso/crates/azlin-node-setup | testing | harmless | a machine that is a folder, for tests only
+libs/cluster-map | default fixtures | harmless | adds maps and keys made up for tests, and nothing trusts them by itself
+libs/cloud-kit | space | harmless | adds the drive of a space over azlin/1
+libs/fn | https | harmless | adds a client for the hosts that a function names, encrypted inside the sandbox
+libs/guest-proof | testkit | harmless | adds teams with keys of their own, for tests only
+libs/linkkit | testing | harmless | adds a storage with one link in memory, for tests only
+libs/linkkit | unpack | harmless | adds the decoders for the files of a link
+libs/space-log | testkit | harmless | adds people with keys and a log in memory, for tests only
+libs/storage | runtime | harmless | adds the shared runtime alone
+libs/storage-client | testkit | harmless | adds servers that sign and answer in the same process, for tests only
 libs/trust | testing | harmless | asks whether a client follows the settings, for tests only
 
 # ---- what a program can do ----
@@ -104,7 +114,6 @@ dll | allocator_mimalloc allocator_jemalloc alloc-stats __memtest_no_export e2e-
 examples/rust | default serde link-static link-dynamic web debug-server icu fluent http zip | harmless | parts of the library that an example shows
 iso/crates/azctl | default host local eric | harmless | parts of the program; the local cluster listens on this computer only and trusts no test key
 iso/crates/azinit | iroh default host local | harmless | parts of the node; the local cluster listens on this computer only and trusts no test key
-iso/crates/azlin-client | default iroh | harmless | a second way to the servers
 iso/crates/azlin-pair | default protocol iroh tls-aws-lc-rs | harmless | the way between two devices
 iso/crates/azlin-proto | approvals shares | harmless | more records that it can read and check
 layout | default std probe strfmt widgets rich_text_markdown extra pdf codegen a11y json telemetry crash-mail updater auth_session icons materials | harmless | parts of the library
