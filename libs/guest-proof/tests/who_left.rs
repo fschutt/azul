@@ -312,6 +312,7 @@ fn brings_in(company: &Company, by: u8, n: u8) -> (ChainSeq, Forged) {
             ends: None,
             out_from: None,
             out_at: None,
+            away: Vec::new(),
         }),
         Row::Device(azlin_teamlog::rows::DeviceRow {
             id: device(n),

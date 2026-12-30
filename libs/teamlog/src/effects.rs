@@ -108,6 +108,7 @@ pub fn subject_of(op: &Op) -> (Subject, Audience) {
         | Op::MemberJoin { member, .. }
         | Op::MemberRole { member, .. }
         | Op::MemberSuspend { member }
+        | Op::MemberResume { member }
         | Op::MemberRemove { member }
         | Op::MemberManaged { member, .. }
         | Op::EscrowOpen { member, .. } => Subject::Member(*member),
