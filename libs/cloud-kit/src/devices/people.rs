@@ -21,7 +21,6 @@ use std::{
     sync::Arc,
 };
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{
         remove_member, resume_member, set_role, suspend_member, withdraw, AdminOrder, Compared,
@@ -408,7 +407,7 @@ fn has(stands: RightStands, role: SharedAs) -> bool {
 }
 
 fn just_read<'a>(behind: &Behind<'a>) -> Result<JustRead<'a>, NotChanged> {
-    let restores = Arc::new(Restores::new());
+    let restores = Arc::clone(behind.list.restores());
     JustRead::of(behind.team, behind.list, restores, behind.me, behind.now)
         .map_err(|why| not_changed(behind.list.space(), why.into()))
 }

@@ -7,7 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NoEntry, NoKeys, NoPersonKey, OwnDevice},
     first::{AccountAddress, Way},
@@ -83,8 +82,7 @@ impl SpaceSeen {
 }
 
 pub(super) fn who(team: &TeamLog, list: &MemberList, now: Stamp) -> Result<Who, Fault> {
-    // The restores are not read yet, so an entry after one has a writer who is not known.
-    Who::new(team, list, Arc::new(Restores::new()), now).map_err(|why| Fault::BadList {
+    Who::new(team, list, Arc::clone(list.restores()), now).map_err(|why| Fault::BadList {
         list: List::Space(list.space()),
         why,
     })

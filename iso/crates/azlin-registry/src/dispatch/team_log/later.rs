@@ -223,9 +223,11 @@ fn lies_there(
     match row.map(|row| row.fact) {
         None => Ok(None),
         Some(TeamFact::Key(key)) => Ok(Some(key)),
-        Some(TeamFact::Note(..) | TeamFact::Way(_)) => Err(StoreError::Corrupt(
-            "a row of the team under the key of another one",
-        )),
+        Some(TeamFact::Note(..) | TeamFact::Way(_) | TeamFact::Newest(_) | TeamFact::Gone(_)) => {
+            Err(StoreError::Corrupt(
+                "a row of the team under the key of another one",
+            ))
+        }
     }
 }
 

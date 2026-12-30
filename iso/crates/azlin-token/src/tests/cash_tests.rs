@@ -165,8 +165,10 @@ fn a_server_without_cash_settings_takes_no_cash() {
 
 /// A cash checkout `id` in `status`, made on `T`'s day for EUR 11.88.
 fn cash_row(id: &str, status: &str) -> Row {
+    let (_, public) = azlin_proto::claim::generate();
     vec![
         ("id", json!(id)),
+        ("claim_key", json!(crate::claim_key_tests::row(id, &public))),
         ("status", json!(status)),
         ("tier", json!("100GB")),
         ("months", json!(12)),
@@ -240,7 +242,6 @@ fn paid_event(id: &str, received: i64, secret: &str) -> Request {
 #[test]
 fn the_operator_s_paid_event_activates_a_cash_checkout_and_books_what_arrived() {
     let id = checkout_id();
-    // a checkout without a claim key: approved without a drive, so its payment event shows
     let (svc, seen, sent) = scripted_sent(vec![(
         "from checkouts where id",
         vec![cash_row(&id, AWAITING)],

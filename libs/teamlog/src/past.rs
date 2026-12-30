@@ -554,6 +554,7 @@ impl TeamState {
             | Op::RecoverySet { .. }
             | Op::Stop { .. }
             | Op::AccountDelete => Reach::default(),
+            Op::OrderCarry { order } => self.reach_of(&order.says().op, now),
         }
     }
 

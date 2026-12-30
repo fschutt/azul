@@ -73,7 +73,7 @@ impl AzlinSpace {
     pub fn new(device: ThisDevice, space: SpaceId, device_name: &str) -> AzlinSpace {
         let way = OverClient::new(Arc::clone(device.client()), device.account());
         AzlinSpace {
-            home: Arc::new(OnThisDevice { device, space, way, tables: Mutex::new(Tables::new()) }),
+            home: Arc::new(OnThisDevice { device, space, way, tables: Mutex::new(Tables::new()), restored: Mutex::default() }),
             device_name: device_name.to_string(),
             drive: Mutex::new(None),
             logs: Mutex::new(BTreeMap::new()),
@@ -186,6 +186,8 @@ struct OnThisDevice {
     space: SpaceId,
     way: OverClient,
     tables: Mutex<Tables>,
+    /// The restores of the storage by which the lists were read last.
+    restored: Mutex<Arc<Restores>>,
 }
 
 impl OnThisDevice {
@@ -196,6 +198,7 @@ impl OnThisDevice {
             HowNew::Now => Newer::Now,
         };
         let seen = self.device.space(self.space, how)?;
+        *held(&self.restored) = Arc::clone(seen.list.restores());
         let now = self.device.now()?;
         Ok(Now {
             who: seen.who(now)?,
@@ -235,9 +238,10 @@ impl Home for OnThisDevice {
         Ok(())
     }
 
-    /// No device reads the signed records of the restores yet. Until then a log that was set back says so ([`super::Trouble::RestoreNotRead`]), and keeps its lines.
+    /// Whoever reads the lists of the space reads the signed record of each restore that they name. Before that there is none here, so a log whose lines are
+    /// from after a restore is read from the storage once more.
     fn restores(&self) -> Arc<Restores> {
-        Arc::new(Restores::new())
+        Arc::clone(&held(&self.restored))
     }
 
     fn time(&self) -> FirstHad {

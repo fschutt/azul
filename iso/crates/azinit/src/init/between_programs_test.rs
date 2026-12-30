@@ -25,23 +25,24 @@ async fn a_word_goes_over(asks: &OwnedFd, answers: &OwnedFd) {
 
 #[test]
 fn a_server_has_only_the_programs_that_its_node_toml_asks_for() {
-    // a build with an address of its own for the control database has `rows` on every server
+    // every server has keys, and a build with an address of its own for the control database has `rows` on each
     let always = lines_of(&node(""));
-    assert!(always.is_empty() || always == [LineName::Rows]);
+    let rows = always.strip_suffix(&[LineName::Keys]).unwrap();
+    assert!(rows.is_empty() || rows == [LineName::Rows]);
     let mut door = node("");
     door.native = Some(NativeToml {
         address: azlin_proto::node_toml::ListenAddress::Every,
         port: 0,
     });
-    let with = |more: &[LineName]| [more, &always].concat();
+    // the line `proofs` is one between the door and the program with the keys
     assert_eq!(
         lines_of(&door),
-        with(&[LineName::Connections, LineName::Proofs])
+        [&[LineName::Connections], &always[..]].concat()
     );
     let copies = node("[offsite]\nurl = \"https://copy.example/dav/\"\n");
     assert_eq!(
         lines_of(&copies),
-        [&always[..], &[LineName::Copies]].concat()
+        [rows, &[LineName::Copies, LineName::Keys]].concat()
     );
 }
 

@@ -1,23 +1,30 @@
-use azlin_erasure::{Journal, Out, Who};
-use azlin_regbase::DayStart;
-use azlin_teamlog::Op;
+use azlin_erasure::{Journal, KeyHalf, Out, SetOfWays, Ways, Who};
+use azlin_keys::Epoch;
+use azlin_regbase::{DayStart, Way};
+use azlin_seams::RestoreEpoch;
+use azlin_teamlog::{Op, OpName};
+use azlin_wire::verbs::WrapKind;
 
 use super::{keep_out, list, needs_somebody_out, of_account};
 use crate::dispatch::team_log::bed::{
-    at, bob_is_admin, device, invitation, member, new_group, says, Bed, End, Forgets, Says,
-    ALICES_LAPTOP, ALICES_PHONE, A_DAY, BOB, BOBS_LAPTOP, BOBS_PAPER, MALLORY,
+    at, bob_is_admin, device, invitation, member, new_group, says, Bed, End, Forgets, Says, ALICE,
+    ALICES_LAPTOP, ALICES_NEW_PAPER, ALICES_PAPER, ALICES_PHONE, A_DAY, A_PROGRAM, BOB,
+    BOBS_LAPTOP, BOBS_PAPER, MALLORY,
 };
 use crate::dispatch::team_log::door::Stays;
 use crate::dispatch::team_log::refused::RuleSays;
-use crate::dispatch::team_log::{AddsAs, NotAdded};
+use crate::dispatch::team_log::{AddsAs, NotAdded, TeamLogCmd};
+use crate::dispatch::Command;
 use crate::rows::{DeviceState, MemberState};
 use crate::store::{MemRegistry, RegistryRead};
+use crate::team_rows::TeamRowKey;
 
 /// When the copy came back, in seconds after the account was opened.
 const BACK: u64 = 5 * A_DAY;
 
 const IS_OUT: NotAdded = NotAdded::Rules(RuleSays::SignerRevoked);
 
+#[derive(Clone)]
 struct Copy {
     rows: MemRegistry,
     end: End,
@@ -68,11 +75,29 @@ fn with_a_phone() -> Bed {
     bed
 }
 
+fn set(restore: RestoreEpoch, number: u32) -> SetOfWays {
+    SetOfWays::new(restore, Epoch::new(number).expect("a number from 1 on"))
+}
+
+/// Whether the server knows the key of Alice's paper that counts. Without it nobody signs in with a code.
+fn has_a_paper(bed: &Bed) -> bool {
+    let key = TeamRowKey::Way {
+        member: member(ALICE),
+        way: Way::Code,
+    };
+    let row = bed.fx.reg.team_row(&bed.account, &key);
+    row.expect("rows that can be read").is_some()
+}
+
 #[test]
 fn the_list_has_everybody_who_is_out() {
     let mut bed = with_a_phone();
     bed.joins(70);
-    assert_eq!(journal(&bed), Journal::default());
+    let nobody = journal(&bed);
+    assert_eq!(nobody.outs().count(), 0);
+    let papers: Vec<_> = nobody.ways().map(|line| (line.member, line.set)).collect();
+    let first = set(RestoreEpoch::ZERO, 1);
+    assert_eq!(papers, [(member(ALICE), first), (member(BOB), first)]);
     let goes = bed.phone_goes(100);
     bed.must(AddsAs::Member, goes, 100);
     let phone = Out {
@@ -97,11 +122,8 @@ fn the_list_has_everybody_who_is_out() {
     ];
     assert_eq!(who, expected);
     // The part of one account says the same as the whole.
-    let mut of_one = Journal::default();
-    for line in of_account(&bed.fx.reg, &bed.account).expect("rows that can be read") {
-        of_one.add_out(line);
-    }
-    assert_eq!(of_one, all);
+    let of_one = of_account(&bed.fx.reg, &bed.account);
+    assert_eq!(of_one.expect("rows that can be read"), all);
 }
 
 /// The copy says that the phone is one of Alice's devices. Neither the phone nor a friend who brings its entries gets anything in, and the
@@ -324,4 +346,187 @@ fn a_line_about_a_device_of_somebody_else_stops_the_restore() {
         day: DayStart::of(at(0)),
     });
     assert!(keep_out(&mut bed.fx.reg, &beside).is_err());
+}
+
+/// Alice has printed a new code, and the old one opens nothing any more. In the copy from before it still does. After the restore it signs no
+/// entry and helps with none, and the laptop makes a new set.
+#[test]
+fn a_code_that_was_replaced_opens_nothing_after_a_restore() {
+    let mut bed = Bed::with(Box::new(Forgets)).opened();
+    let noon = copy(&bed);
+    let another = bed.alice_prints_another_paper(&[ALICES_PAPER], 100);
+    bed.must(AddsAs::Member, another, 100);
+    let counts = 100 + 2 * A_DAY;
+    regular_work(&mut bed, counts);
+    let beside = journal(&bed);
+    let line = Ways {
+        account: bed.account,
+        member: member(ALICE),
+        set: set(RestoreEpoch::ZERO, 2),
+        day: DayStart::of(at(counts)),
+    };
+    assert_eq!(beside.ways().copied().collect::<Vec<Ways>>(), [line]);
+    burns(&mut bed, noon, &beside);
+
+    assert!(!has_a_paper(&bed));
+    let comes = bed.phone_comes_with_the_paper(BACK + 20);
+    let door = bed.at_the_door(AddsAs::Recovering, comes.clone(), BACK + 20);
+    assert_eq!(door, Err(Stays::Refused(IS_OUT)));
+    assert_eq!(bed.refused(AddsAs::Recovering, comes, BACK + 20), IS_OUT);
+    let helped = bed.alice_prints_another_paper(&[ALICES_PAPER], BACK + 30);
+    assert_eq!(bed.refused(AddsAs::Member, helped, BACK + 30), IS_OUT);
+
+    let alone = bed.alice_prints_another_paper(&[], BACK + 40);
+    bed.must(AddsAs::Member, alone, BACK + 40);
+    let counts = BACK + 40 + 30 * A_DAY;
+    regular_work(&mut bed, counts - 1);
+    assert!(!has_a_paper(&bed));
+    regular_work(&mut bed, counts);
+    assert!(has_a_paper(&bed));
+    // It has the number 2 again, and it is later than the one from before the fire.
+    let line = Ways {
+        set: set(bed.restores, 2),
+        day: DayStart::of(at(counts)),
+        ..line
+    };
+    let list = journal(&bed);
+    assert_eq!(list.ways().copied().collect::<Vec<Ways>>(), [line]);
+}
+
+/// Without the line the stolen code lets the phone of the thief in. So the test above is not green for another reason.
+#[test]
+fn without_the_line_the_old_code_lets_somebody_in() {
+    let mut bed = Bed::with(Box::new(Forgets)).opened();
+    let noon = copy(&bed);
+    let another = bed.alice_prints_another_paper(&[ALICES_PAPER], 100);
+    bed.must(AddsAs::Member, another, 100);
+    regular_work(&mut bed, 100 + 2 * A_DAY);
+    burns(&mut bed, noon, &Journal::default());
+    assert!(has_a_paper(&bed));
+    let comes = bed.phone_comes_with_the_paper(BACK + 20);
+    bed.must(AddsAs::Recovering, comes, BACK + 20);
+}
+
+/// The set of the copy is the one of the line, or a later one. Then nothing changes for anybody.
+#[test]
+fn a_code_that_counts_goes_on_after_a_restore() {
+    let mut bed = Bed::with(Box::new(Forgets)).opened();
+    let morning = journal(&bed);
+    let another = bed.alice_prints_another_paper(&[ALICES_PAPER], 100);
+    bed.must(AddsAs::Member, another, 100);
+    regular_work(&mut bed, 100 + 2 * A_DAY);
+    let (evening, copy) = (journal(&bed), copy(&bed));
+    let mut both = morning;
+    both.add(&evening);
+    assert_eq!(both, evening);
+    burns(&mut bed, copy, &both);
+    assert!(has_a_paper(&bed));
+    assert_eq!(journal(&bed), evening);
+}
+
+/// A thief has the phone. He orders a paper for himself, and that waits for 30 days. Alice throws the phone out, which ends the order, but the
+/// copy is from before. There the order waits on, and at its end the log takes the paper of the thief. No server does.
+#[test]
+fn a_set_that_somebody_ordered_who_is_out_opens_nothing() {
+    let mut bed = with_a_phone();
+    let order = says(ALICES_PHONE, bed.ways_numbered(2, ALICE, ALICES_NEW_PAPER));
+    let for_it = bed.wrap(ALICES_PHONE, ALICE, WrapKind::Recovery, 1, ALICES_NEW_PAPER);
+    let change = bed.change(vec![order], vec![for_it], 100);
+    bed.must(AddsAs::Member, change, 100);
+    let noon = copy(&bed);
+    let goes = bed.phone_goes(200);
+    bed.must(AddsAs::Member, goes, 200);
+    let beside = journal(&bed);
+    burns(&mut bed, noon, &beside);
+
+    let counts = 100 + 30 * A_DAY;
+    regular_work(&mut bed, counts - 1);
+    assert!(has_a_paper(&bed));
+    regular_work(&mut bed, counts);
+    assert!(!has_a_paper(&bed));
+    let comes = bed.phone_comes_with_the_paper(counts + 10);
+    assert_eq!(bed.refused(AddsAs::Recovering, comes, counts + 10), IS_OUT);
+}
+
+/// A program could suspend people. Its key was taken out after the copy.
+#[test]
+fn a_program_that_was_taken_out_signs_nothing() {
+    let mut bed = Bed::with(Box::new(Forgets)).opened();
+    bed.joins(10);
+    let may = bed.program_may(&[OpName::MemberSuspend]);
+    sends(&mut bed, vec![says(ALICES_LAPTOP, may.clone())], 100);
+    regular_work(&mut bed, 100 + A_DAY);
+    let noon = copy(&bed);
+    let no_more = bed.program_may(&[]);
+    sends(&mut bed, vec![says(ALICES_LAPTOP, no_more)], 2 * A_DAY);
+    let beside = journal(&bed);
+    let key = KeyHalf::from(&bed.public(A_PROGRAM).signer().id());
+    let line = Out {
+        account: bed.account,
+        who: Who::Delegate(key),
+        entry: Some(7),
+        day: DayStart::of(at(2 * A_DAY)),
+    };
+    let outs = |list: &Journal| list.outs().copied().collect::<Vec<Out>>();
+    assert_eq!(outs(&beside), [line]);
+
+    let suspends = || {
+        let bob = Op::MemberSuspend {
+            member: member(BOB),
+        };
+        vec![says(A_PROGRAM, bob)]
+    };
+    burns(&mut bed, noon.clone(), &beside);
+    let change = bed.change(suspends(), Vec::new(), BACK + 20);
+    assert_eq!(bed.refused(AddsAs::Member, change, BACK + 20), IS_OUT);
+    // The same key comes in once more, and stays out. Whoever needs the program makes a new key for it.
+    sends(&mut bed, vec![says(ALICES_LAPTOP, may)], BACK + 30);
+    regular_work(&mut bed, BACK + 30 + A_DAY);
+    let change = bed.change(suspends(), Vec::new(), BACK + 40 + A_DAY);
+    assert_eq!(
+        bed.refused(AddsAs::Member, change, BACK + 40 + A_DAY),
+        IS_OUT
+    );
+    assert_eq!(outs(&journal(&bed)), [line]);
+
+    burns(&mut bed, noon, &Journal::default());
+    sends(&mut bed, suspends(), BACK + 20);
+}
+
+/// Without a restore the log alone decides, and a key can come in again.
+#[test]
+fn a_program_that_comes_in_again_has_no_line() {
+    let mut bed = Bed::with(Box::new(Forgets)).opened();
+    let (may, no_more) = (
+        bed.program_may(&[OpName::MemberSuspend]),
+        bed.program_may(&[]),
+    );
+    sends(&mut bed, vec![says(ALICES_LAPTOP, may.clone())], 100);
+    regular_work(&mut bed, 100 + A_DAY);
+    sends(&mut bed, vec![says(ALICES_LAPTOP, no_more)], 2 * A_DAY);
+    assert_eq!(journal(&bed).outs().count(), 1);
+    sends(&mut bed, vec![says(ALICES_LAPTOP, may)], 2 * A_DAY + 10);
+    regular_work(&mut bed, 3 * A_DAY + 10);
+    assert_eq!(journal(&bed).outs().count(), 0);
+}
+
+/// Whoever sends one of these orders hears "done" only when the line lies beside the copies. To open an account takes no line.
+#[test]
+fn the_orders_that_have_a_line_are_known() {
+    let bed = Bed::empty();
+    let first = bed.order(bed.first(), bed.first_change(0));
+    let bed = bed.opened();
+    let sent = |op| {
+        let change = bed.change(vec![says(ALICES_LAPTOP, op)], Vec::new(), 10);
+        bed.order(AddsAs::Member, change)
+    };
+    let another_paper = bed.ways_numbered(2, ALICE, ALICES_NEW_PAPER);
+    let says_so = |command: &Command| match command {
+        Command::TeamLog(order) => TeamLogCmd::takes_somebody_out(order),
+        _ => panic!("an order for the team log"),
+    };
+    assert!(!says_so(&first));
+    assert!(says_so(&sent(another_paper)));
+    assert!(says_so(&sent(bed.program_may(&[]))));
+    assert!(!says_so(&sent(bed.program_may(&[OpName::MemberSuspend]))));
 }

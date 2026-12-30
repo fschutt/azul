@@ -34,6 +34,7 @@ use azlin_seams::{
 };
 
 use crate::account::AccountRandom;
+use crate::carry::CarriedOrder;
 use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, NotAnEntry};
 use crate::devices::PublicKeys;
 use crate::hash::entry_hash;
@@ -106,6 +107,18 @@ impl EntryDecoder for EntryCodec {
             Ok(_) | Err(_) => Err(NotAnEntry),
         }
     }
+}
+
+/// Which order the signed bytes of an entry give, without the name of the format in front. Its parts are not read.
+///
+/// Caller: [`CarriedOrder::read`], before it reads an entry that stands inside another one.
+pub(crate) fn name_of_the_order(canonical: &[u8]) -> Result<OpName, NotAnEntry> {
+    let value = decode(canonical, &ENTRY).map_err(|_| NotAnEntry)?;
+    let [_account, _seq, _prev, _at, _epoch, _signer, op, _names] =
+        fields(&value).map_err(|_| NotAnEntry)?;
+    let (number, _) = case_of(op).map_err(|_| NotAnEntry)?;
+    // The names have the numbers of the orders.
+    OpName::take(&Value::Uint(number)).map_err(|_| NotAnEntry)
 }
 
 /// An entry as a message carries it: the signed bytes, and what stands beside them.
@@ -234,6 +247,7 @@ bytes! {
     SealPublic, |key| key.to_bytes(), |bytes| SealPublic::from_bytes(bytes).ok();
     PublicKeys, |keys| keys.columns().to_bytes(),
         |bytes| PublicKeys::from_columns(StrongColumns::from_bytes(bytes).ok()?).ok();
+    CarriedOrder, |order| order.as_bytes().to_vec(), |bytes| CarriedOrder::read(bytes).ok();
     Vec<u8>, |bytes| bytes.clone(), |bytes| Some(bytes.to_vec());
 }
 
@@ -362,6 +376,7 @@ words! {
         30 Stop,
         31 AccountDelete,
         32 MemberResume,
+        33 OrderCarry,
     }
 }
 
@@ -621,6 +636,7 @@ choices! {
         30 Stop { entry },
         31 AccountDelete,
         32 MemberResume { member },
+        33 OrderCarry { order },
     }
 }
 

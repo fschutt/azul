@@ -21,8 +21,10 @@
 //! | `new_manager` | gives a space a manager that has lost its last one, with the signatures of several administrators |
 //! | `share` | who gets into a space, and who goes out of it |
 //! | `with_passkey` | a person confirms such an order with a passkey |
+//! | `after_restore` | what a restore of the storage has left of the two lists |
 //! | `read` | the way to the servers |
 
+mod after_restore;
 mod bad;
 mod keys;
 mod new_manager;

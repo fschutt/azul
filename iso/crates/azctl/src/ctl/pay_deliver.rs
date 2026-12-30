@@ -19,13 +19,10 @@
 //! entitlement nor change one.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_client::first::{AzlinText, StorageAddress, Way};
-use azlin_client::{
-    Client, ClientSettings, ClientVersion, EntitlementTaken, Limits, NotDone, WhyNever,
-};
+use azlin_client::{Client, EntitlementTaken, NotDone, WhyNever};
 use azlin_proto::b64_decode;
 use azlin_proto::units::{UnixSecs, WorkerClock};
 use azlin_token::paid::{self, Delivered};
@@ -33,6 +30,7 @@ use azlin_token::pay_asks::{Ask, Did, For, Paper, SharedKey, Signed, ToSign, Tol
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::server_orders::stranger;
 use super::{http, out};
 
 /// The most steps of one kind in one run. The next run goes on.
@@ -180,21 +178,9 @@ pub(crate) struct LiveStorage {
 
 impl LiveStorage {
     pub(crate) async fn by(way: Way, folder: PathBuf) -> anyhow::Result<LiveStorage> {
-        let Way { anchors, nodes } = way;
-        let settings = ClientSettings {
-            folder,
-            anchors,
-            nodes,
-            version: ClientVersion::new(0, 1, 0),
-            platform: azlin_client::Platform::Server,
-            uploads: None,
-            limits: Limits::STANDARD,
-            provider: Arc::new(azinit::s3d::cluster::tls::hybrid_provider()),
-        };
-        let client = Client::start(settings)
-            .await
-            .map_err(|why| out::err(out::FAILED, format!("the storage client: {why}")))?;
-        Ok(LiveStorage { client })
+        Ok(LiveStorage {
+            client: stranger(way, folder).await?,
+        })
     }
 
     /// Says goodbye, and the folder is free for the next run.

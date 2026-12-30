@@ -10,8 +10,8 @@ use azlin_client::{
 use azlin_keys::strong::recovery::WayForm;
 use azlin_requests::key::secret_for;
 use azlin_seams::{AccountKind, ChainSeq, Stamp};
-use azlin_spaces::{SpaceKind, SpaceRefusal};
-use azlin_teamlog::TrustedKeys;
+use azlin_spaces::{access, Caps, Principal, SpaceKind, SpaceRefusal};
+use azlin_teamlog::{Role, TrustedKeys};
 use azlin_wire::verbs::{SpaceChange, SpaceRow, TeamChange, TeamRow};
 
 use super::{super::space_change::Behind, *};
@@ -193,6 +193,17 @@ fn a_mail_server_may_send_files_to_one_request_and_nothing_else() {
         }
     );
     assert!(!right.reads());
+    // No other right reaches it by a group or by its role, and it signs no order of the team. So whoever breaks into the server
+    // lists, reads, changes and deletes nothing, also not the mails that it has sent itself.
+    let team = anna.team.at(anna.now);
+    let row = team.member(&app.member()).unwrap();
+    assert_eq!((row.kind, row.role), (MemberKind::App, Role::Member));
+    assert!(row.app.as_ref().unwrap().scopes.is_empty());
+    let asks = Principal::Member {
+        member: app.member(),
+        groups: team.effective_groups(&app.member(), anna.now),
+    };
+    assert_eq!(access(anna.list.state(), &asks, anna.now), Caps::DROP);
     // Whoever has the key of the space opens the mails.
     assert!(secret_for(&request.key, &OF_SPACE, &SPACE, &request.request).is_some());
 }

@@ -416,7 +416,7 @@ fn a_program_asks_only_its_own_things_of_a_socket() {
 #[test]
 fn the_door_cannot_shut_a_line_for_the_next_one() {
     for bed in Bed::all() {
-        let may = !matches!(bed.node, Node::Door | Node::Disks | Node::Orders);
+        let may = !matches!(bed.node, Node::Door | Node::Keys | Node::Disks | Node::Orders);
         for how in 0..3 {
             assert_eq!(bed.ask("shutdown", &[3, how]) == Some(OPEN), may, "{:?}", bed.node);
         }
