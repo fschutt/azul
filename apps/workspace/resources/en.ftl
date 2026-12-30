@@ -4213,6 +4213,7 @@ azworkspace-join-name = Your name
 azworkspace-join-until = Works until
 azworkspace-join-expected = Only accept an invitation that you expect.
 azworkspace-join-no-drive = Add the drive { $name } in AzDrive first, or choose the folder here.
+azworkspace-join-own-folder = Open the folder { $path } yourself first, then choose it here.
 azworkspace-join-step-link = Invitation
 azworkspace-join-step-look = Details
 azworkspace-team-code-used = This invitation was used already. Ask for a new one.

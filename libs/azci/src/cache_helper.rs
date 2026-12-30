@@ -307,12 +307,9 @@ fn restrict_to_user(path: &Path) -> Option<String> {
             Ok(arguments) => arguments,
             Err(why) => return Some(why),
         };
-        let ran = std::process::Command::new("icacls").args(arguments).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-        match ran {
-            Ok(status) if status.success() => None,
-            Ok(status) => Some(format!("icacls ended with {status} on {}: the file keeps the access rights of its folder", path.display())),
-            Err(e) => Some(format!("icacls: {e}: {} keeps the access rights of its folder", path.display())),
-        }
+        let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let said = crate::question::answer(azlin_run_program::Program::of_the_system("icacls"), &words);
+        said.is_none().then(|| format!("icacls failed on {}: the file keeps the access rights of its folder", path.display()))
     }
     #[cfg(not(windows))]
     {

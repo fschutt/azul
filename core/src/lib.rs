@@ -481,6 +481,8 @@ pub mod ua_css;
 pub mod ui_solver;
 /// Hands a link or a file to the browser, the mail program, the phone or the program of the file.
 pub mod opener;
+/// Whether a request to a port of this computer calls it by a name of this computer.
+pub mod local_host;
 /// URL POD type (`Url`/`UrlParseError`); parsing gated behind the `url` feature.
 pub mod url;
 /// Video-playback POD types (`VideoConfig`) for hardware-decoded shared textures.

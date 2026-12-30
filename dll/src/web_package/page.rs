@@ -14,7 +14,7 @@ use azul_core::{
     menu::MenuItem,
     resources::ImageRef,
     styled_dom::StyledDom,
-    xml::html::{encode_attribute, encode_text},
+    xml::html::{encode_attribute, encode_text, link_target},
 };
 
 use super::css::{style_of, Fonts, NodeStyle, Style};
@@ -217,19 +217,6 @@ fn native_role(tag: &str) -> Option<&'static str> {
         "progress" => "progressbar",
         _ => return None,
     })
-}
-
-/// An address that a link may have: a page of the site, a place in the page, the web, mail, a telephone.
-fn link_target(href: &str) -> Option<&str> {
-    let href = href.trim();
-    if href.is_empty() || href.chars().any(char::is_control) || href.starts_with('\\') {
-        return None;
-    }
-    match href.split_once(':') {
-        // `:` after a slash, a question mark or a # belongs to the path.
-        Some((scheme, _)) if !scheme.contains(['/', '?', '#']) => matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto" | "tel").then_some(href),
-        _ => Some(href),
-    }
 }
 
 /// Whether a person starts the callback on purpose: with a press, a key or by typing. That a pointer passes or a view scrolls is no control.

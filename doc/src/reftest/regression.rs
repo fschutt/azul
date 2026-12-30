@@ -203,7 +203,8 @@ pub fn run_visual_report(config: RegressionConfig) -> anyhow::Result<()> {
 
 /// Generate or create the persistent temp directory
 fn get_or_create_temp_dir(config: &RegressionConfig) -> anyhow::Result<PathBuf> {
-    let temp_base = config.settings.temp_dir.join(TEMP_DIR_NAME);
+    // Not in the folder for temporary files, which other accounts write too: what lies here is built and run.
+    let temp_base = config.azul_root.join("target").join(TEMP_DIR_NAME);
 
     if temp_base.exists() {
         // Check if it's a valid git repo
@@ -214,7 +215,7 @@ fn get_or_create_temp_dir(config: &RegressionConfig) -> anyhow::Result<PathBuf> 
         }
         // Invalid, remove and recreate
         println!("  Removing invalid temp directory...");
-        let _ = fs::remove_dir_all(&temp_base);
+        fs::remove_dir_all(&temp_base)?;
     }
 
     // Clone the repository
@@ -1635,13 +1636,13 @@ pub fn run_statistics_send(
         },
     };
 
-    let url = format!("{}?key={}", GEMINI_API_URL, api_key);
-
     eprintln!("[INFO] Sending to Gemini API (this may take a while)...");
 
     let agent = crate::reftest::make_https_agent();
     let response: GeminiResponse = agent
-        .post(&url)
+        .post(GEMINI_API_URL)
+        // not in the address, which servers and proxies write into their logs
+        .header("x-goog-api-key", api_key)
         .header("Content-Type", "application/json")
         .send_json(&request)
         .map_err(|e| anyhow::anyhow!("Gemini API request failed: {}", e))?

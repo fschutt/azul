@@ -671,10 +671,10 @@ fn start_environment() -> Result<(), String> {
         .ok()
         .and_then(|exe| exe.file_stem().map(|s| s.to_string_lossy().into_owned()))
         .unwrap_or_else(|| String::from("azul-app"));
-    let folder = user_data_folder(
-        &std::env::var("LOCALAPPDATA").unwrap_or_else(|_| String::from(".")),
-        &app,
-    );
+    // Without this folder there is no web view: in the current folder, which can be that of somebody else, the cookies would lie open.
+    let local = azul_layout::file::FilePath::get_data_local_dir()
+        .ok_or_else(|| String::from("Windows names no folder for the data of this app"))?;
+    let folder = user_data_folder(local.as_str(), &app);
     let folder = wide(&folder);
     let handler = Handler::create(Kind::Environment, ptr::null_mut(), WebViewId(0));
     let hr = unsafe {

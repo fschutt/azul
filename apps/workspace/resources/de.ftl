@@ -4213,6 +4213,7 @@ azworkspace-join-name = Ihr Name
 azworkspace-join-until = Gilt bis
 azworkspace-join-expected = Nehmen Sie nur eine Einladung an, die Sie erwarten.
 azworkspace-join-no-drive = Fügen Sie zuerst in AzDrive das Laufwerk { $name } hinzu, oder wählen Sie hier den Ordner.
+azworkspace-join-own-folder = Öffnen Sie zuerst selbst den Ordner { $path } und wählen Sie ihn dann hier.
 azworkspace-join-step-link = Einladung
 azworkspace-join-step-look = Details
 azworkspace-team-code-used = Diese Einladung wurde schon benutzt. Bitten Sie um eine neue.

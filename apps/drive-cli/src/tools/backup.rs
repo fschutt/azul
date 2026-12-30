@@ -206,7 +206,7 @@ pub(super) fn run_hook(cx: &mut Ctx<'_, '_>, which: &str, command: &str, env: &[
     let captured = cx
         .parts
         .runner
-        .capture(&shell_spec(command, env))
+        .work(&shell_spec(command, env))
         .map_err(|e| tool_missing("the shell", &e))?;
     if captured.exit.success() {
         return Ok(());
@@ -216,8 +216,8 @@ pub(super) fn run_hook(cx: &mut Ctx<'_, '_>, which: &str, command: &str, env: &[
         exit::TOOL_FAILED,
         "hook-failed",
         format!(
-            "the {which} hook ended with {}{}",
-            captured.exit.describe(),
+            "the {which} hook {}{}",
+            captured.exit.how(),
             if tail.is_empty() { String::new() } else { format!(": {tail}") }
         ),
     ))
@@ -559,7 +559,7 @@ fn pipeline(
     let result = match &plan.how {
         How::Program(spec) => match &plan.output_file {
             Some(out) => {
-                let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&program, &e))?;
+                let captured = cx.parts.runner.work(spec).map_err(|e| tool_missing(&program, &e))?;
                 if !captured.exit.success() {
                     return Err(tool_failed(&program, &captured.exit));
                 }

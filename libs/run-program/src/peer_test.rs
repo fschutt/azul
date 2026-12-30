@@ -56,6 +56,51 @@ fn the_table_of_linux_names_the_account_of_the_other_end() {
     assert_eq!(table::account("no table\nx y z\n", at(client), at(bridge)), None);
 }
 
+/// The program of another account has let go of its end, and Linux lists it under account 0, whatever state the connection is in. That is not
+/// root, and not this program's own account either when it runs as root.
+#[test]
+fn an_end_that_nobody_holds_is_not_of_root() {
+    let (client, server) = ("127.0.0.1:50000", "127.0.0.1:41000");
+    for state in ["01", "05"] {
+        for own in [1000, 0] {
+            let gone = row(client, server, 0, 0).replace(" 01 ", &format!(" {state} "));
+            let text = [HEAD.to_string(), gone, row(server, client, own, 12)].join("\n");
+            assert_eq!(table::owner([Ok(text), Ok(String::new())], own, at(client), at(server)), Owner::Unknown(Unknown::NotListed), "{state}, own account {own}");
+        }
+    }
+}
+
+/// The program of another account resets its connection before the tables are read: neither end has a line then.
+#[test]
+fn a_connection_that_is_gone_from_the_table_is_nobodys() {
+    let who = |text: &str| table::owner([Ok(text.to_string()), Ok(String::new())], 1000, at("127.0.0.1:50000"), at("127.0.0.1:41000"));
+    for text in ["", HEAD, "a table of another kind\n1: 2 3\n"] {
+        assert_eq!(who(text), Owner::Unknown(Unknown::NotListed), "{text}");
+    }
+}
+
+/// Another account can make a read fail, for example with so many connections that the program has no file handle left. And a sandbox can show
+/// one table and forbid the other. The line can stand in the table that was not read.
+#[test]
+fn a_table_that_was_not_read_is_no_empty_table() {
+    use std::io::{Error, ErrorKind};
+    let (client, server) = ("127.0.0.1:50000", "127.0.0.1:41000");
+    let who = |first, second| table::owner([first, second], 1000, at(client), at(server));
+    let of = |uid| Ok([HEAD.to_string(), row(client, server, uid, 13)].join("\n"));
+    let empty = || Ok(String::new());
+    let is_unread = |owner| matches!(owner, Owner::Unknown(Unknown::List(_)));
+    for why in [ErrorKind::PermissionDenied, ErrorKind::Other] {
+        assert!(is_unread(who(empty(), Err(Error::from(why)))), "{why}");
+        assert!(is_unread(who(Err(Error::from(why)), empty())), "{why}");
+        assert_eq!(who(of(1000), Err(Error::from(why))), Owner::Same, "the other table has the line");
+        assert_eq!(who(Err(Error::from(why)), of(1001)), Owner::Other, "the other table has the line");
+    }
+    let no_ipv6 = || Err(Error::from(ErrorKind::NotFound));
+    assert_eq!(who(of(1001), no_ipv6()), Owner::Other);
+    assert_eq!(who(empty(), no_ipv6()), Owner::Unknown(Unknown::NotListed));
+    assert!(is_unread(who(no_ipv6(), empty())), "every Linux has the first one");
+}
+
 /// The places of the fields in macOS' record of a socket.
 #[test]
 fn the_record_of_macos_gives_both_addresses() {
