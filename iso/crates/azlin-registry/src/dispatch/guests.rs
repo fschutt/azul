@@ -9,6 +9,7 @@
 //!
 //! - [`OtherAccounts`]: what the rules of a member list ask about the account of a guest before they take an entry.
 //! - [`team_of`]: about whom somebody may ask over a space (`member_get`), and to which team that one belongs.
+//! - [`team_to_sign`]: the team as it stands in the signed head of its log.
 //!
 //! An account that another metadata group keeps is not at hand here. About its people the answer is "not known", and the rules of a member list
 //! refuse a grant for somebody who is not known.
@@ -16,10 +17,11 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
+use azlin_chain::TeamHead;
 use azlin_contract::BucketOp;
 use azlin_known::{Read, Why};
 use azlin_regbase::{EntryRead, Fits, Kept, LeaderTime, Place, ReadList};
-use azlin_seams::{AccountId, ChainSeq, GroupId, MemberId, RestoreEpoch, SpaceId};
+use azlin_seams::{AccountId, ChainSeq, GroupId, Hash48, MemberId, RestoreEpoch, SpaceId};
 use azlin_spaces::{Grantee, GuestSays, Standing, TakenOut};
 use azlin_teamlog::{Role, TeamState};
 use azlin_wire::verbs::WhoIs;
@@ -385,6 +387,60 @@ impl<R: RegistryRead + ?Sized> Look<'_, R> {
         };
         each_space_row(self.rows, &self.here, from, look)
     }
+}
+
+// ---- the team in a signed head ----
+
+/// A team, and the time for which it holds.
+#[derive(Clone, Debug)]
+pub struct TeamToSign {
+    pub team: Arc<TeamState>,
+    /// The time that the head gets. Everything that counts by then is in `team`.
+    pub at: LeaderTime,
+}
+
+impl TeamToSign {
+    /// The head that the metadata group signs. `state` is the root of the tree over the team (`TeamRows::root`). `None`: the log has no entry.
+    #[must_use]
+    pub fn head(&self, state: Hash48) -> Option<TeamHead> {
+        let newest = self.team.head()?;
+        Some(TeamHead {
+            account: self.team.account(),
+            place: Place {
+                seq: newest.seq,
+                hash: newest.hash,
+                restores: self.team.tip().epoch(),
+            },
+            state,
+            signed: self.at,
+        })
+    }
+}
+
+/// The team of `account` for a signed head. `now` is the clock of this server before it has read as far as the leader: later it could name a time by
+/// which somebody was taken out whom it does not know of.
+///
+/// The clocks of two servers never show the same second, and the leader's time stands in the entries. So the time of the head is at least the time up
+/// to which the rows were written. Example: the leader took an entry at 12:00:03, and the clock of this server says 12:00:02. With that time in the head
+/// each device would report an entry that is later than the head, which is what a server does that gives an order a wrong time.
+///
+/// # Errors
+///
+/// [`NoTeam`].
+///
+/// Caller: `member_get` and `team_log_get`, before the metadata group signs.
+pub fn team_to_sign(
+    rows: &(impl RegistryRead + ?Sized),
+    teams: &dyn TeamStates,
+    account: &AccountId,
+    now: LeaderTime,
+) -> Result<TeamToSign, NoTeam> {
+    let mark = rows
+        .log_mark(account, &LogOf::Team)?
+        .ok_or(NoTeam::NotBegun)?;
+    let at = now.max(mark.settled);
+    let team = team_now(rows, teams, account, at)?;
+    Ok(TeamToSign { team, at })
 }
 
 // ---- the empty table of orders ----
