@@ -4,7 +4,7 @@ use std::fmt;
 
 use azlin_cbor::Value;
 use azlin_known::{Read, Why};
-use azlin_regbase::{ClientVersion, Features, LeaderTime, SmallText, FEATURES_MAX};
+use azlin_regbase::{AccountKind, ClientVersion, Features, LeaderTime, SmallText, FEATURES_MAX};
 
 use crate::{
     bad::Bad,
@@ -158,6 +158,30 @@ impl Worth for ClientVersion {
             u16::try_from(number(value, field)?).map_err(|_| Bad::OverLimit { field })
         };
         Ok(ClientVersion::new(part(major)?, part(minor)?, part(patch)?))
+    }
+}
+
+/// What an account was opened as. The kinds differ in the rules with which an account begins.
+impl Worth for AccountKind {
+    const KIND: Kind = Kind::Word(&[(1, "Personal"), (2, "Family"), (3, "Team"), (4, "Business")]);
+
+    fn to_value(&self) -> Value {
+        Value::Uint(match self {
+            AccountKind::Personal => 1,
+            AccountKind::Family => 2,
+            AccountKind::Team => 3,
+            AccountKind::Business => 4,
+        })
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        match number(value, field)? {
+            1 => Ok(AccountKind::Personal),
+            2 => Ok(AccountKind::Family),
+            3 => Ok(AccountKind::Team),
+            4 => Ok(AccountKind::Business),
+            _ => Err(Bad::UnknownWord { field }),
+        }
     }
 }
 
