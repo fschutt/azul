@@ -171,7 +171,7 @@ tested: azlin-cbor           # dll_tests (strict deterministic CBOR, the one cod
 tested: azlin-chain          # dll_tests (signed hash chains: entries, links, pins, peers, checkpoints, restore)
 tested: azlin-content        # dll_tests (FastCDC chunker, AZL2 chunks, AZP2 packs, pointers, chunk index, dedup, client prune)
 tested: azlin-creds          # dll_tests (credential v2, certificates, member assertions, signed entitlements, the refresh frames)
-tested: azlin-enroll         # dll_tests (enrollment holds, recovery paths, escrow-opening waits)
+tested: azlin-enroll         # dll_tests (the code of a new device, its squares and the six words)
 tested: azlin-escalate-e1    # dll_tests (the reference model of the first escalation: the table, the printer, the probes, the stories, the near misses)
 tested: azlin-keys           # dll_tests (typed ids, secrets, entropy and clock seams, derivation, signatures, envelopes, key hierarchy, recovery)
 tested: azlin-links          # dll_tests (the server side of links: options, bounds, resolving, counters, credentials)

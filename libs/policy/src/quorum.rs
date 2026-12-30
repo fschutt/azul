@@ -72,8 +72,7 @@ words!(
 /// Implements planning/architecture.md section 5.10 (row `admin_quorum`) and section 5.9
 /// ("with the policy's quorum").
 ///
-/// Caller: `quorum_met`; Seam: S17c1 (`azlin-teamlog` `QuorumShort{have, need}`), S17e
-/// (`azlin-enroll` asks for the people of an escrow opening).
+/// Caller: `quorum_met`; the team log (`QuorumShort{have, need}`).
 pub fn required_people(p: &Policy, class: QuorumClass) -> u8 {
     if azlin_seams::mutant!("policy_quorum_needs_one") {
         return 1;
@@ -138,7 +137,7 @@ impl Signatory {
 /// Implements planning/architecture.md section 12 (E1: "a quorum counts distinct people, never one
 /// person's devices").
 ///
-/// Caller: `quorum_met`; Seam: S17e (`azlin-enroll` counts the holders of an escrow opening).
+/// Caller: `quorum_met`; the team log.
 pub fn distinct_people(signers: &[Signatory]) -> u8 {
     if azlin_seams::mutant!("policy_quorum_counts_devices") {
         return saturating_u8(signers.len());

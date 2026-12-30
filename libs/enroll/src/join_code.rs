@@ -11,9 +11,16 @@
 //! laptop counts 15 minutes with the clock that only runs forward, and then makes new keys and a new code.
 
 use azlin_regbase::{HardwareChip, HardwareKey, HardwareKind, StrongColumns};
-use azlin_seams::DeviceId;
+use azlin_seams::{DeviceId, Span};
 
 use crate::squares::{cut, NoSquare, Reader, Taken, TooLong, What};
+
+/// How long a new device shows one code. Then it makes new keys and a new code.
+///
+/// Implements planning/architecture.md section 7.5 (the usual way: a device of the person lets the new one in at once).
+///
+/// Caller: the new device.
+pub const OWN_DEVICE_LIFE: Span = Span::minutes(15);
 
 /// The form of the bytes.
 const FORM: u8 = 1;
