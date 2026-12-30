@@ -83,6 +83,9 @@ pub(crate) struct Shared {
     /// So many of the next lines of each site say nothing to anybody.
     pub void: Vec<u64>,
     pub became: Vec<Added>,
+    /// How many lines were handed out, and which files were opened.
+    pub lines_read: usize,
+    pub opened: Vec<String>,
 }
 
 impl Shared {
@@ -111,7 +114,9 @@ impl Log for Wire {
         if !s.log_up[self.site] || s.chance(faults) {
             return Err(LinkError("no log".into()));
         }
-        Ok(s.log.iter().skip(from as usize - 1).take(most).cloned().collect())
+        let page: Vec<Entry> = s.log.iter().skip(from as usize - 1).take(most).cloned().collect();
+        s.lines_read += page.len();
+        Ok(page)
     }
 
     fn add(&mut self, line: &[u8]) -> Result<(), LinkError> {
@@ -170,7 +175,9 @@ impl Store for Wire {
     }
 
     fn get(&mut self, name: &str) -> Result<Option<Vec<u8>>, LinkError> {
-        Ok(self.shared.borrow().store.get(name).cloned())
+        let mut s = self.shared.borrow_mut();
+        s.opened.push(name.to_string());
+        Ok(s.store.get(name).cloned())
     }
 
     fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), LinkError> {

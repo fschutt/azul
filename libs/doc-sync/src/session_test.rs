@@ -281,6 +281,34 @@ fn a_snapshot_nobody_named_or_somebody_rejected_is_not_opened() {
     assert!(!text(w.replica(0)).contains("FORGED"));
 }
 
+/// Somebody who may write into the folder and not into the document puts files there that are called like snapshots. No line names them, so none is opened,
+/// and the log is not read once for each of them.
+#[test]
+fn files_that_no_line_names_are_not_opened() {
+    let mut w = World::new(47, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 1_000, ..Pace::default() });
+    for k in 0..30 {
+        write(&mut w, k % 2, 0, "word ");
+        rounds(&mut w, &[2], 2, 5_000);
+    }
+    rounds(&mut w, &[2], 4, 5_000);
+    let lines = w.shared.borrow().log.len();
+    assert!(lines > 20, "{lines}");
+    for k in 0..200u64 {
+        let bytes = k.to_le_bytes().to_vec();
+        let covers = if k == 0 { u64::MAX } else { 3 + k % (lines as u64 - 3) };
+        let name = snapshot_name(covers, &hash_role(HashRole::Content, &bytes));
+        w.shared.borrow_mut().store.insert(name, bytes);
+    }
+    w.shared.borrow_mut().lines_read = 0;
+    w.shared.borrow_mut().opened.clear();
+    tick(&mut w.sites[2]);
+    assert_eq!(text(w.replica(2)), text(w.replica(0)));
+    let shared = w.shared.borrow();
+    assert_eq!(shared.opened, Vec::<String>::new());
+    assert!(shared.lines_read <= 4 * lines, "{} lines read of a log of {lines}", shared.lines_read);
+}
+
 /// A long document, which site 2 opens for the first time while site 0 is away: 30 words, and then the newest copy, made by site 1.
 fn opened_from_a_copy(forged: &str) -> World {
     let mut w = World::new(46, 3);

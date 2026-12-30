@@ -167,3 +167,56 @@ fn a_change_that_claims_too_much_is_refused() {
     assert_eq!(with(&|c| c.ops.push(Op::Toggle { from: 0, to: 99, undone: true })), Err(Why::Form));
     assert_eq!(with(&|c| c.ops.push(Op::Toggle { from: 0, to: 10, undone: true })), Ok(()));
 }
+
+/// The bytes of a document whose lists hold these runs of items: the owner and the kind of the list, and of each run the session, its first number and its
+/// length.
+fn holding(lists: &[(Owner, Kind, Vec<(u64, u64, u64)>)]) -> Vec<u8> {
+    let mut state = State::new();
+    for (owner, kind, runs) in lists {
+        let name = if *kind == Kind::Axis { "sheet.r" } else { "slides" };
+        let mut seq = Seq::default();
+        for (session, n, len) in runs {
+            let id = Id { actor: Actor { person: person(1), session: *session }, n: *n };
+            let next = state.next.entry(id.actor).or_default();
+            *next = (*next).max(n + len);
+            let mut span = Span::new(id, *len, Stuff::Items, At { parent: None, side: Side::Right }, Attrs::default());
+            // (Whoever reads the bytes works this out again. It keeps the sums in the test small.)
+            span.shown = false;
+            seq.insert(span);
+        }
+        state.places.insert(Place::new(*owner, *kind, name), seq);
+    }
+    state.encode()
+}
+
+/// An editor names a snapshot with 4,096 runs of 2^52 items. Together they are 2^64, and in 64 bits this is 0.
+#[test]
+fn a_snapshot_with_more_items_than_a_document_has_is_refused() {
+    let runs = |count: u64, len: u64| (0..count).map(|session| (session, 0, len)).collect::<Vec<_>>();
+    let items = |list: Vec<(u64, u64, u64)>| State::decode(&holding(&[(Owner::Root, Kind::List, list)])).map(|state| state.items);
+    assert_eq!(items(runs(2, 3)), Ok(6));
+    assert_eq!(items(runs(2, ITEMS_ALL / 2)), Ok(ITEMS_ALL));
+    assert_eq!(items(runs(2, ITEMS_ALL / 2 + 1)), Err(Bad::Form));
+    assert_eq!(items(runs(4_096, MAX_N)), Err(Bad::Form));
+    // A sheet has no limit of its own, and its rows cannot be so many that a sum of them begins again at 0.
+    let rows = |list: Vec<(u64, u64, u64)>| State::decode(&holding(&[(Owner::Root, Kind::Axis, list)])).map(|state| state.items);
+    assert_eq!(rows(runs(2, ITEMS_MAX)), Ok(0));
+    assert_eq!(rows(runs(4_096, MAX_N)), Err(Bad::Form));
+}
+
+/// A window goes down into each item of a list. With an item that is in itself it would never come back.
+#[test]
+fn a_snapshot_with_items_without_an_end_is_refused() {
+    let item = |n: u64| Owner::Item(Id { actor: Actor { person: person(1), session: 1 }, n });
+    // Each list has one item, and the next list is in it.
+    let nested = |count: u64| {
+        let lists = (0..count).map(|n| (if n == 0 { Owner::Root } else { item(n - 1) }, Kind::List, vec![(1, n, 1)]));
+        State::decode(&holding(&lists.collect::<Vec<_>>())).map(|state| state.items)
+    };
+    let deepest = DEPTH_MAX as u64 + 1;
+    assert_eq!(nested(deepest), Ok(deepest));
+    assert_eq!(nested(deepest + 1), Err(Bad::Form));
+    assert_eq!(nested(5_000), Err(Bad::Form));
+    let in_itself = holding(&[(Owner::Root, Kind::List, vec![(1, 0, 1)]), (item(0), Kind::List, vec![(1, 0, 1)])]);
+    assert_eq!(State::decode(&in_itself).map(|state| state.items), Err(Bad::Form));
+}
