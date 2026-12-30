@@ -32,7 +32,7 @@ use azlin_cbor::{decode, IntMap, IntMapBuilder};
 use azlin_regbase::{
     document_verifier, verify_hello_proof, AccountId, AnchorSet, CredentialNonce, DeviceId,
     Exporter, HardwareKey, HelloFrom, HelloProof, KeyEpoch, LeaderTime, MemberId, MetaGroupId,
-    Place, PolicyEpoch, ProofError, SignatureSet,
+    Place, PolicyEpoch, ProofError, SignatureSet, SignerId,
 };
 use azlin_seams::SignatureVerifier;
 

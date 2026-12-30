@@ -430,6 +430,8 @@ fn not_ordered(why: NotOrdered) -> Fault {
         | NotOrdered::TooNew(_)
         | NotOrdered::Empty
         | NotOrdered::NotAnOrder
+        | NotOrdered::Text(_)
+        | NotOrdered::OtherOrder
         | NotOrdered::OtherNote
         | NotOrdered::SignedAlready
         | NotOrdered::EnoughSigned
