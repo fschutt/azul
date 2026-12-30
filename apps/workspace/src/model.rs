@@ -956,19 +956,16 @@ pub fn desktop_exec_quote(text: &str) -> String {
     out
 }
 
-/// `text` as the inside of a PowerShell single-quoted string: every character PowerShell takes
-/// for a single quote is doubled - the ASCII `'` and also U+2018, U+2019, U+201A and U+201B,
-/// which its parser treats the same way (doubling only the ASCII one let a path end the string).
-#[must_use]
-pub fn ps_quote(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        out.push(c);
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
-            out.push(c);
-        }
-    }
-    out
+/// The script that makes an entry of the start menu. It reads both paths from its environment: a folder of the person named `a'; calc; '` is a
+/// path there, and in the text of the script it would be a command.
+static START_MENU_SCRIPT: &str = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SHORTCUT_FILE); \
+                                  $s.TargetPath = $env:SHORTCUT_TARGET; $s.Save()";
+
+/// The PowerShell that makes the entry `path` of the start menu, which starts `target`.
+fn make_start_menu_entry(path: &Path, target: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("powershell");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", START_MENU_SCRIPT]).env("SHORTCUT_FILE", path).env("SHORTCUT_TARGET", target);
+    command
 }
 
 /// Whether `text` holds a control character (a new line, a NUL): no quoting carries one into a
@@ -1142,15 +1139,8 @@ impl Shortcut {
             }
             Shortcut::StartMenu { path, target } => {
                 mkdir(path)?;
-                let quote = |p: &Path| ps_quote(&p.display().to_string());
-                let script = format!(
-                    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); \
-                     $s.TargetPath = '{}'; $s.Save()",
-                    quote(path),
-                    quote(target)
-                );
-                let status = azlin_start_mode::no_console_window(&mut std::process::Command::new("powershell"))
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                let mut command = make_start_menu_entry(path, target);
+                let status = azlin_start_mode::no_console_window(&mut command)
                     .status()
                     .map_err(|e| format!("powershell: {e}"))?;
                 if status.success() {
@@ -3156,13 +3146,15 @@ mod model_tests {
     }
 
     #[test]
-    fn y9_powershell_quotes_double_every_quote_it_knows() {
-        assert_eq!(ps_quote("C:\\a b\\x"), "C:\\a b\\x");
-        assert_eq!(ps_quote("it's"), "it''s");
-        assert_eq!(
-            ps_quote("a\u{2018}b\u{2019}c\u{201A}d\u{201B}e"),
-            "a\u{2018}\u{2018}b\u{2019}\u{2019}c\u{201A}\u{201A}d\u{201B}\u{201B}e"
-        );
+    fn the_paths_of_a_start_menu_entry_are_no_part_of_the_script() {
+        let (file, target) = (Path::new("C:\\it's\\\u{2019}; calc; \u{2019}\\Az.lnk"), Path::new("C:\\$(calc)\\az.exe"));
+        let command = make_start_menu_entry(file, target);
+        let words: Vec<_> = command.get_args().collect();
+        assert_eq!(words, ["-NoProfile", "-NonInteractive", "-Command", START_MENU_SCRIPT]);
+        let given: Vec<_> = command.get_envs().collect();
+        assert!(given.contains(&("SHORTCUT_FILE".as_ref(), Some(file.as_os_str()))), "{given:?}");
+        assert!(given.contains(&("SHORTCUT_TARGET".as_ref(), Some(target.as_os_str()))), "{given:?}");
+        assert!(START_MENU_SCRIPT.contains("CreateShortcut($env:SHORTCUT_FILE)") && START_MENU_SCRIPT.contains("= $env:SHORTCUT_TARGET;"));
     }
 
     #[test]
