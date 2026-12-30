@@ -25,6 +25,7 @@ use azlin_proto::placement::names::MapHash;
 use azlin_proto::placement::sign::{self, Dispute, MapKey, MapMemory, MapRow, MapTrust, RootKey};
 use azlin_proto::placement::{DiskId, PlaceError, Placer, PARITY_SHARDS, PG_COUNT, SHARDS};
 use azlin_proto::time::rfc3339;
+use azlin_proto::units::{Secs, UnixSecs};
 use serde_json::json;
 
 use azinit::util::now;
@@ -47,7 +48,7 @@ const LOOK_BACK: u32 = 64;
 
 /// This computer's clock may differ from the database's by so much before the person hears of it. The date of the new map comes from
 /// it, and when that one lies ahead, files stay in the trash for so much longer.
-const CLOCK_MAY_DIFFER_SECS: i64 = 120;
+const CLOCK_MAY_DIFFER: Secs = Secs::mins(2);
 
 /// What the person has said already.
 #[derive(Debug, Clone, Copy, Default)]
@@ -347,11 +348,11 @@ impl Sides {
     }
 
     /// The dispute as a server remembers it.
-    fn as_seen(&self, since: i64) -> Option<Dispute> {
+    fn as_seen(&self, since: UnixSecs) -> Option<Dispute> {
         let epoch = self.disputed?;
         Some(Dispute {
             epoch,
-            since,
+            since: since.get(),
             hashes: self.maps.get(&epoch)?.clone(),
         })
     }
@@ -362,9 +363,9 @@ fn next_map(
     counting: &Known,
     given_up: &[&Known],
     epoch: u64,
-    now: i64,
+    now: UnixSecs,
 ) -> (ClusterMap, Vec<String>) {
-    let mut next = counting.map.successor(now);
+    let mut next = counting.map.successor(now.get());
     next.epoch = epoch;
     let mut lines = Vec::new();
     // the newest one first: it says last what became of a disk
@@ -578,7 +579,7 @@ fn next_number(found: &Found, held: &[super::HeldEpoch], members: &[i64]) -> (u6
 /// nobody: files stay in the trash for longer then, never for less.
 fn clocks_apart(here: i64, there: i64) -> Option<String> {
     let apart = here.saturating_sub(there);
-    if apart.saturating_abs() <= CLOCK_MAY_DIFFER_SECS {
+    if apart.unsigned_abs() <= CLOCK_MAY_DIFFER.get() {
         return None;
     }
     let way = if apart > 0 { "ahead of" } else { "behind" };
@@ -737,7 +738,7 @@ pub async fn settle(
     let members: Vec<i64> = members.into_iter().collect();
     let held = servers_epochs(ctl, &members).await?;
     let (number, about_servers) = next_number(&found, &held, &members);
-    let (next, brought) = next_map(counting, &lost, number, now());
+    let (next, brought) = next_map(counting, &lost, number, UnixSecs::new(now()));
     next.validate()
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
     let unreadable = unreadable(&next, &lost)?;
@@ -855,7 +856,7 @@ pub async fn settle(
     let mut order = Order {
         next,
         counts,
-        dispute: sides.as_seen(now()),
+        dispute: sides.as_seen(UnixSecs::new(now())),
     };
     order.next.created_at = now();
     let mut holders: Vec<&Known> = vec![counting];

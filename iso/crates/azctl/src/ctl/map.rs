@@ -1857,10 +1857,10 @@ async fn servers_ahead(
         Ok(None) => {}
         Ok(Some(dispute)) => {
             let noted = ctl.seen.change(|seen| seen.disputed(cluster, &dispute));
-            return noted
-                .await
-                .err()
-                .unwrap_or_else(|| disputed(cluster, &dispute));
+            return match noted.await {
+                Ok(()) => disputed(cluster, &dispute),
+                Err(e) => e,
+            };
         }
         Err(e) => return e,
     }

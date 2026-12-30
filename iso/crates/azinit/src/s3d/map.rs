@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use super::control::read_json_state;
 use super::BuildKind;
 use crate::util::http::ControlClient;
-use azlin_proto::units::UnixSecs;
+use azlin_proto::units::{Secs, UnixSecs};
 
 /// The map this node took last and its memory, in the state home.
 pub const MAP_FILE: &str = "cluster-map.json";
@@ -60,7 +60,7 @@ const MAX_KEY_ROWS: usize = 64;
 const MAX_LOGGED: usize = 256;
 /// So often an open dispute about two maps is an event again. The watcher pages for the events of the last 24 hours, so the page
 /// stays while the dispute is open.
-const DISPUTE_AGAIN_SECS: i64 = 6 * 3_600;
+const DISPUTE_AGAIN: Secs = Secs::hours(6);
 
 /// Bytes that a node hands out as they are: whoever gets them checks them himself (`azlin_cluster_map::open`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -506,7 +506,7 @@ impl MapState {
     /// Judges one poll's rows: refusals become events (each once), a good newer map is saved
     /// and installed.
     pub fn judge(&self, keys: &[KeyRow], rows: &[MapRow], now: i64) -> PollReport {
-        self.not_ahead(now);
+        self.not_ahead(UnixSecs::new(now));
         let trust = self.trust(keys);
         // the held map itself, so a successor's disks and servers are checked against it even when Turso no
         // longer lists the held epoch's row; its memory alone does what it can (X-DELTA-NODE5-11)
@@ -518,7 +518,7 @@ impl MapState {
         };
         let out = sign::accept_over(&trust, memory, map, &self.cluster, rows, now);
         for r in &out.refused {
-            self.log_refusal(r, now);
+            self.log_refusal(r, UnixSecs::new(now));
         }
         let mut report = PollReport {
             at: UnixSecs::new(now),
@@ -559,7 +559,8 @@ impl MapState {
     /// Corrects [`MapState::anew_from`] when it lies ahead of `now`: this node took the map with a clock that was ahead, e.g. in the year
     /// 2100, and nothing would leave the trash until then. The time starts anew now instead, but not before the date of the map that is
     /// held: a clock that is behind must not make it earlier than the dispute was settled.
-    fn not_ahead(&self, now: i64) {
+    fn not_ahead(&self, now: UnixSecs) {
+        let now = now.get();
         let Some(anew_from) = self.anew_from().filter(|from| *from > now) else {
             return;
         };
@@ -643,15 +644,15 @@ impl MapState {
     }
 
     /// Whether `r` is to be logged at `now`: an open dispute again and again, everything else once.
-    fn is_new(&self, r: &MapRefusal, now: i64) -> bool {
+    fn is_new(&self, r: &MapRefusal, now: UnixSecs) -> bool {
         let round = match r.refusal {
-            Refusal::Disputed { .. } => now.div_euclid(DISPUTE_AGAIN_SECS),
+            Refusal::Disputed { .. } => now.get().div_euclid(DISPUTE_AGAIN.to_i64()),
             _ => 0,
         };
         self.first_time(format!("{}:{round}:{:?}", r.epoch, r.refusal))
     }
 
-    fn log_refusal(&self, r: &MapRefusal, now: i64) {
+    fn log_refusal(&self, r: &MapRefusal, now: UnixSecs) {
         if !self.is_new(r, now) {
             return;
         }

@@ -341,19 +341,19 @@ fn an_open_dispute_is_an_event_again_and_again() {
         epoch: 2,
         refusal: Refusal::Disputed { dispute },
     };
-    let day = 86_400 / DISPUTE_AGAIN_SECS;
+    let day = 86_400 / DISPUTE_AGAIN.to_i64();
     assert!(day >= 2, "more than once in the 24 hours of the watcher");
     // T0 was said by the poll already
-    let new = |now: i64| s.is_new(&said, now);
+    let new = |now: i64| s.is_new(&said, UnixSecs::new(now));
     assert!(!new(T0));
-    assert!(new(T0 + DISPUTE_AGAIN_SECS));
-    assert!(!new(T0 + DISPUTE_AGAIN_SECS));
+    assert!(new(T0 + DISPUTE_AGAIN.to_i64()));
+    assert!(!new(T0 + DISPUTE_AGAIN.to_i64()));
     let old = MapRefusal {
         epoch: 1,
         refusal: Refusal::Older { held: 2 },
     };
-    assert!(s.is_new(&old, T0));
-    assert!(!s.is_new(&old, T0 + DISPUTE_AGAIN_SECS));
+    assert!(s.is_new(&old, UnixSecs::new(T0)));
+    assert!(!s.is_new(&old, UnixSecs::new(T0 + DISPUTE_AGAIN.to_i64())));
 }
 
 /// TESTREVIEW27 map_tests.rs:125: every refusal's event kind, one row per variant (the match
