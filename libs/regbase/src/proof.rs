@@ -3,22 +3,28 @@
 //! A device proves that it holds its keys in two places: it opens a connection and says `hello` with
 //! a credential ([`HelloProof`]), and it asks for a new credential ([`KeyProof`]), a new device for its
 //! first one. An app principal does the same. Somebody without a working device does it with the key
-//! that comes out of the code on his paper ([`ProofPurpose::Recovery`]).
+//! that comes out of the code on his paper ([`AsksFrom::Recovery`]).
 //!
 //! What is signed is the account, the id of the one who signs, and the [`Exporter`] of the connection,
 //! a value that only the two ends of this one connection know. Example: a server in between has one
 //! connection to Anna's laptop and one to the real node. It passes on what the laptop signed, and the
 //! real node sees another exporter and refuses it. So no node has to draw a challenge and remember it.
 //!
+//! A device that asks for a credential also signs which one it got last, and how often it has asked since
+//! ([`AsksFrom::Device`]). The registry does not see the connection itself, it hears from a server which one it
+//! was. Without the two numbers a hacked server that once got a question of Anna's laptop could send it again as
+//! a new one. With them it can only repeat the old one, and that changes nothing.
+//!
 //! The registry checks a [`KeyProof`] against the keys in the device's row ([`ProofKeys`]). A node has no
 //! such row at `hello`. The device brings the public key in the [`HelloProof`], and the credential,
 //! which the metadata group signed, names that key by its [`SignerId`] (azlin-creds'
 //! `verify_credential`). The checks are PURE: signature verifications and nothing else.
 //!
-//! The message is `signing_input(domain, account || subject || exporter)`. Each purpose has a domain of its
+//! The message is `signing_input(domain, account || subject || exporter)`, and for the question of a device
+//! `signing_input(domain, account || device || last || attempt || exporter)`. Each purpose has a domain of its
 //! own, so a proof made for one is no proof for another, with one exception: a person who comes back into
 //! her account signs `azlin-recovery-v1` both for `hello` ([`HelloFrom::Recovery`]) and for the refresh of
-//! that short credential ([`ProofPurpose::Recovery`]). It is the same key, the same person and the same
+//! that short credential ([`AsksFrom::Recovery`]). It is the same key, the same person and the same
 //! connection, and both answers are the same right, so nobody gains anything by using one for the other.
 //! The domain is NUL-free ASCII and the preimage is `domain || 0x00 || bytes`: two domains never give equal
 //! preimages.
@@ -28,9 +34,8 @@
 //! message a second time inside its chip ([`crate::hardware`]). That signature stands beside the set
 //! and never replaces it.
 //!
-//! `subject` is the 16 bytes of the id the purpose is about: the DEVICE id for
-//! [`ProofPurpose::Refresh`], the MEMBER id of the app principal for [`ProofPurpose::AppRefresh`], the
-//! MEMBER id of the person for [`ProofPurpose::Recovery`].
+//! `subject` is the 16 bytes of the id of the one who signs: of the device, or of the member (an app principal, a
+//! person who comes back).
 
 use core::fmt;
 
@@ -39,7 +44,7 @@ use azlin_keys::{Entropy, EntropyError};
 use crate::document::{document_verifier, DocumentKey, SignatureSet, SignerId, SignerPublic};
 use crate::error::{KeyFault, ProofError};
 use crate::hardware::{check_hardware, HardwareKey, HardwareSignature};
-use crate::ids::{AccountId, DeviceId, MemberId};
+use crate::ids::{AccountId, CredentialNonce, DeviceId, MemberId};
 use crate::sign::{
     signing_input, Domain, APP_HELLO_V1, APP_REFRESH_V2, HELLO_V1, RECOVERY_V1, REFRESH_V2,
 };
@@ -107,38 +112,66 @@ impl fmt::Debug for Exporter {
     }
 }
 
-/// What a key proof is for: each purpose has its own signature domain.
+/// Who asks for a credential, and what he says beside his name. A [`KeyProof`] signs all of it.
 ///
 /// Implements planning/architecture.md section 2.4 and section 5.3.
 ///
-/// Caller: S9b (`Refresh` for devices, `AppRefresh` for app principals, `Recovery` for a person without
-/// a working device).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ProofPurpose {
+/// Caller: the registry (what a question says), azlin-session (what a device signs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsksFrom {
     /// A device asks for a credential, also for its first one.
-    Refresh,
-    /// An app principal asks for a new credential.
-    AppRefresh,
+    Device {
+        /// Which device.
+        device: DeviceId,
+        /// The credential that it got last; `None` when it has none.
+        last: Option<CredentialNonce>,
+        /// How often the device has asked with this `last`, this question included. Example: the answer to the
+        /// first question is lost, and the laptop asks again. That question has the number 2.
+        attempt: u32,
+    },
+    /// An app principal (a member of kind `app`) asks for a new credential.
+    App(MemberId),
     /// Somebody who has lost his devices asks for a credential with the key of a recovery way. The key
     /// says which way it is: each way of a person has its own.
-    Recovery,
+    Recovery(MemberId),
 }
 
-impl ProofPurpose {
-    /// Every purpose.
-    pub const ALL: [ProofPurpose; 3] = [
-        ProofPurpose::Refresh,
-        ProofPurpose::AppRefresh,
-        ProofPurpose::Recovery,
-    ];
-
-    /// The signature domain of the purpose: `azlin-refresh-v2`, `azlin-app-refresh-v2` or
-    /// `azlin-recovery-v1`.
-    pub const fn domain(self) -> Domain {
+impl AsksFrom {
+    /// The signature domain: `azlin-refresh-v2`, `azlin-app-refresh-v2` or `azlin-recovery-v1`.
+    pub const fn domain(&self) -> Domain {
         match self {
-            ProofPurpose::Refresh => REFRESH_V2,
-            ProofPurpose::AppRefresh => APP_REFRESH_V2,
-            ProofPurpose::Recovery => RECOVERY_V1,
+            AsksFrom::Device { .. } => REFRESH_V2,
+            AsksFrom::App(_) => APP_REFRESH_V2,
+            AsksFrom::Recovery(_) => RECOVERY_V1,
+        }
+    }
+
+    /// What stands between the domain and the end of the message. Each part has a fixed length, and which parts
+    /// there are follows from the domain, so there is one way to read it.
+    fn body(&self, account: &AccountId, exporter: &Exporter) -> Vec<u8> {
+        match self {
+            AsksFrom::Device {
+                device,
+                last,
+                attempt,
+            } => {
+                let (has_one, nonce) = match last {
+                    Some(nonce) => (1, *nonce.as_bytes()),
+                    None => (0, [0; 16]),
+                };
+                [
+                    account.as_bytes().as_slice(),
+                    device.as_bytes(),
+                    &[has_one],
+                    &nonce,
+                    &attempt.to_be_bytes(),
+                    exporter.as_bytes(),
+                ]
+                .concat()
+            }
+            AsksFrom::App(member) | AsksFrom::Recovery(member) => {
+                body(account, member.as_bytes(), exporter)
+            }
         }
     }
 }
@@ -208,22 +241,18 @@ fn body(account: &AccountId, subject: &[u8; 16], exporter: &Exporter) -> Vec<u8>
     .concat()
 }
 
-/// The bytes a device signs for a proof: `signing_input(purpose's domain, account || subject ||
-/// exporter)`.
+/// The bytes that somebody signs to get a credential: `signing_input(domain, account || device || one byte that
+/// says whether there is a last credential || its 16 bytes or zeroes || the attempt in 4 bytes, the big end
+/// first || exporter)` for a device, and `signing_input(domain, account || member || exporter)` for the others.
 ///
 /// Caller: `verify_key_proof`; a device's chip (it signs exactly these bytes).
-pub fn proof_message(
-    purpose: ProofPurpose,
-    account: &AccountId,
-    subject: &[u8; 16],
-    exporter: &Exporter,
-) -> Vec<u8> {
-    signing_input(&purpose.domain(), &body(account, subject, exporter))
+pub fn proof_message(from: &AsksFrom, account: &AccountId, exporter: &Exporter) -> Vec<u8> {
+    signing_input(&from.domain(), &from.body(account, exporter))
 }
 
-/// Whether `proof` is made with `keys` over exactly this purpose, account, subject and connection. A
-/// proof for another purpose, account, subject or connection, a changed signature and another key are
-/// all [`ProofError::Bad`]; nothing panics on any input.
+/// Whether `proof` is made with `keys` by exactly this one, who says exactly this, for this account and on this
+/// connection. A proof for another device, another number, another account or another connection, a changed
+/// signature and another key are all [`ProofError::Bad`]; nothing panics on any input.
 ///
 /// Pure: whether `keys` are the registered ones is the caller's, and `exporter` is the one that the node
 /// computed itself for the connection on which the proof came, never one that somebody sent.
@@ -235,38 +264,36 @@ pub fn proof_message(
 /// [`ProofError::Bad`]; [`ProofError::Hardware`] when the device's own signature is good and the one of
 /// its hardware key is missing, wrong or not expected.
 ///
-/// Caller: S9b (`apply_refresh`).
+/// Caller: the registry (`apply_refresh`).
 pub fn verify_key_proof(
-    purpose: ProofPurpose,
+    from: &AsksFrom,
     account: &AccountId,
-    subject: &[u8; 16],
     exporter: &Exporter,
     keys: &ProofKeys<'_>,
     proof: &KeyProof,
 ) -> Result<(), ProofError> {
-    let message = proof_message(purpose, account, subject, exporter);
+    let message = proof_message(from, account, exporter);
     keys.check(&message, &proof.signature, proof.hardware.as_ref())
 }
 
-/// The proof a device makes: its signature set over [`proof_message`] for this connection, without a
+/// The proof of whoever asks: the signature set over [`proof_message`] for this connection, without a
 /// hardware signature ([`KeyProof::with_hardware`] adds it).
 ///
 /// # Errors
 ///
 /// [`KeyFault::Entropy`] when the random source fails: there is no proof without fresh random bytes.
 ///
-/// Seam: S9h (azlin-session signs with the device key) and the tests of S9b and S9c.
+/// Seam: azlin-session signs with the device key; the tests of the registry.
 pub fn sign_key_proof(
-    purpose: ProofPurpose,
+    from: &AsksFrom,
     account: &AccountId,
-    subject: &[u8; 16],
     exporter: &Exporter,
     key: &DocumentKey,
     ent: &mut dyn Entropy,
 ) -> Result<KeyProof, KeyFault> {
-    let message = body(account, subject, exporter);
+    let message = from.body(account, exporter);
     Ok(KeyProof {
-        signature: key.sign(&purpose.domain(), &message, ent)?,
+        signature: key.sign(&from.domain(), &message, ent)?,
         hardware: None,
     })
 }
