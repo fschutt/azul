@@ -187,8 +187,7 @@ pub enum Outcome {
     Answered {
         answered: Answered,
         /// The answer about the objects. `None` when the registry refused the order: then nobody touched them. What
-        /// the registry wrote down about the refusal stays, for example that a token was used twice and its session
-        /// has ended.
+        /// the registry wrote down about the refusal stays.
         objects: Option<RaftResponse>,
     },
     /// The objects could not be changed, for example because there is no space left. The registry is as it was.
