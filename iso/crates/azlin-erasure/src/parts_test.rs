@@ -34,7 +34,7 @@ fn no_table_stands_twice() {
 }
 
 #[test]
-fn only_the_team_log_and_the_numbers_of_links_stay() {
+fn only_the_team_log_and_the_numbers_stay() {
     let stays: Vec<(Table, Leaves)> = Table::ALL
         .iter()
         .map(|table| (*table, table.leaves()))
@@ -43,6 +43,7 @@ fn only_the_team_log_and_the_numbers_of_links_stay() {
     let expected = [
         (Table::LogEntry, Leaves::TeamLog),
         (Table::LogMark, Leaves::TeamLog),
+        (Table::SpaceRow, Leaves::NumbersOfSpaces),
         (Table::ShareRow, Leaves::NumbersOfLinks),
     ];
     assert_eq!(stays, expected);

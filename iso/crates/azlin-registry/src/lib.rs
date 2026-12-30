@@ -23,6 +23,8 @@
 //! | [`family`] | the token family rules: classify, rotate, reissue, revoke |
 //! | [`digest`] | `registry_digest` and `account_digest`: the checkpoint's "hash of the registry state" |
 //! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
+//! | [`erase`] | the deletion of a whole account, one step for each order of the leader |
+//! | [`erase_rows`] | `EraseRow`: the journal of deletions, how far each one is, and the spaces that have to stay |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
 //! | [`space_rows`] | `SpaceRowOf`: what a space is now, who may do what in it, and its wrapped keys |
 //! | [`team_rows`] | `TeamRowOf`: the wrapped keys of persons and groups, the notes for new devices, the ways back |
@@ -69,6 +71,8 @@ pub mod cluster_rows;
 pub mod digest;
 pub mod dump;
 pub mod entries;
+pub mod erase;
+pub mod erase_rows;
 pub mod events;
 pub mod family;
 pub mod groups;
@@ -101,6 +105,9 @@ pub use dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC_GROUPS};
 pub use entries::{
     each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogMark, LogOf,
     ENTRIES_PAGE_MOST, ENTRY_COLUMNS, ENTRY_LENGTH_MOST, MARK_COLUMNS,
+};
+pub use erase_rows::{
+    erased, standing_of, EraseDrop, EraseRow, EraseRowKey, TakeOut, Taken, ERASE_ROW_COLUMNS,
 };
 pub use error::{ApplyError, CanonError, DumpError, FamilyError, Invariant, StoreError};
 pub use events::{

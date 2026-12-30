@@ -50,6 +50,16 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// Whose account goes.
+    #[must_use]
+    pub const fn account(&self) -> AccountId {
+        match self {
+            Command::Begin { account, .. } | Command::GoOn { account } => *account,
+        }
+    }
+}
+
 /// What the leader wants to do.
 #[derive(Clone, Copy, Debug)]
 pub enum Ask<'a> {

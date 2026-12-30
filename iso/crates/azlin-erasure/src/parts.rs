@@ -40,15 +40,15 @@ pub enum SpacePart {
 /// What goes when no space is left, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LastPart {
-    /// Every sign-in, and the lists of what was taken back.
+    /// Every sign-in, and the note about each one that was taken back.
     Sessions,
     /// The wraps of the keys of people and groups, the notes for new devices, the ways back.
     TeamKeys,
     /// Groups, who is in them, their rules.
     Groups,
-    /// The devices.
+    /// The devices, and the note about each one that was taken out.
     Devices,
-    /// The members.
+    /// The members, and the same notes about them.
     Members,
     /// The lines that say what was done to the account.
     AccountLog,
@@ -128,8 +128,8 @@ impl Part {
             Part::OfSpace(_, SpacePart::Log) => &[Table::LogEntry, Table::LogMark],
             Part::Last(LastPart::Sessions) => &[Table::Family, Table::Revocation],
             Part::Last(LastPart::Groups) => &[Table::GroupMember, Table::GroupPolicy, Table::Group],
-            Part::Last(LastPart::Devices) => &[Table::Device],
-            Part::Last(LastPart::Members) => &[Table::Member],
+            Part::Last(LastPart::Devices) => &[Table::Device, Table::Revocation],
+            Part::Last(LastPart::Members) => &[Table::Member, Table::Revocation],
             Part::Last(LastPart::AccountLog) => &[Table::AccountLog],
             Part::Last(LastPart::Account) => &[Table::SpaceRow, Table::SyncRow, Table::Account],
         }
@@ -178,8 +178,11 @@ pub enum Leaves {
     NoRow,
     /// The entries of the team log and their mark. The names in them cannot be opened any more.
     TeamLog,
-    /// The number of each link and request and each readable name, without what they showed.
+    /// No row about a link. A list beside the table says whose each number and each readable name is, and it keeps them. So nobody else
+    /// gets the address that stands on a poster.
     NumbersOfLinks,
+    /// No row about a space. The same kind of list keeps the number of each space.
+    NumbersOfSpaces,
 }
 
 impl Table {
@@ -230,6 +233,7 @@ impl Table {
         match self {
             Table::LogEntry | Table::LogMark => Leaves::TeamLog,
             Table::ShareRow => Leaves::NumbersOfLinks,
+            Table::SpaceRow => Leaves::NumbersOfSpaces,
             Table::Account
             | Table::AccountLog
             | Table::Member
@@ -239,7 +243,6 @@ impl Table {
             | Table::Group
             | Table::GroupMember
             | Table::GroupPolicy
-            | Table::SpaceRow
             | Table::TeamRow
             | Table::SyncRow => Leaves::NoRow,
         }
