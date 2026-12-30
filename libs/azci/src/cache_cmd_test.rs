@@ -11,6 +11,18 @@ fn find<'a>(list: &'a [Suggestion], profile: &str) -> &'a Suggestion {
     list.iter().find(|s| s.profile == profile).unwrap_or_else(|| panic!("no suggestion for {profile}: {list:?}"))
 }
 
+/// Without the line, readers take an entry that does not say where it was made: one of a native compile, for example.
+#[test]
+fn the_text_of_a_pool_list_always_demands_the_lane() {
+    let room = azul_testroom::Room::new("pool-list-text");
+    let key = room.path().join("machine.pub");
+    std::fs::write(&key, cache_trust::Signing::generate().unwrap().public_hex()).unwrap();
+    let args = |more: &[&str]| more.iter().map(|word| word.to_string()).chain([key.display().to_string()]).collect::<Vec<_>>();
+    let text = text_of_pool_list(&args(&["--serial", "3", "--host", "vps1"])).unwrap();
+    assert!(text.lines().any(|line| line == "lane required") && text.contains(" host vps1\n"), "{text}");
+    assert!(text_of_pool_list(&args(&[])).unwrap_err().contains("--serial"));
+}
+
 const WORKFLOW: &str = r#"
 name: t
 on: push
