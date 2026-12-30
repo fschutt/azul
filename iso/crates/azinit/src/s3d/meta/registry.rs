@@ -58,6 +58,7 @@ pub mod right;
 mod signed;
 pub mod sync;
 pub mod upkeep;
+pub mod visitors;
 
 #[cfg(test)]
 #[path = "registry_bed_test.rs"]

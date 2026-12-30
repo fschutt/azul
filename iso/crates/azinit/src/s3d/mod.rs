@@ -78,6 +78,7 @@ use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
 use self::meta::registry::member::{self, AskedPaper, Paper};
+use self::meta::registry::visitors::{self, AskedVisit, Visited, Visits};
 use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
@@ -422,6 +423,8 @@ pub struct Node {
     pub signs: Arc<dyn meta::registry::issue::Signs>,
     /// The keys of the metadata group on this server. `signs` is the half of it that writes papers.
     pub keys: keyholder::Keys,
+    /// What this server remembers of the visitors of links while it leads the metadata group. In memory only.
+    pub visits: Visits,
     /// The row version each `bucket_frozen` record is of ([`status::refrozen`]).
     pub frozen_gens: crate::util::durable::Durable<std::collections::BTreeMap<String, i64>>,
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
@@ -998,6 +1001,14 @@ impl Node {
     pub async fn assert_member(&self, asked: &AskedPaper) -> Result<Paper, NodeError> {
         self.at_leader("/rpc/registry/member", asked, || async {
             member::assert_member(self, asked).await
+        })
+        .await
+    }
+
+    /// Has the leader of the metadata group answer somebody who has the address of a link.
+    pub async fn visit(&self, asked: &AskedVisit) -> Result<Visited, NodeError> {
+        self.at_leader("/rpc/registry/visit", asked, || async {
+            visitors::visit(self, &self.visits, asked).await
         })
         .await
     }
@@ -1631,6 +1642,17 @@ impl Node {
                     Ok(()) => {
                         let signed = member::assert_member(self, &asked).await;
                         Some(signed.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/rpc/registry/visit") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let said = visitors::visit(self, &self.visits, &asked).await;
+                        Some(said.map_err(internal)?)
                     }
                     Err(_) => None,
                 };
@@ -2753,6 +2775,8 @@ async fn start_beside(
         jobs: leader_jobs::LeaderJobs::load(Some(leader_jobs_file)),
         signs: Arc::new(keys.clone()),
         keys,
+        visits: Visits::new()
+            .map_err(|why| anyhow::anyhow!("the limits for visitors of links: {why}"))?,
         frozen_gens,
         refusals: Default::default(),
         shards: OnceLock::new(),

@@ -86,6 +86,7 @@ use crate::s3d::control::Looked;
 use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
+use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
@@ -739,6 +740,15 @@ impl<S: Store> Allowed<S, may::Anybody> {
     pub(super) async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, Refused> {
         let said = self.inner.free.store.refresh(asked).await;
         said.map_err(|why| Refused::by_store(&why, "giving out a credential"))
+    }
+
+    /// Asks the leader of the metadata group about a link, for somebody who has its address. The link decides what he gets.
+    ///
+    /// # Errors
+    /// Nobody can answer now.
+    pub(super) async fn visit(&self, asked: AskedVisit) -> Result<Visited, Refused> {
+        let said = self.inner.free.store.visit(asked).await;
+        said.map_err(|why| Refused::by_store(&why, "opening a link"))
     }
 }
 

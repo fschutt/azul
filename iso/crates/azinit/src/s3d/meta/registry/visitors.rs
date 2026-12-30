@@ -37,7 +37,6 @@ use azlin_links::credential::{CredentialSpec, CREDENTIAL_TTL};
 use azlin_links::misses::{
     BudgetKey, MissBudget, MissError, MissTable, MissVerdict, MISS_CAPACITY, MISS_REFILL,
 };
-use azlin_links::resolve::Caller;
 use azlin_links::{DeviceToken, PublicLinkId};
 use azlin_proto::contract4::native::Right;
 use azlin_proto::random_bytes;
@@ -268,23 +267,18 @@ impl From<Closed> for Found {
 }
 
 impl Ready {
-    fn of(
-        view: &dyn RegistryRead,
-        door: &Door,
-        spec: CredentialSpec,
-    ) -> Result<Ready, StoreError> {
+    fn of(view: &dyn RegistryRead, door: &Door, spec: CredentialSpec) -> Result<Ready, StoreError> {
         let account = door.account;
         let gone = |what| StoreError::Corrupt(what);
-        let row = view.account(&account)?.ok_or(gone("a link of no account"))?;
+        let row = view
+            .account(&account)?
+            .ok_or(gone("a link of no account"))?;
         let place = team_place(view, &account, newest_of_storage(view)?)?;
         Ok(Ready {
             account,
             row: door.now.clone(),
             spec,
-            member: match door.visitor() {
-                Caller::Anonymous => None,
-                Caller::SignedIn { member, .. } | Caller::Member { member, .. } => Some(*member),
-            },
+            member: door.visitor().member().copied(),
             rules: row.policy_epoch,
             place: place.ok_or(gone("the link of an account without a team log"))?,
         })
@@ -390,16 +384,17 @@ async fn open(
         Err(why) => return Ok(not_now("no credential key", &why)),
     };
     let whoever = by.clone();
-    let found = leader.look_with(move |view, checks| {
-        before(view, checks.teams, ask, whoever, &shown, now)
-    });
+    let found =
+        leader.look_with(move |view, checks| before(view, checks.teams, ask, whoever, &shown, now));
     let (cmd, ready) = match found.await? {
         Some((cmd, Found::Opens(ready))) => (cmd, *ready),
         Some((_, Found::Says(outcome))) => return says(outcome),
         Some((_, Found::NotThere | Found::Face(_))) | None => return Ok(Visited::NotThere),
     };
     let whether = Whether {
-        asker: by.clone().map_or(Asker::Stranger, |by| Asker::Known(Box::new(by))),
+        asker: by
+            .clone()
+            .map_or(Asker::Stranger, |by| Asker::Known(Box::new(by))),
         right: Right::Anybody,
         about: About::Account,
     };
@@ -857,7 +852,7 @@ impl State {
 
     fn shown_on(&mut self, exporter: &Exporter, now: LeaderTime) -> BTreeSet<PublicLinkId> {
         let links = self.shown.get(exporter.as_bytes(), now);
-        links.map(|links| links.clone()).unwrap_or_default()
+        links.cloned().unwrap_or_default()
     }
 }
 

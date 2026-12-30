@@ -15,7 +15,7 @@ use azlin_wire::verbs::{NodeLimits, NodeSays, Ping, PingAnswer};
 
 use super::allowed::{hangs_on, Asker, HangsOn, Known, Right, Who};
 use super::answer::Refused;
-use super::between::{Body, Link};
+use super::between::{Body, ComesFrom, Link};
 use super::counts::Counted;
 use super::limit::in_time;
 use super::reply::{read, Reply};
@@ -80,6 +80,12 @@ impl Guest {
     #[must_use]
     pub const fn exporter(&self) -> Exporter {
         Exporter::from_bytes(self.link.exporter)
+    }
+
+    /// The network that the connection comes from.
+    #[must_use]
+    pub const fn comes_from(&self) -> ComesFrom {
+        self.link.from
     }
 
     /// `None`: nobody has shown a credential yet.
