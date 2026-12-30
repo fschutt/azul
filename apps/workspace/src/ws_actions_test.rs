@@ -471,7 +471,7 @@ fn a_server_is_locked_down_before_the_mail_server_is_installed() {
         ws.workspace.onboarding.server = Some(id.clone());
         assert!(jobs(&reduce(&mut ws, press(&id))).is_empty());
         assert!(matches!(&ws.sheet, Sheet::Ssh(_)), "the lock down asks first");
-        assert_eq!(ws.ssh_ui.lock.as_ref().map(|lock| lock.then), Some(ws_orders::Then::Mail));
+        assert_eq!(ws.ssh_ui.lock.as_ref().map(|lock| lock.then.clone()), Some(ws_orders::Then::Mail));
         crate::ws_orders::ws_orders_test::locked(&mut ws, &id);
         assert_eq!(jobs(&reduce(&mut ws, press(&id))), vec!["install"]);
     }

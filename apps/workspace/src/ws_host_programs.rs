@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use azul::prelude::*;
-use azworkspace_core::{admin_model::Server, server_orders::Port};
+use azworkspace_core::{admin_model::Server, installs::Program, server_orders::Port};
 
 use crate::{
     ws::{Sheet, Ws},
@@ -12,7 +12,7 @@ use crate::{
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_nav::View,
-    ws_orders::open_for,
+    ws_orders::{before_programs, open_for},
     ws_programs::{self, Answer, Out, ProgramsAct},
     ws_programs_ui,
 };
@@ -56,8 +56,24 @@ fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     }
 }
 
-/// What the buttons of the programs do.
+/// What the buttons of the programs do. A server gets its first program only after it was locked down.
 pub(crate) fn reduce(ws: &mut Ws, act: ProgramsAct, out: &mut Vec<Effect>) {
+    let is_new = |server: &str, programs: &[Program]| !programs.iter().any(|program| ws.workspace.has_program(server, *program));
+    let server = match &act {
+        // the sheet of the lock down would stand over the steps of the install that runs
+        ProgramsAct::Install { .. } | ProgramsAct::InstallMany { .. } if ws.programs_ui.install_running() => None,
+        ProgramsAct::Install { server, program } if is_new(server, &[*program]) => Some(server.clone()),
+        ProgramsAct::InstallMany { server, programs, .. } if is_new(server, programs) => Some(server.clone()),
+        ProgramsAct::Install { .. } | ProgramsAct::InstallMany { .. } | ProgramsAct::Show | ProgramsAct::Done | ProgramsAct::OpenNetworks => None,
+    };
+    match server {
+        Some(server) => before_programs(ws, server, act, out),
+        None => start(ws, act, out),
+    }
+}
+
+/// The same for a server that is locked down.
+pub(crate) fn start(ws: &mut Ws, act: ProgramsAct, out: &mut Vec<Effect>) {
     let pre = Pre::of(ws);
     let cmds = {
         let f = facts!(ws, pre, ws.view() == View::Servers);

@@ -206,7 +206,7 @@ fn ssh(act: &SshAct) -> Need {
     match act {
         SshAct::PickProvider(_) | SshAct::OpenKey(_) | SshAct::CloseKey | SshAct::OpenServer(_) | SshAct::ConfigNotes | SshAct::AskRemoveClassical(_) | SshAct::WholeKey(_) => Need::Person,
         SshAct::RemoveClassical(_) => servers(ANY),
-        SshAct::Key(KeyAct::Put { .. } | KeyAct::Replace(_) | KeyAct::FirstLogin(_) | KeyAct::Lock(LockAct::Ask(_) | LockAct::Bring(_) | LockAct::Down(_) | LockAct::TakeOut { .. }) | KeyAct::NewKey(NewKeyAct::Make | NewKeyAct::Again)) => servers(ANY),
+        SshAct::Key(KeyAct::Put { .. } | KeyAct::Replace(_) | KeyAct::FirstLogin(_) | KeyAct::Lock(LockAct::Ask(_) | LockAct::Bring(_) | LockAct::Down(_) | LockAct::Without(_) | LockAct::TakeOut { .. }) | KeyAct::NewKey(NewKeyAct::Make | NewKeyAct::Again)) => servers(ANY),
         SshAct::Key(KeyAct::NewAsk | KeyAct::New | KeyAct::PutAsk(_) | KeyAct::DeleteAsk(_) | KeyAct::Delete(_) | KeyAct::Protect(_) | KeyAct::ProtectFolder(_) | KeyAct::UseForServer(_)) => Need::Person,
         SshAct::Key(KeyAct::WriteBack(_) | KeyAct::ReplaceAsk(_) | KeyAct::FirstLoginAsk(_) | KeyAct::Lock(LockAct::Turn(_)) | KeyAct::NewKey(NewKeyAct::Open)) => Need::Person,
     }

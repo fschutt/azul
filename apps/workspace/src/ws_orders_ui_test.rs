@@ -81,6 +81,21 @@ fn the_person_reads_before_the_yes_that_an_install_follows() {
     }
 }
 
+/// A server that cannot be locked down, for example one with another system, still takes a program when the person says so. The mail server needs the
+/// lock down.
+#[test]
+fn a_program_can_go_to_a_server_that_cannot_be_locked_down() {
+    let not = || Step::Not(Words::new("azworkspace-orders-other-machine").arg("host", "web"));
+    let install = ProgramsAct::Install { server: "srv".to_string(), program: azworkspace_core::installs::Program::Azci };
+    let (dom, _) = before(not(), Then::Programs(install.clone()));
+    assert!(has_id(&dom, "workspace-lock-without") && has_id(&dom, "workspace-lock-again"));
+    for then in [Then::Nothing, Then::Mail] {
+        assert!(!has_id(&before(not(), then).0, "workspace-lock-without"));
+    }
+    let (_, words) = before(Step::MayBring, Then::Programs(install));
+    assert!(words.contains("azci is installed"), "{words}");
+}
+
 #[test]
 fn a_step_that_waits_offers_nothing_to_press_twice() {
     for step in [Step::Looking, Step::Locking] {

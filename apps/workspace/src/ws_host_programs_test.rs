@@ -11,6 +11,7 @@ use azworkspace_core::{
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_sample::sample_with_pages,
     ssh_keys::generate_in_store,
+    words::Words,
 };
 
 use super::*;
@@ -18,8 +19,10 @@ use crate::{
     ws::Services,
     ws_actions::Act,
     ws_e2e::press,
-    ws_orders::ws_orders_test::locked,
+    ws_key_work::KeyAct,
+    ws_orders::{ws_orders_test::locked, LockAct, Then},
     ws_programs::{offered, ProgramSheet, StepsIn},
+    ws_sshkeys::SshAct,
 };
 
 const HOST_KEY: &str = "SHA256:c2FtcGxlLWhvc3Qta2V5LW9mLXRoZS1zZXJ2ZXI";
@@ -45,6 +48,10 @@ fn mail_server(ws: &mut Ws) -> String {
 
 fn notice_key(ws: &Ws) -> Option<&str> {
     ws.notice.as_ref().map(|words| words.key.as_str())
+}
+
+fn lock(act: LockAct) -> Act {
+    Act::Ssh(SshAct::Key(KeyAct::Lock(act)))
 }
 
 fn install(server: &str, program: Program) -> Act {
@@ -81,6 +88,43 @@ fn a_program_on_a_server_that_is_locked_down_gets_its_ports() {
         let said = ws.notice.as_ref().expect("a sentence");
         assert_eq!((said.key.as_str(), said.get("ports")), ("azworkspace-lock-opened", Some(ports)));
     }
+}
+
+/// A new server lets everybody in until it is locked down, so no program goes there before.
+#[test]
+fn the_first_program_waits_for_the_lock_down() {
+    let mut ws = window();
+    let server = mail_server(&mut ws);
+    ws.workspace.server_mut(&server).expect("the server").key = Some(generate_in_store(&MemoryKeyStore::new(), "k").expect("a key"));
+    let act = ProgramsAct::Install { server: server.clone(), program: Program::Azproxy };
+    let mut out = Vec::new();
+    reduce(&mut ws, act.clone(), &mut out);
+    assert!(ws.programs_ui.run.is_none() && !out.iter().any(|effect| matches!(effect, Effect::Job(_))));
+    assert_eq!(ws.ssh_ui.lock.as_ref().map(|lock| lock.then.clone()), Some(Then::Programs(act)));
+    press(&mut ws, lock(LockAct::Bring(server.clone())));
+    assert!(!ws.workspace.has_program(&server, Program::Azproxy), "the person ticks the ports first");
+    press(&mut ws, lock(LockAct::Down(server.clone())));
+    assert!(ws.workspace.has_program(&server, Program::Azproxy));
+    assert_eq!(ws.sheet, Sheet::Programs(ProgramSheet::Install), "the sheet of the install follows");
+    // an update asks nothing
+    press(&mut ws, install(&server, Program::Azproxy));
+    assert!(matches!(ws.programs_ui.run.as_ref().map(|run| &run.ended), Some(Some(Ok(_)))));
+}
+
+#[test]
+fn a_server_that_cannot_be_locked_down_gets_a_program_only_after_another_yes() {
+    let mut ws = window();
+    let server = mail_server(&mut ws);
+    ws.workspace.server_mut(&server).expect("the server").key = Some(generate_in_store(&MemoryKeyStore::new(), "k").expect("a key"));
+    ws.services.door = Arc::new(crate::ws_fakes::SampleDoor::refusing(Words::new("azworkspace-orders-other-machine").arg("host", "h")));
+    press(&mut ws, install(&server, Program::Azci));
+    // nothing was tried yet, so there is nothing to go around
+    press(&mut ws, lock(LockAct::Without(server.clone())));
+    assert!(!ws.workspace.has_program(&server, Program::Azci));
+    press(&mut ws, lock(LockAct::Bring(server.clone())));
+    assert!(!ws.workspace.has_program(&server, Program::Azci));
+    press(&mut ws, lock(LockAct::Without(server.clone())));
+    assert!(ws.workspace.has_program(&server, Program::Azci));
 }
 
 #[test]

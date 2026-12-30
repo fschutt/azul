@@ -7,7 +7,7 @@
 //! it out ([`LockAct::TakeOut`]).
 //!
 //! After a lock down every port but those of the ticks is closed. A program that is installed later gets its ports from [`open_for`].
-//! The install of the mail server waits for the lock down ([`before_mail`]), because a new server is open to everybody.
+//! The first install of a program waits for the lock down ([`before_mail`], [`before_programs`]), because a new server is open to everybody.
 //!
 //! The access page and the passwords of the mailboxes use the same way ([`RealDoor::give`]).
 //!
@@ -57,6 +57,7 @@ use crate::{
     ws_key_work::{KeyJob, KeySheet},
     ws_keystore::KeyringKeys,
     ws_password::Asked,
+    ws_programs::ProgramsAct,
     ws_sshkeys::{SshJob, SshSheet},
 };
 
@@ -407,11 +408,13 @@ pub(crate) struct LockUi {
 }
 
 /// What follows the lock down.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Then {
     Nothing,
     /// The install of the mail server, which was pressed before the server was locked down.
     Mail,
+    /// The install of other programs, as it was pressed.
+    Programs(ProgramsAct),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -436,6 +439,8 @@ pub(crate) enum LockAct {
     Turn(Port),
     /// Locks the server down with the ticks as they are.
     Down(Id),
+    /// The server could not be locked down, for example because it runs another system. The programs go there all the same.
+    Without(Id),
     /// Takes this key out of the list of the server. The page showed it as one that the app does not know.
     TakeOut { server: Id, key: Digest },
 }
@@ -666,7 +671,7 @@ fn at_work(ws: &Ws, id: &str) -> bool {
 /// What follows the lock down of `id`. A sheet that the person left before anything began is forgotten with what it was for.
 fn then_of(ws: &Ws, id: &str) -> Then {
     match &ws.ssh_ui.lock {
-        Some(lock) if lock.server == id && (is_open(ws, id) || at_work(ws, id)) => lock.then,
+        Some(lock) if lock.server == id && (is_open(ws, id) || at_work(ws, id)) => lock.then.clone(),
         Some(_) | None => Then::Nothing,
     }
 }
@@ -703,6 +708,25 @@ pub(crate) fn before_mail(ws: &mut Ws, server: Id, out: &mut Vec<Effect>) {
     ask(ws, server, Then::Mail, out);
 }
 
+/// Programs are to go to `server`. One that is not locked down and has none of them yet is locked down first, and the install goes on after that.
+pub(crate) fn before_programs(ws: &mut Ws, server: Id, act: ProgramsAct, out: &mut Vec<Effect>) {
+    let confirmed = ws.workspace.server(&server).and_then(|entry| entry.host_key.as_ref()).and(place_of(ws, &server));
+    match (lock_noted(ws, &server), confirmed) {
+        (Lock::Open, Some(_)) => ask(ws, server, Then::Programs(act), out),
+        // without a key, or before the server was confirmed, the install itself says what is missing
+        (Lock::Down { .. }, _) | (Lock::Open, None) => crate::ws_host_programs::start(ws, act, out),
+    }
+}
+
+/// What the lock down of `server` was for.
+fn go_on_with(ws: &mut Ws, server: &str, then: Then, out: &mut Vec<Effect>) {
+    match then {
+        Then::Nothing => {}
+        Then::Mail => install_mail(ws, server, out),
+        Then::Programs(act) => crate::ws_host_programs::start(ws, act, out),
+    }
+}
+
 /// A press.
 pub(crate) fn reduce(ws: &mut Ws, act: LockAct, out: &mut Vec<Effect>) {
     match act {
@@ -725,7 +749,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: LockAct, out: &mut Vec<Effect>) {
         LockAct::Down(server) => {
             // the ticks belong to the server whose sheet it is
             let (open, then) = match &ws.ssh_ui.lock {
-                Some(LockUi { server: of, step: Step::Choose { rows, .. }, then }) if *of == server => (ticked(rows), *then),
+                Some(LockUi { server: of, step: Step::Choose { rows, .. }, then }) if *of == server => (ticked(rows), then.clone()),
                 Some(_) | None => return,
             };
             let Some((of, at)) = place_of(ws, &server) else {
@@ -735,6 +759,15 @@ pub(crate) fn reduce(ws: &mut Ws, act: LockAct, out: &mut Vec<Effect>) {
             let job = LockJob::Down { of, at, door: ws.services.door.clone(), open };
             show(ws, server, Step::Locking, then);
             work(ws, "azworkspace-busy-lock", job_of(job), out);
+        }
+        LockAct::Without(server) => {
+            let then = match &ws.ssh_ui.lock {
+                Some(LockUi { server: of, step: Step::Not(_), then: then @ Then::Programs(_) }) if *of == server => then.clone(),
+                Some(_) | None => return,
+            };
+            ws.sheet = Sheet::None;
+            ws.ssh_ui.lock = None;
+            go_on_with(ws, &server, then, out);
         }
         LockAct::TakeOut { server, key } => {
             let Some(seen) = ws.ssh_ui.signers.get(&server).cloned() else { return };
@@ -943,14 +976,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
                             Words::new("azworkspace-lock-done-no-updates").arg("server", &name).arg("ports", text(&down.open))
                         }
                     });
-                    match then {
-                        Then::Nothing => {}
-                        Then::Mail => {
-                            let mut out = Vec::new();
-                            install_mail(ws, &server, &mut out);
-                            next.jobs.extend(out.into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }));
-                        }
-                    }
+                    let mut out = Vec::new();
+                    go_on_with(ws, &server, then, &mut out);
+                    next.jobs.extend(out.into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }));
                 }
                 Err(words) => {
                     ws.workspace.note_done(&server, now, Went::Wrong, words.clone());

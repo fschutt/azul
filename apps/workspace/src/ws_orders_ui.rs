@@ -21,6 +21,7 @@ use crate::{
     ws_key_work::KeyAct,
     ws_look::{button, controls, danger, line_row, muted, plain, primary, say},
     ws_orders::{LockAct, Step, Then},
+    ws_programs::ProgramsAct,
     ws_runners_ui::switch,
     ws_sshkeys::SshAct,
 };
@@ -57,15 +58,24 @@ fn row_text(row: &Row) -> String {
 }
 
 /// What starts by itself after the lock down.
-fn after(then: Then) -> Option<Dom> {
-    match then {
-        Then::Nothing => None,
-        Then::Mail => Some(plain(&t("azworkspace-lock-then-mail")).with_id("workspace-lock-then")),
-    }
+fn after(then: &Then) -> Option<Dom> {
+    let words = match then {
+        Then::Nothing => return None,
+        Then::Mail => t("azworkspace-lock-then-mail"),
+        Then::Programs(act) => {
+            let names: Vec<&str> = match act {
+                ProgramsAct::Install { program, .. } => vec![program.bin()],
+                ProgramsAct::InstallMany { programs, .. } => programs.iter().map(|program| program.bin()).collect(),
+                ProgramsAct::Show | ProgramsAct::Done | ProgramsAct::OpenNetworks => return None,
+            };
+            t_args("azworkspace-lock-then-programs", &[("programs", Arg::from(names.join(", ")))])
+        }
+    };
+    Some(plain(&words).with_id("workspace-lock-then"))
 }
 
 /// The lines to tick, and what the button does with the rest.
-fn choose(app: &RefAny, server: &Server, rows: &[Row], program: &ProgramThere, others: &[OtherFirewall], then: Then) -> Vec<Dom> {
+fn choose(app: &RefAny, server: &Server, rows: &[Row], program: &ProgramThere, others: &[OtherFirewall], then: &Then) -> Vec<Dom> {
     let mut lines = vec![plain(&t_args("azworkspace-lock-choose", &host(server))), muted(&t_args("azworkspace-lock-ssh", &[("port", Arg::from(server.port.to_string()))]))];
     for (i, row) in rows.iter().enumerate() {
         let is_open = match row.stays {
@@ -90,7 +100,7 @@ fn choose(app: &RefAny, server: &Server, rows: &[Row], program: &ProgramThere, o
 /// The sheet: its title and what stands in it.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, id: &str) -> (&'static str, Dom) {
     let lock = ws.ssh_ui.lock.as_ref().filter(|lock| lock.server == id);
-    let then = lock.map_or(Then::Nothing, |lock| lock.then);
+    let then = lock.map_or(&Then::Nothing, |lock| &lock.then);
     let lines = match (ws.workspace.server(id), lock.map(|lock| &lock.step)) {
         (Some(server), Some(Step::MayBring)) => {
             let mut lines = vec![plain(&t_args("azworkspace-lock-bring", &host(server)))];
@@ -102,7 +112,14 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, id: &str) -> (&'static str, Dom) {
         (Some(server), Some(Step::Choose { rows, program, others })) => choose(app, server, rows, program, others, then),
         (Some(server), Some(Step::Locking)) => vec![plain(&t_args("azworkspace-lock-working", &host(server))), controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)])],
         (Some(server), Some(Step::Not(words))) => {
-            vec![plain(&say(words)).with_id("workspace-lock-not"), controls(vec![cancel(app), primary(app, "azworkspace-try-again", "workspace-lock-again", act(LockAct::Ask(server.id.clone())))])]
+            let mut buttons = vec![cancel(app)];
+            match then {
+                // the program may run on another system, or for a login that is not root
+                Then::Programs(_) => buttons.push(danger(app, "azworkspace-lock-without", "workspace-lock-without", act(LockAct::Without(server.id.clone())))),
+                Then::Nothing | Then::Mail => {}
+            }
+            buttons.push(primary(app, "azworkspace-try-again", "workspace-lock-again", act(LockAct::Ask(server.id.clone()))));
+            vec![plain(&say(words)).with_id("workspace-lock-not"), controls(buttons)]
         }
         // the server is gone, or the person signed out in between
         (None, _) | (Some(_), None) => vec![controls(vec![cancel(app)])],
