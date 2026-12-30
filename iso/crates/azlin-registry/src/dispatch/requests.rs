@@ -11,6 +11,8 @@
 //! Example: a printer in an office sends scans to a request. It sends one twice, because the answer to the first time got lost, and by then
 //! Anna has already moved the scan into a folder. The row that stayed says that this scan was there, and nobody gets it a second time.
 
+pub mod inbox;
+
 use std::collections::BTreeMap;
 
 use azlin_links::resolve::over;
