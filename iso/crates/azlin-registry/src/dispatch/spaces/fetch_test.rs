@@ -288,12 +288,11 @@ fn the_parts_of_a_list_are_the_list() {
 #[test]
 fn a_part_of_a_list_ends_before_it_gets_too_long() {
     let mut bed = Bed::new(HistoryMode::Full);
-    let long = azlin_wire::values::Signatures::new(vec![7; 7_168]).expect("the longest one");
     let along = azlin_wire::ids::Cosigner {
         by: azlin_regbase::CosignedBy::Device {
             device: device(ALICE),
         },
-        signatures: long,
+        signatures: signs_along(ALICE, b"the entry"),
     };
     let mut entry = bed.entry(ALICE, rekey(2, UpTo::Nothing));
     entry.cosigners = azlin_wire::values::List::new(vec![along; 16]).expect("16 of them");
