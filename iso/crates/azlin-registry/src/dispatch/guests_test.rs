@@ -8,7 +8,7 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_guest_proof::testkit::{device, group, invitation, member, Company};
 use azlin_keys::Epoch;
 use azlin_regbase::{CredentialNonce, PolicyEpoch};
-use azlin_seams::{AccountKind, AccountRole, Hash48, Stamp};
+use azlin_seams::{AccountKind, AccountRole, Stamp};
 use azlin_spaces::{
     Deletes, Grant, GrantRole, GrantState, HistoryMode, LockRule, Payer, Source, SpaceKind,
     SpaceRow,
@@ -586,4 +586,31 @@ fn a_store_that_does_not_answer_is_no_no() {
             nth += 1;
         }
     }
+}
+
+// ---- the team in a signed head ----
+
+/// The clock of this server is a minute behind the one of the leader. The head still covers the newest entry, and its root is the one that each
+/// member works out at the time in the head.
+#[test]
+fn a_head_is_never_older_than_the_entries_under_it() {
+    let ours = alices();
+    let bed = Bed::new(&[&ours]);
+    let behind = Stamp::from_secs(bed.now.as_secs() - 60);
+    let later = Stamp::from_secs(bed.now.as_secs() + 60);
+    for (clock, signed) in [(behind, ours.now()), (later, later)] {
+        let to_sign = team_to_sign(&bed.fx.reg, &bed.teams, &ours.account(), clock);
+        let to_sign = to_sign.expect("the log is here");
+        let root = to_sign.team.rows().expect("a tree").root();
+        assert_eq!(root, ours.settled().rows().expect("a tree").root());
+        let head = to_sign.head(root).expect("a head");
+        let right = azlin_chain::TeamHead {
+            signed,
+            ..ours.head_with(root)
+        };
+        assert_eq!(head, right);
+    }
+    let nobody = AccountId::from_bytes([0x77; 16]);
+    let none = team_to_sign(&bed.fx.reg, &bed.teams, &nobody, bed.now);
+    assert_eq!(none.map(|to_sign| to_sign.at), Err(NoTeam::NotBegun));
 }
