@@ -788,7 +788,9 @@ impl MapState {
             | Refusal::ServerBack { .. }
             | Refusal::DroppedServer { .. }
             | Refusal::OtherKeys { .. }
-            | Refusal::OlderFormats { .. } => 0,
+            | Refusal::OlderFormats { .. }
+            | Refusal::LowerKeyNumbers { .. }
+            | Refusal::DroppedKeyNumbers { .. } => 0,
         };
         self.first_time(format!("{}:{round}:{:?}", r.epoch, r.refusal))
     }
