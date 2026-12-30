@@ -188,6 +188,7 @@ impl From<NotRead> for Fault {
             NotRead::List { list, why } => Fault::BadList { list, why },
             NotRead::Disk(why) => Fault::NoAnswer(NotDone::Disk(why)),
             NotRead::Person(why) => Fault::NoPersonKey(why),
+            NotRead::Time(why) => Fault::NoTime(why),
         }
     }
 }

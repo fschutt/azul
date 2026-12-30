@@ -16,7 +16,7 @@
 
 use azlin_seams::{SignatureVerifier, Stamp};
 
-use crate::admit::{admit, Invalid, Refusal};
+use crate::admit::{admit, Invalid, Refusal, MAX_AHEAD};
 use crate::apply::apply;
 use crate::decode::EntryDecoder;
 use crate::effects::Effects;
@@ -34,6 +34,11 @@ use crate::verify::{as_stored, verify_signatures};
 /// The state stands at the stamp of the newest entry. Whoever compares it with a signed head settles it to the
 /// time of the head first ([`settle`]).
 ///
+/// `now` is the reader's own time, from a source that the server cannot set: a time that the metadata group has
+/// signed. An entry with a stamp that lies more than [`MAX_AHEAD`] after it is refused, and that is an alarm.
+/// Example: a thief has used the cards of two contacts, and his laptop waits for 14 days. A server that works for
+/// him gives the next entry the stamp of a day in two weeks. Without this check the laptop would be in at once.
+///
 /// Implements planning/architecture.md section 5.9 (a device verifies the chain it keeps) and section
 /// 12 E1 (the same pure check on every device).
 ///
@@ -46,10 +51,20 @@ pub fn replay(
     trusted: &TrustedKeys,
     decoder: &dyn EntryDecoder,
     stamps: &[Stamp],
+    now: Stamp,
 ) -> Result<TeamState, (usize, Refusal)> {
-    each(start, entries, stamps, |state, entry| {
+    each(start, entries, stamps, |state, entry, stamp| {
+        check_stamp(stamp, now)?;
         verify_signatures(state, entry, v, trusted, decoder)
     })
+}
+
+/// The leader's stamp of an entry does not lie ahead of the reader's time.
+fn check_stamp(stamp: Stamp, now: Stamp) -> Result<(), Refusal> {
+    match now.checked_add(MAX_AHEAD) {
+        Some(latest) if stamp > latest => Err(Refusal::StampedAhead { stamp, now }),
+        Some(_) | None => Ok(()),
+    }
 }
 
 /// Applies one entry that this machine has checked before and reads back from its own store. Its signatures are
@@ -80,14 +95,16 @@ pub fn replay_stored(
     entries: &[RawEntry],
     stamps: &[Stamp],
 ) -> Result<TeamState, (usize, Refusal)> {
-    each(start, entries, stamps, as_stored)
+    each(start, entries, stamps, |state, entry, _| {
+        as_stored(state, entry)
+    })
 }
 
 fn each(
     start: TeamState,
     entries: &[RawEntry],
     stamps: &[Stamp],
-    check: impl Fn(&TeamState, &RawEntry) -> Result<Proposal, Refusal>,
+    check: impl Fn(&TeamState, &RawEntry, Stamp) -> Result<Proposal, Refusal>,
 ) -> Result<TeamState, (usize, Refusal)> {
     if stamps.len() != entries.len() {
         return Err((
@@ -97,7 +114,8 @@ fn each(
     }
     let mut state = start;
     for (index, (entry, stamp)) in entries.iter().zip(stamps.iter()).enumerate() {
-        one(&mut state, entry, *stamp, &check).map_err(|why| (index, why))?;
+        let check = |state: &TeamState, entry: &RawEntry| check(state, entry, *stamp);
+        one(&mut state, entry, *stamp, check).map_err(|why| (index, why))?;
     }
     Ok(state)
 }
