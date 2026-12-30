@@ -297,5 +297,3 @@ empty_so_far!(spaces::SpacesCmd, spaces::SpacesReply);
 empty_so_far!(sync::SyncCmd, sync::SyncReply);
 
 empty_so_far!(team_log::TeamLogCmd, team_log::TeamLogReply);
-
-empty_so_far!(watch::WatchCmd, watch::WatchReply);

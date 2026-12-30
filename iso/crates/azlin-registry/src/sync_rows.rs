@@ -692,7 +692,7 @@ impl Canon for SyncPart {
             8 => Ok(SyncPart::Hold(get_record_number(r)?)),
             9 => Ok(SyncPart::Waits(get_record_number(r)?)),
             10 => Ok(SyncPart::Restore(RestoreEpoch::new(r.u64()?))),
-            11 => Ok(SyncPart::Ends(Epoch::get(r)?)),
+            11 => Ok(SyncPart::Ends(<Epoch as Canon>::get(r)?)),
             _ => Err(CanonError::BadTag("SyncPart")),
         }
     }
@@ -865,7 +865,7 @@ impl Canon for HeadRow {
             2 => HeadWriter::Operator,
             _ => return Err(CanonError::BadTag("HeadWriter")),
         };
-        let key_epoch = Epoch::get(r)?;
+        let key_epoch = <Epoch as Canon>::get(r)?;
         let restores = RestoreEpoch::new(r.u64()?);
         let restored = match Option::<u64>::get(r)? {
             None => None,
@@ -1263,7 +1263,7 @@ impl Canon for SyncFact {
             12 => Ok(SyncFact::Ends(
                 space,
                 EndsRow {
-                    key_epoch: Epoch::get(r)?,
+                    key_epoch: <Epoch as Canon>::get(r)?,
                     table: r.blob(LOG_ENDS_BODY_MOST as usize)?.to_vec(),
                 },
             )),
