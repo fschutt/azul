@@ -86,6 +86,22 @@ pub enum HeldList {
     },
 }
 
+/// The key of the metadata group that the first server of a cluster makes. The operator signs the map that names it, and takes it from
+/// here alone: whoever could put his own key there would write credentials for everybody.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GroupKey {
+    /// The release of this server does not speak of it.
+    #[default]
+    DidNotSay,
+    /// This server has made none.
+    NotMade,
+    Made {
+        /// The public half, in hex as `azlin_creds::SignerPublic::to_bytes` gives it.
+        public: String,
+    },
+}
+
 /// The work of repair that a server has before it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepairAhead {
@@ -122,6 +138,8 @@ pub struct Facts {
     pub map: HeldMap,
     pub placed: PlacedPieces,
     pub databases: HeldList,
+    #[serde(default)]
+    pub group_key: GroupKey,
 }
 
 /// The text of [`Facts`], as it is signed and stored. It stays a text until its signature was checked.
