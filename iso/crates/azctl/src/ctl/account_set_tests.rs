@@ -7,6 +7,7 @@ use azlin_keycert::Role;
 use azlin_keys::Secret;
 use azlin_orders::HexBytes;
 use azlin_proto::placement::fixture;
+use azlin_proto::placement::map::FreeAccount;
 use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::units::UnixSecs;
 
@@ -409,11 +410,23 @@ async fn an_account_that_nobody_knows_needs_a_whole_plan_and_a_yes() {
         without_a_paper: ItsPaper::None,
         ..Servers::with(&map, T0, None)
     };
-    let operator = Operator::who_says(false);
-    let done = set(&map, &whole, &key, &servers, &operator).await;
-    assert_eq!(done.expect("a no is no error"), Done::Left);
-    let asked = operator.asked.lock().unwrap();
-    assert!(asked[0].contains("never had a plan"), "{asked:?}");
+    let free = ClusterMap {
+        sign_up: SignUp::Free(FreeAccount {
+            kind: AccountKind::Personal,
+            bytes: 5_000_000_000,
+            seats: 1,
+        }),
+        ..map.clone()
+    };
+    for (map, says) in [(&map, None), (&free, Some("5.0 GB and 1 seat"))] {
+        let operator = Operator::who_says(false);
+        let done = set(map, &whole, &key, &servers, &operator).await;
+        assert_eq!(done.expect("a no is no error"), Done::Left);
+        let asked = operator.asked.lock().unwrap();
+        assert!(asked[0].contains("never had a plan"), "{asked:?}");
+        assert_eq!(asked[0].contains("a free account has"), says.is_some());
+        assert!(says.is_none_or(|says| asked[0].contains(says)), "{asked:?}");
+    }
 }
 
 /// RED when a server can put a plan into the hands of the operator that nobody has signed, or one of somebody else.

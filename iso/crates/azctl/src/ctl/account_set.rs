@@ -33,7 +33,7 @@ use azlin_creds::{
 };
 use azlin_keycert::SignerRevocation;
 use azlin_keys::{OsEntropy, Span};
-use azlin_proto::placement::map::{AccountKind, ClusterMap};
+use azlin_proto::placement::map::{AccountKind, ClusterMap, SignUp};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{
     AccountId, AnchorSet, DayStart, EntitlementState, Features, LeaderTime, RegionSet,
@@ -183,8 +183,8 @@ enum Has {
     /// The key is not in the map any more, or it was stolen before it signed this. The plan is no beginning for the next one then: a thief may have signed
     /// it.
     Over(EntitlementClaims),
-    /// The account is there, and it never had a plan.
-    NoPlan,
+    /// The account is there, and it never had a plan. It has what the map gives to a free account.
+    NoPlan(SignUp),
     /// The storage has no such account.
     NoAccount,
 }
@@ -220,7 +220,7 @@ pub(crate) async fn set_with(
     let mut look = Look::First;
     loop {
         let paper = storage.paper_of(&args.account).await?;
-        let has = Has::read(paper, args.account, &anchors, now)?;
+        let has = Has::read(paper, args.account, &anchors, map.sign_up, now)?;
         let next = next_of(&has, args, now)?;
         let (before, gets) = (has.plan(), plan_of(&next));
         if let (Has::Counts(_), Some(same)) = (&has, before.as_ref().filter(|had| **had == gets)) {
@@ -277,11 +277,12 @@ impl Has {
         paper: ItsPaper,
         account: AccountId,
         anchors: &AnchorSet,
+        sign_up: SignUp,
         now: i64,
     ) -> anyhow::Result<Has> {
         let paper = match paper {
             ItsPaper::Signed { entitlement } => entitlement.0,
-            ItsPaper::None => return Ok(Has::NoPlan),
+            ItsPaper::None => return Ok(Has::NoPlan(sign_up)),
             ItsPaper::NoAccount => return Ok(Has::NoAccount),
         };
         let odd = |why: EntitlementError| {
@@ -323,7 +324,7 @@ impl Has {
     fn plan(&self) -> Option<Plan> {
         match self {
             Has::Counts(claims) | Has::Over(claims) => Some(plan_of(claims)),
-            Has::NoPlan | Has::NoAccount => None,
+            Has::NoPlan(_) | Has::NoAccount => None,
         }
     }
 }
@@ -341,7 +342,7 @@ fn next_of(has: &Has, args: &SetArgs, now: i64) -> anyhow::Result<EntitlementCla
                 .ok_or_else(|| refused("the plan of this account has the highest number".into()))?,
             ..old.clone()
         },
-        Has::Over(_) | Has::NoPlan | Has::NoAccount => whole(has, args, issued_at)?,
+        Has::Over(_) | Has::NoPlan(_) | Has::NoAccount => whole(has, args, issued_at)?,
     };
     next.whom = EntitlementFor::Account(args.account);
     next.issued_at = issued_at;
@@ -368,7 +369,7 @@ fn next_of(has: &Has, args: &SetArgs, now: i64) -> anyhow::Result<EntitlementCla
             old.kind.as_str(),
             next.kind.as_str()
         ))),
-        Has::Counts(_) | Has::Over(_) | Has::NoPlan | Has::NoAccount => Ok(next),
+        Has::Counts(_) | Has::Over(_) | Has::NoPlan(_) | Has::NoAccount => Ok(next),
     }
 }
 
@@ -380,7 +381,7 @@ fn whole(has: &Has, args: &SetArgs, issued_at: DayStart) -> anyhow::Result<Entit
             old.version.checked_add(1).unwrap_or(FIRST),
             "a key has signed the plan of this account that does not count any more",
         ),
-        Has::NoPlan => (FIRST, "this account never had a plan"),
+        Has::NoPlan(_) => (FIRST, "this account never had a plan"),
         Has::NoAccount => (FIRST, "the storage knows no account with this number"),
     };
     let (Some(kind), Some(space), Some(seats), Some(_)) =
@@ -432,7 +433,17 @@ fn question(has: &Has, next: &EntitlementClaims, look: Look, now: i64) -> Option
         Look::Again => why.push("Somebody else has changed this account in this moment.".into()),
     }
     match has {
-        Has::NoPlan => why.push("This account never had a plan. Compare its number with the one in the app.".into()),
+        Has::NoPlan(sign_up) => {
+            why.push("This account never had a plan. Compare its number with the one in the app.".into());
+            match sign_up {
+                SignUp::Free(free) => why.push(format!(
+                    "Without a plan it has what a free account has in this cluster: {} and {} seat(s).",
+                    ByteSize::new(free.bytes).si(),
+                    free.seats
+                )),
+                SignUp::Paid | SignUp::Invited => {}
+            }
+        }
         Has::NoAccount => why.push(
             "The storage knows no account with this number. Whoever has the device with this number can open the account with this plan. Compare the number with the one in the app.".into(),
         ),

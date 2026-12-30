@@ -219,7 +219,7 @@ pub async fn order_link(
 }
 
 /// The account that a link belongs to. A server says it. If it names a wrong one, the order changes nothing: the storage looks for the
-/// link among those of the account in the order.
+/// link among those of the account in the order, and the alert operator-orders says that it is not there.
 async fn owner_of(
     ctl: &Ctl,
     env: &str,
