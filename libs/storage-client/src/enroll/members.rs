@@ -7,20 +7,20 @@
 //!
 //! Who may decide what, and from when on it counts, is decided in `azlin_teamlog::admit`. In short:
 //!
-//! - Taking something away counts at once. About an owner it counts two days later, and needs a passkey: he can say no
-//!   ([`stop`](super::stop)).
-//! - Giving a role above the ones of a member counts at once with a passkey, and a day later without one.
+//! - About somebody who is neither an owner nor an administrator it counts at once.
+//! - Making somebody an owner or an administrator, and everything about an administrator, counts at once with a passkey, and a day
+//!   later without one.
+//! - Taking something away from an owner needs a passkey and waits for two days: he can say no ([`stop()`](super::stop())).
 //! - Nobody changes his own role, and the last owner stays one.
 //!
-//! So a program shows after each of these whether the order waits: it is in `TeamState::waiting` until it counts.
+//! In a company it can take two people. So each of these gives an [`AdminOrder`], and [`AdminOrder::needs`] says what is missing.
 
 use azlin_seams::{Entropy, GroupId, MemberId};
 use azlin_teamlog::{Op, Role};
-use azlin_wire::verbs::TeamChange;
 
 use super::{
     entry::{Inside, NoEntry},
-    person::only_entries,
+    rules::AdminOrder,
 };
 
 /// The role that somebody gets.
@@ -31,9 +31,13 @@ pub enum GivenRole {
     /// Everybody and everything but the owners.
     Admin,
     /// The people of this group and of the groups in it.
-    GroupAdmin { of: GroupId },
+    GroupAdmin {
+        of: GroupId,
+    },
     /// Suspends people of this group and lets their devices in together with others. Nothing alone.
-    Helpdesk { of: GroupId },
+    Helpdesk {
+        of: GroupId,
+    },
     Member,
     /// Sees what somebody shares with him, and nothing else of the account.
     Guest,
@@ -53,7 +57,7 @@ impl GivenRole {
     }
 }
 
-/// The change that gives somebody a role.
+/// The order that gives somebody a role.
 ///
 /// # Errors
 ///
@@ -63,17 +67,17 @@ pub fn set_role(
     role: GivenRole,
     inside: &Inside<'_>,
     ent: &mut dyn Entropy,
-) -> Result<TeamChange, NoEntry> {
+) -> Result<AdminOrder, NoEntry> {
     let (role, admin_scope) = role.columns();
     let order = Op::MemberRole {
         member: *member,
         role,
         admin_scope,
     };
-    signed_by(inside, order, ent)
+    AdminOrder::make(inside, order, ent)
 }
 
-/// The change that stops everything that somebody's devices sign, and leaves him in the list with his groups and his spaces. It is
+/// The order that stops everything that somebody's devices sign, and leaves him in the list with his groups and his spaces. It is
 /// the first step when somebody leaves.
 ///
 /// There is no order that ends it. Whoever was suspended can only be removed, so a program says that before it asks.
@@ -85,12 +89,12 @@ pub fn suspend_member(
     member: &MemberId,
     inside: &Inside<'_>,
     ent: &mut dyn Entropy,
-) -> Result<TeamChange, NoEntry> {
+) -> Result<AdminOrder, NoEntry> {
     let order = Op::MemberSuspend { member: *member };
-    signed_by(inside, order, ent)
+    AdminOrder::make(inside, order, ent)
 }
 
-/// The change that takes a person out of the account, with all devices, groups and roles. To take back an invitation that nobody
+/// The order that takes a person out of the account, with all devices, groups and roles. To take back an invitation that nobody
 /// has answered is [`withdraw`](super::withdraw), and a program with a key goes with [`take_app_out`](super::take_app_out).
 ///
 /// # Errors
@@ -100,16 +104,16 @@ pub fn remove_member(
     member: &MemberId,
     inside: &Inside<'_>,
     ent: &mut dyn Entropy,
-) -> Result<TeamChange, NoEntry> {
+) -> Result<AdminOrder, NoEntry> {
     let order = Op::MemberRemove { member: *member };
-    signed_by(inside, order, ent)
+    AdminOrder::make(inside, order, ent)
 }
 
-/// The change with which the company gives up that it can open the files of this person. The next key of the person is sealed to the
+/// The order with which the company gives up that it can open the files of this person. The next key of the person is sealed to the
 /// company no longer. What the company could open until then it still can.
 ///
-/// The other direction has no function yet: there a device of the person herself signs the same entry and seals her key to the
-/// company, and no program hands an entry on that one of two has signed.
+/// The other direction has no function yet: there a device of the person herself signs the same entry, and seals her key to the
+/// company with it.
 ///
 /// # Errors
 ///
@@ -118,34 +122,22 @@ pub fn make_private(
     member: &MemberId,
     inside: &Inside<'_>,
     ent: &mut dyn Entropy,
-) -> Result<TeamChange, NoEntry> {
+) -> Result<AdminOrder, NoEntry> {
     let order = Op::MemberManaged {
         member: *member,
         managed: false,
     };
-    signed_by(inside, order, ent)
+    AdminOrder::make(inside, order, ent)
 }
 
-/// The change that deletes the account with everything in it, 14 days later. Until then every owner and every administrator can stop
+/// The order that deletes the account with everything in it, 14 days later. Until then every owner and every administrator can stop
 /// it, with a device or with the paper.
 ///
-/// The rules take it with a passkey only ([`Refusal::AssertionMissing`](azlin_teamlog::Refusal::AssertionMissing)).
+/// It takes a passkey of everybody who signs it ([`Needs::Passkeys`](super::Needs::Passkeys)).
 ///
 /// # Errors
 ///
 /// As for [`set_role`].
-pub fn delete_account(
-    inside: &Inside<'_>,
-    ent: &mut dyn Entropy,
-) -> Result<TeamChange, NoEntry> {
-    signed_by(inside, Op::AccountDelete, ent)
-}
-
-fn signed_by(
-    inside: &Inside<'_>,
-    order: Op,
-    ent: &mut dyn Entropy,
-) -> Result<TeamChange, NoEntry> {
-    inside.own()?;
-    Ok(only_entries(inside.sign(vec![order], ent)?.entries)?)
+pub fn delete_account(inside: &Inside<'_>, ent: &mut dyn Entropy) -> Result<AdminOrder, NoEntry> {
+    AdminOrder::make(inside, Op::AccountDelete, ent)
 }

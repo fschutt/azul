@@ -18,12 +18,10 @@ use std::collections::BTreeSet;
 use azlin_keys::strong::person::Older;
 use azlin_seams::Entropy;
 use azlin_teamlog::{Op, Which};
-use azlin_wire::values::Setting;
 
 use super::{
     entry::{Inside, NoEntry},
     for_another::takes_one_out,
-    person::{change_of, person_in, seal},
     renew::{set_of, NewWays, NextKey, Renewed},
     way_back::OldDevices,
 };
@@ -83,15 +81,9 @@ impl Renewed {
         }
         let next = NextKey::draw(inside, &member, ent)?;
         orders.push(next.order());
-        let signed = inside.sign(orders, ent)?;
-        let person = person_in(&signed.after, &member, inside.now)?;
         // Nobody can have an envelope of a key that was drawn a moment ago.
         let none = BTreeSet::new();
-        let envelopes = seal(inside, &none, &person, &next.key, Older::NotHeld, ent)?;
-        let change = change_of(signed.entries, envelopes, &person, Setting::Unset)?;
-        Ok(Renewed {
-            change,
-            person: next.key,
-        })
+        let (change, person) = next.change_behind(Older::NotHeld, inside, &none, orders, ent)?;
+        Ok(Renewed { change, person })
     }
 }

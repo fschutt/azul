@@ -1,27 +1,29 @@
 //! What an owner or an administrator does with the devices of somebody else.
 //!
-//! *Example.* Anna has lost everything in a fire: the laptop, the phone and the paper. Bob is an owner too. He meets her, his
-//! phone reads the code of her new laptop, both compare the six words, and his phone signs that the laptop comes in as hers
-//! ([`Vouched::let_in_for`]) and that her old devices are out. Without a passkey of his that waits for a day, and every owner
-//! and administrator can stop it.
+//! *Example.* Anna has lost everything in a fire: the laptop, the phone and the paper. Bob is an owner too.
 //!
-//! Bob does not have the key of Anna, so he cannot give it to the laptop. The laptop makes the next one
-//! ([`Renewed::anew`](super::Renewed::anew)).
+//! 1. He takes all her devices out ([`take_out_for`]), because nobody knows where they are. That counts at once.
+//! 2. They meet, his phone reads the code of her new laptop, both compare the six words, and his phone signs that the laptop comes
+//!    in as hers ([`Vouched::let_in_for`]). With his passkey it is in at once. Without one it waits for a day, and until then every
+//!    device of the account shows it and can stop it.
+//! 3. Bob does not have the key of Anna, so he cannot give it to the laptop. The laptop makes the next one
+//!    ([`Renewed::anew`](super::Renewed::anew)).
+//!
+//! In this order the laptop may also make a new paper for her at once. When her devices go after the laptop came, a new paper
+//! waits for 30 days.
 //!
 //! Who may do this for whom is decided in `azlin_teamlog::admit`: an owner for everybody, an administrator for everybody who is
-//! no owner and no administrator, each of them after a week in the role, and as many of them as the account asks for.
+//! neither, each of them after a week in the role, and as many of them as the account asks for. So each of the two is an
+//! [`AdminOrder`], which a second person can sign too.
 
-use azlin_regbase::Place;
 use azlin_seams::{DeviceId, Entropy, MemberId};
 use azlin_teamlog::{Actor, Op, Which, Wipe};
-use azlin_wire::{values::Setting, verbs::TeamChange};
 
 use super::{
     entry::{Inside, NoEntry},
     join::{NotLetIn, Vouched},
     note::DeviceNote,
-    person::only_entries,
-    way_back::OldDevices,
+    rules::AdminOrder,
 };
 
 /// Which devices of somebody else go.
@@ -33,15 +35,16 @@ pub enum Theirs {
     All(MemberId),
 }
 
-/// Why nothing was done for the other person. Nothing was signed that anybody could use.
+/// Why nothing was done for the other person.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoHelp {
     /// It is a device of the person who signs. There her key has to go along, or the next one: `Vouched::let_in` and `TakeOut`.
     #[error("this is a device of your own")]
     Yourself,
-    /// The log has no device with this id.
-    #[error("the account has no such device")]
-    NotThere,
+    /// The log has no such device, or none of the devices of this person is left. A program that wants to be sure that they are out
+    /// can go on.
+    #[error("there is no such device in the account")]
+    NoneThere,
     /// The keys in the code are none.
     #[error("the keys of the new device cannot be used")]
     Keys,
@@ -59,13 +62,11 @@ impl From<NotLetIn> for NoHelp {
 }
 
 impl Vouched {
-    /// What lets this device in as a device of `member`, who is somebody else. `old` says what becomes of the devices that she has:
-    /// whoever does not know where they are takes them out with the same change.
+    /// The order that lets this device in as a device of `member`, who is somebody else.
     ///
     /// No key goes with it. When another device of hers is still there, that one seals her key to the new one
     /// ([`missing_wraps`](super::missing_wraps)). When none is left, the new one makes the next key
-    /// ([`Renewed::anew`](super::Renewed::anew)), and only when her old devices went out **with this change or before it** it may
-    /// make a new paper at once.
+    /// ([`Renewed::anew`](super::Renewed::anew)).
     ///
     /// The new device hears how long the list of the account is, so no server can show it an older one. It hears nothing about the
     /// spaces of the person who signs, because their numbers do not concern anybody else.
@@ -76,38 +77,23 @@ impl Vouched {
     pub fn let_in_for(
         &self,
         member: &MemberId,
-        old: OldDevices,
         inside: &Inside<'_>,
         ent: &mut dyn Entropy,
-    ) -> Result<TeamChange, NoHelp> {
+    ) -> Result<AdminOrder, NoHelp> {
         if inside.own()?.member == *member {
             return Err(NoHelp::Yourself);
         }
-        let mut orders = Vec::with_capacity(2);
-        match old {
-            OldDevices::Stay => {}
-            OldDevices::Out { wipe } => {
-                let which = Which::All { member: *member };
-                // Somebody who has taken all of them out already gets no entry for it: the rules refuse one that does nothing.
-                if takes_one_out(inside, &which)? {
-                    orders.push(Op::DeviceRemove { which, wipe });
-                }
-            }
-        }
         let note = DeviceNote {
-            team: end_of(inside)?,
+            team: inside.end()?,
             spaces: Vec::new(),
         };
-        let (joins, note) = self.order_for(member, inside, &note, ent)?;
-        orders.push(joins);
-        let signed = inside.sign(orders, ent)?;
-        let mut change = only_entries(signed.entries).map_err(NoEntry::from)?;
-        change.note = Setting::Is(note);
-        Ok(change)
+        let (joins, note) = self.order_for(*member, inside, &note, ent)?;
+        Ok(AdminOrder::make(inside, joins, ent)?.with_note(note))
     }
 }
 
-/// The change that takes devices of somebody else out. It counts at once.
+/// The order that takes devices of somebody else out. It counts at once. What `wipe` says about their files waits for a day without
+/// a passkey, when they are to be deleted.
 ///
 /// This person makes no next key for her, because he does not have hers. One of her devices that stay makes it, or the new one
 /// that is let in for her. From this entry on every device sees that it is due.
@@ -120,11 +106,11 @@ pub fn take_out_for(
     wipe: Wipe,
     inside: &Inside<'_>,
     ent: &mut dyn Entropy,
-) -> Result<TeamChange, NoHelp> {
+) -> Result<AdminOrder, NoHelp> {
     let own = inside.own()?.member;
     let (member, which) = match whom {
         Theirs::One(device) => {
-            let found = inside.log.device(&device).ok_or(NoHelp::NotThere)?;
+            let found = inside.log.device(&device).ok_or(NoHelp::NoneThere)?;
             (found.member, Which::One { device })
         }
         Theirs::All(member) => (member, Which::All { member }),
@@ -132,8 +118,14 @@ pub fn take_out_for(
     if member == own {
         return Err(NoHelp::Yourself);
     }
-    let signed = inside.sign(vec![Op::DeviceRemove { which, wipe }], ent)?;
-    Ok(only_entries(signed.entries).map_err(NoEntry::from)?)
+    if !takes_one_out(inside, &which)? {
+        return Err(NoHelp::NoneThere);
+    }
+    Ok(AdminOrder::make(
+        inside,
+        Op::DeviceRemove { which, wipe },
+        ent,
+    )?)
 }
 
 /// Whether an order of this device takes at least one device out. A device that waits stays when those who bring it in stand
@@ -145,14 +137,4 @@ pub(super) fn takes_one_out(inside: &Inside<'_>, which: &Which) -> Result<bool, 
         member: own.member,
     };
     Ok(!inside.log.devices_hit_by(which, &by, inside.now).is_empty())
-}
-
-/// The last entry that this device has read.
-fn end_of(inside: &Inside<'_>) -> Result<Place, NoEntry> {
-    let last = inside.log.head().ok_or(NoEntry::Empty)?;
-    Ok(Place {
-        seq: last.seq,
-        hash: last.hash,
-        restores: inside.log.tip().epoch(),
-    })
 }
