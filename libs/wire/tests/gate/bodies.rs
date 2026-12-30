@@ -139,6 +139,7 @@ fn the_state_in_a_header_says_which_body_follows() {
         (Dropped::IdTaken, false),
         (Dropped::Over, false),
         (Dropped::NoFirst, false),
+        (Dropped::TakenOut, false),
     ] {
         assert_eq!(
             has(Answer::body(&RequestUploadAnswer { outcome })),

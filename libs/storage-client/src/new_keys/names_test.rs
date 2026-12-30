@@ -44,7 +44,7 @@ impl Anna {
     }
 
     /// Anna's phone invites Bob by his name, compares the words with him, and he comes in at once.
-    fn lets_bob_in(&mut self, now: Stamp) -> NewPerson {
+    pub(super) fn lets_bob_in(&mut self, now: Stamp) -> NewPerson {
         let new = NewInvitation::draw(InvitedAs::Member, BTreeSet::new(), &mut drawn(42)).unwrap();
         let new = new.named(name("Bob Kurz"), Some(name("bob@example.org")));
         let mine: Vec<_> = self.person.iter().collect();
@@ -152,11 +152,19 @@ fn after_a_new_key_the_names_are_still_there() {
 #[test]
 fn a_name_is_one_line_that_can_be_shown() {
     assert_eq!(name("  Anna Müller ").as_str(), "Anna Müller");
-    // A Persian name with U+200C, and a picture that is written with U+200D.
-    for text in ["می\u{200c}نا", "👩\u{200d}💻", "O'Neill", "Dr. Ä"] {
+    // A Persian name with U+200C, and pictures that are written with U+200D and U+FE0F.
+    for text in [
+        "می\u{200c}نا",
+        "👩\u{200d}💻",
+        "Team ❤\u{fe0f}",
+        "O'Neill",
+        "Dr. Ä",
+    ] {
         assert_eq!(name(text).as_str(), text);
     }
-    assert_eq!(Name::new(" \n "), Err(BadName::Empty));
+    for text in ["", " \n ", "\u{200d}", "\u{200c}\u{fe0f}"] {
+        assert_eq!(Name::new(text), Err(BadName::Empty), "{text:?}");
+    }
     let longest = "a".repeat(NAME_MOST);
     assert_eq!(name(&longest).as_str(), longest);
     assert_eq!(Name::new(&format!("{longest}a")), Err(BadName::TooLong));
@@ -166,6 +174,10 @@ fn a_name_is_one_line_that_can_be_shown() {
         "\u{202e}annA",
         "An\u{200b}na",
         "Anna\u{feff}!",
+        "An\u{ad}na",
+        "\u{61c}Anna",
+        "\u{3164}",
+        "Anna\u{e0041}",
     ] {
         assert_eq!(Name::new(text), Err(BadName::Hidden), "{text:?}");
     }

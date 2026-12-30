@@ -383,6 +383,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("server remove").on(MAP).plan(),
     read("server list"),
     local("server adopt").on(MAP),
+    change("server papers").on(SERVER),
     read("profile list"),
     change("profile register").on(ENV).plan(),
     local("profile capture"),
