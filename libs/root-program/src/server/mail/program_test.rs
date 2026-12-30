@@ -11,7 +11,7 @@ use super::{
     *,
 };
 use crate::{
-    mail::program::{Certificate, Domain, KeyKind, Listener, PublicKey, Upgrade, Waiting},
+    mail::program::{Certificate, Domain, KeyKind, Listener, OlderMail, PublicKey, Upgrade, Waiting},
     server::bed::Bed,
     No as RootNo, Order as RootOrder,
 };
@@ -134,6 +134,7 @@ fn a_new_mail_server_gets_everything_and_the_second_order_changes_nothing() {
                 keys: vec![PublicKey { selector: "v1-rsa".into(), kind: KeyKind::Rsa, key: "QUJD".to_string() }],
             }]),
             upgrade: Upgrade::None,
+            older_mail: OlderMail::None,
             old_data: Seen::Known(0),
         }
     );

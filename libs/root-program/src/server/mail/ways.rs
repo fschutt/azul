@@ -324,7 +324,7 @@ impl Administered<'_> {
             let to = domain.to.as_deref().filter(|to| !to.is_empty())?;
             Some(Sender { name: format!("*@{}", domain.name).into(), to: vec![to.into()] })
         });
-        let mut sends: BTreeMap<Kind, Seen<Vec<Sender>>> = BTreeMap::from([(Kind::CatchAll, part(Ok(caught.collect())))]);
+        let mut sends: BTreeMap<Kind, Seen<Vec<Sender>>> = BTreeMap::from([(Kind::CatchAll, part(Ok::<_, No>(caught.collect())))]);
         for (kind, method) in things {
             sends.insert(kind, part(answers.list::<Thing>(method, method).map(|list| list.iter().filter_map(|thing| thing.sender(kind, &domains)).collect())));
         }
