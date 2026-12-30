@@ -12,16 +12,19 @@ pub mod datapath;
 pub mod disklife;
 pub mod disks;
 pub mod ec;
+pub mod feed;
 pub mod gc;
 pub mod health;
 pub mod ingest;
 pub mod inventory;
+pub mod keyholder;
 pub mod leader_jobs;
 pub mod map;
 pub mod memory;
 pub mod meta;
 pub mod native;
 pub mod netops;
+pub mod node_rows;
 pub mod node_token;
 pub mod offsite;
 pub mod owner;
@@ -33,6 +36,7 @@ pub mod raft;
 pub mod release_floor;
 pub mod remote;
 pub mod repair;
+pub mod restore;
 pub mod s3;
 #[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
