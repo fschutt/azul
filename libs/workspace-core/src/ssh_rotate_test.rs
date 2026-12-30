@@ -66,7 +66,7 @@ impl Reach for Servers {
     }
 
     fn let_in(&self, spot: &Spot, with: SignIn<'_>, line: &str) -> Result<(), String> {
-        self.change(spot, with, &KeyChange::let_in(Account::Own, line).unwrap())
+        self.change(spot, with, &KeyChange::let_in(Account::Own, line, Like::Line(with.line())).unwrap())
     }
 
     fn signs_in(&self, spot: &Spot, with: SignIn<'_>) -> Result<(), String> {

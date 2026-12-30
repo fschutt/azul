@@ -65,8 +65,17 @@ fn bare_line(line: &str) -> Outcome<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyChange {
     command: Command,
-    /// Two lines ([`Door`]).
+    /// The lines that this [`Door`] reads.
     input: String,
+}
+
+/// Whose options a new key gets: `from="192.0.2.1"` and the like stand before a key in the file and say what it may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Like<'a> {
+    /// Those of the key of this public line. It is the one that signs in for the change.
+    Line(&'a str),
+    /// None: a password signed in, or it is the first key of an account.
+    NoKey,
 }
 
 /// What came of a [`KeyChange`].
@@ -80,12 +89,17 @@ pub enum Came {
 
 impl KeyChange {
     /// `line` goes into the file of `account`, once: when its key is there already, nothing changes.
+    /// The options of the key `like` are put before it.
     ///
     /// # Errors
     ///
-    /// `azworkspace-ssh-key-invalid` for a line that is no public key.
-    pub fn let_in(account: Account, line: &str) -> Outcome<KeyChange> {
-        Ok(KeyChange { command: Command::let_key_in(account), input: format!("{}\n{}\n", bare_line(line)?, plain_key(line)?) })
+    /// `azworkspace-ssh-key-invalid` for a line that is no public key, also when it is the one of `like`.
+    pub fn let_in(account: Account, line: &str, like: Like<'_>) -> Outcome<KeyChange> {
+        let like = match like {
+            Like::Line(own) => key_words(own).map(|(kind, key)| format!("{kind} {key}"))?,
+            Like::NoKey => String::new(),
+        };
+        Ok(KeyChange { command: Command::let_key_in(account), input: format!("{}\n{}\n{like}\n", bare_line(line)?, plain_key(line)?) })
     }
 
     /// Every line with the key of `old` goes out of the file of the account that signs in, only while a line with the key of `keep` is there. So the
@@ -178,7 +192,7 @@ pub struct ByShell<'a> {
 
 impl KeyWay for ByShell<'_> {
     fn let_in(&self, line: &str) -> Outcome<()> {
-        put_line(self.ssh, self.target, line, self.limits)
+        put_line(self.ssh, self.target, line, Like::Line(self.own), self.limits)
     }
 
     fn signs_in(&self) -> Outcome<()> {
@@ -239,13 +253,14 @@ pub(crate) fn is_signed_in(output: &Output) -> bool {
     output.code == 0 && output.stdout.lines().any(|line| line.trim() == "AZ-SIGNED-IN=1")
 }
 
-/// Puts the public line of a key into the `authorized_keys` of the user that `ssh` signs in as. A line that is there already stays as it is.
+/// Puts the public line of a key into the `authorized_keys` of the user that `ssh` signs in as, with the options of the key `like`. A line that is
+/// there already stays as it is.
 ///
 /// # Errors
 ///
 /// `azworkspace-ssh-key-invalid` for a line that is no public key, the words of the transport, or `azworkspace-ssh-key-add-failed`.
-pub fn put_line(ssh: &dyn SshTransport, target: &Target, line: &str, limits: &Limits) -> Outcome<()> {
-    match KeyChange::let_in(Account::Own, line)?.send(ssh, target, timeout(limits))? {
+pub fn put_line(ssh: &dyn SshTransport, target: &Target, line: &str, like: Like<'_>, limits: &Limits) -> Outcome<()> {
+    match KeyChange::let_in(Account::Own, line, like)?.send(ssh, target, timeout(limits))? {
         Came::Made => Ok(()),
         Came::Not { code } => Err(Words::new("azworkspace-ssh-key-add-failed").arg("host", &target.host).arg("code", code)),
     }

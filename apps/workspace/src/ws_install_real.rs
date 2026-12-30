@@ -25,7 +25,7 @@ use azworkspace_core::{
     key_store::load,
     ssh::{Account, SshTransport, Target},
     ssh_russh::RusshSsh,
-    ssh_upgrade::{Came, KeyChange},
+    ssh_upgrade::{Came, KeyChange, Like},
     stalwart_plan::Secret,
     words::Words,
 };
@@ -262,7 +262,7 @@ impl InstallBackend for AzproxyInstall {
                 Some(root) => {
                     azci::install::trust_host(ssh.as_ref(), &store_root, &root.host, root.port, Some(&plan.host_key), &mut |seen| seen.fingerprint == plan.host_key)
                         .map_err(|failure| error_of(&failure.code, failure.exit, &failure.message, None))?;
-                    let key = self.public_line(plan).and_then(|line| KeyChange::let_in(Account::Other(AZCI_USER), &line)).map_err(InstallError::Refused)?;
+                    let key = self.public_line(plan).and_then(|line| KeyChange::let_in(Account::Other(AZCI_USER), &line, Like::NoKey)).map_err(InstallError::Refused)?;
                     make_account(ssh.as_ref(), root, &key).map_err(|text| InstallError::Failed { step: Some(1), text })?;
                     InstallPlan { login: format!("{AZCI_USER}@{}", root.host), ..plan.clone() }
                 }

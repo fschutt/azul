@@ -16,7 +16,7 @@ use azul_storage::testing::TempDir;
 use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Program},
     ssh::{Account, Command, Door, HostKey, Output, Reached, SshTransport, Target},
-    ssh_upgrade::KeyChange,
+    ssh_upgrade::{KeyChange, Like},
     words::{Outcome, Words},
 };
 use zeroize::Zeroizing;
@@ -204,6 +204,6 @@ fn the_arguments_are_the_ones_of_the_command_line() {
 #[test]
 fn root_leaves_the_folder_of_the_account_to_the_account() {
     assert!(ACCOUNT_SCRIPT.contains(&format!("useradd --create-home --user-group --shell /bin/bash {AZCI_USER}\n")) && !ACCOUNT_SCRIPT.contains(".ssh"));
-    let key = KeyChange::let_in(Account::Other(AZCI_USER), TEST_KEY).unwrap();
+    let key = KeyChange::let_in(Account::Other(AZCI_USER), TEST_KEY, Like::NoKey).unwrap();
     assert!(key.command().text().starts_with("runuser -u azci -- env HOME="), "{}", key.command().text());
 }

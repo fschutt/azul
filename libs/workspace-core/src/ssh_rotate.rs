@@ -30,7 +30,7 @@ use crate::{
     ssh::{let_in, Account, Output},
     ssh_keys::{generate_as, generate_in_store_as, openssh_version, strongest_for, KeyRef},
     ssh_move::{MoveFs, MAX_KEY_FILE},
-    ssh_upgrade::{is_signed_in, key_words, Came, KeyChange, SIGNED_IN_SCRIPT},
+    ssh_upgrade::{is_signed_in, key_words, Came, KeyChange, Like, SIGNED_IN_SCRIPT},
     words::{Outcome, Words},
 };
 
@@ -131,7 +131,7 @@ impl OwnHost<'_> {
     ///
     /// As there.
     pub fn let_in(&self, line: &str) -> Result<(), String> {
-        self.change(KeyChange::let_in(Account::Own, line))
+        self.change(KeyChange::let_in(Account::Own, line, Like::Line(self.line)))
     }
 
     /// As [`Reach::signs_in`].

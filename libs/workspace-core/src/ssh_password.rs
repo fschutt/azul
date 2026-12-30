@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::{
     limits::Limits,
     ssh::{SshTransport, Target},
-    ssh_upgrade::{put_line, test_key, SIGNED_IN_SCRIPT},
+    ssh_upgrade::{put_line, test_key, Like, SIGNED_IN_SCRIPT},
     words::{Outcome, Words},
 };
 
@@ -32,7 +32,7 @@ pub fn first_login(password_ssh: &dyn SshTransport, key_ssh: &dyn SshTransport, 
     if [&out.stderr, &out.stdout].iter().any(|text| text.contains("Password change required") || text.contains("password has expired")) {
         return Err(with_target("azworkspace-ssh-password-expired"));
     }
-    put_line(password_ssh, target, public_line, limits)?;
+    put_line(password_ssh, target, public_line, Like::NoKey, limits)?;
     test_key(key_ssh, target, public_line, limits)
 }
 

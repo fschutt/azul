@@ -19,7 +19,7 @@ use crate::{
     limits::Limits,
     ssh::{Account, Command as OurCommand, HostKey, LetIn, Output, Reached, SshTransport, Target},
     ssh_keys::{generate_in_store, KeyRef},
-    ssh_upgrade::{auth_check, put_line, test_key, test_sign_in, upgrade_to_hybrid, ByShell, Came, KeyChange, KeyWay},
+    ssh_upgrade::{auth_check, put_line, test_key, test_sign_in, upgrade_to_hybrid, ByShell, Came, KeyChange, KeyWay, Like},
     words::{Outcome, Words},
 };
 
@@ -75,7 +75,7 @@ pub(crate) fn in_home(home: &Path, words: &str, input: &[u8]) -> (i32, Vec<u8>) 
 }
 
 fn let_in(home: &Path, line: &str) -> String {
-    let change = KeyChange::let_in(Account::Own, line).unwrap();
+    let change = KeyChange::let_in(Account::Own, line, Like::NoKey).unwrap();
     let (code, printed) = in_home(home, &change.command().text(), change.input().as_bytes());
     assert_eq!(change.came(code, &printed), Came::Made);
     String::from_utf8(printed).unwrap().trim().to_string()
@@ -146,12 +146,12 @@ fn a_line_is_added_once_and_without_the_comment_it_came_with() {
 #[test]
 fn a_line_that_is_no_key_is_refused_before_a_server_is_asked() {
     for line in ["ssh-ed25519 AAAAC3Nza'$(reboot)' x", "ssh-ed25519' AAAAC3NzaC1lZDI1NTE5AAAAIK3Fq9vL2mN8xP1rT5wZ7cB4hJ6dY0sA9Xc2uE1vW5nM", "", &"A".repeat(9000)] {
-        assert!(KeyChange::let_in(Account::Own, line).is_err(), "{line}");
+        assert!(KeyChange::let_in(Account::Own, line, Like::NoKey).is_err(), "{line}");
     }
-    // an end of a line in the comment does not make a third line for the server
+    // an end of a line in the comment does not make one more line for the server
     let line = ed25519(&MemoryKeyStore::new()).public_line.unwrap();
-    let change = KeyChange::let_in(Account::Own, &format!("{line}\nssh-ed25519 AAAA somebody")).map(|change| change.input().lines().count());
-    assert!(matches!(change, Err(_) | Ok(2)), "{change:?}");
+    let change = KeyChange::let_in(Account::Own, &format!("{line}\nssh-ed25519 AAAA somebody"), Like::Line(&line)).map(|change| change.input().lines().count());
+    assert!(matches!(change, Err(_) | Ok(3)), "{change:?}");
 }
 
 /// The app checks the lines, and the command is safe also without that: what comes in is data for it.
@@ -165,7 +165,33 @@ fn nothing_that_comes_in_runs_on_the_server() {
         assert!(authorized(home.path()).lines().any(|line| line == *text), "{text:?} is in the file as it came");
         assert_eq!(in_home(home.path(), &OurCommand::take_key_out().text(), format!("{text}\n{old}\n").as_bytes()), (0, b"removed\n".to_vec()), "{text:?}");
         assert_eq!(authorized(home.path()).trim_end(), old, "{text:?}");
+        assert_eq!(in_home(home.path(), &OurCommand::let_key_in(Account::Own).text(), format!("ssh-x AAAA\nAAAA\n{text}\n").as_bytes()).0, 0, "{text:?}");
+        assert_eq!(authorized(home.path()), format!("{old}\nssh-x AAAA\n"), "{text:?} is no key of the file");
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1, "{text:?} made something beside the folder .ssh");
+    }
+}
+
+#[test]
+fn a_new_key_may_do_no_more_than_the_one_that_signs_in() {
+    let store = MemoryKeyStore::new();
+    let [own, other, new] = [0; 3].map(|_| ed25519(&store).public_line.unwrap());
+    let blob = |line: &str| line.split_whitespace().nth(1).unwrap().to_string();
+    for (before, front) in [
+        (format!("{own}\n"), ""),
+        (format!("restrict {other}\nfrom=\"192.0.2.1\",restrict {own}\n"), "from=\"192.0.2.1\",restrict "),
+        // blanks and what looks like the type inside of quotes, two blanks before the key, no end of the last line
+        (format!("command=\"echo ssh-ed25519 $(date)\"  ssh-ed25519  {}", blob(&own)), "command=\"echo ssh-ed25519 $(date)\"  "),
+        // a line that is switched off says nothing, and of two lines the first counts, as for the server
+        (format!("#{own}\n  # {own}\nrestrict {own}\n{own}\n"), "restrict "),
+        (format!("restrict {other}\n"), ""),
+    ] {
+        let home = TempDir::new("auth-like");
+        fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        fs::write(home.path().join(".ssh/authorized_keys"), &before).unwrap();
+        let change = KeyChange::let_in(Account::Own, &new, Like::Line(&own)).unwrap();
+        let (code, printed) = in_home(home.path(), &change.command().text(), change.input().as_bytes());
+        assert_eq!(change.came(code, &printed), Came::Made);
+        assert_eq!(authorized(home.path()), format!("{}\n{front}ssh-ed25519 {} azlin-workspace\n", before.trim_end(), blob(&new)));
     }
 }
 
@@ -214,7 +240,7 @@ fn a_hybrid_key_that_does_not_sign_in_leaves_no_trace() {
     let store = MemoryKeyStore::new();
     let current = ed25519(&store);
     let old_way = Way::of(&current, home.path(), true);
-    put_line(&old_way.ssh, &target(), &old_way.own, &Limits::default()).unwrap();
+    put_line(&old_way.ssh, &target(), &old_way.own, Like::NoKey, &Limits::default()).unwrap();
     let with = |key: &KeyRef| -> Box<dyn KeyWay> { Box::new(Way::of(key, home.path(), false)) };
     let words = upgrade_to_hybrid(&old_way, "web", &current, &store, &with).unwrap_err();
     assert_eq!(words.key, "azworkspace-ssh-hybrid-not-taken");

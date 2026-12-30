@@ -71,11 +71,15 @@ pub enum Account {
     Other(&'static str),
 }
 
-/// The work of [`Door::LetKeyIn`]. The standard input has two lines: the line for the file, and the key in it.
+/// The work of [`Door::LetKeyIn`]. The standard input has three lines: the line for the file, the key in it, and the type and the key that signed in. The
+/// third one is empty when somebody signed in with a password, or when the file is of another account.
+///
+/// The options that stand before the key that signed in (`from="192.0.2.1"`, `restrict`) are put before the new line too. So a new key may never do more
+/// than the one it comes after.
 ///
 /// It prints `added`, or `there` when a line has the key already. A last line without an end gets one first, or the new key would become a part of it.
 /// There is no `'` and no `!` in it, because it stands between two `'` in the words for a shell that can be any.
-static LET_KEY_IN: &str = r#"set -eu; umask 077; IFS= read -r line; IFS= read -r key; test -n "$key"; file="$HOME/.ssh/authorized_keys"; mkdir -p "$HOME/.ssh"; touch "$file"; while IFS= read -r one || test -n "$one"; do case "$one" in *"$key"*) echo there; exit 0;; esac; done < "$file"; if test -s "$file" && test -n "$(tail -c 1 "$file")"; then echo >> "$file"; fi; printf "%s\n" "$line" >> "$file"; echo added"#;
+static LET_KEY_IN: &str = r#"set -eu; umask 077; IFS= read -r line; IFS= read -r key; IFS= read -r like || like=; test -n "$key"; front=; seen=no; file="$HOME/.ssh/authorized_keys"; mkdir -p "$HOME/.ssh"; touch "$file"; while read -r one || test -n "$one"; do case "$one" in *"$key"*) echo there; exit 0;; esac; if test -n "$like" && test "$seen" = no; then case "$one" in [#]*) ;; *"${like#* }"*) front=${one%%"${like#* }"*}; front=${front%"${like%% *}"*}; seen=yes;; esac; fi; done < "$file"; if test -s "$file" && test -n "$(tail -c 1 "$file")"; then echo >> "$file"; fi; printf "%s%s\n" "$front" "$line" >> "$file"; echo added"#;
 
 /// The work of [`Door::TakeKeyOut`]. The standard input has two lines: the key that goes, and the one that has to stay there.
 ///
