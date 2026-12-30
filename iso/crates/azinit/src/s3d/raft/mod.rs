@@ -126,6 +126,9 @@ pub enum NotAppended {
         /// By so much, by the clock of this server.
         secs: u64,
     },
+    /// An entry lies in the future by the clock of this server, and it cannot find out whether the log has been there already.
+    #[error("the time of the last entry cannot be read: {0}")]
+    LogNotRead(String),
 }
 
 impl From<RaftError<u64>> for NotAppended {
@@ -1970,7 +1973,7 @@ impl RaftNode {
             let stopped: RaftError<u64> = RaftError::Fatal(openraft::error::Fatal::Stopped);
             return Err(stopped.into());
         };
-        self.times_have_come(&req)?;
+        self.times_have_come(&req).await?;
         let term = req.vote.leader_id().term;
         let committed = req.leader_commit.filter(|at| at.leader_id.term == term);
         let answer = raft.append_entries(req).await?;
@@ -1992,13 +1995,19 @@ impl RaftNode {
         })
     }
 
-    /// Whether the times in the entries of `req` have come. The entries that count already are not asked: most voters have them.
-    fn times_have_come(&self, req: &AppendEntriesRequest<TypeConfig>) -> Result<(), NotAppended> {
-        let counts = req.leader_commit.map(|at| at.index);
-        let new = |entry: &&openraft::Entry<TypeConfig>| {
-            counts.is_none_or(|counts| entry.log_id.index > counts)
-        };
-        for entry in req.entries.iter().filter(new) {
+    /// Whether the times in the entries of `req` have come, or bring the log no further than it is. The entries that count already are not
+    /// asked: most voters have them.
+    ///
+    /// Example of the second: for a night no time server could be reached, and the clocks of two of three servers were an hour ahead. So the
+    /// log is an hour ahead when they are set right, and for that hour each entry gets the time of the one before it. Files are saved in
+    /// that hour too, so these entries are taken.
+    async fn times_have_come(
+        &self,
+        req: &AppendEntriesRequest<TypeConfig>,
+    ) -> Result<(), NotAppended> {
+        let counts = |index: u64| req.leader_commit.is_some_and(|at| index <= at.index);
+        let (mut ahead, mut reached) = (None, LeaderTime::from_secs(0));
+        for entry in &req.entries {
             let EntryPayload::Normal(request) = &entry.payload else {
                 continue;
             };
@@ -2006,21 +2015,36 @@ impl RaftNode {
             let Some(time) = time.map(LeaderTime::from_secs) else {
                 continue;
             };
-            if let Ahead::By(by) = self.time.is_ahead(time) {
-                let index = entry.log_id.index;
-                let why = NotAppended::Ahead {
-                    index,
-                    leader: req.vote.leader_id().voted_for().unwrap_or_default(),
-                    secs: by.whole_secs().get(),
-                };
-                // the leader sends it again and again
-                if self.refused_entry.swap(index, Ordering::Relaxed) != index {
-                    log::error!(target: "azlin::time", "{why}");
-                }
-                return Err(why);
+            let index = entry.log_id.index;
+            if counts(index) {
+                reached = reached.max(time);
+                continue;
+            }
+            match (self.time.is_ahead(time), ahead) {
+                (Ahead::No, _) => {}
+                (Ahead::By(_), Some((_, latest, _))) if latest >= time => {}
+                (Ahead::By(by), Some(_) | None) => ahead = Some((index, time, by)),
             }
         }
-        Ok(())
+        let Some((index, time, by)) = ahead else {
+            return Ok(());
+        };
+        let log = self.sm.read(|db| db.leader_time()).await;
+        let log = log.map_err(|why| NotAppended::LogNotRead(why.to_string()))?;
+        let log = LeaderTime::from_secs(u64::try_from(log).unwrap_or(0));
+        if time <= reached.max(log) {
+            return Ok(());
+        }
+        let why = NotAppended::Ahead {
+            index,
+            leader: req.vote.leader_id().voted_for().unwrap_or_default(),
+            secs: by.whole_secs().get(),
+        };
+        // the leader sends it again and again
+        if self.refused_entry.swap(index, Ordering::Relaxed) != index {
+            log::error!(target: "azlin::time", "{why}");
+        }
+        Err(why)
     }
 
     /// How far this server's copy of the metadata is.

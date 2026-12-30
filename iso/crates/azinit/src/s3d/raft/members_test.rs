@@ -36,8 +36,8 @@ use super::clock::testing::{
 use super::clock::TimeKeeper;
 use super::tests::put;
 use super::{
-    network, Earlier, Group, HandedOver, NotAppended, OwnCopy, ProposeError, RaftNode, Voters,
-    VotersStay,
+    network, Earlier, Group, HandedOver, NotAppended, OwnCopy, ProposeError, RaftNode, TypeConfig,
+    Voters, VotersStay,
 };
 use crate::s3d::cluster::net::id_of;
 use crate::s3d::cluster::{bind, serve, Client, ControlPlane, Net, Peer, RpcHandler};
@@ -587,6 +587,26 @@ async fn a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead
     }
 }
 
+/// What server 2, which leads in term 5, sends: an entry with each of these times, the first one with the number `first`. Those up to
+/// `counts` are on most servers.
+fn from_two(first: u64, times: &[i64], counts: Option<u64>) -> AppendEntriesRequest<TypeConfig> {
+    let of = |index| LogId::new(CommittedLeaderId::new(5, 2), index);
+    let entry = |(index, at): (u64, &i64)| {
+        let mut request = put("k", 0);
+        request.stamp(*at, Sure::Agreed);
+        Entry {
+            log_id: of(index),
+            payload: EntryPayload::Normal(request),
+        }
+    };
+    AppendEntriesRequest {
+        vote: Vote::new_committed(5, 2),
+        prev_log_id: first.checked_sub(1).map(of),
+        entries: (first..).zip(times).map(entry).collect(),
+        leader_commit: counts.map(of),
+    }
+}
+
 /// A leader sends an entry of tomorrow, because its program has a fault. A server that knows what time it is does not write it into its
 /// log, and it takes the next one. RED when it writes it: every wait that ends until tomorrow would be over.
 #[tokio::test]
@@ -596,23 +616,8 @@ async fn an_entry_of_tomorrow_is_not_taken() {
     let server = Server::with_clocks(1, keeper(1, &clock)).await;
     server.raft.time().begin(world.clone());
     wait_until_certain(server.raft.time()).await;
-    // server 2 leads in term 5
-    let from_two = |at: i64, counts: Option<u64>| {
-        let mut request = put("k", 0);
-        request.stamp(at, Sure::Agreed);
-        let of = |index| LogId::new(CommittedLeaderId::new(5, 2), index);
-        AppendEntriesRequest {
-            vote: Vote::new_committed(5, 2),
-            prev_log_id: None,
-            entries: vec![Entry {
-                log_id: of(0),
-                payload: EntryPayload::Normal(request),
-            }],
-            leader_commit: counts.map(of),
-        }
-    };
     let tomorrow = world.secs() + DAY;
-    let answer = server.raft.append(from_two(tomorrow, None)).await;
+    let answer = server.raft.append(from_two(0, &[tomorrow], None)).await;
     assert!(
         matches!(
             answer,
@@ -625,8 +630,40 @@ async fn an_entry_of_tomorrow_is_not_taken() {
         "{answer:?}"
     );
     let in_a_moment = world.secs() + 20;
-    let answer = server.raft.append(from_two(in_a_moment, None)).await;
+    let answer = server.raft.append(from_two(0, &[in_a_moment], None)).await;
     assert!(answer.is_ok(), "{answer:?}");
+    server.raft.shutdown().await;
+}
+
+/// For a night no time server could be reached, and the clocks of two servers were a day ahead. So the entries that count are of tomorrow.
+/// Now all clocks are right, and each new entry gets the time of the one before it. RED when a server does not take those: nobody could save
+/// a file until tomorrow (iso/mutants/TIME-LOG-AHEAD-STOPS-ALL.patch).
+#[tokio::test]
+async fn while_the_log_is_ahead_files_are_still_saved() {
+    let world = World::at_noon();
+    let clock = world.clock(0);
+    let server = Server::with_clocks(1, keeper(1, &clock)).await;
+    server.raft.time().begin(world.clone());
+    wait_until_certain(server.raft.time()).await;
+    let tomorrow = world.secs() + DAY;
+    // this server was away: one message brings the last entry that counts and the first new one
+    let both = from_two(0, &[tomorrow, tomorrow], Some(0));
+    let answer = server.raft.append(both).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    until("the first one is applied", || async {
+        server.sm.lock().leader_time().unwrap() == tomorrow
+    })
+    .await;
+    let next = from_two(2, &[tomorrow], Some(0));
+    let answer = server.raft.append(next).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    // one second more is news, and it has not come
+    let later = from_two(3, &[tomorrow + 1], Some(0));
+    let answer = server.raft.append(later).await;
+    assert!(
+        matches!(answer, Err(NotAppended::Ahead { index: 3, .. })),
+        "{answer:?}"
+    );
     server.raft.shutdown().await;
 }
 
