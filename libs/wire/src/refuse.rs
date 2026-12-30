@@ -343,12 +343,11 @@ header! {
 }
 
 words! {
-    /// What was taken back.
+    /// Who was taken out. A single credential is never on this list: it ends after some hours, or with its device.
     WhatRevoked {
-        1 Credential,
-        2 Device,
-        3 Member,
-        4 Account,
+        1 Device,
+        2 Member,
+        3 Account,
     }
 }
 
@@ -357,15 +356,14 @@ words! {
     ProofSent {
         /// The body is a [`crate::verbs::RightProof`].
         1 Follows,
-        /// There is no body. The server cannot show the entry now, or nobody signed one: a single credential was taken back, or the operator closed the
-        /// account.
+        /// There is no body. The server cannot show the entry now, or nobody signed one, because the operator closed the account.
         2 NotHere,
     }
 }
 
 header! {
     /// The device stops asking this server. It does what the signed entry in the proof says, and only when the proof is right. Without one it keeps
-    /// everything that it has, closed, because a server alone could say this about anybody. For a credential the user signs in again.
+    /// everything that it has, closed, because a server alone could say this about anybody.
     Revoked {
         1 must what: WhatRevoked,
         2 must proof: ProofSent,

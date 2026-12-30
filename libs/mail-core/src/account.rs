@@ -41,6 +41,10 @@
 //! Its secret is the drive token with the current S3 credentials (`azlin::AzlinSession`), in the
 //! keyring under [`azlin_keyring_key`].
 //!
+//! When the drive is on Azlin servers ([`DriveAt::Servers`]), the entry is `"azlin": { "at": "servers", "token_url": "", "drive_id": "" }`:
+//! there is no token. This device is one of the devices of the account, and what it knows about that account is in the folder
+//! `<AzMail folder>/<account id>/device/` (`azlin-cloud-kit`, `devices`), its keys in the keyring.
+//!
 //! A POP3 account (`"kind": "pop3"`) and a JMAP account (`"kind": "jmap"`) are version 2 as well. They name
 //! their server `incoming` and keep their own settings under the kind's name:
 //!
@@ -178,10 +182,33 @@ pub struct Account {
     pub azlin: Option<AzlinLink>,
 }
 
+/// Where the drive of an Azlin account is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DriveAt {
+    /// In a bucket. A token server gives the credentials for it.
+    #[default]
+    Bucket,
+    /// On Azlin servers. This device is one of the devices of the account and needs no token.
+    Servers,
+}
+
+impl DriveAt {
+    fn is_bucket(&self) -> bool {
+        match self {
+            DriveAt::Bucket => true,
+            DriveAt::Servers => false,
+        }
+    }
+}
+
 /// Where an Azlin account's mailbox is: the token server that hands out the drive's
 /// credentials, and the drive.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AzlinLink {
+    /// With [`DriveAt::Servers`] the two other fields are empty.
+    #[serde(default, skip_serializing_if = "DriveAt::is_bucket")]
+    pub at: DriveAt,
     /// The token server the account was created with (`https://token.example`; empty: the one
     /// this run was told, `azlin::Endpoints`).
     #[serde(default)]
@@ -680,6 +707,7 @@ pub fn to_json(account: &Account) -> String {
             auth: None,
             folder,
             azlin: Some(AzlinLink {
+                at: link.at,
                 token_url: link.token_url.trim().to_string(),
                 drive_id: link.drive_id.trim().to_string(),
             }),
@@ -763,7 +791,10 @@ pub fn from_json(text: &str) -> Result<Account, AccountError> {
         Some(KIND_AZLIN) => {
             let link = file
                 .azlin
-                .filter(|link| !link.drive_id.trim().is_empty())
+                .filter(|link| match link.at {
+                    DriveAt::Bucket => !link.drive_id.trim().is_empty(),
+                    DriveAt::Servers => true,
+                })
                 .ok_or_else(|| missing("Azlin drive"))?;
             Ok(Account {
                 id,
@@ -779,6 +810,7 @@ pub fn from_json(text: &str) -> Result<Account, AccountError> {
                 smtp: file.smtp.ok_or_else(|| missing("SMTP server"))?,
                 folder,
                 azlin: Some(AzlinLink {
+                    at: link.at,
                     token_url: link.token_url.trim().to_string(),
                     drive_id: link.drive_id.trim().to_string(),
                 }),
@@ -859,6 +891,8 @@ pub struct AccountForm {
     pub jmap_url: String,
     /// The account kind: an Azlin drive (`true`) or a mail server.
     pub azlin: bool,
+    /// Where an Azlin account's drive is.
+    pub drive_at: DriveAt,
     /// An Azlin account's token server as typed; empty: [`AccountForm::token_default`].
     pub token_url: String,
     /// The token server this run was told about (the shared Azlin config, `$AZLIN_TOKEN_URL`,
@@ -877,6 +911,15 @@ impl Account {
     /// The mailbox is files in an Azlin drive (`AZLIN_MAIL.md`), not on an IMAP server.
     pub fn is_azlin(&self) -> bool {
         self.azlin.is_some()
+    }
+
+    /// The mailbox is in an account on Azlin servers, of which this device is one. There is no password and no token to keep.
+    #[must_use]
+    pub fn is_on_servers(&self) -> bool {
+        match self.azlin.as_ref().map(|link| link.at) {
+            Some(DriveAt::Servers) => true,
+            Some(DriveAt::Bucket) | None => false,
+        }
     }
 
     /// The From line: `Name <address>` (the name quoted when it holds a special character), or
@@ -988,6 +1031,7 @@ impl AccountForm {
                 smtp_port: account.smtp.port.to_string(),
                 folder,
                 azlin: true,
+                drive_at: link.at,
                 token_url: link.token_url.clone(),
                 drive_id: link.drive_id.clone(),
                 ..AccountForm::default()
@@ -1145,6 +1189,23 @@ impl AccountForm {
         ask
     }
 
+    /// The drive belongs to the token server it was made at: the account keeps that one, whatever this run is told later.
+    fn link_to_bucket(&self, token_url: String) -> Result<AzlinLink, FormError> {
+        if token_url.is_empty() {
+            return Err(FormError::NoTokenServer);
+        }
+        crate::azlin::check_token_url(&token_url).map_err(|e| FormError::BadTokenServer(e.to_string()))?;
+        let drive_id = self.drive_id.trim();
+        if drive_id.is_empty() {
+            return Err(FormError::NoDrive);
+        }
+        Ok(AzlinLink {
+            at: DriveAt::Bucket,
+            token_url,
+            drive_id: drive_id.to_string(),
+        })
+    }
+
     /// The account the form describes: typed values, else the defaults. No account names a host of [`AccountForm::hosts_to_ask`], so nothing signs
     /// in there before the person said yes.
     pub fn to_account(&self) -> Result<Account, FormError> {
@@ -1173,16 +1234,14 @@ impl AccountForm {
         if self.azlin {
             // An Azlin drive: the token server and the drive instead of the IMAP server; the
             // outgoing server stays the address's (sending is this computer's).
-            let token_url = pick(&self.token_url, &self.token_default);
-            if token_url.is_empty() {
-                return Err(FormError::NoTokenServer);
-            }
-            crate::azlin::check_token_url(&token_url)
-                .map_err(|e| FormError::BadTokenServer(e.to_string()))?;
-            let drive_id = self.drive_id.trim();
-            if drive_id.is_empty() {
-                return Err(FormError::NoDrive);
-            }
+            let link = match self.drive_at {
+                DriveAt::Bucket => self.link_to_bucket(pick(&self.token_url, &self.token_default))?,
+                DriveAt::Servers => AzlinLink {
+                    at: DriveAt::Servers,
+                    token_url: String::new(),
+                    drive_id: String::new(),
+                },
+            };
             let smtp_port = port("SMTP", &self.smtp_port, &defaults.smtp_port)?;
             return Ok(Account {
                 id,
@@ -1200,12 +1259,7 @@ impl AccountForm {
                 security: Security::Tls,
                 auth: AuthKind::Password,
                 folder: (!folder.is_empty()).then(|| PathBuf::from(folder)),
-                // The drive belongs to the token server it was made at: the account keeps
-                // that one, whatever this run is told later.
-                azlin: Some(AzlinLink {
-                    token_url,
-                    drive_id: drive_id.to_string(),
-                }),
+                azlin: Some(link),
                 protocol: Protocol::Imap,
             });
         }
@@ -1630,6 +1684,24 @@ mod tests {
             from_json(&no_drive),
             Err(AccountError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn an_account_on_azlin_servers_has_no_token_and_no_drive_id() {
+        let form = AccountForm {
+            drive_at: DriveAt::Servers,
+            // What stands in the fields of a drive in a bucket counts no more.
+            ..AccountForm::from_account(&azlin_account())
+        };
+        let made = form.to_account().unwrap();
+        assert!(made.is_azlin() && made.is_on_servers() && !azlin_account().is_on_servers());
+        let text = to_json(&made);
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["azlin"], serde_json::json!({"at": "servers", "token_url": "", "drive_id": ""}));
+        assert_eq!(from_json(&text), Ok(made.clone()));
+        assert_eq!(AccountForm::from_account(&made).to_account(), Ok(made));
+        // The file of a drive in a bucket is the one that AzMail wrote before.
+        assert!(!to_json(&azlin_account()).contains("\"at\""));
     }
 
     #[test]

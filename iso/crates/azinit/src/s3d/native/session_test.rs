@@ -195,10 +195,6 @@ async fn each_way_to_have_no_right_has_its_own_answer() {
             May::Revoked(WhatRevoked::Device),
             revoked(WhatRevoked::Device, not_here),
         ),
-        (
-            May::Revoked(WhatRevoked::Credential),
-            revoked(WhatRevoked::Credential, not_here),
-        ),
     ] {
         bed.desk.around().rights.insert(person.member, may);
         for (question, body) in questions(&bed, HERS) {
@@ -210,7 +206,7 @@ async fn each_way_to_have_no_right_has_its_own_answer() {
 }
 
 /// A device that hears "your right has ended" closes the folder, and it checks the entries that say so first. RED when the
-/// answer goes out without them, or when somebody whose credential alone was taken back gets those of somebody else.
+/// answer goes out without them, or when somebody whose credential is only too old gets them too.
 #[tokio::test]
 async fn whoever_is_out_gets_the_entries_that_say_so() {
     let bed = Bed::new();
@@ -224,7 +220,7 @@ async fn whoever_is_out_gets_the_entries_that_say_so() {
         how,
         proof: Bytes::from_static(b"the entries of the team log"),
     });
-    let (device, credential) = (WhatRevoked::Device, WhatRevoked::Credential);
+    let device = WhatRevoked::Device;
     for (may, hears, body) in [
         (May::Ended, forbidden(WhyForbidden::Ended { how }), proof),
         (
@@ -232,11 +228,7 @@ async fn whoever_is_out_gets_the_entries_that_say_so() {
             revoked(device, ProofSent::Follows),
             proof,
         ),
-        (
-            May::Revoked(credential),
-            revoked(credential, ProofSent::NotHere),
-            b"",
-        ),
+        (May::Expired, forbidden(WhyForbidden::Expired), b""),
     ] {
         bed.desk.around().rights.insert(person.member, may);
         let got = bed.ask(&guest, head(HERS), b"").await;

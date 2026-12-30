@@ -6,14 +6,15 @@ use base64::Engine as _;
 
 use super::*;
 use crate::fixture::{
-    even, grid, issuer, issuer_for, link, map_key, map_key_for, map_key_of, root, root_of, vouched,
-    vouched_by, CLUSTER,
+    even, grid, issuer, issuer_for, link, map_key, map_key_for, map_key_of, pay_at, root, root_of,
+    time_servers, vouched, vouched_by, CLUSTER,
 };
 use crate::map::{
     AccountKind, Classes, FreeAccount, GroupKey, KeyNumbers, PaymentsKey, Rule, SignUp,
     StorageClass, VoterCount, MAX_TEXT,
 };
 use crate::names::{BoxId, RootId};
+use crate::time_servers::TimeServers;
 
 const T0: i64 = 1_760_000_000;
 
@@ -1085,7 +1086,7 @@ fn a_field_nobody_knows_is_refused() {
     let judge = |body: &str| verify_row(&trust, &signed_text(&key, 1, body), T0);
     assert_eq!(judge(&body), Ok(map));
     let more = [
-        ("the text", r#"{"form":1,"#, r#"{"form":1,"note":"x","#),
+        ("the text", r#"{"form":2,"#, r#"{"form":2,"note":"x","#),
         ("the map", r#""map":{"#, r#""map":{"note":"x","#),
         ("a datacenter", r#""dcs":[{"#, r#""dcs":[{"note":"x","#),
         ("a server", r#""servers":[{"#, r#""servers":[{"note":"x","#),
@@ -1108,10 +1109,17 @@ fn a_field_nobody_knows_is_refused() {
             r#""payments":[{"#,
             r#""payments":[{"note":"x","#,
         ),
+        ("the site", r#""site":{"#, r#""site":{"note":"x","#),
+        ("a time server", r#""these":[{"#, r#""these":[{"note":"x","#),
     ];
     let less = [
         ("the seeds", r#","seeds":[1,2]"#, ""),
         ("the end of a key", r#","until":null"#, ""),
+        (
+            "where somebody pays",
+            r#""pay_at":{"site":{"host":"pay.azlin.example"}},"#,
+            "",
+        ),
         ("the eligible servers", r#""meta_eligible":[1,2],"#, ""),
         ("the state of a server", r#""state":"member","#, ""),
         ("one of the four numbers", r#","signs_from":4"#, ""),
@@ -1125,7 +1133,8 @@ fn a_field_nobody_knows_is_refused() {
         );
     }
     // the same map written in another way is no second text for it
-    let spaced = body.replacen(r#"{"form":1,"#, r#"{ "form":1,"#, 1);
+    let spaced = body.replacen(r#"{"form":2,"#, r#"{ "form":2,"#, 1);
+    assert_ne!(spaced, body, "setup");
     assert!(matches!(judge(&spaced), Err(Refusal::BadBody { .. })));
 }
 
@@ -1135,9 +1144,9 @@ fn a_field_nobody_knows_is_refused() {
 fn a_map_of_a_later_form_asks_for_an_update_only_when_it_is_signed() {
     let key = map_key(0);
     let trust = anchored(&key);
-    let later = r#"{"form":2,"map":{"overrides":[]},"more":true}"#;
+    let later = r#"{"form":3,"map":{"overrides":[]},"more":true}"#;
     let later_form = Refusal::NewerRelease {
-        raised: LaterRelease::Form(2),
+        raised: LaterRelease::Form(3),
     };
     assert_eq!(
         verify_row(&trust, &signed_text(&key, 4, later), T0),
@@ -1157,11 +1166,13 @@ fn a_map_of_a_later_form_asks_for_an_update_only_when_it_is_signed() {
         (taken(&out), refused(&out)),
         (Some((2, 0)), vec![(4, later_form)])
     );
-    // the form before the first one is not read either
-    assert!(matches!(
-        verify_row(&trust, &signed_text(&key, 4, r#"{"form":0,"map":{}}"#), T0),
-        Err(Refusal::BadBody { .. })
-    ));
+    // the form before this one is not read either, also when everything else in it is right
+    let same = maps[1].1.body.clone();
+    let older = same.replacen(r#"{"form":2,"#, r#"{"form":1,"#, 1);
+    assert_ne!(older, same, "setup");
+    let judge = |body: &str| verify_row(&trust, &signed_text(&key, 2, body), T0);
+    assert_eq!(judge(&same).as_ref(), Ok(&maps[1].0));
+    assert!(matches!(judge(&older), Err(Refusal::BadBody { .. })));
 }
 
 /// A map with a placement function that this program does not have, or of a cluster whose servers write formats that it cannot read:
@@ -1493,6 +1504,8 @@ fn golden() -> ClusterMap {
         bytes: 5_000_000_000,
         seats: 1,
     });
+    m.pay_at = pay_at();
+    m.time_servers = TimeServers::These(time_servers());
     m.seeds = vec![1, 2];
     m
 }

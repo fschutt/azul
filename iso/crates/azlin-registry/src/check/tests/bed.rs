@@ -37,7 +37,7 @@ use crate::rows::{AccountDoor, AccountRow, DeviceState, MemberState};
 use crate::share_rows::{ShareFact, ShareRowOf};
 use crate::space_rows::{SpaceFact, SpaceRowOf};
 use crate::store::{Change, RegistryRead};
-use crate::testkit::{signing_key, Fixture, SeededEntropy};
+use crate::testkit::{signing_key, Fixture, SeededEntropy, FIRST_KEY};
 
 /// Owns the account and manages the photos.
 pub const ANNA: u8 = 1;
@@ -230,8 +230,13 @@ impl Bed {
 
     /// The operator closes the account, or opens it again.
     pub fn the_operator_makes_it(&mut self, door: AccountDoor) {
-        let row = self.fx.reg.account(&account()).expect("a good disk");
-        let row = row.expect("the account of Anna");
+        self.the_door_is(account(), door);
+    }
+
+    /// The same for one of the two accounts.
+    pub fn the_door_is(&mut self, account: AccountId, door: AccountDoor) {
+        let row = self.fx.reg.account(&account).expect("a good disk");
+        let row = row.expect("an account of this bed");
         self.fx
             .reg
             .seed(&[Change::PutAccount(AccountRow { door, ..row })]);
@@ -409,11 +414,13 @@ impl Bed {
                 device: Some(device(n)),
             },
             nonce: CredentialNonce::from_bytes([n; 16]),
+            signed_with: FIRST_KEY,
             rules: PolicyEpoch::new(1),
             place: self.place(account),
             reach: Reach::AllOfThePerson,
             since: at(NOW - 100),
             until: at(NOW + 3_500),
+            signed_in: None,
         }
     }
 

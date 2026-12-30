@@ -1,13 +1,13 @@
 //! Who may do what.
 
-use azlin_cluster_map::fixture::{even, grid, map_key};
+use azlin_cluster_map::fixture::{even, grid, map_key, pay_at};
 use azlin_cluster_map::map::{FreeAccount, Rule, SignUp};
 use azlin_contract::native::Right;
 use azlin_creds::{AppPerms, AppScope, Scope, Scopes};
 use azlin_erasure::{Erased, Erasing, Kept, OncePart, Stage};
 use azlin_regbase::{
-    AccountId, AccountKind, AccountRole, CredentialNonce, DayStart, DeviceId, MemberId, MemberKind,
-    PolicyEpoch, SignedBytes, SpaceId,
+    AccountId, AccountKind, AccountRole, CredentialNonce, DayStart, DeviceId, KeyEpoch, MemberId,
+    MemberKind, MetaGroupId, PolicyEpoch, SignedBytes, SpaceId,
 };
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use azlin_spaces::{GrantRole, GrantState};
@@ -18,15 +18,16 @@ use super::bed::{
     account, at, device, elsewhere, is_yes, member, person, Bed, ANNA, BOB, CARL, DIARY, DORA,
     EMIL, GUEST, NOW, PHOTOS,
 };
-use crate::check::{About, Asker, Known, May, Places, Reach, Yes};
+use crate::check::{About, Asker, Known, May, Places, Reach, SignedWith, Yes};
 use crate::cluster_rows::{RevokedKeys, TakenMap};
 use crate::erase_rows::EraseRow;
 use crate::rows::{
     AccountDoor, AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, InvitationRow,
-    LastGiven, LostCredential, MemberRow, MemberState,
+    LastGiven, LostCredential, MemberRow, MemberState, RevocationRow, RevocationSubject,
+    RevokeReason,
 };
 use crate::store::{Change, MemRegistry, RegistryRead};
-use crate::testkit::{CountingRead, FaultyRead};
+use crate::testkit::{CountingRead, FaultyRead, FIRST_KEY};
 
 /// What somebody hears about the photos when he wants to read, to change and to manage.
 fn photos(bed: &Bed, n: u8) -> [May; 3] {
@@ -674,6 +675,7 @@ fn without_a_word_of_the_operator_nobody_gets_free_storage() {
     ] {
         let mut map = grid(1, 1, 1, Rule::ONE_SERVER, even);
         map.sign_up = sign_up;
+        map.pay_at = pay_at();
         let row = map_key(1).sign(&map).expect("a signature");
         let taken = TakenMap::of(&row, &map, RevokedKeys::default());
         bed.fx.reg.seed(&[Change::PutTakenMap(taken)]);
@@ -793,6 +795,59 @@ fn a_closed_account_gives_the_thief_nothing_more() {
     );
 }
 
+/// The company of a guest has written to us, and the operator closes it. The guest works in the photos of
+/// Anna, whose account is open.
+#[test]
+fn a_guest_whose_own_account_is_closed_gets_nothing_elsewhere() {
+    let mut bed = Bed::new();
+    let reads = |bed: &Bed| bed.hears(GUEST, Right::Read, About::Space(PHOTOS));
+    assert!(is_yes(&reads(&bed)));
+    bed.the_door_is(elsewhere(), AccountDoor::Closed);
+    assert_eq!(reads(&bed), May::Expired);
+    assert!(is_yes(&bed.hears(ANNA, Right::Read, About::Space(PHOTOS))));
+    bed.the_door_is(elsewhere(), AccountDoor::Open);
+    assert!(is_yes(&reads(&bed)), "his grant is still there");
+}
+
+/// Somebody has stolen the key of the group with number 1, and has made himself credentials with it. The
+/// operator takes this key back. A credential of the next key counts.
+#[test]
+fn what_a_stolen_key_has_signed_ends_on_an_open_connection_too() {
+    let mut bed = Bed::new();
+    let next = SignedWith {
+        group: MetaGroupId::FIRST,
+        epoch: KeyEpoch::new(2),
+    };
+    let mut paper = bed.known(ANNA);
+    paper.who.device = None;
+    paper.reach = Reach::Only(Scopes::new(vec![Scope::Recovering]).expect("one scope"));
+    let reads = |bed: &Bed, signed_with| {
+        let known = Known {
+            signed_with,
+            ..bed.known(ANNA)
+        };
+        bed.with(known, Right::Read, About::Space(PHOTOS))
+    };
+    let comes_back = |bed: &Bed| bed.with(paper.clone(), Right::Recovering, About::Account);
+    assert!(is_yes(&reads(&bed, FIRST_KEY)) && is_yes(&comes_back(&bed)));
+
+    bed.fx.reg.seed(&[Change::PutRevocation(RevocationRow {
+        subject: RevocationSubject::KeyEpoch(FIRST_KEY.group, FIRST_KEY.epoch),
+        at: DayStart::of(at(NOW)),
+        reason: RevokeReason::Compromised,
+        prune_after: DayStart::of(at(NOW + 100_000)),
+    })]);
+    assert_eq!(reads(&bed, FIRST_KEY), May::Expired);
+    assert_eq!(comes_back(&bed), May::Expired);
+    assert!(is_yes(&reads(&bed, next)));
+    // group 1 has a key with the number 1 too, and nobody has stolen that one
+    let elsewhere = SignedWith {
+        group: MetaGroupId::new(1),
+        ..FIRST_KEY
+    };
+    assert!(is_yes(&reads(&bed, elsewhere)));
+}
+
 #[test]
 fn a_space_that_has_to_stay_is_still_read() {
     let mut bed = Bed::new();
@@ -893,7 +948,7 @@ fn a_right_costs_a_few_reads() {
     let heard = bed.answer(&counting, bob, Right::Change, About::Space(PHOTOS));
     assert!(heard.is_ok_and(|may| is_yes(&may)));
     let counts = counting.counts();
-    assert!(counting.total() <= 13, "{counts:?}");
+    assert!(counting.total() <= 14, "{counts:?}");
     assert!(
         !counts.keys().any(|method| method.ends_with("_page")),
         "no list is read: {counts:?}"

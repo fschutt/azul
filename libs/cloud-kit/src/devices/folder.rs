@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `account/account.json` | the line of the storage with the number of the account, and the spaces that this computer knows. No secret. |
 //! | `account/credential` | what the servers gave last. It names a key of this computer and is worth nothing without that key. |
+//! | `account/people.json` | for which people that this person has invited the six words were compared. No secret. |
 //! | `account/client/` | the client: which entries and heads it has seen, and which uploads are on their way |
 //! | `account/spaces/<number>/` | the copy of the index of one space |
 //! | `account-left/` | the same after somebody has signed out here, until it is deleted |
@@ -37,6 +38,7 @@ const DIR: &str = "account";
 const LEFT: &str = "account-left";
 const RECORD: &str = "account.json";
 const CREDENTIAL: &str = "credential";
+const PEOPLE: &str = "people.json";
 const CLIENT: &str = "client";
 const SPACES: &str = "spaces";
 const LOCKS: &str = "locks";
@@ -60,6 +62,9 @@ pub enum Here {
     Opening(AccountAddress),
     /// Somebody was invited into this account. Her keys are drawn, and whoever invited her has not let her in yet, or nobody knows it.
     Coming(AccountAddress),
+    /// Somebody who is in the account has let this computer in, and it counts when a wait is over. [`ThisDevice::open`](super::ThisDevice::open)
+    /// goes on with it.
+    LetIn(AccountAddress),
     /// Somebody came with the paper or with two cards. This computer was let in with them, and it counts when the wait is over.
     Back(AccountAddress),
     /// This computer is one of the devices of an account. Whether it still is, only the servers know.
@@ -95,6 +100,11 @@ pub fn here(folder: &AccountFolder) -> Result<Here, Fault> {
             address,
             ..
         }) => Here::Coming(address),
+        Some(Record {
+            stage: Stage::LetIn,
+            address,
+            ..
+        }) => Here::LetIn(address),
         Some(Record {
             stage: Stage::Back,
             address,
@@ -187,6 +197,7 @@ fn not_started(why: NoStart) -> Fault {
 pub(super) enum Stage {
     Opening,
     Coming,
+    LetIn,
     Back,
     In,
 }
@@ -340,6 +351,10 @@ impl AccountFolder {
         self.dir().join(CREDENTIAL)
     }
 
+    pub(super) fn people(&self) -> PathBuf {
+        self.dir().join(PEOPLE)
+    }
+
     pub(super) fn space(&self, space: SpaceId) -> PathBuf {
         self.dir().join(SPACES).join(space.to_string())
     }
@@ -348,8 +363,8 @@ impl AccountFolder {
         LockDir::new(self.dir().join(LOCKS))
     }
 
-    /// Whoever changes the record or the keys holds this.
-    fn alone(&self) -> Result<HeldLock, Fault> {
+    /// Whoever changes the record, the keys or the file of the people holds this.
+    pub(super) fn alone(&self) -> Result<HeldLock, Fault> {
         let held = self.locks().lock(RECORD, OTHER_WRITES);
         held.map_err(|why| {
             if why.is_busy() {
@@ -409,7 +424,7 @@ impl AccountFolder {
         self.clears(&alone)?;
         match self.record()? {
             Some(Record {
-                stage: Stage::In | Stage::Coming | Stage::Back,
+                stage: Stage::In | Stage::Coming | Stage::LetIn | Stage::Back,
                 ..
             }) => Err(Fault::HasAccount),
             Some(Record {
@@ -464,6 +479,24 @@ impl AccountFolder {
             Ok(draw()?.to_secret_bytes())
         })?;
         Ok(OwnDevice::from_secret_bytes(&kept)?)
+    }
+
+    /// Keeps the keys of a computer that was let in and has to wait. When this program ends today, the next one goes on with them tomorrow: with
+    /// new keys it would have to wait anew.
+    pub(super) fn waits(&self, address: &AccountAddress, own: &OwnDevice) -> Result<(), Fault> {
+        let mine = own.to_secret_bytes();
+        let kept = self.begin_with(Stage::LetIn, Named::Device, *address, || Ok(mine.clone()))?;
+        if *kept == *mine {
+            Ok(())
+        } else {
+            // An earlier try waits here already, and it is nearer to its end.
+            Err(Fault::HasAccount)
+        }
+    }
+
+    /// Forgets them. Whoever let this computer in has taken it out again, or the person gives up.
+    pub(super) fn forgets_let_in(&self, address: &AccountAddress) -> Result<(), Fault> {
+        self.forgets(Stage::LetIn, Named::Device, address)
     }
 
     /// Keeps a secret and writes down for which account it is, or gives the one that is there for the same account and the same step.

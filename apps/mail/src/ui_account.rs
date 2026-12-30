@@ -18,6 +18,7 @@
 //! An Azlin account (the wizard's first page: "Azlin drive") has a token server, a drive id and
 //! a drive token instead of the IMAP server and the password; "Create drive" makes one at
 //! a development token server. Its sending is the same as an IMAP account's: from this computer.
+//! An account on Azlin servers has neither: this device comes into it ([`crate::ui_space`]).
 //!
 //! Account Settings' last category, "Other programs", shows the Azlin Bridge's settings to copy
 //! into other mail, file and calendar programs ([`crate::ui_bridge`]).
@@ -44,11 +45,11 @@ use azul_appkit::{
 };
 
 use crate::{
-    account::{self, Account, AccountForm, Incoming, Secret},
+    account::{self, Account, AccountForm, DriveAt, Incoming, Secret},
     azlin, dkim, relay,
     send::{SendRoute, SendSettings},
     sending::SendingForm,
-    ids, ui_backstage, with_app, IoJob, MailApp,
+    ids, ui_backstage, ui_space, with_app, IoJob, MailApp,
 };
 
 // The pages' words are keys of the resources (appkit's label says them).
@@ -142,6 +143,8 @@ pub(crate) struct AccountEditor {
     azlin_marker_sent: bool,
     /// The Azlin Bridge's settings ("Other programs"), read when Account Settings opened.
     pub(crate) bridge: crate::ui_bridge::BridgeView,
+    /// The way into an account on Azlin servers.
+    pub(crate) space: ui_space::Page,
     /// The address discovery was last started for (once per address).
     discovery_asked: String,
     /// The address no server was found for.
@@ -173,6 +176,7 @@ impl AccountEditor {
             azlin_code_saved: false,
             azlin_marker_sent: false,
             bridge: crate::ui_bridge::BridgeView::default(),
+            space: ui_space::Page::default(),
             discovery_asked: String::new(),
             not_found: String::new(),
             kind_chosen: false,
@@ -200,8 +204,12 @@ impl AccountEditor {
 
     /// The secret the account is saved with: the typed one (an IMAP account's password or
     /// token; an Azlin account's drive token, as a session the first Send/Receive refreshes), a
-    /// new drive's session; `None` when nothing was typed (editing: the saved one stays).
+    /// new drive's session; `None` when nothing was typed (editing: the saved one stays), and for
+    /// an account on Azlin servers, whose device keeps its own keys.
     fn secret_to_save(&self, account: &Account) -> Option<Secret> {
+        if account.is_on_servers() {
+            return None;
+        }
         let typed = Some(self.secret.clone()).filter(|secret| !secret.is_empty());
         let Some(link) = &account.azlin else {
             return typed;
@@ -365,6 +373,9 @@ pub(crate) fn open_settings_with_error(s: &mut MailApp, account_id: &str, error:
     let mut editor = AccountEditor::create(form, true, settings);
     editor.error = error;
     editor.bridge = crate::ui_bridge::BridgeView::load();
+    if account.is_on_servers() {
+        editor.space = ui_space::Page::of_saved(&account.id);
+    }
     editor.return_to = s.backstage.map(|_| ui_backstage::PAGE_INFO);
     s.editor = Some(editor);
     s.backstage = Some(ui_backstage::PAGE_SETTINGS);
@@ -447,14 +458,12 @@ fn check_step(s: &MailApp, editor: &AccountEditor, step: usize) -> Result<(), St
         1 if editor.form.azlin => {
             editor.form.to_account().map_err(|e| form_error(&e))?;
             let id = account::account_id(&editor.form.email).unwrap_or_default();
-            let have_token = !editor.secret.is_empty()
-                || editor.azlin_session.is_some()
-                || editor.editing
-                || s.secrets.contains_key(&id);
-            if !have_token {
-                return Err(t("azmail-acct-enter-token"));
+            match editor.form.drive_at {
+                DriveAt::Servers if editor.space.is_in(&id) => Ok(()),
+                DriveAt::Servers => Err(t("azmail-space-connect-first")),
+                DriveAt::Bucket if has_drive_token(s, editor, &id) => Ok(()),
+                DriveAt::Bucket => Err(t("azmail-acct-enter-token")),
             }
-            Ok(())
         }
         0 => {
             if !account::is_email(&editor.form.email) {
@@ -478,6 +487,16 @@ fn check_step(s: &MailApp, editor: &AccountEditor, step: usize) -> Result<(), St
         2 => editor.sending_settings().map(|_| ()),
         _ => Ok(()),
     }
+}
+
+/// Whether the account `id` has a drive token: a typed one, one of a new drive, or a saved one.
+fn has_drive_token(s: &MailApp, editor: &AccountEditor, id: &str) -> bool {
+    // A saved account that was on Azlin servers until now has none yet.
+    let was_on_servers = s.accounts.iter().any(|a| a.id == id && a.is_on_servers());
+    !editor.secret.is_empty()
+        || editor.azlin_session.is_some()
+        || (editor.editing && !was_on_servers)
+        || s.secrets.get(id).is_some_and(|secret| !secret.is_empty())
 }
 
 /// Whether an account of the address `email` is there already (`account::account_id` names it).
@@ -702,12 +721,12 @@ struct HostsRef {
     answer: HostsAnswer,
 }
 
-fn label(text: &str) -> Dom {
+pub(crate) fn label(text: &str) -> Dom {
     Dom::create_span_with_text(l10n::label(text)).with_css(LABEL)
 }
 
 /// A note line: a key of the resources, or words as they are.
-fn note(text: &str) -> Dom {
+pub(crate) fn note(text: &str) -> Dom {
     Dom::create_span_with_text(l10n::label(text)).with_css(NOTE)
 }
 
@@ -861,12 +880,34 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     ))
 }
 
-/// Step 2 of an Azlin account: the token server, the drive and its token - or a new drive.
+/// Step 2 of an Azlin account: where its drive is, the fields for that, and the folder on this computer.
 fn azlin_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
     let f = &editor.form;
     let default_folder = account::account_id(&f.email)
         .map(|id| account::account_dir(&s.root, &id).path().display().to_string())
         .unwrap_or_default();
+    let drive = match f.drive_at {
+        DriveAt::Bucket => bucket_fields(editor, app),
+        DriveAt::Servers => ui_space::fields(editor, app),
+    };
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column;")
+        .with_child(ui_space::ways(f.drive_at, app))
+        .with_child(drive)
+        .with_child(label("azmail-acct-local-folder"))
+        .with_child(input(
+            app,
+            TextInput::create(),
+            Field::Folder,
+            &f.folder,
+            &default_folder,
+            ids::ACCT_FOLDER,
+        ))
+}
+
+/// The token server, the drive and its token - or a new drive.
+fn bucket_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
+    let f = &editor.form;
     let token_placeholder: &str = if f.token_default.is_empty() {
         "azmail-acct-token-server-example"
     } else {
@@ -941,14 +982,7 @@ fn azlin_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
             );
         }
     }
-    page.with_child(label("azmail-acct-local-folder")).with_child(input(
-        app,
-        TextInput::create(),
-        Field::Folder,
-        &f.folder,
-        &default_folder,
-        ids::ACCT_FOLDER,
-    ))
+    page
 }
 
 /// The words of [`hosts_question`].
@@ -1485,7 +1519,9 @@ extern "C" fn on_dkim_check(mut data: RefAny, mut info: CallbackInfo) -> Update 
 fn finish_summary(editor: &AccountEditor) -> Dom {
     let f = &editor.form;
     let d = &editor.drawn;
-    let server = if f.azlin {
+    let server = if f.azlin && f.drive_at == DriveAt::Servers {
+        t("azmail-space-summary")
+    } else if f.azlin {
         let token = if f.token_url.trim().is_empty() {
             f.token_default.trim()
         } else {

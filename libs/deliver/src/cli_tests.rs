@@ -119,7 +119,7 @@ fn version_lines_and_print_unit_say_what_the_install_step_needs() {
     let s = setup();
     assert_eq!(
         crate::cli::version_lines(),
-        "SUITES=5\nRULES=1\nDROP_FILE=1\n"
+        format!("SUITES={}\nRULES=1\nDROP_FILE=2\n", azlin_regbase::new_key_suite().0)
     );
     let unit = s.run("print-unit");
     assert_eq!(unit.stdout, crate::units::DELIVER);

@@ -23,7 +23,7 @@ use crate::dispatch::team_log::RecentTeams;
 use crate::entries::{EntryRow, LogMark};
 use crate::rows::{AccountDoor, AccountRow, DeviceState, Holds, MemberState};
 use crate::store::Change;
-use crate::testkit::{FaultyRead, Fixture};
+use crate::testkit::{FaultyRead, Fixture, FIRST_KEY};
 
 /// Owns the company with the folder. In Dora's company the owner has the same number.
 pub(crate) const ALICE: u8 = 1;
@@ -202,11 +202,13 @@ impl Bed {
                 device: Some(device(n)),
             },
             nonce: CredentialNonce::from_bytes([n; 16]),
+            signed_with: FIRST_KEY,
             rules: PolicyEpoch::new(1),
             place: of.place(),
             reach: Reach::AllOfThePerson,
             since: self.now,
             until: Stamp::from_secs(self.now.as_secs() + 3_600),
+            signed_in: None,
         }
     }
 

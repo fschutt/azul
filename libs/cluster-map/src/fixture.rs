@@ -18,7 +18,9 @@ use crate::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, PaymentsKey, Rule, Server, ServerId,
     ServerState,
 };
-use crate::names::{digest, BoxId, ClusterName, LinkId};
+use crate::names::{digest, BoxId, ClusterName, HostName, LinkId};
+use crate::pay_at::PayAt;
+use crate::time_servers::{TimeKey, TimeServer};
 
 /// The cluster that the keys here sign for ([`issuer_for`] is one of another cluster).
 pub const CLUSTER: &str = "eu1";
@@ -255,6 +257,36 @@ pub fn grid(
         }
     }
     m
+}
+
+/// A site where somebody pays.
+#[must_use]
+pub fn pay_at() -> PayAt {
+    PayAt::Site {
+        host: HostName::parse("pay.azlin.example").expect("a name"),
+    }
+}
+
+/// The public keys of the first three tests of RFC 8032, section 7.1: keys that anybody can look up, and nobody's time server.
+pub const TIME_KEYS: [&str; 3] = [
+    "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+    "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=",
+    "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
+];
+
+/// Three time servers of three operators, the fewest that a map can name.
+#[must_use]
+pub fn time_servers() -> Vec<TimeServer> {
+    let of = |operator: &str, host: &str, key: &str| TimeServer {
+        operator: operator.into(),
+        host: host.into(),
+        key: TimeKey::parse(key).expect("a key"),
+    };
+    vec![
+        of("one", "time.one.example", TIME_KEYS[0]),
+        of("two", "time.two.example", TIME_KEYS[1]),
+        of("three", "2001:db8::7", TIME_KEYS[2]),
+    ]
 }
 
 /// 16 TB, taking data, a full share: every disk alike.

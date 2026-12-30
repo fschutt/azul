@@ -12,12 +12,16 @@
 //!
 //! An owner gets in without the last two. When the sign-in of the company is down, or when somebody asked for a
 //! program that does not exist, an owner has to be able to change the rule.
+//!
+//! The first two are asked at each use of a credential too. Somebody can come under a stricter rule in the middle of
+//! the day, without a change of any rule: Carl is put into finance at noon.
 
 use azlin_keys::Span;
 use azlin_policy::Policy;
 use azlin_regbase::{AccountRole, ClientVersion, LeaderTime, MemberId};
+use azlin_teamlog::TeamState;
 
-use crate::dispatch::team_log::{member_policy, NoTeam, TeamStates};
+use crate::dispatch::team_log::{member_policy, policy_of, NoTeam, TeamStates};
 use crate::error::StoreError;
 use crate::policy::of_team::min_client;
 use crate::rows::AccountRow;
@@ -43,6 +47,24 @@ enum Company {
     SignsIn {
         max_age: Option<Span>,
     },
+}
+
+/// What a credential says about the day on which it was given out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Given {
+    /// When it was given out.
+    pub(crate) since: LeaderTime,
+    /// When its person had signed in at his company. `None`: nobody asked for that, or he is an owner.
+    pub(crate) signed_in: Option<LeaderTime>,
+}
+
+/// Whether a credential goes on by the rules that hold for its person now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GoesOn {
+    Yes,
+    /// These rules would not have given it to him, or not for so long. His device asks for a new one, and hears what is
+    /// missing.
+    No,
 }
 
 impl Company {
@@ -113,6 +135,11 @@ impl Rules {
         }
     }
 
+    /// These rules, and the ones of the groups in which this person is now. For whoever has the team at hand.
+    pub(crate) fn with_team(self, team: &TeamState, member: &MemberId, now: LeaderTime) -> Rules {
+        self.and(Rules::from(&policy_of(team, member, now)))
+    }
+
     /// The strictest rules of both.
     fn and(self, other: Rules) -> Rules {
         Rules {
@@ -153,10 +180,33 @@ impl Rules {
             Company::NotAsked => return Ok(None),
             Company::SignsIn { max_age } => max_age,
         };
-        match fresh(max_age, now, offered) {
-            Ok(facts) => Ok(Some(facts.clone())),
+        match fresh(max_age, now, offered.map(|facts| facts.auth_time)) {
+            Ok(()) => Ok(offered.cloned()),
             Err(refusal) if holds_back(role) => Err(refusal),
             Err(_) => Ok(None),
+        }
+    }
+
+    /// Whether a credential of somebody with this role still counts at `now`.
+    ///
+    /// Example: Carl got one in the morning and was put into finance at noon. Finance has to sign in at the company, and
+    /// his credential does not say that he did. An owner who is an ordinary member since noon is asked the same.
+    ///
+    /// The sign-in has to have been young enough when the credential was given out, as [`Rules::company`] has asked. So
+    /// a credential that these same rules have given goes on until its end.
+    pub(crate) fn go_on(&self, role: AccountRole, given: Given, now: LeaderTime) -> GoesOn {
+        // no such time in the calendar: it lies after every end
+        let end = given.since.checked_add(self.lives());
+        if end.is_some_and(|end| now >= end) {
+            return GoesOn::No;
+        }
+        let max_age = match self.company {
+            Company::NotAsked => return GoesOn::Yes,
+            Company::SignsIn { max_age } => max_age,
+        };
+        match fresh(max_age, given.since, given.signed_in) {
+            Err(_) if holds_back(role) => GoesOn::No,
+            Ok(()) | Err(_) => GoesOn::Yes,
         }
     }
 }
@@ -173,18 +223,18 @@ fn holds_back(role: AccountRole) -> bool {
     }
 }
 
-/// The sign-in, when it is young enough. One from the future is not.
+/// Whether there is a sign-in, and whether it was young enough at `then`. One from the future is not.
 fn fresh(
     max_age: Option<Span>,
-    now: LeaderTime,
-    offered: Option<&SsoFacts>,
-) -> Result<&SsoFacts, RefreshRefusal> {
-    let facts = offered.ok_or(RefreshRefusal::SsoRequired)?;
+    then: LeaderTime,
+    signed_in: Option<LeaderTime>,
+) -> Result<(), RefreshRefusal> {
+    let signed_in = signed_in.ok_or(RefreshRefusal::SsoRequired)?;
     let Some(max_age) = max_age else {
-        return Ok(facts);
+        return Ok(());
     };
-    match now.elapsed_since(facts.auth_time) {
-        Some(age) if age <= max_age => Ok(facts),
+    match then.elapsed_since(signed_in) {
+        Some(age) if age <= max_age => Ok(()),
         Some(_) | None => Err(RefreshRefusal::SsoStale),
     }
 }
