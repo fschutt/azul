@@ -156,7 +156,6 @@ fn of_a_space(
                 key_epoch: old.key_epoch,
                 restores: record.epoch,
                 restored: Some(from),
-                before: old.before,
                 locked: locked_by_the_rule(of.space.new_objects, record.at),
                 stays: HeadStays::Newest,
                 value: old.value.clone(),

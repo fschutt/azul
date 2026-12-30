@@ -8,7 +8,6 @@ use azlin_regbase::{
     AccountId, LeaderTime, LogName, ObjectName, RecordNumber, RecordPlace, SpaceId,
 };
 use azlin_seams::Epoch;
-use azlin_space_log::LogPoint;
 use azlin_spaces::{LockDays, LockRule};
 use azlin_sync_node::{HoldOn, RecordAuthor, SignedRecord, WhichLog};
 use azlin_wire::head::Header;
@@ -36,16 +35,6 @@ const DAMAGED: StoreError = StoreError::Corrupt("a record or a head that cannot 
 
 // ---- heads ----
 
-/// The head of a space as it is now.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewestHead {
-    pub now: HeadNow,
-    /// The entry that stood there before the one of this head. `None`: there is no head, or it has the first entry of the space.
-    pub before: Option<LogPoint>,
-    /// Empty when there is no head.
-    pub value: Vec<u8>,
-}
-
 /// The head of a space with its value, for `head_get`.
 ///
 /// # Errors
@@ -55,15 +44,11 @@ pub fn head_now(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
     space: &SpaceId,
-) -> Result<NewestHead, StoreError> {
+) -> Result<(HeadNow, Vec<u8>), StoreError> {
     let sync = sync_of(rows, account, space)?;
     let restores = sync.restores;
     let Some(kept) = sync.heads else {
-        return Ok(NewestHead {
-            now: HeadNow::Never { restores },
-            before: None,
-            value: Vec::new(),
-        });
+        return Ok((HeadNow::Never { restores }, Vec::new()));
     };
     let row = head(rows, account, space, kept.newest.number)?;
     let row = row.ok_or(StoreError::Corrupt("the newest head without its row"))?;
@@ -72,11 +57,7 @@ pub fn head_now(
         hash: row.at.hash,
         restores,
     };
-    Ok(NewestHead {
-        now,
-        before: row.before,
-        value: row.value,
-    })
+    Ok((now, row.value))
 }
 
 fn head(

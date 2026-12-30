@@ -514,39 +514,6 @@ fn the_operator_brings_the_files_of_thursday_back() {
     assert_eq!(again, is);
 }
 
-/// The entry that stood there before the one of the newest head, as the servers tell it.
-fn before(bed: &Bed) -> Option<LogPoint> {
-    let now = read::head_now(&bed.reg, &bed.account.account, &bed.space.space);
-    now.expect("rows that fit").before
-}
-
-/// RED when a restore leaves an entry there that is no part of the log any more.
-#[test]
-fn a_head_says_which_entry_stood_there_before() {
-    let mut bed = under_an_operator();
-    assert_eq!(before(&bed), None);
-    let first = bed.changes(Anna, &[], &[]);
-    assert_eq!(before(&bed), None, "it is the first entry");
-
-    // Anna and Bob build on the first entry at the same time, and Bob is too late.
-    let (entry, object) = bed.writes_entry(2);
-    let too_late = bed.head_set(Bob, bed.expected(), &entry, &[object], &[]);
-    let second = bed.changes(Anna, &[], &[]);
-    let lost = bed.sets_head(too_late);
-    assert!(matches!(lost, Err(NoSync::OtherHead(_))), "{lost:?}");
-    assert_eq!(before(&bed), Some(entry_of(&bed, first.number)));
-    bed.changes(Bob, &[], &[]);
-    assert_eq!(before(&bed), Some(entry_of(&bed, second.number)));
-
-    // The second entry comes back, with the first one before it. The next one stands behind the second.
-    let asked = restore(&bed, 1, second.number, entry_of(&bed, second.number));
-    let done = bed.restores(asked);
-    assert!(matches!(done, Ok(Restored::SetBack { .. })), "{done:?}");
-    assert_eq!(before(&bed), Some(entry_of(&bed, first.number)));
-    bed.changes(Bob, &[], &[]);
-    assert_eq!(before(&bed), Some(entry_of(&bed, second.number)));
-}
-
 /// Only the files go back to Thursday. What was written in the conversations since then is there, so their numbers go on.
 #[test]
 fn setting_the_files_back_leaves_the_logs_alone() {

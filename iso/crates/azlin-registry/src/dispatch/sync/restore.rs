@@ -48,7 +48,7 @@ use azlin_wire::values::{Amount, List, Switch};
 use azlin_wire::verbs as wire;
 use azlin_wire::verbs::Restoring;
 
-use super::heads::{head_is, head_row, locked_by_the_rule, put_head, Made, NextHead};
+use super::heads::{head_is, head_row, locked_by_the_rule, put_head, NextHead};
 use super::objects::{needed_by, show};
 use super::refused::NoSync;
 use super::step::{after, restored, Step, Stop, Thing, OTHER_ROW};
@@ -238,10 +238,7 @@ pub(super) fn set_back<V: RegistryRead>(
         sync,
         NextHead {
             writer: HeadWriter::Operator,
-            made: Made::Of {
-                head: from,
-                before: old.before,
-            },
+            restored: Some(from),
             restores: number,
             locked,
             key_epoch: old.key_epoch,

@@ -9,11 +9,10 @@ use azlin_regbase::LeaderTime;
 use azlin_registry::dispatch::sync::refused::HeadIs;
 use azlin_registry::dispatch::sync::NoSync;
 use azlin_registry::sync_rows::{
-    EntryNumber, HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads as Kept, LogPoint, SpaceSync,
-    SyncFact, SyncRow,
+    HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads as Kept, SpaceSync, SyncFact, SyncRow,
 };
 use azlin_registry::Change;
-use azlin_seams::{Epoch, Hash48, RestoreEpoch};
+use azlin_seams::{Epoch, RestoreEpoch};
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::{Again, HeadHash, HeadNumber};
 use azlin_wire::refuse::{Conflict, Forbidden, Lost, Refusal, WhyForbidden, WhyWait};
@@ -46,15 +45,6 @@ fn place(at: u64) -> HeadPlace {
         hash: hash(at),
         time: LeaderTime::from_secs(NOW),
     }
-}
-
-/// The entry of the head before this one.
-fn before(head: u64) -> Option<LogPoint> {
-    let before = head.checked_sub(1)?;
-    Some(LogPoint {
-        number: EntryNumber::new(before)?,
-        hash: Hash48::from_bytes([u8::try_from(before).unwrap(); 48]),
-    })
 }
 
 fn at(at: u64) -> HeadNow {
@@ -92,7 +82,6 @@ fn has_read(bed: &Bed, heads: RangeInclusive<u64>) {
         key_epoch: Epoch::new(1).unwrap(),
         restores: RestoreEpoch::ZERO,
         restored: None,
-        before: before(head),
         locked: None,
         stays: if head == newest {
             HeadStays::Newest

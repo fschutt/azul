@@ -82,8 +82,7 @@ pub(super) async fn head_get<S: Store>(
     let seen = seen(&allowed).await;
     let (account, space) = (allowed.account(), allowed.space());
     let there = allowed.look_with(move |rows, checks| {
-        let newest = read::head_now(rows, &account, &space)?;
-        let (head, value) = (newest.now, newest.value);
+        let (head, value) = read::head_now(rows, &account, &space)?;
         let signs = if signs_never(head, seen) {
             space_head_of(rows, checks, &account, &space, now)?
         } else {

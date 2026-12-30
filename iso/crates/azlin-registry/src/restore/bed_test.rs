@@ -64,20 +64,12 @@ pub fn writes_a_head(reg: &mut MemRegistry, space: SpaceId, number: u64, entry: 
         hash: hash_of(&value),
         time: at(1_900_000_000 + number),
     };
-    let before = sync.heads.map(|kept| {
-        let row = newest_head(reg, &account(), &space, &kept);
-        let row = row.expect("a registry that answers");
-        EntryRef::from_head_value(&row.value)
-            .expect("the value of a head")
-            .point
-    });
     let row = HeadRow {
         at: place,
         writer: HeadWriter::Device(crate::dispatch::spaces::bed::device(ALICE)),
         key_epoch: Epoch::FIRST,
         restores: sync.restores,
         restored: None,
-        before,
         locked: None,
         stays: HeadStays::Newest,
         value,

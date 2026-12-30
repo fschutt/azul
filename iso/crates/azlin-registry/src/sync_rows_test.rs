@@ -152,10 +152,6 @@ fn head_row(at_number: u64, stays: HeadStays) -> HeadRow {
         key_epoch: Epoch::new(4).unwrap(),
         restores: RestoreEpoch::new(2),
         restored: Some(head(9)),
-        before: Some(LogPoint {
-            number: EntryNumber::new(6).unwrap(),
-            hash: Hash48::from_bytes([6; 48]),
-        }),
         locked: Some(Lock {
             kind: LockKind::Governance,
             until: at(5),
@@ -282,7 +278,6 @@ fn facts() -> Vec<SyncFact> {
             HeadRow {
                 writer: HeadWriter::Operator,
                 restored: None,
-                before: None,
                 locked: None,
                 ..head_row(8, HeadStays::Newest)
             },
