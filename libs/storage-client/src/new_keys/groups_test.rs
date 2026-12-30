@@ -16,7 +16,7 @@ use super::{
     groups::open_groups,
     signed,
     space_test::{at, drawn, key_of, Anna, PLANS},
-    NextGroupKeys, NoNewKey, Outcome, TeamJustRead,
+    NextGroupKeys, NextSpaceKey, NoNewKey, Outcome, TeamJustRead, Why,
 };
 use crate::{
     enroll::Signed,
@@ -283,6 +283,72 @@ fn whoever_was_too_late_makes_the_keys_again() {
     anna.orders(vec![new_group(GroupId::from_bytes([1; 16]), None)], at(211));
     assert_eq!(late.outcome(&anna.log(at(212))), Outcome::AnotherOne);
     assert_eq!(anna.due(at(212)), [BERLIN, SALES]);
+}
+
+/// What the phone makes next.
+enum Made {
+    Groups(NextGroupKeys),
+    Space(NextSpaceKey),
+}
+
+/// First the groups, because the key of a space is sealed to theirs. `None`: no key is due.
+fn made(anna: &Anna, now: Stamp) -> Option<Made> {
+    if !anna.due(now).is_empty() {
+        return Some(Made::Groups(anna.next_keys(now)));
+    }
+    let due = anna.reads(anna.phone(), now, |lists| lists.space_key_due());
+    let reason = due.unwrap().unwrap().first()?.reason;
+    let next = anna.next_key(Why::Due(reason), now).unwrap();
+    Some(Made::Space(next))
+}
+
+fn sent(anna: &mut Anna, made: &Made, now: Stamp) {
+    match made {
+        Made::Groups(next) => anna.servers_take_keys(next, now),
+        Made::Space(next) => anna.servers_take(next, now),
+    }
+}
+
+/// After a theft the phone makes the keys of the groups and then the key of the space. It keeps no list of what is still to
+/// do: that stands in the lists. No old envelope goes, so in between Anna opens everything too.
+#[test]
+fn the_power_goes_off_after_each_step_and_the_next_start_ends_the_work() {
+    for steps in 0..=2 {
+        for is_one_more_lost in [false, true] {
+            let mut anna = Anna::in_berlin();
+            anna.loses_the_laptop(at(200));
+            let mut seconds = 210..;
+            let mut now = || at(seconds.next().unwrap());
+            for _ in 0..steps {
+                let next = made(&anna, now()).unwrap();
+                sent(&mut anna, &next, now());
+            }
+            if is_one_more_lost {
+                // Made, and the power goes off before it is sent.
+                drop(made(&anna, now()));
+            }
+
+            let time = now();
+            assert!(anna.opens_all(time).newest().is_ok(), "after {steps}");
+            let held =
+                anna.held(&anna.person[1], time).len() + anna.held(&anna.person[0], time).len();
+            assert!(
+                held >= 2,
+                "after {steps}: both groups have a key that she opens"
+            );
+
+            let mut still_to_do = 0;
+            while let Some(next) = made(&anna, now()) {
+                sent(&mut anna, &next, now());
+                still_to_do += 1;
+            }
+            assert_eq!(steps + still_to_do, 2);
+            let time = now();
+            assert!(anna.opens(&[&anna.person[0]], time).newest().is_ok());
+            assert!(anna.opens(&[&anna.person[1]], time).newest().is_err());
+            assert_eq!(anna.held(&anna.person[0], time).len(), 2);
+        }
+    }
 }
 
 #[test]
