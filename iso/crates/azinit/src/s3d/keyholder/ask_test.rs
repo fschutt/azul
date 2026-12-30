@@ -2,12 +2,11 @@
 //! its own, or is taken out.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 use azlin_proto::keys::Seed;
 use azlin_proto::placement::map::ServerState;
 use azlin_regbase::{KeyEpoch, VoterId};
-use azlin_registry::keys::SealLabel;
+use azlin_registry::keys::{KeyCmd, SealLabel};
 use azlin_registry::rows::{KeyEpochRow, KeyKind, RevokeReason, VoterSet};
 use azlin_registry::Change;
 
@@ -15,38 +14,24 @@ use super::super::bed::{at, Bed, GROUP, T0};
 use super::*;
 
 /// What each other server says when it is asked for its box key. One that is not in the list is away.
-struct Small<'a> {
-    bed: Mutex<&'a mut Bed>,
-    says: BTreeMap<ServerId, String>,
-}
+struct Says(BTreeMap<ServerId, String>);
 
-impl Group for Small<'_> {
-    fn now(&self) -> LeaderTime {
-        at(60)
-    }
-
+impl Voters for Says {
     async fn box_key(&self, server: ServerId) -> Result<String, String> {
-        self.says.get(&server).cloned().ok_or("away".to_string())
-    }
-
-    async fn log(&self, cmd: KeyCmd) -> Result<KeyOutcome, String> {
-        Ok(self.bed.lock().unwrap().log(&cmd, at(60)))
+        self.0.get(&server).cloned().ok_or("away".to_string())
     }
 }
 
-/// One look of the leader, while the other servers say `says`.
-async fn led(bed: &mut Bed, says: &[(ServerId, &Seed)]) -> Looked {
-    let keys = bed.keys.clone();
-    let says = says
-        .iter()
-        .map(|(id, seed)| (*id, seed.box_key().public_b64()))
-        .collect();
-    let group = Small {
-        bed: Mutex::new(bed),
-        says,
-    };
-    look(&group, &keys).await.unwrap()
+/// The leader asks the others, which say `says`, and does what the plan says. Gives the reasons of everything that did not go.
+async fn led(bed: &mut Bed, says: &[(ServerId, &Seed)]) -> Vec<String> {
+    let says = says.iter();
+    let says = says.map(|(id, seed)| (*id, seed.box_key().public_b64()));
+    let mut failed = the_others(&Says(says.collect()), &bed.keys).await;
+    failed.extend(bed.lead(at(60)).await);
+    failed
 }
+
+const ALL_WENT: Vec<String> = Vec::new();
 
 /// Whether `seed` opens a copy of `row` that is sealed to server `id`.
 fn opens(row: &KeyEpochRow, id: u64, seed: &Seed) -> bool {
@@ -85,9 +70,7 @@ async fn two_servers() -> (Bed, Seed) {
 #[tokio::test]
 async fn the_first_keys_are_made_and_every_voter_gets_its_copy() {
     let (mut bed, second) = two_servers().await;
-    let looked = led(&mut bed, &[(2, &second)]).await;
-    assert_eq!(looked.failed, Vec::<String>::new());
-    assert_eq!(looked.needs, Vec::new());
+    assert_eq!(led(&mut bed, &[(2, &second)]).await, ALL_WENT);
     bed.keys.open().await.unwrap();
     let rows = bed.key_rows();
     let kinds: Vec<KeyKind> = rows.iter().map(|row| row.kind).collect();
@@ -96,9 +79,9 @@ async fn the_first_keys_are_made_and_every_voter_gets_its_copy() {
         assert!(opens(row, 1, &bed.seed) && opens(row, 2, &second));
         assert!(!opens(row, 2, &Seed::generate()));
     }
-    // the next look finds everything done
-    let again = led(&mut bed, &[]).await;
-    assert_eq!(again, Looked::default());
+    // the next look asks nobody and finds everything done
+    assert_eq!(led(&mut bed, &[]).await, ALL_WENT);
+    assert_eq!(bed.key_rows(), rows);
 }
 
 /// The answer of server 2, or the row of a database from which somebody reads it, has the key of a stranger. The map has the hash of
@@ -107,17 +90,15 @@ async fn the_first_keys_are_made_and_every_voter_gets_its_copy() {
 async fn another_key_in_the_place_of_a_servers_own_gets_nothing() {
     let (mut bed, second) = two_servers().await;
     let stranger = Seed::generate();
-    let looked = led(&mut bed, &[(2, &stranger)]).await;
-    assert_eq!(looked.done, 0);
-    assert!(
-        looked.failed[0].contains("the map names another key for this server"),
-        "{looked:?}"
+    let failed = led(&mut bed, &[(2, &stranger)]).await;
+    assert_eq!(
+        failed[0],
+        "the box key of server 2: the map names another key for this server"
     );
     assert_eq!(bed.key_rows(), Vec::new());
     // a restart brings the stranger's key back from no file, and the right one is taken
     bed.restart();
-    let looked = led(&mut bed, &[(2, &second)]).await;
-    assert_eq!(looked.failed, Vec::<String>::new());
+    assert_eq!(led(&mut bed, &[(2, &second)]).await, ALL_WENT);
     for row in &bed.key_rows() {
         assert!(opens(row, 2, &second) && !opens(row, 2, &stranger));
     }
@@ -130,8 +111,7 @@ async fn a_new_key_is_sealed_to_a_voter_that_is_away() {
     led(&mut bed, &[(2, &second)]).await;
     bed.apply(&revoke_the_first(), at(60));
     bed.restart();
-    let looked = led(&mut bed, &[]).await;
-    assert_eq!(looked.failed, Vec::<String>::new());
+    assert_eq!(led(&mut bed, &[]).await, ALL_WENT);
     let rows = bed.key_rows();
     let new = rows.iter().max_by_key(|row| row.epoch).unwrap();
     assert!(opens(new, 2, &second));
@@ -144,10 +124,9 @@ async fn a_server_that_was_let_in_later_gets_the_keys_that_are_there() {
     let second = Seed::generate();
     bed.let_in(2, &second);
     let away = led(&mut bed, &[]).await;
-    assert!(away.failed[0].starts_with("the box key of server 2: away"));
+    assert_eq!(away[0], "the box key of server 2: away");
     bed.keys.open().await.unwrap();
-    let looked = led(&mut bed, &[(2, &second)]).await;
-    assert_eq!(looked.failed, Vec::<String>::new());
+    assert_eq!(led(&mut bed, &[(2, &second)]).await, ALL_WENT);
     for row in &bed.key_rows() {
         assert!(opens(row, 2, &second));
     }
@@ -168,55 +147,35 @@ async fn a_server_that_was_removed_gets_no_new_copy() {
     bed.commit(&[list(&[1, 2])]);
     let before = bed.key_rows();
     bed.apply(&revoke_the_first(), at(60));
-    let looked = led(&mut bed, &[(2, &second)]).await;
-    assert_eq!(looked.done, 0, "{looked:?}");
+    let failed = led(&mut bed, &[(2, &second)]).await;
+    assert_ne!(failed, ALL_WENT);
     assert_eq!(bed.key_rows().len(), before.len());
     // the leader has taken the voters of the newest map again
     bed.commit(&[list(&[1])]);
-    let looked = led(&mut bed, &[(2, &second)]).await;
-    assert_eq!(looked.needs, vec![OperatorNeed::IdentityHeldByAStranger]);
+    assert_eq!(led(&mut bed, &[(2, &second)]).await, ALL_WENT);
     let rows = bed.key_rows();
     let new = rows.iter().max_by_key(|row| row.epoch).unwrap();
     assert_eq!(new.epoch, KeyEpoch::new(2));
     assert!(opens(new, 1, &bed.seed) && !opens(new, 2, &second));
 }
 
-#[test]
-fn a_fault_is_told_when_it_begins_and_when_it_is_over() {
-    let mut told = Told::default();
-    let well = Ok(Looked::default());
-    let ill = Ok(Looked {
-        needs: vec![OperatorNeed::FirstIdentity],
-        ..Looked::default()
-    });
-    assert_eq!(told.next(&well), None);
-    let (level, line) = told.next(&ill).unwrap();
-    assert_eq!(level, log::Level::Warn);
-    assert!(line.contains("no identity key yet"), "{line}");
-    assert_eq!(told.next(&ill), None);
-    assert_eq!(told.next(&well).unwrap().0, log::Level::Info);
-}
-
 /// The three files of the group's keys lie in the home of the node's state, so a move of the home takes them along.
 #[tokio::test]
 async fn k1_2_the_group_keys_write_only_registry_files_in_the_state_home() {
-    use crate::s3d::keyholder::{identity, others, pins};
+    use super::super::bed::server_of;
+    use super::super::{identity, others, pins};
     let home = tempfile::tempdir().unwrap();
-    let (seed, second) = (Seed::generate(), Seed::generate());
-    let kept = super::super::Pins::open(
-        &[home.path().to_path_buf()],
-        seed.clone(),
-        1,
-        super::super::Before::New,
-    );
-    let bed = Bed::new();
+    let (bed, second) = (Bed::new(), Seed::generate());
+    let folders = [home.path().to_path_buf()];
+    let before = pins::Before::New;
+    let kept = pins::Pins::open(&folders, bed.seed.clone(), 1, before);
     let current = bed.maps.current().unwrap();
     let mark = current.memory.mark().unwrap();
     kept.seen_map(&current.map, mark).unwrap();
-    let waits = identity::Waiting::open(home.path(), &seed.box_key(), 1);
+    let waits = identity::Waiting::open(home.path(), &bed.seed.box_key(), 1);
     waits.public().unwrap();
     let mut map = bed.map.clone();
-    map.servers.push(super::super::bed::server_of(2, &second));
+    map.servers.push(server_of(2, &second));
     let key = second.box_key().public_b64();
     let keys = others::Others::open(home.path());
     keys.keep(&map, &map.servers[1], &key).unwrap();

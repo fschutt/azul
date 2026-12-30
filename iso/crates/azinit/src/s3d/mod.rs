@@ -76,7 +76,7 @@ use self::cluster::{Client as ClusterClient, RpcHandler};
 use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
-use self::meta::registry::look;
+use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::contract::exit::Fault;
@@ -1587,6 +1587,17 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
+            ("POST", "/rpc/registry/identity") => {
+                let order: Vec<u8> = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let logged = upkeep::identity_of_a_server(self, &order).await;
+                        Some(logged.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
             ("POST", "/rpc/meta/objects") => {
                 let req: rpc::MetaList = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
@@ -2671,7 +2682,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // background work
     tokio::spawn(membership_loop(node.clone()));
     // the signed map and what is due in the registry of the metadata group
-    tokio::spawn(meta::registry::upkeep::run(node.clone()));
+    tokio::spawn(upkeep::run(node.clone()));
     tokio::spawn(roster_loop(node.clone(), roster, dirs.clone(), earlier));
     // own DNS zones, forget requests, the firewall's peers, init's network status
     tokio::spawn(netops::netops_loop(node.clone()));
@@ -2683,7 +2694,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
     // the delete queues: the shards of chunks nobody references leave the disks (M31)
     tokio::spawn(gc::gc_loop(node.clone()));
-    tokio::spawn(keyholder::lead::run(node.clone()));
     // what the previous run could not send (an upgrade, a stop): queued again first
     let carried = status::load_unsent(&status::unsent_path(&node));
     if carried > 0 {

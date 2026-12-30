@@ -33,6 +33,7 @@ fn what_no_person_may_send_is_named_here() {
             (Kind::KeyRevocation, Sender::Service(ServiceKey::Operator)),
             (Kind::GroupKey, Sender::Cluster(Job::Keys)),
             (Kind::Tick, Sender::Cluster(Job::Tick)),
+            (Kind::Map, Sender::Cluster(Job::Map)),
         ]
     );
 }
