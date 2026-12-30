@@ -40,7 +40,9 @@ pub enum InvitationOutcome {
 /// Writes an invitation down.
 ///
 /// The same paper can come any number of times, also after somebody has used it: nobody gets a second plan by that. Another
-/// paper with the same secret is refused, as long as the first one counts.
+/// paper with the same secret is refused, as long as the first one counts. *Example:* the payments key was stolen at noon, and
+/// the operator signs this morning's invitation again with the new key. The old paper counts for nothing now, so the new one
+/// takes its place, and the link that Anna has goes on working.
 ///
 /// # Errors
 /// The store did not answer.
@@ -68,15 +70,17 @@ pub fn apply_invitation<V: EntitlementVerifier + ?Sized>(
         return no(AccountRefusal::InvitationOver);
     }
     if let Some(held) = view.invitation(&cmd.secret_hash)? {
-        if same_claims(&held.signed, &cmd.signed) {
-            return Ok(Applied::nothing(InvitationOutcome::Already));
-        }
-        if held.used_by.is_some() {
-            return no(AccountRefusal::InvitationUsed);
-        }
-        // One whose key was revoked opens nothing any more, so a new one may take its place.
-        if checked(&held.signed).is_ok() {
-            return no(AccountRefusal::EntitlementConflict);
+        let is_used = held.used_by.is_some();
+        // One whose key was revoked opens nothing any more. A new one takes its place, also one that says the same: the
+        // operator signs the plan again with his new key.
+        if is_used || checked(&held.signed).is_ok() {
+            return if same_claims(&held.signed, &cmd.signed) {
+                Ok(Applied::nothing(InvitationOutcome::Already))
+            } else if is_used {
+                no(AccountRefusal::InvitationUsed)
+            } else {
+                no(AccountRefusal::EntitlementConflict)
+            };
         }
     }
     let row = InvitationRow {

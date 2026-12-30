@@ -742,6 +742,22 @@ fn beside_the_refusals() -> Vec<Row> {
             how: HowEnded::ByEntry { place: place(9) },
         },
     };
+    let left_out = Conflict {
+        with: Lost::NoWrap {
+            of: KeyOf::Member { member: member() },
+            place: WrapPlace {
+                epoch: Epoch::new(3).unwrap(),
+                kind: WrapKind::Escrow,
+                recipient: key(),
+            },
+        },
+    };
+    let wrong = BadRequest {
+        why: WhyBad::Wrap {
+            epoch: Epoch::new(3).unwrap(),
+            why: WhyUnsound::Signer,
+        },
+    };
     let logs = LogNames {
         logs: list(vec![log()]),
     };
@@ -753,6 +769,14 @@ fn beside_the_refusals() -> Vec<Row> {
         row(
             of(Status::Conflict, "refusal when the right has changed"),
             &right,
+        ),
+        row(
+            of(Status::Conflict, "refusal of a change without a wrap"),
+            &left_out,
+        ),
+        row(
+            of(Status::BadRequest, "refusal of a wrap that does not hold"),
+            &wrong,
         ),
         row(of(Status::Conflict, "body with the logs"), &logs),
         row(of(Status::NotFound, "body with the objects"), &names),
