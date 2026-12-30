@@ -51,8 +51,8 @@
 //! `AZMAPS_PANEL open|closed` (the desktop panel folded or shown), `AZMAPS_CHIP <n> <words>`, `AZMAPS_SHARE <link>`,
 //! `AZMAPS_STYLE <key>` (the layers' menu), `AZMAPS_LIMIT search|source|pins <max>` (a text longer than the search or the GPS source's field takes was refused; the oldest dropped pins were cut). With `--stats` (`args.rs`): `AZMAPS_LAYOUT
 //! <n> <us>` for every window rebuild (how long `layout` took), `AZMAPS_PAN
-//! map <us>` for every step of a pan (how long AzMaps took for it), and the map widget's `AZ_MAP_TILES` /
-//! `AZ_MAP_RENDER` / `AZ_MAP_TILE` counters.
+//! map <us>` for every step of a pan (how long AzMaps took for it). `AZ_DEV=map-stats` adds the map widget's
+//! `AZ_MAP_TILES` / `AZ_MAP_RENDER` / `AZ_MAP_TILE` counters, in a library for developers.
 //!
 //! A navigator too: public transport journeys (`transit_panel.rs`, Transitous), turn-by-turn
 //! navigation of a road route with spoken prompts, re-routing and arrival (`drive_ui.rs`,
@@ -2642,12 +2642,6 @@ pub fn start() {
             std::process::exit(2);
         }
     };
-    if args.stats {
-        // The map widget's own switch: its counters and its tile worker's. It counts in a library for developers; the library that ships
-        // says at the start that it has no such switch. Set before the app starts a single thread.
-        let others = std::env::var("AZ_DEV").unwrap_or_default();
-        std::env::set_var("AZ_DEV", format!("{others} map-stats"));
-    }
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.kit.clone());
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).

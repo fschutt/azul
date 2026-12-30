@@ -61,7 +61,7 @@
 1 apps/mail/src/ui_frame.rs
 4 apps/maps/src/args.rs
 3 apps/maps/src/drive_ui.rs
-4 apps/maps/src/lib.rs
+3 apps/maps/src/lib.rs
 1 apps/maps/src/lists_ui.rs
 1 apps/maps/src/offline_ui.rs
 25 apps/meet/src/args.rs
