@@ -535,6 +535,7 @@ dependencies = [
  "azinit",
  "azlin-chain",
  "azlin-client",
+ "azlin-cloud-kit",
  "azlin-clusterkeys",
  "azlin-content",
  "azlin-creds",
@@ -554,6 +555,7 @@ dependencies = [
  "azlin-run-program",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-storage",
  "azlin-tax",
  "azlin-token",
  "azlin-wire",
@@ -792,6 +794,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-cloud-kit"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit-config",
+ "azlin-chain",
+ "azlin-client",
+ "azlin-cluster-map",
+ "azlin-content",
+ "azlin-contract",
+ "azlin-creds",
+ "azlin-crypto",
+ "azlin-enroll",
+ "azlin-foreign-folder",
+ "azlin-keys",
+ "azlin-known",
+ "azlin-linkkit",
+ "azlin-regbase",
+ "azlin-requests",
+ "azlin-run-program",
+ "azlin-seams",
+ "azlin-session",
+ "azlin-space-log",
+ "azlin-spaces",
+ "azlin-storage",
+ "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-wire",
+ "base64 0.22.1",
+ "getrandom 0.2.17",
+ "libc",
+ "miniz_oxide 0.8.9",
+ "num-bigint-dig",
+ "rsa",
+ "serde",
+ "serde_json",
+ "tokio",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
@@ -813,6 +856,21 @@ dependencies = [
  "azlin-proto",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-compress"
+version = "0.1.0"
+dependencies = [
+ "azlin-contain",
+ "azlin-crypto",
+ "azlin-preflate",
+ "brotli",
+ "crc32fast",
+ "flate2",
+ "lepton_jpeg",
+ "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -894,6 +952,18 @@ dependencies = [
 [[package]]
 name = "azlin-directory"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-drop"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
 
 [[package]]
 name = "azlin-drr"
@@ -993,6 +1063,26 @@ dependencies = [
 [[package]]
 name = "azlin-known"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-linkkit"
+version = "0.1.0"
+dependencies = [
+ "azlin-beneath",
+ "azlin-cbor",
+ "azlin-cluster-map",
+ "azlin-content",
+ "azlin-contract",
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-linkpass",
+ "azlin-links",
+ "azlin-regbase",
+ "azlin-wire",
+ "base64 0.22.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
 
 [[package]]
 name = "azlin-linkpass"
@@ -1157,6 +1247,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-preflate"
+version = "0.1.0"
+dependencies = [
+ "byteorder",
+ "default-boxed",
+ "deranged",
+]
+
+[[package]]
 name = "azlin-priceview"
 version = "0.1.0"
 dependencies = [
@@ -1284,6 +1383,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-session"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-space-log"
 version = "0.1.0"
 dependencies = [
@@ -1328,8 +1440,11 @@ name = "azlin-storage"
 version = "0.1.0"
 dependencies = [
  "azlin-beneath",
+ "azlin-compress",
+ "azlin-content",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-drop",
  "azlin-foreign-folder",
  "azlin-run-program",
  "base64 0.22.1",
@@ -1340,6 +1455,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
  "unicode-normalization",
  "zeroize",
 ]
@@ -1762,6 +1879,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+
+[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2138,6 +2261,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpu-time"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9e393a7668fe1fad3075085b86c781883000b4ede868f43627b34a87c8b7ded"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2168,7 +2301,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e75b2483e97a5a7da73ac68a05b629f9c53cff58d8ed1c77866079e18b00dba5"
 dependencies = [
  "digest 0.10.7",
- "spin",
+ "spin 0.10.1",
 ]
 
 [[package]]
@@ -2404,6 +2537,26 @@ checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "default-boxed"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b48cc7cb0b3bcd8acee5eb26e45f8f4b597c5e57a67deb86e3d1d4a1e57a1c31"
+dependencies = [
+ "default-boxed-derive",
+]
+
+[[package]]
+name = "default-boxed-derive"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94bbd6a078996f7e3af0e053377eb5577dee801eae2f22af2cd1e58fa33a0f5e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -2900,7 +3053,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
 dependencies = [
  "crc32fast",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
 
@@ -3015,7 +3168,7 @@ dependencies = [
  "diatomic-waker",
  "futures-core",
  "pin-project-lite",
- "spin",
+ "spin 0.10.1",
 ]
 
 [[package]]
@@ -3188,6 +3341,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval 0.7.3",
+]
+
+[[package]]
+name = "git-version"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad568aa3db0fcbc81f2f116137f263d7304f512a1209b35b85150d3ef88ad19"
+dependencies = [
+ "git-version-macro",
+]
+
+[[package]]
+name = "git-version-macro"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53010ccb100b96a67bc32c0175f0ed1426b31b655d562898e57325f81c023ac0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4903,6 +5076,26 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+dependencies = [
+ "spin 0.9.9",
+]
+
+[[package]]
+name = "lepton_jpeg"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69003b209d96151ec62e8d819623682d6eea5317aac38829356799a504d33caa"
+dependencies = [
+ "bytemuck",
+ "byteorder",
+ "cpu-time",
+ "default-boxed",
+ "flate2",
+ "git-version",
+ "log",
+ "thread-priority",
+ "wide",
+]
 
 [[package]]
 name = "libc"
@@ -5114,6 +5307,15 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+]
 
 [[package]]
 name = "miniz_oxide"
@@ -5589,6 +5791,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-bigint-dig"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e661dda6640fad38e827a6d4a310ff4763082116fe217f279885c97f511bb0b7"
+dependencies = [
+ "lazy_static",
+ "libm",
+ "num-integer",
+ "num-iter",
+ "num-traits",
+ "smallvec",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5611,6 +5827,16 @@ version = "0.1.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
 dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "num-iter"
+version = "0.1.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c92800bd69a1eac91786bcfe9da64a897eb72911b8dc3095decbd07429e8048b"
+dependencies = [
+ "num-integer",
  "num-traits",
 ]
 
@@ -7503,6 +7729,12 @@ dependencies = [
 
 [[package]]
 name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+
+[[package]]
+name = "spin"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
@@ -7596,6 +7828,17 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "syn"
+version = "1.0.109"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
 
 [[package]]
 name = "syn"
@@ -7746,6 +7989,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "thread-priority"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d2e834949be5111506bb252643498af1514f600d9e1dceedaa42afae155b67f"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "libc",
+ "log",
+ "rustversion",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -8465,6 +8722,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c1c8e20c8a38fc7d65abfe74eb7280e4aa667e8eec8bc84996d2874810748d9"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "wide"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]
