@@ -75,9 +75,10 @@ pub trait System {
 
     /// The address with which the server talks to others.
     fn own_address(&self) -> Option<Ipv4Addr> {
-        // the kernel picks it when the other end is named, and nothing is sent. Any address of the internet will do
+        // the kernel picks it when the other end is named, and nothing is sent. Any address outside of the own network will do: this one is
+        // kept free for examples (RFC 5737), so it belongs to nobody
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-        socket.connect((Ipv4Addr::new(1, 1, 1, 1), 53)).ok()?;
+        socket.connect((Ipv4Addr::new(192, 0, 2, 1), 53)).ok()?;
         match socket.local_addr().ok()?.ip() {
             IpAddr::V4(address) => Some(address),
             IpAddr::V6(_) => None,

@@ -44,11 +44,11 @@ const FILE: &str = "AZ-FILE";
 const WHY: &str = "AZ-WHY";
 
 /// How [`FETCH`] and [`START`] begin. A server of git can print what it wants into the error output, so that one is kept apart from the answer. Only
-/// when the command fails it is printed, at the end.
+/// when the command fails it is printed, at the end. Only the account itself reads it; the files of the repository get the usual rights.
 macro_rules! says_why {
     () => {
         concat!(
-            r#"set -eu; export GIT_TERMINAL_PROMPT=0 LC_ALL=C; why=$(mktemp); "#,
+            r#"set -eu; export GIT_TERMINAL_PROMPT=0 LC_ALL=C; opens=$(umask); umask 077; why=$(mktemp); umask "$opens"; "#,
             r#"ended() { code=$?; if test "$code" -gt 0; then echo; echo AZ-WHY; head -c 4000 "$why"; fi; rm -f "$why"; }; trap ended 0; exec 2>"$why"; "#,
         )
     };

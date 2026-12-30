@@ -100,7 +100,7 @@ fn a_greeting_is_a_number_and_everything_else_is_said_as_it_is() {
     assert_eq!(call(vec![says(b"220 begun")], times), Knock::Silent);
     assert_eq!(call(vec![says(b"")], times), Knock::Silent);
     assert_eq!(call(Vec::new(), times), Knock::NoName);
-    let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
+    let nobody = azul_testroom::closed_address();
     assert_eq!(call(vec![nobody], times), Knock::Refused);
     // the next address of the host is tried
     assert_eq!(call(vec![nobody, says(b"220 two\r\n")], times), Knock::Greeted { code: 220 });

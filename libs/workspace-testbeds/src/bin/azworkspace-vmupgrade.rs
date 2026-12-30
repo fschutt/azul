@@ -60,9 +60,12 @@ enum Before {
     Nothing,
 }
 
+/// A mail server that ends as soon as it is started. Asked for its version, it prints its own last line, and that one is written behind this text.
+static BROKEN: &str = "#!/bin/sh\nif [ \"$1\" = --version ]; then tail -n 1 \"$0\"; exit 0; fi\nexit 1\n";
+
 /// An archive as the releases have it, with a program that says it is `version` and ends as soon as it is started.
 fn broken(version: Version) -> Result<Vec<u8>, String> {
-    let program = format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo {version}; exit 0; fi\nexit 1\n");
+    let program = [BROKEN.as_bytes(), version.to_string().as_bytes(), b"\n"].concat();
     let mut header = [0_u8; 512];
     let mut put = |at: usize, text: &str| header[at..at + text.len()].copy_from_slice(text.as_bytes());
     put(0, "stalwart");
@@ -79,7 +82,7 @@ fn broken(version: Version) -> Result<Vec<u8>, String> {
     let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
     header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
     let mut archive = header.to_vec();
-    archive.extend_from_slice(program.as_bytes());
+    archive.extend_from_slice(&program);
     archive.resize(archive.len().next_multiple_of(512) + 1024, 0);
     let mut packed = GzEncoder::new(Vec::new(), Compression::default());
     packed.write_all(&archive).and_then(|()| packed.finish()).map_err(|error| format!("the archive: {error}"))
