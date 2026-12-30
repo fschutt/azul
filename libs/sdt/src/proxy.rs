@@ -324,6 +324,20 @@ pub fn proxies(home: &Path) -> Vec<String> {
     names
 }
 
+/// The most characters of `NAME@HOST` as the name of a file. A file system takes 255, and while the file is written its name has a dot before it and `.part-` with
+/// the number of the process behind it.
+const NAME_AT_HOST: usize = 240;
+
+/// `NAME@HOST`, the file with the id of the site of `host` for a proxy or a network (`what`) with the name `name`.
+pub(crate) fn name_at_host(name: &str, host: &str, what: &str) -> Result<String> {
+    let file = format!("{name}@{host}");
+    if valid_host(host) && file.len() <= NAME_AT_HOST {
+        return Ok(file);
+    }
+    let most = NAME_AT_HOST.saturating_sub(name.len() + 1);
+    Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), at most {most} characters for this {what}")))
+}
+
 /// The id of the site `site` of the proxy `name` (the only site of it when `site` is `None`): made at the first
 /// page that is packaged for it and kept, so that every version is of one site.
 ///
@@ -338,8 +352,7 @@ pub fn site_id(home: &Path, name: &str, site: Option<&str>, rng: &mut dyn Rng) -
     }
     let file = match site {
         None => name.to_string(),
-        Some(host) if valid_host(host) && host.len() + name.len() < 250 => format!("{name}@{host}"),
-        Some(host) => return Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", 249 - name.len()))),
+        Some(host) => name_at_host(name, host, "proxy")?,
     };
     site_id_in(&home.join("sites"), &file, rng)
 }

@@ -33,7 +33,7 @@ use crate::{
     error::{Result, SdtError},
     package::MAX_FILE_PROXIES,
     prelude::MAX_SLOTS,
-    proxy::{self, plain_part, read_capped, valid_host, Lines},
+    proxy::{self, plain_part, read_capped, Lines},
 };
 
 /// The first line of a network file.
@@ -182,13 +182,7 @@ pub fn network_site_id(home: &Path, network: &str, site: &str, rng: &mut dyn Rng
     if !plain_part(network) {
         return Err(SdtError::input("sdt-name", format!("{network:?} cannot name a network")));
     }
-    if !(valid_host(site) && site.len() + network.len() < 250) {
-        return Err(SdtError::input(
-            "sdt-site-name",
-            format!("{site:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the network", 249 - network.len()),
-        ));
-    }
-    proxy::site_id_in(&home.join("network-sites"), &format!("{network}@{site}"), rng)
+    proxy::site_id_in(&home.join("network-sites"), &proxy::name_at_host(network, site, "network")?, rng)
 }
 
 #[cfg(test)]

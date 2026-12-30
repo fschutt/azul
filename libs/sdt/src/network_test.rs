@@ -110,7 +110,10 @@ fn a_site_of_a_network_has_one_id_in_every_version_and_an_id_of_its_own() {
     let other_network = network_site_id(home, "second", "a.test", &mut OsRng).unwrap();
     assert!(first != other_site && first != other_network && other_site != other_network);
     assert!(home.join("network-sites/main@a.test").is_file());
-    for (network, site) in [("main", "A.test"), ("main", "a b"), ("../x", "a.test"), ("main", ""), ("main", "../x")] {
+    // The longest name whose file can still be written, and one character more.
+    let long = |chars: usize| format!("{0}.{0}.{0}.{1}", "a".repeat(60), "b".repeat(chars - "main@".len() - 183));
+    let _id = network_site_id(home, "main", &long(240), &mut OsRng).unwrap();
+    for (network, site) in [("main", "A.test"), ("main", "a b"), ("../x", "a.test"), ("main", ""), ("main", "../x"), ("main", long(241).as_str())] {
         let error = network_site_id(home, network, site, &mut OsRng).unwrap_err();
         assert!(error.code == "sdt-name" || error.code == "sdt-site-name", "{network:?} {site:?}: {}", error.code);
     }
