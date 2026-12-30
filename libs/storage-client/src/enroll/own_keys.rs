@@ -211,7 +211,7 @@ pub(super) fn behind_hash<'a>(domain: &str, kept: &'a [u8]) -> Result<&'a [u8], 
 }
 
 /// The next bytes of what was kept. Only for what is no secret: they are copied and not wiped.
-pub(super) fn take<const N: usize>(from: &mut &[u8]) -> Result<[u8; N], NoKeys> {
+fn take<const N: usize>(from: &mut &[u8]) -> Result<[u8; N], NoKeys> {
     let (bytes, rest) = from.split_first_chunk().ok_or(NoKeys::Damaged)?;
     *from = rest;
     Ok(*bytes)

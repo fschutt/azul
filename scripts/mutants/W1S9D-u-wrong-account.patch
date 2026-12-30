@@ -1,0 +1,18 @@
+# row: W1S9D-u-wrong-account
+# why: whoever has a good entitlement of somebody else gets a plan from it: the paper is not asked for whom it is
+# killers: azlin-creds:an_entitlement_gives_a_plan_to_nobody_but_its_account
+#   azlin-creds:an_entitlement_for_whoever_shows_a_secret_names_its_hash
+# replay: python3 iso/scripts/mutants.py --workdir . --patch scripts/mutants/W1S9D-u-wrong-account.patch   (from the root of the repository)
+# mutant: paper_for_anybody
+# guard: `GenuineEntitlement` gives the plan only to the account that the paper names, or to whoever has the secret whose hash it names. The registry asks this question while it applies `entitlement_put`.
+--- a/libs/creds/src/entitlement.rs
++++ b/libs/creds/src/entitlement.rs
+@@ -524,7 +524,7 @@
+     }
+ 
+     fn when(self, shown: EntitlementFor) -> Result<VerifiedEntitlement, EntitlementError> {
+-        if self.claims.whom != shown {
++        if false && self.claims.whom != shown {
+             return Err(EntitlementError::ForSomebodyElse);
+         }
+         Ok(VerifiedEntitlement {

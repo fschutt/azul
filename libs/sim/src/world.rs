@@ -876,7 +876,7 @@ impl World {
     /// Notes a typed pin verdict that is a refusal.
     pub(crate) fn note_pin_verdict(&mut self, node: usize, verdict: &PinVerdict, chain: ChainId) {
         match verdict {
-            PinVerdict::Fork(alarm) => {
+            PinVerdict::Fork(alarm) | PinVerdict::FilesFork(alarm) => {
                 self.note_refusal(node, Cause::Fork, RefusalClass::Alarm);
                 self.push_alarm(node, *alarm);
             }
@@ -886,13 +886,16 @@ impl World {
                     self.push_alarm(node, alarm);
                 }
             }
-            PinVerdict::RefusedOlder { .. } => {
+            PinVerdict::RefusedOlder { .. } | PinVerdict::OlderFiles { .. } => {
                 self.note_refusal(node, Cause::Other, RefusalClass::Refuse);
             }
             PinVerdict::BadSignature | PinVerdict::OtherList => {
                 self.note_refusal(node, Cause::Other, RefusalClass::Refuse);
             }
-            PinVerdict::Advanced | PinVerdict::Unchanged | PinVerdict::Full => {}
+            PinVerdict::Advanced
+            | PinVerdict::FilesAdvanced
+            | PinVerdict::Unchanged
+            | PinVerdict::Full => {}
         }
     }
 

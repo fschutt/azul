@@ -129,7 +129,10 @@ fn taken(outcome: &AccountOutcome) -> Result<Taken, Refused> {
             log::error!(target: "azlin::pay", "somebody brought an entitlement that a revoked payments key signed");
             Refused::NotProven
         }
-        AccountRefusal::WrongAccount | AccountRefusal::IssuedInTheFuture => no_entitlement(),
+        // a smaller kind too: a business does not become a team by a payment, and its next version would say the same
+        AccountRefusal::WrongAccount
+        | AccountRefusal::IssuedInTheFuture
+        | AccountRefusal::KindGoesDown => no_entitlement(),
         // they are the answers to other orders
         AccountRefusal::BadOperatorRow
         | AccountRefusal::GraceTooLong
@@ -172,14 +175,18 @@ impl EntitlementVerifier for Entitlements {
     fn verify(
         &self,
         signed: &SignedBytes,
+        account: &AccountId,
         anchors: &AnchorSet,
         now: LeaderTime,
     ) -> Result<EntitlementFacts, EntitlementError> {
         let paper = SignedEntitlement::decode(signed.as_bytes())
             .map_err(|_| EntitlementError::Malformed)?;
-        let verified = verify_entitlement(&paper, anchors, now).map_err(why_not)?;
+        // an invitation is for the first who shows its secret, so it is for no account here
+        let verified = verify_entitlement(&paper, anchors, now)
+            .and_then(|genuine| genuine.for_account(*account))
+            .map_err(why_not)?;
         let EntitlementClaims {
-            whom,
+            whom: _,
             kind,
             seats,
             quota,
@@ -196,7 +203,6 @@ impl EntitlementVerifier for Entitlements {
             return Err(EntitlementError::Malformed);
         }
         Ok(EntitlementFacts {
-            whom,
             kind,
             seats,
             quota,
@@ -219,6 +225,7 @@ fn why_not(why: azlin_creds::EntitlementError) -> EntitlementError {
         Why::NotYetIssued => EntitlementError::NotYetIssued,
         Why::Revoked => EntitlementError::KeyRevoked,
         Why::Malformed => EntitlementError::Malformed,
+        Why::ForSomebodyElse => EntitlementError::ForSomebodyElse,
         // the last two are said to whoever signs, never to whoever checks
         Why::BadSignature | Why::Sign(_) | Why::SignerFault => EntitlementError::BadSignature,
     }

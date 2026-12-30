@@ -21,7 +21,7 @@ use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
 use common::{
     device::settings,
-    person::NEW_CREDENTIAL,
+    person::Renews,
     seal::sealed,
     storage::{Fate, Proving, Storage},
     LIMITS, SPACE,
@@ -282,14 +282,12 @@ async fn a_new_credential_comes_over_a_connection_without_the_old_one() {
     let storage = Storage::start(1);
     let folder = Room::new("client");
     let client = Client::start(settings(&storage, &folder)).await.unwrap();
-    client.sign_in(Arc::new(storage.person().clone()));
-    let answer = client.refresh().await.unwrap();
-    assert_eq!(answer.credential.as_deref(), Some(NEW_CREDENTIAL));
-    assert_eq!(
-        storage.person().was_asked(),
-        0,
-        "a hello with the old credential"
-    );
+    let person = storage.person();
+    client.sign_in(Arc::new(person.clone()));
+    let answer = client.refresh(Renews(person.clone())).await.unwrap();
+    let expected = person.next_credential();
+    assert_eq!(answer.credential.as_deref(), Some(expected));
+    assert_eq!(person.was_asked(), 0, "a hello with the old credential");
     client.stop().await;
 }
 
@@ -368,7 +366,8 @@ async fn a_silent_server_holds_nobody_up() {
                 client.ping().await.unwrap();
                 &[0]
             } else {
-                client.refresh().await.unwrap();
+                let renews = Renews(storage.person().clone());
+                client.refresh(renews).await.unwrap();
                 &[]
             };
             let took = begin.elapsed();
