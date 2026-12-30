@@ -1,13 +1,14 @@
 //! The objects of a drive in a space: long ones in pieces, each piece under its own name and seal.
 
 use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex, PoisonError},
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use azlin_client::{Client, Found, Named, NotDone};
 use azlin_content::pack::HARD_MAX;
 use azlin_known::Read;
+use azlin_space_log::Sealed as Sum;
 use azlin_wire::ids::{ObjectName, RepositoryName};
 use azul_storage::{runtime::block_on, ByteRange, DriveError};
 
@@ -16,8 +17,11 @@ use super::{
     seal::{name_of, pieces_of, First, Seals, PIECE},
 };
 
-/// How many opened pieces stay in memory. A film that is played reads 64 KiB at a time, and each piece is fetched and opened whole.
-const PIECES_KEPT: usize = 6;
+/// How many bytes of opened pieces stay in memory. A film that is played reads 64 KiB at a time, and each piece is fetched and opened whole.
+const BYTES_KEPT: usize = 32 * 1024 * 1024;
+
+/// The most pieces that stay there. Most packs of an index have a few KB.
+const PIECES_KEPT: usize = 4096;
 
 /// What went up of an object.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +55,8 @@ pub(super) struct Objects {
     client: Arc<Client>,
     seals: Seals,
     kept: Mutex<VecDeque<Arc<Piece>>>,
+    /// The sums of the pieces of an object that was compared with a signed entry ([`Objects::prove`]).
+    proven: Mutex<HashMap<String, Arc<Vec<Sum>>>>,
 }
 
 impl Objects {
@@ -59,6 +65,7 @@ impl Objects {
             client,
             seals,
             kept: Mutex::new(VecDeque::new()),
+            proven: Mutex::new(HashMap::new()),
         }
     }
 
@@ -135,24 +142,37 @@ impl Objects {
         if let Some(piece) = self.kept_piece(name.as_str()) {
             return Ok(piece);
         }
-        let sealed = match block_on(self.sealed(&name))?.map_err(|why| not_done(object, why))? {
-            Found::Here(sealed) => sealed,
-            // The first piece goes up last. So the later ones are there whenever it is, and one that is not was lost or is held back.
-            Found::NotThere if number > 0 => return Err(cut(object)),
-            Found::NotThere => {
-                return Err(DriveError::NotFound {
-                    key: object.to_string(),
-                })
+        let sealed = self.fetched(object, &name, number)?;
+        let sums = self.proven().get(object).cloned();
+        if let Some(sums) = sums {
+            if at(&sums, number) != Some(&Sum::of(&sealed)) {
+                return Err(changed(object));
             }
-        };
+        }
+        self.opened(object, &name, number, &sealed)
+    }
+
+    fn fetched(&self, object: &str, name: &RepositoryName, number: u64) -> Result<Vec<u8>, DriveError> {
+        match block_on(self.sealed(name))?.map_err(|why| not_done(object, why))? {
+            Found::Here(sealed) => Ok(sealed),
+            // The first piece goes up last. So the later ones are there whenever it is, and one that is not was lost or is held back.
+            Found::NotThere if number > 0 => Err(cut(object)),
+            Found::NotThere => Err(DriveError::NotFound {
+                key: object.to_string(),
+            }),
+        }
+    }
+
+    /// Opens a piece and keeps it in memory.
+    fn opened(&self, object: &str, name: &RepositoryName, number: u64, sealed: &[u8]) -> Result<Arc<Piece>, DriveError> {
         let opened = if number == 0 {
-            self.seals.open_first(&name, &sealed).map(|first| Piece {
+            self.seals.open_first(name, sealed).map(|first| Piece {
                 name: name.as_str().to_string(),
                 head: Some((first.whole, first.beside)),
                 bytes: first.bytes,
             })
         } else {
-            self.seals.open(&name, &sealed).map(|bytes| Piece {
+            self.seals.open(name, sealed).map(|bytes| Piece {
                 name: name.as_str().to_string(),
                 head: None,
                 bytes,
@@ -166,7 +186,7 @@ impl Objects {
     }
 
     fn kept_piece(&self, name: &str) -> Option<Arc<Piece>> {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = self.kept();
         let at = kept.iter().position(|piece| piece.name == name)?;
         let piece = kept.remove(at)?;
         kept.push_front(Arc::clone(&piece));
@@ -175,10 +195,68 @@ impl Objects {
 
     fn keep(&self, piece: Piece) -> Arc<Piece> {
         let piece = Arc::new(piece);
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = self.kept();
+        kept.retain(|other| other.name != piece.name);
         kept.push_front(Arc::clone(&piece));
         kept.truncate(PIECES_KEPT);
+        let mut bytes: usize = kept.iter().map(|piece| piece.bytes.len()).sum();
+        while bytes > BYTES_KEPT && kept.len() > 1 {
+            let oldest = kept.pop_back();
+            bytes -= oldest.map_or(0, |piece| piece.bytes.len());
+        }
         piece
+    }
+
+    fn kept(&self) -> MutexGuard<'_, VecDeque<Arc<Piece>>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn proven(&self) -> MutexGuard<'_, HashMap<String, Arc<Vec<Sum>>>> {
+        self.proven.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reads the sealed bytes of an object once and compares them with what a signed entry says of it. From then on every piece of it has to
+    /// be the one that was seen here.
+    ///
+    /// The seal alone does not say enough. Bob was taken out of the space and still has the older key, so he can seal a pack of his own. With
+    /// the help of a server it would open under the name of another one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Objects::whole`]. [`DriveError::Corrupt`] when the storage has other bytes.
+    pub(super) fn prove(&self, object: &str, is: &Sum) -> Result<(), DriveError> {
+        if self.proven().contains_key(object) {
+            return Ok(());
+        }
+        let first = name_of(object, 0)?;
+        let mut all = self.fetched(object, &first, 0)?;
+        let whole = match self.seals.open_first(&first, &all) {
+            Read::Known(first) => first.whole,
+            Read::NotThere => return Err(cut(object)),
+            Read::NotKnown(why) => return Err(not_opened(object, why)),
+        };
+        // What is longer than the entry says cannot be right, and nobody reads on to the end of it.
+        let mut ends = vec![all.len()];
+        for number in 1..pieces_of(whole) {
+            if all.len() as u64 > is.len {
+                return Err(changed(object));
+            }
+            all.extend_from_slice(&self.fetched(object, &name_of(object, number)?, number)?);
+            ends.push(all.len());
+        }
+        if Sum::of(&all) != *is {
+            return Err(changed(object));
+        }
+        let mut sums = Vec::with_capacity(ends.len());
+        let mut from = 0;
+        for (number, end) in (0..).zip(ends) {
+            let sealed = all.get(from..end).ok_or_else(|| cut(object))?;
+            sums.push(Sum::of(sealed));
+            self.opened(object, &name_of(object, number)?, number, sealed)?;
+            from = end;
+        }
+        self.proven().insert(object.to_string(), Arc::new(sums));
+        Ok(())
     }
 
     // ---- writing ----
@@ -259,24 +337,6 @@ impl Objects {
             Err(too_few) => Err(DriveError::Transport(too_few.to_string())),
         }
     }
-
-    /// The sealed bytes of all pieces of an object, one after the other: what the sum in an entry is over.
-    ///
-    /// # Errors
-    ///
-    /// As [`Objects::whole`].
-    pub(super) fn sealed_whole(&self, object: &str) -> Result<Vec<u8>, DriveError> {
-        let (whole, _) = self.head(object)?;
-        let mut out = Vec::new();
-        for number in 0..pieces_of(whole) {
-            let name = name_of(object, number)?;
-            match block_on(self.sealed(&name))?.map_err(|why| not_done(object, why))? {
-                Found::Here(sealed) => out.extend_from_slice(&sealed),
-                Found::NotThere => return Err(cut(object)),
-            }
-        }
-        Ok(out)
-    }
 }
 
 /// The next bytes for one piece. Fewer than a whole piece only at the end.
@@ -284,6 +344,17 @@ fn next_piece(body: &mut dyn std::io::Read) -> Result<Vec<u8>, DriveError> {
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(body, PIECE as u64), &mut bytes)?;
     Ok(bytes)
+}
+
+fn at(sums: &[Sum], number: u64) -> Option<&Sum> {
+    usize::try_from(number).ok().and_then(|number| sums.get(number))
+}
+
+fn changed(object: &str) -> DriveError {
+    DriveError::Corrupt {
+        key: object.to_string(),
+        reason: String::from("the storage has other bytes than the signed entry names"),
+    }
 }
 
 fn cut(object: &str) -> DriveError {
