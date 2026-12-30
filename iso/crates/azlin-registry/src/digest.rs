@@ -42,6 +42,7 @@ use crate::rows::{
 use crate::share_rows::share_rows_digest;
 use crate::space_rows::space_rows_digest;
 use crate::store::{GroupMemberKey, KeyEpochKey, LogSeq, PageLimit, RegistryRead, PAGE_MAX};
+use crate::sync_rows::sync_rows_digest;
 use crate::team_rows::team_rows_digest;
 
 /// The domain of the whole-registry digest.
@@ -77,6 +78,9 @@ const TEAM_ROWS_FOLLOW: u8 = 5;
 
 /// The digest of the rows about the links and the file requests of the account before it follows (only when it has one).
 const SHARE_ROWS_FOLLOW: u8 = 6;
+
+/// The digest of the rows about the files and logs of the account before it follows (only when it has one).
+const SYNC_ROWS_FOLLOW: u8 = 7;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -330,6 +334,10 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
             }
             if let Some(rows) = share_rows_digest(r, &row.account)? {
                 sink.put(&[SHARE_ROWS_FOLLOW]);
+                sink.put(&rows);
+            }
+            if let Some(rows) = sync_rows_digest(r, &row.account)? {
+                sink.put(&[SYNC_ROWS_FOLLOW]);
                 sink.put(&rows);
             }
         }
