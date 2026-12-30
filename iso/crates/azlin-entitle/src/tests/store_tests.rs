@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::sim::Fast;
 use crate::{
     conformance, outbox_conformance, AccountStore, DuePage, MemOutbox, OutboxStore, PageToken,
     Queued, StoreError, Violation, MAX_PAGE,
@@ -154,8 +155,11 @@ fn n22_the_suite_can_fail_each_rule_of_the_contract() {
 
 #[test]
 fn n22_outbox_store_conformance() {
-    let sig = crate::sim::fast_signature(b"any");
-    assert_eq!(outbox_conformance(&sig, &mut MemOutbox::new), Ok(()));
+    let facts = plan(AccountKind::Personal, 1, 1, 1, &[], &[]);
+    assert_eq!(
+        outbox_conformance(&mut Fast, &facts, &mut MemOutbox::new),
+        Ok(())
+    );
 }
 
 /// A queue that keeps both versions of an account (a second `put` adds a row instead of replacing it).
@@ -163,7 +167,11 @@ struct TwoRows(Vec<Queued>);
 
 impl OutboxStore for TwoRows {
     fn get(&self, a: &AccountId) -> Result<Option<Queued>, StoreError> {
-        Ok(self.0.iter().find(|q| q.entitlement.account == *a).cloned())
+        Ok(self
+            .0
+            .iter()
+            .find(|q| q.entitlement.account() == *a)
+            .cloned())
     }
     fn put(&mut self, q: Queued) -> Result<(), StoreError> {
         self.0.push(q);
@@ -172,7 +180,7 @@ impl OutboxStore for TwoRows {
     fn remove(&mut self, a: &AccountId, v: u64) -> Result<bool, StoreError> {
         let before = self.0.len();
         self.0
-            .retain(|q| !(q.entitlement.account == *a && q.entitlement.version == v));
+            .retain(|q| !(q.entitlement.account() == *a && q.entitlement.version() == v));
         Ok(self.0.len() < before)
     }
     fn due(&self, now: crate::ServiceTime, limit: usize) -> Result<Vec<Queued>, StoreError> {
@@ -201,7 +209,7 @@ impl OutboxStore for RemovesAny {
     }
     fn remove(&mut self, a: &AccountId, _: u64) -> Result<bool, StoreError> {
         match self.0.get(a)? {
-            Some(queued) => self.0.remove(a, queued.entitlement.version),
+            Some(queued) => self.0.remove(a, queued.entitlement.version()),
             None => Ok(false),
         }
     }
@@ -218,18 +226,22 @@ struct Unordered(Vec<Queued>);
 
 impl OutboxStore for Unordered {
     fn get(&self, a: &AccountId) -> Result<Option<Queued>, StoreError> {
-        Ok(self.0.iter().find(|q| q.entitlement.account == *a).cloned())
+        Ok(self
+            .0
+            .iter()
+            .find(|q| q.entitlement.account() == *a)
+            .cloned())
     }
     fn put(&mut self, q: Queued) -> Result<(), StoreError> {
         self.0
-            .retain(|have| have.entitlement.account != q.entitlement.account);
+            .retain(|have| have.entitlement.account() != q.entitlement.account());
         self.0.push(q);
         Ok(())
     }
     fn remove(&mut self, a: &AccountId, v: u64) -> Result<bool, StoreError> {
         let before = self.0.len();
         self.0
-            .retain(|q| !(q.entitlement.account == *a && q.entitlement.version == v));
+            .retain(|q| !(q.entitlement.account() == *a && q.entitlement.version() == v));
         Ok(self.0.len() < before)
     }
     fn due(&self, now: crate::ServiceTime, limit: usize) -> Result<Vec<Queued>, StoreError> {
@@ -248,13 +260,17 @@ impl OutboxStore for Unordered {
 
 #[test]
 fn n22_the_outbox_suite_can_fail_each_rule_of_the_contract() {
-    let sig = crate::sim::fast_signature(b"any");
-    let rule = broken(outbox_conformance(&sig, &mut || TwoRows(Vec::new())));
+    let facts = plan(AccountKind::Personal, 1, 1, 1, &[], &[]);
+    let rule = broken(outbox_conformance(&mut Fast, &facts, &mut || {
+        TwoRows(Vec::new())
+    }));
     assert!(rule.contains("one item per account"), "{rule}");
-    let rule = broken(outbox_conformance(&sig, &mut || {
+    let rule = broken(outbox_conformance(&mut Fast, &facts, &mut || {
         RemovesAny(MemOutbox::new())
     }));
     assert!(rule.contains("another version"), "{rule}");
-    let rule = broken(outbox_conformance(&sig, &mut || Unordered(Vec::new())));
+    let rule = broken(outbox_conformance(&mut Fast, &facts, &mut || {
+        Unordered(Vec::new())
+    }));
     assert!(rule.contains("soonest first"), "{rule}");
 }
