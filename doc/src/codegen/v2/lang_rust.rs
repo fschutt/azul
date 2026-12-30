@@ -617,10 +617,12 @@ impl RustGenerator {
             builder.indent();
             builder.line("let type_id = Self::get_type_id_static::<T>();");
             builder.line("if !self.is_type(type_id) { return None; }");
-            builder.line("if !self.sharing_info.can_be_shared() { return None; }");
+            builder.line(&format!(
+                "if self.sharing_info.try_borrow() != {}BorrowAnswer::Taken {{ return None; }}",
+                prefix
+            ));
             builder.line("let ptr = self.get_data_ptr();");
-            builder.line("if ptr.is_null() { return None; }");
-            builder.line("self.sharing_info.increase_ref();");
+            builder.line("if ptr.is_null() { self.sharing_info.decrease_ref(); return None; }");
             builder.line(&format!("Some({}Ref {{", prefix));
             builder.indent();
             builder.line("ptr: unsafe { &*(ptr as *const T) },");
@@ -642,10 +644,12 @@ impl RustGenerator {
             builder.indent();
             builder.line("let type_id = Self::get_type_id_static::<T>();");
             builder.line("if !self.is_type(type_id) { return None; }");
-            builder.line("if !self.sharing_info.can_be_shared_mut() { return None; }");
+            builder.line(&format!(
+                "if self.sharing_info.try_borrow_mut() != {}BorrowAnswer::Taken {{ return None; }}",
+                prefix
+            ));
             builder.line("let ptr = self.get_data_ptr();");
-            builder.line("if ptr.is_null() { return None; }");
-            builder.line("self.sharing_info.increase_refmut();");
+            builder.line("if ptr.is_null() { self.sharing_info.decrease_refmut(); return None; }");
             builder.line(&format!("Some({}RefMut {{", prefix));
             builder.indent();
             builder.line("ptr: unsafe { &mut *(ptr as *mut T) },");

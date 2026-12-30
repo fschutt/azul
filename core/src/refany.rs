@@ -23,6 +23,19 @@ pub type RefAnyDestructorType = extern "C" fn(*mut c_void);
 // `extern "C" fn(Json) -> ResultRefAnyString`) are defined in `azul_layout::json`;
 // `azul_core` stores them as `usize` (`0` = unset).
 
+/// Whether a borrow of the data behind a [`RefAny`] was taken ([`RefCount::try_borrow`],
+/// [`RefCount::try_borrow_mut`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(C)]
+pub enum BorrowAnswer {
+    /// The borrow is taken and counted. It ends with `decrease_ref` (`decrease_refmut`).
+    Taken,
+    /// Another borrow is in the way: nothing was taken, ask again later.
+    InUse,
+    /// The data was already released: there is nothing to borrow any more.
+    Gone,
+}
+
 /// Shared reference-counting, borrow-tracking, layout, and type metadata for [`RefAny`].
 ///
 /// Counters (`num_copies`, `num_refs`, `num_mutable_refs`) use `SeqCst` atomics so concurrent
@@ -333,9 +346,61 @@ impl RefCount {
         }
     }
 
-    /// Returns `true` if no mutable borrow is active (`SeqCst`).
+    /// Takes a shared borrow, in one step: two threads that ask at the same moment never hold a
+    /// shared and an exclusive borrow at once.
+    ///
+    /// # Returns
+    ///
+    /// `BorrowAnswer::Taken` when the borrow is held now; end it with [`Self::decrease_ref`].
     #[must_use]
-    pub fn can_be_shared(&self) -> bool {
+    pub fn try_borrow(&self) -> BorrowAnswer {
+        if self.is_released() {
+            return BorrowAnswer::Gone;
+        }
+        // Counted BEFORE the look at the exclusive borrow (`SeqCst`): paired with
+        // `try_borrow_mut`, which claims first and then looks at this counter, at least one of
+        // two that race sees the other.
+        self.increase_ref();
+        if self.can_be_shared() {
+            BorrowAnswer::Taken
+        } else {
+            self.decrease_ref();
+            BorrowAnswer::InUse
+        }
+    }
+
+    /// Takes the exclusive borrow, in one step: of two threads that ask at the same moment at
+    /// most one gets it.
+    ///
+    /// # Returns
+    ///
+    /// `BorrowAnswer::Taken` when the borrow is held now; end it with [`Self::decrease_refmut`].
+    #[must_use]
+    pub fn try_borrow_mut(&self) -> BorrowAnswer {
+        if self.is_released() {
+            return BorrowAnswer::Gone;
+        }
+        let inner = self.downcast();
+        if inner
+            .num_mutable_refs
+            .compare_exchange(0, 1, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
+            .is_err()
+        {
+            return BorrowAnswer::InUse;
+        }
+        if inner.num_refs.load(AtomicOrdering::SeqCst) == 0 {
+            BorrowAnswer::Taken
+        } else {
+            // a shared borrow is live
+            inner.num_mutable_refs.store(0, AtomicOrdering::SeqCst);
+            BorrowAnswer::InUse
+        }
+    }
+
+    /// Returns `true` if no mutable borrow is active (`SeqCst`). Not public: between this answer
+    /// and a borrow another thread can take one, so callers use [`Self::try_borrow`].
+    #[must_use]
+    pub(crate) fn can_be_shared(&self) -> bool {
         self.downcast()
             .num_mutable_refs
             .load(AtomicOrdering::SeqCst)
@@ -343,15 +408,16 @@ impl RefCount {
     }
 
     /// Returns `true` only if no shared or mutable borrows are active (`SeqCst`).
+    #[cfg(test)]
     #[must_use]
-    pub fn can_be_shared_mut(&self) -> bool {
+    pub(crate) fn can_be_shared_mut(&self) -> bool {
         let info = self.downcast();
         info.num_mutable_refs.load(AtomicOrdering::SeqCst) == 0
             && info.num_refs.load(AtomicOrdering::SeqCst) == 0
     }
 
     /// Atomically increments the shared borrow counter (`SeqCst`).
-    pub fn increase_ref(&self) {
+    pub(crate) fn increase_ref(&self) {
         self.downcast()
             .num_refs
             .fetch_add(1, AtomicOrdering::SeqCst);
@@ -370,7 +436,8 @@ impl RefCount {
     }
 
     /// Atomically increments the mutable borrow counter (`SeqCst`).
-    pub fn increase_refmut(&self) {
+    #[cfg(test)]
+    pub(crate) fn increase_refmut(&self) {
         self.downcast()
             .num_mutable_refs
             .fetch_add(1, AtomicOrdering::SeqCst);
@@ -845,15 +912,9 @@ impl RefAny {
             return None;
         }
 
-        // Increment `num_refs` before checking `can_be_shared()` (`SeqCst`): paired with the
-        // `compare_exchange` in `downcast_mut` and `replace_contents`, at least one side observes
-        // the other's write; back out on failure.
-        self.sharing_info.increase_ref();
-
-        if !self.sharing_info.can_be_shared() {
-            // A mutable borrow is (being) acquired — release and fail.
-            self.sharing_info.decrease_ref();
-            return None;
+        match self.sharing_info.try_borrow() {
+            BorrowAnswer::Taken => {}
+            BorrowAnswer::InUse | BorrowAnswer::Gone => return None,
         }
 
         // Get data pointer from shared RefCountInner (stable while we hold the
@@ -902,21 +963,11 @@ impl RefAny {
             return None;
         }
 
-        // Atomically claim `num_mutable_refs` (0 -> 1, `SeqCst`) before verifying `num_refs == 0`
-        // so concurrent sibling clones cannot acquire aliasing borrows.
+        match self.sharing_info.try_borrow_mut() {
+            BorrowAnswer::Taken => {}
+            BorrowAnswer::InUse | BorrowAnswer::Gone => return None,
+        }
         let inner = self.sharing_info.downcast();
-        if inner
-            .num_mutable_refs
-            .compare_exchange(0, 1, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
-            .is_err()
-        {
-            return None;
-        }
-        if inner.num_refs.load(AtomicOrdering::SeqCst) != 0 {
-            // A shared borrow is live — release the exclusive slot and fail.
-            inner.num_mutable_refs.store(0, AtomicOrdering::SeqCst);
-            return None;
-        }
 
         // Get data pointer from shared RefCountInner
         let data_ptr = inner._internal_ptr;
@@ -1134,28 +1185,9 @@ impl RefAny {
 
         let inner = self.sharing_info.ptr.cast_mut();
 
-        // Atomically claim `num_mutable_refs` (0 -> 1) before checking `num_refs == 0`.
-        let inner_ref = self.sharing_info.downcast();
-
-        // First, try to acquire the mutable lock
-        let mutable_lock_result = inner_ref.num_mutable_refs.compare_exchange(
-            0, // expected: no mutable refs
-            1, // desired: we take the mutable ref
-            AtomicOrdering::SeqCst,
-            AtomicOrdering::SeqCst,
-        );
-
-        if mutable_lock_result.is_err() {
-            // Someone else has a mutable reference
-            return false;
-        }
-
-        // Now check that there are no shared references
-        // Note: We hold the mutable lock, so no new shared refs can be acquired
-        if inner_ref.num_refs.load(AtomicOrdering::SeqCst) != 0 {
-            // Release the lock and fail
-            inner_ref.num_mutable_refs.store(0, AtomicOrdering::SeqCst);
-            return false;
+        match self.sharing_info.try_borrow_mut() {
+            BorrowAnswer::Taken => {}
+            BorrowAnswer::InUse | BorrowAnswer::Gone => return false,
         }
 
         // We now have exclusive access - perform the replacement

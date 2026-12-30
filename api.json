@@ -34611,9 +34611,9 @@
                             }
                         ],
                         "functions": {
-                            "can_be_shared": {
+                            "try_borrow": {
                                 "doc": [
-                                    "Returns true if this RefCount can be shared (no mutable borrows active)"
+                                    "Takes a shared borrow of the data, in one step"
                                 ],
                                 "fn_args": [
                                     {
@@ -34621,13 +34621,16 @@
                                     }
                                 ],
                                 "returns": {
-                                    "type": "bool"
+                                    "type": "BorrowAnswer",
+                                    "doc": [
+                                        "`BorrowAnswer::Taken` when the borrow is held now; end it with `decrease_ref`."
+                                    ]
                                 },
-                                "fn_body": "self.can_be_shared()"
+                                "fn_body": "self.try_borrow()"
                             },
-                            "can_be_shared_mut": {
+                            "try_borrow_mut": {
                                 "doc": [
-                                    "Returns true if this RefCount can be mutably shared (no borrows active)"
+                                    "Takes the exclusive borrow of the data, in one step: of two threads that ask at the same moment at most one gets it"
                                 ],
                                 "fn_args": [
                                     {
@@ -34635,24 +34638,16 @@
                                     }
                                 ],
                                 "returns": {
-                                    "type": "bool"
+                                    "type": "BorrowAnswer",
+                                    "doc": [
+                                        "`BorrowAnswer::Taken` when the borrow is held now; end it with `decrease_refmut`."
+                                    ]
                                 },
-                                "fn_body": "self.can_be_shared_mut()"
-                            },
-                            "increase_ref": {
-                                "doc": [
-                                    "Increases the shared reference count"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "fn_body": "self.increase_ref()"
+                                "fn_body": "self.try_borrow_mut()"
                             },
                             "decrease_ref": {
                                 "doc": [
-                                    "Decreases the shared reference count"
+                                    "Ends a shared borrow that `try_borrow` took"
                                 ],
                                 "fn_args": [
                                     {
@@ -34661,20 +34656,9 @@
                                 ],
                                 "fn_body": "self.decrease_ref()"
                             },
-                            "increase_refmut": {
-                                "doc": [
-                                    "Increases the mutable reference count"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "fn_body": "self.increase_refmut()"
-                            },
                             "decrease_refmut": {
                                 "doc": [
-                                    "Decreases the mutable reference count"
+                                    "Ends the exclusive borrow that `try_borrow_mut` took"
                                 ],
                                 "fn_args": [
                                     {
@@ -34684,6 +34668,42 @@
                                 "fn_body": "self.decrease_refmut()"
                             }
                         },
+                        "repr": "C"
+                    },
+                    "BorrowAnswer": {
+                        "doc": [
+                            "Whether a borrow of the data behind a `RefAny` was taken (`RefCount::try_borrow`, `RefCount::try_borrow_mut`)."
+                        ],
+                        "external": "azul_core::refany::BorrowAnswer",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Taken": {
+                                    "doc": [
+                                        "The borrow is taken and counted. It ends with `decrease_ref` (`decrease_refmut`)."
+                                    ]
+                                },
+                                "InUse": {
+                                    "doc": [
+                                        "Another borrow is in the way: nothing was taken, ask again later."
+                                    ]
+                                },
+                                "Gone": {
+                                    "doc": [
+                                        "The data was already released: there is nothing to borrow any more."
+                                    ]
+                                }
+                            }
+                        ],
                         "repr": "C"
                     },
                     "RenderImageCallbackInfo": {
