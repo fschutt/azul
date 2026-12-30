@@ -57,6 +57,7 @@ use crate::apply::{Applied, Refusal};
 use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::{ApplyError, CanonError, StoreError};
+use crate::restore::history::Floors;
 use crate::store::{Overlay, RegistryRead};
 
 use keys::NotKept;
@@ -450,7 +451,7 @@ fn place(
     }
 }
 
-/// The state of the team before the change. An account without an entry has nobody in it.
+/// The state of the team before the change. An account without an entry has nobody in it, and its first entry names the newest restore too.
 fn begin(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
@@ -463,7 +464,11 @@ fn begin(
             let state = state::team_at(view, entry.checks.teams, mark)?;
             Ok(TeamState::clone(&state))
         }
-        (None, None) => Ok(TeamState::empty(*account)),
+        (None, None) => {
+            let mut state = TeamState::empty(*account);
+            Floors::read(view)?.raise_to_the_newest(&mut state)?;
+            Ok(state)
+        }
         (Some(_), None) | (None, Some(_)) => {
             Err(StoreError::Corrupt("a team log without its mark"))
         }

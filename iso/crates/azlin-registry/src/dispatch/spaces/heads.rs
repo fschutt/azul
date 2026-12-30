@@ -7,15 +7,18 @@
 //! which names entry 100 as the newest one. With that key every device would refuse entry 101 and everything that was built on it. So the group
 //! answers "name entry 101 or a later one", and the laptop makes its key once more.
 
-use azlin_chain::Restores;
 use azlin_known::Read;
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_seams::Epoch;
 use azlin_space_log::{may_name, EntryNumber, HeadMove, Moves, UpTo, WithTheKey};
 use azlin_spaces::{EntryText, SpaceOp, SpaceState, Writers};
 use azlin_teamlog::TeamState;
+use azlin_wire::verbs::HeadNow;
 
 use super::Refused;
+use crate::dispatch::sync::read::head_now;
+use crate::dispatch::sync::refused::HeadIs;
+use crate::dispatch::sync::restore::restores;
 use crate::error::StoreError;
 use crate::space_rows::{
     each_space_row, Droppable, Further, Moved, SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf,
@@ -63,10 +66,14 @@ pub(super) fn names_enough(
         | SpaceOp::LogEndAdd { .. }
         | SpaceOp::Stop { .. } => return Ok(()),
     };
+    let (account, space) = (list.account(), list.id());
     let teams = [team];
-    // No row says yet where a restore set a list back. Until then a list that was set back gives "not known" here, and the key is not taken.
-    let writers = Writers::new(list, &teams, &Restores::new(), now);
-    let remembered = remembered(rows, &list.account(), &list.id()).map_err(NotEnough::Failed)?;
+    // Example: Carol wrote before the servers were set back to a copy. Without the record of that restore nobody can say how much of the lists of that
+    // time still counts, and the key would never be taken.
+    let set_back =
+        restores(rows, &account, &space, &[team.account()]).map_err(NotEnough::Failed)?;
+    let writers = Writers::new(list, &teams, &set_back, now);
+    let remembered = remembered(rows, &account, &space).map_err(NotEnough::Failed)?;
     let moves = remembered.list.iter().map(|moved| {
         let with_the_key = match writers.with_a_new_key(&moved.author, &entry.team) {
             Read::Known(with) => with,
@@ -84,8 +91,33 @@ pub(super) fn names_enough(
         all_from: remembered.all_from,
         list: &moves,
     };
-    may_name(after, list.key_changes(), &moves)
-        .map_err(|_| NotEnough::Refused(Refused::NamesOldFiles))
+    if may_name(after, list.key_changes(), &moves).is_ok() {
+        return Ok(());
+    }
+    let head = head_is(rows, &account, &space).map_err(NotEnough::Failed)?;
+    Err(NotEnough::Refused(Refused::NamesOldFiles(head)))
+}
+
+/// The head as it is now. The device reads the files up to there and makes its key once more.
+fn head_is(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+) -> Result<HeadIs, StoreError> {
+    let (now, value) = head_now(rows, account, space)?;
+    let (restores, at) = match now {
+        HeadNow::Never { restores } => (restores, None),
+        HeadNow::At {
+            number,
+            hash,
+            restores,
+        } => (restores, Some((number, hash))),
+    };
+    Ok(HeadIs {
+        restores,
+        at,
+        value,
+    })
 }
 
 /// The moves of the head of a space that have a row.
