@@ -10,10 +10,10 @@ use azlin_chain::ChainRefusal;
 use azlin_client::{
     enroll::{
         arrived, missing_wraps, new_ways, paper_text, person_key, shown, Arrived, BadNote,
-        DeviceNote, Foreknown, Inside, NewAccount, NewApp, NewDevice, NewWays, NoEntry, NoKeys, NoLock,
-        NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper, Renewed,
-        SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack, WayStanding, Whom,
-        CODE_LIFE, IN_TIME,
+        DeviceNote, Foreknown, Inside, NewAccount, NewApp, NewDevice, NewWays, NoEntry, NoKeys,
+        NoLock, NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper,
+        Renewed, SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack,
+        WayStanding, Whom, CODE_LIFE, IN_TIME,
     },
     first::{AccountAddress, AzlinText},
 };
@@ -26,8 +26,8 @@ use azlin_keys::{
     EntropyError,
 };
 use azlin_regbase::{
-    document_verifier, sign_key_proof, verify_key_proof, CosignedBy, Cosigner, EntryRead, Exporter,
-    Kept, Place, ProofError, ProofKeys, ProofPurpose, ReadList, SealPublic,
+    document_verifier, sign_key_proof, verify_key_proof, AsksFrom, CosignedBy, Cosigner, EntryRead,
+    Exporter, Kept, Place, ProofError, ProofKeys, ReadList, SealPublic,
 };
 use azlin_seams::{
     sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, Epoch, Hash48, KeyId, MemberKind,
@@ -296,15 +296,18 @@ fn a_new_account_with_one_device_signs_in() {
     let here = Exporter::from_bytes([1; Exporter::LEN]);
     let elsewhere = Exporter::from_bytes([2; Exporter::LEN]);
     let key = phone.signing_key().unwrap();
-    let (account, id) = (new.account(), phone.id());
-    let refresh = ProofPurpose::Refresh;
-    let ent = &mut drawn(8);
-    let proof = sign_key_proof(refresh, &account, id.as_bytes(), &here, &key, ent).unwrap();
+    let account = new.account();
+    let first_question = AsksFrom::Device {
+        device: phone.id(),
+        last: None,
+        attempt: 1,
+    };
+    let proof = sign_key_proof(&first_question, &account, &here, &key, &mut drawn(8)).unwrap();
     let keys = ProofKeys {
         public: row.keys.signer(),
         hardware: None,
     };
-    let check = |on| verify_key_proof(refresh, &account, id.as_bytes(), on, &keys, &proof);
+    let check = |on| verify_key_proof(&first_question, &account, on, &keys, &proof);
     assert_eq!(check(&here), Ok(()));
     assert_eq!(check(&elsewhere), Err(ProofError::Bad));
 
@@ -992,7 +995,12 @@ fn a_mail_server_comes_into_the_account_with_a_key_of_its_own() {
         .devices_of(&app.member())
         .map(|device| KeyId::of_kem(&strong(&device.keys).kem))
         .collect();
-    let sealed: Vec<KeyId> = change.keys.as_slice().iter().map(|key| key.recipient).collect();
+    let sealed: Vec<KeyId> = change
+        .keys
+        .as_slice()
+        .iter()
+        .map(|key| key.recipient)
+        .collect();
     assert_eq!((devices.len(), sealed), (1, devices));
 }
 
