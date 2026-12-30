@@ -65,7 +65,7 @@ impl Leads for Leader {
     }
 
     async fn log(&self, order: &Command) -> Result<Answer, NodeError> {
-        let mut entry = order::request(order);
+        let mut entry = order::request_of_the_leader(order);
         entry.stamp(i64::try_from(self.now.load(Ordering::SeqCst)).unwrap());
         let index = self.log.fetch_add(1, Ordering::SeqCst) + 1;
         let entry = openraft::Entry {
