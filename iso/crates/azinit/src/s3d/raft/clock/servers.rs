@@ -20,6 +20,7 @@ use azlin_timeguard::{OperatorId, SourceReading, WallTime};
 use futures::future::BoxFuture;
 
 use super::{program_millis, Asked, Clocks, NoServers, Reply, Round, Rounds};
+use crate::s3d::map::Held;
 use crate::s3d::BuildKind;
 
 /// The port of Roughtime (RFC 10049 section 12.1). The locks and the firewall of the server let its questions out to this one alone.
@@ -109,6 +110,22 @@ pub enum Listed {
     OwnMachine,
     /// Nobody: the time is not certain.
     Nobody(NoServers),
+}
+
+/// Whom a build of this `kind` asks, by what it has of the map of its cluster.
+///
+/// A server whose copy of the map was damaged asks nobody until it has the map again. Example: the operator took a time server out of the
+/// list because its key was stolen. This server took that map and cannot read it any more, so it must not go back to the list of the
+/// program.
+#[must_use]
+pub fn by_the_map(held: &Held, kind: BuildKind) -> Listed {
+    match held {
+        Held::NoMap => listed(None, kind),
+        Held::Map(current) => listed(Some(&current.map.time_servers), kind),
+        Held::OnlyMemory { why, .. } => Listed::Nobody(NoServers(format!(
+            "the copy of the map of the cluster does not count: {why}"
+        ))),
+    }
 }
 
 /// Whom a build of this `kind` asks when the map of its cluster says `named`. `None`: this server has no map yet.

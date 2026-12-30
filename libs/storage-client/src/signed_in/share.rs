@@ -41,7 +41,7 @@ pub enum SharedWith {
 }
 
 impl SharedWith {
-    /// `None`: somebody of another account, or whoever holds a link.
+    /// `None`: somebody of another account, or whoever has the secret of a right that is bound to no person.
     #[must_use]
     pub const fn of(grantee: Grantee) -> Option<SharedWith> {
         match grantee {

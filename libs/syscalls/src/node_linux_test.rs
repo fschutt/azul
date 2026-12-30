@@ -191,10 +191,62 @@ fn what_only_asks_reads_and_connects() {
     }
 }
 
+/// The two with a folder of their own write files there, and no address of theirs can be reached or asked: the one has the keys of the server.
+#[test]
+fn what_keeps_files_alone_has_no_network() {
+    let room = Room::new("files");
+    for node in [Node::Keys, Node::Orders] {
+        let place = room.path().join(node.word());
+        std::fs::create_dir(&place).unwrap();
+        let (end, said) = child(move || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let (mut here, mut there) = std::os::unix::net::UnixStream::pair().unwrap();
+            shut(node).unwrap();
+            std::fs::write(place.join("one.new"), "one").unwrap();
+            File::open(place.join("one.new")).unwrap().sync_all().unwrap();
+            std::fs::rename(place.join("one.new"), place.join("one")).unwrap();
+            assert_eq!(std::fs::read_to_string(place.join("one")).unwrap(), "one");
+            std::fs::remove_file(place.join("one")).unwrap();
+            here.write_all(b"y").unwrap();
+            assert_eq!(there.read(&mut [0; 4]).unwrap(), 1);
+            assert!(UdpSocket::bind("127.0.0.1:0").is_err());
+            assert!(TcpStream::connect(listener.local_addr().unwrap()).is_err());
+        });
+        assert_eq!(end, End::Exit(0), "{node:?}: {said}");
+        let refused: Vec<&str> = said.lines().map(|line| line.split(' ').nth(1).unwrap_or(line)).collect();
+        assert_eq!(refused, ["socket", "socket"], "{node:?}: {said}");
+    }
+}
+
+/// What the desk of the orders does with its files: a folder with a mode, a file with a mode, and a lock that another run may have.
+#[test]
+fn the_desk_of_the_orders_keeps_its_files() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let room = Room::new("desk");
+    for node in [Node::Store, Node::Orders] {
+        let place = room.path().join(node.word());
+        let (end, said) = child(move || {
+            shut(node).unwrap();
+            std::fs::create_dir(&place).unwrap();
+            std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o711)).unwrap();
+            let lock = File::create(place.join("lock")).unwrap();
+            lock.set_permissions(std::fs::Permissions::from_mode(0o640)).unwrap();
+            lock.try_lock().unwrap();
+            let other = File::open(place.join("lock")).unwrap();
+            assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            lock.unlock().unwrap();
+            other.try_lock().unwrap();
+            assert!(std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o4711)).is_err());
+        });
+        assert_eq!(end, End::Exit(0), "{node:?}: {said}");
+        assert_eq!(said.lines().count(), 1, "{node:?}: {said}");
+    }
+}
+
 /// Those that open nothing: they work with what they had before, and get no file, no socket and no connection of their own.
 #[test]
 fn what_opens_nothing_works_with_what_it_has() {
-    for node in [Node::Door, Node::Keys, Node::Installer, Node::Disks] {
+    for node in [Node::Door, Node::Installer, Node::Disks] {
         let (end, said) = child(move || {
             let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
             let (mut here, mut there) = std::os::unix::net::UnixStream::pair().unwrap();

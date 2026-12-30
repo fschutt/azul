@@ -13,8 +13,9 @@ use azlin_client::{
         delete_account, make_private, missing_wraps, new_ways, person_key, refuse, remove_member,
         set_role, stop, suspend_member, take_out_for, AdminOrder, DeviceNote, Foreknown, GivenRole,
         Inside, InvitedAs, Needs, NewAccount, NewDevice, NewInvitation, NewPerson, NewWays,
-        NoEntry, NoHelp, NoPersonKey, NoStop, NotAnew, NotLetIn, OldDevices, OwnDevice, Renewed,
-        SeenAnswer, SeenCode, Sooner, Standing, Theirs, Vouched, WayBack, WayStanding, WithKey,
+        NoEntry, NoHelp, NoPersonKey, NoStop, NotAnew, NotLetIn, NotWelcome, OldDevices, OwnDevice,
+        Renewed, SeenAnswer, SeenCode, Sooner, Standing, Theirs, Vouched, WayBack, WayStanding,
+        WithKey,
     },
     new_keys::{
         names::{EntryNames, Name},
@@ -958,4 +959,25 @@ fn an_invitation_is_not() {
     };
     assert_eq!(invites(at(600)), None);
     assert_eq!(invites(at(601)), Some(NoEntry::LogOld));
+}
+
+/// The same for whoever answers an invitation. Anna signs beside his first entry, and no rule is asked at that moment.
+#[test]
+fn nobody_is_welcomed_behind_an_old_end() {
+    let (anna, mut account) = Account::of_anna(AccountKind::Family);
+    let (phone, ent) = (anna.first_device(), &mut drawn(5));
+    let new = NewInvitation::draw(InvitedAs::Member, BTreeSet::new(), ent).unwrap();
+    let change = account.inside(phone, at(0), |inside| new.change(inside, ent).unwrap());
+    account.takes(&change, at(0));
+    let bob = NewPerson::draw(new.invitation(&account.team(at(0))).unwrap(), ent).unwrap();
+    let answer = bob.answer().unwrap().squares().unwrap().join("\n");
+    let compared = SeenAnswer::from_text(&answer).unwrap().same_words();
+    let log = account.log(at(0));
+    let welcomed = |now| {
+        let inside = Inside::of(&log, phone, now).unwrap();
+        compared.welcome(&inside, &mut drawn(6)).err()
+    };
+    assert_eq!(welcomed(at(600)), None);
+    let why = NotWelcome::Entry(NoEntry::LogOld);
+    assert_eq!(welcomed(at(601)), Some(why));
 }
