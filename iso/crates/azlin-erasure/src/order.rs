@@ -2,7 +2,8 @@
 //!
 //! The owner signs `account_delete` in the team log, or the admins together, each with a passkey. The order waits 14 days. In that time one
 //! owner, one admin or the paper code can stop it. After that the team log says that the account may be erased, and [`due_order`] makes a
-//! [`DueOrder`] of it. Whatever erases asks for this value, and no other code can make one:
+//! [`DueOrder`] of it. An account goes only with this value, and no other code can make one. (An account that came back with a restored copy
+//! goes a second time by its line in the journal, see [`crate::begin_again`].)
 //!
 //! ```compile_fail,E0451
 //! use azlin_erasure::DueOrder;
