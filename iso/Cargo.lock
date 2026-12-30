@@ -404,6 +404,7 @@ dependencies = [
  "azlin-pay-sandbox",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-registry",
  "azlin-run-program",
  "azlin-seams",
  "azlin-space-log",
