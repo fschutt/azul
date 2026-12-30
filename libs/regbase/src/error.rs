@@ -52,6 +52,9 @@ pub enum BoundError {
         /// The limit.
         max: usize,
     },
+    /// Trusted keys that say of no map that it named them.
+    #[error("the keys do not say which map names them")]
+    KeysWithoutMap,
     /// A byte string that is not exactly the length its suite gives.
     #[error("{what}: {len} bytes, the suite gives {want}")]
     WrongLength {
