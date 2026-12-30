@@ -24,9 +24,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use azlin_contract::dbtokens::{
-    access, Auth, Database, DbDescriptor, DescriptorDocument, DescriptorError, DescriptorType,
-    Fallback, Grant, Principal, Roots, TokenScope,
+    Auth, DbDescriptor, DescriptorDocument, DescriptorError, DescriptorType, Fallback,
 };
+/// The plan's table of who opens which database, for whoever makes a list or opens one.
+pub use azlin_contract::dbtokens::{access, Database, Grant, Principal, Roots, TokenScope};
 use azul_crypto::kem::KemPublic;
 use azul_crypto::rng::OsRng;
 use azul_crypto::{seal, CryptoError, Policy};
