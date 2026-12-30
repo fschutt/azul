@@ -1,0 +1,15 @@
+# row: session-an-app-ends-an-account
+# why: an app with the role of an owner still gets credentials for a closed account
+# killers: azlin-registry:s9b_15_the_accounts_standing_applies_to_apps
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -534,7 +534,7 @@
+ const fn ends_it(subject: &RefreshSubject, role: AccountRole) -> bool {
+     match subject {
+         RefreshSubject::Device { .. } | RefreshSubject::Recovering { .. } => leads(role),
+-        RefreshSubject::App { .. } => false,
++        RefreshSubject::App { .. } => leads(role),
+     }
+ }
+ 

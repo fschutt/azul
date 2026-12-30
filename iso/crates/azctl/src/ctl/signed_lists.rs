@@ -12,6 +12,7 @@ use std::fmt;
 
 use azlin_proto::args;
 use azlin_proto::ladder::Competitors;
+use azlin_proto::placement::rows::price_row;
 use azlin_proto::placement::sign::{MapKey, MapTrust};
 use azlin_proto::prices::{self, Ladder, PriceChange, SignedRow};
 use azlin_proto::time::rfc3339;
@@ -19,7 +20,7 @@ use azlin_proto::units::{OperatorClock, UnixSecs};
 
 use super::control::Ctl;
 use super::out;
-use super::prices::{money, price_rows, signed_row};
+use super::prices::{money, price_rows};
 
 /// The kinds of lists, each with a table of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +66,7 @@ impl ListKind {
                 "select version, body, hash, key_gen, sig, created_at from price_ladders order by version desc limit ?"
             }
             ListKind::Change => {
-                "select id, body, hash, key_gen, sig, created_at from price_changes order by id desc limit ?"
+                "select id as version, body, hash, key_gen, sig, created_at from price_changes order by id desc limit ?"
             }
             ListKind::Competitors => {
                 "select version, body, hash, key_gen, sig, created_at from competitor_tables order by version desc limit ?"
@@ -118,8 +119,7 @@ pub async fn read(ctl: &Ctl, trust: &MapTrust) -> anyhow::Result<Vec<SignedList>
     let mut lists = Vec::new();
     for kind in ListKind::ALL {
         let rows = price_rows(ctl, kind.read_sql(), args![max]).await?;
-        let rows = rows.iter().map(|r| signed_row(&r, kind.id()));
-        lists.extend(rows.filter_map(|row| SignedList::of(kind, row, trust)));
+        lists.extend(rows.iter().map(price_row).filter_map(|row| SignedList::of(kind, row, trust)));
     }
     Ok(lists)
 }
