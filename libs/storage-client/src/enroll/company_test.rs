@@ -21,7 +21,7 @@ use crate::{
     signed_in::TeamLog,
 };
 
-pub(super) const HOUR: u64 = 60 * 60;
+pub(crate) const HOUR: u64 = 60 * 60;
 pub(crate) const DAY: u64 = 24 * HOUR;
 
 /// More than a week after Bob became an admin. From then on he counts in every order that an admin can give.
@@ -39,11 +39,11 @@ pub(crate) fn drawn(seed: u64) -> SeededEntropy {
 pub(crate) struct Servers {
     account: AccountId,
     rows: Vec<TeamRow>,
-    pub(super) wraps: Vec<WrappedKey>,
+    pub(crate) wraps: Vec<WrappedKey>,
 }
 
 impl Servers {
-    pub(super) fn take(&mut self, change: &TeamChange, time: Stamp) {
+    pub(crate) fn take(&mut self, change: &TeamChange, time: Stamp) {
         self.take_entries(change.entries.as_slice(), time);
         self.wraps.extend_from_slice(change.keys.as_slice());
     }
@@ -65,7 +65,7 @@ impl Servers {
     }
 
     /// Reads the log on this device, and does something with it at once.
-    pub(super) fn read_on<T>(
+    pub(crate) fn read_on<T>(
         &self,
         device: &OwnDevice,
         now: Stamp,
@@ -75,7 +75,7 @@ impl Servers {
     }
 
     /// The device signs these orders, and the servers take them.
-    pub(super) fn order(&mut self, device: &OwnDevice, orders: Vec<Op>, now: Stamp) {
+    pub(crate) fn order(&mut self, device: &OwnDevice, orders: Vec<Op>, now: Stamp) {
         let signed = self.read_on(device, now, |inside| {
             inside.sign(orders, &mut drawn(90)).unwrap().entries
         });
@@ -108,7 +108,7 @@ impl Servers {
 pub(crate) struct Company {
     pub(crate) servers: Servers,
     pub(crate) anna: NewAccount,
-    pub(super) laptop: OwnDevice,
+    pub(crate) laptop: OwnDevice,
     pub(crate) bob: NewPerson,
     pub(crate) carol: NewPerson,
 }
@@ -164,7 +164,7 @@ impl Company {
         self.anna.first_device()
     }
 
-    pub(super) fn bobs(&self) -> &OwnDevice {
+    pub(crate) fn bobs(&self) -> &OwnDevice {
         self.bob.first_device()
     }
 
@@ -173,12 +173,12 @@ impl Company {
     }
 
     /// Anna's phone does something with the log that it has just read.
-    pub(super) fn on_the_phone<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
+    pub(crate) fn on_the_phone<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
         self.servers.read_on(self.phone(), now, does)
     }
 
     /// The order goes from Anna to Bob as a message. He reads it on his device and signs beside her.
-    pub(super) fn bob_signs(&self, order: &AdminOrder, now: Stamp) -> AdminOrder {
+    pub(crate) fn bob_signs(&self, order: &AdminOrder, now: Stamp) -> AdminOrder {
         let sent = order.for_another().unwrap();
         self.servers.read_on(self.bobs(), now, |inside| {
             let read = AdminOrder::read(inside, &sent).unwrap();
@@ -188,7 +188,7 @@ impl Company {
     }
 
     /// The servers take the order at this moment.
-    pub(super) fn takes(&mut self, order: &AdminOrder, now: Stamp) {
+    pub(crate) fn takes(&mut self, order: &AdminOrder, now: Stamp) {
         let change = self.on_the_phone(now, |inside| order.change(inside).unwrap());
         self.servers.take(&change, now);
     }
@@ -226,7 +226,7 @@ impl Passkey {
     }
 
     /// What the browser gives back when the program asks about this order.
-    pub(super) fn confirms(self, order: &AdminOrder) -> PasskeyProof {
+    pub(crate) fn confirms(self, order: &AdminOrder) -> PasskeyProof {
         self.says_yes_to(&order.hash())
     }
 

@@ -229,7 +229,7 @@ The Groups tab of the People section on a desktop window (1280 x 800, flora): th
 
 The Permissions tab of the People section on a desktop window (1280 x 800, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
 
-1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
+1. Permissions: the five things a role of the workspace may do, the ten things in a group, and the four notes
 
 ## workspace_desktop_people_sheets
 
@@ -602,7 +602,7 @@ The Groups tab of the People section on the phone's layout (Pixel 8, 412 x 915, 
 
 The Permissions tab of the People section on the phone's layout (Pixel 8, 412 x 915, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
 
-1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
+1. Permissions: the five things a role of the workspace may do, the ten things in a group, and the four notes
 
 ## workspace_phone_people_sheets
 

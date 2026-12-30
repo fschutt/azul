@@ -18,7 +18,9 @@ use azlin_keys::strong::{
     KeyBundle, Signer as SealedBy,
 };
 use azlin_policy::Policy as Rules;
-use azlin_seams::{AccountId, AccountKind, Entropy, Epoch, Hash48, MemberId, Secret, Stamp};
+use azlin_seams::{
+    AccountId, AccountKind, Entropy, Epoch, Hash48, MemberId, RestoreEpoch, Secret, Stamp,
+};
 use azlin_teamlog::{
     account_number, canonical_of, names_hash, AccountRandom, DecodedEntry, EntryCodec,
     EntryDecoder, Op, PublicKeys, Signer, TooLong,
@@ -155,6 +157,28 @@ impl NewAccount {
         })
     }
 
+    /// The same account, beginning with the usual rules for an account of `kind`. Its number, its keys, its paper and the sealed
+    /// names stay as they are, because none of them is made from the rules.
+    ///
+    /// Example: Anna opens an account for herself and prints the paper. Then she uses the invitation of her company, and that is one for a team.
+    /// The servers refuse her first entry, because the rules of a private person are softer than those of a team, and they say which kind it has to
+    /// be. The app sends the same account with the rules of a team, and the paper in her drawer still opens it.
+    ///
+    /// The kind comes from a server, and a server may lie. When it names a kind with softer rules than the one that the person has chosen,
+    /// the app asks her before it calls this. Otherwise one server could make the account of a company one in which nobody writes down who did
+    /// what.
+    ///
+    /// The app keeps the changed account on the disk ([`NewAccount::to_secret_bytes`]) before it sends it, as it did with the first one.
+    /// When the servers have an earlier first entry after all, they refuse this one, as in [`NewAccount::first_change_at`].
+    #[must_use]
+    pub fn with_rules_of(mut self, kind: AccountKind) -> NewAccount {
+        // The first entry of an account is always this one, and no other order has these rules.
+        if let Op::Genesis { policy, .. } = &mut self.genesis {
+            *policy = Rules::defaults(kind);
+        }
+        self
+    }
+
     #[must_use]
     pub const fn account(&self) -> AccountId {
         self.account
@@ -199,6 +223,8 @@ impl NewAccount {
     /// the person, sealed to this device and to the paper, and the key of the names, sealed to the person. The account has a
     /// way back from its first moment, and each later device of the person reads the names.
     ///
+    /// It is for a storage that was never set back to a copy ([`NewAccount::first_change_at`] is for every one).
+    ///
     /// The bytes that are signed are the same each time, and so are their hashes: a server that has taken the change
     /// and is asked again answers "already". It takes about a second and 512 MB, because the keys of the paper are
     /// made slowly on purpose.
@@ -211,10 +237,14 @@ impl NewAccount {
         form: WayForm,
         ent: &mut dyn Entropy,
     ) -> Result<TeamChange, NoEntry> {
-        self.first_change_at(self.at, form, ent)
+        self.first_change_at(self.at, RestoreEpoch::ZERO, form, ent)
     }
 
-    /// The same with another time in the entries. The account, its keys and its paper stay the same.
+    /// The same with another time and another restore in the entries. The account, its keys and its paper stay the same.
+    ///
+    /// `after` is the newest restore of the whole storage, as the operator has signed it. It is zero only when the storage says that
+    /// there was none. Example: the storage burned down in March and came back from a copy, and Anna opens her account in April. Since
+    /// March the servers take only entries that name this restore, so without it they would never take her account.
     ///
     /// Example: the clock of Anna's computer was a year ahead when she pressed "New account", and the servers refuse an entry
     /// from next year. She sets the clock right and presses it again. The paper that she has printed must open the account then.
@@ -228,6 +258,7 @@ impl NewAccount {
     pub fn first_change_at(
         &self,
         at: Stamp,
+        after: RestoreEpoch,
         form: WayForm,
         ent: &mut dyn Entropy,
     ) -> Result<TeamChange, NoEntry> {
@@ -244,7 +275,7 @@ impl NewAccount {
             ways: BTreeMap::from([way_for_log(&paper)?]),
         };
         let entries = sign_all(
-            Spot::first(self.account),
+            Spot::first(self.account, after),
             (Signer::Device(self.first.id()), &self.first.signing_key()?),
             at,
             vec![
@@ -301,11 +332,12 @@ impl NewAccount {
         })
     }
 
-    /// The bytes of the first entry that are signed.
+    /// The bytes of the first entry, as they are kept on this computer. The time and the restore in the one that is sent can be others.
     fn first_entry(&self) -> Result<Vec<u8>, TooLong> {
         let signer = Signer::Device(self.first.id());
         let (_, hash) = &self.sealed;
-        Spot::first(self.account).entry(signer, self.at, self.genesis.clone(), Some(*hash))
+        let spot = Spot::first(self.account, RestoreEpoch::ZERO);
+        spot.entry(signer, self.at, self.genesis.clone(), Some(*hash))
     }
 
     /// What the program keeps until the account is open: the secrets, and behind them the sealed names and the first entry as it is signed.

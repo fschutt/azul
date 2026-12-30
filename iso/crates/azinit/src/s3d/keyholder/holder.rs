@@ -15,6 +15,7 @@ use azlin_regbase::{DocumentKey, SealedBlob, VoterId};
 use azlin_registry::keys::{HolderError, KeyHolder, SealLabel};
 
 use super::others::{NotItsKey, Others};
+use super::words::Disputed;
 use crate::s3d::map::MapState;
 
 /// The node's own key, the public keys of the other voters, and the maps that say for whom it seals.
@@ -47,6 +48,15 @@ impl Holder {
 
     pub const fn key(&self) -> &BoxKey {
         &self.key
+    }
+
+    /// The holder for a question of somebody who knows two maps with one number, or does not. This server may have seen only one of them.
+    #[must_use]
+    pub const fn under(&self, disputed: Disputed) -> Under<'_> {
+        Under {
+            holder: self,
+            disputed,
+        }
     }
 
     /// Those of `voters` to which nothing can be sealed before they have shown their box key.
@@ -116,6 +126,34 @@ impl KeyHolder for Holder {
         let sealed = seal_strong(&to, &label.to_bytes(), &key.secret());
         let sealed = sealed.map_err(|_| HolderError::Unavailable)?;
         SealedBlob::new(sealed).map_err(|_| HolderError::Unavailable)
+    }
+}
+
+/// A [`Holder`] for one question ([`Holder::under`]).
+pub struct Under<'a> {
+    holder: &'a Holder,
+    disputed: Disputed,
+}
+
+impl KeyHolder for Under<'_> {
+    fn me(&self) -> VoterId {
+        self.holder.me()
+    }
+
+    fn open_own(&self, label: &SealLabel, blob: &SealedBlob) -> Result<DocumentKey, HolderError> {
+        self.holder.open_own(label, blob)
+    }
+
+    fn seal_to(
+        &self,
+        label: &SealLabel,
+        key: &DocumentKey,
+        ent: &mut dyn Entropy,
+    ) -> Result<SealedBlob, HolderError> {
+        match self.disputed {
+            Disputed::Yes if label.voter != self.me() => Err(HolderError::Unavailable),
+            Disputed::Yes | Disputed::No => self.holder.seal_to(label, key, ent),
+        }
     }
 }
 

@@ -28,14 +28,14 @@ use azlin_teamlog::roles::{at_most, is_admin_class};
 use azlin_teamlog::rows::MemberRow;
 use azlin_teamlog::{
     account_number, invite_hash, read_entry, GroupKind, GroupRole, InRole, InviteSecret,
-    MemberThen, NotAnEntry, Op, OpName, RawEntry, Role, SentEntry, Signer, TeamState, WaySet,
-    NEW_IN_THE_ROLE,
+    MemberThen, NotAnEntry, Op, OpName, PublicKeys, RawEntry, Role, SentEntry, Signer, TeamState,
+    WaySet, NEW_IN_THE_ROLE,
 };
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::TeamEntry;
 
 use crate::account::{
-    Account, Brought, Delegate, Direct, GroupHeld, Invitation, Link, Machine, Person,
+    Account, Brought, Delegate, Direct, GroupHeld, Invitation, Link, Machine, NamedKeys, Person,
 };
 use crate::by_orders::{Asks, At};
 use crate::line::Line;
@@ -95,9 +95,38 @@ pub(crate) fn read(entry: &TeamEntry) -> Result<RawEntry, NotAnEntry> {
 #[derive(Debug)]
 pub(crate) enum RolesBy<'a> {
     /// In the rows of this answer, under the root in the signed head (`member_get`).
-    Rows(BTreeMap<MemberId, MemberRow>),
+    Rows(Rows),
     /// In the orders about him. A proof that a right ended has no rows.
     Orders(Orders<'a>),
+}
+
+/// The members in the rows of an answer, and the orders in its entries that gave somebody a role.
+///
+/// The orders are looked up before the entries are checked. Example: Dave was made an administrator, let Eve in, and is an
+/// employee again. His row says "employee", so whoever checks the entry about Eve has to know that the order which made him
+/// one comes later. An order that is not rightly signed is refused when its turn comes, and the whole answer with it.
+#[derive(Debug)]
+pub(crate) struct Rows {
+    members: BTreeMap<MemberId, MemberRow>,
+    orders: BTreeMap<MemberId, BTreeMap<ChainSeq, Role>>,
+}
+
+impl Rows {
+    pub(crate) fn new(members: BTreeMap<MemberId, MemberRow>, entries: &[RawEntry]) -> Rows {
+        let mut orders: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+        for entry in entries {
+            if let Op::MemberRole { member, role, .. } = &entry.op {
+                orders.entry(*member).or_default().insert(entry.seq, *role);
+            }
+        }
+        Rows { members, orders }
+    }
+
+    fn role_at(&self, person: &Person, id: &MemberId, place: ChainSeq) -> Option<Role> {
+        let known = || person.row.as_ref().map(|seen| &seen.row);
+        let row = self.members.get(id).or_else(known)?;
+        person.role_after(place, row, self.orders.get(id))
+    }
 }
 
 /// What a device knows beside the entries of a proof that has no rows.
@@ -186,10 +215,7 @@ impl Check<'_> {
     /// counted before the entry came. `at` is the time at which the entry came.
     pub(crate) fn role_at(&self, person: &Person, id: &MemberId, (place, at): At) -> Option<Role> {
         match &self.roles {
-            RolesBy::Rows(rows) => {
-                let known = || person.row.as_ref().map(|seen| &seen.row);
-                person.role_after(place, rows.get(id).or_else(known)?)
-            }
+            RolesBy::Rows(rows) => rows.role_at(person, id, place),
             RolesBy::Orders(orders) => {
                 let (given, ordered) = person.roles.range(..place).next_back()?;
                 let read = orders
@@ -295,11 +321,13 @@ impl Account {
             Op::Genesis {
                 owner,
                 device,
+                member_keys,
                 device_keys,
                 random,
                 ..
             } => {
                 self.opened_by(entry, check, *owner, *device, device_keys.signer())?;
+                self.brings_keys(place, *owner, member_keys);
                 if account_number(device_keys.signer(), random) != self.account {
                     return Err(NoProof::AnotherAccount { came: entry.hash });
                 }
@@ -307,9 +335,9 @@ impl Account {
             Op::MemberJoin {
                 member,
                 device,
+                member_keys,
                 device_keys,
                 secret,
-                ..
             } => {
                 let inviter = self.invited(place, *member, *device, secret)?;
                 if entry.signer != Signer::Device(*device) {
@@ -321,6 +349,18 @@ impl Account {
                 let hand = self.let_in_by(entry, check, inviter)?;
                 check.hands.push(hand);
                 self.joined(place, *member, *device, device_keys.signer());
+                self.brings_keys(place, *member, member_keys);
+            }
+            Op::MemberRekey { member, keys } => {
+                // Nobody makes the keys of somebody else, not even the owner of the account: whoever does could open what
+                // others seal to her.
+                match self.signed_by(entry, check)? {
+                    By::Member { member: by, .. } if by == *member => {}
+                    By::Member { .. } | By::Service | By::Way(..) => {
+                        return Err(NoProof::NoRight { place })
+                    }
+                }
+                self.brings_keys(place, *member, &keys.keys);
             }
             Op::MemberInvite {
                 member,
@@ -340,6 +380,7 @@ impl Account {
                     joined: None,
                     roles: [(place, *role)].into(),
                     scopes: BTreeMap::new(),
+                    keys: None,
                     row: None,
                 };
                 if !self.may_bring_into(groups, &who, entry, check) {
@@ -474,7 +515,6 @@ impl Account {
             | Op::MemberResume { .. }
             | Op::MemberRemove { .. }
             | Op::MemberManaged { .. }
-            | Op::MemberRekey { .. }
             | Op::PolicySet { .. }
             | Op::EscrowSet { .. }
             | Op::EscrowOpen { .. }
@@ -539,6 +579,7 @@ impl Account {
                 joined: None,
                 roles: [(place, Role::Owner)].into(),
                 scopes: BTreeMap::new(),
+                keys: None,
                 row: None,
             },
         );
@@ -551,6 +592,19 @@ impl Account {
             person.joined = Some(place);
         }
         self.machine(place, (member, Brought::ByHimself), device, key);
+    }
+
+    /// This entry names the keys of a member. The newest ones stay: nobody seals anything to an older key.
+    fn brings_keys(&mut self, place: ChainSeq, member: MemberId, keys: &PublicKeys) {
+        let Some(person) = self.members.get_mut(&member) else {
+            return;
+        };
+        if person.keys.as_ref().is_none_or(|known| known.place < place) {
+            person.keys = Some(NamedKeys {
+                place,
+                keys: keys.clone(),
+            });
+        }
     }
 
     fn machine(

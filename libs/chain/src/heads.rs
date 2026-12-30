@@ -11,7 +11,9 @@ use core::num::NonZeroU64;
 use azlin_cbor::{Limits, Value};
 use azlin_regbase::written::{case, case_of, fields, group, parts};
 use azlin_regbase::{Beside, NotRead, OwnNumber, Place, Written};
-use azlin_seams::{mutant, AccountId, Domain, Hash48, RestoreEpoch, SpaceId, Stamp};
+use azlin_seams::{
+    hash48, mutant, AccountId, ChainSeq, Domain, Hash48, RestoreEpoch, SpaceId, Stamp,
+};
 
 use crate::entry::{ChainId, Head};
 use crate::fresh::Proven;
@@ -20,10 +22,41 @@ use crate::signed::{
 };
 use crate::text;
 
+/// What stands in front of the parts of [`list_times`].
+const LIST_TIMES: &str = "azlin-list-times-v1";
+
+/// One hash over the times of all entries of a team log or of a member list, up to the entry `seq`. `before` is the
+/// value up to the entry before it, `None` for the first one. `at` is the time that the leader gave the entry.
+///
+/// Nobody who writes an entry signs the time at which it arrives, because the leader sets it. So the metadata group
+/// signs this value in each head ([`TeamHead::times`], [`SpaceHead::times`]), and whoever reads the list works it out
+/// again. Example: Anna took her old laptop out this morning. A server that somebody has broken into says that it was a
+/// month ago, when the laptop still waited to be let in. With that time everything that Anna wrote on it since would
+/// count for nobody. The value of the list with the wrong time is another one than the one in the head.
+///
+/// After a restore the list goes on from the value up to the last entry that is still there.
+///
+/// Implements planning/architecture.md section 5.9 (the leader's stamp of an entry).
+///
+/// Caller: [`crate::Tip::advance`], which a server and a device both go through for each entry.
+#[must_use]
+pub fn list_times(before: Option<&Hash48>, seq: ChainSeq, entry: &Hash48, at: Stamp) -> Hash48 {
+    let before: &[u8] = before.map_or(&[], |hash| hash.as_bytes());
+    hash48(
+        LIST_TIMES,
+        &[
+            before,
+            &seq.get().to_be_bytes(),
+            entry.as_bytes(),
+            &at.as_secs().to_be_bytes(),
+        ],
+    )
+}
+
 /// The head of the log of a team.
 ///
-/// In the signed text the fields have the numbers 1 to 6: the account, the number, the hash and the restore
-/// of the place, the state, the time.
+/// In the signed text the fields have the numbers 1 to 7: the account, the number, the hash and the restore
+/// of the place, the state, the times of the entries, the time.
 ///
 /// Implements planning/architecture.md section 5.9 (a device wraps a key only after it holds a head that the
 /// metadata group signed at most 10 minutes before).
@@ -39,14 +72,16 @@ pub struct TeamHead {
     /// are after the newest entry. Somebody who may not read the log gets one row and its way to this root.
     /// Example: a guest checks that the device of his host is still in the team.
     pub state: Hash48,
+    /// The times of all entries up to the newest one, as [`list_times`] adds them up.
+    pub times: Hash48,
     /// The leader's time when it was signed.
     pub signed: Stamp,
 }
 
 /// The head of a space: of its member list and of its files.
 ///
-/// In the signed text the fields have the numbers 1 to 7: the account, the space, the number, the hash and
-/// the restore of the place, the files, the time.
+/// In the signed text the fields have the numbers 1 to 8: the account, the space, the number, the hash and
+/// the restore of the place, the times of the entries, the files, the time.
 ///
 /// Implements planning/architecture.md section 5.9 and section 5.13 (a head never goes backwards).
 ///
@@ -59,6 +94,8 @@ pub struct SpaceHead {
     pub space: SpaceId,
     /// The newest entry of the member list, and the newest restore of the metadata.
     pub place: Place,
+    /// The times of all entries of the member list up to the newest one, as [`list_times`] adds them up.
+    pub times: Hash48,
     /// How far the files are.
     pub log: SpaceLog,
     /// The leader's time when it was signed.
@@ -173,7 +210,8 @@ impl Document for TeamHead {
 
     fn obeys(&self) -> Result<(), NoDocument> {
         text::something(&self.place.hash)?;
-        text::something(&self.state)
+        text::something(&self.state)?;
+        text::something(&self.times)
     }
 
     fn to_value(&self) -> Value {
@@ -183,16 +221,18 @@ impl Document for TeamHead {
             self.place.hash.to_value(),
             self.place.restores.to_value(),
             self.state.to_value(),
+            self.times.to_value(),
             Value::Uint(self.signed.as_secs()),
         ])
     }
 
     fn from_value(value: &Value) -> Result<TeamHead, NoDocument> {
-        let [account, seq, hash, restores, state, signed] = fields(value)?;
+        let [account, seq, hash, restores, state, times, signed] = fields(value)?;
         Ok(TeamHead {
             account: AccountId::from_bytes(text::exactly(account)?),
             place: place(seq, hash, restores)?,
             state: Hash48::from_value(state)?,
+            times: Hash48::from_value(times)?,
             signed: Stamp::from_secs(text::number(signed)?),
         })
     }
@@ -208,6 +248,7 @@ impl Document for SpaceHead {
 
     fn obeys(&self) -> Result<(), NoDocument> {
         text::something(&self.place.hash)?;
+        text::something(&self.times)?;
         self.log.obeys()
     }
 
@@ -218,17 +259,19 @@ impl Document for SpaceHead {
             OwnNumber(self.place.seq).to_value(),
             self.place.hash.to_value(),
             self.place.restores.to_value(),
+            self.times.to_value(),
             self.log.to_value(),
             Value::Uint(self.signed.as_secs()),
         ])
     }
 
     fn from_value(value: &Value) -> Result<SpaceHead, NoDocument> {
-        let [account, space, seq, hash, restores, log, signed] = fields(value)?;
+        let [account, space, seq, hash, restores, times, log, signed] = fields(value)?;
         Ok(SpaceHead {
             account: AccountId::from_bytes(text::exactly(account)?),
             space: SpaceId::from_value(space)?,
             place: place(seq, hash, restores)?,
+            times: Hash48::from_value(times)?,
             log: SpaceLog::from_value(log)?,
             signed: Stamp::from_secs(text::number(signed)?),
         })

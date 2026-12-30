@@ -21,7 +21,6 @@ use std::{
     sync::Arc,
 };
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{
         withdraw, Compared, GivenRole, Inside, InvitationStands, InvitedAs, Needs, NewInvitation,
@@ -382,7 +381,7 @@ fn has(stands: RightStands, role: SharedAs) -> bool {
 }
 
 pub(super) fn just_read<'a>(behind: &Behind<'a>) -> Result<JustRead<'a>, NotChanged> {
-    let restores = Arc::new(Restores::new());
+    let restores = Arc::clone(behind.list.restores());
     JustRead::of(behind.team, behind.list, restores, behind.me, behind.now)
         .map_err(|why| not_changed(behind.list.space(), why.into()))
 }
@@ -400,8 +399,8 @@ pub(super) fn not_changed(space: SpaceId, why: NoOrder) -> NotChanged {
         NoOrder::Lists(NoNewKey::NotMine(why)) => NotChanged::NoKey(why),
         NoOrder::Lists(NoNewKey::Refused(why)) => NotChanged::by_list(space, why),
         NoOrder::Lists(why) => NotChanged::Fault(Fault::NoNewKey(why)),
-        // [`ThisDevice::confirmed`] has its own answer for the first two, and no order here names a manager for a space without one.
-        why @ (NoOrder::AnotherPasskey | NoOrder::ListMoved | NoOrder::ManagesItself) => {
+        // [`ThisDevice::confirmed`] has its own answer for both.
+        why @ (NoOrder::AnotherPasskey | NoOrder::ListMoved) => {
             NotChanged::Fault(Fault::Computer(why.to_string()))
         }
     }

@@ -7,12 +7,9 @@ use std::net::IpAddr;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use azlin_mesh::door::{Begun, Door};
-use azlin_mesh::me::{Members, NoMe};
+use azlin_mesh::me::{Keys, Members, NoMe};
 use azlin_mesh::{Id, Me, Member, NetworkKind};
 use azlin_proto::keys::Seed;
-use azlin_regbase::KeyFault;
-
-use crate::s3d::stored::ReceiptKey;
 
 /// The name of the network in the proofs. The kind, [`NetworkKind::Storage`], keeps a proof for another program of the same owner from counting here.
 pub const NETWORK: &str = "azlin-storage";
@@ -22,8 +19,6 @@ pub const NETWORK: &str = "azlin-storage";
 pub enum NoLinks {
     #[error("the links to the other servers: {0}")]
     Me(#[from] NoMe),
-    #[error("the keys that sign the receipts: {0}")]
-    Receipts(#[from] KeyFault),
 }
 
 /// The servers of the cluster now, by node.
@@ -135,18 +130,27 @@ pub struct Net {
     me: Arc<Me>,
     nodes: Arc<Nodes>,
     members: Members,
-    receipts: Arc<ReceiptKey>,
     /// Where somebody stands who has not proved yet which server it is. There is none before [`Net::begin`].
     door: Arc<OnceLock<Door>>,
 }
 
 impl Net {
-    /// With the keys that come from this node's seed. There is no list yet: nobody gets in before [`Nodes::set`].
+    /// With the keys that come from this node's seed, in this program.
+    ///
+    /// # Errors
+    ///
+    /// As [`Net::with`].
+    pub fn new(seed: &Seed) -> Result<Net, NoLinks> {
+        Net::with(seed.mesh_keys())
+    }
+
+    /// With whoever has the keys of this node: on a server that is another program, which gives each proof. There is no list yet:
+    /// nobody gets in before [`Nodes::set`].
     ///
     /// # Errors
     ///
     /// The system gave no randomness, or the TLS library lacks what a link needs.
-    pub fn new(seed: &Seed) -> Result<Net, NoLinks> {
+    pub fn with(keys: impl Keys + 'static) -> Result<Net, NoLinks> {
         let nodes = Arc::new(Nodes::default());
         let members = {
             let nodes = Arc::clone(&nodes);
@@ -159,9 +163,8 @@ impl Net {
             })
         };
         let provider = Arc::new(super::tls::hybrid_provider());
-        let me = Me::new(seed.mesh_keys(), provider, members.clone())?;
+        let me = Me::new(keys, provider, members.clone())?;
         Ok(Net {
-            receipts: Arc::new(ReceiptKey::of(seed)?),
             me: Arc::new(me),
             nodes,
             members,
@@ -191,12 +194,6 @@ impl Net {
     #[must_use]
     pub fn me(&self) -> &Arc<Me> {
         &self.me
-    }
-
-    /// What signs that this server has pieces of an object.
-    #[must_use]
-    pub fn receipts(&self) -> &Arc<ReceiptKey> {
-        &self.receipts
     }
 
     /// None before [`Net::begin`]: then nobody is answered.

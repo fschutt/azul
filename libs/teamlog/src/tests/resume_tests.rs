@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use azlin_regbase::Way;
-use azlin_seams::{AccountKind, ChainSeq, MemberKind, Span, Stamp};
+use azlin_seams::{AccountKind, ChainSeq, KeyId, MemberKind, Span, Stamp};
 
 use super::kit::{delegate_key, device_add_op, group, key, member};
 use super::signed::{universe, SignedKit};
@@ -21,7 +21,9 @@ use crate::order::NEW_IN_THE_ROLE;
 use crate::past::LostBy;
 use crate::proposal::Signer;
 use crate::roles::Role;
-use crate::rows::{open, MemberRow, NoRow, Row, RowId, Shown, TeamRows, ROW_MOST};
+use crate::rows::{
+    open, KeyIs, MemberKeyRow, MemberRow, NoRow, Row, RowId, Shown, TeamRows, ROW_MOST,
+};
 use crate::waiting::WaitEnd;
 
 const ANNA: u8 = 5;
@@ -420,6 +422,11 @@ fn row_with(away: Vec<Away>) -> MemberRow {
         out_from: Some(ChainSeq::new(u64::MAX)),
         out_at: Some(Stamp::from_secs(u64::MAX)),
         away,
+        key: Some(MemberKeyRow {
+            from: ChainSeq::new(u64::MAX),
+            id: KeyId::from_bytes([0xFF; KeyId::LEN]),
+            state: KeyIs::Due,
+        }),
     }
 }
 

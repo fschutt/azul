@@ -25,7 +25,7 @@ use super::*;
 
 pub(crate) const ALICE: u8 = 1;
 /// May write in the folder.
-const BOB: u8 = 2;
+pub(crate) const BOB: u8 = 2;
 /// Is in Alice's company, and not in the folder.
 const ERIN: u8 = 4;
 /// Belongs to the other company and is a guest in the folder.

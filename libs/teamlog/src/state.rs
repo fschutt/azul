@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_chain::{ChainId, Head, RestoreRefusal, Tip, VerifiedRestore};
+use azlin_chain::{list_times, ChainId, Head, RestoreRefusal, Tip, VerifiedRestore};
 use azlin_policy::{effective, Policy, PolicyPatch};
 use azlin_regbase::{Place, SealPublic, SignerId, SignerPublic};
 use azlin_seams::{
@@ -31,6 +31,7 @@ use azlin_seams::{
 };
 
 use crate::apply::Actor;
+use crate::carry::{about_the_first, LastDay};
 use crate::devices::{Device, DeviceState, EnrolledBy, PublicKeys};
 use crate::effects::RegistryDelta;
 use crate::groups::{Group, GroupFacts, Groups, MemberFacts};
@@ -286,6 +287,8 @@ pub struct TeamState {
     pub(crate) group_keys: BTreeMap<GroupId, NextGroupKey>,
     pub(crate) refused_keys: BTreeMap<(SignerId, MemberId), RefusedKey>,
     pub(crate) waiting: BTreeMap<ChainSeq, Waiting>,
+    /// What happened since yesterday. An order that was signed today and comes behind other entries is held against it.
+    pub(crate) last_day: LastDay,
     pub(crate) past: Past,
 }
 
@@ -320,6 +323,7 @@ impl TeamState {
             group_keys: BTreeMap::new(),
             refused_keys: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            last_day: LastDay::default(),
             past: Past::default(),
         }
     }
@@ -366,7 +370,8 @@ impl TeamState {
             },
             stamp,
             epoch,
-        );
+        )
+        .with_times(list_times(None, ChainSeq::MIN, &genesis_hash, stamp));
         let members = state.members.values().cloned().map(RegistryDelta::Member);
         let devices = state.devices.values().cloned().map(RegistryDelta::Device);
         let rules = RegistryDelta::AccountPolicy {
@@ -377,6 +382,15 @@ impl TeamState {
         state
             .past
             .note(ChainSeq::MIN, stamp, stamp, &rows, &state.groups);
+        let first = Place {
+            seq: ChainSeq::MIN,
+            hash: genesis_hash,
+            restores: epoch,
+        };
+        let about = about_the_first(&owner, &device);
+        state
+            .last_day
+            .note_entry(first, stamp, genesis_hash, about);
         state
     }
 

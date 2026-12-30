@@ -218,6 +218,8 @@ pub const AZLIN_CODE_SAVED: AzString = AzString::from_const_str("__azmail_azlin_
 pub const SPACE_WAY: AzString = AzString::from_const_str("__azmail_space_way");
 /// An account on Azlin servers: the code of this device.
 pub const SPACE_CONNECT: AzString = AzString::from_const_str("__azmail_space_connect");
+/// The account of this device is closed: it goes from here, and a code comes.
+pub const SPACE_REMOVE: AzString = AzString::from_const_str("__azmail_space_remove");
 /// The squares of the code.
 pub const SPACE_CODE: AzString = AzString::from_const_str("__azmail_space_code");
 /// The six words that both computers show.

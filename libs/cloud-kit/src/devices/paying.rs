@@ -21,7 +21,7 @@
 use std::{fmt, sync::Arc, time::Duration};
 
 use azlin_client::{first::AccountAddress, Client};
-use azlin_cluster_map::{keys::Issuer, names::HostName};
+use azlin_cluster_map::{keys::Issuer, names::HostName, pay_at::PayAt};
 use azlin_contract::{
     AbandonAnswer, ActionAnswer, Cents, Currency, LadderTier, Months, PriceLadder, RedeemRefusal,
     RenewalSignup, VatId,
@@ -35,6 +35,7 @@ use super::{
     fault::Fault,
     folder::{here, Account, AccountFolder, Here},
     months::months_of,
+    this_device::ThisDevice,
 };
 use crate::{
     claim::ClaimKey,
@@ -48,7 +49,7 @@ use crate::{
         AccountHas, Checkout, CheckoutFor, CheckoutStatus, CheckoutVia, Doubt, OptionsQuery,
         PriceChanged, Quote, Site, TokenError, TokenServer,
     },
-    vault::{DriveTokens, GivenMonth, OpenOrder, RenewalLock, VaultGrant, VaultState},
+    vault::{DriveTokens, GivenMonth, OpenOrder, RenewalLock, VaultGrant, VaultState, WaitsFor},
 };
 
 /// Who sells the storage, and at which site he takes the money. Both come out of the signed map that the client has checked, and out of nothing
@@ -57,6 +58,24 @@ use crate::{
 pub struct SoldBy {
     pub issuer: Issuer,
     pub site: HostName,
+}
+
+impl SoldBy {
+    /// Who sells in the storage of `client`. `None`: this storage takes no money, or this computer has not heard yet who runs it.
+    ///
+    /// Somebody who has no account yet gets it too, as soon as she has accepted the storage: until the first sign-in the client goes by the
+    /// signed list with the first servers.
+    #[must_use]
+    pub fn of(client: &Client) -> Option<SoldBy> {
+        let seller = client.seller()?;
+        match seller.pay_at {
+            PayAt::Site { host } => Some(SoldBy {
+                issuer: seller.issuer,
+                site: host,
+            }),
+            PayAt::Nobody => None,
+        }
+    }
 }
 
 /// The kind of the account that somebody gets with this plan.
@@ -222,7 +241,8 @@ pub enum OrderIs {
     Over(String),
     /// It was paid, and the money went back. The order stays: a payment that was taken back by mistake comes again.
     TakenBack(String),
-    /// It is paid, and this program cannot open what the payment brought. Only the operator can help, with the number of the order.
+    /// It is paid, and no program can fetch what the payment brought ([`WaitsFor::Operator`]). Only the operator can help, with the number of the
+    /// order. The person can place another order in the meantime.
     NeedsHelp(String),
     /// The site did not say.
     NotKnown(TokenError),
@@ -242,6 +262,17 @@ pub struct PaidUntil {
     pub until: u64,
     /// Its plan, for example `1TB`. `None`: the site did not name it.
     pub plan: Option<String>,
+}
+
+impl PaidUntil {
+    /// How many days are left at `now`, today included, for [`OnSale::days_in`]. An account ends at midnight, and the site counts the days in the
+    /// same way.
+    #[must_use]
+    pub fn days_left(&self, now: u64) -> u32 {
+        const DAY: u64 = 86_400;
+        let days = (self.until / DAY).saturating_sub(now / DAY);
+        u32::try_from(days).unwrap_or(u32::MAX)
+    }
 }
 
 /// Whether the storage has heard what the account paid for.
@@ -271,9 +302,10 @@ pub struct Stand {
     pub orders: Vec<OrderStands>,
     /// `None`: nobody has paid for the account yet, as far as this computer knows.
     pub paid: Option<PaidUntil>,
-    /// The account has changed its plan now, and so many days of the old one were counted in the new one.
+    /// The account has changed its plan now, and so many days of the old one were counted in the new one. The site says it once: when that answer is
+    /// lost, this stays empty, and [`Stand::paid`] has the new plan and its end.
     pub credited_days: Option<u32>,
-    /// `None`: there was nothing to bring.
+    /// `None`: there was nothing to bring, so an account that is paid can be opened.
     pub storage: Option<StorageHas>,
     /// When the next month is to be fetched, in seconds since 1970. An app that shows an unpaid order asks every few seconds anyway.
     pub look_again: Option<u64>,
@@ -405,8 +437,8 @@ impl fmt::Debug for Paying {
 }
 
 impl Paying {
-    /// The signed list of what the storage sells today, with `keys` as the memory for which key has signed the last one. It needs no account, so a
-    /// window can show it before somebody begins one.
+    /// The signed list of what the storage sells today. It needs no account, so a window can show it before somebody begins one. Which key has
+    /// signed the last one is written down among the keys of `folder`.
     ///
     /// # Errors
     ///
@@ -434,6 +466,60 @@ impl Paying {
         })
     }
 
+    /// The payments for an account that was begun in `folder` ([`SignUp::begin`](super::SignUp::begin)) and is not open yet. `None`: its storage
+    /// takes no money, so there is nothing to pay.
+    ///
+    /// `to_site` gives the way to the site with this name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Paying::new`].
+    pub fn of_new(
+        folder: &AccountFolder,
+        client: &Client,
+        to_site: &dyn Fn(&HostName) -> Arc<dyn Transport>,
+        language: &str,
+    ) -> Result<Option<Paying>, Fault> {
+        let Some(sold_by) = SoldBy::of(client) else {
+            return Ok(None);
+        };
+        Paying::new(PayingParts {
+            folder,
+            http: to_site(&sold_by.site),
+            sold_by,
+            files: None,
+            language: language.to_string(),
+        })
+        .map(Some)
+    }
+
+    /// The payments for the account that this computer is in: its next months, and more storage. `None`: its storage takes no money.
+    ///
+    /// # Errors
+    ///
+    /// The first space of the account cannot be opened. Without it this computer would not know what the others have paid.
+    pub fn of_device(
+        device: &ThisDevice,
+        to_site: &dyn Fn(&HostName) -> Arc<dyn Transport>,
+        language: &str,
+    ) -> Result<Option<Paying>, Fault> {
+        let Some(sold_by) = SoldBy::of(device.client()) else {
+            return Ok(None);
+        };
+        let space = device.first_space()?;
+        let drive = device
+            .drive(space, "payments", None)
+            .map_err(Fault::Drive)?;
+        Paying::new(PayingParts {
+            folder: device.folder(),
+            http: to_site(&sold_by.site),
+            sold_by,
+            files: Some(Arc::clone(drive.files()) as Arc<dyn Drive>),
+            language: language.to_string(),
+        })
+        .map(Some)
+    }
+
     /// The payments for the account of this folder: one that was begun, or one that is open.
     ///
     /// # Errors
@@ -457,6 +543,15 @@ impl Paying {
             language: parts.language,
             pause: None,
         })
+    }
+
+    /// What this storage sells today ([`Paying::on_sale`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Paying::on_sale`].
+    pub fn prices(&self, client: &Client, now: i64) -> Result<OnSale, NotPaid> {
+        Paying::on_sale(&self.folder, client, self.sold_by.issuer, now)
     }
 
     /// The name of the site, to be shown before the person pays: "You pay at pay.example.com".
@@ -533,7 +628,8 @@ impl Paying {
     ) -> Result<ToPay, NotPaid> {
         let _alone = self.folder.alone_with_months()?;
         let state = self.state()?;
-        if let Some(open) = state.orders.first() {
+        let mut open = state.orders.iter();
+        if let Some(open) = open.find(|order| order.waits_for == WaitsFor::Payment) {
             return Err(NotPaid::StillOpen(Box::new(open.clone())));
         }
         let earlier = match months_for {
@@ -572,6 +668,7 @@ impl Paying {
                 change_tier: months_for.changes_the_plan(),
                 renews: earlier.map(|lock| lock.checkout_id.clone()),
                 ladder_version: checkout.ladder_version,
+                waits_for: WaitsFor::Payment,
                 letter: match with {
                     With::Cash { .. } => Some(answer.to_string()),
                     With::Online(_) => None,
@@ -729,7 +826,8 @@ impl Paying {
     ) -> Result<OrderIs, NotPaid> {
         let claim = match ClaimKey::from_base64(&order.claim) {
             Ok(claim) => claim,
-            Err(why) => return Ok(OrderIs::NeedsHelp(why.to_string())),
+            // Another computer of the person has a newer program, and that one can read it.
+            Err(why) => return Ok(OrderIs::NotKnown(TokenError::Config(why.to_string()))),
         };
         Ok(match server.checkout_status(&order.checkout_id, &claim) {
             Err(why) => OrderIs::NotKnown(why),
@@ -739,9 +837,10 @@ impl Paying {
                     || brought.period_tokens.months == 0
                     || brought.period_tokens.issue_key.trim().is_empty()
                 {
-                    return Ok(OrderIs::NeedsHelp(String::from(
-                        "the payment brought no months for this order",
-                    )));
+                    return self.needs_help(
+                        order,
+                        String::from("the payment brought no months for this order"),
+                    );
                 }
                 self.keep(&self.brought(order, &brought, now)?)?;
                 OrderIs::Paid
@@ -751,18 +850,31 @@ impl Paying {
                 OrderIs::Over(why)
             }
             Ok(CheckoutStatus::Reversed(why)) => OrderIs::TakenBack(why),
-            Ok(CheckoutStatus::HandoverGone) => OrderIs::NeedsHelp(String::from(
-                "it was paid more than 30 days ago, and the site does not keep its months so long",
-            )),
-            Ok(CheckoutStatus::Approved(..)) => OrderIs::NeedsHelp(String::from(
-                "the payment brought a drive, and this order was for months",
-            )),
-            Ok(
-                CheckoutStatus::Unopenable(why)
-                | CheckoutStatus::Unreadable(why)
-                | CheckoutStatus::Unknown(why),
-            ) => OrderIs::NeedsHelp(why),
+            Ok(CheckoutStatus::HandoverGone) => self.needs_help(
+                order,
+                String::from(
+                    "it was paid more than 30 days ago, and the site does not keep its months so long",
+                ),
+            )?,
+            Ok(CheckoutStatus::Approved(..)) => self.needs_help(
+                order,
+                String::from("the payment brought a drive, and this order was for months"),
+            )?,
+            Ok(CheckoutStatus::Unopenable(why)) => self.needs_help(order, why)?,
+            // A damaged answer, or a word that this program does not know. Nobody can say from it that the order is paid.
+            Ok(CheckoutStatus::Unreadable(why) | CheckoutStatus::Unknown(why)) => {
+                OrderIs::NotKnown(TokenError::Protocol(why))
+            }
         })
+    }
+
+    /// Writes down that only the operator can help with a paid order, so that it does not stand in the way of another one.
+    fn needs_help(&self, order: &OpenOrder, why: String) -> Result<OrderIs, NotPaid> {
+        self.keep(&VaultState::with_order(OpenOrder {
+            waits_for: WaitsFor::Operator,
+            ..order.clone()
+        }))?;
+        Ok(OrderIs::NeedsHelp(why))
     }
 
     /// What is written down of a paid order: its months, the order as the price of the next one, and that it is settled. All of it in one step, so
@@ -858,6 +970,7 @@ impl Paying {
                     }
                 }
             };
+            self.keep(&VaultState::with_sent(&month.nonce))?;
             match server.give_month(&account, &month, change.is_some()) {
                 Ok(Ok(mut now_has)) => {
                     let mut note = VaultState::with_spent(&month.nonce);
@@ -1024,7 +1137,8 @@ fn not_before(state: &VaultState, until: u64, now: u64) -> Option<u64> {
     locks.map(quiet).max().filter(|quiet| *quiet > now)
 }
 
-/// The month that the account gets next, and the order whose plan it takes with it. A month for a bigger plan comes first.
+/// The month that the account gets next, and the order whose plan it takes with it. A month for a bigger plan comes first, then one that went to
+/// the site already.
 fn next_month(
     state: &VaultState,
     own: &str,
@@ -1038,6 +1152,10 @@ fn next_month(
         if let Some(month) = months().find(|month| month.tier == grant.tier) {
             return Some((month.clone(), Some((*grant).clone())));
         }
+    }
+    // The answer to this one was lost. The site gives the same answer again, and then its number is written down.
+    if let Some(month) = months().find(|month| state.was_sent(&month.nonce)) {
+        return Some((month.clone(), None));
     }
     if !is_due {
         return None;

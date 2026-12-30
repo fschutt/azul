@@ -234,7 +234,7 @@ impl Workspace {
         Ok(notes)
     }
 
-    /// Archives a group, or brings it back. An archived group takes no new member.
+    /// Archives a group, or brings it back. An archived group takes no new member. A project keeps its end day: one that is over stays over.
     ///
     /// # Errors
     ///
@@ -270,17 +270,18 @@ impl Workspace {
         Ok(())
     }
 
-    /// Sets the day a project ends, or takes it away (`None`).
+    /// Sets the day a project ends, or takes it away (`None`). A project that is over gives the access back with a later day ([`crate::groups_end`]).
     ///
     /// # Errors
     ///
     /// The group is not a project (`azworkspace-groups-project-only`); the day is not in the future
-    /// (`-date-past`) or too far (`-date-far`); the actor may not.
+    /// (`-date-past`) or too far (`-date-far`); the actor is no owner of the project, of a group above it or of the workspace, and no admin
+    /// of the workspace.
     pub fn set_project_end(&mut self, c: &GroupCtx<'_>, id: &str, end: Option<u32>) -> Outcome<()> {
         if self.editable_group(id)?.kind != GroupKind::Project {
             return Err(Words::new("azworkspace-groups-project-only"));
         }
-        self.can(c, GroupAction::RenameGroup, Some(id))?;
+        self.can(c, GroupAction::EndProject, Some(id))?;
         if let Some(day) = end {
             Workspace::check_day(c, day)?;
         }
@@ -312,7 +313,8 @@ impl Workspace {
     /// # Errors
     ///
     /// The actor may not (naming an admin or owner needs an owner of the group); the group is
-    /// "everyone" (`-everyone-implied`) or archived (`-archived`); the person is unknown; a guest
+    /// "everyone" (`-everyone-implied`) or archived (`-archived`); it is a project that is over and the person is new in it
+    /// (`-project-over`); the person is unknown; a guest
     /// and the group is no project (`-guest-only-projects`); the person is of another part and the
     /// rule says no (`-other-part`); the day is not in the future (`-date-past`) or too far
     /// (`-date-far`); a cap is hit (`-limit-members`, `-limit-person`, `-limit-total`,
@@ -325,7 +327,7 @@ impl Workspace {
         if found.state == GroupState::Archived {
             return Err(Words::new("azworkspace-groups-archived"));
         }
-        let kind = found.kind;
+        let (kind, is_over) = (found.kind, found.is_over(c.today));
         let who = self.person(person).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
         let id = who.id.clone();
         let guest = who.role == Role::Guest;
@@ -334,6 +336,10 @@ impl Workspace {
         self.can(c, if touches_power { GroupAction::SetMemberRole } else { GroupAction::AddMember }, Some(group))?;
         if guest && kind != GroupKind::Project {
             return Err(Words::new("azworkspace-groups-guest-only-projects"));
+        }
+        // they would be in the list and get no access
+        if is_over && existing.is_none() {
+            return Err(Words::new("azworkspace-groups-project-over"));
         }
         let acting_for_whole_workspace = self.acting_role(c.actor).is_some_and(|role| role >= Role::Admin);
         let rule_applies = match CROSS_DEPARTMENT_ADD {

@@ -345,11 +345,11 @@ azworkspace-groups-act-add = Add person
 azworkspace-groups-act-remove = Remove person
 azworkspace-groups-act-role = Choose admins and owners
 azworkspace-groups-act-policy = Make rules stricter
+azworkspace-groups-act-end = Set end date of a project
 azworkspace-groups-rule-devices = Devices per person
 azworkspace-groups-rule-signin = Sign-in duration
 azworkspace-groups-rule-approval = Approval of new devices
 azworkspace-groups-rule-sso = Single sign-on
-azworkspace-groups-rule-passkey = Recovery with passkey
 azworkspace-groups-rule-audit = Audit log
 azworkspace-groups-rule-browser = Browser devices
 azworkspace-groups-rule-sharing = External sharing
@@ -389,6 +389,7 @@ azworkspace-groups-move-loosens = This move would loosen the rules of a subgroup
 azworkspace-groups-move-loosened = Moved. { $count } rules are looser now.
 azworkspace-groups-not-empty = The group still has people or groups in it.
 azworkspace-groups-project-only = Only a project has an end date.
+azworkspace-groups-project-over = The project is over. Set a later end date first.
 azworkspace-groups-date-past = The date must be in the future.
 azworkspace-groups-date-far = The date can be at most { $days } days from now.
 azworkspace-groups-guest-only-projects = A guest can only be in a project.
@@ -625,6 +626,7 @@ azworkspace-open-mail = Open mail
 azworkspace-open-website = Open website
 azworkspace-open-network = Open network
 azworkspace-open-people = Open people
+azworkspace-open-group = Open group
 azworkspace-open-runners = Open runners
 azworkspace-open-updates = Show updates
 azworkspace-open-versions = Show versions
@@ -2012,6 +2014,16 @@ azworkspace-groups-counts-once = each person counts once
 azworkspace-groups-fold = Collapse group
 azworkspace-groups-unfold = Expand group
 azworkspace-groups-ends = Ends { $date }
+azworkspace-groups-over = Over since { $date }
+azworkspace-groups-held-out = No access until the end date is moved
+azworkspace-project-ends-line = { $count ->
+    [one] Ends { $date }. 1 person loses access then
+   *[other] Ends { $date }. { $count } people lose access then
+}
+azworkspace-project-over-line = { $count ->
+    [one] Over since { $date }. 1 person has no access any more
+   *[other] Over since { $date }. { $count } people have no access any more
+}
 azworkspace-groups-end-none = No end date
 azworkspace-groups-end-30 = In 30 days
 azworkspace-groups-end-90 = In 90 days

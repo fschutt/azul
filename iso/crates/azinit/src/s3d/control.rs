@@ -32,6 +32,7 @@ use azlin_proto::rowsig::{self, Sticky};
 use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 
+use super::keyholder::boxes::OpensBoxes;
 use super::{BuildKind, BUILD};
 use crate::util::http::ControlClient;
 use crate::util::now;
@@ -322,8 +323,8 @@ pub struct Control {
     client: Option<ControlClient>,
     /// Where the snapshot is cached (`control-cache.json` in the state home). None: no cache.
     cache_path: Option<PathBuf>,
-    /// This node's box key, which unseals the block key.
-    box_secret: BoxKey,
+    /// Who has this node's box key, and opens the block key with it.
+    box_secret: Arc<dyn OpensBoxes>,
     /// What the node knows now, replaced whole on every poll ([`Control::get`]).
     state: RwLock<Arc<Unsealed>>,
     /// How often the control plane is polled.
@@ -418,7 +419,7 @@ impl Control {
         node_id: i64,
         client: Option<ControlClient>,
         cache_path: Option<PathBuf>,
-        box_secret: BoxKey,
+        box_secret: impl OpensBoxes + 'static,
         poll_interval: Duration,
         max_age: i64,
     ) -> Self {
@@ -451,7 +452,7 @@ impl Control {
             kind: BUILD,
             client,
             cache_path,
-            box_secret,
+            box_secret: Arc::new(box_secret),
             state: RwLock::new(Arc::new(empty)),
             poll_interval,
             max_age,
@@ -707,7 +708,7 @@ impl Control {
 
     /// The public half of this node's strong box key, for `/admin/status`.
     pub fn strong_public(&self) -> String {
-        self.box_secret.public_b64()
+        self.box_secret.public()
     }
 
     pub fn get(&self) -> Arc<Unsealed> {
@@ -936,14 +937,8 @@ impl Control {
         }
         let my_node = snap.node(self.node_id).cloned();
         let unsealed_key = snap.block_key_sealed.as_deref().and_then(|s| {
-            match self.box_secret.unseal_b64(s) {
-                Ok(b) => match BoxKey::from_secret(&b) {
-                    Ok(k) => Some(k),
-                    Err(e) => {
-                        log::error!(target: "azlin::unseal", "control: block key: {e}");
-                        None
-                    }
-                },
+            match self.box_secret.block_key(s) {
+                Ok(k) => Some(k),
                 Err(e) => {
                     log::error!(target: "azlin::unseal", "control: block key does not unseal: {e}");
                     None
@@ -1137,12 +1132,7 @@ impl Control {
             ));
             return None;
         };
-        let key = self
-            .box_secret
-            .unseal_b64(sealed)
-            .ok()
-            .and_then(|k| BoxKey::from_secret(&k).ok());
-        match key {
+        match self.box_secret.block_key(sealed).ok() {
             Some(k) if k.public_b64() == b.box_pubkey => Some(k),
             Some(_) => {
                 self.log_once(format!(

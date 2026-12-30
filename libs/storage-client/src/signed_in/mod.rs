@@ -17,13 +17,17 @@
 //! | `others` | the people of other accounts in a space, each shown by the servers with a proof |
 //! | `keys` | the keys of a space, opened, each compared with the signed list |
 //! | `new_space` | the first entry and the first key of a space |
-//! | [`orders`] | stops an order that waits, gives a space a manager that has lost its last one, and says how long old versions stay, who reads them, and which file request ends |
+//! | [`orders`] | stops an order that waits, and says how long old versions stay, who reads them, and which file request ends |
+//! | `new_manager` | gives a space a manager that has lost its last one, with the signatures of several administrators |
 //! | `share` | who gets into a space, and who goes out of it |
 //! | `with_passkey` | a person confirms such an order with a passkey |
+//! | `after_restore` | what a restore of the storage has left of the two lists |
 //! | `read` | the way to the servers |
 
+mod after_restore;
 mod bad;
 mod keys;
+mod new_manager;
 mod new_space;
 pub mod orders;
 mod others;
@@ -37,9 +41,11 @@ mod with_passkey;
 pub use bad::{BadList, List, WhyNot};
 pub(crate) use keys::keys_of_person;
 pub use keys::{NoSpaceKey, OpensWith, SpaceKeys};
+pub use new_manager::{names_manager, NewManager, NotNamed, SentManager};
 pub use new_space::{NewSpace, NoSpace};
 pub use read::{
-    read_guests, read_keys, read_person, read_space, read_team, NotRead, Remembered,
+    read_guest_keys, read_guests, read_keys, read_person, read_space, read_team, NotRead,
+    Remembered,
 };
 pub use share::{shared, RightChange, RightStands, SharedAs, SharedWith};
 pub use space::{MemberList, Who};

@@ -11,7 +11,7 @@ use azlin_spaces::{GrantState, Grantee};
 use azlin_teamlog::Role;
 use azlin_wire::body::Body;
 use azlin_wire::refuse::{Forbidden, Refusal, WhatRevoked, WhyWait};
-use azlin_wire::verbs::{Others, Rest, SpaceIs, UnmanagedSpace, WhichSpaces};
+use azlin_wire::verbs::{Others, SpaceIs, SpacesRest, UnmanagedSpace, WhichSpaces};
 
 use super::super::allowed::Yes;
 use super::super::guests::tests::{folder, log_of, ALICE, BOB, DORA, PHOTOS};
@@ -158,7 +158,7 @@ fn left_alone(without: Setting<MemberId>) -> SpaceList {
 /// The spaces with their accounts, after the checks of a client.
 fn whole(asked: Setting<SpaceId>, got: &Got) -> Vec<(SpaceId, AccountId)> {
     let answer = got.done::<SpaceListAnswer>();
-    assert_eq!(answer.rest, Rest::End);
+    assert_eq!(answer.rest, SpacesRest::End);
     let body = OwnSpaces::read(&got.body).expect("a list");
     let next = answer.next(&mine(asked), &body);
     assert_eq!(next.expect("a part that goes on"), None);

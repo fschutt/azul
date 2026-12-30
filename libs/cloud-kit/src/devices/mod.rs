@@ -91,7 +91,7 @@ pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
 pub use azlin_regbase::PasskeyId;
 pub use azlin_seams::AccountKind;
-pub use azlin_session::AccountNotice;
+pub use azlin_session::{AccountNotice, Closed, Ended, Refused, Said};
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
@@ -103,7 +103,7 @@ pub use keep::{KeysNow, NextKeyBy, SpaceKeyNow};
 pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
-pub use mail_server::{MailServer, RequestIs};
+pub use mail_server::{MailServer, MailServerStands, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
 pub use paying::{

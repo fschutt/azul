@@ -1,9 +1,9 @@
 //! Which code signs somebody in, over a real team log: a new paper that waits, one that was stopped, and the paper of
 //! somebody who was taken out. (What a code is good for is in `recovery_tests`.)
 
+use azlin_erasure::Journal;
 use azlin_keys::strong::{sign_of, KeyBundle, STRONG_SUITE};
 use azlin_regbase::{AsksFrom, DocumentKey, Way};
-use azlin_seams::RestoreEpoch;
 use azlin_teamlog::Op;
 use azlin_wire::verbs::WrapKind;
 
@@ -13,6 +13,8 @@ use crate::dispatch::team_log::bed::{
     BOBS_PAPER, PROGRAM,
 };
 use crate::dispatch::team_log::AddsAs;
+use crate::restore::bed::comes_back;
+use crate::restore::out::{keep_out, list};
 use crate::session::{
     apply_refresh, Reaches, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
@@ -42,7 +44,7 @@ fn types_the_code(bed: &Bed, who: u8, paper: u8, now: u64) -> Applied<RefreshOut
         },
         nonce: nonce(1),
         client: PROGRAM,
-        restores: RestoreEpoch::ZERO,
+        restores: bed.restores,
         sso: None,
         attestation: None,
     };
@@ -126,4 +128,27 @@ fn a_paper_ends_with_its_person() {
     bed.must(AddsAs::Member, change, 30);
     stays_out(&bed, BOB, BOBS_PAPER, 31);
     signs_in(&bed, ALICE, ALICES_PAPER, 31);
+}
+
+/// Alice has printed a new code, and the servers come back from a copy that knows only the old one. The old code does not sign her in any more. The
+/// list beside the copies says so.
+#[test]
+fn a_replaced_code_signs_nobody_in_after_a_restore() {
+    let mut bed = Bed::open();
+    let (noon, end) = (bed.fx.reg.clone(), bed.end);
+    let another = bed.alice_prints_another_paper(&[ALICES_PAPER], 100);
+    bed.must(AddsAs::Member, another, 100);
+    let counts = 100 + 2 * A_DAY;
+    settles(&mut bed, counts);
+    stays_out(&bed, ALICE, ALICES_PAPER, counts);
+    let beside = list(&bed.fx.reg).unwrap();
+
+    let back = 5 * A_DAY;
+    let (mut store, restore) = comes_back(&noon, at(back).as_secs());
+    keep_out(&mut store, &Journal::default()).unwrap();
+    (bed.fx.reg, bed.end, bed.restores) = (store.clone(), end, restore);
+    signs_in(&bed, ALICE, ALICES_PAPER, back + 10);
+    keep_out(&mut store, &beside).unwrap();
+    bed.fx.reg = store;
+    stays_out(&bed, ALICE, ALICES_PAPER, back + 10);
 }

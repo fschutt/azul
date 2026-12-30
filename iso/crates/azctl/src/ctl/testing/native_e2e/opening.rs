@@ -14,7 +14,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use azlin_client::{Client, Limits};
-use azlin_cloud_kit::devices::{
+use azcloud_kit::devices::{
     connect, here, words, AccountKind, AzlinText, Decided, EntryNames, Fault, Here, Joining, Name,
     SeenCode, SignUp, StorageAddress, ThisDevice, Way,
 };

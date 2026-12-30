@@ -22,7 +22,7 @@ fn hears(bed: &Bed, known: &Known) -> Vec<(SpaceId, AccountId)> {
     match asks(bed, known, None) {
         OwnSpaces::Part {
             spaces,
-            rest: Rest::End,
+            rest: SpacesRest::End,
         } => spaces.iter().map(|own| (own.space, own.account)).collect(),
         other => panic!("no whole list: {other:?}"),
     }
@@ -209,10 +209,12 @@ fn a_long_list_comes_in_parts() {
     let OwnSpaces::Part { spaces, rest } = asks(&bed, &bob, None) else {
         panic!("Bob may ask");
     };
-    assert_eq!((spaces.len(), rest), (usize::from(most), Rest::More));
+    assert_eq!(spaces.len(), usize::from(most));
     assert!(spaces.iter().all(|own| own.state == SpaceIs::InUse));
     let last = spaces.last().map(|own| own.space);
     assert_eq!(last, Some(folder(most - 1)));
+    let after = goes_on_at(rest);
+    assert!(folder(most - 1) <= after && after < folder(most));
     let one = OwnSpace {
         space: folder(most),
         account: ours.account(),
@@ -220,9 +222,74 @@ fn a_long_list_comes_in_parts() {
     };
     let the_last_part = OwnSpaces::Part {
         spaces: vec![one],
-        rest: Rest::End,
+        rest: SpacesRest::End,
     };
-    assert_eq!(asks(&bed, &bob, last), the_last_part);
+    assert_eq!(asks(&bed, &bob, Some(after)), the_last_part);
+}
+
+/// The number that the next question names.
+fn goes_on_at(rest: SpacesRest) -> SpaceId {
+    match rest {
+        SpacesRest::More { after } => after,
+        SpacesRest::End => panic!("there is more"),
+    }
+}
+
+/// Bob is in one of the seven folders of his company, the fifth one. The server stops after every second folder. He hears of all folders in which he has a
+/// role, and of no other one, also not by the numbers with which he goes on.
+#[test]
+fn a_server_stops_after_some_spaces_and_names_none_that_is_not_his() {
+    let ours = alices();
+    let mut bed = Bed::new(&[&ours]);
+    bed.has_rows(&ours, BOB);
+    let folder = |n: u8| SpaceId::from_bytes([n; 16]);
+    let all = [0x10, 0x11, 0x20, 0x21, 0x30, 0x31, 0x40].map(folder);
+    for space in all {
+        bed.has_folder(&ours, space);
+    }
+    let his = folder(0x30);
+    let bob = Grantee::Member(member(BOB));
+    bed.lets_in(&ours, his, bob, GrantState::Active);
+    let bob = Asker::Known(Box::new(bed.credential(&ours, BOB)));
+
+    let most = PartMost {
+        found: 1_000,
+        looked_at: 2,
+    };
+    let (mut heard, mut parts, mut after) = (Vec::new(), 0, None);
+    loop {
+        let walk = Walk::behind(after, most);
+        let part = part_of_his(&bed.fx.reg, &bed.teams, &bob, walk, bed.now);
+        let Ok(OwnSpaces::Part { spaces, rest }) = part else {
+            panic!("Bob may ask");
+        };
+        heard.extend(spaces.iter().map(|own| own.space));
+        parts += 1;
+        let SpacesRest::More { after: next } = rest else {
+            break;
+        };
+        assert!(!all.contains(&next), "it is the number of a folder");
+        let looked_at = all.iter().filter(|space| **space < next).count();
+        assert_eq!(looked_at, 2 * parts, "each folder is looked at once");
+        after = Some(next);
+    }
+    assert_eq!((heard, parts), (vec![his], 4));
+}
+
+/// Two folders whose numbers stand directly beside each other. There is no number between them, so the first one is said again, and the second one comes in
+/// the next part.
+#[test]
+fn the_next_question_goes_on_directly_behind_the_last_space() {
+    for (lower, higher, middle) in [
+        (4, 5, 4),
+        (4, 6, 5),
+        (4, 7, 5),
+        (0, u128::MAX, u128::MAX / 2),
+    ] {
+        let [lower, higher, middle] =
+            [lower, higher, middle].map(|n: u128| SpaceId::from_bytes(n.to_be_bytes()));
+        assert_eq!(between(lower, higher), middle);
+    }
 }
 
 /// The space with the highest number there is. Behind it there is no other one to ask for.
@@ -243,7 +310,7 @@ fn the_highest_number_ends_the_list() {
     assert_eq!(hears(&bed, &carl), [(highest, ours.account())]);
     let none = OwnSpaces::Part {
         spaces: Vec::new(),
-        rest: Rest::End,
+        rest: SpacesRest::End,
     };
     assert_eq!(asks(&bed, &carl, Some(highest)), none);
 }

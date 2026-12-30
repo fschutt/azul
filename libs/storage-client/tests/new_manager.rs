@@ -6,17 +6,16 @@ use std::{collections::BTreeSet, sync::Arc};
 use azlin_chain::Restores;
 use azlin_client::{
     enroll::{
-        remove_member, Inside, InvitedAs, NewAccount, NewInvitation, NewPerson, OwnDevice,
-        SeenAnswer,
+        remove_member, Inside, InvitedAs, Needs, NewAccount, NewInvitation, NewPerson, OwnDevice,
+        SeenAnswer, Sooner,
     },
     new_keys::{
         names::{EntryNames, Name},
         JustRead,
     },
     signed_in::{
-        orders::{names_manager, Counts, NoOrder},
-        MemberList, NewSpace, NoSpaceKey, OpensWith, RightChange, SharedAs, SharedWith, SpaceKeys,
-        TeamLog, Who,
+        names_manager, orders::NoOrder, MemberList, NewManager, NewSpace, NoSpaceKey, NotNamed,
+        OpensWith, RightChange, SharedAs, SharedWith, SpaceKeys, TeamLog, Who,
     },
 };
 use azlin_keys::{
@@ -204,6 +203,16 @@ impl Account {
         self.plans_takes(&entry, &change.keys, now);
     }
 
+    /// Anna sends the order that names a manager, and the servers take it.
+    fn anna_sends(&mut self, order: &NewManager, now: Stamp) {
+        let order = self.reads(self.anna.first_device(), now, |lists| {
+            order.order(lists).unwrap()
+        });
+        assert_eq!(order.ask(), GrantSet { space: PLANS });
+        assert!(order.change().keys.as_slice().is_empty());
+        self.plans_takes(&order.change().entry, &[], now);
+    }
+
     fn signs(&self, by: &OwnDevice, op: SpaceOp, now: Stamp) -> SpaceEntry {
         let last = self.list(now).place().unwrap();
         let text = EntryText {
@@ -254,26 +263,30 @@ fn an_admin_names_a_manager_without_the_key() {
     let names = |account: &Account, by: &OwnDevice, now| {
         account.reads(by, now, |lists| names_manager(lists, carol, &mut drawn(50)))
     };
-    let no_manager = NoOrder::Refused(SpaceRefusal::NotAManager {
+    let no_manager = NotNamed::Order(NoOrder::Refused(SpaceRefusal::NotAManager {
         op: SpaceOpName::Grant,
-    });
+    }));
     let annas = account.anna.first_device();
     // As long as Dave is there the space is his. He gives the key along, and that is another order.
     assert_eq!(names(&account, annas, at(300)).unwrap_err(), no_manager);
     let dave = names(&account, people.dave.first_device(), at(300));
-    assert_eq!(dave.unwrap_err(), NoOrder::ManagesItself);
+    assert_eq!(dave.unwrap_err(), NotNamed::ManagesItself);
 
     account.loses(&people.dave, at(400));
     let bobs = people.bob.first_device();
     assert_eq!(names(&account, bobs, at(500)).unwrap_err(), no_manager);
     let order = names(&account, account.anna.first_device(), at(500)).unwrap();
-    assert_eq!(order.tomorrow.ask(), GrantSet { space: PLANS });
-    assert!(order.tomorrow.change().keys.as_slice().is_empty());
-    assert_eq!(order.tomorrow.counts(), Counts::From(at(500 + A_DAY)));
-    assert_eq!(order.at_once.until(), at(500));
-    assert!(order.at_once.passkeys().is_empty(), "she has set up none");
+    let in_a_day = Needs::Time {
+        until: at(500 + A_DAY),
+        sooner: Sooner::WithPasskeys,
+    };
+    let (needs, passkeys) = account.reads(account.anna.first_device(), at(500), |lists| {
+        (order.needs(lists), order.passkeys(lists))
+    });
+    assert_eq!(needs, Ok(in_a_day));
+    assert!(passkeys.is_empty(), "she has set up none");
 
-    account.plans_takes(&order.tomorrow.change().entry, &[], at(500));
+    account.anna_sends(&order, at(500));
     assert!(!account.is_managed_by(&people.carol, at(600)));
     assert!(account.is_managed_by(&people.carol, at(500 + A_DAY)));
 }
@@ -288,7 +301,7 @@ fn the_new_manager_gets_the_key_from_somebody_in_the_space() {
     let order = account.reads(annas, at(500), |lists| {
         names_manager(lists, number_of(&people.carol), &mut drawn(50)).unwrap()
     });
-    account.plans_takes(&order.tomorrow.change().entry, &[], at(500));
+    account.anna_sends(&order, at(500));
 
     let now = at(600 + A_DAY);
     let has = |account: &Account, by: &NewPerson| {
