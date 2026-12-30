@@ -13,22 +13,27 @@
 //! | it has ended, or was taken back | the credential has ended: the device asks for a new one |
 //! | the group has another key with this number | no credential, and the operator is told |
 //! | this server has not read of it yet | it reads as far as the leader first |
+//! | the leader has no such key either | no credential, and the operator is told |
+//! | the leader too has it as one that signs nothing yet | another server can say it |
 //! | they cannot be read, or this server has no numbers | another server can say it |
 
 use std::cell::Cell;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use azlin_creds::{verify_credential_bytes, AccountGroups, CredError, Shown, VerifiedCredential};
 use azlin_creds::{VerifierNow, VerifyRules};
 use azlin_known::Read;
 use azlin_regbase::{
     AccountId, AnchorSet, AnchorsFrom, BoundError, Exporter, HardwareSignature, HelloProof,
-    MetaGroupId, SetError, SignatureSet, SignerPublic,
+    KeyEpoch, MetaGroupId, SetError, SignatureSet, SignerPublic,
 };
 use azlin_registry::check::SignedWith;
 use azlin_registry::keys::KeyStanding;
 use azlin_wire::verbs::{Hardware, HelloBody, Proof};
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 
 use super::allowed::Free;
 use super::answer::Refused;
@@ -42,15 +47,19 @@ use crate::s3d::control::Looked;
 const AT_A_TIME: usize = 4;
 /// How many may wait for their turn. Whoever comes after them goes to another node.
 const WAITING: usize = 512;
+/// How many ask the leader, or wait until they may. Each of them holds a place of the door meanwhile, and a stranger
+/// makes up an identity key in no time.
+const AT_THE_LEADER: usize = 64;
+/// How long somebody waits until it is his turn to ask the leader.
+const FOR_HIS_TURN: Duration = Duration::from_secs(3);
 
 /// Checks credentials.
 #[derive(Debug)]
 pub struct Judge {
     turns: Arc<Semaphore>,
     line: Semaphore,
-    /// Who reads on because of a credential. One at a time: a stranger can ask for this with an identity key that he
-    /// made up, and each time the leader is asked.
-    reads_on: Semaphore,
+    /// Who reads on because of a credential.
+    reads_on: Looks,
 }
 
 /// What this server may not have read yet.
@@ -58,8 +67,12 @@ pub struct Judge {
 enum NotRead {
     /// The account, in the control database.
     Account,
-    /// The identity key, or the key that it certified, in the registry.
-    Key,
+    /// The identity key, in the signed map. Anybody can make one up.
+    Identity,
+    /// The key with this number, in the registry. An identity key that counts vouches for it.
+    Key(KeyEpoch),
+    /// That the group signs with this key. In the registry it waits for its turn.
+    Use(KeyEpoch),
 }
 
 impl Judge {
@@ -68,7 +81,7 @@ impl Judge {
         Judge {
             turns: Arc::new(Semaphore::new(AT_A_TIME)),
             line: Semaphore::new(WAITING),
-            reads_on: Semaphore::new(1),
+            reads_on: Looks::new(),
         }
     }
 
@@ -96,19 +109,18 @@ impl Judge {
             };
             let looked = match what {
                 NotRead::Account => &mut accounts,
-                NotRead::Key => &mut keys,
+                NotRead::Identity | NotRead::Key(_) | NotRead::Use(_) => &mut keys,
             };
             match *looked {
                 None => {
                     *looked = Some(match what {
                         NotRead::Account => store.look_again().await,
-                        NotRead::Key => self.read_on(store).await,
+                        NotRead::Identity | NotRead::Key(_) | NotRead::Use(_) => {
+                            self.read_on(store).await
+                        }
                     });
                 }
-                Some(Looked::Answered) => {
-                    log::info!(target: "azlin::native", "azlin/1: a credential was refused: nobody knows its {what:?}");
-                    return Err(Refused::NotProven);
-                }
+                Some(Looked::Answered) => return Err(after_a_look(what)),
                 // another node may know it, and whoever was asked may answer again in a moment
                 Some(Looked::NoAnswer) => return Err(Refused::Busy),
             }
@@ -117,16 +129,16 @@ impl Judge {
 
     /// Reads as far as the leader has read.
     async fn read_on<S: Store>(&self, store: &Free<S>) -> Looked {
-        let Ok(_one) = self.reads_on.try_acquire() else {
-            return Looked::NoAnswer;
-        };
-        match store.catch_up().await {
-            Ok(()) => Looked::Answered,
-            Err(why) => {
-                log::info!(target: "azlin::native", "azlin/1: this server has not read of the key of a credential, and reads no further now: {why}");
-                Looked::NoAnswer
+        let asks = async {
+            match store.catch_up().await {
+                Ok(()) => Looked::Answered,
+                Err(why) => {
+                    log::info!(target: "azlin::native", "azlin/1: this server has not read of the key of a credential, and reads no further now: {why}");
+                    Looked::NoAnswer
+                }
             }
-        }
+        };
+        self.reads_on.look(asks).await
     }
 
     async fn once<S: Store>(
@@ -168,6 +180,86 @@ impl Default for Judge {
     }
 }
 
+/// What somebody hears of whom this server knows no more after it has read as far as the leader.
+fn after_a_look(what: NotRead) -> Refused {
+    match what {
+        NotRead::Account | NotRead::Identity => {
+            log::info!(target: "azlin::native", "azlin/1: a credential was refused: nobody knows its {what:?}");
+            Refused::NotProven
+        }
+        // The rows have a key before it signs its first credential. So the group did not make this one.
+        NotRead::Key(number) => {
+            crate::event!(
+                log::Level::Error,
+                "group_keys",
+                "somebody has shown a credential of a key that the group does not have: an identity key vouches for it as number {}. Unless the registry was set back to an earlier day, somebody makes credentials with that identity key: sign a map with a new one",
+                number.get()
+            );
+            Refused::NotProven
+        }
+        // A new leader may not have read its own newest rows yet, and another server has. "Not proven" would make the
+        // device throw its newest credential away.
+        NotRead::Use(number) => {
+            log::info!(target: "azlin::native", "azlin/1: a credential was refused: its key {} signs nothing yet", number.get());
+            Refused::Busy
+        }
+    }
+}
+
+/// Who asks the leader now. One at a time, and all who wait go by one answer: a stranger who comes without a break, each
+/// time with an identity key that he made up, costs the leader one question at a time and keeps nobody else out.
+///
+/// Whoever comes in the middle of a look does not go by it, because the leader may have answered before the key was there
+/// for which he comes. He goes by the next one, and either he begins it himself or somebody who waited beside him.
+#[derive(Debug)]
+struct Looks {
+    line: Semaphore,
+    /// How many have begun.
+    begun: AtomicU64,
+    /// The last one that came to its end. Whoever holds this looks.
+    last: Mutex<Look>,
+}
+
+#[derive(Debug)]
+struct Look {
+    /// The first one has 1.
+    number: u64,
+    looked: Looked,
+}
+
+impl Looks {
+    fn new() -> Looks {
+        Looks {
+            line: Semaphore::new(AT_THE_LEADER),
+            begun: AtomicU64::new(0),
+            last: Mutex::new(Look {
+                number: 0,
+                looked: Looked::NoAnswer,
+            }),
+        }
+    }
+
+    /// What came of a look that began after this was asked: of `asks`, or of the same question of somebody else.
+    async fn look(&self, asks: impl Future<Output = Looked>) -> Looked {
+        let Ok(_place) = self.line.try_acquire() else {
+            return Looked::NoAnswer;
+        };
+        let before = self.begun.load(Ordering::SeqCst);
+        let turn = tokio::time::timeout(FOR_HIS_TURN, self.last.lock());
+        let Ok(mut last) = turn.await else {
+            return Looked::NoAnswer;
+        };
+        if last.number > before {
+            return last.looked;
+        }
+        let number = self.begun.fetch_add(1, Ordering::SeqCst) + 1;
+        // Whoever hangs up in the middle leaves the last one as it was, and somebody else begins another.
+        let looked = asks.await;
+        *last = Look { number, looked };
+        looked
+    }
+}
+
 /// What came of one check.
 enum Verdict {
     Holds(VerifiedCredential),
@@ -191,7 +283,8 @@ async fn by_the_rows<S: Store>(store: &Free<S>, credential: VerifiedCredential) 
     match standing {
         KeyStanding::Good => Verdict::Holds(credential),
         // the leader gives out credentials of a new key in the second in which it counts
-        KeyStanding::Unknown | KeyStanding::NotInUse => Verdict::NobodyKnows(NotRead::Key),
+        KeyStanding::Unknown => Verdict::NobodyKnows(NotRead::Key(signed.epoch)),
+        KeyStanding::NotInUse => Verdict::NobodyKnows(NotRead::Use(signed.epoch)),
         KeyStanding::Ended | KeyStanding::Revoked => Verdict::Refused(Refused::Expired),
         // both speak of this server
         KeyStanding::RowsBehind => {
@@ -246,7 +339,7 @@ fn judge<S: Store>(
         (Err(CredError::UnknownAccount), Asked::Answered) => Verdict::NobodyKnows(NotRead::Account),
         (Err(CredError::UnknownAccount), Asked::NoAnswer) => Verdict::Refused(Refused::NotReadable),
         // the newest map may name it, and the registry of the leader has that map
-        (Err(CredError::UnknownIdentity), _) => Verdict::NobodyKnows(NotRead::Key),
+        (Err(CredError::UnknownIdentity), _) => Verdict::NobodyKnows(NotRead::Identity),
         (Err(why), _) => Verdict::Refused(refusal(why)),
     }
 }
