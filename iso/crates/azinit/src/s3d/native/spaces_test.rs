@@ -195,7 +195,7 @@ fn every_message_is_the_one_whose_name_it_has() {
     ];
     for (message, verb) in names {
         assert_eq!(verb_of(message), verb);
-        assert_eq!(message.kind().name(), verb.name());
+        assert_eq!(message.kind().word(), verb.name());
     }
 }
 
