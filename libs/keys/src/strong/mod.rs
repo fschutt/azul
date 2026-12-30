@@ -49,7 +49,6 @@ use zeroize::Zeroizing;
 use crate::envelope::{open as open_classic, Envelope, OpenError, RecipientSecret, MAX_CTX_LEN};
 use crate::error::{DirectoryError, EntropyError};
 use crate::ids::{DeviceId, SpaceId};
-use crate::member::{KeyBundle, KeyError};
 use crate::recovery::RecoveryError;
 use crate::seam::Entropy;
 use crate::secret::Secret;
@@ -58,6 +57,8 @@ use crate::space::{check_link_pair, SpaceKey};
 
 /// Which key an envelope holds. It is signed with the envelope and bound to what is sealed.
 pub use crate::envelope::{Ctx, CtxKind};
+/// The seeds of a person or a device, and why a key was refused.
+pub use crate::member::{KeyBundle, KeyError};
 
 pub mod check;
 pub mod hierarchy;

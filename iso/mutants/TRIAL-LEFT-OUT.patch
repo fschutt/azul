@@ -4,9 +4,9 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/TRIAL-LEFT-OUT.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/raft/trial.rs
 +++ b/iso/crates/azinit/src/s3d/raft/trial.rs
-@@ -190,7 +190,7 @@ impl Scratch for Trial<'_> {
-     fn try_apply(&mut self, one: &Numbered) -> Result<OutcomeHash, ApplyFailure> {
-         MetaDb::apply_logged(&self.tx, one.index, Some(self.leader), &one.request)
+@@ -197,7 +197,7 @@
+         let leader = Some(self.leader);
+         MetaDb::apply_logged(&self.tx, one.index, leader, &one.request, self.checker)
              .map(|answer| outcome_of(&answer))
 -            .map_err(|why| failure_of(&why))
 +            .or_else(|_| Ok(OutcomeHash::of(b"")))

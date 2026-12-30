@@ -5,6 +5,7 @@
 //! variant under a higher protocol, since replicas of two releases would otherwise apply the
 //! same entry differently and diverge.
 
+use azlin_proto::contract4::native::Right;
 use azlin_proto::ingest::chunk_id;
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_regbase::{KeyEpoch, LeaderTime, MetaGroupId};
