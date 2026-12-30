@@ -9,6 +9,12 @@
 //! Leader election is openraft's job and is covered by its own test suite, so the leader here is fixed;
 //! everything above the consensus core (the ordering of conditional writes, catch-up, repair, the read
 //! path under missing and corrupt pieces) is what the simulation exercises.
+//!
+//! What a device sees while the leader changes is in [`heads`]: there the questions of `azlin/1` go to the handlers of
+//! several servers, and the servers choose new leaders ([`group`]).
+
+mod group;
+mod heads;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1255,8 +1261,34 @@ pub fn run(o: &SimOpts) -> Suite {
             started,
             if r.ok { Ok(detail) } else { Err(detail) },
         );
+        heads_of(seed, o.verbose, &mut suite);
     }
     suite
+}
+
+/// The heads of a space while the leader changes, with the same seed.
+fn heads_of(seed: u64, verbose: bool, suite: &mut Suite) {
+    let started = std::time::Instant::now();
+    let course = crate::ctx::spawn_thread(std::thread::Builder::new(), move || heads::run(seed));
+    let reports = match course.expect("thread").join() {
+        Ok(reports) => reports,
+        Err(_) => {
+            let name = format!("seed {seed}, heads");
+            suite.add(&name, started, Err("panicked".to_string()));
+            return;
+        }
+    };
+    for (what, report) in reports {
+        if verbose {
+            say!("seed {seed}, {what}:\n{}", report.story.join("\n"));
+        }
+        let result = if report.problems.is_empty() {
+            Ok(report.to_string())
+        } else {
+            Err(format!("{report}: {}", report.problems.join("; ")))
+        };
+        suite.add(&format!("seed {seed}, {what}"), started, result);
+    }
 }
 
 #[cfg(test)]

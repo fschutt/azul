@@ -236,8 +236,9 @@ no key that lasts is in it.
 - Nothing is written before the order that names the disk and all that is on it.
 - Do not put such an ISO at an address on the internet, where some providers want to fetch it from: whoever has the
   address has the join code. Take the rescue system there.
-- When the ISO stays in the drive, the server starts the release on its disk and never the one of the ISO. The log of
-  the node then says `iso-in-drive`. A release that is older than the node may run does not start this way.
+- When the ISO stays in the drive, the server starts the release on its disk and never the one of the ISO. `azctl status
+  <block>` and the Overview page then say that the ISO is still in the drive, and the log of the node says
+  `iso-in-drive`. A release that is older than the node may run does not start this way.
 
 ## Testing without hardware
 

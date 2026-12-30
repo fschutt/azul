@@ -31,7 +31,7 @@ pub mod owner;
 pub mod pg;
 pub mod placed;
 pub mod platform;
-mod propose;
+pub mod propose;
 pub mod raft;
 pub mod release_floor;
 pub mod remote;

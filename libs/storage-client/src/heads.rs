@@ -25,7 +25,7 @@ use azlin_space_log::{
     self as log, check, Checked, Deletions, EntryNumber, EntryRef, GoesOn, LookBack, Part, Parting,
     PassedOver, Place, Remembered, ShownHead, Space, Taken, Walk,
 };
-use azlin_sync_node::{HeadValue, Version};
+use azlin_sync_node::{HeadValue, Served, Version};
 use azlin_wire::{
     claimed::Claimed,
     ids::HeadNumber,
@@ -160,6 +160,26 @@ impl Client {
         space: SpaceId,
         restore: Option<&VerifiedRestore>,
     ) -> Result<(), NotDone> {
+        self.joined(space, Memory::fresh(restore, space)).await
+    }
+
+    /// The same for a new device whose person has another one. `newest` is the newest head that the other device has seen, from the note
+    /// that it wrote when it let this one in. An older head is refused from the first look on.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Client::join`].
+    pub async fn join_noted(
+        &self,
+        space: SpaceId,
+        restore: Option<&VerifiedRestore>,
+        newest: Served,
+    ) -> Result<(), NotDone> {
+        self.joined(space, Memory::noted(restore, space, newest))
+            .await
+    }
+
+    async fn joined(&self, space: SpaceId, fresh: Memory) -> Result<(), NotDone> {
         self.until_stopped(Box::pin(async {
             let _turn = self.heads.take(space).await;
             match self.memory(space).await? {
@@ -170,7 +190,7 @@ impl Client {
                     }
                     self.remember(space, &settled).await
                 }
-                Read::NotThere => self.remember(space, &Memory::fresh(restore, space)).await,
+                Read::NotThere => self.remember(space, &fresh).await,
                 Read::NotKnown(why) => Err(NotDone::Disk(Trouble::NotReadable(why))),
             }
         }))
@@ -509,8 +529,8 @@ impl Client {
     ) -> Result<(Said, Seen, NodeId), NotDone> {
         // A server that has not come as far says so, and the question goes to the leading one.
         let newest = match memory
-            .newest()
-            .and_then(|head| HeadNumber::new(head.number.get()))
+            .number()
+            .and_then(|number| HeadNumber::new(number.get()))
         {
             Some(number) => Newest::Head { number },
             None => Newest::Never,
@@ -663,8 +683,7 @@ impl Client {
         mine: &Mine,
     ) -> Result<Sent, NotDone> {
         let body = mine.entry.body();
-        let is_mine = said.number.get() == body.number.get()
-            && said.hash == value.hash();
+        let is_mine = said.number.get() == body.number.get() && said.hash == value.hash();
         let number = Version::new(body.number.get()).filter(|_| is_mine);
         let Some(number) = number else {
             return Ok(Sent::Lost(attempts.odd()));

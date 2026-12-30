@@ -428,6 +428,14 @@ impl<'a> Writers<'a> {
                         });
                     }
                 }
+                LostBy::Ways(member) => {
+                    if caps(&before, &member).can_read() {
+                        due.push(Due {
+                            since,
+                            reason: DueReason::Ways { account, member },
+                        });
+                    }
+                }
                 LostBy::Below(_) => {
                     let all = team.members().map(|member| member.id);
                     let lost = all.filter(|id| lost_a_right(caps(&before, id), caps(&after, id)));
@@ -506,6 +514,14 @@ pub enum DueReason {
         member: MemberId,
         /// The device.
         device: DeviceId,
+    },
+    /// This member can read in the space and has other ways back in now. Whoever has the old paper may have his
+    /// key.
+    Ways {
+        /// The account of the member.
+        account: AccountId,
+        /// The member.
+        member: MemberId,
     },
 }
 

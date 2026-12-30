@@ -513,8 +513,6 @@ pub fn policy_of(p: &Policy) -> MPolicy {
         max_devices: p.max_devices_per_member,
         managed_default: p.managed_default.is_managed(),
         sso_required: p.sso_required,
-        enroll_hold: p.enroll_hold,
-        passkey_recovery: p.passkey_recovery,
         escrow_open_wait: p.escrow_open_wait,
         audit_level: audit_of(p.audit_level),
         admin_quorum: p.admin_quorum.get(),
@@ -529,6 +527,7 @@ fn patch_of(p: &PolicyPatch, alien: &mut Vec<String>) -> MPatch {
     if p.link_policy != LinkPolicyPatch::default()
         || p.request_policy != RequestPolicyPatch::default()
         || p.sso_max_age.is_some()
+        || p.min_client.is_some()
     {
         alien.push("a group patch sets a field the model does not track".to_string());
     }
@@ -538,8 +537,6 @@ fn patch_of(p: &PolicyPatch, alien: &mut Vec<String>) -> MPatch {
         max_devices: p.max_devices_per_member,
         managed_default: p.managed_default.map(|m| m.is_managed()),
         sso_required: p.sso_required,
-        enroll_hold: p.enroll_hold,
-        passkey_recovery: p.passkey_recovery,
         escrow_open_wait: p.escrow_open_wait,
         audit_level: p.audit_level.map(audit_of),
         admin_quorum: p.admin_quorum.map(|q| q.get()),

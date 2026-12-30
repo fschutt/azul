@@ -109,12 +109,14 @@ pub mod cancel;
 pub mod escrow_open;
 pub mod evidence;
 pub mod hold;
+pub mod join_code;
 pub mod limits;
 pub mod notices;
 pub mod path;
 pub mod phrase;
 pub mod release;
 pub mod request;
+pub mod squares;
 
 pub use cancel::{cancel, CancelRefusal, Canceller};
 pub use escrow_open::{
@@ -127,7 +129,7 @@ pub use evidence::{
     SSO_FRESH,
 };
 pub use hold::{
-    hold_for, hold_length, life_after, HoldKind, EXPIRES_AFTER_HOLD, OFFBOARDING_QUORUM_MIN,
+    hold_for, hold_length, life_after, HoldKind, ENROLL_HOLD, EXPIRES_AFTER_HOLD, OFFBOARDING_QUORUM_MIN,
     OWN_DEVICE_LIFE,
 };
 pub use limits::{

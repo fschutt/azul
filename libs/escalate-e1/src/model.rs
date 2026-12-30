@@ -425,7 +425,7 @@ pub enum PScope {
     Group(Grp),
 }
 
-/// The fields of the policy the model tracks (the other 16 leaves of planning/architecture.md section 5.10
+/// The fields of the policy the model tracks (the other 18 leaves of planning/architecture.md section 5.10
 /// are never set by a model entry). `ManagedDefault`, `Updates` and `Padding` are account-level only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PField {
@@ -434,8 +434,6 @@ pub enum PField {
     MaxDevices,
     ManagedDefault,
     SsoRequired,
-    EnrollHold,
-    PasskeyRecovery,
     EscrowOpenWait,
     AuditLevel,
     AdminQuorum,
@@ -447,14 +445,12 @@ pub enum PField {
 
 impl PField {
     /// The tracked fields.
-    pub const ALL: [PField; 14] = [
+    pub const ALL: [PField; 12] = [
         PField::CredentialTtl,
         PField::DeviceApproval,
         PField::MaxDevices,
         PField::ManagedDefault,
         PField::SsoRequired,
-        PField::EnrollHold,
-        PField::PasskeyRecovery,
         PField::EscrowOpenWait,
         PField::AuditLevel,
         PField::AdminQuorum,
@@ -473,8 +469,6 @@ pub struct MPolicy {
     pub max_devices: u8,
     pub managed_default: bool,
     pub sso_required: bool,
-    pub enroll_hold: Span,
-    pub passkey_recovery: bool,
     pub escrow_open_wait: Span,
     /// 0 none, 1 admin, 2 access summary, 3 access full.
     pub audit_level: u8,
@@ -487,28 +481,25 @@ pub struct MPolicy {
     pub padding: u8,
 }
 
+/// How long a new device waits that no own device of the member brought in: 48 hours in every account
+/// (planning/architecture.md section 14 D42). It is no rule an admin could set.
+pub const ENROLL_HOLD: Span = Span::hours(48);
+
 impl MPolicy {
     /// The column of planning/architecture.md section 5.10 for a kind of account, typed from the table
     /// of the plan (team's `admin_quorum` is 1: the plan gives none, drift row X-DELTA-W1S17B-2).
     pub fn defaults(kind: AcctKind) -> MPolicy {
         let business = kind == AcctKind::Business;
-        let team_or_business = matches!(kind, AcctKind::Team | AcctKind::Business);
         MPolicy {
             credential_ttl: if business {
                 Span::hours(1)
             } else {
                 Span::hours(12)
             },
-            device_approval: if team_or_business {
-                DevApproval::SelfOrQuorum
-            } else {
-                DevApproval::SelfOnly
-            },
+            device_approval: DevApproval::SelfOrQuorum,
             max_devices: 10,
             managed_default: business,
             sso_required: false,
-            enroll_hold: Span::hours(48),
-            passkey_recovery: !team_or_business,
             escrow_open_wait: Span::hours(72),
             audit_level: match kind {
                 AcctKind::Personal | AcctKind::Family => 0,
@@ -538,8 +529,6 @@ impl MPolicy {
             },
             PField::MaxDevices => -i128::from(self.max_devices),
             PField::SsoRequired => i128::from(self.sso_required),
-            PField::EnrollHold => i128::from(self.enroll_hold.as_secs()),
-            PField::PasskeyRecovery => i128::from(!self.passkey_recovery),
             PField::EscrowOpenWait => i128::from(self.escrow_open_wait.as_secs()),
             PField::AuditLevel => i128::from(self.audit_level),
             PField::AdminQuorum => i128::from(self.admin_quorum),
@@ -579,8 +568,6 @@ impl MPolicy {
             PField::MaxDevices => self.max_devices = from.max_devices,
             PField::ManagedDefault => self.managed_default = from.managed_default,
             PField::SsoRequired => self.sso_required = from.sso_required,
-            PField::EnrollHold => self.enroll_hold = from.enroll_hold,
-            PField::PasskeyRecovery => self.passkey_recovery = from.passkey_recovery,
             PField::EscrowOpenWait => self.escrow_open_wait = from.escrow_open_wait,
             PField::AuditLevel => self.audit_level = from.audit_level,
             PField::AdminQuorum => self.admin_quorum = from.admin_quorum,
@@ -608,12 +595,6 @@ impl MPolicy {
         }
         if let Some(v) = patch.sso_required {
             p.sso_required = v;
-        }
-        if let Some(v) = patch.enroll_hold {
-            p.enroll_hold = v;
-        }
-        if let Some(v) = patch.passkey_recovery {
-            p.passkey_recovery = v;
         }
         if let Some(v) = patch.escrow_open_wait {
             p.escrow_open_wait = v;
@@ -660,8 +641,6 @@ pub struct MPatch {
     pub max_devices: Option<u8>,
     pub managed_default: Option<bool>,
     pub sso_required: Option<bool>,
-    pub enroll_hold: Option<Span>,
-    pub passkey_recovery: Option<bool>,
     pub escrow_open_wait: Option<Span>,
     pub audit_level: Option<u8>,
     pub admin_quorum: Option<u8>,
@@ -689,12 +668,6 @@ impl MPatch {
         }
         if self.sso_required.is_some() {
             out.push(PField::SsoRequired);
-        }
-        if self.enroll_hold.is_some() {
-            out.push(PField::EnrollHold);
-        }
-        if self.passkey_recovery.is_some() {
-            out.push(PField::PasskeyRecovery);
         }
         if self.escrow_open_wait.is_some() {
             out.push(PField::EscrowOpenWait);
@@ -2297,10 +2270,7 @@ pub fn model_apply(s: &mut ModelState, e: &ModelEntry, now: Stamp) {
             let (state, enrolled) = if own {
                 (DState::Active, Enrolled::OwnDevice)
             } else {
-                (
-                    DState::Pending(plus(now, s.policy.enroll_hold)),
-                    Enrolled::Quorum,
-                )
+                (DState::Pending(plus(now, ENROLL_HOLD)), Enrolled::Quorum)
             };
             s.devices.insert(
                 *device,

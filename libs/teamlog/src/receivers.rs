@@ -14,6 +14,7 @@ use azlin_seams::{ChainSeq, GroupId, KeyId, MemberId, Stamp};
 
 use crate::effective::{counts_for_everyone, GUEST_MEMBERSHIP_GOES_UP};
 use crate::group_keys::GroupKeyNow;
+use crate::member_keys::MemberKeyNow;
 use crate::ops::GroupKind;
 use crate::past::{NotReadSoFar, Then};
 use crate::state::TeamState;
@@ -138,15 +139,12 @@ impl<'a> KeysNow<'a> {
         if !self.newest.is_active(id, self.now) {
             return NewestKey::Nobody;
         }
-        match self
-            .state
-            .member(id)
-            .and_then(|member| member.keys.as_ref())
-        {
-            Some(keys) => NewestKey::Good {
-                id: KeyId::of_sealing(keys.suite(), keys.kem_pub()),
+        match self.state.member_key_now(id) {
+            MemberKeyNow::Good { keys, .. } => NewestKey::Good {
+                id: KeyId::of_sealing(keys.columns().suite(), keys.columns().kem_pub()),
             },
-            None => NewestKey::NoneYet,
+            MemberKeyNow::Due(_) => NewestKey::Due,
+            MemberKeyNow::NobodyThere => NewestKey::NoneYet,
         }
     }
 

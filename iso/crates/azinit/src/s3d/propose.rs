@@ -11,7 +11,7 @@ use super::raft::ProposeError;
 use super::{forwarded, Forwarded, NodeError, LEADER_WAIT, PROPOSE_ATTEMPTS};
 
 /// The metadata group, as somebody sees it who has an entry for it.
-pub(super) trait Group: Sync {
+pub trait Group: Sync {
     /// The number of this server.
     fn me(&self) -> u64;
 
@@ -64,7 +64,7 @@ impl Offered {
 
 /// Brings an entry to whoever leads, and tries again while an election runs. Every try has the same `id`, so the
 /// entry applies once however often it arrives.
-pub(super) async fn propose(
+pub async fn propose(
     group: &impl Group,
     entry: &RaftRequest,
     id: [u8; 16],
