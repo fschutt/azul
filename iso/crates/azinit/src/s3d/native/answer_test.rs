@@ -93,6 +93,7 @@ fn every_refusal_can_be_written() {
         (Refused::NotReadable, Status::RetryAfter),
         (Refused::NotNow, Status::RetryAfter),
         (Refused::TooFew, Status::RetryAfter),
+        (Refused::TimeNotKnown, Status::RetryAfter),
         (Refused::TooFast { seconds: 0 }, Status::RetryAfter),
         (Refused::TooFast { seconds: 3 }, Status::RetryAfter),
         (Refused::TooFast { seconds: u64::MAX }, Status::RetryAfter),
