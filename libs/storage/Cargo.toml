@@ -103,7 +103,7 @@ sqlx = { version = "0.9.1", default-features = false, optional = true, features 
     "mysql-rsa",
 ] }
 # The one runtime of both (src/runtime.rs).
-tokio = { version = "1.52", default-features = false, optional = true, features = ["rt", "rt-multi-thread"] }
+tokio = { version = "1.52", default-features = false, optional = true, features = ["rt", "rt-multi-thread", "time"] }
 # ---- feature `encryption`: client-side encryption (src/crypto/, src/encrypted.rs) ----
 # Every crate here is in Cargo.lock already (AzPasswordManager, AzMeet, azlin-cloud-kit, zip), but for
 # azlin-compress's lepton_jpeg (libs/compress).

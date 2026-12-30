@@ -223,9 +223,9 @@ macro_rules! registry_read_methods {
             /// The voters of the group (replicated state); the empty set if none was installed.
             fn voters(&self) -> VoterSet;
             /// The root key and the cluster whose maps the group takes. `None`: it has taken none yet.
-            fn issuer(&self) -> Option<Issuer>;
+            fn issuer(&self) -> Option<azlin_cluster_map::keys::Issuer>;
             /// What the group keeps of the newest map that it has taken.
-            fn taken_map(&self) -> Option<TakenMap>;
+            fn taken_map(&self) -> Option<$crate::cluster_rows::TakenMap>;
             /// The key epoch rows of one metadata group in key order; at most
             /// [`KEY_EPOCHS_PER_GROUP_MAX`].
             fn key_epochs(&self, group: MetaGroupId) -> Vec<KeyEpochRow>;

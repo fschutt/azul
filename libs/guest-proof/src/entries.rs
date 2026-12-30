@@ -283,7 +283,7 @@ impl Account {
                 };
                 self.direct(*member, *group).changed(place, there);
             }
-            // Orders that say nothing about who belongs to whom. Their signatures were not looked at, so they
+            // Orders that are not about who belongs to whom. Their signatures were not looked at, so they
             // are not kept either.
             //
             // The ones that take somebody out are among them: an order can wait, and only his row says from

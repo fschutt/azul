@@ -22,13 +22,14 @@ use azlin_wire::verbs::{
     Adding, KeyOf, TeamChange, TeamEntry, TeamLogAppend, WrapKind, WrappedKey,
 };
 
+use super::due::{settle_due, TeamsSettled};
 use super::state::TeamStates;
 use super::{Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::apply::Applied;
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{apply, Answer, Checks, Command, Entry};
 use crate::error::ApplyError;
-use crate::store::{Change, RegistryRead};
+use crate::store::{Change, PageLimit, RegistryRead};
 use crate::testkit::{signing_key, Fixture, SeededEntropy};
 
 /// The owner. A key, a device and a person of the tests are named by a number: Alice has the numbers from 1 to 9.
@@ -448,6 +449,7 @@ impl Bed {
         Command::TeamLog(TeamLogCmd::Append(Append {
             account: self.account,
             asked: TeamLogAppend { adding },
+            invitation: None,
             change,
         }))
     }
@@ -459,16 +461,25 @@ impl Bed {
         order: &Command,
         now: u64,
     ) -> Result<Applied<Answer>, ApplyError> {
+        self.at(now, |entry| apply(view, entry, order))
+    }
+
+    /// The part of the regular work that belongs to the lists. It writes nothing.
+    pub fn due(&self, now: u64) -> Applied<TeamsSettled> {
+        let done = self.at(now, |entry| settle_due(&self.fx.reg, entry, PageLimit::MAX));
+        done.expect("the store answers")
+    }
+
+    fn at<T>(&self, now: u64, does: impl FnOnce(&Entry<'_>) -> T) -> T {
         let checks = Checks {
             signatures: &self.signatures,
             teams: &*self.teams,
             ..CHECKS
         };
-        let entry = Entry {
+        does(&Entry {
             ctx: self.fx.ctx(1, TODAY + now),
             checks: &checks,
-        };
-        apply(view, &entry, order)
+        })
     }
 
     /// Applies a change and writes what follows from it.

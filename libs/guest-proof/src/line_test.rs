@@ -27,7 +27,7 @@ fn the_entries_say_what_held_at_each_place_up_to_the_head() {
 }
 
 #[test]
-fn entries_without_a_row_say_nothing() {
+fn entries_without_a_row_leave_it_open() {
     let mut line = Line::default();
     line.made(place(5), 'a');
     assert_eq!(line.at(place(5), None), Held::NotKnown);
@@ -60,7 +60,7 @@ fn a_row_that_names_its_last_change_holds_from_there_on() {
 }
 
 #[test]
-fn a_row_of_an_older_head_changes_nothing() {
+fn a_row_of_an_older_head_is_left_out() {
     let mut line = shown_in_full();
     line.row(place(25), 'x', None);
     assert_eq!(line, shown_in_full());

@@ -6,7 +6,7 @@ use azlin_links::{
     LinkRecord, OptionName, PublicLinkId, Turn, UpdateRefusal,
 };
 use azlin_links::{Change as OptionChange, RotationReason};
-use azlin_regbase::{AccountId, Again, LeaderTime, ObjectName};
+use azlin_regbase::{AccountId, Again, LeaderTime};
 use azlin_wire::ids::LinkRevision;
 use azlin_wire::values::{List, Setting, Switch};
 use azlin_wire::verbs::{
@@ -24,6 +24,7 @@ use crate::apply::Applied;
 use crate::check::Known;
 use crate::dispatch::Entry;
 use crate::said::Said;
+use crate::share_rows::forms::Named;
 use crate::share_rows::{forms, record, LinkNow, NameNow, Replaced, ShareFact, SharedId};
 use crate::store::RegistryRead;
 
@@ -61,7 +62,7 @@ impl Body {
 
 /// What a change leaves behind, besides the record of libs/links.
 struct New {
-    manifest: ObjectName,
+    names: Named,
     parts: LinkParts,
     rows: Vec<ShareFact>,
 }
@@ -93,8 +94,7 @@ pub(super) fn update(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Update) 
     changed.made(ask.seen.get(), asked);
     let link = *record.id();
     let next = LinkNow {
-        what: Said::new(forms::what_of(record.row(), new.manifest)?)
-            .map_err(|_| NoLink::BadForm)?,
+        what: Said::new(forms::what_of(record.row(), new.names)?).map_err(|_| NoLink::BadForm)?,
         parts: Said::new(new.parts).map_err(|_| NoLink::BadForm)?,
         keyed: record.keyed_at(),
         pauses: record.pauses(),
@@ -225,7 +225,10 @@ fn change(
     let rules = policy(view, entry.checks.teams, account, &row.by, now)?;
     let bounds = bounds(&rules);
     let mut new = New {
-        manifest: row.what.header().manifest.clone(),
+        names: Named {
+            manifest: row.what.header().manifest.clone(),
+            request: row.what.header().request.clone(),
+        },
         parts: row.parts.header().clone(),
         rows: Vec::new(),
     };
@@ -239,9 +242,10 @@ fn change(
             update_all(record, each, actor, &bounds, now).map_err(refused)?;
             for change in changes {
                 if let LinkChange::Request { to } = change {
-                    let paired = pair(view, account, &space, to, &row.link())?;
+                    let paired = pair(view, account, &space, &to.id, &row.link())?;
                     let paired = paired.ok_or_else(|| says(LinkUpdated::HasOne))?;
                     new.rows.push(ShareFact::Request(paired));
+                    new.names.request = Setting::Is(to.clone());
                 }
             }
             new.parts = forms::parts_of(record.row(), &new.parts)?;
@@ -260,7 +264,7 @@ fn change(
             )
             .map_err(refused)?;
             stored(view, *account, space, manifest, grants.as_slice())?;
-            new.manifest = manifest.clone();
+            new.names.manifest = manifest.clone();
             new.parts.grants = grants.clone();
         }
         LinkUpdating::Rotate {
@@ -284,14 +288,14 @@ fn change(
                 opaque_record: forms::password(&parts.password)?,
                 wraps: forms::wraps(parts.wraps.as_slice())?,
                 request: match request {
-                    Setting::Is(id) => Some(forms::request(id)),
+                    Setting::Is(request) => Some(forms::request(&request.id)),
                     Setting::Unset => None,
                 },
             };
             rotate_to(record, *to, bound, actor, &bounds, now).map_err(refused)?;
             stored(view, *account, space, manifest, parts.grants.as_slice())?;
-            if let Setting::Is(id) = request {
-                let paired = pair(view, account, &space, id, to)?;
+            if let Setting::Is(request) = request {
+                let paired = pair(view, account, &space, &request.id, to)?;
                 let paired = paired.ok_or_else(|| says(LinkUpdated::HasOne))?;
                 new.rows.push(ShareFact::Request(paired));
             }
@@ -300,7 +304,11 @@ fn change(
                 to: *to,
                 at: now,
             }));
-            new.manifest = manifest.clone();
+            // the key of the request is sealed with the key of the link, so it comes anew with it, like the parts
+            new.names = Named {
+                manifest: manifest.clone(),
+                request: request.clone(),
+            };
             new.parts = parts.clone();
         }
         LinkUpdating::Pause => {

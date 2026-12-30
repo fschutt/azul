@@ -63,8 +63,11 @@ const _: () = assert!(
 pub struct Append {
     /// The account whose log it is: that of the credential, or the one that a new device names.
     pub account: AccountId,
-    /// As whom somebody sent it.
+    /// As whom somebody sent it. The door has taken the secret of an invitation out of it.
     pub asked: TeamLogAppend,
+    /// The hash of that secret, for the first change of an account to which the operator has invited somebody. The secret itself would lie
+    /// in the log of every server.
+    pub invitation: Option<Hash48>,
     /// The entries, the wrapped keys, the note.
     pub change: TeamChange,
 }
@@ -92,7 +95,7 @@ variants_in_bytes! { TeamLogCmd {
     2 => DeviceRemove(change),
 } }
 
-fields_in_bytes! { Append { account, asked, change } }
+fields_in_bytes! { Append { account, asked, invitation, change } }
 
 variants_in_bytes! { TeamLogReply {
     1 => Added(added),

@@ -1,65 +1,63 @@
-//! The wrapped keys of a space: which ones have to come with a change, and which ones somebody gets when he asks.
+//! The wrapped keys that come with a change of a member list.
 //!
-//! The group keeps every key sealed and can open none. It sees to whom a key is wrapped, for which space and with which
-//! number, and which device signed it. That is enough to refuse a change that would shut somebody out without a word.
-//! Example: a manager makes a new key and forgets Bob. Bob could not read anything new, and nobody would know why. So
-//! the change needs a key for everybody who stays, and says for whom one is missing.
+//! The group keeps every key sealed and can open none. It sees to whom a key is wrapped, for which space and with which number. That is enough
+//! to refuse a change that would shut somebody out without a word. Example: a manager makes a new key and forgets Bob. Bob could not read
+//! anything new, and nobody would know why. So the change needs a key for everybody who stays, and says for whom one is missing.
+//!
+//! Two checks, at two places:
+//!
+//! - [`check`] runs on every server of the group, in the step that takes the change: exactly the needed keys, each to the newest public key of
+//!   whoever should get it.
+//! - [`sound`] looks at the signature of every sealed key. The server that somebody talks to asks it before the group hears of the change. A
+//!   change has up to 1,000 keys, and 1,000 signatures take about half a second. Done in the step itself, every server of the group would do
+//!   them, and nobody else could write meanwhile.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_keys::envelope::Ctx;
-use azlin_known::Read;
-use azlin_seams::{ChainSeq, DeviceId, Epoch, KeyId, Stamp};
-use azlin_spaces::{
-    access, chain_visible_to, ChainWrapNeed, EpochChainView, Grantee, Principal, Source,
-    SpaceState, WrapNeed,
-};
-use azlin_teamlog::roles::is_admin_class;
-use azlin_teamlog::TeamState;
-use azlin_wire::verbs::{Rest, WrapKind, WrappedKey};
+use azlin_keys::strong::check::Expected;
+use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
+use azlin_keys::strong::{Ctx, StrongEnvelope, StrongError, StrongPublic};
+use azlin_regbase::SpaceId;
+use azlin_seams::{DeviceId, Epoch, KeyId};
+use azlin_spaces::{Grantee, SpaceEffects, SpaceOp, SpaceState};
+use azlin_teamlog::{KeysNow, NewestKey, SealsTo, TeamState};
+use azlin_wire::limits::ENVELOPES_MOST;
+use azlin_wire::verbs::{KeyOf, WhyUnsound, WrapKind, WrapPlace, WrappedKey};
+use azul_crypto::policy::Policy;
 
-use super::account::{is_there, Account};
-use super::{Asker, Facts, Missing, Order, Refused};
+use crate::space_rows::{KeyFor, KeyRow};
 
-/// The most entries of a member list in one answer.
-pub const LIST_PART: u64 = 256;
-
-/// To which public key a key for somebody is wrapped now.
-pub trait Recipients {
-    /// [`Read::NotThere`]: he has none yet.
-    fn key_of(&self, to: &Grantee) -> Read<KeyId>;
+/// Whose public key a key for this one is sealed to.
+///
+/// `None`: somebody of another account has his key in the log of that account, and whoever has a link has it in the link.
+#[must_use]
+pub const fn seals_to(to: &Grantee) -> Option<SealsTo> {
+    match to {
+        Grantee::Member(member) => Some(SealsTo::Member(*member)),
+        Grantee::Group(group) => Some(SealsTo::Group(*group)),
+        Grantee::External { .. } | Grantee::Capability(_) => None,
+    }
 }
 
-/// What stands on the outside of a sealed key, after its signature was found right.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Outside {
-    pub signer: DeviceId,
-    /// What is inside, by the signature: the space and the number of the key.
-    pub about: Ctx,
-    pub recipient: KeyId,
-}
-
-/// Why a sealed key is not taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum BadEnvelope {
-    #[error("its form is wrong")]
-    Form,
-    #[error("its signature does not hold")]
-    Signature,
-}
-
-/// Reads the outside of a sealed key and checks its signature. It needs no secret.
-pub trait Envelopes {
-    /// `at` is the time at which the signing device has to count.
-    ///
-    /// # Errors
-    ///
-    /// See [`BadEnvelope`].
-    fn outside(&self, envelope: &[u8], at: Stamp) -> Result<Outside, BadEnvelope>;
+/// The last public key that the team log names for somebody, also when nothing may be sealed to it any more.
+pub(super) fn last_public_key(team: &TeamState, of: SealsTo) -> Option<KeyId> {
+    match of {
+        SealsTo::Member(member) => {
+            let keys = team.member(&member)?.keys.as_ref()?;
+            let columns = keys.columns();
+            Some(KeyId::of_sealing(columns.suite(), columns.kem_pub()))
+        }
+        SealsTo::Group(group) => {
+            let newest = team.head()?.seq;
+            let key = team.group_key_at(&group, newest).ok()??;
+            let public = &key.key.public;
+            Some(KeyId::of_sealing(public.suite(), public.keys()))
+        }
+    }
 }
 
 /// What is wrong with the keys of a change.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum KeyRefused {
     #[error("no key {epoch} came for {to:?}")]
     NoneFor { to: Grantee, epoch: Epoch },
@@ -68,314 +66,260 @@ pub enum KeyRefused {
     /// It came twice, or this change has no place for it.
     #[error("a key {epoch} came that this change does not need")]
     NotNeeded { epoch: Epoch },
-    #[error("{0:?} has no public key yet")]
+    #[error("a key {epoch} is named as the one of another space, a group or a person")]
+    OfSomethingElse { epoch: Epoch },
+    /// His key lies in the log of another account, or nowhere.
+    #[error("this account has no public key of {0:?}")]
     NoPublicKey(Grantee),
-    #[error("a wrapped key is wrong: {0}")]
-    Envelope(#[from] BadEnvelope),
-    /// The words on the outside and those beside it differ.
-    #[error("key {epoch} says something else on its outside")]
-    OtherOutside { epoch: Epoch },
+    /// He is let in to send files to a file request, and cannot find it without this.
+    #[error("the address of his file request did not come for {0:?}")]
+    NoAddressFor(Grantee),
+    /// His time in the team or in the group is over, or a new public key of his is due.
+    #[error("{0:?} gets no key any more")]
+    NotAnyMore(Grantee),
 }
 
-/// For whom a stored key is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum KeyFor {
-    Somebody(Grantee),
-    /// For whoever has the key with the next number, and may read what is older.
-    NextKey,
-}
-
-/// One stored key.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KeyRow {
-    pub to: KeyFor,
-    pub key: WrappedKey,
-}
-
-/// Where a key stands among the keys of a space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct KeyPlace {
-    pub epoch: Epoch,
-    pub kind: WrapKind,
-    pub recipient: KeyId,
-}
-
-impl KeyRow {
-    #[must_use]
-    pub fn place(&self) -> KeyPlace {
-        KeyPlace {
-            epoch: self.key.epoch,
-            kind: self.key.kind,
-            recipient: self.key.recipient,
-        }
-    }
-}
-
-/// The keys that a change needs by the rules of the member list.
-pub(super) struct Needs<'a> {
-    pub wraps: &'a [WrapNeed],
-    pub links: &'a [ChainWrapNeed],
-}
-
-/// Checks that exactly the needed keys came, each signed by the device that signed the change.
+/// Checks that exactly the needed keys came, and says which rows they are. `newest` is the number of the newest key after the change.
+///
+/// Whoever has no good public key at the moment is left out. Example: somebody was taken out of the group "sales" this morning, and nobody has
+/// made its new key yet. A new key of the space that is sealed to the old key of "sales" could be opened by the one who left. So the space gets
+/// its key without "sales", and the wrap for "sales" comes later with `keys_add`. A removal never waits for the key of a group.
+///
+/// Whoever has left the team keeps his row in the list of the space until a manager takes it out. He gets no key either.
+///
+/// A change has room for 1,000 keys. A space with more people gets the first 1,000 with the change and the others with `keys_add` as well.
 ///
 /// # Errors
 ///
-/// One is missing, one is too many, or one is not what it says.
+/// One is missing, one is too many, or one is for something else.
 pub(super) fn check(
-    order: &Order<'_>,
-    needs: &Needs<'_>,
-    account: &Account<'_>,
-    facts: &Facts<'_>,
-    now: Stamp,
-) -> Result<Vec<KeyRow>, Refused> {
-    let mut wanted: BTreeMap<(Epoch, KeyId), Vec<Grantee>> = BTreeMap::new();
-    for need in needs
-        .wraps
-        .iter()
-        .filter(|need| account.gets_keys(&need.to))
-    {
-        let recipient = match facts.recipients.key_of(&need.to) {
-            Read::Known(recipient) => recipient,
-            Read::NotThere => return Err(KeyRefused::NoPublicKey(need.to).into()),
-            Read::NotKnown(_) => return Err(Refused::NotKnown(Missing::Recipient)),
-        };
-        let of_this_key = wanted.entry((need.epoch, recipient)).or_default();
-        of_this_key.push(need.to);
+    space: SpaceId,
+    keys: &[WrappedKey],
+    effects: &SpaceEffects,
+    newest: Epoch,
+    team: &TeamState,
+    now: &KeysNow<'_>,
+) -> Result<Vec<KeyRow>, KeyRefused> {
+    let of_the_space = effects.wraps.iter();
+    let of_the_space = of_the_space.map(|need| (WrapKind::SpaceKey, need.epoch, need.to));
+    // The address of a file request has no number of its own, so it stands beside the key that is the newest when it comes.
+    let addresses = effects.request_wraps.iter();
+    let addresses = addresses.map(|need| (WrapKind::RequestAddress, newest, need.to));
+    let mut wanted: BTreeMap<WrapPlace, Vec<Grantee>> = BTreeMap::new();
+    let mut left_out: BTreeMap<KeyId, Grantee> = BTreeMap::new();
+    for (kind, epoch, to) in of_the_space.chain(addresses) {
+        let whom = seals_to(&to).ok_or(KeyRefused::NoPublicKey(to))?;
+        match now.of(whom) {
+            NewestKey::Good { id: recipient } => {
+                let place = WrapPlace {
+                    epoch,
+                    kind,
+                    recipient,
+                };
+                wanted.entry(place).or_default().push(to);
+            }
+            NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => {
+                left_out.extend(last_public_key(team, whom).map(|old| (old, to)));
+            }
+        }
     }
-    let mut links: BTreeSet<Epoch> = needs.links.iter().map(|link| link.of).collect();
+    let mut links: BTreeSet<Epoch> = effects.chain_wraps.iter().map(|link| link.of).collect();
     let mut rows = Vec::new();
-    for key in order.keys {
+    for key in keys {
         let epoch = key.epoch;
-        let (to, about) = match key.kind {
-            WrapKind::SpaceKey => {
-                let whose = wanted.remove(&(epoch, key.recipient));
-                let whose = whose.ok_or(KeyRefused::NotNeeded { epoch })?;
-                let whose: Vec<KeyFor> = whose.into_iter().map(KeyFor::Somebody).collect();
-                (whose, Ctx::space_epoch(&order.space, epoch))
+        if key.of != (KeyOf::Space { space }) {
+            return Err(KeyRefused::OfSomethingElse { epoch });
+        }
+        let whose: Vec<KeyFor> = match key.kind {
+            WrapKind::SpaceKey | WrapKind::RequestAddress => {
+                let whose = wanted.remove(&key.place());
+                let whose = whose.ok_or_else(|| match left_out.get(&key.recipient) {
+                    Some(to) => KeyRefused::NotAnyMore(*to),
+                    None => KeyRefused::NotNeeded { epoch },
+                })?;
+                whose.into_iter().map(KeyFor::Somebody).collect()
             }
             WrapKind::Older => {
                 if !links.remove(&epoch) {
-                    return Err(KeyRefused::NotNeeded { epoch }.into());
+                    return Err(KeyRefused::NotNeeded { epoch });
                 }
-                (vec![KeyFor::NextKey], Ctx::chain(&order.space, epoch))
+                vec![KeyFor::LaterKey]
             }
-            // They come with an entry of the team log.
-            WrapKind::MemberKey | WrapKind::GroupKey | WrapKind::Escrow | WrapKind::Names => {
-                return Err(KeyRefused::NotNeeded { epoch }.into());
-            }
+            // They belong to a person, a group or the log of the team.
+            WrapKind::MemberKey
+            | WrapKind::GroupKey
+            | WrapKind::Escrow
+            | WrapKind::Names
+            | WrapKind::Recovery => return Err(KeyRefused::NotNeeded { epoch }),
         };
-        let outside = facts.envelopes.outside(key.envelope.as_bytes(), now);
-        let outside = outside.map_err(KeyRefused::Envelope)?;
-        let as_said = Outside {
-            signer: order.entry.signer,
-            about,
-            recipient: key.recipient,
-        };
-        if outside != as_said {
-            return Err(KeyRefused::OtherOutside { epoch }.into());
-        }
-        rows.extend(to.into_iter().map(|to| KeyRow {
+        rows.extend(whose.into_iter().map(|to| KeyRow {
             to,
+            newest,
             key: key.clone(),
         }));
     }
-    if let Some(((epoch, _), whose)) = wanted.first_key_value() {
-        if let Some(to) = whose.first() {
-            return Err(KeyRefused::NoneFor {
-                to: *to,
-                epoch: *epoch,
+    if let Some(of) = links.first() {
+        return Err(KeyRefused::NoLink { of: *of });
+    }
+    let is_full = u32::try_from(keys.len()).is_ok_and(|came| came >= ENVELOPES_MOST);
+    let left = wanted.iter().find_map(|(place, whose)| {
+        let to = *whose.first()?;
+        Some(if place.kind == WrapKind::RequestAddress {
+            KeyRefused::NoAddressFor(to)
+        } else {
+            KeyRefused::NoneFor {
+                to,
+                epoch: place.epoch,
             }
-            .into());
-        }
-    }
-    match links.first() {
-        Some(of) => Err(KeyRefused::NoLink { of: *of }.into()),
-        None => Ok(rows),
-    }
-}
-
-/// He may not read this space, or is not in the team any more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("he may not read this space")]
-pub struct NoRight;
-
-/// Which keys of a space somebody gets: those that are wrapped to him or to a group in which he is now, and the older
-/// ones that his rights reach back to.
-#[derive(Clone, Debug)]
-pub struct MayFetch {
-    whose: BTreeSet<Grantee>,
-    older: Vec<EpochChainView>,
-}
-
-/// # Errors
-///
-/// See [`NoRight`]. It does not say which of the two it is, so nobody learns which spaces there are.
-pub fn may_fetch(
-    by: &Asker,
-    list: &SpaceState,
-    team: &TeamState,
-    now: Stamp,
-) -> Result<MayFetch, NoRight> {
-    if by.account != list.account() || !is_there(by, team, now) {
-        return Err(NoRight);
-    }
-    let groups = team.effective_groups(&by.member, now).into_iter();
-    let names = groups
-        .map(Grantee::Group)
-        .chain([Grantee::Member(by.member)]);
-    let rights: Vec<_> = names
-        .filter_map(|name| list.grant(&name))
-        .filter(|grant| grant.is_active() && grant.reads())
-        .collect();
-    if rights.is_empty() {
-        return Err(NoRight);
-    }
-    let since = rights.iter().filter_map(|grant| match grant.source {
-        Source::Chain(place) => Some(place),
-        // The holder of a link has no older keys by the list.
-        Source::Share(_) => None,
+        })
     });
-    Ok(MayFetch {
-        older: since.map(|place| chain_visible_to(list, place)).collect(),
-        whose: rights.iter().map(|grant| grant.grantee).collect(),
-    })
+    match left {
+        Some(why) if !is_full => Err(why),
+        Some(_) | None => Ok(rows),
+    }
 }
 
-impl MayFetch {
+/// The keys of a space, as its signed list names them.
+#[derive(Clone, Copy, Debug)]
+pub struct Named<'a> {
+    pub list: &'a SpaceState,
+    /// The entry that comes with the keys and does not stand in the list yet. A new key is named there.
+    pub entry: Option<&'a SpaceOp>,
+}
+
+impl Named<'_> {
+    /// `None`: neither the list nor the entry names a key with this number.
+    fn key(&self, epoch: Epoch) -> Option<NamedSpaceKey> {
+        let new = match self.entry {
+            Some(SpaceOp::Create { key_id, .. }) => Some((Epoch::FIRST, *key_id)),
+            Some(SpaceOp::Rekey { epoch, key_id, .. }) => Some((*epoch, *key_id)),
+            Some(
+                SpaceOp::Grant { .. }
+                | SpaceOp::Revoke { .. }
+                | SpaceOp::History { .. }
+                | SpaceOp::Keep(_)
+                | SpaceOp::RequestSet(_)
+                | SpaceOp::RequestEnd { .. }
+                | SpaceOp::LogEndAdd { .. }
+                | SpaceOp::Stop { .. },
+            )
+            | None => None,
+        };
+        let new = new.filter(|(number, _)| *number == epoch);
+        let id = new.map(|(_, id)| id);
+        let id = id.or_else(|| self.list.commitment(epoch).map(|there| there.key_id))?;
+        Some(NamedSpaceKey {
+            space: self.list.id(),
+            epoch,
+            id,
+        })
+    }
+
+    /// What stands on the outside of this wrap. `None`: it is no key of a space, or no entry names it.
+    fn outside(&self, wrap: &WrapPlace) -> Option<Ctx> {
+        let WrapPlace {
+            epoch,
+            kind,
+            recipient: to,
+        } = *wrap;
+        let name = match kind {
+            WrapKind::SpaceKey => WrapName::Key { epoch, to },
+            WrapKind::Older => WrapName::Older { epoch, to },
+            WrapKind::MemberKey
+            | WrapKind::GroupKey
+            | WrapKind::Escrow
+            | WrapKind::Names
+            | WrapKind::Recovery
+            | WrapKind::RequestAddress => return None,
+        };
+        self.key(epoch).map(|key| key.ctx(&name))
+    }
+}
+
+/// A sealed key that is not what the message says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the sealed key {epoch} is wrong: {why:?}")]
+pub struct Unsound {
+    pub epoch: Epoch,
+    pub why: WhyUnsound,
+}
+
+/// The device that signed the change or brings the keys, and its public keys, as the log of the team names them.
+pub struct Sealer {
+    device: DeviceId,
+    keys: Option<StrongPublic>,
+}
+
+impl Sealer {
+    /// A device that the log does not know, or whose keys cannot be read, has sealed nothing.
     #[must_use]
-    pub fn gets(&self, row: &KeyRow) -> bool {
-        match row.to {
-            KeyFor::Somebody(to) => self.whose.contains(&to),
-            // Whoever may read key 6 and not key 5 gets key 6 itself, and not key 5 wrapped to it.
-            KeyFor::NextKey => self.older.iter().any(|view| view.contains(row.key.epoch)),
+    pub fn of(team: &TeamState, device: DeviceId) -> Sealer {
+        let row = team.device(&device);
+        let keys = row.map(|row| StrongPublic::from_bytes(&row.keys.columns().to_bytes()));
+        Sealer {
+            device,
+            keys: keys.and_then(Result::ok),
         }
+    }
+
+    /// Looks at the outside of one sealed key of a space and at its signature. It needs no secret.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with it.
+    pub fn sound(&self, key: &WrappedKey, named: &Named<'_>) -> Result<(), WhyUnsound> {
+        let public = self.keys.as_ref().ok_or(WhyUnsound::Signer)?;
+        let context = named.outside(&key.place()).ok_or(WhyUnsound::Context)?;
+        let expected = Expected {
+            ctx: &context,
+            to: &key.recipient,
+            signer: &self.device,
+            keys: &public.verify,
+        };
+        let policy = Policy::strongest();
+        StrongEnvelope::from_bytes(&policy, key.envelope.as_bytes())
+            .and_then(|envelope| envelope.check(&policy, &expected))
+            .map_err(|why| why_unsound(&why))
     }
 }
 
-/// Where a part of the keys begins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Begin {
-    /// The oldest key that the device needs.
-    Key(Epoch),
-    /// After the last one that came, but none older than this key.
-    After { last: KeyPlace, oldest: Epoch },
-}
-
-impl Begin {
-    fn holds(self, place: &KeyPlace) -> bool {
-        match self {
-            Begin::Key(oldest) => place.epoch >= oldest,
-            Begin::After { last, oldest } => place.epoch >= oldest && *place > last,
-        }
-    }
-}
-
-/// A part of the keys that somebody gets.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Part {
-    pub keys: Vec<WrappedKey>,
-    /// [`Rest::More`] only when a key that he gets follows, so a part that says so is never empty.
-    pub rest: Rest,
-}
-
-/// The next part, at most `most` keys. `rows` are the stored keys of the space in the order of their places.
-///
-/// Rows for others are passed over and not counted. Example: a space has 20,000 readers, and the two keys of Bob are at
-/// the end. He gets them with his first question, and no empty parts before.
+/// Looks at every sealed key that comes with a change ([`Sealer::sound`]). `signer` is the device that signed the change, and it signed the keys too.
 ///
 /// # Errors
 ///
-/// A row cannot be read. Then there is no part at all, because a part without this key would say that there is none.
-pub fn part<E>(
-    rows: impl IntoIterator<Item = Result<KeyRow, E>>,
-    may: &MayFetch,
-    from: Begin,
-    most: usize,
-) -> Result<Part, E> {
-    let mut keys = Vec::new();
-    let mut last = None;
-    for row in rows {
-        let row = row?;
-        let place = row.place();
-        // A key that is wrapped to two rights at once has two rows and is one key.
-        if !from.holds(&place) || last == Some(place) || !may.gets(&row) {
-            continue;
-        }
-        if keys.len() >= most.max(1) {
-            return Ok(Part {
-                keys,
-                rest: Rest::More,
-            });
-        }
-        last = Some(place);
-        keys.push(row.key);
-    }
-    Ok(Part {
-        keys,
-        rest: Rest::End,
+/// The first one that is wrong.
+///
+/// Caller: the server that somebody sends a change to, before it hands it to the group.
+pub fn sound(
+    signer: &DeviceId,
+    keys: &[WrappedKey],
+    named: &Named<'_>,
+    team: &TeamState,
+) -> Result<(), Unsound> {
+    let sealer = Sealer::of(team, *signer);
+    keys.iter().try_for_each(|key| {
+        let sound = sealer.sound(key, named);
+        sound.map_err(|why| Unsound {
+            epoch: key.epoch,
+            why,
+        })
     })
 }
 
-/// Whether somebody may read the member list of a space: whoever may read the space, and the owners and administrators
-/// of the account. They may take a right back, so they have to see it. They get no key with it.
-///
-/// # Errors
-///
-/// See [`NoRight`].
-pub fn may_read_list(
-    by: &Asker,
-    list: &SpaceState,
-    team: &TeamState,
-    now: Stamp,
-) -> Result<(), NoRight> {
-    if by.account != list.account() || !is_there(by, team, now) {
-        return Err(NoRight);
-    }
-    let asks = Principal::Member {
-        member: by.member,
-        groups: team.effective_groups(&by.member, now),
-    };
-    let role = team.member(&by.member).map(|member| member.role);
-    if access(list, &asks, now).can_read() || role.is_some_and(is_admin_class) {
-        Ok(())
-    } else {
-        Err(NoRight)
-    }
-}
-
-/// Which entries of a member list go into one answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Entries {
-    /// The device has read the whole list.
-    None,
-    Some {
-        first: ChainSeq,
-        last: ChainSeq,
-        rest: Rest,
-    },
-}
-
-/// The entries from `from` on, at most `most` and at most [`LIST_PART`]. `newest` is the newest entry of the list.
-#[must_use]
-pub fn entries(newest: ChainSeq, from: ChainSeq, most: u64) -> Entries {
-    if from > newest {
-        return Entries::None;
-    }
-    let further = most.clamp(1, LIST_PART).saturating_sub(1);
-    let end = ChainSeq::new(from.get().saturating_add(further));
-    if end < newest {
-        Entries::Some {
-            first: from,
-            last: end,
-            rest: Rest::More,
-        }
-    } else {
-        Entries::Some {
-            first: from,
-            last: newest,
-            rest: Rest::End,
-        }
+const fn why_unsound(why: &StrongError) -> WhyUnsound {
+    match why {
+        StrongError::CtxMismatch => WhyUnsound::Context,
+        StrongError::OtherSigner => WhyUnsound::Signer,
+        StrongError::OtherRecipient => WhyUnsound::Recipient,
+        StrongError::Unverified(_) => WhyUnsound::Signature,
+        // The bytes are no envelope of a suite that counts. The others belong to opening and making one.
+        StrongError::Malformed(_)
+        | StrongError::Crypto(_)
+        | StrongError::Entropy(_)
+        | StrongError::BadReceiver { .. }
+        | StrongError::Key(_)
+        | StrongError::Code(_)
+        | StrongError::Ways(_) => WhyUnsound::Suite,
     }
 }
 

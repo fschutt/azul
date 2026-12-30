@@ -13,7 +13,7 @@
 //! | [`SpaceFact::Now`] | space | what the space is now: its kind, its newest key, the newest entry of its list |
 //! | [`SpaceFact::Grant`] | space, who | what somebody may do in it |
 //! | [`SpaceFact::Key`] | space, for whom, which key | a wrapped key. The registry cannot open it |
-//! | [`SpaceFact::Took`] | space, number of the entry | how far the team log was when the entry was taken |
+//! | [`SpaceFact::Took`] | space, number of the entry | how the entry was judged when it came |
 //! | [`SpaceFact::Moved`] | space, number of the head | who moved the head of the space there |
 //!
 //! They are one table, `reg_space_row`. The bytes of a key sort like the key itself, so a store that keeps the rows in the order of the
@@ -27,7 +27,8 @@ use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId, RequestId, Signer
 use azlin_seams::{ByteCount, GroupId, Hash32, Hash48};
 use azlin_space_log::{Author, EntryNumber, Home, LogPoint};
 use azlin_spaces::{
-    Grant, GrantRole, Grantee, HistoryDays, LockDays, LockRule, ShareId, Source, SpaceRow,
+    Actor, Grant, GrantRole, Grantee, HistoryDays, Judged, LockDays, LockRule, ShareId, Source,
+    SpaceRow,
 };
 use azlin_wire::limits::ENVELOPE_MOST;
 use azlin_wire::values::Envelope;
@@ -49,8 +50,8 @@ const WORD_MOST: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeyFor {
     Somebody(Grantee),
-    /// For whoever has the key with the next number, and may read what is older.
-    NextKey,
+    /// For whoever has a later key of the space, and may read what is older. Which one says [`KeyRow::newest`].
+    LaterKey,
 }
 
 /// The key of a row inside its space.
@@ -85,8 +86,9 @@ impl SpaceRowKey {
 /// one, and a grant that ended stays with the day of its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Droppable {
-    /// A wrapped key, for somebody who lost his right.
-    Key { to: KeyFor, place: WrapPlace },
+    /// A wrapped key, for somebody who lost his right. A key that is sealed to a later key ([`KeyFor::LaterKey`]) never goes: whoever made the
+    /// first one can have sealed rubbish, no server sees that, and then the second one is the only way back to the old files.
+    Key { to: Grantee, place: WrapPlace },
     /// An old move of the head.
     Moved(EntryNumber),
 }
@@ -96,7 +98,10 @@ impl Droppable {
     #[must_use]
     pub const fn of(self, space: SpaceId) -> SpaceRowKey {
         let part = match self {
-            Droppable::Key { to, place } => SpacePart::Key { to, place },
+            Droppable::Key { to, place } => SpacePart::Key {
+                to: KeyFor::Somebody(to),
+                place,
+            },
             Droppable::Moved(number) => SpacePart::Moved(number),
         };
         SpaceRowKey::Of(space, part)
@@ -107,18 +112,22 @@ impl Droppable {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRow {
     pub to: KeyFor,
+    /// The newest key of the space when this one came.
+    ///
+    /// An older key is sealed to it, and nothing on the outside of a sealed key says so. Example: key 3 lies there twice, once with 4 here and once
+    /// with 9. Whoever has key 9 opens the second one, also when the first one is rubbish.
+    pub newest: Epoch,
     pub key: WrappedKey,
 }
 
-/// How far the team log was when the group took an entry of a member list.
+/// How an entry of a member list was judged when the group took it.
 ///
-/// Example: entry 9 lets Carol in, and Dave signed it, who was an administrator then. In June he is none any more. Whoever reads the list
-/// again asks about Dave as he was at this place of the team log, and not as he is today.
+/// Example: entry 9 lets Carol in, and Dave signed it, who was an administrator then. In June he is none any more. The entry still counts, so
+/// this row says who he was and by which right he signed. Whoever works the list out again reads it here and does not ask a second time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Took {
     pub entry: ChainSeq,
-    /// The newest entry of the team log at that moment.
-    pub team: ChainSeq,
+    pub judged: Judged,
 }
 
 /// Somebody moved the head of a space to an entry of its log.
@@ -249,14 +258,14 @@ impl Canon for KeyFor {
                 w.u8(1);
                 grantee.put(w);
             }
-            KeyFor::NextKey => w.u8(2),
+            KeyFor::LaterKey => w.u8(2),
         }
     }
 
     fn get(r: &mut Reader<'_>) -> Result<KeyFor, CanonError> {
         match r.u8()? {
             1 => Ok(KeyFor::Somebody(Grantee::get(r)?)),
-            2 => Ok(KeyFor::NextKey),
+            2 => Ok(KeyFor::LaterKey),
             _ => Err(CanonError::BadTag("KeyFor")),
         }
     }
@@ -515,6 +524,7 @@ impl Canon for Grant {
 fn put_key(w: &mut Writer, row: &KeyRow) {
     row.to.put(w);
     row.key.place().put(w);
+    row.newest.put(w);
     w.blob(row.key.envelope.as_bytes());
 }
 
@@ -525,16 +535,54 @@ fn get_key(r: &mut Reader<'_>, space: SpaceId) -> Result<KeyRow, CanonError> {
         kind,
         recipient,
     } = WrapPlace::get(r)?;
+    let newest = Epoch::get(r)?;
     let most = usize::try_from(ENVELOPE_MOST).map_err(|_| CanonError::BadValue("Envelope"))?;
     let envelope = r.blob(most)?.to_vec();
     Ok(KeyRow {
         to,
+        newest,
         key: WrappedKey {
             kind,
             epoch,
             recipient,
             of: KeyOf::Space { space },
             envelope: Envelope::new(envelope).ok_or(CanonError::BadValue("Envelope"))?,
+        },
+    })
+}
+
+fn put_judged(w: &mut Writer, judged: &Judged) {
+    let Judged {
+        by: Actor { account, member },
+        authority,
+        counts_from,
+        wait,
+    } = judged;
+    account.put(w);
+    w.raw(member.as_bytes());
+    put_word(w, authority.as_str());
+    counts_from.put(w);
+    match wait {
+        None => w.u8(0),
+        Some(how) => {
+            w.u8(1);
+            put_word(w, how.as_str());
+        }
+    }
+}
+
+fn get_judged(r: &mut Reader<'_>) -> Result<Judged, CanonError> {
+    Ok(Judged {
+        by: Actor {
+            account: AccountId::get(r)?,
+            member: MemberId::from_bytes(r.array::<16>()?),
+        },
+        authority: get_word(r, "Authority")?,
+        counts_from: LeaderTime::get(r)?,
+        wait: match r.u8()? {
+            0 => None,
+            1 => Some(get_word(r, "WaitEnd")?),
+            _ => return Err(CanonError::BadTag("WaitEnd")),
         },
     })
 }
@@ -606,7 +654,7 @@ impl Canon for SpaceFact {
                 w.u8(5);
                 w.raw(space.as_bytes());
                 w.u64(took.entry.get());
-                w.u64(took.team.get());
+                put_judged(w, &took.judged);
             }
             SpaceFact::Moved(space, moved) => {
                 w.u8(6);
@@ -630,7 +678,7 @@ impl Canon for SpaceFact {
                 space,
                 Took {
                     entry: ChainSeq::new(r.u64()?),
-                    team: ChainSeq::new(r.u64()?),
+                    judged: get_judged(r)?,
                 },
             )),
             6 => Ok(SpaceFact::Moved(space, Moved::get(r)?)),

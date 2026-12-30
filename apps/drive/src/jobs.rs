@@ -606,6 +606,12 @@ pub(crate) enum Job {
     /// A round of drives' keyring entries, read one after the other (`unlock.rs`): quietly for
     /// the window's own work, asking for the user's Unlock.
     ReadKeys(crate::unlock::KeysRound),
+    /// This computer begins anew in a space whose note it has lost.
+    #[cfg(feature = "encryption")]
+    BeginAnew {
+        drive_id: String,
+        space: azcloud_kit::space::SpaceDrive,
+    },
     /// "Restore as of...": the Azlin drive `drive_id` put back as it was at `as_of` (seconds
     /// since 1970) - an encrypted one by its own restore (`encrypted`), else its bucket by the
     /// token server at `token_url` ([`crate::restore::run`]).
@@ -637,6 +643,16 @@ pub(crate) enum Job {
         serial: u64,
         work: crate::operators::OperatorWork,
     },
+    /// The work of the page "Other storage" of the Add drive dialog `serial`.
+    #[cfg(feature = "encryption")]
+    Storage {
+        serial: u64,
+        work: crate::storage_page::StorageWork,
+        talk: crate::storage_page::Talk,
+    },
+    /// "Computers of the account".
+    #[cfg(feature = "encryption")]
+    Devices(crate::account_devices::DeviceJob),
 }
 
 impl Job {
@@ -680,6 +696,10 @@ impl Job {
             | Job::PickUp { .. }
             | Job::Join { .. } => true,
             Job::Operators { work, .. } => work.cuts_data(),
+            #[cfg(feature = "encryption")]
+            Job::Storage { work, .. } => work.cuts_data(),
+            #[cfg(feature = "encryption")]
+            Job::Devices(job) => job.cuts_data(),
             Job::Scan { .. }
             | Job::Stat { .. }
             | Job::Count { .. }
@@ -706,6 +726,8 @@ impl Job {
             | Job::RemoveIndex { .. }
             | Job::BucketSpace { .. }
             | Job::ReadKeys(_) => false,
+            #[cfg(feature = "encryption")]
+            Job::BeginAnew { .. } => true,
             Job::Sync(job) => job.cuts_data(),
             Job::Hosts(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
@@ -756,6 +778,12 @@ impl Job {
             Job::PlanAction { .. } => KeyringUse::Person("ask about a monthly plan"),
             Job::Join { .. } => KeyringUse::Person("join with a code"),
             Job::Operators { .. } => KeyringUse::Person("look at the storage operators"),
+            #[cfg(feature = "encryption")]
+            Job::Storage { work, .. } if work.asks_keyring() => KeyringUse::Person("an account on this computer"),
+            #[cfg(feature = "encryption")]
+            Job::Storage { .. } => KeyringUse::None,
+            #[cfg(feature = "encryption")]
+            Job::Devices(_) => KeyringUse::Person("the computers of an account"),
             // A storage operator's card is read with the keyring; Azlin's token server needs nothing of it.
             Job::Tiers { token_url, .. } | Job::Options { token_url, .. } | Job::Surface { token_url, .. } => {
                 match crate::way::operator_of(token_url) {
@@ -770,6 +798,9 @@ impl Job {
             },
             #[cfg(feature = "encryption")]
             Job::Encryption(job) => job.keyring_use(keyrings),
+            // The account of the space is open.
+            #[cfg(feature = "encryption")]
+            Job::BeginAnew { .. } => KeyringUse::None,
             Job::Page(job) if job.needs_owner_key() => KeyringUse::Person("package a page"),
             Job::Page(_) => KeyringUse::None,
             Job::Hosts(job) if job.asks_keyring() => KeyringUse::Person("give a server a backup key"),
@@ -1153,6 +1184,9 @@ pub(crate) enum Outcome {
     Sync(crate::sync_jobs::SyncOutcome),
     /// What a [`Job::ReadKeys`] round read, drive by drive.
     KeysRead(crate::unlock::KeysRead),
+    /// What a [`Job::BeginAnew`] came to.
+    #[cfg(feature = "encryption")]
+    BeganAnew { drive_id: String, done: Result<(), String> },
     /// What "Restore as of..." of `drive_id` as of `as_of` came to, or why not.
     DriveRestored {
         drive_id: String,
@@ -1182,6 +1216,14 @@ pub(crate) enum Outcome {
         serial: u64,
         done: crate::operators::OperatorDone,
     },
+    /// What a [`Job::Storage`] came to.
+    #[cfg(feature = "encryption")]
+    Storage {
+        serial: u64,
+        done: crate::storage_page::StorageDone,
+    },
+    #[cfg(feature = "encryption")]
+    Devices(crate::account_devices::DeviceOutcome),
 }
 
 /// A thread's start data: the job, taken out once, and the claim a job that a close must wait
@@ -4939,6 +4981,8 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             crate::sync_jobs::run(job, &mut emit)
         }
         Job::ReadKeys(round) => Outcome::KeysRead(crate::unlock::read_round(round, keyrings)),
+        #[cfg(feature = "encryption")]
+        Job::BeginAnew { drive_id, space } => Outcome::BeganAnew { drive_id, done: crate::space_state::begin_anew(&space) },
         Job::RestoreDrive {
             drive_id,
             as_of,
@@ -4969,6 +5013,13 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             result: join(&keyring, keyrings.operators(), &token_url, &code),
             code,
         },
+        #[cfg(feature = "encryption")]
+        Job::Storage { serial, work, talk } => Outcome::Storage {
+            serial,
+            done: work.run(&talk, keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User)),
+        },
+        #[cfg(feature = "encryption")]
+        Job::Devices(job) => Outcome::Devices(job.run(keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User))),
         Job::Operators { serial, work } => Outcome::Operators {
             serial,
             done: work.run(&keyrings.user().operators(), keyrings.operators(), &|operator| {

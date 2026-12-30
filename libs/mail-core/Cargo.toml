@@ -31,6 +31,12 @@ azlin-lookalike = { path = "../lookalike" }
 azlin-drop = { path = "../drop" }
 # The Azlin token server's API and its address checks (azlin.rs).
 azlin-cloud-kit = { path = "../cloud-kit" }
+# The mail that a mail server put into the request of a space (mail_in.rs, mail_in_space.rs).
+azlin-content = { path = "../content", optional = true }
+azlin-regbase = { path = "../regbase", optional = true }
+azlin-requests = { path = "../requests", optional = true }
+azlin-seams = { path = "../seams", optional = true }
+azlin-spaces = { path = "../spaces", optional = true }
 # The signature check of a sender's domain (vouch.rs): RSA, Ed25519 and SHA-256 out of the one crypto crate, and the
 # question for the domain's key to this computer's own DNS. The keyed fingerprints of bank accounts (phish/iban.rs) too.
 azlin-crypto = { path = "../crypto" }
@@ -74,9 +80,12 @@ default = ["encryption"]
 testing = ["azlin-storage/testing"]
 # An Azlin account's mail through the encryption when its drive is encrypted (mail_drive.rs:
 # azlin-storage's AutoEncrypted and the drive index; AZD1 drops filed into the mail folders).
-encryption = ["azlin-storage/encryption"]
+encryption = ["azlin-storage/encryption", "dep:azlin-content", "dep:azlin-regbase", "dep:azlin-requests", "dep:azlin-spaces"]
+# The mailbox of a person in a space on Azlin servers (mail_in_space.rs), over azlin/1.
+space = ["encryption", "azlin-cloud-kit/space", "dep:azlin-seams"]
 
 [dev-dependencies]
+azlin-seams = { path = "../seams" }
 # Whether a client asks what the person has blocked (`azlin_trust::testing`).
 azlin-trust = { path = "../trust", features = ["testing"] }
 # The one temporary folder for tests (azul_storage::testing::TempDir).

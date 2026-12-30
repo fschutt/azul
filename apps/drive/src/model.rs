@@ -5,6 +5,8 @@
 //! settings that persist. No window types here, so all of it is tested
 //! without a window.
 
+use std::collections::BTreeMap;
+
 use azul::widgets::ListSelection;
 use chrono::{DateTime, Datelike, Local, TimeDelta, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -1047,6 +1049,12 @@ pub struct Settings {
     pub link_page: String,
     /// The folders that answered an offer with "Not now", the newest first (`offers`).
     pub not_now: Vec<crate::offers::NotNow>,
+    /// For each drive of a space: the last time this computer left its history that the person has read about, in seconds since 1970
+    /// (`space_state`).
+    pub left_seen: BTreeMap<String, u64>,
+    /// The storages that this computer has used: the short form of the root key, and the name of the one who runs it. Another storage may
+    /// not call itself by one of these names (`storage_page`).
+    pub storages: BTreeMap<String, String>,
 }
 
 /// The settings file is a document several windows (processes) change: it is saved by merging
@@ -1087,6 +1095,8 @@ impl Default for Settings {
             residence_country: None,
             link_page: String::from(LINK_PAGE),
             not_now: Vec::new(),
+            left_seen: BTreeMap::new(),
+            storages: BTreeMap::new(),
         }
     }
 }
@@ -1155,6 +1165,7 @@ impl Settings {
         self.saved_searches.retain(|search| search.drive != drive);
         self.indexed_drives.retain(|d| d != drive);
         self.synced.retain(|p| p.drive_id != drive);
+        self.left_seen.remove(drive);
         if keys_gone {
             self.recovery.drives.retain(|r| r.drive_id != drive);
         }
