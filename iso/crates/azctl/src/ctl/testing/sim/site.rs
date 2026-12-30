@@ -25,7 +25,7 @@ use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whe
 use azinit::s3d::native::answer::Ended;
 use azinit::s3d::native::between::{Body, Broke, Gone, Link, Out, Start};
 use azinit::s3d::native::credential::Judge;
-use azinit::s3d::native::limits::{Fair, Seat as Seated, Turn};
+use azinit::s3d::native::limits::{Fair, Seat as Seated, Share, Turn};
 use azinit::s3d::native::listed::{page, Row as ListedRow};
 use azinit::s3d::native::names::{where_lies, Bucket, Place, Shelf};
 use azinit::s3d::native::pay::Prices;
@@ -350,16 +350,16 @@ impl Store for Front {
         Front::signed()
     }
 
-    fn enter(&self, bucket: &Bucket, moves: Moves) -> Result<Self::Seat, TooFast> {
-        self.machine.enter(bucket, moves)
+    fn enter(&self, who: &Share, moves: Moves) -> Result<Self::Seat, TooFast> {
+        self.machine.enter(who, moves)
     }
 
-    fn charge(&self, bucket: &Bucket, bytes: ByteSize) {
-        self.machine.charge(bucket, bytes);
+    fn charge(&self, who: &Share, bytes: ByteSize) {
+        self.machine.charge(who, bytes);
     }
 
-    async fn turn(&self, bucket: &Bucket, way: Direction, _size: ByteSize) -> Option<Turn> {
-        self.machine.turn(bucket, way).await
+    async fn turn(&self, who: &Share, way: Direction, _size: ByteSize) -> Option<Turn> {
+        self.machine.turn(who, way).await
     }
 
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {

@@ -142,8 +142,13 @@ impl Machine {
         }
     }
 
-    fn share(&self, bucket: &Bucket) -> Share {
-        Share::Of(self.customer(bucket))
+    /// Out of whose share a question comes here.
+    fn share(&self, who: &Share) -> Share {
+        match self.sharing {
+            Sharing::ByCustomer => who.clone(),
+            #[cfg(test)]
+            Sharing::AllAsOne => Share::Of(Bucket::of(&AccountId::from_bytes([0; 16]))),
+        }
     }
 
     pub(super) fn fair(&self) -> &Fair {
@@ -154,9 +159,9 @@ impl Machine {
         self.fair.load()
     }
 
-    pub(super) fn enter(&self, bucket: &Bucket, moves: Moves) -> Result<Seat, TooFast> {
+    pub(super) fn enter(&self, who: &Share, moves: Moves) -> Result<Seat, TooFast> {
         self.fair
-            .enter(&self.share(bucket), moves)
+            .enter(&self.share(who), moves)
             .map_err(|refused| match refused {
                 Refused::TooFast { seconds } => TooFast { seconds },
                 // the node says it with another word, and here it is only counted
@@ -164,12 +169,12 @@ impl Machine {
             })
     }
 
-    pub(super) fn charge(&self, bucket: &Bucket, bytes: ByteSize) {
-        self.fair.charge(&self.share(bucket), bytes);
+    pub(super) fn charge(&self, who: &Share, bytes: ByteSize) {
+        self.fair.charge(&self.share(who), bytes);
     }
 
-    pub(super) async fn turn(&self, bucket: &Bucket, way: Way) -> Option<Turn> {
-        self.fair.turn(&self.share(bucket), way).await.ok()
+    pub(super) async fn turn(&self, who: &Share, way: Way) -> Option<Turn> {
+        self.fair.turn(&self.share(who), way).await.ok()
     }
 
     /// Waits until the disk has done one piece of work for a customer.
