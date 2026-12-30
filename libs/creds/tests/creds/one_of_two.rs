@@ -271,3 +271,34 @@ fn the_largest_documents_fit_the_limit() {
     assert!(bytes.len() <= DOCUMENT_MAX as usize);
     assert!(Assertion::decode(&bytes).is_ok());
 }
+
+/// What stands around the signed part is signed by nobody. If a reader skipped a key there, whoever passes a
+/// paper on could give it a second form, and somebody who compares bytes would take it for another paper.
+#[test]
+fn a_paper_has_one_form_only() {
+    let (f, credential) = issue_fixture();
+    let entitlement = entitlement();
+    for (what, bytes) in [
+        ("credential", credential.encode().expect("bytes")),
+        ("assertion", assertion(&f).encode().expect("bytes")),
+        ("entitlement", entitlement.encode().expect("bytes")),
+    ] {
+        let read = |bytes: &[u8]| match what {
+            "credential" => Credential::decode(bytes).map(drop),
+            "assertion" => Assertion::decode(bytes).map(drop),
+            _ => SignedEntitlement::decode(bytes).map(drop),
+        };
+        assert_eq!(read(&bytes), Ok(()), "{what}: the control");
+        let whole = azlin_cbor::decode(&bytes, &BIG).expect("one item");
+        let list = Value::Array(vec![Value::Uint(1)]);
+        for (key, value) in [(4, Value::Uint(1)), (0, list)] {
+            let second =
+                azlin_cbor::encode(&with_key(&whole, key, value), &BIG).expect("the second form");
+            assert_eq!(
+                read(&second),
+                Err(WireError::UnknownField(key)),
+                "{what} with the key {key} around it"
+            );
+        }
+    }
+}

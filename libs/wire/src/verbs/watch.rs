@@ -11,14 +11,14 @@ use azlin_content::pack::pack_name;
 use azlin_contract::native::{Right, Verb, SPACES_PER_WATCH};
 use azlin_links::PublicLinkId;
 use azlin_regbase::{
-    AccountId, DeviceId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, SmallText, SpaceId,
-    UserGroupId,
+    AccountId, DeviceId, Exporter, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, SmallText,
+    SpaceId, UserGroupId,
 };
 use azlin_seams::{ChainSeq, Epoch, PolicyEpoch};
 
 use crate::{
     bad::Bad,
-    body::BodyLength,
+    body::{Body, BodyLength},
     head::Header,
     ids::{Fingerprint, HeadNumber, ObjectName, PeerAddress, RequestId},
     limits::{GROUPS_MOST, RANGES_MOST, WATCHED_MOST, WRITTEN_MOST},
@@ -78,7 +78,7 @@ header! {
 }
 
 header! {
-    /// A part of the list of spaces, from one id to another, both with it, and a hash over it: the XOR of BLAKE3(space, number of its head).
+    /// A part of the list of spaces, from one id to another, both with it, and a hash over it, see [`SpaceRange::fingerprint_of`].
     SpaceRange {
         1 must from: SpaceId,
         2 must to: SpaceId,
@@ -87,16 +87,23 @@ header! {
 }
 
 impl SpaceRange {
-    /// The hash over a part of the list, as the device and the node both compute it. A space without a head has the number 0. The order does not matter.
+    /// The hash over a part of the list, as the device and the node both compute it: the XOR of BLAKE3(connection, space, number of its head). A space
+    /// without a head has the number 0. The order does not matter.
+    ///
+    /// `connection` are the 64 bytes that only the two ends of this connection know, the exporter that the `hello` signs. Without them everybody
+    /// could compute the hash of a space, and an XOR can be steered: somebody who shares some hundred spaces with Anna could choose the numbers of their
+    /// heads so that a change in another space of hers does not show.
     #[must_use]
     pub fn fingerprint_of(
+        connection: &[u8; Exporter::LEN],
         spaces: impl IntoIterator<Item = (SpaceId, Option<HeadNumber>)>,
     ) -> Fingerprint {
         let mut sum = [0; 32];
         for (space, head) in spaces {
-            let mut row = [0; 24];
-            row[..16].copy_from_slice(space.as_bytes());
-            row[16..].copy_from_slice(&head.map_or(0, HeadNumber::get).to_be_bytes());
+            let mut row = [0; 88];
+            row[..64].copy_from_slice(connection);
+            row[64..80].copy_from_slice(space.as_bytes());
+            row[80..].copy_from_slice(&head.map_or(0, HeadNumber::get).to_be_bytes());
             for (byte, one) in sum.iter_mut().zip(pack_name(&row).as_bytes()) {
                 *byte ^= one;
             }
@@ -124,10 +131,45 @@ choice! {
 }
 
 header! {
-    /// One message of the device.
+    /// One message of the device. Its spaces stand there once and in order, and so do its parts of the list.
     WatchWish {
         1 must wish: Wish,
     }
+}
+
+impl Body for WatchWish {
+    fn check(&self) -> Result<(), Bad> {
+        match &self.wish {
+            Wish::Spaces { wanted } => {
+                let wanted = wanted.as_slice();
+                if wanted.is_sorted_by(|one, next| one.space < next.space) {
+                    Ok(())
+                } else {
+                    Err(Bad::NotAllowed { field: "wanted" })
+                }
+            }
+            Wish::Compare { ranges } => {
+                let parts = ranges.as_slice().iter().map(|range| (range.from, range.to));
+                parts_rise(parts, "ranges")
+            }
+        }
+    }
+}
+
+/// Whether these are parts of one list: none ends before it begins, and each begins behind the end of the one before. A space in two parts would be compared
+/// twice, and a part from the last space to the first has none in it, so it would always be the same on both sides.
+fn parts_rise(
+    parts: impl Iterator<Item = (SpaceId, SpaceId)>,
+    field: &'static str,
+) -> Result<(), Bad> {
+    let mut before: Option<SpaceId> = None;
+    for (from, to) in parts {
+        if from > to || before.is_some_and(|before| from <= before) {
+            return Err(Bad::NotAllowed { field });
+        }
+        before = Some(to);
+    }
+    Ok(())
 }
 
 choice! {
@@ -194,6 +236,16 @@ header! {
         /// compared its list of spaces. Whoever keeps it before that loses what happened in between when it stops there.
         1 must at: Position,
         2 must news: News,
+    }
+}
+
+impl Body for WatchNews {
+    fn check(&self) -> Result<(), Bad> {
+        if let News::Differ { spans } = &self.news {
+            let parts = spans.as_slice().iter().map(|span| (span.from, span.to));
+            parts_rise(parts, "spans")?;
+        }
+        Ok(())
     }
 }
 

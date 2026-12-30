@@ -22,7 +22,8 @@ use azlin_keys::{
 use azlin_policy::Policy as Rules;
 use azlin_seams::{AccountId, AccountKind, ChainSeq, Entropy, Epoch, MemberId, Stamp};
 use azlin_teamlog::{
-    account_number, policy_bytes, read_policy, AccountRandom, Op, PublicKeys, Signer, TooLong,
+    account_number, canonical_of, AccountRandom, DecodedEntry, EntryCodec, EntryDecoder, Op,
+    PublicKeys, Signer, TooLong,
 };
 use azlin_wire::{
     ids::Voucher,
@@ -34,9 +35,7 @@ use zeroize::Zeroizing;
 
 use super::{
     entry::{sign_all, NoEntry, Spot},
-    own_keys::{
-        behind_hash, public_of, read_seeds, take, with_hash, Kept, NoKeys, OwnDevice, SEEDS,
-    },
+    own_keys::{behind_hash, public_of, read_seeds, with_hash, Kept, NoKeys, OwnDevice, SEEDS},
     person::{change_of, strong_of, way_for_log},
 };
 
@@ -46,9 +45,8 @@ const PAPER: usize = 13 * 4 + 12;
 /// The domain of the hash over what is kept.
 const KEPT_DOMAIN: &str = "azlin-new-account-kept-v1";
 
-/// What is kept, without the rules at its end: their length differs.
-const BEFORE_RULES: usize =
-    OwnDevice::KEPT + MemberId::LEN + SEEDS + AccountRandom::LEN + size_of::<u64>() + PAPER;
+/// What is kept, without the first entry at its end: the length of an entry differs.
+const BEFORE_ENTRY: usize = OwnDevice::KEPT + SEEDS + PAPER;
 
 /// An account that is not open yet, or of which this device does not know whether it is.
 ///
@@ -242,22 +240,26 @@ impl NewAccount {
         }
     }
 
-    /// What the program keeps until the account is open. Whoever has these bytes has the account: they belong into
-    /// the keyring of the system or into a file that only this person reads.
+    /// The bytes of the first entry that are signed.
+    fn first_entry(&self) -> Result<Vec<u8>, TooLong> {
+        let signer = Signer::Device(self.first.id());
+        Spot::first(self.account).entry(signer, self.at, self.genesis())
+    }
+
+    /// What the program keeps until the account is open: the secrets, and behind them the first entry as it is signed.
+    /// Whoever has these bytes has the account: they belong into the keyring of the system or into a file that only
+    /// this person reads.
     ///
     /// # Errors
     ///
-    /// The rules are longer than an entry may be. That does not happen with rules that this program knows.
+    /// The first entry is longer than an entry may be. That does not happen with rules that this program knows.
     pub fn to_secret_bytes(&self) -> Result<Zeroizing<Vec<u8>>, TooLong> {
-        let rules = policy_bytes(&self.rules)?;
-        let mut body = Kept::with_room(BEFORE_RULES.saturating_add(rules.len()));
+        let entry = self.first_entry()?;
+        let mut body = Kept::with_room(BEFORE_ENTRY.saturating_add(entry.len()));
         self.first.write(&mut body);
-        body.put(self.member.as_bytes());
         body.put(self.person.to_plaintext().expose());
-        body.put(self.random.as_bytes());
-        body.put(&self.at.as_secs().to_be_bytes());
         body.put(self.paper.to_text().as_bytes());
-        body.put(&rules);
+        body.put(&entry);
         Ok(with_hash(KEPT_DOMAIN, &body.done()))
     }
 
@@ -270,15 +272,27 @@ impl NewAccount {
     pub fn from_secret_bytes(kept: &[u8]) -> Result<NewAccount, NoKeys> {
         let mut rest = behind_hash(KEPT_DOMAIN, kept)?;
         let first = OwnDevice::read(&mut rest)?;
-        let member = MemberId::from_bytes(take(&mut rest)?);
         let person = read_seeds(&mut rest)?;
-        let random = AccountRandom::from_bytes(take(&mut rest)?);
-        let at = Stamp::from_secs(u64::from_be_bytes(take(&mut rest)?));
-        let (paper, rules) = rest.split_at_checked(PAPER).ok_or(NoKeys::Damaged)?;
+        let (paper, entry) = rest.split_at_checked(PAPER).ok_or(NoKeys::Damaged)?;
         let paper = std::str::from_utf8(paper).map_err(|_| NoKeys::Damaged)?;
         let paper = StrongCode::parse(paper)?;
-        let rules = read_policy(rules).map_err(|_| NoKeys::Damaged)?;
-        NewAccount::of(first, member, person, random, at, paper, rules)
+        let text = canonical_of(entry).ok_or(NoKeys::Damaged)?;
+        let DecodedEntry { at, op, .. } = EntryCodec.decode(text).map_err(|_| NoKeys::Damaged)?;
+        let Op::Genesis {
+            owner,
+            random,
+            policy,
+            ..
+        } = op
+        else {
+            return Err(NoKeys::Damaged);
+        };
+        let new = NewAccount::of(first, owner, person, random, at, paper, policy)?;
+        // The entry names the keys and the number of the account too, and all of it has to fit the secrets.
+        match new.first_entry() {
+            Ok(again) if again == entry => Ok(new),
+            Ok(_) | Err(TooLong) => Err(NoKeys::Damaged),
+        }
     }
 }
 

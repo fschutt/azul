@@ -3307,7 +3307,10 @@ It extends what exists:
 4. **Authority is a signature[^digital-signature], never a row** (rule 7).
 5. **Revocation is immediate at the server and forward-only in cryptography.**
 6. **Every format is versioned and extensible**: deterministic Concise Binary Object Representation (CBOR)[^cbor] (RFC
-   8949 §4.2), unknown fields are ignored, and must-understand fields are listed in `crit`.
+   8949 §4.2), unknown fields are ignored, and must-understand fields are listed in `crit`. A signed
+   paper (5.11) is the exception: it is refused when it has a field that the reader does not know, in what is signed
+   and around it. *Example:* a newer credential says "for this space only". An older server that skipped the field
+   would open all spaces.
 7. **Nothing app-specific**: apps get generic capabilities[^capability], member kinds, record types and log ops.
 8. **Derived data is content**: captions, embeddings[^embedding] and optical character recognition (OCR) text are
    computed on devices, sealed with space keys and synced like files (5.16).
@@ -4283,8 +4286,10 @@ and a duplicate is recognized by its index.
   cursor from an older epoch, one older than the ring, or one ahead of the ring gets `resync`. The device and the node
   then compare their lists instead of the device fetching every head, using range-based set
   reconciliation[^range-based-set-reconciliation]:
-  1. The device sends fingerprints (the XOR (exclusive or) of `BLAKE3(space ‖ version)`[^blake3]) over ranges of its
-     sorted space list.
+  1. The device sends fingerprints (the XOR (exclusive or) of `BLAKE3(exporter ‖ space ‖ version)`[^blake3]) over
+     ranges of its sorted space list. The exporter is the 64 bytes that only the two ends of this connection know, the
+     same that `hello` signs. Without it somebody who shares some hundred spaces with a person could choose their
+     versions so that a change in another space does not show.
   2. The node answers which ranges differ.
   3. They split those ranges until single spaces remain.
 

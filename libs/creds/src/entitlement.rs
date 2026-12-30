@@ -7,14 +7,20 @@
 //!
 //! [`EntitlementClaims`] is the ONE canonical signed entitlement (COMMON-W1R R10): S13a's
 //! `EntitlementDraft` keeps exactly its fields, the state words are `Active` and `Lapsed`, `version`
-//! is a number that grows per account (the higher wins; DRIFT D-9). The payments service signs it
-//! (the group-signed `free` path is not built: X-D-11), a metadata group verifies it with the payments
-//! key's windows of the anchors.
+//! is a number that grows per account (the higher wins; DRIFT D-9). There is ONE signer, the payments key:
+//! the payments service has it, and AzCtl signs an invitation with it. A metadata group verifies the paper
+//! with the payments key's windows of the anchors. A free storage has no paper: the metadata group writes
+//! the row of the account itself, in the step in which it takes the first entry of its team log.
 //!
 //! WHO MAY USE IT: an entitlement is made out for an account ([`EntitlementFor::Account`]). An invitation is
 //! made before the account exists, so it is made out for whoever shows a secret first
 //! ([`EntitlementFor::FirstWhoShows`]); it has the hash of the secret, and the metadata group writes the
-//! account beside it when it takes the first entry of the team log. It is good for one account.
+//! account beside it when it takes the first entry of the team log. It is good for one account, and it has a
+//! last day: a letter that is found after years opens nothing.
+//!
+//! A good signature alone gives nobody a plan. [`verify_entitlement`] answers a [`GenuineEntitlement`], and the
+//! plan is behind the question for whom: [`GenuineEntitlement::for_account`] and
+//! [`GenuineEntitlement::for_secret`]. So nobody can forget to ask it.
 //!
 //! THE KEY WINDOW: "entitlements signed by the old key stay valid until they expire" (section 2.4, and
 //! COMMANDS2 `keys rotate payments`): the key's window is checked at the day the entitlement was ISSUED,
@@ -35,18 +41,18 @@
 
 use core::fmt;
 
-use azlin_cbor::{decode, IntMap, IntMapBuilder, Value};
+use azlin_cbor::{decode, IntMap, IntMapBuilder, ShapeError, Value};
 use azlin_keys::{Entropy, Secret, Span};
 use azlin_regbase::{
-    document_verifier, AccountId, AccountKind, AnchorSet, BoundError, DayStart, EntitlementState,
-    Features, LeaderTime, RegionId, RegionSet, SignatureSet, SignerId, SignerPublic, SmallText,
-    Written,
+    document_verifier, written::hash_of_something, AccountId, AccountKind, AnchorSet, BoundError,
+    DayStart, EntitlementState, Features, LeaderTime, RegionId, RegionSet, SignatureSet, SignerId,
+    SignerPublic, SmallText, Written,
 };
 use azlin_seams::{hash48, ByteCount, Hash48, SignatureVerifier};
 
 use crate::canon::{
-    build, bytes_of, preimage_of, read_set, read_signer_id, read_u32, text_of, uint_of, write,
-    Canonical, Short, ENTITLEMENT_V3, OUTER_LIMITS, PAYLOAD_LIMITS,
+    build, bytes_of, finish_closed, finish_known, preimage_of, read_set, read_signer_id, read_u32,
+    text_of, uint_of, write, Canonical, Short, ENTITLEMENT_V3, OUTER_LIMITS, PAYLOAD_LIMITS,
 };
 use crate::error::{CanonicalError, EntitlementError, WireError};
 use crate::order::{SignFor, SignOrder};
@@ -120,7 +126,7 @@ impl EntitlementFor {
             Some([Value::Uint(FOR_ACCOUNT), account]) => AccountId::from_value(account)
                 .map(EntitlementFor::Account)
                 .map_err(|_| WireError::Malformed),
-            Some([Value::Uint(FOR_FIRST_WHO_SHOWS), hash]) => Hash48::from_value(hash)
+            Some([Value::Uint(FOR_FIRST_WHO_SHOWS), hash]) => hash_of_something(hash)
                 .map(EntitlementFor::FirstWhoShows)
                 .map_err(|_| WireError::Malformed),
             Some(_) | None => Err(WireError::Malformed),
@@ -222,7 +228,18 @@ fn bound_refusal(e: BoundError) -> WireError {
 }
 
 impl EntitlementClaims {
+    /// Whether an invitation has what it needs: the hash of a secret, and a last day.
+    fn invitation_is_whole(&self) -> bool {
+        match self.whom {
+            EntitlementFor::Account(_) => true,
+            EntitlementFor::FirstWhoShows(hash) => !hash.is_zero() && self.period_until.is_some(),
+        }
+    }
+
     fn to_value(&self) -> Result<Value, CanonicalError> {
+        if !self.invitation_is_whole() {
+            return Err(CanonicalError::Invitation);
+        }
         let days = retention_days(self.retention)?;
         let features = Value::Array(
             self.features
@@ -257,8 +274,8 @@ impl EntitlementClaims {
 
     /// The claims of the signed bytes (the payload of an entitlement), STRICTLY: a missing key, a wrong
     /// type, a word outside its vocabulary, a time that is not a day start, a set that is not in its one
-    /// canonical form (sorted, without duplicates) are refused; a key nobody asked for and `crit` does
-    /// not list is ignored.
+    /// canonical form (sorted, without duplicates), a key that nobody asked for and an invitation without a
+    /// last day are refused.
     ///
     /// Caller: `SignedEntitlement::decode`, `verify_entitlement`.
     pub fn decode_payload(bytes: &[u8]) -> Result<EntitlementClaims, WireError> {
@@ -311,8 +328,8 @@ impl EntitlementClaims {
 
         let issued_at = day_start(map.req_u64(E_ISSUED)?, E_ISSUED)?;
         let version = map.req_u64(E_VERSION)?;
-        map.finish()?;
-        Ok(EntitlementClaims {
+        finish_known(map)?;
+        let claims = EntitlementClaims {
             whom,
             kind,
             seats,
@@ -324,7 +341,12 @@ impl EntitlementClaims {
             regions_allowed,
             issued_at,
             version,
-        })
+        };
+        if claims.invitation_is_whole() {
+            Ok(claims)
+        } else {
+            Err(WireError::Shape(ShapeError::Missing(E_PERIOD)))
+        }
     }
 }
 
@@ -352,8 +374,8 @@ impl Canonical for EntitlementClaims {
 /// An entitlement as the registry keeps it: the claims' bytes, the id of the payments key that signed
 /// them, the signature set.
 ///
-/// The claims it shows are UNVERIFIED: only [`verify_entitlement`] turns it into a
-/// [`VerifiedEntitlement`].
+/// The claims it shows are UNVERIFIED: only [`verify_entitlement`] and the question for whom it is turn it
+/// into a [`VerifiedEntitlement`].
 ///
 /// Implements planning/architecture.md section 5.11 and section 2.4.
 ///
@@ -420,7 +442,7 @@ impl SignedEntitlement {
     }
 
     /// The signed entitlement of canonical bytes, STRICTLY. A key of the wrapper or of the claims that
-    /// nobody knows is ignored unless `crit` lists it.
+    /// nobody knows is refused, so one paper has one form.
     ///
     /// Caller: S9i's `CredsEntitlementVerifier` (the bytes of a `SignedBytes`), the tests.
     pub fn decode(bytes: &[u8]) -> Result<SignedEntitlement, WireError> {
@@ -429,7 +451,7 @@ impl SignedEntitlement {
         let payload = map.req_bytes(W_PAYLOAD)?;
         let key = read_signer_id(&mut map, W_KEY)?;
         let sig = read_set(&mut map, W_SIG)?;
-        map.finish()?;
+        finish_closed(map)?;
         let claims = EntitlementClaims::decode_payload(payload)?;
         Ok(SignedEntitlement {
             claims,
@@ -453,8 +475,77 @@ impl fmt::Debug for SignedEntitlement {
     }
 }
 
-/// An entitlement that `verify_entitlement` accepted: its claims, read from the signed bytes, and the
-/// payments key that signed them.
+/// An entitlement with a good signature of a payments key. It gives nobody anything yet: whoever wants the
+/// plan says for whom, with [`GenuineEntitlement::for_account`] or [`GenuineEntitlement::for_secret`].
+///
+/// *Example:* Carl sends Anna's entitlement to the metadata group for his own account. The signature is
+/// good. `for_account(Carl)` refuses it.
+///
+/// Like [`VerifiedEntitlement`] it is a witness: only [`verify_entitlement`] makes one.
+///
+/// ```compile_fail,E0599
+/// // the plan is not to be had without the question
+/// fn plan(paper: &azlin_creds::GenuineEntitlement) -> u32 {
+///     paper.seats()
+/// }
+/// ```
+///
+/// Implements planning/architecture.md section 2.4 and section 5.11.
+///
+/// Caller: the registry's glue (`entitlement_put`, the first entry of a team log).
+pub struct GenuineEntitlement {
+    claims: EntitlementClaims,
+    key: SignerId,
+}
+
+impl GenuineEntitlement {
+    /// The plan of this account.
+    ///
+    /// # Errors
+    ///
+    /// [`EntitlementError::ForSomebodyElse`]: the paper names another account, or it is an invitation.
+    ///
+    /// Caller: the registry's glue (`entitlement_put`).
+    pub fn for_account(self, account: AccountId) -> Result<VerifiedEntitlement, EntitlementError> {
+        self.when(EntitlementFor::Account(account))
+    }
+
+    /// The plan of whoever shows this secret. That nobody has shown it before is not seen here: the
+    /// metadata group writes down for which account it took the paper, and gives it to no second one.
+    ///
+    /// # Errors
+    ///
+    /// [`EntitlementError::ForSomebodyElse`]: it is the secret of another invitation, or the paper names an
+    /// account.
+    ///
+    /// Caller: the registry's glue (the first entry of a team log, which brings the secret).
+    pub fn for_secret(self, secret: &Secret<32>) -> Result<VerifiedEntitlement, EntitlementError> {
+        self.when(EntitlementFor::who_shows(secret))
+    }
+
+    fn when(self, shown: EntitlementFor) -> Result<VerifiedEntitlement, EntitlementError> {
+        if self.claims.whom != shown {
+            return Err(EntitlementError::ForSomebodyElse);
+        }
+        Ok(VerifiedEntitlement {
+            claims: self.claims,
+            key: self.key,
+        })
+    }
+}
+
+impl fmt::Debug for GenuineEntitlement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GenuineEntitlement")
+            .field("whom", &self.claims.whom)
+            .field("version", &self.claims.version)
+            .field("key", &self.key)
+            .finish()
+    }
+}
+
+/// An entitlement that `verify_entitlement` accepted, for the one who may use it: its claims, read from the
+/// signed bytes, and the payments key that signed them.
 ///
 /// A witness. It has no public constructor, no `Clone`, no `Default`, no `Deserialize` and no
 /// `From<&str>`:
@@ -471,9 +562,9 @@ impl fmt::Debug for SignedEntitlement {
 /// let _ = azlin_creds::VerifiedEntitlement::default();
 /// ```
 ///
-/// ```compile_fail,E0624
+/// ```compile_fail,E0451
 /// // no public constructor
-/// let _ = azlin_creds::VerifiedEntitlement::new(todo!(), todo!());
+/// let _ = azlin_creds::VerifiedEntitlement { claims: todo!(), key: todo!() };
 /// ```
 ///
 /// ```compile_fail,E0277
@@ -499,11 +590,6 @@ pub struct VerifiedEntitlement {
 }
 
 impl VerifiedEntitlement {
-    /// Made only by a verification.
-    pub(crate) fn new(claims: EntitlementClaims, key: SignerId) -> VerifiedEntitlement {
-        VerifiedEntitlement { claims, key }
-    }
-
     /// Who may use it.
     pub fn whom(&self) -> EntitlementFor {
         self.claims.whom
@@ -644,7 +730,7 @@ pub fn verify_entitlement(
     e: &SignedEntitlement,
     anchors: &AnchorSet,
     now: LeaderTime,
-) -> Result<VerifiedEntitlement, EntitlementError> {
+) -> Result<GenuineEntitlement, EntitlementError> {
     verify_entitlement_with(&document_verifier(), e, anchors, now)
 }
 
@@ -656,7 +742,7 @@ pub fn verify_entitlement_with(
     e: &SignedEntitlement,
     anchors: &AnchorSet,
     now: LeaderTime,
-) -> Result<VerifiedEntitlement, EntitlementError> {
+) -> Result<GenuineEntitlement, EntitlementError> {
     // The verified claims are the signed bytes' own, never the copy the value carries.
     let claims = EntitlementClaims::decode_payload(&e.payload)?;
     let issued = claims.issued_at.start();
@@ -719,7 +805,7 @@ pub fn verify_entitlement_with(
     if revoked && !azlin_seams::mutant!("creds_revoked_from_ignored") {
         return Err(EntitlementError::Revoked);
     }
-    Ok(VerifiedEntitlement::new(claims, e.key))
+    Ok(GenuineEntitlement { claims, key: e.key })
 }
 
 #[cfg(test)]

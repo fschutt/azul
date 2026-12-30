@@ -1,5 +1,6 @@
 //! The devices of a person.
 
+use azlin_regbase::{written::group, Written};
 use azlin_wire::{
     ids::{ChipPublic, HardwareSignature, PeerAddress, PeerId},
     values::*,
@@ -10,12 +11,13 @@ use super::{account, chain, device, list, member, signature_set, signatures, tim
 
 /// Where a device can be reached for the next ten minutes.
 pub fn address() -> PeerAddress {
-    PeerAddress {
-        device: device(),
-        peer: PeerId::from_bytes([0x1c; 32]),
-        until: time(NOW + 600),
-        signatures: signature_set(),
-    }
+    let fields = [
+        device().to_value(),
+        PeerId::from_bytes([0x1c; 32]).to_value(),
+        time(NOW + 600).to_value(),
+        signature_set().to_value(),
+    ];
+    PeerAddress::from_value(&group(fields)).expect("an address")
 }
 
 pub(super) fn rows(rows: &mut Rows) {

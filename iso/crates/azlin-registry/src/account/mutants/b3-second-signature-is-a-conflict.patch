@@ -1,0 +1,15 @@
+# row: W1S9D-b3-second-signature-is-a-conflict
+# why: the same claims with a second signature are taken for another plan (S9D-03)
+# killers: azlin-registry:s9d_03_a_second_signature_over_the_same_claims_is_a_repeat
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -367,7 +367,7 @@
+         SignedEntitlement::decode(one.as_bytes()),
+         SignedEntitlement::decode(other.as_bytes()),
+     ) {
+-        (Ok(one), Ok(other)) => one.payload() == other.payload(),
++        (Ok(_), Ok(_)) => false,
+         (Err(_), _) | (_, Err(_)) => false,
+     }
+ }
