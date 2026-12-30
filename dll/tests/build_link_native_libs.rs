@@ -110,6 +110,27 @@ fn a_copy_that_fails_names_both_files_and_what_the_system_said() {
 }
 
 #[test]
+fn a_library_that_is_copied_onto_itself_keeps_its_bytes() {
+    let room = azul_testroom::Room::new("copy-onto-itself");
+    let library = room.join("libazul.so");
+    fs::write(&library, "library").unwrap();
+    assert_eq!(copy_library(&library, &library), Ok(()));
+    assert_eq!(fs::read(&library).unwrap(), b"library");
+    // the same file by another way
+    fs::create_dir(room.join("deps")).unwrap();
+    assert_eq!(copy_library(&library, &room.join("deps/../libazul.so")), Ok(()));
+    assert_eq!(fs::read(&library).unwrap(), b"library");
+    #[cfg(unix)]
+    {
+        let link = room.join("link.so");
+        std::os::unix::fs::symlink(&library, &link).unwrap();
+        assert_eq!(copy_library(&library, &link), Ok(()));
+        assert_eq!(copy_library(&link, &library), Ok(()));
+        assert_eq!(fs::read(&library).unwrap(), b"library");
+    }
+}
+
+#[test]
 fn an_install_name_that_was_not_set_is_said() {
     let room = azul_testroom::Room::new("install-name");
     let library = room.join("libazul.dylib");
