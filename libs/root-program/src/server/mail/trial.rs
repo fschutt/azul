@@ -62,7 +62,7 @@ pub(super) fn try_mailbox(server: &dyn MailServer, place: &Place, address: &Addr
     if text.is_empty() || text.len() > PASSWORD_MOST || text.chars().any(char::is_control) {
         return Carried::No(No::NoPassword);
     }
-    let ready = || -> Result<Mailbox<'_>, No> {
+    let mut ready = || -> Result<Mailbox<'_>, No> {
         let mail = Administered::new(server, place)?;
         let id = mail.mailbox(address)?.id;
         let mark = format!("azt{:016x}", u64::from_be_bytes(*random::<8>(rng)?));
