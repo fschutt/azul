@@ -30,7 +30,7 @@ use super::super::control::Ctl;
 use super::super::out::{self, Action};
 use super::super::target::{Target, TargetKind, Targets};
 use super::keys::{own_trust, signing_key};
-use super::published;
+use super::{published, DEFAULT_CLUSTER};
 
 /// The whole word for a row, and what stood there when it was read: a word that came in between stays.
 const PUT: &str = "insert into key_ends (key, text, made_at) values (?, ?, ?) on conflict (key) do update set text = excluded.text, made_at = excluded.made_at where key_ends.text = ?";
@@ -283,14 +283,19 @@ fn what_stops(ends: &Ends, role: Role, from: &str) -> Vec<String> {
     stops
 }
 
-/// What the person gives.
-#[derive(Debug, Clone, Copy)]
-pub struct WhichKey<'a> {
-    pub role: Role,
-    /// Its name, 96 digits.
-    pub key: &'a str,
-    /// The first second in which somebody else may have had it.
-    pub from: &'a str,
+/// What the person says about the key.
+#[derive(clap::Args, Debug, Clone)]
+pub struct EndedKey {
+    /// The name of the key: all 96 digits.
+    #[arg(long)]
+    pub key: String,
+    /// The first second in which somebody else may have had it: 2026-12-28, 2026-12-28T18:00:00Z or unix seconds.
+    #[arg(long)]
+    pub from: String,
+    #[arg(long, default_value = DEFAULT_CLUSTER)]
+    pub cluster: String,
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// `azctl map payments-key revoke` and `azctl map group-key revoke`: the operator's word that a key has ended. The plan (`dry_run`)
@@ -301,12 +306,17 @@ pub struct WhichKey<'a> {
 pub async fn revoke_key(
     ctl: &Ctl,
     env: &str,
-    cluster: &str,
-    ended: WhichKey<'_>,
+    role: Role,
+    ended: &EndedKey,
     yes: bool,
-    dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let WhichKey { role, key, from } = ended;
+    let EndedKey {
+        key,
+        from,
+        cluster,
+        dry_run,
+    } = ended;
+    let dry_run = *dry_run;
     let refused = |why: String| out::err(out::REFUSED, why);
     let Some((_, map)) = published(ctl, env, cluster).await? else {
         return Err(refused(format!("cluster {cluster} has no map yet")));

@@ -46,13 +46,17 @@ async fn publish(ctl: &Ctl, map: &ClusterMap) {
 }
 
 async fn revoke(ctl: &Ctl, role: Role, key: &str, from: i64) -> anyhow::Result<Action> {
-    let from = from.to_string();
-    let key = WhichKey {
-        role,
-        key,
-        from: &from,
-    };
-    revoke_key(ctl, "trial", "eu1", key, true, false).await
+    let ended = said(key, &from.to_string());
+    revoke_key(ctl, "trial", role, &ended, true).await
+}
+
+fn said(key: &str, from: &str) -> EndedKey {
+    EndedKey {
+        key: key.to_string(),
+        from: from.to_string(),
+        cluster: "eu1".to_string(),
+        dry_run: false,
+    }
 }
 
 /// What a server reads and checks: the second since when the key `byte` has ended, or none when the table has no word that counts.
@@ -79,12 +83,11 @@ fn a_key_that_was_ended_signs_nothing_that_counts() {
         let stolen = now() - 10 * HOUR;
 
         let day = rfc3339(stolen);
-        let plan = WhichKey {
-            role: Role::Payments,
-            key: &name(5),
-            from: &day,
+        let plan = EndedKey {
+            dry_run: true,
+            ..said(&name(5), &day)
         };
-        let plan = revoke_key(&ctl, "trial", "eu1", plan, true, true)
+        let plan = revoke_key(&ctl, "trial", Role::Payments, &plan, true)
             .await
             .expect("a plan");
         assert!(
