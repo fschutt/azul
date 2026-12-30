@@ -326,7 +326,7 @@ choice! {
 
 header! {
     PriceListAnswer {
-        /// The signed settings of the cluster say the same. A client that is about to pay reads it there.
+        /// The signed map says the same in its field `sign_up`. A client that is about to pay reads it there.
         1 must sign_up: SignUp,
         2 must list: PriceTable,
     }
