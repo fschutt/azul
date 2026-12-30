@@ -45,8 +45,8 @@ pub enum AccountRefusal {
     /// The entitlement was issued on a day that has not begun (more than one day ahead of the
     /// leader's stamp): `bad_request`, `issued_in_the_future`.
     IssuedInTheFuture,
-    /// Two entitlements of one version with different bytes, or a kind that would go down:
-    /// `conflict`, `entitlement_conflict`.
+    /// Two entitlements of one version that say different things: `conflict`, `entitlement_conflict`. The
+    /// payments service answers it with the next version.
     EntitlementConflict,
     /// The operator row does not verify: `forbidden`, `bad_operator_row`.
     BadOperatorRow,
@@ -68,11 +68,14 @@ pub enum AccountRefusal {
     /// (DRIFT X-DELTA-W1S9D-8: a ban holds the account, section 5.17 keeps what a legal obligation
     /// keeps).
     AccountBanned,
+    /// The entitlement would make a business a team or a team a family: `conflict`, `kind_goes_down`. A next
+    /// version would say the same, so the payments service tells its operator.
+    KindGoesDown,
 }
 
 impl AccountRefusal {
     /// Every refusal, in declaration order.
-    pub const ALL: [AccountRefusal; 13] = [
+    pub const ALL: [AccountRefusal; 14] = [
         AccountRefusal::BadEntitlement,
         AccountRefusal::KeyRevoked,
         AccountRefusal::WrongAccount,
@@ -86,6 +89,7 @@ impl AccountRefusal {
         AccountRefusal::NotDeleting,
         AccountRefusal::NotLocked,
         AccountRefusal::AccountBanned,
+        AccountRefusal::KindGoesDown,
     ];
 }
 
@@ -102,7 +106,8 @@ impl Refusal for AccountRefusal {
             AccountRefusal::EntitlementConflict
             | AccountRefusal::NotDeleting
             | AccountRefusal::NotLocked
-            | AccountRefusal::AccountBanned => Code::Conflict,
+            | AccountRefusal::AccountBanned
+            | AccountRefusal::KindGoesDown => Code::Conflict,
             AccountRefusal::NoSuchAccount | AccountRefusal::NoSuchKey => Code::NotFound,
         }
     }
@@ -122,6 +127,7 @@ impl Refusal for AccountRefusal {
             AccountRefusal::NotDeleting => "not_deleting",
             AccountRefusal::NotLocked => "not_locked",
             AccountRefusal::AccountBanned => "account_banned",
+            AccountRefusal::KindGoesDown => "kind_goes_down",
         }
     }
 

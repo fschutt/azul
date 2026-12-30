@@ -1884,13 +1884,17 @@ dependencies = [
 name = "azlin-escalate-e56"
 version = "0.1.0"
 dependencies = [
+ "azlin-beneath",
+ "azlin-content",
+ "azlin-crypto",
  "azlin-enroll",
- "azlin-idtoken",
+ "azlin-escalate-e2",
  "azlin-linkkit",
  "azlin-linkpass",
- "azlin-links",
+ "azlin-regbase",
  "azlin-requests",
  "azlin-seams",
+ "azlin-spaces",
  "azlin-webauthn",
 ]
 
