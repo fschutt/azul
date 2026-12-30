@@ -12,8 +12,8 @@ use super::kit::{
     member, passkeys_op, rekey_op, seal_key, secret_hash, ways_op,
 };
 use crate::ops::{
-    AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
-    InviteSecret, NextGroupKey, Op, OpName, PolicyScope, UnknownOp, APP_NAME_MAX_LEN,
+    About, AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole,
+    GroupState, InviteSecret, NextGroupKey, Op, OpName, PolicyScope, UnknownOp, APP_NAME_MAX_LEN,
 };
 use crate::roles::Role;
 
@@ -258,6 +258,28 @@ fn op_name_of_every_op_is_the_op_of_the_table_in_order() {
     for (op, name) in ops.iter().zip(OpName::ALL) {
         assert_eq!(op.name(), name);
     }
+}
+
+/// Six orders name somebody or something: a person, a device or a group. Every other one names nobody.
+#[test]
+fn an_order_says_whom_its_names_are_about() {
+    let mut named = Vec::new();
+    for op in one_of_every_op() {
+        if let Some(about) = op.names_about() {
+            named.push((op.name(), about));
+        }
+    }
+    assert_eq!(
+        named,
+        [
+            (OpName::Genesis, About::Member(member(1))),
+            (OpName::DeviceAdd, About::Device(device(2))),
+            (OpName::MemberInvite, About::Member(member(2))),
+            (OpName::MemberJoin, About::Device(device(3))),
+            (OpName::GroupCreate, About::Group(group(1))),
+            (OpName::GroupRename, About::Group(group(1))),
+        ]
+    );
 }
 
 #[test]

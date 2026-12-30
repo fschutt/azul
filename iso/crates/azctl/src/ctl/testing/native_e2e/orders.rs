@@ -165,6 +165,8 @@ pub enum Told {
     Stored { pack: u32 },
     /// The pack is committed: from now on it is there.
     Committed { pack: u32 },
+    /// It is there by the word of the server that took it, and too few servers have signed that they hold it. An app keeps its own copy then.
+    FewSigned { pack: u32, why: String },
     /// The head that the client is about to ask for.
     HeadAsked { head: Head },
     /// The head was moved to this one.

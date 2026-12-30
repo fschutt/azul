@@ -682,6 +682,7 @@ pub fn facts_from(
                 cert_renewal_failing: renewal_failing(n.id),
                 piece_lost_at: event_at(n.id, "piece_lost"),
                 map_refused_at: event_at(n.id, "map_refused"),
+                operator_orders_at: event_at(n.id, "operator_orders"),
                 pg_at_risk_at: event_at(n.id, "pg_at_risk"),
                 disk_attention_at: event_at(n.id, "disk_attention"),
                 disks_server_wide_at: event_at(n.id, "disks_server_wide"),
