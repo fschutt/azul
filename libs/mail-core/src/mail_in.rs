@@ -18,10 +18,13 @@
 //! **A mail comes once.** Its name in the drive is made from its time and its bytes. When this computer stops between writing and
 //! deleting, the next pass finds the name taken, writes nothing, and deletes the pieces.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use azlin_content::pack::pack_name;
-use azlin_regbase::{DropId, SealPublic, Sent, SignatureSet, SignerId, SignerPublic};
+use azlin_regbase::{DropId, LeaderTime, SealPublic, Sent, SignatureSet, SignerId, SignerPublic};
 use azlin_requests::{
     adopt, open, Adopted, Counted, FileState, Folder, Head, Joining, Listed, Mail, Noted, Opened, SealError, What, WhyByHand, PIECES_MOST,
 };
@@ -42,6 +45,8 @@ use crate::mail_drive::file_drop;
 const MAIL_PIECES_MOST: usize = 32;
 /// The most pieces that one order deletes.
 const ORDER_MOST: usize = PIECES_MOST as usize;
+/// The pieces of a mail come one after the other. When no other one has come after this time, a person hears that some are missing.
+const PIECES_COME_WITHIN: Duration = Duration::from_secs(60 * 60);
 
 /// A piece that lies in the request, as the storage lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,13 +91,15 @@ pub enum Stays {
     ByHand(WhyByHand),
     /// The request takes files from everybody. A mail comes from the one server that the space has named, so nothing here is one.
     NoSender,
-    /// Pieces are missing. The mail server is still sending them, or the storage hides one.
+    /// Pieces are missing, and the newest one came less than an hour ago: the mail server is still sending them.
+    OnItsWay,
+    /// Pieces are missing, and no other one has come for an hour. The mail server has stopped in the middle, or the storage hides one.
     NotComplete {
         there: u32,
         /// `None`: the last piece is not there, and it alone says how many there are.
         of: Option<u32>,
     },
-    /// The mail does not begin: its first piece is not there.
+    /// The mail does not begin: its first piece is not there, and no other one has come for an hour.
     NoFirst,
     /// It is no piece of the mail that it is said to belong to.
     DoesNotFit,
@@ -127,7 +134,16 @@ impl Stays {
             | Stays::NoMail
             | Stays::TooLong
             | Stays::Kept => true,
-            Stays::ByHand(_) | Stays::NoSender | Stays::NoFirst | Stays::Changed | Stays::NotGiven => false,
+            Stays::ByHand(_) | Stays::NoSender | Stays::NoFirst | Stays::Changed | Stays::NotGiven | Stays::OnItsWay => false,
+        }
+    }
+
+    /// The same at `now`, for a mail whose newest piece came at `newest`. Both times are the ones of the servers.
+    fn at(self, now: LeaderTime, newest: LeaderTime) -> Stays {
+        let quiet = Duration::from_secs(now.as_secs().saturating_sub(newest.as_secs()));
+        match self {
+            Stays::NotComplete { .. } | Stays::NoFirst if quiet < PIECES_COME_WITHIN => Stays::OnItsWay,
+            other => other,
         }
     }
 }
@@ -175,12 +191,19 @@ impl MailIn {
     /// Writes all whole mails of the request into the folders of `drive`, and deletes their pieces.
     ///
     /// `request` is the entry in the signed list of the space, as this device has checked it. `key` is the secret half of the key in it. A
-    /// request keeps its key for life, so there is one. Without it everything stays where it is.
+    /// request keeps its key for life, so there is one. Without it everything stays where it is. `now` is the time of the servers.
     ///
     /// # Errors
     ///
     /// The storage or the drive did not answer. The mails before are in the folders. The next pass goes on with the others.
-    pub fn pass(&mut self, inbox: &dyn Inbox, request: &RequestRow, key: Option<&KemSecret>, drive: &dyn Drive) -> Result<TakenIn, DriveError> {
+    pub fn pass(
+        &mut self,
+        inbox: &dyn Inbox,
+        request: &RequestRow,
+        key: Option<&KemSecret>,
+        now: LeaderTime,
+        drive: &dyn Drive,
+    ) -> Result<TakenIn, DriveError> {
         if key.is_some() != self.had_key {
             self.stayed.clear();
             self.had_key = key.is_some();
@@ -199,12 +222,17 @@ impl MailIn {
         let mut not_given = BTreeSet::new();
         // Pieces of mails that are in their folders, or were at one time.
         let mut over = sorted.again;
-        for (first, pieces) in sorted.mails {
+        for (first, Pieces { sent: pieces, newest }) in sorted.mails {
+            // What is remembered is why the mail stays, and what the caller hears depends on the time too.
+            let said = |stay: &Stay| Stay {
+                why: stay.why.at(now, newest),
+                ..stay.clone()
+            };
             if let Some(same) = self.stayed.get(&first).filter(|stay| stay.pieces == pieces) {
                 if same.why == Stays::Kept {
                     over.extend(pieces);
                 } else {
-                    done.stay.push(same.clone());
+                    done.stay.push(said(same));
                 }
                 stayed.insert(first, same.clone());
                 continue;
@@ -239,10 +267,10 @@ impl MailIn {
                 }
             };
             let stay = Stay { first, pieces, why, sender };
+            done.stay.push(said(&stay));
             if why.is_lasting() {
-                stayed.insert(first, stay.clone());
+                stayed.insert(first, stay);
             }
-            done.stay.push(stay);
         }
         for pieces in over.chunks(ORDER_MOST) {
             let kept = inbox.delete(pieces)?;
@@ -279,10 +307,17 @@ impl Keys<'_> {
     }
 }
 
+/// The pieces of one mail that are there.
+struct Pieces {
+    sent: Vec<Sent>,
+    /// When the newest one came.
+    newest: LeaderTime,
+}
+
 /// A list of a request, taken apart.
 struct Sorted {
     /// The pieces of each mail, by its first one.
-    mails: BTreeMap<DropId, Vec<Sent>>,
+    mails: BTreeMap<DropId, Pieces>,
     stay: Vec<Stay>,
     /// Pieces of mails that were seen to long ago and came back.
     again: Vec<Sent>,
@@ -302,7 +337,10 @@ fn sort(list: &[Lying], request: &RequestRow) -> Sorted {
             Adopted::TakeIn(_) if request.request.writer.is_none() => Stays::NoSender,
             Adopted::TakeIn(with_it) => {
                 before = with_it;
-                sorted.mails.entry(first).or_default().push(sent);
+                let at = lying.listed.at;
+                let pieces = sorted.mails.entry(first).or_insert(Pieces { sent: Vec::new(), newest: at });
+                pieces.sent.push(sent);
+                pieces.newest = pieces.newest.max(at);
                 continue;
             }
             Adopted::DeleteAgain => {

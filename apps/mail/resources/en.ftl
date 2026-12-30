@@ -364,6 +364,8 @@ azmail-space-connect = Connect this device
 azmail-space-connect-again = Connect again
 azmail-space-connecting = Please wait…
 azmail-space-connected = This device is in the account.
+azmail-space-counts-from = This device was let in. It counts from { $when }.
+azmail-space-counts-later = This device was let in and has to wait until it counts.
 azmail-space-how = On a computer with your account, open AzDrive and the menu of the drive, then Computers of the account… and Add a computer. Put this code in. Both screens have to show the same six words.
 azmail-space-copy-code = Copy code
 azmail-space-new-code = New code
@@ -374,6 +376,10 @@ azmail-space-not-let-in = The other computer has not let this one in yet.
 azmail-space-not-connected = This device did not get into the account: { $why }
 azmail-space-connect-first = Connect this device first.
 azmail-space-summary = your Azlin account
+azmail-space-still-sends = { $count ->
+    [one] 1 file of this device is still on its way to the server. Send and receive first.
+   *[other] { $count } files of this device are still on their way to the server. Send and receive first.
+}
 azmail-space-false-key = { $count ->
     [one] 1 new mail is sealed with a key that is not from your account. Somebody may be reading your new mails. Check the mail server.
    *[other] { $count } new mails are sealed with a key that is not from your account. Somebody may be reading your new mails. Check the mail server.
@@ -393,6 +399,10 @@ azmail-space-waits-update = { $count ->
 azmail-space-waits-damaged = { $count ->
     [one] 1 new mail is damaged and stays on the server.
    *[other] { $count } new mails are damaged and stay on the server.
+}
+azmail-space-waits-pieces = { $count ->
+    [one] A part of 1 new mail is missing. AzMail shows it when the rest is here.
+   *[other] Parts of { $count } new mails are missing. AzMail shows them when the rest is here.
 }
 azmail-form-bad-email = Enter your email address (name@example.org).
 azmail-form-no-imap-host = Enter the IMAP server.
