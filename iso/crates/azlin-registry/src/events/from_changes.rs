@@ -110,7 +110,10 @@ pub fn from_changes(
             | Change::PutShareRow(_)
             | Change::DropShareRow { .. }
             | Change::DropSyncRow { .. }
-            | Change::ChangeObject(_) => {}
+            | Change::ChangeObject(_)
+            | Change::PutEraseRow(_)
+            | Change::DropEraseRow { .. }
+            | Change::TakeOut(_) => {}
         }
     }
     for ((owner, space, to), epoch) in keys {
