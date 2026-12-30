@@ -409,7 +409,7 @@ pub fn renew_point(limits: &Limits, held: &Held) -> u64 {
 }
 
 /// A number from 0 to `span` (not included) that the same `seed` always gives: the place of a server in the window.
-fn spread(seed: &[u8], span: u64) -> u64 {
+pub(crate) fn spread(seed: &[u8], span: u64) -> u64 {
     if span == 0 {
         return 0;
     }
@@ -775,6 +775,8 @@ pub enum Why {
     Open,
     /// The certificate has come to its renewal point.
     Renewal,
+    /// A server that was taken out of the network has its key ([`crate::cert_out`]).
+    KeyIsOut,
 }
 
 impl Why {
@@ -786,6 +788,7 @@ impl Why {
             Why::Asked => "it was asked for",
             Why::Open => "it was asked for and is not there yet",
             Why::Renewal => "the certificate has come to its renewal point",
+            Why::KeyIsOut => "a server that was taken out of the network has the key of the certificate",
         }
     }
 }
@@ -1066,8 +1069,9 @@ pub fn short(now: u64, held: Option<&Held>, state: &State) -> (String, bool) {
 #[must_use]
 pub fn note_of_site(site: &Store, limits: &Limits, now: u64, held: Option<&Held>) -> Option<String> {
     let host = site.site_name()?;
+    let is_out = held.and_then(|_| crate::cert_out::words(site, &host));
     if !site.acme_file().is_file() {
-        let (provider, _) = provider_of(site, limits)?;
+        let Some((provider, _)) = provider_of(site, limits) else { return is_out };
         let held = held.filter(|held| now < held.not_after)?;
         return Some(format!("{} left, serving. It is the certificate of {provider}, which names this host too and is renewed there.", days(held.not_after.saturating_sub(now) / DAY)));
     }
@@ -1077,7 +1081,8 @@ pub fn note_of_site(site: &Store, limits: &Limits, now: u64, held: Option<&Held>
     let note = note_with(&seed_of(site, &host), now, held, &state, &settings, limits, orderer_of_site(site).as_deref());
     // The note of a try that failed says when the next one is; without one the open request is said here.
     let open = held.is_some() && Request::is_open(site) && !matches!(state.outcome, Outcome::Failed | Outcome::Limit);
-    Some(format!("{note}{}", if open { " Another one was asked for and is not there yet." } else { "" }))
+    let is_out = is_out.map_or_else(String::new, |words| format!(" {words}"));
+    Some(format!("{note}{}{is_out}", if open { " Another one was asked for and is not there yet." } else { "" }))
 }
 
 #[cfg(test)]
