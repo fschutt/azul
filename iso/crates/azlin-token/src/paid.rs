@@ -36,9 +36,7 @@ use serde_json::Value;
 
 use crate::blind::{redeem_refused, scaled, worths, ShownToken};
 use crate::money_seal::{self, Spend};
-use crate::{
-    db_err, error_code, log_err, payments, tiers, tx_err, ApiResult, Response, Service,
-};
+use crate::{db_err, error_code, log_err, payments, tiers, tx_err, ApiResult, Response, Service};
 
 /// The days of one month that is paid for.
 const MONTH: u32 = 30;
