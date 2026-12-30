@@ -321,7 +321,7 @@ pub fn rig(limits: Limits) -> Rig {
     drop(probe);
     let limits = Limits { port_first: first, port_last: first + 29, ..limits };
     let site = Arc::new(SiteShared::new(Logs::open(None, &limits), Gate::new(1)));
-    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), callers: Arc::new(Callers::find(&(limits.port_first..=limits.port_last)).unwrap()), compiled: Default::default(), limits, crews: Default::default(), caps: Default::default(), on_disk: Default::default(), versions: Default::default() });
+    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), callers: Arc::new(Callers::find(&(limits.port_first..=limits.port_last)).unwrap()), compiled: Default::default(), limits, crews: Default::default(), caps: Default::default(), on_disk: Default::default(), versions: Default::default(), sandboxes: Default::default() });
     Rig { scratch, ctx, site }
 }
 

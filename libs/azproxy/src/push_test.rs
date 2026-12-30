@@ -359,7 +359,7 @@ mod remote {
     use super::*;
     use crate::{
         home::{Home, ProxyRecord},
-        push::remote_push::{accept_script, checked_size, hosts_in, push_remote, stage_script},
+        push::remote_push::{accept_script, checked_size, hosts_of, meta_in, push_remote, stage_script},
         scripted::{output, Scripted},
         unit::Instance,
     };
@@ -470,8 +470,8 @@ mod remote {
     fn the_hosts_of_a_file_are_read_under_the_limits_that_were_given() {
         let setup = setup();
         let file = setup.file("one.sdt", 1, &small_site());
-        assert_eq!(hosts_in(&file, &[], 1 << 28).unwrap(), [crate::fixtures::HOST]);
-        assert!(hosts_in(&file, &["entries=1".to_string()], 1 << 28).is_err(), "a limit of the command counts here as it does on the server");
+        assert_eq!(hosts_of(&meta_in(&file, &[], 1 << 28).unwrap()), [crate::fixtures::HOST]);
+        assert!(meta_in(&file, &["entries=1".to_string()], 1 << 28).is_err(), "a limit of the command counts here as it does on the server");
     }
 
     #[test]

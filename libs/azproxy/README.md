@@ -315,7 +315,7 @@ azproxy network
   A server that did not take the new list ends either command with a status that is not 0, and the last line says what to type: until the servers have
   the list, the one that was taken out keeps its access.
 * `network delete NAME` deletes a network that has no server. With `--forget` only this computer forgets it, also one with servers, and no server is
-  asked: for a network that was deleted and founded again on another computer.
+  asked. The command says first what goes on without it, and which servers did not hear of a removal, and asks. It is for a network that was deleted and founded again on another computer.
 * A file is made in one suite (suite 3, P-384 and ML-KEM-1024 together, for the signature that names the publisher, is the
   default), and the pinned publisher of a proxy is the hash of the public keys of that suite. A mix is refused with a sentence
   that says what to do (see `libs/sdt/CUT.md`).

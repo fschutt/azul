@@ -148,6 +148,12 @@ pub fn describe(accepted: &Accepted) -> String {
 /// As [`accept`], and (74) when the output cannot be written.
 pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, put: Put, out: &mut dyn Write) -> Result<(), Failure> {
     let accepted = accept(store, limits, now, file, put)?;
+    if let (Accepted::Live { version, files }, Some(host)) = (&accepted, store.site_name()) {
+        if let Some(waits) = crate::store::served::still_former(&store.proxy(), &host)? {
+            let line = format!("accepted: version {version} is in place ({files} files), and visitors still get the site from the network before: {}", waits.words(&host));
+            return writeln!(out, "{line}").map_err(|error| Failure::io("the output", &error));
+        }
+    }
     // "is live" is said once the running server answers with the version, not when it is named on the disk.
     let taken = match accepted {
         Accepted::Live { version, .. } => crate::serving::wait_for(store, version, std::time::Duration::from_secs(crate::serving::WAIT_SECONDS)),
@@ -260,16 +266,12 @@ pub(crate) mod remote_push {
     }
 
     /// The hosts that a file names, in small letters.
-    pub fn hosts_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<Vec<String>, Failure> {
-        meta_in(file, words_of_limits, cap).map(|meta| hosts_of(&meta))
-    }
-
-    fn hosts_of(meta: &SiteMeta) -> Vec<String> {
+    pub(super) fn hosts_of(meta: &SiteMeta) -> Vec<String> {
         meta.site.hosts.iter().map(|host| host.to_ascii_lowercase()).collect()
     }
 
     /// What a file says of its site.
-    fn meta_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<SiteMeta, Failure> {
+    pub(super) fn meta_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<SiteMeta, Failure> {
         let words = file.display().to_string();
         let source = azlin_sdt::FileSource::open(file).map_err(|error| crate::packager::failure_of(&words, &error))?;
         // A file that is over a limit is one that this person raised, as for the server.

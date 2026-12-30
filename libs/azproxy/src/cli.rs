@@ -1290,6 +1290,7 @@ fn site_order(parsed: &Parsed, env: &Env, rest: &[&str], what: azrun::words::Do,
 /// Whether the servers of a network tell each other of a site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
+#[cfg_attr(not(feature = "install"), allow(dead_code))]
 enum Spread {
     /// A server of the network holds the word of the owner and hands it to the others.
     ByTheServers,
@@ -3430,6 +3431,7 @@ fn send_records_all(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodie
 
 /// A server of the network holds the release, so that one that was not reached hears of it from there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "install"), allow(dead_code))]
 enum Told {
     /// No server holds it: one that was not reached never hears of it.
     Nobody,
@@ -3770,6 +3772,7 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     }
     let answers = send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)?;
     env.heard.note(&answers);
+    #[cfg_attr(not(feature = "install"), allow(unused_mut))]
     let mut whole = answers.end();
     site_gone(env, &home, parsed, host, err);
     // The site is new again when it comes back: the folder is not remembered for it.

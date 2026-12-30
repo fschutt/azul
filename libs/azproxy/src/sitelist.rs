@@ -1533,10 +1533,12 @@ mod remote_list {
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let json = values(&output.stdout, "AZ-JSON", ANSWER_MAX).into_iter().next().unwrap_or("");
         let said = values(&output.stdout, "AZ-ERR", ANSWER_MAX).into_iter().next().unwrap_or("").trim();
-        answer_of_whole(code, json, said)
+        answer_of(code, json, said)
     }
 
-    pub(crate) fn answer_of_whole(code: i32, json: &str, said: &str) -> Result<super::ServerAnswer, Failure> {
+    /// The answer of [`list_script`]: the JSON on the standard output when the program ended well (a line on its standard error, such as a warning of the loader,
+    /// is not part of it and is named only when the JSON does not read), else the words of its standard error.
+    pub(crate) fn answer_of(code: i32, json: &str, said: &str) -> Result<super::ServerAnswer, Failure> {
         match code {
             0 => super::read_server_json_whole(json).map_err(|failure| if said.is_empty() { failure } else { Failure::new(failure.exit, &failure.code, format!("{}; the program also said: {said}", failure.message)) }),
             _ => {
@@ -1544,13 +1546,6 @@ mod remote_list {
                 Err(Failure::new(exit::FAILED, "site-list", format!("the proxy said: {}", if words.is_empty() { "nothing" } else { &words })))
             }
         }
-    }
-
-    /// The sites from the answer of [`list_script`]: the JSON on the standard output when the program ended well (a line on its
-    /// standard error, such as a warning of the loader, is not part of it and is named only when the JSON does not read), else
-    /// the words of its standard error.
-    pub(crate) fn answer_of(code: i32, json: &str, said: &str) -> Result<Vec<super::SiteInfo>, Failure> {
-        answer_of_whole(code, json, said).map(|answer| answer.sites)
     }
 
     /// Asks the proxies of `scope` for their sites, one after the other, and puts the answers side by side. A proxy that cannot

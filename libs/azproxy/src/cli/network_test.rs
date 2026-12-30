@@ -30,6 +30,11 @@ fn no_names(host: &str) -> Vec<IpAddr> {
 
 /// `azproxy network` with these words, typed on the computer `home`, and the servers that got the sites of a network by it: `(network, server)`.
 fn typed_words(servers: &Servers, home: &Home, words: &[&str]) -> (Typed, Vec<(String, String)>) {
+    typed_by(servers, home, words, true)
+}
+
+/// [`typed_words`] of a person who answers every question with yes, or with no.
+fn typed_by(servers: &Servers, home: &Home, words: &[&str], agrees: bool) -> (Typed, Vec<(String, String)>) {
     let patience = crate::shows::Patience { soon: std::time::Duration::from_millis(40), ready: std::time::Duration::from_millis(400), pause: std::time::Duration::from_millis(5) };
     let env = Env { home: Some(home.dir().to_path_buf()), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: Vars::default(), resolve: Some(no_names), now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience, cloudflare_api: None, colour: false };
     let words: Vec<String> = words.iter().map(ToString::to_string).collect();
@@ -44,7 +49,7 @@ fn typed_words(servers: &Servers, home: &Home, words: &[&str]) -> (Typed, Vec<(S
         brought.borrow_mut().push((network.to_string(), server.to_string()));
         Ok(exit::OK)
     };
-    let done = with(servers, &bring, &parsed, &env, &mut |_| true, &mut out, &mut err);
+    let done = with(servers, &bring, &parsed, &env, &mut |_| agrees, &mut out, &mut err);
     ((done, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap()), brought.into_inner())
 }
 
@@ -953,6 +958,39 @@ fn a_computer_that_has_the_network_from_before_signs_nothing_and_the_servers_tha
     done(&servers, &first, "move one main");
     done(&servers, &first, "move two main");
     assert_eq!((servers.held("one"), servers.held("two"), servers.held("thief")), (listed(2, &["one", "two"]), listed(2, &["one", "two"]), listed(1, &["one", "thief"])));
+}
+
+/// `one` shows a site. RED when it goes into the other network before the person heard that the site gets nothing new there until it is published again.
+#[test]
+fn a_server_with_sites_is_moved_after_the_person_agreed() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one"]);
+    servers.found(&home, "blog", &["two"]);
+    crate::peers::takes::tests::deploy(&azul_storage::testing::TempDir::new("azproxy-moved"), servers.store("one"), &crate::fixtures::keyset(), 1, b"<h1>one</h1>");
+    let ((status, out, _), _) = typed_by(&servers, &home, &["move", "one", "blog"], false);
+    let failure = status.unwrap_err();
+    assert!(failure.code == "not-agreed" && failure.message.contains("azproxy network move one blog --yes"), "{}", failure.message);
+    assert!(out.contains(&format!("one shows these sites: {}\n", crate::fixtures::HOST)) && out.contains("until it is published there"), "{out}");
+    assert_eq!((servers.joined("one"), home.network("blog").unwrap().members, servers.given()), (is_in("main"), names(&["two"]), Vec::new()));
+    let ((status, ..), _) = typed_by(&servers, &home, &["move", "one", "blog", "--yes"], false);
+    assert_eq!((status.unwrap(), servers.joined("one")), (exit::OK, is_in("blog")));
+}
+
+/// `three` was taken out while `two` was off, so `two` still lets it in. RED when the only computer that knows this forgets it without a word.
+#[test]
+fn a_network_with_servers_is_forgotten_after_the_person_heard_what_goes_on() {
+    let (servers, home) = Servers::new(&["one", "three", "two"]);
+    servers.found(&home, "main", &["one", "three", "two"]);
+    servers.silence("two", true);
+    let _open = typed(&servers, &home, "remove three");
+    let words = ["delete", "main", "--forget"];
+    let ((status, out, _), _) = typed_by(&servers, &home, &words, false);
+    let failure = status.unwrap_err();
+    assert!(failure.code == "not-agreed" && failure.message.contains("azproxy network delete main --forget --yes"), "{}", failure.message);
+    assert!(out.contains("three was taken out, and two did not hear of it") && out.contains("azproxy network remove three") && out.contains("let each other in: one, two\n"), "{out}");
+    assert_eq!(home.network_names(), ["main"]);
+    let ((status, ..), _) = typed_by(&servers, &home, &["delete", "main", "--forget", "--yes"], false);
+    assert_eq!((status.unwrap(), home.network_names()), (exit::OK, Vec::new()));
 }
 
 /// A stranger took over `two`, which still has the list of a `main` from before. RED when that list keeps it in the network of today.

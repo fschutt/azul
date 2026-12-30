@@ -34,6 +34,7 @@ use crate::{
     compiled::Compiled,
     dbdoor::DbDoor,
     engine::{self, Engine, Line, NoLine},
+    functions::pool::Together,
     gate::Gate,
     http,
     jobs::JobStand,
@@ -70,6 +71,8 @@ pub struct Context {
     pub on_disk: Arc<OnDisk>,
     /// The versions of all sites, for the limit on how many run at once.
     pub versions: Arc<Census>,
+    /// The sandboxes of the server functions of all networks, for the limit on how many there are at once.
+    pub sandboxes: Arc<Together>,
 }
 
 impl Context {
@@ -87,6 +90,7 @@ impl Context {
             caps: Arc::clone(&self.caps),
             on_disk: Arc::clone(&self.on_disk),
             versions: Arc::clone(&self.versions),
+            sandboxes: Arc::clone(&self.sandboxes),
         }
     }
 }

@@ -47,6 +47,11 @@ pub(crate) fn bed() -> Bed {
     bed
 }
 
+/// The lines of `sdt.toml` for an app with these mounts.
+fn app(mounts: &str) -> String {
+    format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n{mounts}", "f2".repeat(32))
+}
+
 impl Bed {
     /// The server is the only one of the network, which is called `main` whatever its id is.
     pub(crate) fn goes_to(&self, network: Origin) -> Store {
@@ -71,17 +76,22 @@ impl Bed {
         crate::control::proxy_fingerprint(&self.now()).unwrap()
     }
 
-    /// The owner publishes `version` in the network of now. `more` are further lines of its `sdt.toml`.
-    fn publishes(&self, version: u64, more: &str) {
+    /// The file of `version`. `more` are further lines of its `sdt.toml`.
+    fn file(&self, version: u64, more: &str) -> std::path::PathBuf {
         let text = if more.contains("[run]") { authored(more).replace("kind = \"static\"", "kind = \"wasix\"") } else { authored(more) };
         let (bytes, _) = container_with(&self.keys, &text, SITE, version, &[("index.html", b"hello")]);
         let path = self.dir.path().join(format!("push-{version}.sdt"));
         fs::write(&path, bytes).unwrap();
-        crate::push::accept(&self.now().ensure_site(HOST).unwrap(), &Limits::default(), NOW, &path, crate::push::Put::AsSet).unwrap();
+        path
+    }
+
+    /// The owner publishes `version` in the network of now.
+    fn publishes(&self, version: u64, more: &str) {
+        crate::push::accept(&self.now().ensure_site(HOST).unwrap(), &Limits::default(), NOW, &self.file(version, more), crate::push::Put::AsSet).unwrap();
     }
 
     pub(crate) fn publishes_app(&self, version: u64, mounts: &str) {
-        self.publishes(version, &format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n{mounts}", "f2".repeat(32)));
+        self.publishes(version, &app(mounts));
     }
 
     /// The version that visitors get and whether its copy is one of before; `None` when no copy answers.
@@ -150,6 +160,51 @@ fn the_last_copy_that_answered_goes_on_in_each_further_network() {
     bed.goes_to(B).ensure_site(HOST).unwrap();
     bed.goes_to(A);
     assert_eq!(bed.shown(), Some((7, true)));
+}
+
+/// RED when the person reads "is live" about a version that no visitor gets.
+#[test]
+fn accept_says_that_visitors_still_get_the_site_from_before() {
+    let bed = bed();
+    bed.publishes_app(7, UPLOADS);
+    bed.goes_to(B);
+    let mut out = Vec::new();
+    crate::push::accept_report(&bed.now().ensure_site(HOST).unwrap(), &Limits::default(), NOW, &bed.file(1, &app(UPLOADS)), crate::push::Put::AsSet, &mut out).unwrap();
+    let said = String::from_utf8(out).unwrap();
+    assert!(!said.contains("is live") && said.contains("visitors still get the site from the network before") && said.contains(&format!("azproxy site uploads {HOST} --from-before")), "{said}");
+    assert_eq!(bed.shown(), Some((7, true)));
+}
+
+/// Both networks are called `main`: the owner moved the server, or deleted the network and founded it again. RED when something of the first one opens or shuts the
+/// site in the second one: a high version number, the settings of the sign-in, a pause, the ACME account, the keys of a CI.
+#[test]
+fn nothing_of_one_network_counts_in_the_next_one_of_the_same_name() {
+    use crate::deploykey::{list::{self, May}, owner::{next, Change, Wish}, Secret};
+    let bed = bed();
+    bed.publishes(7, "");
+    bed.lets_in(&["anna"], 0);
+    let a = bed.now();
+    let id = Secret::generate(HOST, &mut OsRng).unwrap().id().unwrap();
+    let keys = next(HOST, &[crate::serverlist::here(&a).unwrap()], None, &Change::Add { id, wish: Wish::new("ci", May::Live) }, NOW).unwrap();
+    let (keys, access_text) = (list::sign(&keys, &bed.owner, NOW, &mut OsRng).unwrap(), access::held_text(&a.site(HOST).unwrap()).unwrap().unwrap());
+    let pause = crate::pause::Pause { network: "main".to_string(), origin: A, host: HOST.to_string(), paused: true, issued: NOW };
+    let pause = crate::pause::sign(&pause, &bed.owner, NOW, &mut OsRng).unwrap();
+    let _paused = crate::pause::accept(&a, &pause, NOW).unwrap();
+    let account = crate::acme::AccountName::of(&"a0".repeat(16), crate::acme::LETS_ENCRYPT).unwrap();
+    let key = crate::acme::new_key(&mut OsRng).unwrap();
+    crate::acme_site::keep_account(&a, &account, &crate::acme::key_pem(&key), &crate::acme::thumbprint(&key)).unwrap();
+    assert!(crate::pause::held(&a, HOST).is_some_and(|pause| pause.paused) && a.acme_account_file(&account).exists());
+
+    let b = bed.goes_to(B);
+    bed.publishes(1, "");
+    let site = b.site(HOST).unwrap();
+    assert_eq!(bed.shown(), Some((1, false)), "version 1 is no older one here");
+    assert!(access::held_text(&site).unwrap().is_none() && crate::pause::held(&b, HOST).is_none() && !b.acme_account_file(&account).exists());
+    // Somebody sends what was signed for the first network again.
+    assert_eq!(access::accept(&b, &access_text, access::From::Owner(&Limits::default()), NOW).unwrap_err().code, "access-network");
+    assert_eq!(list::accept(&b, &keys, NOW).unwrap_err().code, "deploy-network");
+    assert!(crate::pause::accept(&b, &pause, NOW).is_err());
+    assert!(access::held_text(&site).unwrap().is_none() && crate::pause::held(&b, HOST).is_none());
 }
 
 #[test]

@@ -57,7 +57,12 @@ pub(crate) fn desk_of(store: &Store, network: Option<&ServerList>, own: &Id) -> 
     let members = move || match &mine {
         None => Ok([(own_id.clone(), "this server".to_string())].into()),
         Some((name, origin)) => {
-            let list = serverlist::held(&of_list, name).map_err(|failure| failure.message)?.filter(|list| list.is_of(name, origin)).ok_or_else(|| format!("this server is not in this network {name} any more"))?;
+            let gone = || format!("this server is not in this network {name} any more");
+            // The folder of a network that the server left still has its last list.
+            if !rooms::counts(&of_list).map_err(|failure| failure.message)? {
+                return Err(gone());
+            }
+            let list = serverlist::held(&of_list, name).map_err(|failure| failure.message)?.filter(|list| list.is_of(name, origin)).ok_or_else(gone)?;
             Ok(list.members.into_iter().map(|member| (member.link.to_string(), member.name)).collect())
         }
     };

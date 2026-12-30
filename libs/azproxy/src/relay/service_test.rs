@@ -43,10 +43,6 @@ impl Rig {
         save_config(&self.store.relay_dir(), &cfg).unwrap();
     }
 
-    fn front_target_is_shut(&self) -> bool {
-        self.service.front.as_ref().unwrap().target().is_err()
-    }
-
     fn state(&self) -> ServiceState {
         ServiceState::load(&self.store.relay_state_file()).unwrap()
     }

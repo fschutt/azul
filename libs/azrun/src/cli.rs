@@ -308,7 +308,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let ports = PortPool::new(limits.port_first, limits.port_last);
     let callers = Callers::find(&(limits.port_first..=limits.port_last)).ok_or("azrun serve: no row of free ports to call the apps from: other programs listen between 10000 and 32767")?;
     let walls = crate::engine::kept(&engine);
-    let context = Context { home: home.clone(), engine, limits, ports, callers: Arc::new(callers), compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps), on_disk: Default::default(), versions: Default::default() };
+    let context = Context { home: home.clone(), engine, limits, ports, callers: Arc::new(callers), compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps), on_disk: Default::default(), versions: Default::default(), sandboxes: Default::default() };
     let networks = Networks::new(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
     let server = Arc::new(server::Server::spawn(Arc::clone(&networks), listener, socket.clone(), crate::unit::began(&|name| std::env::var(name).ok())));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {

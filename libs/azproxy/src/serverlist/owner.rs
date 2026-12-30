@@ -226,6 +226,15 @@ pub fn undelivered(home: &Home, network: &str) -> Vec<String> {
     std::fs::read_to_string(undelivered_file(home, network)).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default()
 }
 
+/// The servers that were taken out of `network` and are still let in by some, and the ones that did not take the last list. Only this computer knows either.
+///
+/// # Errors
+///
+/// An IO failure (74) for a note that cannot be read.
+pub fn unheard(home: &Home, network: &str) -> Result<(Vec<String>, Vec<String>), Failure> {
+    Ok((leaving(home, network)?, undelivered(home, network)))
+}
+
 fn save_undelivered(home: &Home, network: &str, names: &[String]) -> Result<(), Failure> {
     save_names(&undelivered_file(home, network), names)
 }

@@ -59,6 +59,7 @@ impl Said {
 /// The word of the owner about the files and the secrets from before.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "install"), allow(dead_code))]
 pub(super) enum Chosen {
     Empty,
     /// The site takes over what this server has.
@@ -210,6 +211,7 @@ pub(super) fn decide(question: &Question<'_>, ask: &mut dyn FnMut(&str) -> bool,
 /// # Errors
 ///
 /// A refusal (2, `said-in-the-network`) for a flag that says something else.
+#[cfg_attr(not(feature = "install"), allow(dead_code))]
 pub(super) fn once_more(listing: &Listing, host: &str, network: &str, signed: &netsite::Start, said: &Said) -> Result<Option<Word>, Failure> {
     match (signed, said.answer) {
         (netsite::Start::Empty, Some(answer @ Answer::FromBefore)) | (netsite::Start::FromBefore(_), Some(answer @ Answer::Empty)) => {

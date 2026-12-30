@@ -567,7 +567,7 @@ mod remote {
         // Seen on a server with an older glibc: the loader warns on the standard error and the program runs.
         let warning = "/usr/local/bin/azproxy: /lib/x86_64-linux-gnu/libc.so.6: weak version `GLIBC_2.39' not found";
         let json = r#"{"network":null,"proxies":[{"address":"","error":null,"name":"/var/lib/azproxy","reachable":true,"sites":[]}],"sites":[]}"#;
-        assert_eq!(super::super::remote_list::answer_of(0, json, warning).unwrap().len(), 0);
+        assert_eq!(super::super::remote_list::answer_of(0, json, warning).unwrap().sites.len(), 0);
         let broken = super::super::remote_list::answer_of(0, "", warning).unwrap_err();
         assert!(broken.message.contains("not a list of sites") && broken.message.contains("GLIBC_2.39"), "{}", broken.message);
         let failed = super::super::remote_list::answer_of(78, "", "azproxy: the plan file is damaged").unwrap_err();

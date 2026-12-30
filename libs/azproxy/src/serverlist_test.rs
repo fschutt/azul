@@ -580,6 +580,41 @@ mod on_the_computer_of_the_owner {
         assert_eq!(servers.held("one"), listed(1, &["one", "two"]));
     }
 
+    /// Settings and deploy keys name the network of each server. RED when a server gets a text for the network that it was in before, or for none although it is in one:
+    /// it refuses the text then, and the person cannot change who may see his site.
+    #[test]
+    fn a_text_for_servers_names_the_network_that_each_one_is_in() {
+        let (servers, home) = Servers::new(&["alone", "one"]);
+        servers.found(&home, "main", &["one"]);
+        let origin = saved(&home, "main").unwrap().list().unwrap().origin;
+        let id = |name: &str| fingerprint(&servers.record(name).bridge_public);
+        let elsewhere = ForServer::in_network("9".repeat(32), [9; 16]);
+        let of = |ids: &[String], before: &[ForServer]| for_servers(&home, ids, before).unwrap();
+        assert_eq!(of(&[id("one"), id("alone")], &[]), [ForServer::in_network(id("one"), origin), ForServer::alone(id("alone"))]);
+        // One that only another computer knows keeps what the text before said; one that is known here does not.
+        let before = [elsewhere.clone(), ForServer::in_network(id("alone"), [9; 16])];
+        assert_eq!(of(&[elsewhere.id.clone(), id("alone")], &before), [elsewhere, ForServer::alone(id("alone"))]);
+        fs::write(home.dir().join("lists/main.txt"), "torn").unwrap();
+        assert_eq!(for_servers(&home, &[id("alone")], &[]).unwrap_err().code, "list-damaged", "it could name the server");
+    }
+
+    /// `one` came into the network with uploads of the shop. RED when a first version begins without them while `one` is off, or when a network of the same name that is
+    /// founded later still waits for them.
+    #[test]
+    fn a_server_that_came_with_files_of_a_site_is_known_until_it_says_something_else() {
+        let (servers, home) = Servers::new(&["one", "two"]);
+        servers.found(&home, "main", &["one", "two"]);
+        let hosts = |hosts: &[&str]| hosts.iter().map(ToString::to_string).collect::<Vec<_>>();
+        note_came(&home, "main", "one", &hosts(&["shop.test", "blog.test"])).unwrap();
+        note_came(&home, "main", "two", &hosts(&["shop.test"])).unwrap();
+        assert_eq!((came_with(&home, "main", "shop.test").unwrap(), came_with(&home, "main", "blog.test").unwrap()), (hosts(&["one", "two"]), hosts(&["one"])));
+        note_came(&home, "main", "one", &hosts(&["blog.test"])).unwrap();
+        assert_eq!(came_with(&home, "main", "shop.test").unwrap(), ["two"]);
+        let known = saved(&home, "main").unwrap().list().unwrap();
+        crate::fixtures::keep_list(&home, &ServerList { origin: [9; 16], serial: 1, ..known }, &home.control_keys(false).unwrap().keys);
+        assert_eq!(came_with(&home, "main", "shop.test").unwrap(), Vec::<String>::new());
+    }
+
     /// Somebody wrote on `one` a list of his own over the list of the owner. RED when the owner hears nothing of it.
     #[test]
     fn a_list_on_a_server_that_another_key_signed_is_named() {

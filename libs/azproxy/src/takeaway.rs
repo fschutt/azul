@@ -97,10 +97,12 @@ pub struct SiteHas {
 }
 
 /// What [`SiteHas::names`] gives: two servers with the same are the same for a person who agreed to one of them.
+#[cfg(feature = "install")]
 type Names<'a> = (&'a str, Option<rooms::RoomName>, Standing, Vec<&'a str>, &'a [String], &'a [String], &'a [String], [bool; 4]);
 
 impl SiteHas {
     /// What it has, without how much.
+    #[cfg(feature = "install")]
     pub(crate) fn names(&self) -> Names<'_> {
         let data = self.data.iter().map(|(name, _)| name.as_str()).collect();
         (&self.host, self.from, self.standing, data, &self.keys, &self.passwords, &self.earlier, [self.version.is_some(), self.certificate, self.visitors, self.access])

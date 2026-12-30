@@ -13,7 +13,12 @@ struct Rig {
 
 impl Rig {
     fn new(limits: PoolLimits) -> Rig {
-        Rig { pools: Pools::start(limits, Arc::new(Direct::new())), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") }
+        Rig::beside(limits, &Arc::default())
+    }
+
+    /// The pools of one network of a machine whose other pools are in `together`.
+    fn beside(limits: PoolLimits, together: &Arc<Together>) -> Rig {
+        Rig { pools: Pools::start(limits, Arc::new(Direct::new()), together), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") }
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -303,6 +308,32 @@ fn a_call_takes_the_place_of_a_sandbox_that_nobody_asked_for() {
     rig.announce(set("other.test", 1, rig.dir.path()));
     assert!(rig.call_of("other.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok());
     assert!(rig.call(&json!({ "do": "echo" })).is_ok());
+}
+
+/// A server went into another network, and the sites of both have functions. RED when each network has the whole cap for itself, so that the machine runs twice as
+/// many sandboxes as it has memory for, or when a call of the one waits in vain because the sandboxes of the other stand by.
+#[test]
+fn two_networks_share_the_places_of_the_machine() {
+    let together = Arc::default();
+    let limits = PoolLimits { sandboxes: 2, ahead: 1, ..patient() };
+    let (first, second) = (Rig::beside(limits.clone(), &together), Rig::beside(limits, &together));
+    for site in ["one.test", "two.test"] {
+        first.announce(set(site, 1, first.dir.path()));
+        first.until_ready(site, 1, 1);
+    }
+    second.announce(set("shop.test", 1, second.dir.path()));
+    let all = || first.pools.view(None)["alive"].as_u64().unwrap() + second.pools.view(None)["alive"].as_u64().unwrap();
+    // Longer than two looks of a keeper.
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(all(), 2, "the second one starts none ahead");
+    assert!(second.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok(), "a call gets a place");
+    assert!(first.call_of("one.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok(), "also one of the first network after it");
+    // The places of a network that ended are free.
+    first.pools.shutdown();
+    second.announce(set("blog.test", 1, second.dir.path()));
+    second.until_ready("shop.test", 1, 1);
+    second.until_ready("blog.test", 1, 1);
+    assert_eq!(together.lock().of.len(), 1);
 }
 
 #[test]

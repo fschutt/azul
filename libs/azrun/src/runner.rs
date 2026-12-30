@@ -219,6 +219,7 @@ impl Runner {
                 ..PoolLimits::default()
             },
             starter,
+            &self.ctx.sandboxes,
         );
         *pools = Some(Arc::clone(&made));
         Ok(made)

@@ -39,8 +39,8 @@ pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, e
     if parsed.has("forget") && parsed.positionals.first().is_none_or(|word| word != "delete") {
         return Err(Failure::usage("network: --forget goes with delete alone: azproxy network delete NAME --forget"));
     }
-    if parsed.has("yes") && parsed.positionals.first().is_none_or(|word| word != "move") {
-        return Err(Failure::usage("network: --yes goes with move alone: azproxy network move SERVER NAME --yes"));
+    if parsed.has("yes") && !parsed.has("forget") && parsed.positionals.first().is_none_or(|word| word != "move") {
+        return Err(Failure::usage("network: --yes goes with move and with delete --forget: azproxy network move SERVER NAME --yes"));
     }
     let mut ask = |question: &str| parsed.has("yes") || ask(question);
     let to = Servers { ssh, bring, home: &home, env };
@@ -57,7 +57,7 @@ pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, e
         ["remove", ..] => Err(Failure::usage("network remove: say which server: azproxy network remove SERVER")),
         ["create", network] => create(&home, network, out),
         ["create", ..] => Err(Failure::usage("network create: say one name: azproxy network create NAME. Servers come in with azproxy network move SERVER NAME")),
-        ["delete", network] => delete(&home, network, if parsed.has("forget") { Delete::AlsoWithServers } else { Delete::WhenEmpty }, out),
+        ["delete", network] => delete(&home, network, if parsed.has("forget") { Delete::AlsoWithServers } else { Delete::WhenEmpty }, &mut ask, out),
         ["delete", ..] => Err(Failure::usage("network delete: say which network: azproxy network delete NAME")),
         [other, ..] => Err(Failure::usage(format!("network: {other:?} is not something it does: create, move, remove or delete. Try: azproxy help network"))),
         [] => Err(Failure::usage("network: say what to do: create, move, remove or delete. Try: azproxy help network")),
@@ -83,8 +83,37 @@ enum Delete {
     AlsoWithServers,
 }
 
+/// What goes on without this computer when it forgets the network `name` with the servers `servers`, for the person who is asked next.
+fn what_goes_on(home: &Home, name: &str, servers: &[String]) -> String {
+    let mut text = format!("This computer forgets the network {name}, and no server is asked.\n");
+    let unheard = serverlist::unheard(home, name);
+    let is_out = |server: &String| unheard.as_ref().is_ok_and(|(out, _)| out.contains(server));
+    let stay: Vec<&str> = servers.iter().filter(|server| !is_out(server)).map(String::as_str).collect();
+    if !stay.is_empty() {
+        text.push_str(&format!("  these go on as before, with their sites, the secrets of these, the ACME account of the network, and the server list by which they let each other in: {}\n", stay.join(", ")));
+    }
+    match &unheard {
+        Ok((out, missed)) => {
+            if !out.is_empty() {
+                let which = if missed.is_empty() { "the others".to_string() } else { missed.join(", ") };
+                text.push_str(&format!("  {} was taken out, and {which} did not hear of it: they let it in for good when this computer forgets it. To tell them first: azproxy network remove {}\n", out.join(", "), out[0]));
+            } else if !missed.is_empty() {
+                text.push_str(&format!("  {} did not take the last change of the network\n", missed.join(", ")));
+            }
+        }
+        Err(failure) => text.push_str(&format!("  whether a server that was taken out is still let in is not known: {}\n", failure.message)),
+    }
+    let notes = match serverlist::notes(home, name) {
+        Ok(Some(notes)) => format!(" in {}", notes.dir().display()),
+        // drop: a damaged list is a reason to forget the network, and the folder has the id that nobody can read
+        Ok(None) | Err(_) => String::new(),
+    };
+    text.push_str(&format!("  what this computer noted about its sites stays{notes}, and so does the key of its ACME account. A new network named {name} is another one and uses neither\n"));
+    text
+}
+
 /// Takes away a network, and what this computer keeps of its list.
-fn delete(home: &Home, name: &str, which: Delete, out: &mut dyn Write) -> Result<i32, Failure> {
+fn delete(home: &Home, name: &str, which: Delete, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write) -> Result<i32, Failure> {
     let _turn = home.turn(name)?;
     let mut servers = networks::all_servers(home, name)?;
     match (which, serverlist::who_waits(home, name)) {
@@ -97,6 +126,12 @@ fn delete(home: &Home, name: &str, which: Delete, out: &mut dyn Write) -> Result
     servers.dedup();
     if let (Delete::WhenEmpty, Some(first)) = (which, servers.first()) {
         return Err(Failure::new(exit::REFUSED, "network-not-empty", format!("the network {name} is not empty: {}. Take them out first, or move them: azproxy network remove {first}", servers.join(", "))));
+    }
+    if !servers.is_empty() {
+        say(out, &what_goes_on(home, name, &servers))?;
+        if !ask(&format!("Forget {name}?")) {
+            return Err(Failure::new(exit::REFUSED, "not-agreed", format!("network delete: nothing was changed. Without a terminal to ask on: azproxy network delete {name} --forget --yes")));
+        }
     }
     // A note that a server is on its way out means the network that goes now, and never the next one of this name.
     for server in home.names() {
@@ -114,7 +149,7 @@ fn delete(home: &Home, name: &str, which: Delete, out: &mut dyn Write) -> Result
     say(out, &if servers.is_empty() {
         format!("network {name}: deleted\n")
     } else {
-        format!("network {name}: this computer does not know it any more. Its servers were not asked and go on as before: {}\nTo have it here again: azproxy network create {name}, then azproxy network move SERVER {name}\n", servers.join(", "))
+        format!("network {name}: this computer does not know it any more\nTo have it here again: azproxy network create {name}, then azproxy network move SERVER {name}\n")
     })?;
     let sites: Vec<String> = folders::of_network(home, name)?.into_iter().map(|binding| binding.host).collect();
     if !sites.is_empty() {

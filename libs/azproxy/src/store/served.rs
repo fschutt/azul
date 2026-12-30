@@ -410,6 +410,19 @@ pub fn waits_for_the_answer(now: &Store, host: &str, old: &OldSite) -> Result<bo
     Ok(waits_for_files(now, host, old)? == Some(Waits::ForTheAnswerAboutTheUploads))
 }
 
+/// Why visitors of `host` get the copy from a network before although a version is in place in the network of now; `None` when they do not.
+///
+/// # Errors
+///
+/// As [`is_former`].
+pub fn still_former(store: &Store, host: &str) -> Result<Option<Waits>, Failure> {
+    let served = Served::look(store)?;
+    Ok(match served.copy(host)? {
+        Some(Copy::Before(old)) => waits(store, host, &old),
+        Some(Copy::Now(_)) | None => None,
+    })
+}
+
 /// Whether visitors of `host` get a copy from a network before on this server.
 ///
 /// # Errors

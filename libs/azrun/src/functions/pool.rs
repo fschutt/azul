@@ -9,6 +9,8 @@
 //! - One thread (the keeper) starts sandboxes for the calls that wait and then ahead of the ones to come: at least one for the live version
 //!   of a site, more when calls come often. It never goes over the cap of the machine: a call that waits takes the place of a sandbox that
 //!   stands by for a site that was not called for the longest time.
+//! - Each network of the server has pools of its own, and [`Together`] holds them to the one cap of the machine. When a call of one network
+//!   waits and finds no place, the others start none ahead and end one that stands by at each look.
 //! - A call is given to a program once. When the program ends without an answer nobody knows how far it came, so the call fails and is not
 //!   tried again: a payment is not started twice.
 
@@ -265,10 +267,54 @@ impl State {
     }
 }
 
-/// The sandboxes of all sites of a runner.
+/// What the pools of all networks of a runner have, for the cap of the machine.
+#[derive(Debug, Default)]
+pub struct Together(Mutex<Shares>);
+
+#[derive(Debug, Default)]
+struct Shares {
+    next: u64,
+    of: BTreeMap<u64, Share>,
+}
+
+/// What the pools of one network said at their last look.
+#[derive(Clone, Copy, Debug, Default)]
+struct Share {
+    alive: usize,
+    /// A call waits, and there was no place for a sandbox.
+    waits: bool,
+}
+
+impl Together {
+    fn lock(&self) -> MutexGuard<'_, Shares> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The number of new pools.
+    fn join(&self) -> u64 {
+        let mut shares = self.lock();
+        shares.next += 1;
+        let number = shares.next;
+        shares.of.insert(number, Share::default());
+        number
+    }
+}
+
+impl Shares {
+    /// The sandboxes of the other pools, and whether a call of one of them waits for a place.
+    fn others(&self, own: u64) -> Share {
+        let others = || self.of.iter().filter(|(number, _)| **number != own).map(|(_, share)| share);
+        Share { alive: others().map(|share| share.alive).sum(), waits: others().any(|share| share.waits) }
+    }
+}
+
+/// The sandboxes of all sites of one network.
 pub struct Pools {
     limits: PoolLimits,
     starter: Arc<dyn Start>,
+    together: Arc<Together>,
+    /// Which ones of [`Together`] these are.
+    number: u64,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -318,10 +364,10 @@ impl Entry {
 }
 
 impl Pools {
-    /// Makes the pools and starts their keeper.
+    /// Makes the pools and starts their keeper. `together` is the one of the machine.
     #[must_use]
-    pub fn start(limits: PoolLimits, starter: Arc<dyn Start>) -> Arc<Pools> {
-        let pools = Arc::new(Pools { limits, starter, state: Mutex::new(State::default()), changed: Condvar::new() });
+    pub fn start(limits: PoolLimits, starter: Arc<dyn Start>, together: &Arc<Together>) -> Arc<Pools> {
+        let pools = Arc::new(Pools { limits, starter, together: Arc::clone(together), number: together.join(), state: Mutex::new(State::default()), changed: Condvar::new() });
         let keeper = Arc::clone(&pools);
         crate::fault::begun("azrun", "the keeper of the sandboxes", thread::Builder::new().name("azrun-sandboxes".to_string()).spawn(move || crate::fault::again("azrun", "the keeper of the sandboxes", &|| keeper.lock().stopped, &mut || keeper.keep())));
         pools
@@ -407,6 +453,7 @@ impl Pools {
         let (sets, ending) = {
             let mut state = self.lock();
             state.stopped = true;
+            self.together.lock().of.remove(&self.number);
             (std::mem::take(&mut state.sets), std::mem::take(&mut state.ending))
         };
         self.changed.notify_all();
@@ -612,13 +659,26 @@ impl Pools {
         }
     }
 
-    /// Which sandboxes are started now: first for the calls that wait, then ahead for the versions that were called last.
+    /// Which sandboxes are started now, within what the pools of the other networks leave of the machine.
     fn plan(&self, state: &mut State, now: Instant, starts: &mut Vec<Planned>, gone: &mut Vec<Box<dyn Cell>>) {
+        // Held until the starts are counted, so that two networks do not both take the last place. Nobody who has this lock takes the one of a state.
+        let mut shares = self.together.lock();
+        let others = shares.others(self.number);
+        let waits = self.plan_beside(others, state, now, starts, gone);
+        shares.of.insert(self.number, Share { alive: state.alive(), waits });
+    }
+
+    /// First for the calls that wait, then ahead for the versions that were called last. Returns whether a call waits that finds no place on the machine.
+    fn plan_beside(&self, others: Share, state: &mut State, now: Instant, starts: &mut Vec<Planned>, gone: &mut Vec<Box<dyn Cell>>) -> bool {
         let mut starting = state.sets.values().flat_map(|entry| &entry.starting).filter(|began| now.duration_since(**began) < BUSY_START).count();
-        let mut alive = state.alive();
+        let mut alive = state.alive() + others.alive;
         let mut order: Vec<(Option<Instant>, Key)> = state.sets.iter().map(|(key, entry)| (entry.last_call, key.clone())).collect();
         order.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        let room = memory_is_free();
+        let room = memory_is_free() && !others.waits;
+        if others.waits && alive >= self.limits.sandboxes {
+            // It still counts here: the place is for the other network.
+            let _made = make_room(state, &order, gone);
+        }
         for ahead in [false, true] {
             if ahead && !room {
                 break;
@@ -628,7 +688,7 @@ impl Pools {
                 let mut any = false;
                 for (_, key) in &order {
                     if starting >= self.limits.starts_at_once {
-                        return;
+                        return false;
                     }
                     let Some(entry) = state.sets.get(key) else { continue };
                     let want = entry.wanted + if ahead { entry.ahead(now, self.limits.ahead) } else { 0 };
@@ -636,8 +696,11 @@ impl Pools {
                         continue;
                     }
                     if alive >= self.limits.sandboxes {
-                        if ahead || !make_room(state, &order, gone) {
-                            return;
+                        if ahead {
+                            return false;
+                        }
+                        if !make_room(state, &order, gone) {
+                            return true;
                         }
                         alive -= 1;
                     }
@@ -653,6 +716,7 @@ impl Pools {
                 }
             }
         }
+        false
     }
 
     /// Starts one sandbox and puts it where the calls find it.
