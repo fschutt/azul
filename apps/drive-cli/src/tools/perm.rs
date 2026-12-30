@@ -274,6 +274,7 @@ pub fn check_the_computers(folder: &Path, path: &Path) -> Result<(), Failure> {
     }
     #[cfg(not(windows))]
     {
+        // drop: only Windows looks at the two paths, they are no answer of a call
         let _ = (folder, path);
         Ok(())
     }
@@ -309,6 +310,7 @@ pub fn check_credentials_of_the_computer(folder: &Path, file: &Path) -> Result<(
     }
     #[cfg(not(windows))]
     {
+        // drop: only Windows looks at the two paths, they are no answer of a call
         let _ = (folder, file);
         Ok(())
     }
