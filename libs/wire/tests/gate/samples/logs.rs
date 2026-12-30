@@ -75,11 +75,20 @@ pub(super) fn rows(rows: &mut Rows) {
         "log_get",
         "body of the answer",
         &Records {
-            records: list(vec![LoggedRecord {
-                number: number(41),
-                time: time(NOW),
-                record: record(),
-            }]),
+            records: list(vec![
+                LoggedRecord {
+                    number: number(41),
+                    time: time(NOW),
+                    record: record(),
+                    without_effect: Setting::Unset,
+                },
+                LoggedRecord {
+                    number: number(42),
+                    time: time(NOW),
+                    record: order(),
+                    without_effect: Setting::Is(time(NOW)),
+                },
+            ]),
         },
     );
     rows.add("log_get", "body with the ends", &papers::signed_ends());

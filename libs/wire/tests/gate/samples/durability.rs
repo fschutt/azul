@@ -57,6 +57,7 @@ pub(super) fn rows(rows: &mut Rows) {
                 why: WhyNotKnown::Failed,
             },
             Ordered::Changed { hash: pack().0 },
+            Ordered::WithoutEffect,
         ]),
     };
     rows.ask(LockSet { space: space() });

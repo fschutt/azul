@@ -123,6 +123,8 @@ pub const RECORDS_BODY_MOST: u64 = MIB + 32 * KIB as u64;
 pub const ENVELOPE_MOST: u32 = 10 * KIB;
 /// The wraps in one question or answer.
 pub const ENVELOPES_MOST: u32 = 1000;
+/// The wraps that one question calls damaged.
+pub const DAMAGED_MOST: u32 = 32;
 /// The spaces in one part of the list of somebody's spaces.
 pub const SPACES_MOST: u32 = 1000;
 /// The signed bytes of one entry of the chain of a space (`azlin_spaces::PREIMAGE_MAX`), and of the team log (`azlin_teamlog::PREIMAGE_MAX`).
