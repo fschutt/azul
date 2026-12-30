@@ -81,6 +81,7 @@ use super::meta::db::{ChunkUse, PurgeRow, VersionCursor, VersionRow};
 use super::meta::sm::VerifiedSnapshot;
 use super::placed::BodyWritten;
 use super::placed::Trash;
+use super::raft::clock::TimeSays;
 use super::{Node, NodeError};
 use crate::util::durable::Volatile;
 use crate::util::now;
@@ -1004,7 +1005,13 @@ impl Source for Node {
     }
 
     async fn clock_untrusted(&self) -> bool {
-        super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some()
+        match self.raft.time().now() {
+            // it cannot be compared with the signed time, or it does not fit it
+            TimeSays::NotCertain(_) => true,
+            TimeSays::Certain(_) => {
+                super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some()
+            }
+        }
     }
 
     async fn purges_waiting(&self, seq: i64) -> Result<u64, String> {

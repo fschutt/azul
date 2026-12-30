@@ -26,12 +26,12 @@ use azlin_spaces::{Grantee, GuestSays, Standing, TakenOut};
 use azlin_teamlog::{Role, TeamState};
 use azlin_wire::verbs::WhoIs;
 
-use super::team_log::{team_now, NoTeam, TeamStates};
+use super::team_log::{team_as_it_stands, team_now, NoTeam, TeamStates};
 use super::{AccountNeeds, Entry, Kind, Order, Reply};
 use crate::apply::{Applied, Code, Refusal};
 use crate::check::{rows, takes, NoRow};
 use crate::entries::{EntryKey, LogOf};
-use crate::erase_rows::Owner;
+use crate::erase_rows::{open_to, OpenTo, Owner};
 use crate::error::{ApplyError, StoreError};
 use crate::restore::history::kept_since;
 use crate::space_rows::{each_space_row, Further, SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf};
@@ -106,6 +106,12 @@ impl<'a, R: RegistryRead + ?Sized> OtherAccounts<'a, R> {
                 return Read::NotKnown(Why::NoAnswer)
             }
         };
+        // The operator can have closed the account, because the wrong person may be in it. Its row does not say so.
+        let open_to_him = match open_to(self.rows, account) {
+            Ok(OpenTo::All) => takes(&row, self.now, BucketOp::Read).is_ok(),
+            Ok(OpenTo::KeptSpaces | OpenTo::WaysBack | OpenTo::Nobody) => false,
+            Err(why) => return self.failed(why),
+        };
         self.team(account).and_then(|team| {
             let (Some(first_entry), Some(newest)) = (team.genesis_hash(), team.head()) else {
                 return Read::NotKnown(Why::NoAnswer);
@@ -117,8 +123,7 @@ impl<'a, R: RegistryRead + ?Sized> OtherAccounts<'a, R> {
                 return Read::NotThere;
             }
             // Whoever is of a closed account cannot sign in, so he gets no right either.
-            let is_open = takes(&row, self.now, BucketOp::Read).is_ok();
-            let is_active = is_open && then.is_active(&member, self.now);
+            let is_active = open_to_him && then.is_active(&member, self.now);
             Read::Known(GuestSays {
                 first_entry,
                 standing: if is_active {
@@ -432,6 +437,9 @@ impl TeamToSign {
 /// to which the rows were written. Example: the leader took an entry at 12:00:03, and the clock of this server says 12:00:02. With that time in the head
 /// each device would report an entry that is later than the head, which is what a server does that gives an order a wrong time.
 ///
+/// While the servers cannot agree how late it is, no wait ends. The head then says the last second for which the team is right, and not what the clock
+/// says: see [`team_as_it_stands`].
+///
 /// # Errors
 ///
 /// [`NoTeam`].
@@ -446,8 +454,7 @@ pub fn team_to_sign(
     let mark = rows
         .log_mark(account, &LogOf::Team)?
         .ok_or(NoTeam::NotBegun)?;
-    let at = now.max(mark.settled);
-    let team = team_now(rows, teams, account, at)?;
+    let (team, at) = team_as_it_stands(rows, teams, account, now.max(mark.settled))?;
     Ok(TeamToSign { team, at })
 }
 

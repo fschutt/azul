@@ -14,7 +14,7 @@ use azlin_regbase::{document_verifier, Place, RequestId};
 use azlin_seams::{ChainSeq, DeviceId, MemberId, SignatureVerifier, Span};
 use azlin_spaces::{Authority, FileRequest, GrantRole, GrantTo, Grantee, Payer, SpaceOp};
 use azlin_teamlog::{entry_hash, DecodedEntry, GroupRole, Op, Role, Signer, Which, Wipe};
-use azlin_wire::values::{List, Setting};
+use azlin_wire::values::{CertificateBytes, List, Setting};
 use azlin_wire::verbs::{RightProof, SpaceEntry, TeamEntry};
 
 /// Anna and her laptop.
@@ -63,9 +63,14 @@ fn shown(company: &Company, says: RowSays) -> Result<RightEntries, NotShown<NoSu
     )
 }
 
+/// What stands where the certificate of the servers' key belongs. In this crate nobody reads it: whoever calls the check has looked at the heads before.
+fn certificate() -> CertificateBytes {
+    CertificateBytes::new(vec![1]).expect("a short one")
+}
+
 /// The proof with the heads that the servers sign for it.
 fn signed(company: &Company, servers: &Servers, entries: RightEntries) -> RightProof {
-    let proof = entries.with_heads(company.head(servers), None);
+    let proof = entries.with_heads(company.head(servers), None, certificate());
     proof.expect("few entries")
 }
 
@@ -152,6 +157,7 @@ fn made_up(company: &Company, servers: &Servers, (by, key): (u8, u8), op: Op) ->
         space: List::new(Vec::new()).expect("none"),
         team_head: servers.sign(head),
         space_head: Setting::Unset,
+        certificate: certificate(),
     }
 }
 
@@ -300,6 +306,7 @@ fn an_order_about_somebody_else_ends_nothing() {
         space: List::new(Vec::new()).expect("none"),
         team_head: company.head(&servers),
         space_head: Setting::Unset,
+        certificate: certificate(),
     };
     let why = laptop(&company, &servers, &proof, None).expect_err("it is about Dora");
     assert_eq!(why, NoProof::NotAsked);
@@ -425,7 +432,7 @@ fn of_space(
     entries: RightEntries,
 ) -> RightProof {
     let heads = (company.head(servers), space.head(company, servers));
-    let proof = entries.with_heads(heads.0, Some(heads.1));
+    let proof = entries.with_heads(heads.0, Some(heads.1), certificate());
     proof.expect("few entries")
 }
 

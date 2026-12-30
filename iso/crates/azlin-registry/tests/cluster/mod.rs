@@ -990,8 +990,7 @@ impl Group {
             | WrapKind::Recovery
             | WrapKind::Escrow
             | WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::RequestAddress => true,
+            | WrapKind::SpaceKey => true,
         };
         Ok(if part.keys.iter().any(can_be_opened) {
             HandsOut::AKey

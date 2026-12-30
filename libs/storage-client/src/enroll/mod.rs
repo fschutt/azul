@@ -42,15 +42,19 @@ mod own_keys;
 mod paper;
 mod person;
 mod renew;
+mod rules;
 mod stop;
 mod take_out;
 mod way_back;
+
+#[cfg(test)]
+mod company_test;
 
 pub use anew::NotAnew;
 pub use answer::{Answer, NoAnswer, Welcome};
 pub use app::{take_app_out, NewApp};
 pub use cards::{Cards, NewCards, NoCards};
-pub(crate) use entry::Signed;
+pub(crate) use entry::{Order, Signed};
 pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, WithKey, IN_TIME};
 pub use for_another::{take_out_for, NoHelp, Theirs};
 pub use invite::{
@@ -69,6 +73,10 @@ pub use opens::{person_key, NoPersonKey};
 pub use own_keys::{NoKeys, OwnDevice};
 pub use paper::{paper_text, NoPaper, Paper};
 pub use renew::{missing_wraps, new_ways, ways_with, NewWays, Renewed};
+pub use rules::{
+    delegate, end_delegation, open_escrow, set_admin_quorum, set_audit_key, set_escrow, set_rules,
+    AdminOrder, Needs, NotOrdered, Sooner, Until,
+};
 pub use stop::{refuse, stop, NoStop};
 pub use take_out::{MayForget, NoLock, SignOut, TakeOut, Whom};
 pub use way_back::{OldDevices, WayBack, WayStanding};

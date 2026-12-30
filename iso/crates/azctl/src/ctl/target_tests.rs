@@ -68,6 +68,7 @@ fn x_ar4_25_the_action_document_lists_its_targets_as_kind_words_and_claim() {
         (TargetKind::Disk, "disk"),
         (TargetKind::Bucket, "bucket"),
         (TargetKind::Drive, "drive"),
+        (TargetKind::Account, "account"),
         (TargetKind::Database, "database"),
         (TargetKind::Folder, "folder"),
         (TargetKind::Key, "key"),

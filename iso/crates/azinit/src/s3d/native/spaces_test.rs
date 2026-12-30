@@ -257,6 +257,7 @@ async fn keys_from_a_laptop_that_nobody_knows_go_nowhere() {
 
     let later = NewWraps {
         keys: List::new(vec![a_key()]).expect("one key"),
+        damaged: List::new(Vec::new()).expect("no place"),
     };
     let later = later.write().expect("a short body");
     let got = bed.ask(&laptop, KeysAdd {}, &later).await;
