@@ -240,8 +240,8 @@ byte_id! {
 
 /// The number of a record in its log: the number of a restore times 2^32, plus the place of the record.
 ///
-/// The places count 1, 2, 3 without a gap, also over a restore. The restore is the newest one of the whole storage that
-/// the space came through, and 0 without one.
+/// The places count 1, 2, 3 without a gap, also over a restore. The restore is the newest one of the whole storage at the
+/// moment when the record is written, also for a space that was made after it, and 0 without one.
 ///
 /// Example: a log has the records 1 to 100. On Friday the storage comes back from a copy in which it ends with 90, by the
 /// restore F. The next record is F times 2^32 plus 91. On Saturday the same copy is brought back once more, by the
@@ -287,7 +287,8 @@ impl RecordNumber {
         }
     }
 
-    /// The newest restore of the whole storage that the space had come through when the record was written; 0 without one.
+    /// The newest restore of the whole storage when the record was written, also for a space that was made after it; 0
+    /// without one.
     #[must_use]
     pub const fn restore(self) -> RestoreEpoch {
         RestoreEpoch::new(self.0.get() >> u32::BITS)

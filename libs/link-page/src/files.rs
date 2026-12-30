@@ -10,7 +10,7 @@ use azlin_content::{
     PackLen,
 };
 use azlin_linkkit::{
-    list::{self, Changed, Need, NotRead, SharedList},
+    list::{self, Need, NotRead, SharedList, Unreadable},
     page::{PageLink, PassError},
     unpack::Unpacker,
 };
@@ -99,15 +99,15 @@ pub struct Pieces {
     reading: list::Reading,
     /// What was fetched for the next piece: from which byte of the pack on, and the bytes.
     fetched: Option<(u64, Vec<u8>)>,
-    /// It is broken, and stays so.
-    over: bool,
+    /// Why it is over. It stays so.
+    over: Option<Why>,
 }
 
 impl File {
     /// Begins with the file number `index` of a list with packs.
     pub(crate) fn of_packs(list: &Arc<SharedList>, index: usize) -> Option<File> {
         let reading = list::Reading::new(Arc::clone(list), index)?;
-        Some(File::Pieces(Pieces { reading, fetched: None, over: false }))
+        Some(File::Pieces(Pieces { reading, fetched: None, over: None }))
     }
 
     /// Hands over what was fetched, from the byte `from` of the object on. More than was asked for is no harm.
@@ -122,7 +122,8 @@ impl File {
     ///
     /// # Errors
     ///
-    /// [`Why::Changed`]: what was fetched is not the file of the list. It stays so.
+    /// [`Why::Changed`]: what was fetched is not the file of the list. [`Why::Newer`]: this page does not know the form in which the file is
+    /// stored. It stays so.
     pub fn step(&mut self) -> Result<Step, Why> {
         match self {
             File::Object(reading) => match reading.step()? {
@@ -133,17 +134,24 @@ impl File {
                 crate::Step::Bytes(bytes) => Ok(Step::Bytes(bytes)),
                 crate::Step::Whole => Ok(Step::Whole),
             },
-            File::Pieces(pieces) if pieces.over => Err(Why::Changed),
-            File::Pieces(pieces) => pieces.step().map_err(|Changed| {
-                pieces.over = true;
-                Why::Changed
-            }),
+            File::Pieces(pieces) => {
+                if let Some(why) = pieces.over {
+                    return Err(why);
+                }
+                pieces.step().map_err(|why| {
+                    let why = match why {
+                        Unreadable::Changed => Why::Changed,
+                        Unreadable::NotInThisProgram => Why::Newer,
+                    };
+                    *pieces.over.insert(why)
+                })
+            }
         }
     }
 }
 
 impl Pieces {
-    fn step(&mut self) -> Result<Step, Changed> {
+    fn step(&mut self) -> Result<Step, Unreadable> {
         // A photo comes back only as a whole: the pieces before the last one give no bytes.
         while let Some(need) = self.reading.needs() {
             let Some((from, bytes)) = self.fetched.take() else {
@@ -159,7 +167,7 @@ impl Pieces {
             };
             let at = u64::from(need.from).checked_sub(from).and_then(|at| usize::try_from(at).ok());
             let end = at.and_then(|at| at.checked_add(usize::try_from(need.length).ok()?));
-            let piece = at.zip(end).and_then(|(at, end)| bytes.get(at..end)).ok_or(Changed)?;
+            let piece = at.zip(end).and_then(|(at, end)| bytes.get(at..end)).ok_or(Unreadable::Changed)?;
             // Nothing is noted on a disk: a browser has none for us.
             let mut plain = self.reading.give(piece, &Unpacker::default())?;
             if !plain.is_empty() {

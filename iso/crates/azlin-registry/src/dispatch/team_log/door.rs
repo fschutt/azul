@@ -14,8 +14,8 @@
 use azlin_policy::min_client_fits;
 use azlin_regbase::{AccountId, ClientVersion, DayStart, DeviceId, LeaderTime};
 use azlin_teamlog::{
-    admit, apply, check_change, verify_signatures, EntryCodec, Op, PublicKeys, RawEntry, TeamState,
-    TrustedKeys,
+    admit, apply, check_change, invite_hash, verify_signatures, EntryCodec, Op, PublicKeys,
+    RawEntry, TeamState, TrustedKeys,
 };
 use azlin_wire::ids::Voucher;
 use azlin_wire::verbs::{EntryAdded, WhyUnsound};
@@ -24,7 +24,7 @@ use super::new_account::lies_under;
 use super::outside::who_seals;
 use super::refused::{InvitationSays, RuleSays};
 use super::state::{before_the_first, team_now, NoTeam};
-use super::{place, read, AddsAs, Append, NotAdded, Stands};
+use super::{place, read, AddsAs, Append, NotAdded, Sent, Stands};
 use crate::account::AccountRefusal;
 use crate::dispatch::spaces::sealed::{Sealer, Unsound};
 use crate::dispatch::Checks;
@@ -97,7 +97,7 @@ pub fn look_at(
         Err(why) => return Ok(Err(why.into())),
     };
     let end = rows.log_end(&change.account, &LogOf::Team)?;
-    match place(rows, change, &sent, end.as_ref())? {
+    match place(rows, checks, change, &sent, end.as_ref(), now)? {
         Ok(Stands::Next) => {}
         Ok(Stands::Already(added)) => return Ok(Err(Stays::StandsThere(added))),
         Err(why) => return Ok(Err(why.into())),
@@ -148,6 +148,53 @@ fn keeps_its_own_program(entries: &[RawEntry], client: ClientVersion) -> Result<
             .map_err(|above| Stays::OlderThanItsRule { most: above.signer })?;
     }
     Ok(())
+}
+
+/// Whether the change shows that whoever sent it belongs to the account.
+///
+/// | who sends it | what shows it |
+/// |---|---|
+/// | a member, or somebody who comes back | his credential, before this |
+/// | whoever opens the account | the number of the account is made from the key that signs |
+/// | somebody who is invited | the secret of the invitation |
+///
+/// Example: Bob joins, and a second before him Clara has joined. Bob's laptop hears the newest place of the log, and Alice's one signs along for
+/// that place. Somebody who only knows the numbers of Alice's company and of Bob does not find out how many entries it has.
+pub(super) fn belongs_to_it(
+    rows: &(impl RegistryRead + ?Sized),
+    checks: &Checks<'_>,
+    change: &Append,
+    sent: &[Sent],
+    now: LeaderTime,
+) -> Result<Result<(), NotAdded>, StoreError> {
+    let invited = match &change.by {
+        AddsAs::Member | AddsAs::Recovering => return Ok(Ok(())),
+        AddsAs::First { .. } => {
+            let entries: Vec<RawEntry> = sent.iter().map(|one| one.raw.clone()).collect();
+            let nobody = before_the_first(rows, &change.account)?;
+            return Ok(opens(nobody, &entries, checks, now));
+        }
+        AddsAs::Invited { member } => member,
+    };
+    let team = match team_now(rows, checks.teams, &change.account, now) {
+        Ok(team) => team,
+        Err(NoTeam::NotBegun) => return Ok(Err(NotAdded::NotBegun)),
+        Err(NoTeam::Unreadable(why)) => return Err(why),
+    };
+    let waits_for = team.member(invited).and_then(|row| row.invite.as_ref());
+    let shows_it = waits_for.is_some_and(|invite| {
+        sent.iter().any(|one| match &one.raw.op {
+            Op::MemberJoin { member, secret, .. } => {
+                member == invited && invite_hash(secret) == invite.hash
+            }
+            _ => false,
+        })
+    });
+    Ok(if shows_it {
+        Ok(())
+    } else {
+        Err(NotAdded::Rules(RuleSays::Invitation))
+    })
 }
 
 /// Whether these entries open this account: its number was made from the key that signs, and nobody of another account has a part in it.

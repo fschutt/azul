@@ -1,6 +1,6 @@
 //! The leader's own work: the keys of the group, from the first one to the end of an old one, and what is due because time went by.
 
-use azlin_regbase::{KeyEpoch, LeaderTime};
+use azlin_regbase::{DayStart, KeyEpoch, LeaderTime};
 use azlin_registry::rows::{DeviceState, KeyKind, KeyState};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::Change;
@@ -97,7 +97,7 @@ async fn another_server_sends_no_other_order_this_way() {
     leader.keys.open().await.unwrap();
 }
 
-/// A new laptop waits for two days until it counts.
+/// Somebody asks to be let in as Anna, and nobody lets him in. After a week the storage forgets him.
 #[tokio::test]
 async fn what_is_due_is_done_once_and_a_quiet_cluster_logs_no_entry() {
     let leader = Leader::new().await;
@@ -108,7 +108,7 @@ async fn what_is_due_is_done_once_and_a_quiet_cluster_logs_no_entry() {
     let mut base = Fixture::personal();
     let laptop = base.add_device(base.account, base.owner, DeviceState::Pending);
     let mut row = base.reg.device(&laptop).unwrap().unwrap();
-    row.hold_until = Some(LeaderTime::from_secs(T0 + 2 * DAY));
+    row.last_seen = DayStart::of(LeaderTime::from_secs(T0));
     let account = base.reg.account(&base.account).unwrap().unwrap();
     let member = base.reg.member(&base.account, &base.owner).unwrap();
     leader.commit(&[
@@ -116,13 +116,13 @@ async fn what_is_due_is_done_once_and_a_quiet_cluster_logs_no_entry() {
         Change::PutMember(member.unwrap()),
         Change::PutDevice(row),
     ]);
-    leader.days_later(1);
+    leader.days_later(7);
     assert_eq!(do_what_is_due(&leader).await, quiet);
-    assert_eq!(leader.entries(), entries, "it waits until tomorrow");
-    leader.days_later(2);
+    assert_eq!(leader.entries(), entries, "this day is still his");
+    leader.days_later(8);
     assert_eq!(do_what_is_due(&leader).await, quiet);
     assert_eq!(do_what_is_due(&leader).await, quiet);
     assert_eq!(leader.entries(), entries + 1);
     let row = look(&leader.sm, move |view| view.device(&laptop)).await;
-    assert_eq!(row.unwrap().unwrap().state, DeviceState::Active);
+    assert_eq!(row.unwrap().unwrap().state, DeviceState::Revoked);
 }

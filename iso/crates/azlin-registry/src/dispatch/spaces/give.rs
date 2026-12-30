@@ -7,6 +7,7 @@
 //! | the keys of a group | those that are sealed to him, or to a group below it in which he is |
 //! | the note | what the device that let this one in has left for it |
 //! | who has no wrap | everybody who should have the newest key and cannot open it yet, when he has that key himself |
+//! | the key of a file request | the word that he may see who made it: he sends files to it, or reads in the space |
 //!
 //! No sealed key says more to somebody else than that it is there, so what is held back is held back for another reason: a company has 10,000
 //! people, and nobody loads the wraps of all of them to find his own.
@@ -15,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_regbase::{AccountId, DeviceId, LeaderTime, SpaceId, UserGroupId};
+use azlin_regbase::{AccountId, DeviceId, LeaderTime, RequestId, SpaceId, UserGroupId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
 use azlin_teamlog::{Claim, KeysNow, NewestKey, TeamState};
 use azlin_wire::refuse::Missing;
@@ -48,6 +49,11 @@ pub enum Given {
     Missing {
         wraps: Vec<MissingWrap>,
         rest: Rest,
+    },
+    /// He may see the signed entry with the key of this file request, and the entries that made its signer a manager. The request is open.
+    RequestProof {
+        space: SpaceId,
+        request: RequestId,
     },
     Not(NotGiven),
 }
@@ -106,6 +112,7 @@ pub fn given(
         KeysOf::Group { group } => asked.keys_of_the_group(&group, from),
         KeysOf::Note => asked.note(),
         KeysOf::Missing { of } => asked.missing(of, from),
+        KeysOf::Request { space, request } => asked.request(space, request),
     };
     match given {
         Ok(given) => Ok(given),
@@ -171,6 +178,26 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         let may = may_fetch(&by, &list, self.team, self.now).map_err(|_| NotGiven::NoRight)?;
         let part = fetch::part(self.rows, &list, &may, from, KEYS_PART)?;
         Ok(Given::Keys(part))
+    }
+
+    /// Who may see the entry with the key of a file request: whoever reads in the space, and whoever may send files to this request. There is one
+    /// answer for a request that never was, one that has ended and one that is somebody else's.
+    fn request(&self, space: SpaceId, request: RequestId) -> Result<Given, No> {
+        const NONE: NotGiven = NotGiven::NoSuch(Missing::Request);
+        let list = list_now(self.rows, self.checks.spaces, &self.account, &space)?;
+        let list = list.ok_or(NONE)?;
+        let by = Reader {
+            account: self.by.account,
+            member: self.by.member,
+        };
+        let may = may_fetch(&by, &list, self.team, self.now).map_err(|_| NONE)?;
+        let row = list.request(&request);
+        let is_open = row.is_some_and(|row| row.ended_at.is_none());
+        if is_open && (may.has_the_key() || may.sends_to(&list, &request)) {
+            Ok(Given::RequestProof { space, request })
+        } else {
+            Err(NONE.into())
+        }
     }
 
     // ---- his own keys ----

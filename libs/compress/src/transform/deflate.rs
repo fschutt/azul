@@ -25,10 +25,10 @@ use zeroize::Zeroizing;
 use super::{
     allowance::Allowance,
     jpeg::{self, MIN_EMBEDDED_JPEG},
-    records::{verified, write_records, Allowed, Piece, MAX_DEFLATE_EXPANSION, MAX_DEFLATE_PLAIN, MAX_IDAT_CHUNKS},
+    records::{verified, write_records, Allowed, Piece, MAX_DEFLATE_PLAIN, MAX_IDAT_CHUNKS},
     wall::hold,
     work::{Job, Work},
-    DeflateStats, JpegStats,
+    DeflateStats, JpegStats, MAX_DEFLATE_EXPANSION,
 };
 use crate::{detect::Kind, options::Options};
 

@@ -190,5 +190,8 @@ fn the_number_of_a_record_has_a_restore_and_a_place() {
     assert_eq!(RecordNumber::at(restore, u32::MAX).unwrap().next(), None);
     assert_eq!(RecordNumber::at(RestoreEpoch::new(4_294_967_296), 1), None);
     let last = RecordNumber::new(u64::MAX).unwrap();
-    assert_eq!((last.restore().get(), last.place()), (4_294_967_295, u32::MAX));
+    assert_eq!(
+        (last.restore().get(), last.place()),
+        (4_294_967_295, u32::MAX)
+    );
 }
