@@ -7,7 +7,7 @@ use std::{
 };
 
 fn made(name: &str) -> PathBuf {
-    let fault = env!("AZ_TESTROOM_FAULT");
+    let fault = include_str!(concat!(env!("OUT_DIR"), "/fault"));
     assert!(fault.is_empty(), "the build script of azlin-testroom could not compile the program for this test: {fault}");
     let program = Path::new(env!("OUT_DIR")).join(format!("{name}{}", env::consts::EXE_SUFFIX));
     assert!(program.is_file(), "{} is not there. It is made when the tests are built, on the computer that runs them", program.display());
