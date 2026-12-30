@@ -276,7 +276,8 @@ fn of_a_set(c: &Ctx<'_>, member: &MemberId, counted: &[MemberId]) -> Result<When
 /// Whether the device came in the same change as this entry.
 fn came_with_this_change(c: &Ctx<'_>, device: &Device) -> bool {
     let places = c.seq.get().saturating_sub(device.log_seq.get());
-    let of_one_change = usize::try_from(places).is_ok_and(|places| places < MOST_ENTRIES_OF_A_CHANGE);
+    let of_one_change =
+        usize::try_from(places).is_ok_and(|places| places < MOST_ENTRIES_OF_A_CHANGE);
     device.added_at == c.now && of_one_change
 }
 

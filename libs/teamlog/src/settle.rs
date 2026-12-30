@@ -68,12 +68,10 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
         // The entries up to the head came before this time.
         place: state.tip.next_seq().unwrap_or(asked),
     };
-    let done = still_allowed(state, waiting)
-        .ok()
-        .and_then(|cosigners| {
-            let order = Admitted::that_waited(waiting, state.account, cosigners);
-            let_it_count(state, waiting, &order, mark)
-        });
+    let done = still_allowed(state, waiting).ok().and_then(|cosigners| {
+        let order = Admitted::that_waited(waiting, state.account, cosigners);
+        let_it_count(state, waiting, &order, mark)
+    });
     let (mut out, how) = match done {
         Some(out) => {
             state.past.note_waiting_over(asked, mark.place);
@@ -90,9 +88,13 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
     };
     let over = RegistryDelta::WaitingOver { seq: asked, how };
     out.registry.insert(0, over);
-    state
-        .past
-        .note_changes(mark.place, mark.stamp, mark.stamp, &out.registry, &state.groups);
+    state.past.note_changes(
+        mark.place,
+        mark.stamp,
+        mark.stamp,
+        &out.registry,
+        &state.groups,
+    );
     effects_of(&waiting.order, out)
 }
 

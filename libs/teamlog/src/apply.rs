@@ -381,13 +381,7 @@ pub fn apply(state: &mut TeamState, a: Admitted) -> Effects {
 }
 
 /// Notes what was lost: `before` was taken before the op, and the state is the one after it.
-pub(crate) fn note_losses(
-    state: &mut TeamState,
-    op: &Op,
-    before: &[Reach],
-    out: &Out,
-    mark: Mark,
-) {
+pub(crate) fn note_losses(state: &mut TeamState, op: &Op, before: &[Reach], out: &Out, mark: Mark) {
     for reach in before {
         let after = state.reach_again(op, reach, mark.stamp);
         state.past.note_loss(mark.place, mark.stamp, reach, &after);
@@ -421,9 +415,7 @@ pub(crate) fn effects_of(op: &Op, out: Out) -> Effects {
 fn begin_to_wait(state: &mut TeamState, a: &Admitted, from: Stamp, mark: Mark) -> Option<Out> {
     let mut out = match &a.op {
         Op::DeviceAdd { .. } | Op::EscrowOpen { .. } => apply_op(state, a, mark)?,
-        Op::DeviceRemove { which, .. } => {
-            device_remove(state, which, Wipe::Keep, &a.actor, mark)?
-        }
+        Op::DeviceRemove { which, .. } => device_remove(state, which, Wipe::Keep, &a.actor, mark)?,
         Op::PasskeysSet { member, passkeys } => {
             let mut out = Out::default();
             end_older_list(state, member, mark, &mut out.registry);
@@ -1210,12 +1202,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
 
 /// `recovery_set`: the set counts from now on, wraps and all, in the place of the one before. What an older
 /// way had begun ends: whoever has the old paper is out with it.
-fn recovery_set(
-    state: &mut TeamState,
-    member: &MemberId,
-    set: WaySet,
-    mark: Mark,
-) -> Option<Out> {
+fn recovery_set(state: &mut TeamState, member: &MemberId, set: WaySet, mark: Mark) -> Option<Out> {
     let found = state.members.get_mut(member)?;
     let had_ways = found.recovery.is_some();
     let signs = set.ways.iter().map(|(way, keys)| (*way, keys.sign.clone()));
@@ -1232,11 +1219,18 @@ fn recovery_set(
     if had_ways {
         key_is_due(state, member, mark, &mut registry);
     }
-    let of_old_ways = waits(state, |waiting| {
-        matches!(waiting.by, Actor::Recovery { member: whose, .. } if whose == *member)
-    });
+    let of_old_ways = waits(
+        state,
+        |waiting| matches!(waiting.by, Actor::Recovery { member: whose, .. } if whose == *member),
+    );
     for asked in of_old_ways {
-        end_wait(state, asked, WaitEnd::NotAllowedAnyMore, mark, &mut registry);
+        end_wait(
+            state,
+            asked,
+            WaitEnd::NotAllowedAnyMore,
+            mark,
+            &mut registry,
+        );
     }
     end_older_sets(state, member, mark, &mut registry);
     Some(Out {
@@ -1268,11 +1262,7 @@ fn device_remove(
 /// `member_remove`: the member is removed, every device of it is revoked, it leaves every group, and
 /// its open invitation and its ways back in go. The rows come out in this order: the member, each device (in the order of
 /// the ids), each group membership that ended, the revocation of the member.
-fn member_remove(
-    state: &mut TeamState,
-    member: &MemberId,
-    mark: Mark,
-) -> Option<Out> {
+fn member_remove(state: &mut TeamState, member: &MemberId, mark: Mark) -> Option<Out> {
     let Mark { stamp, seq, .. } = mark;
     let found = state.members.get_mut(member)?;
     if found.state == MemberState::Removed {
@@ -1354,7 +1344,13 @@ fn policy_set(
                     )
                 });
                 for asked in by_admins {
-                    end_wait(state, asked, WaitEnd::NotAllowedAnyMore, mark, &mut registry);
+                    end_wait(
+                        state,
+                        asked,
+                        WaitEnd::NotAllowedAnyMore,
+                        mark,
+                        &mut registry,
+                    );
                 }
             }
             Some(Out {

@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_policy::{AdminQuorum, Policy, PolicyPatch};
 use azlin_regbase::{PasskeyId, Place, SealPublic, SignerId, SignerPublic, Way};
-use azlin_seams::{hash48, ByteCount, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind, Stamp};
+use azlin_seams::{
+    hash48, ByteCount, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind, Stamp,
+};
 
 use crate::account::AccountRandom;
 use crate::devices::PublicKeys;

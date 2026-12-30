@@ -531,9 +531,7 @@ impl TeamState {
     pub(crate) fn reach_again(&self, op: &Op, before: &Reach, now: Stamp) -> Reach {
         match before.whose {
             Some(LostBy::Device { device, .. }) => self.reach_of_device(&device, now),
-            Some(
-                LostBy::Member(_) | LostBy::InGroups(_) | LostBy::Below(_) | LostBy::Ways(_),
-            )
+            Some(LostBy::Member(_) | LostBy::InGroups(_) | LostBy::Below(_) | LostBy::Ways(_))
             | None => self.reach_of(op, now),
         }
     }

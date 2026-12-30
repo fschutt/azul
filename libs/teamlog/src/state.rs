@@ -755,7 +755,9 @@ impl TeamState {
         &'a self,
         member: &'a MemberId,
     ) -> impl Iterator<Item = &'a RefusedKey> + 'a {
-        self.refused_keys.values().filter(move |row| row.by == *member)
+        self.refused_keys
+            .values()
+            .filter(move |row| row.by == *member)
     }
 
     /// The orders that wait, in the order of their positions.

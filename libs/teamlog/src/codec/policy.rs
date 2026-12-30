@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 
 use azlin_cbor::Value;
 use azlin_policy::{
-    AudienceClass, AudienceSet, AuditLevel, DeviceApproval, ExternalSharing, LinkPolicy, LinkPolicyPatch,
-    ManagedDefault, PaddingPolicy, Policy, PolicyPatch, RequestPolicy, RequestPolicyPatch, UpdatePolicy,
+    AudienceClass, AudienceSet, AuditLevel, DeviceApproval, ExternalSharing, LinkPolicy,
+    LinkPolicyPatch, ManagedDefault, PaddingPolicy, Policy, PolicyPatch, RequestPolicy,
+    RequestPolicyPatch, UpdatePolicy,
 };
 use azlin_regbase::written::{fields, group};
 use azlin_regbase::NotRead;

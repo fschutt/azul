@@ -132,9 +132,10 @@ pub use invite::{invite_hash, INVITE_HASH_DOMAIN};
 pub use member_keys::{MemberKeyNow, MemberKeyReason, NamedMemberKey, WaysNow, WaysStand};
 pub use members::{AppSpec, InRole, Invite, KeyStands, Member, MemberState, WaySet};
 pub use ops::{
-    note_hash, AppName, BadAppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole,
-    GroupState, InviteSecret, NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope, UnknownOp,
-    WayKeys, Which, Wipe, APP_BODY_MAX, APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, SEALED_MAX, NOTE_DOMAIN,
+    note_hash, AppName, BadAppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind,
+    GroupRole, GroupState, InviteSecret, NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope,
+    UnknownOp, WayKeys, Which, Wipe, APP_BODY_MAX, APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS,
+    NOTE_DOMAIN, SEALED_MAX,
 };
 pub use order::{
     wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY, BEFORE_THE_ACCOUNT_IS_DELETED,
@@ -152,9 +153,9 @@ pub use roles::{MemberKind, Role};
 pub use sealed::{open_field, seal_field, SealError, SealKey};
 pub use settle::settle;
 pub use state::{
-    Delegation, EntitlementFacts, Life, MayBeErased, PendingOpen, RefusedKey, StateView, TeamState, MAX_DELEGATIONS,
-    MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS, MAX_GROUPS_PER_MEMBER, MAX_GROUP_DEPTH,
-    MAX_MEMBERS, MAX_PENDING_ESCROW_OPENS,
+    Delegation, EntitlementFacts, Life, MayBeErased, PendingOpen, RefusedKey, StateView, TeamState,
+    MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS, MAX_GROUPS_PER_MEMBER,
+    MAX_GROUP_DEPTH, MAX_MEMBERS, MAX_PENDING_ESCROW_OPENS,
 };
 pub use verify::verify_signatures;
 pub use waiting::{WaitEnd, Waiting, When};

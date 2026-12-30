@@ -312,7 +312,9 @@ fn no_device_goes(c: &Ctx<'_>, which: &Which) -> Refusal {
             // It waits, and those who bring it in stand higher than the signer.
             Some(DeviceState::Pending { .. } | DeviceState::Active) => c.no_role(),
         },
-        Which::AllBut { .. } | Which::All { .. } => args("no device of this member is left to take out"),
+        Which::AllBut { .. } | Which::All { .. } => {
+            args("no device of this member is left to take out")
+        }
     }
 }
 
@@ -332,9 +334,14 @@ pub(super) fn device_refuse(
         .devices()
         .any(|other| other.id == *device || other.keys.signer_id() == *key);
     if is_there {
-        return Err(args("this device is in the log, so it is taken out and not refused"));
+        return Err(args(
+            "this device is in the log, so it is taken out and not refused",
+        ));
     }
-    if c.state.refusals_of(key).any(|refusal| refusal.by == signer.id) {
+    if c.state
+        .refusals_of(key)
+        .any(|refusal| refusal.by == signer.id)
+    {
         return Err(args("the signer has refused this key before"));
     }
     if c.state.refusals_by(&signer.id).count() >= MOST_REFUSED {

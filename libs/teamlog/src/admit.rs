@@ -49,7 +49,8 @@ use azlin_seams::{
 use crate::account::account_number;
 use crate::apply::{Actor, Admitted, EntryMeta, Link, Seen};
 use crate::authority::{
-    role_assignable, role_touchable, row, Gives, Grant, Person, PersonFacts, QuorumFacts, Reach, Row,
+    role_assignable, role_touchable, row, Gives, Grant, Person, PersonFacts, QuorumFacts, Reach,
+    Row,
 };
 use crate::delegate::{is_delegable, live_delegation};
 use crate::devices::{Device, DeviceState};
@@ -735,8 +736,7 @@ impl Circle<'_> {
                 other.id != subject.id && !is_too_new_against(other, subject, now)
             }
             Circle::Above(subject) => {
-                has_the_role_above(other, subject)
-                    && counts_in_the_order(other, subject.role, now)
+                has_the_role_above(other, subject) && counts_in_the_order(other, subject.role, now)
             }
         }
     }
@@ -1012,12 +1012,11 @@ fn acting_device<'a>(
         }
         DeviceState::Active => {}
     }
-    let member =
-        state
-            .member(&found.member)
-            .ok_or(Refusal::Invalid(Invalid::StateDamaged(
-                "a device whose member does not exist",
-            )))?;
+    let member = state
+        .member(&found.member)
+        .ok_or(Refusal::Invalid(Invalid::StateDamaged(
+            "a device whose member does not exist",
+        )))?;
     match member.state {
         MemberState::Active => {}
         MemberState::Suspended if mutant!("teamlog_suspended_may_sign") => {}
@@ -1246,7 +1245,10 @@ fn signer_again<'a>(
         Actor::Device { device, .. } => acting_device(state, device, now),
         Actor::Recovery { member, way } => {
             let member = state.member(member).ok_or(Refusal::SignerUnknown)?;
-            let is_open = member.recovery.as_ref().is_some_and(|set| set.ways.contains_key(way));
+            let is_open = member
+                .recovery
+                .as_ref()
+                .is_some_and(|set| set.ways.contains_key(way));
             if member.state != MemberState::Active || !is_open {
                 return Err(Refusal::SignerUnknown);
             }
@@ -1988,10 +1990,7 @@ fn policy_set(
 
 /// `escrow_set` | admin [plan] | sets `escrow_pub` and the holder set | EscrowChange. Every holder is a
 /// person who is a member.
-fn escrow_set(
-    c: &Ctx<'_>,
-    holders: &BTreeSet<MemberId>,
-) -> Result<Vec<MemberId>, Refusal> {
+fn escrow_set(c: &Ctx<'_>, holders: &BTreeSet<MemberId>) -> Result<Vec<MemberId>, Refusal> {
     gate(c, row(OpName::EscrowSet), None)?;
     if holders.len() > MAX_ESCROW_HOLDERS {
         return Err(limit("escrow holders"));
@@ -2020,11 +2019,7 @@ fn admin_quorum_set(
     if next_epoch(c.state.policy_epoch(), c.state.policy(), &after).is_err() {
         return Err(Refusal::PolicyForbids(PolicyReason::EpochExhausted));
     }
-    require(
-        c,
-        row(OpName::AdminQuorumSet),
-        QuorumFacts::default(),
-    )
+    require(c, row(OpName::AdminQuorumSet), QuorumFacts::default())
 }
 
 /// `escrow_open` | quorum of admins [plan 7.5: two different admins, hardware-bound keys, each with a
