@@ -26,6 +26,7 @@ use azlin_wire::verbs as wire;
 use azlin_wire::verbs::{Deleted, LogEntryKind, Ordered, Returned};
 
 use super::author::{Author, Office, There, Writers};
+use super::due::sweep_with;
 use super::read;
 use super::records::bytes_of;
 use super::refused::{NoSync, NotHis};
@@ -34,7 +35,7 @@ use super::{
     Appended, GivenOrder, HeadBy, HeadDone, HeadSet, LogAppend, OrderDone, OrderSays, OrderWay,
     PackRead, RestoreAsOf, SyncCmd, SyncReply, SyncSwept,
 };
-use crate::apply::Applied;
+use crate::apply::{Applied, ApplyCtx, Sure};
 use crate::canon::{from_slice, to_vec};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::Entry;
@@ -105,10 +106,28 @@ pub enum With {
     Device,
 }
 
+/// What happened to somebody after he had signed something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Became {
+    /// He was taken out, or the device from which it came.
+    Out,
+    /// He only reads from now on.
+    AReader,
+}
+
 /// Says who somebody is, in the place of the signed lists.
-pub struct People;
+#[derive(Default)]
+pub struct People {
+    /// The last word about somebody counts. The others are what they are in [`Who`].
+    pub became: Vec<(Who, Became)>,
+}
 
 impl People {
+    fn now(&self, who: Who) -> Option<Became> {
+        let mut last = self.became.iter().rev();
+        last.find(|(of, _)| *of == who).map(|(_, became)| *became)
+    }
+
     fn person(who: Who, may: Caps, there: There) -> Author {
         let office = match who {
             Anna | Erik => Office::Admin,
@@ -132,6 +151,13 @@ impl Writers for People {
         };
         let who = Who::ALL.into_iter().find(|who| who.member() == by.member);
         let who = who.expect("somebody of the tests");
+        match self.now(who) {
+            None => {}
+            Some(Became::Out) => return Err(NoSync::NotHis(NotHis::Stranger).into()),
+            Some(Became::AReader) => {
+                return Ok(People::person(who, role_caps(SpaceRole::Viewer), there))
+            }
+        }
         Ok(match who {
             Anna => People::person(who, role_caps(SpaceRole::Manager), there),
             Bob => People::person(who, role_caps(SpaceRole::Editor), there),
@@ -142,6 +168,14 @@ impl Writers for People {
             },
             Mallory => return Err(NoSync::NotHis(NotHis::Stranger).into()),
         })
+    }
+
+    fn still(&self, space: &SpaceRow, record: &SignedRecord) -> Result<Option<Author>, Stop> {
+        match self.author(space, record) {
+            Ok(author) => Ok(Some(author)),
+            Err(Stop::No(_)) => Ok(None),
+            Err(Stop::Failed(why)) => Err(why.into()),
+        }
     }
 
     fn mover(&self, _space: &SpaceRow, by: &HeadBy) -> Result<EntryAuthor, Stop> {
@@ -160,6 +194,9 @@ pub struct Bed {
     pub now: LeaderTime,
     pub account: AccountRow,
     pub space: SpaceRow,
+    pub people: People,
+    /// Whether the servers agree on the time.
+    pub sure: Sure,
     index: u64,
     drawn: u64,
 }
@@ -189,6 +226,8 @@ impl Bed {
             now: LeaderTime::from_secs(TODAY),
             account: account.clone(),
             space: space.clone(),
+            people: People::default(),
+            sure: Sure::Agreed,
             index: 1,
             drawn: 0,
         };
@@ -241,9 +280,17 @@ impl Bed {
         self.now = self.now.checked_add(by).expect("a time not far away");
     }
 
+    /// From now on the servers do not agree on the time any more, and one of them says that it is so much later.
+    pub fn clocks_part(&mut self, by: Span) {
+        self.reg.agree_until(self.now);
+        self.sure = Sure::NotAgreed;
+        self.later(by);
+    }
+
     fn entry(&self) -> Entry<'static> {
+        let ctx = Fixture::new().ctx(self.index, self.now.as_secs());
         Entry {
-            ctx: Fixture::new().ctx(self.index, self.now.as_secs()),
+            ctx: ApplyCtx::new(ctx.group, ctx.index, ctx.now, self.sure),
             checks: &CHECKS,
         }
     }
@@ -519,7 +566,8 @@ impl Bed {
     /// Whether the registry finds a contradiction in its own rows when this message comes. That is no answer to the device.
     pub fn breaks_off(&self, append: LogAppend) -> bool {
         let cmd = SyncCmd::LogAppend(append);
-        cmd.apply_with(&self.reg, &self.entry(), &People).is_err()
+        cmd.apply_with(&self.reg, &self.entry(), &self.people)
+            .is_err()
     }
 
     pub fn says(&mut self, who: Who, log: LogName, sealed: &[u8]) -> RecordPlace {
@@ -583,9 +631,21 @@ impl Bed {
 
     // ---- all orders ----
 
+    /// The server sends the order until the last step is done.
     pub fn restores(&mut self, asked: RestoreAsOf) -> Result<wire::Restored, NoSync> {
+        for _ in 0..100 {
+            if let Some(outcome) = self.goes_a_step(asked.clone())? {
+                return Ok(outcome);
+            }
+        }
+        panic!("the restore has no end");
+    }
+
+    /// One step of a restore. `None`: there are more.
+    pub fn goes_a_step(&mut self, asked: RestoreAsOf) -> Result<Option<wire::Restored>, NoSync> {
         match self.gives(SyncCmd::RestoreAsOf(asked))? {
-            SyncReply::Restored(answer) => Ok(answer.outcome),
+            SyncReply::Restored(answer) => Ok(Some(answer.outcome)),
+            SyncReply::GoesOn => Ok(None),
             other => panic!("no answer to a restore: {other:?}"),
         }
     }
@@ -594,7 +654,7 @@ impl Bed {
     pub fn gives(&mut self, cmd: SyncCmd) -> Result<SyncReply, NoSync> {
         let sent: SyncCmd = again(&cmd);
         assert_eq!(sent, cmd, "the log of the group has another order");
-        let applied = sent.apply_with(&self.reg, &self.entry(), &People);
+        let applied = sent.apply_with(&self.reg, &self.entry(), &self.people);
         let Applied {
             changes,
             events,
@@ -620,7 +680,7 @@ impl Bed {
         let limit = PageLimit::new(rows).expect("a small number");
         let mut all = SyncSwept::default();
         for _ in 0..1_000 {
-            let applied = super::sweep_sync(&self.reg, &self.entry().ctx, limit);
+            let applied = sweep_with(&self.reg, &self.entry().ctx, &self.people, limit);
             let applied = applied.expect("a registry that answers");
             if applied.changes.is_empty() {
                 assert_eq!(all.lost, 0, "a row without its space");
@@ -630,6 +690,7 @@ impl Bed {
                 heads,
                 objects,
                 orders,
+                without_effect,
                 records,
                 later,
                 lost,
@@ -637,6 +698,7 @@ impl Bed {
             all.heads += heads;
             all.objects += objects;
             all.orders += orders;
+            all.without_effect += without_effect;
             all.records += records;
             all.later += later;
             all.lost += lost;

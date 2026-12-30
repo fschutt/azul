@@ -219,14 +219,10 @@ impl SyncCmd {
                 records::append(step, writers, append).map(SyncReply::Appended)
             }
             SyncCmd::Order(order) => orders::take(step, writers, order).map(SyncReply::Ordered),
-            SyncCmd::RestoreAsOf(restore) => {
-                Ok(match restore::set_back(step, restore)? {
-                    Went::Done(outcome) => {
-                        SyncReply::Restored(wire::RestoreAsOfAnswer { outcome })
-                    }
-                    Went::GoesOn => SyncReply::GoesOn,
-                })
-            }
+            SyncCmd::RestoreAsOf(restore) => Ok(match restore::set_back(step, restore)? {
+                Went::Done(outcome) => SyncReply::Restored(wire::RestoreAsOfAnswer { outcome }),
+                Went::GoesOn => SyncReply::GoesOn,
+            }),
         }
     }
 }
@@ -326,3 +322,6 @@ mod records_test;
 #[cfg(test)]
 #[path = "sync/rights_test.rs"]
 mod rights_test;
+#[cfg(test)]
+#[path = "sync/shares_test.rs"]
+mod shares_test;

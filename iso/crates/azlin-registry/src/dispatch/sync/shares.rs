@@ -187,7 +187,3 @@ pub(super) fn one_more_head<V: RegistryRead>(
     step.put(SyncFact::Person(PersonRow { heads, ..row }));
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "shares_test.rs"]
-mod tests;

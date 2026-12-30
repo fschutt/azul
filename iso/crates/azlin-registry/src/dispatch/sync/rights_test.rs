@@ -12,12 +12,14 @@ use azlin_regbase::{
     document_verifier, AccountRole, Again, CredentialNonce, LogName, Named, ObjectClass,
     ObjectName, Place, PolicyEpoch, RecordNumber, RecordPlace,
 };
-use azlin_seams::{Hash48, RestoreEpoch, SigAlg, SignatureVerifier, VerifyError};
-use azlin_spaces::{GrantRole, HistoryMode};
+use azlin_seams::{ByteCount, Hash48, RestoreEpoch, SigAlg, SignatureVerifier, VerifyError};
+use azlin_space_log::Author as EntryAuthor;
+use azlin_spaces::{GrantRole, HistoryMode, SpaceRow};
 use azlin_sync_node::{
     BeforeFits, BeforeRecord, DeviceAuthor, HoldOn, LogId, Order, ReadLog, RecordAuthor,
     RecordText, SignedRecord, What, WhichLog, LOG_RECORD_V2,
 };
+use azlin_teamlog::{Op, Which, Wipe};
 use azlin_wire::head::Header;
 use azlin_wire::ids::HeadNumber;
 use azlin_wire::question::Ask;
@@ -26,10 +28,12 @@ use azlin_wire::values::{Count, HeadCount, ReadBytes, RecordCount};
 use azlin_wire::verbs as wire;
 use azlin_wire::verbs::{LogEntryKind, LogWanted, RecordsOf};
 
-use super::bed::{in_order, read_again, sent};
+use super::author::{Author, Lists, There, Writers};
+use super::bed::{in_order, read_again, sent, With};
 use super::records::page;
 use super::refused::{BadRecord, NoSync, NotHis};
-use super::{GivenOrder, LogAppend, OrderWay, SyncCmd, SyncReply};
+use super::step::Stop;
+use super::{sweep_sync, GivenOrder, HeadBy, LogAppend, OrderWay, SyncCmd, SyncReply, SyncSwept};
 use crate::check::{may, About, AccountSays, Asker, Known, May, Reach, Whether, Who};
 use crate::dispatch::spaces::bed::{
     account, at, create, device, keys, member, person, revoke, team_of, Bed, Sets, ALICE, BOB,
@@ -42,6 +46,7 @@ use crate::dispatch::{apply, Answer, Checks, Command, Entry, Stopped};
 use crate::restore::bed::{after_a_restore, record_for};
 use crate::rows::{DeviceState, Holds, MemberState};
 use crate::store::{Change, PageLimit, RegistryRead};
+use crate::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
 use crate::testkit::{signing_key, Fixture, SeededEntropy};
 
 /// The conversation in the space.
@@ -607,6 +612,172 @@ fn a_record_names_entries_that_are_in_the_two_lists() {
     house.bed.now += A_DAY;
     assert!(house.gives(message).is_ok());
 }
+
+// ---- an order whose author is out when its time comes ----
+
+/// The two lists, and somebody's finger on a key that no list of these tests has.
+struct WithAFinger<'a>(&'a dyn Writers);
+
+impl Writers for WithAFinger<'_> {
+    fn author(&self, space: &SpaceRow, record: &SignedRecord) -> Result<Author, Stop> {
+        let signatures = record.signatures().to_vec();
+        let plain = SignedRecord::read(record.text_bytes(), signatures, Vec::new());
+        match self.0.author(space, &plain.expect("the same record"))? {
+            Author::Person { may, office, .. } => Ok(Author::Person {
+                may,
+                office,
+                there: There::Yes,
+            }),
+            other @ (Author::App { .. } | Author::Visitor) => Ok(other),
+        }
+    }
+
+    fn still(&self, _: &SpaceRow, _: &SignedRecord) -> Result<Option<Author>, Stop> {
+        panic!("only the regular work asks this, and it goes through the lists")
+    }
+
+    fn mover(&self, space: &SpaceRow, by: &HeadBy) -> Result<EntryAuthor, Stop> {
+        self.0.mover(space, by)
+    }
+}
+
+impl House {
+    fn entry<'a>(&self, checks: &'a Checks<'a>) -> Entry<'a> {
+        Entry {
+            ctx: Fixture::new().ctx(self.index, self.bed.now),
+            checks,
+        }
+    }
+
+    /// Dave orders to erase the letters, with his finger on a key.
+    fn dave_erases_the_letters(&mut self) {
+        let names = vec![letters()];
+        let text = self.text(DAVE, WhichLog::Orders, What::Order(Order::Erase { names }));
+        let finger = super::bed::signed(text.clone(), &[DAVE; 64], With::Finger);
+        let order = SyncCmd::Order(GivenOrder {
+            account: account(),
+            space: SPACE,
+            way: OrderWay::Lock,
+            record: wire::Record {
+                passkeys: finger.passkeys,
+                ..signed(DAVE, text)
+            },
+        });
+        self.index += 1;
+        let checks = Checks {
+            signatures: &KeysOfRecords,
+            teams: self.bed.teams,
+            spaces: &NoMemory,
+            ..CHECKS
+        };
+        let entry = self.entry(&checks);
+        let lists = Lists::new(&self.bed.reg, &entry);
+        let done = order.apply_with(&self.bed.reg, &entry, &WithAFinger(&lists));
+        let done = done.expect("a registry that answers");
+        let ordered = matches!(done.reply, SyncReply::Ordered(_));
+        assert!(ordered, "{:?}", done.reply);
+        self.bed.commits(&done.changes);
+    }
+
+    /// The regular work about files, as every server of the group does it.
+    fn works(&mut self) -> SyncSwept {
+        self.index += 1;
+        let checks = Checks {
+            signatures: &KeysOfRecords,
+            teams: self.bed.teams,
+            spaces: &NoMemory,
+            ..CHECKS
+        };
+        let entry = self.entry(&checks);
+        let done = sweep_sync(&self.bed.reg, &entry, PageLimit::MAX);
+        let done = done.expect("a registry that answers");
+        self.bed.commits(&done.changes);
+        done.reply
+    }
+
+    fn letters(&self) -> Option<ObjectSeen> {
+        let at = ObjectAt {
+            account: account(),
+            space: SPACE,
+            name: letters().name,
+        };
+        let there = self.bed.reg.object(&at).expect("a registry that answers");
+        there.map(|fact| fact.seen)
+    }
+}
+
+/// Dave manages the space, and orders on Friday that the letters are erased. On Sunday, one second before the order counts, Alice does something about him.
+/// The regular work asks the signed lists of that moment. RED when the letters go although he could not give this order any more, or when they stay
+/// although he still can.
+#[test]
+fn an_order_to_erase_needs_its_author_until_the_end() {
+    let out = Op::DeviceRemove {
+        which: Which::One {
+            device: device(DAVE),
+        },
+        wipe: Wipe::Keep,
+    };
+    type Does = Box<dyn Fn(&mut House)>;
+    let all: Vec<(&str, Does, bool)> = vec![
+        ("he is a manager as before", Box::new(|_| {}), true),
+        (
+            "out of the space",
+            Box::new(|house| house.bed.does(ALICE, revoke(person(DAVE)), Vec::new())),
+            false,
+        ),
+        (
+            "he only reads",
+            Box::new(|house| house.bed.lets_in(person(DAVE), GrantRole::Viewer)),
+            false,
+        ),
+        (
+            "out of the company",
+            Box::new(|house| house.bed.leaves(DAVE)),
+            false,
+        ),
+        (
+            "his laptop is out",
+            Box::new(move |house| house.bed.team_adds(ALICE, &[], out.clone())),
+            false,
+        ),
+    ];
+    for (what, happens, goes) in all {
+        let mut house = House::new();
+        house.bed.makes_a_manager(DAVE);
+        let at_the_letters = ObjectAt {
+            account: account(),
+            space: SPACE,
+            name: letters().name,
+        };
+        let fact = ObjectFact {
+            hash: letters().hash,
+            length: ByteCount::new(11),
+            created: at(house.bed.now),
+            seen: ObjectSeen::There,
+        };
+        house.bed.reg.put_object(at_the_letters, fact);
+        house.dave_erases_the_letters();
+        let hidden = house.letters();
+        assert!(matches!(hidden, Some(ObjectSeen::Hidden { .. })), "{what}");
+
+        let ends = house.bed.now + 2 * A_DAY;
+        house.bed.now = ends - 1;
+        assert_eq!(house.works(), SyncSwept::default(), "{what}: too early");
+        happens(&mut house);
+        house.bed.now = ends;
+        let swept = house.works();
+        let right = SyncSwept {
+            orders: u32::from(goes),
+            without_effect: u32::from(!goes),
+            ..SyncSwept::default()
+        };
+        assert_eq!(swept, right, "{what}");
+        let left = if goes { None } else { Some(ObjectSeen::There) };
+        assert_eq!(house.letters(), left, "{what}");
+    }
+}
+
+// ---- after a restore ----
 
 /// The copy is of Thursday. It comes back on Friday, the new server breaks too, and the same copy comes back on Saturday. The copy knows of neither
 /// day, so without the number of the restore all three histories would have a message 3 of their own.
