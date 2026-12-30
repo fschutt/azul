@@ -78,9 +78,10 @@ code is shown once: on the screen, or in the file --recovery-out names, which on
 Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the \
 test stops the command before any drive is made. With --storage the account is opened on the storage \
 servers of that azlin:// line, and --recovery-out is needed: the paper in that file brings the account \
-back when every computer of it is lost.",
+back when every computer of it is lost. A line with an invitation holds a secret, so it is read from \
+standard input: --storage -",
         flags: &[
-            valued("storage", "LINE", "open the account on these storage servers: the azlin:// line of the storage"),
+            valued("storage", "LINE", "open the account on these storage servers: the azlin:// line of the storage, or - for a line on standard input"),
             valued("tier", "SIZE", "the size of the drive; default 100GB"),
             valued("name", "NAME", "the name of the drive; default Azlin Storage"),
             valued("recovery-out", "FILE", "write the recovery code into this file"),
@@ -89,6 +90,7 @@ back when every computer of it is lost.",
         examples: &[
             "azdrive cloud signup --recovery-out ./recovery.txt",
             "azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --recovery-out ./paper.txt",
+            "azdrive cloud signup --storage - --recovery-out ./paper.txt < invitation.txt",
         ],
     },
     CommandSpec {
@@ -244,14 +246,16 @@ programs made.",
         examples: &["azdrive cloud leaving", "azdrive cloud leaving --clean"],
     },
     CommandSpec {
-        name: "cloud mail-key",
-        summary: "show the public key for the mail copies of your own mail server",
-        usage: "cloud mail-key",
-        details: "Makes the key pair for the incoming mail of the drive if it has none, and shows the public half (suite 5, \
-ML-KEM-1024). A mail server of your own seals each copy to it; only the devices of the drive open one. In AzWorkspace, \
-paste the line as the public key of the drive. A key change of the drive (azdrive cloud rotate) makes a new one.",
-        flags: &[],
-        examples: &["azdrive cloud mail-key"],
+        name: "cloud mail-server",
+        summary: "let your own mail server store a copy of each mail",
+        usage: "cloud mail-server <file|-> --out FILE",
+        details: "Lets a mail server of your own put a copy of each mail into the drive, in an account on storage servers. On the server, \
+azdrive deliver key prints one line with its public key; that line is no secret, and it comes in as a file or on standard input. The server \
+can put mails into its mailbox in the drive, and it can read nothing there. --out gets one line for AzWorkspace, which writes the \
+settings on the server. This line is a secret: whoever has it can sign in as this server. So it goes into a file that only you can read. The \
+command a second time for the same server gives it a new key: the mailbox stays, and the key before does not count any more.",
+        flags: &[valued("out", "FILE", "the file for the line that AzWorkspace takes")],
+        examples: &["azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt"],
     },
     CommandSpec {
         name: "cloud git-remote",

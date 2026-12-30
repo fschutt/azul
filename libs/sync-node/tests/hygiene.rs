@@ -672,7 +672,15 @@ const MUTANTS: &[(&str, &str)] = &[
     ),
     (
         "sync_number_goes_on_after_a_restore",
-        "after_a_restore_a_log_goes_on_far_above_its_last_number",
+        "the_number_names_the_restore_and_the_place_goes_on",
+    ),
+    (
+        "sync_read_lost_record_comes_back",
+        "a_lost_record_does_not_come_back_after_a_restart",
+    ),
+    (
+        "sync_read_lost_mark_is_a_lie",
+        "a_mark_from_before_the_restore_is_no_accusation_on_a_new_phone",
     ),
     (
         "sync_read_gap_accepted",
@@ -706,11 +714,15 @@ const MUTANTS: &[(&str, &str)] = &[
         "sync_tidy_up_believed",
         "a_pack_that_does_not_have_the_records_is_not_opened",
     ),
+    ("sync_pack_any_order", "bytes_that_are_no_pack_are_refused"),
     (
-        "sync_pack_any_order",
-        "bytes_that_are_no_pack_are_refused",
+        "sync_pack_of_another_log_opened",
+        "a_pack_with_records_of_another_log_is_refused",
     ),
-    // the packs of a log
+    (
+        "sync_pack_unsigned_record_taken",
+        "a_pack_does_not_change_what_was_read",
+    ),
     // watch
     (
         "sync_watch_limit_unchecked",
@@ -837,6 +849,11 @@ fn every_named_check_of_the_brief_is_a_test() {
         "the_same_text_twice_counts_once_for_every_reader",
         "a_gap_without_a_restore_is_an_alarm",
         "after_a_restore_a_log_goes_on_far_above_its_last_number",
+        "the_same_copy_brought_back_twice_gives_no_number_twice",
+        "one_message_between_two_restores_is_told_as_lost",
+        "a_lost_record_does_not_come_back_after_a_restart",
+        "a_mark_from_before_the_restore_is_no_accusation_on_a_new_phone",
+        "a_pack_with_records_of_another_log_is_refused",
         "a_record_that_was_swapped_is_noticed",
         // 7 watch
         "subscription_over_20000_spaces_is_too_many_bad_request",

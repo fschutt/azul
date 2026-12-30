@@ -28,7 +28,7 @@
 
 pub mod ask;
 #[cfg(test)]
-mod bed;
+pub(super) mod bed;
 pub mod here;
 pub mod holder;
 pub mod identity;

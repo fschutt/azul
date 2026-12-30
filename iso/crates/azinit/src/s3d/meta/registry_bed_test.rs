@@ -9,12 +9,9 @@ use azlin_regbase::{
     MetaGroupId, Place, SignerPublic,
 };
 use azlin_registry::check::{About, Asker, Known, Reach, Whether, Who};
-use azlin_registry::devices::{
-    apply_device, DeviceCmd, DeviceOutcome, DeviceRemoveFacts, DeviceReply,
-};
 use azlin_registry::entries::{EntryKey, EntryRow, LogMark, LogOf};
-use azlin_registry::rows::{DeviceState, KeyKind, KeyState, MemberState};
-use azlin_registry::testkit::{filler_keys, first_entry, Fixture};
+use azlin_registry::rows::{DeviceState, KeyKind, KeyState, MemberState, RevokeReason};
+use azlin_registry::testkit::{devices_out, filler_keys, first_entry, Fixture};
 use azlin_registry::{ApplyCtx, Change, KeyEpochRow, PageLimit, RegistryRead, RegistryStore};
 use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_teamlog::{
@@ -71,29 +68,12 @@ pub(crate) fn filled(base: &Fixture) -> MetaDb {
     db
 }
 
-/// The device `by` takes `device` out of the account.
-pub(crate) fn take_out(
-    conn: &Connection,
-    ctx: &ApplyCtx,
-    account: AccountId,
-    device: DeviceId,
-    by: DeviceId,
-) {
-    let order = DeviceCmd::Remove(DeviceRemoveFacts {
-        account,
-        device,
-        signer: by,
-        quorum_met: false,
-        entry_seq: ChainSeq::new(9),
-        entry_hash: [0; 32],
-    });
+/// The device goes out of its account.
+pub(crate) fn take_out(conn: &Connection, ctx: &ApplyCtx, device: DeviceId) {
     let mut registry = SqlRegistry::new(conn);
-    let applied = apply_device(&registry, ctx, &order).unwrap();
+    let applied = devices_out(&registry, ctx, &[device], RevokeReason::DeviceRemoved).unwrap();
     registry.commit(&applied.changes).unwrap();
-    assert_eq!(
-        applied.reply,
-        DeviceOutcome::Done(DeviceReply::Revoked { devices: 1 })
-    );
+    assert_eq!(applied.reply, 1);
     assert!(
         !applied.events.is_empty(),
         "the devices of the person hear of it"

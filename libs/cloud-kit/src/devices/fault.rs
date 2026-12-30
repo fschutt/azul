@@ -88,7 +88,13 @@ impl Fault {
             | Fault::SignedOut(_)
             | Fault::Waits { .. }
             | Fault::NoCredential(_)
-            | Fault::BadCredential(NotTaken::Unreadable)
+            | Fault::BadCredential(
+                NotTaken::Unreadable
+                | NotTaken::NotGivenOut(_)
+                | NotTaken::Older
+                | NotTaken::OlderList
+                | NotTaken::GivenUp,
+            )
             | Fault::Busy
             | Fault::NoAnswer(_)
             | Fault::NoTime(_)

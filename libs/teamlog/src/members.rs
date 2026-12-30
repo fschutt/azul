@@ -209,6 +209,15 @@ pub struct Member {
     /// order that waited the place after the newest entry of that moment. It stays when a later order changes
     /// him again. Example: suspended at 40 and removed at 55 gives 40.
     pub out_from: Option<ChainSeq>,
+    /// When he was out: the leader's stamp of the entry of [`Self::out_from`], or for an order that waited the time
+    /// from which it counts. It stays like the place. Example: a guest reads one row and asks whether the admin
+    /// who invited her was still there when the 24 hours of his order were over.
+    pub out_at: Option<Stamp>,
+    /// When all devices of this person but one, or all of them, were taken out in one order for the last time: the
+    /// time from which that counts. Example: Anna's phone is stolen, and she presses "lock everything else". Her
+    /// links from before that moment do not open, because the thief may have made some of them. Somebody who sells
+    /// an old phone takes out this one device ([`crate::Which::One`]), and that is no lock.
+    pub locked_at: Option<Stamp>,
     /// The position of the newest entry that touched the member.
     pub log_seq: ChainSeq,
 }

@@ -15,10 +15,9 @@
 //!   dropping it discards them. It is the leader's dry run of a batch (S40a) and the way a batch's
 //!   later entries see its earlier ones.
 //!
-//! The reads that are tick work lists (`devices_hold_due`, `devices_unapproved_before`,
-//! `accounts_step_due`, `revocations_prunable`, `invitations_over`) answer "oldest due first, ties by id" and at most
-//! `limit` rows; the row that makes them due is the row's own column, so the store needs no business rule: a device is hold-due when it is `Pending` and
-//! `hold_until <= now`, an enrollment begin nobody approved is a `Pending` device with no
+//! The reads that are tick work lists (`devices_unapproved_before`, `accounts_step_due`,
+//! `revocations_prunable`, `invitations_over`) answer "oldest due first, ties by id" and at most `limit` rows; the row that
+//! makes them due is the row's own column, so the store needs no business rule: an enrollment begin nobody approved is a `Pending` device with no
 //! `hold_until` that was last seen before `day`, an account is step-due when `step_due <= now`, a
 //! revocation is prunable on `day` when `prune_after <= day`.
 
@@ -298,9 +297,6 @@ macro_rules! registry_read_methods {
             fn erase_row(&self, key: &$crate::erase_rows::EraseRowKey) -> Option<$crate::erase_rows::EraseRow>;
             /// The rows about erased accounts from there on, in the order of their keys.
             fn erase_rows_page(&self, from: core::ops::Bound<&$crate::erase_rows::EraseRowKey>, limit: PageLimit) -> Vec<$crate::erase_rows::EraseRow>;
-            /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
-            /// oldest hold first, ties by id.
-            fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
             /// The enrollment begins nobody approved: `Pending` devices with no `hold_until` that
             /// were last seen before `day` (`last_seen < day`), least recently seen first, ties by
             /// id.
@@ -492,14 +488,6 @@ pub trait RegistryStore: RegistryRead {
 }
 
 // ---- the work lists' predicates ----------------------------------------------------------------------
-
-/// The ordering key of a device whose hold is over at `now`.
-fn hold_due_key(row: &DeviceRow, now: LeaderTime) -> Option<(LeaderTime, DeviceId)> {
-    match (row.state, row.hold_until) {
-        (DeviceState::Pending, Some(until)) if until <= now => Some((until, row.device)),
-        _ => None,
-    }
-}
 
 /// The ordering key of an enrollment begin nobody approved: a device that is `Pending`, has no
 /// hold and was last seen before `day`.
@@ -1529,19 +1517,6 @@ impl RegistryRead for MemRegistry {
             .take(limit.get())
             .map(|(_, row)| row.clone())
             .collect())
-    }
-
-    fn devices_hold_due(
-        &self,
-        now: LeaderTime,
-        limit: PageLimit,
-    ) -> Result<Vec<DeviceId>, StoreError> {
-        let due: BTreeMap<(LeaderTime, DeviceId), DeviceId> = self
-            .devices
-            .values()
-            .filter_map(|row| hold_due_key(row, now).map(|key| (key, row.device)))
-            .collect();
-        Ok(due.into_values().take(limit.get()).collect())
     }
 
     fn devices_unapproved_before(
@@ -2669,29 +2644,6 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         limit: PageLimit,
     ) -> Result<Vec<EraseRow>, StoreError> {
         page_over(self.base, &self.erase, from, limit)
-    }
-
-    fn devices_hold_due(
-        &self,
-        now: LeaderTime,
-        limit: PageLimit,
-    ) -> Result<Vec<DeviceId>, StoreError> {
-        let fetch = self.margin(limit, self.devices.len())?;
-        let mut due: BTreeMap<(LeaderTime, DeviceId), DeviceId> = BTreeMap::new();
-        for id in self.base.devices_hold_due(now, fetch)? {
-            // the overlay's row decides for a device it has
-            if let Some(row) = self.device(&id)? {
-                if let Some(key) = hold_due_key(&row, now) {
-                    due.insert(key, id);
-                }
-            }
-        }
-        for row in self.devices.values().flatten() {
-            if let Some(key) = hold_due_key(row, now) {
-                due.insert(key, row.device);
-            }
-        }
-        Ok(due.into_values().take(limit.get()).collect())
     }
 
     fn devices_unapproved_before(

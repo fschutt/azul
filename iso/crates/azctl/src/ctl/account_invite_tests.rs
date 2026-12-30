@@ -151,6 +151,8 @@ async fn a_link_is_shown_only_when_the_storage_has_the_invitation() {
 struct Payments {
     signer: SeedSigner,
     invite: SharedKey,
+    /// How many seats it signs, whatever it was asked for.
+    seats: Option<u32>,
 }
 
 impl Site for Payments {
@@ -161,22 +163,23 @@ impl Site for Payments {
             panic!("{ask}");
         };
         assert!(self.invite.fits(&Invitation::text(at, &claims), &seal));
-        let claims = EntitlementClaims::decode_payload(&b64_decode(&claims).expect("base64"))?;
+        let mut claims = EntitlementClaims::decode_payload(&b64_decode(&claims).expect("base64"))?;
+        claims.seats = self.seats.unwrap_or(claims.seats);
         let signed = sign_entitlement(&self.signer, claims, &mut OsEntropy)?;
         let papers = vec![b64(&signed.encode()?)];
         Ok(json!({ "answer": serde_json::to_string(&Signed { papers })? }))
     }
 }
 
-/// Whoever has a payments site keeps the key there, and this computer never has it.
-#[tokio::test]
-async fn a_payments_site_signs_an_invitation() {
+/// An invitation by a payments site that signs so many seats, and how many papers the storage has then.
+async fn by_a_site(seats: Option<u32>) -> (anyhow::Result<Invited>, usize) {
     let (signer, map) = cluster();
     let servers = Servers::that_trust(&signer);
     let shared = || SharedKey::parse(&b64(&[1; 32]), For::Invite).expect("a key");
     let site = Payments {
         signer,
         invite: shared(),
+        seats,
     };
     let key = shared();
     let clock = || UnixSecs::<WorkerClock>::new(T0);
@@ -186,8 +189,27 @@ async fn a_payments_site_signs_an_invitation() {
         clock: &clock,
     });
     let invited = invite_with(&map, &team(), &there, &servers, T0).await;
+    let papers = servers.has.lock().unwrap().len();
+    (invited, papers)
+}
+
+/// Whoever has a payments site keeps the key there, and this computer never has it.
+#[tokio::test]
+async fn a_payments_site_signs_an_invitation() {
+    let (invited, papers) = by_a_site(None).await;
     assert!(invited.is_ok());
-    assert_eq!(servers.has.lock().unwrap().len(), 1);
+    assert_eq!(papers, 1);
+}
+
+/// RED when the operator reads "5 seats" and sends a link that gives one: the site is of another version, and its paper is good.
+#[tokio::test]
+async fn a_site_that_signs_something_else_makes_no_link() {
+    let (invited, papers) = by_a_site(Some(1)).await;
+    assert!(invited.is_err());
+    assert_eq!(
+        papers, 0,
+        "the storage has an invitation that nobody asked for"
+    );
 }
 
 #[test]

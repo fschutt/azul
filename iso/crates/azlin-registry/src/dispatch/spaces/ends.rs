@@ -21,7 +21,7 @@ use azlin_wire::refuse::LogNames;
 use azlin_wire::values::{List, Setting};
 use azlin_wire::verbs::SpaceChange;
 
-use super::refused::{told, ListSays, Refused};
+use super::refused::{by_the_rules, ListSays, Refused};
 use super::take::{broken, failed, Stop};
 use crate::check::Places;
 use crate::dispatch::sync::read;
@@ -56,7 +56,8 @@ pub(super) fn check(
     if let Setting::Is(_) = &change.guests {
         return Err(Refused::TablesNotTaken.into());
     }
-    check_tables(op, bytes.as_deref(), None).map_err(|why| told(&why, by.places))?;
+    check_tables(op, bytes.as_deref(), None)
+        .map_err(|why| by_the_rules(&why, by.places))?;
     match op {
         SpaceOp::Rekey { epoch, .. } => {
             let wrong = match table {
