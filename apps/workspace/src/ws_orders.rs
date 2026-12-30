@@ -29,6 +29,7 @@ use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     admin_model::{Id, Lock, TakesOrders, Went},
     server_orders::{
+        drive::{Back, Copies, Copying, Drive, GoOn, Key, Looked, Progress, Rules},
         mail::Got,
         ports::{firewall_name, note_open, rows, text, ticked, Row},
         relays::{Active, OldRelays},
@@ -44,7 +45,7 @@ use crate::{
     ws::{Sheet, Ws},
     ws_actions::{install_mail, work, Effect},
     ws_install_real::server_source,
-    ws_jobs::{health_job, target_of, Next, WsJob},
+    ws_jobs::{health_job, target_of, Next, WsJob, WsResult},
     ws_key_work::{KeyJob, KeySheet},
     ws_keystore::KeyringKeys,
     ws_password::Asked,
@@ -117,6 +118,14 @@ pub(crate) struct Down {
     pub(crate) updates: Outcome<()>,
 }
 
+/// What becomes of the mail that a rule deletes on the server after it was copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Deleting {
+    /// Nothing is deleted, whatever the rule says.
+    Stops,
+    GoesOn,
+}
+
 /// The way to the servers: the real one, or the one of a sample run.
 pub(crate) trait Door: Send + Sync {
     /// Asks how the server stands. The program for orders goes there first when it is missing.
@@ -136,6 +145,26 @@ pub(crate) trait Door: Send + Sync {
 
     /// Takes a key out of the list of the server. `seen` is the list that the person looked at.
     fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers>;
+
+    /// What the two services do that copy the mail to the drive.
+    fn look_drive(&self, at: &Place) -> Came<Looked>;
+
+    /// Tells the server where the drive is.
+    fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying>;
+
+    /// The mailboxes that are copied from now on.
+    fn set_rules(&self, at: &Place, rules: &Rules) -> Came<()>;
+
+    /// Gives the server its key for the storage. It is kept only when it can do nothing but add copies of mail.
+    fn give_key(&self, at: &Place, key: &Key) -> Came<()>;
+
+    /// Takes that key off the server.
+    fn take_key(&self, at: &Place) -> Came<()>;
+
+    fn deleting(&self, at: &Place, address: &str, deleting: Deleting) -> Came<()>;
+
+    /// Puts the copies back into the mailbox. `told` hears after each part how far it is.
+    fn bring_back(&self, at: &Place, address: &str, copies: &mut dyn Copies, told: &mut dyn FnMut(Back, u64) -> GoOn) -> Came<Back>;
 }
 
 /// Orders over ssh, signed with the key from the keyring.
@@ -263,6 +292,39 @@ impl Door for RealDoor {
     fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers> {
         self.give(at, |server, known| server.take_out(known, seen, key, &mut OsRng)).flat()
     }
+
+    fn look_drive(&self, at: &Place) -> Came<Looked> {
+        self.give(at, |server, known| server.look_drive(known, &mut OsRng)).flat()
+    }
+
+    fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying> {
+        self.give(at, |server, known| server.set_drive(known, drive, &mut OsRng)).flat()
+    }
+
+    fn set_rules(&self, at: &Place, rules: &Rules) -> Came<()> {
+        self.give(at, |server, known| server.set_rules(known, rules, &mut OsRng)).flat()
+    }
+
+    fn give_key(&self, at: &Place, key: &Key) -> Came<()> {
+        self.give(at, |server, known| server.give_key(known, key, &mut OsRng)).flat()
+    }
+
+    fn take_key(&self, at: &Place) -> Came<()> {
+        self.give(at, |server, known| server.take_key(known, &mut OsRng)).flat()
+    }
+
+    fn deleting(&self, at: &Place, address: &str, deleting: Deleting) -> Came<()> {
+        let order = |server: &OwnedServer<'_>, known: &mut Known| match deleting {
+            Deleting::Stops => server.stop_deleting(known, address, &mut OsRng),
+            Deleting::GoesOn => server.go_on_deleting(known, address, &mut OsRng),
+        };
+        self.give(at, order).flat()
+    }
+
+    fn bring_back(&self, at: &Place, address: &str, copies: &mut dyn Copies, told: &mut dyn FnMut(Back, u64) -> GoOn) -> Came<Back> {
+        let mut progress = Progress { told, wait: &mut std::thread::sleep };
+        self.give(at, |server, known| server.bring_back(known, address, copies, &mut OsRng, &mut progress)).flat()
+    }
 }
 
 // ---- the sheet ----
@@ -348,13 +410,46 @@ impl Served {
     }
 
     pub(crate) fn give<T>(&self, door: &RealDoor, orders: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> Outcome<T> {
+        self.ask(|place| door.give(place, orders))
+    }
+
+    fn ask<T>(&self, order: impl FnOnce(&Place) -> Came<T>) -> Outcome<T> {
         let mut place = self.place.lock().unwrap_or_else(PoisonError::into_inner);
-        let came = door.give(&place, orders);
+        let came = order(&place);
         if came.orders != place.orders {
             place.orders = came.orders;
             self.heard.note(Told { of: self.of.clone(), orders: came.orders, met: came.met });
         }
         came.result
+    }
+}
+
+/// The way to one server for a piece of work that gives it orders of a [`Door`].
+#[derive(Clone)]
+pub(crate) struct Way {
+    server: Arc<Served>,
+    heard: Arc<Heard>,
+    door: Arc<dyn Door>,
+}
+
+impl Way {
+    /// `None`: the app has no key for the server.
+    pub(crate) fn to(ws: &Ws, server: &str) -> Option<Way> {
+        let heard = Arc::new(Heard::default());
+        let server = Arc::new(Served::new(ws, server, &heard)?);
+        Some(Way { server, heard, door: ws.services.door.clone() })
+    }
+
+    pub(crate) fn give<T>(&self, order: impl FnOnce(&dyn Door, &Place) -> Came<T>) -> Outcome<T> {
+        self.server.ask(|place| order(self.door.as_ref(), place))
+    }
+
+    /// Tells the window what the server said of itself. Work calls it before it ends, also when an order was refused: its number is used up.
+    pub(crate) fn tell(&self, emit: &mut dyn FnMut(WsResult)) {
+        let heard = self.heard.take();
+        if !heard.is_empty() {
+            emit(WsResult::Heard(heard));
+        }
     }
 }
 

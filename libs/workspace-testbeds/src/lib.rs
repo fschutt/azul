@@ -83,7 +83,7 @@ mod drive_store_sim_test;
 mod host_sim_test;
 #[cfg(test)]
 mod loopback_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod mail_files_tests;
 #[cfg(test)]
 mod port25_tests;

@@ -6,9 +6,9 @@
 use std::time::Duration;
 
 use azlin_orders::{Digest, SecretText};
-pub use azlin_root::drive::{Again, Copying, Drive, Key, Looked, OldMail, Rules, Runs, Seconds, Service, Services, Then};
+pub use azlin_root::drive::{Again, Copying, Drive, Key, Looked, OldMail, Order, Rules, Runs, Seconds, Service, Services, Then};
 use azlin_root::{
-    drive::{Base64, Done, Endpoint, KeyId, KeyPart, MailboxSays, Name, No, Order, SealTo, StorageSays},
+    drive::{Base64, Done, Endpoint, KeyId, KeyPart, MailboxSays, Name, No, SealTo, StorageSays},
     mail::{Address, Uploads},
 };
 

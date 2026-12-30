@@ -769,7 +769,7 @@ fn sync_page(ws: &mut Ws, name: &str) {
         ws.workspace.onboarding.storage = admin_model::StorageAnswer { skipped: false, server: "storage.azlin.io".to_string(), drive: "team-drive".to_string() };
     }
     if name == "mail-sync-missing" {
-        ws.services.ssh = std::sync::Arc::new(ws_fakes::SampleSsh::with_sync(ws_fakes::SyncSample::Missing));
+        ws.services.door = std::sync::Arc::new(ws_fakes::SampleDoor::with_sync(ws_fakes::SyncSample::Missing));
     }
     ws.open_section(Section::Mail);
     ws.tab = 3;
@@ -779,7 +779,7 @@ fn sync_page(ws: &mut Ws, name: &str) {
     press(ws, Act::Sync(crate::ws_sync::SyncAct::Look));
     if name == "mail-sync" {
         let anna = ws.workspace.people.first().and_then(azworkspace_core::admin_model::Person::address).unwrap_or_default();
-        press(ws, Act::Sync(crate::ws_sync::SyncAct::Backlog(anna, azworkspace_core::server_files::Backlog::Copy)));
+        press(ws, Act::Sync(crate::ws_sync::SyncAct::Backlog(anna, azworkspace_core::server_orders::drive::OldMail::Stays)));
         ws.notice = None;
     }
 }

@@ -806,7 +806,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = read_facts(&services, &target, &domain, limits).map(Box::new);
             WsResult::Facts { server, result, at: now() }
         }
-        WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, limits))),
+        WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, emit))),
         WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits))),
         WsJob::Drive(job) => WsResult::Drive(Box::new(crate::ws_drive::run(*job, limits, emit))),
         WsJob::GroupsFile(job) => WsResult::GroupsFile(Box::new(crate::ws_groups_file::run(*job))),

@@ -7,6 +7,7 @@ use std::{
 use azworkspace_core::{
     admin_model::{self, StepStatus, StorageAnswer},
     limits::Limits,
+    server_orders::drive::Order,
     ssh::{HostKey, Output, SshTransport, Target},
     stalwart_plan::StepId,
     words::{Outcome, Words},
@@ -17,37 +18,28 @@ use crate::{
     ws::Services,
     ws_actions,
     ws_e2e::{made_key, press, state_json},
-    ws_fakes::SampleSsh,
+    ws_fakes::{SampleDoor, SampleSsh},
 };
 
-/// A server that counts the scripts it is given by what they do, and that can refuse one kind.
+/// A server that counts the scripts it is given by what they do.
 struct Counting {
     inner: SampleSsh,
     log: Mutex<Vec<&'static str>>,
-    refuse: Mutex<Option<&'static str>>,
 }
 
 impl Counting {
     fn new() -> Arc<Counting> {
-        Arc::new(Counting { inner: SampleSsh::default(), log: Mutex::new(Vec::new()), refuse: Mutex::new(None) })
+        Arc::new(Counting { inner: SampleSsh::default(), log: Mutex::new(Vec::new()) })
     }
 
     fn calls(&self) -> Vec<&'static str> {
         self.log.lock().expect("the log").clone()
     }
 
-    fn refuse(&self, kind: Option<&'static str>) {
-        *self.refuse.lock().expect("the choice") = kind;
-    }
-
     /// What a script does, by what it holds.
     fn kind(script: &str) -> &'static str {
         if script.contains("echo 'PRIVILEGE=root'") {
             "probe"
-        } else if script.contains("AZLIN_DRIVE_LINK") {
-            "drive"
-        } else if script.contains("AZLIN_SYNC_RULES") {
-            "rules"
         } else if script.contains("want_program") {
             "deliver"
         } else {
@@ -64,9 +56,6 @@ impl SshTransport for Counting {
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         let kind = Counting::kind(script);
         self.log.lock().expect("the log").push(kind);
-        if *self.refuse.lock().expect("the choice") == Some(kind) {
-            return Ok(Output { code: 1, stderr: "no space left on device".to_string(), ..Output::default() });
-        }
         self.inner.run(target, script, timeout)
     }
 }
@@ -81,6 +70,18 @@ fn window() -> (Ws, Arc<Counting>) {
     let ssh = Counting::new();
     ws.services.ssh = ssh.clone();
     (ws, ssh)
+}
+
+/// How often the server was told where the drive is, and which mailboxes are copied.
+fn orders(door: &SampleDoor) -> (usize, usize) {
+    let all = door.drive_orders();
+    (all.iter().filter(|order| matches!(order, Order::SetDrive { .. })).count(), all.iter().filter(|order| matches!(order, Order::SetRules { .. })).count())
+}
+
+fn door(ws: &mut Ws) -> Arc<SampleDoor> {
+    let door = Arc::new(SampleDoor::default());
+    ws.services.door = door.clone();
+    door
 }
 
 const KEY: &str = r#"{"suite":5,"key_id":"0123456789abcdef0123456789abcdef","public":"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="}"#;
@@ -217,6 +218,7 @@ fn what_is_typed_is_cut_to_what_each_field_holds_and_enter_saves() {
 #[test]
 fn the_steps_stop_before_the_names_when_the_lines_are_not_all_in_the_zone() {
     let (mut ws, ssh) = window();
+    let door = door(&mut ws);
     let _saved = save(&mut ws, KEY);
     press(&mut ws, act(DriveAct::Run));
     assert_eq!(notice(&ws), Some("azworkspace-drive-wait-names"));
@@ -225,13 +227,15 @@ fn the_steps_stop_before_the_names_when_the_lines_are_not_all_in_the_zone() {
     for step in [StepId::Names, StepId::Drive, StepId::SyncRule] {
         assert_eq!(status(&ws, step), StepStatus::Pending, "{step:?}");
     }
-    assert_eq!(ssh.calls(), ["probe", "deliver"], "the link and the rules wait for the names");
+    assert_eq!(ssh.calls(), ["probe", "deliver"]);
+    assert!(door.drive_orders().is_empty(), "the drive and the rules wait for the names");
     assert_eq!(ws.running, 0);
 }
 
 #[test]
 fn the_run_that_follows_the_names_does_the_rest_and_does_not_repeat_what_is_done() {
     let (mut ws, ssh) = window();
+    let door = door(&mut ws);
     let _saved = save(&mut ws, KEY);
     press(&mut ws, act(DriveAct::Run));
     lines_found(&mut ws);
@@ -240,32 +244,32 @@ fn the_run_that_follows_the_names_does_the_rest_and_does_not_repeat_what_is_done
     assert!(!ws.drive_ui.waiting);
     assert!(all_done(&ws));
     assert_eq!(ssh.calls().iter().filter(|kind| **kind == "deliver").count(), 1, "the programs were installed once: {:?}", ssh.calls());
-    assert_eq!(ssh.calls().iter().filter(|kind| **kind == "drive").count(), 1);
-    assert_eq!(ssh.calls().iter().filter(|kind| **kind == "rules").count(), 1);
-    // "Run again": the server gets the program and the files of today
-    let before = ssh.calls().len();
+    assert_eq!(orders(&door), (1, 1));
+    // "Run again": the server gets the program, the drive and the rules of today
     press(&mut ws, act(DriveAct::Run));
-    let writes: Vec<_> = ssh.calls()[before..].iter().copied().filter(|kind| matches!(*kind, "deliver" | "drive" | "rules")).collect();
-    assert_eq!(writes, ["deliver", "drive", "rules"], "{:?}", ssh.calls());
+    assert_eq!(ssh.calls().iter().filter(|kind| **kind == "deliver").count(), 2);
+    assert_eq!(orders(&door), (2, 2));
     assert!(all_done(&ws));
 }
 
 #[test]
 fn a_step_that_fails_is_marked_with_its_words_and_the_next_run_goes_on_there() {
     let (mut ws, ssh) = window();
+    let door = door(&mut ws);
     let _saved = save(&mut ws, KEY);
     lines_found(&mut ws);
-    ssh.refuse(Some("drive"));
+    door.refuse_drive(Some(Words::new("azworkspace-orders-refused").arg("host", "h").arg("reason", "NotWritten")));
     press(&mut ws, act(DriveAct::Run));
     assert!(matches!(status(&ws, StepId::Drive), StepStatus::Failed(_)));
     assert_eq!(status(&ws, StepId::SyncRule), StepStatus::Pending);
     assert!(notice(&ws).is_some_and(|key| key.starts_with("azworkspace-")), "{:?}", ws.notice);
     assert!(!all_done(&ws));
-    ssh.refuse(None);
+    assert_eq!(orders(&door), (1, 0));
+    door.refuse_drive(None);
     press(&mut ws, act(DriveAct::Run));
     assert!(all_done(&ws));
     assert_eq!(ssh.calls().iter().filter(|kind| **kind == "deliver").count(), 1, "the step that was done is not run again");
-    assert_eq!(ssh.calls().iter().filter(|kind| **kind == "drive").count(), 2);
+    assert_eq!(orders(&door), (2, 1));
 }
 
 #[test]

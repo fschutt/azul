@@ -502,7 +502,6 @@ azworkspace-deliver-binaries = Die Programmliste hat keine Datei von azlin-deliv
 azworkspace-deliver-binary-bad = Das Programm { $name } kann nicht installiert werden: Das Feld { $field } ist nicht gültig.
 azworkspace-drive-link-bad = Die Verbindung zum Laufwerk lässt sich nicht speichern: Das Feld { $field } ist nicht gültig.
 azworkspace-rules-bad = Die Sync-Regeln lassen sich nicht speichern: Das Feld { $field } ist nicht gültig.
-azworkspace-rules-delete-without-rule = Alte Mail lässt sich nach dem Kopieren nur löschen, wenn das Postfach nach dem Sync löscht.
 # Cloudflare
 azworkspace-cf-url-refused = Die Adresse des Cloudflare-Dienstes muss mit https beginnen.
 azworkspace-cf-unreachable = Cloudflare ist nicht erreichbar.
@@ -1635,8 +1634,6 @@ azworkspace-sync-released-now = Löschen wird fortgesetzt
 azworkspace-sync-needs-server = Die Mail-Sicherung braucht einen Server. Zuerst einen einrichten.
 azworkspace-sync-log-empty = Das Protokoll ist leer.
 azworkspace-sync-exported = Protokoll kopiert
-azworkspace-sync-write-failed = Der Server hat die Regel nicht angenommen. Es wurde nichts geändert.
-azworkspace-sync-read-failed = Der Server hat nicht geantwortet.
 azworkspace-sync-nothing = Noch kein Postfach zum Sichern
 azworkspace-sync-nothing-note = Legen Sie zuerst unter Postfächer ein Postfach an.
 azworkspace-sync-none-title = Noch nicht eingerichtet
@@ -1660,13 +1657,8 @@ azworkspace-sync-held = Löschen ist pausiert
 azworkspace-sync-go-on = Löschen fortsetzen
 azworkspace-sync-stop = Löschen pausieren
 azworkspace-sync-old-title = Alte E-Mails auf dem Server
-azworkspace-sync-old-lead = { $count ->
-    [one] Eine Nachricht lag schon auf dem Server, bevor die Sicherung begann. Was soll damit geschehen?
-   *[other] { $count } Nachrichten lagen schon auf dem Server, bevor die Sicherung begann. Was soll damit geschehen?
-}
 azworkspace-sync-old-keep = Kopieren und behalten
 azworkspace-sync-old-delete = Kopieren, dann löschen
-azworkspace-sync-old-needs-delete = Zuerst das Löschen einschalten.
 azworkspace-sync-old-kept = { $count ->
     [one] Eine alte Nachricht wird kopiert und bleibt auf dem Server.
    *[other] { $count } alte Nachrichten werden kopiert und bleiben auf dem Server.
@@ -3132,13 +3124,11 @@ azworkspace-drive-key-bad = { $field ->
 azworkspace-drive-key-no-link = Richten Sie zuerst die Sicherung ein.
 azworkspace-drive-key-no-seal = Der Server kann den Schlüssel nicht verschlüsselt speichern. Er braucht systemd 250 oder neuer.
 azworkspace-drive-key-not-loaded = Das Sicherungsprogramm ist mit dem Schlüssel nicht gestartet.
-azworkspace-drive-key-failed = Der Server hat den Schlüssel nicht angenommen (Code { $code }).
 azworkspace-drive-key-denied = Der Speicher hat den Schlüssel abgelehnt.
 azworkspace-drive-key-ended = Der Upload-Schlüssel ist abgelaufen.
 azworkspace-drive-key-wide = Dieser Schlüssel darf mehr, als E-Mail-Kopien hinzuzufügen. Der Server behält ihn nicht. Löschen Sie ihn bei Ihrem Speicher.
 azworkspace-drive-key-old-program = Das Sicherungsprogramm auf dem Server ist zu alt. Führen Sie die Schritte erneut aus.
 azworkspace-drive-key-stuck = Der Server hat die Änderung nicht übernommen. Prüfen Sie den Server und fügen Sie den Schlüssel dann erneut hinzu.
-azworkspace-drive-key-busy = Der Server arbeitet noch an der vorigen Änderung. Versuchen Sie es in einer Minute erneut.
 azworkspace-drive-key-not-running = Der Speicher nimmt den Schlüssel an, aber das Sicherungsprogramm beendet sich wieder. Der Schlüssel wurde nicht gespeichert.
 azworkspace-drive-key-still-running = Das Sicherungsprogramm wurde nicht beendet. Starten Sie den Server neu.
 
@@ -3170,7 +3160,6 @@ azworkspace-back-no-rule = Dieses Postfach ist nicht in der Sicherung. Führen S
 azworkspace-back-password = Der Server hat kein Passwort für dieses Postfach. Erstellen Sie unter Postfächer eines.
 azworkspace-back-quota = Der Mailserver nimmt gerade keine weiteren Nachrichten an. Versuchen Sie es in einer Stunde erneut.
 azworkspace-back-not-started = Die E-Mails sind zurück, aber das Sicherungsprogramm ist nicht wieder gestartet. Drücken Sie „Jetzt prüfen“.
-azworkspace-back-failed = Der Server hat die E-Mails nicht angenommen (Code { $code }).
 
 # ---- deleting an empty group ----
 azworkspace-groups-delete = Löschen

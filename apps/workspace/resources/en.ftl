@@ -502,7 +502,6 @@ azworkspace-deliver-binaries = The list of programs has no file of azlin-deliver
 azworkspace-deliver-binary-bad = The program { $name } cannot be installed: the field { $field } is not valid.
 azworkspace-drive-link-bad = The link to the drive cannot be saved: the field { $field } is not valid.
 azworkspace-rules-bad = The sync rules cannot be saved: the field { $field } is not valid.
-azworkspace-rules-delete-without-rule = Old mail can only be deleted after copying if the mailbox is set to delete after the sync.
 # Cloudflare
 azworkspace-cf-url-refused = The address of the Cloudflare service must start with https.
 azworkspace-cf-unreachable = Cloudflare cannot be reached.
@@ -1635,8 +1634,6 @@ azworkspace-sync-released-now = Deleting resumed
 azworkspace-sync-needs-server = The mail backup needs a server. Set one up first.
 azworkspace-sync-log-empty = Sync log is empty.
 azworkspace-sync-exported = Log copied
-azworkspace-sync-write-failed = The server rejected the rule. Nothing was changed.
-azworkspace-sync-read-failed = The server did not answer.
 azworkspace-sync-nothing = No mailbox to back up yet
 azworkspace-sync-nothing-note = Create a mailbox under Mailboxes first.
 azworkspace-sync-none-title = Not set up yet
@@ -1660,13 +1657,8 @@ azworkspace-sync-held = Deleting is paused
 azworkspace-sync-go-on = Resume deleting
 azworkspace-sync-stop = Pause deleting
 azworkspace-sync-old-title = Old mail on server
-azworkspace-sync-old-lead = { $count ->
-    [one] One message was on the server before the backup began. What should happen to it?
-   *[other] { $count } messages were on the server before the backup began. What should happen to them?
-}
 azworkspace-sync-old-keep = Copy and keep
 azworkspace-sync-old-delete = Copy, then delete
-azworkspace-sync-old-needs-delete = Turn deleting on first.
 azworkspace-sync-old-kept = { $count ->
     [one] One old message is copied and stays on the server.
    *[other] { $count } old messages are copied and stay on the server.
@@ -3211,13 +3203,11 @@ azworkspace-drive-key-bad = { $field ->
 azworkspace-drive-key-no-link = Set up the backup first.
 azworkspace-drive-key-no-seal = The server cannot store the key encrypted. It needs systemd 250 or later.
 azworkspace-drive-key-not-loaded = The backup program did not start with the key.
-azworkspace-drive-key-failed = The server did not take the key (code { $code }).
 azworkspace-drive-key-denied = The storage refused the key.
 azworkspace-drive-key-ended = The upload key has expired.
 azworkspace-drive-key-wide = This key can do more than add mail copies, so the server does not keep it. Delete it at your storage.
 azworkspace-drive-key-old-program = The backup program on the server is too old. Run the steps again.
 azworkspace-drive-key-stuck = The server did not take the change. Check the server, then add the key again.
-azworkspace-drive-key-busy = The server is still working on the previous change. Try again in a minute.
 azworkspace-drive-key-not-running = The storage accepts the key, but the backup program stops by itself. The key was not saved.
 azworkspace-drive-key-still-running = The backup program did not stop. Restart the server.
 
@@ -3249,7 +3239,6 @@ azworkspace-back-no-rule = This mailbox is not in the backup. Run the backup ste
 azworkspace-back-password = The server has no password for this mailbox. Create one under Mailboxes.
 azworkspace-back-quota = The mail server takes no more messages for now. Try again in an hour.
 azworkspace-back-not-started = The mail is back, but the backup program did not start again. Press Check now.
-azworkspace-back-failed = The server did not take the mail (code { $code }).
 
 # ---- deleting an empty group ----
 azworkspace-groups-delete = Delete

@@ -38,24 +38,24 @@ use crate::{
 const PROGRAM: &str = "/usr/local/bin/azdrive";
 const FOLDER: &str = "/etc/azlin";
 
-const RULES: &str = "/etc/azlin/rules.json";
+pub const RULES: &str = "/etc/azlin/rules.json";
 /// The public key that the mail is sealed to.
-const SEAL_TO: &str = "/etc/azlin/drop.json";
-const DRIVE: &str = "/etc/azlin/drive.json";
+pub const SEAL_TO: &str = "/etc/azlin/drop.json";
+pub const DRIVE: &str = "/etc/azlin/drive.json";
 
 /// The key of the storage, locked with the one of this server.
-const KEY: &str = "/etc/azlin/drive.credentials.json";
+pub const KEY: &str = "/etc/azlin/drive.credentials.json";
 /// One that is tried and not in use.
 const KEY_NEW: &str = "/etc/azlin/drive.credentials.json.new";
 const KEY_MOST: u64 = 64 << 10;
 /// What systemd calls it. It locks the name in with the key, so that no other file can take its place.
 const KEY_NAME: &str = "drive-key";
 /// Where the second service reads the open key while it runs.
-const OPEN_KEY: &str = "/run/credentials/azlin-sync.service/drive-key";
+pub const OPEN_KEY: &str = "/run/credentials/azlin-sync.service/drive-key";
 
 /// The lines that have systemd open the key for the second service.
 const KEY_LINES_FOLDER: &str = "/etc/systemd/system/azlin-sync.service.d";
-const KEY_LINES: &str = "/etc/systemd/system/azlin-sync.service.d/azlin-key.conf";
+pub const KEY_LINES: &str = "/etc/systemd/system/azlin-sync.service.d/azlin-key.conf";
 
 /// A new key is tried in a service of its own, while the copying goes on with the old one.
 const TRY_SERVICE: &str = "azlin-key-try.service";

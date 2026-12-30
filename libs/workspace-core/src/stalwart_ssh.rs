@@ -311,7 +311,7 @@ pub fn check_script(ssh: &dyn SshTransport, target: &Target, script: &StepScript
 /// # Errors
 ///
 /// The connection fails or the step fails (its words).
-pub fn apply_script_step(ssh: &dyn SshTransport, target: &Target, script: &StepScript, limits: &Limits) -> Outcome<StepState> {
+fn apply_script_step(ssh: &dyn SshTransport, target: &Target, script: &StepScript, limits: &Limits) -> Outcome<StepState> {
     let output = run_step(ssh, target, script.id, &script.script, limits.command_seconds, &[], limits)?;
     Ok(parse_state(&output.stdout))
 }

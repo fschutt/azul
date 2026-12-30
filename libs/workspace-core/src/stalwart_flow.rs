@@ -5,63 +5,72 @@
 //! when the server has its upload key) and `SyncRule` (the rules of the sync). The page shows [`StepId::FLOW`]: eleven
 //! rows, each with the sentence of [`StepId::words`].
 //!
-//! Everything the four steps write is checked before the first script runs: a file that is not
-//! valid is refused with its field, and nothing of the server has been changed yet. A step that is
+//! The program list is checked before the first script runs, so a list that is not valid changes nothing on the server. A step that is
 //! done is not run again; every step is safe to run again.
 //!
-//! The values of the storage steps come from the app ([`StorageInputs`]): the program list from the
-//! release, the link from the storage settings of the team (server, drive id, bucket) and the public
-//! drop key from the drive's own key object. The upload key goes its own way ([`crate::server_key`]):
-//! this module reads no storage and holds no storage secret.
+//! `Deliver` is a script. The other three are the ones of the app ([`AppSteps`]): `Names` looks at the zone, and `Drive` and `SyncRule` are
+//! orders to the server ([`crate::server_orders::drive`]), which the app signs. The upload key goes its own way: this module holds no secret.
 
 use std::path::Path;
 
 use crate::{
     admin_model::{Install, StepStatus},
     limits::Limits,
-    server_files::{drive_script, rules_script, DriveLink, DropFile, Rules, ServerBinary},
+    server_files::ServerBinary,
     ssh::{SshTransport, Target},
-    stalwart_plan::{triple_for, Mode, Spec, StepId, StepState},
-    stalwart_ssh::{apply_deliver, apply_script_step, install, Event, HostCheck, Installed},
+    stalwart_plan::{triple_for, Spec, StepId, StepState},
+    stalwart_ssh::{apply_deliver, install, Event, HostCheck, Installed},
     words::Outcome,
 };
 
 /// The four steps after the Stalwart install, in the order they run.
 pub const STORAGE_STEPS: [StepId; 4] = [StepId::Deliver, StepId::Names, StepId::Drive, StepId::SyncRule];
 
-/// What the storage steps write on the server.
+/// The program that the step `Deliver` puts on the server.
 #[derive(Clone, Copy, Debug)]
 pub struct StorageInputs<'a> {
     /// The pinned programs for every CPU ([`crate::server_files::ServerBinary`]).
     pub binaries: &'a [ServerBinary],
     /// The folder of the program list: a relative `local_path` is read from it.
     pub list_dir: &'a Path,
-    /// `drive.json`: how the server reaches the drive (server, drive id, region, bucket).
-    pub link: &'a DriveLink,
-    /// `drop.json`: the public drop key of the drive.
-    pub drop: &'a DropFile,
-    /// `rules.json`: what is read from Stalwart and what is done with it.
-    pub rules: &'a Rules,
-    /// Unix seconds now (the credential's expiry is judged against it).
-    pub now: u64,
 }
 
 impl StorageInputs<'_> {
-    /// Refuses what cannot be written, before any step runs.
+    /// Refuses a list that cannot be used, before any step runs.
     ///
     /// # Errors
     ///
-    /// The words of the file that is not valid (`azworkspace-drive-link-bad`,
-    /// `azworkspace-rules-bad`), or of a program list that has no entry for `triple`
-    /// (`azworkspace-deliver-binaries`, `azworkspace-deliver-binary-bad`).
-    pub fn check(&self, triple: &str, limits: &Limits) -> Outcome<()> {
+    /// The list has no entry for `triple`, or one that is not valid (`azworkspace-deliver-binaries`, `azworkspace-deliver-binary-bad`).
+    pub fn check(&self, triple: &str) -> Outcome<()> {
         for binary in crate::server_files::chosen_binaries(self.binaries, triple)? {
             binary.check()?;
         }
-        drive_script(self.link, self.drop, self.now, Mode::Apply, limits)?;
-        rules_script(self.rules, Mode::Apply, limits)?;
         Ok(())
     }
+}
+
+/// The steps that the app does itself.
+pub trait AppSteps {
+    /// The lines of the domain. `None` when they are not all in the zone yet.
+    ///
+    /// # Errors
+    ///
+    /// The zone could not be read, or not be written.
+    fn names(&mut self) -> Outcome<Option<StepState>>;
+
+    /// Tells the server where the drive is.
+    ///
+    /// # Errors
+    ///
+    /// The server did not take the order.
+    fn drive(&mut self) -> Outcome<StepState>;
+
+    /// Tells the server which mailboxes are copied.
+    ///
+    /// # Errors
+    ///
+    /// The server did not take the order.
+    fn rules(&mut self) -> Outcome<StepState>;
 }
 
 /// What the set-up needs: the connection, the wanted state, what the storage steps write.
@@ -86,39 +95,33 @@ pub enum StorageRun {
 }
 
 impl Flow<'_> {
-    /// Runs the eleven steps. `names` is the app's own step: it writes the DNS lines of the domain
-    /// through the way the user chose and reads them back from the zone's name servers; it says
-    /// what it did. `on_event` is told before and after each step of all eleven, and `state`
-    /// records them.
+    /// Runs the eleven steps. `on_event` is told before and after each of them, and `state` records them.
     ///
     /// # Errors
     ///
-    /// A file of the storage steps is not valid (before anything runs); otherwise as [`install`],
-    /// and the words of the failing storage step (its step is `Failed` in `state` and the later
-    /// ones stay as they were).
-    pub fn run(&self, state: &mut Install, names: &mut dyn FnMut() -> Outcome<StepState>, on_event: &mut dyn FnMut(StepId, &Event)) -> Outcome<Installed> {
+    /// The program list is not valid (before anything runs); otherwise as [`install`], and the words of the failing storage step (its step is
+    /// `Failed` in `state` and the later ones stay as they were).
+    pub fn run(&self, state: &mut Install, app: &mut dyn AppSteps, on_event: &mut dyn FnMut(StepId, &Event)) -> Outcome<(Installed, StorageRun)> {
         let Flow { ssh, target, spec, host, storage, limits } = *self;
-        let triple = triple_for(&host.report.arch)?;
-        storage.check(triple, limits)?;
+        storage.check(triple_for(&host.report.arch)?)?;
         let installed = install(ssh, target, spec, host, state, limits, on_event)?;
-        self.run_storage(state, &mut || names().map(Some), on_event)?;
-        Ok(installed)
+        let run = self.run_storage(state, app, on_event)?;
+        Ok((installed, run))
     }
 
     /// Runs the four steps of the mail to the drive that are not done, for a server whose mail is
-    /// installed. `names` reads the zone: `Some(state)` when the lines of the domain are there (or
-    /// were written), `None` when they are not all there yet. Then `Names` goes back to `Pending`,
+    /// installed. When the lines of the domain are not all there yet, `Names` goes back to `Pending`,
     /// nothing after it runs, and the answer says so: the user adds the lines, and the steps are
     /// run again.
     ///
     /// # Errors
     ///
-    /// A file of the storage steps is not valid (before anything runs), or the words of the failing
+    /// The program list is not valid (before anything runs), or the words of the failing
     /// step (its step is `Failed` in `state` and the later ones stay as they were).
-    pub fn run_storage(&self, state: &mut Install, names: &mut dyn FnMut() -> Outcome<Option<StepState>>, on_event: &mut dyn FnMut(StepId, &Event)) -> Outcome<StorageRun> {
+    pub fn run_storage(&self, state: &mut Install, app: &mut dyn AppSteps, on_event: &mut dyn FnMut(StepId, &Event)) -> Outcome<StorageRun> {
         let Flow { ssh, target, host, storage, limits, .. } = *self;
         let triple = triple_for(&host.report.arch)?;
-        storage.check(triple, limits)?;
+        storage.check(triple)?;
         for step in STORAGE_STEPS {
             if matches!(state.status(step), StepStatus::Done(_)) {
                 continue;
@@ -127,9 +130,9 @@ impl Flow<'_> {
             on_event(step, &Event::Started);
             let result = match step {
                 StepId::Deliver => apply_deliver(ssh, target, storage.binaries, triple, storage.list_dir, limits).map(Some),
-                StepId::Names => names(),
-                StepId::Drive => drive_script(storage.link, storage.drop, storage.now, Mode::Apply, limits).and_then(|script| apply_script_step(ssh, target, &script, limits)).map(Some),
-                _ => rules_script(storage.rules, Mode::Apply, limits).and_then(|script| apply_script_step(ssh, target, &script, limits)).map(Some),
+                StepId::Names => app.names(),
+                StepId::Drive => app.drive().map(Some),
+                _ => app.rules().map(Some),
             };
             match result {
                 Ok(Some(done)) => {

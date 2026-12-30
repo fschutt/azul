@@ -6,7 +6,6 @@
 5 apps/workspace/src/model.rs | SH042, SH075
 3 apps/workspace/src/ws_ci_server_real.rs | SH019, SH020
 1 apps/workspace/src/ws_install_real.rs | SH011
-2 apps/workspace/src/ws_sync.rs | SH021
 1 doc/src/mobile/toolchain.rs | SH049
 2 iso/crates/azctl/src/ctl/daily.rs | SH075
 1 iso/crates/azctl/src/ctl/devenv.rs | SH075
@@ -71,7 +70,6 @@
 2 libs/orders/src/send.rs | SH061: stays, the one value in both is the name of our program, a constant of letters, digits and `-` that is checked when it is compiled
 1 libs/php-client/runtime/build.sh | SH057
 1 libs/sdt/src/browser_check.rs | SH071: stays
-4 libs/workspace-core/src/mail_back.rs | SH010
 1 libs/workspace-core/src/metrics/source_drive.rs | SH016
 1 libs/workspace-core/src/metrics/source_mail.rs | SH016
 2 libs/workspace-core/src/metrics/source_server.rs | SH016
@@ -80,7 +78,6 @@
 2 libs/workspace-core/src/rep_look.rs | SH017
 1 libs/workspace-core/src/reputation.rs | SH017
 14 libs/workspace-core/src/server_files.rs | SH014
-3 libs/workspace-core/src/server_key.rs | SH015
 1 libs/workspace-core/src/ssh_russh.rs | SH008
 2 libs/workspace-core/src/ssh_upgrade.rs | SH011
 2 libs/workspace-core/src/stalwart_doors.rs | SH061

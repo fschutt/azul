@@ -33,7 +33,13 @@ use azworkspace_core::{
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
     mail_relay::RelayEntry,
-    server_orders::{mail::Got, relays::{Active, OldRelays}, signers::{Digest, Signers}, Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates},
+    server_orders::{
+        drive::{Back, Copies, Copying, Drive, GoOn, Key, Looked, Order, Rules, Runs, Service, Services},
+        mail::Got,
+        relays::{Active, OldRelays},
+        signers::{Digest, Signers},
+        Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates,
+    },
     ssh::{HostKey, SshTransport, Target},
     stalwart_plan::Secret,
     stalwart_ssh::Reach,
@@ -42,7 +48,7 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws_orders::{Came, Door, Down, Met, Place, Stands},
+    ws_orders::{Came, Deleting, Door, Down, Met, Place, Stands},
     ws_password::Asked,
     ws_password_fakes::SampleMailboxes,
 };
@@ -349,11 +355,9 @@ pub(crate) enum SyncSample {
     Missing,
 }
 
-/// What `azdrive deliver status --json`, `azdrive sync status --json` and `azdrive deliver journal`
-/// print on the sample server, as the read script has them: the status of the deliver side (two
-/// mailboxes), the status of the upload side and the last lines of the log, oldest first.
-/// `held` are the addresses whose deleting was stopped.
-fn sample_sync(now: u64, held: &[String]) -> String {
+/// The two services of the copy on the sample server: the status of the one that reads (two mailboxes), the status of the one that sends, and the last
+/// lines of the record, oldest first. `held` are the addresses whose deleting was stopped.
+fn sample_sync(now: u64, held: &[String]) -> Services {
     use azlin_deliver::{
         journal::{Counts, Event, Step},
         rules::{mailbox_id, Backlog},
@@ -396,22 +400,18 @@ fn sample_sync(now: u64, held: &[String]) -> String {
         Event::new(now.saturating_sub(190), &anna, Step::Verified).email("e2").hash("9f3a1c04"),
         Event::new(now.saturating_sub(120), &anna, Step::Verified).email("e1").hash("b07e55d2"),
     ];
-    let mut text = String::from("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n");
-    text.push_str(&serde_json::to_string(&status).unwrap_or_default());
-    text.push_str("\nAZ-STATUS-END\nAZ-UPLOAD-BEGIN\n");
     let upload = serde_json::json!({
         "version": 1, "updated": now, "started": now.saturating_sub(7_200), "pid": 4243, "state": "running", "waiting": null,
         "drive": "team-drive", "pending_files": 2, "pending_bytes": 180_000, "oldest_pending_age": 40, "uploaded": 310, "acked": 308,
         "failed_files": 0, "unreachable_since": null, "credentials_expire": now + 40_000, "last_error": null
     });
-    text.push_str(&upload.to_string());
-    text.push_str("\nAZ-UPLOAD-END\nAZ-JOURNAL-BEGIN\n");
-    for event in &events {
-        text.push_str(&serde_json::to_string(event).unwrap_or_default());
-        text.push('\n');
+    let runs = |status: String| Service { runs: Seen::Known(Runs::Yes), status: Seen::Known(status) };
+    Services {
+        reads: runs(serde_json::to_string(&status).unwrap_or_default()),
+        sends: runs(upload.to_string()),
+        record: Seen::Known(events.iter().map(|event| serde_json::to_string(event).unwrap_or_default() + "\n").collect()),
+        now: Seen::Known(now),
     }
-    text.push_str(&format!("AZ-JOURNAL-END\nAZ-UNITS-BEGIN\nactive\nactive\nAZ-UNITS-END\nAZ-NOW={now}\n"));
-    text
 }
 
 /// A server that shows one host key and answers the few scripts a sample run needs: the versions,
@@ -421,10 +421,6 @@ fn sample_sync(now: u64, held: &[String]) -> String {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SampleSsh {
     certified: Arc<AtomicBool>,
-    /// What the server says about the copy of mail to the storage.
-    sync: SyncSample,
-    /// The addresses whose deleting was stopped.
-    held: Arc<Mutex<Vec<String>>>,
     /// What the server says about outgoing port 25.
     port25: crate::ws_mail_fakes::Port25Sample,
     /// What the server says about the look at a relay.
@@ -434,11 +430,6 @@ pub(crate) struct SampleSsh {
 }
 
 impl SampleSsh {
-    /// A sample server that says `sync` about the copy of mail to the storage.
-    pub(crate) fn with_sync(sync: SyncSample) -> SampleSsh {
-        SampleSsh { sync, ..SampleSsh::default() }
-    }
-
     /// A sample server that says `port25` about outgoing port 25.
     pub(crate) fn with_port25(port25: crate::ws_mail_fakes::Port25Sample) -> SampleSsh {
         SampleSsh { port25, ..SampleSsh::default() }
@@ -523,29 +514,8 @@ impl SshTransport for SampleSsh {
             // the look at the host that the steps of the copy to the drive start with
             return said(SAMPLE_PROBE.to_string());
         }
-        if script.contains("want_program") || script.contains("AZLIN_DRIVE_LINK") {
-            // the programs and the link to the drive: the server did the step
-            return said("AZ-STATE=changed\n".to_string());
-        }
-        if script.contains("AZ-SYNC=") {
-            let held = self.held.lock().map(|h| h.clone()).unwrap_or_default();
-            return said(match self.sync {
-                SyncSample::Running => sample_sync(azul_appkit::update::unix_now(), &held),
-                SyncSample::Missing => "AZ-SYNC=missing\n".to_string(),
-            });
-        }
-        if script.contains("AZLIN_MAIL_BACK") {
-            return said("RESTORED=3\nPRESENT=0\nFAILED=0\n".to_string());
-        }
-        if script.contains("systemd-creds encrypt") {
-            // a key whose id holds `WIDE` stands for one that may do more than add copies
-            let (reach, key) = if script.contains("WIDE") { ("wide", "refused") } else { ("drop", "kept") };
-            return said(format!("DRIVE=team-drive\nKEY_REACH={reach}\nAZ-STATE=unchanged\nAZ-KEY={key}\n"));
-        }
-        if script.contains(azworkspace_core::server_key::KEY_FILE) && !script.contains("AZLIN_DRIVE_LINK") {
-            return said("AZ-STATE=changed\n".to_string());
-        }
-        if script.contains("AZLIN_SYNC_RULES") {
+        if script.contains("want_program") {
+            // the programs of the copy to the drive: the server did the step
             return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("AZ-SIGNED-IN=1") {
@@ -557,16 +527,6 @@ impl SshTransport for SampleSsh {
         }
         if script.contains("AZ-KEY=added") {
             return said("AZ-KEY=added\n".to_string());
-        }
-        if script.contains(" hold --mailbox ") || script.contains(" release --mailbox ") {
-            let address = script.split("--mailbox '").nth(1).and_then(|rest| rest.split('\'').next()).unwrap_or_default().to_string();
-            if let Ok(mut held) = self.held.lock() {
-                held.retain(|a| *a != address);
-                if script.contains(" hold --mailbox ") {
-                    held.push(address);
-                }
-            }
-            return said("HOLD=ok\n".to_string());
         }
         Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
     }
@@ -664,11 +624,49 @@ pub(crate) struct SampleDoor {
     mailboxes: SampleMailboxes,
     /// Every list of relays that a mail server got, and the keys in it.
     relays: Mutex<Vec<Vec<(RelayEntry, Secret)>>>,
+    /// What the servers say about the copy of the mail to the drive.
+    sync: SyncSample,
+    /// The addresses whose deleting was stopped.
+    stopped: Mutex<BTreeSet<String>>,
+    /// Every order about the drive, its rules and its key.
+    drive_orders: Mutex<Vec<Order>>,
+    /// What the servers answer when they are told where the drive is.
+    no_drive: Mutex<Option<Words>>,
     /// What every server answers instead.
     refuses: Option<Words>,
 }
 
 impl SampleDoor {
+    /// Servers that say `sync` about the copy of the mail to the drive.
+    pub(crate) fn with_sync(sync: SyncSample) -> SampleDoor {
+        SampleDoor { sync, ..SampleDoor::default() }
+    }
+
+    /// What the servers were told about the drive, its rules and its key.
+    #[cfg(test)]
+    pub(crate) fn drive_orders(&self) -> Vec<Order> {
+        self.drive_orders.lock().expect("the orders").clone()
+    }
+
+    /// The servers do not take the drive any more, or take it again.
+    #[cfg(test)]
+    pub(crate) fn refuse_drive(&self, words: Option<Words>) {
+        *self.no_drive.lock().expect("the refusal") = words;
+    }
+
+    fn note(&self, order: Order) {
+        self.drive_orders.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(order);
+    }
+
+    /// An order that leaves the lock as it was.
+    fn said<T>(&self, at: &Place, answer: T) -> Came<T> {
+        let lock = match at.orders {
+            TakesOrders::Yes { lock, .. } => lock,
+            TakesOrders::NotYet => Lock::Open,
+        };
+        self.came(at, lock, answer)
+    }
+
     #[cfg(test)]
     pub(crate) fn refusing(words: Words) -> SampleDoor {
         SampleDoor { refuses: Some(words), ..SampleDoor::default() }
@@ -764,6 +762,67 @@ impl Door for SampleDoor {
         };
         let after = seen.without(key).map_err(|_| Words::new("azworkspace-orders-refused").arg("host", at.target.host.as_str()).arg("reason", "no owner"));
         self.came(at, lock, after).flat()
+    }
+
+    fn look_drive(&self, at: &Place) -> Came<Looked> {
+        self.note(Order::Look);
+        let stopped: Vec<String> = self.stopped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect();
+        self.said(
+            at,
+            match self.sync {
+                SyncSample::Running => Looked::There(Box::new(sample_sync(azul_appkit::update::unix_now(), &stopped))),
+                SyncSample::Missing => Looked::NoProgram,
+            },
+        )
+    }
+
+    fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying> {
+        self.note(Order::SetDrive { drive: drive.clone() });
+        let refused = self.no_drive.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        self.said(at, refused.map_or(Ok(Copying::WaitsForKey), Err)).flat()
+    }
+
+    fn set_rules(&self, at: &Place, rules: &Rules) -> Came<()> {
+        self.note(Order::SetRules { rules: rules.clone() });
+        self.said(at, ())
+    }
+
+    /// A key whose id holds `WIDE` stands for one that can do more than add copies.
+    fn give_key(&self, at: &Place, key: &Key) -> Came<()> {
+        self.note(Order::GiveKey { key: key.clone() });
+        let kept = if key.id.expose().contains("WIDE") { Err(Words::new("azworkspace-drive-key-wide")) } else { Ok(()) };
+        self.said(at, kept).flat()
+    }
+
+    fn take_key(&self, at: &Place) -> Came<()> {
+        self.note(Order::TakeKey);
+        self.said(at, ())
+    }
+
+    fn deleting(&self, at: &Place, address: &str, deleting: Deleting) -> Came<()> {
+        let mut stopped = self.stopped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // drop: whether the address was in the list before changes no answer
+        let _ = match deleting {
+            Deleting::Stops => stopped.insert(address.to_string()),
+            Deleting::GoesOn => stopped.remove(address),
+        };
+        self.said(at, ())
+    }
+
+    fn bring_back(&self, at: &Place, _address: &str, copies: &mut dyn Copies, told: &mut dyn FnMut(Back, u64) -> GoOn) -> Came<Back> {
+        let mut back = Back::default();
+        let result = loop {
+            match copies.next_batch() {
+                Ok(Some(batch)) => back.restored += batch.messages,
+                Ok(None) => break Ok(back),
+                Err(words) => break Err(words),
+            }
+            match told(back, copies.total()) {
+                GoOn::Yes => {}
+                GoOn::Stop => break Ok(back),
+            }
+        };
+        self.said(at, result).flat()
     }
 }
 
