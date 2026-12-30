@@ -29,6 +29,7 @@
 )]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,7 +44,7 @@ use azlin_proto::units::{Secs, UnixSecs};
 use super::map::MayDelete;
 use super::meta::db::{MetaDb, MetaError};
 use super::store::shard::ShardStore;
-use super::Node;
+use super::{Node, NodeError};
 
 /// How often a server reads the queues.
 pub const GC_EVERY: Duration = Duration::from_secs(300);
@@ -588,11 +589,98 @@ impl Sweep {
     }
 }
 
+/// What [`gc_loop`] has of its node, so that a test can run the loop itself.
+pub(crate) trait GcHost: Send + Sync + 'static {
+    /// The file that keeps what was dropped ([`Dropped`]).
+    fn done_file(&self) -> PathBuf;
+    /// The last pass, the last clean sweep and the wake.
+    fn gc(&self) -> &GcState;
+    /// The wait before the next pass: `base`, or less when somebody wakes the loop.
+    async fn wait(&self, base: Duration);
+    /// The node drains (an upgrade, a shutdown).
+    fn draining(&self) -> bool;
+    /// The shard disks, once the node has them.
+    fn store(&self) -> Option<Arc<ShardStore>>;
+    /// A page of the queues, and the leader time when it starts a sweep.
+    async fn page(&self, from: QueueCursor) -> Result<(Queues, Option<i64>), MetaError>;
+    /// A disk that the map has on this server does not serve now.
+    fn disk_away(&self, store: &ShardStore) -> bool;
+    fn time_sync_failed(&self) -> bool;
+    async fn is_leader(&self) -> bool;
+    /// What each server says it has swept.
+    async fn reports(&self) -> Vec<Read<i64>>;
+    /// Ends the rows older than `before` in the whole group.
+    async fn end_rows(&self, before: i64) -> Result<(), NodeError>;
+}
+
+impl GcHost for Node {
+    fn done_file(&self) -> PathBuf {
+        self.home.file(crate::s3d::state::StateFile::GcDone)
+    }
+
+    fn gc(&self) -> &GcState {
+        &self.gc
+    }
+
+    async fn wait(&self, base: Duration) {
+        tokio::select! {
+            () = tokio::time::sleep(base) => {}
+            () = self.gc.wake.notified() => {}
+        }
+    }
+
+    fn draining(&self) -> bool {
+        self.draining.load(Ordering::Relaxed)
+    }
+
+    fn store(&self) -> Option<Arc<ShardStore>> {
+        self.shards.get().map(|svc| svc.store.clone())
+    }
+
+    async fn page(&self, from: QueueCursor) -> Result<(Queues, Option<i64>), MetaError> {
+        self.sm.read(move |db| page_of(db, from, PASS_CHUNKS)).await
+    }
+
+    fn disk_away(&self, store: &ShardStore) -> bool {
+        !store
+            .not_serving(super::disks::placed_here(self).as_deref())
+            .is_empty()
+    }
+
+    fn time_sync_failed(&self) -> bool {
+        super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some()
+    }
+
+    async fn is_leader(&self) -> bool {
+        self.raft.is_leader().await
+    }
+
+    async fn reports(&self) -> Vec<Read<i64>> {
+        sweep_reports(self).await
+    }
+
+    async fn end_rows(&self, before: i64) -> Result<(), NodeError> {
+        self.propose(RaftRequest::GcDone { before })
+            .await
+            .map(|_| ())
+    }
+}
+
+/// [`queued_page`] from `from` on, with the leader time when it is the first page of a sweep.
+fn page_of(db: &MetaDb, from: QueueCursor, max: usize) -> Result<(Queues, Option<i64>), MetaError> {
+    let began = if from == QueueCursor::Start {
+        Some(db.leader_time()?)
+    } else {
+        None
+    };
+    Ok((queued_page(db, from, max)?, began))
+}
+
 /// The garbage collection on this server: every [`GC_EVERY`] (or at once when woken,
 /// [`GcState::wake`]), the queued chunks' shards leave its disks; on the leader, the rows older
 /// than [`GC_GRACE_SECS`] end, at most once an hour.
-pub async fn gc_loop(node: Arc<Node>) {
-    let done_file = node.home.file(crate::s3d::state::StateFile::GcDone);
+pub(crate) async fn gc_loop<H: GcHost>(node: Arc<H>) {
+    let done_file = node.done_file();
     // the file can be 40 MB: read off the runtime's workers
     let mut done = {
         let path = done_file.clone();
@@ -623,20 +711,17 @@ pub async fn gc_loop(node: Arc<Node>) {
         } else {
             PAGE_EVERY
         };
-        tokio::select! {
-            () = tokio::time::sleep(wait) => {}
-            () = node.gc.wake.notified() => {}
-        }
-        if node.draining.load(Ordering::Relaxed) {
+        node.wait(wait).await;
+        if node.draining() {
             continue;
         }
-        let Some(svc) = node.shards.get().cloned() else {
+        let Some(store) = node.store() else {
             continue;
         };
         // While two maps are in dispute the queues stay as they are. The disks' writers would refuse
         // each shard anyway, but the leader must not end the rows either: after `GC_HOLD_MAX` it does
         // so whatever the servers say, and the shards would then stay on the disks for good.
-        match svc.store.may_delete() {
+        match store.may_delete() {
             MayDelete::Yes => {}
             MayDelete::No(dispute) => {
                 log::warn!(target: "azlin::gc", "the garbage collection waits: {dispute}");
@@ -645,18 +730,7 @@ pub async fn gc_loop(node: Arc<Node>) {
             }
         }
         let from = cursor;
-        let (q, began) = match node
-            .sm
-            .read(move |db| -> Result<(Queues, Option<i64>), MetaError> {
-                let began = if from == QueueCursor::Start {
-                    Some(db.leader_time()?)
-                } else {
-                    None
-                };
-                Ok((queued_page(db, from, PASS_CHUNKS)?, began))
-            })
-            .await
-        {
+        let (q, began) = match node.page(from).await {
             Ok(qb) => qb,
             Err(e) => {
                 log::warn!(target: "azlin::gc", "the delete queues do not read: {e}");
@@ -670,11 +744,7 @@ pub async fn gc_loop(node: Arc<Node>) {
         sweep.add(&q);
         // a disk away that the map still has here makes the sweep a partial one; one the map took
         // out (a replaced disk has a new id) does not (X-DELTA-NODE-DATA-7)
-        if !svc
-            .store
-            .not_serving(super::disks::placed_here(&node).as_deref())
-            .is_empty()
-        {
+        if node.disk_away(&store) {
             sweep.dirty = true;
         }
         let mut pass = Pass {
@@ -682,7 +752,7 @@ pub async fn gc_loop(node: Arc<Node>) {
             queued: q.chunks.len() as u64,
             ..Pass::default()
         };
-        let work = done.pass(&svc.store, &q.chunks).await;
+        let work = done.pass(&store, &q.chunks).await;
         pass.dropped = work.dropped;
         pass.errors = work.errors.len();
         if !work.errors.is_empty() {
@@ -705,7 +775,7 @@ pub async fn gc_loop(node: Arc<Node>) {
                 work.errors.first().unwrap_or_default()
             );
         }
-        node.gc.record(pass);
+        node.gc().record(pass);
         cursor = q.next;
         if cursor == QueueCursor::Start {
             if !sweep.over {
@@ -713,7 +783,7 @@ pub async fn gc_loop(node: Arc<Node>) {
             }
             swept_oldest = sweep.oldest;
             if let (false, Some(began)) = (sweep.dirty, sweep.began) {
-                node.gc.set_swept_from(began.saturating_sub(SWEEP_MARGIN));
+                node.gc().set_swept_from(began.saturating_sub(SWEEP_MARGIN));
             }
             sweep = Sweep::default();
         }
@@ -755,19 +825,17 @@ pub async fn gc_loop(node: Arc<Node>) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        let time_sync_failed =
-            super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some();
-        if gc_ends_before(t, oldest, ended_at, time_sync_failed).is_some()
+        if gc_ends_before(t, oldest, ended_at, node.time_sync_failed()).is_some()
             && t.saturating_sub(asked_at) >= GC_EVERY.as_secs() as i64
-            && node.raft.is_leader().await
+            && node.is_leader().await
         {
             asked_at = t;
-            let reports = sweep_reports(&node).await;
+            let reports = node.reports().await;
             let before = gc_end_before(t, GC_GRACE_SECS, GC_HOLD_MAX, &reports);
             // the rows older than what every server swept
             if oldest.is_some_and(|o| o < before) {
-                match node.propose(RaftRequest::GcDone { before }).await {
-                    Ok(_) => ended_at = t,
+                match node.end_rows(before).await {
+                    Ok(()) => ended_at = t,
                     Err(e) => log::info!(
                         target: "azlin::gc",
                         "ending the delete queues' old rows: {e} (tried again within the hour)"
@@ -1006,6 +1074,105 @@ mod tests {
         let work = done.pass(&s, &[dead]).await;
         assert_eq!((work.dropped, work.errors.len()), (1, 0), "{work:?}");
         assert!(!matches!(there().await, Held::Live { .. }));
+    }
+
+    /// A server that leads and has a file's rows older than [`GC_HOLD_MAX`], and what its loop did.
+    struct Leader {
+        dir: tempfile::TempDir,
+        store: Arc<ShardStore>,
+        db: std::sync::Mutex<MetaDb>,
+        gc: GcState,
+        turns: crate::s3d::turns_test::Turns,
+        ended: std::sync::Mutex<Vec<i64>>,
+    }
+
+    impl GcHost for Leader {
+        fn done_file(&self) -> PathBuf {
+            self.dir.path().join(DONE_FILE)
+        }
+
+        fn gc(&self) -> &GcState {
+            &self.gc
+        }
+
+        async fn wait(&self, _base: Duration) {
+            self.turns.wait().await;
+        }
+
+        fn draining(&self) -> bool {
+            false
+        }
+
+        fn store(&self) -> Option<Arc<ShardStore>> {
+            Some(self.store.clone())
+        }
+
+        async fn page(&self, from: QueueCursor) -> Result<(Queues, Option<i64>), MetaError> {
+            page_of(&self.db.lock().unwrap(), from, PASS_CHUNKS)
+        }
+
+        fn disk_away(&self, _store: &ShardStore) -> bool {
+            false
+        }
+
+        fn time_sync_failed(&self) -> bool {
+            false
+        }
+
+        async fn is_leader(&self) -> bool {
+            true
+        }
+
+        /// Another server says that it has not swept: only the clock ends the rows.
+        async fn reports(&self) -> Vec<Read<i64>> {
+            vec![Read::Absent]
+        }
+
+        async fn end_rows(&self, before: i64) -> Result<(), NodeError> {
+            self.ended.lock().unwrap().push(before);
+            Ok(())
+        }
+    }
+
+    /// The loop of a server that leads, during a dispute and after it. RED when the loop does not ask: the disks refuse each
+    /// shard, but the leader ends the rows because they are older than [`GC_HOLD_MAX`], and nobody drops the shards after that.
+    /// iso/mutants/S1112-gc-loop.patch takes the question out.
+    #[tokio::test]
+    async fn the_loop_drops_nothing_and_ends_no_row_during_a_dispute() {
+        let dir = tempfile::tempdir().unwrap();
+        let switch = Switch::default();
+        let store = Arc::new(store_asking(dir.path(), &[1], switch.ask()));
+        let nonce = [9u8; 32];
+        let dead = chunk_id(&nonce, 0, 0);
+        put(&store, dead, 0).await;
+        let mut db = MetaDb::open_memory().unwrap();
+        assert_eq!(apply(&mut db, 1, open(3, nonce)), RaftResponse::Ok);
+        assert_eq!(apply(&mut db, 2, abort(3, 13)), RaftResponse::Ok);
+        let leader = Arc::new(Leader {
+            dir,
+            store,
+            db: std::sync::Mutex::new(db),
+            gc: GcState::default(),
+            turns: Default::default(),
+            ended: Default::default(),
+        });
+        let there = || async {
+            let held = leader.store.peek(1, vec![key(dead, 0)]).await.unwrap();
+            matches!(held[0], Held::Live { .. })
+        };
+        let running = tokio::spawn(gc_loop(leader.clone()));
+        switch.begin();
+        for _ in 0..2 {
+            leader.turns.one().await;
+            assert_eq!(*leader.ended.lock().unwrap(), [0i64; 0]);
+            assert!(leader.gc.status().last.is_none(), "no pass was made");
+            assert!(there().await);
+        }
+        switch.settle();
+        leader.turns.one().await;
+        assert!(!there().await);
+        assert_eq!(leader.ended.lock().unwrap().len(), 1);
+        running.abort();
     }
 
     /// TESTREVIEW27 (gc.rs:182): a disk out of service during a pass is not skipped for good.

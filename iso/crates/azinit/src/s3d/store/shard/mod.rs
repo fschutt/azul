@@ -43,9 +43,9 @@ use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 use tokio::sync::{oneshot, Semaphore};
 
-pub use self::ask::AskDelete;
 #[cfg(test)]
 pub(crate) use self::ask::{a_dispute, Switch};
+pub use self::ask::{order_refused, AskDelete};
 use self::index::{Entry, Index, IndexConfig, VolumeRow};
 use self::reader::{range_plan, Check, ReadConfig, ReadError, Reader};
 use self::writer::{DiskStatus, Job, WriterState};

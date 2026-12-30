@@ -1130,7 +1130,7 @@ fn may_empty(may: &MayDelete) -> Result<(), (u16, String)> {
         MayDelete::Yes => Ok(()),
         MayDelete::No(dispute) => Err((
             409,
-            format!("burn-in refused, nothing is deleted now: {dispute}; settle that first"),
+            super::store::shard::order_refused("the burn-in", dispute),
         )),
     }
 }

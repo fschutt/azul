@@ -12,6 +12,7 @@ use crate::s3d::store::shard::reader::ReadConfig;
 use crate::s3d::store::shard::{
     AskDelete, BurnInGate, DiskSpec, PutError, ShardConfig, ShardStore,
 };
+use crate::s3d::turns_test::Turns;
 use azlin_proto::pghealth::DiskSpeed;
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::{pg_of, Placement, Placer, PG_COUNT};
@@ -152,9 +153,7 @@ impl Stage0 {
             life: crate::s3d::disklife::DiskLife::default(),
             clock: std::sync::atomic::AtomicI64::new(at),
             step,
-            go: tokio::sync::Semaphore::new(0),
-            waits: AtomicU64::new(0),
-            asked: AtomicU64::new(0),
+            turns: Turns::default(),
             audits: AtomicU64::new(0),
             // the steps of a stage end in a moment: a pass waits for them as the loop did before the bound was
             // there, however long a loaded machine takes (a test that holds a step sets a short one)
@@ -176,11 +175,7 @@ pub(crate) struct StageHost {
     clock: std::sync::atomic::AtomicI64,
     /// Seconds the clock moves each time the loop is let through.
     step: i64,
-    go: tokio::sync::Semaphore,
-    /// How many times the loop reached its wait.
-    waits: AtomicU64,
-    /// How many passes the test asked for.
-    asked: AtomicU64,
+    turns: Turns,
     /// The hour's codeword audits the loop asked for.
     pub audits: AtomicU64,
     /// How long one pass of the scrub's loop waits for the steps it started ([`PgHost::scrub_bound`]).
@@ -207,16 +202,7 @@ impl StageHost {
     /// Lets the loop make ONE pass - its clock moves `step` seconds first - and returns when it waits
     /// again, so what the pass did is done (a compaction it started is a task of its own that runs on).
     pub async fn pass(&self) {
-        let k = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
-        self.go.add_permits(1);
-        let back = async {
-            while self.waits.load(Ordering::SeqCst) < k + 1 {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(300), back)
-            .await
-            .expect("the loop did not come back to its wait");
+        self.turns.one().await;
     }
 }
 
@@ -247,10 +233,7 @@ impl PgHost for StageHost {
     }
 
     async fn wait(&self, _base: Duration) {
-        self.waits.fetch_add(1, Ordering::SeqCst);
-        if let Ok(permit) = self.go.acquire().await {
-            permit.forget();
-        }
+        self.turns.wait().await;
         self.advance(self.step);
     }
 

@@ -65,7 +65,9 @@ pub(super) enum Job {
     ///   It reads as absent, repair writes the good one at a new place if four others are good, and
     ///   the bad bytes stay where they are.
     /// - A shard that does not fit its chunk (`at` is none) is marked void as always. Four checked
-    ///   shards have given the chunk by then. The mark is one bit in its header and its bytes stay.
+    ///   shards have given the chunk by then. The mark is one bit in its header and its bytes stay. It is
+    ///   meant to last: of two shards with other bytes under one key, an index that is rebuilt from the
+    ///   disk takes the first, so without the mark the wrong one would keep the good one out.
     ///
     /// The bytes that stay count as dead ones of their volume. The disk's next compaction after the
     /// dispute frees them.

@@ -401,6 +401,25 @@ pub struct MapCache {
 /// advised to drain.
 type PreparedView = (u64, OutSet, OutSet, BTreeSet<DiskId>, Arc<Placed>);
 
+/// Whether something may be deleted now, and the time that does not count for what is deleted after a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trash {
+    pub may_delete: MayDelete,
+    /// The settled disputes ([`MapState::pauses`]).
+    pub pauses: Vec<Pause>,
+}
+
+impl Trash {
+    /// No dispute, now or before.
+    #[cfg(test)]
+    pub fn always() -> Trash {
+        Trash {
+            may_delete: MayDelete::Yes,
+            pauses: Vec::new(),
+        }
+    }
+}
+
 impl MapCache {
     pub fn new(state: Arc<MapState>, control: Option<Arc<Control>>) -> MapCache {
         MapCache {
@@ -433,9 +452,15 @@ impl MapCache {
         self.state.may_delete()
     }
 
-    /// The disputes that are settled, oldest first ([`MapState::pauses`]).
-    pub fn pauses(&self) -> Vec<Pause> {
-        self.state.pauses()
+    /// What whoever deletes something after a time goes by. The order of the two reads counts: a map that settles a dispute
+    /// writes the pause first and ends the dispute then. Read the other way round, the answer could be the old pauses and
+    /// "yes", and files whose days stood still would go.
+    pub fn trash(&self) -> Trash {
+        let may_delete = self.state.may_delete();
+        Trash {
+            may_delete,
+            pauses: self.state.pauses(),
+        }
     }
 
     /// The two maps of one number that wait for the owner's word, if there are any

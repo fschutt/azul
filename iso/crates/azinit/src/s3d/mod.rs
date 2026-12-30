@@ -43,6 +43,8 @@ pub mod status;
 pub mod store;
 pub mod tls;
 pub mod tls_node;
+#[cfg(test)]
+mod turns_test;
 pub mod turso_export;
 pub mod upgrade;
 
@@ -3216,6 +3218,68 @@ pub(crate) async fn destroy_input<S: DestroyInput>(input: &S) -> Result<S::State
     Ok(input.state())
 }
 
+/// What [`membership_loop`] has of its node, so that a test can run the loop itself.
+pub(crate) trait VoterHost: DestroyInput + Send + Sync + 'static {
+    /// The wait before the next turn.
+    async fn wait(&self);
+    async fn is_leader(&self) -> bool;
+    /// Two maps with one number that this server has seen, while the root key has not said which one counts.
+    fn dispute(&self) -> Option<azlin_proto::placement::sign::Dispute>;
+    /// The voters as the map or the node rows have them; empty while a slot has no node.
+    fn wanted(&self) -> BTreeMap<u64, BasicNode>;
+    /// Why `wanted` is empty.
+    fn not_full(&self) -> String;
+    fn is_made_of(&self, want: &BTreeMap<u64, BasicNode>) -> bool;
+    /// Makes `want` the voters. An error says why they stay as they are.
+    async fn change(&self, want: BTreeMap<u64, BasicNode>) -> Result<(), String>;
+}
+
+impl VoterHost for Node {
+    async fn wait(&self) {
+        tokio::time::sleep(Duration::from_secs(self.intervals().membership)).await;
+    }
+
+    async fn is_leader(&self) -> bool {
+        self.raft.is_leader().await
+    }
+
+    fn dispute(&self) -> Option<azlin_proto::placement::sign::Dispute> {
+        self.maps.dispute()
+    }
+
+    fn wanted(&self) -> BTreeMap<u64, BasicNode> {
+        members_of(&self.control)
+    }
+
+    fn not_full(&self) -> String {
+        let st = self.control.get();
+        let (k, m) = st.layout();
+        let rows: Vec<String> = st
+            .snap
+            .nodes
+            .iter()
+            .map(|n| format!("{} in slot {}", n.name, n.slot))
+            .collect();
+        let vote: std::collections::BTreeSet<u64> =
+            self.raft.metrics().membership_config.voter_ids().collect();
+        format!(
+            "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {vote:?}",
+            rows.join(", "),
+        )
+    }
+
+    fn is_made_of(&self, want: &BTreeMap<u64, BasicNode>) -> bool {
+        self.raft.is_made_of(want)
+    }
+
+    async fn change(&self, want: BTreeMap<u64, BasicNode>) -> Result<(), String> {
+        self.raft
+            .change_membership(want)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Whether the leader may change the voters. An error says why not.
 fn voters_may_change(
     dispute: Option<&azlin_proto::placement::sign::Dispute>,
@@ -3230,17 +3294,16 @@ fn voters_may_change(
 /// new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure. It changes
 /// the voters only on rows it read again just now ([`destroy_input`]): a stale leader would revert
 /// a replace. While two maps are in dispute the voters stay as they are: the maps name them too.
-async fn membership_loop(node: Arc<Node>) {
-    let every = Duration::from_secs(node.intervals().membership);
+async fn membership_loop<H: VoterHost>(node: Arc<H>) {
     let mut waiting: Option<String> = None;
     loop {
-        tokio::time::sleep(every).await;
-        if !node.raft.is_leader().await {
+        node.wait().await;
+        if !node.is_leader().await {
             waiting = None;
             continue;
         }
         let input = destroy_input(&*node).await;
-        if let Err(why) = input.and_then(|_| voters_may_change(node.maps.dispute().as_ref())) {
+        if let Err(why) = input.and_then(|_| voters_may_change(node.dispute().as_ref())) {
             let why = format!("the Raft voters stay as they are: {why}");
             if waiting.as_deref() != Some(why.as_str()) {
                 status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
@@ -3248,23 +3311,10 @@ async fn membership_loop(node: Arc<Node>) {
             }
             continue;
         }
-        let want = members_of(&node.control);
+        let want = node.wanted();
         if want.is_empty() {
             // A slot without a node: the voters stay as they are until the layout is full.
-            let st = node.control.get();
-            let (k, m) = st.layout();
-            let rows: Vec<String> = st
-                .snap
-                .nodes
-                .iter()
-                .map(|n| format!("{} in slot {}", n.name, n.slot))
-                .collect();
-            let vote: std::collections::BTreeSet<u64> =
-                node.raft.metrics().membership_config.voter_ids().collect();
-            let why = format!(
-                "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {vote:?}",
-                rows.join(", "),
-            );
+            let why = node.not_full();
             if waiting.as_deref() != Some(why.as_str()) {
                 status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
                 waiting = Some(why);
@@ -3272,12 +3322,12 @@ async fn membership_loop(node: Arc<Node>) {
             continue;
         }
         // a new server is a member before it votes, so the members alone do not say that it is done
-        if node.raft.is_made_of(&want) {
+        if node.is_made_of(&want) {
             waiting = None;
             continue;
         }
         let to: Vec<u64> = want.keys().copied().collect();
-        match node.raft.change_membership(want).await {
+        match node.change(want).await {
             Ok(()) => {
                 waiting = None;
                 status::status_event(
@@ -4142,6 +4192,81 @@ mod tests {
         let why = voters_may_change(Some(&dispute)).unwrap_err();
         assert!(why.contains("the number 2"), "{why}");
         assert_eq!(voters_may_change(None), Ok(()));
+    }
+
+    /// A leader whose rows name server 3, which does not vote yet.
+    struct LeaderOfTwo {
+        turns: turns_test::Turns,
+        dispute: std::sync::Mutex<Option<azlin_proto::placement::sign::Dispute>>,
+        /// The voters after each change.
+        changes: std::sync::Mutex<Vec<Vec<u64>>>,
+    }
+
+    impl DestroyInput for LeaderOfTwo {
+        type State = ();
+
+        async fn refresh(&self) {}
+
+        fn age(&self) -> azlin_proto::units::Secs {
+            azlin_proto::units::Secs::ZERO
+        }
+
+        fn state(&self) {}
+    }
+
+    impl VoterHost for LeaderOfTwo {
+        async fn wait(&self) {
+            self.turns.wait().await;
+        }
+
+        async fn is_leader(&self) -> bool {
+            true
+        }
+
+        fn dispute(&self) -> Option<azlin_proto::placement::sign::Dispute> {
+            self.dispute.lock().unwrap().clone()
+        }
+
+        fn wanted(&self) -> BTreeMap<u64, BasicNode> {
+            (1..=3).map(|id| (id, BasicNode::default())).collect()
+        }
+
+        fn not_full(&self) -> String {
+            unreachable!("the rows are full")
+        }
+
+        fn is_made_of(&self, want: &BTreeMap<u64, BasicNode>) -> bool {
+            let ids: Vec<u64> = want.keys().copied().collect();
+            self.changes.lock().unwrap().last() == Some(&ids)
+        }
+
+        async fn change(&self, want: BTreeMap<u64, BasicNode>) -> Result<(), String> {
+            let ids = want.into_keys().collect();
+            self.changes.lock().unwrap().push(ids);
+            Ok(())
+        }
+    }
+
+    /// The loop itself: server 3 becomes a voter after the dispute and not during it. RED when the loop does not ask;
+    /// iso/mutants/S1112-voter-loop.patch takes the question out.
+    #[tokio::test]
+    async fn the_loop_changes_no_voter_during_a_dispute() {
+        let leader = Arc::new(LeaderOfTwo {
+            turns: Default::default(),
+            dispute: std::sync::Mutex::new(Some(store::shard::a_dispute())),
+            changes: Default::default(),
+        });
+        let running = tokio::spawn(membership_loop(leader.clone()));
+        for _ in 0..2 {
+            leader.turns.one().await;
+            assert!(leader.changes.lock().unwrap().is_empty());
+        }
+        *leader.dispute.lock().unwrap() = None;
+        for _ in 0..2 {
+            leader.turns.one().await;
+            assert_eq!(*leader.changes.lock().unwrap(), [vec![1, 2, 3]]);
+        }
+        running.abort();
     }
 
     /// ARCH27 RF7 (BuildKind): the node is a dev build exactly when it has the `dev` feature,
