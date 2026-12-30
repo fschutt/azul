@@ -2,7 +2,7 @@
 //! each script from a list in order, and records what it was asked and what it was sent.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -19,8 +19,8 @@ use azworkspace_core::{
 
 use crate::{
     home::{Home, ProxyRecord},
-    proxylist::{self, ProxyList, LIST_HEADER},
     server_program::ServerSource,
+    serverlist::{self, Joined, ServerList, LIST_START},
     store::Store,
 };
 
@@ -129,8 +129,6 @@ impl Scripted {
 pub struct Servers {
     dir: TempDir,
     all: Vec<Running>,
-    /// The time of the servers.
-    now: u64,
     /// The names of the servers that were given a list, in order.
     given: Mutex<Vec<String>>,
 }
@@ -149,12 +147,26 @@ impl Running {
     fn host_key(&self) -> HostKey {
         Scripted::on(&self.host.lock().unwrap(), 22, self.last).key
     }
+
+    /// Every file with a list, as `fleet::list_script` prints it: a line with the name, then each line of the file behind the same word.
+    fn lists(&self) -> String {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(serverlist::dir(self.store.root())).into_iter().flatten().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|end| end == "txt")).collect();
+        files.sort();
+        let mut said = String::new();
+        for file in files {
+            said.push_str(&format!("\nLISTED={}{}\n", crate::fleet::LIST_MARK, file.file_name().unwrap().to_str().unwrap()));
+            for line in std::fs::read_to_string(&file).unwrap().lines() {
+                said.push_str(&format!("LISTED={line}\n"));
+            }
+        }
+        said
+    }
 }
 
 impl Servers {
     /// Servers with these names at 192.0.2.10 and the addresses after it, and a computer of the owner, `owner`, that knows them all and whose key they trust.
-    pub fn new(names: &[&str], now: u64) -> (Servers, Home) {
-        let mut servers = Servers { dir: TempDir::new("azproxy-servers"), all: Vec::new(), now, given: Mutex::new(Vec::new()) };
+    pub fn new(names: &[&str]) -> (Servers, Home) {
+        let mut servers = Servers { dir: TempDir::new("azproxy-servers"), all: Vec::new(), given: Mutex::new(Vec::new()) };
         let home = Home::new(servers.dir.path().join("owner/home"));
         let owner = home.control_keys(true).unwrap().keys.verify_keys();
         for (at, name) in (0u8..).zip(names) {
@@ -167,9 +179,21 @@ impl Servers {
     fn begins(&mut self, name: &str, last: u8, owner: &VerifyKeys) {
         let host = format!("192.0.2.{last}");
         let store = Store::new(self.dir.path().join(name));
-        crate::commands::keygen(store.root(), &mut Vec::new()).unwrap();
+        crate::commands::keygen(store.root(), crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
         assert_eq!(crate::control::trust(&store, &crate::records::public_text(owner), false).unwrap(), crate::control::Trusted::Set);
         self.all.push(Running { name: name.to_string(), host: Mutex::new(host), last, store, is_silent: AtomicBool::new(false) });
+    }
+
+    /// Puts the servers `names` into `network` on the computer `home`, which signs its first list, and gives it to all of them.
+    pub fn found(&self, home: &Home, network: &str, names: &[&str]) {
+        let members = names.iter().map(ToString::to_string).collect();
+        home.save_network(&azlin_sdt::network::Network { name: network.to_string(), epoch: 0, members }).unwrap();
+        let numbers = |_: &str| -> Vec<std::net::IpAddr> { panic!("the logins name addresses") };
+        match serverlist::renew(self, home, network, names[0], numbers, 1_800_000_000, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()) {
+            serverlist::Renewed::Signed(done) if done.failed.is_empty() && done.list.serial == 1 => {}
+            done => panic!("{network} is not founded: {done:?}"),
+        }
+        self.given();
     }
 
     /// Another computer of the owner: it has the key of the first one and knows the servers `names`, and no network yet.
@@ -206,7 +230,7 @@ impl Servers {
 
     /// The disk of `name` has another text where the list of the network `main` was.
     pub fn loses_its_list(&self, name: &str) {
-        std::fs::write(proxylist::dir(self.server(name).store.root()).join("main.txt"), "torn").unwrap();
+        std::fs::write(serverlist::dir(self.server(name).store.root()).join("main.txt"), "torn").unwrap();
     }
 
     /// What a computer notes about the server `name`.
@@ -226,7 +250,17 @@ impl Servers {
 
     /// The serial and the names of the list of the network `main` that `name` holds.
     pub fn held(&self, name: &str) -> Option<(u64, Vec<String>)> {
-        proxylist::held(self.server(name).store.root(), "main").unwrap().map(|list| said(&list))
+        serverlist::held(self.server(name).store.root(), "main").unwrap().map(|list| said(&list))
+    }
+
+    /// The network that `name` is in, by its own files.
+    pub fn joined(&self, name: &str) -> Joined {
+        serverlist::joined(self.server(name).store.root()).unwrap()
+    }
+
+    /// The state folder of `name`.
+    pub fn store(&self, name: &str) -> &Store {
+        &self.server(name).store
     }
 
     /// The servers that were given a list since the last question.
@@ -240,7 +274,7 @@ impl Servers {
 }
 
 /// The serial of a list and the names in it.
-pub fn said(list: &ProxyList) -> (u64, Vec<String>) {
+pub fn said(list: &ServerList) -> (u64, Vec<String>) {
     (list.serial, list.members.iter().map(|member| member.name.clone()).collect())
 }
 
@@ -251,19 +285,25 @@ impl SshTransport for Servers {
 
     fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
         let server = self.at(&target.host)?;
-        if let Some((_, rest)) = script.split_once(LIST_HEADER) {
+        if let Some((_, rest)) = script.split_once(LIST_START) {
             self.given.lock().unwrap().push(server.name.clone());
             let (rest, _) = rest.split_once("AZPROXY_END_").unwrap();
-            return match proxylist::accept(&server.store, &format!("{LIST_HEADER}{rest}"), self.now) {
+            return match serverlist::accept(&server.store, &format!("{LIST_START}{rest}")) {
                 Ok(taken) => output(0, &format!("AZ-RC=0\nAZ-LINE={}\nAZ-STATE=changed\n", taken.line()), ""),
                 Err(failure) => output(0, &format!("AZ-RC=2\nAZ-LINE=refused: {} ({})\nAZ-STATE=changed\n", failure.message, failure.code), ""),
             };
         }
-        assert!(script.contains("LIST_READ=yes"), "the owner's side of a list asks for a list or gives one: {script}");
-        let (_, rest) = script.split_once("/proxylist/").unwrap();
-        let network = rest.split_once(".txt").unwrap().0;
-        let listed: String = proxylist::held_text(server.store.root(), network).iter().flat_map(|text| std::iter::once(crate::fleet::LIST_MARK).chain(text.lines()).map(|line| format!("LISTED={line}\n")).collect::<Vec<_>>()).collect();
-        output(0, &format!("{listed}\nLIST_READ=yes\n"), "")
+        if script.contains("--new-link-key") {
+            let mut said = Vec::new();
+            crate::commands::keygen(server.store.root(), crate::commands::Keys::NewLink, &mut said).unwrap();
+            return output(0, &String::from_utf8(said).unwrap(), "");
+        }
+        if script.contains("LIST_READ=yes") {
+            return output(0, &format!("{}\nLIST_READ=yes\n", server.lists()), "");
+        }
+        assert!(script.contains("sites-unread"), "a list is asked for or given, a key is made, or the sites are looked at: {script}");
+        let sites: String = server.store.site_names().iter().map(|site| format!("SITE={site}\n")).collect();
+        output(0, &format!("ARCH=x86_64\n{sites}"), "")
     }
 
     fn copy_file(&self, _target: &Target, _local: &Path, _remote: &str, _timeout: Duration) -> Outcome<()> {
