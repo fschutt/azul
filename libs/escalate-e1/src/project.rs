@@ -439,8 +439,8 @@ fn enrolled_of(e: tl::EnrolledBy) -> Option<Enrolled> {
 }
 
 /// The model's kind of op of a production op name; `None` for an op that the model has no row for: the four
-/// group ops (`group_kind`, `group_rename`, `group_state`, `group_role`) and the seven orders about the keys of a
-/// person, a group and the account.
+/// group ops (`group_kind`, `group_rename`, `group_state`, `group_role`), `member_resume`, and the seven orders about the
+/// keys of a person, a group and the account.
 pub fn opkind_of(n: tl::OpName) -> Option<OpKind> {
     let kind = match n {
         tl::OpName::Genesis => OpKind::Genesis,
@@ -468,6 +468,7 @@ pub fn opkind_of(n: tl::OpName) -> Option<OpKind> {
         | tl::OpName::GroupState
         | tl::OpName::GroupRole
         | tl::OpName::DeviceRefuse
+        | tl::OpName::MemberResume
         | tl::OpName::MemberRekey
         | tl::OpName::GroupRekey
         | tl::OpName::PasskeysSet

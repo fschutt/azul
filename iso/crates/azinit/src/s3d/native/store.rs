@@ -16,9 +16,11 @@ use azlin_mesh::Id;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, LeaderTime, Place as PlaceInLog};
+use azlin_regbase::{AccountId, AnchorSet, LeaderTime, Place as PlaceInLog, SignerId};
+use azlin_registry::check::SignedWith;
 use azlin_registry::dispatch::team_log::{team_now, NoTeam};
 use azlin_registry::dispatch::Checks;
+use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::NodeId;
 use azlin_wire::refuse::Leader;
@@ -120,6 +122,17 @@ pub trait Store: Send + Sync + 'static {
     /// Whether somebody may do something, by the rows that this server has read. That it cannot read them is
     /// `NotKnown`, and never a yes or a no.
     fn may(&self, whether: &Whether) -> impl Future<Output = Read<May>> + Send;
+
+    /// The identity keys that vouch for credentials now: those of the newest signed map that this server or its registry has. As long as there
+    /// is no map at all, [`AnchorSet::from`] says so.
+    fn identity_keys(&self) -> impl Future<Output = Read<AnchorSet>> + Send;
+
+    /// How the key `key` stands that has signed a credential, by the rows of this server and by the numbers that it keeps beside them.
+    fn key_standing(
+        &self,
+        signed: SignedWith,
+        key: SignerId,
+    ) -> impl Future<Output = Read<KeyStanding>> + Send;
 
     /// Reads rows of the registry when somebody may see them. `whether` is looked up in the same state, so no answer is
     /// newer than the right to see it.
@@ -400,6 +413,26 @@ impl Store for NodeStore {
             Err(why) => {
                 log::warn!(target: "azlin::native", "azlin/1: the registry cannot be read now: {why}");
                 Read::NotKnown(Why::Unreadable)
+            }
+        }
+    }
+
+    async fn identity_keys(&self) -> Read<AnchorSet> {
+        match self.node.keys.identity_keys_now().await {
+            Ok(keys) => Read::Known(keys),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: which identity keys count cannot be read now: {why}");
+                Read::NotKnown(Why::NoAnswer)
+            }
+        }
+    }
+
+    async fn key_standing(&self, signed: SignedWith, key: SignerId) -> Read<KeyStanding> {
+        match self.node.keys.standing(signed, key, self.now()).await {
+            Ok(standing) => Read::Known(standing),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: how the key of a credential stands cannot be read now: {why}");
+                Read::NotKnown(Why::NoAnswer)
             }
         }
     }

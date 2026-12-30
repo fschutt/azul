@@ -61,6 +61,7 @@ fn member_row(n: u8, since: ChainSeq) -> Row {
         ends: None,
         out_from: None,
         out_at: None,
+        away: Vec::new(),
     })
 }
 

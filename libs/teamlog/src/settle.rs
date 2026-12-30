@@ -131,6 +131,11 @@ pub fn settle_and_hold(state: &mut TeamState, until: Stamp) {
         }
         let missed = member.passkey_missed_until;
         member.passkey_missed_until = missed.map(|end| held(end, until));
+        for set in &mut member.recovery {
+            for end in set.barred.values_mut() {
+                *end = held(*end, until);
+            }
+        }
     }
     state.past.hold_the_waits(until);
 }
@@ -172,10 +177,12 @@ pub fn next_end(state: &TeamState, until: Stamp) -> Option<Stamp> {
             InRole::FromTheStart => None,
             InRole::Since(at) => at.checked_add(NEW_IN_THE_ROLE),
         });
+        let barred = member.recovery.iter().flat_map(|set| set.barred.values());
         first_days
             .into_iter()
             .chain([member.passkey_missed_until])
             .flatten()
+            .chain(barred.copied())
     });
     orders
         .chain(devices)
@@ -239,7 +246,9 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
     };
     let (mut out, how) = match done {
         Some(out) => {
-            state.past.note_waiting_over(asked, mark.place);
+            state
+                .past
+                .note_waiting_over(asked, WaitEnd::Counts, mark.place);
             (out, WaitEnd::Counts)
         }
         None => {

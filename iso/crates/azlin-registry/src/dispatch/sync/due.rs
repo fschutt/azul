@@ -4,30 +4,36 @@
 //! |---|---|---|
 //! | an old head | the history of the space is over, and its lock | it goes |
 //! | a deleted object | the same, and never before 14 days | its bytes go |
-//! | an order that waited | 48 hours after it was given | it counts |
+//! | an order that waited | 48 hours after it was given | it counts, or it ends without effect |
 //! | records that lie in a pack | the history of the space is over | they leave the registry |
+//! | an object that a restore has prepared | an hour after that | its row says what holds now |
+//! | a restore that did not go on | an hour after its last step | it is given up |
 //!
 //! Nothing goes because a time was written down once. Each time the hold, the locks and the history of the space are read again, as they are now.
 //! Example: Anna deletes a folder in March, the space keeps deleted files for 30 days, and in April a manager sets that to a year. The folder can
 //! still come back in December. The other way round a shorter time counts for what goes from then on.
 
+use azlin_content::PackName;
 use azlin_regbase::{AccountId, LeaderTime, ObjectName, RecordNumber, SpaceId};
 use azlin_seams::Span;
 use azlin_sync_node::WhichLog;
 use azlin_wire::ids::HeadNumber;
 use azlin_wire::verbs::Held;
 
+use super::author::{Lists, Writers};
 use super::heads::{head_row, stays_until};
 use super::objects::held;
-use super::orders;
-use super::records::{bytes_of_logs, forget, page};
-use super::step::{after, Step, Stop, HIDDEN_LEAST, OTHER_ROW};
+use super::orders::{self, Counted};
+use super::records::{forget, page};
+use super::restore::{goes_on, take_back};
+use super::step::{after, restored, Step, Stop, HIDDEN_LEAST, OTHER_ROW};
 use crate::apply::{Applied, ApplyCtx};
+use crate::dispatch::Entry;
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::store::{Change, Overlay, PageLimit, RegistryRead};
 use crate::sync_rows::{
-    pack_object, AccountLogs, Gone, HeadRow, HeadStays, KeptHeads, LogEndRow, ObjectMove,
-    ObjectRow, ObjectSeen, PackedRow, PackedRows, SpaceSync, SyncFact, SyncPart, SyncRow,
+    pack_object, Gone, HeadRow, HeadStays, KeptHeads, LogEndRow, ObjectMove, ObjectRow, ObjectSeen,
+    PackedRow, PackedRows, Prepared, SetsBackRow, SpaceSync, SyncFact, SyncPart, SyncRow,
     SyncRowKey, WaitRow,
 };
 
@@ -41,13 +47,15 @@ pub struct SyncSwept {
     pub heads: u32,
     /// Deleted objects whose bytes went.
     pub objects: u32,
-    /// Orders whose 48 hours were over.
+    /// Orders that count since their 48 hours were over.
     pub orders: u32,
+    /// Orders that ended without effect: whoever had given them could not give them any more.
+    pub without_effect: u32,
     /// Records that left the registry because a pack has them.
     pub records: u32,
     /// What stays for now: a hold lies on it, or the space keeps things longer by now.
     pub later: u32,
-    /// Rows whose space cannot be found. Each is looked at again a day later, and an operator has to see why.
+    /// Rows whose space cannot be found, and rows that contradict others. Each is looked at again a day later, and an operator has to see why.
     pub lost: u32,
 }
 
@@ -55,10 +63,21 @@ pub struct SyncSwept {
 ///
 /// # Errors
 ///
-/// The store did not answer, or the rows contradict each other. Then no change counts.
+/// The store did not answer. Then no change counts.
 pub fn sweep_sync(
     view: &impl RegistryRead,
+    entry: &Entry<'_>,
+    limit: PageLimit,
+) -> Result<Applied<SyncSwept>, ApplyError> {
+    let lists = Lists::new(view, entry);
+    sweep_with(view, &entry.ctx, &lists, limit)
+}
+
+/// The same with another answer to the question what somebody may do now.
+pub(super) fn sweep_with(
+    view: &impl RegistryRead,
     ctx: &ApplyCtx,
+    writers: &dyn Writers,
     limit: PageLimit,
 ) -> Result<Applied<SyncSwept>, ApplyError> {
     let mut seen = Overlay::new(view);
@@ -79,8 +98,22 @@ pub fn sweep_sync(
         let SyncRowKey::Of(space, _) = key else {
             return Err(Invariant::new("a_row_without_a_space_is_due").into());
         };
-        let done = one(&seen, ctx, account, space, row.fact, &mut left, &mut swept)?;
-        seen.push(&done.changes);
+        let so_far = swept;
+        let fact = row.fact.clone();
+        let done = one(
+            &seen, ctx, writers, account, space, fact, &mut left, &mut swept,
+        );
+        match done {
+            Ok(done) => seen.push(&done.changes),
+            Err(why) if is_of_the_row(&why) => {
+                // One damaged row must not keep the files of all others from being tidied up.
+                swept = so_far;
+                swept.lost = swept.lost.saturating_add(1);
+                let fact = at(row.fact, after(ctx.now, TOMORROW));
+                seen.push(&[Change::PutSyncRow(SyncRow { account, fact })]);
+            }
+            Err(why) => return Err(why),
+        }
     }
     Ok(Applied {
         changes: seen.into_changes(),
@@ -90,9 +123,27 @@ pub fn sweep_sync(
     })
 }
 
+/// Whether the fault lies in the rows about one space, and not in the store. In that case the next row can be right.
+fn is_of_the_row(why: &ApplyError) -> bool {
+    match why {
+        ApplyError::Invariant(_)
+        | ApplyError::Store(
+            StoreError::Corrupt(_)
+            | StoreError::TooLarge(_)
+            | StoreError::BadPage
+            | StoreError::NotNext
+            | StoreError::NotItsSpace
+            | StoreError::NotItsShare,
+        ) => true,
+        ApplyError::Store(StoreError::Unavailable | StoreError::NeedsUpdate) => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn one<V: RegistryRead>(
     view: &V,
     ctx: &ApplyCtx,
+    writers: &dyn Writers,
     account: AccountId,
     space: SpaceId,
     fact: SyncFact,
@@ -101,24 +152,24 @@ fn one<V: RegistryRead>(
 ) -> Result<Applied<()>, ApplyError> {
     let mut step = match Step::begin(view, ctx, account, space) {
         Ok(step) => step,
-        Err(Stop::Failed(ApplyError::Store(why))) => return Err(why.into()),
-        // One damaged account must not keep the files of the others from being tidied up.
-        Err(Stop::No(_) | Stop::Failed(ApplyError::Invariant(_))) => {
-            swept.lost = swept.lost.saturating_add(1);
-            let fact = at(fact, after(ctx.now, TOMORROW));
-            let mut applied = Applied::nothing(());
-            applied
-                .changes
-                .push(Change::PutSyncRow(SyncRow { account, fact }));
-            return Ok(applied);
-        }
+        Err(Stop::Failed(why)) => return Err(why),
+        Err(Stop::No(_)) => return Err(Invariant::new("a_row_of_a_space_that_is_not_there").into()),
     };
     let done = match fact {
         SyncFact::Head(_, row) => head(&mut step, row, swept),
-        SyncFact::Object(_, row) => object(&mut step, &row.object.name, swept),
-        SyncFact::Waits(_, row) => order(&mut step, row, swept),
+        SyncFact::Object(_, row) => match row.prepared {
+            Some(prepared) => prepared_by_a_restore(&mut step, row, prepared, swept),
+            None => object(&mut step, &row.object.name, swept),
+        },
+        SyncFact::Waits(_, row) => order(&mut step, writers, row, swept),
         SyncFact::Packed(_, row) => packed(&mut step, row, left, swept),
+        // The server that asked for its steps is gone. What it had prepared comes up by itself, an hour after it was written.
+        SyncFact::SetsBack(..) => {
+            step.drop_row(SyncPart::SetsBack);
+            Ok(())
+        }
         SyncFact::Account(_)
+        | SyncFact::Person(_)
         | SyncFact::Now(..)
         | SyncFact::LogEnd(..)
         | SyncFact::Record(..)
@@ -152,14 +203,24 @@ fn at(fact: SyncFact, time: LeaderTime) -> SyncFact {
                 | Gone::Purged { .. }
                 | Gone::Erased { .. }) => gone,
             };
-            SyncFact::Object(space, ObjectRow { gone, ..row })
+            let prepared = row.prepared.map(|row| Prepared { look: time, ..row });
+            SyncFact::Object(
+                space,
+                ObjectRow {
+                    gone,
+                    prepared,
+                    ..row
+                },
+            )
         }
         SyncFact::Waits(space, row) => SyncFact::Waits(space, WaitRow { until: time, ..row }),
         SyncFact::Packed(space, row) => {
             let rows = PackedRows::Until(time);
             SyncFact::Packed(space, PackedRow { rows, ..row })
         }
+        SyncFact::SetsBack(space, row) => SyncFact::SetsBack(space, SetsBackRow { time, ..row }),
         fact @ (SyncFact::Account(_)
+        | SyncFact::Person(_)
         | SyncFact::Now(..)
         | SyncFact::LogEnd(..)
         | SyncFact::Record(..)
@@ -236,6 +297,27 @@ fn next_head<V: RegistryRead>(
     })
 }
 
+/// A restore has written into the row what the object is afterwards. When the restore is done, the row says it itself from now on. When it did not go to
+/// its end, the object is again what it was.
+fn prepared_by_a_restore<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    row: ObjectRow,
+    prepared: Prepared,
+    swept: &mut SyncSwept,
+) -> Result<(), Stop> {
+    let (account, space) = (step.account.account, step.space.space);
+    let now = restored(&step.rows, &account, &space, row)?;
+    if now.prepared.is_none() {
+        step.put_object(now);
+    } else if goes_on(step, prepared.restore)? {
+        let time = after(step.now, SetsBackRow::GIVEN_UP);
+        later(step, SyncFact::Object(space, now), time, swept);
+    } else {
+        take_back(step, now)?;
+    }
+    Ok(())
+}
+
 fn object<V: RegistryRead>(
     step: &mut Step<'_, V>,
     name: &ObjectName,
@@ -278,11 +360,20 @@ fn object<V: RegistryRead>(
 
 fn order<V: RegistryRead>(
     step: &mut Step<'_, V>,
+    writers: &dyn Writers,
     row: WaitRow,
     swept: &mut SyncSwept,
 ) -> Result<(), Stop> {
-    orders::counts_now(step, row)?;
-    swept.orders = swept.orders.saturating_add(1);
+    if let Some(until) = orders::waits_again(step, &row)? {
+        let space = step.space.space;
+        later(step, SyncFact::Waits(space, row), until, swept);
+        return Ok(());
+    }
+    let count = match orders::counts_now(step, writers, row)? {
+        Counted::Counts => &mut swept.orders,
+        Counted::WithoutEffect => &mut swept.without_effect,
+    };
+    *count = count.saturating_add(1);
     Ok(())
 }
 
@@ -304,13 +395,12 @@ fn packed<V: RegistryRead>(
     let newest = end
         .packed
         .ok_or(StoreError::Corrupt("packed records that no log knows"))?;
-    if !in_a_pack(step, &row, newest.first)? {
+    if !in_a_pack(step, &row)? {
         let time = after(step.now, TOMORROW);
         later(step, SyncFact::Packed(space, row), time, swept);
         return Ok(());
     }
     let account = step.account.account;
-    let mut bytes = bytes_of_logs(&step.rows, &account)?;
     let mut gone = end.gone;
     let room = PageLimit::new((*left).max(1))?;
     let rows = page(&step.rows, &account, space, row.log, row.first, room)?;
@@ -324,48 +414,54 @@ fn packed<V: RegistryRead>(
         }
         let changes = forget(account, space, &record);
         step.change(&changes);
-        bytes = bytes.saturating_sub(record.size());
         gone = gone.max(Some(record.place.number));
         *left = left.saturating_sub(1);
         swept.records = swept.records.saturating_add(1);
     }
-    step.put(SyncFact::Account(AccountLogs { bytes }));
     step.put(SyncFact::LogEnd(space, LogEndRow { gone, ..end }));
     if !done {
         // The rest is still due, and comes with the next round.
         return Ok(());
     }
-    if newest.first == row.first {
-        // The next pack begins behind this one, or takes its place, so the row stays.
-        let rows = PackedRows::Gone;
-        step.put(SyncFact::Packed(space, PackedRow { rows, ..row }));
-    } else {
-        step.drop_row(SyncPart::Packed(row.log, row.first));
+    let rows = PackedRows::Gone;
+    step.put(SyncFact::Packed(space, PackedRow { rows, ..row }));
+    // An older row finds the pack that has its records through the newer ones, so the oldest goes first. The newest stays: the next pack begins behind
+    // it, or takes its place.
+    while let Some(oldest) = orders::packed_from(step, row.log, RecordNumber::FIRST)? {
+        if oldest.rows != PackedRows::Gone || oldest.first == newest.first {
+            break;
+        }
+        step.drop_row(SyncPart::Packed(row.log, oldest.first));
     }
     Ok(())
 }
 
-/// Whether the records of this row can be read in a pack, or were erased with it. A newer pack can have them all.
-fn in_a_pack<V: RegistryRead>(
+/// The pack that has the records of this row now. A newer one that begins at the same place has taken over all of them.
+///
+/// Example: a pack has the records 1 to 100. A second one takes its place and has 1 to 200, and a third one has 201 to 300. The first 100 lie in the
+/// second pack, and the third one says only that it is not theirs.
+fn has_them_now<V: RegistryRead>(
     step: &Step<'_, V>,
     row: &PackedRow,
-    newest: RecordNumber,
-) -> Result<bool, StoreError> {
-    let newer = match step.row(SyncPart::Packed(row.log, newest))? {
-        Some(SyncFact::Packed(_, newer)) => newer,
-        Some(_) => return Err(OTHER_ROW),
-        None => {
-            return Err(StoreError::Corrupt(
-                "the packed records of a log without a row",
-            ))
+) -> Result<PackName, StoreError> {
+    let mut pack = row.pack;
+    let mut behind = row.through.number.next();
+    while let Some(from) = behind {
+        let Some(newer) = orders::packed_from(step, row.log, from)? else {
+            break;
+        };
+        if newer.from != row.from {
+            break;
         }
-    };
-    let pack = if newer.from == row.from {
-        newer.pack
-    } else {
-        row.pack
-    };
-    let name = pack_object(&pack);
+        pack = newer.pack;
+        behind = newer.through.number.next();
+    }
+    Ok(pack)
+}
+
+/// Whether the records of this row can be read in a pack, or were erased with it.
+fn in_a_pack<V: RegistryRead>(step: &Step<'_, V>, row: &PackedRow) -> Result<bool, StoreError> {
+    let name = pack_object(&has_them_now(step, row)?);
     let of_this_log = |object: &ObjectRow| match row.log {
         WhichLog::Named { log } => object.log == Some(log),
         WhichLog::Orders => false,

@@ -52,17 +52,17 @@ use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::RESPONSE_PREFIX_BYTES;
 use azlin_proto::control::{Bucket as Row, ControlSnapshot};
 use azlin_proto::ingest::chunk_id;
-use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ChunkRef, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
-use azlin_proto::units::{ByteSize, Days, UnixSecs};
+use azlin_proto::units::{ByteSize, Days};
 use azlin_regbase::{
-    sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DocumentKey, Exporter,
-    Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MapEpoch, MapHash, MapMark, MemberId,
-    MetaGroupId, Place as ListPlace, PolicyEpoch, SpaceId,
+    sign_hello_proof, AccountId, AnchorSet, AnchorsFrom, ClientVersion, CredentialNonce,
+    DocumentKey, Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MapEpoch, MapHash,
+    MapMark, MemberId, MetaGroupId, Place as ListPlace, PolicyEpoch, SignerId, SpaceId,
 };
-use azlin_registry::check::Places;
+use azlin_registry::check::{Places, SignedWith};
 use azlin_registry::dispatch::Checks;
+use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_seams::{hash48, Epoch, RestoreEpoch};
 use azlin_wire::body::Body as _;
@@ -139,6 +139,7 @@ struct Front {
     /// Its places and its disk, and how they are shared out.
     machine: Arc<Machine>,
     feed: Arc<Feed>,
+    key: Arc<GroupKey>,
 }
 
 /// No device of these simulations asks to `watch`, so the feed has nowhere to read.
@@ -263,6 +264,19 @@ impl Store for Front {
 
     async fn may(&self, whether: &Whether) -> Read<May> {
         Read::Known(may(whether))
+    }
+
+    async fn identity_keys(&self) -> Read<AnchorSet> {
+        Read::Known(self.key.anchors.clone())
+    }
+
+    async fn key_standing(&self, signed: SignedWith, key: SignerId) -> Read<KeyStanding> {
+        let is_the_one = (signed, key) == (self.key.signed, self.key.key);
+        Read::Known(if is_the_one {
+            KeyStanding::Good
+        } else {
+            KeyStanding::AnotherKey
+        })
     }
 
     async fn look_with<T: Send + 'static>(
@@ -552,6 +566,13 @@ struct Authority {
     anchors: AnchorSet,
 }
 
+/// What each server knows about the one key that signs credentials here. It is good from the beginning to the end.
+struct GroupKey {
+    anchors: AnchorSet,
+    signed: SignedWith,
+    key: SignerId,
+}
+
 fn at(seconds: u64) -> LeaderTime {
     LeaderTime::from_secs(seconds)
 }
@@ -582,28 +603,22 @@ impl Authority {
             certificate: certificate.expect("a certificate"),
             anchors: AnchorSet {
                 identity: vec![(group, window)],
+                from: AnchorsFrom::Map(map()),
                 ..AnchorSet::empty()
             },
         }
     }
 
-    /// What a server has in its node.toml.
-    fn judge(&self) -> Judge {
-        let identity = self
-            .anchors
-            .identity
-            .iter()
-            .map(|(group, window)| IdentityAnchor {
-                group: group.get(),
-                key: AnchorKey::new(window.public.to_bytes()).expect("a public key"),
-                from: UnixSecs::new(i64::try_from(window.not_before.as_secs()).expect("a time")),
-                until: None,
-            });
-        let anchors = AnchorsToml {
-            identity: identity.collect(),
-            ..AnchorsToml::default()
-        };
-        Judge::new(&anchors).expect("the keys of the simulation")
+    /// What the servers know of it.
+    fn known(&self) -> GroupKey {
+        GroupKey {
+            anchors: self.anchors.clone(),
+            signed: SignedWith {
+                group: self.certificate.group,
+                epoch: self.certificate.epoch,
+            },
+            key: self.signer.public().id(),
+        }
     }
 
     /// Somebody who may read and write in the space, and his `hello` on the connection with this exporter.
@@ -765,6 +780,7 @@ impl Site {
             .wrapping_mul(0x2545_f491_4f6c_dd1d)
             | 1));
         let authority = Authority::new(&mut drawn);
+        let key = Arc::new(authority.known());
         let disks = Arc::new(Disks::default());
         let rows = Arc::new(rows);
         let front = |me| Front {
@@ -776,9 +792,9 @@ impl Site {
             rows: Arc::clone(&rows),
             machine: Machine::start(setup),
             feed: Feed::new(Arc::new(NoNews), Room::STANDARD),
+            key: Arc::clone(&key),
         };
-        let servers =
-            (1..=servers).map(|me| Verbs::new(front(me), authority.judge(), Rules::STANDARD));
+        let servers = (1..=servers).map(|me| Verbs::new(front(me), Judge::new(), Rules::STANDARD));
         let mut site = Site {
             servers: servers.collect(),
             group: Arc::clone(&group),

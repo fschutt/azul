@@ -20,7 +20,7 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
-        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, EntryNames, Fault, Here, Joining, KeysNow,
+        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, EntryNames, Fault, FilesThere, Here, IfClosed, Joining, KeysNow,
         MadeWays, Name, NewKey, NewWay, NextKeyBy, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, SpaceKeyNow, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
     },
     settings::Settings,
@@ -473,7 +473,8 @@ fn leaves(settings: &Settings, args: &Args) -> Result<Output> {
         );
     }
     let on_the_way = if args.on("--leave-uploads") { StillOnTheWay::LeaveBehind } else { StillOnTheWay::Wait };
-    let out = match sign_out(&folder, &starts, on_the_way)? {
+    let if_closed = if args.on("--closed") { IfClosed::RemoveAnyway } else { IfClosed::Ask };
+    let out = match sign_out(&folder, &starts, on_the_way, if_closed)? {
         SignedOut::Done(out) => out,
         SignedOut::StillWaited => {
             let text = "this computer was let in and still had to wait. Its keys are deleted. Take it out of the list on your other computer, too.\n";
@@ -483,6 +484,15 @@ fn leaves(settings: &Settings, args: &Args) -> Result<Output> {
             "{uploads} uploads of this computer are not in the storage yet. Nothing was done. Try it again later, or with --leave-uploads: then your \
              other devices never get them"
         ),
+        SignedOut::AccountClosed => bail!(
+            "the storage says that this account is closed. Nothing was done. With --closed as well the account is removed from this computer. If it \
+             opens again, you need your paper or another computer of yours to come back"
+        ),
+        SignedOut::LeftClosed => {
+            let text = "the storage says that this account is closed. It is removed from this computer, and its keys are deleted. The files in your \
+                        folders are still here.\n";
+            return Ok((json!({"ok": true, "out_since": Value::Null}), String::from(text)));
+        }
     };
     let since = azul_storage::time::iso8601(out.at.as_secs());
     let text = format!("this computer is out of the account since {since}, and its keys are deleted. The files in your folders are still here.\n");
@@ -614,18 +624,40 @@ pub(super) fn text_in(file: &Path) -> Result<String> {
 
 fn lockdown(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Output> {
     if !args.on("--yes") {
-        bail!("azdrive cloud lockdown --yes takes every other device out of the account. Nothing was done");
+        bail!(
+            "azdrive cloud lockdown --yes takes every other device out of the account. With --erase each of them also deletes the files of your drives \
+             that lie on it. Nothing was done"
+        );
     }
-    let gone = device.take_out(Whom::AllOthers)?;
+    let wipe = if args.on("--erase") { Wipe::Erase } else { Wipe::Keep };
+    let gone = device.take_out(Whom::AllOthers, wipe)?;
     let ids: Vec<String> = gone.devices.iter().map(ToString::to_string).collect();
     let (new_key, later) = match gone.key {
         NewKey::Made => (true, ""),
         NewKey::Later => (false, ". Your new key comes as soon as the servers know the time"),
     };
-    let text = format!("{} devices are out. Each of them has to be let in again{later}\n", ids.len());
+    let (files, from, on_them) = match (gone.files, wipe) {
+        (FilesThere::Stay, Wipe::Keep) => ("stay", None, String::new()),
+        (FilesThere::Stay, Wipe::Erase) => (
+            "stay",
+            None,
+            String::from("Their files stay on them, because the servers do not know the time.\n"),
+        ),
+        (FilesThere::Go, _) => ("go", None, String::from("Each of them deletes its files as soon as it reaches the storage.\n")),
+        (FilesThere::GoFrom(from), _) => {
+            let from = azul_storage::time::iso8601(from.as_secs());
+            let text = format!(
+                "From {from} on each of them deletes its files as soon as it reaches the storage. Until then a device of yours that is in the account \
+                 can stop that.\n"
+            );
+            ("go", Some(from), text)
+        }
+    };
+    let text = format!("{} devices are out. Each of them has to be let in again{later}\n{on_them}", ids.len());
     // The devices are out. What is left to do with the keys is no reason to say anything else.
     let keys = all_keys(device, settings, args).unwrap_or_else(|why| vec![format!("the keys: {why:#}")]);
-    Ok(with_note((json!({"ok": true, "taken_out": ids, "new_key": new_key}), text), &keys))
+    let value = json!({"ok": true, "taken_out": ids, "new_key": new_key, "files": files, "files_go_from": from});
+    Ok(with_note((value, text), &keys))
 }
 
 fn refresh(device: &ThisDevice) -> Result<Output> {

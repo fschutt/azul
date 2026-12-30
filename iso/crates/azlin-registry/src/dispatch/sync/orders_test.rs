@@ -2,7 +2,7 @@
 
 use azlin_contract::ReadOnlyWhy;
 use azlin_erasure::{Erased, Erasing, Kept, Stage};
-use azlin_regbase::{DayStart, LeaderTime, Named, RecordPlace};
+use azlin_regbase::{Again, DayStart, LeaderTime, Named, RecordPlace};
 use azlin_seams::Span;
 use azlin_sync_node::{BeforeRecord, HoldOn, LockKind, Order, WhichLog};
 use azlin_teamlog::EntitlementVersion;
@@ -10,7 +10,7 @@ use azlin_wire::values::Setting;
 use azlin_wire::verbs as wire;
 use azlin_wire::verbs::{Deleted, Held, HeldThing, LockNow, Ordered, Returned};
 
-use super::bed::{in_order, Bed, Who, With};
+use super::bed::{in_order, Became, Bed, Who, With};
 use super::read;
 use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::after;
@@ -99,6 +99,19 @@ impl Bed {
     fn one_deleted(&mut self, name: &Named) -> Deleted {
         let outcomes = self.deletes(Bob, &[name.clone()]).expect("he may");
         *outcomes.first().expect("one name")
+    }
+
+    /// Which orders had no effect, by their numbers in the log, and when that was found.
+    fn without_effect(&self) -> Vec<(u64, LeaderTime)> {
+        let read::LogRead::Records { records, .. } = self.reads(WhichLog::Orders, 1) else {
+            panic!("nobody packs the orders");
+        };
+        let records = records.records.into_vec().into_iter();
+        let ended = records.filter_map(|logged| match logged.without_effect {
+            Setting::Is(time) => Some((logged.number.get(), time)),
+            Setting::Unset => None,
+        });
+        ended.collect()
     }
 
     /// What everybody who reads here hears about the locks.
@@ -210,6 +223,247 @@ fn a_deleted_file_is_deleted_as_before_when_nobody_erases_it_after_all() {
     assert!(bed.has_bytes(&letter), "it went before its time");
     let back = bed.brings_back(Bob, &[letter.clone()]);
     assert_eq!(back, Ok(vec![Returned::There]));
+}
+
+/// On Friday Anna orders that all files are erased, and somebody takes her out on Sunday, one second before the order counts. Nobody has seen it, so nobody
+/// stops it. RED when the bytes go, or when the owner sees no line about it.
+#[test]
+fn an_order_to_erase_ends_without_effect_when_its_author_is_out() {
+    for became in [Became::Out, Became::AReader] {
+        let (mut bed, letter) = with_a_letter();
+        let plans = bed.sends_pack(b"the plans");
+        bed.changes(Anna, &[plans.clone()], &[]);
+        assert_eq!(bed.one_deleted(&letter), Deleted::Gone);
+        let (gone, names) = (bed.row_of(&letter).gone, [letter.clone(), plans.clone()]);
+        bed.erases(Anna, Finger, &names).expect("she may");
+        let order = bed.newest_order();
+        bed.later(less(HOURS_48, Span::secs(1)));
+        assert_eq!(bed.works().without_effect, 0, "{became:?}: too early");
+        assert!(bed.without_effect().is_empty());
+
+        bed.people.became.push((Anna, became));
+        bed.later(Span::secs(1));
+        let swept = bed.works();
+        assert_eq!((swept.orders, swept.without_effect), (0, 1), "{became:?}");
+        assert!(bed.is_served(&plans), "{became:?}: nobody can read it");
+        assert_eq!(bed.row_of(&letter).gone, gone, "{became:?}: as before");
+        let line = (order.number.get(), bed.now);
+        assert_eq!(bed.without_effect(), [line], "{became:?}");
+        assert_eq!(bed.stops(Erik, order), Ok(vec![Ordered::WithoutEffect]));
+
+        // It does not count later either, not even when she is there again.
+        bed.people.became.clear();
+        bed.later(days(5));
+        assert_eq!(bed.works().orders, 0, "{became:?}");
+        assert!(bed.is_served(&plans), "{became:?}: it counted after all");
+    }
+}
+
+/// Only orders that delete need their author at the end. A lock that he made is there to keep something, and it does not fall because he is gone.
+#[test]
+fn a_lock_counts_also_when_its_author_is_out() {
+    let (mut bed, letter) = with_a_letter();
+    let end = after(bed.now, days(365));
+    bed.locks(Anna, Finger, &letter, LockKind::Compliance, end)
+        .expect("a person was there");
+    bed.people.became.push((Anna, Became::Out));
+    bed.later(HOURS_48);
+    assert_eq!(bed.works().orders, 1);
+    assert_eq!(bed.one_deleted(&letter), locked_until(end));
+}
+
+/// Anna orders to erase A, and then A and B. Erik stops one of the two orders. RED when A stays although nobody stopped the other one, or when A goes
+/// although both were stopped.
+#[test]
+fn two_orders_about_one_file_do_not_hang_on_each_other() {
+    for (stopped, a_goes, b_goes) in [
+        (vec![0], true, true),
+        (vec![1], true, false),
+        (vec![0, 1], false, false),
+        (vec![1, 0], false, false),
+    ] {
+        let mut bed = Bed::new();
+        let (a, b) = (bed.sends_pack(b"a"), bed.sends_pack(b"b"));
+        let both = [a.clone(), b.clone()];
+        bed.changes(Anna, &both, &[]);
+        let mut orders = Vec::new();
+        for names in [&both[..1], &both[..]] {
+            let until = bed.in_48_hours();
+            let says = bed.erases(Anna, Finger, names).expect("she may");
+            assert!(says.iter().all(|one| *one == Ordered::Waits { until }));
+            orders.push(bed.newest_order());
+            bed.later(HOUR);
+        }
+        for which in &stopped {
+            let stop = bed.stops(Erik, orders[*which]);
+            assert_eq!(stop, Ok(vec![Ordered::Now]), "{stopped:?}");
+        }
+        for (file, goes) in [(&a, a_goes), (&b, b_goes)] {
+            assert_eq!(bed.is_served(file), !goes, "{stopped:?}: from now on");
+        }
+        bed.later(HOURS_48);
+        bed.works();
+        for (file, goes) in [(&a, a_goes), (&b, b_goes)] {
+            assert_eq!(bed.has_bytes(file), !goes, "{stopped:?}: after two days");
+        }
+    }
+}
+
+/// The answer got lost, and the laptop sends the same bytes again. RED when it hears "waits" about a file that is locked, or "done" about one that is
+/// there.
+#[test]
+fn the_same_order_to_erase_gets_the_same_answer() {
+    let (mut bed, letter) = with_a_letter();
+    let plans = bed.sends_pack(b"the plans");
+    let time = after(bed.now, days(365));
+    bed.locks(Anna, Finger, &letter, LockKind::Compliance, time)
+        .expect("a person was there");
+    bed.later(HOURS_48);
+    bed.works();
+
+    let names = in_order(&[letter.clone(), plans.clone()]);
+    let way = OrderWay::Lock;
+    let given = bed.order(
+        Anna,
+        Finger,
+        way,
+        Order::Erase {
+            names: names.clone(),
+        },
+    );
+    let until = bed.in_48_hours();
+    let held = Held::Until { time };
+    let says = |bed: &mut Bed, of_the_plans: Ordered, again| {
+        let done = bed.orders(given.clone()).expect("an answer");
+        assert_eq!(done.again, again);
+        let is = |named: &Named| {
+            if *named == letter {
+                Ordered::Locked { held }
+            } else {
+                of_the_plans
+            }
+        };
+        let outcomes = azlin_wire::values::List::new(names.iter().map(is).collect());
+        let outcomes = outcomes.expect("two outcomes");
+        let right = super::OrderSays::Ordered(wire::Outcomes { outcomes });
+        assert_eq!(done.says, right);
+    };
+    let waits = Ordered::Waits { until };
+    says(&mut bed, waits, Again::Now);
+    says(&mut bed, waits, Again::Already);
+    let order = bed.newest_order();
+    bed.stops(Erik, order).expect("an admin may");
+    says(&mut bed, Ordered::WithoutEffect, Again::Already);
+    assert!(bed.is_served(&plans));
+}
+
+/// Anna held her finger on the key, and a hold was there. Months later the hold is over, and a program on her laptop sends the same bytes again. RED
+/// when they count without her.
+#[test]
+fn an_order_with_a_finger_counts_once_also_when_it_changed_no_file() {
+    let (mut bed, letter) = with_a_letter();
+    bed.holds(Erik, HoldOn::Space).expect("an admin may");
+    let hold = bed.newest_order();
+    let names = vec![letter.clone()];
+    let given = bed.order(Anna, Finger, OrderWay::Lock, Order::Erase { names });
+    let first = bed.orders(given.clone()).expect("she may");
+    assert_eq!(first.again, Again::Now);
+    bed.ends_hold(Erik, Finger, hold)
+        .expect("a person was there");
+    bed.later(HOURS_48);
+    bed.works();
+
+    let second = bed.orders(given).expect("an answer");
+    assert_eq!(second.again, Again::Already);
+    assert!(bed.is_served(&letter));
+    bed.later(days(3));
+    bed.works();
+    assert!(bed.has_bytes(&letter));
+}
+
+/// A thief orders on Thursday that the files are erased, and Erik stops it on Friday. Then the storage burns and comes back on Monday as it was on
+/// Thursday night: the order is there, and the word that stopped it is lost. RED when it counts before Erik had two days to say it again.
+#[test]
+fn an_order_that_waited_while_the_storage_was_away_waits_again() {
+    let mut bed = Bed::new();
+    let plans = bed.sends_pack(b"the plans");
+    bed.changes(Anna, &[plans.clone()], &[]);
+    bed.erases(Anna, Finger, &[plans.clone()]).expect("she may");
+    let order = bed.newest_order();
+    bed.later(days(4));
+    bed.comes_back_by(bed.now.as_secs());
+    bed.later(HOUR);
+    let swept = bed.works();
+    assert_eq!((swept.orders, swept.later), (0, 1));
+    assert!(bed.has_bytes(&plans));
+    bed.later(less(HOURS_48, Span::secs(1)));
+    bed.works();
+    assert!(bed.has_bytes(&plans), "a second too early");
+    assert_eq!(bed.stops(Erik, order), Ok(vec![Ordered::Now]));
+    assert!(bed.is_served(&plans));
+
+    // An order that somebody gives after that waits once.
+    bed.erases(Anna, Finger, &[plans.clone()]).expect("she may");
+    bed.later(HOURS_48);
+    assert_eq!(bed.works().orders, 1);
+    assert!(!bed.has_bytes(&plans));
+}
+
+/// Anna orders to erase the letter, and a day later somebody takes the account back with the recovery code. RED when the bytes go before that is cleared
+/// up, or when they never go.
+#[test]
+fn an_order_to_erase_waits_while_the_account_lets_no_file_go() {
+    let (mut bed, letter) = with_a_letter();
+    bed.erases(Anna, Finger, &[letter.clone()])
+        .expect("she may");
+    let account = bed.account.clone();
+    let holds = Holds::empty().with(ReadOnlyWhy::LockdownPending);
+    bed.has_account(AccountRow {
+        holds: holds.expect("a reason that a row can have"),
+        ..account.clone()
+    });
+    bed.later(days(3));
+    bed.works();
+    assert!(bed.has_bytes(&letter));
+    bed.has_account(account);
+    bed.later(days(1));
+    bed.works();
+    assert!(!bed.has_bytes(&letter));
+}
+
+// ---- while the servers do not agree on the time ----
+
+/// One server believes that a year has gone by. RED when a lock is over because of that.
+#[test]
+fn a_false_clock_ends_no_lock() {
+    let (mut bed, letter) = with_a_letter();
+    let end = after(bed.now, days(30));
+    bed.locks(Anna, Device, &letter, LockKind::Governance, end)
+        .expect("she may");
+    bed.clocks_part(days(365));
+    assert_eq!(bed.one_deleted(&letter), locked_until(end));
+    let of = HeldThing::Object {
+        name: letter.name.clone(),
+    };
+    assert_eq!(bed.locked(&of).until, Setting::Is(end));
+}
+
+/// The time can stand still for a day and then go on, and an order that began to wait would count a day early. A lock counts at once, so it does not ask
+/// for the time.
+#[test]
+fn no_order_begins_to_wait_while_nobody_knows_the_time() {
+    let (mut bed, letter) = with_a_letter();
+    bed.holds(Erik, HoldOn::Space).expect("an admin may");
+    let hold = bed.newest_order();
+    let plans = bed.sends_pack(b"the plans");
+    bed.clocks_part(HOUR);
+    let refused = Err(NoSync::TimeNotAgreed);
+    assert_eq!(bed.ends_hold(Erik, Finger, hold), refused);
+    let end = after(bed.now, days(30));
+    let compliance = bed.locks(Anna, Finger, &plans, LockKind::Compliance, end);
+    assert_eq!(compliance, Err(NoSync::TimeNotAgreed));
+    let soft = bed.locks(Anna, Device, &letter, LockKind::Governance, end);
+    assert_eq!(soft, Ok(Ordered::Now));
 }
 
 #[test]
@@ -446,13 +700,7 @@ fn the_end_of_a_hold_can_be_stopped() {
     bed.ends_hold(Erik, Finger, hold)
         .expect("a person was there");
     let end = bed.newest_order();
-    // The same end once more waits as long as the first one, and is no order of its own.
-    let until = bed.in_48_hours();
     bed.later(HOUR);
-    let again = bed.ends_hold(Erik, Finger, hold);
-    assert_eq!(again, Ok(vec![Ordered::Waits { until }]));
-    assert_eq!(bed.newest_order(), end);
-
     assert_eq!(bed.stops(Anna, end), Ok(vec![Ordered::Now]));
     bed.later(days(10));
     bed.works();
@@ -461,6 +709,30 @@ fn the_end_of_a_hold_can_be_stopped() {
     let until = bed.in_48_hours();
     let later = bed.ends_hold(Erik, Finger, hold);
     assert_eq!(later, Ok(vec![Ordered::Waits { until }]));
+}
+
+/// Two admins order the end of one hold. RED when the hold stays because the first of the two orders was stopped, or when it ends although both were.
+#[test]
+fn a_hold_ends_when_one_of_two_orders_was_not_stopped() {
+    for (stopped, then) in [(1, Deleted::Gone), (2, HELD)] {
+        let (mut bed, letter) = with_a_letter();
+        bed.holds(Erik, HoldOn::Space).expect("an admin may");
+        let hold = bed.newest_order();
+        let mut ends = Vec::new();
+        for who in [Erik, Anna] {
+            let until = bed.in_48_hours();
+            let waits = Ok(vec![Ordered::Waits { until }]);
+            assert_eq!(bed.ends_hold(who, Finger, hold), waits);
+            ends.push(bed.newest_order());
+            bed.later(HOUR);
+        }
+        for end in ends.into_iter().take(stopped) {
+            assert_eq!(bed.stops(Anna, end), Ok(vec![Ordered::Now]));
+        }
+        bed.later(HOURS_48);
+        bed.works();
+        assert_eq!(bed.one_deleted(&letter), then, "{stopped} stopped");
+    }
 }
 
 /// Anna wants to be forgotten. The space with the lawsuit stays, and its hold can still end. A new one would keep her files for ever.

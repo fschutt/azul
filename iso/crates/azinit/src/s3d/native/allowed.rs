@@ -67,11 +67,13 @@ use azlin_proto::contract4::native::Verb;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, ClientVersion, LeaderTime, Place, SpaceId};
+use azlin_regbase::{AccountId, AnchorSet, ClientVersion, LeaderTime, Place, SignerId, SpaceId};
+use azlin_registry::check::SignedWith;
 use azlin_registry::dispatch::Checks;
+use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::question::Ask;
-use azlin_wire::refuse::{Leader, Missing, WhatRevoked, WhyForbidden, WhyNoAccount};
+use azlin_wire::refuse::{Leader, Missing, WhyForbidden, WhyNoAccount};
 use azlin_wire::verbs::Load;
 
 use super::account::Account;
@@ -341,6 +343,24 @@ impl<S: Store> Free<S> {
         self.store.seeds()
     }
 
+    /// The identity keys that vouch for credentials now.
+    pub async fn identity_keys(&self) -> Read<AnchorSet> {
+        self.store.identity_keys().await
+    }
+
+    /// How the key that has signed a credential stands in the metadata group.
+    pub async fn key_standing(&self, signed: SignedWith, key: SignerId) -> Read<KeyStanding> {
+        self.store.key_standing(signed, key).await
+    }
+
+    /// Reads as far as the leader of the metadata group has read now.
+    ///
+    /// # Errors
+    /// Nobody leads the group now, or this server is too far behind.
+    pub async fn catch_up(&self) -> Result<(), NodeError> {
+        self.store.catch_up().await
+    }
+
     /// How far this server has read the team log of an account.
     pub async fn stand(&self, account: &AccountId) -> Read<Place> {
         self.store.stand(account).await
@@ -536,8 +556,6 @@ impl<S: Store> Inner<S> {
                 leader: self.free.store.leader().await,
             },
             May::Expired => Refused::Expired,
-            // whoever took this one credential back says nothing about the device or its person
-            May::Revoked(what @ WhatRevoked::Credential) => Refused::Revoked(*what, Read::NotThere),
             May::Revoked(what) => Refused::Revoked(*what, self.free.store.proof(whether).await),
             // nobody refuses somebody who may
             May::Yes(_) => Refused::NotReadable,
