@@ -32,7 +32,7 @@ fn a_folder_that_an_engine_writes_keeps_its_place_and_is_no_link() {
     let reach = Reach { write: vec![place.join("work")], cache: Some(place.join("node")), ..Reach::nothing(Lock::Mac) };
     let (text, named) = profile(Path::new("/bin/cat"), &reach).unwrap();
     for (name, _) in named.iter().skip(1) {
-        let (opened, kept) = (text.find(&format!("(subpath (param \"{name}\"))")).unwrap(), text.find(&format!("(deny file-write-unlink (literal (param \"{name}\")))")).unwrap());
+        let (opened, kept) = (text.rfind("(subpath (param").unwrap(), text.find(&format!("(deny file-write-unlink (literal (param \"{name}\")))")).unwrap());
         // the last rule that fits counts
         assert!(kept > opened, "{text}");
     }
