@@ -42,7 +42,7 @@ mod team;
 
 pub use devices::{Assertion, Renewal, Renewed};
 pub use drops::Handed;
-pub use keys::LeftNote;
+pub use keys::{LeftNote, WrapsLeft};
 pub use links::{Beside, LinkPage};
 pub use logs::{LogPart, SpaceEnds};
 pub use members::WhoIsThere;

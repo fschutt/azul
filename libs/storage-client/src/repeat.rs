@@ -270,9 +270,11 @@ const fn place_for(why: &Refusal) -> Option<At> {
             WhyWait::TooFew => Some(At::Other),
             // Each of them says the same, it can take hours, and a person stands before the order.
             WhyWait::Time => None,
-            WhyWait::Uploads | WhyWait::Questions | WhyWait::Node | WhyWait::NoRoomWhileAway => {
-                place_after(why.status())
-            }
+            WhyWait::Uploads
+            | WhyWait::Questions
+            | WhyWait::Node
+            | WhyWait::NoRoomWhileAway
+            | WhyWait::SetBack => place_after(why.status()),
         },
         why => place_after(why.status()),
     }
