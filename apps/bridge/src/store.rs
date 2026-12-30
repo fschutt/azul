@@ -285,7 +285,7 @@ pub const INCOMING_EVERY: Duration = Duration::from_secs(2);
 pub type Incoming = Arc<dyn Fn() -> Result<u64, StoreError> + Send + Sync>;
 
 /// The incoming mail of an encrypted drive opened with azlin-mail-core's
-/// `mail_drive::wrap_auto` - AzMail's own path: the AZD1 drops the mail Worker leaves in the
+/// `mail_drive::wrap_auto` - AzMail's own path: the drops the drive's mail server leaves in the
 /// bucket, filed into the same open drive's folders (`mail_drive::receive_drops_into`). Nothing
 /// for a plain drive or one whose key this computer does not keep.
 #[cfg(feature = "encryption")]
@@ -897,7 +897,7 @@ mod tests {
     }
 
     /// An encrypted drive, opened as AzMail opens it (azlin-mail-core's mail_drive): its incoming
-    /// mail - AZD1 drops the mail Worker put into the bucket - is in the folder as soon as a mail
+    /// mail - the sealed drops in the bucket - is in the folder as soon as a mail
     /// program lists it, and the bucket never holds a message in the clear.
     #[cfg(feature = "encryption")]
     #[test]

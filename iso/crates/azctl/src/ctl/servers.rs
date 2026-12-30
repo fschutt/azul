@@ -394,7 +394,7 @@ pub async fn add(
     let root = if super::env::Env::of(env).is_dev() {
         map::key_init(ctl, env).await?.0.root()
     } else {
-        map::own_root(env)?
+        map::own_issuer(env)?.root
     };
     let (block, box_key, slot, beyond_layout) = match &replacing {
         Some((old, p)) => {

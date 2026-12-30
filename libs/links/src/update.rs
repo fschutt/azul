@@ -402,7 +402,26 @@ fn policy_findings(
     found
 }
 
-/// Changes a link: a server option, a pairing, a wrap added (no rotation), or, refused with
+/// Changes one thing of a link, see [`update_all`].
+///
+/// Implements planning/architecture.md section 5.12 ("Changing a link").
+///
+/// Caller: a program that keeps its links itself, the tests.
+pub fn update(
+    r: &mut LinkRecord,
+    change: Change,
+    by: &Actor,
+    policy: &LinkPolicy,
+    now: Stamp,
+) -> Result<(), UpdateRefusal> {
+    update_all(r, vec![change], by, policy, now)
+}
+
+/// Makes several changes of a link at once: all of them count, or none. They are judged together, so
+/// their order does not matter. Example: a link ends in June; "opens in July" and "ends in August"
+/// together are fine, and either of them alone may not be.
+///
+/// Each one is a server option, a pairing, a wrap added (no rotation), or, refused with
 /// `RotationRequired`, a change of who can decrypt (see [`rotate`]). Only the creator or a manager
 /// of the link's space may; a revoked link never changes; a link the operator or the reports have
 /// paused is frozen. The new row is checked whole (the rules between options, every invariant of a
@@ -417,9 +436,9 @@ fn policy_findings(
 ///
 /// Caller: LINKS-NODE (`link_update`; the policy argument is an addition to the brief's signature,
 /// drift register of lane W1-S16c1: without it `update` could undo what `apply_policy` forced).
-pub fn update(
+pub fn update_all(
     r: &mut LinkRecord,
-    change: Change,
+    changes: Vec<Change>,
     by: &Actor,
     policy: &LinkPolicy,
     now: Stamp,
@@ -429,9 +448,12 @@ pub fn update(
     }
     guard_open(r)?;
     guard_unfrozen(r)?;
-    let touched = change.touches();
+    let mut touched = Vec::new();
     let mut next = r.row().clone();
-    apply(&mut next, change)?;
+    for change in changes {
+        touched.extend_from_slice(change.touches());
+        apply(&mut next, change)?;
+    }
     if next == *r.row() {
         return Ok(());
     }
@@ -444,7 +466,7 @@ pub fn update(
             OptionError::ExpiresAtNotInTheFuture,
         ])));
     }
-    let found = policy_findings(&next, touched, policy);
+    let found = policy_findings(&next, &touched, policy);
     if !found.is_empty() {
         return Err(UpdateRefusal::Policy(found));
     }
@@ -499,13 +521,35 @@ pub struct Rotated {
     pub ended_request: Option<RequestId>,
 }
 
-/// Rotates a link: a new public id and the key-bound parts that come with the new key; "the old URL
+/// Rotates a link to an id that is drawn here, see [`rotate_to`]. An entropy failure makes no id, and
+/// the record is as it was.
+///
+/// Implements planning/architecture.md section 5.12 ("who can decrypt changes only by **rotating**").
+///
+/// Caller: a program that keeps its links itself, the tests. A node takes the id from the one who
+/// asks: all servers that apply the change have to come to the same id.
+pub fn rotate(
+    r: &mut LinkRecord,
+    entropy: &mut dyn Entropy,
+    to: KeyBound,
+    by: &Actor,
+    policy: &LinkPolicy,
+    now: Stamp,
+) -> Result<Rotated, UpdateRefusal> {
+    if !may_change(r, by) {
+        return Err(UpdateRefusal::NotPermitted);
+    }
+    let new = new_id(entropy).map_err(UpdateRefusal::Entropy)?;
+    rotate_to(r, new, to, by, policy, now)
+}
+
+/// Rotates a link: the public id `new` and the key-bound parts that come with the new key; "the old URL
 /// stops at once" (the old id answers nothing from now on: [`LinkRecord::answers_to`]). The counters
 /// start again, `keyed_at` is `now` (never before the creation: a rotation is not refused for a
 /// clock reason), `created_at`, the comment log and the pauses stay. The old paired request ends
 /// and a NEW one comes with the rotation. Who may, the frozen state, the whole-row check and the
-/// policy (for the audience, the password, the kind and the subfolders) are as for [`update`]. An
-/// entropy failure makes no id; on every `Err` the record is as it was.
+/// policy (for the audience, the password, the kind and the subfolders) are as for [`update_all`]. On
+/// every `Err` the record is as it was.
 ///
 /// Implements planning/architecture.md section 5.12 ("who can decrypt changes only by **rotating**: a
 /// new id and key, after which the old URL stops at once").
@@ -513,9 +557,9 @@ pub struct Rotated {
 /// Caller: LINKS-NODE (`link_update` carrying a new key); the brief's signature `rotate(r, e, now)`
 /// gains the key-bound parts, the actor and the policy (drift register of lane W1-S16c1: a rotation
 /// that cannot carry the manifest sealed under the new key is a link nobody can open).
-pub fn rotate(
+pub fn rotate_to(
     r: &mut LinkRecord,
-    entropy: &mut dyn Entropy,
+    new: PublicLinkId,
     to: KeyBound,
     by: &Actor,
     policy: &LinkPolicy,
@@ -535,11 +579,10 @@ pub fn rotate(
         return Err(UpdateRefusal::AlreadyPaired);
     }
     let old = *r.id();
-    let drawn = new_id(entropy).map_err(UpdateRefusal::Entropy)?;
     let new = if azlin_seams::mutant!("links_rotate_keeps_old_id") {
         old
     } else {
-        drawn
+        new
     };
     if new == old && !azlin_seams::mutant!("links_rotate_keeps_old_id") {
         return Err(UpdateRefusal::SameId);

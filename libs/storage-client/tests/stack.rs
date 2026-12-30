@@ -117,7 +117,8 @@ async fn the_work_on_a_head_fits_on_a_small_stack() {
     let entry = bob.make_entry(theirs.base()).await.unwrap();
     anna.add("5.txt");
     anna.sync(None).await.unwrap();
-    let moving = bob.client.move_head(theirs.base(), &entry, None, &restless);
+    let new = bob.head_of(&entry);
+    let moving = bob.client.move_head(theirs.base(), &new, None, &restless);
     let moved = on_a_small_stack(moving).unwrap();
     let Moved::No(HeadStep::Merge { .. }) = moved else {
         panic!("{moved:?}");

@@ -72,9 +72,9 @@ pub enum Heard {
     Answer,
     /// Nobody answered in time.
     Nothing,
-    /// Somebody answered at the address and did not prove the key of the server. For the person that is the same as no
-    /// answer: the server is not there.
-    OtherKey,
+    /// Somebody answered at the address and did not prove the key of the server. It can be another computer, or a server
+    /// that speaks another version. It is no sign of life of the server that was meant.
+    NoProof,
     /// The question never left this computer.
     NotAsked,
 }
@@ -140,8 +140,8 @@ struct Quiet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Miss {
     NoAnswer,
-    /// Another computer answers at its address.
-    OtherKey,
+    /// Whoever answers at its address does not prove to be this server.
+    NoProof,
 }
 
 /// What a person can be told after a round.
@@ -296,7 +296,7 @@ impl<Id: Ord + Clone> Watch<Id> {
             // It says nothing about the server.
             Heard::NotAsked => return,
             Heard::Nothing => Miss::NoAnswer,
-            Heard::OtherKey => Miss::OtherKey,
+            Heard::NoProof => Miss::NoProof,
         };
         match self.quiet.get_mut(id) {
             Some(quiet) => {

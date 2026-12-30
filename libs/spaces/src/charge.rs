@@ -99,7 +99,7 @@ pub fn charge(
     }
     let mut best: Option<&Grant> = None;
     for grant in applicable_grants(state, writer) {
-        if !role_caps(grant.role).can_write() {
+        if !role_caps(grant.role.word()).can_write() {
             continue;
         }
         best = match best {

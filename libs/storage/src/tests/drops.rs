@@ -21,8 +21,8 @@ use crate::{
     Drive, DriveError,
 };
 
-/// The vector the Worker's tests and scripts/azlin_drop.py check too.
-const VECTOR: &str = include_str!("../../../../apps/mail-worker/test/azd1-vector.json");
+/// A sealed message with fixed bytes.
+const VECTOR: &str = include_str!("azd1-vector.json");
 
 fn vector() -> serde_json::Value {
     serde_json::from_str(VECTOR).unwrap()
