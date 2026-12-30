@@ -24,6 +24,7 @@
 //! | [`digest`] | `registry_digest` and `account_digest`: the checkpoint's "hash of the registry state" |
 //! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
+//! | [`sync_rows`] | `SyncRow`: the heads and logs of a space, what needs an object, what was deleted, locks and holds |
 //! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
 //! | [`error`] | the typed errors |
 //! | `testkit` | the fixtures and wrappers every lane's tests use (feature `testkit`, and `cfg(test)`) |
@@ -65,6 +66,7 @@ pub mod entries;
 pub mod events;
 pub mod family;
 pub mod groups;
+pub mod sync_rows;
 
 pub mod account;
 pub mod check;

@@ -41,6 +41,9 @@ use crate::rows::{
     KeyEpochRow, KeyKind, LogLine, MemberRow, RevocationRow, RevocationSubject, VoterSet,
     VOTERS_MAX,
 };
+use crate::sync_rows::{
+    ObjectAt, ObjectChange, ObjectFact, SyncOver, SyncRow, SyncRowKey, SyncTable,
+};
 
 /// The most rows of a page, whatever limit was asked for (planning/architecture.md section 1.4
 /// rule 4).
@@ -259,6 +262,15 @@ macro_rules! registry_read_methods {
             /// The signed logs in which something begins to count at `now` or before (`due <= now`),
             /// oldest first, ties by account and log.
             fn logs_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<(AccountId, LogOf)>;
+            /// One row about the files and logs of an account.
+            fn sync_row(&self, account: &AccountId, key: &SyncRowKey) -> Option<SyncRow>;
+            /// The rows about the files and logs of an account from the key `from` on, that one included.
+            fn sync_rows_page(&self, account: &AccountId, from: &SyncRowKey, limit: PageLimit) -> Vec<SyncRow>;
+            /// The rows about files and logs in which something is due at `now` or before, oldest first,
+            /// ties by account and key.
+            fn sync_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<(AccountId, SyncRowKey)>;
+            /// What the tables of the objects say about one object; `None` when they do not have it.
+            fn object(&self, at: &ObjectAt) -> Option<ObjectFact>;
             /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
             /// oldest hold first, ties by id.
             fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
@@ -380,6 +392,18 @@ pub enum Change {
     AddEntry(EntryRow),
     /// Writes how far the rows follow a signed log (replacing the mark of the same log).
     PutLogMark(LogMark),
+    /// Writes a row about the files and logs of an account (replacing the row with the same key).
+    PutSyncRow(SyncRow),
+    /// Takes such a row away.
+    DropSyncRow {
+        /// The account.
+        account: AccountId,
+        /// Which row.
+        key: SyncRowKey,
+    },
+    /// Hides an object, shows it again or lets its bytes go. It is a change of the tables of the
+    /// objects, in the same step as the record that orders it.
+    ChangeObject(ObjectChange),
 }
 
 /// A readable store that commits changes.
@@ -512,6 +536,7 @@ pub struct MemRegistry {
     group_policies: BTreeMap<(AccountId, UserGroupId), GroupPolicyRow>,
     entries: BTreeMap<(AccountId, EntryKey), EntryRow>,
     log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
+    sync: SyncTable,
 }
 
 /// The smallest member id: the start of an account's members in key order.
@@ -543,6 +568,11 @@ impl MemRegistry {
     /// Says what the objects of `account` have from now on.
     pub fn store_bytes(&mut self, account: AccountId, stored: ByteCount) {
         self.stored.insert(account, stored);
+    }
+
+    /// Puts an object there, as `pack_commit` does in a node.
+    pub fn put_object(&mut self, at: ObjectAt, fact: ObjectFact) {
+        self.sync.put_object(at, fact);
     }
 
     /// How many accounts there are.
@@ -700,6 +730,9 @@ impl MemRegistry {
                 self.log_marks
                     .insert((mark.account, mark.log), mark.clone());
             }
+            Change::PutSyncRow(row) => self.sync.put(row),
+            Change::DropSyncRow { account, key } => self.sync.drop_row(account, key),
+            Change::ChangeObject(change) => self.sync.change(change),
         }
     }
 
@@ -1096,6 +1129,35 @@ impl RegistryRead for MemRegistry {
             .collect())
     }
 
+    fn sync_row(
+        &self,
+        account: &AccountId,
+        key: &SyncRowKey,
+    ) -> Result<Option<SyncRow>, StoreError> {
+        Ok(self.sync.row(account, key))
+    }
+
+    fn sync_rows_page(
+        &self,
+        account: &AccountId,
+        from: &SyncRowKey,
+        limit: PageLimit,
+    ) -> Result<Vec<SyncRow>, StoreError> {
+        Ok(self.sync.page(account, from, limit))
+    }
+
+    fn sync_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<(AccountId, SyncRowKey)>, StoreError> {
+        Ok(self.sync.due(now, limit))
+    }
+
+    fn object(&self, at: &ObjectAt) -> Result<Option<ObjectFact>, StoreError> {
+        Ok(self.sync.object(at))
+    }
+
     fn devices_hold_due(
         &self,
         now: LeaderTime,
@@ -1169,6 +1231,11 @@ impl RegistryStore for MemRegistry {
             MemRegistry::validate(change)?;
         }
         self.validate_entries(changes)?;
+        self.sync
+            .check(changes.iter().filter_map(|change| match change {
+                Change::ChangeObject(change) => Some(change),
+                _ => None,
+            }))?;
         self.seed(changes);
         Ok(())
     }
@@ -1268,6 +1335,7 @@ pub struct Overlay<'a, R: RegistryRead> {
     group_policies: BTreeMap<(AccountId, UserGroupId), Option<GroupPolicyRow>>,
     entries: BTreeMap<(AccountId, EntryKey), EntryRow>,
     log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
+    sync: SyncOver,
 }
 
 impl<'a, R: RegistryRead> Overlay<'a, R> {
@@ -1290,6 +1358,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             group_policies: BTreeMap::new(),
             entries: BTreeMap::new(),
             log_marks: BTreeMap::new(),
+            sync: SyncOver::default(),
         }
     }
 
@@ -1361,6 +1430,9 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                     self.log_marks
                         .insert((mark.account, mark.log), mark.clone());
                 }
+                Change::PutSyncRow(row) => self.sync.put(row),
+                Change::DropSyncRow { account, key } => self.sync.drop_row(account, key),
+                Change::ChangeObject(change) => self.sync.change(change),
             }
             self.changes.push(change.clone());
         }
@@ -1863,6 +1935,35 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             .take(limit.get())
             .map(|(_, account, log)| (account, log))
             .collect())
+    }
+
+    fn sync_row(
+        &self,
+        account: &AccountId,
+        key: &SyncRowKey,
+    ) -> Result<Option<SyncRow>, StoreError> {
+        self.sync.row(self.base, account, key)
+    }
+
+    fn sync_rows_page(
+        &self,
+        account: &AccountId,
+        from: &SyncRowKey,
+        limit: PageLimit,
+    ) -> Result<Vec<SyncRow>, StoreError> {
+        self.sync.page(self.base, account, from, limit)
+    }
+
+    fn sync_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<(AccountId, SyncRowKey)>, StoreError> {
+        self.sync.due(self.base, now, limit)
+    }
+
+    fn object(&self, at: &ObjectAt) -> Result<Option<ObjectFact>, StoreError> {
+        self.sync.object(self.base, at)
     }
 
     fn devices_hold_due(

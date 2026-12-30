@@ -1,0 +1,1580 @@
+//! What the registry knows about the files and the logs of a space: the heads, what needs an object, what was deleted and until when it
+//! can come back, the records of the logs, locks and holds.
+//!
+//! The bytes of the files are not here. They lie on the disks of the servers, and the tables of the objects say where. These rows say what
+//! may be done with them. Both are in one database, so an order changes both or neither. Example: somebody deletes a pack. The record that
+//! says who it was gets its number in the same step in which the pack is hidden.
+//!
+//! | row | key inside the account | what |
+//! |---|---|---|
+//! | [`SyncFact::Account`] | - | how many bytes the logs of the account have |
+//! | [`SyncFact::Now`] | space | the newest head, the newest restore, how many holds lie on the whole space |
+//! | [`SyncFact::Head`] | space, number | one head as it was |
+//! | [`SyncFact::Object`] | space, name | who needs an object, its lock, whether it was deleted |
+//! | [`SyncFact::LogEnd`] | space, log | how far a log goes |
+//! | [`SyncFact::Record`] | space, log, number | one signed record |
+//! | [`SyncFact::Same`] | space, log, hash of a record | its number, so that a record that is sent twice stands there once |
+//! | [`SyncFact::Packed`] | space, log, first number | which records lie in a pack now |
+//! | [`SyncFact::Hold`] | space, number of the order | a legal hold |
+//! | [`SyncFact::Waits`] | space, number of the order | an order that counts after 48 hours |
+//! | [`SyncFact::Restore`] | space, number of the restore | what the operator signed when he set the space back |
+//! | [`SyncFact::Ends`] | space, number of the key | how far each log went when the key was made |
+//!
+//! They are one table, `reg_sync_row`. The bytes of a key sort like the key itself, so the records of one log lie behind each other.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+
+use azlin_content::{PackId, PackName};
+use azlin_regbase::{
+    AccountId, DeviceId, DropId, LeaderTime, LogIndex, LogName, Named, ObjectName, RecordNumber, RecordPlace,
+    RepositoryName, RequestId, SpaceId,
+};
+use azlin_seams::{ByteCount, Epoch, Hash48, RestoreEpoch};
+use azlin_sync_node::{
+    BeforeRecord, HoldOn, LockKind, WhichLog, HEAD_MAX, ORDER_NAMES_MOST, RECORD_OVERHEAD,
+};
+use azlin_wire::ids::{HeadHash, HeadNumber};
+use azlin_wire::limits::{LOG_APPEND_MOST, LOG_ENDS_BODY_MOST, RESTORE_MOST};
+
+use crate::canon::{Canon, Reader, Writer};
+use crate::columns::{Column, ColumnKind, TimeKind};
+use crate::error::{CanonError, StoreError};
+use crate::store::{PageLimit, RegistryRead};
+
+/// The domain of [`sync_rows_digest`].
+const SYNC_ROWS_DOMAIN: &str = "azlin-account-sync-rows-v1";
+
+/// The longest name of a part of a repository. `RepositoryName` takes no longer one.
+const NAME_MOST: usize = 255;
+
+/// The most bytes of a record with its signatures.
+const RECORD_ROW_MOST: usize = LOG_APPEND_MOST as usize;
+
+// ---- the keys ----
+
+/// The key of a row inside its space.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SyncPart {
+    Now,
+    Head(HeadNumber),
+    Object(ObjectName),
+    LogEnd(WhichLog),
+    Record(WhichLog, RecordNumber),
+    Same(WhichLog, SameHash),
+    Packed(WhichLog, RecordNumber),
+    Hold(RecordNumber),
+    Waits(RecordNumber),
+    Restore(RestoreEpoch),
+    Ends(Epoch),
+}
+
+/// The key of a row inside its account.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SyncRowKey {
+    Account,
+    Of(SpaceId, SyncPart),
+}
+
+/// The BLAKE3 hash of the signed text of a record. Only the registry uses it, to find the same record again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SameHash([u8; 32]);
+
+impl SameHash {
+    #[must_use]
+    pub fn of(text: &[u8]) -> SameHash {
+        SameHash(*blake3::hash(text).as_bytes())
+    }
+}
+
+// ---- the rows ----
+
+/// The bytes of all logs of an account. The text of a record counts, and its signatures too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountLogs {
+    pub bytes: ByteCount,
+}
+
+/// A head that is or was the newest one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadPlace {
+    pub number: HeadNumber,
+    pub hash: HeadHash,
+    pub time: LeaderTime,
+}
+
+/// The heads that are still there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptHeads {
+    pub oldest: HeadNumber,
+    pub newest: HeadPlace,
+}
+
+/// What holds for a whole space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpaceSync {
+    /// `None`: the space has no head yet.
+    pub heads: Option<KeptHeads>,
+    /// The newest restore that touched this space.
+    pub restores: RestoreEpoch,
+    /// How many holds lie on the whole space.
+    pub holds: u32,
+    /// How many logs with a name the space has.
+    pub logs: u32,
+}
+
+impl SpaceSync {
+    /// A space in which nobody has written yet.
+    pub const EMPTY: SpaceSync = SpaceSync {
+        heads: None,
+        restores: RestoreEpoch::ZERO,
+        holds: 0,
+        logs: 0,
+    };
+}
+
+/// Who wrote a head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadWriter {
+    Device(DeviceId),
+    /// The operator, with a restore.
+    Operator,
+}
+
+/// Until when a head stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadStays {
+    /// It is the newest one.
+    Newest,
+    /// A newer one took its place, and its time is over then.
+    Until(LeaderTime),
+}
+
+/// One head as it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadRow {
+    pub at: HeadPlace,
+    pub writer: HeadWriter,
+    /// The number of the space key with which it was written.
+    pub key_epoch: Epoch,
+    /// The newest restore of the space when it was written.
+    pub restores: RestoreEpoch,
+    /// The head whose value a restore brought back with this one.
+    pub restored: Option<HeadNumber>,
+    /// Until when the rule of the space for new objects locks it.
+    pub locked: Option<LeaderTime>,
+    pub stays: HeadStays,
+    /// The bytes of the head. The registry cannot read them.
+    pub value: Vec<u8>,
+}
+
+/// Whether a state of the files needs an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByHead {
+    /// No head has ever named it.
+    Never,
+    /// Since this head.
+    Needs { since: HeadNumber },
+    /// The states from `since` on needed it, until the head `by` said that it is free.
+    Freed {
+        since: HeadNumber,
+        by: HeadNumber,
+        time: LeaderTime,
+    },
+}
+
+/// A lock on one object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lock {
+    pub kind: LockKind,
+    /// The first moment at which the object may go again.
+    pub until: LeaderTime,
+}
+
+/// Whether somebody has deleted an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    No,
+    /// It can come back until this time.
+    Hidden {
+        since: LeaderTime,
+        until: LeaderTime,
+    },
+    /// Somebody ordered to erase it. Nobody can read it any more, and the order `by` still waits.
+    Erasing {
+        by: RecordNumber,
+        /// Until when it could have come back, if it was deleted already. When the order is stopped, it is deleted as before.
+        hidden: Option<(LeaderTime, LeaderTime)>,
+    },
+    /// Its time was over, so its bytes are gone.
+    Purged {
+        at: LeaderTime,
+    },
+    /// Its bytes are gone, by an order to erase it.
+    Erased {
+        at: LeaderTime,
+    },
+}
+
+/// What the registry knows about one object, beside what the tables of the objects say. An object that nobody has named, locked or deleted
+/// has no row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectRow {
+    pub object: Named,
+    pub by_head: ByHead,
+    /// How many links open it.
+    pub links: u32,
+    /// How many logs have records in it.
+    pub logs: u32,
+    pub lock: Option<Lock>,
+    /// How many holds lie on it, without the ones on the whole space.
+    pub holds: u32,
+    pub gone: Gone,
+}
+
+impl ObjectRow {
+    /// An object about which nobody has said anything.
+    #[must_use]
+    pub const fn new(object: Named) -> ObjectRow {
+        ObjectRow {
+            object,
+            by_head: ByHead::Never,
+            links: 0,
+            logs: 0,
+            lock: None,
+            holds: 0,
+            gone: Gone::No,
+        }
+    }
+}
+
+/// How far a log goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogEndRow {
+    pub log: WhichLog,
+    pub end: RecordPlace,
+    pub time: LeaderTime,
+    /// The newest stretch that lies in a pack. `None`: nobody has tidied up yet.
+    pub packed: Option<PackedEnd>,
+}
+
+/// The newest stretch of a log that lies in a pack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedEnd {
+    /// The number of its first record, the key of its [`PackedRow`].
+    pub first: RecordNumber,
+    /// Its last record. What comes after it stands here.
+    pub through: RecordPlace,
+}
+
+/// One record of a log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordRow {
+    pub log: WhichLog,
+    pub place: RecordPlace,
+    pub time: LeaderTime,
+    /// The record with its signatures, in the form in which it goes to every device (`azlin_wire::verbs::Record`).
+    pub record: Vec<u8>,
+}
+
+impl RecordRow {
+    /// What the record counts against the limit for all logs of an account.
+    #[must_use]
+    pub fn size(&self) -> ByteCount {
+        RECORD_OVERHEAD.saturating_add(ByteCount::of_len(self.record.len()))
+    }
+}
+
+/// Where a record stands that somebody could send again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SameRow {
+    pub log: WhichLog,
+    pub text: SameHash,
+    pub number: RecordNumber,
+}
+
+/// A stretch of a log that lies in a pack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedRow {
+    pub log: WhichLog,
+    /// The number of its first record.
+    pub first: RecordNumber,
+    /// The place before the first record, as the order to tidy up names it.
+    pub from: BeforeRecord,
+    pub through: RecordPlace,
+    pub pack: PackId,
+    /// The sum over the records of the stretch, see [`Sum`].
+    pub sum: Sum,
+    /// Until when the records are still here too.
+    pub rows: PackedRows,
+}
+
+/// Whether the records of a packed stretch are still in the registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackedRows {
+    Until(LeaderTime),
+    Gone,
+}
+
+/// A sum over records, one after the other, each with all its bytes. The running hash of a log leaves the signatures out, and this one does
+/// not: a pack in which somebody changed one signature has another sum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sum([u8; 32]);
+
+impl Sum {
+    /// The sum over no record.
+    pub const START: Sum = Sum([0; 32]);
+
+    /// The sum with one more record. The number and the time go in too: they stand in the pack.
+    #[must_use]
+    pub fn and(self, number: RecordNumber, time: LeaderTime, record: &[u8]) -> Sum {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.0);
+        hasher.update(&number.get().to_be_bytes());
+        hasher.update(&time.as_secs().to_be_bytes());
+        hasher.update(record);
+        Sum(*hasher.finalize().as_bytes())
+    }
+}
+
+/// Whether a hold is still meant to stay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldEnds {
+    /// Nobody has ordered its end.
+    Open,
+    /// The order `by` ends it when its time has come.
+    Ordered { by: RecordNumber },
+}
+
+/// A legal hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldRow {
+    /// The record that began it.
+    pub place: RecordPlace,
+    pub since: LeaderTime,
+    /// The whole space, or those of the named objects that were there.
+    pub on: HoldOn,
+    pub ends: HoldEnds,
+}
+
+/// What an order does when its time has come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    Lock { names: Vec<Named>, lock: Lock },
+    Erase { names: Vec<Named> },
+    HoldEnd { hold: RecordNumber },
+}
+
+/// An order that waits, so that a manager can stop it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitRow {
+    pub place: RecordPlace,
+    pub until: LeaderTime,
+    pub what: Waiting,
+}
+
+/// The signed record of a restore, with the rows about this space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreRow {
+    pub number: RestoreEpoch,
+    /// The document as every device gets it (`azlin_wire::verbs::SignedRestore`).
+    pub document: Vec<u8>,
+}
+
+/// How far each log of the space went when a key was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndsRow {
+    pub key_epoch: Epoch,
+    /// The table as the device sent it beside the entry of the new key.
+    pub table: Vec<u8>,
+}
+
+/// What a row says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncFact {
+    Account(AccountLogs),
+    Now(SpaceId, SpaceSync),
+    Head(SpaceId, HeadRow),
+    Object(SpaceId, ObjectRow),
+    LogEnd(SpaceId, LogEndRow),
+    Record(SpaceId, RecordRow),
+    Same(SpaceId, SameRow),
+    Packed(SpaceId, PackedRow),
+    Hold(SpaceId, HoldRow),
+    Waits(SpaceId, WaitRow),
+    Restore(SpaceId, RestoreRow),
+    Ends(SpaceId, EndsRow),
+}
+
+impl SyncFact {
+    #[must_use]
+    pub fn key(&self) -> SyncRowKey {
+        let (space, part) = match self {
+            SyncFact::Account(_) => return SyncRowKey::Account,
+            SyncFact::Now(space, _) => (space, SyncPart::Now),
+            SyncFact::Head(space, row) => (space, SyncPart::Head(row.at.number)),
+            SyncFact::Object(space, row) => (space, SyncPart::Object(row.object.name.clone())),
+            SyncFact::LogEnd(space, row) => (space, SyncPart::LogEnd(row.log)),
+            SyncFact::Record(space, row) => (space, SyncPart::Record(row.log, row.place.number)),
+            SyncFact::Same(space, row) => (space, SyncPart::Same(row.log, row.text)),
+            SyncFact::Packed(space, row) => (space, SyncPart::Packed(row.log, row.first)),
+            SyncFact::Hold(space, row) => (space, SyncPart::Hold(row.place.number)),
+            SyncFact::Waits(space, row) => (space, SyncPart::Waits(row.place.number)),
+            SyncFact::Restore(space, row) => (space, SyncPart::Restore(row.number)),
+            SyncFact::Ends(space, row) => (space, SyncPart::Ends(row.key_epoch)),
+        };
+        SyncRowKey::Of(*space, part)
+    }
+
+    /// When the regular work has to look at the row. `None`: time changes nothing in it.
+    #[must_use]
+    pub const fn due(&self) -> Option<LeaderTime> {
+        match self {
+            SyncFact::Head(_, row) => match row.stays {
+                HeadStays::Newest => None,
+                HeadStays::Until(time) => Some(time),
+            },
+            SyncFact::Object(_, row) => match row.gone {
+                Gone::Hidden { until, .. } => Some(until),
+                Gone::No | Gone::Erasing { .. } | Gone::Purged { .. } | Gone::Erased { .. } => None,
+            },
+            SyncFact::Packed(_, row) => match row.rows {
+                PackedRows::Until(time) => Some(time),
+                PackedRows::Gone => None,
+            },
+            SyncFact::Waits(_, row) => Some(row.until),
+            SyncFact::Account(_)
+            | SyncFact::Now(..)
+            | SyncFact::LogEnd(..)
+            | SyncFact::Record(..)
+            | SyncFact::Same(..)
+            | SyncFact::Hold(..)
+            | SyncFact::Restore(..)
+            | SyncFact::Ends(..) => None,
+        }
+    }
+}
+
+/// One row with its account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncRow {
+    pub account: AccountId,
+    pub fact: SyncFact,
+}
+
+impl SyncRow {
+    #[must_use]
+    pub fn key(&self) -> SyncRowKey {
+        self.fact.key()
+    }
+}
+
+/// The columns of `reg_sync_row`. The time is exact: 48 hours are 48 hours and not two days.
+pub const SYNC_ROW_COLUMNS: &[Column] = &[
+    column("account_id", TimeKind::NotATime, ColumnKind::Id),
+    column("key", TimeKind::NotATime, ColumnKind::Id),
+    column("due", TimeKind::Exact, ColumnKind::Time),
+    // Heads and messages are in some of the rows, sealed. Nobody here can open them.
+    column("row", TimeKind::NotATime, ColumnKind::Signed),
+];
+
+const fn column(name: &'static str, time: TimeKind, holds: ColumnKind) -> Column {
+    Column {
+        table: "reg_sync_row",
+        name,
+        time,
+        holds,
+    }
+}
+
+// ---- the objects themselves ----
+
+/// Where an object lies.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ObjectAt {
+    pub account: AccountId,
+    pub space: SpaceId,
+    pub name: ObjectName,
+}
+
+/// Whether an object can be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectSeen {
+    There,
+    Hidden { since: LeaderTime },
+}
+
+/// What the tables of the objects say about an object: its newest version. They are not rows of the registry, and this is what an order
+/// needs of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectFact {
+    pub hash: PackName,
+    pub length: ByteCount,
+    /// When it got its name.
+    pub created: LeaderTime,
+    pub seen: ObjectSeen,
+}
+
+/// What an order does with an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectMove {
+    /// Nobody can read it any more. Its bytes stay.
+    Hide { since: LeaderTime },
+    /// Everybody who may can read it again. It is a new version of the object, made by the entry `entry` at `time`.
+    Show { entry: LogIndex, time: LeaderTime },
+    /// Its bytes go.
+    Purge,
+}
+
+/// A change of an object: what it was, and what happens. A store refuses it ([`StoreError::Corrupt`]) when the object is something else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectChange {
+    pub at: ObjectAt,
+    pub was: ObjectFact,
+    pub to: ObjectMove,
+}
+
+impl ObjectChange {
+    /// What the tables say afterwards. `None`: it is gone.
+    #[must_use]
+    pub const fn after(&self) -> Option<ObjectFact> {
+        match self.to {
+            ObjectMove::Hide { since } => Some(ObjectFact {
+                seen: ObjectSeen::Hidden { since },
+                ..self.was
+            }),
+            ObjectMove::Show { entry: _, time } => Some(ObjectFact {
+                seen: ObjectSeen::There,
+                created: time,
+                ..self.was
+            }),
+            ObjectMove::Purge => None,
+        }
+    }
+}
+
+// ---- the bytes of the keys ----
+
+fn get_record_number(r: &mut Reader<'_>) -> Result<RecordNumber, CanonError> {
+    RecordNumber::new(r.u64()?).ok_or(CanonError::BadValue("RecordNumber"))
+}
+
+fn get_head_number(r: &mut Reader<'_>) -> Result<HeadNumber, CanonError> {
+    HeadNumber::new(r.u64()?).ok_or(CanonError::BadValue("HeadNumber"))
+}
+
+/// The tags rise like the cases, and a name ends with a 0, which stands in none. So the bytes sort like the values.
+fn put_name(w: &mut Writer, name: &ObjectName) {
+    match name {
+        ObjectName::Pack { id } => {
+            w.u8(1);
+            w.raw(id.as_bytes());
+        }
+        ObjectName::Repository { name } => {
+            w.u8(2);
+            w.raw(name.as_str().as_bytes());
+            w.u8(0);
+        }
+        ObjectName::Drop { request, drop } => {
+            w.u8(3);
+            w.raw(request.as_bytes());
+            w.raw(drop.as_bytes());
+        }
+    }
+}
+
+fn get_name(r: &mut Reader<'_>) -> Result<ObjectName, CanonError> {
+    match r.u8()? {
+        1 => Ok(ObjectName::Pack {
+            id: PackId::from_bytes(r.array::<16>()?),
+        }),
+        2 => {
+            const BAD: CanonError = CanonError::BadValue("RepositoryName");
+            let mut text = Vec::new();
+            loop {
+                match r.u8()? {
+                    0 => break,
+                    _ if text.len() >= NAME_MOST => return Err(BAD),
+                    byte => text.push(byte),
+                }
+            }
+            let text = String::from_utf8(text).map_err(|_| BAD)?;
+            let name = RepositoryName::parse(&text).map_err(|_| BAD)?;
+            Ok(ObjectName::Repository { name })
+        }
+        3 => Ok(ObjectName::Drop {
+            request: RequestId::from_bytes(r.array::<16>()?),
+            drop: DropId::from_bytes(r.array::<16>()?),
+        }),
+        _ => Err(CanonError::BadTag("ObjectName")),
+    }
+}
+
+fn put_log(w: &mut Writer, log: WhichLog) {
+    match log {
+        WhichLog::Named { log } => {
+            w.u8(1);
+            w.raw(log.as_bytes());
+        }
+        WhichLog::Orders => w.u8(2),
+    }
+}
+
+fn get_log(r: &mut Reader<'_>) -> Result<WhichLog, CanonError> {
+    match r.u8()? {
+        1 => Ok(WhichLog::Named {
+            log: LogName::from_bytes(r.array::<16>()?),
+        }),
+        2 => Ok(WhichLog::Orders),
+        _ => Err(CanonError::BadTag("WhichLog")),
+    }
+}
+
+impl Canon for SyncPart {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            SyncPart::Now => w.u8(1),
+            SyncPart::Head(number) => {
+                w.u8(2);
+                w.u64(number.get());
+            }
+            SyncPart::Object(name) => {
+                w.u8(3);
+                put_name(w, name);
+            }
+            SyncPart::LogEnd(log) => {
+                w.u8(4);
+                put_log(w, *log);
+            }
+            SyncPart::Record(log, number) => {
+                w.u8(5);
+                put_log(w, *log);
+                w.u64(number.get());
+            }
+            SyncPart::Same(log, text) => {
+                w.u8(6);
+                put_log(w, *log);
+                w.raw(&text.0);
+            }
+            SyncPart::Packed(log, from) => {
+                w.u8(7);
+                put_log(w, *log);
+                w.u64(from.get());
+            }
+            SyncPart::Hold(number) => {
+                w.u8(8);
+                w.u64(number.get());
+            }
+            SyncPart::Waits(number) => {
+                w.u8(9);
+                w.u64(number.get());
+            }
+            SyncPart::Restore(number) => {
+                w.u8(10);
+                w.u64(number.get());
+            }
+            SyncPart::Ends(epoch) => {
+                w.u8(11);
+                w.u32(epoch.get());
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SyncPart, CanonError> {
+        match r.u8()? {
+            1 => Ok(SyncPart::Now),
+            2 => Ok(SyncPart::Head(get_head_number(r)?)),
+            3 => Ok(SyncPart::Object(get_name(r)?)),
+            4 => Ok(SyncPart::LogEnd(get_log(r)?)),
+            5 => Ok(SyncPart::Record(get_log(r)?, get_record_number(r)?)),
+            6 => Ok(SyncPart::Same(get_log(r)?, SameHash(r.array::<32>()?))),
+            7 => Ok(SyncPart::Packed(get_log(r)?, get_record_number(r)?)),
+            8 => Ok(SyncPart::Hold(get_record_number(r)?)),
+            9 => Ok(SyncPart::Waits(get_record_number(r)?)),
+            10 => Ok(SyncPart::Restore(RestoreEpoch::new(r.u64()?))),
+            11 => Ok(SyncPart::Ends(Epoch::get(r)?)),
+            _ => Err(CanonError::BadTag("SyncPart")),
+        }
+    }
+}
+
+impl Canon for SyncRowKey {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            SyncRowKey::Account => w.u8(1),
+            SyncRowKey::Of(space, part) => {
+                w.u8(2);
+                w.raw(space.as_bytes());
+                part.put(w);
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SyncRowKey, CanonError> {
+        match r.u8()? {
+            1 => Ok(SyncRowKey::Account),
+            2 => Ok(SyncRowKey::Of(
+                SpaceId::from_bytes(r.array::<16>()?),
+                SyncPart::get(r)?,
+            )),
+            _ => Err(CanonError::BadTag("SyncRowKey")),
+        }
+    }
+}
+
+// ---- the bytes of the rows ----
+
+fn get_hash(r: &mut Reader<'_>) -> Result<Hash48, CanonError> {
+    Ok(Hash48::from_bytes(r.array::<48>()?))
+}
+
+fn put_place(w: &mut Writer, place: &RecordPlace) {
+    w.u64(place.number.get());
+    w.raw(place.running.as_bytes());
+}
+
+fn get_place(r: &mut Reader<'_>) -> Result<RecordPlace, CanonError> {
+    Ok(RecordPlace {
+        number: get_record_number(r)?,
+        running: get_hash(r)?,
+    })
+}
+
+fn put_named(w: &mut Writer, named: &Named) {
+    put_name(w, &named.name);
+    w.raw(named.hash.as_bytes());
+}
+
+fn get_named(r: &mut Reader<'_>) -> Result<Named, CanonError> {
+    Ok(Named {
+        name: get_name(r)?,
+        hash: PackName::from_bytes(r.array::<32>()?),
+    })
+}
+
+fn put_names(w: &mut Writer, names: &[Named]) {
+    w.count(names.len());
+    for named in names {
+        put_named(w, named);
+    }
+}
+
+fn get_names(r: &mut Reader<'_>) -> Result<Vec<Named>, CanonError> {
+    let count = r.count()?;
+    if count > ORDER_NAMES_MOST {
+        return Err(CanonError::BadValue("the names of an order"));
+    }
+    (0..count).map(|_| get_named(r)).collect()
+}
+
+fn put_head_place(w: &mut Writer, at: &HeadPlace) {
+    w.u64(at.number.get());
+    w.raw(at.hash.as_bytes());
+    at.time.put(w);
+}
+
+fn get_head_place(r: &mut Reader<'_>) -> Result<HeadPlace, CanonError> {
+    Ok(HeadPlace {
+        number: get_head_number(r)?,
+        hash: get_hash(r)?,
+        time: LeaderTime::get(r)?,
+    })
+}
+
+fn put_lock(w: &mut Writer, lock: &Lock) {
+    w.u8(match lock.kind {
+        LockKind::Governance => 1,
+        LockKind::Compliance => 2,
+    });
+    lock.until.put(w);
+}
+
+fn get_lock(r: &mut Reader<'_>) -> Result<Lock, CanonError> {
+    let kind = match r.u8()? {
+        1 => LockKind::Governance,
+        2 => LockKind::Compliance,
+        _ => return Err(CanonError::BadTag("LockKind")),
+    };
+    Ok(Lock {
+        kind,
+        until: LeaderTime::get(r)?,
+    })
+}
+
+impl Canon for SpaceSync {
+    fn put(&self, w: &mut Writer) {
+        match &self.heads {
+            None => w.u8(0),
+            Some(kept) => {
+                w.u8(1);
+                w.u64(kept.oldest.get());
+                put_head_place(w, &kept.newest);
+            }
+        }
+        w.u64(self.restores.get());
+        w.u32(self.holds);
+        w.u32(self.logs);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SpaceSync, CanonError> {
+        let heads = match r.u8()? {
+            0 => None,
+            1 => Some(KeptHeads {
+                oldest: get_head_number(r)?,
+                newest: get_head_place(r)?,
+            }),
+            _ => return Err(CanonError::BadTag("KeptHeads")),
+        };
+        Ok(SpaceSync {
+            heads,
+            restores: RestoreEpoch::new(r.u64()?),
+            holds: r.u32()?,
+            logs: r.u32()?,
+        })
+    }
+}
+
+impl Canon for HeadRow {
+    fn put(&self, w: &mut Writer) {
+        put_head_place(w, &self.at);
+        match &self.writer {
+            HeadWriter::Device(device) => {
+                w.u8(1);
+                device.put(w);
+            }
+            HeadWriter::Operator => w.u8(2),
+        }
+        self.key_epoch.put(w);
+        w.u64(self.restores.get());
+        self.restored.map(HeadNumber::get).put(w);
+        self.locked.put(w);
+        match self.stays {
+            HeadStays::Newest => w.u8(1),
+            HeadStays::Until(time) => {
+                w.u8(2);
+                time.put(w);
+            }
+        }
+        w.blob(&self.value);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<HeadRow, CanonError> {
+        let at = get_head_place(r)?;
+        let writer = match r.u8()? {
+            1 => HeadWriter::Device(DeviceId::get(r)?),
+            2 => HeadWriter::Operator,
+            _ => return Err(CanonError::BadTag("HeadWriter")),
+        };
+        let key_epoch = Epoch::get(r)?;
+        let restores = RestoreEpoch::new(r.u64()?);
+        let restored = match Option::<u64>::get(r)? {
+            None => None,
+            Some(number) => {
+                Some(HeadNumber::new(number).ok_or(CanonError::BadValue("HeadNumber"))?)
+            }
+        };
+        let locked = Option::<LeaderTime>::get(r)?;
+        let stays = match r.u8()? {
+            1 => HeadStays::Newest,
+            2 => HeadStays::Until(LeaderTime::get(r)?),
+            _ => return Err(CanonError::BadTag("HeadStays")),
+        };
+        let most = usize::try_from(HEAD_MAX.get()).map_err(|_| CanonError::BadValue("HEAD_MAX"))?;
+        Ok(HeadRow {
+            at,
+            writer,
+            key_epoch,
+            restores,
+            restored,
+            locked,
+            stays,
+            value: r.blob(most)?.to_vec(),
+        })
+    }
+}
+
+impl Canon for ByHead {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            ByHead::Never => w.u8(1),
+            ByHead::Needs { since } => {
+                w.u8(2);
+                w.u64(since.get());
+            }
+            ByHead::Freed { since, by, time } => {
+                w.u8(3);
+                w.u64(since.get());
+                w.u64(by.get());
+                time.put(w);
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<ByHead, CanonError> {
+        match r.u8()? {
+            1 => Ok(ByHead::Never),
+            2 => Ok(ByHead::Needs {
+                since: get_head_number(r)?,
+            }),
+            3 => Ok(ByHead::Freed {
+                since: get_head_number(r)?,
+                by: get_head_number(r)?,
+                time: LeaderTime::get(r)?,
+            }),
+            _ => Err(CanonError::BadTag("ByHead")),
+        }
+    }
+}
+
+impl Canon for Gone {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            Gone::No => w.u8(1),
+            Gone::Hidden { since, until } => {
+                w.u8(2);
+                since.put(w);
+                until.put(w);
+            }
+            Gone::Erasing { by, hidden } => {
+                w.u8(3);
+                w.u64(by.get());
+                hidden.put(w);
+            }
+            Gone::Purged { at } => {
+                w.u8(4);
+                at.put(w);
+            }
+            Gone::Erased { at } => {
+                w.u8(5);
+                at.put(w);
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Gone, CanonError> {
+        match r.u8()? {
+            1 => Ok(Gone::No),
+            2 => Ok(Gone::Hidden {
+                since: LeaderTime::get(r)?,
+                until: LeaderTime::get(r)?,
+            }),
+            3 => Ok(Gone::Erasing {
+                by: get_record_number(r)?,
+                hidden: Option::<(LeaderTime, LeaderTime)>::get(r)?,
+            }),
+            4 => Ok(Gone::Purged {
+                at: LeaderTime::get(r)?,
+            }),
+            5 => Ok(Gone::Erased {
+                at: LeaderTime::get(r)?,
+            }),
+            _ => Err(CanonError::BadTag("Gone")),
+        }
+    }
+}
+
+impl Canon for ObjectRow {
+    fn put(&self, w: &mut Writer) {
+        put_named(w, &self.object);
+        self.by_head.put(w);
+        w.u32(self.links);
+        w.u32(self.logs);
+        match &self.lock {
+            None => w.u8(0),
+            Some(lock) => {
+                w.u8(1);
+                put_lock(w, lock);
+            }
+        }
+        w.u32(self.holds);
+        self.gone.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<ObjectRow, CanonError> {
+        Ok(ObjectRow {
+            object: get_named(r)?,
+            by_head: ByHead::get(r)?,
+            links: r.u32()?,
+            logs: r.u32()?,
+            lock: match r.u8()? {
+                0 => None,
+                1 => Some(get_lock(r)?),
+                _ => return Err(CanonError::BadTag("Lock")),
+            },
+            holds: r.u32()?,
+            gone: Gone::get(r)?,
+        })
+    }
+}
+
+impl Canon for LogEndRow {
+    fn put(&self, w: &mut Writer) {
+        put_log(w, self.log);
+        put_place(w, &self.end);
+        self.time.put(w);
+        match &self.packed {
+            None => w.u8(0),
+            Some(packed) => {
+                w.u8(1);
+                w.u64(packed.first.get());
+                put_place(w, &packed.through);
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<LogEndRow, CanonError> {
+        Ok(LogEndRow {
+            log: get_log(r)?,
+            end: get_place(r)?,
+            time: LeaderTime::get(r)?,
+            packed: match r.u8()? {
+                0 => None,
+                1 => Some(PackedEnd {
+                    first: get_record_number(r)?,
+                    through: get_place(r)?,
+                }),
+                _ => return Err(CanonError::BadTag("PackedEnd")),
+            },
+        })
+    }
+}
+
+impl Canon for RecordRow {
+    fn put(&self, w: &mut Writer) {
+        put_log(w, self.log);
+        put_place(w, &self.place);
+        self.time.put(w);
+        w.blob(&self.record);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<RecordRow, CanonError> {
+        Ok(RecordRow {
+            log: get_log(r)?,
+            place: get_place(r)?,
+            time: LeaderTime::get(r)?,
+            record: r.blob(RECORD_ROW_MOST)?.to_vec(),
+        })
+    }
+}
+
+impl Canon for SameRow {
+    fn put(&self, w: &mut Writer) {
+        put_log(w, self.log);
+        w.raw(&self.text.0);
+        w.u64(self.number.get());
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SameRow, CanonError> {
+        Ok(SameRow {
+            log: get_log(r)?,
+            text: SameHash(r.array::<32>()?),
+            number: get_record_number(r)?,
+        })
+    }
+}
+
+impl Canon for PackedRow {
+    fn put(&self, w: &mut Writer) {
+        put_log(w, self.log);
+        w.u64(self.first.get());
+        match &self.from {
+            BeforeRecord::First => w.u8(1),
+            BeforeRecord::At { place } => {
+                w.u8(2);
+                put_place(w, place);
+            }
+        }
+        put_place(w, &self.through);
+        w.raw(self.pack.as_bytes());
+        w.raw(&self.sum.0);
+        match self.rows {
+            PackedRows::Until(time) => {
+                w.u8(1);
+                time.put(w);
+            }
+            PackedRows::Gone => w.u8(2),
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<PackedRow, CanonError> {
+        Ok(PackedRow {
+            log: get_log(r)?,
+            first: get_record_number(r)?,
+            from: match r.u8()? {
+                1 => BeforeRecord::First,
+                2 => BeforeRecord::At {
+                    place: get_place(r)?,
+                },
+                _ => return Err(CanonError::BadTag("BeforeRecord")),
+            },
+            through: get_place(r)?,
+            pack: PackId::from_bytes(r.array::<16>()?),
+            sum: Sum(r.array::<32>()?),
+            rows: match r.u8()? {
+                1 => PackedRows::Until(LeaderTime::get(r)?),
+                2 => PackedRows::Gone,
+                _ => return Err(CanonError::BadTag("PackedRows")),
+            },
+        })
+    }
+}
+
+impl Canon for HoldRow {
+    fn put(&self, w: &mut Writer) {
+        put_place(w, &self.place);
+        self.since.put(w);
+        match &self.on {
+            HoldOn::Space => w.u8(1),
+            HoldOn::Objects { names } => {
+                w.u8(2);
+                put_names(w, names);
+            }
+        }
+        match self.ends {
+            HoldEnds::Open => w.u8(1),
+            HoldEnds::Ordered { by } => {
+                w.u8(2);
+                w.u64(by.get());
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<HoldRow, CanonError> {
+        Ok(HoldRow {
+            place: get_place(r)?,
+            since: LeaderTime::get(r)?,
+            on: match r.u8()? {
+                1 => HoldOn::Space,
+                2 => HoldOn::Objects {
+                    names: get_names(r)?,
+                },
+                _ => return Err(CanonError::BadTag("HoldOn")),
+            },
+            ends: match r.u8()? {
+                1 => HoldEnds::Open,
+                2 => HoldEnds::Ordered {
+                    by: get_record_number(r)?,
+                },
+                _ => return Err(CanonError::BadTag("HoldEnds")),
+            },
+        })
+    }
+}
+
+impl Canon for WaitRow {
+    fn put(&self, w: &mut Writer) {
+        put_place(w, &self.place);
+        self.until.put(w);
+        match &self.what {
+            Waiting::Lock { names, lock } => {
+                w.u8(1);
+                put_names(w, names);
+                put_lock(w, lock);
+            }
+            Waiting::Erase { names } => {
+                w.u8(2);
+                put_names(w, names);
+            }
+            Waiting::HoldEnd { hold } => {
+                w.u8(3);
+                w.u64(hold.get());
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<WaitRow, CanonError> {
+        Ok(WaitRow {
+            place: get_place(r)?,
+            until: LeaderTime::get(r)?,
+            what: match r.u8()? {
+                1 => Waiting::Lock {
+                    names: get_names(r)?,
+                    lock: get_lock(r)?,
+                },
+                2 => Waiting::Erase {
+                    names: get_names(r)?,
+                },
+                3 => Waiting::HoldEnd {
+                    hold: get_record_number(r)?,
+                },
+                _ => return Err(CanonError::BadTag("Waiting")),
+            },
+        })
+    }
+}
+
+impl Canon for SyncFact {
+    fn put(&self, w: &mut Writer) {
+        let mut of = |tag: u8, space: &SpaceId, row: &dyn Fn(&mut Writer)| {
+            w.u8(tag);
+            w.raw(space.as_bytes());
+            row(w);
+        };
+        match self {
+            SyncFact::Account(row) => {
+                w.u8(1);
+                row.bytes.put(w);
+            }
+            SyncFact::Now(space, row) => of(2, space, &|w| row.put(w)),
+            SyncFact::Head(space, row) => of(3, space, &|w| row.put(w)),
+            SyncFact::Object(space, row) => of(4, space, &|w| row.put(w)),
+            SyncFact::LogEnd(space, row) => of(5, space, &|w| row.put(w)),
+            SyncFact::Record(space, row) => of(6, space, &|w| row.put(w)),
+            SyncFact::Same(space, row) => of(7, space, &|w| row.put(w)),
+            SyncFact::Packed(space, row) => of(8, space, &|w| row.put(w)),
+            SyncFact::Hold(space, row) => of(9, space, &|w| row.put(w)),
+            SyncFact::Waits(space, row) => of(10, space, &|w| row.put(w)),
+            SyncFact::Restore(space, row) => of(11, space, &|w| {
+                w.u64(row.number.get());
+                w.blob(&row.document);
+            }),
+            SyncFact::Ends(space, row) => of(12, space, &|w| {
+                row.key_epoch.put(w);
+                w.blob(&row.table);
+            }),
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SyncFact, CanonError> {
+        let tag = r.u8()?;
+        if tag == 1 {
+            return Ok(SyncFact::Account(AccountLogs {
+                bytes: ByteCount::get(r)?,
+            }));
+        }
+        let space = SpaceId::from_bytes(r.array::<16>()?);
+        match tag {
+            2 => Ok(SyncFact::Now(space, SpaceSync::get(r)?)),
+            3 => Ok(SyncFact::Head(space, HeadRow::get(r)?)),
+            4 => Ok(SyncFact::Object(space, ObjectRow::get(r)?)),
+            5 => Ok(SyncFact::LogEnd(space, LogEndRow::get(r)?)),
+            6 => Ok(SyncFact::Record(space, RecordRow::get(r)?)),
+            7 => Ok(SyncFact::Same(space, SameRow::get(r)?)),
+            8 => Ok(SyncFact::Packed(space, PackedRow::get(r)?)),
+            9 => Ok(SyncFact::Hold(space, HoldRow::get(r)?)),
+            10 => Ok(SyncFact::Waits(space, WaitRow::get(r)?)),
+            11 => Ok(SyncFact::Restore(
+                space,
+                RestoreRow {
+                    number: RestoreEpoch::new(r.u64()?),
+                    document: r.blob(RESTORE_MOST as usize)?.to_vec(),
+                },
+            )),
+            12 => Ok(SyncFact::Ends(
+                space,
+                EndsRow {
+                    key_epoch: Epoch::get(r)?,
+                    table: r.blob(LOG_ENDS_BODY_MOST as usize)?.to_vec(),
+                },
+            )),
+            _ => Err(CanonError::BadTag("SyncFact")),
+        }
+    }
+}
+
+impl Canon for SyncRow {
+    fn put(&self, w: &mut Writer) {
+        self.account.put(w);
+        self.fact.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SyncRow, CanonError> {
+        Ok(SyncRow {
+            account: AccountId::get(r)?,
+            fact: SyncFact::get(r)?,
+        })
+    }
+}
+
+// ---- reading many ----
+
+/// How many rows are read at once where all of them are looked at. A row can have 80 KB.
+const PAGE: usize = 32;
+
+/// Whether to go on with the next row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoOn {
+    Yes,
+    Enough,
+}
+
+/// Gives each row from `from` on to `each`, in the order of their keys, until it has enough or the account has no more.
+///
+/// # Errors
+///
+/// A failed read, a page that does not go on where the one before ended, or what `each` says.
+pub fn each_sync_row<R, E>(
+    r: &R,
+    account: &AccountId,
+    from: SyncRowKey,
+    mut each: impl FnMut(SyncRow) -> Result<GoOn, E>,
+) -> Result<(), E>
+where
+    R: RegistryRead + ?Sized,
+    E: From<StoreError>,
+{
+    const STUCK: StoreError = StoreError::Corrupt("a page of sync rows did not advance");
+    let mut from = from;
+    // the first row of a page is the last one of the page before
+    let mut seen: Option<SyncRowKey> = None;
+    loop {
+        let page = r.sync_rows_page(account, &from, PageLimit::new(PAGE)?)?;
+        let full = page.len() == PAGE;
+        let before = seen.clone();
+        for row in page {
+            let key = row.key();
+            if seen.as_ref() == Some(&key) {
+                continue;
+            }
+            if key < from || seen.as_ref().is_some_and(|seen| key < *seen) {
+                return Err(STUCK.into());
+            }
+            seen = Some(key);
+            match each(row)? {
+                GoOn::Yes => {}
+                GoOn::Enough => return Ok(()),
+            }
+        }
+        match &seen {
+            Some(last) if full && seen != before => from = last.clone(),
+            Some(_) | None if full => return Err(STUCK.into()),
+            Some(_) | None => return Ok(()),
+        }
+    }
+}
+
+/// The hash over all of these rows of an account, or `None` when it has none.
+///
+/// # Errors
+///
+/// A failed read.
+pub fn sync_rows_digest<R: RegistryRead + ?Sized>(
+    r: &R,
+    account: &AccountId,
+) -> Result<Option<[u8; 32]>, StoreError> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SYNC_ROWS_DOMAIN.as_bytes());
+    let mut any = false;
+    each_sync_row(r, account, SyncRowKey::Account, |row| {
+        any = true;
+        let mut w = Writer::new();
+        row.put(&mut w);
+        hasher.update(w.as_bytes());
+        Ok::<GoOn, StoreError>(GoOn::Yes)
+    })?;
+    Ok(any.then(|| *hasher.finalize().as_bytes()))
+}
+
+// ---- the rows in memory ----
+
+/// These rows and the objects in the memory of a program: the tables of every test, and of the simulation.
+#[derive(Clone, Debug, Default)]
+pub struct SyncTable {
+    rows: BTreeMap<(AccountId, SyncRowKey), SyncRow>,
+    due: BTreeSet<(LeaderTime, AccountId, SyncRowKey)>,
+    objects: BTreeMap<ObjectAt, ObjectFact>,
+}
+
+impl SyncTable {
+    /// Says what the tables of the objects say about one from now on. In a node `pack_commit` does this.
+    pub fn put_object(&mut self, at: ObjectAt, fact: ObjectFact) {
+        self.objects.insert(at, fact);
+    }
+
+    pub(crate) fn put(&mut self, row: &SyncRow) {
+        let key = row.key();
+        self.drop_row(&row.account, &key);
+        if let Some(due) = row.fact.due() {
+            self.due.insert((due, row.account, key.clone()));
+        }
+        self.rows.insert((row.account, key), row.clone());
+    }
+
+    pub(crate) fn drop_row(&mut self, account: &AccountId, key: &SyncRowKey) {
+        let place = (*account, key.clone());
+        if let Some(due) = self.rows.remove(&place).and_then(|old| old.fact.due()) {
+            self.due.remove(&(due, place.0, place.1));
+        }
+    }
+
+    pub(crate) fn change(&mut self, change: &ObjectChange) {
+        match change.after() {
+            Some(fact) => self.objects.insert(change.at.clone(), fact),
+            None => self.objects.remove(&change.at),
+        };
+    }
+
+    /// Whether each object is what the change of it says, the changes before it counted in.
+    pub(crate) fn check<'c>(
+        &self,
+        changes: impl Iterator<Item = &'c ObjectChange>,
+    ) -> Result<(), StoreError> {
+        let mut now: BTreeMap<&ObjectAt, Option<ObjectFact>> = BTreeMap::new();
+        for change in changes {
+            let known = now.get(&change.at).copied();
+            let is = known.unwrap_or_else(|| self.objects.get(&change.at).copied());
+            if is != Some(change.was) {
+                return Err(OTHER_OBJECT);
+            }
+            now.insert(&change.at, change.after());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn row(&self, account: &AccountId, key: &SyncRowKey) -> Option<SyncRow> {
+        self.rows.get(&(*account, key.clone())).cloned()
+    }
+
+    pub(crate) fn page(
+        &self,
+        account: &AccountId,
+        from: &SyncRowKey,
+        limit: PageLimit,
+    ) -> Vec<SyncRow> {
+        let from = Bound::Included((*account, from.clone()));
+        self.rows
+            .range((from, Bound::Unbounded))
+            .take_while(|((of, _), _)| of == account)
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect()
+    }
+
+    pub(crate) fn due(&self, now: LeaderTime, limit: PageLimit) -> Vec<(AccountId, SyncRowKey)> {
+        self.due
+            .iter()
+            .take_while(|(due, _, _)| *due <= now)
+            .take(limit.get())
+            .map(|(_, account, key)| (*account, key.clone()))
+            .collect()
+    }
+
+    pub(crate) fn object(&self, at: &ObjectAt) -> Option<ObjectFact> {
+        self.objects.get(at).copied()
+    }
+}
+
+/// What a store answers to a change of an object that is something else by now.
+pub const OTHER_OBJECT: StoreError =
+    StoreError::Corrupt("an object that is not what the order saw");
+
+/// Changes of these rows over a store that does not have them yet. `None`: taken away.
+#[derive(Debug, Default)]
+pub(crate) struct SyncOver {
+    rows: BTreeMap<(AccountId, SyncRowKey), Option<SyncRow>>,
+    objects: BTreeMap<ObjectAt, Option<ObjectFact>>,
+}
+
+impl SyncOver {
+    pub(crate) fn put(&mut self, row: &SyncRow) {
+        self.rows
+            .insert((row.account, row.key()), Some(row.clone()));
+    }
+
+    pub(crate) fn drop_row(&mut self, account: &AccountId, key: &SyncRowKey) {
+        self.rows.insert((*account, key.clone()), None);
+    }
+
+    pub(crate) fn change(&mut self, change: &ObjectChange) {
+        self.objects.insert(change.at.clone(), change.after());
+    }
+
+    pub(crate) fn row(
+        &self,
+        base: &impl RegistryRead,
+        account: &AccountId,
+        key: &SyncRowKey,
+    ) -> Result<Option<SyncRow>, StoreError> {
+        match self.rows.get(&(*account, key.clone())) {
+            Some(row) => Ok(row.clone()),
+            None => base.sync_row(account, key),
+        }
+    }
+
+    pub(crate) fn page(
+        &self,
+        base: &impl RegistryRead,
+        account: &AccountId,
+        from: &SyncRowKey,
+        limit: PageLimit,
+    ) -> Result<Vec<SyncRow>, StoreError> {
+        let changed = (Bound::Included((*account, from.clone())), Bound::Unbounded);
+        let mut rows: BTreeMap<SyncRowKey, SyncRow> = self
+            .rows
+            .range(changed)
+            .take_while(|((of, _), _)| of == account)
+            .filter_map(|((_, key), row)| Some((key.clone(), row.clone()?)))
+            .take(limit.get())
+            .collect();
+        // One more than the page, so that a page of one row still leads on when that row was taken away.
+        let fetch = PageLimit::new(limit.get().saturating_add(1))?;
+        let mut from = from.clone();
+        loop {
+            let page = base.sync_rows_page(account, &from, fetch)?;
+            let full = page.len() == fetch.get();
+            let last = page.last().map(SyncRow::key);
+            for row in page {
+                let place = (*account, row.key());
+                if !self.rows.contains_key(&place) {
+                    rows.insert(place.1, row);
+                }
+            }
+            match last {
+                Some(last) if full && last > from => {
+                    if rows.range(..=&last).count() >= limit.get() {
+                        break;
+                    }
+                    from = last;
+                }
+                Some(_) | None => break,
+            }
+        }
+        Ok(rows.into_values().take(limit.get()).collect())
+    }
+
+    pub(crate) fn due(
+        &self,
+        base: &impl RegistryRead,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<(AccountId, SyncRowKey)>, StoreError> {
+        let mut due: BTreeSet<(LeaderTime, AccountId, SyncRowKey)> = BTreeSet::new();
+        let fetch = PageLimit::new(limit.get().saturating_add(self.rows.len()))?;
+        for (account, key) in base.sync_due(now, fetch)? {
+            let place = (account, key);
+            if self.rows.contains_key(&place) {
+                continue;
+            }
+            let row = base.sync_row(&place.0, &place.1)?;
+            if let Some(time) = row.and_then(|row| row.fact.due()) {
+                due.insert((time, place.0, place.1));
+            }
+        }
+        for ((account, key), row) in &self.rows {
+            let time = row.as_ref().and_then(|row| row.fact.due());
+            if let Some(time) = time.filter(|time| *time <= now) {
+                due.insert((time, *account, key.clone()));
+            }
+        }
+        Ok(due
+            .into_iter()
+            .take(limit.get())
+            .map(|(_, account, key)| (account, key))
+            .collect())
+    }
+
+    pub(crate) fn object(
+        &self,
+        base: &impl RegistryRead,
+        at: &ObjectAt,
+    ) -> Result<Option<ObjectFact>, StoreError> {
+        match self.objects.get(at) {
+            Some(fact) => Ok(*fact),
+            None => base.object(at),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "sync_rows_test.rs"]
+mod tests;

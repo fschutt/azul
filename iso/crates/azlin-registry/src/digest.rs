@@ -37,6 +37,7 @@ use crate::rows::{
     RevocationRow, RevocationSubject,
 };
 use crate::store::{GroupMemberKey, KeyEpochKey, LogSeq, PageLimit, RegistryRead, PAGE_MAX};
+use crate::sync_rows::sync_rows_digest;
 
 /// The domain of the whole-registry digest.
 pub const REGISTRY_STATE_DOMAIN: &str = "azlin-registry-state-v1";
@@ -62,6 +63,10 @@ const GROUPS_FOLLOW: u8 = 2;
 
 /// The digest of the signed log entries of the account before it follows (only when it has one).
 const ENTRIES_FOLLOW: u8 = 3;
+
+/// The digest of the rows about the files and logs of the account before it follows (only when it has one). The 4 belongs to the rows about
+/// its spaces.
+const SYNC_ROWS_FOLLOW: u8 = 5;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -304,6 +309,10 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
             if let Some(entries) = entries_digest(r, &row.account)? {
                 sink.put(&[ENTRIES_FOLLOW]);
                 sink.put(&entries);
+            }
+            if let Some(rows) = sync_rows_digest(r, &row.account)? {
+                sink.put(&[SYNC_ROWS_FOLLOW]);
+                sink.put(&rows);
             }
         }
         if done {
