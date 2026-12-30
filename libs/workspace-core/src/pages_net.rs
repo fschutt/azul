@@ -291,6 +291,9 @@ impl SitePlan {
     }
 }
 
+/// Where `azproxy package` puts what it makes of a PHP site, below the folder of the site.
+pub const PHP_BUILD: &str = ".azproxy/build";
+
 /// Where the files of a new version come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeploySource {
@@ -298,6 +301,9 @@ pub enum DeploySource {
     Folder(String),
     /// The folder of a project whose pages a framework makes, with the folder of the finished pages in it.
     Project { folder: String, framework: Framework, output: OutputFolder },
+    /// The folder of a PHP site without an `azproxy.json`: azproxy looks through it, writes what it serves into [`PHP_BUILD`] below it, and that
+    /// folder is deployed. The files of the site stay as they are.
+    Php(String),
     /// A `.sdt` file that is there already.
     Sdt(String),
 }
@@ -307,7 +313,7 @@ impl DeploySource {
     #[must_use]
     pub fn path(&self) -> &str {
         match self {
-            DeploySource::Folder(path) | DeploySource::Project { folder: path, .. } | DeploySource::Sdt(path) => path,
+            DeploySource::Folder(path) | DeploySource::Project { folder: path, .. } | DeploySource::Php(path) | DeploySource::Sdt(path) => path,
         }
     }
 }
@@ -444,6 +450,25 @@ pub struct DeployPlan {
 }
 
 impl DeployPlan {
+    /// The lines that do the same in a terminal: [`DeployPlan::command`], and before it `azproxy package FOLDER --site HOST` for a PHP site.
+    #[must_use]
+    pub fn commands(&self, source: &DeploySource) -> Vec<String> {
+        self.pack_line(source).map(Line::finish).into_iter().chain([self.command(source)]).collect()
+    }
+
+    /// The arguments of the command that a PHP site needs before it is deployed; `None` for everything else.
+    #[must_use]
+    pub fn pack_args(&self, source: &DeploySource) -> Option<Vec<String>> {
+        self.pack_line(source).map(Line::args)
+    }
+
+    fn pack_line(&self, source: &DeploySource) -> Option<Line> {
+        match source {
+            DeploySource::Php(folder) => Some(Line::new("azproxy").word("package").arg(folder).flag("--site", &self.site.host)),
+            DeploySource::Folder(_) | DeploySource::Project { .. } | DeploySource::Sdt(_) => None,
+        }
+    }
+
     /// `azproxy deploy FOLDER ...` for a folder, `azproxy deploy FILE ...` for a `.sdt`.
     #[must_use]
     pub fn command(&self, source: &DeploySource) -> String {
@@ -457,7 +482,11 @@ impl DeployPlan {
     }
 
     fn line(&self, source: &DeploySource) -> Line {
-        let line = Line::new("azproxy").word("deploy").arg(source.path()).flag("--network", &self.site.network).flag("--site", &self.site.host);
+        let from = match source {
+            DeploySource::Php(folder) => format!("{folder}/{PHP_BUILD}"),
+            DeploySource::Folder(path) | DeploySource::Project { folder: path, .. } | DeploySource::Sdt(path) => path.clone(),
+        };
+        let line = Line::new("azproxy").word("deploy").arg(&from).flag("--network", &self.site.network).flag("--site", &self.site.host);
         let line = if self.staged { line.flag("--percent", "0") } else { line };
         match source {
             DeploySource::Folder(_) => match &self.smaller {
@@ -471,7 +500,7 @@ impl DeployPlan {
                     OutputFolder::NotSaid => line,
                 }
             }
-            DeploySource::Sdt(_) => line,
+            DeploySource::Php(_) | DeploySource::Sdt(_) => line,
         }
     }
 }

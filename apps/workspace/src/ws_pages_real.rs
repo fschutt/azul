@@ -892,13 +892,28 @@ impl PagesBackend for AzproxyPages {
                 self.keychain_to_pack()?
             }
             DeploySource::Project { .. } => self.keychain_to_pack()?,
+            DeploySource::Php(folder) => {
+                if self.azproxy.holds_the_home(Path::new(folder)) {
+                    return Err(PagesError::Failed(format!("{folder}: not the folder of a site")));
+                }
+                self.keychain_to_pack()?
+            }
             DeploySource::Sdt(_) => self.keychain()?,
         };
         let members = self.members(&plan.site.network)?;
+        let mut notes = Vec::new();
+        if let Some(args) = plan.pack_args(source) {
+            let packed = self.azproxy.run(self.keychain()?, &args, None);
+            if packed.status != 0 {
+                return Err(PagesError::Refused(Words::new("azworkspace-pages-deploy-php-not-packed").arg("why", packed.why)).with_notes(packed.notes));
+            }
+            notes = packed.notes;
+        }
         let ran = self.azproxy.run(keychain, &plan.args(source), None);
+        notes.extend(ran.notes.iter().cloned());
         match delivery_of(&ran, &members) {
-            Ok(delivery) => Ok(Delivery { notes: ran.notes, ..delivery }),
-            Err(why) => Err(why.with_notes(ran.notes)),
+            Ok(delivery) => Ok(Delivery { notes, ..delivery }),
+            Err(why) => Err(why.with_notes(notes)),
         }
     }
 

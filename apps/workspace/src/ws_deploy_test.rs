@@ -622,7 +622,7 @@ fn what_azproxy_said_before_a_deploy_failed_is_in_the_activity_list() {
 }
 
 #[test]
-fn a_folder_with_several_sites_with_none_or_with_php_asks_for_what_is_missing() {
+fn a_folder_with_several_sites_or_with_none_asks_for_what_is_missing_and_php_is_packed() {
     let (mut model, stage, _machines) = world();
     let mut st = DeployUi::default();
     let sheet = looked(&mut st, &mut model, &stage, "/work/two");
@@ -633,7 +633,7 @@ fn a_folder_with_several_sites_with_none_or_with_php_asks_for_what_is_missing() 
     let sheet = looked(&mut st, &mut model, &stage, "/work/other");
     assert_eq!(pressed(&mut st, &mut model, &stage, &sheet), "azworkspace-pages-deploy-framework-empty");
     let sheet = looked(&mut st, &mut model, &stage, "/work/php");
-    assert_eq!(pressed(&mut st, &mut model, &stage, &sheet), "azworkspace-pages-deploy-php");
+    assert!(pressed(&mut st, &mut model, &stage, &sheet).starts_with("azproxy package /work/php --site "));
     for path in ["/work/site", "/work/gone"] {
         let sheet = looked(&mut st, &mut model, &stage, path);
         assert!(st.framework().is_none() && pressed(&mut st, &mut model, &stage, &sheet).starts_with(&format!("azproxy deploy {path} --network")), "{path}");
