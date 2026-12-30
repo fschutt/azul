@@ -418,11 +418,14 @@ async fn r26_a_restart_mid_rebalance_does_not_count_moved_chunks_as_lost() {
     };
     let members = |m: &ClusterMap| Members::new(s.store.clone(), None, m, 1);
     let before = engine(state.path());
-    before.pass(&members(&m1), Arc::new(m1.clone()), NOW).await;
+    let seen = before.seen();
+    before
+        .pass(&members(&m1), Arc::new(m1.clone()), NOW, seen)
+        .await;
     // the operator pauses repair (or it is busy elsewhere): the new epoch is not settled yet
     before.pause(NOW + 86_400);
     before
-        .pass(&members(&m2), Arc::new(m2.clone()), NOW + 60)
+        .pass(&members(&m2), Arc::new(m2.clone()), NOW + 60, before.seen())
         .await;
     assert_eq!(
         before.health().lost_chunks,
@@ -433,7 +436,7 @@ async fn r26_a_restart_mid_rebalance_does_not_count_moved_chunks_as_lost() {
     // the node restarts
     let after = engine(state.path());
     after
-        .pass(&members(&m2), Arc::new(m2.clone()), NOW + 120)
+        .pass(&members(&m2), Arc::new(m2.clone()), NOW + 120, after.seen())
         .await;
     assert_eq!(
         after.health().lost_chunks,

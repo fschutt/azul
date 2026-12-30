@@ -234,6 +234,21 @@ struct Need {
     have: u8,
 }
 
+impl Need {
+    /// The homes have these positions, which no list had.
+    fn found_at_home(&mut self, positions: &[u8], homes: &[Option<DiskId>]) {
+        for pos in positions {
+            let Some(Some(home)) = homes.get(usize::from(*pos)) else {
+                continue;
+            };
+            self.present.push((*home, *pos));
+            self.missing.retain(|p| p != pos);
+            self.have = self.have.saturating_add(1);
+        }
+        self.short = usize::from(self.have) < DATA_SHARDS;
+    }
+}
+
 /// Heals group `pg`: the merge of its holders' listings, then the rebuilds (with `cx.repair`;
 /// without, the same walk only counts).
 pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
@@ -440,9 +455,10 @@ async fn run_batch(
         if cx.stop.load(Ordering::Relaxed) {
             return;
         }
+        let chunk = n.chunk;
         let at_home = |p: u8| -> Option<Held> {
             let h = homes.get(usize::from(p)).copied().flatten()?;
-            held.get(&(h, key(pg, n.chunk, p))).copied()
+            held.get(&(h, key(pg, chunk, p))).copied()
         };
         if n.missing
             .iter()
@@ -451,6 +467,14 @@ async fn run_batch(
             out.deleted = out.deleted.saturating_add(1);
             continue;
         }
+        // A shard may have gone home while the lists were read: it was on neither of them, and its home has it now.
+        let came_home: Vec<u8> = n
+            .missing
+            .iter()
+            .copied()
+            .filter(|p| matches!(at_home(*p), Some(Held::Live { .. })))
+            .collect();
+        n.found_at_home(&came_home, homes);
         let young = n.present.first().is_some_and(|(d, p)| {
             matches!(
                 held.get(&(*d, key(pg, n.chunk, *p))),
@@ -830,3 +854,7 @@ async fn rebuild(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "heal_test.rs"]
+mod tests;

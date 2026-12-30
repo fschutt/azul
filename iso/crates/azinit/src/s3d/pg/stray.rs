@@ -6,7 +6,7 @@
 //! serving reads. Dropping a copy leaves no tombstone: a tombstone means the chunk was deleted.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -193,9 +193,18 @@ pub async fn push_strays(
     out
 }
 
-/// The most shards of one disk that go home before a pass repairs anything else. An hour of writes around a missing
-/// server can leave far more; the next pass takes the next ones, so a group at 4 of 6 waits for so many at most.
+/// The most shards of this server that go home in one pass because a disk is back, over all its disks. The next pass
+/// takes the next ones.
 pub const NEWEST_MOST: usize = 4096;
+
+/// Which shards [`push_newest`] takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Newer {
+    /// Those that were written up to this time, by the clock of this server.
+    pub until: i64,
+    /// Of these the newest, so many over all disks.
+    pub most: usize,
+}
 
 /// What [`push_newest`] did, and whether more of the same waits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -205,51 +214,105 @@ pub struct Homecoming {
     pub more: bool,
 }
 
-/// A substitute's shard, with when it was written.
-type Dated = (i64, u32, ListEntry);
+/// A shard on a substitute.
+#[derive(Debug, Clone)]
+struct Newest {
+    written_at: i64,
+    disk: DiskId,
+    pg: u32,
+    entry: ListEntry,
+}
 
 /// Keeps the `most` newest of `found`, the newest first. Whether some were left out.
-fn keep_newest(found: &mut Vec<Dated>, most: usize) -> bool {
-    found.sort_by_key(|(written_at, ..)| Reverse(*written_at));
+fn keep_newest(found: &mut Vec<Newest>, most: usize) -> bool {
+    found.sort_by_key(|shard| Reverse(shard.written_at));
     let more = found.len() > most;
     found.truncate(most);
     more
 }
 
-/// Pushes home what the writers put on this server's `disk` in place of a disk that was away and serves again, the
-/// newest first. These chunks may lie on two servers only, so they go before every older repair.
+/// Pushes home what the writers put on this server's `disks` in place of a disk that was away and serves again, the
+/// newest first. These chunks may lie on two servers only, so they do not wait for the older repairs.
 ///
 /// Such a shard was written under the map of today and does not lie where that map wants it. What a change of the
 /// map left behind has an older epoch and waits for [`push_strays`]: there can be a whole disk of it. For the same
 /// reason a disk that drains has nothing to do here.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn push_newest(
     members: &Members,
     view: &View,
     budgets: &Budgets,
     catalog: Option<&dyn Catalog>,
-    disk: DiskId,
+    disks: Vec<DiskId>,
     unsettled: &BTreeSet<u32>,
+    newer: Newer,
     stop: &AtomicBool,
 ) -> Homecoming {
     let mut out = Homecoming::default();
-    let drains = view.map.disk(disk).is_none_or(|d| d.state != DiskState::In);
-    if drains {
-        return out;
+    let mut found: Vec<Newest> = Vec::new();
+    for disk in disks {
+        let drains = view.map.disk(disk).is_none_or(|d| d.state != DiskState::In);
+        if !drains {
+            find_newest(
+                members, view, disk, unsettled, newer, stop, &mut found, &mut out,
+            )
+            .await;
+        }
     }
+    out.more |= keep_newest(&mut found, newer.most);
+    let refusing = Refusing::default();
+    for window in found.chunks(PUSH_WINDOW) {
+        if stop.load(Ordering::Relaxed) {
+            out.more = true;
+            break;
+        }
+        let mut by_disk: BTreeMap<DiskId, Vec<(u32, ListEntry)>> = BTreeMap::new();
+        for shard in window {
+            let of_disk = by_disk.entry(shard.disk).or_default();
+            of_disk.push((shard.pg, shard.entry.clone()));
+        }
+        for (disk, shards) in by_disk {
+            push_window(
+                members,
+                view,
+                budgets,
+                catalog,
+                disk,
+                shards,
+                &refusing,
+                &mut out.pushed,
+            )
+            .await;
+        }
+    }
+    out
+}
+
+/// Adds to `found` what [`push_newest`] is about on one disk.
+#[allow(clippy::too_many_arguments)]
+async fn find_newest(
+    members: &Members,
+    view: &View,
+    disk: DiskId,
+    unsettled: &BTreeSet<u32>,
+    newer: Newer,
+    stop: &AtomicBool,
+    found: &mut Vec<Newest>,
+    out: &mut Homecoming,
+) {
     let groups = match stray_groups(members, view, disk, false, unsettled).await {
         Ok(groups) => groups,
         Err(why) => {
             out.pushed.error(why);
-            return out;
+            return;
         }
     };
-    let mut found: Vec<Dated> = Vec::new();
     for pg in groups {
         let mut after = None;
         loop {
             if stop.load(Ordering::Relaxed) {
                 out.more = true;
-                return out;
+                return;
             }
             let page = match members.list(disk, pg, after, MAX_LIST).await {
                 Ok(page) => page,
@@ -278,44 +341,31 @@ pub(super) async fn push_newest(
                 match members.peek(disk, keys.collect()).await {
                     Ok(held) => {
                         for (entry, held) in part.iter().zip(held) {
-                            // deleted meanwhile: nothing to push
-                            if let Held::Live { written_at, .. } = held {
-                                found.push((written_at, pg, entry.clone()));
+                            match held {
+                                Held::Live { written_at, .. } if written_at <= newer.until => {
+                                    found.push(Newest {
+                                        written_at,
+                                        disk,
+                                        pg,
+                                        entry: entry.clone(),
+                                    });
+                                }
+                                // written after the return, or deleted meanwhile
+                                Held::Live { .. } | Held::Absent | Held::Dead { .. } => {}
                             }
                         }
                     }
                     Err(why) => out.pushed.error(why),
                 }
             }
-            if found.len() >= NEWEST_MOST.saturating_mul(2) {
-                out.more |= keep_newest(&mut found, NEWEST_MOST);
+            if found.len() >= newer.most.saturating_mul(2) {
+                out.more |= keep_newest(found, newer.most);
             }
             if !page.more || page.entries.is_empty() {
                 break;
             }
         }
     }
-    out.more |= keep_newest(&mut found, NEWEST_MOST);
-    let refusing = Refusing::default();
-    let newest: Vec<(u32, ListEntry)> = found.into_iter().map(|(_, pg, e)| (pg, e)).collect();
-    for window in newest.chunks(PUSH_WINDOW) {
-        if stop.load(Ordering::Relaxed) {
-            out.more = true;
-            break;
-        }
-        push_window(
-            members,
-            view,
-            budgets,
-            catalog,
-            disk,
-            window.to_vec(),
-            &refusing,
-            &mut out.pushed,
-        )
-        .await;
-    }
-    out
 }
 
 /// A window of strays (of any groups): ask their homes, copy what is absent, a few at once,
