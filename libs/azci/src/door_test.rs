@@ -694,3 +694,19 @@ fn a_connection_waits_for_a_thread_and_comes_back_when_none_starts() {
     let never = |_: Work| Err(io::Error::from(io::ErrorKind::WouldBlock));
     assert_eq!(on_its_own("a stream", |_| panic!("nobody serves it"), Duration::from_millis(120), never), Err("a stream"));
 }
+
+/// The thread is there, and the computer lets it run only later. The connection is still its own then.
+#[test]
+fn a_thread_that_begins_late_still_has_its_connection() {
+    let later = Mutex::new(Vec::new());
+    let (say, heard) = std::sync::mpsc::channel();
+    let keeps = |work: Work| {
+        later.lock().unwrap().push(work);
+        Ok(())
+    };
+    assert_eq!(on_its_own("a stream", move |stream| say.send(stream).unwrap(), Duration::from_secs(60), keeps), Ok(()));
+    for work in later.into_inner().unwrap() {
+        work();
+    }
+    assert_eq!(heard.try_recv(), Ok("a stream"));
+}

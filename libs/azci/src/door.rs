@@ -359,7 +359,6 @@ impl Drop for Door {
 /// Takes one off a count when it goes, whatever ends the work. It was put on before.
 struct Count<'a>(&'a AtomicUsize);
 
-
 impl Drop for Count<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
@@ -397,11 +396,15 @@ fn on_its_own<S: Send + 'static>(stream: S, serve: impl FnOnce(S) + Send + 'stat
             }
         }))
     });
+    if made.is_ok() {
+        // the thread is there, and takes the connection when it runs, perhaps only after this function has ended
+        return Ok(());
+    }
     // the lock is let go before the end of the function
     let left = waits.lock().unwrap_or_else(PoisonError::into_inner).take();
-    match (made, left) {
-        (Err(_), Some((stream, _))) => Err(stream),
-        _ => Ok(()),
+    match left {
+        Some((stream, _)) => Err(stream),
+        None => Ok(()),
     }
 }
 
