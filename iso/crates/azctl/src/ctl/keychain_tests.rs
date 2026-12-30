@@ -354,7 +354,7 @@ fn reading_checks_with_public_halves_and_only_signing_unlocks() {
     let (newest, next) = ctl.master_pins();
     assert_eq!(newest.map(|p| p.gen), Some(2));
     assert!(next.is_none());
-    assert!(super::super::map::own_root("trial").is_ok());
+    assert!(super::super::map::own_issuer("trial").is_ok());
     assert!(public(&super::super::config::secret_name("trial", "jwt-seed")).is_some());
     assert_eq!(store.confirms(), 0, "reading asked the owner");
     assert_eq!(store.signing_reads(), 0, "reading read a signing key");

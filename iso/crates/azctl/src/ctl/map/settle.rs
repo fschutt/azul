@@ -36,11 +36,11 @@ use super::super::env::Env;
 use super::super::out::{self, Action};
 use super::super::target::{Target, TargetKind, Targets};
 use super::changes::changes;
-use super::keys::{self, key_rotate_with, own_card_checked, own_trust, signing_key, Root};
+use super::keys::{self, key_rotate_with, own_card_checked, own_trust, signing_key, OldKey, Root};
 use super::rotate::{rotate, NotSignedHere};
 use super::{
     kept_record, newest_kept, newest_rows, publish_keeping, seal_keys_first, servers_epochs,
-    LOST_AT_MOST,
+    settle_receipts, LOST_AT_MOST,
 };
 
 /// So many of the newest maps are looked at. A dispute is noticed within minutes, and an operator signs a few maps in a week.
@@ -80,7 +80,7 @@ impl Known {
         if row.cluster != cluster {
             return None;
         }
-        let map = sign::verify_row(trust, &row, i64::MIN).ok()?;
+        let map = sign::verify_taken(trust, &row).ok()?;
         let hash = row.hash_of_body();
         Some(Known {
             row,
@@ -376,6 +376,7 @@ fn next_map(
             lines.extend(bring_over(&mut next, &lost.map, disk));
         }
     }
+    settle_receipts(&mut next);
     (next, lines)
 }
 
@@ -684,7 +685,10 @@ pub async fn settle(
     };
     let root = opened.as_ref().map_or(root, Root::Open);
     let trust = match (&root, own_key) {
-        (Root::Open(key), false) => keys::trust_from(ctl, &key.id()).await?,
+        (Root::Open(key), false) => {
+            let issuer = keys::issuer_of(ctl, env, key.id()).await?;
+            keys::trust_from(ctl, &issuer).await?
+        }
         (Root::Open(_) | Root::NotNamed | Root::File(_), _) => own_trust(ctl, env).await?,
     };
 
@@ -847,12 +851,12 @@ pub async fn settle(
             )?);
     let root = root.open(env)?;
     let key = if new_key {
-        key_rotate_with(ctl, env, Root::Open(&root)).await?
+        key_rotate_with(ctl, env, Root::Open(&root), OldKey::EndsNow).await?
     } else {
         signing_key(ctl, env).await?
     };
     // with the word for the new key
-    let trust = keys::trust_from(ctl, &root.id()).await?;
+    let trust = keys::trust_from(ctl, &key.issuer()).await?;
     let mut order = Order {
         next,
         counts,
@@ -869,7 +873,15 @@ pub async fn settle(
     ctl.seen.change(|seen| seen.map(&memory)).await?;
     if new_key {
         // the map is published already, so whatever stops here is said and does not undo it
-        let rest = rotate(ctl, env, Root::Open(&root), NotSignedHere::Ask, true, false);
+        let rest = rotate(
+            ctl,
+            env,
+            Root::Open(&root),
+            OldKey::EndsNow,
+            NotSignedHere::Ask,
+            true,
+            false,
+        );
         match rest.await {
             Ok(rest) => a.warnings.extend(rest.warnings),
             Err(e) => a.warnings.push(format!(
