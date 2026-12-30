@@ -21,6 +21,7 @@ use crate::{
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NotDone},
     nodes::Whom,
+    teller::Teller,
 };
 
 /// A part of a log.
@@ -90,31 +91,63 @@ impl Client {
         of: RecordsOf,
         from: RecordNumber,
     ) -> Result<Claimed<LogPart>, NotDone> {
-        let most = RecordCount::new(RecordCount::MOST).ok_or_else(unwritable)?;
-        let what = LogWanted::Records { of, from, most };
+        self.records_by(space, of, from, &mut Teller::default())
+            .await
+    }
+
+    /// The same for a caller who compares the records with those that he has, and who asks another server when they differ
+    /// ([`Teller::doubt`]). Example: one server was set back to the disk of Friday and shows another record 41 than the one that this device
+    /// has read. The others may show the right one.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Client::records`].
+    pub async fn records_by(
+        &self,
+        space: SpaceId,
+        of: RecordsOf,
+        from: RecordNumber,
+        teller: &mut Teller,
+    ) -> Result<Claimed<LogPart>, NotDone> {
         self.until_stopped(Box::pin(async {
-            let (page, body) = self.log_page(space, what).await?;
-            Ok(Claimed::of(match page {
-                LogPage::Records { rest } => {
-                    let records = Claimed::<Records>::read(&body).map_err(odd)?;
-                    let records = records.to_check().records.into_vec();
-                    // Older ones again, or a part without any before the end, would keep a caller busy for ever.
-                    let goes_on = match rest {
-                        Rest::More => !records.is_empty(),
-                        Rest::End => true,
-                    };
-                    if !goes_on || records.first().is_some_and(|first| first.number < from) {
-                        return Err(odd(()));
-                    }
-                    LogPart::Records { records, rest }
+            loop {
+                let asked = Box::pin(self.log_part(space, of, from, teller)).await;
+                match asked {
+                    Err(why) if teller.asks_another(&why) => {}
+                    done => return Ok(Claimed::of(done?)),
                 }
-                LogPage::InPacks { through } if through >= from => LogPart::InPacks { through },
-                LogPage::InPacks { .. } | LogPage::Ends | LogPage::NoEnds => {
-                    return Err(odd(()));
-                }
-            }))
+            }
         }))
         .await
+    }
+
+    async fn log_part(
+        &self,
+        space: SpaceId,
+        of: RecordsOf,
+        from: RecordNumber,
+        teller: &mut Teller,
+    ) -> Result<LogPart, NotDone> {
+        let most = RecordCount::new(RecordCount::MOST).ok_or_else(unwritable)?;
+        let what = LogWanted::Records { of, from, most };
+        let (page, body) = self.log_page(space, what, teller).await?;
+        match page {
+            LogPage::Records { rest } => {
+                let records = Claimed::<Records>::read(&body).map_err(odd)?;
+                let records = records.to_check().records.into_vec();
+                // Older ones again, or a part without any before the end, would keep a caller busy for ever.
+                let goes_on = match rest {
+                    Rest::More => !records.is_empty(),
+                    Rest::End => true,
+                };
+                if !goes_on || records.first().is_some_and(|first| first.number < from) {
+                    return Err(odd(()));
+                }
+                Ok(LogPart::Records { records, rest })
+            }
+            LogPage::InPacks { through } if through >= from => Ok(LogPart::InPacks { through }),
+            LogPage::InPacks { .. } | LogPage::Ends | LogPage::NoEnds => Err(odd(())),
+        }
     }
 
     /// How far each log of the space goes now, signed by the metadata group. A device that makes a new key for the space asks for it.
@@ -123,8 +156,7 @@ impl Client {
     ///
     /// The storage could not be asked, or the table has no signature that counts here ([`NotDone::NoWord`]).
     pub async fn log_ends(&self, account: AccountId, space: SpaceId) -> Result<SpaceEnds, NotDone> {
-        self.until_stopped(Box::pin(self.ends(account, space, LogWanted::Ends)))
-            .await
+        self.ends(account, space, LogWanted::Ends).await
     }
 
     /// The same table as it stood when the key with this number was made.
@@ -139,8 +171,7 @@ impl Client {
         key_epoch: Epoch,
     ) -> Result<SpaceEnds, NotDone> {
         let what = LogWanted::SignedEnds { key_epoch };
-        self.until_stopped(Box::pin(self.ends(account, space, what)))
-            .await
+        self.ends(account, space, what).await
     }
 
     async fn ends(
@@ -149,7 +180,27 @@ impl Client {
         space: SpaceId,
         what: LogWanted,
     ) -> Result<SpaceEnds, NotDone> {
-        let (page, body) = self.log_page(space, what).await?;
+        self.until_stopped(Box::pin(async {
+            let mut teller = Teller::default();
+            loop {
+                let asked = Box::pin(self.ends_by(account, space, what, &mut teller)).await;
+                match asked {
+                    Err(why) if teller.asks_another(&why) => {}
+                    done => return done,
+                }
+            }
+        }))
+        .await
+    }
+
+    async fn ends_by(
+        &self,
+        account: AccountId,
+        space: SpaceId,
+        what: LogWanted,
+        teller: &mut Teller,
+    ) -> Result<SpaceEnds, NotDone> {
+        let (page, body) = self.log_page(space, what, teller).await?;
         match page {
             LogPage::Ends => {
                 let ends = Claimed::<Signed<SignedEnds>>::read(&body).map_err(odd)?;
@@ -170,11 +221,13 @@ impl Client {
         &self,
         space: SpaceId,
         what: LogWanted,
+        teller: &mut Teller,
     ) -> Result<(LogPage, Vec<u8>), NotDone> {
         let make = |_| Ok(LogGet { space, what });
         let length = LOG_ENDS_BODY_MOST.max(RECORDS_BODY_MOST);
-        let answer = self.ask(make, Bytes::new(), length, Whom::Anybody).await;
+        let answer = self.ask(make, Bytes::new(), length, teller.whom()).await;
         let answer = answer.map_err(Unanswered::into_not_done)?;
+        teller.has_answered(answer.from);
         Ok((answer.said.to_ask_next().page, answer.body))
     }
 }

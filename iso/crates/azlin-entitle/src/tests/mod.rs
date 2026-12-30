@@ -20,6 +20,7 @@ use crate::{
 
 mod crash_tests;
 mod daily_tests;
+mod gift_tests;
 mod ledger_tests;
 mod model_tests;
 mod outbox_tests;

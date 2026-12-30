@@ -18,9 +18,9 @@ use super::bed::{
     account, at, is_yes, member, person, Bed, ANNA, BOB, CARL, DIARY, DORA, GUEST, NOW, PHOTOS,
 };
 use crate::check::{link_of, link_ref, About, Asker, Known, May, Part, Reach};
-use crate::rows::MemberState;
+use crate::rows::{AccountDoor, MemberState};
 use crate::said::Said;
-use crate::share_rows::{LinkNow, Replaced, RequestNow, ShareFact};
+use crate::share_rows::{BlockRow, LinkBlock, LinkNow, Replaced, RequestNow, ShareFact};
 use crate::testkit::filler_seal_key;
 
 const LINK: [u8; 8] = [0, 2, 3, 4, 5, 6, 7, 8];
@@ -107,6 +107,36 @@ fn link(by: MemberId) -> LinkNow {
         changed: Changed::first(),
         asked: ChangeMark::from_bytes([1; 32]),
         forced: Vec::new(),
+    }
+}
+
+/// A request of Anna for one file, which goes to the photos.
+fn request() -> RequestNow {
+    let ended_at: Option<LeaderTime> = None;
+    RequestNow {
+        space: PHOTOS,
+        row: RequestRow {
+            request: FileRequest {
+                request: REQUEST,
+                key: filler_seal_key(1),
+                writer: None,
+                expires: None,
+                most_files: NonZeroU32::MIN,
+                most_bytes: ByteCount::new(1_000),
+            },
+            made_at: at(0),
+            by: Actor {
+                account: account(),
+                member: member(ANNA),
+            },
+            set_at: at(0),
+            ended_at,
+        },
+        counted: Counted {
+            files: 0,
+            bytes: ByteCount::ZERO,
+        },
+        link: None,
     }
 }
 
@@ -322,32 +352,7 @@ fn whoever_knows_the_address_of_a_file_request_sends_to_it() {
     let sends =
         |bed: &Bed, request| bed.may_as(Asker::Stranger, Right::Drop, About::Request(request));
     assert_eq!(sends(&bed, REQUEST), May::Never);
-    let ended_at: Option<LeaderTime> = None;
-    bed.share(ShareFact::Request(RequestNow {
-        space: PHOTOS,
-        row: RequestRow {
-            request: FileRequest {
-                request: REQUEST,
-                key: filler_seal_key(1),
-                writer: None,
-                expires: None,
-                most_files: NonZeroU32::MIN,
-                most_bytes: ByteCount::new(1_000),
-            },
-            made_at: at(0),
-            by: Actor {
-                account: account(),
-                member: member(ANNA),
-            },
-            set_at: at(0),
-            ended_at,
-        },
-        counted: Counted {
-            files: 0,
-            bytes: ByteCount::ZERO,
-        },
-        link: None,
-    }));
+    bed.share(ShareFact::Request(request()));
     let May::Yes(yes) = sends(&bed, REQUEST) else {
         panic!("the request is there");
     };
@@ -359,6 +364,44 @@ fn whoever_knows_the_address_of_a_file_request_sends_to_it() {
     assert!(is_yes(&ends(ANNA)));
     assert_eq!(ends(BOB), May::Smaller);
     assert_eq!(ends(DORA), May::Never);
+}
+
+/// Somebody has opened a link a moment ago, and his credential counts for a quarter of an hour. Then the
+/// operator closes the account of its maker, or blocks this one link.
+#[test]
+fn what_the_operator_ends_is_over_for_whoever_has_a_credential() {
+    let mut bed = Bed::new();
+    bed.share(ShareFact::Link(link(member(ANNA))));
+    bed.share(ShareFact::Request(request()));
+    let visitor = visitor(&bed);
+    let reads_and_writes = |bed: &Bed| {
+        [
+            (Right::Open, About::Object(PHOTOS, object(1))),
+            (Right::Append, About::Log(PHOTOS, COMMENTS)),
+        ]
+        .map(|(right, about)| is_yes(&bed.with(visitor.clone(), right, about)))
+    };
+    let sends = |bed: &Bed| {
+        let about = About::Request(REQUEST);
+        is_yes(&bed.may_as(Asker::Stranger, Right::Drop, about))
+    };
+    let block = |is| {
+        ShareFact::Block(BlockRow {
+            link: id(LINK),
+            is,
+            at: at(NOW),
+        })
+    };
+    assert_eq!((reads_and_writes(&bed), sends(&bed)), ([true; 2], true));
+    bed.the_operator_makes_it(AccountDoor::Closed);
+    assert_eq!((reads_and_writes(&bed), sends(&bed)), ([false; 2], false));
+    bed.the_operator_makes_it(AccountDoor::Open);
+    assert_eq!((reads_and_writes(&bed), sends(&bed)), ([true; 2], true));
+
+    bed.share(block(LinkBlock::Blocked));
+    assert_eq!(reads_and_writes(&bed), [false; 2]);
+    bed.share(block(LinkBlock::NotBlocked));
+    assert_eq!(reads_and_writes(&bed), [true; 2]);
 }
 
 #[test]

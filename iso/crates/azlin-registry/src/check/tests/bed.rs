@@ -33,7 +33,7 @@ use crate::check::{may, About, Asker, Known, May, Reach, Whether, Who};
 use crate::dispatch::team_log::{team_now, RecentTeams};
 use crate::dispatch::tests::support::keys;
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
-use crate::rows::{DeviceState, MemberState};
+use crate::rows::{AccountDoor, AccountRow, DeviceState, MemberState};
 use crate::share_rows::{ShareFact, ShareRowOf};
 use crate::space_rows::{SpaceFact, SpaceRowOf};
 use crate::store::{Change, RegistryRead};
@@ -226,6 +226,15 @@ impl Bed {
     pub fn device_is(&mut self, n: u8, device: DeviceId, state: DeviceState) {
         let row = self.fx.device_row(account(), member(n), device, state);
         self.fx.reg.seed(&[Change::PutDevice(row)]);
+    }
+
+    /// The operator closes the account, or opens it again.
+    pub fn the_operator_makes_it(&mut self, door: AccountDoor) {
+        let row = self.fx.reg.account(&account()).expect("a good disk");
+        let row = row.expect("the account of Anna");
+        self.fx
+            .reg
+            .seed(&[Change::PutAccount(AccountRow { door, ..row })]);
     }
 
     pub fn in_sales(&mut self, n: u8, present: bool) {

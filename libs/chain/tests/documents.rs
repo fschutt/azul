@@ -164,11 +164,9 @@ fn the_head_of_a_space_has_these_bytes() {
         &with_an_entry,
         "azlin-space-head-v1",
     );
-    let never = SpaceLog::Never {
-        next: number(7),
-        restores: epoch(3),
-    };
-    let without = joined(&[&before, &[0x83, 0x01, 0x07, 0x03, 0x07], &NOON_BYTES]);
+    // Without an entry only the restore stands beside the number of the case: the first entry always gets the number 1.
+    let never = SpaceLog::Never { restores: epoch(3) };
+    let without = joined(&[&before, &[0x82, 0x01, 0x03, 0x07], &NOON_BYTES]);
     one_form(&space_head(never), &without, "azlin-space-head-v1");
 }
 

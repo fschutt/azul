@@ -778,6 +778,9 @@ fn a_block_goes_to_the_address_that_the_link_has_by_now() {
     seed(&mut world, account, ShareFact::Link(link(8)));
     world.op("block", op_facts(account, block(6), 1), at(1, 0));
     assert_eq!(is(&world, account, link_id(8)), LinkBlock::Blocked);
+    // the operator takes it back with the address that he has in his mail
+    world.op("unblock", op_facts(account, unblock(7), 2), at(2, 0));
+    assert_eq!(is(&world, account, link_id(8)), LinkBlock::NotBlocked);
 }
 
 /// S9D-14: `ArchiveMark` sets the state `Archived` from a locked account only, else it is a conflict;
