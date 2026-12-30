@@ -825,6 +825,17 @@ fn shows_the_log(storage: &Storage, anna: &Anna, shown: Range<usize>, signed: St
 
 /// The same for the member list of the space.
 fn shows_the_list(storage: &Storage, anna: &Anna, shown: Range<usize>, signed: Stamp) {
+    let rest = rest(&shown, anna.space.len());
+    says_the_list(storage, anna, (shown, rest), signed);
+}
+
+/// What the server says about the end of the list is its own word, and the head over the whole list is a signed one.
+fn says_the_list(
+    storage: &Storage,
+    anna: &Anna,
+    (shown, rest): (Range<usize>, Rest),
+    signed: Stamp,
+) {
     let mut state = storage.state();
     let head = state.group.sign(SpaceHead {
         account: anna.new.account(),
@@ -835,7 +846,6 @@ fn shows_the_list(storage: &Storage, anna: &Anna, shown: Range<usize>, signed: S
         },
         signed,
     });
-    let rest = rest(&shown, anna.space.len());
     let rows = &anna.space[shown];
     let answer = SpaceChainGetAnswer {
         head,
@@ -1005,4 +1015,71 @@ async fn the_disk_is_not_written_at_every_look() {
     storage.state().clocks.insert(0, after_an_hour);
     assert_eq!(lies(&anna, after_an_hour).await, after_an_hour);
     client.stop().await;
+}
+
+/// Which server was asked each time.
+fn asked(storage: &Storage, verb: Verb) -> Vec<usize> {
+    let state = storage.state();
+    let asked = state.asked.iter().filter(|(_, of)| *of == verb);
+    asked.map(|(node, _)| *node).collect()
+}
+
+/// Three servers, and the disk of one came back from a copy of Friday. The phone has seen today's log. RED when it asks the same server again and
+/// again, or takes the list of Friday, in which the stolen laptop still counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_with_the_list_of_friday_does_not_stop_the_reading() {
+    let storage = Storage::start(3);
+    let folder = Room::new("client");
+    let mut anna = Anna::new();
+    let friday = anna.clone();
+    anna.takes_out_the_laptop(at(100));
+    let phone = client(&storage, &folder).await;
+    shows_the_log(&storage, &anna, 0..anna.team.len(), at(300));
+    reads_the_log(&phone, &anna).await.unwrap();
+
+    let before = asked(&storage, Verb::TeamLogGet).len();
+    shows_the_log(&storage, &friday, 0..friday.team.len(), at(400));
+    shows_the_log(&storage, &anna, 0..anna.team.len(), at(400));
+    let log = reads_the_log(&phone, &anna).await.unwrap();
+    assert_eq!(log.place(), anna.log().place());
+    let asked = asked(&storage, Verb::TeamLogGet).split_off(before);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_ne!(asked[0], asked[1]);
+    phone.stop().await;
+}
+
+/// The member list of a space, shown by a server whose rows end before the entry that its own signed head names. The next server has them all. When every
+/// one leaves the entry out, it is an alarm.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_leaves_out_an_entry_is_left_for_another_one() {
+    let storage = Storage::start(3);
+    let folder = Room::new("client");
+    let mut anna = Anna::new();
+    anna.orders(group(LEADS), at(70));
+    anna.laptop_makes_the_space(at(100));
+    anna.laptop_grants(LEADS, at(200));
+    let phone = client(&storage, &folder).await;
+    let leaves_out = || says_the_list(&storage, &anna, (0..1, Rest::End), at(400));
+    let mut team = anna.log();
+    let mut list = MemberList::new(SPACE, &team);
+    (0..3).for_each(|_| leaves_out());
+    let read = read_space(&phone, &mut list, &mut team).await;
+    let head = anna.space[1].seq;
+    let why = BadList::LeavesOut { head };
+    assert!(why.is_alarm());
+    let which = List::Space(SPACE);
+    assert_eq!(read, Err(NotRead::List { list: which, why }));
+    assert!(list.place().is_none());
+    let mut all = asked(&storage, Verb::SpaceChainGet);
+    all.sort_unstable();
+    assert_eq!(all, [0, 1, 2], "each server was asked once");
+
+    leaves_out();
+    shows_the_list(&storage, &anna, 0..2, at(400));
+    read_space(&phone, &mut list, &mut team).await.unwrap();
+    assert_eq!(list.place(), anna.list().place());
+    let asked = asked(&storage, Verb::SpaceChainGet).split_off(3);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_ne!(asked[0], asked[1]);
+    phone.stop().await;
 }
