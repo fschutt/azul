@@ -4,6 +4,7 @@
 //! look:        Look
 //! take:        Look, End for each account that ends as a whole, TakeKeys for the keys, Look
 //! bring back:  BringBack
+//! new key:     LetIn with the old key, OwnConnection with the new one, TakeKeys for the old one with the new one
 //! ```
 //!
 //! An account ends before its keys go, because a program of it can write a key back. When it cannot be ended the keys go all the same, and the step stays
@@ -15,7 +16,7 @@ use std::collections::BTreeSet;
 
 use azlin_orders::Ended;
 use azlin_root::{
-    accounts::{self, Accounts, By, Connection, Done, Key, KeyPrint, Login, No, Order, OtherWay, Runs, StillWhy, TookKeys, Whose},
+    accounts::{self, Accounts, By, Connection, Done, Key, KeyLine, KeyPrint, Login, No, Order, OtherWay, Runs, StillWhy, TookKeys, Whose},
     Seen as Read, SignIn,
 };
 
@@ -26,7 +27,8 @@ use crate::{
         seam::{Off, Taken},
     },
     ssh_keys::{fingerprint, fingerprint_of_line},
-    words::Words,
+    ssh_upgrade::key_words,
+    words::{Outcome, Words},
 };
 
 type SentAccounts = Sent<azlin_root::Done, azlin_root::No, Words>;
@@ -158,8 +160,8 @@ fn opened_by(connection: &Connection) -> String {
 /// Whether trying again can help. What a person has to change waits for one.
 fn off(no: No, words: Words) -> Off {
     match no {
-        No::NotKept | No::WouldTakeOwn | No::Ours | No::TooMany => Off::refused(words),
-        No::Accounts | No::NoAccount | No::Sshd(_) | No::OwnLogin | No::Runs | No::NotRecorded | No::NothingStopped => Off::unreachable(words),
+        No::NotKept | No::WouldTakeOwn | No::Ours | No::TooMany | No::NoKey => Off::refused(words),
+        No::Accounts | No::NoAccount | No::Sshd(_) | No::OwnLogin | No::Runs | No::NotRecorded | No::NothingStopped | No::NotWritten => Off::unreachable(words),
     }
 }
 
@@ -186,7 +188,7 @@ impl OwnedServer<'_> {
             No::WouldTakeOwn => Words::new("azworkspace-access-shell-own"),
             No::Ours => Words::new("azworkspace-access-shell-ours"),
             No::Accounts | No::TooMany | No::Sshd(_) | No::OwnLogin => Words::new("azworkspace-access-shell-answer").arg("detail", format!("{no:?}")),
-            No::NoAccount | No::Runs | No::NotRecorded | No::NothingStopped => self.refused(&no),
+            No::NoAccount | No::Runs | No::NotRecorded | No::NothingStopped | No::NoKey | No::NotWritten => self.refused(&no),
         })
     }
 
@@ -211,7 +213,7 @@ impl OwnedServer<'_> {
         let sent = self.accounts(known, Order::Look, rng);
         match self.accounts_done(sent)? {
             Done::Accounts(found) => Ok(found),
-            Done::TookKeys(_) | Done::Ended { .. } | Done::Back { .. } => Err(Off::unreachable(self.no_answer())),
+            Done::OwnConnection(_) | Done::LetIn { .. } | Done::TookKeys(_) | Done::Ended { .. } | Done::Back { .. } => Err(Off::unreachable(self.no_answer())),
         }
     }
 
@@ -238,7 +240,7 @@ impl OwnedServer<'_> {
                     No::Runs => all.not_seen.push(name),
                     // it goes on as before
                     No::NotRecorded => all.remains.push(name),
-                    No::Accounts | No::TooMany | No::Sshd(_) | No::OwnLogin | No::Ours | No::NotKept | No::WouldTakeOwn | No::NothingStopped => {
+                    No::Accounts | No::TooMany | No::Sshd(_) | No::OwnLogin | No::Ours | No::NotKept | No::WouldTakeOwn | No::NoKey | No::NotWritten | No::NothingStopped => {
                         return Err(self.of_accounts_no(no));
                     }
                 }
@@ -246,7 +248,7 @@ impl OwnedServer<'_> {
             }
             let (stays, stopped) = match self.accounts_done(sent)? {
                 Done::Ended { stays, stopped } => (stays, stopped),
-                Done::Accounts(_) | Done::TookKeys(_) | Done::Back { .. } => return Err(Off::unreachable(self.no_answer())),
+                Done::Accounts(_) | Done::OwnConnection(_) | Done::LetIn { .. } | Done::TookKeys(_) | Done::Back { .. } => return Err(Off::unreachable(self.no_answer())),
             };
             match stopped {
                 Read::Known(stopped) if stopped.is_empty() => {}
@@ -269,7 +271,7 @@ impl OwnedServer<'_> {
         let sent = self.accounts(known, Order::TakeKeys { keys, keep }, rng);
         match self.accounts_done(sent)? {
             Done::TookKeys(took) => Ok(took),
-            Done::Accounts(_) | Done::Ended { .. } | Done::Back { .. } => Err(Off::unreachable(self.no_answer())),
+            Done::Accounts(_) | Done::OwnConnection(_) | Done::LetIn { .. } | Done::Ended { .. } | Done::Back { .. } => Err(Off::unreachable(self.no_answer())),
         }
     }
 
@@ -362,8 +364,58 @@ impl OwnedServer<'_> {
         }
         match self.accounts_done(sent)? {
             Done::Back { stays_away } => Ok(names_of(&stays_away)),
-            Done::Accounts(_) | Done::TookKeys(_) | Done::Ended { .. } => Err(Off::unreachable(self.no_answer())),
+            Done::Accounts(_) | Done::OwnConnection(_) | Done::LetIn { .. } | Done::TookKeys(_) | Done::Ended { .. } => Err(Off::unreachable(self.no_answer())),
         }
+    }
+
+    /// Lets the key of the public line `line` in wherever `own` opens the server. `own` is the public line of the key that signs in now.
+    ///
+    /// # Errors
+    ///
+    /// The server cannot be reached or refused, only an owner may do it, or one of the lines is no public key. An account of the server that `own` opens
+    /// and the new key does not is an error too (`azworkspace-orders-key-not-everywhere`).
+    pub fn let_key_in(&self, known: &mut Known, line: &str, own: &str, rng: &mut dyn Rng) -> Outcome<()> {
+        let (kind, key) = key_words(line)?;
+        let key = KeyLine::try_from(format!("{kind} {key}")).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?;
+        let like = own_key(own).map_err(|off| off.why)?;
+        match self.accounts_done(self.accounts(known, Order::LetIn { key, like }, rng)).map_err(|off| off.why)? {
+            Done::LetIn { not } if not.is_empty() => Ok(()),
+            Done::LetIn { not } => {
+                let names: Vec<String> = not.iter().map(|still| still.login.as_str().to_string()).collect();
+                Err(self.words("azworkspace-orders-key-not-everywhere").arg("names", outside_names(names).join(", ")))
+            }
+            Done::Accounts(_) | Done::OwnConnection(_) | Done::TookKeys(_) | Done::Ended { .. } | Done::Back { .. } => Err(self.no_answer()),
+        }
+    }
+
+    /// The key of the public line `line` opened this connection. The server says it: a config of ssh can name a second key for the host.
+    ///
+    /// # Errors
+    ///
+    /// The server cannot be reached or refused, or another key opened it, or the server does not know which one (`azworkspace-ssh-key-test-failed`).
+    pub fn opened_by(&self, known: &mut Known, line: &str, rng: &mut dyn Rng) -> Outcome<()> {
+        let wanted = own_key(line).map_err(|off| off.why)?;
+        match self.accounts_done(self.accounts(known, Order::OwnConnection, rng)).map_err(|off| off.why)? {
+            Done::OwnConnection(By::Key(print)) if print == wanted => Ok(()),
+            Done::OwnConnection(By::Key(_) | By::NoKey | By::NotKnown) => Err(self.words("azworkspace-ssh-key-test-failed").arg("code", 0)),
+            Done::Accounts(_) | Done::LetIn { .. } | Done::TookKeys(_) | Done::Ended { .. } | Done::Back { .. } => Err(self.no_answer()),
+        }
+    }
+
+    /// Takes the key `old` out of all key files of the server, and ends the connections that it opened. `keep` is the public line of the key that signs in
+    /// now.
+    ///
+    /// # Errors
+    ///
+    /// The server cannot be reached or refused, or the key is still in one of the files (`azworkspace-orders-key-stays`).
+    pub fn take_key_out(&self, known: &mut Known, old: &str, keep: &str, rng: &mut dyn Rng) -> Outcome<()> {
+        let (old, keep) = (own_key(old).map_err(|off| off.why)?, own_key(keep).map_err(|off| off.why)?);
+        let took = self.take_keys(known, BTreeSet::from([old]), keep, rng).map_err(|off| off.why)?;
+        if took.still.is_empty() {
+            return Ok(());
+        }
+        let names = took.still.iter().map(|still| still.login.as_str().to_string()).collect();
+        Err(self.words("azworkspace-orders-key-stays").arg("names", outside_names(names).join(", ")))
     }
 }
 

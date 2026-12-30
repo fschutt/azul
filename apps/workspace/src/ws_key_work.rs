@@ -14,7 +14,6 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 use azul_storage::keyring::KeyringStore;
@@ -23,13 +22,13 @@ use azworkspace_core::{
     key_list::{can_be_put, same_file, ListedKey, Role, UsedOn},
     key_store::{load, KeyStore, MemoryKeyStore},
     limits::Limits,
-    ssh::{Output, SshTransport, Target},
+    ssh::{SshTransport, Target},
     ssh_audit,
     ssh_keys::{self, KeyRef},
     ssh_move::{self, RealFs},
     ssh_password,
-    ssh_rotate::{self, End, Reach, Replaced, Sent, SignIn, Spot, SpotResult, SpotState},
-    ssh_upgrade::{self, Came, KeyChange},
+    ssh_rotate::{self, End, OwnHost, Reach, Replaced, SignIn, Spot, SpotResult, SpotState},
+    ssh_upgrade::{self, KeyWay},
     ssh_vault::{id_of, Listed, Name},
     stalwart_plan::Secret,
     words::{Outcome, Words},
@@ -38,7 +37,8 @@ use azworkspace_core::{
 use crate::{
     ws::{Services, Sheet, Ws},
     ws_actions::{work, Effect},
-    ws_jobs::{target_of, Next, WsJob},
+    ws_jobs::{target_of, Next, WsJob, WsResult},
+    ws_key_way::{ToServer, WithKey},
     ws_keystore::KeyringKeys,
     ws_new_key::{NewKeyAct, NewKeyAnswer, NewKeyJob},
     ws_orders::{LockAct, LockAnswer, LockJob},
@@ -159,19 +159,26 @@ pub(crate) enum Closed {
 #[derive(Clone)]
 pub(crate) struct Ways {
     services: Services,
-    targets: BTreeMap<String, Target>,
+    servers: BTreeMap<String, ToServer>,
     /// What holds the keys of the keychain that were used, by their names there. A key is read once and stays in memory until the work is over: a
     /// sign-out in the middle does not close the way back.
     held: Arc<Mutex<BTreeMap<String, Arc<dyn SshTransport>>>>,
 }
 
 impl Ways {
-    fn to(ws: &Ws, spots: &[Spot]) -> Ways {
-        let target = |spot: &Spot| match spot {
-            Spot::Server { id, .. } => target_of(ws, id).map(|target| (id.clone(), target)),
+    pub(crate) fn to(ws: &Ws, spots: &[Spot]) -> Ways {
+        let to = |spot: &Spot| match spot {
+            Spot::Server { id, .. } => Some((id.clone(), ToServer::to(ws, id)?)),
             Spot::Host(_) => None,
         };
-        Ways { services: ws.services.clone(), targets: spots.iter().filter_map(target).collect(), held: Arc::default() }
+        Ways { services: ws.services.clone(), servers: spots.iter().filter_map(to).collect(), held: Arc::default() }
+    }
+
+    /// Tells the window what the servers said of themselves.
+    pub(crate) fn tell(&self, emit: &mut dyn FnMut(WsResult)) {
+        for server in self.servers.values() {
+            server.tell(emit);
+        }
     }
 
     fn kept(&self, key: &KeyRef) -> Arc<dyn SshTransport> {
@@ -180,46 +187,59 @@ impl Ways {
     }
 }
 
-/// How long one of the small scripts of a replace may take.
-const SCRIPT_TIME: Duration = Duration::from_secs(60);
-
 /// The way to one server of a replace.
 enum To<'a> {
-    Host { name: &'a str, identity: &'a Path },
-    Server { ssh: Arc<dyn SshTransport>, target: Target },
+    Host(OwnHost<'a>),
+    Server(WithKey),
+}
+
+impl To<'_> {
+    fn change(&self, host: impl FnOnce(&OwnHost<'_>) -> Result<(), String>, server: impl FnOnce(&WithKey) -> Outcome<()>) -> Result<(), String> {
+        match self {
+            To::Host(one) => host(one),
+            To::Server(one) => server(one).map_err(|words| words.key),
+        }
+    }
 }
 
 impl Ways {
     fn way<'a>(&self, spot: &'a Spot, with: SignIn<'a>) -> Result<To<'a>, String> {
         match (spot, with) {
-            (Spot::Host(name), SignIn::File(identity)) => Ok(To::Host { name, identity }),
+            (Spot::Host(name), SignIn::File { path, line }) => Ok(To::Host(OwnHost { name, file: path, line })),
             // `ListedKey::replaced_on` names no host for a key of the keychain
             (Spot::Host(host), SignIn::Kept(_)) => Err(host.clone()),
             (Spot::Server { id, .. }, with) => {
-                let target = self.targets.get(id).ok_or_else(|| id.clone())?;
-                let (ssh, key_path) = match with {
-                    SignIn::File(file) => (self.services.ssh.clone(), file.to_path_buf()),
+                let server = self.servers.get(id).ok_or_else(|| id.clone())?;
+                let (ssh, path) = match with {
+                    SignIn::File { path, .. } => (self.services.ssh.clone(), path.to_path_buf()),
                     SignIn::Kept(key) => (self.kept(key), PathBuf::from(&key.path)),
                 };
-                Ok(To::Server { ssh, target: Target { key_path, ..target.clone() } })
+                Ok(To::Server(server.with(ssh, path, with.line())))
             }
         }
     }
 }
 
 impl Reach for Ways {
-    fn run(&self, spot: &Spot, with: SignIn<'_>, script: &'static str) -> Result<Output, String> {
-        match self.way(spot, with)? {
-            To::Host { name, identity } => ssh_rotate::own_ssh(name, identity, Sent::Script(script)),
-            To::Server { ssh, target } => ssh.run(&target, script, SCRIPT_TIME).map_err(|words| words.key),
+    fn openssh(&self, spot: &Spot, with: SignIn<'_>) -> String {
+        match (spot, self.way(spot, with)) {
+            (_, Ok(To::Host(host))) => host.openssh(),
+            // every look at a server notes its version
+            (Spot::Server { id, .. }, Ok(To::Server(_))) => self.servers.get(id).map(|server| server.openssh.clone()).unwrap_or_default(),
+            (Spot::Host(_), Ok(To::Server(_))) | (_, Err(_)) => String::new(),
         }
     }
 
-    fn change(&self, spot: &Spot, with: SignIn<'_>, change: &KeyChange) -> Result<Came, String> {
-        match self.way(spot, with)? {
-            To::Host { name, identity } => ssh_rotate::own_ssh(name, identity, Sent::Change(change)).map(|out| change.came(out.code, out.stdout.as_bytes())),
-            To::Server { ssh, target } => change.send(ssh.as_ref(), &target, SCRIPT_TIME).map_err(|words| words.key),
-        }
+    fn let_in(&self, spot: &Spot, with: SignIn<'_>, line: &str) -> Result<(), String> {
+        self.way(spot, with)?.change(|host| host.let_in(line), |server| server.let_in(line))
+    }
+
+    fn signs_in(&self, spot: &Spot, with: SignIn<'_>) -> Result<(), String> {
+        self.way(spot, with)?.change(|host| host.signs_in(), WithKey::signs_in)
+    }
+
+    fn take_out(&self, spot: &Spot, with: SignIn<'_>, old: &str) -> Result<(), String> {
+        self.way(spot, with)?.change(|host| host.take_out(old), |server| server.take_out(old))
     }
 }
 
@@ -287,7 +307,8 @@ pub(crate) struct OldLines {
 #[derive(Clone)]
 pub(crate) enum KeyJob {
     Make { name: String, keyring: Option<Arc<dyn KeyringStore>> },
-    Put { key: String, public_line: String, server: String, target: Target, services: Services },
+    /// `own`: the key that signs in at the server.
+    Put { key: String, public_line: String, server: String, own: Box<KeyRef>, way: Box<ToServer>, services: Services },
     /// `kept`: it is in the keychain. `files`: it lies there. `needed`: the files that the app signs in with.
     Delete { key: String, fingerprint: Option<String>, kept: Option<KeyRef>, files: Vec<String>, needed: Vec<KeyFile>, keyring: Option<Arc<dyn KeyringStore>> },
     Protect { what: Closed, paths: Vec<String> },
@@ -373,9 +394,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
             ws.sheet = Sheet::None;
             let Some(key) = listed_key(ws, &id) else { return };
             let is_open = ws.workspace.server(&server).is_some_and(|server| can_be_put(&key, server).is_ok());
-            let (true, Some(public_line), Some(target)) = (is_open, key.public_line, target_of(ws, &server)) else { return };
-            let services = ws.services_for(&server);
-            work(ws, "azworkspace-busy-key-put", job_of(KeyJob::Put { key: id, public_line, server, target, services }), out);
+            let own = ws.workspace.server(&server).and_then(|server| server.key.clone());
+            let (true, Some(public_line), Some(own), Some(way)) = (is_open, key.public_line, own, ToServer::to(ws, &server)) else { return };
+            let services = ws.services.clone();
+            work(ws, "azworkspace-busy-key-put", job_of(KeyJob::Put { key: id, public_line, server, own: Box::new(own), way: Box::new(way), services }), out);
         }
         KeyAct::DeleteAsk(key) => open_sheet(ws, KeySheet::Delete { key }),
         KeyAct::Delete(id) => {
@@ -497,15 +519,16 @@ fn protect(ws: &mut Ws, what: Closed, paths: Vec<String>, out: &mut Vec<Effect>)
     }
 }
 
-/// Runs the work.
-pub(crate) fn run(job: KeyJob, limits: &Limits) -> KeyAnswer {
+/// Runs the work. `emit` gets what the servers said of themselves.
+pub(crate) fn run(job: KeyJob, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> KeyAnswer {
     match job {
         KeyJob::Make { name, keyring } => {
             let result = ssh_keys::generate_in_store(store(keyring).as_ref(), &name);
             KeyAnswer::Made { name, result }
         }
-        KeyJob::Put { key, public_line, server, target, services } => {
-            let result = ssh_upgrade::put_line(services.ssh.as_ref(), &target, &public_line, limits);
+        KeyJob::Put { key, public_line, server, own, way, services } => {
+            let result = way.with_key(&services, &own).let_in(&public_line);
+            way.tell(emit);
             KeyAnswer::Put { key, server, result }
         }
         KeyJob::Delete { key, fingerprint, kept, files, needed, keyring } => KeyAnswer::Deleted { result: delete(fingerprint.as_deref(), kept.as_ref(), &files, &needed, keyring), key },
@@ -524,11 +547,13 @@ pub(crate) fn run(job: KeyJob, limits: &Limits) -> KeyAnswer {
                 Old::File { path, public_line, .. } => ssh_rotate::replace_file(&*ways, &RealFs, Path::new(&path), &public_line, &spots),
                 Old::Kept { key, keyring } => ssh_rotate::put_new_kept(&*ways, store(keyring).as_ref(), &key, &spots),
             };
+            ways.tell(emit);
             KeyAnswer::Replaced { key, name, result }
         }
         KeyJob::TakeOldOff { lines, stays, ways } => {
             // the records first: with the old key off its server, azproxy would have no way in
             let result = records_follow(ways.services.proxy_home.as_deref(), &lines.old, &lines.new, &stays).and_then(|()| ssh_rotate::take_old_off(&*ways, &lines.old, &lines.new, &lines.spots));
+            ways.tell(emit);
             KeyAnswer::OldOff { lines: *lines, result }
         }
         KeyJob::FirstLogin { server, target, key, password, services, keyring } => KeyAnswer::FirstLogin { server, result: first_login(&target, &key, password, &services, keyring, limits) },

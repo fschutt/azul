@@ -80,6 +80,44 @@ fn take(items: &[Ref], answers: Vec<Answer>) -> Result<Taken, Off> {
     with(answers.into_iter().map(own).collect(), |owned, known| owned.take_from_accounts(known, APP, items, &mut OsRng))
 }
 
+fn let_in(answer: Answer) -> Outcome<()> {
+    with(vec![own(answer)], |owned, known| owned.let_key_in(known, CLARA, APP, &mut OsRng))
+}
+
+fn words_of(result: Outcome<()>) -> (String, String) {
+    let words = result.unwrap_err();
+    (words.key.clone(), words.get("names").unwrap_or_default().to_string())
+}
+
+#[test]
+fn a_new_key_counts_only_when_it_opens_what_the_old_one_does() {
+    assert_eq!(let_in(done(Done::LetIn { not: Vec::new() })), Ok(()));
+    let still = |name: &str| Still { login: login(name), file: "/x".into(), why: StillWhy::NotWritten };
+    assert_eq!(words_of(let_in(done(Done::LetIn { not: vec![still("deploy")] }))), ("azworkspace-orders-key-not-everywhere".to_string(), "deploy".to_string()));
+    assert_eq!(words_of(let_in(no(No::NotKept))).0, "azworkspace-access-shell-keep");
+    // the answer to another question
+    assert_eq!(words_of(let_in(done(Done::OwnConnection(By::Key(print(CLARA)))))).0, "azworkspace-orders-no-answer");
+    // no server is asked about what is no key
+    assert!(with(Vec::new(), |owned, known| owned.let_key_in(known, NO_KEY, APP, &mut OsRng)).is_err());
+}
+
+#[test]
+fn only_the_word_of_the_server_says_that_a_key_signs_in() {
+    let opened = |by: By| with(vec![own(done(Done::OwnConnection(by)))], |owned, known| owned.opened_by(known, CLARA, &mut OsRng));
+    assert_eq!(opened(By::Key(print(CLARA))), Ok(()));
+    for by in [By::Key(print(APP)), By::NoKey, By::NotKnown] {
+        assert_eq!(words_of(opened(by)).0, "azworkspace-ssh-key-test-failed");
+    }
+}
+
+#[test]
+fn an_old_key_that_stays_somewhere_is_said() {
+    let out = |still: Vec<Still>| with(vec![own(took(still, Read::NotKnown))], |owned, known| owned.take_key_out(known, CLARA, APP, &mut OsRng));
+    assert_eq!(out(Vec::new()), Ok(()));
+    let still = Still { login: login("deploy"), file: "/x".into(), why: StillWhy::CameBack };
+    assert_eq!(words_of(out(vec![still])), ("azworkspace-orders-key-stays".to_string(), "deploy".to_string()));
+}
+
 fn key(line: &str) -> Ref {
     Ref::new(RefKind::SshKey, print(line).as_str(), "")
 }

@@ -146,6 +146,22 @@ pub(super) fn open(server: Server<'_>, people: &[Person], own: CameBy) -> Read<V
     })
 }
 
+/// How the connection of this order was signed in. The journal can have the line a moment later than the connection begins.
+pub(super) fn own(server: Server<'_>, own: CameBy) -> By {
+    let Read::Known(processes) = all(server.proc) else { return By::NotKnown };
+    let Some(ours) = processes.iter().find(|process| process.number == own.process) else { return By::NotKnown };
+    for _ in 0..3 {
+        if let Read::Known(lines) = journal(server.system, &[ours.number]) {
+            match signed_in(ours, &lines) {
+                By::NotKnown => {}
+                by @ (By::Key(_) | By::NoKey) => return by,
+            }
+        }
+        server.system.wait(Duration::from_secs(1));
+    }
+    By::NotKnown
+}
+
 /// Ends the connections that these keys opened. The answer has the ones that stay, and the ones of which nobody knows the key.
 pub(super) fn end(server: Server<'_>, people: &[Person], own: CameBy, keys: &BTreeSet<KeyPrint>) -> Read<Vec<Open>> {
     let is_theirs = |open: &Open| matches!(&open.by, By::Key(print) if keys.contains(print));

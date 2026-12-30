@@ -117,6 +117,56 @@ fn a_key_goes_with_its_connections_and_the_rest_stays() {
     assert_eq!(took(&bed, keys(&[CLARA])), TookKeys { still: vec![], open: Seen::Known(vec![]) });
 }
 
+fn let_in(key: &str) -> Order {
+    Order::LetIn { key: KeyLine::try_from(format!("ssh-ed25519 {key}")).unwrap(), like: print(APP) }
+}
+
+#[test]
+fn a_new_key_opens_what_the_key_of_the_app_opens() {
+    let bed = Bed::new("accounts-let-in");
+    let ours = "/root/.ssh/authorized_keys";
+    // the app signs in as root and at clara's account
+    bed.claras(FILE, &format!("ssh-ed25519 {CLARA} clara\nno-pty ssh-ed25519 {APP} azlin-workspace\n"));
+    let there = format!("ssh-ed25519 {APP} azlin-workspace\nssh-ed25519 {BEN} azlin-workspace\n");
+    // once more changes nothing
+    for _ in 0..2 {
+        assert_eq!(bed.done(let_in(BEN)), Done::LetIn { not: vec![] });
+        assert_eq!(bed.text(ours), there);
+        assert_eq!(bed.text(FILE), format!("ssh-ed25519 {CLARA} clara\nno-pty ssh-ed25519 {APP} azlin-workspace\nno-pty ssh-ed25519 {BEN} azlin-workspace\n"));
+    }
+    // then the old one goes, and the new one stays
+    let old_out = Order::TakeKeys { keys: BTreeSet::from([print(APP)]), keep: print(BEN) };
+    assert_eq!(took(&bed, old_out).still, []);
+    assert_eq!(bed.text(ours), format!("ssh-ed25519 {BEN} azlin-workspace\n"));
+}
+
+#[test]
+fn a_key_is_let_in_only_beside_the_key_of_the_app() {
+    let bed = Bed::new("accounts-let-in-not");
+    let before = bed.text(FILE);
+    // clara's file has the key of the app, and the app signs in as root
+    bed.claras(FILE, &format!("ssh-ed25519 {APP} azlin-workspace\n"));
+    bed.owned.bed.put("/root/.ssh/authorized_keys", &format!("ssh-ed25519 {BEN} ben\n"));
+    assert_eq!(bed.no(let_in(CLARA)), No::NotKept);
+    assert_eq!(bed.text(FILE), format!("ssh-ed25519 {APP} azlin-workspace\n"));
+    bed.claras(FILE, &before);
+    assert_eq!(bed.no(let_in(&BEN[..40])), No::NoKey);
+}
+
+#[test]
+fn the_server_says_which_key_opened_the_connection_of_an_order() {
+    let bed = Bed::new("accounts-own-connection");
+    assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::Key(print(APP))));
+    // a line of an older process with the same number does not count
+    bed.server.journal.borrow_mut().clear();
+    bed.wrote(OURS, 3_000, &format!("Accepted publickey for root from 192.0.2.7 port 50412 ssh2: ED25519 {}", print(BEN).as_str()));
+    assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::NotKnown));
+    bed.wrote(OURS, 6_000, "Accepted password for root from 192.0.2.7 port 50412 ssh2");
+    assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::NoKey));
+    bed.server.fails.borrow_mut().insert("journalctl");
+    assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::NotKnown));
+}
+
 #[test]
 fn the_app_never_shuts_itself_out() {
     let bed = Bed::new("accounts-own-key");

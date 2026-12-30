@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 
 use super::{Person, Server};
 use crate::{
-    accounts::{Key, KeyPrint, OtherWay},
+    accounts::{Key, KeyLine, KeyPrint, OtherWay},
     server::sshd,
     Shown, SshdNo,
 };
@@ -266,6 +266,15 @@ pub(super) fn print(word: &[u8]) -> Option<KeyPrint> {
     KeyPrint::try_from(format!("SHA256:{}", STANDARD_NO_PAD.encode(sha256(&blob)))).ok()
 }
 
+/// The fingerprint of a key that is to be let in. `None`: it is not whole, it is another type than it says, or it is a certificate, which opens nothing
+/// from a key file.
+pub(super) fn print_of(line: &KeyLine) -> Option<KeyPrint> {
+    let (kind, key) = line.as_str().split_once(' ')?;
+    let blob = STANDARD.decode(key).ok()?;
+    let is_of_its_kind = part(&mut &blob[..]) == Some(kind.as_bytes()) && !kind.contains("-cert-");
+    if is_of_its_kind { print(key.as_bytes()) } else { None }
+}
+
 /// What stands behind the options of a line. An option can hold blanks between quotes: `command="date -u" ssh-ed25519 AAAA...`.
 fn behind_options(line: &[u8]) -> &[u8] {
     let (mut at, mut quoted) = (0, false);
@@ -291,16 +300,28 @@ fn is_empty(line: &[u8]) -> bool {
     line.is_empty() || line.starts_with(b"#")
 }
 
+/// The key at the beginning of `text`.
+fn key_at(text: &[u8]) -> Option<Key> {
+    let mut words = words(text);
+    let kind = words.next().filter(|kind| is_type(kind))?;
+    let print = print(words.next()?)?;
+    let about: Vec<_> = [kind].into_iter().chain(words).map(String::from_utf8_lossy).collect();
+    Some(Key::Is { print, about: about.join(" ").into() })
+}
+
 /// The key of a line: at its beginning, or behind its options.
 fn key(line: &[u8]) -> Option<Key> {
-    let at = |text: &[u8]| {
-        let mut words = words(text);
-        let kind = words.next().filter(|kind| is_type(kind))?;
-        let print = print(words.next()?)?;
-        let about: Vec<_> = [kind].into_iter().chain(words).map(String::from_utf8_lossy).collect();
-        Some(Key::Is { print, about: about.join(" ").into() })
-    };
-    at(line).or_else(|| at(behind_options(line)))
+    key_at(line).or_else(|| key_at(behind_options(line)))
+}
+
+/// The options of a line with a key, with the blank behind them.
+fn options(line: &[u8]) -> Vec<u8> {
+    if key_at(line).is_some() {
+        return Vec::new();
+    }
+    let mut options = line[..line.len() - behind_options(line).len()].to_vec();
+    options.push(b' ');
+    options
 }
 
 /// The lines of a key file that count. A line that this program cannot read is among them: a hidden key would be the one that stays.
@@ -312,6 +333,44 @@ pub(super) fn listed(text: &Text) -> impl Iterator<Item = Key> + '_ {
 /// Whether this key lets somebody in with this file.
 pub(super) fn has(text: &Text, wanted: &KeyPrint) -> bool {
     listed(text).any(|key| matches!(key, Key::Is { print, .. } if print == *wanted))
+}
+
+/// A key file with one more key.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum With {
+    /// It has not the key that the new one is to be like.
+    NotLike,
+    /// The new key is in it already.
+    Same,
+    Now(Vec<u8>),
+}
+
+/// Puts a line for the key `line`, whose fingerprint is `new`, behind the first line with the key `like`, with the same options. Every other line stays byte
+/// for byte.
+pub(super) fn with(text: &Text, line: &KeyLine, new: &KeyPrint, like: &KeyPrint) -> With {
+    if !has(text, like) {
+        return With::NotLike;
+    }
+    if has(text, new) {
+        return With::Same;
+    }
+    let mut now = Vec::with_capacity(text.bytes.len() + line.as_str().len() + 64);
+    let mut is_in = false;
+    for old in text.bytes.split_inclusive(|byte| *byte == b'\n') {
+        now.extend_from_slice(old);
+        let read = trimmed(old);
+        if is_in || is_empty(read) || !matches!(key(read), Some(Key::Is { print, .. }) if print == *like) {
+            continue;
+        }
+        is_in = true;
+        if !old.ends_with(b"\n") {
+            now.push(b'\n');
+        }
+        now.extend_from_slice(&options(read));
+        now.extend_from_slice(line.as_str().as_bytes());
+        now.extend_from_slice(b" azlin-workspace\n");
+    }
+    With::Now(now)
 }
 
 /// A key file without some keys.

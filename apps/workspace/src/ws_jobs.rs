@@ -833,7 +833,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Fleet(job) => WsResult::Fleet(Box::new(crate::ws_fleet::run(*job, &mut |said| emit(WsResult::Fleet(Box::new(said)))))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
         WsJob::Login(job) => WsResult::Login(Box::new(crate::ws_login::run(*job, limits))),
-        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits))),
+        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, emit))),
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
         WsJob::Zone(job) => WsResult::Zone { flow: job.flow, answer: Box::new(crate::ws_zone::run(*job)) },

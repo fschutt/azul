@@ -6,7 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -19,7 +19,7 @@ use crate::{
     limits::Limits,
     ssh::{Account, Command as OurCommand, HostKey, LetIn, Output, Reached, SshTransport, Target},
     ssh_keys::{generate_in_store, KeyRef},
-    ssh_upgrade::{auth_check, put_line, remove_line, test_key, test_sign_in, upgrade_to_hybrid, Came, KeyChange},
+    ssh_upgrade::{auth_check, put_line, test_key, test_sign_in, upgrade_to_hybrid, ByShell, Came, KeyChange, KeyWay},
     words::{Outcome, Words},
 };
 
@@ -95,6 +95,38 @@ fn authorized(home: &Path) -> String {
     fs::read_to_string(home.join(".ssh/authorized_keys")).unwrap_or_default()
 }
 
+/// The way of one key to a server of the test, which owns what [`ByShell`] borrows.
+struct Way {
+    ssh: LocalSh,
+    target: Target,
+    own: String,
+    limits: Limits,
+}
+
+impl Way {
+    fn of(key: &KeyRef, home: &Path, signs_in: bool) -> Way {
+        Way { ssh: LocalSh::new(home, signs_in), target: target(), own: key.public_line.clone().unwrap(), limits: Limits::default() }
+    }
+
+    fn shell(&self) -> ByShell<'_> {
+        ByShell { ssh: &self.ssh, target: &self.target, own: &self.own, limits: &self.limits }
+    }
+}
+
+impl KeyWay for Way {
+    fn let_in(&self, line: &str) -> Outcome<()> {
+        self.shell().let_in(line)
+    }
+
+    fn signs_in(&self) -> Outcome<()> {
+        self.shell().signs_in()
+    }
+
+    fn take_out(&self, old: &str) -> Outcome<()> {
+        self.shell().take_out(old)
+    }
+}
+
 fn ed25519(store: &MemoryKeyStore) -> KeyRef {
     generate_in_store(store, "server").unwrap()
 }
@@ -160,39 +192,38 @@ fn the_old_line_goes_only_while_the_kept_one_is_there() {
 #[test]
 fn the_hybrid_key_becomes_the_key_only_after_it_signed_in() {
     let home = TempDir::new("auth-upgrade");
-    let ssh: Arc<dyn SshTransport> = Arc::new(LocalSh::new(home.path(), true));
     let store = MemoryKeyStore::new();
     let current = ed25519(&store);
-    put_line(ssh.as_ref(), &target(), current.public_line.as_deref().unwrap(), &Limits::default()).unwrap();
-    let connect = |_: &KeyRef| -> Outcome<Arc<dyn SshTransport>> { Ok(Arc::clone(&ssh)) };
-    let new = upgrade_to_hybrid(ssh.as_ref(), &target(), &current, &store, &connect, &Limits::default()).unwrap();
+    let old_way = Way::of(&current, home.path(), true);
+    old_way.let_in(&old_way.own).unwrap();
+    let with = |key: &KeyRef| -> Box<dyn KeyWay> { Box::new(Way::of(key, home.path(), true)) };
+    let new = upgrade_to_hybrid(&old_way, "web", &current, &store, &with).unwrap();
     assert_eq!(new.algorithm, "ssh-mldsa44-ed25519");
     assert_eq!(new.label, "server-pq");
     assert!(store.get(&new.store_name().unwrap()).unwrap().is_some());
     let text = authorized(home.path());
     assert!(text.lines().any(|l| l.starts_with("ssh-mldsa44-ed25519 ")) && text.lines().any(|l| l.starts_with("ssh-ed25519 ")));
     // the person removes the Ed25519 line later, signed in with the hybrid key
-    remove_line(ssh.as_ref(), &target(), &current, &new, &Limits::default()).unwrap();
+    with(&new).take_out(&old_way.own).unwrap();
     assert!(authorized(home.path()).lines().all(|l| l.starts_with("ssh-mldsa44-ed25519 ")));
 }
 
 #[test]
 fn a_hybrid_key_that_does_not_sign_in_leaves_no_trace() {
     let home = TempDir::new("auth-upgrade-fail");
-    let ssh: Arc<dyn SshTransport> = Arc::new(LocalSh::new(home.path(), true));
-    let refusing: Arc<dyn SshTransport> = Arc::new(LocalSh::new(home.path(), false));
     let store = MemoryKeyStore::new();
     let current = ed25519(&store);
-    put_line(ssh.as_ref(), &target(), current.public_line.as_deref().unwrap(), &Limits::default()).unwrap();
-    let connect = |_: &KeyRef| -> Outcome<Arc<dyn SshTransport>> { Ok(Arc::clone(&refusing)) };
-    let words = upgrade_to_hybrid(ssh.as_ref(), &target(), &current, &store, &connect, &Limits::default()).unwrap_err();
+    let old_way = Way::of(&current, home.path(), true);
+    put_line(&old_way.ssh, &target(), &old_way.own, &Limits::default()).unwrap();
+    let with = |key: &KeyRef| -> Box<dyn KeyWay> { Box::new(Way::of(key, home.path(), false)) };
+    let words = upgrade_to_hybrid(&old_way, "web", &current, &store, &with).unwrap_err();
     assert_eq!(words.key, "azworkspace-ssh-hybrid-not-taken");
     assert_eq!(words.get("reason"), Some("azworkspace-ssh-denied"));
     assert_eq!(store.names().len(), 1, "only the Ed25519 key is kept");
     let text = authorized(home.path());
     assert_eq!(text.lines().count(), 1);
     assert!(text.starts_with("ssh-ed25519 "));
-    assert!(test_sign_in(refusing.as_ref(), &target(), &Limits::default()).is_err());
+    assert!(test_sign_in(&LocalSh::new(home.path(), false), &target(), &Limits::default()).is_err());
 }
 
 #[test]

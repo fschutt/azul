@@ -8,7 +8,6 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::{
     key_store::MemoryKeyStore,
-    ssh::LetIn,
     ssh_keys::{generate, generate_in_store},
     ssh_move::RealFs,
     ssh_upgrade::ssh_upgrade_test::in_home,
@@ -37,14 +36,13 @@ fn blob(line: &str) -> String {
 }
 
 impl Servers {
-    /// The home folder and the version of a server that lets the key in, and the fingerprint of the key that it let in.
-    fn sign_in(&self, spot: &Spot, with: SignIn<'_>, is_test: bool) -> Result<(&Path, &'static str, String), String> {
+    /// The home folder and the version of a server that lets the key in, and whether it is this key that it let in.
+    fn sign_in(&self, spot: &Spot, with: SignIn<'_>, is_test: bool) -> Result<(&Path, &'static str, bool), String> {
         let (home, version, new) = self.homes.get(spot.name()).ok_or("no such host")?;
-        let line = match with {
-            SignIn::File(file) => std::fs::read_to_string(with_suffix(file, ".pub")).map_err(|e| e.to_string())?,
-            SignIn::Kept(key) => key.public_line.clone().unwrap_or_default(),
-        };
-        let blob = blob(&line);
+        if let SignIn::File { path, line } = with {
+            assert_eq!(std::fs::read_to_string(with_suffix(path, ".pub")).map_err(|e| e.to_string())?.trim(), line);
+        }
+        let blob = blob(with.line());
         let is_new = blob != self.old_blob;
         if !authorized(home).contains(&blob) || (is_new && *new == New::Refused) {
             return Err("Permission denied (publickey).".to_string());
@@ -52,26 +50,34 @@ impl Servers {
         if is_new && *new == New::LineStays && !is_test {
             return Err("Connection reset".to_string());
         }
-        let let_in = if is_new && *new == New::OldIsLetIn { "SHA256:the old key".to_string() } else { crate::ssh_keys::fingerprint_of_line(line.trim()).unwrap() };
-        Ok((home, version, let_in))
+        Ok((home, version, !(is_new && *new == New::OldIsLetIn)))
+    }
+
+    fn change(&self, spot: &Spot, with: SignIn<'_>, change: &KeyChange) -> Result<(), String> {
+        let (home, _, _) = self.sign_in(spot, with, false)?;
+        let (code, printed) = in_home(home, &change.command().text(), change.input().as_bytes());
+        came(change.came(code, &printed))
     }
 }
 
 impl Reach for Servers {
-    fn run(&self, spot: &Spot, with: SignIn<'_>, script: &'static str) -> Result<Output, String> {
-        let (_, version, let_in) = self.sign_in(spot, with, script == SIGNED_IN_SCRIPT)?;
-        let stdout = match script {
-            VERSION_SCRIPT => format!("OPENSSH={version}\n"),
-            SIGNED_IN_SCRIPT => "AZ-SIGNED-IN=1\n".to_string(),
-            other => panic!("{other}"),
-        };
-        Ok(Output { stdout, let_in: LetIn::Key(let_in), ..Output::default() })
+    fn openssh(&self, spot: &Spot, with: SignIn<'_>) -> String {
+        self.sign_in(spot, with, false).map(|(_, version, _)| version.to_string()).unwrap_or_default()
     }
 
-    fn change(&self, spot: &Spot, with: SignIn<'_>, change: &KeyChange) -> Result<Came, String> {
-        let (home, _, _) = self.sign_in(spot, with, false)?;
-        let (code, printed) = in_home(home, &change.command().text(), change.input().as_bytes());
-        Ok(change.came(code, &printed))
+    fn let_in(&self, spot: &Spot, with: SignIn<'_>, line: &str) -> Result<(), String> {
+        self.change(spot, with, &KeyChange::let_in(Account::Own, line).unwrap())
+    }
+
+    fn signs_in(&self, spot: &Spot, with: SignIn<'_>) -> Result<(), String> {
+        match self.sign_in(spot, with, true)? {
+            (_, _, true) => Ok(()),
+            (_, _, false) => Err("another key was let in".to_string()),
+        }
+    }
+
+    fn take_out(&self, spot: &Spot, with: SignIn<'_>, old: &str) -> Result<(), String> {
+        self.change(spot, with, &KeyChange::take_out(old, with.line()).unwrap())
     }
 }
 

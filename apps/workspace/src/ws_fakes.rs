@@ -551,6 +551,8 @@ pub(crate) struct SampleDoor {
     port25: Port25Sample,
     /// Every order for the graphs, the reputation and port 25.
     watched: Mutex<Vec<watch::Order>>,
+    /// The changes of the SSH keys, for example `let in` and the public line, and the key file or the name in the key store that signed in for it.
+    ssh_keys: Mutex<Vec<(&'static str, String, String)>>,
     /// What every server answers instead.
     refuses: Option<Words>,
 }
@@ -562,6 +564,7 @@ impl Default for SampleDoor {
             open: Mutex::default(),
             mailboxes: SampleMailboxes::default(),
             relays: Mutex::default(),
+            ssh_keys: Mutex::default(),
             sync: SyncSample::default(),
             stopped: Mutex::default(),
             drive_orders: Mutex::default(),
@@ -656,6 +659,16 @@ impl SampleDoor {
 
     fn note(&self, order: Order) {
         self.drive_orders.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(order);
+    }
+
+    fn note_ssh(&self, at: &Place, what: &'static str, line: &str) -> Came<()> {
+        self.ssh_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((what, line.to_string(), at.target.key_path.display().to_string()));
+        self.said(at, ())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ssh_keys(&self) -> Vec<(&'static str, String, String)> {
+        self.ssh_keys.lock().expect("the orders").clone()
     }
 
     /// An order that leaves the lock as it was.
@@ -780,6 +793,18 @@ impl Door for SampleDoor {
         };
         let after = seen.without(key).map_err(|_| Words::new("azworkspace-orders-refused").arg("host", at.target.host.as_str()).arg("reason", "no owner"));
         self.came(at, lock, after).flat()
+    }
+
+    fn let_key_in(&self, at: &Place, line: &str, _own: &str) -> Came<()> {
+        self.note_ssh(at, "let in", line)
+    }
+
+    fn opened_by(&self, at: &Place, line: &str) -> Came<()> {
+        self.note_ssh(at, "opened by", line)
+    }
+
+    fn take_key_out(&self, at: &Place, old: &str, _own: &str) -> Came<()> {
+        self.note_ssh(at, "take out", old)
     }
 
     fn new_key(&self) -> Outcome<()> {

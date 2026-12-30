@@ -168,6 +168,15 @@ pub(crate) trait Door: Send + Sync {
     /// Takes a key out of the list of the server. `seen` is the list that the person looked at.
     fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers>;
 
+    /// Lets the SSH key of the public line `line` in wherever the one of `own` opens the server. `at` signs in with the key of `own`.
+    fn let_key_in(&self, at: &Place, line: &str, own: &str) -> Came<()>;
+
+    /// The SSH key of the public line `line` opened this connection, and no other one.
+    fn opened_by(&self, at: &Place, line: &str) -> Came<()>;
+
+    /// Takes the SSH key of the public line `old` off the server. `at` signs in with the key of `own`.
+    fn take_key_out(&self, at: &Place, old: &str, own: &str) -> Came<()>;
+
     /// Makes another signing key for this computer. The ones of before stay in the keyring.
     fn new_key(&self) -> Outcome<()>;
 
@@ -341,6 +350,18 @@ impl Door for RealDoor {
 
     fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers> {
         self.give(at, |server, known| server.take_out(known, seen, key, &mut OsRng)).flat()
+    }
+
+    fn let_key_in(&self, at: &Place, line: &str, own: &str) -> Came<()> {
+        self.give(at, |server, known| server.let_key_in(known, line, own, &mut OsRng)).flat()
+    }
+
+    fn opened_by(&self, at: &Place, line: &str) -> Came<()> {
+        self.give(at, |server, known| server.opened_by(known, line, &mut OsRng)).flat()
+    }
+
+    fn take_key_out(&self, at: &Place, old: &str, own: &str) -> Came<()> {
+        self.give(at, |server, known| server.take_key_out(known, old, own, &mut OsRng)).flat()
     }
 
     fn new_key(&self) -> Outcome<()> {

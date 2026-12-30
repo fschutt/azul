@@ -17,7 +17,7 @@ use azlin_orders::server::{Account as Numbers, CameBy, Carried, Desk, Place, Rig
 use serde::Serialize;
 
 use self::{
-    keys::{KeyFile, Text, Without},
+    keys::{KeyFile, Text, With, Without},
     runs::All,
     stopped::List,
 };
@@ -27,7 +27,7 @@ use super::{
     Root,
 };
 use crate::{
-    accounts::{Account, Accounts, Done, KeyPrint, Login, No, Order, OtherWay, Runs, Still, StillWhy, TookKeys, Whose},
+    accounts::{Account, Accounts, Done, KeyLine, KeyPrint, Login, No, Order, OtherWay, Runs, Still, StillWhy, TookKeys, Whose},
     Seen, SshdNo,
 };
 
@@ -227,6 +227,45 @@ fn write(server: Server<'_>, change: &Change<'_>, keys: &BTreeSet<KeyPrint>, kee
     }
 }
 
+/// Puts the new line into one file. It is read again right before, as in [`write`].
+fn put(server: Server<'_>, change: &Change<'_>, line: &KeyLine, new: &KeyPrint, like: &KeyPrint) -> Result<(), StillWhy> {
+    let old: Text = match keys::read(server.place, change.person, &change.file.path) {
+        Read::Known(old) => old,
+        Read::NotThere | Read::NotKnown(_) => return Err(StillWhy::NotRead),
+    };
+    match keys::with(&old, line, new, like) {
+        With::Same => Ok(()),
+        With::Now(now) => keys::write(server.place, change.person, &change.file.path, &old, &now).map_err(|_| StillWhy::NotWritten),
+        // its owner took the key of the app out in the meantime
+        With::NotLike => Err(StillWhy::NotWritten),
+    }
+}
+
+fn let_in(server: Server<'_>, came_by: Read<CameBy>, line: &KeyLine, like: &KeyPrint) -> Result<Vec<Still>, No> {
+    let new = keys::print_of(line).ok_or(No::NoKey)?;
+    let people = people(server.system)?;
+    let own = own(came_by)?;
+    let settings = keys::settings(server, &people)?;
+    // a file that cannot be read may have the key of the app. The new one does not open that account then
+    let has_like = |file: &&KeyFile| matches!(keys::read(server.place, &people[file.of], &file.path), Read::Known(text) if keys::has(&text, like));
+    let changes = settings.files.iter().filter(has_like).map(|file| Change { file, person: &people[file.of] });
+    let (ours, others): (Vec<_>, Vec<_>) = changes.partition(|change| change.person.account.user == own.user);
+    if ours.is_empty() {
+        return Err(No::NotKept);
+    }
+    let put_all = |changes: Vec<Change<'_>>| -> Vec<Still> {
+        let failed = |change: &Change<'_>| put(server, change, line, &new, like).err().map(|why| still(change.person, change.file, why));
+        changes.iter().filter_map(failed).collect()
+    };
+    let count = ours.len();
+    let mut not = put_all(ours);
+    if not.len() == count {
+        return Err(No::NotWritten);
+    }
+    not.extend(put_all(others));
+    Ok(not)
+}
+
 fn take_keys(server: Server<'_>, came_by: Read<CameBy>, keys: &BTreeSet<KeyPrint>, keep: &KeyPrint) -> Result<TookKeys, No> {
     if keys.contains(keep) {
         return Err(No::WouldTakeOwn);
@@ -283,6 +322,8 @@ fn bring_back(server: Server<'_>, home: &Path, login: &Login) -> Result<BTreeSet
 pub(super) fn rights(order: &Order) -> &'static [Right] {
     match order {
         Order::Look => &[Right::Files, Right::ChangeUser, Right::LookIntoOthers],
+        Order::OwnConnection => &[Right::Files, Right::LookIntoOthers],
+        Order::LetIn { .. } => &[Right::Files, Right::ChangeUser],
         Order::TakeKeys { .. } => &[Right::Files, Right::ChangeUser, Right::LookIntoOthers, Right::Signals],
         Order::End { .. } => &[Right::Files, Right::LookIntoOthers, Right::Signals],
         Order::BringBack { .. } => &[Right::Files],
@@ -293,6 +334,8 @@ pub(super) fn carry_out(order: Order, root: &Root, desk: &Desk<'_, Root>) -> Car
     let server = Server { system: &*root.system, place: desk.place(), proc: &root.proc };
     let done = match order {
         Order::Look => look(server, desk.came_by()).map(Done::Accounts),
+        Order::OwnConnection => own(desk.came_by()).map(|own| Done::OwnConnection(connections::own(server, own))),
+        Order::LetIn { key, like } => let_in(server, desk.came_by(), &key, &like).map(|not| Done::LetIn { not }),
         Order::TakeKeys { keys, keep } => take_keys(server, desk.came_by(), &keys, &keep).map(Done::TookKeys),
         Order::End { account } => end(server, desk.came_by(), &desk.folder(), &account),
         Order::BringBack { account } => bring_back(server, &desk.folder(), &account).map(|stays_away| Done::Back { stays_away }),

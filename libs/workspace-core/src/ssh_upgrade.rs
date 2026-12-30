@@ -6,11 +6,11 @@
 //! When the server takes the hybrid, [`upgrade_to_hybrid`] makes a hybrid key in the key store, puts
 //! its public line into the server's `authorized_keys` over the Ed25519 connection, and signs in
 //! with the hybrid key alone. Only a sign-in that worked makes it the key of the server; the Ed25519
-//! line stays on the server until the person removes it with [`remove_line`], behind a confirmation.
+//! line stays on the server until the person removes it, behind a confirmation.
 //! A server that cannot take the hybrid keeps Ed25519 and says so in [`auth_check`]: a named
 //! exception, never a silent one.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use azul_crypto::registry::SUITE_COMPAT_SSH_MLDSA44_ED25519;
 use zeroize::Zeroizing;
@@ -44,15 +44,20 @@ fn plain_key(line: &str) -> Outcome<String> {
     }
 }
 
-/// The type and the key of a public line, without its comment: what goes into `authorized_keys`.
-fn bare_line(line: &str) -> Outcome<String> {
+/// The type and the key of a public line, without its comment.
+pub(crate) fn key_words(line: &str) -> Outcome<(&str, String)> {
     let key = plain_key(line)?;
     let kind = line.split_whitespace().next().unwrap_or_default();
     if kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'@' || b == b'.') {
-        Ok(format!("{kind} {key} azlin-workspace"))
+        Ok((kind, key))
     } else {
         Err(Words::new("azworkspace-ssh-key-invalid"))
     }
+}
+
+/// What goes into `authorized_keys`.
+fn bare_line(line: &str) -> Outcome<String> {
+    key_words(line).map(|(kind, key)| format!("{kind} {key} azlin-workspace"))
 }
 
 /// A change to the file of the SSH keys of an account on a server. The server starts a constant command, and the keys go to its standard input, so a
@@ -138,6 +143,56 @@ impl KeyChange {
     }
 }
 
+/// Changes the keys that one server lets in, signed in with one of them: the own key of this way.
+pub trait KeyWay {
+    /// The key of the public line `line` signs in from now on.
+    ///
+    /// # Errors
+    ///
+    /// Nobody was signed in, or the server did not take it.
+    fn let_in(&self, line: &str) -> Outcome<()>;
+
+    /// Signs in and changes nothing. It fails when another key than the own one was let in.
+    ///
+    /// # Errors
+    ///
+    /// Nobody was signed in, or nobody knows that it was this key.
+    fn signs_in(&self) -> Outcome<()>;
+
+    /// The key of the public line `old` signs in no more. The own key stays.
+    ///
+    /// # Errors
+    ///
+    /// Nobody was signed in, or the server did not do it.
+    fn take_out(&self, old: &str) -> Outcome<()>;
+}
+
+/// The way to a server that takes no orders: constant commands in its shell.
+pub struct ByShell<'a> {
+    pub ssh: &'a dyn SshTransport,
+    pub target: &'a Target,
+    /// The public line of the key that `ssh` signs in with.
+    pub own: &'a str,
+    pub limits: &'a Limits,
+}
+
+impl KeyWay for ByShell<'_> {
+    fn let_in(&self, line: &str) -> Outcome<()> {
+        put_line(self.ssh, self.target, line, self.limits)
+    }
+
+    fn signs_in(&self) -> Outcome<()> {
+        test_key(self.ssh, self.target, self.own, self.limits)
+    }
+
+    fn take_out(&self, old: &str) -> Outcome<()> {
+        match KeyChange::take_out(old, self.own)?.send(self.ssh, self.target, timeout(self.limits))? {
+            Came::Made => Ok(()),
+            Came::Not { code } => Err(Words::new("azworkspace-ssh-key-remove-failed").arg("host", &self.target.host).arg("code", code)),
+        }
+    }
+}
+
 /// The script of a sign-in test: it changes nothing.
 pub const SIGNED_IN_SCRIPT: &str = "echo 'AZ-SIGNED-IN=1'\n";
 
@@ -197,8 +252,8 @@ pub fn put_line(ssh: &dyn SshTransport, target: &Target, line: &str, limits: &Li
 }
 
 /// Moves the sign-in of a server to a new hybrid key: made in `store`, its line added over `old`
-/// (the transport of the key the server has now), then a sign-in with the new key alone through
-/// `connect`. The new key is returned only when that sign-in worked; on any failure the new key is
+/// (the way of the key the server has now), then a sign-in with the new key alone through
+/// the way that `with` makes of it. The new key is returned only when that sign-in worked; on any failure the new key is
 /// taken out of the store again (and its line out of the server when it got there), and the server
 /// keeps the key it had.
 ///
@@ -207,12 +262,11 @@ pub fn put_line(ssh: &dyn SshTransport, target: &Target, line: &str, limits: &Li
 /// The server does not take the hybrid (`azworkspace-ssh-hybrid-not-taken`), the key cannot be made
 /// or kept, the server does not take the line, or the sign-in with the new key fails.
 pub fn upgrade_to_hybrid(
-    old: &dyn SshTransport,
-    target: &Target,
+    old: &dyn KeyWay,
+    host: &str,
     current: &KeyRef,
     store: &dyn KeyStore,
-    connect: &dyn Fn(&KeyRef) -> Outcome<Arc<dyn SshTransport>>,
-    limits: &Limits,
+    with: &dyn Fn(&KeyRef) -> Box<dyn KeyWay>,
 ) -> Outcome<KeyRef> {
     let new = generate_in_store_as(store, &format!("{}-pq", current.label), SUITE_COMPAT_SSH_MLDSA44_ED25519)?;
     let undo_store = |words: Words| {
@@ -220,35 +274,15 @@ pub fn upgrade_to_hybrid(
         words
     };
     let line = new.public_line.clone().ok_or_else(|| undo_store(Words::new("azworkspace-ssh-key-invalid")))?;
-    put_line(old, target, &line, limits).map_err(undo_store)?;
-    let tested = connect(&new).and_then(|ssh| test_key(ssh.as_ref(), target, &line, limits));
-    match tested {
+    old.let_in(&line).map_err(undo_store)?;
+    match with(&new).signs_in() {
         Ok(()) => Ok(new),
         Err(words) => {
-            // the line of a key that does not sign in goes again; the old key still signs in
-            if let Ok(change) = KeyChange::take_out(&line, current.public_line.as_deref().unwrap_or_default()) {
-                // drop: the words below say what went wrong first, and a line that stays opens the server to a key that is nowhere any more
-                let _ = change.send(old, target, timeout(limits));
-            }
-            Err(undo_store(Words::new("azworkspace-ssh-hybrid-not-taken").arg("host", &target.host).arg("reason", &words.key)))
+            // The line of a key that does not sign in goes again; the old key still signs in.
+            // drop: the words below say what went wrong first, and a line that stays opens the server to a key that is nowhere any more
+            let _ = old.take_out(&line);
+            Err(undo_store(Words::new("azworkspace-ssh-hybrid-not-taken").arg("host", host).arg("reason", &words.key)))
         }
-    }
-}
-
-/// Removes the line of `old` from the server, signed in with `keep` (the transport of the key that
-/// stays). The person confirmed it on the screen; the server refuses when the line of `keep` is
-/// not there.
-///
-/// # Errors
-///
-/// The words of the transport, or `azworkspace-ssh-key-remove-failed`.
-pub fn remove_line(keep_ssh: &dyn SshTransport, target: &Target, old: &KeyRef, keep: &KeyRef, limits: &Limits) -> Outcome<()> {
-    let (Some(old_line), Some(keep_line)) = (old.public_line.as_deref(), keep.public_line.as_deref()) else {
-        return Err(Words::new("azworkspace-ssh-key-invalid"));
-    };
-    match KeyChange::take_out(old_line, keep_line)?.send(keep_ssh, target, timeout(limits))? {
-        Came::Made => Ok(()),
-        Came::Not { code } => Err(Words::new("azworkspace-ssh-key-remove-failed").arg("host", &target.host).arg("code", code)),
     }
 }
 

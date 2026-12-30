@@ -46,6 +46,27 @@ fn a_line_goes_wherever_the_key_stands_in_it() {
 }
 
 #[test]
+fn a_new_key_gets_the_options_of_the_one_it_is_like() {
+    let line = |key: &str| KeyLine::try_from(format!("ssh-ed25519 {key}")).unwrap();
+    let with = |file: &str| with(&text(file), &line(BEN), &of(BEN), &of(APP));
+    let now = |text: String| With::Now(text.into_bytes());
+    let ours = format!("ssh-ed25519 {APP} azlin-workspace");
+    let new = format!("ssh-ed25519 {BEN} azlin-workspace\n");
+    // a last line without an end gets one, or the new key would become a part of it
+    assert_eq!(with(&ours), now(format!("{ours}\n{new}")));
+    assert_eq!(with(&format!("# a\n{ours}\nno key\n{ours}\n")), now(format!("# a\n{ours}\n{new}no key\n{ours}\n")));
+    let options = "restrict,command=\"a \\\" ssh-ed25519 b\"";
+    assert_eq!(with(&format!("{options}  {ours}\r\n")), now(format!("{options}  {ours}\r\n{options} {new}")));
+    assert_eq!(with(&format!("{ours}\nssh-ed25519 {BEN} there\n")), With::Same);
+    assert_eq!(with(&format!("ssh-ed25519 {CLARA}\n# {ours}\n")), With::NotLike);
+    // the new key lets nobody in when it is cut off, says another type, or is a certificate
+    assert_eq!(print_of(&line(BEN)), Some(of(BEN)));
+    for bad in [format!("ssh-ed25519 {}", &BEN[..40]), format!("ssh-rsa {BEN}"), "ssh-ed25519-cert-v01@openssh.com AAAA".to_string()] {
+        assert_eq!(print_of(&KeyLine::try_from(bad.clone()).unwrap()), None, "{bad}");
+    }
+}
+
+#[test]
 fn the_signs_in_a_path_are_the_ones_of_sshd() {
     let person = Person { login: login("clara"), account: Account { user: 1001, group: 1001 }, home: "/home/clara".to_string() };
     let path = |pattern: &str| path(pattern, &person).map(|path| path.to_string_lossy().into_owned());
