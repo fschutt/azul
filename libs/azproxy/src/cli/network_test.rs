@@ -186,6 +186,33 @@ fn a_server_that_another_computer_put_into_the_same_network_again_is_not_taken_f
     assert_eq!((servers.held("one"), servers.joined("two")), (listed(4, &["one"]), Joined::NoNetwork));
 }
 
+/// `install` signs the list anew while no server answers. RED when the servers are noted after the list was signed: nothing says then that they lack the change.
+#[test]
+fn the_servers_that_lack_a_change_are_noted_before_it_is_signed() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    with_port(&home, &servers, "one", 8080);
+    silence(&servers, &["one", "two"], true);
+    let done = serverlist::renew(&servers, &home, "main", "one", no_names, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new());
+    assert!(matches!(&done, Renewed::NotSigned(failure) if failure.code == "nobody-says"), "{done:?}");
+    assert_eq!((serverlist::undelivered(&home, "main"), serverlist::last_change(&home, "main").unwrap()), (names(&["one", "two"]), Change::HereOnly));
+}
+
+/// RED when two commands of one computer ask the servers and sign at the same time: each goes on from the list that it has read.
+#[test]
+fn a_network_that_another_command_is_changing_is_not_signed() {
+    let (servers, home) = Servers::new(&["one"]);
+    servers.found(&home, "main", &["one"]);
+    with_port(&home, &servers, "one", 8080);
+    let hasty = home.clone().with_lock_wait(std::time::Duration::from_millis(1));
+    let again = || serverlist::renew(&servers, &hasty, "main", "one", no_names, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new());
+    let turn = home.turn("main").unwrap();
+    let done = again();
+    assert!(matches!(&done, Renewed::NotSigned(failure) if failure.exit == exit::TRY_LATER && failure.message.contains("is being changed")), "{done:?}");
+    drop(turn);
+    assert!(matches!(again(), Renewed::Signed(done) if done.list.serial == 2));
+}
+
 /// Without a control key nothing is signed, and none is made: no server would trust it.
 #[test]
 fn without_the_key_of_the_owner_no_list_is_signed_and_the_next_command_makes_up_for_it() {

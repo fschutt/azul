@@ -236,6 +236,26 @@ fn whoever_was_taken_out_stays_out_whatever_order_the_lists_come_in() {
 }
 
 #[test]
+fn a_text_that_is_longer_than_a_list_is_refused_by_its_length() {
+    let (public, _) = keys();
+    assert_eq!(Signed::open(&"x".repeat(MOST_BYTES + 1), &public), Err(Refused::Malformed(Wrong::TooLong)));
+    assert_ne!(Signed::open(&"x".repeat(MOST_BYTES), &public), Err(Refused::Malformed(Wrong::TooLong)));
+}
+
+/// A server that sends the list of before again and again costs no check of a signature: a true one would change nothing.
+#[test]
+fn an_older_list_is_refused_before_its_signature_is_looked_at() {
+    let (public, secret) = keys();
+    let held = Known::alone(signed(list(4, &[server("a", id(1))]), &secret));
+    let mut older = signed(list(3, &[server("a", id(1))]), &secret).text().to_string();
+    let last = older.len() - 2;
+    let other = if older[last..].starts_with('0') { "1" } else { "0" };
+    older.replace_range(last..=last, other);
+    assert_eq!(Signed::open(&older, &public), Err(Refused::NotSigned));
+    assert_eq!(judge(Some(&held), &older, KIND, "main", &public), Err(Refused::Older { serial: 3, held: 4 }));
+}
+
+#[test]
 fn a_text_of_several_lists_is_taken_whole_or_not() {
     let (public, secret) = keys();
     let one = Known::alone(signed(list(1, &[server("a", id(1))]), &secret));
