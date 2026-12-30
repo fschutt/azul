@@ -399,8 +399,12 @@ impl Client {
                 link
             }
             Err((node, why)) => {
-                if let Some(node) = node {
-                    tour.is_at(&node);
+                match (node, &why) {
+                    // It has answered, so it had the question as far as the tour goes. It does not stand in
+                    // for another one that takes longer: it would say the same again.
+                    (Some(node), NoLink::Refused(_)) => tour.goes_to(&node),
+                    (Some(node), _) => tour.is_at(&node),
+                    (None, _) => {}
                 }
                 return Err(NotAsked::NoLink(why));
             }

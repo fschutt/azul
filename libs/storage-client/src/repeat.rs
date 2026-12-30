@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use azlin_contract::native::{Status, Verb};
 use azlin_wire::{
-    refuse::{Forbidden, Refusal, RetryAfter, WhyForbidden, WhyWait},
+    refuse::{Forbidden, Refusal, WhyForbidden, WhyWait},
     values::Wait,
 };
 use azul_crypto::Rng;
@@ -239,11 +239,11 @@ impl Attempts {
 /// None: it is not repeated.
 const fn place_for(why: &Refusal) -> Option<At> {
     match why {
-        // This node may be the one that is cut off, and the others are still enough.
-        Refusal::RetryAfter(RetryAfter {
-            why: WhyWait::TooFew,
-            ..
-        }) => Some(At::Other),
+        Refusal::RetryAfter(wait) => match wait.why {
+            // This node may be the one that is cut off, and the others are still enough.
+            WhyWait::TooFew => Some(At::Other),
+            WhyWait::Uploads | WhyWait::Questions | WhyWait::Node => place_after(why.status()),
+        },
         why => place_after(why.status()),
     }
 }
