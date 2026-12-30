@@ -711,6 +711,24 @@ fn a_disk_that_stays_full_is_said_once_and_once_more_when_it_is_over() {
 }
 
 #[test]
+fn the_main_loop_goes_on_while_a_disk_hangs_and_says_so_once() {
+    let seen = |now: u64| Seen { now, connections: Connections { checked: now, open: 0, addresses: Vec::new() }, memory: crate::memory::MemoryPool::new(&Limits::default()).snapshot(now), runs: Vec::new() };
+    // The thread that writes hangs at the disk: nobody takes what comes.
+    let (mut to_the_disk, hanging) = ToTheDisk::new();
+    let lines: Vec<String> = (0..20).filter_map(|now| to_the_disk.hand(seen(now))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("the disk has not taken the last ones yet"), "{lines:?}");
+    // The disk answers again, and the files are the ones of the proxy.
+    let dir = TempDir::new("azproxy-hang");
+    let store = Store::new(dir.path().join("proxy"));
+    assert_eq!(hanging.recv().unwrap().now, 0);
+    assert!(to_the_disk.hand(seen(20)).unwrap().contains("written again"));
+    drop(to_the_disk);
+    write_what_was_seen(&store, &hanging, &mut Trouble::new("the files"), &mut |line| panic!("{line}"));
+    assert_eq!(Connections::load_fresh(&store, 20).unwrap().checked, 20);
+}
+
+#[test]
 fn a_damaged_list_of_pinned_sites_is_said_at_the_start() {
     let dir = TempDir::new("azproxy-pinned");
     let store = Store::new(dir.path().join("proxy"));

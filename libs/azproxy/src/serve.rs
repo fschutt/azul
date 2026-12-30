@@ -48,7 +48,7 @@ use crate::{
     server::{Mode, Server, Shared, Stop, Watch},
     site::Site,
     sites::Sites,
-    status::{Connections, MOST_ADDRESSES},
+    status::{Connections, MemoryStatus, MOST_ADDRESSES},
     store::Store,
     tls::{self, Certificates, Policy},
 };
@@ -78,6 +78,48 @@ impl Trouble {
             Err(why) if !was => Some(format!("{} cannot be written: {why} (said once, until it works again)", self.what)),
             Ok(()) if was => Some(format!("{} are written again", self.what)),
             _ => None,
+        }
+    }
+}
+
+/// What the main loop saw at one moment, for the files that `azproxy status` reads.
+struct Seen {
+    now: u64,
+    connections: Connections,
+    memory: MemoryStatus,
+    runs: Vec<Arc<SiteRun>>,
+}
+
+/// The way from the main loop to the thread that writes those files. The loop never waits for the disk: systemd starts a program anew whose loop
+/// stands still, and a network disk that hangs for two minutes would then take every site away, the ones on other disks too.
+struct ToTheDisk {
+    way: mpsc::SyncSender<Seen>,
+    late: Trouble,
+}
+
+impl ToTheDisk {
+    fn new() -> (ToTheDisk, mpsc::Receiver<Seen>) {
+        let (way, seen) = mpsc::sync_channel(1);
+        (ToTheDisk { way, late: Trouble::new("the files for azproxy status") }, seen)
+    }
+
+    /// Gives `seen` to the thread, or drops it when one from before still waits. The line for the log when that begins and when it is over.
+    fn hand(&mut self, seen: Seen) -> Option<String> {
+        self.late.note(self.way.try_send(seen).map_err(|_| "the disk has not taken the last ones yet".to_string()))
+    }
+}
+
+/// Writes what comes over the way, until the main loop is over.
+fn write_what_was_seen(store: &Store, seen: &mpsc::Receiver<Seen>, telemetry: &mut Trouble, log: &mut dyn FnMut(&str)) {
+    for Seen { now, connections, memory, runs } in seen {
+        // Every site has its turn, whatever happened to the one before it.
+        let mut counted = Ok(());
+        for run in &runs {
+            counted = counted.and(crate::autoback::tick(run, &memory, now, log));
+        }
+        let written = connections.save(store).and_then(|()| memory.save(store)).and(counted);
+        if let Some(line) = telemetry.note(written.map_err(|failure| failure.message)) {
+            log(&line);
         }
     }
 }
@@ -586,7 +628,18 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         let mut flags: BTreeMap<String, Arc<AtomicBool>> = BTreeMap::new();
         let mut pending: Vec<Arc<SiteRun>> = started.fleet.runs.values().cloned().collect();
         let mut ticks = 0u32;
-        let mut telemetry = Trouble::new("the files for azproxy status");
+        let (mut to_the_disk, seen) = ToTheDisk::new();
+        scope.spawn({
+            let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
+            let mut telemetry = Trouble::new("the files for azproxy status");
+            move || {
+                crate::fault::again("the files for azproxy status", &|| flag.load(Ordering::SeqCst), &mut || {
+                    write_what_was_seen(store, &seen, &mut telemetry, &mut |line| {
+                        let _ = tx.send(line.to_string());
+                    });
+                });
+            }
+        });
         loop {
             for run in pending.drain(..) {
                 if let Some(hub) = started.fleet.sites.hub() {
@@ -620,14 +673,8 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             // What `azproxy status` shows of the connections and memory pool, every five seconds.
             if ticks.is_multiple_of(50) {
                 let now = clock();
-                let memory = started.fleet.sites.memory().snapshot(now);
-                // Every site has its turn, whatever happened to the one before it.
-                let mut counted = Ok(());
-                for run in started.fleet.runs.values() {
-                    counted = counted.and(crate::autoback::tick(run, &memory, now, log));
-                }
-                let written = started.connections(now).save(store).and_then(|()| memory.save(store)).and(counted);
-                if let Some(line) = telemetry.note(written.map_err(|failure| failure.message)) {
+                let seen = Seen { now, connections: started.connections(now), memory: started.fleet.sites.memory().snapshot(now), runs: started.fleet.runs.values().cloned().collect() };
+                if let Some(line) = to_the_disk.hand(seen) {
                     log(&line);
                 }
             }
