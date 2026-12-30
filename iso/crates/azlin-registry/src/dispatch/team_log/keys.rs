@@ -379,7 +379,10 @@ fn stored_of(
                 epoch: place.epoch,
                 to: place.recipient,
             },
-            WrapKind::Older => WrapName::Older { epoch: place.epoch },
+            WrapKind::Older => WrapName::Older {
+                epoch: place.epoch,
+                to: place.recipient,
+            },
             // The admins of the account need this one for files from every time.
             WrapKind::Escrow
             | WrapKind::GroupKey
