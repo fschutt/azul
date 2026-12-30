@@ -455,7 +455,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RetentionSet | `retention_set` question | 1 space: 16 bytes | 19 |
 | RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node / 4 TooFew / 5 NoRoomWhileAway) | 9 |
 | Returns | `object_restore` body | 1 outcomes: 1 to 1000 times [(1 There / 2 Erased / 3 NotThere / 4 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer))] | 3005 |
-| Revoked | `revoked` refusal | 1 what: (1 Credential / 2 Device / 3 Member / 4 Account) | 3 |
+| Revoked | `revoked` refusal | 1 what: (1 Credential / 2 Device / 3 Member / 4 Account); 2 proof: (1 Follows / 2 NotHere) | 5 |
 | SessionRefresh | `session_refresh` question | none | 1 |
 | SessionRefreshAnswer | `session_refresh` answer | none | 1 |
 | ShardForward | `shard_forward` question | 1 token: 1 to 1024 bytes; 2 map: {1 number: number from 1; 2 hash: 48 bytes}; 3 shard: {1 stripe: 16 bytes; 2 place: 0 to 31; 3 length: 1 to 4194304; 4 hash: 32 bytes; 5 stripe_length: 1 to 4194304; 6 stripe_hash: 32 bytes}; 4 parity: 1 to 32 times [48 bytes] | 2800 |
