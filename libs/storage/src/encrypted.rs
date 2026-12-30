@@ -67,7 +67,10 @@ use crate::{
         keys::load_key_chain,
         to_hex, CryptoError, DriveKey, FileKey, KeyId, ObjectId, ShareKey, WrappedKey,
     },
-    content::ChunkedFile,
+    content::{
+        places::{self, ChunkPlaces, Landed, Look, OnTop},
+        ChunkedFile, ContentSetup, ContentStore,
+    },
     ctl::Quiet,
     folder_record,
     key::{check_key, check_prefix},
@@ -413,6 +416,12 @@ pub trait NameIndex: Send + Sync {
     /// from the bucket now; an index that keeps history returns those its history still names
     /// instead, and the drive deletes nothing of them.
     fn apply(&self, changes: Vec<IndexChange>) -> Result<Released, DriveError>;
+
+    /// The part of the index that says where the chunks of the files are ([`crate::content`]).
+    /// `None` (the default): this index keeps no files in chunks.
+    fn chunks(&self) -> Option<&dyn ChunkPlaces> {
+        None
+    }
 }
 
 /// Opens the persistent [`NameIndex`] of an encrypted drive: the bucket's encrypted metadata
@@ -469,6 +478,23 @@ pub trait IndexProvider: Send + Sync {
     fn packing(&self, drive: &str) -> Option<PackOptions> {
         let _ = drive;
         None
+    }
+
+    /// Where the drive `drive` keeps the chunks of its files, and how it writes new ones
+    /// ([`crate::content`]). `None` (the default): it has none, and a file that another device has
+    /// written in chunks cannot be read here.
+    ///
+    /// # Errors
+    ///
+    /// This device does not have what it needs for them.
+    fn content(
+        &self,
+        drive: &str,
+        bucket: Arc<dyn Drive>,
+        drive_key: &DriveKey,
+    ) -> Result<Option<ContentSetup>, DriveError> {
+        let _ = (drive, bucket, drive_key);
+        Ok(None)
     }
 
     /// Whether the rounds of the drive `drive` delete what is past its time ([`ReclaimMode`]): by default
@@ -632,6 +658,45 @@ impl NameIndex for NamedIndex {
     fn apply(&self, changes: Vec<IndexChange>) -> Result<Released, DriveError> {
         self.inner.apply(changes).map_err(|e| named(e, &self.drive))
     }
+
+    fn chunks(&self) -> Option<&dyn ChunkPlaces> {
+        self.inner.chunks().map(|_| self as &dyn ChunkPlaces)
+    }
+}
+
+/// The chunks of an index without them.
+fn no_chunks() -> DriveError {
+    DriveError::Unsupported(String::from("this index keeps no files in chunks"))
+}
+
+impl NamedIndex {
+    fn places(&self) -> Result<&dyn ChunkPlaces, DriveError> {
+        self.inner.chunks().ok_or_else(no_chunks)
+    }
+}
+
+impl ChunkPlaces for NamedIndex {
+    fn look(&self, known: Option<&str>, look: Look) -> Result<places::State, DriveError> {
+        let there = self.places()?.look(known, look);
+        there.map_err(|e| named(e, &self.drive))
+    }
+
+    fn list(&self, name: &[u8; 32]) -> Result<Option<Vec<u8>>, DriveError> {
+        self.places()?.list(name).map_err(|e| named(e, &self.drive))
+    }
+
+    fn lists(&self) -> Result<Vec<[u8; 32]>, DriveError> {
+        self.places()?.lists().map_err(|e| named(e, &self.drive))
+    }
+
+    fn apply_with(
+        &self,
+        changes: Vec<IndexChange>,
+        top: &mut dyn OnTop,
+    ) -> Result<Landed, DriveError> {
+        let landed = self.places()?.apply_with(changes, top);
+        landed.map_err(|e| named(e, &self.drive))
+    }
 }
 
 /// A drive index that is read and never changed: the drive of a device whose own key change stopped between
@@ -677,6 +742,38 @@ impl NameIndex for ReadOnlyIndex {
     }
 
     fn apply(&self, _changes: Vec<IndexChange>) -> Result<Released, DriveError> {
+        Err(self.refusal.clone())
+    }
+
+    fn chunks(&self) -> Option<&dyn ChunkPlaces> {
+        self.inner.chunks().map(|_| self as &dyn ChunkPlaces)
+    }
+}
+
+impl ReadOnlyIndex {
+    fn places(&self) -> Result<&dyn ChunkPlaces, DriveError> {
+        self.inner.chunks().ok_or_else(no_chunks)
+    }
+}
+
+impl ChunkPlaces for ReadOnlyIndex {
+    fn look(&self, known: Option<&str>, look: Look) -> Result<places::State, DriveError> {
+        self.places()?.look(known, look)
+    }
+
+    fn list(&self, name: &[u8; 32]) -> Result<Option<Vec<u8>>, DriveError> {
+        self.places()?.list(name)
+    }
+
+    fn lists(&self) -> Result<Vec<[u8; 32]>, DriveError> {
+        self.places()?.lists()
+    }
+
+    fn apply_with(
+        &self,
+        _changes: Vec<IndexChange>,
+        _top: &mut dyn OnTop,
+    ) -> Result<Landed, DriveError> {
         Err(self.refusal.clone())
     }
 }
@@ -792,6 +889,11 @@ fn open_noting_the_window(
     let opened = opened.with_reclaim(provider.reclaim_mode(drive));
     let opened = match provider.packing(drive) {
         Some(options) => opened.with_packing(options),
+        None => opened,
+    };
+    let bucket = Arc::clone(&opened.inner);
+    let opened = match provider.content(drive, bucket, &opened.drive_key)? {
+        Some(setup) => opened.with_content(setup),
         None => opened,
     };
     Ok((opened, in_the_window))
@@ -2379,6 +2481,8 @@ pub struct EncryptedDrive<D: Drive> {
     /// The refusal of a drive whose index takes no change at all ([`own_rotation_window`]): every
     /// upload of a data object is refused with it before a byte goes up.
     changes_refused: Option<DriveError>,
+    /// The files in chunks ([`crate::content`]), on a drive that has them.
+    pub(crate) content: Option<Arc<ContentStore>>,
 }
 
 impl<D: Drive> fmt::Debug for EncryptedDrive<D> {
@@ -2404,7 +2508,16 @@ impl<D: Drive> EncryptedDrive<D> {
             undeleted: Mutex::new(BTreeSet::new()),
             reclaim: DEFAULT_MODE,
             changes_refused: None,
+            content: None,
         }
+    }
+
+    /// Reads and writes the files of this drive that are cut into chunks ([`crate::content`]).
+    #[must_use]
+    pub fn with_content(mut self, setup: ContentSetup) -> EncryptedDrive<D> {
+        let store = ContentStore::new(Arc::clone(&self.index), setup, &self.drive_key);
+        self.content = Some(Arc::new(store));
+        self
     }
 
     /// This drive's index takes no change ([`ReadOnlyIndex`]): every upload is refused with `refusal`, before
@@ -2576,7 +2689,8 @@ impl<D: Drive> EncryptedDrive<D> {
         }
         let object = match &entry.content {
             Content::Object(object) => object,
-            Content::Folder | Content::Chunks(_) => return Err(not_in_an_object(key, &entry)),
+            Content::Chunks(file) => return self.read_chunks(key, file, Some(range.start..end + 1)),
+            Content::Folder => return Err(not_in_an_object(key, &entry)),
         };
         if let Some(packed) = &object.packed {
             // A packed file is small: it is read whole (one ranged GET) and cut here.
@@ -2587,13 +2701,6 @@ impl<D: Drive> EncryptedDrive<D> {
         let source = DriveObject::new(&self.inner, &object.id);
         open.read_range(&source, range.start, end)
             .map_err(|e| read_error(e, key))
-    }
-
-    /// The object of the file `path` (a folder marker has none: not found as a file).
-    fn object_of(&self, path: &str) -> Result<StoredObject, DriveError> {
-        self.entry(path)?.object().cloned().ok_or_else(|| DriveError::NotFound {
-            key: path.to_string(),
-        })
     }
 
     /// `path`'s object opened (its header and trailer read and checked against the index),
@@ -2626,10 +2733,16 @@ impl<D: Drive> EncryptedDrive<D> {
         Ok(open)
     }
 
-    /// A reader of `path`'s plaintext, a segment at a time (one ranged GET each). A packed file
-    /// (small: it is read whole with `get`) has none: `Unsupported`.
-    pub fn open_reader(&self, path: &str) -> Result<Azl1Reader<DriveObject<'_>>, DriveError> {
-        let object = self.object_of(path)?;
+    /// A reader of `path`'s plaintext: a segment at a time (one ranged GET each), or some chunks at a
+    /// time for a file in chunks. A packed file (small: it is read whole with `get`) has none:
+    /// `Unsupported`.
+    pub fn open_reader(&self, path: &str) -> Result<Box<dyn Read + '_>, DriveError> {
+        let entry = self.entry(path)?;
+        let object = match &entry.content {
+            Content::Object(object) => object.clone(),
+            Content::Chunks(file) => return Ok(Box::new(self.chunk_store(path)?.reader(path, file))),
+            Content::Folder => return Err(not_in_an_object(path, &entry)),
+        };
         if object.packed.is_some() {
             return Err(DriveError::Unsupported(format!(
                 "a segment reader of the packed file \"{path}\" (read it whole)"
@@ -2641,7 +2754,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let source = DriveObject::new(&self.inner, &object.id);
         let open = OpenObject::open_expecting(&source, &object.id, &file_key, object.stored_size)
             .map_err(|e| read_error(e, path))?;
-        Ok(open.into_reader(source))
+        Ok(Box::new(open.into_reader(source)))
     }
 
     /// Puts a new object's bytes: conditionally where the inner drive can.
@@ -2779,6 +2892,10 @@ impl<D: Drive> EncryptedDrive<D> {
     /// shows of it.
     pub fn write(&self, path: &str, bytes: &[u8], expect: Expect) -> Result<ObjectInfo, DriveError> {
         check_key(path)?;
+        if let Some(store) = self.writes_chunks() {
+            let len = Some(bytes.len() as u64);
+            return self.write_chunks(store, path, &mut &*bytes, len, expect, &Quiet);
+        }
         if self.packs_size(bytes.len() as u64) {
             return self.write_packed(path, bytes, expect);
         }
@@ -2815,6 +2932,9 @@ impl<D: Drive> EncryptedDrive<D> {
         ctl: &dyn Ctl,
     ) -> Result<ObjectInfo, DriveError> {
         check_key(path)?;
+        if let Some(store) = self.writes_chunks() {
+            return self.write_chunks(store, path, body, None, expect, ctl);
+        }
         let Some(threshold) = self.pack_threshold() else {
             return self.write_stream(path, body, expect, ctl);
         };
@@ -2892,7 +3012,7 @@ impl<D: Drive> EncryptedDrive<D> {
         keep: &dyn Fn(&ObjectSummary) -> bool,
         before_bind: &dyn Fn(),
     ) -> Result<Rewrite, DriveError> {
-        let Some(old) = entry.object() else {
+        let (Some(old), Some(old_hash)) = (entry.object_id(), entry.blake3()) else {
             return Err(DriveError::NotFound {
                 key: path.to_string(),
             });
@@ -2902,7 +3022,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let hint = FileHint::for_path(path, Some(entry.size));
         let summary = azl1::encrypt_stream_as_in(azl1::DRIVE_LAYOUT, body, &mut spool, id, &self.drive_key, options, &hint)
             .map_err(|e| e.for_key(path))?;
-        if summary.blake3 != old.blake3 || summary.plaintext_size != entry.size {
+        if summary.blake3 != old_hash || summary.plaintext_size != entry.size {
             return Err(DriveError::Corrupt {
                 key: path.to_string(),
                 reason: String::from("its plaintext is not the one the index names"),
@@ -2928,7 +3048,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let change = IndexChange::Put {
             path: path.to_string(),
             entry: new_entry,
-            expect: Expect::Object(old.id),
+            expect: Expect::Object(old),
         };
         let staged = Staged::new(self, id, path);
         match self.index.apply(vec![change]) {
@@ -2951,12 +3071,13 @@ impl<D: Drive> EncryptedDrive<D> {
     /// stays out of it; a share of a folder is a share of each of its files (folder keys come
     /// with the metadata repository).
     pub fn share_file(&self, path: &str, share: &ShareKey) -> Result<SharedFile, DriveError> {
-        let object = self.object_of(path)?;
-        // A pack's key opens every file in the pack: the file moves into an object of its own.
-        let object = if object.packed.is_some() {
-            self.promote(path)?
-        } else {
-            object
+        let entry = self.entry(path)?;
+        let object = match &entry.content {
+            Content::Object(object) if object.packed.is_none() => object.clone(),
+            // A pack's key opens every file in the pack, and the keys of chunks are in no wrap that a
+            // share of this kind can carry: the file moves into an object of its own.
+            Content::Object(_) | Content::Chunks(_) => self.promote(path)?,
+            Content::Folder => return Err(not_in_an_object(path, &entry)),
         };
         let file_key = self
             .unwrap_file_key(&object.wrapped_key, &object.id)
@@ -2971,10 +3092,27 @@ impl<D: Drive> EncryptedDrive<D> {
         })
     }
 
-    /// Moves the packed file `path` into an object of its own (when it still names that
-    /// version); its record in the pack becomes garbage. Its new object.
+    /// Moves the packed file `path`, or one in chunks, into an object of its own (when it still names
+    /// that version); its record in the pack becomes garbage. Its new object.
     pub(crate) fn promote(&self, path: &str) -> Result<StoredObject, DriveError> {
         let entry = self.entry(path)?;
+        if let Some(file) = entry.chunks() {
+            let mut body = self.chunk_store(path)?.reader(path, file);
+            let written = self.rewrite(path, &entry, &mut body, &self.options, &|_| true, &|| {})?;
+            return match written {
+                Rewrite::Replaced(summary) => Ok(StoredObject {
+                    id: summary.object_id,
+                    stored_size: summary.object_len,
+                    blake3: summary.blake3,
+                    wrapped_key: summary.wrapped_key,
+                    compressed: summary.compressed,
+                    packed: None,
+                }),
+                Rewrite::Declined | Rewrite::Conflict => Err(DriveError::Conflict {
+                    key: path.to_string(),
+                }),
+            };
+        }
         let Some(object) = entry.object().cloned() else {
             return Err(not_in_an_object(path, &entry));
         };
@@ -3091,6 +3229,9 @@ impl<D: Drive> EncryptedDrive<D> {
         &self,
         items: &mut [BatchStream<'_>],
     ) -> Vec<Result<Option<String>, DriveError>> {
+        if let Some(store) = self.writes_chunks() {
+            return self.write_streams_as_chunks(store, items);
+        }
         let mut results: Vec<Option<Result<Option<String>, DriveError>>> = vec![None; items.len()];
         // (item, its bytes) of the small files; (item, path, what the path must hold, reader) of
         // the large ones.
@@ -3610,7 +3751,8 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
         let entry = self.entry(key)?;
         let object = match &entry.content {
             Content::Object(object) => object,
-            Content::Folder | Content::Chunks(_) => return Err(not_in_an_object(key, &entry)),
+            Content::Chunks(file) => return self.read_chunks(key, file, None),
+            Content::Folder => return Err(not_in_an_object(key, &entry)),
         };
         if let Some(packed) = &object.packed {
             return self.read_packed(key, &entry, object, packed);
@@ -3941,9 +4083,13 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
 
     fn metadata(&self, key: &str) -> Result<Vec<(String, String)>, DriveError> {
         let entry = self.entry(key)?;
+        let form = match &entry.content {
+            Content::Chunks(_) => "Azlin packs",
+            Content::Object(_) | Content::Folder => "AZL1",
+        };
         let mut pairs = vec![(
             String::from("Encryption"),
-            String::from("AZL1 (XChaCha20-Poly1305, on this device)"),
+            format!("{form} (XChaCha20-Poly1305, on this device)"),
         )];
         if let Some(hash) = entry.blake3() {
             pairs.push((crate::CONTENT_HASH_METADATA.to_string(), to_hex(&hash)));

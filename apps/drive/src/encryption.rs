@@ -112,6 +112,7 @@ pub(crate) fn index_profile(cache_root: Option<PathBuf>, restore: RestoreSource)
         cache_root,
         lazy: true,
         packing: true,
+        new_files: azul_storage::content::NewFiles::Chunks,
         restore,
         // The rounds count the days and keep the list of what leaves (`azul_storage::meta::leaving`); nothing is
         // deleted before this says `ReclaimOptions::delete()`.

@@ -98,7 +98,7 @@ use crate::{
         keystate::{self, BucketFacts, Done, Op, Permit, Read, Verdict, Way},
         hex_array, to_hex, CryptoError, DriveKey, KeyId,
     },
-    encrypted::{EncryptedDrive, IndexChange, IndexEntry, IndexProvider, NameIndex, Rewrite},
+    encrypted::{Content, EncryptedDrive, IndexChange, IndexEntry, IndexProvider, NameIndex, Rewrite},
     keyring::KeyringStore,
     meta::{
         policy::{KeyCheck, MemberChange, MemberRecord},
@@ -728,6 +728,7 @@ pub fn rewrap_index_with(
     new: &DriveKey,
 ) -> Result<Rewrapped, DriveError> {
     let (old_id, new_id) = (old.id(), new.id());
+    crate::content::own::carry_over(index, old, new)?;
     let mut total = 0;
     for _ in 0..REWRAP_ATTEMPTS {
         let mut changes = Vec::new();
@@ -1364,7 +1365,13 @@ pub fn reencrypt_pass<D: Drive>(
 ) -> Result<bool, DriveError> {
     permit.allows_key(Op::Reencrypt, drive.drive_key_id())?;
     for (path, entry) in drive.all_entries("")? {
-        let due = entry.object().is_some_and(|o| o.packed.is_none())
+        // The keys of chunks come from their content, so a file in chunks gets an object with a new key.
+        let has_its_own = match &entry.content {
+            Content::Object(object) => object.packed.is_none(),
+            Content::Chunks(_) => true,
+            Content::Folder => false,
+        };
+        let due = has_its_own
             && entry.modified.unwrap_or(0) < state.before
             && state.cursor.as_deref().is_none_or(|done| path.as_str() > done);
         if !due {
