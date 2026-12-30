@@ -17,6 +17,7 @@
 //! the other units' parts of the move.
 
 use azlin_regbase::AccountId;
+use azlin_seams::Hash48;
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::digest::{collect_account, digest_of_rows, AccountRows};
@@ -63,7 +64,7 @@ pub struct AccountDump {
     /// Its policy patches of the user groups, in group-id order.
     pub group_policies: Vec<GroupPolicyRow>,
     /// The digest of the rows above (`account_digest`).
-    pub digest: [u8; 32],
+    pub digest: Hash48,
 }
 
 impl AccountDump {
@@ -87,7 +88,7 @@ impl AccountDump {
     }
 
     /// The digest of the rows of this dump (what `digest` must equal).
-    pub fn rows_digest(&self) -> [u8; 32] {
+    pub fn rows_digest(&self) -> Hash48 {
         digest_of_rows(&self.account.account, &self.rows())
     }
 
@@ -113,7 +114,7 @@ impl AccountDump {
             self.group_members.put(&mut w);
             self.group_policies.put(&mut w);
         }
-        w.raw(&self.digest);
+        w.raw(self.digest.as_bytes());
         w.into_bytes()
     }
 
@@ -152,7 +153,7 @@ impl AccountDump {
             groups,
             group_members,
             group_policies,
-            digest: r.array::<32>()?,
+            digest: Hash48::from_bytes(r.array::<{ Hash48::LEN }>()?),
         };
         r.finish()?;
         // one byte form for one dump: the groups magic is written only when there is a group row

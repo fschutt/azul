@@ -651,14 +651,14 @@ fn the_magic_of_the_groups_with_no_group_row_is_not_a_canonical_dump() {
         .unwrap();
     let mut forged = plain[..head].to_vec();
     forged.extend_from_slice(new);
-    forged.extend_from_slice(&plain[head + old.len()..plain.len() - 32]);
+    forged.extend_from_slice(&plain[head + old.len()..plain.len() - Hash48::LEN]);
     // three empty sections, in the codec of an empty list
     let mut empty = Writer::new();
     Vec::<GroupRow>::new().put(&mut empty);
     Vec::<GroupMemberRow>::new().put(&mut empty);
     Vec::<GroupPolicyRow>::new().put(&mut empty);
     forged.extend_from_slice(empty.as_bytes());
-    forged.extend_from_slice(&dump.digest);
+    forged.extend_from_slice(dump.digest.as_bytes());
     // both magics have the same length, so the rest reads as a dump: only the magic is refused
     assert_eq!(
         AccountDump::from_bytes(&forged),

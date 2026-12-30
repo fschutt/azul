@@ -7,7 +7,7 @@ use azlin_keys::UnixTime;
 use azlin_regbase::{
     AccountId, CredentialNonce, DayStart, KeyEpoch, MemberId, MetaGroupId, SealedBlob, SmallText,
 };
-use azlin_seams::RestoreEpoch;
+use azlin_seams::{Hash48, RestoreEpoch};
 
 use crate::digest::{account_digest, registry_digest};
 use crate::dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC};
@@ -223,7 +223,9 @@ fn s9a_10_a_changed_byte_is_refused() {
         "one flipped byte of the setup"
     );
     let mut changed = dump.clone();
-    changed.digest[31] ^= 0x01;
+    let mut bytes = *changed.digest.as_bytes();
+    bytes[47] ^= 0x01;
+    changed.digest = Hash48::from_bytes(bytes);
     assert_eq!(
         load_dump(&mut empty, &changed),
         Err(DumpError::DigestMismatch),
