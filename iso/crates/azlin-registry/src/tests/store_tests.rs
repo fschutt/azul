@@ -198,6 +198,11 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             view.space_owner(&SpaceId::from_bytes([7; 16])).map(drop),
         ),
         (
+            "spaces_as_guest",
+            view.spaces_as_guest(&k.account, &k.member, None, PageLimit::ONE)
+                .map(drop),
+        ),
+        (
             "team_row",
             view.team_row(&k.account, &TeamRowKey::Note(k.device))
                 .map(drop),
