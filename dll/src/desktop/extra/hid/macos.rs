@@ -207,6 +207,30 @@ unsafe fn retain(k: &IoKit, obj: CFTypeRef) -> Option<CFTypeRef> {
     }
 }
 
+/// An object that stays until this value ends. Example: a program asks a tablet for its settings while the tablet is pulled out and
+/// another thread makes the list of devices anew. The list lets go of the tablet, the question still holds it.
+struct Kept {
+    k: &'static IoKit,
+    obj: CFTypeRef,
+}
+
+impl Kept {
+    /// # Safety
+    ///
+    /// `obj` is a live object for as long as this call runs.
+    unsafe fn new(k: &'static IoKit, obj: CFTypeRef) -> Option<Self> {
+        let obj = unsafe { retain(k, obj) }?;
+        Some(Self { k, obj })
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        // SAFETY: `new` retained the object once, and this is the one release that belongs to it.
+        unsafe { release(self.k, self.obj) }
+    }
+}
+
 // Manager and device cache
 
 /// Resident `IOHIDManagerRef` scheduled on the main run loop (stored behind a `Mutex` for `Sync`; only accessed on the main thread).
@@ -432,9 +456,9 @@ pub fn feature_report(instance: u64, report_id: u8, len: usize) -> Option<Vec<u8
         let map = DEVICE_BY_REF
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.iter()
-            .find(|(_, d)| d.instance == instance)
-            .map(|(r, _)| *r)?
+        let (address, _) = map.iter().find(|(_, d)| d.instance == instance)?;
+        // SAFETY: the list holds a reference to each of its devices, and nobody changes the list before the lock is let go.
+        unsafe { Kept::new(k, *address as CFTypeRef) }?
     };
     unsafe {
         let get_report = k
@@ -447,7 +471,7 @@ pub fn feature_report(instance: u64, report_id: u8, len: usize) -> Option<Vec<u8
         buf[0] = report_id;
         let mut n: isize = len as isize;
         let rc = get_report(
-            device as CFTypeRef,
+            device.obj,
             IOHID_REPORT_TYPE_FEATURE,
             isize::from(report_id),
             buf.as_mut_ptr(),
