@@ -20,6 +20,8 @@ pub mod kernel;
 pub mod linux;
 #[cfg(target_os = "linux")]
 pub mod ways;
+#[cfg(target_os = "linux")]
+pub mod worker;
 
 /// One instruction: `struct sock_filter`.
 #[repr(C)]
