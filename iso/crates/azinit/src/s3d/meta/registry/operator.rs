@@ -422,10 +422,17 @@ const fn takes_away(does: Does) -> bool {
     match does {
         Does::Lock
         | Does::Ban { .. }
+        | Does::Close
         | Does::LinksOff
+        | Does::BlockLink { .. }
         | Does::Archive
         | Does::EraseAgain { .. } => true,
-        Does::Unlock | Does::Unban | Does::LinksOn | Does::Unarchive => false,
+        Does::Unlock
+        | Does::Unban
+        | Does::Reopen
+        | Does::LinksOn
+        | Does::UnblockLink { .. }
+        | Does::Unarchive => false,
     }
 }
 
