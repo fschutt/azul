@@ -841,8 +841,9 @@ async fn a_failed_open_is_ended_and_its_late_apply_holds_nothing() {
     use std::cell::{Cell, RefCell};
     let apply = |db: &RefCell<MetaDb>, index: u64, req: &RaftRequest| {
         let mut db = db.borrow_mut();
+        let db: &mut MetaDb = &mut db;
         let tx = db.conn.transaction().unwrap();
-        let r = MetaDb::apply_logged(&tx, index, Some(1), req).unwrap();
+        let r = MetaDb::apply_logged(&tx, index, Some(1), req, &db.checker).unwrap();
         tx.commit().unwrap();
         r
     };

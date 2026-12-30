@@ -335,18 +335,6 @@ pub async fn sold_now<H: HttpPost>(
     Ok(sold_from(&drives, &pool))
 }
 
-/// A signed row as Turso lists it; `id` names its key column (`version` or `id`).
-fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
-    SignedRow {
-        version: u64::try_from(r.i64(id)).unwrap_or(0),
-        body: r.str("body"),
-        hash: r.str("hash"),
-        key_gen: r.opt_i64("key_gen").and_then(|g| u32::try_from(g).ok()),
-        sig: r.opt_str("sig"),
-        created_at: r.i64("created_at"),
-    }
-}
-
 /// How far this server has come with the maps and the map keys. It is kept in `biz`, because the maps and the keys come from `ctl`: a
 /// restored `ctl` that ends with map 5 does not bring map 5 back once map 7 was taken, and whoever deletes the row of map key 2 there
 /// does not make key 1 count again, also not after a restart. The sale waits until azctl has put back what is missing.
@@ -445,7 +433,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     .await?;
     let changes = rows_or_empty(
         &svc.dbs.ctl,
-        "select id, body, hash, key_gen, sig, created_at from price_changes order by id desc limit ?",
+        "select id as version, body, hash, key_gen, sig, created_at from price_changes order by id desc limit ?",
         args![max],
     )
     .await?;
@@ -528,8 +516,8 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         MapRoot::NotNamed | MapRoot::Named(_) => {}
     }
     let mut read = PriceRows {
-        ladders: ladders.iter().map(|r| signed_row(&r, "version")).collect(),
-        changes: changes.iter().map(|r| signed_row(&r, "id")).collect(),
+        ladders: ladders.iter().map(rows::price_row).collect(),
+        changes: changes.iter().map(rows::price_row).collect(),
     };
     let (mut book, refused) = prices::Book::from_rows(&trust, &read.ladders, &read.changes, now);
     for r in &refused {

@@ -256,7 +256,7 @@ impl Account {
         match (&self.least, &self.newest) {
             (None, _) => false,
             (Some(_), None) => true,
-            (Some(least), Some(newest)) => match least.beside(&newest.says.place) {
+            (Some(least), Some(newest)) => match least.beside(&newest.told().place) {
                 Beside::After | Beside::LaterRestore => true,
                 Beside::Same | Beside::Before | Beside::EarlierRestore | Beside::OtherHash => false,
             },
@@ -343,14 +343,14 @@ impl OtherTeam for Account {
 
     fn restores(&self) -> Read<RestoreEpoch> {
         match &self.newest {
-            Some(head) => Read::Known(head.says.place.restores),
+            Some(head) => Read::Known(head.told().place.restores),
             None => Read::NotKnown(Why::NoAnswer),
         }
     }
 
     fn newest(&self) -> Read<ChainSeq> {
         match &self.newest {
-            Some(head) => Read::Known(head.says.place.seq),
+            Some(head) => Read::Known(head.told().place.seq),
             None => Read::NotKnown(Why::NoAnswer),
         }
     }

@@ -45,6 +45,7 @@ pub mod startup;
 pub mod state;
 pub mod status;
 pub mod store;
+pub mod stored;
 pub mod tls;
 pub mod tls_node;
 #[cfg(test)]
@@ -414,6 +415,8 @@ pub struct Node {
     pub jobs: leader_jobs::LeaderJobs,
     /// Signs the credentials that this server gives out while it leads the metadata group.
     pub signs: Arc<dyn meta::registry::issue::Signs>,
+    /// The keys of the metadata group on this server. `signs` is the half of it that writes papers.
+    pub keys: keyholder::Keys,
     /// The row version each `bucket_frozen` record is of ([`status::refrozen`]).
     pub frozen_gens: crate::util::durable::Durable<std::collections::BTreeMap<String, i64>>,
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
@@ -1615,10 +1618,18 @@ impl Node {
                 Ok(Bytes::from(rpc::encode(&p)))
             }
             ("GET", "/rpc/gc") => Ok(Bytes::from(rpc::encode(&self.gc.swept_from()))),
+            ("GET", "/rpc/box-key") => Ok(Bytes::from(rpc::encode(&self.keys.box_key()))),
             ("GET", "/rpc/at-home") => match upgrade::at_home::AtHome::of_node(self) {
                 Ok(said) => Ok(Bytes::from(rpc::encode(&said))),
                 Err(why) => Err((StatusCode::SERVICE_UNAVAILABLE, why)),
             },
+            ("POST", "/rpc/object/holds") => {
+                let ask: stored::HoldsAsk = rpc::decode(&body).map_err(bad)?;
+                match stored::holds_here(self, &ask).await {
+                    Ok(holds) => Ok(Bytes::from(rpc::encode(&holds))),
+                    Err(why) => Err((StatusCode::SERVICE_UNAVAILABLE, why.to_string())),
+                }
+            }
             (_, p) if p.starts_with(azlin_proto::shard::PREFIX) => {
                 let Some(svc) = self.shards.get() else {
                     return Err((
@@ -2328,6 +2339,26 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
             unreadable.join("; ")
         )));
     }
+    let maps = control.map().cloned().unwrap_or_else(|| {
+        let release = BuildKind::Release;
+        Arc::new(map::MapState::load("", None, release, None))
+    });
+    // the numbers of the group's keys, read before the first poll of a map: from the disk of the node's state and, where there is one, from
+    // the mirror of the metadata disk
+    let mut pin_folders = vec![home.dir().to_path_buf()];
+    pin_folders.extend(meta_paths.mirror.clone());
+    let me = azlin_proto::placement::ServerId::try_from(cfg.node_id).map_err(|_| {
+        Fault::environment(format!(
+            "the cluster map has no room for the number {} of this server",
+            cfg.node_id
+        ))
+    })?;
+    let key_pins = Arc::new(keyholder::Pins::open(
+        &pin_folders,
+        cfg.seed.clone(),
+        me,
+        keyholder::Before::of(!newcomer, &maps),
+    ));
     let control = Arc::new(control);
     control.start().await;
     for i in 0..600 {
@@ -2421,7 +2452,15 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     )
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
-    let sm = sm.with_cache(cache.clone());
+    let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
+    let keys = keyholder::Keys::new(
+        &cfg.seed,
+        me,
+        home.dir(),
+        key_pins,
+        maps,
+        sm.clone(),
+    );
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }
@@ -2545,7 +2584,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         home,
         startup: startup::Startup::default(),
         jobs: leader_jobs::LeaderJobs::load(Some(leader_jobs_file)),
-        signs: Arc::new(meta::registry::issue::NoSigner),
+        signs: Arc::new(keys.clone()),
+        keys,
         frozen_gens,
         refusals: Default::default(),
         shards: OnceLock::new(),
@@ -2630,6 +2670,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
+    // the signed map and what is due in the registry of the metadata group
+    tokio::spawn(meta::registry::upkeep::run(node.clone()));
     tokio::spawn(roster_loop(node.clone(), roster, dirs.clone(), earlier));
     // own DNS zones, forget requests, the firewall's peers, init's network status
     tokio::spawn(netops::netops_loop(node.clone()));
@@ -2641,6 +2683,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
     // the delete queues: the shards of chunks nobody references leave the disks (M31)
     tokio::spawn(gc::gc_loop(node.clone()));
+    tokio::spawn(keyholder::lead::run(node.clone()));
     // what the previous run could not send (an upgrade, a stop): queued again first
     let carried = status::load_unsent(&status::unsent_path(&node));
     if carried > 0 {

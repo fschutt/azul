@@ -14,7 +14,7 @@ use azlin_proto::placement::sign::MapTrust;
 use azlin_regbase::{LeaderTime, LogIndex, SmallText};
 
 use crate::crashloop::{
-    before_apply, count_stop, on_start, MarkerFault, MarkerStore, Start, Stuck,
+    before_apply, count_stop, forget, on_start, MarkerFault, MarkerStore, Start, Stuck,
 };
 use crate::dryrun::ApplyFailure;
 use crate::entry::EntryHash;
@@ -61,6 +61,17 @@ pub enum Taken {
     /// The state of this server goes past this entry. Whether it applied it or passed it over stands in the state; when it applied it, it
     /// needs a snapshot of a server that did not.
     BehindUs { applied: LogIndex },
+}
+
+/// What became of the operator's word that an entry is to be tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retry {
+    /// The note is off the disk. The server tries the entry again, as often as the first time.
+    TriesAgain,
+    /// A skip for this entry lies here. The server passes it over and does not try it.
+    SkipWaits,
+    /// This server does not leave this entry alone: it has it behind it, comes to it later, or is stuck at another one.
+    NotStuck { applied: LogIndex },
 }
 
 /// Why the guard gives no answer. The server applies no entry then.
@@ -282,6 +293,34 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
             return Err(fault);
         }
         Ok(Taken::Waits)
+    }
+
+    /// Tries an entry again that this server leaves alone, for example after three losses of power in a row.
+    ///
+    /// # Errors
+    /// The note could not be taken away. The server leaves the entry alone as before.
+    pub fn retry(&mut self, at: Stuck) -> Result<Retry, GuardError> {
+        if self.waiting().any(|skip| skip == at) {
+            return Ok(Retry::SkipWaits);
+        }
+        match self.run {
+            Run::Stuck(stuck) if stuck == at => {
+                forget(&mut self.notes)?;
+                self.run = Run::First;
+                Ok(Retry::TriesAgain)
+            }
+            Run::First | Run::Going | Run::Stuck(_) => Ok(Retry::NotStuck {
+                applied: self.applied,
+            }),
+        }
+    }
+
+    /// The entries for which a skip lies here, for the status.
+    pub fn waiting(&self) -> impl Iterator<Item = Stuck> + '_ {
+        self.waiting.iter().map(|skip| Stuck {
+            index: skip.index,
+            entry: skip.entry,
+        })
     }
 
     fn keep(&mut self) -> Result<(), GuardError> {

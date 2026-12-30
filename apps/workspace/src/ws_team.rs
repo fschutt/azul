@@ -137,6 +137,8 @@ pub(crate) struct TeamUi {
     /// The code that is shown now.
     pub(crate) code: Option<Made>,
     pub(crate) problem: Option<Words>,
+    /// What the shared log of rights says and the file of this computer does not, as of the last look at it.
+    pub(crate) log: Vec<azworkspace_core::access::shared::Entry>,
     /// What the notice says of the changes of the others.
     pub(crate) told: Vec<Words>,
     /// AzDrive's drives that can hold a workspace, and the one that is picked.
@@ -204,6 +206,7 @@ fn start(ws: &mut Ws, call: Call, place: Place, send: Vec<Change>, out: &mut Vec
         dir: ws.dir.clone(),
         drives: drives_file(),
         now: azul_appkit::update::unix_now(),
+        shows_log: ws.sheet == Sheet::Groups(crate::ws_groups::GroupSheet::Log),
     };
     (ws.team.busy, ws.team.changed, ws.team.asked_at) = (true, false, job.now);
     out.push(Effect::Job(Box::new(WsJob::Team(Box::new(job)))));
@@ -467,6 +470,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         (ws.team.waits, ws.team.arrivals, ws.team.strangers) = (found.waits, found.arrivals, found.strangers);
         (ws.team.codes, ws.team.computers) = (found.codes, found.computers);
         (ws.team.tried, ws.team.ran_out) = (found.tried, found.ran_out);
+        if let Some(log) = found.log {
+            ws.team.log = log;
+        }
         // a look that did not see everything ends nothing
         if found.problem.is_none() {
             forget_ended_code(ws);
@@ -517,6 +523,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         // What the person here did and what does not hold comes first: nobody else tells it.
         add_new(&mut news, taken_back(&found.undone));
         add_new(&mut news, what_to_say(ws, &file.state, &merged));
+        add_new(&mut news, who_shall_go(ws, &before, &file));
         add_new(&mut news, who_came(ws, &before, &file));
         match found.history {
             History::GoesOn => {}
@@ -688,6 +695,25 @@ fn what_to_say(ws: &Ws, state: &Team, merged: &Merged) -> Vec<Words> {
     let mut all = vec![named("azworkspace-team-moved", servers(&merged.asks)), named("azworkspace-team-other-key", servers(&merged.other_keys)), named("azworkspace-team-overtaken", names)];
     all.push((!rules.is_empty()).then(|| Words::new("azworkspace-team-overtaken-rules")));
     all.into_iter().flatten().collect()
+}
+
+/// The owners whom another owner wants out since `before`. The one whom it is about hears of it first, and has the time of the wait to say no.
+fn who_shall_go(ws: &Ws, before: &Team, file: &TeamFile) -> Vec<Words> {
+    let known = before.asked_to_leave();
+    let is_new = |asked: &(String, String, u64)| asked.1 != file.member && !known.contains(asked);
+    let me = file.me().map(|(person, _)| person);
+    let mut asked: Vec<_> = file.state.asked_to_leave().into_iter().filter(is_new).collect();
+    asked.sort_by_key(|(person, _, _)| Some(person) != me.as_ref());
+    let say_it = |(person, by, at): (String, String, u64)| {
+        let by = file.state.person_of(&by).map(|(by, _)| crate::ws_groups::person_name(ws, &by)).unwrap_or_default();
+        let hours = crate::ws_groups::hours_until(at, ws.clock());
+        if Some(&person) == me.as_ref() {
+            Words::new("azworkspace-owner-asked-you").arg("by", by).arg("hours", hours)
+        } else {
+            Words::new("azworkspace-owner-asked").arg("by", by).arg("name", crate::ws_groups::person_name(ws, &person)).arg("hours", hours)
+        }
+    };
+    asked.into_iter().map(say_it).collect()
 }
 
 /// The people who came in since `before`, for those who can take them out again. The first list that a computer reads tells nothing new.

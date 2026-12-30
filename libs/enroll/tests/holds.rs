@@ -1,6 +1,6 @@
 //! Check 1 of the brief: the holds. "No key is released before its hold ends on any path"
-//! (planning/architecture.md section 12 E2, section 7.5, section 5.10 `enroll_hold_s` and
-//! `escrow_open_wait_s`, section 14 D42).
+//! (planning/architecture.md section 12 E2, section 7.5, section 5.10 `escrow_open_wait_s`, section 14
+//! D42).
 //!
 //! Every test completes ALL the evidence of the path first, so that the hold is the only thing
 //! between the request and the key.
@@ -9,10 +9,10 @@ mod common;
 
 use azlin_enroll::{
     hold_length, life_after, release, Confirmer, Evidence, EvidenceKind, HoldKind, Opener, Path,
-    Reason, Release, StampCheck, EXPIRES_AFTER_HOLD, OFFBOARDING_QUORUM_MIN, OWN_DEVICE_LIFE,
+    Reason, Release, StampCheck, ENROLL_HOLD, EXPIRES_AFTER_HOLD, OFFBOARDING_QUORUM_MIN, OWN_DEVICE_LIFE,
     PATHS,
 };
-use azlin_policy::Signatory;
+use azlin_policy::{AccountKind, Policy, Signatory};
 use common::{add_evidence, at, hold_secs, open, Scene, DAY, HOLD_PATHS, HOUR};
 
 /// The answer is `Withheld(HoldNotElapsed)` naming `hold_until`.
@@ -63,10 +63,6 @@ hold_withholds!(
 hold_withholds!(
     hold_withholds_release_before_hold_until_contact_shares,
     Path::ContactShares
-);
-hold_withholds!(
-    hold_withholds_release_before_hold_until_passkey_wrap,
-    Path::PasskeyWrap
 );
 hold_withholds!(
     hold_withholds_release_before_hold_until_escrow_recovery,
@@ -134,41 +130,41 @@ fn own_device_path_has_no_hold() {
     assert!(release(&request, at(500), StampCheck::Agreed).is_granted());
 }
 
+/// It is 48 hours in every kind of account, and no rule of an account changes it: a thief who is admin for a minute
+/// could set it to nothing.
 #[test]
-fn hold_length_is_the_policys_enroll_hold() {
-    for hours in [24u32, 48, 96] {
-        for path in [
-            Path::QuorumEnrollment,
-            Path::RecoveryCode,
-            Path::ContactShares,
-            Path::PasskeyWrap,
-            Path::EscrowRecovery,
-        ] {
+fn the_hold_of_an_enrollment_is_48_hours_in_every_account() {
+    assert_eq!(ENROLL_HOLD, azlin_seams::Span::hours(48));
+    let enrollments = [
+        Path::QuorumEnrollment,
+        Path::RecoveryCode,
+        Path::ContactShares,
+        Path::EscrowRecovery,
+    ];
+    for kind in AccountKind::ALL {
+        for path in enrollments {
             let mut scene = Scene::full();
-            scene.policy.enroll_hold = azlin_seams::Span::hours(hours);
+            scene.policy = Policy::defaults(*kind);
+            // The wait of the escrow is another one.
+            scene.policy.escrow_open_wait = azlin_seams::Span::hours(96);
             let mut request = scene.open(path, at(1_000));
-            let hold = u64::from(hours) * HOUR;
-            assert_eq!(
-                request.hold_until(),
-                at(1_000 + hold),
-                "{path} with a hold of {hours} h"
-            );
+            let hold = 48 * HOUR;
+            assert_eq!(request.hold_until(), at(1_000 + hold), "{path} {kind}");
             assert_eq!(
                 hold_length(HoldKind::EnrollHold, &scene.policy, &scene.facts),
-                azlin_seams::Span::hours(hours)
+                ENROLL_HOLD
             );
             scene.complete(&mut request, at(1_000));
             assert_hold_not_elapsed(
                 release(&request, at(1_000 + hold - 1), StampCheck::Agreed),
                 at(1_000 + hold),
-                &format!("{path} {hours} h"),
+                &format!("{path} {kind}"),
             );
             assert!(release(&request, at(1_000 + hold), StampCheck::Agreed).is_granted());
         }
     }
     // The escrow opening waits its own wait, not the enrollment hold.
     let mut scene = Scene::full();
-    scene.policy.enroll_hold = azlin_seams::Span::hours(24);
     scene.policy.escrow_open_wait = azlin_seams::Span::hours(96);
     let request = scene.open(Path::EscrowOpen, at(0));
     assert_eq!(request.hold_until(), at(96 * HOUR));
@@ -177,29 +173,28 @@ fn hold_length_is_the_policys_enroll_hold() {
 #[test]
 fn hold_is_fixed_at_open_and_a_later_policy_change_does_not_shorten_it() {
     let mut scene = Scene::full();
-    let mut request = scene.open(Path::RecoveryCode, at(0));
+    let mut request = scene.open(Path::EscrowOpen, at(0));
     scene.complete(&mut request, at(0));
-    assert_eq!(request.hold_until(), at(48 * HOUR));
-    // The admins (or a thief with one admin's session) shorten the hold afterwards.
-    scene.policy.enroll_hold = azlin_seams::Span::hours(1);
-    scene.policy.escrow_open_wait = azlin_seams::Span::ZERO;
+    assert_eq!(request.hold_until(), at(72 * HOUR));
+    // The admins (or a thief with one admin's session) shorten the wait afterwards.
+    scene.policy.escrow_open_wait = azlin_seams::Span::hours(1);
     assert_eq!(
         request.hold_until(),
-        at(48 * HOUR),
+        at(72 * HOUR),
         "the request keeps its hold"
     );
     assert_hold_not_elapsed(
         release(&request, at(2 * HOUR), StampCheck::Agreed),
-        at(48 * HOUR),
+        at(72 * HOUR),
         "two hours after, under the shortened policy",
     );
-    assert!(release(&request, at(48 * HOUR), StampCheck::Agreed).is_granted());
+    assert!(release(&request, at(72 * HOUR), StampCheck::Agreed).is_granted());
     // A request opened afterwards reads the policy of that moment.
-    let later = scene.open(Path::RecoveryCode, at(DAY));
+    let later = scene.open(Path::EscrowOpen, at(DAY));
     assert_eq!(later.hold_until(), at(DAY + HOUR));
     // And a LONGER policy later does not lengthen the running one either.
-    scene.policy.enroll_hold = azlin_seams::Span::hours(200);
-    assert_eq!(request.hold_until(), at(48 * HOUR));
+    scene.policy.escrow_open_wait = azlin_seams::Span::hours(200);
+    assert_eq!(request.hold_until(), at(72 * HOUR));
 }
 
 #[test]

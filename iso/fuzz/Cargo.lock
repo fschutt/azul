@@ -318,8 +318,10 @@ dependencies = [
  "anyhow",
  "async-trait",
  "aws-lc-rs",
+ "azlin-chain",
  "azlin-content",
  "azlin-creds",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
@@ -329,6 +331,7 @@ dependencies = [
  "azlin-metasafety",
  "azlin-node-setup",
  "azlin-orders",
+ "azlin-priceview",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
@@ -533,6 +536,20 @@ dependencies = [
  "s3s",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "azlin-guest-proof"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-known",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-spaces",
+ "azlin-teamlog",
+ "azlin-wire",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
