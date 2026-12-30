@@ -703,6 +703,10 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
         ));
     };
     if m.stopped {
+        if !dry_run {
+            // a first run may have been cut before its note
+            note_stop(ctl, &m.reference).await?;
+        }
         let why = format!("mandate {} is stopped already", m.reference);
         return Err(out::err(out::REFUSED, why));
     }
@@ -779,11 +783,19 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
             format!("payment event {carrier} was handled meanwhile: `payments show {id}` again"),
         ));
     }
+    note_stop(ctl, &m.reference).await?;
     let detail = format!("#{carrier} mandate {}", m.reference);
     ctl.log_done("ctl", "payments-stop-mandate", Some(&detail))
         .await;
     a.finish(json!({"action": STOP_MANDATE, "mandate_ref": m.reference, "carrier": carrier}));
     Ok(a)
+}
+
+/// The stop as a row of its own beside the accounts: it stays when the events that it came from are gone.
+async fn note_stop(ctl: &Ctl, mandate: &str) -> anyhow::Result<()> {
+    let note = azlin_token::money_seal::mandate_note(mandate, true);
+    ctl.client.execute(&note.sql, note.args).await?;
+    Ok(())
 }
 
 /// `payments restore <id> [--note ..]`: a reversal that did not stand is undone (MONEY2-1): a paid
@@ -963,6 +975,7 @@ pub async fn restore(
         let note = azlin_token::money_seal::stopped(&e.checkout_id, false);
         ctl.client.execute(&note.sql, note.args).await?;
     }
+    azlin_token::payments::lift_stop(&ctl.client, &ctl.client, id).await?;
     let detail = match note.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => format!("#{id} {}: {n}", e.kind),
         None => format!("#{id} {}", e.kind),

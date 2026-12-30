@@ -1,19 +1,23 @@
 //! The head of a space, the one value that says which files it has now, and how long the old ones stay: `head_get`, `head_set`, `head_list`,
 //! `restore_as_of`, `retention_set`.
 
-use azlin_contract::native::Verb;
+use azlin_chain::{Signed, SpaceHead};
+use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{DeviceId, LeaderTime, SpaceId};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 
 use crate::{
     bad::Bad,
-    body::BodyLength,
+    body::{Body, BodyLength},
     head::Header,
-    ids::{HeadHash, HeadNumber},
-    limits::{HEADS_MOST, HEAD_MOST},
+    ids::{Again, HeadHash, HeadNumber, Named},
+    limits::{HEADS_MOST, HEAD_MOST, NEEDS_MOST},
     question::{Answer, Ask},
-    values::{HeadBytes, HeadCount, List, Setting},
-    verbs::data::{Rest, RestoredRow, SignedRestore, Survived},
+    values::{Amount, HeadBytes, HeadCount, List, Setting, Switch},
+    verbs::{
+        chain::{EntryAdded, SpaceChange},
+        data::{names_rise, Pieces, Rest, RestoredRow, SignedRestore, Survived},
+    },
 };
 
 // ---- head_get ----
@@ -80,17 +84,32 @@ header! {
     HeadGetAnswer {
         1 must head: HeadNow,
         2 must seen: Seen,
+        /// Only beside [`HeadNow::Never`]: the metadata group signs that this space has no entry. A device that knows nothing yet believes "there are no
+        /// files" only with it. Otherwise a server could show an empty folder to a new laptop, and the laptop would delete the files elsewhere.
+        /// `Unset` when the group did not answer in time; the device asks again.
+        3 must signed: Setting<Signed<SpaceHead>>,
     }
 }
 
 impl Ask for HeadGet {
     const VERB: Verb = Verb::HeadGet;
     type Answer = HeadGetAnswer;
+
+    fn right(&self) -> Right {
+        Right::Read
+    }
 }
 
 impl Answer for HeadGetAnswer {
     fn body(&self) -> BodyLength {
         self.head.body()
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        match (&self.head, &self.signed) {
+            (HeadNow::At { .. }, Setting::Is(_)) => Err(Bad::NotAllowed { field: "signed" }),
+            (HeadNow::At { .. }, Setting::Unset) | (HeadNow::Never { .. }, _) => Ok(()),
+        }
     }
 }
 
@@ -106,8 +125,8 @@ choice! {
 }
 
 header! {
-    /// Puts a new head in the place of the expected one. The body is the new head. When another device was faster, the answer is `conflict` with the
-    /// head that is there ([`crate::refuse::Lost::Head`]).
+    /// Puts a new head in the place of the expected one. The body is a [`NewHead`]. When another device was faster, the answer is `conflict` with the
+    /// head that is there ([`crate::refuse::Lost::Head`]). An object that the new head needs and that is not there: `not_found` with its name.
     HeadSet {
         1 must space: SpaceId,
         2 must expected: Expected,
@@ -118,13 +137,45 @@ header! {
 }
 
 header! {
+    /// The body of `head_set`. The node cannot read which files an entry names, so the device says it: the node keeps a list of what the newest entry needs
+    /// and deletes nothing of it.
+    NewHead {
+        1 must entry: HeadBytes,
+        /// What the new entry names and the one before did not, its own object too.
+        2 must needs: List<Named, 0, NEEDS_MOST>,
+        /// What the one before named and the new one does not. These may be deleted from now on.
+        3 must freed: List<Named, 0, NEEDS_MOST>,
+    }
+}
+
+impl Body for NewHead {
+    /// Each object once in each list and in order, and none in both.
+    fn check(&self) -> Result<(), Bad> {
+        let (needs, freed) = (self.needs.as_slice(), self.freed.as_slice());
+        names_rise(needs, "needs")?;
+        names_rise(freed, "freed")?;
+        let in_both = |one: &Named| {
+            needs
+                .binary_search_by(|other| other.name.cmp(&one.name))
+                .is_ok()
+        };
+        if freed.iter().any(in_both) {
+            return Err(Bad::NotAllowed { field: "freed" });
+        }
+        Ok(())
+    }
+}
+
+header! {
     /// The number and the hash under which the new head stands now.
     HeadSetAnswer {
-        1 must number: HeadNumber,
-        2 must hash: HeadHash,
-        /// The newest restore of this space, as in [`HeadNow`].
-        3 must restores: RestoreEpoch,
+        /// `Already` when this same head was there, for example because the answer to the first question got lost.
+        1 must again: Again,
+        2 must number: HeadNumber,
+        3 must hash: HeadHash,
         4 must time: LeaderTime,
+        /// How safe the new entry is.
+        5 must pieces: Pieces,
     }
 }
 
@@ -132,8 +183,12 @@ impl Ask for HeadSet {
     const VERB: Verb = Verb::HeadSet;
     type Answer = HeadSetAnswer;
 
+    fn right(&self) -> Right {
+        Right::Change
+    }
+
     fn body(&self) -> BodyLength {
-        BodyLength::UpTo(HEAD_MOST)
+        BodyLength::UpTo(NewHead::MOST)
     }
 }
 
@@ -205,6 +260,10 @@ header! {
 impl Ask for HeadList {
     const VERB: Verb = Verb::HeadList;
     type Answer = HeadListAnswer;
+
+    fn right(&self) -> Right {
+        Right::Read
+    }
 }
 
 impl Answer for HeadListAnswer {
@@ -222,8 +281,10 @@ choice! {
     /// What the operator wants with the record that he sends.
     #[derive(Copy)]
     Restoring {
-        /// The files of the space are to be again what they were with the head `from`. `now` and `hash` are the head that is there.
-        1 SetBack { now: HeadNumber, hash: HeadHash, from: HeadNumber },
+        /// The files of the space are to be again what they were with the head `from`. `now` and `hash` are the head that is there. Objects that `from`
+        /// needs may be gone for good by now: the answer is [`Restored::Missing`] then, and nothing moves. With `without_the_gone` the operator says
+        /// that he wants the rest.
+        1 SetBack { now: HeadNumber, hash: HeadHash, from: HeadNumber, without_the_gone: Switch },
         /// The storage has this record already, and it brings the signature of a newer map key: a device believes only keys that sign the map now.
         /// This is also the way for the record of a whole storage; the question names any space that has a row in it.
         2 SignAgain,
@@ -302,9 +363,11 @@ choice! {
     #[derive(Copy)]
     Restored {
         /// The space has this head since then. Its value is that of the head `from`.
-        1 SetBack { number: HeadNumber, hash: HeadHash, time: LeaderTime },
+        1 SetBack { again: Again, number: HeadNumber, hash: HeadHash, time: LeaderTime },
         /// The record has the new signatures.
-        2 Signed,
+        2 Signed { again: Again },
+        /// So many objects of the head `from` are gone for good. Nothing was changed.
+        3 Missing { count: Amount },
     }
 }
 
@@ -317,6 +380,10 @@ header! {
 impl Ask for RestoreAsOf {
     const VERB: Verb = Verb::RestoreAsOf;
     type Answer = RestoreAsOfAnswer;
+
+    fn right(&self) -> Right {
+        Right::Service
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(SignedRestore::MOST)
@@ -336,44 +403,23 @@ impl Answer for RestoreAsOfAnswer {}
 
 // ---- retention_set ----
 
-words! {
-    /// For how long a space keeps what was replaced or deleted. The plan has these four.
-    Retention {
-        1 Days14,
-        2 Days60,
-        3 Days90,
-        4 Days365,
-    }
-}
-
 header! {
-    /// Says for how long a space keeps what was replaced or deleted.
+    /// Says for how long a space keeps what was replaced or deleted. The body is a [`SpaceChange`] with the entry `keep_set`. A shorter time counts after a
+    /// wait and needs a person at the keyboard: otherwise a program could empty the history of a company in one minute.
     RetentionSet {
         1 must space: SpaceId,
-        2 must keep: Retention,
-    }
-}
-
-choice! {
-    /// What became of a new time.
-    #[derive(Copy)]
-    RetentionNow {
-        1 Now { time: LeaderTime },
-        2 Already,
-        /// The account has paid for this long at most.
-        3 NotInThePlan { longest: Retention },
-    }
-}
-
-header! {
-    RetentionSetAnswer {
-        1 must outcome: RetentionNow,
     }
 }
 
 impl Ask for RetentionSet {
     const VERB: Verb = Verb::RetentionSet;
-    type Answer = RetentionSetAnswer;
-}
+    type Answer = EntryAdded;
 
-impl Answer for RetentionSetAnswer {}
+    fn right(&self) -> Right {
+        Right::Signed
+    }
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(SpaceChange::MOST)
+    }
+}

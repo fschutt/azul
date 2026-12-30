@@ -144,7 +144,7 @@ impl<'a, 'b> Household<'a, 'b> {
     pub async fn signs_up(&self, name: &str) -> Result<Computer, String> {
         let computer = self.computer(name).await?;
         let paper = computer.beside("recovery.txt");
-        let (line, paper) = (self.bench.nodes.line()?, paper.display().to_string());
+        let (line, paper) = (self.bench.nodes.line().await?, paper.display().to_string());
         let words = [
             "--storage",
             &line,
@@ -160,18 +160,15 @@ impl<'a, 'b> Household<'a, 'b> {
         Ok(computer)
     }
 
-    /// One more computer, which has made its keys and written down the code that it shows. The answer has the file
-    /// with the code.
+    /// One more computer, which has made its keys and written down the code that it shows. It does not know yet
+    /// where the storage is: the line that `invite` writes says so. The answer has the file with the code.
     ///
     /// # Errors
     /// It gives no code.
     pub async fn shows_its_code(&self, name: &str) -> Result<(Computer, String), String> {
         let computer = self.computer(name).await?;
         let code = computer.beside("code.txt").display().to_string();
-        let line = self.bench.nodes.line()?;
-        computer
-            .does("join", &["--storage", &line, "--out", &code])
-            .await?;
+        computer.does("join", &["--out", &code]).await?;
         Ok((computer, code))
     }
 

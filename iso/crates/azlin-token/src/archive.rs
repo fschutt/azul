@@ -704,7 +704,7 @@ async fn checkout_credit<H: HttpPost>(
         .dbs
         .biz
         .query(
-            "select status, tier, months, tokens_issued, issue_key_hash, approved_at, recurring, mac from checkouts where id = ?",
+            "select status, tier, months, tokens_issued, issue_key_hash, approved_at, recurring, amount_cents, currency, ladder_version, mac from checkouts where id = ?",
             args![checkout_id],
         )
         .await

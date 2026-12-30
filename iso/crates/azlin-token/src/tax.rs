@@ -16,6 +16,7 @@ use azlin_tax::{Country, Day, Month, Quarter};
 use serde_json::{json, Value as Json};
 
 use crate::providers::Providers;
+use crate::tax_settings::{to_book, to_sell, Settings, Trust};
 use crate::{db_err, log_err, Request, Response};
 
 /// The currency the books and the returns are kept in: a payment in another currency is booked
@@ -234,19 +235,6 @@ pub async fn ensure_tables<H: HttpPost>(db: &Client<H>) -> Result<usize, HranaEr
     db.apply_schema(azlin_proto::schema::BIZ).await
 }
 
-/// A `tax_settings` value. A database without the table (or a column of it) is an error and no
-/// "no such setting": the tables are `azctl schema apply`'s, and a checkout or a booking that read
-/// "no setting" - no OSS date, no registration, no country policy - from a database that is not
-/// whole would book and sell on the defaults. The one raw arm of this crate (a query that made the
-/// tables when it found none: DDL in the payment's way, an error sorted by its text) is gone: the
-/// read fails, the route answers 503 (`db_err`) and the tick pages the schema that is behind
-/// (`Service::schema_problems`; X-AR3-N6).
-pub async fn setting<H: HttpPost>(db: &Client<H>, key: &str) -> Result<Option<String>, HranaError> {
-    let sql = "select value from tax_settings where key = ?";
-    let rows = db.query(sql, args![key]).await?;
-    Ok(rows.first().map(|r| r.str("value")))
-}
-
 /// The cross-border EU consumer sales (net) of the year before `year` and of `year`: what the
 /// thresholds count ([`booking::cross_border_net`]; a German VAT sale abroad is one under the
 /// threshold).
@@ -268,27 +256,17 @@ async fn year_totals<H: HttpPost>(db: &Client<H>, year: i64) -> Result<YearTotal
     })
 }
 
-/// The jurisdictions outside the EU we are registered in, with their rates (`registered:<CC>`).
-pub async fn registrations<H: HttpPost>(db: &Client<H>) -> Result<Vec<(Country, u32)>, HranaError> {
-    let sql = "select key, value from tax_settings where key like 'registered:%'";
-    let rows = db.query(sql, vec![]).await?;
-    Ok(rows
-        .iter()
-        .filter_map(|r| {
-            let key = r.str("key");
-            let country = Country::parse(key.strip_prefix(REGISTERED_PREFIX)?)?;
-            let rate = r.str("value").trim().parse::<u32>().ok()?;
-            // a rate of 0 is how a registration ends
-            (rate > 0).then_some((country, rate))
-        })
-        .collect())
-}
-
 /// What a booking on `day` depends on: the OSS's first day and the year's totals.
-pub async fn context<H: HttpPost>(db: &Client<H>, day: Day) -> Result<Context, HranaError> {
-    let oss_since = setting(db, OSS_SINCE).await?.and_then(|v| Day::parse(&v));
+async fn context<H: HttpPost>(
+    db: &Client<H>,
+    settings: &Settings,
+    day: Day,
+) -> Result<Context, HranaError> {
     let totals = year_totals(db, day.year()).await?;
-    Ok(Context { oss_since, totals })
+    Ok(Context {
+        oss_since: settings.oss_since(),
+        totals,
+    })
 }
 
 const INSERT_EVIDENCE: &str =
@@ -303,6 +281,7 @@ const UPDATE_CHECKOUT: &str =
 /// ([`booking::normalize_vat_id`], REVIEW28 T2-3): the one reader of that field.
 pub async fn provisional<H: HttpPost>(
     db: &Client<H>,
+    trust: &Trust,
     req: &Request,
     body: &Json,
     business_vat_id: Option<&str>,
@@ -317,11 +296,12 @@ pub async fn provisional<H: HttpPost>(
     // sanctioned country
     for c in [evidence.declared, evidence.ip].into_iter().flatten() {
         if azlin_tax::jurisdictions::sanctioned(c.as_str()) {
-            refuse_country(db, c).await?;
+            refuse_country(db, trust, c).await?;
         }
     }
     let day = Day::from_unix(now);
-    let ctx = context(db, day).await.map_err(db_err)?;
+    let settings = to_sell(db, trust).await?;
+    let ctx = context(db, &settings, day).await.map_err(db_err)?;
     let input = SaleInput {
         day,
         kind: Kind::Sale,
@@ -339,10 +319,9 @@ pub async fn provisional<H: HttpPost>(
         vat_id_confirmed: None,
         charged: None,
     };
-    let registered = registrations(db).await.map_err(db_err)?;
-    let entry = booking::book_sale_with(&input, &ctx, &registered);
+    let entry = booking::book_sale_with(&input, &ctx, &settings.registrations());
     if matches!(entry.scheme, Scheme::NonEu | Scheme::Registered) {
-        refuse_country(db, entry.country).await?;
+        refuse_country(db, trust, entry.country).await?;
     }
     Ok(Provisional { evidence, entry })
 }
@@ -351,21 +330,26 @@ pub async fn provisional<H: HttpPost>(
 /// whatever the operator set, and a country outside the EU VAT area the operator blocked. The
 /// checkout reads it from the resolved evidence; the tiers and the options from the declared
 /// country, so the app can say so before anything is ordered.
-pub async fn refuse_country<H: HttpPost>(db: &Client<H>, country: Country) -> Result<(), Response> {
+///
+/// # Errors
+/// The 403 of above; 503 when the operator's settings are not there or not all there, so a country is never sold to
+/// because the row that blocks it is gone.
+pub async fn refuse_country<H: HttpPost>(
+    db: &Client<H>,
+    trust: &Trust,
+    country: Country,
+) -> Result<(), Response> {
     let sanctioned = azlin_tax::jurisdictions::sanctioned(country.as_str());
     let outside = azlin_tax::country::vat_area(country) == azlin_tax::country::VatArea::Outside;
     if !sanctioned && !outside {
         return Ok(());
     }
-    let set = if sanctioned {
-        None
-    } else {
-        setting(db, &format!("{POLICY_PREFIX}{country}"))
-            .await
-            .map_err(db_err)?
-    };
-    if policy_from(set.as_deref(), country) != Policy::Block {
-        return Ok(());
+    if !sanctioned {
+        let settings = to_sell(db, trust).await?;
+        match policy_from(settings.policy(country), country) {
+            Policy::Sell => return Ok(()),
+            Policy::Block => {}
+        }
     }
     let why = if sanctioned {
         format!("Azlin Storage cannot be sold to {country} (EU sanctions)")
@@ -516,8 +500,12 @@ fn insert_sql() -> String {
 /// order and the first failure stops the run, so the journal never skips one; a concurrent run
 /// fails on the gapless `seq` and the next tick goes on. A sale in another currency waits for the
 /// euros its provider settled it for (and its reversals with it), and is booked in a later run.
-pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaError> {
-    run(db, azlin_proto::units::UnixSecs::new(now), None).await
+pub async fn post<H: HttpPost>(
+    db: &Client<H>,
+    trust: &Trust,
+    now: i64,
+) -> Result<usize, HranaError> {
+    run(db, trust, azlin_proto::units::UnixSecs::new(now), None).await
 }
 
 /// [`post`] on the Worker's clock. `hold`: the run is an approval's ([`post_booked`]) and ENDS before the
@@ -525,6 +513,7 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
 /// asks the adapters of these providers); none: it posts everything, as the tick and `azctl finance post` do.
 async fn run<H: HttpPost>(
     db: &Client<H>,
+    trust: &Trust,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
     hold: Option<&Providers>,
 ) -> Result<usize, HranaError> {
@@ -561,8 +550,8 @@ async fn run<H: HttpPost>(
     if events.is_empty() {
         return Ok(0);
     }
-    let oss_since = setting(db, OSS_SINCE).await?.and_then(|v| Day::parse(&v));
-    let registered = registrations(db).await?;
+    let settings = to_book(db, trust).await?;
+    let (oss_since, registered) = (settings.oss_since(), settings.registrations());
     let mut totals: BTreeMap<i64, YearTotals> = BTreeMap::new();
     let mut chain = (seq, prev, Day::from_unix(now.get()).0);
     let insert = insert_sql();
@@ -774,10 +763,11 @@ async fn unbooked_old<H: HttpPost>(db: &Client<H>, now: i64) -> Result<i64, Hran
 /// be booked. What it leaves, the tick posts ([`tick`]: every unbooked event, as before).
 pub async fn post_booked<H: HttpPost>(
     db: &Client<H>,
+    trust: &Trust,
     providers: &Providers,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
 ) {
-    if let Err(e) = run(db, now, Some(providers)).await {
+    if let Err(e) = run(db, trust, now, Some(providers)).await {
         log_err(&format!(
             "tax journal: the sale of an approval was not posted at once (the tick posts it): {e}"
         ));
@@ -825,9 +815,9 @@ fn waits_for_instrument(ev: &Row<'_>, evidence: &Evidence, providers: &Providers
 /// wrong, in words for the watcher (no checkout, no SQL: D37), is returned; the detail is logged.
 /// A run that keeps failing stops the books, and the Worker keeps no log: before this the failure
 /// was only logged and nobody heard of it (REVIEW28 T2-4).
-pub async fn tick<H: HttpPost>(db: &Client<H>, now: i64) -> Vec<String> {
+pub async fn tick<H: HttpPost>(db: &Client<H>, trust: &Trust, now: i64) -> Vec<String> {
     let mut problems = Vec::new();
-    if let Err(e) = post(db, now).await {
+    if let Err(e) = post(db, trust, now).await {
         log_err(&format!("tax journal: {e}"));
         // an approval posts its own sale ([`post_booked`]): a run that met its row or its `seq`
         // is not a stopped journal - the other run booked it, and this tick's next look finds

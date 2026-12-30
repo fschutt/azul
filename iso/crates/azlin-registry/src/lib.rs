@@ -86,8 +86,8 @@ pub use columns::{Column, ColumnKind, TimeKind, REGISTRY_COLUMNS};
 pub use digest::{account_digest, registry_digest};
 pub use dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC_GROUPS};
 pub use entries::{
-    each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogOf, ENTRIES_PAGE_MOST,
-    ENTRY_COLUMNS, ENTRY_LENGTH_MOST,
+    each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogMark, LogOf,
+    ENTRIES_PAGE_MOST, ENTRY_COLUMNS, ENTRY_LENGTH_MOST, MARK_COLUMNS,
 };
 pub use error::{ApplyError, CanonError, DumpError, FamilyError, Invariant, StoreError};
 pub use events::{

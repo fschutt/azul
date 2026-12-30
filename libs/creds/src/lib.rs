@@ -75,6 +75,7 @@ pub mod order;
 pub mod probe;
 pub mod refresh;
 pub mod scopes;
+pub mod shown;
 pub mod signer;
 pub mod verify;
 
@@ -82,18 +83,20 @@ pub use assertion::{
     verify_assertion, verify_assertion_bytes, verify_assertion_with, Assertion, VerifiedAssertion,
 };
 pub use canon::{
-    signing_preimage, Canonical, ALL_DOMAINS, CREDENTIAL_CERT_V1, CREDENTIAL_V2, DOCUMENT_MAX,
-    ENTITLEMENT_V2, KEY_PROBE_V1, MEMBER_ASSERT_V1,
+    signing_preimage, Canonical, ALL_DOMAINS, CREDENTIAL_CERT_V1, CREDENTIAL_V3, DOCUMENT_MAX,
+    ENTITLEMENT_V3, KEY_PROBE_V1, MEMBER_ASSERT_V2, SHOWN_V1,
 };
 pub use cert::{certify, verify_cert, CertBody, Certificate, MAX_CERT_SPAN};
-pub use claims::{AssertionClaims, CredentialClaims, GrantClaims, Holder, SsoClaim, MAX_GROUPS};
+pub use claims::{
+    AssertionClaims, CredentialClaims, GrantClaims, Holder, SsoClaim, MAX_GROUPS, RECOVERY_LIFETIME,
+};
 pub use credential::{
     verify_credential, verify_credential_bytes, verify_credential_with, Credential, Shown,
     VerifiedCredential,
 };
 pub use entitlement::{
     sign_entitlement, verify_entitlement, verify_entitlement_with, EntitlementClaims,
-    SignedEntitlement, VerifiedEntitlement, ISSUE_SKEW,
+    EntitlementFor, SignedEntitlement, VerifiedEntitlement, ISSUE_SKEW,
 };
 pub use error::{
     AssertError, CanonicalError, CertError, CredError, EntitlementError, IssueError, IssuerError,
@@ -104,12 +107,12 @@ pub use issuer::{AssertionIssuer, CredentialIssuer};
 pub use order::{SignFor, SignOrder};
 pub use probe::{sign_probe, verify_probe, KeyProbe, ProbedKey};
 pub use refresh::{
-    FamilyToken, RefreshAnswerWire, RefreshProof, RefreshRequest, RefreshSubject, CREDENTIAL_MAX,
-    MAX_NOTICES,
+    FamilyToken, RefreshAnswerWire, RefreshFrom, RefreshRequest, CREDENTIAL_MAX, MAX_NOTICES,
 };
 pub use scopes::{
     AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, ScopedOp, Scopes, ScopesError,
     MAX_SCOPES,
 };
+pub use shown::{sign_shown, HolderProof, ShownPaper, ShownTo};
 pub use signer::{SeedSigner, SignError, Signer};
 pub use verify::{ClockTrust, NodeTime, VerifierNow, VerifyRules};

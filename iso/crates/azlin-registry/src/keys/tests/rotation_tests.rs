@@ -8,8 +8,9 @@ use azlin_creds::{
 };
 use azlin_keys::Span;
 use azlin_regbase::{
-    AccountId, CredentialNonce, Exporter, LeaderTime, MemberId, PolicyEpoch, SealedBlob,
+    AccountId, CredentialNonce, Exporter, LeaderTime, MemberId, Place, PolicyEpoch, SealedBlob,
 };
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
 use super::support::*;
 use crate::keys::{
@@ -143,6 +144,11 @@ fn issue(world: &mut World, key: &LiveKey, from: LeaderTime, until: LeaderTime) 
         sso: None,
         holder: Holder::WhoeverHasIt,
         hardware: None,
+        place: Place {
+            seq: ChainSeq::new(5),
+            hash: Hash48::from_bytes([6; 48]),
+            restores: RestoreEpoch::ZERO,
+        },
     };
     issuer.issue(grant, &mut world.ent).unwrap()
 }

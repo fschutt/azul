@@ -5,17 +5,19 @@
 //! 1. eight bytes, `RequestPrefix::parse`;
 //! 2. [`room`] says how many bytes the header has, or refuses it. Only now the node takes memory for it;
 //! 3. [`Question::decode`] with these bytes;
-//! 4. [`Question::body`] says how long the body may be.
+//! 4. [`Question::right`] says what somebody needs for this question. The node refuses it here, before it reads the body;
+//! 5. [`Question::body`] says how long the body may be.
 //!
-//! A client reads the answer in the same steps, with [`Answered`].
+//! A client reads the answer in the same steps, with [`Answered`]. What it gets is [`Claimed`]: a server said it, and nobody has proven it.
 
 use azlin_contract::native::{
-    RequestPrefix, ResponsePrefix, Status, Verb, FLAG_IDEMPOTENT, REQUEST_HEADER_MAX_BYTES,
+    RequestPrefix, ResponsePrefix, Right, Status, Verb, REQUEST_HEADER_MAX_BYTES,
 };
 
 use crate::{
     bad::{Bad, NotWritten},
     body::{within, BodyLength},
+    claimed::Claimed,
     head::Header,
     refuse::Refusal,
     verbs::*,
@@ -26,6 +28,10 @@ pub trait Ask: Header {
     const VERB: Verb;
     type Answer: Answer;
 
+    /// What somebody needs to ask this. There is no default, so a new verb does not compile before somebody has thought about it. Where it depends on a
+    /// field, such as the log of `log_get`, the header has this field.
+    fn right(&self) -> Right;
+
     /// What a client writes on a new stream before the body: the prefix and the header.
     ///
     /// # Errors
@@ -35,7 +41,8 @@ pub trait Ask: Header {
         let header = written_question(self)?;
         let prefix = RequestPrefix {
             verb: Self::VERB,
-            flags: flags_of(Self::VERB),
+            // The one flag that the frame knows, data before the end of the handshake, is refused for every verb ([`room`]).
+            flags: 0,
             header_len: length_of(&header)?,
         };
         Ok(framed(&prefix.to_bytes(), &header))
@@ -68,16 +75,6 @@ pub trait Answer: Header {
     /// Two fields that contradict each other.
     fn check(&self) -> Result<(), Bad> {
         Ok(())
-    }
-}
-
-/// The flags of a verb that is not sent before the handshake is over. The bit "idempotent" says what the contract says about the verb, so a
-/// client cannot call a `head_set` harmless.
-fn flags_of(verb: Verb) -> u16 {
-    if verb.repeats_without_reading() {
-        FLAG_IDEMPOTENT
-    } else {
-        0
     }
 }
 
@@ -158,6 +155,14 @@ macro_rules! questions {
                     $(Question::$verb(question) => Ask::body(question),)+
                 }
             }
+
+            /// See [`Ask::right`].
+            #[must_use]
+            pub fn right(&self) -> Right {
+                match self {
+                    $(Question::$verb(question) => Ask::right(question),)+
+                }
+            }
         }
 
         /// The most bytes that the header of a question with this verb can have.
@@ -192,10 +197,9 @@ questions! {
     PriceList -> PriceListAnswer,
     SessionRefresh -> SessionRefreshAnswer,
     Watch -> WatchAnswer,
-    AccountLockdown -> AccountLockdownAnswer,
     DeviceEnrollBegin -> DeviceEnrollBeginAnswer,
     DeviceEnrollFinish -> DeviceEnrollFinishAnswer,
-    DeviceRemove -> DeviceRemoveAnswer,
+    DeviceRemove -> EntryAdded,
     MemberAssert -> MemberAssertAnswer,
     PushRegister -> PushRegisterAnswer,
     PackPut -> PackPutAnswer,
@@ -207,6 +211,7 @@ questions! {
     ObjectDelete -> ObjectDeleteAnswer,
     PackCancel -> PackCancelAnswer,
     ObjectList -> ObjectListAnswer,
+    ObjectRestore -> ObjectRestoreAnswer,
     HeadGet -> HeadGetAnswer,
     HeadSet -> HeadSetAnswer,
     HeadList -> HeadListAnswer,
@@ -216,8 +221,8 @@ questions! {
     SpaceKeyRotate -> EntryAdded,
     LogAppend -> LogAppendAnswer,
     LogGet -> LogGetAnswer,
-    RetentionSet -> RetentionSetAnswer,
-    SpaceChainGet -> EntriesAnswer,
+    RetentionSet -> EntryAdded,
+    SpaceChainGet -> SpaceChainGetAnswer,
     SpaceHistorySet -> EntryAdded,
     LinkCreate -> LinkCreateAnswer,
     LinkUpdate -> LinkUpdateAnswer,
@@ -227,14 +232,13 @@ questions! {
     LinkLogin -> LinkLoginAnswer,
     GrantSet -> EntryAdded,
     GrantRevoke -> EntryAdded,
-    RequestCreate -> RequestCreateAnswer,
+    RequestCreate -> EntryAdded,
     RequestUpload -> RequestUploadAnswer,
-    RequestRevoke -> RequestRevokeAnswer,
+    RequestRevoke -> EntryAdded,
     InboxList -> InboxListAnswer,
     TeamLogAppend -> EntryAdded,
-    TeamLogGet -> EntriesAnswer,
+    TeamLogGet -> TeamLogGetAnswer,
     EntitlementPut -> EntitlementPutAnswer,
-    AuditGet -> AuditGetAnswer,
     MemberGet -> MemberGetAnswer,
     ObjectVerify -> ObjectVerifyAnswer,
     LockSet -> LockSetAnswer,
@@ -249,10 +253,10 @@ questions! {
 ///
 /// # Errors
 ///
-/// The flags are not those of the verb, or the prefix says a longer header than the fields of the verb can have. The flag for data before the end of
-/// the handshake is refused on every verb: such data would go out before the node has proven who it is.
+/// There is a flag, or the prefix says a longer header than the fields of the verb can have. The flag for data before the end of the handshake is refused on
+/// every verb: such data would go out before the node has proven who it is.
 pub fn room(prefix: &RequestPrefix) -> Result<usize, Bad> {
-    if prefix.flags != flags_of(prefix.verb) {
+    if prefix.flags != 0 {
         return Err(Bad::Flags);
     }
     within(prefix.header_len, header_most(prefix.verb))
@@ -284,13 +288,14 @@ impl<A: Answer> Answered<A> {
     /// # Errors
     ///
     /// The header is not the one of this status. The node is broken then, or no node.
-    pub fn decode(status: Status, header: &[u8]) -> Result<Answered<A>, Bad> {
+    pub fn decode(status: Status, header: &[u8]) -> Result<Claimed<Answered<A>>, Bad> {
         if status != Status::Ok {
-            return Refusal::decode(status, header).map(Answered::Refused);
+            let refusal = Refusal::read(status, header)?;
+            return Ok(Claimed::of(Answered::Refused(refusal)));
         }
         let answer = A::decode(header)?;
         answer.check()?;
-        Ok(Answered::Done(answer))
+        Ok(Claimed::of(Answered::Done(answer)))
     }
 
     pub fn body(&self) -> BodyLength {
@@ -326,6 +331,31 @@ impl<A: Answer> Answered<A> {
             header_len: length_of(&header)?,
         };
         Ok(framed(&prefix.to_bytes(), &header))
+    }
+}
+
+impl<A: Answer> Claimed<Answered<A>> {
+    /// How long the body is that follows.
+    #[must_use]
+    pub fn body(&self) -> BodyLength {
+        self.to_ask_next().body()
+    }
+
+    #[must_use]
+    pub const fn status(&self) -> Status {
+        self.to_ask_next().status()
+    }
+
+    /// Whether the node says that it did it.
+    ///
+    /// # Errors
+    ///
+    /// Its refusal, which is only told as well.
+    pub fn done(self) -> Result<Claimed<A>, Claimed<Refusal>> {
+        match self.to_check() {
+            Answered::Done(answer) => Ok(Claimed::of(answer)),
+            Answered::Refused(refusal) => Err(Claimed::of(refusal)),
+        }
     }
 }
 
