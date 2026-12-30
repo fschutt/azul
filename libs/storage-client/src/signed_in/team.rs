@@ -89,9 +89,9 @@ impl TeamLog {
         self.history.restores()
     }
 
-    /// See [`History::has`].
-    pub(super) fn has(&self, head: &Place) -> Result<(), BadList> {
-        self.history.has(head)
+    /// See [`History::knows_restore_of`].
+    pub(super) fn knows_restore_of(&self, head: &Place) -> Result<(), BadList> {
+        self.history.knows_restore_of(head)
     }
 
     /// For a place that a restore took away: the last entry of what its author had read that the log still has.

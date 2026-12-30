@@ -321,7 +321,7 @@ async fn team_once(
             .await?;
         let signed = part.head.signed;
         is_of_now(client, signed).await?.map_err(bad)?;
-        log.has(&part.head.place).map_err(bad)?;
+        log.knows_restore_of(&part.head.place).map_err(bad)?;
         log.take(&part.rows, signed).map_err(bad)?;
         match part.rest {
             // Such a part has at least one entry, else the client would not have taken it.
@@ -430,7 +430,7 @@ async fn space_once(
             .await?;
         let signed = part.head.signed;
         is_of_now(client, signed).await?.map_err(bad)?;
-        list.has(&part.head.place).map_err(bad)?;
+        list.knows_restore_of(&part.head.place).map_err(bad)?;
         take_part(client, &mut list, &part.rows, team, signed).await?;
         match part.rest {
             Rest::More => {}

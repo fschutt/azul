@@ -131,7 +131,7 @@ impl History {
     ///
     /// [`BadList::SetBack`]: the record of a restore has to be read first. [`BadList::EndsBefore`]: the server shows the list
     /// from before the restore.
-    pub(super) fn has(&self, head: &Place) -> Result<(), BadList> {
+    pub(super) fn knows_restore_of(&self, head: &Place) -> Result<(), BadList> {
         let newest = self.newest();
         if head.restores > newest {
             return Err(BadList::SetBack {

@@ -99,9 +99,9 @@ impl MemberList {
         self.history.restores()
     }
 
-    /// See [`History::has`].
-    pub(super) fn has(&self, head: &Place) -> Result<(), BadList> {
-        self.history.has(head)
+    /// See [`History::knows_restore_of`].
+    pub(super) fn knows_restore_of(&self, head: &Place) -> Result<(), BadList> {
+        self.history.knows_restore_of(head)
     }
 
     #[must_use]
