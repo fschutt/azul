@@ -1267,8 +1267,17 @@ fn tell_site(job: &Job<'_>, target: &Target, standing: folders::Staging, servers
         Ok(Subject::File(file)) => file.sig.publisher,
         Ok(_) | Err(_) => return Spread::ByTheOwnerOnly,
     };
+    let origin = match crate::serverlist::origin_of(job.home, network) {
+        Ok(origin) => origin,
+        Err(failure) => {
+            // drop: a reader that went away ends no command that is under way
+            let _ = writeln!(err, "azproxy: a server that was off does not hear of {}: {}", target.host, failure.message);
+            return Spread::ByTheOwnerOnly;
+        }
+    };
     let site = crate::netsite::NetworkSite {
         network: network.to_string(),
+        origin,
         host: target.host.clone(),
         publisher,
         mode: if standing == folders::Staging::Staged { crate::plan::Mode::Staged } else { crate::plan::Mode::Auto },
@@ -1347,8 +1356,17 @@ fn site_gone(env: &Env, home: &Home, parsed: &Parsed, host: &str, err: &mut dyn 
     let Ok(members) = home.network(network).map(|network| network.members) else { return };
     // the key is only for whoever reads the text: a damaged note is no reason to say nothing
     let before = crate::netsite::last(home, network, host).unwrap_or_default();
+    let origin = match crate::serverlist::origin_of(home, network) {
+        Ok(origin) => origin,
+        Err(failure) => {
+            // drop: a reader that went away ends no command that is under way
+            let _ = writeln!(err, "azproxy: a server that was off does not hear that {host} is gone from {network}: {}", failure.message);
+            return;
+        }
+    };
     let gone = crate::netsite::NetworkSite {
         network: network.to_string(),
+        origin,
         host: host.to_string(),
         publisher: before.map_or([0; 32], |site| site.publisher),
         mode: crate::plan::Mode::Auto,
@@ -2571,13 +2589,14 @@ fn leave_out_gone(home: &Home, listing: &mut sitelist::Listing, network: &str, n
 fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &str, new: &str, own: Option<&[u8; 32]>, err: &mut dyn Write) -> Vec<String> {
     let mut known: Vec<String> = Vec::new();
     let Ok(members) = home.network(network).map(|network| network.members) else { return known };
-    let ours = match folders::of_network(home, network) {
+    let ours = match folders::of_network(home, network).and_then(|ours| Ok((ours, crate::serverlist::origin_of(home, network)?))) {
         Ok(ours) => ours,
         Err(failure) => {
             let _ = writeln!(err, "azproxy: {new} does not take the sites of {network} by itself: {}", failure.message);
             return known;
         }
     };
+    let (ours, origin) = ours;
     for site in listing.proxies.iter().filter(|proxy| proxy.proxy != new).filter_map(|proxy| proxy.sites.as_ref().ok()).flatten() {
         if site.live.is_none() || site.follows.is_some() || known.contains(&site.host) {
             continue;
@@ -2599,6 +2618,7 @@ fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &s
         let Some(bound) = bound else { continue };
         let text = crate::netsite::NetworkSite {
             network: network.to_string(),
+            origin,
             host: site.host.clone(),
             publisher,
             mode: match bound.staging {
@@ -3145,7 +3165,9 @@ fn send_rollout(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, host: &st
     servers.extend(not_asked.into_iter().map(|name| (name, Rolled::NotDone)));
     let (database, to_tell) = crate::app_database::release_for(&servers);
     let (told, holders) = match parsed.value("network") {
-        Some(network) if parsed.value("out").is_none() && !to_tell.is_empty() => tell_network(env, home, &crate::released::Release { network: network.to_string(), host: host.to_string(), new, old: old.or(gone), percent, database, issued: dated }, &to_tell, err),
+        Some(network) if parsed.value("out").is_none() && !to_tell.is_empty() => {
+            tell_network(env, home, network, &|origin| crate::released::Release { network: network.to_string(), origin, host: host.to_string(), new, old: old.or(gone), percent, database, issued: dated }, &to_tell, err)
+        },
         _ => (Told::Nobody, Vec::new()),
     };
     note_dated(home, host, dated);
@@ -3164,10 +3186,10 @@ fn send_rollout(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, host: &st
     Ok(Rollout { answers, told })
 }
 
-/// Gives the release to `servers`: a failure is a line and does not undo the rollout. The servers that hold it are named.
+/// Gives the release of `network` to `servers`, made for the id of the network: a failure is a line and does not undo the rollout. The servers that hold it are named.
 #[cfg(feature = "install")]
-fn tell_network(env: &Env, home: &Home, release: &crate::released::Release, servers: &[String], err: &mut dyn Write) -> (Told, Vec<String>) {
-    match crate::released::tell(&CliSsh::of(env), home, release, servers, env.now, &mut azul_crypto::rng::OsRng, err) {
+fn tell_network(env: &Env, home: &Home, network: &str, release: &dyn Fn(crate::serverlist::Origin) -> crate::released::Release, servers: &[String], err: &mut dyn Write) -> (Told, Vec<String>) {
+    match crate::serverlist::origin_of(home, network).and_then(|origin| crate::released::tell(&CliSsh::of(env), home, &release(origin), servers, env.now, &mut azul_crypto::rng::OsRng, err)) {
         Ok((_, holders)) if holders.is_empty() => (Told::Nobody, holders),
         Ok((release, holders)) if release.percent < 100 || release.old.is_some() => (Told::WithTheOld, holders),
         Ok((_, holders)) => (Told::WithoutTheOld, holders),
@@ -3179,7 +3201,7 @@ fn tell_network(env: &Env, home: &Home, release: &crate::released::Release, serv
 }
 
 #[cfg(not(feature = "install"))]
-fn tell_network(_env: &Env, _home: &Home, _release: &crate::released::Release, _servers: &[String], _err: &mut dyn Write) -> (Told, Vec<String>) {
+fn tell_network(_env: &Env, _home: &Home, _network: &str, _release: &dyn Fn(crate::serverlist::Origin) -> crate::released::Release, _servers: &[String], _err: &mut dyn Write) -> (Told, Vec<String>) {
     (Told::Nobody, Vec::new())
 }
 

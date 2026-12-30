@@ -5,6 +5,7 @@
 //! ```text
 //! azproxy-pause 1
 //! network main
+//! origin <the id of the network, 32 hexadecimal digits>
 //! site pages.example.org
 //! paused yes
 //! issued 1800000000
@@ -30,7 +31,7 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::text::{hex, unhex_vec};
+use azlin_sdt::text::{hex, unhex, unhex_vec};
 use azul_crypto::{
     sig::{self, SigSet, SigningKeys, VerifyKeys},
     Policy, Rng,
@@ -39,7 +40,7 @@ use azul_crypto::{
 use crate::{
     control,
     records::{Refusal, MAX_SIGNATURE_HEX, MAX_SKEW_SECONDS},
-    serverlist,
+    serverlist::{self, Origin, ServerList},
     store::{valid_site_name, Store},
 };
 
@@ -58,6 +59,8 @@ pub const PAUSED_HEADER: &str = "Azl-Paused";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pause {
     pub network: String,
+    /// The id of the network ([`crate::serverlist::ServerList::origin`]): the name alone does not say which one is meant.
+    pub origin: Origin,
     pub host: String,
     pub paused: bool,
     /// Seconds since 1970 when the owner signed it, or one second after the one before it, when the clock was ahead then.
@@ -72,7 +75,7 @@ impl Pause {
     /// The text that is signed: everything before the line `sig`.
     #[must_use]
     pub fn body(&self) -> String {
-        format!("{HEADER}\nnetwork {}\nsite {}\npaused {}\nissued {}\n", self.network, self.host, if self.paused { "yes" } else { "no" }, self.issued)
+        format!("{HEADER}\nnetwork {}\norigin {}\nsite {}\npaused {}\nissued {}\n", self.network, hex(&self.origin), self.host, if self.paused { "yes" } else { "no" }, self.issued)
     }
 
     /// Reads a body. Nothing is checked of a signature here.
@@ -87,6 +90,7 @@ impl Pause {
         }
         let mut field = |name: &str| -> Result<&str, Refusal> { lines.next().and_then(|line| line.strip_prefix(name)).and_then(|rest| rest.strip_prefix(' ')).ok_or_else(|| malformed(format!("the next line of a pause is {name:?}"))) };
         let network = field("network")?.to_string();
+        let origin = unhex::<16>(field("origin")?).ok_or_else(|| malformed("the id of a network is 32 hexadecimal digits"))?;
         let host = field("site")?.to_string();
         let paused = match field("paused")? {
             "yes" => true,
@@ -97,7 +101,7 @@ impl Pause {
         if !crate::home::valid_name(&network) || !valid_site_name(&host) {
             return Err(malformed(format!("{network:?} and {host:?} do not name a network and a site")));
         }
-        let pause = Pause { network, host, paused, issued };
+        let pause = Pause { network, origin, host, paused, issued };
         // The one way to write it: a number with a zero in front or a line more is refused.
         if pause.body() != text {
             return Err(malformed("the pause is not written the one way a pause is written"));
@@ -191,6 +195,12 @@ pub fn held_text(root: &Path, network: &str, host: &str) -> Option<String> {
     String::from_utf8(perm::read_capped(&file(root, network, host)?, MAX_BYTES as u64).ok()?).ok()
 }
 
+/// [`held`], when it is a word about the network of `list` and not about another one with the same name.
+#[must_use]
+pub fn held_in(root: &Path, list: &ServerList, host: &str) -> Option<Pause> {
+    held(root, &list.network, host).filter(|pause| list.is_of(&pause.network, &pause.origin))
+}
+
 /// What the server holds for `host` in `network` (the signature was checked when it was taken).
 #[must_use]
 pub fn held(root: &Path, network: &str, host: &str) -> Option<Pause> {
@@ -204,10 +214,10 @@ pub fn since(root: &Path, host: &str) -> Option<u64> {
     networks(root).iter().filter_map(|network| held(root, network, host)).max_by_key(|pause| (pause.issued, pause.paused)).filter(|pause| pause.paused).map(|pause| pause.issued)
 }
 
-/// `HOST ISSUED` for each text of `network` that is held here, one line each, at most [`crate::released::MOST_RELEASES`].
+/// `HOST ISSUED` for each text of the network of `list` that is held here, one line each, at most [`crate::released::MOST_RELEASES`].
 #[must_use]
-pub fn list_text(proxy: &Store, network: &str) -> String {
-    let of_network = proxy.site_names().iter().filter_map(|host| held(proxy.root(), network, host)).take(crate::released::MOST_RELEASES).map(|pause| format!("{} {}\n", pause.host, pause.issued)).collect::<Vec<_>>();
+pub fn list_text(proxy: &Store, list: &ServerList) -> String {
+    let of_network = proxy.site_names().iter().filter_map(|host| held_in(proxy.root(), list, host)).take(crate::released::MOST_RELEASES).map(|pause| format!("{} {}\n", pause.host, pause.issued)).collect::<Vec<_>>();
     of_network.concat()
 }
 
@@ -222,7 +232,7 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Option<Pause>, Fail
     let refused = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
     let owner = control::read_trusted(store)?.ok_or_else(|| refused("no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner".to_string()))?;
     let pause = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
-    serverlist::has_to_be_in(store, &pause.network, "pause-network")?;
+    serverlist::has_to_be_in(store, &pause.network, &pause.origin, "pause-network")?;
     // A site that was taken away and comes back is a new one: no word from before counts for it.
     if pause.issued < crate::released::marks(store.root(), &pause.host).take {
         return Err(refused("pause-older", format!("the pause of {} is not taken: the site was taken away after it", pause.host)));
@@ -231,7 +241,8 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Option<Pause>, Fail
     perm::make_private_dir(&dir(store.root()))?;
     perm::make_private_dir(&dir(store.root()).join(&pause.network))?;
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
-    if let Some(before) = held(store.root(), &pause.network, &pause.host) {
+    // The word about another network with this name gives way: the two were signed on different computers, and their times say nothing.
+    if let Some(before) = held(store.root(), &pause.network, &pause.host).filter(|before| before.origin == pause.origin) {
         if before == pause {
             return Ok(None);
         }
@@ -393,10 +404,11 @@ mod owner {
     #[allow(clippy::too_many_arguments)]
     pub fn tell(ssh: &dyn SshTransport, home: &Home, network: &str, host: &str, paused: bool, servers: &[String], now: u64, rng: &mut dyn Rng) -> Result<Answers<()>, Failure> {
         let keys = home.control_keys(false)?;
+        let origin = crate::serverlist::origin_of(home, network)?;
         let path = note(home, network, host);
         let before = last(home, network, host).map(|pause| pause.issued);
         let issued = before.filter(|before| *before <= now.saturating_add(MAX_SKEW_SECONDS)).map_or(now, |before| now.max(before.saturating_add(1)));
-        let pause = Pause { network: network.to_string(), host: host.to_string(), paused, issued };
+        let pause = Pause { network: network.to_string(), origin, host: host.to_string(), paused, issued };
         let text = sign(&pause, &keys.keys, now, rng).map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
         perm::make_private_dir(&home.dir().join("pauses"))?;
         perm::make_private_dir(&home.dir().join("pauses").join(network))?;

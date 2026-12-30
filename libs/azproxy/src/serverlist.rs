@@ -140,6 +140,13 @@ impl ServerList {
         Ok(ServerList { network: list.network.clone(), origin: list.origin, serial: list.serial, issued: list.issued, members })
     }
 
+    /// Whether a text of the owner that says `network` and `origin` is one about this network. The name alone does not say it: a network that was deleted and
+    /// founded again has the same one.
+    #[must_use]
+    pub fn is_of(&self, network: &str, origin: &Origin) -> bool {
+        self.network == network && self.origin == *origin
+    }
+
     /// The member whose key has the fingerprint `id`.
     #[must_use]
     pub fn member(&self, id: &str) -> Option<&Member> {
@@ -250,15 +257,16 @@ pub fn mine(root: &Path) -> Result<Option<ServerList>, Failure> {
     }
 }
 
-/// The check before a signed text of `network` is taken: the list that the server holds has to name it. Example: the word about a pause in `shop` is refused with
-/// `code` by a server that was taken out of `shop`.
+/// The check before a signed text of `network`, founded as `origin`, is taken: the list that the server holds has to name it. Example: the word about a pause in
+/// `shop` is refused with `code` by a server that was taken out of `shop`, and by one that is in a `shop` that was founded again since.
 ///
 /// # Errors
 ///
 /// A refusal (2) for a server that is not in it, and as [`held`]: a list that cannot be read is no reason to take the text.
-pub(crate) fn has_to_be_in(store: &Store, network: &str, code: &'static str) -> Result<(), Failure> {
+pub(crate) fn has_to_be_in(store: &Store, network: &str, origin: &Origin, code: &'static str) -> Result<(), Failure> {
     let own = control::proxy_fingerprint(store)?;
     match held(store.root(), network)? {
+        Some(list) if !list.is_of(network, origin) => Err(Failure::new(exit::REFUSED, code, format!("this is about another network with the name {network}, one from before or one that was founded again. This server is not in that one"))),
         Some(list) if list.member(&own).is_some() => Ok(()),
         Some(_) | None => Err(Failure::new(exit::REFUSED, code, format!("this server is not in the network {network} by the signed list it holds"))),
     }
@@ -379,7 +387,7 @@ pub(crate) fn leave_when_out(store: &Store, network: &str) -> Result<Stays, Fail
 #[cfg(feature = "install")]
 pub mod owner;
 #[cfg(feature = "install")]
-pub use owner::{build, catch_up, is_behind, is_leaving, is_settled, last_change, members, publish_change, tell_again, forget, who_waits, publish_now, publish_quietly, renew, saved, undelivered, will_leave, will_leave_no_more, About, CaughtUp, Change, Found, Hears, Leavers, Newest, Published, Renewed, Saved, TakenOver, Turn};
+pub use owner::{build, origin_of, catch_up, is_behind, is_leaving, is_settled, last_change, members, publish_change, tell_again, forget, who_waits, publish_now, publish_quietly, renew, saved, undelivered, will_leave, will_leave_no_more, About, CaughtUp, Change, Found, Hears, Leavers, Newest, Published, Renewed, Saved, TakenOver, Turn};
 
 #[cfg(test)]
 #[path = "serverlist_test.rs"]

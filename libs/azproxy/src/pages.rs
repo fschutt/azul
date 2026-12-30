@@ -186,8 +186,8 @@ mod remote_pages {
         let answers: Vec<(String, Rolled)> = report.proxies.iter().map(|proxy| (proxy.name.clone(), Rolled::of(proxy.ok, &proxy.lines.join("\n")))).collect();
         let (database, servers) = crate::app_database::release_for(&answers);
         if !servers.is_empty() {
-            let release = crate::released::Release { network: network.to_string(), host: host.clone(), new, old: old_root, percent, database, issued: dated };
-            if let Ok((_, holders)) = crate::released::tell(ssh, home, &release, &servers, now, rng, &mut Vec::new()) {
+            let release = |origin| crate::released::Release { network: network.to_string(), origin, host: host.clone(), new, old: old_root, percent, database, issued: dated };
+            if let Ok((_, holders)) = crate::serverlist::origin_of(home, network).and_then(|origin| crate::released::tell(ssh, home, &release(origin), &servers, now, rng, &mut Vec::new())) {
                 for (proxy, (name, answer)) in report.proxies.iter_mut().zip(&answers) {
                     if *answer == Rolled::NeedsAddress && holders.contains(name) {
                         (proxy.ok, proxy.failure) = (true, None);

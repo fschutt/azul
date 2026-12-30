@@ -6,8 +6,9 @@
 //!
 //! * A site belongs to a network by a word that the owner signed: the text that puts it there ([`crate::netsite`]), or a release for that network
 //!   ([`crate::released`]). A site that the owner gave to this server alone is told to no other one.
-//! * A server that the owner named in the settings of a site (who may see it), or in the list of its deploy keys, serves the site too. It may
-//!   have the site also when no text puts it on the network.
+//! * Both texts say the id of the network, and it has to be the one of the list that this server holds now ([`ServerList::is_of`]). A server that was moved goes on
+//!   showing the sites that it has, and nothing of them goes to the servers of its new network, nor comes from them: no file, no page, no secret, no certificate.
+//!   Settings or deploy keys that name a server of the new network change nothing about that.
 //! * A site with settings goes only to the servers that these settings name. Another server of its network hears that the site is closed, so that it
 //!   does not show to everybody what is for some, and it gets no version, no key and no certificate.
 
@@ -17,7 +18,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     certshare,
-    deploykey::{list, share as deploys, take},
+    deploykey::{share as deploys, take},
     limits::Limits,
     netsite,
     released,
@@ -76,13 +77,22 @@ enum Settings {
     NameOthers,
 }
 
-fn word(proxy: &Store, network: &str, host: &str) -> Word {
-    match netsite::held(proxy.root(), network, host) {
+fn word(proxy: &Store, list: &ServerList, host: &str) -> Word {
+    match netsite::held_in(proxy.root(), list, host) {
         Ok(Some(text)) if text.gone => Word::Away,
         Ok(Some(text)) => Word::On { closed: text.closed },
-        Ok(None) if released::held(proxy.root(), host).is_some_and(|release| release.network == network) => Word::On { closed: false },
+        Ok(None) if released::held(proxy.root(), host).is_some_and(|release| list.is_of(&release.network, &release.origin)) => Word::On { closed: false },
         Ok(None) => Word::Silent,
         Err(_) => Word::Away,
+    }
+}
+
+/// Whether `host` is a site of the network whose list this server holds. Only then something of it goes to another server or comes from one, whatever it is.
+#[must_use]
+pub fn is_shared(proxy: &Store, list: &ServerList, host: &str) -> bool {
+    match word(proxy, list, host) {
+        Word::On { .. } => true,
+        Word::Silent | Word::Away => false,
     }
 }
 
@@ -108,18 +118,12 @@ impl<'a> Peer<'a> {
     #[must_use]
     pub fn may_have(&'a self, host: &'a str) -> MayHave<'a> {
         let Ok(site) = self.proxy.site(host) else { return MayHave::Nothing };
-        let access = match (word(self.proxy, &self.list.network, host), settings(&site, &self.id, self.now)) {
-            (Word::Away, _) | (Word::Silent, Settings::NameOthers) => return MayHave::Nothing,
+        let access = match (word(self.proxy, self.list, host), settings(&site, &self.id, self.now)) {
+            (Word::Away | Word::Silent, _) => return MayHave::Nothing,
             // With `closed: true` and no settings: they are still to come, and only they say for whom the site is.
             (Word::On { .. }, Settings::NameOthers) | (Word::On { closed: true }, Settings::Open) => return MayHave::ThatItIsClosed,
-            (Word::On { .. } | Word::Silent, Settings::NameTheServer(access)) => Some(access),
+            (Word::On { .. }, Settings::NameTheServer(access)) => Some(access),
             (Word::On { closed: false }, Settings::Open) => None,
-            (Word::Silent, Settings::Open) => {
-                if !list::held(&site, self.now).ok().flatten().is_some_and(|keys| keys.servers.iter().any(|server| *server == self.id)) {
-                    return MayHave::Nothing;
-                }
-                None
-            }
         };
         MayHave::Site(Shared { peer: self, host, site, access })
     }
@@ -166,7 +170,7 @@ impl<'a> Peer<'a> {
             if let Some((version, _)) = site.version() {
                 text.push_str(&format!("{host} {version}\n"));
             }
-            certificates.extend(limits.as_ref().and_then(|limits| certshare::line(self.proxy, host, &self.list.network, limits)));
+            certificates.extend(limits.as_ref().and_then(|limits| certshare::line(self.proxy, host, self.list, limits)));
         }
         text + &certificates
     }
@@ -175,35 +179,36 @@ impl<'a> Peer<'a> {
     /// about this network alone: each server of the network hears them, also of a site that is closed.
     #[must_use]
     pub fn site_words(&self) -> String {
-        netsite::list_text(self.proxy, &self.list.network)
+        netsite::list_text(self.proxy, self.list)
     }
 
     /// The signed text about one of them. One that cannot be read is said by the look of this server.
     #[must_use]
     pub fn site_word(&self, host: &str) -> Option<String> {
-        netsite::held_text(self.proxy.root(), &self.list.network, host).ok()?
+        netsite::held_text(self.proxy.root(), self.list, host).ok()?
     }
 
     /// The sites with a release of the network, and when each was issued.
     #[must_use]
     pub fn releases(&self) -> String {
-        released::list_text(self.proxy, &self.list.network)
+        released::list_text(self.proxy, self.list)
     }
 
     #[must_use]
     pub fn release(&self, host: &str) -> Option<String> {
-        released::held(self.proxy.root(), host).filter(|release| release.network == self.list.network)?;
+        released::held(self.proxy.root(), host).filter(|release| self.list.is_of(&release.network, &release.origin))?;
         released::held_text(self.proxy.root(), host)
     }
 
     /// The sites with a word of the owner about a pause on the network.
     #[must_use]
     pub fn pauses(&self) -> String {
-        crate::pause::list_text(self.proxy, &self.list.network)
+        crate::pause::list_text(self.proxy, self.list)
     }
 
     #[must_use]
     pub fn pause(&self, host: &str) -> Option<String> {
+        crate::pause::held_in(self.proxy.root(), self.list, host)?;
         crate::pause::held_text(self.proxy.root(), &self.list.network, host)
     }
 }
@@ -244,7 +249,7 @@ impl Shared<'_> {
     pub fn certificate(&self) -> Option<Bytes> {
         let Peer { proxy, list, now, .. } = self.peer;
         let own = crate::control::proxy_fingerprint(proxy).ok().and_then(|id| list.member(&id));
-        certshare::export(proxy, self.host, &list.network, own, &limits_of(proxy)?, *now)
+        certshare::export(proxy, self.host, list, own, &limits_of(proxy)?, *now)
     }
 }
 

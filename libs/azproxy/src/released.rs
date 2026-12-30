@@ -9,6 +9,7 @@
 //! ```text
 //! azproxy-release 1
 //! network main
+//! origin <the id of the network, 32 hexadecimal digits>
 //! site pages.example.org
 //! new <root of the new version, 64 hexadecimal digits>
 //! old <root of the old version, or ->
@@ -49,7 +50,7 @@ use crate::{
     limits::Limits,
     plan::{Mode, Plan, Rollout},
     records::{Refusal, MAX_SIGNATURE_HEX, MAX_SKEW_SECONDS},
-    serverlist,
+    serverlist::{self, Origin, ServerList},
     store::{live_of, valid_site_name, Store},
 };
 
@@ -89,6 +90,8 @@ impl Database {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub network: String,
+    /// The id of the network ([`crate::serverlist::ServerList::origin`]): the name alone does not say which one is meant.
+    pub origin: Origin,
     pub host: String,
     pub new: [u8; 32],
     /// The version that the rest gets. At 100 percent it is the one that goes, when the computer of the owner knows it.
@@ -109,8 +112,9 @@ impl Release {
     #[must_use]
     pub fn body(&self) -> String {
         format!(
-            "{RELEASE_HEADER}\nnetwork {}\nsite {}\nnew {}\nold {}\npercent {}\ndatabase {}\nissued {}\n",
+            "{RELEASE_HEADER}\nnetwork {}\norigin {}\nsite {}\nnew {}\nold {}\npercent {}\ndatabase {}\nissued {}\n",
             self.network,
+            hex(&self.origin),
             self.host,
             hex(&self.new),
             self.old.as_ref().map_or_else(|| "-".to_string(), |old| hex(old)),
@@ -132,6 +136,7 @@ impl Release {
         }
         let mut field = |name: &str| -> Result<&str, Refusal> { lines.next().and_then(|line| line.strip_prefix(name)).and_then(|rest| rest.strip_prefix(' ')).ok_or_else(|| malformed(format!("the next line is \"{name} VALUE\""))) };
         let network = field("network")?.to_string();
+        let origin = unhex::<16>(field("origin")?).ok_or_else(|| malformed("the id of a network is 32 hexadecimal digits"))?;
         let host = field("site")?.to_string();
         let root = |text: &str| unhex::<32>(text).ok_or_else(|| malformed("a version is named by its root: 64 hexadecimal digits"));
         let new = root(field("new")?)?;
@@ -154,7 +159,7 @@ impl Release {
         if old.is_none() && percent != 100 {
             return Err(malformed("a release with no old version is at 100 percent"));
         }
-        let release = Release { network, host, new, old, percent, database, issued };
+        let release = Release { network, origin, host, new, old, percent, database, issued };
         // The one way to write it: a number with a zero in front, a line more or a capital digit is refused.
         if release.body() != text {
             return Err(malformed("the release is not written the one way a release is written"));
@@ -310,12 +315,12 @@ pub fn ordered(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
     raise(store, host, Marks { follow: held.max(issued).saturating_add(1), ..Marks::default() })
 }
 
-/// `HOST ISSUED DATABASE` for each site of this server with a release of `network`, one line each, at most [`MOST_RELEASES`]. The last word is
+/// `HOST ISSUED DATABASE` for each site of this server with a release of the network of `list`, one line each, at most [`MOST_RELEASES`]. The last word is
 /// [`Database`] as it is on this server now: the owner may have given it an address after the release.
 #[must_use]
-pub fn list_text(proxy: &Store, network: &str) -> String {
+pub fn list_text(proxy: &Store, list: &ServerList) -> String {
     let mut text = String::new();
-    for release in proxy.site_names().iter().filter_map(|host| held(proxy.root(), host)).filter(|release| release.network == network).take(MOST_RELEASES) {
+    for release in proxy.site_names().iter().filter_map(|host| held(proxy.root(), host)).filter(|release| list.is_of(&release.network, &release.origin)).take(MOST_RELEASES) {
         // Also what another server said: it may be away when a new one asks.
         let database = match crate::app_database::address_of(proxy, &release.host) {
             Address::Missing => database_of(proxy.root(), &release.host),
@@ -394,7 +399,7 @@ pub fn accept(store: &Store, text: &str, now: u64, record_days: u64) -> Result<T
     let refused = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
     let owner = control::read_trusted(store)?.ok_or_else(|| refused("no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner".to_string()))?;
     let release = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
-    serverlist::has_to_be_in(store, &release.network, "release-network")?;
+    serverlist::has_to_be_in(store, &release.network, &release.origin, "release-network")?;
     if now > release.issued.saturating_add(record_days.saturating_mul(86_400)) {
         return Err(refused("release-expired", format!("the release was signed more than {record_days} days ago (the setting record-days): the owner deploys again")));
     }

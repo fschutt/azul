@@ -132,6 +132,19 @@ pub fn saved(home: &Home, network: &str) -> Result<Saved, Failure> {
     })
 }
 
+/// The id of the network `network`, for a text that this computer signs for it. The servers take no text for a network that they are not in, and only the list says
+/// which one of that name is meant.
+///
+/// # Errors
+///
+/// (78, `no-list`) without a list that can be read, with the command that brings one; the failure of a file that cannot be read.
+pub fn origin_of(home: &Home, network: &str) -> Result<Origin, Failure> {
+    match saved(home, network)? {
+        Saved::List(list) => Ok(list.origin),
+        Saved::Nothing | Saved::Damaged(_) => Err(Failure::config("no-list", format!("this computer has no server list of the network {network} that it can read, so it signs nothing for it. Next: azproxy network move SERVER {network}, with a server that is in it"))),
+    }
+}
+
 /// Puts a file of the list out of the way, for a person who looks for the reason. Example: `main.txt` becomes `main.txt.damaged`.
 fn move_aside(home: &Home, network: &str, word: &str) -> Result<(), Failure> {
     let path = file(home, network);

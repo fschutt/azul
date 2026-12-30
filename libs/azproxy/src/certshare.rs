@@ -30,7 +30,7 @@ use crate::{
     certs::{self, CertStatus, State},
     limits::Limits,
     netsite,
-    serverlist::Member,
+    serverlist::{Member, ServerList},
     store::Store,
     tls::{self, Loaded, Policy},
 };
@@ -44,9 +44,9 @@ pub fn most_bytes(limits: &Limits) -> u64 {
     (certs::bundle_cap(limits) as u64).saturating_mul(2).saturating_add(64 * 1024)
 }
 
-/// Whether the certificate of `host` is one of the network `network`: the owner put the site on it.
-fn of_network(proxy: &Store, host: &str, network: &str) -> bool {
-    matches!(netsite::held(proxy.root(), network, host), Ok(Some(text)) if !text.gone)
+/// Whether the certificate of `host` is one of the network of `list`: the owner put the site on it.
+fn of_network(proxy: &Store, host: &str, list: &ServerList) -> bool {
+    matches!(netsite::held_in(proxy.root(), list, host), Ok(Some(text)) if !text.gone)
 }
 
 /// The certificate that this server shows for a site: its digest, and when it ends. `None` for the self-signed one of this server, for one
@@ -63,8 +63,8 @@ fn shown(site: &Store, limits: &Limits) -> Option<(String, u64)> {
 /// The line `cert HOST DIGEST END` for the list of what this server has live, when it hands out the certificate of `host`. A server that does
 /// not know it reads no version in such a line and goes on.
 #[must_use]
-pub fn line(proxy: &Store, host: &str, network: &str, limits: &Limits) -> Option<String> {
-    if !of_network(proxy, host, network) {
+pub fn line(proxy: &Store, host: &str, list: &ServerList, limits: &Limits) -> Option<String> {
+    if !of_network(proxy, host, list) {
         return None;
     }
     let (digest, end) = shown(&proxy.site(host).ok()?, limits)?;
@@ -82,8 +82,8 @@ pub fn read_line(line: &str) -> Option<(&str, &str, u64)> {
 /// Whether this server asks for a certificate of that digest and end: it serves HTTPS, and has none that a person or an authority gave, or one
 /// that ends soon and earlier.
 #[must_use]
-pub fn wants(proxy: &Store, host: &str, network: &str, digest: &str, end: u64, now: u64) -> bool {
-    if end <= now || !of_network(proxy, host, network) {
+pub fn wants(proxy: &Store, host: &str, list: &ServerList, digest: &str, end: u64, now: u64) -> bool {
+    if end <= now || !of_network(proxy, host, list) {
         return false;
     }
     let Ok(site) = proxy.site(host) else { return false };
@@ -98,8 +98,8 @@ pub fn wants(proxy: &Store, host: &str, network: &str, digest: &str, end: u64, n
 /// The certificate of `host` with its key, and what a server needs to answer the authority. `None` when this server hands none out. `own` is
 /// this server in the list of the network: it orders the certificate when no other one does.
 #[must_use]
-pub fn export(proxy: &Store, host: &str, network: &str, own: Option<&Member>, limits: &Limits, now: u64) -> Option<Zeroizing<Vec<u8>>> {
-    if !of_network(proxy, host, network) {
+pub fn export(proxy: &Store, host: &str, list: &ServerList, own: Option<&Member>, limits: &Limits, now: u64) -> Option<Zeroizing<Vec<u8>>> {
+    if !of_network(proxy, host, list) {
         return None;
     }
     let site = proxy.site(host).ok()?;
@@ -111,7 +111,7 @@ pub fn export(proxy: &Store, host: &str, network: &str, own: Option<&Member>, li
         let orderer = acme_site::orderer_of_site(&site).or_else(|| own.map(|member| member.name.clone()))?;
         // The account of this network and no other one: with the key of another one, its servers would get certificates for websites that are
         // not theirs.
-        let account = AccountName::of(network, &settings.directory).ok().filter(|own| acme_site::account_of_site(&site).is_ok_and(|kept| kept == *own))?;
+        let account = AccountName::of(&list.network, &settings.directory).ok().filter(|own| acme_site::account_of_site(&site).is_ok_and(|kept| kept == *own))?;
         Some(json!({"settings": settings.to_text(), "orderer": orderer, "account": text(&proxy.acme_account_file(&account))?.as_str(), "thumbprint": text(&proxy.acme_thumbprint_file(&account))?.as_str()}))
     });
     Some(Zeroizing::new(json!({"v": 1, "bundle": std::str::from_utf8(&bundle).ok()?, "acme": authority}).to_string().into_bytes()))
@@ -160,9 +160,9 @@ enum Joined {
 ///
 /// A failure when the certificate that is here cannot be read: what it is worth is not known then. A refusal (2) for bytes that are not from [`export`], a certificate that does not name the host or has run out, one that is its own issuer
 /// where the site has another, and one that browsers do not trust where they trust ours; an IO failure (74).
-pub fn take(proxy: &Store, host: &str, network: &str, bytes: &[u8], limits: &Limits, now: u64) -> Result<Shared, Failure> {
+pub fn take(proxy: &Store, host: &str, list: &ServerList, bytes: &[u8], limits: &Limits, now: u64) -> Result<Shared, Failure> {
     let refused = |why: &str| Failure::new(exit::REFUSED, "certificate-share", why.to_string());
-    if !of_network(proxy, host, network) {
+    if !of_network(proxy, host, list) {
         return Err(refused("the owner did not put this site on the network"));
     }
     let value: Value = serde_json::from_slice(bytes).map_err(|_| refused("the answer cannot be read"))?;
@@ -182,7 +182,7 @@ pub fn take(proxy: &Store, host: &str, network: &str, bytes: &[u8], limits: &Lim
         return Err(certs::on_acme(host));
     }
     // Only with the first certificate: a site that was taken off the authority does not come back to it by a server that did not hear of that.
-    let joined = if ours.is_none() && !site.acme_file().is_file() { join_authority(&site, &theirs, network, &value["acme"], now)? } else { Joined::NothingToJoin };
+    let joined = if ours.is_none() && !site.acme_file().is_file() { join_authority(&site, &theirs, &list.network, &value["acme"], now)? } else { Joined::NothingToJoin };
     let (chain, key) = certs::split_bundle(bundle, limits)?;
     perm::make_private_dir(&site.tls_dir())?;
     remove_if_there(&Origin::file(&site))?;
