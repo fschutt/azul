@@ -95,8 +95,11 @@ pub fn run_with(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cance
             return JobResult { name, code: None, timed_out: false, skipped: true, note: format!("the gate was not free in {} seconds", wait.as_secs()) };
         }
     };
-    // What has to run through: a step before a switch, and one that is told something.
-    let kind = if job.when == When::BeforeSwitch || talk.is_some() { Kind::RunsThrough } else { Kind::MayBeCut };
+    let kind = match talk {
+        Some(talk) => talk.for_a_copy,
+        None if job.when == When::BeforeSwitch => Kind::RunsThrough,
+        None => Kind::MayBeCut,
+    };
     let Some(work) = instance.site.works.begin(&name, kind) else {
         let note = "the files of the site are being copied to another network";
         logs.line("job", &format!("{name}: skipped, {note}"));

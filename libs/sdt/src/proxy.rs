@@ -325,8 +325,8 @@ pub fn proxies(home: &Path) -> Vec<String> {
 }
 
 /// The most characters of `NAME@HOST` as the name of a file. A file system takes 255, and while the file is written its name has a dot before it and `.part-` with
-/// the number of the process behind it.
-const NAME_AT_HOST: usize = 240;
+/// 16 digits behind it.
+const NAME_AT_HOST: usize = 232;
 
 /// `NAME@HOST`, the file with the id of the site of `host` for a proxy or a network (`what`) with the name `name`.
 pub(crate) fn name_at_host(name: &str, host: &str, what: &str) -> Result<String> {
