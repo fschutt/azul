@@ -15,7 +15,7 @@ use azul_core::{
     refany::RefAny,
     resources::{ImageCache, ImageRef, RouteMatch},
     styled_dom::StyledDom,
-    xml::html::{encode_attribute, encode_text},
+    xml::html::{encode_attribute, encode_script_json, encode_style, encode_text, page_attribute},
 };
 use azul_css::{
     dynamic_selector::{PseudoStateType, ResolveSystemColors},
@@ -69,49 +69,8 @@ pub fn render_initial_page(
     active_route: Option<&RouteMatch>,
     bundled_fonts: &[azul_core::resources::NamedFont],
 ) -> RenderOutput {
-    // Extract hydration snapshot (`type_id` + serialized JSON) so the wasm client can rebuild
-    // `RefAny` before invoking callbacks, translating native addresses into synth space to match
-    // lifted `adrp + add` computations.
-    let native_type_id = app_data.get_type_id();
-    // Map `type_id` into synth space when `web-transpiler` is enabled so wasm `isType` checks match.
-    #[cfg(feature = "web-transpiler")]
-    let hydrate_type_id = super::symbol_table::get()
-        .and_then(|t| t.native_to_synth(native_type_id as usize))
-        .map(|s| s as u64)
-        .unwrap_or(native_type_id);
-    #[cfg(not(feature = "web-transpiler"))]
-    let hydrate_type_id = native_type_id;
-    let hydrate_json: String = match azul_layout::json::refany_serialize_to_json(app_data) {
-        azul_core::json::OptionJson::Some(j) => format!("{}", j),
-        azul_core::json::OptionJson::None => String::from("null"),
-    };
-    // Ship `set_deserialize_fn` in synth space (`0` if unreflected, keeping the raw-bytes path)
-    // because `main()` does not run in the guest.
-    let native_deser_fn = app_data.get_deserialize_fn();
-    #[cfg(feature = "web-transpiler")]
-    let hydrate_deser_fn = if native_deser_fn == 0 {
-        0u64
-    } else {
-        super::symbol_table::get()
-            .and_then(|t| t.native_to_synth(native_deser_fn))
-            .map(|s| s as u64)
-            .unwrap_or(0)
-    };
-    #[cfg(not(feature = "web-transpiler"))]
-    let hydrate_deser_fn = native_deser_fn as u64;
-    // Embed raw bytes for plain-old-data models (types with native pointers use `fromJson` instead).
-    let (hydrate_size, hydrate_bytes_hex) = {
-        let len = app_data.get_data_len();
-        let ptr = app_data.get_data_ptr() as *const u8;
-        let mut hex = String::with_capacity(len * 2);
-        if !ptr.is_null() {
-            for i in 0..len {
-                let b = unsafe { core::ptr::read(ptr.add(i)) };
-                hex.push_str(&format!("{:02x}", b));
-            }
-        }
-        (len, hex)
-    };
+    // What the client starts its state from. All of it is public: everybody who opens the page reads it.
+    let hydrate_block = hydration_block(app_data);
     // 1. Run layout callback → Dom (recursive tree with CSS attached)
     let dom = call_layout(
         app_data,
@@ -146,7 +105,7 @@ pub fn render_initial_page(
         let font_id = ctx.fonts.len();
         ctx.font_face_rules.push(format!(
             "@font-face {{ font-family: \"{}\"; src: url(\"/az/font/{}\"); }}",
-            encode_attribute(named_font.name.as_str()),
+            css_string(named_font.name.as_str()),
             font_id,
         ));
         ctx.fonts.push(CollectedFont {
@@ -190,12 +149,6 @@ pub fn render_initial_page(
     // 5. Build stylesheet
     let stylesheet = build_stylesheet(&ctx);
 
-    // Embed hydration JSON (`type_id` as decimal string for JS BigInt precision, plus `toJson` data).
-    let hydrate_block = format!(
-        r#"<script id="az-hydrate" type="application/json">{{"type_id":"{}","json":{},"size":{},"bytes":"{}","deserialize_fn":{}}}</script>"#,
-        hydrate_type_id, hydrate_json, hydrate_size, hydrate_bytes_hex, hydrate_deser_fn,
-    );
-
     // Honor document metadata from the DOM (`<html lang>` / `<title>`); fall back
     // to sensible defaults when the app's DOM doesn't carry a <head>/<title>.
     let (dom_title, dom_lang) = extract_head_meta(&styled_dom);
@@ -235,6 +188,54 @@ pub fn render_initial_page(
     }
 }
 
+/// Writes the block of the page that holds the state of the app, for the callbacks that run in the browser.
+///
+/// It holds the JSON that the app itself makes of its state, and never the memory of the state: that would tell every visitor addresses of
+/// this program and the fields that the app left out of its JSON. A state that is one number needs no more than that. For any other the
+/// app registers how to read its JSON back (`AZ_REFLECT_JSON` does both).
+fn hydration_block(app_data: &RefAny) -> String {
+    let json = match azul_layout::json::refany_serialize_to_json(app_data) {
+        azul_core::json::OptionJson::Some(json) => json.to_string(),
+        azul_core::json::OptionJson::None => String::from("null"),
+    };
+    let state = ClientState::of(app_data);
+    // (the type is written as text: a number of JavaScript is too short for it)
+    format!(
+        r#"<script id="az-hydrate" type="application/json">{{"type_id":"{}","json":{},"size":{},"deserialize_fn":{}}}</script>"#,
+        state.type_id,
+        encode_script_json(&json),
+        app_data.get_data_len(),
+        state.deserialize_fn,
+    )
+}
+
+/// The state's type and the function that reads it, as the lifted code of the browser knows them.
+struct ClientState {
+    type_id: u64,
+    /// `0` when the lifted code has none.
+    deserialize_fn: u64,
+}
+
+impl ClientState {
+    /// The addresses of the lifted code, which tell nothing about the memory of this program.
+    #[cfg(feature = "web-transpiler")]
+    fn of(app_data: &RefAny) -> Self {
+        let lifted = |native: usize| super::symbol_table::get().and_then(|table| table.native_to_synth(native)).map(|at| at as u64);
+        let type_id = app_data.get_type_id();
+        let native_deserializer = app_data.get_deserialize_fn();
+        Self {
+            type_id: lifted(type_id as usize).unwrap_or(type_id),
+            deserialize_fn: if native_deserializer == 0 { 0 } else { lifted(native_deserializer).unwrap_or(0) },
+        }
+    }
+
+    /// No code is lifted, so none runs in the browser.
+    #[cfg(not(feature = "web-transpiler"))]
+    fn of(_app_data: &RefAny) -> Self {
+        Self { type_id: 0, deserialize_fn: 0 }
+    }
+}
+
 /// Build the full CSS stylesheet from collected rules.
 fn build_stylesheet(ctx: &RenderContext) -> String {
     let mut parts = Vec::new();
@@ -244,7 +245,20 @@ fn build_stylesheet(ctx: &RenderContext) -> String {
     for rule in &ctx.css_rules {
         parts.push(rule.clone());
     }
-    parts.join("\n")
+    encode_style(&parts.join("\n"))
+}
+
+/// A name for the inside of a `"..."` of CSS: a character that could end the string is written as its number, `"` as `\22 `.
+fn css_string(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c == '"' || c == '\\' || c.is_control() {
+            out.push_str(&format!("\\{:x} ", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// State accumulated during `StyledDom` -> HTML rendering.
@@ -332,6 +346,9 @@ impl RenderContext {
         let is_void = is_void_element(tag);
 
         let mut attrs = self.build_node_attrs(nd, az_id);
+        if is_never_shown(&nd.node_type) {
+            attrs.push_str(" hidden");
+        }
         self.transient_window_attrs(nd, &mut attrs);
         self.collect_image(nd, &mut attrs);
         self.emit_css_from_cache(cache, idx, az_id);
@@ -362,10 +379,12 @@ impl RenderContext {
                 }
             } else if attr.is_boolean() {
                 html_attrs.push(name.to_string());
+            } else if name.to_ascii_lowercase().starts_with("data-az-") {
+                // The loader finds the callbacks by these: only `emit_callback_attrs` writes them.
             } else {
                 let value = attr.value();
-                if !value.as_str().is_empty() {
-                    html_attrs.push(format!("{}=\"{}\"", name, encode_attribute(value.as_str())));
+                if let Some(value) = page_attribute(name, value.as_str()).filter(|value| !value.is_empty()) {
+                    html_attrs.push(format!("{}=\"{}\"", name, encode_attribute(value)));
                 }
             }
         }
@@ -778,7 +797,17 @@ fn extract_head_meta(styled_dom: &StyledDom) -> (Option<String>, Option<String>)
     (title, lang)
 }
 
-/// Map NodeType to HTML tag name.
+/// Whether the text of an element is code or a description, which a window does not show either.
+fn is_never_shown(node_type: &NodeType) -> bool {
+    matches!(
+        node_type,
+        NodeType::Script | NodeType::Style | NodeType::SvgScript | NodeType::SvgStyle | NodeType::SvgMetadata | NodeType::SvgDesc
+    )
+}
+
+/// Map NodeType to HTML tag name. An element that brings code or another page with it, or changes the whole page (`script`, `style`,
+/// `base`, `meta`, `link`, `object`, `embed`), is written as a plain box: it can come from someone else, for example in a mail that the app
+/// shows. The styles are in the cascade already.
 fn node_type_to_html_tag(node_type: &NodeType) -> &'static str {
     match node_type {
         NodeType::Html => "html",
@@ -876,9 +905,6 @@ fn node_type_to_html_tag(node_type: &NodeType) -> &'static str {
         NodeType::Rp => "rp",
         NodeType::Data => "data",
         NodeType::Canvas => "canvas",
-        NodeType::Object => "object",
-        NodeType::Param => "param",
-        NodeType::Embed => "embed",
         NodeType::Audio => "audio",
         NodeType::Video => "video",
         NodeType::Source => "source",
@@ -915,11 +941,6 @@ fn node_type_to_html_tag(node_type: &NodeType) -> &'static str {
         NodeType::SvgA => "a",
         NodeType::SvgMarker => "marker",
         NodeType::Title => "title",
-        NodeType::Meta => "meta",
-        NodeType::Link => "link",
-        NodeType::Script => "script",
-        NodeType::Style => "style",
-        NodeType::Base => "base",
         NodeType::Before | NodeType::After | NodeType::Marker | NodeType::Placeholder => "span",
         NodeType::Text(_) => "span",
         NodeType::VirtualView => "div",
