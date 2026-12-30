@@ -45,7 +45,7 @@ fn seeded(seed: u64) -> SeededSource {
 fn name_of(n: u8, name: &[u8], seed: u64) -> Vec<u8> {
     let about = About::Group(group(n));
     let sealed = seal_names(&seal_key(7), &account(), &about, name, &mut seeded(seed));
-    sealed.expect("sealed").into_bytes()
+    sealed.expect("sealed")
 }
 
 /// The entry with which the owner makes group `n`, with this name.
@@ -90,16 +90,15 @@ fn a_name_that_was_sealed_opens_again() {
     ];
     for plain in plains {
         let sealed = seal_names(&key, &account(), &anna, plain, &mut source).expect("sealed");
-        let opened = open_names(&key, &account(), &anna, sealed.bytes()).expect("opens");
+        let opened = open_names(&key, &account(), &anna, &sealed).expect("opens");
         assert_eq!(opened.as_slice(), plain);
     }
     // The same name twice gives other bytes, so a server does not see that two groups have the same name.
     let sales = b"Sales and Support";
     let first = seal_names(&key, &account(), &anna, sales, &mut source).expect("sealed");
     let second = seal_names(&key, &account(), &anna, sales, &mut source).expect("sealed");
-    assert_ne!(first.bytes(), second.bytes());
-    assert_ne!(first.hash(), second.hash());
-    assert!(!first.bytes().windows(5).any(|window| window == b"Sales"));
+    assert_ne!(first, second);
+    assert!(!first.windows(5).any(|window| window == b"Sales"));
     // The randomness is a parameter: from the same bytes comes the same.
     assert_eq!(name_of(1, sales, 9), name_of(1, sales, 9));
 }
@@ -110,7 +109,7 @@ fn a_name_opens_for_nobody_else() {
     let anna = About::Member(member(1));
     let sealed = seal_names(&key, &account(), &anna, b"Anna", &mut seeded(2)).expect("sealed");
     let open = |key: &SealKey, account: &AccountId, about: About| {
-        open_names(key, account, &about, sealed.bytes()).err()
+        open_names(key, account, &about, &sealed).err()
     };
     assert_eq!(open(&key, &account(), anna), None);
     let refused = Some(SealError::Open);
@@ -130,8 +129,8 @@ fn a_name_has_a_most_length_and_is_never_sealed_without_random_bytes() {
     let room = SEALED_MAX.get() as usize - (1 + 24 + 16);
     let seal = |len: usize| seal_names(&key, &account(), &anna, &vec![5; len], &mut seeded(3));
     let biggest = seal(room).expect("fits");
-    assert_eq!(biggest.bytes().len() as u64, SEALED_MAX.get());
-    assert!(open_names(&key, &account(), &anna, biggest.bytes()).is_ok());
+    assert_eq!(biggest.len() as u64, SEALED_MAX.get());
+    assert!(open_names(&key, &account(), &anna, &biggest).is_ok());
     assert_eq!(seal(room + 1).err(), Some(SealError::TooLong));
     assert_eq!(
         seal_names(&key, &account(), &anna, b"x", &mut DrySource).err(),

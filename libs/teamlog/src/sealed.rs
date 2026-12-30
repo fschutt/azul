@@ -14,11 +14,11 @@
 //! The check ([`crate::admit`](mod@crate::admit)) needs no key and reads no name. When an account is erased its key
 //! goes: no name can be read any more, and the log can still be checked from its first entry.
 
-use azlin_seams::{AccountId, ByteCount, Entropy, EntropyError, Hash48, Secret};
+use azlin_seams::{AccountId, ByteCount, Entropy, EntropyError, Secret};
 use azul_crypto::aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg};
 use zeroize::Zeroizing;
 
-use crate::ops::{names_hash, About, SEALED_MAX};
+use crate::ops::{About, SEALED_MAX};
 
 /// The version byte.
 const VERSION: u8 = 1;
@@ -73,46 +73,6 @@ pub enum SealError {
     Open,
 }
 
-/// Sealed names, ready for an entry: the bytes go beside it, and their hash goes into it.
-///
-/// Implements planning/architecture.md section 5.9 (`sealed`).
-///
-/// Caller: the device that makes an entry with a name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SealedText {
-    bytes: Vec<u8>,
-    hash: Hash48,
-}
-
-impl SealedText {
-    /// The sealed names, for [`crate::RawEntry::sealed`].
-    ///
-    /// Implements planning/architecture.md section 5.9.
-    ///
-    /// Caller: the device that makes the entry.
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    /// The hash that the entry signs, for [`crate::RawEntry::names`].
-    ///
-    /// Implements planning/architecture.md section 5.9.
-    ///
-    /// Caller: the device that makes the entry.
-    pub fn hash(&self) -> Hash48 {
-        self.hash
-    }
-
-    /// The sealed names without a copy.
-    ///
-    /// Implements planning/architecture.md section 5.9.
-    ///
-    /// Caller: the device that makes the entry.
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-}
-
 /// What a seal is bound to: the account, and who or what the names are about.
 fn associated_data(account: &AccountId, about: &About) -> Vec<u8> {
     let (kind, number): (u8, &[u8]) = match about {
@@ -128,7 +88,8 @@ fn associated_data(account: &AccountId, about: &About) -> Vec<u8> {
     ad
 }
 
-/// Seals the names of `about` for an entry of `account`. The order says who that is ([`crate::Op::names_about`]).
+/// Seals the names of `about` for an entry of `account`. The order says who that is ([`crate::Op::names_about`]). The
+/// bytes go beside the entry, and [`crate::names_hash`] of them goes into it.
 ///
 /// Sealed names have at most [`SEALED_MAX`] bytes, so `plain` has at most 41 fewer (version, nonce and tag).
 ///
@@ -145,7 +106,7 @@ pub fn seal_names(
     about: &About,
     plain: &[u8],
     ent: &mut dyn Entropy,
-) -> Result<SealedText, SealError> {
+) -> Result<Vec<u8>, SealError> {
     let total = plain
         .len()
         .checked_add(1 + NONCE_LEN + TAG_LEN)
@@ -168,8 +129,7 @@ pub fn seal_names(
     bytes.push(VERSION);
     bytes.extend_from_slice(&nonce);
     bytes.extend_from_slice(&ciphertext);
-    let hash = names_hash(&bytes);
-    Ok(SealedText { bytes, hash })
+    Ok(bytes)
 }
 
 /// Opens the sealed names of `about`, in a buffer that is wiped when it is dropped.

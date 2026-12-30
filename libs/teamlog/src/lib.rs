@@ -153,7 +153,7 @@ pub use proposal::{
 pub use receivers::{Claim, KeysNow, NewestKey, SealsTo};
 pub use replay::{apply_stored, replay, replay_stored};
 pub use roles::{MemberKind, Role};
-pub use sealed::{open_names, seal_names, SealError, SealKey, SealedText};
+pub use sealed::{open_names, seal_names, SealError, SealKey};
 pub use settle::{settle, settle_to_head, EntryAfterHead};
 pub use state::{
     Delegation, EntitlementFacts, Life, MayBeErased, PendingOpen, RefusedKey, StateView, TeamState,

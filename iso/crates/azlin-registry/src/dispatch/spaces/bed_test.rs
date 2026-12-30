@@ -511,6 +511,7 @@ impl Bed {
             device_keys: keys(ALICE),
             random: RANDOM,
             policy: Policy::defaults(kind),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         };
         bed.team_adds(ALICE, &[], genesis);
         bed.person_has_the_row(ALICE, MemberState::Active);
@@ -560,6 +561,7 @@ impl Bed {
             epoch: head.map_or(RestoreEpoch::ZERO, |head| head.restores),
             signer: Signer::Device(device(by)),
             op,
+            names: None,
         };
         let bytes = entry_bytes(&entry).expect("a short entry");
         let along = cosigners.iter().map(|n| Cosigner {

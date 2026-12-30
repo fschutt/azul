@@ -7,7 +7,7 @@ use azlin_seams::{Entropy, EntropyError, Secret};
 use azul_crypto::aead::{aead_seal_with_nonce, AeadAlg};
 
 use super::kit::{account, device, group, member};
-use crate::ops::{names_hash, About};
+use crate::ops::About;
 use crate::sealed::{open_names, seal_names, SealError, SealKey};
 
 /// A source of bytes that counts, so the nonce of a test is known.
@@ -52,10 +52,8 @@ fn sealed_names_are_the_bytes_of_the_layout() {
         let sealed = seal_names(&seal_key(7), &account(), &about, b"Sales", &mut Counting(0));
         let sealed = sealed.expect("seals");
         let expected = by_hand([7; 32], nonce, kind, [5; 16], b"Sales");
-        assert_eq!(sealed.bytes(), expected, "{about:?}");
-        assert_eq!(sealed.bytes().len(), 1 + 24 + 5 + 16);
-        assert_eq!(sealed.hash(), names_hash(&expected));
-        assert_eq!(sealed.into_bytes(), expected);
+        assert_eq!(sealed, expected, "{about:?}");
+        assert_eq!(sealed.len(), 1 + 24 + 5 + 16);
     }
 }
 
