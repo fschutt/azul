@@ -1141,7 +1141,10 @@ dependencies = [
 name = "azlin-sync-node"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
+ "azlin-content",
+ "azlin-links",
  "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",
