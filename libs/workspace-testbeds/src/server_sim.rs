@@ -1,14 +1,10 @@
-//! A server the app can look at over SSH, for the tests of the monitoring. It is a [`Machine`]
-//! (the commands of `/proc`, `df`, `systemctl`, `ss`) behind the SSH seam of the app, with the mail
-//! server's queue and certificate, and the status of the mail to the drive.
+//! A server that the app can ask for its graphs, for the tests of the monitoring. It is a [`Machine`]
+//! (what `/proc`, `df`, `systemctl` and `ss` say), with the mail server's queue and certificate, and the status of the mail to the drive.
 //!
-//! The history timer runs the REAL code: `azdrive monitor sample` reads the machine through the
-//! script of `azlin_metrics::host`, reads a real spool folder, and writes a real ring file in a folder
-//! of the test; `azdrive monitor dump` and `check` read that file. What the app sends over SSH is
-//! recognised by what the script says (a dump, a check, the install of the timer, the look at the mail
-//! server, the look at the mail to the drive, the look at the machine); anything else is answered with
-//! exit 127, the shell's "command not found". The scripts are not run by a shell: the machine
-//! answers the commands they hold (see [`crate::host_sim`]).
+//! It answers the orders of the app ([`Asks`]). A look at the machine and the history timer run the REAL code: both look through
+//! `azlin_metrics::host::look`, the timer writes a real ring file in a folder of the test with `azdrive monitor sample`, and
+//! `azdrive monitor dump` and `check` read that file. The signature of the orders, and what `azlin-root` does with them on a real server, are
+//! tested there and not here.
 //!
 //! Simulated from the public documentation of the commands, 2026-12-09, and from the contract of the
 //! two other sides of `azdrive` (`status --json`). Not compared with a live server. Where it differs
@@ -17,15 +13,10 @@
 //! - The timer runs on the minute: `OnUnitInactiveSec=60` would run it 60 seconds after the last run
 //!   ended, which drifts by the seconds a run takes. The simulator wakes it at every minute mark, so a
 //!   test can say "at 10:03".
-//! - The Stalwart tool is a line of the script (`cli query QueuedMessage ...`); the simulator knows
-//!   the object `QueuedMessage` and prints one JSON line per queued message. A server whose tool does
-//!   not know the object is [`Mail::cli_knows_queue`] `false`. Whether Stalwart 1.x names the object
-//!   so has NOT been checked against a live server.
+//! - The queue of the mail server is a number that the test sets.
 //! - The certificate is the one the server shows on port 443; the simulator keeps only its end date.
-//! - `sudo` always works and `runuser` always finds its user: the guard lines of the scripts are
-//!   answered from [`Program`] and the state of the user, not run.
 //! - There is no network between the app and the server but the one this value stands for: when the
-//!   server is set down, every call is an error, and no port answers.
+//!   server is set down, every order is an error, and no port answers.
 
 use std::{
     collections::BTreeSet,
@@ -36,12 +27,21 @@ use std::{
 };
 
 use azdrive_cli::{
-    monitor::{self, units, Parts, Runner},
+    monitor::{self, units, Parts},
     status::Status,
     time::Clock,
 };
 use azworkspace_core::{
-    ssh::{HostKey, Output, SshTransport, Target},
+    metrics::{
+        export::civil,
+        host::{self, Got, Machine as _, Paper, Question, Role, UnitName, MAIL_UNITS},
+        Limits,
+    },
+    server_orders::{
+        drive::{Looked, Runs, Service, Services},
+        watch::{self, Asks, Done, History, Measured, Order, Timer},
+        Seen,
+    },
     stalwart_ssh::Reach,
     words::{Outcome, Words},
 };
@@ -66,7 +66,8 @@ pub struct Mail {
     pub queue: u32,
     /// The end of the certificate, seconds since 1970.
     pub cert_end: u64,
-    pub cli_knows_queue: bool,
+    /// Whether the mail server says how long its queue is.
+    pub says_queue: bool,
 }
 
 /// The mail to the drive: the status the sync side writes, and the counts the deliver side keeps.
@@ -88,12 +89,10 @@ struct Inner {
     mail: Mail,
     drive: Drive,
     blocked: BTreeSet<u16>,
-    /// Every script the app sent, in order.
-    calls: Vec<String>,
-    /// The text of the unit and the timer the install wrote.
+    /// The text of the unit and the timer that [`Order::SetTimer`] wrote.
     written: Vec<(String, String)>,
-    /// Text to answer a look at the machine with, instead of the machine's own.
-    garbled: Option<String>,
+    /// Numbers to answer a look at the machine with, instead of the machine's own.
+    garbled: Option<Vec<Measured>>,
 }
 
 /// One server.
@@ -116,11 +115,19 @@ impl Clock for SimClock {
     }
 }
 
-struct SimRunner(Arc<Mutex<Inner>>);
+struct SimMachine(Arc<Mutex<Inner>>);
 
-impl Runner for SimRunner {
-    fn run(&self, script: &str) -> Result<String, String> {
-        Ok(lock(&self.0).machine.run_look(script))
+impl host::Machine for SimMachine {
+    fn read(&mut self, paper: Paper) -> Got {
+        lock(&self.0).machine.read(paper)
+    }
+
+    fn ask(&mut self, question: &Question) -> Got {
+        lock(&self.0).machine.ask(question)
+    }
+
+    fn wait(&mut self) {
+        lock(&self.0).machine.wait();
     }
 }
 
@@ -157,10 +164,9 @@ impl ServerSim {
             program: Program::Current,
             user: false,
             timer: false,
-            mail: Mail { queue: 0, cert_end: now + 60 * 86_400, cli_knows_queue: true },
+            mail: Mail { queue: 0, cert_end: now + 60 * 86_400, says_queue: true },
             drive: Drive { status, verified: 0, deleted: 0, kept: 0, failed: 0 },
             blocked: BTreeSet::new(),
-            calls: Vec::new(),
             written: Vec::new(),
             garbled: None,
         };
@@ -237,15 +243,9 @@ impl ServerSim {
         lock(&self.inner).program = program;
     }
 
-    /// Answer a look at the machine with this text instead of the machine's.
-    pub fn garble(&self, text: Option<&str>) {
-        lock(&self.inner).garbled = text.map(str::to_string);
-    }
-
-    /// Every script the app sent so far.
-    #[must_use]
-    pub fn calls(&self) -> Vec<String> {
-        lock(&self.inner).calls.clone()
+    /// Answer a look at the machine with these numbers instead of the machine's.
+    pub fn garble(&self, numbers: Option<Vec<Measured>>) {
+        lock(&self.inner).garbled = numbers;
     }
 
     /// The files the install of the timer wrote: `(file name, text)`.
@@ -292,7 +292,7 @@ impl ServerSim {
     // ---- time and the timer ----
 
     fn parts(&self) -> Parts {
-        Parts { clock: Box::new(SimClock(self.inner.clone())), runner: Box::new(SimRunner(self.inner.clone())) }
+        Parts { clock: Box::new(SimClock(self.inner.clone())), machine: Box::new(SimMachine(self.inner.clone())) }
     }
 
     fn flags(&self) -> Vec<String> {
@@ -309,9 +309,10 @@ impl ServerSim {
     pub fn sample(&self) -> monitor::Output {
         let mut args: Vec<String> = vec!["sample".to_string()];
         args.extend(self.flags());
-        args.extend(["--mail", "--unit", "stalwart.service", "--unit", "azlin-deliver.service", "--unit", "azlin-sync.service"].iter().map(|a| (*a).to_string()));
+        args.push("--mail".to_string());
+        args.extend(MAIL_UNITS.iter().flat_map(|unit| ["--unit".to_string(), (*unit).to_string()]));
         let command = monitor::parse(&args).expect("the arguments of the unit parse");
-        monitor::execute(&command, &self.parts())
+        monitor::execute(&command, &mut self.parts())
     }
 
     /// Lets time pass up to `target` (seconds since 1970). The timer, when it is on, runs at every
@@ -348,110 +349,120 @@ impl ServerSim {
         }
     }
 
-    // ---- what the app sends ----
+    // ---- the orders of the app ----
 
-    fn monitor_args(script: &str, word: &str) -> Option<Vec<String>> {
-        let at = script.find(&format!("monitor {word}"))?;
-        let rest = &script[at + "monitor ".len()..];
-        let line = rest.lines().next().unwrap_or("");
-        let args: Vec<String> = line.split_whitespace().take_while(|t| !t.starts_with("2>") && *t != "||" && *t != "|" && *t != ">").map(str::to_string).collect();
-        Some(args)
-    }
-
-    fn run_monitor(&self, args: Vec<String>) -> Output {
-        let mut args = args;
+    /// What `azdrive monitor` prints when `azlin-root` starts it with these words.
+    fn monitor(&self, words: &[&str]) -> Outcome<String> {
+        let mut args: Vec<String> = words.iter().map(|word| (*word).to_string()).collect();
         args.extend(self.flags());
-        match monitor::parse(&args) {
-            Ok(command) => {
-                let done = monitor::execute(&command, &self.parts());
-                Output { code: done.code, stdout: done.stdout, stderr: done.stderr, ..Output::default() }
-            }
-            Err(usage) => Output { code: 64, stderr: usage, ..Output::default() },
-        }
+        let command = monitor::parse(&args).map_err(|_| watch::unreadable())?;
+        Ok(monitor::execute(&command, &mut self.parts()).stdout)
     }
 
-    fn answer(&self, script: &str) -> Output {
-        let (program, user, garbled) = {
-            let g = lock(&self.inner);
-            (g.program, g.user, g.garbled.clone())
+    fn look_at_machine(&self, server: watch::Server) -> Vec<Measured> {
+        let garbled = lock(&self.inner).garbled.clone();
+        let (role, units) = match server {
+            watch::Server::Mail => (Role::Mail, MAIL_UNITS.iter().filter_map(|name| UnitName::new(name).ok()).collect()),
+            watch::Server::Other => (Role::Other, Vec::new()),
         };
-        let said = |stdout: &str| Output { stdout: stdout.to_string(), ..Output::default() };
-        if script.contains("print-unit | $SUDO tee") {
-            return self.install(program);
-        }
-        if script.contains("monitor dump") || script.contains("monitor check") {
-            // the guard lines of the script, then the program (or its fallback)
-            if program == Program::Missing {
-                return said("AZ-SAMPLER=missing\n");
-            }
-            if !user {
-                return said("AZ-SAMPLER=none\n");
-            }
-            if program == Program::Old {
-                return said("AZ-SAMPLER=old\n");
-            }
-            let word = if script.contains("monitor dump") { "dump" } else { "check" };
-            let args = ServerSim::monitor_args(script, word).unwrap_or_default();
-            return self.run_monitor(args);
-        }
-        if script.contains("AZ-BEGIN") || script.contains("p stat1;") {
-            if let Some(text) = garbled {
-                return said(&text);
-            }
-            return said(&lock(&self.inner).machine.run_look(script));
-        }
-        if script.contains("QueuedMessage") {
-            let g = lock(&self.inner);
-            let queue = if g.mail.cli_knows_queue { g.mail.queue.to_string() } else { "unknown".to_string() };
-            return said(&format!("QUEUE={queue}\nCERT_END={}\nNOW={}\n", g.mail.cert_end, g.machine.now));
-        }
-        if script.contains("AZ-DRIVE=") {
-            return self.drive_status(program);
-        }
-        Output { code: 127, stderr: "sh: command not found\n".to_string(), ..Output::default() }
+        let look = || host::look(&mut SimMachine(self.inner.clone()), role, &units, &Limits::default()).into_iter().map(Into::into).collect();
+        garbled.unwrap_or_else(look)
     }
 
-    fn install(&self, program: Program) -> Output {
-        let fail = |code: i32, what: &str| Output { code, stderr: format!("AZ-ERROR={what}\n"), ..Output::default() };
-        match program {
-            Program::Missing => return fail(20, "program-missing"),
-            Program::Old => return fail(21, "program-old"),
+    fn look_at_mail(&self) -> watch::Mail {
+        let g = lock(&self.inner);
+        watch::Mail {
+            waiting: if g.mail.says_queue { Seen::Known(u64::from(g.mail.queue)) } else { Seen::NotKnown },
+            certificate_ends: Seen::Known(as_openssl(g.mail.cert_end).as_str().into()),
+            now: Seen::Known(g.machine.now),
+        }
+    }
+
+    fn history(&self, since: u64) -> Outcome<History> {
+        let (program, user) = self.program_and_user();
+        Ok(match (program, user) {
+            (Program::Missing, _) => History::NoProgram,
+            (_, false) => History::NoTimer,
+            (Program::Old, true) => History::OldProgram,
+            (Program::Current, true) => History::Page(self.monitor(&["dump", "--since", &since.to_string(), "--bytes", "700000"])?),
+        })
+    }
+
+    fn timer(&self) -> Outcome<Timer> {
+        let (program, user) = self.program_and_user();
+        let printed = match (program, user) {
+            (Program::Missing, _) => return Ok(Timer::NoProgram),
+            (_, false) => return Ok(Timer::NoTimer),
+            (Program::Old, true) => return Ok(Timer::OldProgram),
+            (Program::Current, true) => self.monitor(&["check"])?,
+        };
+        let value = |name: &str| printed.lines().find_map(|line| line.strip_prefix(name));
+        match (value("STATE="), value("NEWEST=").and_then(|newest| newest.parse().ok())) {
+            (Some("none"), _) => Ok(Timer::Empty),
+            (Some("stale"), Some(newest)) => Ok(Timer::Stale { newest }),
+            (Some("ok"), Some(newest)) => Ok(Timer::Alive { newest }),
+            (Some(_) | None, _) => Err(watch::unreadable()),
+        }
+    }
+
+    fn program_and_user(&self) -> (Program, bool) {
+        let g = lock(&self.inner);
+        (g.program, g.user)
+    }
+
+    fn install(&self) -> Outcome<Done> {
+        let mut g = lock(&self.inner);
+        match g.program {
+            Program::Missing => return Err(Words::new("azworkspace-monitor-install-no-program")),
+            Program::Old => return Err(Words::new("azworkspace-monitor-install-old-program")),
             Program::Current => {}
         }
-        let mut g = lock(&self.inner);
         g.user = true;
         g.timer = true;
         g.written = vec![("azlin-monitor.service".to_string(), units::SERVICE.to_string()), ("azlin-monitor.timer".to_string(), units::TIMER.to_string())];
-        Output { stdout: "AZ-STATE=changed\n".to_string(), ..Output::default() }
+        Ok(Done::TimerSet)
     }
 
-    fn drive_status(&self, program: Program) -> Output {
-        if program == Program::Missing {
-            return Output { stdout: "AZ-DRIVE=missing\n".to_string(), ..Output::default() };
+    fn is_reachable(&self) -> Outcome<()> {
+        if lock(&self.inner).reachable {
+            Ok(())
+        } else {
+            Err(Words::new("azworkspace-ssh-failed"))
         }
-        let g = lock(&self.inner);
-        let upload = serde_json::to_string(&g.drive.status).unwrap_or_default();
-        let deliver = serde_json::json!({
-            "mailboxes": [{"address": "anna@example.org", "counts": {"seen": 0, "sealed": 0, "verified": g.drive.verified, "deleted": g.drive.deleted, "kept": g.drive.kept, "skipped": 0, "failed": g.drive.failed}}]
-        });
-        let stdout = format!("AZ-DRIVE=ok\nAZ-UPLOAD-BEGIN\n{upload}\nAZ-UPLOAD-END\nAZ-DELIVER-BEGIN\n{deliver}\nAZ-DELIVER-END\n");
-        Output { stdout, ..Output::default() }
     }
 }
 
-impl SshTransport for ServerSim {
-    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
-        Err(Words::new("azworkspace-ssh-failed"))
+/// A time as `openssl x509 -enddate` prints it: `Mar  9 10:00:00 2027 GMT`.
+fn as_openssl(time: u64) -> String {
+    static MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (year, month, day, hour, minute, second) = civil(i64::try_from(time).expect("a time of this age"));
+    format!("{} {day:>2} {hour:02}:{minute:02}:{second:02} {year} GMT", MONTHS[month as usize - 1])
+}
+
+impl Asks for ServerSim {
+    fn watch(&self, order: Order) -> Outcome<Done> {
+        self.is_reachable()?;
+        match order {
+            Order::Look { server } => Ok(Done::Looked(self.look_at_machine(server))),
+            Order::LookMail { host: _ } => Ok(Done::Mail(self.look_at_mail())),
+            Order::History { since } => self.history(since).map(Done::History),
+            Order::Timer => self.timer().map(Done::Timer),
+            Order::SetTimer => self.install(),
+        }
     }
 
-    fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
-        {
-            let mut g = lock(&self.inner);
-            if !g.reachable {
-                return Err(Words::new("azworkspace-ssh-failed"));
-            }
-            g.calls.push(script.to_string());
+    fn look_drive(&self) -> Outcome<Looked> {
+        self.is_reachable()?;
+        let g = lock(&self.inner);
+        match g.program {
+            Program::Missing => return Ok(Looked::NoProgram),
+            Program::Current | Program::Old => {}
         }
-        Ok(self.answer(script))
+        let sends = serde_json::to_string(&g.drive.status).expect("a status is JSON");
+        let reads = serde_json::json!({
+            "mailboxes": [{"address": "anna@example.org", "counts": {"seen": 0, "sealed": 0, "verified": g.drive.verified, "deleted": g.drive.deleted, "kept": g.drive.kept, "skipped": 0, "failed": g.drive.failed}}]
+        });
+        let service = |status: String| Service { runs: Seen::Known(Runs::Yes), status: Seen::Known(status) };
+        Ok(Looked::There(Box::new(Services { reads: service(reads.to_string()), sends: service(sends), record: Seen::NotKnown, now: Seen::Known(g.machine.now) })))
     }
 }

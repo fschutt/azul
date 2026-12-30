@@ -134,7 +134,8 @@ fn the_first_look_reads_the_timer_of_the_server_and_the_next_ones_only_ask_what_
 fn a_server_that_takes_no_orders_is_left_alone_and_the_page_says_why() {
     let (mut ws, _) = window_on(SampleDoor::refusing(Words::new("azworkspace-orders-not-yet").arg("host", "h")));
     let server = ws.workspace.servers[0].id.clone();
-    let _next = apply(&mut ws, run(look_job(&ws, now(), true).expect("a look")));
+    let job = look_job(&ws, now(), true).expect("a look");
+    let _next = apply(&mut ws, run(job));
     assert!(ws.monitor.engine.gaps.iter().any(|gap| gap.why.key == "azworkspace-orders-not-yet"), "{:?}", ws.monitor.engine.gaps);
     assert!(ws.monitor.engine.answer(&Query::of("server.reach.down", Range::H1), now()).lines.is_empty(), "nobody calls it dead");
     assert!(!ws.monitor.fetched.contains(&server), "its history is asked for again at the next look");

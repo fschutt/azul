@@ -23,8 +23,8 @@
 //! | [`vm_sim`] | the delete call for servers and keys of Hetzner Cloud, Vultr, DigitalOcean and Linode, each in its own dialect, with a refusal and a failure after the work was done |
 //! | [`smtp_relay_sim`] | an SMTP relay on the loopback: the greeting, the list of EHLO, the login, the mail dialogue, a login that is refused or delayed, a recipient that is deferred or refused, a port where nothing listens |
 //! | [`faults`] | a network that loses calls on purpose: never arrived, or handled and the answer lost |
-//! | [`host_sim`] | a Linux machine: `/proc`, `df`, `systemctl`, `ss` and the journal as the monitor's script reads them, with a clock and counters that grow |
-//! | `server_sim` (tests only) | a server behind the SSH seam: the machine, the mail server's queue and certificate, the mail to the drive, and the REAL `azdrive monitor` timer writing a real ring file |
+//! | [`host_sim`] | a Linux machine: `/proc`, `df`, `systemctl`, `ss` and the journal as the monitor reads them, with a clock and counters that grow |
+//! | `server_sim` (tests only) | a server that answers the app's orders for the graphs: the machine, the mail server's queue and certificate, the mail to the drive, and the REAL `azdrive monitor` timer writing a real ring file |
 //! | [`workload_sim`] | scripted stand-ins for the pages, the runners and the storage account |
 //! | [`drive_store_sim`] | the storage of a drive: signed S3 calls, keys with rights (everything, read, only add), a key that is revoked, an outage |
 //! | [`test_cert`] | a small certificate chain made at run time (an authority and a server certificate), for the TLS side of the relay simulator and for the look at a relay |

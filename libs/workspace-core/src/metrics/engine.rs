@@ -211,17 +211,6 @@ impl Engine {
         report
     }
 
-    /// Asks the server whether its timer is alive.
-    ///
-    /// # Errors
-    ///
-    /// The server could not be reached, or did not take the order.
-    pub fn check_sampler(&mut self, asks: &dyn Asks, server: &str, now: Time) -> Outcome<Sampler> {
-        let state = source_server::check(asks, now)?;
-        self.set_sampler(server, state);
-        Ok(state)
-    }
-
     /// Notes what the history timer of `server` is doing (a worker asked it).
     pub fn note_sampler(&mut self, server: &str, state: Sampler) {
         self.set_sampler(server, state);
