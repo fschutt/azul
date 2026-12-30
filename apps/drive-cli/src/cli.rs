@@ -12,13 +12,16 @@ use serde_json::Value;
 
 use crate::{
     check::check,
-    link::LINK_VERSION,
+    mail::{
+        link::LINK_VERSION,
+        native::Native,
+        storage::Opener,
+        up::{PassReport, Paths, Uploader},
+    },
     status::{self, Status},
     time::{Clock, SystemClock},
     units,
-    upload::{Opener, PassReport, Paths, S3Opener, Uploader},
 };
-
 
 /// What a command is given.
 pub struct Parts {
@@ -27,12 +30,12 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// The real clock and the real bucket client.
+    /// The real clock and the real client of the storage.
     #[must_use]
     pub fn system() -> Parts {
         Parts {
             clock: Box::new(SystemClock),
-            opener: Box::new(S3Opener::default()),
+            opener: Box::new(Native),
         }
     }
 }
@@ -156,8 +159,8 @@ pub fn exit_of(report: &PassReport) -> i32 {
 
 fn pass_text(report: &PassReport) -> String {
     let mut text = format!(
-        "UPLOADED={}\nACKED={}\nFAILED={}\n",
-        report.uploaded, report.acked, report.failed
+        "ACKED={}\nFAILED={}\n",
+        report.acked, report.failed
     );
     if let Some(code) = &report.waiting {
         text.push_str(&format!("AZ-WAITING={code}\n"));
@@ -181,7 +184,6 @@ pub fn execute(command: &Command, parts: Parts) -> Output {
             let report = check(
                 &flags.paths(),
                 flags.key.as_deref(),
-                parts.clock.now(),
                 flags.online.then_some(parts.opener.as_ref()),
             );
             out(report.exit_code(), report.text())
@@ -217,20 +219,16 @@ fn status_lines(status: &Status) -> String {
     line("UPDATED", status.updated.to_string());
     line("STARTED", status.started.to_string());
     line("PID", status.pid.to_string());
-    line("DRIVE", status.drive.clone());
+    line("SPACE", status.space.clone());
     line("PENDING_FILES", status.pending_files.to_string());
     line("PENDING_BYTES", status.pending_bytes.to_string());
     if let Some(age) = status.oldest_pending_age {
         line("OLDEST_PENDING_AGE", age.to_string());
     }
-    line("UPLOADED", status.uploaded.to_string());
     line("ACKED", status.acked.to_string());
     line("FAILED_FILES", status.failed_files.to_string());
     if let Some(at) = status.unreachable_since {
         line("UNREACHABLE_SINCE", at.to_string());
-    }
-    if let Some(at) = status.credentials_expire {
-        line("CREDENTIALS_EXPIRE", at.to_string());
     }
     if let Some(code) = &status.last_error {
         line("LAST_ERROR", code.clone());
