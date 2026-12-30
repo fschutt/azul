@@ -15,6 +15,7 @@ pub mod json;
 pub mod rpc;
 pub mod sessions;
 pub mod skill;
+pub mod words;
 
 pub use caller::{detect, from_env, Caller};
 pub use rpc::{Handler, Reply, Spec, Tool};
