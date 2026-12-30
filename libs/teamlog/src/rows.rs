@@ -555,7 +555,7 @@ impl From<TreeError> for NoRow {
 ///
 /// Implements planning/architecture.md section 5.9 (`TeamHead::state`).
 ///
-/// Caller: the node (`native/team_head.rs`, `member_get`); every device of a member, which compares the root
+/// Caller: the node (`native/guests.rs`, `native/team_log.rs`); every device of a member, which compares the root
 /// with the signed one.
 pub struct TeamRows {
     rows: Vec<(Hash48, Row)>,
