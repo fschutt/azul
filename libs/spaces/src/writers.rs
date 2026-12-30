@@ -595,7 +595,9 @@ impl<'a> Writers<'a> {
         let mut due = Vec::new();
         for member in team.members() {
             let ends = team.ends_of(&member.id).into_iter();
-            for on in ends.filter(|on| *on > key.at && *on <= self.now) {
+            // A right that ends at midnight is over at midnight. A key of that very second was made for the
+            // people of the second before.
+            for on in ends.filter(|on| *on >= key.at && *on <= self.now) {
                 let before = self.caps_on(team, &member.id, a_second_before(on));
                 let after = self.caps_on(team, &member.id, on);
                 if lost_a_right(before, after) {

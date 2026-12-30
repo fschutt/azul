@@ -15,7 +15,7 @@ use std::{
 use azlin_content::{pack::pack_name, PackName};
 use azlin_drop::{handover::to_hex, Entropy, EntropyError};
 use azlin_regbase::{sign_sender, DocumentKey, DropId, SealPublic, Sent};
-use azlin_requests::{seal, Mail, Rest, SealError, Sending, What, PIECE_MOST};
+use azlin_requests::{seal, Head, Mail, Rest, SealError, Sending, What, PIECE_MOST};
 use azlin_wire::{
     head::Header,
     values::{ObjectLength, Setting, Signatures},
@@ -149,6 +149,13 @@ impl NotSealed {
     }
 }
 
+fn why(error: SealError) -> NotSealed {
+    match error {
+        SealError::NotSealed => NotSealed::Key,
+        SealError::TooLong | SealError::NotOpened | SealError::Newer | SealError::NoFile => NotSealed::Form,
+    }
+}
+
 /// Seals a mail: one piece, or several when it is longer than [`PIECE_MOST`]. The first one of the list is the first piece.
 ///
 /// # Errors
@@ -162,52 +169,65 @@ pub fn pieces(
     message: &[u8],
     random: &mut dyn Entropy,
 ) -> Result<Vec<Piece>, NotSealed> {
-    let policy = Policy::strongest();
     let mut random = Random(random);
     let first = DropId::generate(&mut random).map_err(|_| NotSealed::Random)?;
-    let mut sending = Sending::new(first, What::Mail(mail));
-    let mut left = message;
-    let mut out: Vec<Piece> = Vec::new();
-    loop {
-        let (now, after) = left.split_at(left.len().min(PIECE_MOST));
-        let (drop, before) = if out.is_empty() {
-            (first, Setting::Unset)
-        } else {
-            (DropId::generate(&mut random).map_err(|_| NotSealed::Random)?, Setting::Is(first))
-        };
-        let (head, next) = sending.piece(now, if after.is_empty() { Rest::Last } else { Rest::More });
-        let sealed = seal(&policy, to, (&place.request, &drop), &head, now, &mut random).map_err(|why| match why {
-            SealError::NotSealed => NotSealed::Key,
-            SealError::TooLong | SealError::NotOpened | SealError::Newer | SealError::NoFile => NotSealed::Form,
-        })?;
+    let mut parts = message.chunks(PIECE_MOST);
+    // An empty mail is one piece too.
+    let start = parts.next().unwrap_or_default();
+    let what = What::Mail(mail);
+    let (head, mut sending) = if parts.len() == 0 {
+        (Head::First { what, more: None }, None)
+    } else {
+        let (head, sending) = Sending::begin(first, what, &mut random).map_err(why)?;
+        (head, Some(sending))
+    };
+    let by = By { place, to, sender };
+    let mut out = vec![by.piece((first, Setting::Unset), &head, start, &mut random)?];
+    while let (Some(sent), Some(part)) = (sending, parts.next()) {
+        let rest = if parts.len() == 0 { Rest::Last } else { Rest::More };
+        let (head, after) = sent.piece(rest).map_err(why)?;
+        let drop = DropId::generate(&mut random).map_err(|_| NotSealed::Random)?;
+        out.push(by.piece((drop, Setting::Is(first)), &head, part, &mut random)?);
+        sending = after;
+    }
+    Ok(out)
+}
+
+/// What is the same for all pieces of a mail.
+struct By<'a> {
+    place: &'a Place,
+    to: &'a SealPublic,
+    sender: &'a DocumentKey,
+}
+
+impl By<'_> {
+    /// Seals one piece and signs the question for it. `before` is the first piece, for a later one.
+    fn piece(&self, (drop, before): (DropId, Setting<DropId>), head: &Head, contents: &[u8], random: &mut Random<'_>) -> Result<Piece, NotSealed> {
+        let request = self.place.request;
+        let sealed = seal(&Policy::strongest(), self.to, (&request, &drop), head, contents, random).map_err(why)?;
         let hash = pack_name(&sealed);
         let length = sealed.len() as u64;
         let sent = Sent {
-            request: place.request,
+            request,
             drop,
             length,
             hash,
         };
-        let signed = sign_sender(&sent, sender, &mut random).map_err(|_| NotSealed::Random)?;
+        let signed = sign_sender(&sent, self.sender, random).map_err(|_| NotSealed::Random)?;
         let ask = RequestUpload {
-            request: place.request,
+            request,
             drop,
             length: ObjectLength::new(length).ok_or(NotSealed::Form)?,
             hash,
             sender: Setting::Is(Signatures::new(signed.as_bytes().to_vec()).ok_or(NotSealed::Form)?),
             first: before,
         };
-        out.push(Piece {
+        Ok(Piece {
             drop,
             hash,
             ask: ask.encode().map_err(|_| NotSealed::Form)?,
             sealed,
-        });
-        let Some(next) = next else {
-            return Ok(out);
-        };
-        sending = next;
-        left = after;
+        })
     }
 }
 
