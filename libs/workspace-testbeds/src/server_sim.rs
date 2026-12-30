@@ -15,6 +15,7 @@
 //!   test can say "at 10:03".
 //! - The queue of the mail server is a number that the test sets.
 //! - The certificate is the one the server shows on port 443; the simulator keeps only its end date.
+//! - Nothing is beyond the server: no name has an answer, and no other mail server can be called.
 //! - There is no network between the app and the server but the one this value stands for: when the
 //!   server is set down, every order is an error, and no port answers.
 
@@ -39,7 +40,7 @@ use azworkspace_core::{
     },
     server_orders::{
         drive::{Looked, Runs, Service, Services},
-        watch::{self, Asks, Done, History, Measured, Order, Timer},
+        watch::{self, Asks, Done, History, Knock, Measured, Order, Reputation, Timer},
         Seen,
     },
     stalwart_ssh::Reach,
@@ -445,6 +446,10 @@ impl Asks for ServerSim {
         match order {
             Order::Look { server } => Ok(Done::Looked(self.look_at_machine(server))),
             Order::LookMail { host: _ } => Ok(Done::Mail(self.look_at_mail())),
+            Order::LookReputation { names, domain: _ } => {
+                Ok(Done::Reputation(Reputation { names: vec![Seen::NotKnown; names.len()], deliveries: Seen::NotKnown, reports: Seen::NotKnown }))
+            }
+            Order::Knock { hosts } => Ok(Done::Knocked(vec![Knock::TimedOut; hosts.len()])),
             Order::History { since } => self.history(since).map(Done::History),
             Order::Timer => self.timer().map(Done::Timer),
             Order::SetTimer => self.install(),

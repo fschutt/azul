@@ -67,17 +67,12 @@
 4 libs/orders/src/send.rs | SH061: stays, the values are the names of our program and of an account of ours and a constant text; they are checked when they are compiled
 1 libs/php-client/runtime/build.sh | SH057
 1 libs/sdt/src/browser_check.rs | SH071: stays
-2 libs/workspace-core/src/port25_probe.rs | SH017
-1 libs/workspace-core/src/rep_dnsbl.rs | SH017
-2 libs/workspace-core/src/rep_look.rs | SH017
-1 libs/workspace-core/src/reputation.rs | SH017
 14 libs/workspace-core/src/server_files.rs | SH014
 1 libs/workspace-core/src/ssh_russh.rs | SH008
 2 libs/workspace-core/src/stalwart_doors.rs | SH061
 2 libs/workspace-core/src/stalwart_plan.rs | SH004, SH008, SH018, SH061
 1 libs/workspace-core/src/stalwart_postmaster.rs | SH061
 1 libs/workspace-core/src/stalwart_ssh.rs | SH008
-1 libs/workspace-core/src/test_mail.rs | SH017
 1 libs/workspace-core/src/upgrade.rs | SH009
 1 libs/workspace-core/src/upgrade_run.rs | SH009
 3 libs/workspace-testbeds/src/bin/azworkspace-mailcopy.rs | SH060

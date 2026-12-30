@@ -1,5 +1,5 @@
 //! `azworkspace-vmrelay`: the outgoing-mail relay of Azlin Workspace against a REAL Stalwart on a
-//! computer you own, and the log patterns of the reputation panel against its real log.
+//! computer you own, and the numbers of the reputation panel against its real log.
 //!
 //! ```text
 //! azworkspace-vmrelay USER@HOST --program FILE [--port 22] [--work DIR] [--key FILE]
@@ -24,7 +24,7 @@
 //!    that comes back to the mailbox say why, and the program prints both as the server writes them.
 //! 3. The relay is switched off: the strategy has no rule for the domain, and no relay sees a
 //!    connection from the next mail. That mail leaves directly, and the log says so.
-//! 4. The patterns of `reputation::delivery_script` are counted against the real log of the server,
+//! 4. The order for the reputation (`Order::LookReputation`) counts the real log of the server,
 //!    which has all of the above in it, and the lines that are counted are printed.
 //! 5. The look at a relay (`mail_relay_probe`, the script with `openssl s_client`) is run through the
 //!    same SSH against the TLS relays of the testbeds: a trusted certificate and a right login
@@ -32,9 +32,8 @@
 //!    STARTTLS NoTls, a port where nothing listens PortBlocked.
 //!
 //! 6. The DMARC reports: one aggregate report is mailed to `postmaster@<domain>` (the address the DNS
-//!    line of the app names, which the server watches by default), and the script of
-//!    `rep_dmarc_server` reads it back through the tool of the server. The answer of the tool is
-//!    printed as the server writes it.
+//!    line of the app names, which the server watches by default), and the order for the reputation
+//!    adds it up. What the tool of the server says of it is printed as the server writes it.
 //! 7. A server that was set up before the plan made the group `postmaster`: the group is taken
 //!    away, a report is refused with 550, the look of the Configure step says `account:postmaster`,
 //!    its apply makes the group, the look says done, a report is taken again, and a second apply
@@ -61,13 +60,13 @@
 //! - A stored plan is not used until the settings are reloaded. `apply_script` now ends with
 //!   `cli create Action/ReloadSettings --json '{}'`.
 //! - The server wrote no log at all: its log is a file in `/var/log/stalwart`, and the service user could not
-//!   make that directory. The unit has `LogsDirectory=stalwart` now, and `delivery_script` reads the files.
+//!   make that directory. The unit has `LogsDirectory=stalwart` now, and `azlin-root` reads the files.
 //! - The server refused every mail to `postmaster@` with 550 while no such address existed. The plan
 //!   makes the group `postmaster` now (without a password), and the Configure step of an older server
 //!   makes it on the look and apply (`stalwart_postmaster`).
 //! - `cli query DmarcExternalReport` does not take a filter on the domain, prints the rows of a report
-//!   as an object with the places as keys, and lists the newest report first. `rep_dmarc_server`
-//!   asks for the newest ids and keeps the reports of the domain.
+//!   as an object with the places as keys, and lists the newest report first. `azlin-root`
+//!   asks for the newest reports and keeps those of the domain.
 //! - A certificate authority that is added to the system's store is read when the server starts,
 //!   not when the settings are reloaded: the server has to be started again once.
 //!
@@ -89,9 +88,11 @@ use azworkspace_core::{
     mail_relay::RelayEntry,
     mail_relay_probe::{look_at_relay, RelayVerdict},
     mail_settings::Security,
-    rep_dmarc_server::{dmarc_script, parse_reports},
-    reputation::{delivery_script, parse_delivery},
-    server_orders::relays::{Active, OldRelays},
+    server_orders::{
+        relays::{Active, OldRelays},
+        watch::{DnsName, Done, Order, Reports, Reputation},
+        Seen as Look,
+    },
     ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
     ssh_keys::generate_and_store,
     stalwart_plan::{apply_script, triple_for, CheckState, Release, Secret, Spec, StepId, StepState, CLI_FUNCTION},
@@ -783,11 +784,17 @@ fn run(options: &Options) -> Result<bool, String> {
     for line in lines.lines() {
         println!("  |   {line}");
     }
-    let (code, counted) = server.run(&delivery_script(24), 90);
-    let found = parse_delivery(&counted, &limits);
-    v.show("the answer of delivery_script(24)", &counted);
-    v.say(code == 0 && found.is_some(), format!("the script runs and its answer is read ({found:?})"));
-    if let Some(found) = found {
+    let domain = DnsName::try_from(options.domain.clone()).map_err(|error| format!("{}: {error}", options.domain))?;
+    let reputation = || -> Result<Reputation, String> {
+        let order = Order::LookReputation { names: Vec::new(), domain: domain.clone() };
+        let Done::Reputation(found) = owner.give(&ssh, &target, |server, known| server.watch(known, order, &mut OsRng))? else {
+            return Err("the answer of another order".to_string());
+        };
+        Ok(found)
+    };
+    let before = reputation()?;
+    v.say(matches!(before.deliveries, Look::Known(_)), format!("the order counts the log ({:?})", before.deliveries));
+    if let Look::Known(found) = before.deliveries {
         v.say(found.delivered >= 3, format!("the real log counts the delivered mail: the three that went through the relay ({} delivered)", found.delivered));
         v.say(found.deferred >= 4, format!("the real log counts the attempts that wait for another try: the 454, the certificate, the login and the 451 ({} deferred)", found.deferred));
         v.say(found.bounced >= 3, format!("the real log counts the mail that was refused for good: no STARTTLS, the 554 and the address that does not exist ({} bounced)", found.bounced));
@@ -821,7 +828,7 @@ fn run(options: &Options) -> Result<bool, String> {
         let (_, json) = server.cli(&format!("cli get DmarcExternalReport '{id}' --json 2>&1 | head -c 2500\n"), 60);
         v.show("cli get DmarcExternalReport --json", &json);
     }
-    // the script takes the first ids: the tool must list the newest report first
+    // the order takes the first reports: the tool must list the newest one first
     std::thread::sleep(Duration::from_secs(2));
     let second_ip = "198.51.100.24";
     let sent_again = server.send_dmarc_report(&options.domain, second_ip, 3);
@@ -832,21 +839,19 @@ fn run(options: &Options) -> Result<bool, String> {
         let (_, json) = server.cli(&format!("cli get DmarcExternalReport '{first}' --json 2>&1 | head -c 3000\n"), 60);
         v.say(json.contains(second_ip), format!("the id that the tool lists first is the newest report (ids in the order of the tool: {ids:?})"));
     }
-    match dmarc_script(&options.domain) {
-        Some(script) => {
-            let (code, answer) = server.run(&script, 120);
-            let cut: String = answer.chars().take(2500).collect();
-            v.show("the answer of dmarc_script", &cut);
-            let read = parse_reports(&answer, &options.domain, &limits);
-            v.say(code == 0 && read.asked, format!("the script runs and the tool answered the question (exit {code}, asked {})", read.asked));
-            v.say(read.reports.len() >= 2, format!("both reports are read back ({} reports, {} unreadable)", read.reports.len(), read.unreadable));
-            v.say(read.unreadable == 0, "no answer of the tool is left unread");
-            let row = read.reports.iter().flat_map(|r| r.rows.iter()).find(|row| row.source_ip == reporter_ip);
-            v.say(row.is_some_and(|row| row.count == 7 && !row.dkim_pass && !row.spf_pass), format!("the row of the sending address has its count and both checks failed ({row:?})"));
-            let other = read.reports.iter().flat_map(|r| r.rows.iter()).find(|row| row.source_ip == second_ip);
-            v.say(other.is_some_and(|row| row.count == 3), format!("the row of the second report is there ({other:?})"));
+    let after = reputation()?;
+    match (&before.reports, &after.reports) {
+        (Look::Known(old), Look::Known(new)) => {
+            v.say(new.reports == old.reports + 2, format!("the order reads both reports ({} before, {} now)", old.reports, new.reports));
+            v.say(new.unreadable == old.unreadable, format!("no report is left unread ({} before, {} now)", old.unreadable, new.unreadable));
+            for (ip, count) in [(reporter_ip, 7), (second_ip, 3)] {
+                // a computer that was used before has the reports of the runs before
+                let of = |reports: &Reports| reports.senders.iter().find(|sender| sender.address.to_string() == ip).map_or((0, 0), |sender| (sender.messages, sender.passed));
+                let (was, now) = (of(old), of(new));
+                v.say(now.0 == was.0 + count && now.1 == was.1, format!("{ip} has {count} messages more, and none of them passed ({was:?} before, {now:?} now)"));
+            }
         }
-        None => v.say(false, "the domain of the test makes a script"),
+        (before, after) => v.say(false, format!("the order gives the sum of the reports ({before:?} before, {after:?} after)")),
     }
 
     // ---- 7. a server that was set up before the group postmaster ----

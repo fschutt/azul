@@ -86,8 +86,6 @@ mod loopback_tests;
 #[cfg(all(test, unix))]
 mod mail_files_tests;
 #[cfg(test)]
-mod port25_tests;
-#[cfg(test)]
 mod reputation_tests;
 #[cfg(test)]
 mod russh_loopback_tests;
