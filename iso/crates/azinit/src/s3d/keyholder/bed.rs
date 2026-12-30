@@ -1,8 +1,11 @@
 //! One server with its folder, its database, its maps and its keys, for the tests of this folder.
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use azlin_keys::{SystemClockSeam, UnixTime};
 use azlin_proto::keys::{strong_public_of, Seed};
 use azlin_proto::placement::fixture::{dc, first, map_key, root, server, vouched};
 use azlin_proto::placement::map::{GroupKey, Rule};
@@ -13,13 +16,15 @@ use azlin_regbase::{
     AnchorSet, AnchorsFrom, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MetaGroupId, SignerPublic,
     VoterId,
 };
-use azlin_registry::keys::{apply_key, KeyCmd, KeyOutcome, KeyRows, RotationRules};
+use azlin_registry::keys::{apply_key, KeyCmd, KeyOutcome, KeyRows};
 use azlin_registry::rows::{KeyEpochRow, KeyKind, VoterSet};
 use azlin_registry::testkit::end_group_key;
 use azlin_registry::{ApplyCtx, Change, RegistryRead, RegistryStore};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
+use super::ask::Voters;
+use super::clock::OwnClock;
 use super::{Before, Keys, NoStep, Pins, Step};
 use crate::s3d::map::MapState;
 use crate::s3d::meta::registry::{SqlRegistry, SCHEMA};
@@ -33,6 +38,31 @@ pub const DAY: u64 = 24 * 60 * 60;
 
 pub fn at(seconds: u64) -> LeaderTime {
     LeaderTime::from_secs(T0.unsigned_abs() + seconds)
+}
+
+/// What each other server says when it is asked for its box key. One that is not in the list is away.
+pub struct Says(BTreeMap<ServerId, String>);
+
+impl Says {
+    /// Each server in `there` shows the key that it has made from its seed.
+    pub fn of(there: &[(ServerId, &Seed)]) -> Says {
+        let there = there.iter();
+        let keys = there.map(|(id, seed)| (*id, seed.box_key().public_b64()));
+        Says(keys.collect())
+    }
+}
+
+impl Voters for Says {
+    async fn box_key(&self, server: ServerId) -> Result<String, String> {
+        self.0.get(&server).cloned().ok_or("away".to_string())
+    }
+}
+
+/// A clock that shows the seconds in `time`.
+pub fn clock_of(time: &Arc<AtomicU64>) -> OwnClock {
+    let time = time.clone();
+    let read = move || Ok(UnixTime::from_secs(time.load(Ordering::SeqCst)));
+    OwnClock::of_a_test(SystemClockSeam::new(read))
 }
 
 /// Server `id` as the map names it: with the hash of the box key that it makes from `seed`.
@@ -54,6 +84,8 @@ pub struct Bed {
     pub map: ClusterMap,
     pub pins: Arc<Pins>,
     pub keys: Keys,
+    /// What the clock of the server shows.
+    pub time: Arc<AtomicU64>,
     pub index: u64,
 }
 
@@ -75,7 +107,10 @@ impl Bed {
         map.seeds = vec![ME];
         let folders = [dir.path().to_path_buf()];
         let pins = Arc::new(Pins::open(&folders, seed.clone(), ME, Before::New));
-        let keys = Keys::new(&seed, ME, dir.path(), pins.clone(), maps.clone(), sm);
+        let time = Arc::new(AtomicU64::new(T0.unsigned_abs()));
+        let clock = clock_of(&time);
+        let (home, pinned, map_of) = (dir.path(), pins.clone(), maps.clone());
+        let keys = Keys::with_clock(&seed, ME, home, pinned, map_of, sm, clock);
         let mut bed = Bed {
             dir,
             seed,
@@ -84,6 +119,7 @@ impl Bed {
             map,
             pins,
             keys,
+            time,
             index: 0,
         };
         bed.sign_map();
@@ -160,15 +196,17 @@ impl Bed {
             .unwrap();
     }
 
-    /// The leader does what the plan says until no step goes on. Gives the reasons of the steps that did not go in the last round.
+    /// The leader does what the plan says until no step goes on. Gives the reasons of the steps that did not go in the last round. From now
+    /// on the clock of the server shows `now`.
     pub async fn lead(&mut self, now: LeaderTime) -> Vec<String> {
+        self.time.store(now.as_secs(), Ordering::SeqCst);
         for _ in 0..8 {
-            let plan = self.keys.plan(now, RotationRules::DEFAULT).await.unwrap();
+            let plan = self.keys.plan(now).await.unwrap();
             let copies = plan.reseal.iter();
             let copies = copies.map(|(kind, epoch, to)| Step::CopyFor(*kind, *epoch, *to));
             let mut steps: Vec<Step> = copies.collect();
             steps.extend((!plan.needs.is_empty()).then_some(Step::Identity));
-            steps.extend(plan.stage.map(Step::NextKey));
+            steps.extend(plan.stage.map(|_| Step::NextKey));
             steps.extend(plan.probe.map(|_| Step::Try));
             let (mut went_on, mut failed) = (false, Vec::new());
             for step in steps {
@@ -230,7 +268,8 @@ impl Bed {
         let folders = [self.dir.path().to_path_buf()];
         self.pins = Arc::new(Pins::open(&folders, self.seed.clone(), ME, Before::Known));
         let (pins, maps) = (self.pins.clone(), self.maps.clone());
-        self.keys = Keys::new(&self.seed, ME, self.dir.path(), pins, maps, sm);
+        let clock = clock_of(&self.time);
+        self.keys = Keys::with_clock(&self.seed, ME, self.dir.path(), pins, maps, sm, clock);
     }
 
     pub fn key_rows(&self) -> Vec<KeyEpochRow> {

@@ -40,13 +40,16 @@ use serde::{Deserialize, Serialize};
 
 use super::look::look_with;
 use super::order;
+use crate::s3d::keyholder::clock::AnotherTime;
 use crate::s3d::{Node, NodeError};
 
 /// Signs what the leader gives out.
 ///
-/// The key lies with a program of its own ([`crate::s3d::keyholder`]). It gets the facts of a paper as typed values and
-/// writes the paper itself. A call "sign these bytes" does not exist, so whoever takes over the program that asks can
-/// have papers written as long as he is in it, and leaves without the key.
+/// The key lies with the keyholder ([`crate::s3d::keyholder`]). It gets the facts of a paper as typed values and writes
+/// the paper itself. A call "sign these bytes" does not exist, and it checks the time in the facts with its own clock.
+///
+/// It runs in the process that asks. So whoever takes that process over can read the key in its memory. The callers use
+/// this trait alone, and they stay as they are when the keyholder becomes a program of its own.
 pub trait Signs: Send + Sync {
     /// Opens the credential key that is active in this server's rows now, if it is not open yet, and says which one it
     /// is.
@@ -76,6 +79,9 @@ pub enum NotSigned {
     /// Another key was opened since the question began.
     #[error("another credential key is open")]
     AnotherKey,
+    /// The facts have the time of another day.
+    #[error("{0}")]
+    AnotherTime(#[from] AnotherTime),
     /// One account had more papers written than it may in this time.
     #[error("too many papers for one account")]
     TooMany,
