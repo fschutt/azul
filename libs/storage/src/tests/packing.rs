@@ -82,7 +82,7 @@ fn put_all<D: Drive>(drive: &EncryptedDrive<D>, files: &[(String, Vec<u8>)]) {
 fn dangling(drive: &EncryptedDrive<Arc<MemBucket>>) -> Vec<String> {
     let mut out = Vec::new();
     for (path, entry) in drive.all_entries("").unwrap() {
-        let Some(object) = entry.object else {
+        let Some(object) = entry.object().cloned() else {
             continue;
         };
         if drive.inner().object(&object.bucket_object().bucket_key()).is_none() {
@@ -114,7 +114,7 @@ fn small_files_written_together_share_one_pack_and_each_reads_back() {
     for (path, bytes) in &files {
         assert_eq!(&drive.get(path).unwrap(), bytes, "{path}");
         let entry = drive.entry(path).unwrap();
-        let object = entry.object.unwrap();
+        let object = entry.object().cloned().unwrap();
         let packed = object.packed.as_ref().expect("a small file is packed");
         assert_eq!(object.blake3, azul_crypto::hash::blake3_256(bytes), "its own BLAKE3");
         assert_eq!(drive.head(path).unwrap().size, bytes.len() as u64);
@@ -159,14 +159,14 @@ fn a_file_at_the_threshold_keeps_an_object_of_its_own() {
             (String::from("small.bin"), small.clone()),
         ],
     );
-    let big_object = drive.entry("big.bin").unwrap().object.unwrap();
+    let big_object = drive.entry("big.bin").unwrap().object().cloned().unwrap();
     assert!(big_object.packed.is_none(), "512 KiB and more: its own object");
-    assert!(drive.entry("small.bin").unwrap().object.unwrap().packed.is_some());
+    assert!(drive.entry("small.bin").unwrap().object().cloned().unwrap().packed.is_some());
     assert_eq!(drive.get("big.bin").unwrap(), big);
     assert_eq!(drive.get("small.bin").unwrap(), small);
     // A single write packs too.
     drive.put("one.txt", b"one small file").unwrap();
-    assert!(drive.entry("one.txt").unwrap().object.unwrap().packed.is_some());
+    assert!(drive.entry("one.txt").unwrap().object().cloned().unwrap().packed.is_some());
     assert_eq!(drive.get("one.txt").unwrap(), b"one small file");
 }
 
@@ -228,7 +228,7 @@ fn an_update_goes_into_a_new_pack_and_never_rewrites_the_old_one() {
     drive.delete("notes/0004.txt").unwrap();
     assert_eq!(drive.inner().object(&packs[0]).unwrap(), before, "the pack is never rewritten");
     assert_eq!(data_objects(drive.inner()).len(), 2, "the new version in a new pack");
-    let edited = drive.entry("notes/0003.txt").unwrap().object.unwrap();
+    let edited = drive.entry("notes/0003.txt").unwrap().object().cloned().unwrap();
     assert_ne!(edited.bucket_object().bucket_key(), packs[0]);
     assert_eq!(drive.get("notes/0003.txt").unwrap(), b"edited");
     assert_eq!(drive.get("notes/0005.txt").unwrap(), small_files(10, 1_000)[5].1);
@@ -488,7 +488,7 @@ fn repacking_keeps_every_file_readable_and_retires_the_old_packs() {
     for (i, (path, bytes)) in files.iter().enumerate() {
         if i % 4 == 0 {
             assert_eq!(&drive.get(path).unwrap(), bytes, "{path}");
-            let object = drive.entry(path).unwrap().object.unwrap();
+            let object = drive.entry(path).unwrap().object().cloned().unwrap();
             assert!(!old_packs.contains(&object.bucket_object().bucket_key()));
         } else {
             assert!(matches!(drive.get(path), Err(DriveError::NotFound { .. })));
@@ -530,8 +530,8 @@ fn a_copy_of_a_packed_file_moves_with_it() {
     }
     let report = drive.repack(now_unix()).unwrap();
     assert_eq!(report.files_moved, 1, "one version, named twice");
-    let a = drive.entry("notes/0000.txt").unwrap().object.unwrap();
-    let b = drive.entry("copies/first.txt").unwrap().object.unwrap();
+    let a = drive.entry("notes/0000.txt").unwrap().object().cloned().unwrap();
+    let b = drive.entry("copies/first.txt").unwrap().object().cloned().unwrap();
     assert_eq!(a, b, "both names follow the move");
     assert_eq!(drive.get("copies/first.txt").unwrap(), files[0].1);
 }
@@ -556,7 +556,7 @@ fn the_garbage_collection_spares_a_retired_pack_the_index_names_again() {
     }
     let now = now_unix();
     drive.repack(now).unwrap();
-    let old_pack = old_entry.object.as_ref().unwrap().bucket_object();
+    let old_pack = old_entry.object().unwrap().bucket_object();
     // A restore from the history names the old version again.
     index
         .apply(vec![IndexChange::Put {
@@ -665,7 +665,7 @@ fn a_shared_packed_file_moves_into_an_object_of_its_own_first() {
     put_all(&drive, &files);
     let share = ShareKey::generate().unwrap();
     let shared = drive.share_file("notes/0002.txt", &share).unwrap();
-    let entry = drive.entry("notes/0002.txt").unwrap().object.unwrap();
+    let entry = drive.entry("notes/0002.txt").unwrap().object().cloned().unwrap();
     assert!(entry.packed.is_none(), "a share never carries a pack's key");
     assert_eq!(shared.object, entry.id);
     assert_eq!(read_shared(drive.inner(), &shared, &share).unwrap(), files[2].1);
@@ -673,7 +673,7 @@ fn a_shared_packed_file_moves_into_an_object_of_its_own_first() {
     for (path, bytes) in &files {
         assert_eq!(&drive.get(path).unwrap(), bytes);
     }
-    assert!(drive.entry("notes/0001.txt").unwrap().object.unwrap().packed.is_some());
+    assert!(drive.entry("notes/0001.txt").unwrap().object().cloned().unwrap().packed.is_some());
 }
 
 #[test]
@@ -699,7 +699,7 @@ fn a_key_rotation_rewraps_packed_files_and_the_reencryption_repacks_them() {
             .unwrap();
     assert!(done);
     for (path, bytes) in &files {
-        let object = after.entry(path).unwrap().object.unwrap();
+        let object = after.entry(path).unwrap().object().cloned().unwrap();
         assert_eq!(object.wrapped_key.key_id, new.id());
         assert_ne!(object.bucket_object().bucket_key(), old_pack, "{path} left the old pack");
         assert_eq!(&after.get(path).unwrap(), bytes);
@@ -725,7 +725,7 @@ fn bad_entries_of_a_removed_member_do_not_keep_the_files_under_the_old_key() {
     let good = index.get(&files[0].0).unwrap().unwrap();
     let bad = |id: u8, change: &dyn Fn(&mut crate::encrypted::StoredObject)| {
         let mut entry = good.clone();
-        let object = entry.object.as_mut().unwrap();
+        let object = entry.object_mut().unwrap();
         // the first one that is looked at
         object.id = ObjectId([id; crate::crypto::OBJECT_ID_LEN]);
         change(object);
@@ -744,7 +744,7 @@ fn bad_entries_of_a_removed_member_do_not_keep_the_files_under_the_old_key() {
     assert!(done, "the pass comes to its end");
     assert_eq!((state.failed, state.failed_paths.as_slice()), (1, &[String::from("bad-0.txt")][..]), "and says which file it left");
     for (path, bytes) in &files {
-        let object = after.entry(path).unwrap().object.unwrap();
+        let object = after.entry(path).unwrap().object().cloned().unwrap();
         assert_ne!(object.bucket_object().bucket_key(), old_pack, "{path} left the old pack");
         assert_eq!(&after.get(path).unwrap(), bytes);
     }
@@ -869,7 +869,7 @@ fn a_packed_ten_kilobyte_file_is_one_read_of_one_data_shard() {
     put_all(&drive, &files);
     let mut seen = 0;
     for (path, _) in &files {
-        let object = drive.entry(path).unwrap().object.unwrap();
+        let object = drive.entry(path).unwrap().object().cloned().unwrap();
         let packed = object.packed.unwrap();
         if packed.pack.object_len < crate::packing::ALIGN_FROM {
             continue;
@@ -908,7 +908,7 @@ const BASELINE_JPEG: &[u8] = include_bytes!("../../../compress/tests/fixtures/ba
 
 /// The record of the packed file `path`: its codec byte, then its data, from its pack.
 fn record_of(drive: &EncryptedDrive<Arc<MemBucket>>, path: &str) -> Vec<u8> {
-    let object = drive.entry(path).unwrap().object.unwrap();
+    let object = drive.entry(path).unwrap().object().cloned().unwrap();
     let packed = object.packed.clone().expect("packed");
     let pack = packed.pack.id;
     let key = drive.drive_key.unwrap_file_key(&object.wrapped_key, &pack).unwrap();
@@ -931,7 +931,7 @@ fn a_small_json_file_is_packed_with_a_shipped_dictionary_and_a_small_jpeg_throug
         assert_eq!(record[0], codec, "{path}");
         assert!(record.len() < plain.len(), "{path}: {} of {}", record.len(), plain.len());
         let entry = drive.entry(path).unwrap();
-        assert!(entry.object.unwrap().compressed, "{path}");
+        assert!(entry.object().cloned().unwrap().compressed, "{path}");
         assert_eq!(drive.get(path).unwrap(), plain, "{path}");
     }
 }
@@ -1539,7 +1539,7 @@ impl NameIndex for LiesAboutPackedFiles {
     fn list(&self, request: &ListRequest) -> Result<IndexPage, DriveError> {
         let mut page = self.0.list(request)?;
         for (_, entry) in &mut page.entries {
-            if let Some(object) = entry.object.as_mut().filter(|o| o.packed.is_some()) {
+            if let Some(object) = entry.object_mut().filter(|o| o.packed.is_some()) {
                 object.blake3[0] ^= 0xff;
             }
         }

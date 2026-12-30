@@ -296,8 +296,7 @@ fn refused(why: NotAdded) -> Refused {
                 | WrapKind::SpaceKey
                 | WrapKind::Escrow
                 | WrapKind::Older
-                | WrapKind::Recovery
-                | WrapKind::RequestAddress => KeyOf::Member { member },
+                | WrapKind::Recovery => KeyOf::Member { member },
             };
             Refused::Lost(Lost::NoWrap { of, place })
         }

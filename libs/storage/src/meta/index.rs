@@ -50,7 +50,7 @@ use super::{
 use crate::{
     crypto::{DriveKey, ObjectId as DataId},
     encrypted::{
-        EncryptedDrive, IndexChange, IndexEntry, IndexPage, IndexProvider, NameIndex, Upkept,
+        Content, EncryptedDrive, IndexChange, IndexEntry, IndexPage, IndexProvider, NameIndex, Upkept,
     },
     key::folder_of,
     meta::{
@@ -79,7 +79,7 @@ fn marker() -> IndexEntry {
     IndexEntry {
         size: 0,
         modified: None,
-        object: None,
+        content: Content::Folder,
     }
 }
 

@@ -17,7 +17,7 @@ use futures::future::BoxFuture;
 use tokio::net::UdpSocket;
 use tokio::time::{timeout, timeout_at, Instant};
 
-use super::servers::{Listed, OwnMachine, TimeServers};
+use super::servers::{Listed, OwnMachine, Servers};
 use super::{Asked, Clocks, Reply, Round, Rounds};
 use crate::util::dns::NodeResolver;
 
@@ -29,7 +29,7 @@ const PACKET_MAX: usize = 2048;
 
 /// The signed time servers of a cluster.
 pub struct SignedServers<L> {
-    /// Whom to ask. It is looked up again for every round, so a change of the settings counts without a restart.
+    /// Whom to ask. It is looked up again for every round, so a new map counts without a restart.
     listed: L,
     dns: NodeResolver,
 }
@@ -60,7 +60,7 @@ where
 }
 
 /// Asks some of `servers`, each of them twice. One that does not answer the first time is not asked again in this round.
-async fn ask(servers: &TimeServers, dns: &NodeResolver, clocks: &dyn Clocks) -> Round {
+async fn ask(servers: &Servers, dns: &NodeResolver, clocks: &dyn Clocks) -> Round {
     let mut asked: BTreeMap<SourceId, Reply> = BTreeMap::new();
     let mut round = match random::<8>() {
         Ok(order) => Measurement::new(servers.list(), u64::from_le_bytes(order), SERVERS),
@@ -121,12 +121,12 @@ async fn ask(servers: &TimeServers, dns: &NodeResolver, clocks: &dyn Clocks) -> 
     done(servers, &round, asked)
 }
 
-fn done(servers: &TimeServers, round: &Measurement, asked: BTreeMap<SourceId, Reply>) -> Round {
+fn done(servers: &Servers, round: &Measurement, asked: BTreeMap<SourceId, Reply>) -> Round {
     let asked = asked.into_iter().filter_map(|(source, reply)| {
         let place = servers.place(source)?;
         Some(Asked {
             source,
-            address: format!("{}:{}", place.host, place.port),
+            address: place.address(),
             operator: place.operator.clone(),
             reply,
         })
@@ -141,7 +141,7 @@ fn done(servers: &TimeServers, round: &Measurement, asked: BTreeMap<SourceId, Re
 async fn one_question(
     round: &mut Measurement,
     question: &Question,
-    servers: &TimeServers,
+    servers: &Servers,
     dns: &NodeResolver,
     clocks: &dyn Clocks,
 ) -> Result<(), String> {

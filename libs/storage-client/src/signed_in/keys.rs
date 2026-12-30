@@ -6,13 +6,17 @@
 //! Who sealed it is asked only to name somebody when the key is wrong. Example: Ben's laptop sealed the key of "Plans"
 //! to Anna and was taken out a year later. Anna still opens the envelope.
 
-use std::{collections::BTreeMap, fmt, iter::successors};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    iter::successors,
+};
 
 use azlin_groupkeys::KeyRing;
 use azlin_keys::strong::{
     person::open_person_keys,
-    space::{open_space_keys, NamedSpaceKey, SpaceKey},
-    KeyBundle, KeyError, StrongError, StrongKeys, StrongPublic,
+    space::{open_space_keys, KeyWrap, NamedSpaceKey, Opened, SpaceKey, WrapName},
+    Fault, KeyBundle, KeyError, StrongError, StrongKeys, StrongPublic,
 };
 use azlin_known::{Read, Why};
 use azlin_seams::{DeviceId, Epoch, KeyId, MemberId, SpaceId, Stamp};
@@ -137,6 +141,10 @@ pub struct SpaceKeys {
     opened: BTreeMap<Epoch, SpaceKey>,
     wrong: BTreeMap<Epoch, DeviceId>,
     damaged: Vec<Damaged>,
+    /// The links that came: the number of an older key, and the id of the later one that opens it.
+    links: BTreeSet<WrapName>,
+    /// The older keys that are here although their links are rubbish.
+    unlinked: BTreeSet<Epoch>,
 }
 
 impl SpaceKeys {
@@ -183,6 +191,8 @@ impl SpaceKeys {
             first: first_for(list, &person.member),
             wrong: wrong.collect(),
             damaged: damaged.collect(),
+            unlinked: unlinked(&stored, &opened),
+            links: links_of(&stored).collect(),
             opened: opened.keys,
         })
     }
@@ -198,6 +208,18 @@ impl SpaceKeys {
     #[must_use]
     pub fn damaged(&self) -> &[Damaged] {
         &self.damaged
+    }
+
+    /// The older keys that this device has and that nobody else gets through a link.
+    /// [`JustRead::older_keys_again`](crate::new_keys::JustRead::older_keys_again) seals them again.
+    pub(crate) fn unlinked(&self) -> impl Iterator<Item = &SpaceKey> {
+        let epochs = self.unlinked.iter();
+        epochs.filter_map(|epoch| self.opened.get(epoch))
+    }
+
+    /// The links that the servers have, good and bad ones.
+    pub(crate) const fn links(&self) -> &BTreeSet<WrapName> {
+        &self.links
     }
 
     /// The newest key that the list names. Whatever is new is sealed with it, and with no other: somebody who was taken
@@ -256,6 +278,27 @@ impl fmt::Debug for SpaceKeys {
             self.opened.len()
         )
     }
+}
+
+fn links_of(stored: &[KeyWrap]) -> impl Iterator<Item = WrapName> + '_ {
+    stored.iter().filter_map(|wrap| match wrap.name {
+        WrapName::Older { .. } => Some(wrap.name),
+        WrapName::Key { .. } => None,
+    })
+}
+
+/// The older keys that were opened, although every link that came for them is rubbish. A link that this device could not try,
+/// because it does not have the later key, may be good.
+fn unlinked(stored: &[KeyWrap], opened: &Opened<SpaceKey>) -> BTreeSet<Epoch> {
+    let failed = opened.failed.iter();
+    let rubbish = failed.filter(|failed| failed.why.fault() == Fault::Envelope);
+    let rubbish: BTreeSet<WrapName> = rubbish.map(|failed| failed.name).collect();
+    let (bad, good): (Vec<WrapName>, Vec<WrapName>) =
+        links_of(stored).partition(|link| rubbish.contains(link));
+    let good: BTreeSet<Epoch> = good.iter().map(WrapName::epoch).collect();
+    let bad = bad.iter().map(WrapName::epoch);
+    bad.filter(|epoch| opened.keys.contains_key(epoch) && !good.contains(epoch))
+        .collect()
 }
 
 /// The oldest key that this person gets by a grant of his own. `None`: he is in the space through a group, and what is

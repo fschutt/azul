@@ -17,6 +17,8 @@
 //!
 //! Somebody of another account comes in by another way: his keys stand in the log of his own account.
 
+use std::collections::BTreeMap;
+
 use azlin_keys::strong::space::OlderKey;
 use azlin_regbase::Place;
 use azlin_seams::{Entropy, GroupId, MemberId, Stamp};
@@ -39,6 +41,16 @@ pub enum SharedWith {
 }
 
 impl SharedWith {
+    /// `None`: somebody of another account.
+    #[must_use]
+    pub const fn of(grantee: Grantee) -> Option<SharedWith> {
+        match grantee {
+            Grantee::Member(member) => Some(SharedWith::Member(member)),
+            Grantee::Group(group) => Some(SharedWith::Group(group)),
+            Grantee::External { .. } => None,
+        }
+    }
+
     /// The row of the member list for it.
     #[must_use]
     pub const fn grantee(self) -> Grantee {
@@ -126,6 +138,25 @@ impl RightStands {
             (_, None) => RightStands::NotThere,
         }
     }
+}
+
+/// Everybody of the account with whom the space is shared, or will be. A program shows it before it asks who else comes in.
+#[must_use]
+pub fn shared(list: &SpaceState) -> BTreeMap<SharedWith, RightStands> {
+    let counts = list.active_grants().map(|grant| grant.grantee);
+    let waits = list.waiting().filter_map(|waiting| {
+        let entry = list.chain().get(waiting.place.seq)?;
+        let SpaceOp::Grant { to, .. } = entry.op() else {
+            return None;
+        };
+        Some(to.grantee())
+    });
+    counts
+        .chain(waits)
+        .filter_map(SharedWith::of)
+        .map(|with| (with, RightStands::of(list, with)))
+        .filter(|(_, stands)| *stands != RightStands::NotThere)
+        .collect()
 }
 
 /// An order that gives somebody a right later.

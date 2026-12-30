@@ -1,0 +1,15 @@
+# row: session-a-person-asks-as-an-app
+# why: the row of a person is taken for the one of an app, so his question goes past the rules for people
+# killers: azlin-registry:s9b_15_who_may_refresh_as_an_app
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -359,7 +359,7 @@
+     let member = view
+         .member(&cmd.account, member_id)?
+         .ok_or(RefreshRefusal::Unauthorized)?;
+-    if member.kind != MemberKind::App {
++    if !matches!(member.kind, MemberKind::App | MemberKind::Person) {
+         return Err(RefreshRefusal::Unauthorized.into());
+     }
+     member

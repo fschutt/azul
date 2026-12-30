@@ -733,7 +733,7 @@ pub fn rewrap_index_with(
         let mut changes = Vec::new();
         let mut unwrapped = 0;
         for (path, entry) in all_entries(index)? {
-            let Some(object) = entry.object.as_ref() else {
+            let Some(object) = entry.object() else {
                 continue;
             };
             if object.wrapped_key.key_id == new_id {
@@ -768,7 +768,7 @@ pub fn rewrap_index_with(
                 .map_err(|e| e.for_key(&path))?;
             let expect = entry.as_it_is();
             let mut rewrapped = entry.clone();
-            if let Some(o) = rewrapped.object.as_mut() {
+            if let Some(o) = rewrapped.object_mut() {
                 o.wrapped_key = wrapped;
             }
             changes.push(IndexChange::Put {
@@ -1364,7 +1364,7 @@ pub fn reencrypt_pass<D: Drive>(
 ) -> Result<bool, DriveError> {
     permit.allows_key(Op::Reencrypt, drive.drive_key_id())?;
     for (path, entry) in drive.all_entries("")? {
-        let due = entry.object.as_ref().is_some_and(|o| o.packed.is_none())
+        let due = entry.object().is_some_and(|o| o.packed.is_none())
             && entry.modified.unwrap_or(0) < state.before
             && state.cursor.as_deref().is_none_or(|done| path.as_str() > done);
         if !due {

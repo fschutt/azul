@@ -71,7 +71,11 @@ fn out(company: &Company, group: &Group, signed: Stamp) -> RightProof {
     );
     entries
         .unwrap()
-        .with_heads(group.sign(team_head_at(company, signed)), None)
+        .with_heads(
+            group.sign(team_head_at(company, signed)),
+            None,
+            group.certificate(),
+        )
         .unwrap()
 }
 
@@ -202,7 +206,9 @@ fn of_space(
         ..*head.told()
     };
     let team = group.sign(team_head_at(company, signed));
-    entries.with_heads(team, Some(group.sign(list))).unwrap()
+    let heads = (team, Some(group.sign(list)));
+    let proof = entries.with_heads(heads.0, heads.1, group.certificate());
+    proof.unwrap()
 }
 
 /// Bob may only send files. The key counts when the metadata group has signed both heads a moment ago, and when this device knows how late it is.

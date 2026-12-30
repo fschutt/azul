@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use azlin_keys::strong::request::request_ctx;
 use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope};
 use azlin_policy::Policy;
@@ -205,10 +204,6 @@ pub fn wrapped(kind: WrapKind, recipient: KeyId, number: u32) -> WrappedKey {
     let (epoch, to) = (named.epoch, recipient);
     let about = match kind {
         WrapKind::Older => named.ctx(&WrapName::Older { epoch, to }),
-        WrapKind::RequestAddress => {
-            let key = seal_public(DAVE);
-            request_ctx(&INBOX, &KeyId::of_sealing(key.suite(), key.keys()))
-        }
         WrapKind::SpaceKey
         | WrapKind::MemberKey
         | WrapKind::GroupKey

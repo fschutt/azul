@@ -66,6 +66,9 @@ fn a_space_with_a_link_gets_a_new_key() {
         payer: Payer::Owner,
     };
     bed.does(ALICE, to_the_link, Vec::new());
+    assert!(bed.list().grant(&link).is_none(), "no passkey signed it");
+    bed.now += A_DAY;
+    bed.does_the_regular_work();
     assert!(bed.list().grant(&link).is_some(), "the link is open");
     bed.does(ALICE, revoke(person(BOB)), Vec::new());
     let keys = bed.keys_of(2);

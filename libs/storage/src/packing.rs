@@ -74,7 +74,7 @@ use crate::{
     },
     durable::{self, Mode},
     encrypted::{
-        expect_of, info_of, read_error, EncryptedDrive, Expect, IndexChange, IndexEntry, ReadError,
+        expect_of, info_of, read_error, Content, EncryptedDrive, Expect, IndexChange, IndexEntry, ReadError,
         StoredObject,
     },
     key::check_key,
@@ -451,7 +451,7 @@ impl Member {
         IndexEntry {
             size: self.size,
             modified,
-            object: Some(StoredObject {
+            content: Content::Object(StoredObject {
                 id: self.version,
                 stored_size: length,
                 blake3: self.blake3,
@@ -1646,7 +1646,7 @@ impl<D: Drive> EncryptedDrive<D> {
     fn pack_uses(&self) -> Result<BTreeMap<ObjectId, PackUse>, DriveError> {
         let mut uses: BTreeMap<ObjectId, PackUse> = BTreeMap::new();
         for (path, entry) in self.all_entries("")? {
-            let Some(object) = entry.object.as_ref() else {
+            let Some(object) = entry.object() else {
                 continue;
             };
             let Some(packed) = object.packed.clone() else {
@@ -1799,7 +1799,7 @@ impl<D: Drive> EncryptedDrive<D> {
         };
         let mut tried = Vec::new();
         let entries = pack_use.versions.values().flat_map(|(_, paths)| paths.iter().map(|(_, entry)| entry));
-        for object in entries.filter_map(|entry| entry.object.as_ref()) {
+        for object in entries.filter_map(|entry| entry.object()) {
             let Some(packed) = &object.packed else {
                 continue;
             };
@@ -1867,7 +1867,7 @@ impl<D: Drive> EncryptedDrive<D> {
                 let Some((path, entry)) = paths.first() else {
                     continue;
                 };
-                let Some(object) = entry.object.as_ref() else {
+                let Some(object) = entry.object() else {
                     continue;
                 };
                 let end = at.offset.checked_add(at.length).filter(|end| *end <= body.len() as u64);
@@ -1918,7 +1918,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let mut packs: HashMap<ObjectId, u64> = HashMap::new();
         let mut versions: HashMap<ObjectId, u64> = HashMap::new();
         for (_, entry) in self.all_entries("")? {
-            let Some(object) = entry.object.as_ref() else {
+            let Some(object) = entry.object() else {
                 continue;
             };
             match &object.packed {

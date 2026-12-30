@@ -7,7 +7,7 @@ use azlin_wire::refuse::{Refusal as WireRefusal, WhyWait};
 use azlin_wire::verbs::{MissingWrap, Rest, WrapKind};
 
 use super::super::bed::*;
-use super::super::fetch::{missing, NoRight};
+use super::super::fetch::{missing, space_head_of, NoRight};
 use super::super::lists::NoMemory;
 use super::super::Refused;
 use super::*;
@@ -217,4 +217,39 @@ fn a_stop_without_agreed_time_still_stops() {
     assert_eq!(bed.list().waiting().count(), 0);
     assert_eq!(her_right(&bed), None);
     assert!(bed.may_fetch(CAROL).is_err());
+}
+
+/// The same hours, and a phone reads the list before Anna stops the order. The head that it gets says the last second before noon, and so does the entry
+/// that follows. A head with the time of three o'clock would be newer than an honest entry that it does not know of, and the phone would take the
+/// servers for liars.
+#[test]
+fn a_stop_after_a_head_without_agreed_time_counts() {
+    let mut bed = carol_waits();
+    let entry = bed.places().space.expect("a space");
+    let list = bed.list();
+    let begins = list.waiting().map(|waiting| waiting.counts_from).min();
+    let begins = begins.expect("an order that waits");
+    let head = |bed: &Bed| {
+        let checks = checks(bed.teams, &NoMemory);
+        let head = space_head_of(&bed.reg, &checks, &account(), &SPACE, at(bed.now));
+        let head = head.expect("a registry that answers").expect("a space");
+        head.signed
+    };
+    let last = at(begins.as_secs() - 1);
+    bed.now = begins.as_secs() + 3 * 3_600;
+    assert_eq!(
+        head(&bed),
+        at(bed.now),
+        "the time is known, and the wait is over"
+    );
+
+    bed.reg.agree_until(at(begins.as_secs() - 6 * 3_600));
+    bed.sure = Sure::NotAgreed;
+    assert_eq!(head(&bed), last);
+    bed.does(ALICE, SpaceOp::Stop { entry }, Vec::new());
+    assert_eq!(how_it_ended(&bed), Some(WaitEnd::Stopped));
+    let log = LogOf::Space(SPACE);
+    let stop = bed.reg.log_end(&account(), &log).expect("a registry");
+    assert_eq!(stop.expect("the entry").time, last);
+    assert_eq!(head(&bed), at(bed.now), "nothing waits any more");
 }

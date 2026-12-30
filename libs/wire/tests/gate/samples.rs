@@ -18,8 +18,8 @@ use azlin_chain::TimeQuestion;
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::Status;
 use azlin_regbase::{
-    AccountId, ClientVersion, DeviceId, Features, LeaderTime, LogIndex, MemberId, SignatureSet,
-    SmallText, SpaceId, UserGroupId,
+    AccountId, AccountKind, ClientVersion, DeviceId, Features, LeaderTime, LogIndex, MemberId,
+    SignatureSet, SmallText, SpaceId, UserGroupId,
 };
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch};
 use azlin_wire::{
@@ -788,7 +788,9 @@ fn beside_the_refusals() -> Vec<Row> {
             of(Status::Forbidden, "refusal of a new account"),
             &Forbidden {
                 why: WhyForbidden::NewAccount {
-                    why: WhyNoAccount::InvitationUsed,
+                    why: WhyNoAccount::SofterRules {
+                        kind: AccountKind::Business,
+                    },
                 },
             },
         ),

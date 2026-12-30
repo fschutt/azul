@@ -385,7 +385,7 @@ fn since<D: Drive>(drive: &EncryptedDrive<D>, kept: &Kept) -> Result<Since, Driv
         } else {
             match drive.entry(path) {
                 Ok(entry) => {
-                    let now = entry.object.as_ref().map(|object| object.blake3);
+                    let now = entry.blake3();
                     if kept.hash.is_some() && kept.hash != now {
                         return Ok(Since::Changed);
                     }

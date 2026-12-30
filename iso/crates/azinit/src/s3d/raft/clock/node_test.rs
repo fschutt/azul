@@ -146,6 +146,28 @@ async fn a_server_whose_clock_runs_ahead_deletes_nothing() {
     node.shutdown().await;
 }
 
+/// The same with one day, which nobody sees at once: the file was deleted twenty-nine and a half days ago. RED when it goes half a day too
+/// early.
+#[tokio::test]
+async fn a_server_whose_clock_is_a_day_ahead_deletes_nothing() {
+    let world = World::at_noon();
+    let clock = world.clock(0);
+    let dir = tempfile::tempdir().unwrap();
+    let node = leads(dir.path(), keeper(1, &clock)).await;
+    node.time().begin(world.clone());
+    wait_until_certain(node.time()).await;
+    deleted_at(&node, clock.secs() - 29 * DAY - DAY / 2).await;
+
+    clock.set_ahead(DAY);
+    waits(node.propose_to_log(tick(clock.secs())).await);
+    clock.set_ahead(0);
+    assert_eq!(purged(node.propose_to_log(tick(clock.secs())).await), 0);
+    assert!(can_be_restored(&node));
+    world.pass(Duration::from_secs(u64::try_from(DAY).unwrap()));
+    assert_eq!(purged(node.propose_to_log(tick(clock.secs())).await), 1);
+    node.shutdown().await;
+}
+
 /// A server knew the time, purged, and was started again. What it knew is gone with the program. RED when it deletes before it has asked, or
 /// when too few answers do (iso/mutants/TIME-KNOWN-AT-START.patch holds the first answers against no earlier ones).
 #[tokio::test]
