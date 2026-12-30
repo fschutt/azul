@@ -8,6 +8,13 @@
 //! decode is listed in `alien`, so a production state that holds something the generator never made shows up
 //! as a difference. The restore epoch, the head's position and the last stamp are part of the view; the
 //! head's hash is not (the chain check covers it) and neither are the log positions of the rows.
+//!
+//! What the production's view has beside that, and this projection does not compare yet, because the model has no
+//! word for it: of a member his passkeys, his ways back in, the number of his keys and whether it is due
+//! (`passkeys`, `recovery`, `key_epoch`, `key_stands`), and since when he has his role (`in_role`, `admin_since`,
+//! `role_from`); of the account the orders that wait (`waiting`), whether it still exists (`life`), the newest keys
+//! of the groups (`group_keys`), the keys of devices that were refused (`refused_keys`), and the kind, the roles
+//! and the ends of groups (`group_facts`, `member_facts`).
 
 #![allow(missing_docs)]
 
@@ -18,7 +25,8 @@ use azlin_policy::{
     AuditLevel, DeviceApproval, ExternalSharing, LinkPolicyPatch, PaddingPolicy, Policy,
     PolicyPatch, RequestPolicyPatch, UpdatePolicy,
 };
-use azlin_seams::{AccountRole, DeviceId, GroupId, KeyId, MemberId, MemberKind, Stamp};
+use azlin_regbase::{SealPublic, SignerPublic};
+use azlin_seams::{AccountRole, DeviceId, GroupId, MemberId, MemberKind, Stamp};
 use azlin_teamlog as tl;
 
 use crate::model::{
@@ -26,7 +34,8 @@ use crate::model::{
     MPolicy, MState, Mem, ModelState, OpKind, Reason, Role,
 };
 use crate::universe::{
-    blob_key_from_bytes, delegate_key_from_bytes, dev_from_bytes, grp_from_bytes, mem_from_bytes,
+    blob_number_of, delegate_key_from_bytes, dev_from_bytes, grp_from_bytes, key_of_signer,
+    mem_from_bytes,
 };
 
 /// One member as the view shows it.
@@ -362,27 +371,23 @@ fn grp_of(id: &GroupId, alien: &mut Vec<String>) -> Grp {
     }
 }
 
-fn key_of(id: &KeyId, alien: &mut Vec<String>) -> Key {
-    match delegate_key_from_bytes(id.as_bytes()) {
+fn key_of(key: &SignerPublic, alien: &mut Vec<String>) -> Key {
+    let known = key_of_signer(key.keys()).and_then(|bytes| delegate_key_from_bytes(&bytes));
+    match known {
         Some(k) => k,
         None => {
-            alien.push(format!("delegate key {id}"));
+            alien.push(format!("delegate key {}", key.id()));
             Key(u16::MAX)
         }
     }
 }
 
-fn blob_of(bytes: &Option<[u8; 32]>, name: &str, alien: &mut Vec<String>) -> Option<u16> {
-    match bytes {
-        None => None,
-        Some(b) => match blob_key_from_bytes(b) {
-            Some(n) => Some(n),
-            None => {
-                alien.push(format!("{name} is no key the generator made"));
-                None
-            }
-        },
+fn blob_of(key: &Option<SealPublic>, name: &str, alien: &mut Vec<String>) -> Option<u16> {
+    let number = blob_number_of(key.as_ref()?);
+    if number.is_none() {
+        alien.push(format!("{name} is no key the generator made"));
     }
+    number
 }
 
 /// The model's role of a production role.
@@ -422,17 +427,20 @@ fn dstate_of(s: tl::DeviceState) -> DState {
     }
 }
 
-fn enrolled_of(e: tl::EnrolledBy) -> Enrolled {
+/// The model's word for who let a device in; `None` for a way back in, which the model has no word for.
+fn enrolled_of(e: tl::EnrolledBy) -> Option<Enrolled> {
     match e {
-        tl::EnrolledBy::Genesis => Enrolled::Genesis,
-        tl::EnrolledBy::Invite => Enrolled::Invite,
-        tl::EnrolledBy::OwnDevice => Enrolled::OwnDevice,
-        tl::EnrolledBy::Quorum => Enrolled::Quorum,
+        tl::EnrolledBy::Genesis => Some(Enrolled::Genesis),
+        tl::EnrolledBy::Invite => Some(Enrolled::Invite),
+        tl::EnrolledBy::OwnDevice => Some(Enrolled::OwnDevice),
+        tl::EnrolledBy::Quorum => Some(Enrolled::Quorum),
+        tl::EnrolledBy::Recovery(_) => None,
     }
 }
 
-/// The model's kind of op of a production op name; `None` for the four group ops that sit next to the
-/// table v0 (`group_kind`, `group_rename`, `group_state`, `group_role`): the model has no row for them.
+/// The model's kind of op of a production op name; `None` for an op that the model has no row for: the four
+/// group ops (`group_kind`, `group_rename`, `group_state`, `group_role`) and the seven orders about the keys of a
+/// person, a group and the account.
 pub fn opkind_of(n: tl::OpName) -> Option<OpKind> {
     let kind = match n {
         tl::OpName::Genesis => OpKind::Genesis,
@@ -458,7 +466,14 @@ pub fn opkind_of(n: tl::OpName) -> Option<OpKind> {
         tl::OpName::GroupKind
         | tl::OpName::GroupRename
         | tl::OpName::GroupState
-        | tl::OpName::GroupRole => return None,
+        | tl::OpName::GroupRole
+        | tl::OpName::DeviceRefuse
+        | tl::OpName::MemberRekey
+        | tl::OpName::GroupRekey
+        | tl::OpName::PasskeysSet
+        | tl::OpName::RecoverySet
+        | tl::OpName::Stop
+        | tl::OpName::AccountDelete => return None,
     };
     Some(kind)
 }
@@ -607,7 +622,13 @@ pub fn project_prod(v: &tl::StateView) -> StateView {
             id: dev_of(&d.id, &mut alien),
             member: mem_of(&d.member, &mut alien),
             state: dstate_of(d.state),
-            enrolled: enrolled_of(d.enrolled_by),
+            enrolled: enrolled_of(d.enrolled_by).unwrap_or_else(|| {
+                alien.push(format!(
+                    "a way back in brought the device {}, and the model has no word for that",
+                    d.id
+                ));
+                Enrolled::Quorum
+            }),
             added_at: d.added_at,
             revoked_at: d.revoked_at,
         })

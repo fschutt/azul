@@ -120,22 +120,25 @@ pub struct Added {
     pub again: Again,
 }
 
-/// The one message with which an entry of this kind comes. `None`: no message carries it.
+/// The one message with which an entry of this kind comes.
 ///
 /// An app may be allowed to give a space a new key and nothing else. That is asked by the name of the message, so an entry that lets somebody in
 /// must not travel under the name of a new key.
+///
+/// Two kinds have no message of their own. `stop` ends an order that still waits, and comes with `grant_revoke`: both take something away. Example: a
+/// program on Anna's computer has made Mallory a manager, and that counts tomorrow. Anna stops it today, also when nobody has paid for the account.
+/// `log_end_add` says how far the files of somebody who is gone count, and comes with `space_key_rotate`: a new key says the same.
 #[must_use]
-pub const fn message_of(op: SpaceOpName) -> Option<Kind> {
+pub const fn message_of(op: SpaceOpName) -> Kind {
     match op {
-        SpaceOpName::Create => Some(Kind::SpaceCreate),
-        SpaceOpName::Grant => Some(Kind::GrantSet),
-        SpaceOpName::Revoke => Some(Kind::GrantRevoke),
-        SpaceOpName::Rekey => Some(Kind::SpaceKeyRotate),
-        SpaceOpName::History => Some(Kind::SpaceHistorySet),
-        SpaceOpName::Keep => Some(Kind::RetentionSet),
-        SpaceOpName::RequestSet => Some(Kind::RequestCreate),
-        SpaceOpName::RequestEnd => Some(Kind::RequestRevoke),
-        SpaceOpName::LogEndAdd | SpaceOpName::Stop => None,
+        SpaceOpName::Create => Kind::SpaceCreate,
+        SpaceOpName::Grant => Kind::GrantSet,
+        SpaceOpName::Revoke | SpaceOpName::Stop => Kind::GrantRevoke,
+        SpaceOpName::Rekey | SpaceOpName::LogEndAdd => Kind::SpaceKeyRotate,
+        SpaceOpName::History => Kind::SpaceHistorySet,
+        SpaceOpName::Keep => Kind::RetentionSet,
+        SpaceOpName::RequestSet => Kind::RequestCreate,
+        SpaceOpName::RequestEnd => Kind::RequestRevoke,
     }
 }
 

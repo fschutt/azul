@@ -1,0 +1,15 @@
+# row: stops-door
+# why: rows that do not read look like an empty list, and AzCtl takes a passed-over entry for an applied one
+# killers: azinit:s3d::raft::stops_door::tests::rows_that_do_not_read_are_no_empty_list
+# replay: iso/scripts/mutants.sh --patch iso/mutants/UNREAD-PASSES-ARE-NONE.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/stops_door.rs
++++ b/iso/crates/azinit/src/s3d/raft/stops_door.rs
+@@ -96,7 +96,7 @@
+             }
+             Err(why) => {
+                 log::warn!(target: "azlin::raft", "what stands about the group in meta.db cannot be read: {why}");
+-                None
++                Some(GroupState::default())
+             }
+         };
+         Some(MetaLog {

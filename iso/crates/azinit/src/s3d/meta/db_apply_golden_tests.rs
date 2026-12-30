@@ -552,8 +552,9 @@ fn digest(db: &MetaDb, resp: &RaftResponse) -> String {
             .map(|r| r.unwrap())
             .collect();
         rows.sort();
-        // a table that the registry got later says nothing about an entry that does not touch it
-        if rows.is_empty() && t.starts_with("reg_") {
+        // a table that the registry or the feed got later says nothing about an entry that does not touch it
+        let came_later = t.starts_with("reg_") || t.starts_with("feed");
+        if rows.is_empty() && came_later {
             continue;
         }
         h.update(t.as_bytes());

@@ -4,9 +4,7 @@
 //! believe that her files are gone. So the word of a server is not enough here. It counts together with a head of the space that the
 //! metadata group has signed in the last ten minutes, and that says the same.
 
-use azlin_chain::{
-    DocumentRefusal, GroupTime, LastEntry, NotFresh, Signed, SpaceHead, SpaceLog,
-};
+use azlin_chain::{DocumentRefusal, GroupTime, LastEntry, NotFresh, Signed, SpaceHead, SpaceLog};
 use azlin_seams::{AccountId, RestoreEpoch, SpaceId};
 use azlin_space_log::EntryNumber;
 

@@ -2,7 +2,7 @@
 
 mod common;
 
-use azlin_chain::{NotFresh, PinVerdict};
+use azlin_chain::{NotFresh, PinVerdict, TeamHead};
 use azlin_guest_proof::testkit::{answer, device, invitation, member, Company, Servers, A_WEEK};
 use azlin_guest_proof::{compare, NoProof, OwnRoot, WhoIsWrong};
 use azlin_known::{Read, Why};
@@ -63,6 +63,62 @@ fn a_guest_who_left_his_company_is_out() {
     assert!(who.due.is_empty() && who.not_known.is_empty());
 }
 
+/// Carol and Dora are guests of one company. Carol was asked about first, and then she leaves. The next answer is
+/// about Dora and brings a newer head. Until somebody asks again nobody knows whether Carol is still there, and she
+/// gets no new key meanwhile.
+#[test]
+fn an_answer_about_somebody_else_does_not_keep_a_guest_in() {
+    let servers = Servers::default();
+    let ours = Company::new(1);
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    let mut folder = Folder::of(&ours);
+    folder.lets_in_guest(&ours, &theirs, 3);
+    folder.lets_in_guest(&ours, &theirs, 4);
+    let logs = [ours.state()];
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    assert_eq!(anna.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    let nobody = who(9);
+    anna.asks(&theirs, &nobody).expect("a right answer");
+    assert_eq!(anna.knows.member(&member(9)), Read::NotThere);
+
+    let working = theirs.place().seq;
+    theirs.takes_out(3);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    let not_known = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(anna.knows.member(&member(3)), not_known);
+    assert_eq!(anna.knows.member(&member(9)), not_known);
+    assert_eq!(anna.knows.member(&member(4)), Read::Known(Belongs::Yes));
+    let named = [(&theirs, working)];
+    let who = folder.who_left(&logs, &[&anna.knows], &named, theirs.now());
+    assert_eq!(who.not_known, [(theirs.account(), member(3))]);
+    assert!(who.due.is_empty());
+
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    let who = folder.who_left(&logs, &[&anna.knows], &named, theirs.now());
+    assert_eq!(who.due.len(), 1);
+}
+
+/// The same without a new entry: the order that takes Carol out waited for two days and counts since a minute ago.
+#[test]
+fn somebody_who_was_there_eleven_minutes_ago_is_not_known() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    theirs.waits(9 * MINUTE);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    assert_eq!(anna.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    theirs.waits(2 * MINUTE);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    let not_known = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(anna.knows.member(&member(3)), not_known);
+}
+
 /// A storage that somebody has broken into keeps the answer from yesterday, in which Carol is still there.
 #[test]
 fn an_old_answer_brings_nobody_back() {
@@ -97,7 +153,7 @@ fn an_old_answer_brings_nobody_back() {
     assert_eq!(early.who_is_wrong(), WhoIsWrong::AskAgain);
     assert_eq!(bob.knows.member(&member(3)), Read::NotKnown(Why::NoAnswer));
 
-    // Somebody who knows nothing, eleven minutes later.
+    // A new phone, eleven minutes later.
     let mut dave = Phone::of(&servers, &theirs);
     let later = Stamp::from_secs(then.as_secs() + 11 * MINUTE);
     let refused = dave.takes(&whose(3), &old_head, &old_answer, later);
@@ -152,6 +208,26 @@ fn nobody_comes_back_under_the_same_number() {
     assert_eq!(compared, OwnRoot::Lie);
     let right = compare(theirs.state(), &theirs.head(&servers)).expect("a tree");
     assert_eq!(right, OwnRoot::Right);
+}
+
+/// The servers let an entry come at a later time than the head that covers it. Orders that wait for two days would
+/// count at once with such a time.
+#[test]
+fn an_entry_from_after_its_own_head_is_noticed() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    let before = theirs.now();
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let root = theirs.settled().rows().expect("a tree").root();
+    let head = servers.sign(TeamHead {
+        signed: before,
+        ..theirs.head_with(root)
+    });
+    let compared = compare(theirs.state(), &head).expect("a tree");
+    assert!(
+        matches!(compared, OwnRoot::LaterThanTheHead(_)),
+        "{compared:?}"
+    );
 }
 
 /// The rows of these members and of their first devices.

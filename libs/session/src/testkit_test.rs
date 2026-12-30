@@ -4,24 +4,21 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use azlin_creds::{
-    certify, Certificate, Credential, CredentialClaims, FamilyToken, Holder, RefreshAnswerWire,
+    certify, Certificate, Credential, CredentialClaims, Holder, OwnDevice, RefreshAnswerWire,
     SeedSigner,
 };
-use azlin_keys::{ChainSeq, Entropy, EntropyError, Secret, UnixTime};
+use azlin_keys::{ChainSeq, Entropy, EntropyError, UnixTime};
 use azlin_regbase::{
     new_key_suite, AccountId, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey,
-    Exporter, FamilyId, KeyEpoch, LeaderTime, MemberId, MetaGroupId, Place, PolicyEpoch,
-    SignatureSet,
+    Exporter, KeyEpoch, LeaderTime, MemberId, MetaGroupId, Place, PolicyEpoch, SignatureSet,
 };
 use azlin_seams::{hash48, RestoreEpoch};
-use zeroize::Zeroizing;
 
 use crate::{Keep, KeepFault, LocalTime, Me, NotAlone, Stored, Who};
 
 pub(crate) const ACCOUNT: AccountId = AccountId::from_bytes([1; 16]);
 pub(crate) const MEMBER: MemberId = MemberId::from_bytes([2; 16]);
 pub(crate) const DEVICE: DeviceId = DeviceId::from_bytes([3; 16]);
-pub(crate) const FAMILY: FamilyId = FamilyId::from_bytes([4; 16]);
 pub(crate) const CLIENT: ClientVersion = ClientVersion::new(1, 2, 3);
 
 /// The clock of the servers. The one of the device says something else, on purpose.
@@ -81,20 +78,14 @@ pub(crate) fn connection(byte: u8) -> Exporter {
     Exporter::from_bytes([byte; Exporter::LEN])
 }
 
-pub(crate) fn with_key() -> Me {
+/// The device of the tests.
+pub(crate) fn laptop() -> Me {
     Me {
         account: ACCOUNT,
         who: Who::Device {
             device: DEVICE,
             key: device_key().public().id(),
         },
-    }
-}
-
-pub(crate) fn with_token() -> Me {
-    Me {
-        account: ACCOUNT,
-        who: Who::WithoutKey { device: DEVICE },
     }
 }
 
@@ -107,19 +98,25 @@ pub(crate) fn place(seq: u64) -> Place {
     }
 }
 
+/// The number of the credential that was given out `after` seconds after the first one.
+pub(crate) fn nonce(after: u64) -> CredentialNonce {
+    let mut bytes = [9; 16];
+    bytes[..8].copy_from_slice(&after.to_be_bytes());
+    CredentialNonce::from_bytes(bytes)
+}
+
 /// The claims of a credential that was given out `after` seconds after the first one.
 pub(crate) fn claims(after: u64) -> CredentialClaims {
     CredentialClaims {
         account: ACCOUNT,
         member: MEMBER,
         device: Some(DEVICE),
-        family: Some(FAMILY),
         policy_epoch: PolicyEpoch::new(1),
         scopes: None,
         issued_at: UnixTime::from_secs(SERVER_NOW + after),
         expires_at: UnixTime::from_secs(SERVER_NOW + after + LIFE),
         key_epoch: KeyEpoch::new(1),
-        nonce: CredentialNonce::from_bytes([9; 16]),
+        nonce: nonce(after),
         sso: None,
         holder: Holder::Key(device_key().public().id()),
         hardware: None,
@@ -152,21 +149,18 @@ pub(crate) fn credential(claims: CredentialClaims) -> Vec<u8> {
         .unwrap()
 }
 
-/// Token number `number` of the device.
-pub(crate) fn token(number: u8) -> FamilyToken {
-    FamilyToken::new(FAMILY, Secret::from_bytes([number; 32]))
+/// The devices of the person, as the server sends them: this one alone.
+pub(crate) fn own() -> Vec<OwnDevice> {
+    vec![OwnDevice {
+        device: DEVICE,
+        last_seen: DayStart::of(LeaderTime::from_secs(SERVER_NOW)),
+        twice_on: None,
+    }]
 }
 
-/// The server gives a credential with these claims, and token number `number`.
-pub(crate) fn granted(claims: CredentialClaims, number: u8) -> RefreshAnswerWire {
-    RefreshAnswerWire::granted(
-        credential(claims),
-        Some(token(number)),
-        Some(DayStart::of(LeaderTime::from_secs(
-            SERVER_NOW + 30 * 86_400,
-        ))),
-        Vec::new(),
-    )
+/// The server gives a credential with these claims.
+pub(crate) fn granted(claims: CredentialClaims) -> RefreshAnswerWire {
+    RefreshAnswerWire::granted(credential(claims), Vec::new(), own())
 }
 
 /// A place in the memory. A clone of it is the same place, as two programs of one computer see it.
@@ -237,7 +231,7 @@ impl Keep for Shelf {
         }
         Ok(match &shelf.record {
             None => Stored::Nothing,
-            Some(record) => Stored::Record(Zeroizing::new(record.clone())),
+            Some(record) => Stored::Record(record.clone()),
         })
     }
 

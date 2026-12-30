@@ -5,16 +5,16 @@
 //! Two digests, both BLAKE3 over the canonical bytes of the rows ([`crate::canon`]) in a fixed
 //! order, so equal states give equal digests whatever order the rows were written in:
 //!
-//! - [`account_digest`] (domain `azlin-account-state-v1`): ONE account: its row, its members,
-//!   devices and families in key order, the revocations tied to them, and its log lines in order
+//! - [`account_digest`] (domain `azlin-account-state-v1`): ONE account: its row, its members
+//!   and devices in key order, the revocations tied to them, and its log lines in order
 //!   (their content, not their positions: a log keeps the newest lines and the position is the
 //!   store's own count). After the log come the account's user groups, their memberships and their
 //!   policy patches, each in key order, behind a marker and only when the account has one of them:
 //!   an account without groups keeps the digest it had before the groups existed. It does not
 //!   change when another account changes. A revocation is tied to an account through its subject:
-//!   a family or device row of the account, or a member of it; a credential nonce or a key epoch
-//!   is tied to none (DRIFT X-DELTA-W1S9A-13: a revocation row of a family or device whose row was
-//!   deleted is not part of its account's digest or dump).
+//!   a device row of the account, or a member of it; a credential nonce or a key epoch is tied to
+//!   none (DRIFT X-DELTA-W1S9A-13: a revocation row of a device whose row was deleted is not part of
+//!   its account's digest or dump).
 //! - [`registry_digest`] (domain `azlin-registry-state-v1`): the whole registry: the digest of
 //!   every account in id order, every revocation, the anchors, the voters, the key epochs and the
 //!   invitations (with a marker, and only when there is one). The
@@ -37,7 +37,7 @@ use crate::canon::{Canon, Writer};
 use crate::entries::entries_digest;
 use crate::error::StoreError;
 use crate::rows::{
-    AccountRow, DeviceRow, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
+    AccountRow, DeviceRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
     RevocationRow, RevocationSubject,
 };
 use crate::share_rows::share_rows_digest;
@@ -145,7 +145,6 @@ pub(crate) struct AccountRows {
     pub(crate) account: Option<AccountRow>,
     pub(crate) members: Vec<MemberRow>,
     pub(crate) devices: Vec<DeviceRow>,
-    pub(crate) families: Vec<FamilyRow>,
     pub(crate) revocations: Vec<RevocationRow>,
     pub(crate) log: Vec<LogLine>,
     pub(crate) groups: Vec<GroupRow>,
@@ -174,16 +173,9 @@ pub(crate) fn collect_account(
         |after, limit| r.devices_page(id, after, limit),
         |row| row.device,
     )?;
-    let families = collect_pages(
-        |after, limit| r.families_page(id, after, limit),
-        |row| row.family,
-    )?;
 
-    // the revocations tied to the account's families, devices and members
+    // the revocations tied to the account's devices and members
     let mut subjects: BTreeSet<RevocationSubject> = BTreeSet::new();
-    for row in &families {
-        subjects.insert(RevocationSubject::Family(row.family));
-    }
     for row in &devices {
         subjects.insert(RevocationSubject::Device(row.device));
     }
@@ -236,7 +228,6 @@ pub(crate) fn collect_account(
         account,
         members,
         devices,
-        families,
         revocations,
         log,
         groups,
@@ -273,7 +264,6 @@ pub(crate) fn write_account(sink: &mut impl Sink, id: &AccountId, rows: &Account
     sink.put(w.as_bytes());
     section(sink, &rows.members);
     section(sink, &rows.devices);
-    section(sink, &rows.families);
     section(sink, &rows.revocations);
     section(sink, &rows.log);
     if rows.has_groups() {

@@ -10,13 +10,13 @@ use azlin_proto::contract4::native::Status;
 use azlin_regbase::{DeviceId, MemberId, PeerAddress, PeerId, PolicyEpoch, SmallText};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::check::AccountSays;
-use azlin_registry::dispatch::Command;
+use azlin_registry::dispatch::{Command, Stopped};
 use azlin_registry::events::{Audience, EventKind, EventSubject, LogSubject};
 use azlin_registry::testkit::{signing_key, SeededEntropy};
 use azlin_seams::ChainSeq;
 use azlin_wire::ids::{HeadNumber, RequestId};
 use azlin_wire::question::Question;
-use azlin_wire::refuse::{Refusal, WhyWait};
+use azlin_wire::refuse::{Missing, Refusal, WhyWait};
 use azlin_wire::values::Amount;
 use azlin_wire::verbs::{KeyOwner, Level, SpaceSpan, Subject, WantedSpace};
 use tokio::sync::mpsc;
@@ -32,6 +32,8 @@ use crate::s3d::native::test_bed::{part, Bed, ALICE, BOB, HOUR};
 const S1: SpaceId = SpaceId::from_bytes([1; 16]);
 const S2: SpaceId = SpaceId::from_bytes([2; 16]);
 const S3: SpaceId = SpaceId::from_bytes([3; 16]);
+/// Somebody lets her in, and no device of hers knows it yet.
+const NEW: SpaceId = SpaceId::from_bytes([4; 16]);
 /// All of them on the screen, so each change goes out at once.
 const LIVE: [(SpaceId, Level); 3] = [(S1, Level::Live), (S2, Level::Live), (S3, Level::Live)];
 const REQUEST: RequestId = RequestId::from_bytes([5; 16]);
@@ -330,6 +332,8 @@ fn a_busy_night(group: &Memory) -> Vec<News> {
     group.drops(ALICE, S3, REQUEST, 2);
     let chain = EventSubject::Space(S2);
     group.says(ALICE, EventKind::LogAppended, chain, EVERYBODY);
+    let let_in = EventSubject::LetIn(NEW);
+    group.says(ALICE, EventKind::LogAppended, let_in, EVERYBODY);
     group.entry();
     vec![
         head(S1, 4),
@@ -347,6 +351,7 @@ fn a_busy_night(group: &Memory) -> Vec<News> {
             subject: Subject::Account,
         },
         News::SpaceLog { space: S2 },
+        News::SpaceLog { space: NEW },
     ]
 }
 
@@ -550,7 +555,8 @@ async fn whoever_is_removed_hears_no_further_change_on_an_open_line() {
         has_all(&line.up_to(first).await, &[head(S1, 1)]);
     }
 
-    bed.desk.around().rights.insert(bobs.who.member, May::Ended);
+    let out = May::Revoked(WhatRevoked::Device);
+    bed.desk.around().rights.insert(bobs.who.member, out);
     let policy = EventSubject::Policy(PolicyEpoch::new(1));
     group.says(ALICE, EventKind::PolicyChanged, policy, EVERYBODY);
     group.head(ALICE, S1, 2);
@@ -564,7 +570,7 @@ async fn whoever_is_removed_hears_no_further_change_on_an_open_line() {
     // and he may not begin again, with whatever place
     for place in [None, line.place] {
         let again = bobs.asks(&bed, place.as_slice(), 0).await;
-        assert!(matches!(again.err(), Some(Refusal::Forbidden(_))));
+        assert!(matches!(again.err(), Some(Refusal::Revoked(_))));
     }
     let heard = other.up_to(group.applied()).await;
     let epoch = PolicyEpoch::new(1);
@@ -580,12 +586,12 @@ async fn whoever_is_removed_loses_the_line_within_a_sign_of_life() {
     let mut line = phone.watches(&bed, None, &LIVE).await;
     line.next().await.news();
     let removed = Instant::now();
-    bed.desk
-        .around()
-        .rights
-        .insert(phone.who.member, May::Ended);
+    let member = phone.who.member;
+    let out = May::Revoked(WhatRevoked::Member);
+    bed.desk.around().rights.insert(member, out);
     let (heard, ended) = line.to_the_end().await;
-    assert!(matches!(heard[..], [News::Revoked { .. }]), "{heard:?}");
+    let what = azlin_wire::verbs::Ended::Member { member };
+    assert_eq!(heard, [News::Revoked { what }]);
     assert_eq!(ended, Ended::InTheOrdinaryWay);
     assert!(removed.elapsed() <= ALIVE);
 }
@@ -607,17 +613,15 @@ async fn whoever_is_removed_in_the_middle_of_the_news_does_not_hear_the_rest() {
     }
     // ten pieces are read, and the first ones wait for the device
     sleep(A_MOMENT).await;
-    bed.desk
-        .around()
-        .rights
-        .insert(phone.who.member, May::Ended);
+    let out = May::Revoked(WhatRevoked::Member);
+    bed.desk.around().rights.insert(phone.who.member, out);
     let (mut heard, _) = line.to_the_end().await;
     assert!(matches!(heard.pop(), Some(News::Revoked { .. })));
     // one lies in the line, and one waits behind it
     assert!(heard.len() <= 2, "{heard:?}");
 }
 
-/// Bob is taken out of one space and stays in the account. He hears no word of that space, and the rest goes on.
+/// Bob is taken out of one space and stays in the account. That is the last thing that he hears of it, and the rest goes on.
 #[tokio::test(start_paused = true)]
 async fn whoever_leaves_one_space_goes_on_hearing_of_the_others() {
     let bed = node().await;
@@ -628,6 +632,8 @@ async fn whoever_leaves_one_space_goes_on_hearing_of_the_others() {
     let out = (phone.who.member, S1);
     bed.desk.around().out_of.insert(out);
     let epoch = Epoch::new(2).unwrap();
+    let (is_out, his) = (EventSubject::Space(S1), Audience::MemberDevices(out.0));
+    group.says(ALICE, EventKind::Revoked, is_out, his);
     group.head(ALICE, S1, 1);
     group.drops(ALICE, S1, REQUEST, 1);
     let key = EventSubject::SpaceKey { space: S1, epoch };
@@ -635,7 +641,11 @@ async fn whoever_leaves_one_space_goes_on_hearing_of_the_others() {
     let chain = EventSubject::Space(S1);
     group.says(ALICE, EventKind::LogAppended, chain, EVERYBODY);
     let last = group.head(ALICE, S2, 1);
-    has_all(&line.up_to(last).await, &[head(S2, 1)]);
+    let is_out = News::SpaceLog { space: S1 };
+    let heard = line.up_to(last).await;
+    has_all(&heard, &[is_out.clone(), head(S2, 1)]);
+    let times = heard.iter().filter(|news| **news == is_out).count();
+    assert_eq!(times, 1);
 
     // somebody lets him in again, and he hears of the space at the next change
     bed.desk.around().out_of.remove(&out);
@@ -844,13 +854,14 @@ async fn a_device_that_compares_its_list_hears_which_parts_have_changed() {
     }
     sleep(A_MOMENT).await;
     let mut line = phone.watches(&bed, None, &LIVE).await;
-    let part = |connection: &ExporterValue, space, number| SpaceRange {
+    let part = |connection: &[u8; 64], space, number| SpaceRange {
         from: space,
         to: space,
         fingerprint: SpaceRange::fingerprint_of(connection, [(space, HeadNumber::new(number))]),
     };
     // S2 has another head than the device knows, and S3 has none at all, which the device knows
     let here = phone.guest.exporter();
+    let here = here.as_bytes();
     let ranges = vec![part(here, S1, 3), part(here, S2, 7), part(here, S3, 0)];
     let ranges = List::new(ranges).unwrap();
     line.says(Wish::Compare { ranges });
@@ -1008,8 +1019,11 @@ fn each_answer_of_the_registry_has_a_word_for_the_device() {
     let bad = || Refused::Bad(Bad::NotAllowed { field: "address" });
     assert_eq!(said(Answer::Watch(WatchReply::Kept)), Ok(()));
     for (why, refused) in [
-        (NoReach::NoDevice, Refused::Ended),
-        (NoReach::Revoked, Refused::Ended),
+        (
+            NoReach::Revoked,
+            Refused::Revoked(WhatRevoked::Device, Read::NotKnown(Why::NoAnswer)),
+        ),
+        (NoReach::NoDevice, Refused::OutOfScope),
         (NoReach::NotActive, Refused::OutOfScope),
         (NoReach::OfAnother, bad()),
         (NoReach::NotSigned, bad()),
@@ -1019,12 +1033,10 @@ fn each_answer_of_the_registry_has_a_word_for_the_device() {
         let answer = Answer::Watch(WatchReply::Refused(why));
         assert_eq!(said(answer), Err(refused), "{why:?}");
     }
-    for stopped in [
-        Stopped::Account(AccountSays::Closed),
-        Stopped::NoSuchAccount,
+    for (stopped, refused) in [
+        (Stopped::Account(AccountSays::Closed), Refused::Shut),
+        (Stopped::NoSuchAccount, Refused::Missing(Missing::Person)),
     ] {
-        assert_eq!(said(Answer::Stopped(stopped)), Err(Refused::Shut));
+        assert_eq!(said(Answer::Stopped(stopped)), Err(refused));
     }
-    let another = said(Answer::Stopped(Stopped::AnotherKeyIsActive));
-    assert_eq!(another, Err(Refused::NotReadable));
 }

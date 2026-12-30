@@ -12,7 +12,7 @@
 //! | [`assertion`] | [`Assertion`], [`VerifiedAssertion`], `verify_assertion`: the member assertion services verify |
 //! | [`entitlement`] | [`EntitlementClaims`], [`SignedEntitlement`], `sign_entitlement`, `verify_entitlement` |
 //! | [`documents`] | `sign_team_head`, `sign_space_head`, `sign_time`, `sign_ends`: the documents of azlin-chain that a metadata group signs |
-//! | [`refresh`] | [`RefreshRequest`] and [`RefreshAnswerWire`]: the frames of a refresh (a token or a key proof; a grant or a refusal) |
+//! | [`refresh`] | [`RefreshRequest`] and [`RefreshAnswerWire`]: the frames of a refresh (a signature over the connection; a grant or a refusal) |
 //! | [`scopes`] | [`Scopes`]: what a credential may do at most (only narrows) |
 //! | [`order`] | [`SignOrder`], [`SignFor`]: what a key is asked to sign: a typed document, never loose bytes |
 //! | [`signer`] | [`Signer`], the seam of the key holder; [`SeedSigner`] |
@@ -109,7 +109,7 @@ pub use issuer::{AssertionIssuer, CredentialIssuer};
 pub use order::{SignFor, SignOrder};
 pub use probe::{sign_probe, verify_probe, KeyProbe, ProbedKey};
 pub use refresh::{
-    FamilyToken, RefreshAnswerWire, RefreshFrom, RefreshRequest, CREDENTIAL_MAX, MAX_NOTICES,
+    OwnDevice, RefreshAnswerWire, RefreshFrom, RefreshRequest, CREDENTIAL_MAX, MAX_NOTICES, MAX_OWN,
 };
 pub use scopes::{
     AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, ScopedOp, Scopes, ScopesError,

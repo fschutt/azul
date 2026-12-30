@@ -15,7 +15,7 @@ use azlin_registry::rows::MemberState;
 use azlin_registry::space_rows::{SpacePart, SpaceRowKey};
 use azlin_registry::{RegistryRead, StoreError};
 
-use super::{may, About, Allowed, May, Right, Whether};
+use super::{may, About, Allowed, May, Right, Whether, Who};
 use crate::s3d::feed::rows::{Item, Sees, Whom};
 use crate::s3d::feed::Feed;
 use crate::s3d::native::answer::Refused;
@@ -82,7 +82,10 @@ impl<S: Store> Allowed<S, may::Own> {
                 }
             },
             Read::Known(May::Never | May::Smaller | May::Ended) => Ok(InSpace::No),
-            Read::Known(behind @ May::Behind) => Err(self.inner.refused(&whether, &behind).await),
+            // that is not about this space: he may not watch any more, or this server is behind
+            Read::Known(other @ (May::Behind | May::Expired | May::Revoked(_))) => {
+                Err(self.inner.refused(&whether, &other).await)
+            }
             Read::NotThere | Read::NotKnown(_) => Err(Refused::NotReadable),
         }
     }
@@ -114,12 +117,10 @@ impl<S: Store> Allowed<S, may::Own> {
     /// Whether his device is one of these. That it is not taken out was asked before.
     async fn is_among(&self, audience: Audience) -> Result<Hears, Refused> {
         let who = self.who().ok_or(Refused::Stranger)?;
-        match audience {
-            Audience::AllDevicesOfAccount => Ok(Hears::Yes),
-            Audience::Device(device) => Ok(Hears::from(who.device == Some(device))),
-            Audience::MemberDevices(member) => Ok(Hears::from(who.member == member)),
-            Audience::AdminsAndMemberDevices(member) if who.member == member => Ok(Hears::Yes),
-            Audience::AdminsAndMemberDevices(_) | Audience::AccountAdmins => {
+        match among(&who, audience) {
+            Among::Yes => Ok(Hears::Yes),
+            Among::No => Ok(Hears::No),
+            Among::AsAnAdmin => {
                 let row = self.look(move |rows| rows.member(&who.account, &who.member));
                 Ok(Hears::from(row.await?.is_some_and(|row| {
                     row.state == MemberState::Active
@@ -136,6 +137,36 @@ impl<S: Store> Allowed<S, may::Own> {
     pub async fn spaces_of_account(&self) -> Result<Vec<SpaceId>, Refused> {
         let who = self.who().ok_or(Refused::Stranger)?;
         self.look(move |rows| spaces_of(rows, &who.account)).await
+    }
+}
+
+/// Whether somebody belongs to an audience, as far as it can be said without the registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Among {
+    Yes,
+    No,
+    /// If he is an admin now.
+    AsAnAdmin,
+}
+
+fn among(who: &Who, audience: Audience) -> Among {
+    let is = |yes: bool| if yes { Among::Yes } else { Among::No };
+    match audience {
+        Audience::AllDevicesOfAccount => Among::Yes,
+        Audience::Device(device) => is(who.device == Some(device)),
+        Audience::MemberDevices(member) => is(who.member == member),
+        Audience::AdminsAndMemberDevices(member) if who.member == member => Among::Yes,
+        Audience::AdminsAndMemberDevices(_) | Audience::AccountAdmins => Among::AsAnAdmin,
+    }
+}
+
+/// Whether this is for certain other people. A company tells 1,000 of its people that they were let into a space, and none of
+/// their devices has to ask the registry about the other 999.
+#[must_use]
+pub fn is_for_others(whom: Whom, who: &Who) -> bool {
+    match whom {
+        Whom::Listeners => false,
+        Whom::Devices(audience) => among(who, audience) == Among::No,
     }
 }
 

@@ -1,6 +1,8 @@
 //! What happens when an order that waited begins to count.
 
-use azlin_spaces::{GrantRole, HistoryMode, WaitEnd};
+use azlin_contract::ReadOnlyWhy;
+use azlin_regbase::AccountKind;
+use azlin_spaces::{GrantRole, HistoryMode, SpaceOp, WaitEnd};
 use azlin_wire::verbs::{MissingWrap, Rest, WrapKind};
 
 use super::super::bed::*;
@@ -8,8 +10,9 @@ use super::super::fetch::{missing, NoRight};
 use super::super::lists::NoMemory;
 use super::*;
 use crate::error::StoreError;
+use crate::rows::{AccountState, Holds};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
-use crate::testkit::FaultyRead;
+use crate::testkit::{FaultyRead, Fixture};
 
 /// Alice makes Carol a manager, and no passkey signed it. Nobody has touched the space since.
 fn carol_waits() -> Bed {
@@ -71,6 +74,25 @@ fn an_order_that_waited_counts_when_its_time_has_come() {
     // It ended once. The next round has nothing to do, and a server without a memory reads the same list.
     let again = bed.ends_waits(&bed.reg, &NoMemory);
     assert_eq!(again, Ok(Applied::nothing(())));
+}
+
+/// A program on Anna's computer made Carol a manager. Anna sees it and stops it, and nobody has paid for the account meanwhile. The order that
+/// does that comes with the message that takes a right away.
+#[test]
+fn an_order_that_waits_can_be_stopped() {
+    let mut bed = carol_waits();
+    let entry = bed.places().space.expect("a space");
+    let mut row = Fixture::new().account_row(account(), AccountKind::Team);
+    row.state = AccountState::ReadOnly;
+    let unpaid = Holds::empty().with(ReadOnlyWhy::Unpaid);
+    row.holds = unpaid.expect("a reason that can be held");
+    bed.commits(&[Change::PutAccount(row)]);
+    bed.does(ALICE, SpaceOp::Stop { entry }, Vec::new());
+    assert_eq!(how_it_ended(&bed), Some(WaitEnd::Stopped));
+    bed.now += A_DAY;
+    let nothing_waits = bed.ends_waits(&bed.reg, &NoMemory);
+    assert_eq!(nothing_waits, Ok(Applied::nothing(())));
+    assert_eq!(her_right(&bed), None);
 }
 
 /// Mallory's program made Carol a manager. She leaves the team in the evening, and her right never begins.

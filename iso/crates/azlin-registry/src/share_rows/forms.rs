@@ -16,7 +16,7 @@ use azlin_wire::values::{
     SealedTitle, Seconds, Setting, Switch,
 };
 use azlin_wire::verbs as wire;
-use azlin_wire::verbs::{LinkGrant, LinkOption, LinkWrap, PartOfObject};
+use azlin_wire::verbs::{LinkGrant, LinkOption, LinkRequest, LinkWrap, PartOfObject};
 
 use super::LinkNow;
 
@@ -115,10 +115,7 @@ fn sealed(bytes: &[u8], what: &'static str) -> Result<Sealed, NoForm> {
     Sealed::new(bytes.to_vec()).map_err(|_| NoForm(what))
 }
 
-fn sealed_setting(
-    bytes: Option<&[u8]>,
-    what: &'static str,
-) -> Result<Option<Sealed>, NoForm> {
+fn sealed_setting(bytes: Option<&[u8]>, what: &'static str) -> Result<Option<Sealed>, NoForm> {
     bytes.map(|bytes| sealed(bytes, what)).transpose()
 }
 
@@ -139,9 +136,11 @@ pub fn wraps(asked: &[LinkWrap]) -> Result<Vec<Wrap>, NoForm> {
 ///
 /// More bytes than libs/links takes.
 pub fn password(asked: &Setting<PasswordRecord>) -> Result<Option<OpaqueRecord>, NoForm> {
-    from_setting(asked, |record| OpaqueRecord::new(record.as_bytes().to_vec()))
-        .transpose()
-        .map_err(|_| NoForm("the record of a password"))
+    from_setting(asked, |record| {
+        OpaqueRecord::new(record.as_bytes().to_vec())
+    })
+    .transpose()
+    .map_err(|_| NoForm("the record of a password"))
 }
 
 #[must_use]
@@ -283,7 +282,7 @@ pub fn change(asked: &wire::LinkChange) -> Result<Change, NoForm> {
             "the message",
         )?),
         Asked::Slug { to } => Change::Slug(from_setting(to, Clone::clone)),
-        Asked::Request { to } => Change::PairRequest(request(to)),
+        Asked::Request { to } => Change::PairRequest(request(&to.id)),
         Asked::Comments { to } => Change::PairCommentLog(log(to)),
         Asked::Person { wrap: asked } => Change::AddWrap(wrap(asked)?),
     })
@@ -300,8 +299,10 @@ pub fn row_of(now: &LinkNow, used: Counters) -> Result<LinkRow, NoForm> {
     let password = password(&parts.password)?;
     let wraps = wraps(parts.wraps.as_slice())?;
     let count = wraps.len();
-    let wraps: std::collections::BTreeMap<_, _> =
-        wraps.into_iter().map(|wrap| (wrap.member(), wrap)).collect();
+    let wraps: std::collections::BTreeMap<_, _> = wraps
+        .into_iter()
+        .map(|wrap| (wrap.member(), wrap))
+        .collect();
     if wraps.len() != count {
         return Err(NoForm("the list of people"));
     }
@@ -314,7 +315,7 @@ pub fn row_of(now: &LinkNow, used: Counters) -> Result<LinkRow, NoForm> {
         grants: grants(parts.grants.as_slice())?,
         opaque_record: password,
         wraps,
-        request_id: from_setting(&what.request, request),
+        request_id: from_setting(&what.request, |shown| request(&shown.id)),
         comment_log: from_setting(&what.comments, log),
         counters: used,
         pauses: now.pauses,
@@ -423,7 +424,11 @@ fn options_out(options: &links::LinkOptions) -> Result<wire::LinkOptions, NoForm
         subfolders: switch(options.subfolders),
         not_before: to_setting(options.not_before),
         expires: to_setting(options.expires_at),
-        expires_after_open: limit(options.expires_after_open, seconds, "the time after an open")?,
+        expires_after_open: limit(
+            options.expires_after_open,
+            seconds,
+            "the time after an open",
+        )?,
         idle_expiry: limit(options.idle_expiry, seconds, "the time without an open")?,
         one_time: switch(options.one_time),
         most_downloads: limit(
@@ -463,23 +468,42 @@ fn options_out(options: &links::LinkOptions) -> Result<wire::LinkOptions, NoForm
     })
 }
 
-/// The question that would make this link. The manifest stands beside it, because libs/links keeps only what it compares.
+/// What a link names and libs/links does not keep, because it compares only a short form of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    /// The sealed list of what the link shows.
+    pub manifest: ObjectName,
+    /// The file request with its key. The key is sealed with the key of the link, and no server reads it.
+    pub request: Setting<LinkRequest>,
+}
+
+/// The question that would make this link.
 ///
 /// # Errors
 ///
-/// A value that azlin/1 cannot write.
-pub fn what_of(row: &LinkRow, manifest: ObjectName) -> Result<wire::LinkCreate, NoForm> {
+/// A value that azlin/1 cannot write, or names that are not those of this row.
+pub fn what_of(row: &LinkRow, names: Named) -> Result<wire::LinkCreate, NoForm> {
+    let Named {
+        manifest,
+        request: shown,
+    } = names;
+    if object_ref(&manifest)? != row.manifest_object {
+        return Err(NoForm("the list of what it shows"));
+    }
+    if from_setting(&shown, |shown| request(&shown.id)) != row.request_id {
+        return Err(NoForm("the file request"));
+    }
     Ok(wire::LinkCreate {
         link: row.id,
         space: row.space,
         kind: kind_out(row.options.kind),
         manifest,
         options: options_out(&row.options)?,
-        request: to_setting(
-            row.request_id
-                .map(|id| azlin_regbase::RequestId::from_bytes(*id.as_bytes())),
+        request: shown,
+        comments: to_setting(
+            row.comment_log
+                .map(|id| LogName::from_bytes(*id.as_bytes())),
         ),
-        comments: to_setting(row.comment_log.map(|id| LogName::from_bytes(*id.as_bytes()))),
     })
 }
 

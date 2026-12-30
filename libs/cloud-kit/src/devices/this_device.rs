@@ -284,14 +284,14 @@ impl ThisDevice {
     /// No server gives one.
     pub fn now(&self) -> Result<Stamp, Fault> {
         if let Some(now) = self.0.client.known_time() {
-            return Ok(now);
+            return Ok(now.time());
         }
         match block_on(self.0.client.time())?? {
             Err(NoTime::OtherKey) => {
                 self.renew()?;
-                Ok(block_on(self.0.client.time())???)
+                Ok(block_on(self.0.client.time())???.time())
             }
-            said => Ok(said?),
+            said => Ok(said?.time()),
         }
     }
 

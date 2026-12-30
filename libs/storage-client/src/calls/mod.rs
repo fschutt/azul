@@ -31,6 +31,7 @@ mod drops;
 mod keys;
 mod logs;
 mod members;
+mod prices;
 mod spaces;
 mod team;
 
@@ -39,6 +40,7 @@ pub use drops::Handed;
 pub use keys::LeftNote;
 pub use logs::{LogPart, SpaceEnds};
 pub use members::WhoIsThere;
+pub use prices::Prices;
 pub use spaces::{AddsToSpace, SpacePart};
 pub use team::TeamPart;
 

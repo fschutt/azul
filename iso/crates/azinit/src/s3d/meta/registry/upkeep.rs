@@ -387,7 +387,6 @@ fn contradictions_of(ticked: &Ticked) -> Vec<String> {
     let Ticked {
         teams,
         holds,
-        families,
         revocations,
         invitations,
         accounts,
@@ -396,7 +395,6 @@ fn contradictions_of(ticked: &Ticked) -> Vec<String> {
     let parts = [
         ("the team logs", teams.as_ref().err()),
         ("the new devices", holds.as_ref().err()),
-        ("the sessions", families.as_ref().err()),
         ("the revocations", revocations.as_ref().err()),
         ("the invitations", invitations.as_ref().err()),
         ("the accounts", accounts.as_ref().err()),

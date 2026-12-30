@@ -1,74 +1,41 @@
-//! Who refreshes and what they prove (planning/architecture.md section 2.4 "refresh: device key or
-//! token -> short-lived credentials", section 5.3 "App principals never do: ... They
-//! authenticate with a non-rotating, scoped, expiring key pair instead", section 5.11 "SSO
-//! attestation"; build unit S9, lane W1-S9b).
+//! Who asks for a credential, and how he shows it (planning/architecture.md section 2.4, section 5.3,
+//! section 5.11 "SSO attestation"; build unit S9, lane W1-S9b).
 //!
-//! The subject of a refresh is a DEVICE (it holds a rotating token family and proves itself with
-//! the token, or with its device key when the token is lost: DRIFT X-D-07), an APP PRINCIPAL (it
-//! holds a key pair and no family, and proves itself with its key), or a RECOVERY WAY of a member
-//! (somebody without a working device, who has the key that comes out of his code). Everything here is the
-//! COMMAND's side: plain data the leader fills in before the entry is logged (a verified
-//! attestation, a hash the leader drew) so that every voter applies the same entry to the same
-//! state. A command carries no secret: a token travels as its hash.
+//! It is a DEVICE, an APP PRINCIPAL (a member of kind `app`), or a RECOVERY WAY of a person who has no
+//! working device and holds the key that comes out of his code. Each of them signs over the connection with
+//! the key whose public half is in the registry. There is no other secret between a device and the servers.
 //!
-//! DRIFT X-DELTA-W1S9B-1: the brief's `Device { device, family, proof }` names a family also for a
-//! key proof, but a key proof has none (the frame of azlin-creds carries none: the device lost its
-//! token, and with it the family id); the family is part of the TOKEN proof here, and a key proof
-//! resolves the device's live family from the registry.
+//! Everything here is the COMMAND's side: plain data that the leader fills in before the entry is logged
+//! (a verified attestation, a number that it drew), so that every voter applies the same entry to the same
+//! state.
 
-use azlin_regbase::{DeviceId, FamilyId, LeaderTime, MemberId, SmallText, TokenHash, Way};
+use azlin_regbase::{CredentialNonce, DeviceId, LeaderTime, MemberId, SmallText, Way};
 
 use crate::rows::ProofOnConnection;
 
-/// What a device offers to prove it may refresh: its token (the family it names and the hash of the
-/// secret) or a signature with its device key over the connection.
-///
-/// Implements planning/architecture.md section 2.4 ("device key or token") and DRIFT X-D-07.
-///
-/// Caller: `RefreshSubject::Device`; `prepare_refresh` builds it from the frame of azlin-creds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeviceProof {
-    /// The token of a family: the family the token names and the hash of its secret. A hash that is
-    /// not one of the family's is refused (`Unauthorized`), an old one is a reuse.
-    Token {
-        /// The family the token names.
-        family: FamilyId,
-        /// The hash of the token's secret (`token_hash`): never the secret.
-        hash: TokenHash,
-    },
-    /// A signature with the device key over `proof_message(Refresh, account, device, exporter)`
-    /// (azlin-regbase's `proof`). The registry checks it against the device's `sig_pub` and
-    /// `hardware_key`.
-    Key(ProofOnConnection),
-}
-
-/// What an app principal offers: a signature with its key over
-/// `proof_message(AppRefresh, account, member, exporter)`. An app principal NEVER presents a token
-/// (concurrent instances would trip reuse detection and revoke themselves: section 5.3).
-///
-/// Caller: `RefreshSubject::App`.
-pub type AppProof = ProofOnConnection;
-
-/// Who refreshes.
+/// Who asks for a credential.
 ///
 /// Implements planning/architecture.md section 2.4 and section 5.3.
 ///
-/// Caller: `RefreshCmd::subject`.
+/// Caller: `RefreshCmd::subject`; `prepare_refresh` builds it from the frame of azlin-creds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefreshSubject {
     /// A device of the account.
     Device {
-        /// The device that refreshes.
+        /// Which device.
         device: DeviceId,
-        /// Its proof.
-        proof: DeviceProof,
+        /// Its signature (`ProofPurpose::Refresh`), and the one of the key in its chip when it has one.
+        proof: ProofOnConnection,
+        /// The credential that it got last, as it says. `None` when it has none. See
+        /// [`last`](super::last).
+        last: Option<CredentialNonce>,
     },
     /// An app principal of the account (a member of kind `app`).
     App {
         /// The member id of the principal.
         member: MemberId,
-        /// Its key proof.
-        proof: AppProof,
+        /// Its signature (`ProofPurpose::AppRefresh`).
+        proof: ProofOnConnection,
     },
     /// Somebody who comes back with one of his recovery ways.
     Recovering {

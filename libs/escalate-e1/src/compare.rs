@@ -5,9 +5,11 @@
 //!
 //! * [`Rig`] holds the three: the model's state, the production's `TeamState` and the log of admitted entries
 //!   a device would replay. [`Rig::step`] offers one entry at one leader stamp to all three and reports every
-//!   disagreement.
+//!   disagreement. Orders whose wait is over count from the stamp of the entry on (`settle`), before the entry is
+//!   checked.
 //! * The converter turns a [`ModelEntry`] into the bytes the production reads: ids and keys from numbers
-//!   (`universe.rs`), the preimage `signing_input(TEAM_LOG_DOMAIN, bytes)`, signatures by the fake scheme.
+//!   (`universe.rs`), the preimage `signing_input(TEAM_LOG_DOMAIN, bytes)`, fake signature sets of suite 3 and real
+//!   answers of passkeys.
 //! * [`class_of`] is THE REVIEWED TABLE that maps every production refusal to the model's class.
 //! * [`differential`] runs a seeded sequence; [`run_steps`] runs a recorded one; [`shrink`] reduces a failing
 //!   one with `azlin_seams::sim::minimize`.
@@ -23,31 +25,40 @@ use std::collections::BTreeMap;
 use azlin_chain::ChainRefusal;
 use azlin_policy::{
     AdminQuorum, AuditLevel, DeviceApproval, ExternalSharing, ManagedDefault, PaddingPolicy,
-    PolicyPatch, UpdatePolicy,
+    Policy, PolicyPatch, UpdatePolicy,
+};
+use azlin_regbase::{
+    CosignedBy, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, SealPublic, SignerId,
+    SignerPublic,
 };
 use azlin_seams::sim::{minimize, Rng};
 use azlin_seams::{
-    signing_input, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceId, FakeScheme,
-    GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, Stamp,
+    signing_input, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceId, FakeSets,
+    GroupId, Hash48, MemberId, MemberKind, RestoreEpoch, Stamp,
 };
 use azlin_teamlog::{
-    admit, apply, entry_hash, invite_hash, replay, verify_signatures, Admitted, AppName, AppSpec,
-    AssertionVerdict, DecodedEntry, EntitlementState, EntitlementVersion, EscrowReason,
-    FakeDecoder, InviteSecret, Op, OpName, PolicyReason, PolicyScope, PublicKeys, RawEntry,
-    Refusal, Signer, TeamState, TrustedKeys, TEAM_LOG_DOMAIN,
+    account_number, admit, apply, entry_hash, invite_hash, replay, settle, verify_signatures,
+    AccountRandom, Admitted, AppName, AppSpec, DecodedEntry, EntitlementState, EntitlementVersion,
+    EscrowReason, FakeDecoder, InviteSecret, Op, OpName, PasskeyParty, PolicyReason, PolicyScope,
+    PublicKeys, RawEntry, Refusal, Signer, TeamState, TrustedKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
+use azul_crypto::compat::{es256_signature_to_der, sha256, Es256Key};
+use azul_crypto::registry::SUITE_STRONG_1024;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 
 use crate::gen::{gen_entry, pick_kind, pick_mode, Generated, Mode, NearMiss, Setup, Step};
 use crate::model::{
     model_apply, model_violations, resolved_epoch, resolved_seq, AcctKind, AppId, Class,
-    CosigClaim, Dev, DevApproval, ExtSharing as MExt, Grp, Key, MKind, MOp, MPatch, MSigner, Mem,
-    ModelEntry, ModelState, OpKind, PScope, Planted, PrevSpec, Reason, Role, SigClaim, Verdict,
+    CosigClaim, Dev, DevApproval, ExtSharing as MExt, Grp, Key, MAssertion, MKind, MOp, MPatch,
+    MSigner, Mem, ModelEntry, ModelState, OpKind, PScope, Planted, PrevSpec, Reason, Role,
+    SigClaim, Verdict,
 };
 use crate::project::{policy_of, project_model, project_prod, StateView};
 use crate::universe::{
-    account_bytes, between, blob_key_bytes, delegate_key_bytes, dev_bytes, device_key_bytes,
-    gen_universe, grp_bytes, mem_bytes, member_key_bytes, payments_key_bytes, pct,
-    stranger_key_bytes, Universe,
+    account_random_bytes, between, blob_key_bytes, columns_of, delegate_key_bytes, dev_bytes,
+    device_key_bytes, gen_universe, grp_bytes, mem_bytes, member_key_bytes, payments_key_bytes,
+    pct, seal_public_of, signer_bytes_of, stranger_key_bytes, Universe, FIRST_DEVICE,
 };
 
 /// The reviewed table: the model's class of a production refusal. Every variant of `Refusal` has exactly
@@ -68,7 +79,13 @@ pub fn class_of(r: &Refusal) -> Class {
         Refusal::EpochNotAnnounced { .. } => Class::Chain,
         // the clock of the signer runs ahead of the leader's stamp: like a stamp that runs backwards
         Refusal::SignedAhead { .. } => Class::Chain,
+        // the leader's stamp lies after the signed head of the log
+        Refusal::StampedAhead { .. } => Class::Chain,
         Refusal::BadSignature => Class::Signature,
+        // the answer of a passkey that does not hold refuses the whole entry, as a signature does
+        Refusal::Passkey(_) => Class::Signature,
+        // the first entry belongs to another number of an account
+        Refusal::NotItsNumber => Class::Invalid,
         Refusal::SignerUnknown => Class::SignerNotActive,
         Refusal::SignerNotActive { .. } => Class::SignerNotActive,
         Refusal::MemberNotActive { .. } => Class::SignerNotActive,
@@ -76,6 +93,12 @@ pub fn class_of(r: &Refusal) -> Class {
         Refusal::OutOfScope { .. } => Class::RoleOrScope,
         Refusal::QuorumShort { .. } => Class::QuorumShort,
         Refusal::AssertionMissing => Class::AssertionMissing,
+        // the role is there, but not long enough
+        Refusal::TooNewInTheRole { .. } => Class::RoleOrScope,
+        Refusal::LastDevice => Class::Invalid,
+        Refusal::KeyRefused => Class::Invalid,
+        Refusal::AnotherOneWaits => Class::Invalid,
+        Refusal::AccountDeleted => Class::Invalid,
         Refusal::PolicyForbids(PolicyReason::Loosens(_)) => Class::PolicyLoosens,
         Refusal::PolicyForbids(_) => Class::PolicyForbids,
         Refusal::LastOwner => Class::LastOwner,
@@ -106,8 +129,32 @@ fn gid(g: Grp) -> GroupId {
     GroupId::from_bytes(grp_bytes(g))
 }
 
-fn kid(k: Key) -> KeyId {
-    KeyId::from_bytes(delegate_key_bytes(k))
+/// The key of a delegate, as its `delegate` entry names it.
+fn delegate_public(k: Key) -> Result<SignerPublic, String> {
+    signer_public(delegate_key_bytes(k))
+}
+
+/// The name of that key, as an entry of the delegate has it.
+fn kid(k: Key) -> Result<SignerId, String> {
+    Ok(delegate_public(k)?.id())
+}
+
+fn signer_public(key: [u8; 32]) -> Result<SignerPublic, String> {
+    SignerPublic::new(SUITE_STRONG_1024, &signer_bytes_of(key)?).map_err(|e| e.to_string())
+}
+
+fn blob_public(n: u16) -> Result<SealPublic, String> {
+    seal_public_of(blob_key_bytes(n))
+}
+
+fn random_of(n: u16) -> AccountRandom {
+    AccountRandom::from_bytes(account_random_bytes(n))
+}
+
+/// The number of the account `n`: it belongs to the key of the device that opens the account.
+fn account_id(n: u16) -> Result<AccountId, String> {
+    let first = signer_public(device_key_bytes(FIRST_DEVICE))?;
+    Ok(account_number(&first, &random_of(n)))
 }
 
 fn account_kind(k: AcctKind) -> AccountKind {
@@ -170,12 +217,16 @@ fn ereason(r: Reason) -> EscrowReason {
     }
 }
 
-fn dev_keys(d: Dev) -> PublicKeys {
-    PublicKeys::classic(device_key_bytes(d), [0x4B; 32])
+fn keys_of(key: [u8; 32]) -> Result<PublicKeys, String> {
+    PublicKeys::from_columns(columns_of(key)?).map_err(|e| e.to_string())
 }
 
-fn mem_keys(m: Mem) -> PublicKeys {
-    PublicKeys::classic(member_key_bytes(m), [0x4C; 32])
+fn dev_keys(d: Dev) -> Result<PublicKeys, String> {
+    keys_of(device_key_bytes(d))
+}
+
+fn mem_keys(m: Mem) -> Result<PublicKeys, String> {
+    keys_of(member_key_bytes(m))
 }
 
 /// The 32 bytes of an invite secret: its number and a fixed fill.
@@ -253,22 +304,29 @@ fn to_patch(p: &MPatch) -> Result<PolicyPatch, String> {
     })
 }
 
-/// The production op of a model op; `None` for a wire word that is no op.
-fn to_op(op: &MOp) -> Result<Option<Op>, String> {
+/// The production op of a model op in the account `account` of the kind `kind`; `None` for a wire word that is
+/// no op.
+fn to_op(op: &MOp, kind: AcctKind, account: u16) -> Result<Option<Op>, String> {
     Ok(Some(match op {
         MOp::Genesis { owner, device } => Op::Genesis {
             owner: mid(*owner),
             device: did(*device),
-            member_keys: mem_keys(*owner),
-            device_keys: dev_keys(*device),
+            member_keys: mem_keys(*owner)?,
+            device_keys: dev_keys(*device)?,
+            random: random_of(account),
+            policy: Policy::defaults(account_kind(kind)),
         },
         MOp::DeviceAdd { member, device } => Op::DeviceAdd {
             member: mid(*member),
             device: did(*device),
-            keys: dev_keys(*device),
+            keys: dev_keys(*device)?,
+            note: None,
         },
         MOp::DeviceRemove { device } => Op::DeviceRemove {
-            device: did(*device),
+            which: Which::One {
+                device: did(*device),
+            },
+            wipe: Wipe::Keep,
         },
         MOp::MemberInvite {
             member,
@@ -307,8 +365,8 @@ fn to_op(op: &MOp) -> Result<Option<Op>, String> {
         } => Op::MemberJoin {
             member: mid(*member),
             device: did(*device),
-            member_keys: mem_keys(*member),
-            device_keys: dev_keys(*device),
+            member_keys: mem_keys(*member)?,
+            device_keys: dev_keys(*device)?,
             secret: InviteSecret(secret_bytes(*secret)),
         },
         MOp::MemberRole {
@@ -355,11 +413,11 @@ fn to_op(op: &MOp) -> Result<Option<Op>, String> {
             patch: to_patch(patch)?,
         },
         MOp::EscrowSet { key, holders } => Op::EscrowSet {
-            escrow_pub: blob_key_bytes(*key),
+            escrow_pub: blob_public(*key)?,
             holders: holders.iter().map(|m| mid(*m)).collect(),
         },
         MOp::AuditKeySet { key } => Op::AuditKeySet {
-            audit_pub: blob_key_bytes(*key),
+            audit_pub: blob_public(*key)?,
         },
         MOp::AdminQuorumSet { quorum } => Op::AdminQuorumSet {
             quorum: AdminQuorum::new(*quorum).map_err(|e| e.to_string())?,
@@ -369,7 +427,7 @@ fn to_op(op: &MOp) -> Result<Option<Op>, String> {
             reason: ereason(*reason),
         },
         MOp::Delegate { key, ops, expires } => Op::Delegate {
-            key: kid(*key),
+            key: delegate_public(*key)?,
             ops: ops.iter().map(|k| opname(*k)).collect(),
             expires: *expires,
         },
@@ -396,14 +454,65 @@ fn to_op(op: &MOp) -> Result<Option<Op>, String> {
     }))
 }
 
-/// A signature of `preimage` by the fake key of the bytes `key`.
-fn sign_with(key: [u8; 32], preimage: &[u8]) -> Vec<u8> {
-    FakeScheme::sign(&KeyId::from_bytes(key), preimage)
+/// A signature set of `preimage` by the key that is made from the bytes `key`.
+fn sign_with(key: [u8; 32], preimage: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(FakeSets::sign(&signer_bytes_of(key)?, preimage))
 }
 
-/// The payments keys the check trusts: the one the generator signs `entitlement`s with.
-fn trusted_keys() -> TrustedKeys {
-    TrustedKeys::new(vec![payments_key_bytes(true)])
+/// The domain that the passkeys of the accounts are made for, and the program that asks them.
+const PASSKEYS_OF: &str = "azlin.io";
+const ASKS: &str = "https://app.azlin.io";
+
+/// What the check trusts from outside the log: the payments key the generator signs `entitlement`s with, and for
+/// whom the passkeys are made.
+fn trusted_keys() -> Result<TrustedKeys, String> {
+    let party = PasskeyParty {
+        name: PASSKEYS_OF.to_string(),
+        origins: vec![ASKS.to_string()],
+    };
+    let payments = signer_public(payments_key_bytes(true))?;
+    Ok(TrustedKeys::new(vec![payments]).with_passkeys_of(party))
+}
+
+/// What a real passkey answers when it is asked about the entry with this hash. Its secret and its id are made
+/// from the number of a device. The claims of the model say what is wrong with the answer: it is about another
+/// entry, it was made for another domain, or nobody was verified.
+fn passkey_answer(claim: &MAssertion, entry: &Hash48) -> Result<PasskeyProof, String> {
+    const PRESENT: u8 = 0x01;
+    const VERIFIED: u8 = 0x04;
+    let about = if claim.challenge_ok {
+        *entry
+    } else {
+        flip_first_byte(entry)
+    };
+    let client = format!(
+        r#"{{"type":"webauthn.get","challenge":"{}","origin":"{ASKS}","crossOrigin":false}}"#,
+        URL_SAFE_NO_PAD.encode(about.as_bytes())
+    )
+    .into_bytes();
+    let domain = if claim.rp_ok {
+        PASSKEYS_OF
+    } else {
+        "azlin.example"
+    };
+    let mut chip = sha256(domain.as_bytes()).to_vec();
+    chip.push(if claim.user_verified {
+        PRESENT | VERIFIED
+    } else {
+        PRESENT
+    });
+    chip.extend_from_slice(&0u32.to_be_bytes());
+    let signed = [chip.as_slice(), &sha256(&client)].concat();
+    let key = Es256Key::from_secret(&device_key_bytes(claim.dev)).map_err(|e| e.to_string())?;
+    let raw = key.sign(&signed).map_err(|e| e.to_string())?;
+    let signature = es256_signature_to_der(&raw).ok_or("a signature of 64 bytes")?;
+    let document = |bytes: Vec<u8>| PasskeyDocument::new(bytes).map_err(|e| e.to_string());
+    Ok(PasskeyProof {
+        passkey: PasskeyId::new(dev_bytes(claim.dev).to_vec()).map_err(|e| e.to_string())?,
+        client_data: document(client)?,
+        authenticator_data: document(chip)?,
+        signature: PasskeySignature::new(signature).map_err(|e| e.to_string())?,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -497,13 +606,13 @@ impl Rig {
             account,
             kind,
             model: ModelState::new(kind),
+            // Keys that cannot be made show up with their reason in `convert`, at the first entry.
             prod: TeamState::empty(
-                AccountId::from_bytes(account_bytes(account)),
-                account_kind(kind),
+                account_id(account).unwrap_or_else(|_| AccountId::from_bytes([0; 16])),
             ),
             hashes: Vec::new(),
             log: Vec::new(),
-            trusted: trusted_keys(),
+            trusted: trusted_keys().unwrap_or_else(|_| TrustedKeys::none()),
             decoder: FakeDecoder::new(),
         }
     }
@@ -539,19 +648,19 @@ impl Rig {
     /// Implements planning/architecture.md section 5.9 (the fields of an entry); Caller: `Rig::step`, the
     /// tests.
     pub fn convert(&self, e: &ModelEntry) -> Result<Option<RawEntry>, String> {
-        let Some(op) = to_op(&e.op)? else {
+        let account = match e.account {
+            crate::model::AccountSpec::Own => self.account,
+            crate::model::AccountSpec::Other => self.account.wrapping_add(1),
+        };
+        let Some(op) = to_op(&e.op, self.kind, account)? else {
             return Ok(None);
         };
         let seq = resolved_seq(&self.model, e);
         let epoch = resolved_epoch(&self.model, e);
         let prev = self.prev_hash(e.prev);
-        let account_number = match e.account {
-            crate::model::AccountSpec::Own => self.account,
-            crate::model::AccountSpec::Other => self.account.wrapping_add(1),
-        };
         let canonical = format!(
             "e1|eid={}|acct={}|seq={}|prev={}|epoch={}|signer={:?}|op={:?}",
-            e.eid, account_number, seq, prev, epoch, e.signer, e.op
+            e.eid, account, seq, prev, epoch, e.signer, e.op
         );
         let preimage = signing_input(&TEAM_LOG_DOMAIN, canonical.as_bytes());
         let honest = entry_hash(&preimage);
@@ -566,51 +675,43 @@ impl Rig {
                     SigClaim::Valid => device_key_bytes(d),
                     SigClaim::Invalid => stranger_key_bytes(1),
                 };
-                (Signer::Device(did(d)), sign_with(key, &preimage))
+                (Signer::Device(did(d)), sign_with(key, &preimage)?)
             }
             MSigner::Delegate(k) => {
                 let key = match e.sig {
                     SigClaim::Valid => delegate_key_bytes(k),
                     SigClaim::Invalid => stranger_key_bytes(2),
                 };
-                (Signer::DelegateKey(kid(k)), sign_with(key, &preimage))
+                (Signer::DelegateKey(kid(k)?), sign_with(key, &preimage)?)
             }
             MSigner::Payments => {
                 let key = match e.sig {
                     SigClaim::Valid => payments_key_bytes(true),
                     SigClaim::Invalid => payments_key_bytes(false),
                 };
-                (Signer::PaymentsKey, sign_with(key, &preimage))
+                (Signer::PaymentsKey, sign_with(key, &preimage)?)
             }
         };
-        let cosigs = e
-            .cosigs
-            .iter()
-            .map(|(d, claim)| {
-                let bytes = match claim {
-                    CosigClaim::Valid => sign_with(device_key_bytes(*d), &preimage),
-                    CosigClaim::OverOtherEntry => {
-                        let mut other = preimage.clone();
-                        other.push(b'x');
-                        sign_with(device_key_bytes(*d), &other)
-                    }
-                    CosigClaim::Garbage => vec![7u8; FakeScheme::SIG_LEN],
-                };
-                (did(*d), bytes)
-            })
-            .collect();
-        let assertions = e
-            .assertions
-            .iter()
-            .map(|a| AssertionVerdict {
-                key: did(a.dev),
-                user_verified: a.user_verified,
-                challenge_matches: a.challenge_ok,
-                rp_ok: a.rp_ok,
-            })
-            .collect();
+        let mut cosigs = Vec::new();
+        for (d, claim) in &e.cosigs {
+            let key = device_key_bytes(*d);
+            let bytes = match claim {
+                CosigClaim::Valid => sign_with(key, &preimage)?,
+                CosigClaim::OverOtherEntry => {
+                    let mut other = preimage.clone();
+                    other.push(b'x');
+                    sign_with(key, &other)?
+                }
+                CosigClaim::Garbage => vec![7u8; 32],
+            };
+            cosigs.push((CosignedBy::Device { device: did(*d) }, bytes));
+        }
+        let mut passkeys = Vec::new();
+        for claim in &e.assertions {
+            passkeys.push(passkey_answer(claim, &hash)?);
+        }
         let raw = RawEntry {
-            account: AccountId::from_bytes(account_bytes(account_number)),
+            account: account_id(account)?,
             seq: ChainSeq::new(seq),
             prev,
             hash,
@@ -620,7 +721,7 @@ impl Rig {
             op,
             sig,
             cosigs,
-            assertions,
+            passkeys,
             preimage,
             sealed: None,
         };
@@ -640,11 +741,23 @@ impl Rig {
         Ok(Some(raw))
     }
 
+    /// The production's state at the leader's stamp: every order whose wait is over by then counts. The log is
+    /// read like this before the check of each entry.
+    fn settled(&self, now: Stamp) -> TeamState {
+        let mut state = self.prod.clone();
+        settle(&mut state, now);
+        state
+    }
+
     /// The production's verdict on a converted entry at the leader's stamp, with the witness when it admits.
-    fn prod_verdict(&self, raw: &RawEntry, now: Stamp) -> Result<Admitted, Refusal> {
-        let proposal =
-            verify_signatures(&self.prod, raw, &FakeScheme, &self.trusted, &self.decoder)?;
-        admit(&self.prod, &proposal, now)
+    fn prod_verdict(
+        &self,
+        state: &TeamState,
+        raw: &RawEntry,
+        now: Stamp,
+    ) -> Result<Admitted, Refusal> {
+        let proposal = verify_signatures(state, raw, &FakeSets, &self.trusted, &self.decoder)?;
+        admit(state, &proposal, now)
     }
 
     /// The production's verdict alone on an entry that a test has put together (or changed after it was
@@ -653,7 +766,7 @@ impl Rig {
     /// Implements planning/architecture.md section 5.9 (the metadata group's check); Caller: the story
     /// tests, `Story::probe_production`.
     pub fn probe(&self, raw: &RawEntry, now: Stamp) -> Verdict {
-        match self.prod_verdict(raw, now) {
+        match self.prod_verdict(&self.settled(now), raw, now) {
             Ok(_) => Verdict::Admit,
             Err(r) => Verdict::Refuse(class_of(&r)),
         }
@@ -670,17 +783,15 @@ impl Rig {
         entries: &[RawEntry],
         stamps: &[Stamp],
     ) -> Result<StateView, (usize, Class)> {
-        let start = TeamState::empty(
-            AccountId::from_bytes(account_bytes(self.account)),
-            account_kind(self.kind),
-        );
+        let start = TeamState::empty(self.prod.account());
         match replay(
             start,
             entries,
-            &FakeScheme,
+            &FakeSets,
             &self.trusted,
             &self.decoder,
             stamps,
+            newest(stamps),
         ) {
             Ok(state) => Ok(project_prod(&state.view())),
             Err((i, r)) => Err((i, class_of(&r))),
@@ -735,8 +846,9 @@ impl Rig {
             self.check_verdicts(&mut report);
             return report;
         };
-        // the metadata group's leg: verify_signatures + admit
-        let admitted = match self.prod_verdict(&raw, now) {
+        // the metadata group's leg: settle + verify_signatures + admit
+        let settled = self.settled(now);
+        let admitted = match self.prod_verdict(&settled, &raw, now) {
             Ok(a) => {
                 report.prod = Verdict::Admit;
                 Some(a)
@@ -751,10 +863,11 @@ impl Rig {
         let replayed = replay(
             self.prod.clone(),
             std::slice::from_ref(&raw),
-            &FakeScheme,
+            &FakeSets,
             &self.trusted,
             &self.decoder,
             &[now],
+            now,
         );
         let replay_state = match replayed {
             Ok(state) => {
@@ -778,6 +891,7 @@ impl Rig {
             return report;
         }
         if let (Some(admitted), Verdict::Admit) = (admitted, report.model) {
+            self.prod = settled;
             let effects = apply(&mut self.prod, admitted);
             if !effects.applied {
                 report
@@ -847,17 +961,15 @@ impl Rig {
     pub fn replay_all(&self) -> Result<(), String> {
         let entries: Vec<RawEntry> = self.log.iter().map(|(e, _)| e.clone()).collect();
         let stamps: Vec<Stamp> = self.log.iter().map(|(_, s)| *s).collect();
-        let start = TeamState::empty(
-            AccountId::from_bytes(account_bytes(self.account)),
-            account_kind(self.kind),
-        );
+        let start = TeamState::empty(self.prod.account());
         match replay(
             start,
             &entries,
-            &FakeScheme,
+            &FakeSets,
             &self.trusted,
             &self.decoder,
             &stamps,
+            newest(&stamps),
         ) {
             Err((i, r)) => Err(format!(
                 "replay from the first entry stopped at entry {i}: {r:?}"
@@ -877,6 +989,11 @@ impl Rig {
             }
         }
     }
+}
+
+/// The time of the signed head in the tests: the stamp of the newest entry.
+fn newest(stamps: &[Stamp]) -> Stamp {
+    stamps.iter().copied().max().unwrap_or(Stamp::EPOCH)
 }
 
 /// A hash that no entry has: made from a number.
