@@ -2333,6 +2333,14 @@ fn agent_notes(root: &Path) -> Vec<String> {
     notes
 }
 
+/// That the engine and the copying of files run without a lock here, or why no job runs: on Windows, or with `engine_lock = "off"`.
+fn lock_note(store: &crate::job::Store) -> Option<String> {
+    match crate::engine_lock::Lock::of(store) {
+        Ok(lock) => lock.warning().map(str::to_string),
+        Err(why) => Some(why),
+    }
+}
+
 /// `azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json] [--plan]`. With no file and no `ci:` word the event is
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
@@ -2374,6 +2382,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let workarounds = crate::workaround_cmd::load(store.as_ref())?;
     let agent = store.as_ref().map_or_else(Vec::new, |store| agent_notes(&store.root));
     notes.extend(agent.iter().cloned());
+    notes.extend(store.as_ref().and_then(lock_note));
     let third_party = store.as_ref().is_some_and(|store| crate::mesh::settings::load(store).jobs_third_party == Some(true));
     let observed = match &options.observed {
         Some(file) => {
