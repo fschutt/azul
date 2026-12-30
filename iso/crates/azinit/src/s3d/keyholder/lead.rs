@@ -14,14 +14,18 @@
 //! which the next leader goes on.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::placement::ServerId;
 use azlin_regbase::LeaderTime;
+use azlin_registry::dispatch::{Answer, Command};
 use azlin_registry::keys::{KeyCmd, KeyOutcome, OperatorNeed, RotationPlan, RotationRules};
 use futures::future::join_all;
 
 use super::here::{Keys, NoStep, Step};
+use crate::s3d::meta::registry::issue::Leads;
+use crate::s3d::Node;
 
 /// So often the leader looks. After a key was revoked nobody gets a credential until the next one has taken over, so it is not long.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -38,6 +42,42 @@ pub trait Group: Sync {
 
     /// Writes the command into the log and waits until it is applied.
     fn log(&self, cmd: KeyCmd) -> impl Future<Output = Result<KeyOutcome, String>> + Send;
+}
+
+impl Group for Node {
+    fn now(&self) -> LeaderTime {
+        Leads::now(self)
+    }
+
+    async fn box_key(&self, server: ServerId) -> Result<String, String> {
+        let said = self.cluster.box_key(u64::from(server)).await;
+        said.map_err(|why| why.to_string())
+    }
+
+    async fn log(&self, cmd: KeyCmd) -> Result<KeyOutcome, String> {
+        match Leads::log(self, &Command::GroupKey(cmd)).await {
+            Ok(Answer::GroupKey(outcome)) => Ok(outcome),
+            Ok(other) => Err(format!("the log gave another answer: {other:?}")),
+            Err(why) => Err(why.to_string()),
+        }
+    }
+}
+
+/// The work of the leader, for as long as the server runs. The other servers look only whether they are the leader now.
+pub async fn run(node: Arc<Node>) {
+    let mut told = Told::default();
+    let mut every = tokio::time::interval(EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        if !node.raft.is_leader().await {
+            continue;
+        }
+        let looked = look(&*node, &node.keys).await;
+        if let Some((level, line)) = told.next(&looked) {
+            crate::event!(level, "group_keys", "{line}");
+        }
+    }
 }
 
 /// What came of one look.
