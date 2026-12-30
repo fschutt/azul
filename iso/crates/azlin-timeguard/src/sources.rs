@@ -210,7 +210,7 @@ pub struct SourceCheck {
     outliers: Vec<SourceId>,
 }
 
-/// Why the clock of this server is used for no decision.
+/// Why the clock of this server is not known to be right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UntrustedWhy {
     /// The last round had no time.
@@ -228,11 +228,17 @@ pub enum UntrustedWhy {
 }
 
 /// Whether the clock of this server can be used.
+///
+/// "Not known" is another thing than "wrong". Example: a firewall drops the packets of the time servers. The clock is right, and nobody can
+/// say so. The files that Anna saves still get the time of this clock. But no deleted file is purged by it, and no waiting time ends by
+/// it, until the time servers can be asked again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClockHealth {
     /// It is close to the signed time.
     Trusted(Offset),
-    /// It is not, or that is not known.
+    /// There is no signed time to hold it against.
+    NotCompared(UntrustedWhy),
+    /// It is wrong, or the time servers contradict each other. It is used for no decision.
     Untrusted(UntrustedWhy),
 }
 
@@ -246,7 +252,7 @@ pub enum SignedNow {
 }
 
 impl SourceCheck {
-    /// Before the first round. No clock is trusted.
+    /// Before the first round. No clock is compared with it.
     #[must_use]
     pub const fn not_asked() -> SourceCheck {
         SourceCheck {
@@ -301,7 +307,16 @@ impl SourceCheck {
     #[must_use]
     pub fn health(&self, wall: WallTime, now: SteadyTime, rules: &SourceRules) -> ClockHealth {
         match self.time_at(now, rules) {
-            SignedNow::Unknown(why) => ClockHealth::Untrusted(why),
+            SignedNow::Unknown(why) => match why {
+                UntrustedWhy::NoTime(NoTime::SourcesDisagree) | UntrustedWhy::TooFarOff(_) => {
+                    ClockHealth::Untrusted(why)
+                }
+                UntrustedWhy::NoTime(
+                    NoTime::NotAsked | NoTime::TooFewOperators { .. } | NoTime::TooManyReadings,
+                )
+                | UntrustedWhy::CheckIsOld
+                | UntrustedWhy::NotTheSameClock => ClockHealth::NotCompared(why),
+            },
             SignedNow::Time(signed) => {
                 let offset = wall.seen_from(signed);
                 if offset.size() > rules.offset {

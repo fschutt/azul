@@ -44,7 +44,6 @@ pub(crate) mod step;
 mod bed;
 
 use azlin_regbase::{AccountId, Again, DeviceId, LeaderTime, MemberId, RecordPlace, SpaceId};
-use azlin_seams::Hash48;
 use azlin_wire::verbs as wire;
 
 pub use due::{sweep_sync, SyncSwept};
@@ -144,10 +143,9 @@ pub struct RestoreAsOf {
     /// The account that has the space.
     pub account: AccountId,
     pub ask: wire::RestoreAsOf,
-    /// The signed record. The server has checked its signatures with the keys that sign the map now.
+    /// The signed record. Every server of the group checks its signatures itself, with the keys of the map in its own registry
+    /// ([`restore::MapKeys`]).
     pub record: wire::SignedRestore,
-    /// These keys. The signature of a key that counts no longer makes room for a new one.
-    pub keys: Vec<Hash48>,
 }
 
 /// The answers.

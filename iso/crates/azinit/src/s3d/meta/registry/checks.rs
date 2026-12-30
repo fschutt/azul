@@ -52,15 +52,9 @@ impl Checker {
     pub fn new() -> Checker {
         Checker {
             signatures: document_verifier(),
-            // The same on every server: a passkey that counts on one and not on the other would leave the two with
-            // different rows.
-            passkeys: PasskeyParty {
-                name: "azlin.io".into(),
-                origins: vec![
-                    "https://workspace.azlin.io".into(),
-                    "https://drive.azlin.io".into(),
-                ],
-            },
+            // The same on every server and every device: a passkey that counts on one and not on the other would leave the two
+            // with different rows.
+            passkeys: PasskeyParty::of_our_apps(),
             teams: RecentTeams::new(IN_MEMORY),
             spaces: RecentSpaces::new(IN_MEMORY_SPACES),
             maps: OnceLock::new(),

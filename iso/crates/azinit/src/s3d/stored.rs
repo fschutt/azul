@@ -234,7 +234,8 @@ fn weigh(stripes: usize, here: &MapMark, servers: &[Holds]) -> Pieces {
 /// `None` for one that said nothing.
 ///
 /// Only pieces that somebody has looked for count as missing. A server that starts again keeps its pieces meanwhile, so
-/// without its answer nobody says that a file is lost.
+/// without its answer nobody says that a file is lost. A server with a newer map than `here` can have given its pieces to
+/// one that this map does not name yet, and nobody has asked that one. So a piece is missing only when all go by one map.
 fn health_of(stripes: usize, here: &MapMark, answers: &[Option<Holds>]) -> ObjectHealth {
     // one that knows another number of stripes speaks of something else
     let whole = answers.iter().flatten();
@@ -260,7 +261,8 @@ fn health_of(stripes: usize, here: &MapMark, answers: &[Option<Holds>]) -> Objec
     let disks = whole
         .iter()
         .fold(Disks::AllSaid, |all, one| all.and(one.disks));
-    if whole.len() < answers.len() || disks == Disks::SomeSilent {
+    let one_map = whole.iter().all(|holds| holds.map == *here);
+    if whole.len() < answers.len() || !one_map || disks == Disks::SomeSilent {
         let why = WhyNotKnown::NoAnswer;
         return ObjectHealth::NotKnown { why };
     }
@@ -281,6 +283,31 @@ fn health_of(stripes: usize, here: &MapMark, answers: &[Option<Holds>]) -> Objec
         (None, Some(_), _) => ObjectHealth::NotKnown {
             why: WhyNotKnown::Unreadable,
         },
+    }
+}
+
+/// What two looks say together. The second one began when the first had ended.
+///
+/// A piece can move while the servers look: its new server looks before the copy is there, and the old one after it
+/// was deleted. Then nobody has it, and it is safe. The second look finds it, unless another piece moves just then.
+/// So a file is lost only when both looks together do not have enough of it.
+fn health_after(first: &Look, second: &Look) -> ObjectHealth {
+    let said = second.health();
+    match said {
+        ObjectHealth::Lost => {}
+        ObjectHealth::Whole { .. } | ObjectHealth::Short { .. } | ObjectHealth::NotKnown { .. } => {
+            return said
+        }
+    }
+    let both = first.answers.iter().chain(&second.answers);
+    let both: Vec<Option<Holds>> = both.cloned().collect();
+    match health_of(second.stripes, &second.here, &both) {
+        ObjectHealth::Lost => ObjectHealth::Lost,
+        ObjectHealth::Whole { .. } | ObjectHealth::Short { .. } | ObjectHealth::NotKnown { .. } => {
+            ObjectHealth::NotKnown {
+                why: WhyNotKnown::NoAnswer,
+            }
+        }
     }
 }
 
@@ -586,14 +613,45 @@ pub async fn ask(node: &Node, wanted: &Wanted) -> Result<Stored, NodeError> {
 /// # Errors
 /// The metadata group does not answer, or it has no such object now.
 pub async fn health(node: &Node, wanted: &Wanted) -> Result<ObjectHealth, NodeError> {
+    let first = look_everywhere(node, wanted).await?;
+    let said = first.health();
+    match said {
+        // an app takes this word as the last one
+        ObjectHealth::Lost => {}
+        ObjectHealth::Whole { .. } | ObjectHealth::Short { .. } | ObjectHealth::NotKnown { .. } => {
+            return Ok(said)
+        }
+    }
+    let second = look_everywhere(node, wanted).await?;
+    Ok(health_after(&first, &second))
+}
+
+/// One look of all servers for the pieces of an object.
+struct Look {
+    here: MapMark,
+    stripes: usize,
+    /// One for each server of the map. `None`: it said nothing.
+    answers: Vec<Option<Holds>>,
+}
+
+impl Look {
+    fn health(&self) -> ObjectHealth {
+        health_of(self.stripes, &self.here, &self.answers)
+    }
+}
+
+async fn look_everywhere(node: &Node, wanted: &Wanted) -> Result<Look, NodeError> {
     let AllSaid {
         here,
         stripes,
         answers,
     } = ask_all(node, wanted, Signs::No).await?;
     let answers = answers.into_iter();
-    let answers: Vec<Option<Holds>> = answers.map(|said| said.map(|(_, holds)| holds)).collect();
-    Ok(health_of(stripes, &here, &answers))
+    Ok(Look {
+        here,
+        stripes,
+        answers: answers.map(|said| said.map(|(_, holds)| holds)).collect(),
+    })
 }
 
 /// What one server says, and its id. `None`: nothing of it counts.

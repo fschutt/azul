@@ -300,7 +300,7 @@ pub struct Policy {
     pub escrow_open_wait: Span,
     /// `audit_level`: what the access audit records.
     pub audit_level: AuditLevel,
-    /// `admin_quorum`: how many different people the guarded changes need.
+    /// `admin_quorum`: how many different people the guarded changes need. Only the account sets it, no group.
     pub admin_quorum: AdminQuorum,
     /// `link_policy`: the bounds of the links members make.
     pub link_policy: LinkPolicy,

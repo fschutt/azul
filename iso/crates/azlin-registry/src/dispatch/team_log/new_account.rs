@@ -4,6 +4,7 @@
 //! |---|---|
 //! | somebody has paid | is there since the payments service signed for it (`entitlement_put`) |
 //! | the operator has invited somebody | is made here, from the paper that lies under the hash of the invitation's secret |
+//! | the operator gives storage away | is made here, and it gets what the newest signed map says for everybody |
 //!
 //! Example: the operator sends Anna a link with a secret, and the signed paper for it lies here since yesterday: a team, 1 TB, five seats.
 //! Her laptop opens the account and shows the secret. In one step the account is there with this plan, its log has its first entry, and the
@@ -11,7 +12,11 @@
 //!
 //! The secret stands in the order, and from then on in the log of every server. There it is worth nothing any more, because the same order
 //! has used it up.
+//!
+//! What everybody gets for nothing stands in the map and in no setting of a server. With a setting, somebody who has broken into the leader
+//! could give storage away, and no other server of the group could say that it is wrong.
 
+use azlin_cluster_map::map::{FreeAccount, SignUp};
 use azlin_creds::EntitlementFor;
 use azlin_keys::Secret;
 use azlin_regbase::AccountId;
@@ -20,10 +25,13 @@ use azlin_wire::ids::Voucher;
 
 use super::refused::InvitationSays;
 use super::{AddsAs, NotAdded, Stop};
-use crate::account::entitlement::open_invited;
+use crate::account::entitlement::{open_free, open_invited};
 use crate::account::AccountOutcome;
 use crate::apply::Applied;
+use crate::check::AccountSays;
 use crate::dispatch::Entry;
+use crate::erase_rows::erased;
+use crate::error::StoreError;
 use crate::rows::InvitationRow;
 use crate::store::{Change, RegistryRead};
 
@@ -46,15 +54,33 @@ pub(super) fn opened(
             },
             false,
         ) => invited(view, entry, account, secret).map(Some),
-        (
-            AddsAs::Member
-            | AddsAs::Invited { .. }
-            | AddsAs::First { invitation: None }
-            | AddsAs::Recovering,
-            false,
-        ) => Err(NotAdded::NoAccount.into()),
+        (AddsAs::First { invitation: None }, false) => {
+            let free = given_away(view, account)??;
+            let made = open_free(view, entry.checks.defaults, &entry.ctx, account, &free)?;
+            Ok(Some(made.map(|_| ())))
+        }
+        (AddsAs::Member | AddsAs::Invited { .. } | AddsAs::Recovering, false) => {
+            Err(NotAdded::NoAccount.into())
+        }
         (_, true) => Ok(None),
     }
+}
+
+/// What this account gets although nobody has paid for it, or why it gets nothing. The caller has seen that it has no row.
+///
+/// Example: Anna's free account was erased in May, and her old laptop still has the first entry. It opens no second account with this
+/// number, because the devices that have kept the old log would take the new one for a forged one.
+pub(super) fn given_away(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+) -> Result<Result<FreeAccount, NotAdded>, StoreError> {
+    if erased(rows, *account)?.is_some() {
+        return Ok(Err(NotAdded::Account(AccountSays::Closed)));
+    }
+    Ok(match rows.taken_map()?.map(|taken| taken.sign_up) {
+        Some(SignUp::Free(free)) => Ok(free),
+        Some(SignUp::Paid | SignUp::Invited) | None => Err(NotAdded::NoAccount),
+    })
 }
 
 /// The hash under which the paper lies for whoever shows this secret.

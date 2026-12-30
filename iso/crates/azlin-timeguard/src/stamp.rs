@@ -3,16 +3,21 @@
 //!
 //! [`Stamper::next`] is asked once for every entry. It takes the clock of the leader and then holds four things against it:
 //!
-//! 1. **The signed time.** A clock that is more than ten seconds off is not used ([`crate::sources`]).
+//! 1. **The signed time.** A clock that is more than ten seconds off is not used ([`crate::sources`]). A clock that nobody could compare is
+//!    used: somebody else's time servers must not be able to stop a cluster by being switched off.
 //! 2. **The steady clock.** Since the leader took office, the stamps cannot have run further than time itself. The limit is one line that
 //!    is drawn when the leader takes office; it is not an allowance for each entry. With an allowance of a second for each entry, a
 //!    leader who writes 500 entries in a second could let an hour go by in eight seconds.
 //! 3. **The voters.** The stamp is not later than what more than half of the voters show ([`crate::voters`]).
 //! 4. **The log.** A stamp is never earlier than the one before.
 //!
-//! When a clock cannot be used, the stamp stays what it was. Then the time of the group stands still: a hold ends late and never early.
+//! When the clock is wrong, the stamp stays what it was. Then the time of the group stands still: a hold ends late and never early.
 //! Because a group whose time stands still for long is of no use either, [`Stamper::leadership`] says after a minute that a server with a
 //! good clock should lead.
+//!
+//! Each stamp says beside the time whether more than half of the voters agree that it has passed, by clocks that fit the signed time
+//! ([`Stamp::agreed`]). The leader writes both into the entry. Files are saved in any case. A purge, the end of a hold and every wait that
+//! gives somebody a key or a right needs the yes.
 //!
 //! Example: the last entry has 12:00:00. Five seconds later the clock of the leader shows 12:00:14, because somebody set it by nine
 //! seconds. The stamp is 12:00:05. The clock and the line come together again over the next hours.
@@ -23,7 +28,7 @@ use azlin_regbase::{LeaderTime, VoterId};
 use crate::clock::{Elapsed, SteadyTime, WallTime};
 use crate::rules::{not_zero, RuleFault, TimeRules};
 use crate::sources::{ClockHealth, SourceCheck, UntrustedWhy};
-use crate::voters::{MajorityClock, Noted, VoterClocks, VoterSays};
+use crate::voters::{time_has_passed, MajorityClock, Noted, Passed, VoterClocks, VoterSays, Whose};
 
 /// A millionth, for rates.
 const MILLION: u64 = 1_000_000;
@@ -81,7 +86,7 @@ impl StampRules {
 /// Why the time of the group stands still.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Held {
-    /// The leader cannot use its own clock.
+    /// The clock of the leader is wrong, or the time servers contradict each other.
     #[error("the leader does not trust its clock: {0}")]
     OwnClock(UntrustedWhy),
     /// The steady clock of the leader counted backwards. No reading of it can be used any more.
@@ -120,6 +125,8 @@ pub struct Stamp {
     pub time: LeaderTime,
     /// How it came about, for the status page.
     pub how: How,
+    /// Whether the voters agree that this time has passed. Without a [`Passed::Yes`] no wait ends with this entry.
+    pub agreed: Passed,
 }
 
 /// What an operator is told about the time.
@@ -162,9 +169,10 @@ impl Stamp {
                 Tells::Fine
             }
         };
-        match self.how {
+        let about_the_time = match self.how {
             // Without a majority no entry is committed. That has a page of its own.
-            How::Clock | How::Held(Held::TooFewVotersHeard { .. }) => Tells::Fine,
+            How::Held(Held::TooFewVotersHeard { .. }) => return Tells::Fine,
+            How::Clock => Tells::Fine,
             How::SlowedBySteadyClock(by) => from(by, rules.stamp.tell_from, Page::TimeJump),
             How::SlowedByVoters(by) => from(by, rules.stamp.tell_from, Page::TimeUntrusted),
             How::Held(Held::LogIsAhead(by)) => {
@@ -172,6 +180,15 @@ impl Stamp {
             }
             How::Held(Held::OwnClock(_) | Held::SteadyClockWentBack) => {
                 Tells::Page(Page::TimeUntrusted)
+            }
+        };
+        match (about_the_time, self.agreed) {
+            // The entries go on, and somebody waits for a purge or for a new device.
+            (Tells::Fine, Passed::Unknown { .. }) => Tells::Page(Page::TimeUntrusted),
+            // The voters say so with one of their next heartbeats.
+            (Tells::Fine, Passed::Yes | Passed::NotYet) => Tells::Fine,
+            (Tells::Page(page), Passed::Yes | Passed::NotYet | Passed::Unknown { .. }) => {
+                Tells::Page(page)
             }
         }
     }
@@ -267,6 +284,7 @@ impl Stamper {
         Stamp {
             time: self.last,
             how,
+            agreed: time_has_passed(self.last, voters, now, &self.rules.voters),
         }
     }
 
@@ -279,14 +297,11 @@ impl Stamper {
         voters: &mut VoterClocks,
     ) -> Result<(WallTime, How), Held> {
         let health = check.health(wall, now, &self.rules.sources);
-        let says = match health {
-            ClockHealth::Trusted(_) => VoterSays::Clock(wall),
-            ClockHealth::Untrusted(_) => VoterSays::NoTrustedClock,
-        };
         // A leader that is no longer among the voters leads until its last entry is committed. Then only the others count.
-        let _: Noted = voters.note(self.me, says, now);
-        if let ClockHealth::Untrusted(why) = health {
-            return Err(Held::OwnClock(why));
+        let _: Noted = voters.note(self.me, VoterSays::of(wall, health), now);
+        match health {
+            ClockHealth::Untrusted(why) => return Err(Held::OwnClock(why)),
+            ClockHealth::Trusted(_) | ClockHealth::NotCompared(_) => {}
         }
 
         let line = match self.line {
@@ -308,7 +323,7 @@ impl Stamper {
             (line, How::SlowedBySteadyClock(wall.seen_from(line).size()))
         };
 
-        match voters.majority_clock(now, &self.rules.voters) {
+        match voters.majority_clock(Whose::NotWrong, now, &self.rules.voters) {
             MajorityClock::TooFewHeard { heard, needed } => {
                 Err(Held::TooFewVotersHeard { heard, needed })
             }

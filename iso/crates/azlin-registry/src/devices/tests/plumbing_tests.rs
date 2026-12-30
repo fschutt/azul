@@ -141,7 +141,7 @@ fn s9c_20_a_store_failure_is_an_error() {
     let cmd = w.asks(alice, &new_device(1));
 
     every_failed_read_is_an_error(&w, "a new device", |view, ctx| {
-        let applied = begin(&view, ctx, &cmd)?;
+        let applied = begin(&view, ctx, &word_for(&cmd), &w.rules, &cmd)?;
         Ok(!applied.changes.is_empty())
     });
     every_failed_read_is_an_error(&w, "somebody goes", |view, ctx| {
@@ -165,10 +165,11 @@ fn s9c_19_a_dry_run_over_an_overlay_sees_the_earlier_entries() {
     let cmd = w.asks(w.alice, &new_device(61));
     let ctx = w.f.ctx(1, NOW);
     let mut seen = Overlay::new(&w.f.reg);
-    let first = begin(&seen, &ctx, &cmd).unwrap();
+    let word = word_for(&cmd);
+    let first = begin(&seen, &ctx, &word, &w.rules, &cmd).unwrap();
     assert!(!first.changes.is_empty());
     seen.push(&first.changes);
-    let second = begin(&seen, &ctx, &cmd).unwrap();
+    let second = begin(&seen, &ctx, &word, &w.rules, &cmd).unwrap();
     assert_eq!(second.reply, first.reply);
     assert_no_effect(&second);
     assert!(w.f.reg.device(&cmd.device).unwrap().is_none());
@@ -177,6 +178,7 @@ fn s9c_19_a_dry_run_over_an_overlay_sees_the_earlier_entries() {
 /// The code and the word of a refusal. A new one without a line here does not compile.
 fn expected(refusal: DeviceRefusal) -> (Code, &'static str) {
     match refusal {
+        DeviceRefusal::NobodyVouches => (Code::Forbidden, "nobody_vouches"),
         DeviceRefusal::DevicesFull => (Code::QuotaExceeded, "devices_full"),
         DeviceRefusal::TooManyPending => (Code::RetryAfter, "too_many_pending"),
         DeviceRefusal::DeviceExists => (Code::Conflict, "device_exists"),
@@ -191,6 +193,7 @@ fn expected(refusal: DeviceRefusal) -> (Code, &'static str) {
 #[test]
 fn s9c_24_every_refusal_has_a_code_and_its_own_word() {
     let all = [
+        DeviceRefusal::NobodyVouches,
         DeviceRefusal::DevicesFull,
         DeviceRefusal::TooManyPending,
         DeviceRefusal::DeviceExists,

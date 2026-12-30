@@ -1,8 +1,9 @@
 //! Which entries wait for a certain time.
 
 use azlin_proto::raft::{QuotaCheck, StoredBytes};
-use azlin_regbase::KeyEpoch;
+use azlin_regbase::{AccountId, KeyEpoch};
 use azlin_registry::dispatch::tick::TickCmd;
+use azlin_registry::erase::EraseCmd;
 use azlin_registry::keys::KeyCmd;
 use azlin_registry::store::PageLimit;
 
@@ -28,6 +29,13 @@ fn numbered(request: RaftRequest) -> RaftRequest {
     }
 }
 
+/// An order of the leader himself, with the time that he wrote into it.
+fn at_noon(order: &Command) -> RaftRequest {
+    let mut request = order::request(order);
+    request.stamp(NOON);
+    request
+}
+
 fn retention_page() -> RaftRequest {
     RaftRequest::RetentionPage {
         at: NOON,
@@ -42,18 +50,12 @@ fn retention_page() -> RaftRequest {
 #[test]
 fn what_goes_by_time_waits_for_it() {
     let bucket = || "b".to_string();
-    let regular_work = order::request(&Command::Tick(TickCmd {
+    let regular_work = at_noon(&Command::Tick(TickCmd {
         limit: PageLimit::MAX,
     }));
-    let RaftRequest::Registry { from, order, .. } = regular_work else {
-        panic!("an order of the registry");
-    };
-    let regular_work = RaftRequest::Registry {
-        from,
-        at: NOON,
-        order,
-        objects: None,
-    };
+    let account_goes = at_noon(&Command::Erase(EraseCmd::GoOn {
+        account: AccountId::from_bytes([0xa0; 16]),
+    }));
     for (request, kind) in [
         (tick(NOON), MassKind::Purge),
         (retention_page(), MassKind::Purge),
@@ -77,6 +79,8 @@ fn what_goes_by_time_waits_for_it() {
             MassKind::LongDeleteQueue,
         ),
         (regular_work, MassKind::Purge),
+        // the leader has a permit of this kind already, so nobody is asked a second time
+        (account_goes, MassKind::AccountErase),
     ] {
         assert_eq!(deletes(&request), up_to(kind, NOON), "{request:?}");
         let batch = RaftRequest::Batch {
