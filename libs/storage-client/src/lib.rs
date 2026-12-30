@@ -94,14 +94,15 @@ pub use client::{Client, NoStart};
 pub use disk::Trouble;
 pub use fault::{Lost, NoLink, NotDone};
 pub use head::{
-    Base, Common, HeadStep, History, Moved, NotReady, Ours, Refusal, Survivor, Theirs, Unsure,
+    Base, Common, HeadStep, History, Moved, NewHead, NotReady, Ours, Refusal, Survivor, Theirs,
+    Unsure,
 };
 pub use memory::BadHead;
 pub use node::{NodeAt, NodeId};
 pub use objects::{Found, Page, Part};
 pub use restored::NoNotice;
 pub use settings::{BadLimit, ClientSettings, Limits};
-pub use stored::{MayLose, Pieces, Stored};
+pub use stored::{MayLose, Pieces, Stored, TooFewReceipts};
 pub use tls::NoTls;
 pub use unneeded::{Instead, Named, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};
