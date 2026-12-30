@@ -591,14 +591,23 @@ impl TerminalModes {
         U8Vec::from_vec(typed.into_bytes())
     }
 
-    /// Encodes pasted `text` for the terminal (wrapping in bracketed-paste sequences with `ESC` stripped when enabled, or translating newlines to CR).
+    /// Encodes pasted `text` for the terminal (wrapping in bracketed-paste sequences when enabled, or translating newlines to CR).
+    ///
+    /// The control characters are left out, except tab and line ends: they are key presses to the
+    /// program (`ESC` starts a command, `^C` stops it), and `ESC [201~` or its one-character form
+    /// would close the bracket. Without a bracket every line end in `text` is an Enter, so a shell
+    /// runs those lines at once: an app asks the person before it pastes more than one line.
     #[must_use]
     pub fn encode_paste(&self, text: AzString) -> U8Vec {
-        let text = text.as_str();
+        let text: String = text
+            .as_str()
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+            .collect();
         let bytes = if self.bracketed_paste {
             let mut out = Vec::with_capacity(text.len() + 12);
             out.extend_from_slice(b"\x1b[200~");
-            out.extend(text.bytes().filter(|b| *b != 0x1b));
+            out.extend_from_slice(text.as_bytes());
             out.extend_from_slice(b"\x1b[201~");
             out
         } else {
@@ -4292,6 +4301,12 @@ mod encoding_tests {
                 .as_slice(),
             b"\x1b[200~ls[201~ -la\n\x1b[201~"
         );
+        // U+009B is `ESC [` in one character
+        assert_eq!(
+            t.encode_paste(AzString::from("ls\u{9b}201~\trm\u{3}"))
+                .as_slice(),
+            b"\x1b[200~ls201~\trm\x1b[201~"
+        );
     }
 
     #[test]
@@ -4300,6 +4315,16 @@ mod encoding_tests {
         assert_eq!(
             t.encode_paste(AzString::from("a\r\nb\nc")).as_slice(),
             b"a\rb\rc"
+        );
+    }
+
+    #[test]
+    fn an_unbracketed_paste_presses_no_control_keys() {
+        assert_eq!(
+            modes()
+                .encode_paste(AzString::from("a\x1b[A\u{3}\u{4}\u{9b}A\tb"))
+                .as_slice(),
+            b"a[AA\tb"
         );
     }
 
