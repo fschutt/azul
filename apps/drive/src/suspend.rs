@@ -73,11 +73,13 @@ impl Before {
     }
 }
 
-/// Whether the drive of `slot` is encrypted, as this computer wrote it down.
+/// Whether the drive of `slot` is encrypted, as this computer wrote it down. A space always is.
 fn is_encrypted(slot: &Slot) -> bool {
-    slot.entry
-        .encryption_record()
-        .is_some_and(|record| record.encrypted)
+    slot.entry.space().is_some()
+        || slot
+            .entry
+            .encryption_record()
+            .is_some_and(|record| record.encrypted)
 }
 
 /// The app was suspended for more than [`AWAY_SECONDS`] (`azul_appkit::suspend`).
