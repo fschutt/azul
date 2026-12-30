@@ -33,11 +33,13 @@ use azlin_proto::restore_status::RestoreRan;
 use azlin_proto::rpc::UploadMeta;
 use azlin_regbase::LeaderTime;
 use azlin_registry::dispatch::By;
+use azlin_registry::restore::coming::Comes;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::registry::checks::Checker;
 use super::registry::order::{self, Logged};
 use super::registry::right;
+use crate::s3d::restore;
 pub use crate::s3d::store::volume::COLD_BASE;
 
 /// The object metadata of this block, one SQLite database.
@@ -861,7 +863,9 @@ impl MetaDb {
                         "PutIfAbsent carries a write of one key".into(),
                     ));
                 };
-                if any_version(tx, bucket, key)? {
+                // The registry knows which files of a copy were erased since, and which ones were deleted.
+                let comes = restore::file::comes(tx, inner)?;
+                if comes == Comes::Not || any_version(tx, bucket, key)? {
                     // a placed commit refused here ends its session, as a commit that ran does
                     if let RaftRequest::Commit { proof, meta, .. } = inner.uncharged() {
                         if let Some(s) = session_row(tx, &proof.session)? {
@@ -872,7 +876,12 @@ impl MetaDb {
                     }
                     RaftResponse::PreconditionFailed
                 } else {
-                    Self::apply_as(tx, index, inner, charge)?
+                    let said = Self::apply_as(tx, index, inner, charge)?;
+                    if let (Comes::Hidden { since }, RaftResponse::Written { .. }) = (comes, &said)
+                    {
+                        moves::hide(tx, bucket, key, restore::file::secs(since))?;
+                    }
+                    said
                 }
             }
             RaftRequest::DeleteMoved { bucket, key, at } => {

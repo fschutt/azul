@@ -98,6 +98,25 @@ pub fn next_space_key(newest: &SpaceKey, chunks: DedupChoice, ent: &mut dyn Entr
     SpaceKey::generate(newest.space(), epoch, chunks, Some(newest), ent).map_err(StrongError::Key)
 }
 
+/// Makes the key after the one that the list names, for somebody who does not have that one and never gets it.
+///
+/// *Example.* In "Plans" newcomers do not read what is older. Its only manager has left, and Bob, who never was in the space, is
+/// named as the new one. Key 7 is not for him, and nobody but him may make key 8. He takes the number from the list and draws the
+/// rest, also the key of the pieces of files: each file goes up once more with its next change.
+///
+/// Such a key has no link to the one before it ([`OlderKey::Unlinked`]). So it is only for a space in which there would be none
+/// anyway. In every other one the older files would be closed for whoever comes later, and the caller has to refuse it.
+///
+/// # Errors
+///
+/// `Key(NotNextEpoch)`: the largest number is used up. `Key(Entropy)`.
+///
+/// Caller: KEYS-IN.
+pub fn next_key_without_older(newest: &NamedSpaceKey, ent: &mut dyn Entropy) -> Result<SpaceKey, StrongError> {
+    let epoch = newest.epoch.next().ok_or(StrongError::Key(KeyError::NotNextEpoch))?;
+    SpaceKey::all_fresh(&newest.space, epoch, ent).map_err(StrongError::Key)
+}
+
 /// A space as its list has it now, or as it will be with the entry that is just made.
 ///
 /// Caller: [`make_missing`].

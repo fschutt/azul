@@ -41,14 +41,14 @@ use azlin_wire::verbs::{
     CalledDamaged, KeyOf, NewWraps, WrapAdded, WrapKind, WrapPlace, WrappedKey, WrapsAdded,
 };
 
-use super::fetch::{each_key_from, may_fetch, who_should_have, wrap_at, MayFetch, Reader};
+use super::fetch::{each_key_from, may_fetch, who_should_have, wrap_at, Bringer, MayFetch, Reader};
 use super::keys::{last_public_key, seals_to, KeyRefused};
 use super::sealed::Inside;
 use super::take::{broken, failed, Stop};
 use super::{list_now, Refused, SpacesReply};
 use crate::apply::Applied;
 use crate::check::Who;
-use crate::damaged::{Brings, Called, Room, Whose, Word};
+use crate::damaged::{Called, Room, Word};
 use crate::dispatch::team_log::{later, team_now, NoTeam};
 use crate::dispatch::Entry;
 use crate::error::StoreError;
@@ -287,13 +287,10 @@ impl<R: RegistryRead> Looks<'_, R> {
             let called = match to {
                 KeyFor::Somebody(whom) => match wrap_at(self.view, &of.list, whom, key.place())? {
                     None => Called::Never,
-                    Some(lies) => {
-                        let whose = of.whose_wrap(&whom);
-                        match lies.called.room_for(self.new.device, whose) {
-                            Room::Open(called) => called,
-                            Room::Taken => continue,
-                        }
-                    }
+                    Some(lies) => match self.brings(of).room_beside(&whom, &lies) {
+                        Room::Open(called) => called,
+                        Room::Taken => continue,
+                    },
                 },
                 KeyFor::LaterKey => {
                     if of.linked.contains(&key.epoch) || self.is_linked(of, key.epoch)? {
@@ -314,6 +311,16 @@ impl<R: RegistryRead> Looks<'_, R> {
             no(WrapAdded::AlreadyThere)
         } else {
             Ok((WrapAdded::Stored, rows))
+        }
+    }
+
+    /// The device that brings the keys, in this space.
+    const fn brings<'b>(&'b self, of: &'b OneSpace) -> Bringer<'b> {
+        Bringer {
+            team: self.team,
+            device: self.new.device,
+            may: &of.brings,
+            now: self.now,
         }
     }
 
@@ -380,21 +387,6 @@ impl<R: RegistryRead> Looks<'_, R> {
 }
 
 impl OneSpace {
-    /// Who opens a wrap for this name of the list, and what whoever brings a new one may do with the key.
-    fn whose_wrap(&self, whom: &Grantee) -> Whose {
-        match whom {
-            Grantee::Member(_) | Grantee::External { .. } => Whose::OfAPerson,
-            // Everybody who has the link opens the same one.
-            Grantee::Group(_) | Grantee::Capability(_) => {
-                Whose::OfAGroup(if self.brings.manages() {
-                    Brings::MayChangeTheKey
-                } else {
-                    Brings::HasTheKey
-                })
-            }
-        }
-    }
-
     /// For whom the key is, and what has to be inside.
     fn whose(&self, key: &WrappedKey) -> Result<Vec<(KeyFor, Inside)>, WrapAdded> {
         match key.kind {

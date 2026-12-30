@@ -71,7 +71,7 @@ WantedBy=multi-user.target
 /// It starts only when the server knows where the drive is.
 pub static SYNC: &str = "\
 [Unit]
-Description=Azlin drive sync: sends the sealed mail files to the team drive and reads them back
+Description=Azlin drive sync: sends the sealed mail files to the storage and keeps its receipts
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/azlin/drive.json

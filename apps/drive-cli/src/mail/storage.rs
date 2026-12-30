@@ -13,6 +13,8 @@ pub enum Handed {
     Stored { paper: Vec<u8> },
     /// It is there, and fewer servers have signed so far than the map of the storage asks for. The same question brings more later.
     TooFew,
+    /// It came before, and a device of the space has taken it out since. Nobody can prove any more that it was stored.
+    TakenOut,
     /// Another file has this name.
     IdTaken,
     /// The request is over: a manager of the space has ended it.

@@ -1,0 +1,16 @@
+# row: W1S9G-k-a-shut-account-is-as-open-as-before
+# why: the owner of an archived account gets a credential to delete it, and reads all files with it
+# killers: azlin-registry:a_shut_account_is_only_ended
+#   azlin-registry:a_credential_ends_with_its_time_and_with_the_rules
+diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
+--- a/iso/crates/azlin-registry/src/check/rights.rs
++++ b/iso/crates/azlin-registry/src/check/rights.rs
+@@ -340,7 +340,7 @@
+             Home::Open => {}
+             Home::Shut if caller.ends_it(whether) => return Ok(caller.at_home()),
+             // The answer to `session_refresh` says that the account is shut.
+-            Home::Shut => return Err(No::Is(May::Expired)),
++            Home::Shut => {}
+         }
+         match (whether.right, &caller.with) {
+             (Right::Recovering, With::ComingBack) => Ok(caller.at_home()),

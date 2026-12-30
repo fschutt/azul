@@ -820,7 +820,8 @@ pub async fn deploy(
     // the token server sells only what the operator's map key signed: the root key of this computer's map key, unless one is set
     if lacks_map_root(worker, &c) {
         if let Some(card) = super::map::own_card(env) {
-            c.vars.insert(MAP_ROOT.to_string(), card.root.to_string());
+            c.vars
+                .insert(MAP_ROOT.to_string(), card.issuer.root.to_string());
         }
     }
     let mut a = Action::new(

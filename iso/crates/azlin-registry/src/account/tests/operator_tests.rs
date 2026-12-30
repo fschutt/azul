@@ -254,8 +254,7 @@ fn s9d_10_a_second_ban() {
 }
 
 /// S9D-11 `unban`: it clears `ban_until` and the lock the ban's end made; the account is then in the
-/// state its entitlement implies: writable, read-only or locked by the lapse. Unban with no ban changes
-/// nothing.
+/// state its entitlement implies: writable or read-only. Unban with no ban changes nothing.
 #[test]
 fn s9d_11_unban() {
     let account = account_id(1);
@@ -268,8 +267,8 @@ fn s9d_11_unban() {
         ),
         (
             300,
-            AccountState::Locked,
-            holds_of(&[ReadOnlyWhy::Archived]),
+            AccountState::ReadOnly,
+            holds_of(&[ReadOnlyWhy::Unpaid]),
         ),
     ] {
         let mut world = world_with(account);
@@ -530,8 +529,8 @@ fn s9d_13_lock_and_unlock() {
     );
 }
 
-/// S9D-13: the lock and the unlock leave the lapse's holds alone: on a read-only account the `Unpaid`
-/// hold stays, on a locked one the `Archived` hold and the state; and an unlock does not lift a ban.
+/// S9D-13: the lock and the unlock leave the other holds alone: on an unpaid account the `Unpaid`
+/// hold stays, on an archived one the `Archived` hold and the state; and an unlock does not lift a ban.
 #[test]
 fn s9d_13_lock_and_unlock_leave_the_other_holds_alone() {
     let account = account_id(1);
@@ -562,31 +561,35 @@ fn s9d_13_lock_and_unlock_leave_the_other_holds_alone() {
         (AccountState::ReadOnly, holds_of(&[ReadOnlyWhy::Unpaid]))
     );
 
-    // locked by the lapse: the lock adds the hold and changes no state
+    // archived: the lock adds the hold and changes no state
     let mut world = world_with(account);
-    world.sweep(at(300, 0), 20);
+    world.op(
+        "mark",
+        op_facts(account, OperatorAction::ArchiveMark, 1),
+        at(300, 0),
+    );
     world.op(
         "lock",
-        op_facts(account, OperatorAction::Lock, 1),
+        op_facts(account, OperatorAction::Lock, 2),
         at(301, 0),
     );
     let row = world.account(&account);
     assert_eq!(
         (row.state, row.holds),
         (
-            AccountState::Locked,
+            AccountState::Archived,
             holds_of(&[ReadOnlyWhy::Archived, ReadOnlyWhy::Operator])
         )
     );
     world.op(
         "unlock",
-        op_facts(account, OperatorAction::Unlock, 2),
+        op_facts(account, OperatorAction::Unlock, 3),
         at(302, 0),
     );
     let row = world.account(&account);
     assert_eq!(
         (row.state, row.holds),
-        (AccountState::Locked, holds_of(&[ReadOnlyWhy::Archived]))
+        (AccountState::Archived, holds_of(&[ReadOnlyWhy::Archived]))
     );
 
     // a finished ban: only an unban lifts it
@@ -709,7 +712,7 @@ fn a_payment_opens_no_closed_account() {
     let close = OperatorAction::Door(AccountDoor::Closed);
     world.op("close", op_facts(account, close, 1), at(1, 0));
     world.sweep(at(300, 0), 20);
-    assert_eq!(world.account(&account).state, AccountState::Locked);
+    assert_eq!(world.account(&account).state, AccountState::ReadOnly);
     let mut paid = super::support::facts(account, 1);
     paid.period_until = Some(day(900));
     world.put("v1", paid, at(301, 0));
@@ -853,35 +856,57 @@ fn a_block_goes_to_the_address_that_the_link_has_by_now() {
     assert_eq!(is(&world, account, link_id(8)), LinkBlock::NotBlocked);
 }
 
-/// S9D-14: `ArchiveMark` sets the state `Archived` from a locked account only, else it is a conflict;
+/// S9D-14: `ArchiveMark` sets the state `Archived` when nobody pays for the account, else it is a conflict;
 /// `ArchiveRelease` gives the state back to the derivation.
 #[test]
 fn s9d_14_archive_marks() {
     let account = account_id(1);
 
-    // from a writable and a read-only account: a conflict
+    // somebody pays: a conflict, also when the operator has locked the account
     let mut world = world_with(account);
-    let before = registry_digest(&world.reg).unwrap();
     let refused = world.op_applied(
         "mark",
         op_facts(account, OperatorAction::ArchiveMark, 1),
         at(1, 0),
     );
-    assert_eq!(refused.reply, refusal(AccountRefusal::NotLocked));
-    world.sweep(at(120, 0), 20);
+    assert_eq!(refused.reply, refusal(AccountRefusal::StillPaid));
+    world.op("lock", op_facts(account, OperatorAction::Lock, 2), at(2, 0));
     let refused = world.op_applied(
         "mark again",
-        op_facts(account, OperatorAction::ArchiveMark, 2),
-        at(121, 0),
+        op_facts(account, OperatorAction::ArchiveMark, 3),
+        at(3, 0),
     );
-    assert_eq!(refused.reply, refusal(AccountRefusal::NotLocked));
-    assert_ne!(
-        registry_digest(&world.reg).unwrap(),
-        before,
-        "the sweep changed the account"
+    assert_eq!(refused.reply, refusal(AccountRefusal::StillPaid));
+    let row = world.account(&account);
+    assert_eq!(
+        (row.state, row.holds),
+        (AccountState::ReadOnly, holds_of(&[ReadOnlyWhy::Operator]))
     );
 
-    // from a locked account (the tick has not written it yet: the state it derives counts)
+    // the period is over and the two weeks after it are not: whoever pays three days late finds his files where they were
+    let mut world = world_with(account);
+    for (number, now) in [(1, at(103, 0)), (2, at(114, 0))] {
+        let early = op_facts(account, OperatorAction::ArchiveMark, number);
+        let refused = world.op_applied("mark in the two weeks", early, now);
+        assert_eq!(refused.reply, refusal(AccountRefusal::StillPaid));
+    }
+    // one second after the two weeks
+    let applied = world.op_applied(
+        "mark after the two weeks",
+        op_facts(account, OperatorAction::ArchiveMark, 3),
+        at(114, 1),
+    );
+    assert_eq!(
+        applied.reply,
+        done(
+            account,
+            AccountWrite::Updated,
+            AccountState::Archived,
+            holds_of(&[ReadOnlyWhy::Archived])
+        )
+    );
+
+    // nobody has paid (the tick has not written it yet: the state it derives counts)
     let mut world = world_with(account);
     let applied = world.op_applied(
         "mark",
@@ -900,10 +925,7 @@ fn s9d_14_archive_marks() {
     assert_eq!(world.account(&account).step_due, None);
     assert_eq!(
         world.lines(&account),
-        vec![
-            (LogAction::Locked, "unpaid".to_string()),
-            (LogAction::Archived, "marked".to_string())
-        ]
+        vec![(LogAction::Archived, "marked".to_string())]
     );
     // a repeat
     let repeat = world.op_applied(
@@ -921,7 +943,7 @@ fn s9d_14_archive_marks() {
         )
     );
 
-    // release: still lapsed, the account is locked again
+    // release: still not paid for, the account is read again
     let released = world.op(
         "release",
         op_facts(account, OperatorAction::ArchiveRelease, 3),
@@ -932,9 +954,17 @@ fn s9d_14_archive_marks() {
         done(
             account,
             AccountWrite::Updated,
-            AccountState::Locked,
-            holds_of(&[ReadOnlyWhy::Archived])
+            AccountState::ReadOnly,
+            holds_of(&[ReadOnlyWhy::Unpaid])
         )
+    );
+    assert_eq!(
+        world.lines(&account),
+        [
+            (LogAction::Archived, "marked".to_string()),
+            (LogAction::ArchiveRestored, "released".to_string())
+        ],
+        "nobody has paid, and nobody reads that somebody has"
     );
     // a release of an account that is not archived is a repeat
     let again = world.op_applied(
@@ -948,24 +978,24 @@ fn s9d_14_archive_marks() {
 }
 
 /// The operator marks an account as archived, and the mark is refused because somebody pays for the
-/// account. A year later nobody pays, and the account is locked. Whoever kept the signed row sends it again.
+/// account. A year later nobody pays, and the order would be right. Whoever kept the signed row sends it again.
 #[test]
 fn a_refused_row_does_not_come_back_a_year_later() {
     let account = account_id(1);
     let mut world = world_with(account);
     let archive = op_facts(account, OperatorAction::ArchiveMark, 7);
     let refused = world.op("mark", archive, at(1, 0));
-    assert_eq!(refused, refusal(AccountRefusal::NotLocked));
+    assert_eq!(refused, refusal(AccountRefusal::StillPaid));
     world.sweep(at(300, 0), 20);
-    let locked = world.account(&account);
-    assert_eq!(locked.state, AccountState::Locked);
+    let unpaid = world.account(&account);
+    assert_eq!(unpaid.state, AccountState::ReadOnly);
     let again = world.op_signed(signed("mark"), at(300, 0));
     assert_eq!(again.reply, AccountOutcome::Stale { current: 7 });
-    assert_eq!(world.account(&account), locked);
+    assert_eq!(world.account(&account), unpaid);
 }
 
-/// S9D-14: a release after a payment hands the account back as writable; a mark on an account locked by a
-/// ban is allowed.
+/// S9D-14: a release after a payment hands the account back as writable; a mark on an account whose ban is
+/// over is allowed.
 #[test]
 fn s9d_14_release_after_a_payment_and_a_marked_ban() {
     let account = account_id(1);
