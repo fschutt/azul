@@ -6,9 +6,9 @@ use azlin_seams::{Hash48, RestoreEpoch, SpaceId, UnixTime};
 use azlin_space_log::testkit::{at, Log, Person};
 use azlin_space_log::walk::KEPT_IN_A_ROW;
 use azlin_space_log::{
-    part, Author, Before, Checked, Contradiction, EndOfList, Entries, EntryName, EntryRef, Fits,
-    KeyChange, Members, NotTaken, Ours, Part, PassedOver, Position, Refusal, Remembered, Space,
-    Unknown, WhichList, Writer,
+    part, Author, Before, Checked, Contradiction, Entries, EntryName, EntryRef, KeyChange, Members,
+    NotTaken, Ours, Part, PassedOver, Position, Refusal, Remembered, Space, Unknown, WhichList,
+    Writer,
 };
 
 use crate::forms::Parts;
@@ -280,14 +280,6 @@ impl Members for UntilNoon<'_> {
 
     fn key_changes(&self) -> Read<&[KeyChange]> {
         self.members.key_changes()
-    }
-
-    fn fits(&self, list: WhichList, place: &azlin_regbase::Place) -> Fits {
-        self.members.fits(list, place)
-    }
-
-    fn end(&self, list: WhichList) -> Option<EndOfList> {
-        self.members.end(list)
     }
 }
 

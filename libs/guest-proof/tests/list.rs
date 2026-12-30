@@ -79,8 +79,12 @@ impl List {
     fn place(&self, ours: &Company) -> Position {
         let (last, _) = self.entries.last().expect("a first entry");
         Position {
-            space_chain: last.text.seq,
-            team_log: ours.place().seq,
+            space_chain: Place {
+                seq: last.text.seq,
+                hash: last.hash,
+                restores: last.text.epoch,
+            },
+            team_log: ours.place(),
         }
     }
 

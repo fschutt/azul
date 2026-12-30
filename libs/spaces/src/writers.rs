@@ -147,6 +147,10 @@ pub struct Writers<'a> {
     teams: &'a [&'a TeamState],
     /// What proofs have shown of accounts whose log is not at hand.
     pub(crate) others: &'a [&'a dyn OtherTeam],
+    /// The signed restores that were read, for the logs in `teams`.
+    restores: &'a Restores,
+    /// The same for the logs in `others`.
+    pub(crate) restores_of_others: &'a Restores,
     pub(crate) now: UnixTime,
     /// For each grantee its roles, in the order in which they began to count.
     pub(crate) roles: BTreeMap<Grantee, Vec<Role>>,
@@ -167,7 +171,7 @@ impl<'a> Writers<'a> {
     pub fn new(
         space: &'a SpaceState,
         teams: &'a [&'a TeamState],
-        restores: &Restores,
+        restores: &'a Restores,
         now: UnixTime,
     ) -> Writers<'a> {
         let of_a_team = |team: &&TeamState| {
@@ -176,7 +180,7 @@ impl<'a> Writers<'a> {
             Some((team.account(), highest))
         };
         let key = space.key_changes().last();
-        let key = key.and_then(|change| space.chain.get(change.at.space_chain));
+        let key = key.and_then(|change| space.chain.get(change.at.space_chain.seq));
         let own = teams.iter().find(|team| team.account() == space.account);
         let key_read_to = key.zip(own).and_then(|(key, own)| {
             let known = own.tip().epoch();
@@ -186,11 +190,32 @@ impl<'a> Writers<'a> {
             space,
             teams,
             others: &[],
+            restores,
+            restores_of_others: restores,
             now,
             roles: roles_of(space),
             named: teams.iter().filter_map(of_a_team).collect(),
             key_read_to,
         }
+    }
+
+    /// The number of this place in the log of today. A place that went with a restore is the last entry of that time which is still there.
+    ///
+    /// Example: the newest key of a space names place 75 of the team log, and later the servers were set back to a copy that ends with
+    /// entry 45. Every author is looked up once more at the place of that key. Without this nobody could write before the log has 75
+    /// entries again.
+    ///
+    /// [`Read::NotKnown`]: the log or the signed record of a restore is not at hand.
+    pub(crate) fn today(&self, account: AccountId, place: &Place) -> Read<ChainSeq> {
+        let (now, restores) = match (self.team(account), self.other(account)) {
+            (Some(team), _) => (Read::Known(team.tip().epoch()), self.restores),
+            (None, Some(other)) => (other.restores(), self.restores_of_others),
+            (None, None) => return Read::NotKnown(Why::NoAnswer),
+        };
+        now.and_then(|now| match still_there(restores, account, place, now) {
+            Some(place) => Read::Known(place),
+            None => Read::NotKnown(Why::NoAnswer),
+        })
     }
 
     /// The place of a team log at which somebody is looked up who names `own` himself, and `place` of the
@@ -470,7 +495,8 @@ impl<'a> Writers<'a> {
                 let account = self.space.account;
                 let newest = self.space.chain.entries().last();
                 let place = newest.map_or(ChainSeq::MIN, |entry| entry.seq);
-                let looked_up = self.looked_up_at(account, team.seq, place);
+                let own = self.today(account, team);
+                let looked_up = own.and_then(|own| self.looked_up_at(account, own, place));
                 let then = looked_up.and_then(|looked_up| self.team_at(account, looked_up));
                 then.map(|(_, then)| {
                     let caps = self.caps((account, &author.member), &then, When::On(self.now));
@@ -513,7 +539,7 @@ impl<'a> Writers<'a> {
             return Read::NotKnown(Why::NoAnswer);
         }
         let newest_key = self.space.key_changes().last();
-        let place = newest_key.map_or(ChainSeq::MIN, |change| change.at.space_chain);
+        let place = newest_key.map_or(ChainSeq::MIN, |change| change.at.space_chain.seq);
         self.entry_at(place).and_then(|key| {
             let by_the_list = self.space.due.iter().map(|raised| Due {
                 since: raised.since,
@@ -661,7 +687,7 @@ impl Writers<'_> {
             }
             let earliest = then.stamp().max(entry.at);
             let who = (account, &author.member);
-            let place = at.space_chain;
+            let place = at.space_chain.seq;
             let caps = self.caps(who, &then, When::At { place, earliest });
             if !caps.can_make_entries() {
                 return match self.waits_until(who, &then, (place, earliest)) {
@@ -884,7 +910,7 @@ fn a_second_before(time: UnixTime) -> UnixTime {
 impl Members for Writers<'_> {
     fn writer(&self, author: &Author, at: &Position) -> Read<Writer> {
         let here = self.space.account;
-        let (account, place) = match author.home {
+        let (account, named) = match author.home {
             Home::Here => (here, at.team_log),
             // A guest comes from another account. Somebody of the team is never one.
             Home::Elsewhere { account, .. } if account == here => {
@@ -897,13 +923,14 @@ impl Members for Writers<'_> {
         }
         // A guest names a place of the team's log as well. No later entry may name an older one, so with a
         // made-up number he would keep everybody else from writing.
-        let team_here = self.team_at(here, at.team_log);
-        team_here
-            .and_then(|_| self.entry_at(at.space_chain))
+        let list = at.space_chain.seq;
+        self.today(here, &at.team_log)
+            .and_then(|team_log| self.team_at(here, team_log))
+            .and_then(|_| self.entry_at(list))
             .and_then(|entry| {
-                let looked_up = self.looked_up_at(account, place, at.space_chain);
-                looked_up
-                    .and_then(|looked_up| self.by_the_log(account, looked_up, author, at, entry))
+                self.today(account, &named)
+                    .and_then(|own| self.looked_up_at(account, own, list))
+                    .and_then(|place| self.by_the_log(account, place, author, at, entry))
             })
     }
 

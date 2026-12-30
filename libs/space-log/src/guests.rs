@@ -10,7 +10,7 @@
 //! 25 stays.
 //!
 //! The account of the guest can be set back itself. Then some places are gone from its log and the numbers are given out again, so a place is
-//! compared only when it is in the log of today ([`crate::Members::fits`]).
+//! compared only when it is in the log of today ([`crate::ReadSoFar::fits`]).
 //!
 //! An entry that somebody has set the files back over names no place either. Example: entry 104 of a guest names place 25, and entry 105 sets
 //! the files back to 103. A device that comes later reads 104 only in passing, and one that cannot open it leaves it out. So a device that
@@ -68,7 +68,7 @@ impl GuestPlaces {
         }
         if let Some(places) = self.0.get_mut(&account) {
             places.retain(
-                |it| match space.members.fits(WhichList::Guest(account), &it.log) {
+                |it| match space.lists.fits(WhichList::Guest(account), &it.log) {
                     Fits::Same | Fits::NotReadYet | Fits::NotKnown => true,
                     Fits::OtherHash | Fits::LostWithRestore => false,
                 },

@@ -110,7 +110,7 @@ pub(crate) fn look(
             list,
             place,
         };
-        match space.members.fits(list, &place) {
+        match space.lists.fits(list, &place) {
             Fits::Same => {}
             Fits::OtherHash => return Err(invented.into()),
             Fits::NotReadYet => {
@@ -135,7 +135,7 @@ pub(crate) fn look(
 
 /// Whether the newest head of the list says that there never was such a place.
 fn is_over(space: &Space<'_>, list: WhichList, place: &Place, since: Option<LeaderTime>) -> bool {
-    match (since, space.members.end(list)) {
+    match (since, space.lists.end(list)) {
         (Some(since), Some(end)) => match place.waiting(FirstHad::At(since), &end) {
             Waiting::OtherHash => true,
             Waiting::GoesOn => false,
@@ -152,7 +152,7 @@ pub(crate) fn all_there(space: &Space<'_>, author: &Author, position: &Position)
 
 /// The same for one place.
 pub(crate) fn is_there(space: &Space<'_>, list: WhichList, place: &Place) -> bool {
-    match space.members.fits(list, place) {
+    match space.lists.fits(list, place) {
         Fits::Same => true,
         Fits::OtherHash | Fits::NotReadYet | Fits::LostWithRestore | Fits::NotKnown => false,
     }

@@ -649,8 +649,8 @@ impl SpaceState {
         d.count(self.key_changes.len());
         for change in &self.key_changes {
             d.n32(change.epoch.get());
-            d.n64(change.at.space_chain.get());
-            d.n64(change.at.team_log.get());
+            d.n64(change.at.space_chain.seq.get());
+            d.n64(change.at.team_log.seq.get());
             match change.after {
                 UpTo::Nothing => d.byte(0),
                 UpTo::Entry(point) => {

@@ -19,6 +19,7 @@
 //!     id: log.space(),
 //!     place: Place::OneAfterTheOther,
 //!     members: &people,
+//!     lists: &people,
 //!     restores: &[],
 //!     waits: &Waits::new(),
 //! };
@@ -48,7 +49,7 @@ use crate::kind::{Kind, Losses};
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
 use crate::origins::{Line, NewTable, Origins};
 use crate::places::WhichList;
-use crate::space::{KeyChange, Members, Writer};
+use crate::space::{KeyChange, Members, ReadSoFar, Writer};
 use crate::versions::{FileVersion, Lists, RowList, VersionId};
 use crate::walk::Entries;
 
@@ -314,7 +315,9 @@ impl Members for People {
     fn key_changes(&self) -> Read<&[KeyChange]> {
         Read::Known(&self.changes)
     }
+}
 
+impl ReadSoFar for People {
     fn fits(&self, list: WhichList, named: &Place) -> Fits {
         let number = named.seq.get();
         let is_above =

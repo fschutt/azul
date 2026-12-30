@@ -143,6 +143,7 @@ impl World {
             id: self.log.space(),
             place: self.place,
             members: &self.people,
+            lists: &self.people,
             restores: &restores,
             waits: &self.waits,
         })

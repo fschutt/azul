@@ -19,6 +19,8 @@ pub struct Space<'a> {
     pub place: Place,
     /// Who may write there.
     pub members: &'a dyn Members,
+    /// How far this device has read the lists in which the entries name places.
+    pub lists: &'a dyn ReadSoFar,
     /// The announced restores that this device holds, each with the signature that counts. The check looks for those that have a row for
     /// the log of this space ([`VerifiedRestore::log`]).
     ///
@@ -110,14 +112,19 @@ pub trait Members: Sync {
     /// - [`Read::NotThere`]: the lists do not know this member, device or key.
     /// - [`Read::NotKnown`]: this device cannot say it now.
     ///
-    /// It is asked only when [`Members::fits`] has said [`Fits::Same`] for every place in `at`, and for the place that a guest names in the
-    /// log of his own account. So the answer goes by the numbers of the places. One exception: `at` can be the place of a new key, which
-    /// is in the member list itself.
+    /// It is asked only when [`ReadSoFar::fits`] has said [`Fits::Same`] for every place in `at`, and for the place that a guest names in the
+    /// log of his own account. So the answer goes by the numbers of the places. One exception: a place in `at` can be the one of a new key
+    /// ([`KeyChange::at`]), and since that key a restore can have taken the end of the team log away. Then the last entry of that time
+    /// which is still there counts.
     fn writer(&self, author: &Author, at: &Position) -> Read<Writer>;
 
     /// Every new key of the space so far (`space_rekey`), in the order of the member list. An empty list says that there was none.
     fn key_changes(&self) -> Read<&[KeyChange]>;
+}
 
+/// How far this device has read the lists that say who may write. Whoever holds the entries of the lists answers it. The state that comes out
+/// of them does not know the hash of each entry any more.
+pub trait ReadSoFar: Sync {
     /// How a place that an entry names fits this device's own copy of that list ([`PlaceInAList::fits`]).
     ///
     /// For an account of a guest whose log this device has not read the answer is [`Fits::NotReadYet`], and the program reads that log.

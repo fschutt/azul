@@ -17,9 +17,9 @@ use azlin_seams::{
     KeyId, MemberKind, RestoreEpoch, SigAlg, SignatureVerifier, UnixTime, VerifyError,
 };
 use azlin_space_log::{
-    check, Author, Before, Body, EntryName, EntryNumber, EntryRef, FilesRoot, Home, Kind, MayWrite,
-    Members, NotTaken, Place, Position, Refusal, Sealed, ShownHead, Space, Taken, Unknown,
-    Versions, WithTheKey, Writer,
+    check, Author, Before, Body, EndOfList, EntryName, EntryNumber, EntryRef, FilesRoot, Fits,
+    Home, Kind, Losses, MayWrite, Members, NotTaken, Place, Position, ReadSoFar, Refusal, Sealed,
+    ShownHead, Space, Taken, Unknown, Waits, WhichList, WithTheKey, Writer,
 };
 use azlin_spaces::{
     access, admit, settle, Due, DueReason, GrantRole, GrantTo, Grantee, HistoryMode, Obligation,
@@ -293,10 +293,33 @@ fn author(n: u8) -> Author {
     }
 }
 
+/// A place of one of the lists, as somebody names it who knows no restore. Whether the hash is the right one is asked by whoever holds the
+/// entries of the list ([`ReadSoFar`]), and not here.
+fn named(number: u64) -> azlin_regbase::Place {
+    azlin_regbase::Place {
+        seq: seq(number),
+        hash: hash_of_fill(0x5A),
+        restores: RestoreEpoch::ZERO,
+    }
+}
+
 fn places(space_chain: u64, team_log: u64) -> Position {
     Position {
-        space_chain: seq(space_chain),
-        team_log: seq(team_log),
+        space_chain: named(space_chain),
+        team_log: named(team_log),
+    }
+}
+
+/// The answer of a device that finds every place in its lists.
+struct FindsAll;
+
+impl ReadSoFar for FindsAll {
+    fn fits(&self, _: WhichList, _: &azlin_regbase::Place) -> Fits {
+        Fits::Same
+    }
+
+    fn end(&self, _: WhichList) -> Option<EndOfList> {
+        None
     }
 }
 
@@ -412,7 +435,7 @@ fn a_right_of_somebody_else_does_not_help() {
         let guest = Author {
             home: Home::Elsewhere {
                 account: account(home),
-                log: seq(other.place()),
+                log: named(other.place()),
             },
             ..author(5)
         };
@@ -450,7 +473,7 @@ fn a_guest_is_looked_up_in_the_log_of_his_own_account() {
     let guest = |log: u64| Author {
         home: Home::Elsewhere {
             account: account(2),
-            log: seq(log),
+            log: named(log),
         },
         ..author(GUEST)
     };
@@ -597,7 +620,8 @@ fn a_place_that_went_with_a_restore_is_forgotten() {
     assert!(may(&w.state, &team, &author(5), places(1, kept)));
     // Whoever has not read the record of the restore cannot know what was lost.
     let teams = [&team.state];
-    let writers = Writers::new(&w.state, &teams, &Restores::new(), LATER);
+    let no_record = Restores::new();
+    let writers = Writers::new(&w.state, &teams, &no_record, LATER);
     assert_eq!(
         writers.writer(&author(5), &places(1, kept)),
         Read::NotKnown(Why::NoAnswer)
@@ -639,7 +663,7 @@ fn a_guest_is_looked_up_no_earlier_than_at_the_place_of_his_grant() {
         let guest = Author {
             home: Home::Elsewhere {
                 account: account(2),
-                log: seq(with_laptop),
+                log: named(with_laptop),
             },
             ..author(GUEST)
         };
@@ -759,7 +783,10 @@ impl Laptop {
             key_epoch: Epoch::FIRST,
             restore_epoch: RestoreEpoch::ZERO,
             made_at: UnixTime::from_secs(2_000),
-            kind: Kind::Change(Versions::Listed(Sealed::of(b"a sealed list"))),
+            kind: Kind::Change {
+                rows: Sealed::of(b"a sealed list"),
+                losses: Losses::none(0),
+            },
         };
         let written = body.sign(&self.key, &mut self.dice).expect("it is signed");
         Shown {
@@ -777,7 +804,9 @@ fn look(w: &World, team: &Team, now: UnixTime, shown: &Shown) -> Result<Taken, N
         id: space(1),
         place: Place::OneAfterTheOther,
         members: &writers,
+        lists: &FindsAll,
         restores: &[],
+        waits: &Waits::new(),
     };
     let entry = &shown.entry;
     let head = ShownHead::from_server(entry.number(), RestoreEpoch::ZERO, &entry.to_head_value())
@@ -1149,6 +1178,27 @@ fn a_key_from_before_a_restore_does_not_know_what_came_after_it() {
     w.clock = 4_000;
     gets_a_key(&mut w, &team, 3);
     assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+}
+
+/// Anna makes a new key and names place 11 of the team log. Then the servers are set back to a copy that ends with entry 9. Every author is
+/// looked up at the place of the key once more, and nobody waits until the log has an entry 11 again.
+#[test]
+fn a_key_from_before_a_restore_stops_nobody() {
+    let (mut w, mut team) = an_office(&[(g(2), SpaceRole::Editor)]);
+    let kept = team.place();
+    team.joins(9, 1_000);
+    w.clock = 2_000;
+    gets_a_key(&mut w, &team, 2);
+    team.is_set_back_to(kept);
+    let key = w.state.key_changes().last().expect("the new key").at;
+    assert!(kept < key.team_log.seq.get());
+    for n in [5, 7] {
+        assert!(may(&w.state, &team, &author(n), key), "member {n}");
+    }
+    let records = std::mem::replace(&mut team.restores, Restores::new());
+    let unread = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(answer(&w.state, &team, &author(5), key), unread);
+    team.restores = records;
 }
 
 /// The key names no place in the log of a guest's own account, so there the time says whether it knew.
@@ -1758,7 +1808,7 @@ fn a_guest_has_the_role_of_his_grant_and_no_rank() {
     let guest = |home_account: u8, log: u64| Author {
         home: Home::Elsewhere {
             account: account(home_account),
-            log: seq(log),
+            log: named(log),
         },
         ..author(GUEST)
     };
@@ -1822,7 +1872,7 @@ fn a_guest_who_left_during_the_wait_writes_nothing() {
         let author = Author {
             home: Home::Elsewhere {
                 account: account(2),
-                log: seq(from),
+                log: named(from),
             },
             ..author(GUEST)
         };

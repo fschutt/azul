@@ -134,6 +134,6 @@ pub use origins::{Doubt, NewTable, NoAuthor, NoTable, NotReadOn, Origins};
 pub use over::{last_good, InBetween, LastGood, WhoDecides, OTHERS_FIRST_SECS};
 pub use part::{part, Deletions, Ours, Part, Parting, PassedOver};
 pub use places::{EndOfList, FirstHad, Fits, Waits, WhichList};
-pub use space::{KeyChange, Members, Place, Space, Writer};
+pub use space::{KeyChange, Members, Place, ReadSoFar, Space, Writer};
 pub use versions::{FileVersion, ListFault, Lists, RowList, TooManyRows, VersionId};
 pub use walk::{goes_on, Entries, FilesBefore, GoesOn, Remembered, Step, ToCompare, Walk};
