@@ -890,7 +890,7 @@ where
             move |_: &azlin_contain::Parts<'_, ()>| serve(make(), &desk, &build)
         };
         match azlin_contain::run_with_stack(ENGINE_STACK_BYTES, work, |()| true) {
-            Ok(End::Closed | End::NotRestored) | Err(Fault::Declined | Fault::Full) => break,
+            Ok(End::Closed | End::NotRestored) | Err(Fault::Declined | Fault::Full | Fault::NoThread) => break,
             Err(Fault::Panicked(place)) => match desk.panicked(place) {
                 AfterPanic::Restore => {}
                 AfterPanic::GiveUp => break,
