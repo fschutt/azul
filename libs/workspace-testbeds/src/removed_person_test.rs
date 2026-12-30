@@ -251,8 +251,8 @@ fn a_removed_person_has_no_ssh_and_gives_no_order() {
             let seen = owned.look_at_ways_in(known, &server.own, &mut OsRng).map_err(|off| off.why)?;
             let found: Vec<Ref> = seen.entries.into_iter().map(|entry| entry.item).filter(|item| [&ssh_key, &order_key].iter().any(|(kind, id)| item.kind == *kind && item.id == *id)).collect();
             assert!(found.len() == hers.len() && hers.iter().all(|(kind, id)| found.iter().any(|item| item.kind == *kind && item.id == *id)), "{found:?}");
-            let taken = owned.take_ways_in(known, &server.own, &found, &mut OsRng).map_err(|off| off.why)?;
-            assert!(taken.gone.len() == hers.len() && taken.left.is_empty() && taken.open.is_none(), "{taken:?}");
+            let taken = owned.take_ways_in(known, &server.own, &found, &mut OsRng);
+            assert!(taken.gone.len() == hers.len() && taken.left.is_empty() && taken.stuck.is_empty() && taken.open.is_none(), "{taken:?}");
             Ok(())
         });
     };
