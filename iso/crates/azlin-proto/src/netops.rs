@@ -377,8 +377,8 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// The `admin_from` list of a node's `[firewall]` (ARCH28 RF21, AR4-1 step 6): the IPv4 ranges its
-/// admin port is open to, read by one rule for init's plan, s3d's `POST /admin/firewall` and azctl's
-/// `firewall set`, `firewall sync` and `config set`. It has no other constructor than
+/// admin port is open to, read by one rule for init's plan and azctl's
+/// `firewall sync` and `config set`. It has no other constructor than
 /// [`AdminFrom::parse`], so a value is a list that was read for a build: every entry an IPv4 range
 /// written as `network/len` without repeats, at most [`MAX_ADMIN_FROM`], and for a release build
 /// non-empty and under half of IPv4.
