@@ -1927,10 +1927,25 @@ impl Runner {
                     now.clone(),
                     azul_core::events::EventData::None,
                 ));
+                // Goes up to the boxes around the field, as in the shell's windows.
+                focus_events.push(azul_core::events::SyntheticEvent::new(
+                    azul_core::events::EventType::FocusOut,
+                    azul_core::events::EventSource::User,
+                    old_node,
+                    now.clone(),
+                    azul_core::events::EventData::None,
+                ));
             }
             if let Some(new_node) = new_focus {
                 focus_events.push(azul_core::events::SyntheticEvent::new(
                     azul_core::events::EventType::Focus,
+                    azul_core::events::EventSource::User,
+                    new_node,
+                    now.clone(),
+                    azul_core::events::EventData::None,
+                ));
+                focus_events.push(azul_core::events::SyntheticEvent::new(
+                    azul_core::events::EventType::FocusIn,
                     azul_core::events::EventSource::User,
                     new_node,
                     now,
@@ -2153,7 +2168,13 @@ impl Runner {
 
                 for filter in &event_filters {
                     match filter {
-                        EventFilter::Hover(_) => {
+                        // FocusIn and FocusOut say "this element or one inside it": the box around a
+                        // field hears them too.
+                        EventFilter::Hover(_)
+                        | EventFilter::Focus(
+                            azul_core::events::FocusEventFilter::FocusIn
+                            | azul_core::events::FocusEventFilter::FocusOut,
+                        ) => {
                             // The shell's plan (core's, one for both): along the
                             // path that goes on past a `VirtualView` page's root
                             // at its host; a key along the hovered node's path
@@ -7006,6 +7027,102 @@ mod tests {
             s.lost_on_a, 1,
             "the node that LOST focus must get its FocusLost callback"
         );
+    }
+
+    /// The box around two fields hears each time the focus comes to one of them or leaves it.
+    ///
+    /// Example: a form saves on the `FocusOut` of its box. FocusOut goes up from the field to the
+    /// box, in a window of the shell and in a scenario; `FocusLost` stays with the field itself.
+    #[test]
+    fn the_box_around_a_field_hears_the_focus_come_and_go() {
+        use azul_core::{
+            dom::{IdOrClass, TabIndex},
+            events::FocusEventFilter,
+        };
+
+        #[derive(Debug, Default)]
+        struct Heard {
+            came: u32,
+            went: u32,
+            lost: u32,
+        }
+
+        extern "C" fn came(mut data: RefAny, _: CallbackInfo) -> Update {
+            if let Some(mut heard) = data.downcast_mut::<Heard>() {
+                heard.came += 1;
+            }
+            Update::DoNothing
+        }
+        extern "C" fn went(mut data: RefAny, _: CallbackInfo) -> Update {
+            if let Some(mut heard) = data.downcast_mut::<Heard>() {
+                heard.went += 1;
+            }
+            Update::DoNothing
+        }
+        extern "C" fn lost(mut data: RefAny, _: CallbackInfo) -> Update {
+            if let Some(mut heard) = data.downcast_mut::<Heard>() {
+                heard.lost += 1;
+            }
+            Update::DoNothing
+        }
+
+        let mut heard = RefAny::new(Heard::default());
+        let field = |class: &str| {
+            let mut d = Dom::create_div()
+                .with_ids_and_classes(vec![IdOrClass::Class(class.into())].into());
+            d.set_tab_index(TabIndex::Auto);
+            d.with_child(Dom::create_text_do_not_use_without_block_level_wrapper(
+                class,
+            ))
+        };
+        let form = Dom::create_div()
+            .with_callback(
+                EventFilter::Focus(FocusEventFilter::FocusIn),
+                heard.clone(),
+                came as usize,
+            )
+            .with_callback(
+                EventFilter::Focus(FocusEventFilter::FocusOut),
+                heard.clone(),
+                went as usize,
+            )
+            .with_callback(
+                EventFilter::Focus(FocusEventFilter::FocusLost),
+                heard.clone(),
+                lost as usize,
+            )
+            .with_child(field("a"))
+            .with_child(field("b"));
+        let mut dom = Dom::create_body().with_child(form);
+        let (css, _) = azul_css::parser2::new_from_str(
+            "* { margin: 0; padding: 0; } body { font-size: 16px; width: 400px; height: 200px; } \
+             .a, .b { display: block; width: 120px; height: 30px; }",
+        );
+        let styled_dom = StyledDom::create(&mut dom, css);
+
+        let test: super::E2eTest = serde_json::from_value(serde_json::json!({
+            "name": "focus_in_and_out_of_a_box",
+            "setup": { "window_width": 400, "window_height": 200, "dpi": 96 },
+            "steps": [
+                { "op": "wait_frame" },
+                { "op": "click", "selector": ".a" },
+                { "op": "wait_frame" },
+                { "op": "get_focus_state" },
+                { "op": "assert_response", "contains": "div.a" },
+                { "op": "key_down", "key": "Tab" },
+                { "op": "wait_frame" },
+                { "op": "get_focus_state" },
+                { "op": "assert_response", "contains": "div.b" }
+            ]
+        }))
+        .expect("scenario json");
+        let (result, _runner) = run_e2e_test_keeping_runner(&test, Some(styled_dom));
+        assert_eq!(result.status, "pass", "{:#?}", result.steps);
+
+        let heard = heard.downcast_ref::<Heard>().expect("the counter");
+        assert_eq!(heard.came, 2, "the focus came to A and then to B");
+        assert_eq!(heard.went, 1, "the focus left A");
+        assert_eq!(heard.lost, 0, "FocusLost is for the field, not for the box");
     }
 
     /// THE FOCUS RING reached by the REAL keyboard path.
