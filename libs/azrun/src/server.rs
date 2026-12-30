@@ -2,7 +2,8 @@
 //!
 //! One thread for each connection. At most `connections` visitors are served at a time; the next one is refused, with the mark that lets the
 //! proxy ask another server. The calls of the proxy (how the apps stand, files) have [`CALLS`] places on top: with the runner full of
-//! visitors the proxy still learns that the apps are well. A connection carries one
+//! visitors the proxy still learns that the apps are well. One thread stands by for a system that gives no more threads: it refuses visitors, and
+//! answers the short calls, so that the runner is not taken for one that hangs and started again with every app. A connection carries one
 //! request and one answer and ends with `Connection: close`. A request with `X-Azrun-Site` is a visitor's request and goes to
 //! [`crate::forward`]; every other request is a call and goes to [`crate::api`].
 //!
@@ -13,7 +14,7 @@
 
 use std::{
     fs,
-    io::{BufReader, Read},
+    io::{self, BufReader, Read},
     net::Shutdown,
     os::unix::{
         fs::PermissionsExt,
@@ -22,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex, PoisonError,
+        mpsc, Arc, Mutex, PoisonError,
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -45,6 +46,9 @@ const DRAIN_BYTES: usize = 1024 * 1024;
 
 /// The connections that are taken above the cap for visitors, for the calls of the proxy.
 const CALLS: usize = 32;
+
+/// The connections that wait for the thread that stands by.
+const STANDS_BY_FOR: usize = 16;
 
 /// How many callers that get no answer are said in the log.
 const MOST_TOLD: u32 = 20;
@@ -84,13 +88,31 @@ impl Drop for Counted {
     }
 }
 
+/// What a connection may ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seat {
+    /// There is a place for a visitor.
+    Visitor,
+    /// The places of the visitors are taken: a call only.
+    Call,
+    /// The thread that stands by, because the system gave none: a call that is answered at once. The next one waits until this one is over.
+    StandsBy,
+}
+
+/// Starts a thread with this name.
+type Threads = fn(&str, Box<dyn FnOnce() + Send>) -> io::Result<()>;
+
+fn system_threads(name: &str, work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    thread::Builder::new().name(name.to_string()).spawn(work).map(drop)
+}
+
 impl Server {
     /// Starts the accept loop in a thread.
     #[must_use]
     pub fn spawn(runner: Arc<Runner>, listener: UnixListener, path: PathBuf, began: Began) -> Server {
         let stopping = Arc::new(AtomicBool::new(false));
         let (loop_stopping, loop_runner) = (Arc::clone(&stopping), runner);
-        let thread = thread::Builder::new().name("azrun-accept".to_string()).spawn(move || crate::fault::again("azrun", "the door for the proxy", &|| loop_stopping.load(Ordering::SeqCst), &mut || accept_loop(&loop_runner, &listener, &loop_stopping, began))).ok();
+        let thread = thread::Builder::new().name("azrun-accept".to_string()).spawn(move || crate::fault::again("azrun", "the door for the proxy", &|| loop_stopping.load(Ordering::SeqCst), &mut || accept_loop(&loop_runner, &listener, &loop_stopping, began, system_threads))).ok();
         Server { path, stopping, thread: Mutex::new(thread) }
     }
 
@@ -111,10 +133,21 @@ impl Server {
     }
 }
 
-fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<AtomicBool>, began: Began) {
+fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<AtomicBool>, began: Began, threads: Threads) {
     let mut turned_away = 0u32;
     let active = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
+    // Started before the first app, so it is there when the apps have taken every thread that the service may have. It ends with this loop.
+    let (stand_by, waiting) = mpsc::sync_channel::<(UnixStream, Counted)>(STANDS_BY_FOR);
+    let (its_runner, its_calls) = (Arc::clone(runner), Arc::clone(&calls));
+    let stands_by = threads("azrun-stands-by", Box::new(move || {
+        for (stream, counted) in waiting {
+            crate::fault::hold("azrun", &Wall::new(), "one connection", || connection(&its_runner, stream, Seat::StandsBy, counted, &its_calls));
+        }
+    }));
+    if let Err(error) = stands_by {
+        eprintln!("azrun: the system gives no thread that stands by: when it gives none for a connection either, the runner looks like one that hangs: {error}");
+    }
     for stream in listener.incoming() {
         if stopping.load(Ordering::SeqCst) {
             return;
@@ -141,25 +174,35 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
             forward::refuse(&mut stream, 503, FULL, Some(5), Stands::NotKnown);
             continue;
         }
-        let full = before >= limit;
-        let counted = Counted(Arc::clone(&active));
-        let connection_runner = Arc::clone(runner);
-        let calls = Arc::clone(&calls);
-        let started = thread::Builder::new().name("azrun-connection".to_string()).spawn(move || {
-            crate::fault::hold("azrun", &Wall::new(), "one connection", || connection(&connection_runner, stream, full, counted, &calls));
-        });
+        let seat = if before >= limit { Seat::Call } else { Seat::Visitor };
+        // A thread that does not start drops what it was given, so the connection lies where this loop finds it again.
+        let taken = Arc::new(Mutex::new(Some((stream, Counted(Arc::clone(&active))))));
+        let (connection_runner, calls, given) = (Arc::clone(runner), Arc::clone(&calls), Arc::clone(&taken));
+        let started = threads("azrun-connection", Box::new(move || {
+            let Some((stream, counted)) = take(&given) else { return };
+            crate::fault::hold("azrun", &Wall::new(), "one connection", || connection(&connection_runner, stream, seat, counted, &calls));
+        }));
         if started.is_err() {
-            // The closure (and with it the count and the stream) is dropped by the failed spawn.
-            continue;
+            let Some(left) = take(&taken) else { continue };
+            if let Err(mpsc::TrySendError::Full((mut stream, _counted)) | mpsc::TrySendError::Disconnected((mut stream, _counted))) = stand_by.try_send(left) {
+                forward::refuse(&mut stream, 503, NO_THREAD, Some(5), Stands::NotKnown);
+            }
         }
     }
+}
+
+fn take(place: &Mutex<Option<(UnixStream, Counted)>>) -> Option<(UnixStream, Counted)> {
+    place.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
 /// The words for one visitor more than the runner takes.
 const FULL: &str = "the runner has as many connections as it takes: try again in a moment";
 
-/// Serves one connection; `full` says that there is no place for a visitor left, only for a call. `calls` counts the calls of server functions.
-fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool, counted: Counted, calls: &Arc<AtomicUsize>) {
+/// The words for a visitor, or a call that takes its time, while the system gives no thread.
+const NO_THREAD: &str = "the system gives the runner no thread for this request: try again in a moment";
+
+/// Serves one connection. `calls` counts the calls of server functions.
+fn connection(runner: &Arc<Runner>, stream: UnixStream, seat: Seat, counted: Counted, calls: &Arc<AtomicUsize>) {
     let limits = &runner.context().limits;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(limits.read_seconds)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
@@ -184,7 +227,7 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool, counted: Cou
         Err(_) => return,
     };
     // A call of a server function may wait for its turn for seconds: it gives its place back and is counted with its own kind.
-    let _counted = if request.path() == "/v1/call" {
+    let _counted = if request.path() == "/v1/call" && seat != Seat::StandsBy {
         drop(counted);
         let before = calls.fetch_add(1, Ordering::SeqCst);
         let counted = Counted(Arc::clone(calls));
@@ -196,15 +239,21 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool, counted: Cou
     } else {
         counted
     };
-    let consumed = if request.header("X-Azrun-Site").is_some() {
-        if full {
-            forward::refuse(&mut writer, 503, FULL, Some(5), Stands::NotKnown);
-            false
-        } else {
+    let refused = |why: &str| {
+        forward::refuse(&mut &stream, 503, why, Some(5), Stands::NotKnown);
+        false
+    };
+    let consumed = match (seat, request.header("X-Azrun-Site").is_some()) {
+        (Seat::Visitor, true) => {
             wait_for_body(&stream, &request);
             forward::serve(runner, &request, &mut reader, &mut writer)
         }
-    } else { api::handle(runner, &request, &mut reader, &mut writer) };
+        (Seat::Call, true) => refused(FULL),
+        (Seat::StandsBy, true) => refused(NO_THREAD),
+        // Everything else starts something, or reads a long body: the question whether the runner works would wait behind it.
+        (Seat::StandsBy, false) if request.method != "GET" => refused(NO_THREAD),
+        (Seat::Visitor | Seat::Call | Seat::StandsBy, false) => api::handle(runner, &request, &mut reader, &mut writer),
+    };
     let _ = stream.shutdown(Shutdown::Write);
     if !consumed {
         // A refusal is read by the proxy only when the connection is not closed with its body unread (that would reset it).
