@@ -14,9 +14,9 @@
 //!
 //! | what | who |
 //! |---|---|
-//! | every server votes, or does not, as the map says | test |
-//! | each server is asked alone for everything that was confirmed, in its own copy of the metadata | test |
-//! | everything is read through each server alone, before the pieces have moved to the new one | readers |
+//! | one or three servers vote, as in the table above, and each says so itself | test |
+//! | each server says that it is ready, and has everything that was confirmed in its own copy of the metadata | test |
+//! | after a server has joined: everything is read through each server alone, while the new one has no piece | readers |
 //! | new packs go in, and all pieces come home | writer |
 //! | SIGKILL to a server: with two servers once to each, else to the newest one | test |
 //! | the others go on, or say "not now" | reader and writer |
@@ -24,7 +24,13 @@
 //! | it serves, has the metadata, and rebuilds the pieces | test |
 //!
 //! The repair is paused from before the kill until the disks have shown that the piece is gone. Otherwise it might
-//! be back before the test looks, and nobody would know that it was ever missing.
+//! be back before the test looks, and nobody would know that it was ever missing. It is also paused while a server
+//! joins, until everything was read with no piece on the new one.
+//!
+//! Two things that the test does not show. A server keeps in its memory what a client has read through it, so a second
+//! read through the same server is no proof that the pieces are there; the disks are asked for that. And the emptied
+//! disk is still the same disk for the server: its number, its index and the marker of its test stay. A disk that was
+//! replaced by a new one is another case.
 
 use std::time::{Duration, Instant};
 
@@ -35,7 +41,7 @@ use azlin_proto::units::{Millis, UnixSecs};
 use super::client::Client;
 use super::nodes::Repair;
 use super::orders::{FailureKind, Orders, Told};
-use super::pieces::{too_few, ChunkId};
+use super::pieces::{first_is_gone, too_few, ChunkId};
 use super::report::Event;
 use super::round::{busy, NoPlace, Placed, Reach, Reader, Round};
 use super::verdict::{HeadIs, MayWait, Outcome, Thing, Up};
@@ -71,6 +77,7 @@ pub async fn round(bench: &mut Bench<'_>, test: &str, round: u32) -> Result<Evid
     loop {
         let servers = run.bench.nodes.names();
         let at = |why: String| format!("with {} servers: {why}", servers.len());
+        run.the_right_ones_vote().await.map_err(at)?;
         run.all_have_the_metadata().await.map_err(at)?;
         let victims = match servers.as_slice() {
             [_, _] => servers.clone(),
@@ -99,13 +106,15 @@ pub async fn round(bench: &mut Bench<'_>, test: &str, round: u32) -> Result<Evid
 }
 
 impl Round<'_, '_> {
-    /// Takes in one more server. Everything from before is read through each server at once, while the pieces are
-    /// still where the map before wanted them.
+    /// Takes in one more server. Everything from before is read through each server while the pieces are still where
+    /// the map before wanted them, so the new one has to get every byte from the others.
     async fn grows(&mut self, packs: &mut u32) -> Result<(), String> {
+        let before = self.bench.nodes.names();
+        self.repair(&before, Repair::Paused).await?;
         let newest = self.bench.nodes.grow().await;
         let newest = newest.map_err(|e| format!("one more server: {e:#}"))?;
         let ready = self.bench.nodes.wait_open(&newest).await?;
-        let votes = self.bench.nodes.vote_as_the_map_says().await?;
+        let votes = self.the_right_ones_vote().await?;
         self.bench.nodes.behind_their_locks()?;
         let (servers, homes) = (self.bench.nodes.names(), self.bench.nodes.homes());
         self.bench.files.say(&Event::Grown {
@@ -125,9 +134,20 @@ impl Round<'_, '_> {
                 servers.len()
             ));
         }
+        // the pause of the others began before the new one was there, and it is the same for all from here on
+        self.repair(&servers, Repair::Paused).await?;
         self.all_have_the_metadata().await?;
         let name = format!("{}-{}-new", self.name, servers.len());
         self.from_every_node(&name).await?;
+        let chunks = self.chunks().await?;
+        let held = self.bench.nodes.held_by(std::slice::from_ref(&newest));
+        let held = held.await?;
+        if let Some(chunk) = chunks.iter().find(|chunk| held.different(chunk) > 0) {
+            return Err(format!(
+                "the repair is paused, and {newest} has a piece of chunk {chunk} already, so the case was not reached"
+            ));
+        }
+        self.repair(&servers, Repair::Runs).await?;
         self.write_one(packs).await?;
         self.until_in_place(Instant::now(), None).await
     }
@@ -141,6 +161,20 @@ impl Round<'_, '_> {
         self.finishes(&name, client, &orders).await
     }
 
+    /// Waits until as many servers vote as [`voters`] says, by the map and by the word of each server. The answer is
+    /// how long that took.
+    async fn the_right_ones_vote(&self) -> Result<Duration, String> {
+        let nodes = &self.bench.nodes;
+        let (servers, voting) = (nodes.names().len(), nodes.homes().voting());
+        if voting.len() != voters(servers) {
+            return Err(format!(
+                "of {servers} servers {} have to vote on the metadata, and by the map {voting:?} do",
+                voters(servers)
+            ));
+        }
+        nodes.vote_as_the_map_says().await
+    }
+
     async fn all_have_the_metadata(&mut self) -> Result<(), String> {
         for node in self.bench.nodes.names() {
             self.has_the_metadata(&node).await?;
@@ -148,9 +182,10 @@ impl Round<'_, '_> {
         Ok(())
     }
 
-    /// Asks one server what its own copy of the metadata has of everything that was confirmed. Its word that it is
-    /// ready is not enough: a server that is no longer sent the metadata may go on saying so.
+    /// Waits until a server says that it is ready, and asks what its own copy of the metadata has of everything that
+    /// was confirmed. Its word is not enough: a server that is no longer sent the metadata may go on saying so.
     async fn has_the_metadata(&mut self, node: &str) -> Result<(), String> {
+        self.bench.nodes.wait_open(node).await?;
         let (started, alone) = (Instant::now(), [node.to_string()]);
         let confirmed = self.ledger.confirmed();
         for thing in &confirmed {
@@ -220,27 +255,27 @@ impl Round<'_, '_> {
                 )
             })??;
         }
-        self.bench.nodes.vote_as_the_map_says().await?;
+        self.the_right_ones_vote().await?;
         self.has_the_metadata(victim).await?;
         self.from_every_node(name).await?;
 
-        let held = self.bench.nodes.held_by(&all).await?;
-        if held.has(&chunk, 0, disk) || held.different(&chunk) != SHARDS - 1 {
+        let Placed { chunks, held, .. } = self.pieces().await?;
+        let homes = self.bench.nodes.homes();
+        let gone = first_is_gone(&held, &chunks, disk, |chunk| homes.homes(chunk))?;
+        if !gone.contains(&chunk) {
             return Err(format!(
                 "the first piece of chunk {chunk} was deleted on disk {disk}, and now the disks have {} different pieces of it, so the case was not reached",
                 held.different(&chunk)
             ));
         }
+        let lost = u64::try_from(gone.len()).map_err(|e| e.to_string())?;
         self.repair(&all, Repair::Runs).await?;
         self.until_in_place(Instant::now(), None).await?;
-        let pieces = self.bench.nodes.repaired(victim).await?;
-        if pieces == 0 {
-            return Err(format!(
-                "all pieces are back, and {victim} has rebuilt and moved none, although it does the repair for chunk {chunk}"
-            ));
-        }
+        let pieces = self.bench.nodes.has_repaired(victim, lost).await;
+        let pieces = pieces.map_err(|why| format!("all pieces are back, but {why}"))?;
         self.bench.files.say(&Event::Rebuilt {
             node: victim,
+            lost,
             pieces,
         })?;
         Ok(pieces)
@@ -358,6 +393,15 @@ impl Round<'_, '_> {
         }
         was_told_to_wait(&tries).map_err(|why| format!("{name}: {why}"))?;
         Ok((name, client, orders))
+    }
+}
+
+/// How many of so many servers vote on the metadata, as the table at the top has it.
+fn voters(servers: usize) -> usize {
+    match servers {
+        0..=2 => 1,
+        3 | 4 => 3,
+        _ => 5,
     }
 }
 

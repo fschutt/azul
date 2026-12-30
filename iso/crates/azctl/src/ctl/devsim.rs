@@ -25,12 +25,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use azinit::util::human_bytes;
+use azlin_proto::admin_doc::Route;
 use azlin_proto::placement::map::{
     ClusterMap, DcId, DiskId, DiskState, Founding, Rule, Server, ServerId,
 };
 use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::placement::SHARDS;
+use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1192,6 +1194,9 @@ pub struct Joins {
     /// The rule from this epoch on, as `azctl map rule` sets it; none: the rule stays. Example: two servers hold
     /// three pieces of a chunk each. With a third one two each are enough, and only then may one be lost.
     pub rule: Option<Rule>,
+    /// For how long the new server moves no pieces, as after `azctl repair pause`. It gets the order before it is in
+    /// the map, so it has moved none until then either; none: it begins as soon as it is in the map.
+    pub repair_paused_for: Option<Secs>,
 }
 
 /// [`node_add`] with the caller's own `joins`.
@@ -1210,6 +1215,16 @@ pub async fn node_add_as(dc: Option<&str>, joins: &Joins) -> anyhow::Result<Node
         .unwrap_or(DEV_DC);
     let (nd, disks) = dev::add_server_disks(dc).await?;
     say!("{}: started, {} disks burned in", nd.name, disks.len());
+    if let Some(pause) = joins.repair_paused_for {
+        let body = json!({"action": "pause", "for_secs": pause});
+        let paused = dh::admin_post(&nd, Route::PgRepair.path(), body).await;
+        paused.map_err(|e| {
+            out::err(
+                out::FAILED,
+                format!("{}: the pause of its repair: {e}", nd.name),
+            )
+        })?;
+    }
     let row = ctl.node_by_name(&nd.name).await?;
     let (key, published) = next_epoch_base(&ctl).await?;
     let tags: Vec<String> = disks.into_iter().map(|(_, tag)| tag).collect();

@@ -178,6 +178,27 @@ pub fn stand(
     })
 }
 
+/// The chunks whose first piece is gone from its home `disk`, with the five others left. The server of that disk does
+/// the repair for them, and no other server does while it runs.
+///
+/// # Errors
+/// The map has no place for a chunk.
+pub fn first_is_gone(
+    held: &Held,
+    chunks: &BTreeSet<ChunkId>,
+    disk: DiskId,
+    homes: impl Fn(&str) -> Result<[DiskId; SHARDS], String>,
+) -> Result<BTreeSet<ChunkId>, String> {
+    let mut gone = BTreeSet::new();
+    for chunk in chunks {
+        let [first, ..] = homes(chunk)?;
+        if first == disk && !held.has(chunk, 0, disk) && held.different(chunk) == SHARDS - 1 {
+            gone.insert(chunk.clone());
+        }
+    }
+    Ok(gone)
+}
+
 /// Whether a name of the storage leads to a chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

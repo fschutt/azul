@@ -387,7 +387,10 @@ impl<'a, 'b> Round<'a, 'b> {
     }
 
     /// The chunks of everything that was confirmed in this round.
-    async fn chunks(&mut self) -> Result<BTreeSet<ChunkId>, NoPlace> {
+    ///
+    /// # Errors
+    /// [`NoPlace`].
+    pub async fn chunks(&mut self) -> Result<BTreeSet<ChunkId>, NoPlace> {
         let all = self.bench.nodes.names();
         let mut chunks = BTreeSet::new();
         for thing in self.ledger.confirmed() {

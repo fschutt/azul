@@ -73,7 +73,12 @@ pub enum Event<'a> {
         chunk: &'a str,
     },
     /// All pieces are back, and the node says that it has rebuilt or brought home so many since its start.
-    Rebuilt { node: &'a str, pieces: u64 },
+    /// `lost`: so many pieces were gone that only this node rebuilds.
+    Rebuilt {
+        node: &'a str,
+        lost: u64,
+        pieces: u64,
+    },
     /// What the disks of the other nodes have right after a kill.
     Left {
         /// The nodes that run.
