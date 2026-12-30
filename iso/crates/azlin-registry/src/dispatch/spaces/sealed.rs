@@ -12,10 +12,9 @@
 //! If it writes the right id on the outside and its own key inside, only Bob's phone sees that, and the signature tells it whose laptop it was.
 
 use azlin_keys::strong::check::Expected;
-use azlin_keys::strong::request::request_ctx;
 use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope, StrongError, StrongPublic};
-use azlin_regbase::{AccountId, LeaderTime, RequestId};
+use azlin_regbase::{AccountId, LeaderTime};
 use azlin_seams::{DeviceId, Epoch, KeyId};
 use azlin_spaces::SpaceState;
 use azlin_teamlog::{PublicKeys, TeamState};
@@ -34,17 +33,14 @@ pub(super) enum Inside {
     Key(Epoch),
     /// The same, sealed to a later key of the space.
     Older(Epoch),
-    /// The public key of a file request, for somebody who may only send files there.
-    Address(RequestId),
 }
 
 impl Inside {
-    /// Where the envelope lies. A file request keeps its key for life, so its address has always the number 1, also when the space has key 7.
+    /// Where the envelope lies.
     pub(super) const fn place(self, recipient: KeyId) -> WrapPlace {
         let (epoch, kind) = match self {
             Inside::Key(epoch) => (epoch, WrapKind::SpaceKey),
             Inside::Older(epoch) => (epoch, WrapKind::Older),
-            Inside::Address(_) => (Epoch::FIRST, WrapKind::RequestAddress),
         };
         WrapPlace {
             epoch,
@@ -55,33 +51,17 @@ impl Inside {
 
     /// The text that belongs on the outside. `None`: the list names no such key.
     fn text(self, list: &SpaceState, recipient: KeyId) -> Option<Ctx> {
-        let of_the_space = |epoch: Epoch, name: WrapName| {
-            let key = NamedSpaceKey {
-                space: list.id(),
-                epoch,
-                id: list.commitment(epoch)?.key_id,
-            };
-            Some(key.ctx(&name))
-        };
         let to = recipient;
-        match self {
-            Inside::Key(epoch) => of_the_space(epoch, WrapName::Key { epoch, to }),
-            Inside::Older(epoch) => of_the_space(epoch, WrapName::Older { epoch, to }),
-            Inside::Address(request) => {
-                let key = &list.request(&request)?.request.key;
-                let id = KeyId::of_sealing(key.suite(), key.keys());
-                Some(request_ctx(&request, &id))
-            }
-        }
-    }
-
-    /// Whether the envelope says that this key is inside, as `list` names it now.
-    ///
-    /// Example: Dave may send files to the request "invoices", and since today to "photos" and no more to "invoices". The address that lies there for
-    /// him is the one of "invoices".
-    pub(super) fn is_in(self, key: &WrappedKey, list: &SpaceState) -> bool {
-        let text = self.text(list, key.recipient);
-        text.is_some_and(|text| read(key).is_ok_and(|envelope| *envelope.ctx() == text))
+        let (epoch, name) = match self {
+            Inside::Key(epoch) => (epoch, WrapName::Key { epoch, to }),
+            Inside::Older(epoch) => (epoch, WrapName::Older { epoch, to }),
+        };
+        let key = NamedSpaceKey {
+            space: list.id(),
+            epoch,
+            id: list.commitment(epoch)?.key_id,
+        };
+        Some(key.ctx(&name))
     }
 
     /// Whether it says that this key is inside, for its receiver, and that `signer` made it.

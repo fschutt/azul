@@ -33,7 +33,7 @@
 
 use azlin_chain::Admitted as ChainAdmitted;
 use azlin_keys::CommitKind;
-use azlin_regbase::{LogName, Place, RecordPlace, RequestId};
+use azlin_regbase::{LogName, Place, RecordPlace};
 use azlin_seams::{
     mutant, AccountId, ByteCount, ChainSeq, DeviceId, Epoch, Hash48, KeyId, MemberId, SpaceId,
     Stamp,
@@ -240,20 +240,6 @@ pub struct WrapNeed {
     pub epoch: Epoch,
 }
 
-/// The address of a file request that an uploader needs: the id of the request and the secret with which a
-/// file is sealed to it. It comes to him sealed, like a key.
-///
-/// Implements planning/architecture.md section 5.12 (Requests).
-///
-/// Caller: `SpaceEffects::request_wraps`; the wraps of the kind `RequestAddress` (SPACES-APPLY).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RequestWrapNeed {
-    /// Who needs it.
-    pub to: Grantee,
-    /// The file request to which he sends.
-    pub request: RequestId,
-}
-
 /// The keys that nobody has brought yet, because the entry that gives them to somebody waited and counts only
 /// now. The next device that may read the space brings them (`keys_add`).
 ///
@@ -264,8 +250,6 @@ pub struct RequestWrapNeed {
 pub struct KeysLater {
     /// The wraps that must exist.
     pub wraps: Vec<WrapNeed>,
-    /// The addresses of file requests.
-    pub request_wraps: Vec<RequestWrapNeed>,
 }
 
 /// The chain wrap of a rotation: the key of epoch `of` wrapped under the key of epoch `under`, so that
@@ -362,12 +346,11 @@ pub struct SpaceEffects {
     pub applied: bool,
     /// The registry changes, in the order to apply them.
     pub rows: Vec<SpaceDelta>,
-    /// The wraps that must exist.
+    /// The wraps that must exist. Somebody who may only send files needs none: he reads nothing, and the key to which
+    /// he seals a file stands in the order of the file request ([`SpaceOp::RequestSet`]).
     pub wraps: Vec<WrapNeed>,
     /// The chain wrap of a rotation.
     pub chain_wraps: Vec<ChainWrapNeed>,
-    /// The addresses of file requests that must exist: one when the entry makes somebody an uploader.
-    pub request_wraps: Vec<RequestWrapNeed>,
     /// The keys for the grants whose wait is over now. Whoever wrote this entry has not to bring them.
     pub later: KeysLater,
     /// The wraps to stop serving.
@@ -386,7 +369,6 @@ impl SpaceEffects {
             rows: Vec::new(),
             wraps: Vec::new(),
             chain_wraps: Vec::new(),
-            request_wraps: Vec::new(),
             later: KeysLater::default(),
             stop_serving: Vec::new(),
             notices: Vec::new(),
@@ -407,9 +389,7 @@ impl SpaceEffects {
         self.rows.extend(next.rows);
         self.wraps.extend(next.wraps);
         self.chain_wraps.extend(next.chain_wraps);
-        self.request_wraps.extend(next.request_wraps);
         self.later.wraps.extend(next.later.wraps);
-        self.later.request_wraps.extend(next.later.request_wraps);
         self.stop_serving.extend(next.stop_serving);
         self.notices.extend(next.notices);
         self.obligations.extend(next.obligations);
@@ -854,9 +834,6 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
                 .as_ref()
                 .is_some_and(|grant| grant.caps().can_make_entries());
             let new_writes = role_caps(role.word()).can_make_entries();
-            let old_request = was_active
-                .as_ref()
-                .and_then(|grant| its_request(&grant.role));
             let mut grant = new_grant(grantee, role, cap_bytes, (payer, deletes), since, now);
             // An update that keeps the grantee's read access keeps where the access began; gaining read
             // access is a new beginning (the position `chain_visible_to` is asked about).
@@ -880,17 +857,6 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
                 }
             }
             out.rows.push(SpaceDelta::Grant(grant));
-            if let Some(request) = its_request(&role).filter(|new| old_request != Some(*new)) {
-                let need = RequestWrapNeed {
-                    to: grantee,
-                    request,
-                };
-                if waited {
-                    out.later.request_wraps.push(need);
-                } else {
-                    out.request_wraps.push(need);
-                }
-            }
             if new_reads && !old_reads {
                 match mode {
                     HistoryMode::Full => {
@@ -1069,14 +1035,6 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
         Plan::Stop { waiting } => {
             waits::end(state, waiting, WaitEnd::Stopped, out);
         }
-    }
-}
-
-/// The file request to which somebody with this role sends.
-fn its_request(role: &GrantRole) -> Option<RequestId> {
-    match role {
-        GrantRole::Uploader { request } => Some(*request),
-        GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => None,
     }
 }
 
