@@ -29,6 +29,7 @@ use azlin_proto::placement::{ClusterMap, ServerId};
 use azlin_regbase::{KeyEpoch, MapMark, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::keys::{EpochPin, KeyPins, KeyRows, Pinned};
+use serde::{Deserialize, Serialize};
 
 use crate::s3d::map::MapState;
 use crate::util::durable::DurableFile;
@@ -44,7 +45,8 @@ const TAG: usize = 64;
 const FILE_MAX: u64 = 1024;
 
 /// Whether this server has taken part in the cluster before this start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Before {
     /// It has no log, no database and no map.
     New,
@@ -88,9 +90,32 @@ struct State {
 }
 
 /// The numbers could not be written in any place, so they do not count and neither does what raised them.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[error("the numbers of the group's keys are not on a disk: {0}")]
 pub struct NotKept(String);
+
+impl NotKept {
+    /// For somebody who asks for the numbers over a line, or who has rows that do not read.
+    #[must_use]
+    pub fn because(why: impl std::fmt::Display) -> NotKept {
+        NotKept(why.to_string())
+    }
+}
+
+/// Whoever remembers the numbers of the keys. The state machine says which keys the database has before an entry about one of them counts.
+pub trait Remembers: Send + Sync {
+    /// The numbers rise to `rows`, and are on a disk when this returns.
+    ///
+    /// # Errors
+    /// They are on no disk. The entry is tried again later.
+    fn remember(&self, rows: &KeyRows) -> Result<(), NotKept>;
+}
+
+impl Remembers for Pins {
+    fn remember(&self, rows: &KeyRows) -> Result<(), NotKept> {
+        self.looked_at(rows).map(drop)
+    }
+}
 
 /// The numbers of this server and the places where they lie.
 pub struct Pins {
@@ -121,7 +146,7 @@ impl Pins {
             crate::event!(
                 log::Level::Error,
                 "group_keys",
-                "this server does not know which keys of the metadata group were given out: {why}. It opens no key and lets nobody in"
+                "this server does not know which keys of the metadata group were given out: {why}. It opens no key and lets nobody in. Take it out of the map and let it join as a new server, with another number"
             );
         }
         pins.now = Mutex::new(now);

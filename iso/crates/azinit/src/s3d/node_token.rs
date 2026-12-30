@@ -24,10 +24,10 @@
 use std::sync::Arc;
 
 use azlin_proto::hrana::HranaError;
-use azlin_proto::keys::BoxKey;
 use azlin_proto::units::UnixSecs;
 
 use super::admin::ConfigRequest;
+use super::keyholder::boxes::OpensBoxes;
 use super::node_rows::{Taken, Then, TokenFrom, Way};
 use super::Node;
 use crate::util::http::ControlClient;
@@ -59,14 +59,6 @@ pub fn takes(current: &str, candidate_exp: Option<i64>) -> bool {
         (Some(now_ends), Some(then_ends)) => then_ends > now_ends,
         _ => false,
     }
-}
-
-/// A `node_tokens` row's token, unsealed with the node's box key.
-pub fn unseal(sealed: &str, box_secret: &BoxKey) -> Result<String, String> {
-    let bytes = box_secret
-        .unseal_b64(sealed)
-        .map_err(|e| format!("the row does not open with this node's key: {e}"))?;
-    String::from_utf8(bytes).map_err(|e| format!("not a token: {e}"))
 }
 
 /// The way to the program that has the token of `client`.
@@ -154,7 +146,7 @@ type Switched = (Option<i64>, Option<String>);
 async fn look(
     client: &ControlClient,
     node_id: i64,
-    box_secret: &BoxKey,
+    box_secret: &dyn OpensBoxes,
     persist: &super::admin::Persist,
 ) -> Result<Option<Switched>, Unread> {
     let rows = client
@@ -167,7 +159,8 @@ async fn look(
     let Some(row) = rows.first() else {
         return Ok(None);
     };
-    let candidate = unseal(&row.str("sealed"), box_secret).map_err(Unread::Failed)?;
+    let candidate = box_secret.token(&row.str("sealed"));
+    let candidate = candidate.map_err(Unread::Failed)?.expose_owned();
     // it is tried before anything relies on it
     let taken = way_of(client)
         .map_err(Unread::Failed)?
@@ -208,7 +201,7 @@ pub struct Memory {
 pub(crate) async fn one_look(
     client: Option<&ControlClient>,
     node_id: i64,
-    box_secret: &BoxKey,
+    box_secret: &dyn OpensBoxes,
     persist: &super::admin::Persist,
     memory: &mut Memory,
     t: UnixSecs,
@@ -381,11 +374,10 @@ pub async fn token_loop(node: Arc<Node>) {
     let mut memory = Memory::default();
     loop {
         let now = crate::util::now();
-        let box_secret = node.cfg.seed.box_key();
         one_look(
             node.control.client(),
             node.node_id as i64,
-            &box_secret,
+            &node.keyholder,
             &node.admin.persist,
             &mut memory,
             UnixSecs::new(now),
@@ -412,7 +404,7 @@ pub async fn token_loop(node: Arc<Node>) {
 
 #[cfg(test)]
 mod tests {
-    use azlin_proto::keys::{seal_to_b64, Seed};
+    use azlin_proto::keys::{seal_to_b64, BoxKey, Seed};
     use azlin_proto::node_toml::NodeToml;
 
     use super::*;
@@ -793,9 +785,9 @@ mod tests {
         let mine = seed.box_key();
         let (_, box_pub) = seed.public_keys();
         let sealed = seal_to_b64(&box_pub, b"eyJnew").unwrap();
-        assert_eq!(unseal(&sealed, &mine).unwrap(), "eyJnew");
+        assert_eq!(mine.token(&sealed).unwrap().expose(), "eyJnew");
         let other = BoxKey::generate();
-        assert!(unseal(&sealed, &other).is_err());
+        assert!(other.token(&sealed).is_err());
     }
 
     /// A whole node.toml (node 4) holding `token`.

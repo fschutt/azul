@@ -2,9 +2,7 @@
 
 use std::net::{Ipv4Addr, UdpSocket};
 
-use azlin_mesh::me::Members;
 use azlin_mesh::proof::{Claim, CLIENT_EXPORTER};
-use azlin_mesh::{Id, Member, NetworkKind};
 use azlin_proto::keys::Seed;
 use azlin_proto::units::ByteSize;
 
@@ -32,8 +30,6 @@ impl Behind for NoVerbs {
 }
 
 fn node(seed: &Seed) -> (Door, Id) {
-    let nobody = Members::new(NetworkKind::Storage, |_: &str, _: &Id| Member::No);
-    let me = Me::new(seed.mesh_keys(), Arc::new(hybrid_provider()), nobody).unwrap();
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     socket.set_nonblocking(true).unwrap();
     let settings = Settings {
@@ -44,7 +40,7 @@ fn node(seed: &Seed) -> (Door, Id) {
         provider: Arc::new(hybrid_provider()),
         exporter: CLIENT_EXPORTER,
     };
-    let keys = OwnKeys::new(Arc::new(me));
+    let keys = OwnKeys::new(seed.mesh_keys());
     let door = open(settings, tls, keys, NoVerbs).unwrap();
     (door, id_of(seed))
 }

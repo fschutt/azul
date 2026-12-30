@@ -110,9 +110,9 @@ fn the_door_is_told_its_number_and_its_memory() {
     assert_eq!(read, door());
 }
 
-/// Both must be with others: one of the two alone still needs the store to ask the database or to copy by itself.
+/// RED when a store that somebody took over can give away what a program beside it was made for.
 #[test]
-fn the_store_has_no_token_when_others_ask_and_copy_for_it() {
+fn the_store_has_none_of_the_secrets_of_the_programs_beside_it() {
     let mut node = node();
     node.offsite.url = Some("https://dav.example/azlin/".into());
     node.offsite.user = Some("name-at-the-provider".into());
@@ -123,21 +123,62 @@ fn the_store_has_no_token_when_others_ask_and_copy_for_it() {
         String::from_utf8(settings_text(&settings).unwrap()).unwrap()
     };
     let secrets = [
-        "token-of-the-node",
-        "name-at-the-provider",
-        "password-of-the-provider",
+        ("token-of-the-node", LineName::Rows),
+        ("name-at-the-provider", LineName::Copies),
+        ("password-of-the-provider", LineName::Copies),
+        (SEED, LineName::Keys),
     ];
-    for lines in [&[][..], &[LineName::Rows], &[LineName::Copies]] {
+    let of_the_store = [
+        LineName::Connections,
+        LineName::Rows,
+        LineName::Copies,
+        LineName::Keys,
+    ];
+    for lines in [
+        &[][..],
+        &of_the_store[..2],
+        &of_the_store[2..3],
+        &of_the_store,
+    ] {
         let text = text(&node, lines);
-        assert!(secrets.iter().all(|s| text.contains(s)), "{lines:?}");
+        for (secret, line) in secrets {
+            assert_eq!(
+                !text.contains(secret),
+                lines.contains(&line),
+                "{secret}: {lines:?}"
+            );
+        }
+        assert!(text.contains("key-that-seals-the-copy"));
     }
-    let without = text(&node, &[LineName::Rows, LineName::Copies]);
-    assert!(!secrets.iter().any(|s| without.contains(s)), "{without}");
-    assert!(without.contains("key-that-seals-the-copy"));
-    // a server without a copy needs no program that copies
-    node.offsite.url = None;
-    let without = text(&node, &[LineName::Rows]);
-    assert!(!secrets.iter().any(|s| without.contains(s)), "{without}");
+}
+
+/// RED when the store signs its rows with another key after a new start: the control database knows the one that comes from the seed.
+#[test]
+fn the_store_keeps_its_own_two_keys_without_the_seed() {
+    let node = node();
+    let own = node.seed.store_keys();
+    for lines in [&[][..], &[LineName::Keys]] {
+        let settings = StoreSettings::of(&node, &[]).with(lines);
+        let text = settings_text(&settings).unwrap();
+        let read: StoreSettings = read_settings(text.as_slice()).unwrap();
+        assert_eq!(read.keys.sign_pubkey(), own.sign_pubkey());
+        let same_seed = read.node.seed.0 == node.seed.0;
+        assert_eq!(same_seed, lines.is_empty(), "{lines:?}");
+    }
+}
+
+fn keys(node: &NodeToml) -> KeysSettings {
+    KeysSettings::of(node, vec!["/data/azlin-data0/.azlin-keys".into()])
+}
+
+/// It has the seed and what says which map counts, and nothing for the network.
+#[test]
+fn the_program_with_the_keys_has_the_seed_and_no_token() {
+    let text = settings_text(&keys(&node())).unwrap();
+    let read: KeysSettings = read_settings(text.as_slice()).unwrap();
+    assert_eq!(read.seed.0, node().seed.0);
+    let text = String::from_utf8(text).unwrap();
+    assert!(!text.contains("token-of-the-"), "{text}");
 }
 
 #[cfg(unix)]
@@ -176,12 +217,23 @@ mod lines {
         }
         assert!(door().check(&handed(0, &both)).is_err());
 
-        // the store beside a door has the lines, and no socket of the door
-        let store = StoreSettings::of(&node(), &[]).with(&both);
-        assert_eq!(store.check(&handed(0, &both)), Ok(()));
-        assert!(store.check(&handed(1, &both)).is_err());
+        // the store beside a door has the line of the questions, and no socket of the door
+        let store = StoreSettings::of(&node(), &[]).with(&both[..1]);
+        assert_eq!(store.check(&handed(0, &both[..1])), Ok(()));
+        assert!(store.check(&handed(1, &both[..1])).is_err());
         assert!(store.check(&handed(0, &[])).is_err());
+        // that of the proofs is not its own: it could prove itself on the connection of a stranger
+        assert!(store.check(&handed(0, &both)).is_err());
         assert!(logs().check(&handed(0, &both)).is_err());
+
+        // the program with the keys hears the door only when there is one
+        let mut quiet = node();
+        quiet.native = None;
+        let two = [LineName::Proofs, LineName::Keys];
+        assert_eq!(keys(&node()).check(&handed(0, &two)), Ok(()));
+        assert!(keys(&node()).check(&handed(0, &two[1..])).is_err());
+        assert_eq!(keys(&quiet).check(&handed(0, &two[1..])), Ok(()));
+        assert!(keys(&quiet).check(&handed(0, &two)).is_err());
     }
 
     #[test]
@@ -198,14 +250,21 @@ mod lines {
     fn the_two_programs_of_a_line_have_different_ends_of_it() {
         let mut node = node();
         node.offsite.url = Some("https://dav.example/azlin/".into());
-        let store = StoreSettings::of(&node, &[]).with(&LineName::ALL);
-        let mut others = door().lines();
-        others.extend(RowsSettings::of(&node).lines());
-        others.extend(CopySettings::of(&node).unwrap().lines());
-        others.sort_by_key(|(name, _)| *name);
-        for ((name, side), (of_store, other)) in others.into_iter().zip(store.lines()) {
-            assert_eq!(name, of_store);
-            assert_ne!(side, other, "{name:?}");
+        let mut ends = StoreSettings::of(&node, &[]).with(&LineName::ALL).lines();
+        ends.extend(door().lines());
+        ends.extend(RowsSettings::of(&node).lines());
+        ends.extend(CopySettings::of(&node).unwrap().lines());
+        ends.extend(keys(&node).lines());
+        for line in LineName::ALL {
+            let of_it = ends.iter().filter(|(name, _)| *name == line);
+            let sides: Vec<Side> = of_it.map(|(_, side)| *side).collect();
+            assert!(
+                matches!(
+                    sides[..],
+                    [Side::Asks, Side::Answers] | [Side::Answers, Side::Asks]
+                ),
+                "{line:?}: {sides:?}"
+            );
         }
     }
 }
