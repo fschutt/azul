@@ -2347,10 +2347,16 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the mirror of the metadata disk
     let mut pin_folders = vec![home.dir().to_path_buf()];
     pin_folders.extend(meta_paths.mirror.clone());
+    let me = azlin_proto::placement::ServerId::try_from(cfg.node_id).map_err(|_| {
+        Fault::environment(format!(
+            "the cluster map has no room for the number {} of this server",
+            cfg.node_id
+        ))
+    })?;
     let key_pins = Arc::new(keyholder::Pins::open(
         &pin_folders,
         cfg.seed.clone(),
-        cfg.node_id,
+        me,
         keyholder::Before::of(!newcomer, &maps),
     ));
     let control = Arc::new(control);
@@ -2449,7 +2455,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
     let keys = keyholder::Keys::new(
         &cfg.seed,
-        cfg.node_id,
+        me,
         home.dir(),
         key_pins,
         maps,
