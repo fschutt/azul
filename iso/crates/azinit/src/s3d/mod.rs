@@ -66,7 +66,7 @@ use std::time::Duration;
 use azlin_proto::node_toml::{Dev, NodeToml};
 use azlin_proto::outcome::{MayHaveApplied, Read, ReadFailed};
 use azlin_proto::raft::{
-    ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse,
+    ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, Sure,
 };
 use azlin_proto::rpc::{self, ProposeReply};
 use bytes::Bytes;
@@ -4294,7 +4294,8 @@ pub fn seal_entry(
         }
     }
     let at = leader_now_over(v.db, v.now);
-    req.stamp(at);
+    // the clocks of the voters are not asked here yet: until they are, no order of the registry begins or ends a wait
+    req.stamp(at, Sure::NotAgreed);
     // a write through a share fits the cap its signed grant names; a share revoked or
     // read-only meanwhile writes nothing (S14)
     if let RaftRequest::Charged {
