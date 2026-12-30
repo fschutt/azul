@@ -1,42 +1,19 @@
-//! How we learn the port of a Chrome that we started.
+//! Which page of a Chrome that we started we speak to.
 
-use std::{
-    sync::mpsc,
-    time::{Duration, Instant},
-};
-
-use super::cdp::debug_port;
+use super::cdp::page_of;
 
 #[test]
-fn the_port_is_read_from_a_line_that_comes_in_pieces() {
-    let (tell, messages) = mpsc::channel();
-    for piece in [
-        "[1229/ERROR] no bus\nDevTools listening on ws://127.",
-        "0.0.1:43",
-        "817/devtools/browser/4f",
-    ] {
-        tell.send(piece.as_bytes().to_vec()).unwrap();
-    }
-    assert_eq!(
-        debug_port(&messages, Duration::from_secs(5), || true),
-        Ok(43817)
-    );
+fn the_page_is_taken_and_no_other_target() {
+    let targets = serde_json::json!({ "targetInfos": [
+        { "targetId": "W", "type": "service_worker" },
+        { "targetId": "P", "type": "page" },
+        { "targetId": "Q", "type": "page" },
+    ]});
+    assert_eq!(page_of(&targets).as_deref(), Some("P"));
 }
 
 #[test]
-fn a_chrome_that_says_nothing_is_given_up_after_the_limit() {
-    let (_tell, messages) = mpsc::channel::<Vec<u8>>();
-    let began = Instant::now();
-    let said = debug_port(&messages, Duration::from_millis(300), || true).unwrap_err();
-    assert!(said.contains("within 300ms"), "{said}");
-    assert!(began.elapsed() < Duration::from_secs(5));
-}
-
-#[test]
-fn a_chrome_that_ends_is_told_with_its_last_words() {
-    let (tell, messages) = mpsc::channel();
-    tell.send(b"libnss3.so: cannot open shared object file\n".to_vec())
-        .unwrap();
-    let said = debug_port(&messages, Duration::from_secs(60), || false).unwrap_err();
-    assert!(said.contains("libnss3.so"), "{said}");
+fn a_chrome_without_a_page_yet_has_none() {
+    assert_eq!(page_of(&serde_json::json!({ "targetInfos": [] })), None);
+    assert_eq!(page_of(&serde_json::json!({})), None);
 }
