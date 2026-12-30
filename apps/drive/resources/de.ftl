@@ -1007,6 +1007,7 @@ azdrive-servers-silent = { $count ->
        *[other] { $count } Speicherserver antworten nicht
     }
 azdrive-servers-none = Kein Speicherserver antwortet diesem Computer
+azdrive-servers-no-proof = Kein Speicherserver weist sich aus. Vielleicht fehlt ein Update von AzDrive
 azdrive-servers-again = Der Speicher antwortet wieder
 azdrive-status-selected-of = { $n } von { $shown } ausgewählt
 azdrive-status-available = { $size } verfügbar
