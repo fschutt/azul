@@ -298,7 +298,28 @@ where
         kept: &KEPT,
         most: MOST_KEPT,
     };
-    run_as(AFTER, memory, work, take)
+    run_as(AFTER, memory, STACK, work, take)
+}
+
+/// [`run`] for a work that recurses deeper than the decoders do: its thread has `stack` bytes. A stack that is too small is no panic and
+/// ends the program.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_with_stack<P, T>(
+    stack: usize,
+    work: impl FnOnce(&Parts<'_, P>) -> T + Send + 'static,
+    take: impl FnMut(P) -> bool,
+) -> Result<T, Fault>
+where
+    P: Send + 'static,
+    T: Send + 'static,
+{
+    let memory = Memory {
+        kept: &KEPT,
+        most: MOST_KEPT,
+    };
+    run_as(AFTER, memory, stack, work, take)
 }
 
 /// A wall for works on the calling thread, one after the other. For the many small works of a server, one for each visitor: it costs no thread,
@@ -385,6 +406,7 @@ pub fn will_hold(bytes: u64) -> bool {
 fn run_as<P, T>(
     after: After,
     memory: Memory,
+    stack: usize,
     work: impl FnOnce(&Parts<'_, P>) -> T + Send + 'static,
     mut take: impl FnMut(P) -> bool,
 ) -> Result<T, Fault>
@@ -415,7 +437,7 @@ where
         let (work, watch) = (Arc::clone(&work), Arc::clone(&watch));
         thread::Builder::new()
             .name(String::from(THREAD_NAME))
-            .stack_size(STACK)
+            .stack_size(stack)
             .spawn(move || {
                 WATCH.set(Some(Arc::clone(&watch)));
                 let work = work.lock().unwrap_or_else(PoisonError::into_inner).take();
