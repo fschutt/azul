@@ -92,6 +92,15 @@ impl Seller {
         })
     }
 
+    /// The operator of a storage, whose signed map this app has checked: whoever signs that map signs the prices as well.
+    #[must_use]
+    pub fn storage(issuer: Issuer) -> Seller {
+        Seller {
+            name: issuer.cluster.to_string(),
+            anchor: PriceAnchor { issuer, lowest: 1 },
+        }
+    }
+
     /// The root key and the cluster its prices are signed for.
     #[must_use]
     pub const fn issuer(&self) -> &Issuer {
@@ -291,6 +300,55 @@ pub fn check(
         .seen()
         .ok_or_else(|| refused("they carry no signature"))?;
     Ok(Some(Shown { ladder, signer }))
+}
+
+/// The list that new customers of `seller` buy from at `now` (seconds since 1970), out of what his storage sent. `last` is the map key that
+/// signed the prices this computer saw before.
+///
+/// A storage hands out the lists as the operator has put them there, so on the day of an announced change the new one is still the second.
+///
+/// # Errors
+///
+/// [`TokenError::Protocol`] with why the prices are not shown: a list that the seller did not sign, or none for today.
+pub fn on_sale(
+    signed: &SignedPrices,
+    seller: &Seller,
+    last: Option<SignerSeen>,
+    now: i64,
+) -> Result<Shown, TokenError> {
+    let refused = |why: &str| {
+        TokenError::Protocol(format!(
+            "The prices are not shown: {why} (signed by {}).",
+            seller.name
+        ))
+    };
+    let mut signers = Signers::new(&seller.anchor, last, &signed.keys);
+    let ladders = signed
+        .lists
+        .iter()
+        .take(1 + MAX_COMING)
+        .map(|list| signed_by(&mut signers, list, now))
+        .collect::<Result<Vec<PriceLadder>, String>>()
+        .map_err(|why| refused(&why))?;
+    let counts = |ladder: &&PriceLadder| {
+        ladder.active_from.is_some_and(|from| from <= now)
+            && ladder.active_until.is_none_or(|until| now < until)
+    };
+    let newest = |good: &dyn Fn(&&PriceLadder) -> bool| {
+        ladders
+            .iter()
+            .filter(good)
+            .max_by_key(|ladder| ladder.version)
+            .cloned()
+    };
+    // A clock that is a few hours off still finds the list of the day.
+    let ladder = newest(&counts)
+        .or_else(|| newest(&|ladder| ladder.is_active(now)))
+        .ok_or_else(|| refused("nothing is on sale today"))?;
+    let signer = signers
+        .seen()
+        .ok_or_else(|| refused("they carry no signature"))?;
+    Ok(Shown { ladder, signer })
 }
 
 /// The ladder of `list`, when a key that counts signed exactly it.
