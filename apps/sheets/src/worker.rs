@@ -670,7 +670,8 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 /// of the workbook as it stands.
 ///
 /// The guard around the command catches a panic in a debug build and in tests. The shipped profile aborts on a panic, so a shipped
-/// app never relies on it: the engine's panics are kept out by the repairs and checks in front of it.
+/// app never relies on it: the engine's panics are kept out by the repairs and checks in front of it. Opening a file has a wall that
+/// holds in a shipped app as well ([`run_load`]).
 pub fn handle(engine: &mut dyn SheetEngine, msg: &EngineMsg) -> Reply {
     handle_with(engine, msg, &mut Origin::default())
 }
@@ -787,8 +788,13 @@ fn run_load(
     let spawned = {
         let (build, name, token, bytes) = (Arc::clone(build), name.clone(), token.clone(), Arc::clone(&bytes));
         std::thread::Builder::new().name(String::from("azsheets_load")).stack_size(ENGINE_STACK_BYTES).spawn(move || {
+            // A file that makes the engine panic is a file that does not open: without the wall it would end the program, and the
+            // workbooks in its other windows with it.
+            let work = move |_: &azlin_contain::Parts<'_, ()>| build(&bytes, &name, &token);
+            let built = azlin_contain::run_with_stack(ENGINE_STACK_BYTES, work, |()| true)
+                .unwrap_or_else(|fault| Err(crate::engine::keyed_error("azsheets-read-workbook-failed", &fault.to_string())));
             // the receiver may be gone (the workbook was closed): the result is dropped with the thread
-            let _ = done_tx.send(build(&bytes, &name, &token));
+            let _ = done_tx.send(built);
         })
     };
     let mut waiting: Vec<EngineMsg> = Vec::new();
@@ -1200,6 +1206,25 @@ mod tests {
         let loaded = rrx.recv_timeout(wait).unwrap();
         assert_eq!(loaded.seq, 2);
         assert_eq!(loaded.result, Err(crate::engine::keyed_error("azsheets-open-failed", "broken")));
+        assert_eq!(loaded.snapshot.cells[0].formatted, "kept");
+    }
+
+    #[test]
+    fn a_file_that_makes_the_engine_panic_does_not_open_and_the_old_workbook_stays() {
+        let build: Arc<Builder> = Arc::new(|bytes, _, _| {
+            let sheet = bytes[bytes.len() + 5];
+            Err(crate::engine::keyed_error("never", &sheet.to_string()))
+        });
+        let tx = spawn_engine_with(|| Box::new(FakeEngine::new()), build).expect("thread");
+        let (rtx, rrx) = channel();
+        tx.send(msg(1, Command::SetInput { at: at(1, 1), input: "kept".into() }, view((1, 3), (1, 3)), rtx.clone())).unwrap();
+        tx.send(load(2, None, None, rtx)).unwrap();
+        let wait = std::time::Duration::from_secs(5);
+        let _edit = rrx.recv_timeout(wait).unwrap();
+        let loaded = rrx.recv_timeout(wait).unwrap();
+        // the place of the panic is named: only the wall knows it
+        let said = loaded.result.expect_err("a panic");
+        assert!(format!("{said:?}").contains("azsheets-read-workbook-failed") && format!("{said:?}").contains("worker.rs:"), "{said:?}");
         assert_eq!(loaded.snapshot.cells[0].formatted, "kept");
     }
 

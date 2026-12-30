@@ -2624,6 +2624,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-contain",
  "azlin-office-core",
  "azlin-storage",
  "azul-dll",
