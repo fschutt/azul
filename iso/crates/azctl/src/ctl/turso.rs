@@ -55,6 +55,17 @@ impl Wire for reqwest::Client {
     }
 }
 
+/// What a token may do in the one database that it opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum May {
+    /// Read every table.
+    Read,
+    /// Read and write every table.
+    Write,
+    /// What a server may do table by table where several databases lie at one address: `fleet` is his to write and `ctl` is not.
+    AsServer,
+}
+
 /// The organization, the group and the Platform API token AzCtl makes databases with: an organization-level token, which no Worker holds (4PD-8).
 pub struct Platform {
     pub api_token: Secret<String>,
@@ -127,17 +138,53 @@ impl Platform {
         name: &str,
         days: azlin_proto::units::Days,
     ) -> Result<String, String> {
-        let path = format!(
-            "/databases/{name}/auth/tokens?expiration={}d&authorization=full-access",
-            days.get()
-        );
-        let v = self.send(w, "POST", &path, Some(b"{}".to_vec())).await?;
+        self.mint(w, name, days, May::Write).await
+    }
+
+    /// A token of the database `name`, `days` long, with which its holder `may` do no more than that.
+    ///
+    /// # Errors
+    /// Turso's refusal, in words.
+    pub async fn mint<W: Wire>(
+        &self,
+        w: &W,
+        name: &str,
+        days: azlin_proto::units::Days,
+        may: May,
+    ) -> Result<String, String> {
+        let days = days.get();
+        let (rights, body) = match may {
+            May::Read => ("&authorization=read-only", b"{}".to_vec()),
+            May::Write => ("&authorization=full-access", b"{}".to_vec()),
+            May::AsServer => {
+                let tables = azlin_token::upkeep::node_permissions();
+                ("", tables.to_string().into_bytes())
+            }
+        };
+        let path = format!("/databases/{name}/auth/tokens?expiration={days}d{rights}");
+        let v = self.send(w, "POST", &path, Some(body)).await?;
         text_of(&v, &["jwt"])
             .map(String::from)
             .ok_or_else(|| "Turso Platform API: no jwt in the answer".to_string())
     }
 
-    /// Invalidates the tokens of the database `name` (Turso rotates its signing key).
+    /// The address of the database `name`, and none when there is no such database.
+    ///
+    /// # Errors
+    /// Turso's refusal, in words.
+    pub async fn address<W: Wire>(&self, w: &W, name: &str) -> Result<Option<String>, String> {
+        if !self.databases(w).await?.iter().any(|there| there == name) {
+            return Ok(None);
+        }
+        let v = self
+            .send(w, "GET", &format!("/databases/{name}"), None)
+            .await?;
+        text_of(&v["database"], &["Hostname", "hostname"])
+            .map(|host| Some(format!("libsql://{host}")))
+            .ok_or_else(|| "Turso Platform API: no hostname in the answer".to_string())
+    }
+
+    /// Invalidates the tokens of the database `name` (Turso rotates its signing key): every token there is, whoever has it.
     ///
     /// # Errors
     /// Turso's refusal, in words.
@@ -169,14 +216,13 @@ impl Platform {
     /// Turso's refusal, in words.
     pub async fn databases<W: Wire>(&self, w: &W) -> Result<Vec<String>, String> {
         let v = self.send(w, "GET", "/databases", None).await?;
-        Ok(v["databases"]
+        let listed = v["databases"]
             .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|d| text_of(d, &["Name", "name"]).map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default())
+            .ok_or("Turso Platform API: no list of databases in the answer")?;
+        Ok(listed
+            .iter()
+            .filter_map(|d| text_of(d, &["Name", "name"]).map(String::from))
+            .collect())
     }
 }
 
