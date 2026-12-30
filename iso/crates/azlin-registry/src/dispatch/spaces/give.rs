@@ -33,7 +33,7 @@ use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::entries::EntriesLimit;
 use crate::error::StoreError;
-use crate::rows::DeviceState;
+use crate::rows::{DeviceState, MemberState};
 use crate::space_rows::Further;
 use crate::store::RegistryRead;
 use crate::team_rows::{each_team_row, TeamFact, TeamKey, TeamKeyOf, TeamRowKey};
@@ -107,6 +107,9 @@ pub fn given(
         team: &team,
         now,
     };
+    if !asked.is_in_by_his_row()? {
+        return Ok(Given::Not(NotGiven::NoRight));
+    }
     let given = match ask.of {
         KeysOf::Space { space } => asked.keys_of_the_space(&space, from),
         KeysOf::Owner => asked.own_keys(from),
@@ -165,6 +168,25 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         } else {
             Err(NotGiven::NoRight.into())
         }
+    }
+
+    /// Whether the row of somebody of this account says that he is in it. The log is asked for each kind of key.
+    ///
+    /// Example: Bob was taken out on Friday, and on Saturday an older copy came back. The log in it still has Bob, and only his row says that he
+    /// is out. The key of "Sales" is sealed to his own key, and his laptop still has that one.
+    fn is_in_by_his_row(&self) -> Result<bool, StoreError> {
+        if self.by.account != self.account {
+            // His row lies with his own account. Here the member list of the space says what he may do.
+            return Ok(true);
+        }
+        let row = self.rows.member(&self.account, &self.by.member)?;
+        Ok(row.is_some_and(|row| match row.state {
+            MemberState::Active => true,
+            MemberState::Pending
+            | MemberState::Invited
+            | MemberState::Suspended
+            | MemberState::Removed => false,
+        }))
     }
 
     /// Whether a device counts: the log and its row both say so. The row changes with the order that ends the wait, on every server at the same

@@ -34,6 +34,7 @@ use serde_json::json;
 
 use azinit::s3d::papers::Bundle;
 use azinit::util::http::control_client;
+use azinit::util::now;
 
 use super::config::{confirm, secret_name, CtlConfig};
 use super::control::Ctl;
@@ -505,6 +506,9 @@ pub struct EverybodyMoved(());
 
 /// How far the move of `db` is. `lists`: the newest list of each server that the operator signed. `says`: which list each server uses, or
 /// why its word does not count.
+///
+/// A server that knows a list with a higher number than the newest one here gets a new list. Somebody has deleted its row, and nobody can
+/// say to which address that list leads.
 #[must_use]
 pub fn stage(
     db: Db,
@@ -520,8 +524,11 @@ pub fn stage(
         .iter()
         .copied()
         .filter(|server| {
-            let list = lists.get(server);
-            !list.is_some_and(|list| lists::leads_to(list, addresses))
+            let knows = says.get(server).and_then(|says| says.as_ref().ok());
+            let knows = knows.map_or(0, lists::number_in);
+            !lists
+                .get(server)
+                .is_some_and(|list| lists::leads_to(list, addresses) && knows <= list.number())
         })
         .collect();
     if !missing.is_empty() {
@@ -549,7 +556,8 @@ pub fn stage(
 /// The stage of the move of `db` in `cluster`.
 async fn stage_of(ctl: &Ctl, cluster: &Cluster, db: Db) -> anyhow::Result<Stage> {
     let servers: Vec<ServerId> = cluster.map.members().map(|s| s.id).collect();
-    let there = lists::newest(ctl, &cluster.trust, &servers).await?;
+    let trust = &cluster.trust;
+    let there = lists::newest(ctl, trust, &servers, |gen| trust.accepts(gen, now())).await?;
     let words = lists::words(ctl).await?.into_iter();
     let says = words
         .map(|(server, said)| (server, lists::says(said.word)))
