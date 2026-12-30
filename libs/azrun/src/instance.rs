@@ -4,8 +4,9 @@
 //! start time runs out), then watches: the process may end, the health check may fail `fail_after` times in a row, the resident
 //! memory may stay over its limit for ten seconds, or a request may have run over its time (the forwarder asks for a restart,
 //! because one thread of PHP cannot be interrupted). Each of these ends the process and starts a new one after 1, 2, 4, 8, 16 and
-//! then 60 seconds; five failures within ten minutes set the state to failed, and it stays there until the runner starts the
-//! version again. A restart that a person ordered ([`Wish::Ordered`]) is no failure: the new process starts at once, however often.
+//! then 60 seconds; five starts within ten minutes that did not come up set the state to failed, and it stays there until the runner
+//! starts the version again. An app that came up and ended later is no failed start: a visitor who opens a page that ends the app five
+//! times would close the site. It starts again after 1, 2 and then 4 seconds, however often. A restart that a person ordered ([`Wish::Ordered`]) is no failure: the new process starts at once, however often.
 //!
 //! A request is let in only while the state is ready. A draining instance lets none in, waits for the requests in flight (at
 //! most the drain time of the site), then ends the process with TERM and, ten seconds later, KILL.
@@ -179,6 +180,8 @@ struct Live {
     ends_for_memory: u64,
     /// The process that is there has answered its health path.
     healthy: bool,
+    /// Whether this process has answered the health check once.
+    came_up: bool,
     /// [`Instance::start_anew`] is on: the process is about to be another one, and its caller holds the gate until that one is ready.
     anew: bool,
     last_end: String,
@@ -338,7 +341,7 @@ impl Instance {
         let site = if many { Arc::new(site.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)))) } else { Arc::clone(site) };
         let allowance = ctx.caps.allowance(&plan.run.limits);
         let now = Instant::now();
-        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, cap_mib: None, ends_for_memory: 0, healthy: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
+        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, cap_mib: None, ends_for_memory: 0, healthy: false, came_up: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
         let people = People::new(&plan.run.cookies);
         let instance = Arc::new(Instance {
             plan,
@@ -378,6 +381,7 @@ impl Instance {
     fn is_healthy(self: &Arc<Instance>) {
         let mut live = self.lock();
         live.healthy = true;
+        live.came_up = true;
         if live.state == State::Starting {
             live.state = State::Ready;
             live.since = Instant::now();
@@ -958,6 +962,7 @@ impl Instance {
                         live.pid = Some(spawned.pid());
                         live.cap_mib = spawned.place().cap_mib();
                         live.healthy = false;
+                        live.came_up = false;
                         live.health_misses = 0;
                     }
                     let outcome = self.watch(&mut spawned, port);
@@ -996,8 +1001,9 @@ impl Instance {
             drop(lease);
             let was_ready_long = started.elapsed() > Duration::from_secs(limits.ran_well_seconds);
             self.note(&format!("ended: {outcome}"));
-            let anew = {
+            let (anew, came_up) = {
                 let mut live = self.lock();
+                let came_up = std::mem::take(&mut live.came_up);
                 live.port = None;
                 live.pid = None;
                 live.cap_mib = None;
@@ -1009,7 +1015,7 @@ impl Instance {
                     live.state = State::Starting;
                     live.since = Instant::now();
                 }
-                live.anew
+                (live.anew, came_up)
             };
             self.changed.notify_all();
             look = !anew;
@@ -1025,11 +1031,11 @@ impl Instance {
                 continue;
             }
             let now = Instant::now();
-            // Only a start that did not come to run for a while counts as a failed start; an app that ran well and was restarted once
+            // Only a start after which the app never answered counts as a failed start; an app that ran well and was restarted once
             // (a request over its time, a memory limit) begins again with a clean list.
             if was_ready_long {
                 failures.clear();
-            } else if !over_time {
+            } else if !over_time && !came_up {
                 failures.push_back(now);
             }
             while failures.front().is_some_and(|at| now.duration_since(*at) > Duration::from_secs(limits.failed_window_seconds)) {
@@ -1040,6 +1046,10 @@ impl Instance {
                 return;
             }
             in_a_row = if was_ready_long || over_time { 1 } else { in_a_row + 1 };
+            if came_up {
+                // Whoever ends the app again and again with one page keeps the others out for a few seconds each time, and not for a minute.
+                in_a_row = in_a_row.min(LONGEST_AFTER_IT_CAME_UP);
+            }
             let wait = limits.restart_wait(in_a_row);
             self.note(&format!("starts again in {wait} seconds"));
             let until = Instant::now() + Duration::from_secs(wait);
@@ -1244,6 +1254,9 @@ impl Instance {
         }
     }
 }
+
+/// Which of the pauses between two starts is the longest one for an app that had come up: the third, of 4 seconds.
+const LONGEST_AFTER_IT_CAME_UP: usize = 3;
 
 /// How long an app that is up may take for its health page.
 static PROBE: Duration = Duration::from_secs(10);

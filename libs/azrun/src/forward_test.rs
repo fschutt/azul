@@ -522,6 +522,24 @@ fn a_page_over_its_time_never_closes_the_app_however_often_it_is_opened() {
     runner.shutdown();
 }
 
+/// A page that ends the app is a fault of the app, and whoever has found it could close the site with five requests.
+#[test]
+fn a_page_that_ends_the_app_never_closes_it_however_often_it_is_opened() {
+    let limits = test_limits();
+    let often = limits.failed_starts + 2;
+    let rig = rig(Limits { start_wait_seconds: 30, ..limits });
+    let runner = live(&rig, "memory_mb = 64");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    for _ in 1..=often {
+        let pid = instance.view()["pid"].clone();
+        visit(&runner, &request("GET", "/die", &[(crate::bridge::PATIENT, "1")]), b"");
+        wait_for_another(&instance, &pid);
+    }
+    let (head, _, _) = visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b"");
+    assert_eq!(status_of(&head), 200, "{head} {}", instance.view());
+    runner.shutdown();
+}
+
 /// A visitor who reads the first bytes of an answer and goes.
 struct Leaves(usize);
 
