@@ -224,7 +224,7 @@ fn two_people_who_change_the_list_at_once_do_not_undo_each_other() {
     let was = wire.bed.home.access().unwrap().keys;
     let with = |name: &str, new: &SigningKeys| {
         let anna = Entry { name: "Anna".into(), role: Role::Owner, key: PublicKey::of(&anna.verify_keys()) };
-        vec![Line { entry: anna, proof: crate::Proof::WasThere }, line(known.server, name, Role::Admin, new)]
+        vec![crate::Line { entry: anna, proof: crate::Proof::WasThere }, line(known.server, name, Role::Admin, new)]
     };
     let (first, second) = (with("Clara", &clara), with("Dora", &dora));
     let mut other = known;
