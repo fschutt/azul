@@ -233,6 +233,16 @@ fn nothing_else_changes_the_mail_server_meanwhile() {
     assert_eq!((look(&bed).upgrade, run(&bed, &world)), (Upgrade::NotKnown, Some(Went::Again)));
 }
 
+/// systemd got the word to begin, and the answer did not come. The service may be copying the mail already.
+#[test]
+fn a_start_without_an_answer_leaves_the_plan() {
+    let (bed, world) = with_newer("mail-upgrade-no-answer");
+    world.no_answer.borrow_mut().insert("systemctl start --no-block azlin-mail-upgrade");
+    assert_eq!(upgrade(&bed), did(ProgramDone::UpgradeBegun));
+    assert_eq!(own(&bed, ProgramOrder::TakeAway), no(ProgramNo::Upgrading));
+    assert!(matches!(to_the_end(&bed, &world), Upgrade::Done { .. }));
+}
+
 #[test]
 fn what_is_in_the_way_is_said_before_the_mail_server_stops() {
     let (bed, world) = whole("mail-upgrade-no");

@@ -319,10 +319,15 @@ pub(super) fn begin(here: Here<'_>, to: Version) -> Result<(), No> {
     let started = || -> Result<(), ProgramNo> {
         place.put(Path::new(WORKER_UNIT), &content(worker(), 0o644)).map_err(|_| ProgramNo::NotWritten)?;
         store(place, PLAN, &plan).map_err(|_| ProgramNo::NotWritten)?;
-        for words in [&["daemon-reload"][..], &["enable", "--quiet", WORKER], &["start", "--no-block", WORKER]] {
+        for words in [&["daemon-reload"][..], &["enable", "--quiet", WORKER]] {
             told(system, words)?;
         }
-        Ok(())
+        match system.ask("systemctl", &["start", "--no-block", WORKER]) {
+            // Without an answer it may work already, so the plan has to stay: it keeps every other change away from the mail server. When it does not work
+            // yet, it begins with the next start of the machine, and the app shows that nothing is done so far.
+            Answered::Well(_) | Answered::NoAnswer => Ok(()),
+            Answered::Badly | Answered::NotThere => Err(ProgramNo::NotAtStart),
+        }
     };
     started().map_err(|no| {
         // Nothing has touched the mail server yet, and without the plan the service has nothing to do. When the plan stays, the app sees that it is there,

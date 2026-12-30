@@ -268,6 +268,20 @@ fn the_mail_stays_when_the_mail_server_goes() {
     assert_eq!(bed.owned.bed.text(CLI), password);
 }
 
+/// The program for orders was killed while the mail server had its first settings to get. That one has the mail, and it goes too.
+#[test]
+fn the_mail_server_of_a_set_up_that_was_cut_off_goes_too() {
+    let (bed, world) = whole("mail-take-away-recovery");
+    world.mode.set(Mode::Recovery);
+    let before = world.called("systemctl stop stalwart-recovery.service");
+    world.fails.borrow_mut().insert("systemctl stop stalwart-recovery");
+    assert!(matches!(own(&bed, Order::TakeAway), Ended::Stopped { .. }));
+    assert!(bed.has(UNIT));
+    world.fails.borrow_mut().clear();
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    assert_eq!((world.called("systemctl stop stalwart-recovery.service") - before, world.mode.get(), bed.has(UNIT)), (2, Mode::Off, false));
+}
+
 /// 1.5.0 changed the mail when it started and was taken away. An older AzWorkspace knows only 1.4.0, which cannot read that mail.
 #[test]
 fn an_older_version_does_not_start_on_the_mail_of_a_newer_one() {

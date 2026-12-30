@@ -291,6 +291,8 @@ fn in_recovery(here: Here<'_>, version: Version, work: impl FnOnce() -> Result<(
     let mut words: Vec<String> = ["--quiet", "--collect", "--unit=stalwart-recovery"].map(str::to_string).to_vec();
     words.extend([format!("--property=User={MAIL_USER}"), format!("--property=Group={MAIL_USER}")]);
     words.extend(files::WALLS.iter().map(|wall| format!("--property={wall}")));
+    // it ends with this order. When this program is killed in between, it ends by itself
+    words.push("--property=RuntimeMaxSec=1h".to_string());
     words.push(format!("--property=EnvironmentFile={}", super::administrator::ENVIRONMENT));
     // without the last one it listens for the outside too
     words.extend(["MODE=1", "MODE_PORT=8080", "MODE_BIND=127.0.0.1"].map(|setting| format!("--setenv=STALWART_RECOVERY_{setting}")));
@@ -367,6 +369,15 @@ fn take_away(here: Here<'_>) -> Carried<Done, No> {
         Program::Other | Program::NotKnown => return Carried::No(No::Program(ProgramNo::OtherService)),
     }
     let stopped = || Carried::Stopped { why: No::Program(ProgramNo::NotAtStart), left: Left::NotKnown };
+    // A set up that was cut off can leave this one behind. `is-active` ends with an error for a service that does not run, and that one needs no end.
+    match here.system.ask("systemctl", &["is-active", "--quiet", RECOVERY]) {
+        Answered::Well(_) => match here.system.run("systemctl", &["stop", RECOVERY], "", TO_START) {
+            Answered::Well(_) => {}
+            Answered::Badly | Answered::NotThere | Answered::NoAnswer => return stopped(),
+        },
+        Answered::Badly => {}
+        Answered::NotThere | Answered::NoAnswer => return stopped(),
+    }
     match here.system.run("systemctl", &["disable", "--now", "--quiet", SERVICE], "", TO_START) {
         Answered::Well(_) => {}
         Answered::Badly | Answered::NotThere | Answered::NoAnswer => return stopped(),
