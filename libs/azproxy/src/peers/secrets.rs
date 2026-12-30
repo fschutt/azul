@@ -8,13 +8,15 @@
 //! database) stays on its server. An app that misses such a secret here does not start here; the server that has it runs the app, and
 //! `azproxy status` says what to set.
 
-use std::{fs, path::Path, time::UNIX_EPOCH};
+use std::{fs, time::UNIX_EPOCH};
 
 use azdrive_cli::tools::perm;
 use azlin_sdt::{
     text::{hex, unhex, unhex_vec},
     Suite,
 };
+
+use crate::store::Store;
 
 /// The most secrets of an app, and the most bytes of one.
 pub const MOST: usize = 64;

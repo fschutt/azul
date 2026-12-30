@@ -1,7 +1,7 @@
 //! The mail server of a site, as its owner set it. It is one file beside the secrets of the site, so that a password is never kept for
 //! another server than the one it was typed for. It is read for each mail: a change holds from the next one on, and the app goes on.
 
-use std::{fs, io, path::Path};
+use std::{fs, io};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use serde_json::{json, Value};
@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     relay::store::{secret_read, secret_write},
+    store::Store,
     visitor::access::Mail,
 };
 

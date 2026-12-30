@@ -22,6 +22,7 @@ use azlin_sdt::tomlite::{self, Table, Value as TomlValue};
 use serde_json::{json, Value as Json};
 use zeroize::Zeroizing;
 
+use crate::store::Store;
 use crate::sqlgate::{
     allowlist::{manifest_toml, statement_id, text_store_toml, toml_string, Allowlist, Entry, Kind, Rule, DEFAULT_MAX_ENTRIES, HARD_MAX_ENTRIES},
     classify::hard_rule,

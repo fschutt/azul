@@ -57,7 +57,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
     if !crate::store::valid_site_name(site) {
         return Err(Failure::usage(format!("{site:?} is not a host name")));
     }
-    let here = parsed.value("root").map(|root| std::path::absolute(root).map(Store::new).map_err(|error| Failure::io(root, &error))).transpose()?;
+    let here = parsed.value("root").map(|root| Store::open(std::path::Path::new(root))).transpose()?;
     if here.is_some() && (parsed.value("proxy").is_some() || parsed.value("network").is_some()) {
         return Err(Failure::usage("access: give --proxy, --network or --root, only one of them"));
     }

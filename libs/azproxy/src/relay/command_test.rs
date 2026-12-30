@@ -280,13 +280,13 @@ fn a_refusal_in_json_has_a_code_and_a_damaged_configuration_is_no_missing_one() 
 fn statements_for_a_database_that_does_not_answer_are_not_known_to_run() {
     let dir = TempDir::new("relay-cmd");
     let site = proxy(&dir);
-    assert!(unrun(&site.relay_dir(), &dir.path().join("r"), SITE).is_empty(), "without a database nobody refuses them");
+    assert!(unrun(&site.relay_dir(), &site.proxy(), SITE).is_empty(), "without a database nobody refuses them");
     let port = azul_testroom::CLOSED_PORT;
     assert_eq!(go(&dir, None, &format!("relay bind --site wp.example.org --root ROOT --engine mysql --url mysql://u@127.0.0.1:{port}/blog --access rw --secret DB_PASSWORD --tls plaintext")).0, 0);
-    let left = unrun(&site.relay_dir(), &dir.path().join("r"), SITE);
+    let left = unrun(&site.relay_dir(), &site.proxy(), SITE);
     assert!(matches!(&left[..], [Left::Open(reason)] if reason.why == Cause::StatementsUnasked), "{left:?}");
     std::fs::write(site.relay_dir().join("config.toml"), "engine = \"what\"\n").unwrap();
-    assert!(matches!(&unrun(&site.relay_dir(), &dir.path().join("r"), SITE)[..], [Left::Open(_)]));
+    assert!(matches!(&unrun(&site.relay_dir(), &site.proxy(), SITE)[..], [Left::Open(_)]));
 }
 
 /// What a line says is what the status says.

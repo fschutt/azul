@@ -5,7 +5,7 @@ use azul_storage::testing::TempDir;
 use serde_json::json;
 
 use super::*;
-use crate::{cli::Vars, keychain::Keychain, store::Store};
+use crate::{cli::Vars, keychain::Keychain};
 
 const NOW: u64 = 1_800_000_000;
 

@@ -16,7 +16,7 @@ use azdrive_cli::tools::{
 };
 
 use super::{below, earlier_of, is_file, look, people, plain, places, secrets, trouble, version_of, Listing, SiteHas};
-use crate::store::SIGNED_FILE;
+use crate::store::{Store, SIGNED_FILE};
 
 /// What stays free on a disk that files are copied to.
 const LEAVE_FREE: u64 = 64 * 1024 * 1024;

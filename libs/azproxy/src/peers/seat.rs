@@ -12,7 +12,7 @@ use std::{
     cmp::Reverse,
     collections::BTreeMap,
     fs, io,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use azdrive_cli::tools::{

@@ -1759,7 +1759,7 @@ fn a_server_that_left_a_network_moves_its_app_by_name_and_one_without_a_runner_t
 }
 
 pub(super) fn dir_of(node: &Node) -> std::path::PathBuf {
-    dir(node.store.root())
+    dir(&node.store)
 }
 
 #[test]

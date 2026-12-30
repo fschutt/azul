@@ -869,10 +869,10 @@ echo 'AZ-STATE=changed'
         Ok((remote, instance))
     }
 
-    fn holder_of(home: &Home, scope: Scope<'_>) -> Result<acme::Holder, Failure> {
+    fn holder_of(home: &Home, scope: Scope<'_>) -> Result<crate::acme::Holder, Failure> {
         match scope {
-            Scope::Network(network) => crate::serverlist::origin_of(home, network).map(|origin| acme::Holder::network(network, &origin)),
-            Scope::Proxy(name) => Ok(acme::Holder::proxy(name)),
+            Scope::Network(network) => crate::serverlist::origin_of(home, network).map(|origin| crate::acme::Holder::network(network, &origin)),
+            Scope::Proxy(name) => Ok(crate::acme::Holder::proxy(name)),
         }
     }
 

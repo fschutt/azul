@@ -358,7 +358,7 @@ mod here {
             crate::fault::again("the look at the network of the watch", &|| false, &mut || loop {
                 thread::sleep(LOOK_NETWORK);
                 // One that cannot be read says nothing about where the server is.
-                match rooms::counts(&store) {
+                match crate::store::rooms::counts(&store) {
                     Ok(false) => {
                         println!("this server went into another network or out of its own: the watch starts again");
                         std::process::exit(exit::OK);

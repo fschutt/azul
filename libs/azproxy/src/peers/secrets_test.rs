@@ -4,7 +4,7 @@ use super::*;
 
 const APP: &str = "blog.example.org";
 
-fn put(root: &Path, name: &str, value: &str, made: bool) -> Secret {
+fn put(root: &std::path::Path, name: &str, value: &str, made: bool) -> Secret {
     fs::create_dir_all(folder(&Store::new(root), APP)).unwrap();
     fs::write(folder(&Store::new(root), APP).join(name), value).unwrap();
     if made {

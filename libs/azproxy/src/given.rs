@@ -4,10 +4,12 @@
 //! A note beside the secrets (`ROOT/secrets/.given/HOST`, mode 0600) has a line for each version: its number and a digest of the secrets it was
 //! started with. It is a file and no memory of the proxy, because the programs go on when the proxy starts again.
 
-use std::{fs, path::{Path, PathBuf}};
+use std::{fs, path::PathBuf};
 
 use azdrive_cli::tools::perm;
 use azlin_sdt::{text::hex, Suite};
+
+use crate::store::Store;
 
 /// The most versions in the note of a site: the live one, both of a share, and previews.
 const MOST: usize = 64;

@@ -218,7 +218,7 @@ fn a_damaged_list_gives_way_to_the_next_one_of_the_owner_and_to_no_other() {
     let store = server(&dir, "a", &public);
     let (a, b) = (member_of("a", &store, "203.0.113.1"), member("b", 2));
     let path = file(&store, "main");
-    perm::make_private_dir(&super::dir(store.root())).unwrap();
+    perm::make_private_dir(&super::dir(&store)).unwrap();
     fs::write(&path, "torn\n").unwrap();
     let says_damaged = |what: &str| {
         let answers = [held(&store, "main").unwrap_err(), mine(&store).unwrap_err(), has_to_be_in(&store, "main", &ORIGIN, "other").unwrap_err()];
@@ -234,7 +234,7 @@ fn a_damaged_list_gives_way_to_the_next_one_of_the_owner_and_to_no_other() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "torn\n");
     let in_place = Taken::InPlaceOfDamaged { network: "main".to_string(), serial: 1 };
     assert_eq!(accept(&store, &one).unwrap(), in_place);
-    assert_eq!(fs::read_to_string(super::dir(store.root()).join("main.txt.damaged")).unwrap(), "torn\n");
+    assert_eq!(fs::read_to_string(super::dir(&store).join("main.txt.damaged")).unwrap(), "torn\n");
     assert_eq!((holds(&store), joined(&store).unwrap()), (listed(1, &["a", "b"]), Joined::In("main".to_string())), "the file beside it is no second network");
     assert_eq!(accept(&store, &one).unwrap(), Taken::Same { network: "main".to_string(), serial: 1 });
     // One byte of a list that the server took is another one.
@@ -353,7 +353,7 @@ fn the_lists_of_two_networks_on_one_server_are_a_failure_and_not_a_choice() {
     let a = member_of("a", &store, "203.0.113.1");
     let _taken = accept(&store, &sign(list(1, &[&a]), &secret)).unwrap();
     for name in ["main.txt.damaged", "side.txt~", "side", "a b.txt"] {
-        fs::write(super::dir(store.root()).join(name), "x").unwrap();
+        fs::write(super::dir(&store).join(name), "x").unwrap();
     }
     assert_eq!(joined(&store).unwrap(), Joined::In("main".to_string()));
     fs::write(file(&store, "side"), sign(list_of("side", 1, &[&a]), &secret)).unwrap();
@@ -393,7 +393,7 @@ fn a_server_leaves_when_the_list_in_its_file_names_it_by_no_key() {
     let (a, b, path) = (member_of("a", &store, "203.0.113.1"), member("b", 2), file(&store, "main"));
     let own = link_of(&store);
     assert_eq!(leave_when_out(&store, "main").unwrap(), Stays::Out, "without a list");
-    perm::make_private_dir(&super::dir(store.root())).unwrap();
+    perm::make_private_dir(&super::dir(&store)).unwrap();
     let other_link = Member { link: link(9), ..a.clone() };
     let other_key = Member { id: fingerprint(&[9; 32]), ..a.clone() };
     for (what, member) in [("both keys", &a), ("the key for its records", &other_link), ("the key for its links", &other_key)] {

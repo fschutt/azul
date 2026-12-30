@@ -31,7 +31,7 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use azdrive_cli::tools::{

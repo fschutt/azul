@@ -48,7 +48,8 @@ pub enum Keys {
 /// A failure when the folder cannot be made (74), the random source fails (1), or the key file that is
 /// there is not one (78).
 pub fn keygen(root: &Path, which: Keys, out: &mut dyn Write) -> Result<(), Failure> {
-    make_keys(&Base::new(root).begin(&mut OsRng)?, which, out)
+    let room = Base::new(root).begin(&mut OsRng)?;
+    make_keys(room.store(), which, out)
 }
 
 /// The keys of the server of `store`.

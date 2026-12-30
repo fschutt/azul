@@ -21,7 +21,7 @@ use std::{
     collections::BTreeMap,
     io::{self, BufReader, Read, Write},
     os::unix::net::UnixStream,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -43,6 +43,7 @@ use super::{
     hub::Hub,
     peer::{lock, patient, Peer},
 };
+use crate::store::Store;
 
 /// The first line of an index.
 static HEADER: &str = "azproxy-files 2";
