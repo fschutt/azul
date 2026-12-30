@@ -1,13 +1,13 @@
-# row: W1S9B-d2-the-app-key-signature-is-not-checked
-# why: the signature of an app principal's key proof is not checked: anybody who names an app principal gets its scoped credentials
+# row: session-the-signature-of-an-app-is-not-checked
+# why: the signature on the question of an app is not checked: whoever knows its number gets a credential for it
 # killers: azlin-registry:s9b_15_who_may_refresh_as_an_app
 diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
 --- a/iso/crates/azlin-registry/src/session/refresh.rs
 +++ b/iso/crates/azlin-registry/src/session/refresh.rs
-@@ -481,7 +481,7 @@
+@@ -363,7 +363,7 @@
      }
      member
-         .check_proof(ProofPurpose::AppRefresh, proof)
+         .check_question(proof)
 -        .map_err(|_| RefreshRefusal::Unauthorized)?;
 +        .unwrap_or(());
      let app = member

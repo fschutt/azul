@@ -7,12 +7,11 @@ edition = "2021"
 rust-version = "1.100"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
-description = "Azlin enroll: enrollment holds, recovery paths and escrow-opening waits"
+description = "the code that a new device shows, its squares and the six words"
 publish = false
 
 [dependencies]
 azlin-seams = { path = "../seams" }
-azlin-policy = { path = "../policy" }
 # The papers name the place in the team log at which their rights were read.
 azlin-regbase = { path = "../regbase" }
 # The code that a new device shows, as text.
@@ -21,4 +20,3 @@ thiserror = "2"
 
 [dev-dependencies]
 # The independent oracle of tests/phrase.rs: the key-derivation role, same bytes as the hash the phrase uses.
-azlin-crypto = { path = "../crypto", default-features = false }

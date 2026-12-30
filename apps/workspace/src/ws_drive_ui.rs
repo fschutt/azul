@@ -13,21 +13,20 @@ use azul_appkit::{
 use azworkspace_core::checks::Level;
 
 use crate::{
-    ws::{Field, Ws},
-    ws_actions::{Act, PathKind},
+    ws::Ws,
+    ws_actions::Act,
     ws_commands::{card_bar, BUSY},
-    ws_drive::{act, all_done, steps_of, DriveAct, DriveField, DriveSheet},
+    ws_drive::{act, all_done, steps_of, DriveAct, DriveSheet},
     ws_group_sheets::said,
-    ws_look::{self, area, button, card, controls, danger, dot, field, heading, muted, path_field, plain, primary},
+    ws_look::{self, button, card, controls, danger, dot, heading, muted, plain},
     ws_servers::step_row,
 };
 
 /// The title (a key) and the content of a sheet.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: DriveSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
-        DriveSheet::Form => ("azworkspace-drive-sheet-form", form(ws, app)),
+        DriveSheet::Form => ("azworkspace-drive-sheet-form", crate::ws_mail_copy::form(ws, app)),
         DriveSheet::Remove => ("azworkspace-drive-sheet-remove", remove(ws, app)),
-        DriveSheet::UploadKey => ("azworkspace-drive-sheet-upload-key", crate::ws_drive_key::give_sheet(ws, app)),
         DriveSheet::TakeKey => ("azworkspace-drive-sheet-take-key", crate::ws_drive_key::take_sheet(ws, app)),
         DriveSheet::BringBack => ("azworkspace-back-sheet", crate::ws_mail_back::sheet(ws, app)),
     };
@@ -37,21 +36,6 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: DriveSheet) -> (&'static str, 
 /// "Cancel" and the button that does it.
 fn foot(app: &RefAny, go: Dom) -> Dom {
     controls(vec![button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(DriveAct::Back)), go])
-}
-
-fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    let mut rows: Vec<Dom> = Vec::new();
-    rows.extend(said(ws));
-    let drafts = &ws.drafts.drive;
-    rows.push(field(app, Field::Drive(DriveField::Bucket), &drafts.bucket, "azworkspace-drive-bucket", "azworkspace-drive-bucket-placeholder", "workspace-drive-bucket", "gap: 3px;"));
-    rows.push(field(app, Field::Drive(DriveField::Region), &drafts.region, "azworkspace-drive-region", "azworkspace-drive-region-placeholder", "workspace-drive-region", "gap: 3px;"));
-    rows.push(area(app, Field::Drive(DriveField::Key), &drafts.key, "azworkspace-drive-key", "azworkspace-drive-key-placeholder", "workspace-drive-key"));
-    if let Some(short) = ws.workspace.drive.key_short() {
-        rows.push(muted(&t_args("azworkspace-drive-key-kept", &[("key", Arg::from(short.as_str()))])).with_id("workspace-drive-key-kept"));
-    }
-    rows.push(path_field(app, Field::Drive(DriveField::Folder), &drafts.folder, "azworkspace-drive-folder", "azworkspace-drive-folder-placeholder", "workspace-drive-folder", PathKind::Folder));
-    rows.push(foot(app, primary(app, "azworkspace-drive-save", "workspace-drive-save", act(DriveAct::Save))));
-    rows
 }
 
 fn remove(ws: &Ws, app: &RefAny) -> Vec<Dom> {
@@ -72,7 +56,8 @@ fn commands(ws: &Ws) -> Commands<Act> {
     let names = ws.drive_ui.waiting.then(|| Command::new("workspace-drive-open-names", "azworkspace-drive-open-names", "dns", act(DriveAct::OpenNames)));
     list.main(allowed(Command::new("workspace-drive-run", run, "play_arrow", act(DriveAct::Run))).held_while(ws.running > 0, BUSY))
         .with_some(names)
-        .with(allowed(Command::new("workspace-drive-change", "azworkspace-drive-change", "edit", act(DriveAct::Sheet(DriveSheet::Form)))))
+        // a run that ends writes down what it told the server, so nothing else is given while one runs
+        .with(allowed(Command::new("workspace-drive-change", "azworkspace-drive-change", "edit", act(DriveAct::Sheet(DriveSheet::Form)))).held_while(ws.running > 0, BUSY))
         // the sheet asks
         .danger(allowed(Command::new("workspace-drive-remove", "azworkspace-drive-remove", "delete", act(DriveAct::Sheet(DriveSheet::Remove)))))
 }
@@ -81,9 +66,9 @@ fn commands(ws: &Ws) -> Commands<Act> {
 pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
     let setup = &ws.workspace.drive;
     let mut rows = vec![ws_look::heading_help(&t("azworkspace-drive-title"), &t("azworkspace-drive-info")).with_id("workspace-drive-title")];
-    if setup.is_complete() {
-        let key = setup.key_short().unwrap_or_default();
-        rows.push(plain(&t_args("azworkspace-drive-summary", &[("bucket", Arg::from(setup.bucket.as_str())), ("region", Arg::from(setup.region.as_str())), ("key", Arg::from(key.as_str()))])).with_id("workspace-drive-summary"));
+    if let Some(copy) = &setup.copy {
+        let request = setup.request_short().unwrap_or_default();
+        rows.push(plain(&t_args("azworkspace-drive-summary", &[("storage", Arg::from(copy.cluster.as_str())), ("request", Arg::from(request.as_str()))])).with_id("workspace-drive-summary"));
         let steps = steps_of(ws);
         if !steps.is_empty() {
             let list: Vec<Dom> = steps.iter().map(|(step, status)| step_row(*step, status).with_id(format!("workspace-drive-step-{}", step.name()).as_str())).collect();

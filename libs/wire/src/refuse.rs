@@ -29,8 +29,8 @@ choice! {
         3 KeyEpoch { epoch: Epoch },
         /// The signed list has this entry as its newest, so the one that was sent does not follow it. The device reads the new ones and signs again.
         4 Entry { seq: ChainSeq, hash: Hash48 },
-        /// The storage has another restore with this number, or the number is not the next one. This is the number of the newest restore, so `azctl`
-        /// makes the record again with the one after it.
+        /// The storage has another restore with this number, or one with a higher number. This is the number of the newest restore, so `azctl` makes the
+        /// record again with a number above it.
         5 Restore { newest: RestoreEpoch },
         /// There is an object with this name and other bytes. An object never changes, so the device takes another name.
         6 OtherBytes { hash: PackName },
