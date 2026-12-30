@@ -1240,15 +1240,16 @@ fn take_in(m: &mut ClusterMap, id: DiskId) -> anyhow::Result<()> {
     super::map::set_disk_state(m, id, DiskState::In)
 }
 
-/// The first epoch of a cluster map: one datacenter named `dc`, every server of `servers` in it
-/// (its `dc` field is set here) with its disks' tags, every disk `In` at full weight, under
-/// `rule`. `root` is the key that vouches for it. Every server may vote.
+/// The first epoch of a cluster map: the datacenters named `dcs`, and the servers of `servers` in them
+/// in turn (the `dc` field is set here) with their disks' tags, every disk `In` at full weight, under
+/// `rule`. With one name all servers are in it; with three names and three servers each is alone in its
+/// own. `root` is the key that vouches for it. Every server may vote.
 ///
 /// # Errors
-/// A server or a disk the map refuses (a server twice, a tag twice).
+/// No datacenter is named, or a server or a disk the map refuses (a server twice, a tag twice).
 pub fn first_map_of(
     cluster: &str,
-    dc: &str,
+    dcs: &[&str],
     root: RootId,
     rule: azlin_proto::placement::map::Rule,
     now: i64,
@@ -1262,9 +1263,9 @@ pub fn first_map_of(
         rule,
         created_at: now,
     });
-    let dc_id = super::map::ensure_dc(&mut m, dc, "dev");
-    for (mut server, tags) in servers {
-        server.dc = dc_id;
+    anyhow::ensure!(!dcs.is_empty(), "the first map names no datacenter");
+    for ((mut server, tags), dc) in servers.into_iter().zip(dcs.iter().cycle()) {
+        server.dc = super::map::ensure_dc(&mut m, dc, "dev");
         let id = server.id;
         super::map::put_server(&mut m, server)?;
         for tag in &tags {
