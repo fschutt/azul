@@ -16,7 +16,7 @@ use super::{
     Begins, Due, Ear, Feed, LetGo, NoEar, Page, Part, Parts, Room, Round, Scope, Since, Source,
     Taken, Wanted, Woken, CATCHES_UP, CUT_OFF, IN_HAND_MOST, ROUND, WRITTEN_MOST,
 };
-use crate::s3d::native::session::Who;
+use crate::s3d::native::allowed::Who;
 use crate::s3d::raft::OwnCopy;
 
 const ANNA: AccountId = AccountId::from_bytes([0xa1; 16]);

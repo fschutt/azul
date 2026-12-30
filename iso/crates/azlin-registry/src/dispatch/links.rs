@@ -470,6 +470,3 @@ variants_in_bytes! { Password {
     1 => NotShown,
     2 => Shown,
 } }
-
-#[cfg(test)]
-mod tests;

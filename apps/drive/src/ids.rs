@@ -371,6 +371,7 @@ pub const KEYS_GONE_VIEW: AzString = AzString::from_const_str("__azdrive_keys_go
 /// tile, the code's box, Pick up), the posted order's waiting line and claim code, its pages'
 /// buttons.
 pub const ADD_CHOICE_CLAIM: AzString = AzString::from_const_str("__azdrive_add_choice_claim");
+pub const ADD_CHOICE_STORAGE: AzString = AzString::from_const_str("__azdrive_add_choice_storage");
 pub const ADD_CHOICE_OPERATORS: AzString = AzString::from_const_str("__azdrive_add_choice_operators");
 /// Buy storage's line with the storage operator that sells, when it is not Azlin.
 pub const ADD_SELLER: AzString = AzString::from_const_str("__azdrive_add_seller");

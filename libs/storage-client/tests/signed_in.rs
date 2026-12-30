@@ -1,0 +1,694 @@
+//! What a device believes of the two signed lists of its account: the log of the team, and the member list of a space. The
+//! entries are real ones, signed with real keys by the devices of Anna. The servers of these tests hand them out, and do
+//! what a server does that somebody has broken into: they show an old list, two different ones, or a wrong time.
+
+mod common;
+
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
+
+use azlin_chain::{Restores, TeamHead};
+use azlin_client::{
+    enroll::{
+        DeviceNote, Inside, NewAccount, NewDevice, OwnDevice, SeenCode, SpaceNote, TakeOut, Whom,
+    },
+    signed_in::{
+        read_team, BadList, List, MemberList, NewSpace, NoSpaceKey, NotRead, OpensWith, Remembered,
+        SpaceKeys, TeamLog, Who, WhyNot,
+    },
+    Client,
+};
+use azlin_contract::native::Verb;
+use azlin_keys::{
+    strong::{
+        person::WrapName,
+        recovery::WayForm,
+        space::{first_space_key, make_missing, NamedSpaceKey, OlderKey, SpaceNow},
+        KeyBundle, Signer, StrongKeys,
+    },
+    EntropyError,
+};
+use azlin_regbase::Place;
+use azlin_seams::{
+    sim::Rng, AccountKind, ChainSeq, Entropy, Epoch, GroupId, Hash48, RestoreEpoch, SpaceId, Span,
+    Stamp,
+};
+use azlin_spaces::{
+    write_entry, EntryText, GrantRole, GrantTo, Grantee, Payer, SpaceKind, SpaceOp, SpaceRefusal,
+    SPACE_CHAIN_DOMAIN,
+};
+use azlin_teamlog::{
+    canonical_of, entry_bytes, DecodedEntry, Op, Refusal, Signer as By, TrustedKeys, Wipe,
+    TEAM_LOG_DOMAIN,
+};
+use azlin_wire::{
+    values::{Envelope, List as Row, Rows, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes},
+    verbs::{
+        KeyOf, Reading, Rest, SpaceEntry, SpaceRow, TeamChange, TeamEntry, TeamLogGetAnswer,
+        TeamRow, WrapKind, WrappedKey,
+    },
+};
+use azul_crypto::policy::Policy;
+use azul_testroom::Room;
+use common::{
+    device::settings,
+    group::{earlier, later, NOW},
+    person::ACCOUNT,
+    storage::{Fate, Storage},
+    SPACE,
+};
+
+/// Random bytes that are the same in each run.
+struct Drawn(Rng);
+
+impl Entropy for Drawn {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        self.0.fill_bytes(out);
+        Ok(())
+    }
+}
+
+fn drawn(seed: u64) -> Drawn {
+    Drawn(Rng::new(seed))
+}
+
+fn at(seconds: u64) -> Stamp {
+    Stamp::from_secs(1_800_000_000 + seconds)
+}
+
+const A_DAY: u64 = 24 * 60 * 60;
+
+/// Two groups of the account.
+const LEADS: GroupId = GroupId::from_bytes([0x61; 16]);
+const OTHERS: GroupId = GroupId::from_bytes([0x62; 16]);
+
+/// Anna, with a phone and a laptop, and what the servers have of her account.
+#[derive(Clone)]
+struct Anna {
+    new: Arc<NewAccount>,
+    laptop: Arc<OwnDevice>,
+    team: Vec<TeamRow>,
+    space: Vec<SpaceRow>,
+    wraps: Vec<WrappedKey>,
+}
+
+impl Anna {
+    /// The phone opens the account. After a minute it lets the laptop in.
+    fn new() -> Anna {
+        let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
+        let laptop = NewDevice::draw(None, Instant::now(), &mut drawn(2)).unwrap();
+        let code = laptop.code(Instant::now()).unwrap();
+        let mut anna = Anna {
+            laptop: Arc::new(laptop.into_own()),
+            team: Vec::new(),
+            space: Vec::new(),
+            wraps: Vec::new(),
+            new: Arc::new(new),
+        };
+        let first = anna.new.first_change(WayForm::ForTests, &mut drawn(3));
+        anna.team_takes(&first.unwrap(), at(0));
+        let note = DeviceNote {
+            team: anna.log().place().unwrap(),
+            spaces: Vec::new(),
+        };
+        let vouched = SeenCode::new(code).same_words();
+        let change = anna.inside(at(60), |inside| {
+            vouched.let_in(inside, &note, &mut drawn(4)).unwrap()
+        });
+        anna.team_takes(&change, at(60));
+        anna
+    }
+
+    fn phone(&self) -> &OwnDevice {
+        self.new.first_device()
+    }
+
+    fn team_takes(&mut self, change: &TeamChange, time: Stamp) {
+        for entry in change.entries.as_slice() {
+            let seq = ChainSeq::new(self.team.len() as u64 + 1);
+            let entry = entry.clone();
+            self.team.push(TeamRow { seq, time, entry });
+        }
+    }
+
+    /// The log, read by somebody who knew nothing before.
+    fn log(&self) -> TeamLog {
+        self.log_up_to(self.team.len())
+    }
+
+    fn log_up_to(&self, entries: usize) -> TeamLog {
+        let rows = &self.team[..entries];
+        let mut log = TeamLog::new(self.new.account(), TrustedKeys::none());
+        log.take(rows, rows.last().unwrap().time).unwrap();
+        log
+    }
+
+    /// The member list of the space, read together with the log.
+    fn list(&self) -> MemberList {
+        let log = self.log();
+        let mut list = MemberList::new(SPACE, &log);
+        let head = self.space.last().unwrap().time;
+        list.take(&self.space, &log, head).unwrap();
+        list
+    }
+
+    /// What the phone does with everything that it has read.
+    fn inside<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
+        let log = self.log().at(now);
+        does(&Inside {
+            log: &log,
+            me: self.phone(),
+            person: self.new.person(),
+            // It does not know what the servers have, so it makes every envelope again.
+            stored: &BTreeSet::<WrapName>::new(),
+            now,
+        })
+    }
+
+    /// The phone takes the laptop out. Gives the new keys of Anna.
+    fn takes_out_the_laptop(&mut self, now: Stamp) -> KeyBundle {
+        let out = self.inside(now, |inside| {
+            let whom = Whom::One(self.laptop.id());
+            TakeOut::make(inside, whom, Wipe::Keep, &mut drawn(5)).unwrap()
+        });
+        self.team_takes(out.change(), now);
+        out.person().duplicate()
+    }
+
+    /// The phone writes this order into the log.
+    fn orders(&mut self, op: Op, now: Stamp) {
+        let place = self.log().place().unwrap();
+        let bytes = entry_bytes(&DecodedEntry {
+            account: self.new.account(),
+            seq: place.seq.next().unwrap(),
+            prev: place.hash,
+            at: now,
+            epoch: place.restores,
+            signer: By::Device(self.phone().id()),
+            op,
+        });
+        let bytes = bytes.unwrap();
+        let key = self.phone().signing_key().unwrap();
+        let text = canonical_of(&bytes).unwrap();
+        let signatures = key.sign(&TEAM_LOG_DOMAIN, text, &mut drawn(6)).unwrap();
+        let entry = TeamEntry {
+            entry: TeamEntryBytes::new(bytes).unwrap(),
+            signatures: Signatures::new(signatures.as_bytes().to_vec()).unwrap(),
+            cosigners: Row::new(Vec::new()).unwrap(),
+            passkeys: Row::new(Vec::new()).unwrap(),
+            names: Setting::Unset,
+        };
+        let seq = place.seq.next().unwrap();
+        let time = now;
+        self.team.push(TeamRow { seq, time, entry });
+    }
+
+    /// The laptop makes the space.
+    fn laptop_makes_the_space(&mut self, now: Stamp) {
+        let new = new_space(&self.log(), &self.laptop, now);
+        self.wraps.extend_from_slice(new.change().keys.as_slice());
+        self.space.push(SpaceRow {
+            seq: ChainSeq::MIN,
+            time: now,
+            entry: new.change().entry.clone(),
+        });
+    }
+
+    /// The laptop makes a group the manager of the space. No passkey signs that, so it counts a day later.
+    fn laptop_grants(&mut self, group: GroupId, now: Stamp) {
+        let place = self.list().place().unwrap();
+        let text = EntryText {
+            space: SPACE,
+            seq: place.seq.next().unwrap(),
+            prev: place.hash,
+            epoch: place.restores,
+            signer: self.laptop.id(),
+            team: self.log().place().unwrap(),
+            op: SpaceOp::Grant {
+                to: GrantTo::Group(group),
+                role: GrantRole::Manager,
+                cap_bytes: None,
+                payer: Payer::Owner,
+            },
+        };
+        let key = self.laptop.signing_key().unwrap();
+        let written = write_entry(&text).unwrap();
+        let signatures = key.sign(&SPACE_CHAIN_DOMAIN, &written, &mut drawn(7));
+        let signatures = signatures.unwrap().as_bytes().to_vec();
+        self.space.push(SpaceRow {
+            seq: text.seq,
+            time: now,
+            entry: SpaceEntry {
+                entry: SpaceEntryBytes::new(text.preimage().unwrap()).unwrap(),
+                signatures: Signatures::new(signatures).unwrap(),
+                cosigners: Row::new(Vec::new()).unwrap(),
+                passkeys: Row::new(Vec::new()).unwrap(),
+            },
+        });
+    }
+
+    fn who(&self, now: Stamp) -> Who {
+        Who::new(&self.log(), &self.list(), Arc::new(Restores::new()), now).unwrap()
+    }
+}
+
+fn new_space(team: &TeamLog, by: &OwnDevice, now: Stamp) -> NewSpace {
+    NewSpace::make(SPACE, SpaceKind::Shared, team, by, now, &mut drawn(8)).unwrap()
+}
+
+/// Whether this group manages the space at that time.
+fn manages(who: &Who, group: GroupId) -> bool {
+    let grant = who.list().state().grant(&Grantee::Group(group));
+    grant.is_some_and(|grant| grant.role == GrantRole::Manager)
+}
+
+/// The phone has seen that the stolen laptop was taken out. A server shows it the list from before that, with the head
+/// that was right then. The laptop would still get every new key.
+#[test]
+fn a_list_that_ends_before_the_place_we_remember_is_an_alarm() {
+    let mut anna = Anna::new();
+    let before = anna.team.len();
+    anna.takes_out_the_laptop(at(120));
+    let known = anna.log().place().unwrap();
+
+    let old = anna.log_up_to(before);
+    let laptop = anna.laptop.id();
+    assert!(old.at(at(121)).device_is_active_at(&laptop, at(121)));
+    let last = old.place().unwrap();
+    let refused = old.check_end(&last, Some(&known)).unwrap_err();
+    let shown = Some(last.seq);
+    assert_eq!(refused, BadList::EndsBefore { known, shown });
+    assert!(refused.is_alarm());
+
+    // Without that memory nobody could tell, so it is the memory that counts here and nothing else.
+    assert_eq!(old.check_end(&last, None), Ok(()));
+    let whole = anna.log();
+    assert_eq!(whole.check_end(&known, Some(&known)), Ok(()));
+    assert!(!whole.at(at(121)).device_is_active_at(&laptop, at(121)));
+}
+
+#[test]
+fn an_older_member_list_is_an_alarm_too() {
+    let mut anna = Anna::new();
+    anna.orders(group(LEADS), at(70));
+    anna.laptop_makes_the_space(at(100));
+    let old = anna.list();
+    anna.laptop_grants(LEADS, at(200));
+    let known = anna.list().place().unwrap();
+    let last = old.place().unwrap();
+    let shown = Some(last.seq);
+    let refused = old.check_end(&last, Some(&known));
+    assert_eq!(refused, Err(BadList::EndsBefore { known, shown }));
+}
+
+/// The server shows the phone one history and the laptop another one. The laptop has read the first a week ago.
+#[test]
+fn another_entry_at_a_place_that_was_read_is_an_alarm() {
+    let mut first = Anna::new();
+    let mut second = first.clone();
+    first.orders(group(LEADS), at(70));
+    second.orders(group(OTHERS), at(70));
+    let known = first.log().place().unwrap();
+    second.orders(group(LEADS), at(80));
+
+    let log = second.log();
+    let end = log.place().unwrap();
+    assert_eq!(log.check_end(&end, None), Ok(()));
+    let refused = log.check_end(&end, Some(&known)).unwrap_err();
+    assert_eq!(refused, BadList::TwoHistories { at: known.seq });
+    assert!(refused.is_alarm());
+
+    // The same when the signed head names another entry than the one that came.
+    let shown = first
+        .log()
+        .check_end(&second.log_up_to(4).place().unwrap(), None);
+    assert_eq!(shown, Err(BadList::TwoHistories { at: known.seq }));
+}
+
+/// The signed head says that the laptop is out, and the server says "there are no more entries" before that one.
+#[test]
+fn entries_that_a_server_leaves_out_are_missed_by_the_signed_head() {
+    let mut anna = Anna::new();
+    let before = anna.team.len();
+    anna.takes_out_the_laptop(at(120));
+    let head = anna.log().place().unwrap();
+    let refused = anna.log_up_to(before).check_end(&head, None).unwrap_err();
+    assert_eq!(refused, BadList::LeavesOut { head: head.seq });
+    assert!(refused.is_alarm());
+
+    // Nor does an entry from the middle go missing.
+    let mut rows = anna.team.clone();
+    rows.remove(2);
+    let mut log = TeamLog::new(anna.new.account(), TrustedKeys::none());
+    assert!(log.take(&rows, at(120)).unwrap_err().is_alarm());
+}
+
+/// One byte of what the phone has signed is another one. Nothing of that answer is taken, and the device still knows what
+/// it knew before.
+#[test]
+fn an_entry_with_a_changed_byte_counts_for_nothing() {
+    let anna = Anna::new();
+    let last = anna.team.last().unwrap();
+    let mut other_signature = last.clone();
+    let mut bytes = last.entry.signatures.as_bytes().to_vec();
+    *bytes.last_mut().unwrap() ^= 1;
+    other_signature.entry.signatures = Signatures::new(bytes).unwrap();
+    let mut other_text = last.clone();
+    let mut bytes = last.entry.entry.as_bytes().to_vec();
+    *bytes.last_mut().unwrap() ^= 1;
+    other_text.entry.entry = TeamEntryBytes::new(bytes).unwrap();
+    let mut other_place = last.clone();
+    other_place.seq = last.seq.next().unwrap();
+
+    let mut log = anna.log_up_to(anna.team.len() - 1);
+    let known = log.place();
+    for changed in [other_signature, other_text, other_place] {
+        let at_place = changed.seq;
+        let refused = log.take(&[changed], at(60)).unwrap_err();
+        assert!(refused.is_alarm(), "{refused}");
+        assert!(matches!(refused, BadList::Entry { at, .. } if at == at_place));
+        assert_eq!(log.place(), known);
+    }
+    log.take(&anna.team[anna.team.len() - 1..], at(60)).unwrap();
+    assert_eq!(log.place(), anna.log().place());
+}
+
+/// A head is signed after the entries that it covers. An entry "from tomorrow" would end the waits of today.
+#[test]
+fn an_entry_that_came_after_the_signed_head_is_an_alarm() {
+    let mut anna = Anna::new();
+    let mut log = TeamLog::new(anna.new.account(), TrustedKeys::none());
+    let refused = log.take(&anna.team, at(59)).unwrap_err();
+    let (stamp, head) = (at(60), at(59));
+    let why = WhyNot::Team(Refusal::StampedAhead { stamp, head });
+    let last = anna.log().place().unwrap().seq;
+    assert_eq!(refused, BadList::Entry { at: last, why });
+    assert!(refused.is_alarm());
+
+    anna.laptop_makes_the_space(at(100));
+    let log = anna.log();
+    let mut list = MemberList::new(SPACE, &log);
+    let refused = list.take(&anna.space, &log, at(99)).unwrap_err();
+    let (stamp, head) = (at(100), at(99));
+    let why = WhyNot::AfterHead { stamp, head };
+    assert_eq!(
+        refused,
+        BadList::Entry {
+            at: ChainSeq::MIN,
+            why
+        }
+    );
+    assert!(refused.is_alarm());
+}
+
+/// The laptop made the space in March and was taken out in May. Whoever reads the list in June with the team of June would
+/// refuse the entry of March, and with it the whole space.
+#[test]
+fn an_entry_of_a_space_is_judged_by_the_team_of_its_own_time() {
+    let mut anna = Anna::new();
+    anna.laptop_makes_the_space(at(100));
+    anna.takes_out_the_laptop(at(200));
+    assert!(anna.list().state().is_created());
+
+    // The thief has the laptop and a server. He makes the same space after the laptop was out.
+    let log = anna.log();
+    let mut late = anna.space.clone();
+    late[0].time = at(300);
+    let mut list = MemberList::new(SPACE, &log);
+    let refused = list.take(&late, &log, at(300)).unwrap_err();
+    let why = WhyNot::Space(SpaceRefusal::SignerNotActive);
+    assert_eq!(
+        refused,
+        BadList::Entry {
+            at: ChainSeq::MIN,
+            why
+        }
+    );
+    assert!(list.place().is_none());
+}
+
+/// Eve has an account of her own, with good keys. That gives her nothing in a space of Anna.
+#[test]
+fn an_entry_by_a_device_of_another_account_does_not_count() {
+    let anna = Anna::new();
+    let eve = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(20)).unwrap();
+    let change = eve.first_change(WayForm::ForTests, &mut drawn(21)).unwrap();
+    let rows = change.entries.as_slice().iter().zip(1..);
+    let rows: Vec<TeamRow> = rows
+        .map(|(entry, number)| TeamRow {
+            seq: ChainSeq::new(number),
+            time: at(0),
+            entry: entry.clone(),
+        })
+        .collect();
+    let mut hers = TeamLog::new(eve.account(), TrustedKeys::none());
+    hers.take(&rows, at(0)).unwrap();
+    // Nor is her log taken for that of Anna.
+    let mut log = TeamLog::new(anna.new.account(), TrustedKeys::none());
+    assert!(log.take(&rows, at(0)).unwrap_err().is_alarm());
+
+    let made = new_space(&hers, eve.first_device(), at(100));
+    let row = SpaceRow {
+        seq: ChainSeq::MIN,
+        time: at(100),
+        entry: made.change().entry.clone(),
+    };
+    let log = anna.log();
+    let mut list = MemberList::new(SPACE, &log);
+    let refused = list.take(&[row], &log, at(100)).unwrap_err();
+    let why = WhyNot::Space(SpaceRefusal::SignerUnknown);
+    assert_eq!(
+        refused,
+        BadList::Entry {
+            at: ChainSeq::MIN,
+            why
+        }
+    );
+}
+
+fn group(group: GroupId) -> Op {
+    Op::GroupCreate {
+        group,
+        parent: None,
+    }
+}
+
+/// A program on the laptop makes a group the manager of the space. No passkey has signed that, so it waits for a day.
+#[test]
+fn an_order_that_waits_counts_when_its_time_has_come_and_not_before() {
+    let mut anna = Anna::new();
+    anna.orders(group(LEADS), at(70));
+    anna.laptop_makes_the_space(at(100));
+    anna.laptop_grants(LEADS, at(200));
+    assert!(!manages(&anna.who(at(201)), LEADS));
+    assert!(!manages(&anna.who(at(199 + A_DAY)), LEADS));
+    assert!(manages(&anna.who(at(200 + A_DAY)), LEADS));
+}
+
+/// In the evening Anna finds out, and her phone takes the laptop out. The next day the order counts for nothing, although
+/// nobody has written another entry into the member list.
+#[test]
+fn an_order_that_waits_ends_with_the_device_that_signed_it() {
+    let mut anna = Anna::new();
+    anna.orders(group(LEADS), at(70));
+    anna.laptop_makes_the_space(at(100));
+    anna.laptop_grants(LEADS, at(200));
+    anna.takes_out_the_laptop(at(300));
+    assert!(!manages(&anna.who(at(200 + A_DAY)), LEADS));
+    assert!(!manages(&anna.who(at(200 + 9 * A_DAY)), LEADS));
+}
+
+fn opens<'a>(
+    anna: &Anna,
+    wraps: &[WrappedKey],
+    keys: impl IntoIterator<Item = &'a KeyBundle>,
+) -> SpaceKeys {
+    let who = anna.who(at(500));
+    let person = OpensWith::new(anna.new.member(), keys).unwrap();
+    SpaceKeys::open(who.list().state(), &person, wraps, who.now()).unwrap()
+}
+
+#[test]
+fn a_person_opens_the_key_that_the_list_names_and_nobody_else_does() {
+    let mut anna = Anna::new();
+    anna.laptop_makes_the_space(at(100));
+    let named = anna.list().state().commitment(Epoch::FIRST).unwrap().key_id;
+    let keys = opens(&anna, &anna.wraps, [anna.new.person()]);
+    assert_eq!(keys.newest().unwrap().key_id(), named);
+    assert_eq!(keys.missing_from(), None);
+
+    let not_given = NoSpaceKey::NotGiven {
+        epoch: Epoch::FIRST,
+    };
+    let eve = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(20)).unwrap();
+    let keys = opens(&anna, &anna.wraps, [eve.person()]);
+    assert_eq!(keys.newest().err(), Some(not_given));
+    // The server keeps the envelope back.
+    let keys = opens(&anna, &[], [anna.new.person()]);
+    assert_eq!(keys.newest().err(), Some(not_given));
+    assert_eq!(keys.missing_from(), Some(Epoch::FIRST));
+}
+
+/// Anna has new keys since the laptop is out. Nobody has sealed the key of the space to them yet.
+#[test]
+fn an_earlier_key_of_a_person_still_opens_what_was_sealed_to_it() {
+    let mut anna = Anna::new();
+    anna.laptop_makes_the_space(at(100));
+    let next = anna.takes_out_the_laptop(at(200));
+    let alone = opens(&anna, &anna.wraps, [&next]);
+    assert!(alone.newest().is_err());
+    let both = opens(&anna, &anna.wraps, [&next, anna.new.person()]);
+    assert!(both.newest().is_ok());
+}
+
+/// Somebody seals another key to Anna and says that it is the one of the space. With it he could read what she writes from
+/// then on.
+#[test]
+fn another_key_than_the_one_in_the_list_is_never_used() {
+    let mut anna = Anna::new();
+    anna.laptop_makes_the_space(at(100));
+    let named = anna.list().state().commitment(Epoch::FIRST).unwrap().key_id;
+    let his = first_space_key(&SPACE, &mut drawn(30)).unwrap();
+    assert_ne!(his.key_id(), named);
+    let to_anna = StrongKeys::from_bundle(anna.new.person()).unwrap();
+    let now = SpaceNow {
+        newest: NamedSpaceKey::of(&his),
+        receivers: vec![to_anna.public().unwrap().kem],
+    };
+    let keys = anna.laptop.strong().unwrap();
+    let signer = Signer {
+        device: &anna.laptop.id(),
+        keys: &keys,
+    };
+    let policy = Policy::strongest().at(at(100).as_secs());
+    let stored = BTreeSet::new();
+    let ent = &mut drawn(31);
+    let made = make_missing(&policy, &now, &his, OlderKey::First, &stored, &signer, ent).unwrap();
+    let wrong: Vec<WrappedKey> = made
+        .into_iter()
+        .map(|wrap| WrappedKey {
+            kind: WrapKind::SpaceKey,
+            epoch: wrap.name.epoch(),
+            recipient: wrap.name.to(),
+            of: KeyOf::Space { space: SPACE },
+            envelope: Envelope::new(wrap.envelope.to_bytes()).unwrap(),
+        })
+        .collect();
+    assert_eq!(wrong.len(), 1);
+    assert!(opens(&anna, &wrong, [anna.new.person()]).newest().is_err());
+
+    // It does not stand in the way of the right one either.
+    let both = [wrong, anna.wraps.clone()].concat();
+    let keys = opens(&anna, &both, [anna.new.person()]);
+    assert_eq!(keys.newest().unwrap().key_id(), named);
+}
+
+// ---- over a connection, with the memory on the disk ----
+
+fn place(number: u64) -> Place {
+    Place {
+        seq: ChainSeq::new(number),
+        hash: Hash48::from_bytes([number as u8; 48]),
+        restores: RestoreEpoch::ZERO,
+    }
+}
+
+async fn client(storage: &Storage, folder: &Room) -> Client {
+    let client = Client::start(settings(storage, folder)).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    client
+}
+
+/// The next `times` questions for the log of the team hear: "there are no entries", with a head that was signed then.
+fn shows_an_empty_log(storage: &Storage, times: usize, signed: Stamp) {
+    let mut state = storage.state();
+    let head = state.group.sign(TeamHead {
+        account: ACCOUNT,
+        place: place(3),
+        state: Hash48::from_bytes([1; 48]),
+        signed,
+    });
+    let answer = TeamLogGetAnswer {
+        head,
+        rows: Rows::new(0).unwrap(),
+        rest: Rest::End,
+    };
+    for _ in 0..times {
+        state.fate(Verb::TeamLogGet, Fate::says(answer.clone()));
+    }
+}
+
+async fn reads(client: &Client) -> NotRead {
+    let mut log = TeamLog::new(ACCOUNT, TrustedKeys::none());
+    let read = read_team(client, &mut log, Reading::Member).await;
+    assert!(log.place().is_none());
+    read.unwrap_err()
+}
+
+/// A new device gets from the one that let it in how far the lists go. That is written down, so an older list is an alarm
+/// after the program was closed and opened again, too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_place_that_was_seen_lies_on_the_disk_and_each_reading_asks_for_it() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let known = place(5);
+    let of_the_space = place(7);
+    let first = client(&storage, &folder).await;
+    assert_eq!(Remembered::team(&first, ACCOUNT).await, Ok(None));
+    let note = DeviceNote {
+        team: known,
+        spaces: vec![SpaceNote {
+            space: SPACE,
+            chain: of_the_space,
+            files: None,
+        }],
+    };
+    Remembered::take_over(&first, ACCOUNT, &note).await.unwrap();
+    first.stop().await;
+
+    let again = client(&storage, &folder).await;
+    let seen = Remembered::members(&again, SPACE).await;
+    assert_eq!(seen, Ok(Some(of_the_space)));
+    let other = SpaceId::from_bytes([9; 16]);
+    assert_eq!(Remembered::members(&again, other).await, Ok(None));
+    // One server can be a moment behind the others. After the third answer it is no moment any more.
+    shows_an_empty_log(&storage, 3, NOW);
+    let why = BadList::EndsBefore { known, shown: None };
+    assert!(why.is_alarm());
+    let list = List::Team;
+    assert_eq!(reads(&again).await, NotRead::List { list, why });
+    assert_eq!(storage.state().count(Verb::TeamLogGet), 3);
+    again.stop().await;
+}
+
+/// A head of last night can hide that the laptop was taken out this morning, and one from next week would end every wait of
+/// this week. The time that the servers have signed says which is which, and not the clock of the computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_head_counts_only_when_it_is_from_now() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = client(&storage, &folder).await;
+    let why = |read: NotRead| match read {
+        NotRead::List {
+            list: List::Team,
+            why,
+        } => why,
+        other => panic!("{other}"),
+    };
+
+    shows_an_empty_log(&storage, 3, earlier(Span::minutes(11)));
+    let old = why(reads(&client).await);
+    assert!(matches!(old, BadList::HeadOld { .. }), "{old}");
+    // An answer can be held up on its way.
+    assert!(!old.is_alarm());
+
+    shows_an_empty_log(&storage, 1, later(Span::minutes(20)));
+    let ahead = why(reads(&client).await);
+    assert!(matches!(ahead, BadList::HeadAhead { .. }), "{ahead}");
+    assert!(ahead.is_alarm());
+
+    // With a head of now the question is another one: where is entry 3?
+    shows_an_empty_log(&storage, 1, NOW);
+    let head = place(3).seq;
+    assert_eq!(why(reads(&client).await), BadList::LeavesOut { head });
+    client.stop().await;
+}

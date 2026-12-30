@@ -86,6 +86,7 @@ libs/cluster-map | default fixtures | harmless | adds maps and keys made up for 
 libs/cloud-kit | space | harmless | adds the drive of a space over azlin/1
 libs/fn | https | harmless | adds a client for the hosts that a function names, encrypted inside the sandbox
 libs/guest-proof | testkit | harmless | adds teams with keys of their own, for tests only
+libs/mail-core | space | harmless | adds the mailbox of a person in a space over azlin/1
 libs/linkkit | testing | harmless | adds a storage with one link in memory, for tests only
 libs/linkkit | unpack | harmless | adds the decoders for the files of a link
 libs/space-log | testkit | harmless | adds people with keys and a log in memory, for tests only
