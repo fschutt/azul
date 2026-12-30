@@ -7,9 +7,9 @@ mod common;
 
 use azlin_enroll::{
     cancel, expire, pending, pending_for_person, release, Canceller, NoticeKind, Notices, Path,
-    Release, ReleaseGrant, ReleaseRefusal, Request, StampCheck, WrapKind, PATHS,
+    Release, ReleaseGrant, ReleaseRefusal, Request, StampCheck, WrapKind,
 };
-use common::{at, device, hold_secs, mark_released, member, Scene, DAY, HOLD_PATHS, PERSON};
+use common::{at, device, hold_secs, mark_released, member, Scene, DAY, HOLD_PATHS, OPEN_PATHS, PERSON};
 
 /// The grant of an open request at `now`.
 fn grant_of(request: &Request, now: azlin_seams::Stamp) -> ReleaseGrant {
@@ -38,7 +38,7 @@ fn sorted(notices: &Notices) -> (Vec<azlin_seams::MemberId>, Vec<azlin_seams::De
 
 #[test]
 fn open_notices_every_admin_and_every_device_of_the_person() {
-    for (path, _) in PATHS {
+    for path in OPEN_PATHS {
         let mut scene = Scene::full();
         let (request, notices) = scene.try_open(path, at(0)).unwrap();
         assert_eq!(notices.len(), 1, "{path}: one log_appended");

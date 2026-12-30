@@ -73,12 +73,13 @@ fn each_row_of_the_table_is_what_the_plan_says() {
             PolicyGate::Always,
             WrapKind::ContactShare,
         ),
-        // 5.5: the passkey wrap (alg 4), `passkey_recovery` in the policy
+        // The passkey wrap (alg 4): a passkey that is synced to a phone opens with the phone's PIN, so it is no way
+        // back into an account, whatever the rules say
         (
             Path::PasskeyWrap,
             HoldKind::EnrollHold,
             &[E::PasskeyAssertion],
-            PolicyGate::PasskeyRecoveryOn,
+            PolicyGate::Never,
             WrapKind::Passkey,
         ),
         // 7.5: "a fresh SSO attestation for the person (necessary, never sufficient), plus escrow
