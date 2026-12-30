@@ -107,6 +107,8 @@ pub fn sweep(home: &Path) -> usize {
             let _ = folder.remove_file(name);
         }
     }
+    // No preview runs now, and what one worked on is thrown away when it ends. The housekeeping deletes it.
+    crate::mounts::set_aside(home, &home.join("previews"));
     // Earlier releases had the folders of the versions here, with their secrets, and an app could write all of its own.
     // drop: on most servers there is none, and one that stays is read by nobody
     let _ = fs::remove_dir_all(home.join("run"));

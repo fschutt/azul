@@ -328,9 +328,8 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
 static ENV_FILES: [&str; 2] = ["env-server", "env-job"];
 
 /// Takes the files with the secrets of an ended version away, and the code that it compiled; its next start makes them again.
-pub fn forget(run_dir: &Path) {
-    // drop: what stays here goes before the next start of this version
-    let _ = clear_code(run_dir);
+pub fn forget(home: &Path, run_dir: &Path) {
+    mounts::set_aside(home, &code_folder(run_dir));
     for name in ENV_FILES {
         // drop: a version without secrets has none of them, and one that stays is as closed as it was before
         let _ = std::fs::remove_file(mounts::given(run_dir).join(name));

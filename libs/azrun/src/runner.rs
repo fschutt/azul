@@ -10,6 +10,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     sync::{atomic::{AtomicU64, AtomicUsize, Ordering}, Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
@@ -69,6 +70,8 @@ struct Site {
     switching: BTreeSet<u64>,
     /// The versions that stop to start anew, and as what.
     anew: BTreeMap<u64, Plan>,
+    /// The previews whose folders are being copied, each with the folder of its version: they start after that.
+    copying: BTreeMap<u64, PathBuf>,
     versions: BTreeMap<u64, Arc<Instance>>,
     schedule: Option<(u64, Arc<Schedule>)>,
 }
@@ -91,6 +94,37 @@ impl Drop for Switching<'_> {
     }
 }
 
+type Sites = BTreeMap<String, Site>;
+
+/// The folders of a preview are copied as long as this is there. The copy of a large folder takes minutes, and the pages of every site need the lock.
+struct Copying<'r, 's> {
+    runner: &'r Runner,
+    site: &'s str,
+    version: u64,
+}
+
+impl<'r> Copying<'r, '_> {
+    /// The sites, with this copy over: nobody else sees the version between the two.
+    fn over(self) -> MutexGuard<'r, Sites> {
+        let mut sites = locked(&self.runner.sites);
+        self.take(&mut sites);
+        std::mem::forget(self);
+        sites
+    }
+
+    fn take(&self, sites: &mut Sites) {
+        if let Some(site) = sites.get_mut(self.site) {
+            site.copying.remove(&self.version);
+        }
+    }
+}
+
+impl Drop for Copying<'_, '_> {
+    fn drop(&mut self) {
+        self.take(&mut locked(&self.runner.sites));
+    }
+}
+
 /// Whether a word may be the name of a site or of one of its folders, in a path.
 fn plain_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 253 && !name.starts_with('.') && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.'))
@@ -102,7 +136,7 @@ pub struct Runner {
     sdt_mode: SdtMode,
     /// Numbers for the files that are being written ([`crate::files`]).
     file_numbers: AtomicU64,
-    sites: Mutex<BTreeMap<String, Site>>,
+    sites: Mutex<Sites>,
     /// The sites that are paused, and until when that holds without another word: known also before a version of the site starts.
     paused: Mutex<BTreeMap<String, Instant>>,
     /// The log of each site that has an app or server functions: one for both.
@@ -277,14 +311,14 @@ impl Runner {
     /// As [`Runner::announce`].
     pub fn add(self: &Arc<Runner>, plan: Plan) -> Result<Value, ApiError> {
         let limits = &self.ctx.limits;
-        let mut sites = locked(&self.sites);
-        let running_total: usize = sites.values().map(|site| site.versions.values().filter(|instance| running(instance)).count()).sum();
+        let mut sites = self.sites_with(&plan.site, plan.version);
+        let running_total: usize = sites.values().map(|site| site.copying.len() + site.versions.values().filter(|instance| running(instance)).count()).sum();
         let site = match sites.get_mut(&plan.site) {
             Some(site) => site,
             None => {
                 let logs = self.book(&plan.site);
                 let gate = Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1));
-                sites.entry(plan.site.clone()).or_insert(Site { shared: Arc::new(SiteShared::new(logs, gate)), live: None, had_live: false, wanted_live: None, switching: BTreeSet::new(), anew: BTreeMap::new(), versions: BTreeMap::new(), schedule: None })
+                sites.entry(plan.site.clone()).or_insert(Site { shared: Arc::new(SiteShared::new(logs, gate)), live: None, had_live: false, wanted_live: None, switching: BTreeSet::new(), anew: BTreeMap::new(), copying: BTreeMap::new(), versions: BTreeMap::new(), schedule: None })
             }
         };
         // Announced as something else than the live version: it does not go live by itself any more when it is ready.
@@ -323,7 +357,7 @@ impl Runner {
             site.versions.remove(&plan.version);
         }
         site.anew.remove(&plan.version);
-        let running_here = site.versions.values().filter(|instance| running(instance)).count();
+        let running_here = site.copying.len() + site.versions.values().filter(|instance| running(instance)).count();
         if running_here >= limits.instances_per_site {
             return Err(ApiError::new(429, format!("{} already runs {running_here} versions and the most is {}: stop one with azrun stop or wait for a preview to end", plan.site, limits.instances_per_site)));
         }
@@ -333,8 +367,22 @@ impl Runner {
         if site.shared.gate.base() as u64 != plan.run.limits.concurrency && !site.versions.values().any(|instance| running(instance) || instance.state() == State::Draining) {
             site.shared = Arc::new(site.shared.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1))));
         }
-        let paths = mounts::prepare(&self.ctx.home, &plan, has_live, limits.quota_walk_entries).map_err(|text| ApiError::new(500, text))?;
         let (site_name, version, mode) = (plan.site.clone(), plan.version, plan.mode);
+        let prepare = || mounts::prepare(&self.ctx.home, &plan, has_live, limits.quota_walk_entries).map_err(|text| ApiError::new(500, text));
+        let paths = if mode == Mode::Preview && has_live {
+            site.copying.insert(version, plan.dir.clone());
+            drop(sites);
+            let copying = Copying { runner: self, site: &site_name, version };
+            let paths = prepare();
+            sites = copying.over();
+            if *locked(&self.stopped) {
+                return Err(ApiError::new(503, "the runner stops"));
+            }
+            paths?
+        } else {
+            prepare()?
+        };
+        let site = sites.get_mut(&site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
         let instance = Instance::start(plan, &self.ctx, &site.shared, paths).map_err(|text| ApiError::new(500, text))?;
         site.shared.logs.line("runner", &format!("v{version} announced as {}", mode.word()));
         site.versions.insert(version, Arc::clone(&instance));
@@ -347,6 +395,18 @@ impl Runner {
             self.activate_when_ready(&site_name, version, instance);
         }
         Ok(view)
+    }
+
+    /// The sites, at a moment when the folders of `version` are not being copied: a call about a version waits for its start.
+    fn sites_with(&self, site: &str, version: u64) -> MutexGuard<'_, Sites> {
+        loop {
+            let sites = locked(&self.sites);
+            if !sites.get(site).is_some_and(|site| site.copying.contains_key(&version)) {
+                return sites;
+            }
+            drop(sites);
+            thread::sleep(SWITCH_LOOK);
+        }
     }
 
     /// Stops `existing`, whose folders do not go with `plan`, and adds `plan` when it has ended. A call that stops the
@@ -404,7 +464,7 @@ impl Runner {
     /// not end with 0 (the old version stays live).
     pub fn switch(self: &Arc<Runner>, site_name: &str, version: u64) -> Result<Value, ApiError> {
         let (instance, shared) = loop {
-            let mut sites = locked(&self.sites);
+            let mut sites = self.sites_with(site_name, version);
             let site = sites.get_mut(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
             let instance = site.versions.get(&version).ok_or_else(|| ApiError::new(404, format!("{site_name} has no version {version}")))?;
             if site.live == Some(version) {
@@ -466,7 +526,7 @@ impl Runner {
     ///
     /// 404 for an unknown site or version.
     pub fn stop_version(&self, site_name: &str, version: u64) -> Result<Value, ApiError> {
-        let mut sites = locked(&self.sites);
+        let mut sites = self.sites_with(site_name, version);
         let site = sites.get_mut(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
         site.anew.remove(&version);
         let instance = site.versions.get(&version).ok_or_else(|| ApiError::new(404, format!("{site_name} has no version {version}")))?;
@@ -495,7 +555,7 @@ impl Runner {
     /// 404 for an unknown site or version; otherwise as [`Instance::order`].
     pub fn set_up(&self, order: Order) -> Result<Value, ApiError> {
         let instance = {
-            let sites = locked(&self.sites);
+            let sites = self.sites_with(&order.site, order.version);
             let site = sites.get(&order.site).ok_or_else(|| ApiError::new(404, format!("{} is not announced", order.site)))?;
             Arc::clone(site.versions.get(&order.version).ok_or_else(|| ApiError::new(404, format!("{} has no version {}", order.site, order.version)))?)
         };
@@ -509,7 +569,7 @@ impl Runner {
     ///
     /// 404 for an unknown site or version.
     pub fn restart_version(&self, site_name: &str, version: u64) -> Result<Value, ApiError> {
-        let sites = locked(&self.sites);
+        let sites = self.sites_with(site_name, version);
         let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
         let instance = site.versions.get(&version).ok_or_else(|| ApiError::new(404, format!("{site_name} has no version {version}")))?;
         site.shared.logs.line("runner", &format!("v{version} restarts by a call"));
@@ -525,6 +585,7 @@ impl Runner {
             return Err(Refusal { status: 503, retry_after: Some(5), text: format!("{site_name} is not announced to the runner yet: try again in a moment"), app: Stands::NotKnown });
         };
         match version {
+            Some(number) if site.copying.contains_key(&number) => Err(Refusal { status: 503, retry_after: Some(5), text: "the app is starting: try again in a moment".to_string(), app: Stands::Starting }),
             Some(number) => site.versions.get(&number).map(Arc::clone).ok_or_else(|| Refusal { status: 404, retry_after: None, text: format!("{site_name} has no version {number}"), app: Stands::NotKnown }),
             None => match site.live.and_then(|number| site.versions.get(&number)) {
                 Some(instance) => Ok(Arc::clone(instance)),
@@ -608,7 +669,8 @@ impl Runner {
         }
         let mut list = serde_json::Map::new();
         for (name, site) in sites.iter().filter(|(name, _)| only.is_none_or(|wanted| wanted == name.as_str())) {
-            let versions: Vec<Value> = site.versions.values().map(|instance| instance.view()).collect();
+            let copying = site.copying.iter().map(|(version, dir)| json!({ "version": version, "mode": Mode::Preview.word(), "state": State::Starting.word(), "own_folders": true, "dir": dir.display().to_string() }));
+            let versions: Vec<Value> = site.versions.values().map(|instance| instance.view()).chain(copying).collect();
             let folders: Vec<Value> = site
                 .versions
                 .get(&site.live.unwrap_or(0))
@@ -776,8 +838,10 @@ impl Runner {
         }
     }
 
-    /// One round of housekeeping: a preview that nobody asked for in `idle` ends, ended versions are forgotten, quotas are checked.
+    /// One round of housekeeping: a preview that nobody asked for in `idle` ends, ended versions are forgotten, quotas are checked. What takes long with
+    /// many files, counting them and deleting them, is done after the sites are free again: every request needs them.
     pub fn sweep(&self, check_quotas: bool, idle: Duration) {
+        let mut to_count: Vec<(String, Arc<SiteShared>, Arc<Instance>)> = Vec::new();
         let mut sites = locked(&self.sites);
         for (name, site) in sites.iter_mut() {
             let live = site.live;
@@ -790,7 +854,7 @@ impl Runner {
             let ended: Vec<u64> = site.versions.iter().filter(|(number, instance)| instance.state() == State::Stopped && Some(**number) != live).map(|(number, _)| *number).collect();
             for number in ended {
                 if let Some(instance) = site.versions.remove(&number) {
-                    crate::engine::forget(instance.run_dir());
+                    crate::engine::forget(&self.ctx.home, instance.run_dir());
                     if instance.plan.mode == Mode::Preview {
                         mounts::drop_preview(&self.ctx.home, name, number);
                     }
@@ -800,18 +864,21 @@ impl Runner {
                 site.live = None;
             }
             if check_quotas {
-                if let Some(instance) = site.live.and_then(|number| site.versions.get(&number)) {
-                    for (folder, check) in mounts::check_quotas(&self.ctx.home, name, instance.mounts(), self.ctx.limits.quota_walk_entries) {
-                        if check.over {
-                            site.shared.logs.line("runner", &format!("the folder {folder} holds {} MiB and its quota is over: writes to it are refused until it is below", check.usage.bytes / (1024 * 1024)));
-                        }
-                        if let Err(error) = check.told {
-                            site.shared.logs.line("runner", &format!("the app does not hear whether the folder {folder} is full: {error}"));
-                        }
-                    }
+                to_count.extend(site.live.and_then(|number| site.versions.get(&number)).map(|instance| (name.clone(), Arc::clone(&site.shared), Arc::clone(instance))));
+            }
+        }
+        drop(sites);
+        for (name, shared, instance) in to_count {
+            for (folder, check) in mounts::check_quotas(&self.ctx.home, &name, instance.mounts(), self.ctx.limits.quota_walk_entries) {
+                if check.over {
+                    shared.logs.line("runner", &format!("the folder {folder} holds {} MiB and its quota is over: writes to it are refused until it is below", check.usage.bytes / (1024 * 1024)));
+                }
+                if let Err(error) = check.told {
+                    shared.logs.line("runner", &format!("the app does not hear whether the folder {folder} is full: {error}"));
                 }
             }
         }
+        mounts::delete_what_is_aside(&self.ctx.home);
     }
 }
 

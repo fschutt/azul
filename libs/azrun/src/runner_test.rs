@@ -486,3 +486,32 @@ fn a_folder_that_is_no_version_is_refused_with_a_sentence() {
     assert!(error.text.contains("sdt.toml"), "{error:?}");
     runner.shutdown();
 }
+
+/// The uploads of a site are some gigabytes, and a preview gets a copy of them. The pages of all sites waited for the copy, and so did the question
+/// of systemd whether the runner works.
+#[test]
+fn while_the_folders_of_a_preview_are_copied_everybody_else_is_served_and_the_preview_is_starting() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let live = live_version(&runner, &rig, 1, "");
+    locked(&runner.sites).get_mut("blog.test").unwrap().copying.insert(2, "/versions/2".into());
+    let copying = Copying { runner: &runner, site: "blog.test", version: 2 };
+    let view = runner.state(None).unwrap()["sites"]["blog.test"]["versions"].clone();
+    assert_eq!((view[0]["state"].as_str(), view[1]["version"].as_u64(), view[1]["state"].as_str()), (Some("ready"), Some(2), Some("starting")));
+    assert_eq!(Arc::as_ptr(&runner.lookup("blog.test", None).unwrap()), Arc::as_ptr(&live));
+    let visitor = runner.lookup("blog.test", Some(2)).map(|_| ()).unwrap_err();
+    assert_eq!((visitor.status, visitor.app), (503, Stands::Starting), "a visitor of the preview waits, as at any start");
+    thread::scope(|scope| {
+        let stop = scope.spawn(|| runner.stop_version("blog.test", 2));
+        thread::sleep(Duration::from_millis(200));
+        assert!(!stop.is_finished(), "a call about the preview waits for it");
+        drop(copying.over());
+        assert_eq!(stop.join().unwrap().unwrap_err().status, 404);
+    });
+    // A copy that does not come to its end leaves nothing behind.
+    std::fs::write(live.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.join("large"), vec![0u8; 2 << 20]).unwrap();
+    let error = runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap_err();
+    assert!(error.status == 500 && error.text.contains("stops here"), "{error:?}");
+    assert!(locked(&runner.sites)["blog.test"].copying.is_empty());
+    runner.shutdown();
+}
