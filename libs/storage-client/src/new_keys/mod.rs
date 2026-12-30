@@ -13,7 +13,11 @@
 //! A group has a key as well, and the key of a space that is shared with "Sales" is sealed to the key of "Sales".
 //! [`read_groups`] opens the keys of a person's groups, and [`NextGroupKeys`] makes the next ones.
 //!
-//! [`keep_space`] and [`keep_groups`] do all of it in the right order, one round at a time.
+//! The names of persons, devices and groups in the team log are sealed with a key of their own. An account has one for life,
+//! and [`names`] gives it to everybody who comes in.
+//!
+//! [`keep_space`], [`keep_groups`] and [`keep_names`](names::keep_names) do all of it in the right order, one round at a
+//! time.
 //!
 //! | who | what he does here |
 //! |---|---|
@@ -28,6 +32,7 @@ mod damaged;
 mod error;
 mod groups;
 mod lists;
+pub mod names;
 mod round;
 mod space;
 
@@ -35,6 +40,8 @@ mod space;
 mod damaged_test;
 #[cfg(test)]
 mod groups_test;
+#[cfg(test)]
+mod names_test;
 #[cfg(test)]
 mod space_test;
 
