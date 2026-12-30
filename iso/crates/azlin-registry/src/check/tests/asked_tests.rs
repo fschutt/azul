@@ -5,7 +5,7 @@ use azlin_contract::native::Right;
 use azlin_creds::{AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, Scopes};
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AccountId, CredentialNonce, DeviceId, DropId, FamilyId, LogName, MemberId, ObjectName, Place,
+    AccountId, CredentialNonce, DeviceId, DropId, LogName, MemberId, ObjectName, Place,
     PolicyEpoch, RepositoryName, RequestId, SpaceId,
 };
 use azlin_seams::{ByteCount, ChainSeq, Hash48, RestoreEpoch};
@@ -13,7 +13,6 @@ use azlin_wire::ids::UploadId;
 
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::{About, Asker, Known, Part, Places, Reach, Whether, Who};
-use crate::dispatch::origin::ServiceKey;
 
 const SPACE: SpaceId = SpaceId::from_bytes([5; 16]);
 
@@ -35,7 +34,6 @@ fn known(reach: Reach) -> Known {
                 Reach::Only(_) => None,
             },
         },
-        family: Some(FamilyId::from_bytes([4; 16])),
         nonce: CredentialNonce::from_bytes([6; 16]),
         rules: PolicyEpoch::new(7),
         place: place(58),
@@ -87,8 +85,6 @@ fn every_question_is_read_as_it_was_written() {
         Asker::Known(Box::new(known(Reach::AllOfThePerson))),
         Asker::Known(Box::new(known(Reach::Only(scopes())))),
         Asker::Stranger,
-        Asker::Service(ServiceKey::Payments),
-        Asker::Service(ServiceKey::Operator),
         Asker::OtherNode,
     ];
     let name = RepositoryName::parse("log/00000000000000a7-3f9c").expect("a name");
@@ -124,7 +120,17 @@ fn every_question_is_read_as_it_was_written() {
             account,
             member: MemberId::from_bytes([2; 16]),
         },
-        About::NewAccount(account),
+        About::NewAccount {
+            account,
+            voucher: None,
+        },
+        About::NewAccount {
+            account,
+            voucher: Some(Hash48::from_bytes([11; 48])),
+        },
+        About::Members(SPACE),
+        About::Orders(SPACE),
+        About::NewSpace(SPACE),
     ];
     for asker in &askers {
         for about in &abouts {
