@@ -541,6 +541,7 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-orders",
  "azlin-pair",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
@@ -1007,6 +1008,19 @@ name = "azlin-office-core"
 version = "0.1.0"
 dependencies = [
  "zip",
+]
+
+[[package]]
+name = "azlin-orders"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-run-program",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]

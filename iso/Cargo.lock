@@ -399,6 +399,7 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-orders",
  "azlin-pair",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
