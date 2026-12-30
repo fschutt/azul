@@ -75,12 +75,11 @@ fn the_dns_hook_of_a_website_is_known_below_the_proxy_only() {
     let host = here::Azproxy { store: store.clone(), units: Vec::new(), refused: Arc::default() };
     let service = |program: &'static str| Service { program, word: "serve", starts: &[], depth: Depth::All };
     let words = "/bin/sh /opt/hook.sh present example.org abc";
-    let end = "/bin/sh -c kill -9 -$0 4321";
-    assert!(!host.is_named(&service("azproxy"), words) && !host.is_named(&service("azproxy"), end), "no website has a hook");
+    assert!(!host.is_named(&service("azproxy"), words), "no website has a hook");
     // the settings are read when a program is judged, so a hook that was named while the watch runs is known too
     let site = store.ensure_site("example.org").unwrap();
     crate::acme_dns::Config::hook(&crate::acme::CommandHook::new("/opt/hook.sh"), 30).unwrap().save(&site).unwrap();
-    assert!(host.is_named(&service("azproxy"), words) && host.is_named(&service("azproxy"), end));
+    assert!(host.is_named(&service("azproxy"), words));
     assert!(!host.is_named(&service("azrun"), words) && !host.is_named(&service("azproxy"), "/bin/sh /opt/other.sh present example.org abc"));
 }
 

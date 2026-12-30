@@ -916,8 +916,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                     let provider = found.provider_name();
                     view.discovery = Some(found);
                     if let Some(entry) = ws.workspace.domain_mut(&domain) {
-                        // the company the user chose on page 4 stays when the provider's page says nothing
-                        if provider.is_some() {
+                        // the company the user chose on page 4 stays when the provider's page says nothing, and when the page calls itself
+                        // something else ("IONOS (domainconnect.ionos.com)"): the field for its key goes by the name that the app knows
+                        let known = |name: &Option<String>| name.as_deref().is_some_and(|name| crate::ws_cloudflare::known(name).is_some());
+                        if provider.is_some() && (known(&provider) || !known(&entry.provider)) {
                             entry.provider = provider;
                         }
                         entry.path = match route {

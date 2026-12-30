@@ -103,6 +103,9 @@ fn sweep_one(home: &Path) -> usize {
             let _ = fs::remove_file(&note);
         }
     }
+    // No preview runs now, and what one worked on is thrown away when it ends.
+    // drop: on most servers there is none, and one that stays is read by nobody
+    let _ = crate::gone::away(home, &home.join("previews"));
     ended
 }
 

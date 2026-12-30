@@ -269,8 +269,9 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         limits.set(name, value).map_err(|why| format!("azrun serve: {why}"))?;
     }
     limits.check().map_err(|why| format!("azrun serve: {why}"))?;
+    let began = crate::unit::began(&|name| std::env::var(name).ok());
     let engine = if flags.switch("--no-sandbox-for-tests") {
-        Engine::Direct
+        without_a_sandbox(began)?
     } else {
         let program = PathBuf::from(flags.one("--engine").ok_or("azrun serve: --engine PATH is needed (the wasmer of the tools store). Run azrun help serve.")?);
         if !program.is_file() {
@@ -304,7 +305,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let walls = crate::engine::kept(&engine);
     let context = Context { home: home.clone(), engine, limits, ports, callers: Arc::new(callers), compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps), on_disk: Default::default(), versions: Default::default(), sandboxes: Default::default() };
     let networks = Networks::new(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
-    let server = Arc::new(server::Server::spawn(Arc::clone(&networks), listener, socket.clone(), crate::unit::began(&|name| std::env::var(name).ok())));
+    let server = Arc::new(server::Server::spawn(Arc::clone(&networks), listener, socket.clone(), began));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {
         let socket = socket.clone();
         // It ends with the process: systemd asks no more once the service stops.
@@ -317,6 +318,16 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             })
             .map_err(|error| format!("azrun serve: the thread for the watchdog of systemd: {error}"))?;
     }
+    let others = Arc::clone(&networks);
+    crate::fault::begun("azrun", "the old folders of networks that this server left", thread::Builder::new().name("azrun-others".to_string()).spawn(move || {
+        crate::fault::again("azrun", "the old folders of networks that this server left", &|| false, &mut || {
+            loop {
+                // The proxy has named every network that it still has sites of long before that.
+                thread::sleep(std::time::Duration::from_secs(60));
+                others.empty_the_others();
+            }
+        });
+    }));
     // drop: a runner whose log is closed still runs its apps, and `azrun state` says the walls too
     let _ = writeln!(out, "azrun: walls of the apps: {}", walls.sentence());
     let _ = writeln!(out, "azrun {VERSION} listens on {} with the home {}", socket.display(), home.display());
@@ -463,6 +474,14 @@ fn call_target(command: &str, args: &[String], out: &mut dyn Write) -> Result<()
     let flags = Flags::parse(command, args, &["--socket", "--network", "--site", "--version"], &[])?;
     let body = serde_json::json!({ "site": site_of(command, &flags)?, "version": version_of(command, &flags)? }).to_string();
     show(&client::post_json(&socket_of(command, &flags)?, &network_of(command, &flags)?, &format!("/v1/{command}"), &body)?, out)
+}
+
+/// A test starts the commands of an app as plain programs. A service has the sites of strangers, so a line in its unit cannot take their walls away.
+fn without_a_sandbox(began: crate::unit::Began) -> Result<Engine, String> {
+    match began {
+        crate::unit::Began::ByHand => Ok(Engine::Direct),
+        crate::unit::Began::Service => Err("azrun serve: --no-sandbox-for-tests is for a test that a person starts, and a service manager started this one. Take it out of the unit".to_string()),
+    }
 }
 
 #[cfg(test)]

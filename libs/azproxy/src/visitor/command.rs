@@ -5,7 +5,7 @@ use std::{io::Write, path::Path};
 
 use azdrive_cli::tools::exit::{self, Failure};
 
-use super::{access, owner};
+use super::{access, journal, owner};
 #[cfg(not(feature = "install"))]
 use crate::cli::no_ssh;
 #[cfg(feature = "install")]
@@ -16,6 +16,7 @@ use crate::{
     home::Home,
     machines, networks,
     outcome::End,
+    relay::command::{root_of, said},
     store::Store,
 };
 #[cfg(feature = "install")]
@@ -63,6 +64,11 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
     }
     let change = match word {
         "show" | "invite" => None,
+        "passkeys" => return passkeys(parsed, env, site, None, out),
+        "remove" => {
+            let member = parsed.value("member").ok_or_else(|| Failure::usage("access remove: --member ID is the person, as azproxy access passkeys lists them"))?;
+            return passkeys(parsed, env, site, Some(member), out);
+        }
         "raw" => {
             let store = here.ok_or_else(|| Failure::usage("access raw: --root DIR is needed: the owner's computer asks for it on the server"))?;
             let folder = store.site(site)?;
@@ -117,7 +123,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
         }
         "rotate" => Some(owner::Change::Rotate),
         "sign-out" => Some(owner::Change::SignOutAll),
-        other => return Err(Failure::usage(format!("access: there is no {other:?}: show, set, visitor, invite, rotate, sign-out or check"))),
+        other => return Err(Failure::usage(format!("access: there is no {other:?}: show, set, visitor, invite, passkeys, remove, rotate, sign-out or check"))),
     };
     let home = home_of(env)?;
     let trust = match (parsed.has("adopt"), parsed.has("replace")) {
@@ -160,6 +166,56 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
     shown["servers"] = serde_json::Value::Array(servers);
     say(out, &crate::json::pretty(&shown))?;
     Ok(end.code())
+}
+
+/// How many passkeys one answer lists.
+const MOST_LISTED: usize = 500;
+
+/// `access passkeys` says who has a passkey for the site. With `remove`, a person, every passkey of that person goes and their sessions end.
+fn passkeys(parsed: &Parsed, env: &Env, site: &str, remove: Option<&str>, out: &mut dyn Write) -> Result<i32, Failure> {
+    #[cfg(feature = "install")]
+    if let Some(servers) = crate::relay::remote::servers_of(parsed)? {
+        // Every server of the site knows them, so a call for one of several is refused as for the settings.
+        access_servers(parsed, &home_of(env)?)?;
+        let mut words = vec!["access", if remove.is_some() { "remove" } else { "passkeys" }, "--site", site, "--json"];
+        words.extend(remove.into_iter().flat_map(|member| ["--member", member]));
+        return crate::relay::remote::run_on(env, &servers, &words, parsed.has("json"), out);
+    }
+    let done = passkeys_here(parsed, env, site, remove).and_then(|text| {
+        say(out, &if parsed.has("json") { crate::json::pretty(&serde_json::json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
+        Ok(exit::OK)
+    });
+    said(parsed, out, done)
+}
+
+fn passkeys_here(parsed: &Parsed, env: &Env, site: &str, remove: Option<&str>) -> Result<String, Failure> {
+    let folder = Store::open(&root_of(parsed, "access")?)?.site(site)?;
+    if !folder.root().is_dir() {
+        return Err(Failure::new(exit::REFUSED, "no-site", format!("{site} is not a site of this server")));
+    }
+    let held = access::held(&folder, env.now)?;
+    let team = held.as_ref().map_or(&[][..], |held| held.settings.team.as_slice());
+    if let Some(name) = remove {
+        let person = team.iter().find(|person| person.id == name || person.email == name.to_ascii_lowercase()).map_or(name, |person| person.id.as_str());
+        let went = journal::update(&folder, |journal| journal.remove_person(person, env.now))?.0.map_err(|code| Failure::new(exit::REFUSED, code, format!("nothing was removed: {person:?} is no id of a person, or the list of removed passkeys is full")))?;
+        return Ok(match went {
+            0 => format!("{person} has no passkey here; every session of theirs has ended"),
+            1 => format!("1 passkey of {person} is removed, and every session of theirs has ended"),
+            more => format!("{more} passkeys of {person} are removed, and every session of theirs has ended"),
+        });
+    }
+    let journal = journal::load(&folder)?;
+    let mut all: Vec<_> = journal.passkeys().map(|(_, key)| key).collect();
+    all.sort_by(|a, b| (&a.subject, a.made).cmp(&(&b.subject, b.made)));
+    let mut lines = vec![if all.is_empty() { "nobody has a passkey".to_string() } else { format!("passkeys: {}", all.len()) }];
+    lines.extend(all.iter().take(MOST_LISTED).map(|key| {
+        let who = team.iter().find(|person| person.id == key.subject).map_or_else(String::new, |person| format!(" ({})", person.email));
+        format!("{}{who}: {}, since {}", key.subject, if key.name.is_empty() { "no name" } else { &key.name }, crate::http::http_date(key.made))
+    }));
+    if all.len() > MOST_LISTED {
+        lines.push(format!("and {} more", all.len() - MOST_LISTED));
+    }
+    Ok(lines.join("\n"))
 }
 
 /// How it stands with a part of the settings, for a person.

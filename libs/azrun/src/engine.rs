@@ -15,7 +15,7 @@
 //! `--no-sandbox-for-tests`, and the service unit never passes it.
 
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -25,6 +25,7 @@ use azlin_service_parent::guest;
 use crate::{
     callers::Listens,
     compiled,
+    gone,
     host_panic::{new_tag, TAG_ENV},
     mounts::{self, make_private_dir, MountPath},
     plan::{expand, Plan},
@@ -123,16 +124,8 @@ pub(crate) static CODE: &str = "code";
 /// # Errors
 ///
 /// The error of the file system.
-pub(crate) fn clear_code(run_dir: &Path) -> io::Result<()> {
-    let own = code_folder(run_dir);
-    let gone = match fs::remove_dir_all(&own) {
-        Err(error) if error.kind() == io::ErrorKind::NotADirectory => fs::remove_file(&own),
-        done => done,
-    };
-    match gone {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
+pub(crate) fn clear_code(home: &Path, run_dir: &Path) -> io::Result<()> {
+    gone::away(home, &code_folder(run_dir))
 }
 
 /// The first words of a line: the engine, its compiler Cranelift, its rules for connections, and what the program needs of it.
@@ -328,9 +321,9 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
 static ENV_FILES: [&str; 2] = ["env-server", "env-job"];
 
 /// Takes the files with the secrets of an ended version away, and the code that it compiled; its next start makes them again.
-pub fn forget(run_dir: &Path) {
+pub fn forget(home: &Path, run_dir: &Path) {
     // drop: what stays here goes before the next start of this version
-    let _ = clear_code(run_dir);
+    let _ = clear_code(home, run_dir);
     for name in ENV_FILES {
         // drop: a version without secrets has none of them, and one that stays is as closed as it was before
         let _ = std::fs::remove_file(mounts::given(run_dir).join(name));

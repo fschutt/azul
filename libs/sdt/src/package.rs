@@ -15,10 +15,7 @@
 //! of suite 3: the key slots are sealed with P-384 and ML-KEM-1024 together, and the footer is signed with Ed25519 and
 //! ML-DSA-87 together. Suite 1 (X25519, Ed25519, not post-quantum) is for the tests (CUT.md).
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use azul_crypto::rng::Rng;
 
@@ -27,6 +24,7 @@ use crate::{
     folder,
     keys::OwnerKeys,
     limits::Limits,
+    partfile::PartFile,
     prelude::MAX_SLOTS,
     suite::Suite,
     writer::{write, Build, Keys, Recipient},
@@ -104,23 +102,11 @@ pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &
     if let Some(block_log2) = request.block_log2 {
         build.block_log2 = block_log2;
     }
-    let part = part_of(request.out);
-    let io = |path: &Path, error: &std::io::Error| SdtError::io(format!("{}: {error}", path.display()));
-    let written = (|| {
-        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&part).map_err(|error| io(&part, &error))?;
-        let secrets = Keys { root: &owner.root, signer: Some(&*owner.signing_seed) };
-        let written = write(&mut file, &build, &secrets, &inputs, limits, rng)?;
-        file.sync_all().map_err(|error| io(&part, &error))?;
-        fs::rename(&part, request.out).map_err(|error| io(request.out, &error))?;
-        Ok::<_, SdtError>(written)
-    })();
-    match written {
-        Ok(written) => Ok(Packaged { files: written.files, bytes: written.size_total, version: written.version, site_id: written.site_id, root: written.root, publisher: owner.publisher() }),
-        Err(error) => {
-            let _ = fs::remove_file(&part);
-            Err(error)
-        }
-    }
+    let mut part = PartFile::create(request.out, rng)?;
+    let secrets = Keys { root: &owner.root, signer: Some(&*owner.signing_seed) };
+    let written = write(&mut part, &build, &secrets, &inputs, limits, rng)?;
+    part.commit()?;
+    Ok(Packaged { files: written.files, bytes: written.size_total, version: written.version, site_id: written.site_id, root: written.root, publisher: owner.publisher() })
 }
 
 /// The proxies a file is sealed to: from 1 to [`MAX_FILE_PROXIES`], none twice, each with a key of `suite`, the suite of the
@@ -146,12 +132,6 @@ fn check_proxies(proxies: &[Vec<u8>], suite: Suite) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// The file the bytes go to first, next to the place: hidden, and named for this process.
-fn part_of(out: &Path) -> PathBuf {
-    let name = out.file_name().map_or_else(|| "page".to_string(), |name| name.to_string_lossy().to_string());
-    out.with_file_name(format!(".{name}.part-{}", std::process::id()))
 }
 
 #[cfg(test)]

@@ -45,8 +45,6 @@ pub const PER_SECOND: u32 = 30;
 pub const WORKERS: usize = 4;
 /// The most `--workers` allows.
 const MOST_WORKERS: usize = 8;
-/// Rows in a page of the list.
-const PAGE_ROWS: usize = 500;
 /// The most pages and rows read from the list.
 const MOST_PAGES: usize = 1000;
 const MOST_ROWS: usize = 200_000;
@@ -96,7 +94,7 @@ pub fn parse_page(body: &[u8]) -> Result<IndexPage, String> {
     }
     let rows = doc["entries"].as_array().ok_or("a page of the list has no entries")?;
     let mut page = IndexPage { rows: Vec::new(), next: doc["next"].as_str().map(str::to_string) };
-    for row in rows.iter().take(1000) {
+    for row in rows.iter().take(crate::cache_http::INDEX_PAGE_ROWS) {
         let text = |name: &str| row[name].as_str().unwrap_or_default().to_string();
         let (key, signer) = (text("key"), text("signer"));
         if !cache::valid_id(&key) || signer.is_empty() || signer.len() > 256 {
@@ -131,7 +129,7 @@ pub struct HttpIndex<'a> {
 
 impl IndexSource for HttpIndex<'_> {
     fn page(&self, after: Option<&str>) -> Result<IndexPage, String> {
-        match self.store.index_text(after, PAGE_ROWS)? {
+        match self.store.index_text(after)? {
             Some(body) => parse_page(&body),
             None if self.limited.load(Ordering::SeqCst) => Err("the shared cache answered 429 (too many requests) for the list of its entries: call pull again in a minute".to_string()),
             None => Err("the shared cache sent no list of its entries (no /v2/index route, or a 429 in the last 30 seconds)".to_string()),

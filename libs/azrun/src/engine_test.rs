@@ -199,7 +199,7 @@ fn a_job_and_the_server_have_a_file_each() {
     assert_eq!((std::fs::read_to_string(&server).unwrap(), std::fs::read_to_string(&job).unwrap()), ("A=\"1\"\n".to_string(), "A=\"2\"\n".to_string()));
     assert_eq!(std::fs::read_dir(mounts::given(&run)).unwrap().count(), 2, "nothing else is left");
     std::fs::create_dir_all(code_folder(&run).join("compiled")).unwrap();
-    forget(&run);
+    forget(scratch.path(), &run);
     assert_eq!([mounts::given(&run), mounts::own(&run)].map(|at| std::fs::read_dir(at).unwrap().count()), [0, 0]);
 }
 
@@ -211,14 +211,14 @@ fn what_an_app_puts_in_the_place_of_its_compiled_code_goes_and_nothing_else() {
     std::fs::create_dir_all(mounts::own(&run)).unwrap();
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("AB.bin"), "of another site").unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     std::fs::write(&own, "a file").unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     std::os::unix::fs::symlink(&other, &own).unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     std::fs::create_dir_all(own.join("compiled")).unwrap();
     std::os::unix::fs::symlink(&other, own.join("compiled/cranelift-v26")).unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     assert!(std::fs::symlink_metadata(&own).is_err());
     assert_eq!(std::fs::read_to_string(other.join("AB.bin")).unwrap(), "of another site");
 }

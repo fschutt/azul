@@ -79,7 +79,6 @@
 5 libs/azci/src/rustc_cache.rs
 2 libs/azci/src/rustc_measure.rs
 1 libs/azci/src/rustc_test_bin.rs
-2 libs/azproxy/src/acme.rs
 1 libs/azrun/src/child.rs
 1 libs/azrun/src/functions/direct.rs
 1 libs/azrun/src/functions/host.rs

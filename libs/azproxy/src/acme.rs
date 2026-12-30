@@ -29,14 +29,14 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
+use azlin_run_program::{Cap, End, Env, Output, Program, Run, Time};
 use azlin_sdt::text::base64url;
 use azul_crypto::{
     compat::{es256_signature_to_der, sha256, Es256Key, ES256_PUBLIC_LEN, ES256_SECRET_LEN},
@@ -416,8 +416,9 @@ pub trait DnsHook {
 /// The command the person gave with `--dns-hook`: `COMMAND present HOST VALUE` and `COMMAND cleanup HOST VALUE`. The command is a path
 /// (a name without a slash is never looked up in `PATH`), started as it is, without a shell; HOST and VALUE are two words of its
 /// argument list (HOST was checked to be a host name, VALUE is base64url text that this program made). It gets the variables that
-/// `--dns-hook-env` names and a short `PATH`, and no other variable of the environment of this program. It runs in a group of its own
-/// and has `timeout` to end; when it does not, the whole group is stopped, so that a program that the script started goes with it.
+/// `--dns-hook-env` names and a short `PATH`, and no other variable of the environment of this program. On Windows it gets our `PATH` and the
+/// folders of the system too ([`azlin_run_program::SYSTEM`]): most programs do not start there without them. It has `timeout` to end; when it
+/// does not, it is stopped with every program that it started.
 #[derive(Debug, Clone)]
 pub struct CommandHook {
     pub program: PathBuf,
@@ -428,9 +429,6 @@ pub struct CommandHook {
 
 /// The `PATH` of a command that `--dns-hook-env PATH` does not give another.
 pub static HOOK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
-/// What ends the group of a command: the shell that every system has, and its words. The number of the group is the word after them.
-static SHELL: &str = "/bin/sh";
-static END_GROUP: &str = "kill -9 -$0";
 /// The most variables `--dns-hook-env` names, and the longest name.
 pub const HOOK_VARS_MAX: usize = 32;
 pub const HOOK_VAR_NAME_MAX: usize = 64;
@@ -478,34 +476,31 @@ impl CommandHook {
         if !has_folder(&self.program) {
             return Err(fail(exit::FAILED, "dns-hook-start", format!("the command {shown} is a bare name and is not looked up in PATH: give the path of the program with --dns-hook")));
         }
-        let mut command = Command::new(&self.program);
-        command.arg(action).arg(host).arg(value).env_clear().env("PATH", HOOK_PATH).stdin(Stdio::null()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
-        for (name, text) in &self.vars {
-            command.env(name, text);
+        let words = [action, host, value];
+        // What it prints is for the person, and our own output can be an answer that a program reads.
+        let to_the_person = |_, piece: &[u8]| {
+            // drop: nobody reads our messages
+            let _ = std::io::stderr().write_all(piece);
+        };
+        let around = if cfg!(windows) { Env::ours(&[azlin_run_program::SYSTEM]) } else { Env::Empty };
+        let mut run = Run::new(Program::file(&self.program), words, around, Time::AtMost(self.timeout)).out(Output::Kept(Cap::first(0))).err(Output::Kept(Cap::first(0))).heard(to_the_person);
+        if cfg!(unix) {
+            run = run.variable("PATH", HOOK_PATH);
         }
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command
-            .spawn()
-            .map_err(|error| fail(exit::FAILED, "dns-hook-start", format!("the command {shown} did not start: {error}. It is the one given with --dns-hook; it is run as: {shown} {action} {host} VALUE")))?;
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(status)) => {
-                    let how = status.code().map_or_else(|| "was ended by a signal".to_string(), |code| format!("ended with status {code}"));
-                    return Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} {action} {host} VALUE {how}: the record {} was not {}", record_name(host), if action == "present" { "put in the zone" } else { "taken away" })));
-                }
-                Ok(None) if start.elapsed() >= self.timeout => {
-                    stop_group(&mut child);
-                    return Err(fail(
-                        exit::TRY_LATER,
-                        "dns-hook-timeout",
-                        format!("the command {shown} {action} {host} VALUE did not end in {} seconds and was stopped with the programs it started. It must return when the record is in the zone", self.timeout.as_secs()),
-                    ));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(error) => return Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} could not be waited for: {error}"))),
+        for (name, text) in &self.vars {
+            run = run.variable(name, text);
+        }
+        // A program that the command leaves behind on purpose goes on.
+        let ran = run.what_it_leaves_may_stay().run().map_err(|why| fail(exit::FAILED, "dns-hook-start", format!("the command of --dns-hook did not start: {why}. It is run as: {shown} {action} {host} VALUE")))?;
+        match ran.end {
+            End::Code(0) => Ok(()),
+            End::OverTime(_) => Err(fail(
+                exit::TRY_LATER,
+                "dns-hook-timeout",
+                format!("the command {shown} {action} {host} VALUE did not end in {} seconds and was stopped with the programs it started. It must return when the record is in the zone", self.timeout.as_secs()),
+            )),
+            how @ (End::Code(_) | End::Signal(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_)) => {
+                Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} {action} {host} VALUE {how}: the record {} was not {}", record_name(host), if action == "present" { "put in the zone" } else { "taken away" })))
             }
         }
     }
@@ -519,31 +514,9 @@ pub fn runs_hook(words: &str, program: &Path) -> bool {
     ["present", "cleanup"].iter().any(|action| words.split_once(&format!("{} {action} ", program.display())).is_some_and(|(before, _)| is_start(before)))
 }
 
-/// Whether these are the words of the shell that ends a command which took too long ([`stop_group`]).
-#[must_use]
-pub fn ends_hook(words: &str) -> bool {
-    let mut rest = Some(words);
-    for word in [SHELL, "-c", END_GROUP] {
-        rest = rest.and_then(|rest| rest.strip_prefix(word)?.strip_prefix(' '));
-    }
-    rest.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
 /// Whether a path has a folder part: `./hook`, `bin/hook` and `/opt/hook` do, `hook` does not.
 fn has_folder(path: &Path) -> bool {
     path.parent().is_some_and(|parent| !parent.as_os_str().is_empty())
-}
-
-/// Ends the child and the group of programs that it started (it was made the leader of a group): `kill -9 -PGID` of the shell that
-/// every system has, and the child itself when that did not work.
-fn stop_group(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        // drop: the command itself is ended below; without a shell only the programs that it started may stay
-        let _ = Command::new(SHELL).arg("-c").arg(END_GROUP).arg(child.id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 impl DnsHook for CommandHook {
