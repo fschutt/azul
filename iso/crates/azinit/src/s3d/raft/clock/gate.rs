@@ -125,7 +125,7 @@ fn of_the_registry(order: &[u8]) -> Regular {
         }
         Sender::Cluster(Job::Tick) => Regular::Work(MassKind::Purge),
         Sender::Cluster(Job::Keys | Job::LinkCounts | Job::Map)
-        | Sender::People
+        | Sender::People(..)
         | Sender::Service(_) => Regular::Other,
     }
 }

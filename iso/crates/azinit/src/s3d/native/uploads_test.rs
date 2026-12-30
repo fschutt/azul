@@ -2,6 +2,7 @@
 
 use azlin_proto::contract4::native::Status;
 use azlin_wire::refuse::{Missing, NotFound, Refusal};
+use azlin_wire::verbs::PackCommitAnswer;
 use tokio::time::{sleep, timeout};
 
 use super::super::test_bed::*;
