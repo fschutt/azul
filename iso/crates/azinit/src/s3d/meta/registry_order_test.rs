@@ -4,83 +4,29 @@
 //! removed. The object beside it stands for the file that the device writes.
 
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
-use azlin_regbase::{
-    AccountKind, AnchorSet, ClientVersion, CredentialNonce, SignedBytes, SignerId, TokenHash,
-};
-use azlin_registry::account::{
-    EntitlementError, EntitlementFacts, EntitlementVerifier, KeyRevocationFacts,
-    KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier, PolicyDefaults,
-};
-use azlin_registry::dispatch::{Answer, Answered, Checks, Command, Entry, Refresh, Stopped};
+use azlin_regbase::{ClientVersion, CredentialNonce, SignerId, TokenHash};
+use azlin_registry::dispatch::{Answer, Answered, Command, Entry, Refresh, Stopped};
+use azlin_registry::registry_digest;
 use azlin_registry::rows::KeyState;
 use azlin_registry::session::{
     DeviceProof, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
 use azlin_registry::testkit::{filler_signer, Fixture, TestToken};
-use azlin_registry::{registry_digest, AccountPolicy};
 use azlin_seams::RestoreEpoch;
 use rusqlite::Transaction;
 
 use super::super::db::MetaDb;
 use super::bed_tests::{credential_key, filled, take_out};
+use super::checks::Checker;
 use super::order::{both, Outcome};
 use super::*;
-
-/// No order of these tests carries the signature of a service.
-struct NoService;
-
-impl EntitlementVerifier for NoService {
-    fn verify(
-        &self,
-        _signed: &SignedBytes,
-        _anchors: &AnchorSet,
-        _now: LeaderTime,
-    ) -> Result<EntitlementFacts, EntitlementError> {
-        Err(EntitlementError::KeyRevoked)
-    }
-}
-
-impl OperatorVerifier for NoService {
-    fn verify(
-        &self,
-        _signed: &SignedBytes,
-        _anchors: &AnchorSet,
-        _now: LeaderTime,
-    ) -> Result<OperatorFacts, OperatorError> {
-        Err(OperatorError::KeyRevoked)
-    }
-}
-
-impl KeyRevocationVerifier for NoService {
-    fn verify(
-        &self,
-        _signed: &SignedBytes,
-        _anchors: &AnchorSet,
-        _now: LeaderTime,
-    ) -> Result<KeyRevocationFacts, OperatorError> {
-        Err(OperatorError::KeyRevoked)
-    }
-}
-
-impl PolicyDefaults for NoService {
-    fn policy_for(&self, kind: AccountKind) -> AccountPolicy {
-        let base = Fixture::new();
-        base.account_row(base.account, kind).policy
-    }
-}
-
-const CHECKS: Checks<'static> = Checks {
-    entitlement: &NoService,
-    defaults: &NoService,
-    operator: &NoService,
-    key_revocation: &NoService,
-};
 
 const BUCKET: &str = "drive";
 
 /// An account with two devices of the same person. The first one has a session.
 struct Bed {
     db: MetaDb,
+    checker: Checker,
     base: Fixture,
     second: DeviceId,
     /// The key that this leader has open.
@@ -101,6 +47,7 @@ impl Bed {
             .unwrap();
         Bed {
             db,
+            checker: Checker::new(),
             base,
             second,
             signs_with,
@@ -117,7 +64,7 @@ impl Bed {
         self.index += 1;
         let entry = Entry {
             ctx: self.base.ctx(self.index, 1_800_000_000 + self.index),
-            checks: &CHECKS,
+            checks: &self.checker.checks(),
         };
         let tx = self.db.conn.transaction().unwrap();
         let answer = apply(&tx, &entry)?;

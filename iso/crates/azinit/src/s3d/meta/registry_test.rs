@@ -161,6 +161,7 @@ fn some_change(rng: &mut SeededRng, ids: &Ids, base: &Fixture, key: &KeyEpochRow
             ends_at: maybe(rng.below(2), someday),
             name_sealed: None,
             key_epoch: azlin_keys::Epoch::new(1).unwrap(),
+            key: None,
             log_seq: rng.next_u64(),
         }),
         14 | 15 => match rng.below(3) {
