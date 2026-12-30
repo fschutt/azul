@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use azlin_cluster_map::keys::MapTrust;
 use azlin_content::{PackId, PackName};
+use azlin_erasure::Standing;
 use azlin_policy::Policy;
 use azlin_regbase::{
     AccountKind, AccountRole, DayStart, DeviceId, HardwareChip, Named, ObjectName, PasskeyDocument,
-    PasskeyId, PasskeyProof, PasskeySignature, RecordPlace, SmallText, UserGroupId,
+    PasskeyId, PasskeyProof, PasskeySignature, RecordPlace, SignedBytes, SmallText, UserGroupId,
 };
 use azlin_seams::ByteCount;
 use azlin_spaces::{
@@ -23,11 +25,15 @@ use azlin_wire::values::{Envelope, SealedNote};
 use azlin_wire::verbs::{Audience, KeyOf, LinkKind, WrappedKey};
 
 use super::*;
+use crate::account::{
+    apply_operator, AccountOutcome, AccountRefusal, AccountWrite, OperatorAction, OperatorError,
+    OperatorFacts, OperatorRowCmd, OperatorVerifier,
+};
 use crate::apply::refusal_defects;
 use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::registry_digest;
 use crate::entries::{EntryRow, LogMark};
-use crate::erase_rows::Owner;
+use crate::erase_rows::{open_to, standing_of, OpenTo, Owner};
 use crate::rows::{
     AccountState, DeviceState, GroupKind, GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow,
     GroupState, LogAction, LogLine, MemberState, RevocationRow, RevokeReason,
@@ -578,6 +584,108 @@ fn a_leader_alone_erases_no_account() {
         let reply = begins(&mut registry, &wants, COUNTS, anna, place(3));
         assert_eq!(reply, expected);
     }
+}
+
+/// The check of the operator's signature, which says that he has signed this.
+struct HeSigned(OperatorFacts);
+
+impl OperatorVerifier for HeSigned {
+    fn verify(
+        &self,
+        _: &SignedBytes,
+        _: &MapTrust,
+        _: LeaderTime,
+    ) -> Result<OperatorFacts, OperatorError> {
+        Ok(self.0)
+    }
+}
+
+/// The operator signs that `account` goes once more, with the day of its line.
+fn goes_once_more(registry: &mut MemRegistry, account: AccountId, day: DayStart) -> AccountOutcome {
+    let row = registry.account(&account).unwrap().unwrap();
+    let he_signed = HeSigned(OperatorFacts {
+        account,
+        action: OperatorAction::EraseAgain { day },
+        seq: row.operator_seq + 1,
+        signed_at: day,
+    });
+    let order = OperatorRowCmd {
+        signed: SignedBytes::from_slice(b"an order").unwrap(),
+    };
+    let done = apply_operator(&*registry, &he_signed, &ctx(at(COUNTS + 3)), &order).unwrap();
+    registry.commit(&done.changes).unwrap();
+    let now = registry.account(&account).unwrap().unwrap();
+    assert_eq!(now.operator_seq, row.operator_seq + 1);
+    done.reply
+}
+
+/// All servers burn, and the copy is older than Anna's order: her account is in use there, and its team log has no order. The journal has
+/// her line.
+fn after_the_fire(anna: AccountId, day: DayStart) -> MemRegistry {
+    let mut copy = only_bob();
+    copy.commit(&tables(anna, AccountState::Writable, [PHOTOS, TAXES]))
+        .unwrap();
+    put_objects(&mut copy, anna, PHOTOS, 9);
+    put_objects(&mut copy, anna, TAXES, 4);
+    let line = Erased {
+        account: anna,
+        paper: EntitlementVersion(7),
+        day,
+    };
+    copy.commit(&[Change::PutEraseRow(EraseRow::Line(line))])
+        .unwrap();
+    copy
+}
+
+#[test]
+fn an_erased_account_is_closed_after_a_restore_and_goes_with_the_operators_word() {
+    let (mut registry, anna, team_with_order) = anna_and_bob();
+    regular_work(&mut registry, &team_with_order, at(COUNTS));
+    let day = DayStart::of(at(COUNTS));
+
+    let mut copy = after_the_fire(anna, day);
+    let (_, no_order) = team(Vec::new());
+    assert_eq!(open_to(&copy, anna), Ok(OpenTo::Nobody));
+    assert_eq!(regular_work(&mut copy, &no_order, at(COUNTS + 3)), []);
+    assert_eq!(standing_of(&copy, anna), Ok(Standing::SetAside));
+
+    let reply = goes_once_more(&mut copy, anna, day);
+    assert!(matches!(reply, AccountOutcome::Done(done) if done.write == AccountWrite::Updated));
+    assert_eq!(standing_of(&copy, anna), Ok(Standing::Erasing));
+    // Two servers of the operator send the same order. The second one changes only the number.
+    let reply = goes_once_more(&mut copy, anna, day);
+    assert!(matches!(reply, AccountOutcome::Done(done) if done.write == AccountWrite::Unchanged));
+    let replies = regular_work(&mut copy, &no_order, at(COUNTS + 3));
+    assert_eq!(replies.last(), Some(&EraseReply::Went(Went::Gone)));
+    // The same rows as after the first deletion. Bob has all he had.
+    assert_eq!(registry_digest(&copy), registry_digest(&registry));
+}
+
+/// The operator's key alone erases nobody. RED when Bob, who never asked for it, can go this way.
+#[test]
+fn erase_again_erases_nobody_without_a_line() {
+    let day = DayStart::of(at(COUNTS));
+    let (anna, _) = wants_to_go();
+    let mut copy = after_the_fire(anna, day);
+    let refused = AccountOutcome::Refused(AccountRefusal::NotErased);
+    let spaces = |registry: &MemRegistry, of: AccountId| {
+        registry.space_rows_page(&of, &SpaceRowKey::Root, EntriesLimit::MAX)
+    };
+    let bobs = spaces(&copy, BOB);
+    assert_eq!(goes_once_more(&mut copy, BOB, day), refused);
+    assert_eq!(standing_of(&copy, BOB), Ok(Standing::NotErased));
+    assert_eq!(spaces(&copy, BOB), bobs);
+    // The line has another day.
+    let before = DayStart::of(at(COUNTS - 1));
+    assert_eq!(goes_once_more(&mut copy, anna, before), refused);
+    assert_eq!(standing_of(&copy, anna), Ok(Standing::SetAside));
+    // An operator had closed the account when the copy was made.
+    let mut row = copy.account(&anna).unwrap().unwrap();
+    row.ban_until = Some(DayStart::of(at(90)));
+    copy.commit(&[Change::PutAccount(row)]).unwrap();
+    let banned = AccountOutcome::Refused(AccountRefusal::AccountBanned);
+    assert_eq!(goes_once_more(&mut copy, anna, day), banned);
+    assert_eq!(standing_of(&copy, anna), Ok(Standing::SetAside));
 }
 
 /// A lawyer has put a hold on the photos, and a file of the taxes is locked for ten more days.

@@ -59,7 +59,7 @@ fn a_row_that_the_operator_did_not_sign_stays_where_it_is() {
     let good = order(BOB, 1, Does::Lock);
     let forged = order_by(&his, ANNA, 9, Does::Lock).to_text();
     let changed = good.to_text().replace("order=lock", "order=archive");
-    let texts = [forged.as_str(), "lock account 1", &changed, &good.to_text()].map(str::to_owned);
+    let texts = [forged, "lock account 1".to_owned(), changed, good.to_text()];
     let texts = texts.iter().map(String::as_str);
     let found = to_send(texts, &trust(), T0, |_| Ok::<u64, Failed>(0)).unwrap();
     assert_eq!(found.send, [good]);
