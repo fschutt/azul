@@ -58,8 +58,10 @@ fn a_key_that_the_log_does_not_name_has_no_text() {
     of_bob.of = KeyOf::Member {
         member: member(BOB),
     };
-    let mut of_names = right.clone();
-    (of_names.of, of_names.kind) = (KeyOf::Names, WrapKind::Names);
+    // The key of the names is there for the life of the account, so it has no second one.
+    let mut of_names = bed.wrap_of_names(ALICES_LAPTOP, &bed.names_key(), ALICE);
+    assert_eq!(context(&team, &of_names), Some(bed.names_key().ctx()));
+    of_names.epoch = Epoch::new(2).expect("a number from 1 on");
     let mut as_space = right;
     as_space.kind = WrapKind::SpaceKey;
     let of_group = bed.wrap_of_group(ALICES_LAPTOP, group(1), SALES, ALICE);

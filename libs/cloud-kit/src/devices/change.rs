@@ -12,6 +12,7 @@ use azlin_client::{
         Whom, WithKey,
     },
     first::AccountAddress,
+    new_keys::names::Names,
     signed_in::TeamLog,
     Client, NotDone,
 };
@@ -25,6 +26,7 @@ use azul_storage::runtime::block_on;
 
 use super::{
     fault::Fault,
+    names::Called,
     this_device::{HowNew, ThisDevice},
 };
 
@@ -37,9 +39,10 @@ pub(super) const LOOKS: usize = 10;
 pub(super) const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 /// One device of the person, as the signed log has it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub device: DeviceId,
+    pub called: Called,
     /// Whether it is this one.
     pub is_this: bool,
     /// When it came in.
@@ -72,6 +75,12 @@ impl ThisDevice {
         }
         let seen = self.voice().seen().clone();
         let days = |device: &DeviceId| seen.iter().find(|seen| seen.device == *device);
+        let names = match self.names() {
+            Ok(names) => names,
+            Err(alarm) if alarm.is_alarm() => return Err(alarm),
+            // The list is good without the names.
+            Err(_no_names_now) => Names::default(),
+        };
         let now = self.now()?;
         let log = self.team()?.at(now);
         let member = self.member(&log)?;
@@ -80,6 +89,7 @@ impl ThisDevice {
             .filter(|device| device.revoked_at.is_none())
             .map(|device| Listed {
                 device: device.id,
+                called: Called::by(names.device(&device.id), &device.id),
                 is_this: device.id == self.id(),
                 since: device.added_at,
                 waits_until: device.hold.filter(|_| !device.state.is_active_at(now)),

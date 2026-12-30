@@ -1,5 +1,5 @@
 use azlin_proto::placement::fixture::{issuer, map_key, map_key_of, root_of, vouched};
-use azlin_proto::placement::sign::{key_trust, MapKey};
+use azlin_proto::placement::sign::{key_trust, MapKey, KEY_OVERLAP_SECS};
 use azlin_regbase::{DayStart, LeaderTime};
 
 use super::*;
@@ -71,6 +71,40 @@ fn a_row_that_the_operator_did_not_sign_stays_where_it_is() {
     ];
     let why: Vec<WhyNot> = found.left_out.iter().map(|left_out| left_out.why).collect();
     assert_eq!(why, expected);
+}
+
+/// Order 3 is carried out, and its map key has been replaced long ago. RED when the operator hears of it in every look. Order 4 still waits, and
+/// nobody carries it out with that key.
+#[test]
+fn an_order_that_is_carried_out_needs_its_key_no_more() {
+    let (old, new) = (map_key(0), map_key(1));
+    let rows = [
+        vouched(&old, T0 - 10 * KEY_OVERLAP_SECS),
+        vouched(&new, T0 - 2 * KEY_OVERLAP_SECS),
+    ];
+    let trust = key_trust(Some(&issuer()), &[], &rows);
+    let orders = [
+        order_by(&old, ANNA, 3, Does::Lock),
+        order_by(&old, ANNA, 4, Does::Unlock),
+        order_by(&new, ANNA, 5, Does::LinksOff),
+    ];
+    let texts: Vec<String> = orders.iter().map(AccountOrder::to_text).collect();
+    let texts = texts.iter().map(String::as_str);
+    let found = to_send(texts, &trust, T0, |_| Ok::<u64, Failed>(3)).unwrap();
+    assert_eq!(found.send, [orders[2].clone()]);
+    let left_out: Vec<usize> = found.left_out.iter().map(|left_out| left_out.row).collect();
+    assert_eq!(left_out, [1]);
+    assert!(matches!(
+        found.left_out[0].why,
+        WhyNot::NotSigned(RestoreSigRefusal::RetiredKey { key_gen: 0 })
+    ));
+}
+
+/// The table still has the orders about an account that is erased.
+#[test]
+fn the_orders_about_an_account_that_is_gone_stay_where_they_are() {
+    let rows = [order(ANNA, 1, Does::Lock), order(ANNA, 2, Does::Unlock)];
+    assert_eq!(sorted(&rows, u64::MAX), ToSend::default());
 }
 
 /// Two computers of the operator signed order 4 about Anna, one to lock and one to unlock. Neither goes, and what comes after it does.

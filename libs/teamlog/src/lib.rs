@@ -154,7 +154,7 @@ pub use receivers::{Claim, KeysNow, NewestKey, SealsTo};
 pub use replay::{apply_stored, replay, replay_stored};
 pub use roles::{MemberKind, Role};
 pub use sealed::{open_names, seal_names, SealError, SealKey};
-pub use settle::{settle, settle_to_head, EntryAfterHead};
+pub use settle::{next_end, settle, settle_and_hold, settle_to_head, EntryAfterHead};
 pub use state::{
     Delegation, EntitlementFacts, Life, MayBeErased, PendingOpen, RefusedKey, StateView, TeamState,
     MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS, MAX_GROUPS_PER_MEMBER,

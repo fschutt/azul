@@ -1,10 +1,12 @@
 //! Objects that are there: how they are read, deleted and listed.
 
+use azlin_content::pack::pack_name;
 use azlin_creds::AppPerms;
 use azlin_proto::contract4::native::Status;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_regbase::LeaderTime;
 use azlin_registry::dispatch::sync::NoSync;
+use azlin_seams::ByteCount;
 use azlin_wire::ids::Again;
 use azlin_wire::refuse::{Forbidden, NotFound, Refusal, WhyForbidden, WhyWait};
 use azlin_wire::values::{Count, ObjectLength, Setting, WhyNotKnown};
@@ -224,9 +226,13 @@ async fn a_delete_without_an_answer_is_not_known() {
 async fn an_order_that_the_registry_refuses_is_refused() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    bed.desk.will_say(SyncReply::No(NoSync::LogsFull));
+    let full = NoSync::LogsFull {
+        used: ByteCount::new(9),
+        most: ByteCount::new(8),
+    };
+    bed.desk.will_say(SyncReply::No(full.clone()));
     let got = delete(&bed, &alice).await;
-    let (told, body) = NoSync::LogsFull.told();
+    let (told, body) = full.told();
     assert_eq!((got.refused(), &got.body), (told, &body));
 }
 
@@ -313,7 +319,7 @@ async fn a_list_in_parts_is_the_whole_list() {
     let line = Listed {
         name: config,
         length: ObjectLength::new(bytes.len() as u64).unwrap(),
-        hash: PackName::of(&bytes),
+        hash: pack_name(&bytes),
         time: told.time,
         hidden_until: Setting::Unset,
         // no head has named it yet

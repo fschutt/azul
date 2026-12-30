@@ -119,6 +119,14 @@ impl About<'_> {
         })
     }
 
+    /// Whoever opens the account with this change.
+    fn first_owner(&self) -> Option<MemberId> {
+        self.ops.iter().find_map(|op| match op {
+            Op::Genesis { owner, .. } => Some(*owner),
+            _ => None,
+        })
+    }
+
     fn new_key_of_person(&self, id: &MemberId) -> bool {
         let new = |op: &Op| matches!(op, Op::MemberRekey { member, .. } if member == id);
         self.ops.iter().any(new)
@@ -184,8 +192,7 @@ impl<'s> Claims<'s> {
                 if place.epoch != Epoch::FIRST {
                     return Err(KeyRefused::NotNewest);
                 }
-                let persons = self.state.members().map(|member| member.id);
-                let mut persons = persons.filter(|member| about.person(member));
+                let mut persons = self.keys.receivers_of_names().filter(|id| about.person(id));
                 let is_his = |member: MemberId| {
                     self.newest(SealsTo::Member(member)) == Some(place.recipient)
                 };
@@ -340,6 +347,30 @@ impl<'s> Claims<'s> {
         })
     }
 
+    /// Whether the key of the names comes with the account. The account has one for life, and at this time only the first device has it. When
+    /// it keeps the key for itself and is stolen, nobody ever sees a name in this account.
+    fn check_names(
+        &self,
+        seen: &impl RegistryRead,
+        account: &AccountId,
+        owner: &MemberId,
+    ) -> Result<(), NotKept> {
+        let recipient = self.newest(SealsTo::Member(*owner));
+        let place = WrapPlace {
+            epoch: Epoch::FIRST,
+            kind: WrapKind::Names,
+            recipient: recipient.ok_or(KeyRefused::Unusable)?,
+        };
+        let of = TeamKeyOf::Names;
+        match seen.team_row(account, &TeamRowKey::Key { of, place })? {
+            Some(_) => Ok(()),
+            None => Err(NotKept::LeftOut {
+                member: *owner,
+                place,
+            }),
+        }
+    }
+
     /// Whether everybody who opens this person's newest key has a wrap of it. When the company may open his files on the day on which he
     /// leaves, that is the company as well: an app that forgets its wrap would leave it with nothing, and nobody would hear of it before.
     fn check_complete(&self, id: &MemberId, stored: &Stored) -> Result<(), NotKept> {
@@ -472,6 +503,9 @@ pub(super) fn take<V: RegistryRead>(
     for member in &complete {
         let stored = stored_of(rows.seen(), &rows.account(), member)?;
         claims.check_complete(member, &stored)?;
+    }
+    if let Some(owner) = about.first_owner() {
+        claims.check_names(rows.seen(), &rows.account(), &owner)?;
     }
     Ok(())
 }

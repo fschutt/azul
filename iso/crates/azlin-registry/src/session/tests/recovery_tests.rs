@@ -9,15 +9,15 @@ use azlin_regbase::{
     AccountId, AccountRole, AsksFrom, ClientVersion, DocumentKey, HardwareSignature, MemberId, Way,
 };
 
-use crate::rows::{AccountState, DeviceState, MemberState, ProofOnConnection};
+use crate::rows::{AccountDoor, AccountState, DeviceState, MemberState, ProofOnConnection};
 use crate::session::{Reaches, RefreshOutcome, RefreshRefusal, RefreshSubject};
 use crate::store::{Change, RegistryRead};
 use crate::team_rows::TeamRowKey;
 use crate::testkit::{connection, key_proof, Fixture};
 
 use super::support::{
-    changes_nothing, day, edit_account, edit_device, edit_member, grant_of, key_of, nonce, put_way,
-    refusal_of, run, stamp, way_cmd, SCENARIO_NOW,
+    changes_nothing, day, device_cmd, edit_account, edit_device, edit_member, give_device_key,
+    grant_of, key_of, nonce, put_way, refusal_of, run, stamp, way_cmd, SCENARIO_NOW,
 };
 
 const NOW: u64 = SCENARIO_NOW;
@@ -211,6 +211,37 @@ fn a_code_is_good_for_its_person_and_this_connection_only() {
     };
     let applied = run(&fx.reg, &fx, NOW, &cmd);
     assert!(matches!(applied.reply, RefreshOutcome::Granted(_)));
+}
+
+/// A thief has Emil's laptop, and the operator has closed the account. The laptop still has its key and gets no credential for it. Emil finds
+/// his paper later and gets the ten minutes in which his next device comes in. That one waits until the operator opens the account again.
+#[test]
+fn the_paper_opens_a_closed_account_for_its_owner_only() {
+    let (mut fx, paper) = with_paper();
+    let laptop = key_of(0x31);
+    let device = fx.device;
+    give_device_key(&mut fx, device, &laptop);
+    let of_the_laptop = device_cmd(&fx, &laptop, None, 1);
+    let laptop_asks = |fx: &Fixture| run(&fx.reg, fx, NOW, &of_the_laptop);
+    assert_eq!(
+        grant_of(&laptop_asks(&fx)).facts.reaches,
+        Reaches::AllOfThePerson
+    );
+
+    edit_account(&mut fx, |row| row.door = AccountDoor::Closed);
+    let refused = laptop_asks(&fx);
+    assert_eq!(refusal_of(&refused), RefreshRefusal::AccountLocked);
+    assert!(changes_nothing(&refused));
+    let applied = with_code(&fx, &paper);
+    let facts = &grant_of(&applied).facts;
+    assert_eq!(facts.reaches, Reaches::Recovering);
+    assert_eq!(facts.expires_at, stamp(NOW + 600));
+    let of_a_thief = with_code(&fx, &key_of(0x38));
+    assert_eq!(refusal_of(&of_a_thief), RefreshRefusal::Unauthorized);
+
+    edit_account(&mut fx, |row| row.door = AccountDoor::Open);
+    let again = laptop_asks(&fx);
+    assert_eq!(grant_of(&again).facts.reaches, Reaches::AllOfThePerson);
 }
 
 /// What stands in the way of whoever has the right code, and what he hears.

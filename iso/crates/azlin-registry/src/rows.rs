@@ -81,6 +81,21 @@ closed_enum! {
 }
 
 closed_enum! {
+    /// Whether the operator has closed an account because the wrong person may be in it.
+    ///
+    /// Example: Emil's only laptop is stolen, and he does not have his paper at hand. He writes to the operator, who closes the account: the
+    /// thief reads no more file. Emil comes back with the paper later, and the operator opens it again.
+    ///
+    /// Caller: `AccountRow::door`; whoever asks what an account lets its people do.
+    AccountDoor, "account door", {
+        /// Its state and its holds say what it takes.
+        Open = 0 => "open",
+        /// No device, no app and no link reads or writes any of it. Only a way back opens: a paper, or two contacts.
+        Closed = 1 => "closed",
+    }
+}
+
+closed_enum! {
     /// The state of a member (planning/architecture.md section 5.3 `reg_member.state`).
     ///
     /// Caller: `MemberRow::state`; S9b (a suspended or removed member gets no credential), S9c.
@@ -691,6 +706,8 @@ registry_tables! {
         pub ban_until: Option<DayStart> => ["ban_until" DayStart Time],
         /// `links_disabled`: public links paused after reports, until the operator switches them back on.
         pub links_disabled: bool => ["links_disabled" NotATime Flag],
+        /// `door`: whether the operator has closed the account for everybody.
+        pub door: AccountDoor => ["door" NotATime Word],
         /// `opaque_setup`: the account's own OPAQUE server setup, sealed to the voters.
         pub opaque_setup: Option<SealedBlob> => ["opaque_setup" NotATime Sealed],
         /// `entitlement`: the latest entitlement, signed by the payments key.

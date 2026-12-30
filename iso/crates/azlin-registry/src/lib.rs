@@ -120,7 +120,7 @@ pub use events::{
 pub use groups::{day_not_before, group_changes, GroupWrite};
 pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
 pub use rows::{
-    AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
+    AccountDoor, AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
     GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, InvitationRow,
     KeyEpochRow, LastGiven, LogLine, LostCredential, MemberRow, MemberState, RevocationRow,
     RevocationSubject, RevokeReason, VoterSet,

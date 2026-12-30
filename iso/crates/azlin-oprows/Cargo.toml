@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Operator-signed rows that take access away (link blocks, takedowns, account actions, holds, revocations), the node's view of them, the mass-revocation watch, the hourly quota row"
 
 [dependencies]
+azlin-links = { workspace = true }
 azlin-regbase = { workspace = true }
 azlin-proto = { workspace = true }
 thiserror = { workspace = true }

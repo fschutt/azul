@@ -27,7 +27,7 @@ use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
 use azlin_proto::placement::sign::MapTrust;
-use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
+use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, Sure};
 use azlin_proto::units::{ByteSize, UnixSecs};
 use azlin_regbase::{
     sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DeviceId, DocumentKey,
@@ -519,6 +519,7 @@ impl Desk {
                 snap: &rows,
                 frozen_bytes: &frozen_bytes,
                 now,
+                sure: Sure::Agreed,
                 me: 1,
                 group_speaks_6: false,
             };
@@ -598,8 +599,11 @@ fn by_the_credential(whether: &Whether) -> May {
     };
     let allows = |need| scopes.allows(&ScopedOp::App { space, need });
     let is_an_app = scopes.as_slice().iter().any(|scope| match scope {
-        Scope::App(_) => true,
-        Scope::LinkRead { .. } | Scope::RequestUpload { .. } | Scope::LogAppend { .. } => false,
+        Scope::App(_) | Scope::AppItself => true,
+        Scope::LinkRead { .. }
+        | Scope::RequestUpload { .. }
+        | Scope::LogAppend { .. }
+        | Scope::Recovering => false,
     });
     let one_of_them = [AppPerms::READ, AppPerms::WRITE, AppPerms::MANAGE];
     if allows(need) {

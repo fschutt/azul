@@ -1453,7 +1453,7 @@ pub async fn restore_requests(node: &Node, plan: RestorePlan<'_>) {
                 speaks: node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await,
                 t,
                 page_keys: RESTORE_PAGE_KEYS,
-                signer: Some((&node.cfg.seed, node.node_id)),
+                signer: Some((node.store_keys.clone(), node.node_id)),
             }
         },
         |page, rid| node.propose_with_id(page, rid),
@@ -1597,8 +1597,8 @@ pub struct RestoreRound<'a> {
     pub t: i64,
     /// Keys per page ([`RESTORE_PAGE_KEYS`]).
     pub page_keys: u32,
-    /// The node's identity seed and id: a report is signed with them; none, no report is written (a test of the decisions alone).
-    pub signer: Option<(&'a azlin_proto::keys::Seed, u64)>,
+    /// The key of the node and its id: a report is signed with them; none, no report is written (a test of the decisions alone).
+    pub signer: Option<(azlin_proto::keys::StoreKeys, u64)>,
 }
 
 /// The furthest VERIFIED latch of `request` among the rows its page entry carries: a terminal row the leader's `Trust` accepts for this
@@ -1655,14 +1655,14 @@ async fn write_report<S, G>(
     S: FnMut(&'static str, Vec<azlin_proto::hrana::Value>, String) -> G,
     G: std::future::Future<Output = ()>,
 {
-    let Some((seed, node_id)) = round.signer else {
+    let Some((keys, node_id)) = &round.signer else {
         return;
     };
     let done_at = status
         .terminal()
         .then_some(azlin_proto::units::UnixSecs::<azlin_proto::units::NodeClock>::new(round.t));
     let report = RestoreReport {
-        node_id,
+        node_id: *node_id,
         request_id: request.id.clone(),
         digest: rl::request_digest(request),
         status,
@@ -1670,10 +1670,10 @@ async fn write_report<S, G>(
         objects,
         error: error.map(cut_error),
     };
-    let sig = azlin_proto::nodesig::NodeSigned::sign(report.clone(), seed)
+    let sig = azlin_proto::nodesig::NodeSigned::sign(report.clone(), keys)
         .sig()
         .to_string();
-    let node = i64::try_from(node_id).unwrap_or(-1);
+    let node = i64::try_from(*node_id).unwrap_or(-1);
     let id = request.id.clone();
     if status.terminal() {
         let values = azlin_proto::args![
