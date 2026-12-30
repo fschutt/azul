@@ -3,10 +3,14 @@
 //! ```text
 //! Look { server: Mail }        the processor, the memory, the disks, the services: the numbers of azlin_metrics::host
 //! LookMail { host }            the queue of the mail server, and the end of its certificate
+//! LookReputation { names, .. } what others make of the mail of this server
+//! Knock { hosts }              whether these mail servers can be reached at port 25
 //! SetTimer                     from now on `azdrive monitor sample` writes the numbers of `Look` down once a minute
 //! Timer                        whether it does
 //! History { since }            what it wrote
 //! ```
+
+pub mod reputation;
 
 use std::collections::BTreeMap;
 
@@ -14,6 +18,7 @@ use azlin_metrics::{Kind, Sample};
 use azlin_orders::{Does, Role};
 use serde::{Deserialize, Serialize};
 
+use self::reputation::{Knock, Reputation};
 use crate::{names::DnsName, Seen, Shown};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +27,10 @@ pub enum Order {
     Look { server: Server },
     /// `host` is the name that the certificate of the mail server is for.
     LookMail { host: DnsName },
+    /// The addresses of `names`, which can be asked in a block list, the mail that left in the last 24 hours, and the reports of others about `domain`.
+    LookReputation { names: Vec<DnsName>, domain: DnsName },
+    /// Calls these mail servers at port 25 and waits for their greeting. Many companies keep that port closed on the way out of a new server.
+    Knock { hosts: Vec<DnsName> },
     /// The numbers that are newer than `since`, in seconds since 1970. A long history comes in pages.
     History { since: u64 },
     Timer,
@@ -44,6 +53,8 @@ impl Order {
         match self {
             Order::Look { .. } => "watch-look",
             Order::LookMail { .. } => "watch-look-mail",
+            Order::LookReputation { .. } => "watch-look-reputation",
+            Order::Knock { .. } => "watch-knock",
             Order::History { .. } => "watch-history",
             Order::Timer => "watch-timer",
             Order::SetTimer => "watch-set-timer",
@@ -56,6 +67,8 @@ impl Order {
         match self {
             // read numbers and names of services
             Order::Look { .. } | Order::LookMail { .. } | Order::History { .. } | Order::Timer => Role::Admin,
+            // read numbers and addresses. Admins choose which names are asked and which mail servers are called, and no word of theirs goes there
+            Order::LookReputation { .. } | Order::Knock { .. } => Role::Admin,
             // the account and the units are in this program, and the units start a program that is on the server already
             Order::SetTimer => Role::Admin,
         }
@@ -65,7 +78,7 @@ impl Order {
     #[must_use]
     pub fn does(&self) -> Does {
         match self {
-            Order::Look { .. } | Order::LookMail { .. } | Order::History { .. } | Order::Timer => Does::Looks,
+            Order::Look { .. } | Order::LookMail { .. } | Order::LookReputation { .. } | Order::Knock { .. } | Order::History { .. } | Order::Timer => Does::Looks,
             Order::SetTimer => Does::Changes,
         }
     }
@@ -77,6 +90,9 @@ pub enum Done {
     /// What could not be read is not in the list.
     Looked(Vec<Measured>),
     Mail(Mail),
+    Reputation(Reputation),
+    /// One entry for each host of the order, in the same order.
+    Knocked(Vec<Knock>),
     History(History),
     Timer(Timer),
     /// It is on.
@@ -146,6 +162,10 @@ pub enum No {
     OldProgram,
     /// What was written down, or whether anything was, could not be read.
     NotRead,
+    /// The order has more names or hosts than one order may have.
+    TooMany,
+    /// The part of this program that asks computers elsewhere did not run, or did not answer.
+    NoAnswer,
     /// The account for the timer, its group or its folder could not be made.
     NoAccount,
     NotWritten,

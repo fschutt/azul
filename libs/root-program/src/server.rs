@@ -6,6 +6,7 @@ pub(crate) mod bed;
 pub mod drive;
 mod firewall;
 pub mod mail;
+pub mod outside;
 mod packages;
 mod sshd;
 pub mod system;

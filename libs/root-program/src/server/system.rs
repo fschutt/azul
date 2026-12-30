@@ -78,6 +78,26 @@ pub trait System {
     }
 }
 
+/// Runs a program with an account that systemd makes for it and that is gone afterwards. It owns nothing on this server, so it can do little with what it
+/// reads. It is ended after `time`.
+pub fn as_nobody(system: &dyn System, words: &[&str], input: Input, time: Duration) -> Said {
+    let most = format!("--property=RuntimeMaxSec={}", time.as_secs());
+    let as_service = [
+        "--wait",
+        "--collect",
+        "--quiet",
+        "--pipe",
+        "--property=DynamicUser=yes",
+        most.as_str(),
+        "--property=NoNewPrivileges=yes",
+        "--property=CapabilityBoundingSet=",
+        "--property=ProtectHome=yes",
+        "--",
+    ];
+    // systemd ends it, and says so in a moment
+    system.said("systemd-run", &[&as_service[..], words].concat(), input, time + Duration::from_secs(10))
+}
+
 /// The server that the program runs on.
 pub struct Real;
 

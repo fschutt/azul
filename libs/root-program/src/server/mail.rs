@@ -11,6 +11,7 @@
 //! ```
 
 mod administrator;
+mod deliveries;
 #[cfg(test)]
 mod fake;
 mod link;
@@ -19,6 +20,7 @@ mod live_test;
 mod lock;
 mod password;
 mod relays;
+mod reports;
 mod sending;
 mod uploads;
 mod ways;
@@ -40,6 +42,7 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 pub use self::link::Posted;
+pub(super) use self::{deliveries::deliveries, reports::reports};
 use self::link::{administration, ask_the_kernel, Link, PATIENCE};
 use super::system::System;
 use crate::mail::{Address, Done, DriveCopy, NewPassword, No, Order, Password};

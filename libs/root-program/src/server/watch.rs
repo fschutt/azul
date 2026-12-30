@@ -28,12 +28,16 @@ use zeroize::Zeroizing;
 use super::{
     drive::{Side, PROGRAM},
     mail::{self, MailServer},
-    system::{Answered, Said, System},
+    outside,
+    system::{as_nobody, Answered, Said, System},
 };
 use crate::{
     drive::Runs,
     names::DnsName,
-    watch::{Done, History, Mail, No, Order, Server, Timer},
+    watch::{
+        reputation::{Reputation, HOSTS_MOST, NAMES_MOST},
+        Done, History, Mail, No, Order, Server, Timer,
+    },
     Seen,
 };
 
@@ -50,6 +54,11 @@ const PAPER_MOST: u64 = 1 << 20;
 const PAGE_BYTES: &str = "700000";
 
 const TO_ANSWER: Duration = Duration::from_secs(30);
+/// For a program that needs nothing of this server but its loopback address.
+const SHORT: Duration = Duration::from_secs(20);
+
+/// Where a mail server takes mail from others.
+const MAIL_PORT: u16 = 25;
 
 /// How `azdrive` ends when it does not know a word that it was given.
 const WRONG_WORDS: i32 = 64;
@@ -95,32 +104,15 @@ fn look(server: Server, system: &dyn System, place: &Place) -> Done {
     Done::Looked(host::look(&mut Here { system, place }, role, &units, &Limits::default()).into_iter().map(Into::into).collect())
 }
 
-/// Runs a program that needs nothing of this server but its loopback address, with an account that is gone afterwards.
-fn as_nobody(system: &dyn System, words: &[&str], input: Input) -> Said {
-    let as_service = [
-        "--wait",
-        "--collect",
-        "--quiet",
-        "--pipe",
-        "--property=DynamicUser=yes",
-        "--property=RuntimeMaxSec=20",
-        "--property=NoNewPrivileges=yes",
-        "--property=CapabilityBoundingSet=",
-        "--property=ProtectHome=yes",
-        "--",
-    ];
-    system.said("systemd-run", &[&as_service[..], words].concat(), input, TO_ANSWER)
-}
-
 /// When the certificate ends that the mail server shows for `host`, as `openssl` prints it.
 fn certificate_ends(host: &DnsName, system: &dyn System) -> Option<String> {
     // the input is closed, so it ends after it has the certificate. It says with an error that the certificate is not valid, which is no matter here
-    let Said::Code { printed, .. } = as_nobody(system, &["openssl", "s_client", "-connect", "127.0.0.1:443", "-servername", host.as_str()], Input::Closed) else { return None };
+    let Said::Code { printed, .. } = as_nobody(system, &["openssl", "s_client", "-connect", "127.0.0.1:443", "-servername", host.as_str()], Input::Closed, SHORT) else { return None };
     let (begin, end) = ("-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----");
     let from = printed.find(begin)?;
     let to = from + printed[from..].find(end)? + end.len();
     let certificate = Input::Bytes(Zeroizing::new(format!("{}\n", &printed[from..to]).into_bytes()));
-    match as_nobody(system, &["openssl", "x509", "-noout", "-enddate"], certificate) {
+    match as_nobody(system, &["openssl", "x509", "-noout", "-enddate"], certificate, SHORT) {
         Said::Code { code: 0, printed } => printed.trim().strip_prefix("notAfter=").map(str::to_string),
         Said::Code { .. } | Said::NotThere | Said::NoAnswer => None,
     }
@@ -132,6 +124,24 @@ fn look_mail(host: &DnsName, server: &dyn MailServer, system: &dyn System, place
         certificate_ends: certificate_ends(host, system).map_or(Seen::NotKnown, |text| Seen::Known(text.into())),
         now: SystemTime::now().duration_since(UNIX_EPOCH).map_or(Seen::NotKnown, |since| Seen::Known(since.as_secs())),
     })
+}
+
+fn look_reputation(names: &[DnsName], domain: &DnsName, server: &dyn MailServer, system: &dyn System, place: &Place) -> Result<Done, No> {
+    if names.len() > NAMES_MOST {
+        return Err(No::TooMany);
+    }
+    Ok(Done::Reputation(Reputation {
+        names: if names.is_empty() { Vec::new() } else { outside::addresses(system, names) },
+        deliveries: mail::deliveries(place),
+        reports: mail::reports(server, place, domain).map_or(Seen::NotKnown, Seen::Known),
+    }))
+}
+
+fn knock(hosts: &[DnsName], system: &dyn System) -> Result<Done, No> {
+    if hosts.len() > HOSTS_MOST {
+        return Err(No::TooMany);
+    }
+    outside::knock(system, hosts, MAIL_PORT).map(Done::Knocked).ok_or(No::NoAnswer)
 }
 
 /// What stands between a question and the numbers that the timer wrote down.
@@ -243,7 +253,7 @@ fn start(system: &dyn System) -> Result<(), No> {
 /// Whether the `azdrive` of this server can write the numbers down. The account of the timer is not there yet, so nobody asks it.
 fn program_can(system: &dyn System, place: &Place) -> Result<(), No> {
     program_is_there(place)?;
-    match as_nobody(system, &[PROGRAM, "monitor", "print-timer"], Input::Closed) {
+    match as_nobody(system, &[PROGRAM, "monitor", "print-timer"], Input::Closed, SHORT) {
         Said::Code { code: 0, .. } => Ok(()),
         Said::Code { code: WRONG_WORDS, .. } => Err(No::OldProgram),
         Said::Code { .. } | Said::NotThere | Said::NoAnswer => Err(No::NotStarted),
@@ -264,9 +274,11 @@ fn set_timer(system: &dyn System, place: &Place) -> Carried<Done, No> {
 #[must_use]
 pub fn rights(order: &Order) -> &'static [Right] {
     match order {
-        Order::Look { .. } | Order::History { .. } | Order::Timer | Order::SetTimer => &[],
+        Order::Look { .. } | Order::Knock { .. } | Order::History { .. } | Order::Timer | Order::SetTimer => &[],
         // the password of the administrator is in a file of the mail server
         Order::LookMail { .. } => &[Right::Files],
+        // the log is read with the rights of the mail server
+        Order::LookReputation { .. } => &[Right::Files, Right::ChangeUser],
     }
 }
 
@@ -275,6 +287,8 @@ pub fn carry_out(order: &Order, server: &dyn MailServer, system: &dyn System, pl
     match order {
         Order::Look { server } => Carried::Done(look(*server, system, place)),
         Order::LookMail { host } => Carried::Done(look_mail(host, server, system, place)),
+        Order::LookReputation { names, domain } => look_reputation(names, domain, server, system, place).map_or_else(Carried::No, Carried::Done),
+        Order::Knock { hosts } => knock(hosts, system).map_or_else(Carried::No, Carried::Done),
         Order::History { since } => history(*since, system, place).map_or_else(Carried::No, |history| Carried::Done(Done::History(history))),
         Order::Timer => timer(system, place).map_or_else(Carried::No, |timer| Carried::Done(Done::Timer(timer))),
         Order::SetTimer => set_timer(system, place),
