@@ -19,7 +19,9 @@ use azlin_regbase::{
     UserGroupId,
 };
 use azlin_registry::canon::{from_slice, to_vec, Canon};
-use azlin_registry::entries::{EntriesLimit, EntryKey, EntryRow, LogOf, ENTRY_LENGTH_MOST};
+use azlin_registry::entries::{
+    EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST,
+};
 use azlin_registry::rows::{KEY_SEALED_MAX, VOTERS_MAX};
 use azlin_registry::store::{
     KeyEpochKey, LoggedLine, DEVICE_FAMILIES_MAX, KEY_EPOCHS_PER_GROUP_MAX, LOG_LINES_KEPT,
@@ -36,6 +38,9 @@ use super::db::MetaError;
 
 pub mod order;
 
+#[cfg(test)]
+#[path = "registry_entries_test.rs"]
+mod entries_tests;
 #[cfg(test)]
 #[path = "registry_order_test.rs"]
 mod order_tests;
@@ -73,6 +78,8 @@ create table if not exists reg_group_member(id blob primary key, account blob no
 create index if not exists reg_group_member_member on reg_group_member(account, member, id);
 create table if not exists reg_group_policy(id blob primary key, row blob not null);
 create table if not exists reg_log_entry(id blob primary key, row blob not null);
+create table if not exists reg_log_mark(id blob primary key, due blob, row blob not null);
+create index if not exists reg_log_mark_due on reg_log_mark(due, id) where due is not null;
 create table if not exists reg_state(name text primary key, row blob not null);
 "#;
 
@@ -143,6 +150,10 @@ stored!(EntryRow, "reg_log_entry", |row| entry_id(
     &row.account,
     &row.key
 ));
+stored!(LogMark, "reg_log_mark", |row| to_vec(&(
+    row.account,
+    row.log
+)));
 
 /// The id of an entry of a signed log. It begins with the account and the log, so the entries of one log lie behind
 /// each other, and the team log of an account before the member lists of its spaces.
@@ -411,6 +422,14 @@ impl<'a> SqlRegistry<'a> {
         )
     }
 
+    fn put_log_mark(&self, mark: &LogMark) -> Result<(), StoreError> {
+        let due = mark.due.map(|time| to_vec(&time));
+        self.run(
+            "insert or replace into reg_log_mark(id, due, row) values(?1, ?2, ?3)",
+            params![mark.id(), due, to_vec(mark)],
+        )
+    }
+
     /// The newest entry of a signed log.
     fn newest_of(&self, account: &AccountId, log: &LogOf) -> Result<Option<EntryRow>, StoreError> {
         let from = to_vec(&(*account, *log));
@@ -474,6 +493,7 @@ impl<'a> SqlRegistry<'a> {
                 params![to_vec(&(*account, *group))],
             ),
             Change::AddEntry(row) => self.add_entry(row),
+            Change::PutLogMark(mark) => self.put_log_mark(mark),
         }
     }
 }
@@ -779,6 +799,23 @@ impl RegistryRead for SqlRegistry<'_> {
             "select id, row from reg_log_entry where id >= ?1 and id < ?2 order by id limit ?3",
             params![entry_id(account, from), to, most],
             |row: &EntryRow| row.account == *account,
+        )
+    }
+
+    fn log_mark(&self, account: &AccountId, log: &LogOf) -> Result<Option<LogMark>, StoreError> {
+        self.one(&to_vec(&(*account, *log)))
+    }
+
+    fn logs_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<(AccountId, LogOf)>, StoreError> {
+        self.due(
+            "select id from reg_log_mark where due <= ?1 order by due, id limit ?2",
+            to_vec(&now),
+            limit,
+            LogMark::TABLE,
         )
     }
 
