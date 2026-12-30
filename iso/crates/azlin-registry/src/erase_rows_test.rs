@@ -1,7 +1,10 @@
 //! The rows of the journal and of the deletions that are under way, in the store.
 
+use azlin_regbase::AccountRole;
+
 use super::*;
 use crate::canon::{from_slice, to_vec};
+use crate::rows::MemberState;
 use crate::store::{MemRegistry, Overlay, RegistryStore};
 use crate::testkit::{FaultyRead, Fixture, SeededRng};
 
@@ -400,6 +403,24 @@ fn the_digest_has_these_rows_only_when_there_is_one() {
         assert!(!seen.contains(&now));
         seen.push(now);
     }
+}
+
+/// Anna's account is erased. On one server a person of it stayed in the table: its registry must not look like that of the others.
+#[test]
+fn a_person_who_stayed_behind_an_erased_account_changes_the_digest() {
+    let anna = account(1);
+    let erased = EraseRow::Line(line(1, 3, 1));
+    let mut registry = registry(&[erased]);
+    let clean = crate::digest::registry_digest(&registry).unwrap();
+    let person = Fixture::new().member_row(
+        anna,
+        MemberId::from_bytes([9; 16]),
+        AccountRole::Member,
+        MemberState::Active,
+    );
+    registry.commit(&[Change::PutMember(person)]).unwrap();
+    assert_eq!(registry.account(&anna), Ok(None));
+    assert_ne!(crate::digest::registry_digest(&registry), Ok(clean));
 }
 
 #[test]

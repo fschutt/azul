@@ -213,8 +213,8 @@ impl Leads for NotForAnna<'_> {
         self.leader.signs()
     }
 
-    fn now(&self) -> LeaderTime {
-        self.leader.now()
+    fn now(&self) -> Result<LeaderTime, NodeError> {
+        Leads::now(self.leader)
     }
 
     async fn look_with<T: Send + 'static>(

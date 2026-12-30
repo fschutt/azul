@@ -162,7 +162,12 @@ impl std::fmt::Debug for Refreshed {
 pub trait Leads: Sync {
     fn signs(&self) -> &dyn Signs;
 
-    fn now(&self) -> LeaderTime;
+    /// The time for what is signed or looked up now. Whether something is over says the time in the entry, and never this one.
+    ///
+    /// # Errors
+    /// The clock of this server is wrong, or it does not know whether it is right. Then it signs nothing, and whoever asked tries again.
+    /// *Example:* its clock is a year ahead. A credential that is good for an hour would be good for a year and an hour.
+    fn now(&self) -> Result<LeaderTime, NodeError>;
 
     /// Reads rows from one state of the leader's copy.
     fn look<T: Send + 'static>(
@@ -187,8 +192,9 @@ impl Leads for Node {
         &*self.signs
     }
 
-    fn now(&self) -> LeaderTime {
-        LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
+    fn now(&self) -> Result<LeaderTime, NodeError> {
+        let time = self.raft.time_to_sign();
+        time.map_err(|why| NodeError::Unavailable(why.to_string()))
     }
 
     async fn look_with<T: Send + 'static>(
@@ -257,7 +263,7 @@ fn before(
 /// Only the leader of the metadata group calls it.
 ///
 /// # Errors
-/// The database or the log did not answer. The question can be asked again.
+/// The database or the log did not answer, or this server does not know what time it is. The question can be asked again.
 pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refreshed, NodeError> {
     // The second round is for a group that has changed its key in between: the entry says that the first one is no longer
     // active, and changed nothing.
@@ -269,7 +275,7 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
         // The credential names the place of the newest entry of the team log, and the newest restore belongs to it.
         let restores = leader.look(|rows| newest_of_storage(rows)).await?;
         let cmd = prepare(asked, restores)?;
-        let (now, question) = (leader.now(), cmd.clone());
+        let (now, question) = (leader.now()?, cmd.clone());
         let words = match leader
             .look_with(move |rows, checks| before(rows, checks.teams, now, &question))
             .await?

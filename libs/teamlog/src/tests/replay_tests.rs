@@ -584,6 +584,7 @@ fn word(refusal: &Refusal) -> &'static str {
         Refusal::SubjectUnknown => "subject_unknown",
         Refusal::ConsentMissing => "consent",
         Refusal::StampedAhead { .. } => "stamped_ahead",
+        Refusal::StampedBeforeHead(_) => "stamped_before_head",
         Refusal::Passkey(_) => "passkey",
         Refusal::NotItsNumber => "not_its_number",
         Refusal::TooNewInTheRole { .. } => "too_new",
