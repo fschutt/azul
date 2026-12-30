@@ -292,11 +292,21 @@ def without_network():
     if NETWORKS.is_dir() and {n.name for n in NETWORKS.iterdir()} <= {"lo"}:
         return []
     user, group = str(os.getuid()), str(os.getgid())
-    for way in (["unshare", "--map-current-user", "--net", "--"],  # Ubuntu 24.04 allows a user namespace only to root
+    for way in (["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"],  # macOS
+                ["unshare", "--map-current-user", "--net", "--"],  # Ubuntu 24.04 allows a user namespace only to root
                 ["sudo", "-n", "-E", "unshare", "--net", "--", "setpriv", "--reuid", user, "--regid", group, "--init-groups", "--"]):
         if shutil.which(way[0]) and command([*way, "true"]).returncode == 0:
             return way
     raise RuntimeError("this machine cannot take the network from a build: neither a user namespace (unshare) nor sudo without a password is allowed here")
+
+
+def fetch_crates(folder, env):
+    """Loads the crates of the Cargo.lock in `folder`; cargo compares each with its checksum there and runs none of them. `env` then says that there is no network."""
+    p = command(["cargo", "fetch", "--locked"], cwd=folder, env=env, timeout=1800)
+    if p.returncode:
+        print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+        raise RuntimeError("cargo fetch --locked failed")
+    env["CARGO_NET_OFFLINE"] = "true"
 
 
 def build_step(args, env, **more):
@@ -429,7 +439,8 @@ def apply_patches(t, folder, patches=None):
 
 
 def build_native(t):
-    """A program for this machine, or for AZCI_TARGET when its build line knows that, from a pinned git commit plus our patches."""
+    """A program for this machine, or for AZCI_TARGET when its build line knows that, from a pinned git commit plus our patches. The lines in "fetch" load
+    what the build needs and compare it with its digests; those in "build" run foreign code and have no network (build_step)."""
     base, src = t["base"], OUT / "work" / t["name"]
     if not src.exists():
         command(["git", "clone", "-q", "--depth", "1", "--recurse-submodules", "--shallow-submodules",
@@ -443,8 +454,8 @@ def build_native(t):
     apply_patches(t, src)
     target = REPO / "target" / f"azci-{t['name']}"
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), AZCI_TOOLS=str(REPO / "libs/azci-tools"))
-    for line in t["build"]:
-        p = command(["bash", "-ec", line], cwd=src, env=env, timeout=3600)
+    for start, line in [(command, line) for line in t.get("fetch", [])] + [(build_step, line) for line in t["build"]]:
+        p = start(["bash", "-ec", line], cwd=src, env=env, timeout=3600)
         if p.returncode:
             print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
             raise RuntimeError(f"build line failed: {line}")
@@ -536,11 +547,7 @@ def build_cargo(t):
         if (src / pin).exists():
             (src / pin).rename(src / (pin + ".off"))
     env = wasix_env(REPO / "target" / f"azci-{t['name']}", *t["cargo"].get("rustflags", []))
-    p = command(["cargo", "fetch", "--locked"], cwd=src, env=env, timeout=1800)
-    if p.returncode:
-        print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
-        raise RuntimeError("cargo fetch --locked failed")
-    env["CARGO_NET_OFFLINE"] = "true"
+    fetch_crates(src, env)
     patched = patch_crates(t, src, env)
     if not patched:  # a patched crate changes its line in the lock file, so --locked would refuse the build of such a program
         patched = ["--locked"]
@@ -720,8 +727,8 @@ def build_program(t):
     crate = REPO / t["program"]["crate"]
     target = OUT / "work" / ("target-" + t["name"])
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
-    p = command(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasip1"], cwd=crate, env=env,
-                       timeout=1800)
+    fetch_crates(crate, env)
+    p = build_step(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasip1"], cwd=crate, env=env, timeout=1800)
     if p.returncode:
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
         raise RuntimeError("cargo build failed")
@@ -737,8 +744,8 @@ def build_wasix_program(t):
     crate = REPO / t["wasix_program"]["crate"]
     target = OUT / "work" / ("target-" + t["name"])
     env = wasix_env(target, "-C", "link-arg=-lc")
-    p = command(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasmer-wasi"], cwd=crate, env=env,
-                       timeout=3600)
+    fetch_crates(crate, env)
+    p = build_step(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasmer-wasi"], cwd=crate, env=env, timeout=3600)
     if p.returncode:
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
         raise RuntimeError("cargo build failed")

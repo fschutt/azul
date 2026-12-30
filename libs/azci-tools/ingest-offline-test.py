@@ -64,6 +64,16 @@ while [ $# -gt 0 ]; do a=$1; shift; [ "$a" != -- ] || last=("$@"); done
         self.assertEqual((p.returncode, p.stdout), (0, b"yes\n"))
         self.assertEqual(self.said()[-1], f"sudo -n -E unshare --net -- setpriv --reuid {os.getuid()} --regid {os.getgid()} --init-groups -- env PATH={self.bin} bash -c echo $GIVEN")
 
+    def test_a_mac_builds_in_a_sandbox_without_a_network(self):
+        (self.bin / "sandbox-exec").write_text(f"""#!{shutil.which("bash")}
+echo "$1 $2" >> {self.calls}
+"${{@:3}}"
+""")
+        (self.bin / "sandbox-exec").chmod(0o755)
+        p = functions(self.root / "none")["build_step"](["bash", "-c", "echo $GIVEN"], self.env)
+        self.assertEqual((p.returncode, p.stdout), (0, b"yes\n"))
+        self.assertEqual(self.said()[-1], "-p (version 1)(allow default)(deny network*)")
+
     def test_a_machine_that_cannot_do_it_builds_nothing(self):
         self.program("unshare", False)
         self.program("sudo", False)
@@ -76,14 +86,15 @@ while [ $# -gt 0 ]; do a=$1; shift; [ "$a" != -- ] || last=("$@"); done
         self.assertEqual(functions(self.root / "net")["without_network"](), [])
 
     def test_every_step_that_runs_foreign_build_code_goes_through_build_step(self):
-        for step in ('["bash", "-ec", line], cwd=folder', '["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *patched', '"wasix-libc"', '["bash", str(HERE / s["build"])]',
+        for step in ('["bash", "-ec", line], cwd=folder', '["bash", "-ec", line], cwd=src', '["cargo", "build"', '["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *patched', '"wasix-libc"', '["bash", str(HERE / s["build"])]',
                      '["bash", str(HERE / "perl-wasix" / "build.sh")]', '[str(root / "bin" / "go"), "build"'):
             self.assertNotIn(f"command({step}", TEXT, step)
 
-    def test_linux_really_takes_the_network(self):
+    def test_the_system_really_takes_the_network(self):
         real = functions(pathlib.Path("/sys/class/net"))
         os.environ["PATH"] = self.env["PATH"] = os.defpath + ":/usr/bin:/bin"
-        if not sys.platform.startswith("linux") or real["command"](["bash", "-c", "command -v unshare && unshare --map-current-user --net true"]).returncode:
+        works = "command -v sandbox-exec || { command -v unshare && unshare --map-current-user --net true; }"
+        if real["command"](["bash", "-c", works]).returncode:
             return  # the tests above say what happens there
         with socket.create_server(("127.0.0.1", 0)) as server:
             reach = ["bash", "-c", f"exec 3<>/dev/tcp/127.0.0.1/{server.getsockname()[1]}"]

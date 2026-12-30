@@ -21,7 +21,7 @@ esac
 
 
 class Compilers(unittest.TestCase):
-    def build(self, linked, tree_ends=0):
+    def build(self, linked, tree_ends=0, words=(), v8_is_here=True):
         """Runs build.sh in a stand-in for the source of Wasmer: (its end, what it said, the calls of cargo)."""
         with tempfile.TemporaryDirectory() as d:
             work = pathlib.Path(d)
@@ -30,7 +30,7 @@ class Compilers(unittest.TestCase):
             # the library V8 that an earlier run fetched
             pin = re.search(r"v8-linux-amd64\.tar\.xz ([0-9a-f]{64})", SCRIPT.read_text()).group(1)
             v8 = work / "target/v8" / pin[:16]
-            for name in ("lib/libv8.a", "include/v8.h"):
+            for name in ("lib/libv8.a", "include/v8.h") if v8_is_here else ():
                 (v8 / name).parent.mkdir(parents=True)
                 (v8 / name).write_text("")
             (work / "bin").mkdir()
@@ -40,8 +40,8 @@ class Compilers(unittest.TestCase):
             (work / "linked").write_text("".join(f"{crate} v7.6.0 (/source)\n" for crate in linked))
             env = {"PATH": f"{work / 'bin'}:{os.environ['PATH']}", "CARGO_TARGET_DIR": str(work / "target"), "CALLS": str(work / "calls"),
                    "LINKED": str(work / "linked"), "TREE_ENDS": str(tree_ends)}
-            ended = subprocess.run(["bash", str(SCRIPT)], cwd=work, env=env, capture_output=True, text=True)
-            return ended.returncode, ended.stderr, (work / "calls").read_text().splitlines()
+            ended = subprocess.run(["bash", str(SCRIPT), *words], cwd=work, env=env, capture_output=True, text=True)
+            return ended.returncode, ended.stderr, (work / "calls").read_text().splitlines() if (work / "calls").exists() else []
 
     def test_cranelift_alone_is_built(self):
         code, said, calls = self.build(["wasmer-cli", "wasmer-compiler-cranelift"])
@@ -50,6 +50,15 @@ class Compilers(unittest.TestCase):
         for call in calls:
             features = call.split("--features ")[1].split()[0].split(",")
             self.assertEqual(features, ["cranelift", "wasm-c-api", "napi-v8"])
+
+    def test_the_first_step_loads_the_crates_and_builds_nothing(self):
+        code, said, calls = self.build(["wasmer-cli"], words=["fetch"])
+        self.assertEqual((code, calls), (0, ["fetch --locked --manifest-path lib/cli/Cargo.toml"]), said)
+
+    def test_the_build_loads_no_library(self):
+        code, said, calls = self.build(["wasmer-cli", "wasmer-compiler-cranelift"], v8_is_here=False)
+        self.assertEqual((code, calls), (2, []), said)
+        self.assertIn("run build.sh fetch first", said)
 
     def test_an_engine_with_a_compiler_for_sponsors_is_not_built(self):
         for name in ("wasmer-compiler-singlepass", "wasmer-compiler-llvm"):

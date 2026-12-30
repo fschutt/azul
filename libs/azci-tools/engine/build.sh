@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# build.sh: the build line of the row `wasmer` of ../tools.json. ingest.sh calls it in the patched source, with CARGO_TARGET_DIR set.
+# build.sh [fetch]: the build line of the row `wasmer` of ../tools.json. ingest.sh calls it in the patched source, with CARGO_TARGET_DIR set: first with
+# `fetch`, which loads V8 and the crates and compares them with their digests, then without a word and without a network, which builds.
 #
 #   AZCI_TARGET    x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu or aarch64-apple-darwin; without it: this computer
 #   AZCI_SYSROOTS  the folder that sysroot.py made: the engine for Linux then runs with glibc 2.35 or newer, and one computer of
@@ -15,6 +16,7 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/../fetch.sh"
 die() { printf 'engine/build.sh: %s\n' "$*" >&2; exit 2; }
+case "$*" in "" | fetch) ;; *) die "usage: build.sh [fetch]" ;; esac
 [ -n "${CARGO_TARGET_DIR:-}" ] && [ -f lib/cli/Cargo.toml ] || die "ingest.sh wasmer calls this in the source of the engine"
 own="$(rustc -vV | sed -n 's/^host: //p')"
 target="${AZCI_TARGET:-$own}"
@@ -30,6 +32,7 @@ esac
 read -r asset want <<< "$v8"
 folder="$CARGO_TARGET_DIR/v8/${want:0:16}"
 if [ ! -d "$folder" ]; then
+  [ "$*" = fetch ] || die "V8 is not here: run build.sh fetch first"
   mkdir -p "$CARGO_TARGET_DIR/v8"
   archive="$folder.tar.xz"
   fetch "https://github.com/wasmerio/v8-custom-builds/releases/download/$asset" "$want" "$archive" || die "no V8 for $target"
@@ -39,6 +42,9 @@ if [ ! -d "$folder" ]; then
 fi
 library="$folder/lib/libv8.a"
 [ -f "$library" ] && [ -f "$folder/include/v8.h" ] || die "$asset has no lib/libv8.a or no include/v8.h"
+if [ "$*" = fetch ]; then
+  exec cargo fetch --locked --manifest-path lib/cli/Cargo.toml
+fi
 export NAPI_V8_INCLUDE_DIR="$folder/include" NAPI_V8_LIBRARY="$library"
 [ "$target" != aarch64-apple-darwin ] || export NAPI_V8_EXTRA_LIBS=/System/Library/Frameworks/CoreFoundation.framework
 
