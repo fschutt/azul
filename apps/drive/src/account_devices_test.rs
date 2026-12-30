@@ -1,0 +1,103 @@
+//! The dialog of the computers of an account: a computer comes in only after the person has compared the words.
+
+use azcloud_kit::devices::Joining;
+use azlin_seams::{DeviceId, Stamp};
+
+use super::*;
+
+fn dialog() -> Dialog {
+    Dialog {
+        number: 1,
+        drive_id: String::from("space-81ab"),
+        account: String::from("6f0c"),
+        shows: Shows::List(None),
+        busy: false,
+        error: Text::default(),
+    }
+}
+
+fn listed(number: u8, is_this: bool) -> Listed {
+    Listed {
+        device: DeviceId::from_bytes([number; 32]),
+        is_this,
+        since: Stamp::from_secs(1_700_000_000),
+        waits_until: None,
+    }
+}
+
+/// What the new computer has on its screen.
+fn code_and_words() -> (String, String) {
+    let shown = Joining::begin().and_then(|joining| joining.shown()).expect("a new computer");
+    (shown.code, shown.words)
+}
+
+#[test]
+fn a_computer_comes_in_only_after_the_words_were_compared() {
+    let (code, on_the_other_screen) = code_and_words();
+    let mut d = dialog();
+    assert!(d.on(DeviceEvent::Add).is_none());
+    assert!(d.on(DeviceEvent::Same).is_none(), "there is no code yet");
+    d.on(DeviceEvent::Typed(format!("{code}\n")));
+    assert!(d.on(DeviceEvent::Same).is_none(), "nobody has seen the words");
+    assert!(d.on(DeviceEvent::Compare).is_none(), "comparing sends nothing");
+    let Shows::Words(seen) = &d.shows else {
+        panic!("the words are shown: {:?}", d.error);
+    };
+    assert_eq!(words(seen.code()), on_the_other_screen);
+    assert!(matches!(d.on(DeviceEvent::Same), Some(DeviceWork::LetIn(_))));
+    assert!(d.on(DeviceEvent::Same).is_none(), "the second press of a double click");
+}
+
+/// Somebody has put his own code in the place of the right one. The words differ, and the person says so.
+#[test]
+fn other_words_let_nobody_in() {
+    let mut d = dialog();
+    d.on(DeviceEvent::Add);
+    d.on(DeviceEvent::Typed(code_and_words().0));
+    d.on(DeviceEvent::Compare);
+    assert!(matches!(d.on(DeviceEvent::Back), Some(DeviceWork::List)));
+    d.done(DeviceDone::Listed(vec![listed(1, true)]));
+    assert!(d.on(DeviceEvent::Same).is_none(), "the code is forgotten");
+}
+
+#[test]
+fn a_text_that_is_no_code_is_told() {
+    let mut d = dialog();
+    d.on(DeviceEvent::Add);
+    d.on(DeviceEvent::Typed(String::from("azlin://203.0.113.7:12611")));
+    d.on(DeviceEvent::Compare);
+    assert!(matches!(d.shows, Shows::Code(_)));
+    assert_eq!(d.error, Text::key("azdrive-devices-no-code"));
+}
+
+#[test]
+fn a_computer_goes_only_after_a_second_press() {
+    let mut d = dialog();
+    d.done(DeviceDone::Listed(vec![listed(1, true), listed(2, false)]));
+    assert!(d.on(DeviceEvent::RemoveNow).is_none(), "nobody was named");
+    assert!(d.on(DeviceEvent::Remove(Leaving::One(listed(2, false)))).is_none());
+    let Some(DeviceWork::TakeOut(whom)) = d.on(DeviceEvent::RemoveNow) else {
+        panic!("the second press");
+    };
+    assert_eq!(whom, Whom::One(DeviceId::from_bytes([2; 32])));
+    d.done(DeviceDone::Out(1, vec![listed(1, true)]));
+    assert!(matches!(&d.shows, Shows::List(Some(left)) if left.len() == 1));
+}
+
+/// The removal did not go through: the question stays, and the reason stands below it.
+#[test]
+fn a_removal_that_failed_can_be_tried_again() {
+    let mut d = dialog();
+    d.on(DeviceEvent::Remove(Leaving::AllOthers));
+    assert!(d.on(DeviceEvent::RemoveNow).is_some());
+    d.done(DeviceDone::Failed(Text::key("azdrive-account-offline")));
+    assert_eq!(d.error, Text::key("azdrive-account-offline"));
+    assert!(matches!(d.on(DeviceEvent::RemoveNow), Some(DeviceWork::TakeOut(Whom::AllOthers))));
+}
+
+#[test]
+fn the_line_is_for_the_screen_of_the_new_computer() {
+    let mut d = dialog();
+    d.done(DeviceDone::In(String::from("azlin://...&account=...")));
+    assert!(matches!(&d.shows, Shows::Line(line) if line.contains("account")));
+}

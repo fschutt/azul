@@ -31,6 +31,19 @@ fn title() -> Setting<SealedTitle> {
     Setting::Is(SealedTitle::new(vec![0x3e]).unwrap())
 }
 
+/// The file request of a link, with its public key as the maker of the link sealed it.
+fn link_request() -> LinkRequest {
+    LinkRequest {
+        id: request(),
+        key: SealedRequestKey::new(vec![0x3d]).unwrap(),
+    }
+}
+
+/// The key of a link, for those who manage it.
+fn own() -> SealedLinkKey {
+    SealedLinkKey::new(vec![0x3c]).unwrap()
+}
+
 /// Each option has another value than its neighbours where it can, so that two that change places are noticed.
 fn options(audience: Audience) -> LinkOptions {
     LinkOptions {
@@ -99,7 +112,7 @@ fn making(rows: &mut Rows) {
         options: options(Audience::People {
             people: list(vec![member()]),
         }),
-        request: Setting::Is(request()),
+        request: Setting::Is(link_request()),
         comments: Setting::Is(log()),
     });
     rows.add(
@@ -109,6 +122,7 @@ fn making(rows: &mut Rows) {
             grants: grants(),
             password: Setting::Is(PasswordRecord::new(vec![0x40]).unwrap()),
             wraps: list(vec![wrap()]),
+            own: own(),
         },
     );
     rows.answer::<LinkCreate>(
@@ -225,6 +239,7 @@ fn listing(rows: &mut Rows) {
             request: Setting::Unset,
             comments: Setting::Is(log()),
             changed: revision(4),
+            own: own(),
         },
     );
 }
@@ -248,6 +263,14 @@ fn opening(rows: &mut Rows) {
         &LinkResolveAnswer {
             outcome: LinkOpened::Expired {
                 by: LinkExpiry::Idle,
+            },
+        },
+    );
+    rows.answer::<LinkResolve>(
+        " when somebody has to let him in",
+        &LinkResolveAnswer {
+            outcome: LinkOpened::AskFirst {
+                request: Setting::Is(link_request()),
             },
         },
     );
@@ -278,7 +301,7 @@ fn opening(rows: &mut Rows) {
             title: title(),
             message: Setting::Unset,
             key: Setting::Is(envelope()),
-            request: Setting::Is(request()),
+            request: Setting::Is(link_request()),
             comments: Setting::Unset,
         },
     );

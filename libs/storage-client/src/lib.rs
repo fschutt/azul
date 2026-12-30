@@ -113,11 +113,11 @@ pub use azlin_sync_node::Served;
 pub use azlin_wire::{
     claimed::Claimed,
     ids::Named,
-    verbs::{Health, MayLose, Pieces, Platform},
+    verbs::{EntitlementTaken, Health, MayLose, Pieces, Platform},
 };
 pub use calls::{
-    AddsToSpace, Assertion, Handed, LeftNote, LogPart, Renewal, SpaceEnds, SpacePart, TeamPart,
-    WhoIsThere,
+    AddsToSpace, Assertion, Handed, LeftNote, LogPart, Prices, Renewal, SpaceEnds, SpacePart,
+    TeamPart, WhoIsThere,
 };
 pub use client::{Client, NoStart};
 pub use clock::{ComputerClock, NoTime};

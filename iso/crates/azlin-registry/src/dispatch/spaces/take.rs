@@ -228,7 +228,7 @@ fn names_the_same(entry: &SpaceEntry, space: &SpaceId, message: Kind) -> Result<
         return Err(Refused::OtherSpace);
     }
     let op = entry.text.op.name();
-    if message_of(op) == Some(message) {
+    if message_of(op) == message {
         Ok(())
     } else {
         Err(Refused::OtherMessage)

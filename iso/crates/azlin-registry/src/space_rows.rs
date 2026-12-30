@@ -50,8 +50,8 @@ const WORD_MOST: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeyFor {
     Somebody(Grantee),
-    /// For whoever has the key with the next number, and may read what is older.
-    NextKey,
+    /// For whoever has a later key of the space, and may read what is older. Which one says [`KeyRow::newest`].
+    LaterKey,
 }
 
 /// The key of a row inside its space.
@@ -86,8 +86,9 @@ impl SpaceRowKey {
 /// one, and a grant that ended stays with the day of its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Droppable {
-    /// A wrapped key, for somebody who lost his right.
-    Key { to: KeyFor, place: WrapPlace },
+    /// A wrapped key, for somebody who lost his right. A key that is sealed to a later key ([`KeyFor::LaterKey`]) never goes: whoever made the
+    /// first one can have sealed rubbish, no server sees that, and then the second one is the only way back to the old files.
+    Key { to: Grantee, place: WrapPlace },
     /// An old move of the head.
     Moved(EntryNumber),
 }
@@ -97,7 +98,10 @@ impl Droppable {
     #[must_use]
     pub const fn of(self, space: SpaceId) -> SpaceRowKey {
         let part = match self {
-            Droppable::Key { to, place } => SpacePart::Key { to, place },
+            Droppable::Key { to, place } => SpacePart::Key {
+                to: KeyFor::Somebody(to),
+                place,
+            },
             Droppable::Moved(number) => SpacePart::Moved(number),
         };
         SpaceRowKey::Of(space, part)
@@ -108,6 +112,11 @@ impl Droppable {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRow {
     pub to: KeyFor,
+    /// The newest key of the space when this one came.
+    ///
+    /// An older key is sealed to it, and nothing on the outside of a sealed key says so. Example: key 3 lies there twice, once with 4 here and once
+    /// with 9. Whoever has key 9 opens the second one, also when the first one is rubbish.
+    pub newest: Epoch,
     pub key: WrappedKey,
 }
 
@@ -249,14 +258,14 @@ impl Canon for KeyFor {
                 w.u8(1);
                 grantee.put(w);
             }
-            KeyFor::NextKey => w.u8(2),
+            KeyFor::LaterKey => w.u8(2),
         }
     }
 
     fn get(r: &mut Reader<'_>) -> Result<KeyFor, CanonError> {
         match r.u8()? {
             1 => Ok(KeyFor::Somebody(Grantee::get(r)?)),
-            2 => Ok(KeyFor::NextKey),
+            2 => Ok(KeyFor::LaterKey),
             _ => Err(CanonError::BadTag("KeyFor")),
         }
     }
@@ -515,6 +524,7 @@ impl Canon for Grant {
 fn put_key(w: &mut Writer, row: &KeyRow) {
     row.to.put(w);
     row.key.place().put(w);
+    row.newest.put(w);
     w.blob(row.key.envelope.as_bytes());
 }
 
@@ -525,10 +535,12 @@ fn get_key(r: &mut Reader<'_>, space: SpaceId) -> Result<KeyRow, CanonError> {
         kind,
         recipient,
     } = WrapPlace::get(r)?;
+    let newest = Epoch::get(r)?;
     let most = usize::try_from(ENVELOPE_MOST).map_err(|_| CanonError::BadValue("Envelope"))?;
     let envelope = r.blob(most)?.to_vec();
     Ok(KeyRow {
         to,
+        newest,
         key: WrappedKey {
             kind,
             epoch,

@@ -257,13 +257,12 @@ pub fn order(sent: Sent, op: &SpaceOp) -> SpacesCmd {
     match op {
         SpaceOp::Create { .. } => SpacesCmd::Create(sent),
         SpaceOp::Grant { .. } => SpacesCmd::GrantSet(sent),
-        SpaceOp::Revoke { .. } => SpacesCmd::GrantRevoke(sent),
-        SpaceOp::Rekey { .. } => SpacesCmd::KeyRotate(sent),
+        SpaceOp::Revoke { .. } | SpaceOp::Stop { .. } => SpacesCmd::GrantRevoke(sent),
+        SpaceOp::Rekey { .. } | SpaceOp::LogEndAdd { .. } => SpacesCmd::KeyRotate(sent),
         SpaceOp::History { .. } => SpacesCmd::HistorySet(sent),
         SpaceOp::Keep(_) => SpacesCmd::RetentionSet(sent),
         SpaceOp::RequestSet(_) => SpacesCmd::RequestCreate(sent),
         SpaceOp::RequestEnd { .. } => SpacesCmd::RequestRevoke(sent),
-        SpaceOp::LogEndAdd { .. } | SpaceOp::Stop { .. } => panic!("no message carries {op:?}"),
     }
 }
 

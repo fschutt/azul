@@ -11,8 +11,15 @@
 //! Every function is a pure function of its arguments and of the seeded [`Rng`]: the same seed gives the
 //! same universe on every platform.
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+use azlin_regbase::{SealPublic, StrongColumns};
 use azlin_seams::sim::Rng;
 use azlin_seams::Span;
+use azul_crypto::kem::kem_keygen_from_seed;
+use azul_crypto::registry::SUITE_STRONG_1024;
+use azul_crypto::sig::sig_public_len;
 
 use crate::model::{AcctKind, AppId, Dev, Grp, Key, MKind, Mem, OpKind, Role};
 
@@ -127,14 +134,71 @@ pub fn grp_from_bytes(bytes: &[u8; 16]) -> Option<Grp> {
     untag(bytes, TAG_GRP, 0).map(Grp)
 }
 
-/// The 16 bytes of the account id.
+/// The device that opens the account of every universe: the first one of its first member.
 ///
-/// Implements planning/architecture.md section 5.9 (`account`); Caller: `compare.rs`.
-pub fn account_bytes(n: u16) -> [u8; 16] {
+/// Implements planning/architecture.md section 5.9 (the number of an account belongs to the key of this
+/// device); Caller: `compare.rs`.
+pub const FIRST_DEVICE: Dev = Dev(11);
+
+/// The 16 random bytes that an account draws for its number.
+///
+/// Implements planning/architecture.md section 5.9 (`genesis`); Caller: `compare.rs`.
+pub fn account_random_bytes(n: u16) -> [u8; 16] {
     tagged16(TAG_ACCOUNT, n)
 }
 
-/// The Ed25519 "public key" of a device: the key its entries are signed with (the fake scheme's key id).
+/// The two public bundles of suite 3 that belong to 32 bytes: the key for sealing is a real one made from
+/// them, because the check of an entry looks at it. The key for signing is the 32 bytes again and again; the
+/// signatures of this crate are hashes (`azlin_seams::FakeSets`).
+///
+/// Implements planning/architecture.md section 5.9 (every key in the log is a key of suite 3); Caller:
+/// `compare.rs`.
+pub fn columns_of(key: [u8; 32]) -> Result<StrongColumns, String> {
+    let suite = SUITE_STRONG_1024;
+    let sign = signer_bytes_of(key)?;
+    StrongColumns::new(suite, sealing_key(key)?, sign).map_err(|e| e.to_string())
+}
+
+/// The bundle that checks the signatures of 32 bytes.
+///
+/// Implements planning/architecture.md section 5.9; Caller: `columns_of`, `compare.rs`.
+pub fn signer_bytes_of(key: [u8; 32]) -> Result<Vec<u8>, String> {
+    let long = sig_public_len(SUITE_STRONG_1024).map_err(|e| e.to_string())?;
+    Ok(key.iter().copied().cycle().take(long).collect())
+}
+
+/// The 32 bytes that a bundle of [`signer_bytes_of`] was made from; `None` for any other bundle.
+///
+/// Implements planning/architecture.md section 5.9; Caller: `project.rs`.
+pub fn key_of_signer(bundle: &[u8]) -> Option<[u8; 32]> {
+    let key: [u8; 32] = bundle.get(..32)?.try_into().ok()?;
+    let again = signer_bytes_of(key).ok()?;
+    (again == bundle).then_some(key)
+}
+
+/// The key for sealing that belongs to 32 bytes.
+///
+/// Implements planning/architecture.md section 5.9 (`escrow_set`, `audit_key_set`); Caller: `compare.rs`,
+/// `project.rs`.
+pub fn seal_public_of(key: [u8; 32]) -> Result<SealPublic, String> {
+    SealPublic::new(SUITE_STRONG_1024, sealing_key(key)?).map_err(|e| e.to_string())
+}
+
+/// The keys for sealing that this process has made. To make one takes a millisecond, and the thousands of
+/// accounts of a run use the same few hundred of them.
+static SEALING_KEYS: Mutex<BTreeMap<[u8; 32], Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+fn sealing_key(key: [u8; 32]) -> Result<Vec<u8>, String> {
+    let mut made = SEALING_KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = made.get(&key) {
+        return Ok(known.clone());
+    }
+    let (public, _) = kem_keygen_from_seed(SUITE_STRONG_1024, &key).map_err(|e| e.to_string())?;
+    made.insert(key, public.bytes.clone());
+    Ok(public.bytes)
+}
+
+/// The 32 bytes that the keys of a device are made from ([`columns_of`]).
 ///
 /// Implements planning/architecture.md section 5.9 (`sig`: "every entry is signed by a device");
 /// Caller: `compare.rs`.
@@ -142,14 +206,14 @@ pub fn device_key_bytes(d: Dev) -> [u8; 32] {
     tagged32(TAG_DEV_KEY, d.0)
 }
 
-/// The signing key of a member (the `member_keys` of a genesis and a join).
+/// The 32 bytes that the keys of a member are made from (the `member_keys` of a genesis and a join).
 ///
 /// Implements planning/architecture.md section 5.3; Caller: `compare.rs`.
 pub fn member_key_bytes(m: Mem) -> [u8; 32] {
     tagged32(TAG_MEM_KEY, m.0)
 }
 
-/// The key of a delegate (the identity service, the key agent): the bytes that verify its signatures.
+/// The 32 bytes that the key of a delegate is made from (the identity service, the key agent).
 ///
 /// Implements planning/architecture.md section 7.3 (the identity service's authority is a `delegate`
 /// entry: its key and the exact ops it may sign); Caller: `compare.rs`.
@@ -185,11 +249,15 @@ pub fn blob_key_bytes(n: u16) -> [u8; 32] {
     tagged32(TAG_BLOB_KEY, n)
 }
 
-/// The number of a key made by [`blob_key_bytes`].
+/// The highest number of an escrow or audit key that the generator and the stories use.
+const MOST_BLOB_KEYS: u16 = 64;
+
+/// The number of the escrow or audit key that was made from the bytes of [`blob_key_bytes`]; `None` for a key
+/// that no number up to 64 makes.
 ///
 /// Implements planning/architecture.md section 5.9; Caller: `project.rs`.
-pub fn blob_key_from_bytes(bytes: &[u8; 32]) -> Option<u16> {
-    untag(bytes, TAG_BLOB_KEY, 0x5A)
+pub fn blob_number_of(key: &SealPublic) -> Option<u16> {
+    (0..=MOST_BLOB_KEYS).find(|n| seal_public_of(blob_key_bytes(*n)).is_ok_and(|made| made == *key))
 }
 
 /// A key that no member and no delegation holds: a signature made with it is "by somebody else".

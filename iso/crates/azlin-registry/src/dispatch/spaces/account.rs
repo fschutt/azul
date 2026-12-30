@@ -318,9 +318,9 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         Read::NotKnown(Why::NoAnswer)
     }
 
-    /// The policy has no field for it.
+    /// The account has no rule for it. So the first number that a space gets needs a passkey, and counts two days later.
     fn history_days(&self) -> Read<HistoryDays> {
-        Read::NotKnown(Why::NoAnswer)
+        Read::NotThere
     }
 
     /// The log of another account is not at hand here.

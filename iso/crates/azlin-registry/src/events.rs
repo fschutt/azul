@@ -19,10 +19,13 @@ use azlin_regbase::{
     AccountId, AccountRole, DeviceId, LogIndex, MemberId, PeerAddress, PolicyEpoch, SmallText,
     SpaceId, UserGroupId,
 };
+use azlin_wire::ids::HeadNumber;
 
 use crate::error::StoreError;
 use crate::rows::{DeviceState, MemberState};
 use crate::store::{PageLimit, RegistryRead, PAGE_MAX};
+
+pub mod from_changes;
 
 /// The most devices an audience resolves to: a larger audience is `TooLarge`, never truncated (the
 /// watcher registry of a node fans out to watchers, it does not hold an account's whole fleet).
@@ -108,8 +111,20 @@ pub enum EventSubject {
         /// What the entry is about.
         subject: LogSubject,
     },
-    /// A space (`head_changed`, `log_appended` of a space chain).
+    /// With `log_appended`: the member list of a space, or a log in it, has a new entry. Whoever listens to the space
+    /// hears it. With `revoked`: somebody may not read there any more, and his devices hear it
+    /// ([`DerivedEvent::audience`]), so they ask why and forget the space.
     Space(SpaceId),
+    /// Somebody was let into a space (`log_appended`). His devices do not listen to it, because they do not know it
+    /// yet, so the event goes to them ([`DerivedEvent::audience`]).
+    LetIn(SpaceId),
+    /// A space has a new newest head (`head_changed`). Whoever listens to the space hears it.
+    Head {
+        /// The space.
+        space: SpaceId,
+        /// The number of the head.
+        number: HeadNumber,
+    },
     /// A space key's new epoch (`key_epoch`).
     SpaceKey {
         /// The space.
@@ -153,7 +168,7 @@ pub struct DerivedEvent {
     pub account: AccountId,
     /// The payload.
     pub subject: EventSubject,
-    /// Who it reaches.
+    /// Who it reaches. An event that is about a space goes to whoever may read there, and to nobody else of these.
     ///
     /// Example: a space of Anna's company gets a new key, and Carl of another company is a guest in it.
     /// That is one event for the account of the space with [`Audience::AllDevicesOfAccount`], and the
