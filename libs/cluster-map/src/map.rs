@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::keys::PublicKeys;
 use crate::names::{BoxId, ClusterName, LinkId, MapHash, RootId};
+use crate::pay_at::PayAt;
 use crate::time_servers::TimeServers;
 use crate::{DATA_SHARDS, PARITY_SHARDS, PG_BITS, SHARDS};
 
@@ -109,6 +110,8 @@ pub struct ClusterMap {
     pub payments: Vec<PaymentsKey>,
     /// How somebody gets an account.
     pub sign_up: SignUp,
+    /// Where somebody pays.
+    pub pay_at: PayAt,
     /// Whom the servers ask for the time.
     pub time_servers: TimeServers,
     /// The servers that an app is told first, before it holds the map.
@@ -861,6 +864,15 @@ fn text_ok(what: &str, s: &str) -> Result<(), MapError> {
     Ok(())
 }
 
+/// Whether somebody can get an account in this way, and hears where to pay when it costs money. The list of the seeds says both as well
+/// ([`crate::seeds`]) and keeps the same rule.
+pub(crate) fn account_ways_ok(sign_up: SignUp, pay_at: &PayAt) -> Result<(), MapError> {
+    sign_up.check()?;
+    pay_at
+        .fits(sign_up)
+        .map_err(|why| MapError::Invalid(why.to_string()))
+}
+
 /// Whether `s` is a [`ClusterName`]. The names of storage classes keep the same rule.
 fn cluster_name_ok(s: &str) -> bool {
     ClusterName::parse(s).is_ok()
@@ -935,6 +947,7 @@ impl ClusterMap {
             key_numbers: vec![GroupNumbers::none_yet(0)],
             payments: Vec::new(),
             sign_up: SignUp::Invited,
+            pay_at: PayAt::Nobody,
             time_servers: TimeServers::OfTheProgram,
             seeds: Vec::new(),
         }
@@ -1013,7 +1026,7 @@ impl ClusterMap {
         self.group_ok()?;
         self.receipts_ok()?;
         self.keys_ok()?;
-        self.sign_up.check()?;
+        account_ways_ok(self.sign_up, &self.pay_at)?;
         self.time_servers
             .check()
             .map_err(|why| MapError::Invalid(why.to_string()))?;
