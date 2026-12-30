@@ -1,8 +1,8 @@
 //! The key of a file request, from a manager to somebody who may only send files.
 
-use super::check::Expected;
+use super::check::{Expected, SealedBy};
 use super::hierarchy::new_group_key;
-use super::request::{open_request_key, request_ctx, wrap_request_key, Kept, NoRequestKey, RequestKey, SealedBy};
+use super::request::{open_request_key, request_ctx, wrap_request_key, Kept, NoRequestKey, RequestKey};
 use super::space::ENVELOPE_MOST;
 use super::*;
 use crate::ids::{Epoch, RequestId};
