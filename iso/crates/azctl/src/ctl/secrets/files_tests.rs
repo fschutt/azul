@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::*;
 use crate::ctl::config::CtlConfig;
 use crate::ctl::keychain::tests::{run_with, Counting};
-use crate::ctl::{git, sealed_to, secrets};
+use crate::ctl::{git, keychain, sealed_to, secrets, workers};
 
 /// Every file below `dir` with its bytes, and every link with its target.
 fn all_below(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -88,6 +88,12 @@ impl Desk {
                 said.to_lowercase().contains("nothing was changed"),
                 "{planted}: {what}: {said}"
             );
+        }
+        match workers::stored_file(cfg, "live", "old") {
+            keychain::Read::Failed(why) => assert!(why.contains("live"), "{planted}: {why}"),
+            other @ (keychain::Read::Absent | keychain::Read::Found(_)) => {
+                panic!("{planted}: the Workers page read {other:?}")
+            }
         }
         assert!(
             before == all_below(self.dir.path()),
