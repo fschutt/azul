@@ -8,15 +8,14 @@ use azlin_enroll::{
 };
 use azlin_keys::strong::person::{Older, PersonDevice};
 use azlin_regbase::HardwareKey;
-use azlin_seams::{AccountId, Entropy, Epoch, Hash48, MemberId, Stamp};
+use azlin_seams::{AccountId, Entropy, Epoch, MemberId, Stamp};
 use azlin_teamlog::{DeviceState, Op, PublicKeys, TeamState};
-use azlin_wire::{
-    values::{SealedNote, Setting},
-    verbs::TeamChange,
-};
+use azlin_wire::{values::Setting, verbs::TeamChange};
+use azul_crypto::policy::Policy;
 
 use super::{
     entry::{Inside, NoEntry},
+    note::DeviceNote,
     own_keys::{NoKeys, OwnDevice},
     person::{change_of, person_in, seal, strong_of},
 };
@@ -79,6 +78,12 @@ impl NewDevice {
     #[must_use]
     pub const fn own(&self) -> &OwnDevice {
         &self.own
+    }
+
+    /// The device, once [`NewDevice::standing`] has found it in the log. The program keeps its keys from then on.
+    #[must_use]
+    pub fn into_own(self) -> OwnDevice {
+        self.own
     }
 
     /// The code to show.
@@ -185,7 +190,7 @@ impl Vouched {
 
     /// What lets the new device in, made by another device of the same person: the signed entry, and her key sealed to
     /// the new device. `note` goes with it: what the new device has to know to notice when it is shown an older state,
-    /// sealed. The entry names its hash, so no server can put another one in its place.
+    /// sealed to it. The entry names its hash, so no server can put another one in its place.
     ///
     /// # Errors
     ///
@@ -193,8 +198,7 @@ impl Vouched {
     pub fn let_in(
         &self,
         inside: &Inside<'_>,
-        note: SealedNote,
-        note_hash: Hash48,
+        note: &DeviceNote,
         ent: &mut dyn Entropy,
     ) -> Result<TeamChange, NotLetIn> {
         let member = inside.own()?.member;
@@ -203,7 +207,7 @@ impl Vouched {
         let mut person = person_in(inside.log, &member, inside.now)?;
         person.devices.push(PersonDevice {
             device: self.0.device,
-            kem,
+            kem: kem.clone(),
         });
         // The link to an older key exists already, or this device never had that key.
         let older = if person.key.epoch == Epoch::FIRST {
@@ -212,12 +216,15 @@ impl Vouched {
             Older::NotHeld
         };
         let envelopes = seal(inside, &person, inside.person, older, ent)?;
+        let policy = Policy::strongest().at(inside.now.as_secs());
+        let account = inside.log.account();
+        let (note, hash) = note.seal(&policy, &account, (&self.0.device, &kem), ent)?;
         let entries = inside.sign(
             vec![Op::DeviceAdd {
                 member,
                 device: self.0.device,
                 keys,
-                note: Some(note_hash),
+                note: Some(hash),
             }],
             ent,
         )?;

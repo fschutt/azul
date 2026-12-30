@@ -9,7 +9,7 @@ use azlin_keys::{
     EntropyError,
 };
 use azlin_regbase::{BoundError, DocumentKey, HardwareKey, KeyFault, StrongColumns};
-use azlin_seams::{DeviceId, Entropy, Secret};
+use azlin_seams::{hash48, DeviceId, Entropy, Secret};
 use azlin_teamlog::PublicKeys;
 
 /// Why there are no keys.
@@ -135,6 +135,38 @@ impl OwnDevice {
     }
 }
 
+/// The bytes that [`OwnDevice::to_secret_bytes`] gives.
+pub const KEPT_DEVICE: usize = BEFORE_KEPT + OwnDevice::KEPT;
+
+/// The domain of the hash over what is kept.
+const DEVICE_DOMAIN: &str = "azlin-own-device-kept-v1";
+
+impl OwnDevice {
+    /// What the program keeps as long as the device is in the account. Whoever has these bytes can do what the device
+    /// can: they belong into the keyring of the system or into a file that only this person reads.
+    #[must_use]
+    pub fn to_secret_bytes(&self) -> Secret<KEPT_DEVICE> {
+        let mut body = Kept::<{ OwnDevice::KEPT }>::new();
+        self.write(&mut body);
+        with_hash(DEVICE_DOMAIN, &body.done())
+    }
+
+    /// Reads what was kept.
+    ///
+    /// # Errors
+    ///
+    /// The bytes are not what [`OwnDevice::to_secret_bytes`] wrote.
+    pub fn from_secret_bytes(kept: &[u8]) -> Result<OwnDevice, NoKeys> {
+        let mut rest = behind_hash(DEVICE_DOMAIN, kept)?;
+        let device = OwnDevice::read(&mut rest)?;
+        if rest.is_empty() {
+            Ok(device)
+        } else {
+            Err(NoKeys::Damaged)
+        }
+    }
+}
+
 impl fmt::Debug for OwnDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "OwnDevice({}, ***)", self.id)
@@ -148,6 +180,44 @@ pub(super) fn read_seeds(from: &mut &[u8]) -> Result<KeyBundle, NoKeys> {
     let (seeds, rest) = from.split_at_checked(SEEDS).ok_or(NoKeys::Damaged)?;
     *from = rest;
     Ok(KeyBundle::from_plaintext(seeds)?)
+}
+
+/// The form of the bytes that are kept.
+const FORM: u8 = 1;
+
+/// The bytes of a hash.
+const HASH: usize = 48;
+
+/// What stands before everything that is kept: the form, and a hash over the rest.
+pub(super) const BEFORE_KEPT: usize = 1 + HASH;
+
+/// What is kept: the form, a hash, and `body`. With one wrong bit in a seed the program would have other keys than the
+/// ones in the log, and nobody would know why nothing opens.
+pub(super) fn with_hash<const BODY: usize, const ALL: usize>(
+    domain: &str,
+    body: &Secret<BODY>,
+) -> Secret<ALL> {
+    const { assert!(ALL == BEFORE_KEPT + BODY) };
+    let mut kept = Kept::new();
+    kept.put(&[FORM]);
+    kept.put(hash48(domain, &[body.expose()]).as_bytes());
+    kept.put(body.expose());
+    kept.done()
+}
+
+/// The body, when its hash is right.
+pub(super) fn behind_hash<'a>(domain: &str, kept: &'a [u8]) -> Result<&'a [u8], NoKeys> {
+    let mut rest = kept;
+    let [form] = take(&mut rest)?;
+    if form != FORM {
+        return Err(NoKeys::Newer);
+    }
+    let hash: [u8; HASH] = take(&mut rest)?;
+    if hash48(domain, &[rest]).as_bytes() == &hash {
+        Ok(rest)
+    } else {
+        Err(NoKeys::Damaged)
+    }
 }
 
 /// The next bytes of what was kept. Only for what is no secret: they are copied and not wiped.

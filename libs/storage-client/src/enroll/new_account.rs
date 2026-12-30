@@ -20,7 +20,7 @@ use azlin_keys::{
         Signer as SealedBy,
     },
 };
-use azlin_seams::{hash48, AccountId, ChainSeq, Entropy, Epoch, MemberId, Secret, Stamp};
+use azlin_seams::{AccountId, ChainSeq, Entropy, Epoch, MemberId, Secret, Stamp};
 use azlin_teamlog::{account_number, AccountRandom, Op, PublicKeys};
 use azlin_wire::{
     ids::Voucher,
@@ -31,12 +31,12 @@ use azul_crypto::policy::Policy;
 
 use super::{
     entry::{sign_all, NoEntry, Spot},
-    own_keys::{public_of, read_seeds, take, Kept, NoKeys, OwnDevice, SEEDS},
+    own_keys::{
+        behind_hash, public_of, read_seeds, take, with_hash, Kept, NoKeys, OwnDevice, BEFORE_KEPT,
+        SEEDS,
+    },
     person::{change_of, strong_of, way_for_log},
 };
-
-/// The form of the bytes that are kept.
-const FORM: u8 = 1;
 
 /// The bytes of the time in what is kept.
 const TIME: usize = 8;
@@ -48,11 +48,8 @@ const KEPT_DOMAIN: &str = "azlin-new-account-kept-v1";
 const BODY: usize =
     OwnDevice::KEPT + MemberId::LEN + SEEDS + AccountRandom::LEN + TIME + CODE_BYTES;
 
-/// The bytes that [`NewAccount::to_secret_bytes`] gives: the form, a hash over the rest, the rest.
-pub const KEPT_ACCOUNT: usize = 1 + HASH + BODY;
-
-/// The bytes of a hash.
-const HASH: usize = 48;
+/// The bytes that [`NewAccount::to_secret_bytes`] gives.
+pub const KEPT_ACCOUNT: usize = BEFORE_KEPT + BODY;
 
 /// An account that is not open yet, or of which this device does not know whether it is.
 ///
@@ -244,12 +241,7 @@ impl NewAccount {
         body.put(self.random.as_bytes());
         body.put(&self.at.as_secs().to_be_bytes());
         body.put(self.paper.expose());
-        let body = body.done();
-        let mut kept = Kept::new();
-        kept.put(&[FORM]);
-        kept.put(hash48(KEPT_DOMAIN, &[body.expose()]).as_bytes());
-        kept.put(body.expose());
-        kept.done()
+        with_hash(KEPT_DOMAIN, &body.done())
     }
 
     /// Reads what was kept.
@@ -259,15 +251,7 @@ impl NewAccount {
     /// The bytes are not what [`NewAccount::to_secret_bytes`] wrote. One wrong bit is noticed: with other keys than
     /// the ones in the log the person would have an account that she cannot open.
     pub fn from_secret_bytes(kept: &[u8]) -> Result<NewAccount, NoKeys> {
-        let mut rest = kept;
-        let [form] = take(&mut rest)?;
-        if form != FORM {
-            return Err(NoKeys::Newer);
-        }
-        let hash: [u8; HASH] = take(&mut rest)?;
-        if hash48(KEPT_DOMAIN, &[rest]).as_bytes() != &hash {
-            return Err(NoKeys::Damaged);
-        }
+        let mut rest = behind_hash(KEPT_DOMAIN, kept)?;
         let first = OwnDevice::read(&mut rest)?;
         let member = MemberId::from_bytes(take(&mut rest)?);
         let person = read_seeds(&mut rest)?;

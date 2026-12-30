@@ -89,7 +89,7 @@ fn ways_in(log: &TeamState, member: &MemberId) -> Result<StandingWays, NoEntry> 
 }
 
 /// The key of this person that counts now.
-fn key_in(log: &TeamState, member: &MemberId) -> Result<PersonKey, NoEntry> {
+pub(super) fn key_in(log: &TeamState, member: &MemberId) -> Result<PersonKey, NoEntry> {
     let found = log.member(member).ok_or(NoEntry::NotIn)?;
     let keys = found.keys.as_ref().ok_or(NoEntry::NotIn)?;
     Ok(PersonKey {

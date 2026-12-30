@@ -15,6 +15,8 @@
 mod entry;
 mod join;
 mod new_account;
+mod note;
+mod opens;
 mod own_keys;
 mod person;
 mod take_out;
@@ -22,5 +24,7 @@ mod take_out;
 pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, IN_TIME};
 pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
 pub use new_account::{NewAccount, KEPT_ACCOUNT};
-pub use own_keys::{NoKeys, OwnDevice};
+pub use note::{BadNote, DeviceNote, Foreknown, SpaceNote, NOTE_SPACES};
+pub use opens::{person_key, NoPersonKey, SignersInLog};
+pub use own_keys::{NoKeys, OwnDevice, KEPT_DEVICE};
 pub use take_out::{MayForget, NoLock, SignOut, TakeOut, Whom};
