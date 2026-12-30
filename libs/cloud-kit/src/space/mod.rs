@@ -30,7 +30,7 @@
 //! | `note.rs` | what this device writes down: where it stands, and what it was about to say |
 //! | `log.rs` | the head: looks at it and moves it |
 //! | `bucket.rs` | all of that as a bucket |
-//! | `index.rs` | the index over that bucket |
+//! | `index.rs` | the index over that bucket, which takes no file whose bytes the storage has lost |
 //!
 //! # What does not work yet
 //!
@@ -149,7 +149,7 @@ pub fn open(parts: SpaceParts) -> Result<SpaceDrive, DriveError> {
     let log = Arc::new(SpaceLog::open(parts, key)?);
     let told = Arc::clone(&log);
     let restores = RestoreSource::new(move || told.asked_for_restores());
-    let provider = index::SpaceIndex::new(name, folder, restores);
+    let provider = index::SpaceIndex::new(name, folder, restores, Arc::clone(&log));
     let bucket = SpaceBucket::new(Arc::clone(&log));
     let gate = AutoEncrypted::new(Arc::new(bucket), &id, Arc::new(held), Some(Arc::new(provider)));
     Ok(SpaceDrive {

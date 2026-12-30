@@ -147,6 +147,42 @@ struct Waiting {
     logs: HashMap<String, Vec<u8>>,
     /// The sums of the packs that belong to the state on which this device stands, and of their indexes, by key.
     live: HashMap<String, Sum>,
+    /// The objects that the storage has lost before a head named them, by key. No file may be put into the index with one of them.
+    gone: BTreeSet<String>,
+    /// The objects that a running change of the index names, by key. Two changes can run at the same time.
+    naming: Vec<String>,
+}
+
+impl Waiting {
+    /// A head names these objects now.
+    fn are_named(&mut self, named: &[Named]) {
+        let names: BTreeSet<_> = named.iter().map(|named| &named.name).collect();
+        self.needs.retain(|_, pieces| {
+            pieces.retain(|piece| !names.contains(&piece.name));
+            !pieces.is_empty()
+        });
+    }
+
+    /// The storage does not have these objects any more. No head can name them, and neither can a file that has a part in one of them.
+    ///
+    /// Example: a hundred films go up as one change. After the first one the laptop sleeps for 15 days, and the storage clears away what nobody
+    /// has named for 14. A letter that is saved next hears of it. The change with the films still runs, and it must not say "saved".
+    fn are_gone(&mut self, names: &[ObjectName]) {
+        let names: BTreeSet<_> = names.iter().collect();
+        let gone = &mut self.gone;
+        self.needs.retain(|key, pieces| {
+            let is_there = !pieces.iter().any(|piece| names.contains(&piece.name));
+            if !is_there {
+                gone.insert(key.clone());
+            }
+            is_there
+        });
+    }
+
+    /// Whether a change that is running names an object that is gone.
+    fn names_what_is_gone(&self) -> bool {
+        self.naming.iter().any(|key| self.gone.contains(key))
+    }
 }
 
 /// What a new entry is to say.
@@ -333,6 +369,31 @@ impl SpaceLog {
         waiting.needs.remove(key);
         waiting.stored.remove(key);
         waiting.logs.remove(key);
+        waiting.gone.remove(key);
+    }
+
+    /// Runs a change of the index that names these objects, given by their keys. When the storage has lost one of them, before the change or while it
+    /// runs, no head gets this change.
+    ///
+    /// # Errors
+    ///
+    /// What `change` answers, and [`DriveError::Transport`] for a lost object: the file has to go up once more.
+    pub(super) fn while_naming<T>(&self, keys: &[String], change: impl FnOnce() -> Result<T, DriveError>) -> Result<T, DriveError> {
+        {
+            let mut waiting = self.waiting();
+            if keys.iter().any(|key| waiting.gone.contains(key)) {
+                return Err(lost());
+            }
+            waiting.naming.extend_from_slice(keys);
+        }
+        let said = change();
+        let mut waiting = self.waiting();
+        for key in keys {
+            if let Some(at) = waiting.naming.iter().position(|naming| naming == key) {
+                waiting.naming.swap_remove(at);
+            }
+        }
+        said
     }
 
     // ---- the head ----
@@ -351,6 +412,9 @@ impl SpaceLog {
             Some(shown) if shown.version == known => (shown.base.clone(), shown.face.beside.clone()),
             Some(_) | None => return Err(second()),
         };
+        if self.waiting().names_what_is_gone() {
+            return Err(lost());
+        }
         let next: Manifest = self.opened(keys::MANIFEST, sealed)?;
         let log_key = next.log.last().map(|entry| entry.key.clone()).unwrap_or_default();
         let log = self.waiting().logs.get(&log_key).cloned();
@@ -486,6 +550,8 @@ impl SpaceLog {
             Moved::NotKnown(step) => Err(self.open_question(step)),
             Moved::OldKey { now } => {
                 self.give_up(turn)?;
+                // The lists of this device can be some minutes old. When it asks for a key that they do not name, they are read anew.
+                self.objects.seals().ask_for(now);
                 if self.objects.seals().newest()? < now {
                     return Err(DriveError::Transport(String::from("the space has a new key, and this device does not have it yet")));
                 }
@@ -516,7 +582,7 @@ impl SpaceLog {
                 self.give_up(turn)?;
                 self.are_gone(gone.to_ask_next());
                 turn.shown = None;
-                Err(DriveError::Transport(String::from("the storage has lost a part of what went up, so it goes up once more")))
+                Err(lost())
             }
         }
     }
@@ -964,18 +1030,12 @@ impl SpaceLog {
 
     /// A head names these objects now.
     fn are_named(&self, named: &[Named]) {
-        let names: BTreeSet<_> = named.iter().map(|named| &named.name).collect();
-        self.waiting().needs.retain(|_, pieces| {
-            pieces.retain(|piece| !names.contains(&piece.name));
-            !pieces.is_empty()
-        });
+        self.waiting().are_named(named);
     }
 
-    /// The storage does not have these objects any more. No head can name them, and neither can a file that has a part in one of them: its
-    /// bytes go up again under other names.
+    /// The storage does not have these objects any more ([`Waiting::are_gone`]).
     fn are_gone(&self, names: &[ObjectName]) {
-        let names: BTreeSet<_> = names.iter().collect();
-        self.waiting().needs.retain(|_, pieces| !pieces.iter().any(|piece| names.contains(&piece.name)));
+        self.waiting().are_gone(names);
     }
 
     fn sealed<T: Serialize>(&self, key: &str, value: &T) -> Result<Vec<u8>, DriveError> {
@@ -1020,7 +1080,15 @@ fn root_after(before: FilesRoot, entry: &LogEntry) -> Result<FilesRoot, DriveErr
     for update in &entry.updates {
         let new = update.new.as_ref().filter(|_| update.name == MAIN);
         let new = new.and_then(|new| Hex(new.clone()).exactly());
-        root = FilesRoot::from_bytes(new.ok_or_else(|| cannot("another branch than the one of the files"))?);
+        let new = FilesRoot::from_bytes(new.ok_or_else(|| cannot("another branch than the one of the files"))?);
+        let old = match &update.old {
+            None => Some(NO_COMMIT),
+            Some(old) => Hex(old.clone()).exactly().map(FilesRoot::from_bytes),
+        };
+        if old != Some(root) {
+            return Err(cannot("a change that was made on top of another state"));
+        }
+        root = new;
     }
     Ok(root)
 }
@@ -1057,6 +1125,10 @@ fn second() -> DriveError {
     DriveError::Conflict {
         key: keys::MANIFEST.to_string(),
     }
+}
+
+fn lost() -> DriveError {
+    DriveError::Transport(String::from("the storage has lost a part of what went up, so it goes up once more"))
 }
 
 fn cannot(what: &str) -> DriveError {
