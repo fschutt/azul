@@ -279,9 +279,12 @@ impl<'a> Reader<'a> {
     /// administrator signed, so each of them hears an error here and keeps its files.
     ///
     /// How old the head is does not matter. A device that is out gets no other answer than `revoked`, so it can ask nobody
-    /// what time it is. And an old head says nothing else than a new one: neither a device that was taken out nor a member
-    /// who was locked out ever comes back. An order that waits is counted by the time of the head, so an old one makes a
-    /// wait longer and never shorter.
+    /// what time it is. And an old head says the same as a new one: neither a device that was taken out nor a member who
+    /// was removed ever comes back. An order that waits is counted by the time of the head, so an old one makes a wait
+    /// longer and never shorter.
+    ///
+    /// [`What::Suspended`] is different: a `member_resume` lets that member in again, and the proof of his suspension is still
+    /// right after it. So a device that is closed by it deletes no file and no key, and asks once more at every start.
     ///
     /// # Errors
     ///
