@@ -39,6 +39,7 @@ pub mod plan;
 mod returns;
 pub mod scrub;
 pub mod stray;
+pub mod unsaved;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -71,6 +72,7 @@ use self::plan::{survey, GroupState, View};
 pub use self::returns::Seen;
 use self::returns::{Change, Goes, Look, Returns};
 use self::stray::{push_newest, push_strays, Homecoming, Newer, Pushed, Refusing, NEWEST_MOST};
+use self::unsaved::{Freshness, Unsaved};
 use super::store::shard::ShardStore;
 use super::Node;
 use crate::util::durable::{Durable, DurableFile, Volatile};
@@ -332,6 +334,8 @@ impl Short {
 struct Counted {
     /// Chunks still being written.
     in_flight: u64,
+    /// Chunks that no saved file has, left out of the count.
+    unsaved: u64,
     /// Chunks with fewer than 4 shards that are neither in flight nor being deleted.
     short: Short,
     /// The groups with a chunk that counts in [`Short::not_asked`].
@@ -906,6 +910,7 @@ impl PgEngine {
         members: &Members,
         view: &View,
         now: i64,
+        metadata: Freshness,
         groups: &mut [GroupState],
     ) -> Counted {
         let unreadable = self.unreadable();
@@ -923,6 +928,7 @@ impl PgEngine {
             unreadable: &unreadable,
             unrecoverable: &unrecoverable,
             catalog: catalog.as_deref(),
+            unsaved: &Unsaved::new(metadata),
             refusing: &refusing,
         };
         let cx = &cx;
@@ -942,6 +948,7 @@ impl PgEngine {
                 continue;
             };
             out.in_flight = out.in_flight.saturating_add(h.in_flight);
+            out.unsaved = out.unsaved.saturating_add(h.unsaved);
             out.short.add(h, self.patience(g.pg));
             if h.not_asked > 0 {
                 out.not_answered.insert(g.pg);
@@ -1033,6 +1040,11 @@ impl PgEngine {
         let overlay = self.liveness_with(&entries);
         let earlier = self.maps_for(map.clone());
         let view = view_of(map, me, overlay, now, earlier, self.drain_advised()).await;
+        // before anything is looked up, so that "no file has it" means every commit from before this pass
+        let metadata = match self.catalog() {
+            Some(catalog) => catalog.freshness().await,
+            None => Freshness::MayBeBehind,
+        };
         let acting = view.acting_pgs();
         let (mut groups, survey_errors) = survey(members, &view, &acting).await;
         // The shards written around a disk that is back lie on two servers only, and a group at 4 of 6 is as close to
@@ -1041,7 +1053,7 @@ impl PgEngine {
         let unsettled: BTreeSet<u32> = unsettled.collect();
         let home = self.bring_home(members, &view, unsettled, UnixSecs::new(now), seen);
         let mut home = std::pin::pin!(futures::future::maybe_done(home));
-        let count = self.count_short(members, &view, now, &mut groups);
+        let count = self.count_short(members, &view, now, metadata, &mut groups);
         let counted = beside(home.as_mut(), count).await;
         let mut lost_named = counted.lost_chunks.clone();
         let mut not_answered = counted.not_answered;
@@ -1137,6 +1149,7 @@ impl PgEngine {
                 unreadable: &unreadable,
                 unrecoverable: &unrecoverable,
                 catalog: catalog.as_deref(),
+                unsaved: &Unsaved::new(metadata),
                 refusing: &refusing,
             };
             let cx = &cx;
@@ -1325,7 +1338,18 @@ impl PgEngine {
             && surveyed_all
             && !self.stop.load(Ordering::Relaxed)
             && tasks.iter().all(|t| in_place(t.pg))
-            && report.pushed.iter().all(|(_, p)| p.all_home());
+            && report.pushed.iter().all(|(_, p)| p.all_home(metadata));
+        // A group that is only here because of such chunks needs no work either, and holds nobody.
+        let priorities: HashMap<u32, Priority> = tasks.iter().map(|t| (t.pg, t.priority)).collect();
+        let mut unsaved_chunks = 0u64;
+        for (pg, h) in &report.healed {
+            unsaved_chunks = unsaved_chunks.saturating_add(h.unsaved);
+            let its = priorities.get(pg).filter(|_| h.only_unsaved());
+            if let Some(groups) = its.and_then(|priority| backlog.get_mut(priority)) {
+                *groups = groups.saturating_sub(1);
+            }
+        }
+        backlog.retain(|_, groups| *groups > 0);
         let unsaved = report
             .pushed
             .iter()
@@ -1370,6 +1394,7 @@ impl PgEngine {
             settled,
             disks,
             in_flight: counted.in_flight,
+            unsaved: counted.unsaved.max(unsaved_chunks),
             settled_epoch: self.kept.with(|k| k.settled_epoch),
             repair_order,
         };

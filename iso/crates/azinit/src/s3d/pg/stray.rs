@@ -21,6 +21,7 @@ use super::budget::Budgets;
 use super::check::Catalog;
 use super::members::{Members, ReadFail};
 use super::plan::View;
+use super::unsaved::Freshness;
 use crate::s3d::cluster::wrote::Others;
 use crate::s3d::cluster::Wrote;
 use crate::s3d::map::MayDelete;
@@ -67,9 +68,14 @@ pub struct Pushed {
 impl Pushed {
     /// Every shard of a saved file that lay on the disk and belongs elsewhere is at home now. Those that went home in
     /// this pass count: while somebody writes and one server is slow, every pass brings a few home, and an update that
-    /// waits for a pass without any would wait for good.
-    pub(super) fn all_home(&self) -> bool {
-        self.left == 0 && self.errors.is_empty()
+    /// waits for a pass without any would wait for good. Those that no saved file has do not hold it, if `metadata`
+    /// had every commit when the pass began.
+    pub(super) fn all_home(&self, metadata: Freshness) -> bool {
+        let unsaved_hold = match metadata {
+            Freshness::UpToDate => false,
+            Freshness::MayBeBehind => self.unsaved > 0,
+        };
+        self.left == 0 && !unsaved_hold && self.errors.is_empty()
     }
 
     pub(super) fn add(&mut self, o: Pushed) {

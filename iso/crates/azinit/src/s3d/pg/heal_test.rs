@@ -22,6 +22,7 @@ async fn counting<T>(s: &Stage0, look: impl AsyncFnOnce(&Ctx<'_>) -> T) -> T {
         unreadable: &HashSet::new(),
         unrecoverable: &HashSet::new(),
         catalog: None,
+        unsaved: &Unsaved::new(super::super::unsaved::Freshness::MayBeBehind),
         refusing: &Refusing::default(),
     };
     look(&cx).await
@@ -52,6 +53,7 @@ async fn a_home_that_does_not_answer_is_not_a_home_without_the_piece() {
         missing: vec![3, 4, 5],
         short: true,
         have: 3,
+        counts: Counts::Yes,
     };
     let live = Held::Live {
         len: 1,
@@ -80,6 +82,7 @@ fn a_shard_that_moves_while_the_lists_are_read_still_counts() {
         missing: vec![3, 4, 5],
         short: true,
         have: 3,
+        counts: Counts::Yes,
     };
     need.found_at_home(&[], &homes);
     assert!(need.short);

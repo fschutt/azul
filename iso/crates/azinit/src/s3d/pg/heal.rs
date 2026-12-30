@@ -31,6 +31,7 @@ use super::check::Catalog;
 use super::members::{Members, ReadFail};
 use super::plan::{Behind, View};
 use super::stray::Refusing;
+use super::unsaved::{Counts, Unsaved};
 use crate::s3d::cluster::wrote::Others;
 use crate::s3d::cluster::Wrote;
 use crate::s3d::ec::{self, Layout};
@@ -101,6 +102,9 @@ pub struct Healed {
     /// failed (or a crash mid-chunk) left behind. Not lost, not in `worst`, never asked of the
     /// off-site copy; the garbage collection takes them.
     pub orphans: u64,
+    /// Chunks that are not whole at home and that no saved file has ([`super::unsaved`]). They are left out of `worst`
+    /// and `waiting`, and a chunk with 4 or 5 shards is treated as before in everything else.
+    pub unsaved: u64,
     /// Of `waiting`, the shards whose writer is still sending them.
     pub young: u64,
     /// Of `waiting`, the shards whose home refused a shard earlier in this pass (full, not a
@@ -123,6 +127,14 @@ impl Healed {
         }
     }
 
+    /// Takes a chunk with `have` positions into `worst`, if it counts.
+    fn count_worst(&mut self, counts: Counts, have: u8) {
+        match counts {
+            Counts::Yes => self.worst = self.worst.min(have),
+            Counts::Unsaved => {}
+        }
+    }
+
     /// Nothing of the group waits for the engine: every chunk whole at its homes, being written
     /// by its writer, or being deleted. A group the survey found uneven for a write in flight
     /// (its digests are asked disk by disk) is in place.
@@ -133,6 +145,11 @@ impl Healed {
             && self.lost == 0
             && self.wrong == 0
             && self.waiting == self.young
+    }
+
+    /// The group is only here because of chunks that no saved file has.
+    pub(super) fn only_unsaved(&self) -> bool {
+        self.unsaved > 0 && usize::from(self.worst) == SHARDS && self.in_place()
     }
 }
 
@@ -190,6 +207,8 @@ pub struct Ctx<'a> {
     /// The metadata's chunk lists: a chunk short of 4 shards that none of them holds is an
     /// orphan, not a loss. None (tests of the engine alone): every such chunk counts lost.
     pub catalog: Option<&'a dyn Catalog>,
+    /// Which chunks do not count, because no saved file has them.
+    pub unsaved: &'a Unsaved,
     /// The homes that refused a shard of this pass (full, not a candidate, not open). A rebuild
     /// whose every missing position is homed there waits without reading a shard: four reads and
     /// a decode for a put that fails again burn the disks' background time for nothing, chunk
@@ -233,6 +252,7 @@ struct Need {
     /// The distinct positions that exist, for the group's worst chunk once the chunk is known
     /// not to be in flight or being deleted.
     have: u8,
+    counts: Counts,
 }
 
 impl Need {
@@ -338,6 +358,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
         // at most 6 distinct positions, so the cast keeps every bit
         let have = positions.len() as u8;
         let mut missing = Vec::new();
+        let mut waiting = 0u64;
         for (pos, home) in homes.iter().enumerate() {
             let pos8 = pos as u8;
             let Some(home) = home else {
@@ -347,13 +368,22 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
                 continue;
             }
             if cx.view.away.contains(home) || positions.contains(&pos8) {
-                out.waiting = out.waiting.saturating_add(1);
+                waiting = waiting.saturating_add(1);
                 continue;
             }
             missing.push(pos8);
         }
+        let counts = if waiting == 0 && missing.is_empty() {
+            Counts::Yes
+        } else {
+            cx.unsaved.counts(cx.catalog, &next).await
+        };
+        match counts {
+            Counts::Yes => out.waiting = out.waiting.saturating_add(waiting),
+            Counts::Unsaved => out.unsaved = out.unsaved.saturating_add(1),
+        }
         if missing.is_empty() {
-            out.worst = out.worst.min(have);
+            out.count_worst(counts, have);
             continue;
         }
         batch.push(Need {
@@ -362,6 +392,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
             missing,
             short: positions.len() < DATA_SHARDS,
             have,
+            counts,
         });
         if batch.len() >= BATCH {
             let batch = std::mem::take(&mut batch);
@@ -510,7 +541,8 @@ async fn run_batch(
                 )),
             }
         }
-        out.worst = out.worst.min(n.have);
+        // a short one that got here counts as lost, whatever was said of it before
+        out.count_worst(if n.short { Counts::Yes } else { n.counts }, n.have);
         if n.short {
             out.lost = out.lost.saturating_add(1);
             let others = match rest_of(cx, pg, &n, &held, all_answered) {
@@ -552,8 +584,13 @@ async fn run_batch(
                     .is_some_and(|h| refusing.contains(&h))
             });
             let held_back = before.saturating_sub(n.missing.len()) as u64;
-            out.waiting = out.waiting.saturating_add(held_back);
-            out.refused = out.refused.saturating_add(held_back);
+            match n.counts {
+                Counts::Yes => {
+                    out.waiting = out.waiting.saturating_add(held_back);
+                    out.refused = out.refused.saturating_add(held_back);
+                }
+                Counts::Unsaved => {}
+            }
             if n.missing.is_empty() {
                 continue;
             }

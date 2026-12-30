@@ -49,6 +49,7 @@ use super::cluster::shards::{MapView, ShardService};
 use super::control::Control;
 use super::ingest::{self, Placed, StoreShards};
 use super::map::{MapState, MayDelete};
+use super::pg::unsaved::Freshness;
 use super::pg::ClusterView;
 use super::raft::ProposeError;
 use super::store::shard::index::IndexConfig;
@@ -1813,17 +1814,67 @@ pub async fn placed_loop(node: Arc<Node>) {
 pub struct MetaCatalog {
     /// The node's state machine (a clone: it shares meta.db).
     sm: super::meta::StateMachine,
+    /// For [`Catalog::freshness`](super::pg::check::Catalog::freshness): how far this server is, and how far the others
+    /// are.
+    raft: Arc<super::raft::RaftNode>,
+    cluster: Arc<super::cluster::Client>,
+    me: u64,
 }
+
+/// So long the other members of the group may take to say how far they are. A pass of the repair waits for it.
+const HOW_FAR_WAIT: Duration = Duration::from_secs(1);
+/// So long this server may then take to get there.
+const CATCH_UP_WAIT: Duration = Duration::from_secs(1);
 
 impl MetaCatalog {
     pub fn new(node: &Node) -> MetaCatalog {
         MetaCatalog {
             sm: node.sm.clone(),
+            raft: node.raft.clone(),
+            cluster: node.cluster.clone(),
+            me: node.node_id,
+        }
+    }
+
+    /// Whether this server has applied every entry that some member had applied when it was asked. The leader applies a
+    /// commit before it says "saved", and it is one of the members, so then every saved file is in this server's copy.
+    /// One member that does not answer may be the newest, so then this copy may be behind.
+    async fn how_fresh(&self) -> Freshness {
+        let m = self.raft.metrics();
+        if m.running_state.is_err() {
+            return Freshness::MayBeBehind;
+        }
+        let members: Vec<u64> = m.membership_config.nodes().map(|(id, _)| *id).collect();
+        let known = |id: &u64| members.contains(id);
+        if !known(&self.me) || !m.current_leader.as_ref().is_some_and(known) {
+            return Freshness::MayBeBehind;
+        }
+        let others = members.into_iter().filter(|id| *id != self.me);
+        let asked = others.map(|id| async move {
+            let said = self.cluster.ping(id).await;
+            said.ok().map(|ping| ping.applied)
+        });
+        let said = tokio::time::timeout(HOW_FAR_WAIT, futures::future::join_all(asked)).await;
+        let Some(newest) = said.ok().and_then(super::pg::unsaved::newest) else {
+            return Freshness::MayBeBehind;
+        };
+        let there = async {
+            while self.raft.metrics().last_applied.map_or(0, |at| at.index) < newest {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        match tokio::time::timeout(CATCH_UP_WAIT, there).await {
+            Ok(()) => Freshness::UpToDate,
+            Err(_) => Freshness::MayBeBehind,
         }
     }
 }
 
 impl super::pg::check::Catalog for MetaCatalog {
+    fn freshness(&self) -> futures::future::BoxFuture<'_, Freshness> {
+        Box::pin(self.how_fresh())
+    }
+
     fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
         let chunk = *chunk;
         Box::pin(async move {

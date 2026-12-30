@@ -398,6 +398,12 @@ pub fn repair_status_text(d: &RepairStatusDoc) -> String {
         if let Some(e) = &n.error {
             t.push_str(&format!("  {}: no answer ({e})\n", n.name));
         }
+        if let Some(unsaved) = n.health.as_ref().map(|h| h.unsaved).filter(|n| *n > 0) {
+            t.push_str(&format!(
+                "  {}: {unsaved} chunks of uploads that were not finished are left out; they hold no update\n",
+                n.name
+            ));
+        }
     }
     t
 }

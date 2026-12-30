@@ -12,7 +12,9 @@ use futures::future::BoxFuture;
 
 use super::check::Catalog;
 use super::plan::View;
-use super::tests::{chunk, put_on, write, Chunk, Stage0};
+use super::tests::{chunk, put_on, sibling, write, written_around, Chunk, Stage0};
+use super::unsaved::Freshness;
+use super::PassReport;
 use crate::s3d::upgrade::placed_gate;
 
 /// Later than any shard the tests write, so none counts as young.
@@ -113,6 +115,8 @@ enum Metadata {
     NamesAll,
     /// No saved file has it.
     NamesNone,
+    /// The same, but this server has just started, and the newest commits may be missing in its copy.
+    NamesNoneAndMayBeBehind,
     CannotBeRead,
 }
 
@@ -120,7 +124,7 @@ impl Catalog for Metadata {
     fn chunk(&self, _chunk: &[u8; 16]) -> BoxFuture<'_, Read<(u32, [u8; 32])>> {
         let answer = match self {
             Metadata::NamesAll => Read::Found((0, [0; 32])),
-            Metadata::NamesNone => Read::Absent,
+            Metadata::NamesNone | Metadata::NamesNoneAndMayBeBehind => Read::Absent,
             Metadata::CannotBeRead => Read::Failed("the file is damaged".into()),
         };
         Box::pin(std::future::ready(answer))
@@ -128,6 +132,97 @@ impl Catalog for Metadata {
 
     fn receipts(&self, _chunk: &[u8; 16]) -> BoxFuture<'_, Read<Vec<Receipt>>> {
         Box::pin(std::future::ready(Read::Absent))
+    }
+
+    fn freshness(&self) -> BoxFuture<'_, Freshness> {
+        Box::pin(std::future::ready(match self {
+            Metadata::NamesNoneAndMayBeBehind => Freshness::MayBeBehind,
+            Metadata::NamesAll | Metadata::NamesNone | Metadata::CannotBeRead => {
+                Freshness::UpToDate
+            }
+        }))
+    }
+}
+
+/// What is wrong with a chunk of a group that this server looks after.
+#[derive(Debug, Clone, Copy)]
+enum Wrong {
+    /// Five shards are at home, and nobody has the sixth.
+    OneMissing,
+    /// One shard lies on the first substitute, which the lists of the group name.
+    OnSubstitute,
+}
+
+/// Every case of [`Wrong`], once with the chunk alone in its group and once beside a whole one, looked at with
+/// `metadata` for the first time.
+async fn each_case(metadata: Metadata) -> Vec<(String, Stage0, PassReport)> {
+    let mut out = Vec::new();
+    for wrong in [Wrong::OneMissing, Wrong::OnSubstitute] {
+        for beside in 0..2 {
+            let s = Stage0::new();
+            let c = chunk(6);
+            match wrong {
+                Wrong::OneMissing => write(&s, &c, &[5]).await,
+                Wrong::OnSubstitute => {
+                    written_around(&s, &c).await;
+                }
+            }
+            for n in 0..beside {
+                write(&s, &sibling(&c, 1_000 + n), &[]).await;
+            }
+            s.engine.set_catalog(std::sync::Arc::new(metadata));
+            let report = s.pass(NOW).await;
+            out.push((
+                format!("{metadata:?}, {wrong:?}, {beside} beside it"),
+                s,
+                report,
+            ));
+        }
+    }
+    out
+}
+
+/// Somebody began an upload while a server was restarting, and closed the app. The server that looks after the group
+/// must get its update, and the report says how many chunks it left out. RED when such a chunk counts like a saved one:
+/// the update waits for up to 7 days.
+#[tokio::test]
+async fn a_chunk_that_no_file_has_holds_no_update_and_is_counted_apart() {
+    for (case, s, report) in each_case(Metadata::NamesNone).await {
+        assert_eq!(may_go_down(&s), Ok(()), "{case}");
+        let health = s.engine.health();
+        assert_eq!((health.unsaved, health.lost_chunks), (1, 0), "{case}");
+        let rebuilt: u64 = report.healed.iter().map(|(_, h)| h.rebuilt).sum();
+        let copied: u64 = report.pushed.iter().map(|(_, p)| p.copied).sum();
+        assert_eq!((rebuilt, copied), (0, 0), "{case}: nothing is written");
+    }
+}
+
+/// The server's copy of the metadata may be behind, so a file that was saved a minute ago may have the chunk. RED when
+/// "not in my copy" is enough to let the update go on.
+#[tokio::test]
+async fn a_server_that_may_be_behind_does_not_say_that_no_file_has_a_chunk() {
+    for (case, s, _) in each_case(Metadata::NamesNoneAndMayBeBehind).await {
+        assert!(may_go_down(&s).is_err(), "{case}");
+        assert_eq!(s.engine.health().unsaved, 0, "{case}");
+        s.pass(NOW).await;
+        assert!(may_go_down(&s).is_err(), "{case}, the second time");
+    }
+}
+
+/// RED when a chunk of a saved file, or one of which nobody can say it, is left out of the count.
+#[tokio::test]
+async fn a_chunk_of_a_saved_file_holds_the_update_until_it_is_whole_at_home() {
+    for (case, s, _) in each_case(Metadata::NamesAll).await {
+        assert!(may_go_down(&s).is_err(), "{case}");
+        s.pass(NOW).await;
+        assert_eq!(may_go_down(&s), Ok(()), "{case}: it is at home now");
+        assert_eq!(s.engine.health().unsaved, 0, "{case}");
+    }
+    for (case, s, _) in each_case(Metadata::CannotBeRead).await {
+        assert!(may_go_down(&s).is_err(), "{case}");
+        s.pass(NOW).await;
+        assert!(may_go_down(&s).is_err(), "{case}, the second time");
+        assert_eq!(s.engine.health().unsaved, 0, "{case}");
     }
 }
 
@@ -144,6 +239,12 @@ async fn an_upload_that_was_left_holds_no_update() {
     let (_, pushed) = report.pushed.iter().find(|(d, _)| *d == disk).unwrap();
     assert_eq!((pushed.unsaved, pushed.left, pushed.copied), (6, 0, 0));
     assert_eq!(may_go_down(&s), Ok(()));
+
+    // a copy that may be behind does not prove that no file has them
+    s.engine
+        .set_catalog(std::sync::Arc::new(Metadata::NamesNoneAndMayBeBehind));
+    s.pass(NOW).await;
+    assert!(may_go_down(&s).is_err());
 }
 
 /// The metadata cannot be read, so nobody knows whether a saved file has the shards. RED when that counts as "no file",

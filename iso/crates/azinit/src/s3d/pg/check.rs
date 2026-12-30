@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::heal::{code_of, solve, Code};
 use super::members::{Members, ReadFail};
 use super::plan::{survey, View};
+use super::unsaved::Freshness;
 use crate::s3d::cluster::Wrote;
 use crate::s3d::ec::Layout;
 
@@ -41,6 +42,10 @@ pub trait Catalog: Send + Sync {
     fn chunk(&self, chunk: &[u8; 16]) -> BoxFuture<'_, outcome::Read<(u32, [u8; 32])>>;
     /// The receipts the commit checked for the chunk.
     fn receipts(&self, chunk: &[u8; 16]) -> BoxFuture<'_, outcome::Read<Vec<Receipt>>>;
+    /// Whether the two have every commit from before this question. A catalog that cannot say it may be behind.
+    fn freshness(&self) -> BoxFuture<'_, Freshness> {
+        Box::pin(std::future::ready(Freshness::MayBeBehind))
+    }
 }
 
 /// `POST /admin/pg/check`'s body.

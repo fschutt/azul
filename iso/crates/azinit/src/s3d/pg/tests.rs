@@ -1341,7 +1341,7 @@ fn b6_11_the_unreadable_strays_of_a_pass_are_kept_to_a_cap_and_counted_beyond_it
 }
 
 /// A chunk of the same group as `of`: the store and the engine take the group they are given.
-fn sibling(of: &Chunk, n: u32) -> Chunk {
+pub(super) fn sibling(of: &Chunk, n: u32) -> Chunk {
     Chunk {
         pg: of.pg,
         ..chunk(n)
