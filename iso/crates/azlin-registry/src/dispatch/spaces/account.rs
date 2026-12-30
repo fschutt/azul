@@ -20,7 +20,7 @@ use azlin_seams::{
     RestoreEpoch, Stamp, VerifyAt, VerifyKey,
 };
 use azlin_spaces::{
-    AccountView, Actor, Grantee, GuestSays, HistoryDays, PersonSays, SignerFacts, SignerThen,
+    AccountView, Actor, GuestSays, HistoryDays, PersonSays, SignerFacts, SignerThen,
     SpaceKind, StampsBy, TakenOut,
 };
 use azlin_teamlog::{Device, DeviceState, PasskeyParty, TeamState, Then};
@@ -87,17 +87,6 @@ impl<'a, R: RegistryRead + ?Sized> Account<'a, R> {
     /// The failure of the store behind an answer "not known", if there was one.
     pub fn failure(&self) -> Option<StoreError> {
         self.failed.get()
-    }
-
-    /// Whether a new key of the space goes to him. Somebody who left the team keeps his row in the list of the space until a manager takes it
-    /// out, and gets no key any more. The same goes for a group that is gone.
-    pub(super) fn gets_keys(&self, to: &Grantee) -> bool {
-        match to {
-            Grantee::Member(member) => self.is_member(*member),
-            Grantee::Group(group) => self.has_group(*group),
-            // This log does not know them. So nobody leaves them out here without a word.
-            Grantee::External { .. } | Grantee::Capability(_) => true,
-        }
     }
 
     fn found(&self, device: &DeviceId) -> Result<&'a Device, DirectoryError> {

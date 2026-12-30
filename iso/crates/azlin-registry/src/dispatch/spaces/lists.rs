@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use azlin_regbase::{AccountId, SpaceId};
+use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_seams::ChainSeq;
 use azlin_spaces::{apply_stored, settle_stored, SpaceEntry, SpaceState};
 use azlin_wire::head::Header;
@@ -168,10 +168,35 @@ fn read_again(
     if read.is_none_or(|read| read.run != mark.run) {
         return Err(StoreError::Corrupt("a member list beside its mark"));
     }
+    // Whoever archives a space puts a later time into the mark, so an older state is not found in the memory any more. No wait ends after that.
+    if let Some(archived) = archived_at(rows, &mark.account, space)? {
+        state.archive(archived);
+    }
     // The regular work ended some of the waits after the newest entry had come.
     settle_stored(&mut state, mark.settled)
         .map_err(|_| StoreError::Corrupt("a wait that is over without the row that says how"))?;
     Ok(state)
+}
+
+fn archived_at(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+) -> Result<Option<LeaderTime>, StoreError> {
+    let key = SpaceRowKey::Of(*space, SpacePart::Now);
+    match rows.space_row(account, &key)?.map(|row| row.fact) {
+        Some(SpaceFact::Now(row)) => Ok(row.archived_at),
+        Some(
+            SpaceFact::Root(_)
+            | SpaceFact::Grant(..)
+            | SpaceFact::Key(..)
+            | SpaceFact::Took(..)
+            | SpaceFact::Moved(..),
+        )
+        | None => Err(StoreError::Corrupt(
+            "a member list without the row of its space",
+        )),
+    }
 }
 
 /// The entry in a row.

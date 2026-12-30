@@ -137,6 +137,7 @@ variants_in_bytes! { KeyRefused {
     4 => OfSomethingElse { epoch },
     5 => NoPublicKey(to),
     6 => NoAddressFor(to),
+    7 => NotAnyMore(to),
 } }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use super::*;
 fn bytes_of(value: &impl Canon) -> Vec<u8> {
     let mut w = Writer::new();
     value.put(&mut w);
-    w.finish()
+    w.into_bytes()
 }
 
 fn read<T: Canon>(bytes: &[u8]) -> Result<T, CanonError> {

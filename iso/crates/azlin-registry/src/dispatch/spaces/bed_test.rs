@@ -302,6 +302,7 @@ pub fn every_refusal() -> Vec<Refused> {
         KeyRefused::OfSomethingElse { epoch: epoch(4) },
         KeyRefused::NoPublicKey(team_of(SALES)),
         KeyRefused::NoAddressFor(person(CAROL)),
+        KeyRefused::NotAnyMore(person(DAVE)),
     ];
     let lists = [
         ListSays::NoEntry,

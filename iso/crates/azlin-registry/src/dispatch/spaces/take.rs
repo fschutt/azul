@@ -16,7 +16,7 @@ use azlin_wire::verbs::SpaceChange;
 
 use super::account::{Account, RootSpace};
 use super::heads::{self, NotEnough};
-use super::keys;
+use super::keys::{self, KeyRefused};
 use super::refused::{told, Refused};
 use super::sent::{self, NotAnEntry};
 use super::writes::{self, next_due};
@@ -141,17 +141,20 @@ pub(super) fn take(
     }
     let team_keys = team.keys_now(now).map_err(|_| broken("team_not_read_so_far"))?;
     let newest = state.key_epoch().ok_or_else(|| broken("space_without_a_key"))?;
-    let gets_keys = |to: &Grantee| people.gets_keys(to);
     let keys = sent.change.keys.as_slice();
-    let keys = keys::check(space, keys, &effects, newest, gets_keys, &team_keys);
-    let keys = keys.map_err(|why| {
+    let keys = keys::check(space, keys, &effects, newest, &team, &team_keys);
+    let keys = keys.map_err(|why| match why {
+        // The laptop made the key at 23:59, and Bob's time in the group ended at midnight. No entry says so, and it could not know it.
+        KeyRefused::NotAnyMore(_) => Refused::ReadOn(places),
         // Whoever has read the newest entry of the team log knows for whom he makes a key. Everybody else reads on first: Bob may have a new
         // key of his own since then.
-        if places.team == Some(signed.text.team) {
-            Refused::Key(why)
-        } else {
-            Refused::ReadOn(places)
-        }
+        why if places.team == Some(signed.text.team) => Refused::Key(why),
+        KeyRefused::NoneFor { .. }
+        | KeyRefused::NoLink { .. }
+        | KeyRefused::NotNeeded { .. }
+        | KeyRefused::OfSomethingElse { .. }
+        | KeyRefused::NoPublicKey(_)
+        | KeyRefused::NoAddressFor(_) => Refused::ReadOn(places),
     })?;
 
     let whole = sent.change.entry.encode();

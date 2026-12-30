@@ -39,6 +39,23 @@ pub const fn seals_to(to: &Grantee) -> Option<SealsTo> {
     }
 }
 
+/// The last public key that the team log names for somebody, also when nothing may be sealed to it any more.
+pub(super) fn last_public_key(team: &TeamState, of: SealsTo) -> Option<KeyId> {
+    match of {
+        SealsTo::Member(member) => {
+            let keys = team.member(&member)?.keys.as_ref()?;
+            let columns = keys.columns();
+            Some(KeyId::of_sealing(columns.suite(), columns.kem_pub()))
+        }
+        SealsTo::Group(group) => {
+            let newest = team.head()?.seq;
+            let key = team.group_key_at(&group, newest).ok()??;
+            let public = &key.key.public;
+            Some(KeyId::of_sealing(public.suite(), public.keys()))
+        }
+    }
+}
+
 /// What is wrong with the keys of a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum KeyRefused {
@@ -46,7 +63,7 @@ pub enum KeyRefused {
     NoneFor { to: Grantee, epoch: Epoch },
     #[error("key {of} did not come, wrapped to the next one")]
     NoLink { of: Epoch },
-    /// It came twice, this change has no place for it, or it is wrapped to a public key that does not count any more.
+    /// It came twice, or this change has no place for it.
     #[error("a key {epoch} came that this change does not need")]
     NotNeeded { epoch: Epoch },
     #[error("a key {epoch} is named as the one of another space, a group or a person")]
@@ -57,6 +74,9 @@ pub enum KeyRefused {
     /// He is let in to send files to a file request, and cannot find it without this.
     #[error("the address of his file request did not come for {0:?}")]
     NoAddressFor(Grantee),
+    /// His time in the team or in the group is over, or a new public key of his is due.
+    #[error("{0:?} gets no key any more")]
+    NotAnyMore(Grantee),
 }
 
 /// Checks that exactly the needed keys came, and says which rows they are. `newest` is the number of the newest key after the change.
@@ -64,6 +84,8 @@ pub enum KeyRefused {
 /// Whoever has no good public key at the moment is left out. Example: somebody was taken out of the group "sales" this morning, and nobody has
 /// made its new key yet. A new key of the space that is sealed to the old key of "sales" could be opened by the one who left. So the space gets
 /// its key without "sales", and the wrap for "sales" comes later with `keys_add`. A removal never waits for the key of a group.
+///
+/// Whoever has left the team keeps his row in the list of the space until a manager takes it out. He gets no key either.
 ///
 /// A change has room for 1,000 keys. A space with more people gets the first 1,000 with the change and the others with `keys_add` as well.
 ///
@@ -75,7 +97,7 @@ pub(super) fn check(
     keys: &[WrappedKey],
     effects: &SpaceEffects,
     newest: Epoch,
-    gets_keys: impl Fn(&Grantee) -> bool,
+    team: &TeamState,
     now: &KeysNow<'_>,
 ) -> Result<Vec<KeyRow>, KeyRefused> {
     let of_the_space = effects.wraps.iter();
@@ -84,11 +106,10 @@ pub(super) fn check(
     let addresses = effects.request_wraps.iter();
     let addresses = addresses.map(|need| (WrapKind::RequestAddress, newest, need.to));
     let mut wanted: BTreeMap<WrapPlace, Vec<Grantee>> = BTreeMap::new();
+    let mut left_out: BTreeMap<KeyId, Grantee> = BTreeMap::new();
     for (kind, epoch, to) in of_the_space.chain(addresses) {
-        if !gets_keys(&to) {
-            continue;
-        }
-        match now.of(seals_to(&to).ok_or(KeyRefused::NoPublicKey(to))?) {
+        let whom = seals_to(&to).ok_or(KeyRefused::NoPublicKey(to))?;
+        match now.of(whom) {
             NewestKey::Good { id: recipient } => {
                 let place = WrapPlace {
                     epoch,
@@ -97,7 +118,9 @@ pub(super) fn check(
                 };
                 wanted.entry(place).or_default().push(to);
             }
-            NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => {}
+            NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => {
+                left_out.extend(last_public_key(team, whom).map(|old| (old, to)));
+            }
         }
     }
     let mut links: BTreeSet<Epoch> = effects.chain_wraps.iter().map(|link| link.of).collect();
@@ -110,7 +133,10 @@ pub(super) fn check(
         let whose: Vec<KeyFor> = match key.kind {
             WrapKind::SpaceKey | WrapKind::RequestAddress => {
                 let whose = wanted.remove(&key.place());
-                let whose = whose.ok_or(KeyRefused::NotNeeded { epoch })?;
+                let whose = whose.ok_or_else(|| match left_out.get(&key.recipient) {
+                    Some(to) => KeyRefused::NotAnyMore(*to),
+                    None => KeyRefused::NotNeeded { epoch },
+                })?;
                 whose.into_iter().map(KeyFor::Somebody).collect()
             }
             WrapKind::Older => {
