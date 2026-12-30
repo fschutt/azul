@@ -1,4 +1,7 @@
 //! These tests write into the Credential Manager of the user who runs them, under a service of their own, and take their entries away again.
+//!
+//! A sign-in over the network, such as one with ssh, has no Credential Manager. The tests end early there and print it, which `cargo test` shows
+//! only with `-- --show-output`. They have looked at something only in a session at the screen.
 
 use super::*;
 

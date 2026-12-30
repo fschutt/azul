@@ -114,6 +114,13 @@ fn two_versions_of_the_same_moment_do_not_clear_each_other() {
     keeps(&kept, &secret(6000), PLAIN, None, 1);
     keeps(&kept, &secret(9000), PLAIN, None, 1);
     assert_eq!(read(&kept, TARGET).expect("read"), Some((secret(9000), PLAIN)));
+    assert_eq!(kept.names_now().len(), 4);
+    // nor does a store that breaks off
+    let kept = Kept::new();
+    keeps(&kept, &secret(6000), PLAIN, None, 1);
+    *kept.room.borrow_mut() = 1;
+    assert!(store(&kept, TARGET, &secret(9000), PLAIN, None, at(1)).is_err());
+    assert_eq!(read(&kept, TARGET).expect("read"), Some((secret(6000), PLAIN)));
 }
 
 #[test]
