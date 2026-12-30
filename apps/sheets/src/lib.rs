@@ -500,6 +500,51 @@ impl AppState {
         }
     }
 
+    /// A load was answered, or never will be: its job `job` leaves the board.
+    fn finish_opening(&mut self, job: Option<JobId>) {
+        if let Some(job) = job {
+            self.opening_jobs.retain(|(there, _)| *there != job);
+            self.board.finish(job);
+        }
+    }
+
+    /// The engine of the workbook on screen stopped for good and message `seq` gets no answer. What waited for the answer goes on without
+    /// it: a write is a failed one, and the workbook stays open with what is on screen.
+    fn answer_lost(&mut self, seq: u64) {
+        let Some(pending) = self.pending.remove(&seq) else {
+            return;
+        };
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.charts_settled(seq, 0);
+        match pending {
+            Pending::Saved | Pending::Kept => {
+                self.saving = self.saving.saturating_sub(1);
+                self.save_failed = true;
+                self.close_after_save = false;
+            }
+            Pending::Opened { job, .. } => {
+                self.finish_opening(job);
+                self.opening = false;
+            }
+            Pending::Show(back) => {
+                self.sheet = back;
+                self.view = CellGridView::create();
+            }
+            Pending::Other
+            | Pending::Find
+            | Pending::Replaced
+            | Pending::SumRange(_)
+            | Pending::RemoveDuplicates
+            | Pending::Filter
+            | Pending::Copied(_)
+            | Pending::Pdf
+            | Pending::Exported
+            | Pending::Copy(_) => {}
+        }
+        self.engine = None;
+        self.message = t("azsheets-engine-stopped");
+    }
+
     /// A fresh state for the data folder `data_root`, nothing open yet.
     #[must_use]
     pub fn new(data_root: PathBuf) -> Self {
@@ -969,6 +1014,8 @@ impl From<Text> for Unwritten {
 
 /// A waiting thread's start data, taken out once.
 struct WaitInit {
+    /// The number of the message.
+    seq: u64,
     rx: Option<Receiver<Reply>>,
     post: Option<Post>,
     /// The file id of the workbook the message was for.
@@ -983,12 +1030,29 @@ struct Posted {
     own: Option<(String, String)>,
 }
 
-/// A reply on its way to the UI, taken out once.
+/// What a waiting thread has at the end.
+enum Answer {
+    /// The engine's reply, and what the post step did (`None`: the message had none).
+    Came { reply: Box<Reply>, posted: Option<Posted> },
+    /// The engine stopped for good before it answered message `seq`.
+    Lost { seq: u64 },
+}
+
+/// Waits for the reply to message `seq` and does the post step.
+fn answer_to(rx: &Receiver<Reply>, seq: u64, post: Post) -> Answer {
+    match rx.recv() {
+        Ok(reply) => {
+            let posted = run_post(post, &reply);
+            Answer::Came { reply: Box::new(reply), posted }
+        }
+        Err(std::sync::mpsc::RecvError) => Answer::Lost { seq },
+    }
+}
+
+/// An answer on its way to the UI, taken out once.
 struct ReplyMsg {
-    reply: Option<Reply>,
-    /// What the post step did (`None`: the message had none).
-    posted: Option<Posted>,
-    /// The file id of the workbook the reply is for.
+    answer: Option<Answer>,
+    /// The file id of the workbook the answer is for.
     book: String,
 }
 
@@ -1173,25 +1237,19 @@ fn run_post(post: Post, reply: &Reply) -> Option<Posted> {
 }
 
 /// The waiting thread: blocks on the reply (this thread, never the UI),
-/// does the post step, writes the reply back.
+/// does the post step, writes the answer back. The window hears of a lost one too: a save that waits
+/// for ever is a workbook that cannot be closed.
 extern "C" fn wait_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
     let taken = init
         .downcast_mut::<WaitInit>()
-        .and_then(|mut w| Some((w.rx.take()?, w.post.take().unwrap_or(Post::None), w.book.clone())));
-    let Some((rx, post, book)) = taken else {
+        .and_then(|mut w| Some((w.rx.take()?, w.seq, w.post.take().unwrap_or(Post::None), w.book.clone())));
+    let Some((rx, seq, post, book)) = taken else {
         return;
     };
-    let Ok(reply) = rx.recv() else {
-        return; // the engine thread is gone; the UI notices on its next send
-    };
-    let posted = run_post(post, &reply);
+    let answer = answer_to(&rx, seq, post);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_reply,
-        RefAny::new(ReplyMsg {
-            reply: Some(reply),
-            posted,
-            book,
-        }),
+        RefAny::new(ReplyMsg { answer: Some(answer), book }),
     )));
 }
 
@@ -1261,6 +1319,7 @@ fn send_viewing(
         ThreadId::unique(),
         Thread::create(
             RefAny::new(WaitInit {
+                seq: s.seq,
                 rx: Some(rx),
                 post: Some(post),
                 book: s.doc.id.clone(),
@@ -1552,10 +1611,7 @@ fn apply_reply(
             }
         }
         Pending::Opened { id, job, note } => {
-            if let Some(job) = job {
-                s.opening_jobs.retain(|(j, _)| j != job);
-                s.board.finish(*job);
-            }
+            s.finish_opening(*job);
             if reply.result.is_ok() {
                 said_opened(s);
                 if !note.is_empty() {
@@ -1618,8 +1674,8 @@ extern "C" fn on_copy_saved(mut data: RefAny, mut info: CallbackInfo, result: Re
 extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let taken = msg
         .downcast_mut::<ReplyMsg>()
-        .and_then(|mut m| Some((m.reply.take()?, m.posted.take(), m.book.clone())));
-    let Some((reply, posted, sent)) = taken else {
+        .and_then(|mut m| Some((m.answer.take()?, m.book.clone())));
+    let Some((answer, sent)) = taken else {
         return Update::DoNothing;
     };
     let handle = app.clone();
@@ -1627,6 +1683,16 @@ extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
         return Update::DoNothing;
     };
     let s = &mut *guard;
+    let (reply, posted) = match answer {
+        Answer::Came { reply, posted } => (*reply, posted),
+        Answer::Lost { seq } => {
+            s.finish_engine_job(seq);
+            let book = s.book_of(&sent, seq);
+            s.with_book(&book, |s| s.answer_lost(seq));
+            finish_closing(&mut info, &handle, s, &book);
+            return Update::RefreshDom;
+        }
+    };
     s.finish_engine_job(reply.seq);
     let (io, own) = posted.map_or((None, None), |posted| (Some(posted.io), posted.own));
     let mut book = s.book_of(&sent, reply.seq);

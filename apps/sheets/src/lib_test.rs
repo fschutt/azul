@@ -162,6 +162,41 @@ fn a_save_is_a_job_that_leaves_the_board_when_its_message_is_answered() {
     assert!(state.engine_jobs.is_empty());
 }
 
+/// The save stayed on its way for ever, and a workbook waits for its save before it closes.
+#[test]
+fn a_save_whose_engine_stopped_is_a_failed_one_and_no_longer_on_its_way() {
+    let _words = crate::l10n::in_english();
+    let (reply, replies) = std::sync::mpsc::channel::<Reply>();
+    drop(reply);
+    assert!(matches!(answer_to(&replies, 7, Post::None), Answer::Lost { seq: 7 }));
+
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    s.engine = Some(std::sync::mpsc::channel().0);
+    s.pending = HashMap::from([(6, Pending::Other), (7, Pending::Saved), (8, Pending::Kept)]);
+    (s.in_flight, s.saving, s.close_after_save, s.doc.dirty) = (3, 2, true, true);
+    s.answer_lost(7);
+    assert_eq!((s.in_flight, s.saving, s.save_failed, s.close_after_save), (2, 1, true, false));
+    assert!(s.engine.is_none(), "no other message is sent to it");
+    assert_eq!(s.message, t("azsheets-engine-stopped"));
+    s.answer_lost(7);
+    assert_eq!((s.in_flight, s.saving), (2, 1), "one message is counted once");
+    s.answer_lost(8);
+    s.answer_lost(6);
+    assert_eq!((s.in_flight, s.saving, s.doc.dirty), (0, 0, true), "what is not written is still not written");
+}
+
+#[test]
+fn a_load_whose_engine_stopped_leaves_the_board() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    let (job, _) = s.board.start_fixed("kit-job-opening", "book");
+    s.opening_jobs.push((job, "book".into()));
+    s.opening = true;
+    s.pending.insert(3, Pending::Opened { id: "book".into(), job: Some(job), note: String::new() });
+    s.answer_lost(3);
+    assert_eq!((s.board.running(), s.opening_jobs.len(), s.opening), (0, 0, false));
+}
+
 #[test]
 fn the_grid_has_the_room_the_window_leaves_and_a_cell_far_down_is_in_view_and_selected() {
     let _words = crate::l10n::in_english();
