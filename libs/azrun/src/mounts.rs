@@ -300,6 +300,15 @@ pub fn check_quotas(home: &Path, site: &str, paths: &[MountPath], max_entries: u
     live.map(|(path, persist)| (persist.name.clone(), quota::check(&path.host, &Notes::of(home, site, &persist.name), persist.quota_mb, max_entries))).collect()
 }
 
+/// The first persistent folder that holds more than its quota: its name, the MiB in it and its quota. Of a preview it is the copy that the preview has.
+#[must_use]
+pub fn over_its_quota(paths: &[MountPath], max_entries: usize) -> Option<(String, u64, u64)> {
+    paths.iter().filter_map(|path| path.persist.as_ref().map(|persist| (path, persist))).find_map(|(path, persist)| {
+        let mib = quota::usage(&path.host, max_entries).bytes / (1024 * 1024);
+        (mib > persist.quota_mb).then(|| (persist.name.clone(), mib, persist.quota_mb))
+    })
+}
+
 #[cfg(test)]
 #[path = "mounts_test.rs"]
 mod tests;

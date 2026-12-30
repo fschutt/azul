@@ -819,6 +819,7 @@ impl Runner {
 
     fn housekeeping(self: &Arc<Runner>) {
         let mut next_quota = Instant::now() + Duration::from_secs(60);
+        let mut next_look = Instant::now();
         loop {
             {
                 let stopped = locked(&self.stopped);
@@ -835,6 +836,30 @@ impl Runner {
                 next_quota = Instant::now() + Duration::from_secs(60);
             }
             self.sweep(check_quotas, Duration::from_secs(self.ctx.limits.idle_minutes * 60));
+            let began = Instant::now();
+            if began >= next_look {
+                self.keep_the_disk_free();
+                // Counting many files is work for a disk that is busy already.
+                next_look = Instant::now() + began.elapsed() * 10;
+            }
+        }
+    }
+
+    /// Ends the apps that hold more in a folder than their quota, when the disk has less than twice of what stays free on it
+    /// ([`crate::limits::Limits::stay_free_bytes`]). A full disk stops the database of every site. Example: a plugin writes its log without an end; the
+    /// app was told a minute ago that its folder is full and goes on. Its state is failed, and the reason names the folder. An app within its quota
+    /// goes on, however full the disk is. The proxy starts the version again after some minutes, and by then there is room or it ends again.
+    pub fn keep_the_disk_free(&self) {
+        let limits = &self.ctx.limits;
+        if crate::files::free(&self.ctx.home).is_none_or(|free| free >= limits.stay_free_bytes.saturating_mul(2)) {
+            return;
+        }
+        // Counted without the lock: every request needs the sites.
+        let running: Vec<Arc<Instance>> = locked(&self.sites).values().flat_map(|site| site.versions.values()).filter(|instance| matches!(instance.state(), State::Ready | State::Starting)).map(Arc::clone).collect();
+        for instance in running {
+            if let Some((folder, mib, quota)) = mounts::over_its_quota(instance.mounts(), limits.quota_walk_entries) {
+                instance.restart(Wish::FillsTheDisk(format!("the folder {folder} holds {mib} MiB, its quota is {quota} MiB, and the disk of the server is nearly full: delete files, or raise quota_mb and make room on the disk")));
+            }
         }
     }
 

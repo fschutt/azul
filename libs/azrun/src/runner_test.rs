@@ -55,6 +55,35 @@ fn a_new_version_takes_over_and_the_old_one_drains_and_ends() {
     runner.shutdown();
 }
 
+/// The disk counts as nearly full here, whatever it has.
+#[test]
+fn an_app_over_its_quota_ends_when_the_disk_is_nearly_full_and_one_within_it_goes_on() {
+    let rig = rig(Limits { stay_free_bytes: u64::MAX / 4, ..test_limits() });
+    let runner = runner(&rig);
+    let instance = live_version(&runner, &rig, 1, "");
+    runner.keep_the_disk_free();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(instance.state(), State::Ready, "its folder db is empty");
+    std::fs::write(rig.ctx.home.join("mounts/blog.test/db/log"), vec![0u8; 3 * 1024 * 1024]).unwrap();
+    wait_until("the end of the app", || matches!(instance.state(), State::Failed(_)));
+    let State::Failed(why) = instance.state() else { panic!("{:?}", instance.state()) };
+    assert!(why.contains("the folder db holds 3 MiB, its quota is 1 MiB"), "{why}");
+    runner.shutdown();
+}
+
+/// With room on the disk the same app is told that its folder is full, and goes on.
+#[test]
+fn an_app_over_its_quota_goes_on_while_the_disk_has_room() {
+    let rig = rig(Limits { stay_free_bytes: 0, ..test_limits() });
+    let runner = runner(&rig);
+    let instance = live_version(&runner, &rig, 1, "");
+    std::fs::write(rig.ctx.home.join("mounts/blog.test/db/log"), vec![0u8; 3 * 1024 * 1024]).unwrap();
+    runner.keep_the_disk_free();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(instance.state(), State::Ready);
+    runner.shutdown();
+}
+
 #[test]
 fn a_version_with_overlap_leaves_the_old_one_running() {
     let rig = rig(test_limits());

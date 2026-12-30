@@ -953,6 +953,7 @@ impl Instance {
             let was_spawned = spawned.is_ok();
             let mut ordered = false;
             let mut over_time = false;
+            let mut fills_the_disk = None;
             let outcome = match spawned {
                 Ok(spawned) => {
                     let mut spawned = spawned.noted_in(&self.run_dir);
@@ -968,6 +969,9 @@ impl Instance {
                     let outcome = self.watch(&mut spawned, port);
                     ordered = matches!(outcome, Outcome::Restart(Wish::Ordered));
                     over_time = matches!(outcome, Outcome::Restart(Wish::OverTime));
+                    if let Outcome::Restart(Wish::FillsTheDisk(why)) = &outcome {
+                        fills_the_disk = Some(why.clone());
+                    }
                     match outcome {
                         Outcome::Exited(_) | Outcome::Restart(_) => self.is_out_of_work(),
                         Outcome::Stop => {}
@@ -1018,6 +1022,10 @@ impl Instance {
                 (live.anew, came_up)
             };
             self.changed.notify_all();
+            if let Some(why) = fills_the_disk {
+                self.fail(why);
+                return;
+            }
             look = !anew;
             if anew {
                 // The app did nothing wrong, and somebody waits for it. What cannot even be started (a full disk) is not tried without a pause.
@@ -1064,6 +1072,12 @@ impl Instance {
                     Some(Wish::Ordered) => {
                         live.restart_wanted = None;
                         break;
+                    }
+                    Some(Wish::FillsTheDisk(why)) => {
+                        let why = why.clone();
+                        drop(live);
+                        self.fail(why);
+                        return;
                     }
                     Some(Wish::Broken(_) | Wish::OverTime) => {
                         drop(live);
@@ -1276,12 +1290,15 @@ pub enum Wish {
     OverTime,
     /// A person ordered it.
     Ordered,
+    /// No other one: the app writes more than its folder may hold, and the disk is nearly full for all sites. The state is failed then, with these
+    /// words for the owner.
+    FillsTheDisk(String),
 }
 
 impl std::fmt::Display for Wish {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Wish::Broken(why) => f.write_str(why),
+            Wish::Broken(why) | Wish::FillsTheDisk(why) => f.write_str(why),
             Wish::OverTime => crate::workers::Why::RequestOverTime.fmt(f),
             Wish::Ordered => f.write_str("a restart was ordered"),
         }
