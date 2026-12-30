@@ -296,9 +296,9 @@ impl From<Halt> for Stop {
         match why {
             Halt::Stopped(Stopped::Account(says)) => Stop::Refused(NotAdded::Account(says)),
             Halt::Stopped(Stopped::NoSuchAccount) => Stop::Refused(NotAdded::NoAccount),
-            Halt::Stopped(Stopped::AnotherKeyIsActive | Stopped::Contradiction(_)) => {
-                Stop::Failed(broken("account_stopped_for_another_reason"))
-            }
+            Halt::Stopped(
+                Stopped::AnotherKeyIsActive | Stopped::Contradiction(_) | Stopped::TimeNotAgreed,
+            ) => Stop::Failed(broken("account_stopped_for_another_reason")),
             Halt::Failed(why) => Stop::Failed(why.into()),
         }
     }

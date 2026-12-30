@@ -691,6 +691,11 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: BackupCmd,
     },
+    /// The recovery kit: one sheet in the safe that brings the cluster back when every server and every computer is gone.
+    Kit {
+        #[command(subcommand)]
+        cmd: kit::command::KitCmd,
+    },
     /// Read every object of a bucket end to end and compare with recorded hashes (D49).
     Verify {
         #[arg(long)]
@@ -7901,6 +7906,30 @@ async fn run(
                     })?;
                 }
             }
+        }
+        Cmd::Kit {
+            cmd: kit::command::KitCmd::Make { args },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            kit::command::make_sheet(&cfg, &e, args).await?;
+        }
+        Cmd::Kit {
+            cmd: kit::command::KitCmd::Check,
+        } => {
+            let e = env_of(&cfg, &env)?;
+            let ctl = ctl_for(&cfg, &e).await?;
+            let found = kit::command::check_sheet(&cfg, &ctl).await?;
+            out::emit(&found, kit::command::checked_text)?;
+            return Ok(finding(found.fits()));
+        }
+        Cmd::Kit {
+            cmd: kit::command::KitCmd::Restore { args },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            // the database is new and empty, so it has no tables that could be asked for their version
+            let ctl = ctl_for_apply(&cfg, &e).await?;
+            let a = kit::command::restore(&ctl, &args, admitted.op(), yes).await?;
+            out::emit(&a, |a| action_text(a, kit::command::restored_text))?;
         }
         Cmd::Overflow { cmd } => {
             let e = env_of(&cfg, &env)?;

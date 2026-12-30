@@ -1,6 +1,7 @@
-//! `azctl kit check` and `azctl kit restore`: a person types in the sheet from the safe.
+//! `azctl kit make`, `azctl kit check` and `azctl kit restore`: the sheet for the safe, and what it is good for.
 //!
 //! ```text
+//! azctl kit make --root-file FILE --copy-user reader > /dev/usb/lp0     a new sheet, straight to the printer
 //! azctl kit check                 would this sheet still bring the cluster back?
 //! azctl kit restore --dry-run     on a new computer: what the sheet finds, and what would be written
 //! azctl kit restore               the databases of the last day, and the next map key
@@ -13,6 +14,7 @@ use std::io::Read;
 
 use azlin_clusterkeys::kit::{RecoveryKit, Typed, Typing, SHEET_MAX};
 use azlin_clusterkeys::root::Gone;
+use azlin_proto::placement::names::ClusterName;
 use azlin_proto::time::rfc3339;
 use azlin_proto::units::UnixSecs;
 use serde::Serialize;
@@ -24,19 +26,26 @@ use azinit::util::now;
 use super::super::backup::{self, OldMaster};
 use super::super::config::{confirm, CtlConfig};
 use super::super::control::Ctl;
-use super::super::map::{own_issuer, own_trust, restored};
+use super::super::map::{
+    own_card_checked, own_issuer, own_trust, restored, root, RootArgs, DEFAULT_CLUSTER,
+};
 use super::super::operation::Operation;
 use super::super::out::{self, Action};
-use super::super::relkey::EchoOff;
+use super::super::relkey::{read_passphrase, EchoOff, Passphrase};
 use super::super::secrets::{self, Identity, IDENTITY_SECRET};
 use super::super::signed::SignedBy;
 use super::super::target::{Target, TargetKind, Targets};
 use super::super::{keychain, offsite};
-use super::{refused, regain, Regained};
+use super::{refused, regain, Asked, Login, Regained};
 
 /// `azctl kit`.
-#[derive(clap::Subcommand, Debug, Clone)]
+#[derive(clap::Subcommand, Debug)]
 pub enum KitCmd {
+    /// Make a new sheet for the safe and write its text to the standard output. Whoever has the sheet has the cluster: print it, and keep no copy on a computer.
+    Make {
+        #[command(flatten)]
+        args: NewSheet,
+    },
     /// Hold the sheet from the safe against the cluster of today: whether its keys, its login and its address still fit. It changes no key and no file. Once a year is enough, and after every change of the off-site copy.
     Check,
     /// Every computer and every server is gone, and the sheet is there: write the newest export of the off-site copy into an empty database, and take the next map key. The old map key ends.
@@ -44,6 +53,27 @@ pub enum KitCmd {
         #[command(flatten)]
         args: FromKit,
     },
+}
+
+/// What a new sheet is made from.
+#[derive(clap::Args, Debug)]
+pub struct NewSheet {
+    /// The login at the provider of the off-site copy that can only read. azctl asks for its password, and tries that it cannot write.
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with = "no_copy",
+        required_unless_present = "no_copy"
+    )]
+    copy_user: Option<String>,
+    /// The cluster keeps no off-site copy: the sheet brings back its keys and no file.
+    #[arg(long)]
+    no_copy: bool,
+    #[arg(long, default_value = DEFAULT_CLUSTER)]
+    cluster: String,
+    /// Without it the root key comes from the sheet from before, which the person types in.
+    #[command(flatten)]
+    root: RootArgs,
 }
 
 /// What the person says besides the sheet.
@@ -116,6 +146,51 @@ fn hidden_line() -> anyhow::Result<Option<Zeroizing<String>>> {
     drop(quiet);
     errln!();
     Ok((read? > 0).then_some(line))
+}
+
+// ---- azctl kit make ---------------------------------------------------------------------------------------------------------------
+
+/// Makes the sheet of the cluster `env` and writes its text to the standard output, and to no other place.
+///
+/// # Errors
+/// The root key is of another cluster, or the login can write; then as [`super::make`].
+pub async fn make_sheet(cfg: &CtlConfig, env: &str, args: NewSheet) -> anyhow::Result<()> {
+    if out::json() {
+        return Err(out::err(
+            out::USAGE,
+            "the sheet is a text for paper: run this without --json",
+        ));
+    }
+    let cluster =
+        ClusterName::parse(&args.cluster).map_err(|why| out::err(out::USAGE, why.to_string()))?;
+    let root = match args.root.file() {
+        Some(file) => root::open(&file)?,
+        None => {
+            errln!("No --root-file, so the root key comes from the sheet that is in the safe now.");
+            typed_in()?.root_key().clone()
+        }
+    };
+    let asked = match args.copy_user {
+        Some(user) => {
+            let from = if crate::ctx::terminal() {
+                Passphrase::Terminal
+            } else {
+                Passphrase::Stdin
+            };
+            let question = format!("password of {user} at the off-site copy");
+            let password = read_passphrase(from, &question, false)?;
+            Asked::Copy(Login { user, password })
+        }
+        None => Asked::NoCopy,
+    };
+    let kit = super::make(cfg, env, cluster, root, asked).await?;
+    super::of_this_cluster(&kit, own_card_checked(env)?.map(|card| card.issuer))?;
+    out_text!("{}", kit.to_text().as_str());
+    errln!(
+        "This is the recovery kit of the cluster {}. Keep it in a safe, and burn the sheet from before.",
+        kit.cluster()
+    );
+    Ok(())
 }
 
 // ---- azctl kit check --------------------------------------------------------------------------------------------------------------
@@ -313,7 +388,7 @@ fn keep_identity(identity: &Identity) -> anyhow::Result<()> {
 #[must_use]
 pub fn restored_text(a: &Action) -> String {
     format!(
-        "{} rows from {}, and map key g{}. The newest map still has the signature of the lost key. These come next:\n  azctl map key rotate     shows that map, and signs it again\n  azctl config set secrets.repo <git-url>, azctl secrets init     the logins of the providers\n  a new sheet for the safe: the setup window of AzCtl prints it\n",
+        "{} rows from {}, and map key g{}. The newest map still has the signature of the lost key. These come next:\n  azctl map key rotate     shows that map, and signs it again\n  azctl config set secrets.repo <git-url>, azctl secrets init     the logins of the providers\n  azctl kit make     a new sheet for the safe\n",
         a.result["rows"], a.result["export"], a.result["map_key"]
     )
 }

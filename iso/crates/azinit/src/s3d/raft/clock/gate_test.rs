@@ -1,6 +1,6 @@
 //! Which entries wait for a certain time.
 
-use azlin_proto::raft::{QuotaCheck, StoredBytes};
+use azlin_proto::raft::{QuotaCheck, StoredBytes, Sure};
 use azlin_regbase::{AccountId, KeyEpoch};
 use azlin_registry::dispatch::tick::TickCmd;
 use azlin_registry::erase::EraseCmd;
@@ -32,7 +32,7 @@ fn numbered(request: RaftRequest) -> RaftRequest {
 /// An order of the leader himself, with the time that he wrote into it.
 fn at_noon(order: &Command) -> RaftRequest {
     let mut request = order::request(order);
-    request.stamp(NOON);
+    request.stamp(NOON, Sure::Agreed);
     request
 }
 

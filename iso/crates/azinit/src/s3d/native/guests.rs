@@ -170,4 +170,4 @@ fn fault(what: &'static str, why: &dyn std::fmt::Display) -> Refused {
 
 #[cfg(test)]
 #[path = "guests_test.rs"]
-mod tests;
+pub(crate) mod tests;

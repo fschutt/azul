@@ -136,13 +136,10 @@ async fn a_new_leader_says_how_much_was_saved_only_after_an_entry_of_its_own_cou
             entries: vec![],
             leader_commit,
         };
-        let answer = node.append(word).await.unwrap();
-        // it has asked no time server yet, so it does not say what its clock shows
-        let taken = Appended {
-            raft: AppendEntriesResponse::Success,
-            clock: ClockWord::NotTrusted,
-        };
-        assert_eq!(answer, taken, "{leader_commit:?}");
+        let Appended { raft, clock } = node.append(word).await.unwrap();
+        assert_eq!(raft, AppendEntriesResponse::Success, "{leader_commit:?}");
+        // it has asked no time server yet, so it does not say that its clock fits the signed time
+        assert!(matches!(clock, ClockWord::NotCompared(_)), "{clock:?}");
         assert_eq!(node.own_copy(), copy, "{leader_commit:?}");
     }
     node.shutdown().await;

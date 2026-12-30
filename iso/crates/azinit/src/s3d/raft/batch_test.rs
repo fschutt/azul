@@ -11,7 +11,7 @@ use azlin_metabatch::BatchLimits;
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::raft::{
     ChunkRef, LiveFact, Locator, ObjectMeta, OrderFrom, QuotaCheck, RaftRequest, RaftResponse,
-    StoredBytes,
+    StoredBytes, Sure,
 };
 use azlin_proto::units::{ByteSize, Millis};
 use azlin_regbase::{AccountId, SignedBytes};
@@ -21,7 +21,7 @@ use futures::future::join_all;
 use tokio::sync::Notify;
 
 use super::super::tests::group_of;
-use super::{deal, way_of, Answer, Log, Queue, Way, ENTRY_MAX, SERVERS};
+use super::{deal, way_of, Answer, Log, Place, Queue, Way, ENTRY_MAX, SERVERS};
 use crate::s3d::meta::registry::order;
 use crate::s3d::raft::clock::testing::certain;
 use crate::s3d::raft::{entry_fits, ProposeError, RaftNode, MAX_CHUNKS_PER_ENTRY};
@@ -204,14 +204,18 @@ async fn no_entry_writes_an_object_twice() {
     assert_ne!(version(0), version(4));
 }
 
+/// Where a request stands that may share its entry with others.
+fn place(request: &RaftRequest) -> Place {
+    match way_of(request).unwrap() {
+        Way::Together(place) => place,
+        Way::Alone => panic!("{request:?} goes alone"),
+    }
+}
+
 /// The rule of the entries holds for every way in which a write is wrapped: through a share, under a request id, or only
 /// while the object is not there.
 #[test]
 fn a_wrapped_write_is_a_write_of_the_same_object() {
-    let place = |request: &RaftRequest| match way_of(request).unwrap() {
-        Way::Together(place) => place,
-        Way::Alone => panic!("{request:?} goes alone"),
-    };
     let plain = place(&put("d", "a"));
     assert!(plain.target.is_some());
     let wrapped = [
@@ -243,6 +247,7 @@ fn a_wrapped_write_is_a_write_of_the_same_object() {
         RaftRequest::Registry {
             from: OrderFrom::Somebody,
             at: 1,
+            sure: Sure::Agreed,
             order: vec![1],
             objects: Some(Box::new(put("d", "a"))),
         },
@@ -281,6 +286,7 @@ fn an_order_stands_in_the_line_of_its_account() {
     let unread = RaftRequest::Registry {
         from: OrderFrom::Somebody,
         at: 1,
+        sure: Sure::Agreed,
         order: vec![0xff; 40],
         objects: None,
     };
@@ -332,6 +338,7 @@ fn what_changes_many_objects_goes_alone() {
         RaftRequest::Registry {
             from: OrderFrom::Leader,
             at: 1,
+            sure: Sure::Agreed,
             order: vec![1],
             objects: None,
         },
@@ -391,6 +398,7 @@ fn the_pieces_of_a_wrapped_write_are_counted() {
             RaftRequest::Registry {
                 from: OrderFrom::Somebody,
                 at: 1,
+                sure: Sure::Agreed,
                 order: vec![1],
                 objects: Some(Box::new(write(chunks))),
             },

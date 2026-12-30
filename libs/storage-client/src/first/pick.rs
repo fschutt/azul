@@ -79,7 +79,7 @@ impl fmt::Display for Fault {
 impl std::error::Error for Fault {}
 
 /// What the person does.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Event {
     /// The text in the field.
     Typed(String),
@@ -91,6 +91,19 @@ pub enum Event {
     Yes,
     /// Back to the field.
     Back,
+}
+
+/// Of a text only its length: it can be an invitation, and then whoever reads it in a log has the account.
+impl fmt::Debug for Event {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Event::Typed(text) => write!(out, "Typed({} bytes)", text.len()),
+            Event::Opened(text) => write!(out, "Opened({} bytes)", text.len()),
+            Event::Connect => out.write_str("Connect"),
+            Event::Yes => out.write_str("Yes"),
+            Event::Back => out.write_str("Back"),
+        }
+    }
 }
 
 /// One press of "Connect". The number tells two questions to the same storage apart: the person went back and pressed again, and the
@@ -130,7 +143,6 @@ pub enum Done {
 }
 
 /// The state of the page.
-#[derive(Debug)]
 pub struct Picker {
     typed: String,
     step: Step,
@@ -139,6 +151,18 @@ pub struct Picker {
     names: Names,
     /// How often somebody has pressed "Connect".
     asked: u64,
+}
+
+/// Of the text in the field only its length, as for [`Event`].
+impl fmt::Debug for Picker {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            out,
+            "Picker({:?}, {} bytes typed)",
+            self.step,
+            self.typed.len()
+        )
+    }
 }
 
 impl Default for Picker {
