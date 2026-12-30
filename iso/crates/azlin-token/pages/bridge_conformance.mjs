@@ -161,8 +161,9 @@ const fakeStripe = (scenario, seen) => function Stripe(pk) {
 for (const scenario of SCENARIOS) {
   await check('stripe', scenario, async () => {
     const seen = {};
-    const ids = { fields: element(), total: element() };
-    const p = page(stripeSource, 'pk=pk_test_placeholder&cs=cs_test_placeholder_secret_x&locale=en&look=flora-light', { Stripe: fakeStripe(scenario, seen) }, ids);
+    const ids = { fields: element({ dataset: { account: 'pk_test_placeholder' } }), total: element() };
+    // a link that names an account of its own changes nothing
+    const p = page(stripeSource, 'pk=pk_test_somebody_else&cs=cs_test_placeholder_secret_x&locale=en&look=flora-light', { Stripe: fakeStripe(scenario, seen) }, ids);
     await until('ready', () => p.log.includes('/_bridge/ready'));
     if (seen.mounted !== '#fields' || seen.pk !== 'pk_test_placeholder' || seen.clientSecret !== 'cs_test_placeholder_secret_x') {
       throw new Error(`mounted ${seen.mounted} with ${seen.pk} / ${seen.clientSecret}`);
