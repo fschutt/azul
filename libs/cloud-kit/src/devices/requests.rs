@@ -210,12 +210,12 @@ impl SpaceRequests {
             device: own.id(),
             signer: own.public().signer().id(),
             position: Position { space_chain, team_log },
+            key_epoch,
         };
         let text = RecordText {
             space: self.space,
             log: WhichLog::Orders,
             author: RecordAuthor::Device(author),
-            key_epoch,
             before: BeforeRecord::First,
             what: What::Order(order),
         };

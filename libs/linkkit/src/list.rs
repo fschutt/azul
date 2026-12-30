@@ -46,8 +46,8 @@ use azlin_content::{
         SealKey, SealedPack,
     },
     pointer::{ChunkList, PointerV2, TransformRef, MAX_TRANSFORM_PARAMS},
-    seal_stored, ChunkLen, ChunkRef, Codec, Compressor, FileSize, Full, OpenAs, PackClass, PackId,
-    PackLen, PackOffset, StoredOnly,
+    seal_stored, ChunkError, ChunkLen, ChunkRef, Codec, CodecError, Compressor, FileSize, Full,
+    OpenAs, PackClass, PackId, PackLen, PackOffset, StoredOnly,
 };
 use azlin_keys::{Entropy, Epoch, Secret, SpaceId};
 use azlin_wire::{
@@ -112,10 +112,38 @@ pub enum NotRead {
     Newer,
 }
 
-/// What was fetched is not the file of the list.
+/// Why a file of a link cannot be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the bytes are not those of the file")]
-pub struct Changed;
+pub enum Unreadable {
+    /// What was fetched is not the file of the list.
+    #[error("the bytes are not those of the file")]
+    Changed,
+    /// The bytes are the right ones, and this program does not know the way in which they are packed. Example: a photo in the smaller form of
+    /// a later version. The same link opens in a newer program.
+    #[error("this program cannot open the file")]
+    NotInThisProgram,
+}
+
+impl From<ChunkError> for Unreadable {
+    /// The byte that names the codec is looked at only in a piece that opens with its key. So a server cannot have a file called too new.
+    fn from(why: ChunkError) -> Unreadable {
+        match why {
+            ChunkError::BadCodec(_) | ChunkError::Codec(CodecError::Unsupported(_)) => {
+                Unreadable::NotInThisProgram
+            }
+            ChunkError::EmptyChunk
+            | ChunkError::TooLong
+            | ChunkError::Truncated
+            | ChunkError::Auth
+            | ChunkError::LengthMismatch
+            | ChunkError::ContentMismatch
+            | ChunkError::IdMismatch
+            | ChunkError::Codec(CodecError::Damaged | CodecError::TooLong | CodecError::Failed) => {
+                Unreadable::Changed
+            }
+        }
+    }
+}
 
 /// Where the packs are.
 #[derive(Clone, PartialEq, Eq)]
@@ -591,13 +619,14 @@ pub trait Unpack: Compressor {
     ///
     /// # Errors
     ///
-    /// [`Changed`] for bytes that this transform did not make, and for a transform that nobody knows.
+    /// [`Unreadable::Changed`] for bytes that this transform did not make, [`Unreadable::NotInThisProgram`] for a transform that this program does
+    /// not have.
     fn undo(
         &self,
         transform: &TransformRef,
         pieces: &[u8],
         size: FileSize,
-    ) -> Result<Zeroizing<Vec<u8>>, Changed>;
+    ) -> Result<Zeroizing<Vec<u8>>, Unreadable>;
 }
 
 /// The bytes that a [`Reading`] needs next.
@@ -686,15 +715,15 @@ impl Reading {
     ///
     /// # Errors
     ///
-    /// [`Changed`]. The file cannot be read on then.
+    /// See [`Unreadable`]. The file cannot be read on then.
     pub fn give(
         &mut self,
         sealed: &[u8],
         unpack: &dyn Unpack,
-    ) -> Result<Zeroizing<Vec<u8>>, Changed> {
+    ) -> Result<Zeroizing<Vec<u8>>, Unreadable> {
         let list = Arc::clone(&self.list);
-        let file = list.files.get(self.file).ok_or(Changed)?;
-        let chunk = file.chunks.get(self.given).ok_or(Changed)?;
+        let file = list.files.get(self.file).ok_or(Unreadable::Changed)?;
+        let chunk = file.chunks.get(self.given).ok_or(Unreadable::Changed)?;
         let piece = open_chunk(
             &list.space,
             &chunk.full,
@@ -703,8 +732,7 @@ impl Reading {
             chunk.raw_len,
             OpenAs::Share,
             unpack,
-        )
-        .map_err(|_| Changed)?;
+        )?;
         self.given += 1;
         let bytes = match &file.transform {
             None => piece,
@@ -725,13 +753,13 @@ impl Reading {
     ///
     /// # Errors
     ///
-    /// [`Changed`].
-    pub fn end(&self) -> Result<(), Changed> {
-        let file = self.file().ok_or(Changed)?;
+    /// [`Unreadable::Changed`].
+    pub fn end(&self) -> Result<(), Unreadable> {
+        let file = self.file().ok_or(Unreadable::Changed)?;
         let whole = self.given == file.chunks.len()
             && self.size == file.size.get()
             && self.hash.snapshot() == file.blake3;
-        whole.then_some(()).ok_or(Changed)
+        whole.then_some(()).ok_or(Unreadable::Changed)
     }
 }
 

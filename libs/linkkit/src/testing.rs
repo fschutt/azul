@@ -48,7 +48,7 @@ use azul_crypto::{
 use zeroize::Zeroizing;
 
 use crate::{
-    list::{Changed, SharedFile, SharedList, Source, Unpack},
+    list::{SharedFile, SharedList, Source, Unpack, Unreadable},
     make::plain,
     open_key,
     request::SendTo,
@@ -207,13 +207,26 @@ impl Unpack for TurnedAround {
         transform: &TransformRef,
         pieces: &[u8],
         size: FileSize,
-    ) -> Result<Zeroizing<Vec<u8>>, Changed> {
+    ) -> Result<Zeroizing<Vec<u8>>, Unreadable> {
+        if transform.id != 7 {
+            return Err(Unreadable::NotInThisProgram);
+        }
         let file: Vec<u8> = pieces.iter().rev().copied().collect();
-        if transform.id == 7 && file.len() as u64 == size.get() {
+        if file.len() as u64 == size.get() {
             Ok(Zeroizing::new(file))
         } else {
-            Err(Changed)
+            Err(Unreadable::Changed)
         }
+    }
+}
+
+/// A form in which no program of today stores a file. A file of `length` bytes that has it was put there by a later version.
+#[must_use]
+pub fn form_of_a_later_version(length: usize) -> TransformRef {
+    TransformRef {
+        id: 0x7f01,
+        out_len: FileSize::new(length as u64),
+        params: Value::Null,
     }
 }
 

@@ -1,12 +1,14 @@
 //! The orders about the copy of the mail in the drive.
 //!
-//! The program `azdrive` makes the copy. It runs as two services with two accounts, so that neither can do everything: one reads the new mail and seals
-//! it, and holds no key of the storage. The other brings the sealed mail to the storage and cannot open it.
+//! The program `azdrive` makes the copy. It runs as two services with two accounts, so that neither can do everything: one reads the new mail, seals it
+//! and signs it, and has no key for the storage. The other brings the sealed mail to the storage and cannot open it.
 //!
 //! ```text
 //! Bring 0.5.0 + the program     its accounts, its folders and both services are there. None of them runs yet
+//! ShowSender                    the public key with which this server signs each mail
+//!                               (a computer of the team lets that key into the drive, and gives the rest: `azdrive cloud mail-server`)
 //! SetDrive, SetRules            where the copies go, and of which mailboxes
-//! GiveKey                       the key of the storage. Now both services start
+//! GiveKey                       the key with which this server signs in at the storage. Now both services start
 //! ```
 //!
 //! An order has values and no settings file: the program for root builds the files of both services from it (`server::drive`).
@@ -27,11 +29,13 @@ pub enum Order {
     /// Puts `azdrive` on the server, with the accounts, the folders and the files of both services. The program follows the order as a file. A service that
     /// runs goes on with it, and none is started. A newer program that is there stays. Given again, the order changes nothing.
     Bring { version: Version, sha384: Digest, bytes: u64 },
+    /// The public key with which this server signs each mail. It is made when there is none, and stays the same from then on.
+    ShowSender,
     /// Where the drive is, and the public key that each copy is sealed to. The services start with it when the server has its key for the storage.
     SetDrive { drive: Drive },
     /// Which mailboxes are copied, and what happens to the mail on the server afterwards. A mailbox that is not in the list is not copied any more.
     SetRules { rules: Rules },
-    /// The key with which this server adds copies to the storage. It is tried first, and only a key that can do nothing else is kept.
+    /// The key with which this server signs in at the storage. It is tried first, and only one that the storage takes is kept.
     GiveKey { key: Key },
     /// Takes that key off the server. The copying stops, and the mail stays where it is.
     TakeKey,
@@ -46,7 +50,7 @@ pub enum Order {
 /// The largest file of an order here, 64 MiB. An app sends the mail of a large mailbox with several orders.
 pub const FILE_MOST: u64 = 64 << 20;
 
-/// A value that is not what its name says, for example an address of a storage without `https://`.
+/// A value that is not what its name says, for example an address of a storage without `azlin://`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unfit;
 
@@ -95,49 +99,52 @@ macro_rules! checked_text {
     };
 }
 
+/// Whether the text has exactly `len` digits, `0` to `9` and `a` to `f`.
+fn digits(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 checked_text!(
-    /// The name of a drive, a bucket or a region, for example `d-1234` or `eu-central-1`.
-    Name,
-    |text| only(text, 128, b"-_.")
+    /// The address of a storage: `azlin://203.0.113.7:12611/<key of a server>?map=<name of the root key>`. The program that uses it reads it again.
+    StorageText,
+    |text| text.strip_prefix("azlin://").is_some_and(|rest| only(rest, 1024, b"-._:/[]?=") && rest.starts_with(|first: char| first.is_ascii_alphanumeric() || first == '['))
 );
 
 checked_text!(
-    /// The address of a storage, for example `https://storage.example.org`. Always with TLS.
-    Endpoint,
-    |text| text.strip_prefix("https://").is_some_and(|rest| only(rest, 248, b"-._:/[]") && !rest.starts_with(['/', ':', '-', '.']))
+    /// The name of a storage at its operator, for example `eu1`.
+    Cluster,
+    |text| (1..=32).contains(&text.len()) && text.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
 );
 
 checked_text!(
-    /// 32 digits, `0` to `9` and `a` to `f`.
-    KeyId,
-    |text| text.len() == 32 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+    /// The number of a team, a member, a space or a file request, in 32 digits.
+    Number,
+    |text| digits(text, 32)
 );
 
 checked_text!(
-    /// Bytes as base64. The public key of a drive has 1600 bytes today.
+    /// The name of the root key of a storage, in 96 digits. What tells two storages with one name apart.
+    Root,
+    |text| digits(text, 96)
+);
+
+checked_text!(
+    /// Bytes as base64. The public key of a file request has 1667 bytes today, and the one of a sender 2691.
     Base64,
     |text| only(text, 8192, b"+/=")
 );
 
-/// Where the copies go.
+/// Where the copies go: into one file request of one space. Whoever has the request can put sealed mail there, and cannot read it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Drive {
-    pub name: Name,
-    pub endpoint: Endpoint,
-    pub region: Name,
-    pub bucket: Name,
-    pub seal_to: SealTo,
-}
-
-/// The public key of the drive. Only a computer of the team can open what is sealed to it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SealTo {
-    /// Which kind of key it is, by its number in `azlin-crypto`.
-    pub suite: u16,
-    pub key_id: KeyId,
-    pub public: Base64,
+    pub storage: StorageText,
+    pub cluster: Cluster,
+    pub root: Root,
+    pub space: Number,
+    pub request: Number,
+    /// The public key of the request, with the number of its kind in front. Only a computer of the team can open what is sealed to it.
+    pub seal_to: Base64,
 }
 
 /// What is copied, by mailbox.
@@ -209,40 +216,31 @@ impl From<Rules> for BTreeMap<Address, Then> {
     }
 }
 
-/// A key of the storage, as its page shows it.
+/// The key with which a server signs in at the storage. There it is a program of the team, and all that it may do is put files into its request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Key {
+    /// The team.
+    pub account: Number,
+    /// The number under which the team has this server.
+    pub member: Number,
+    /// In digits, as the file of `azdrive` has it.
     #[serde(with = "azlin_orders::secret")]
-    pub id: SecretText,
-    #[serde(with = "azlin_orders::secret")]
-    pub secret: SecretText,
-}
-
-/// The two parts of a [`Key`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyPart {
-    Id,
-    Secret,
+    pub key: SecretText,
 }
 
 impl Key {
-    /// The most characters of each part.
+    /// The most digits. A key has 132 today.
     pub const MOST: usize = 1024;
 
-    /// Whether a storage can have made it: no part is empty or has a space, a line break or a letter outside of ASCII.
+    /// Whether these can be the digits of a key: two for each byte.
     ///
     /// # Errors
     ///
-    /// The first part that is not so.
-    pub fn check(&self) -> Result<(), KeyPart> {
-        for (part, text) in [(KeyPart::Id, &self.id), (KeyPart::Secret, &self.secret)] {
-            let text = text.expose();
-            if !(1..=Key::MOST).contains(&text.len()) || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
-                return Err(part);
-            }
-        }
-        Ok(())
+    /// They are not.
+    pub fn check(&self) -> Result<(), Unfit> {
+        let key = self.key.expose();
+        if (2..=Key::MOST).contains(&key.len()) && key.len() % 2 == 0 && digits(key, key.len()) { Ok(()) } else { Err(Unfit) }
     }
 }
 
@@ -253,6 +251,7 @@ impl Order {
         match self {
             Order::Look => "drive-look",
             Order::Bring { .. } => "drive-bring",
+            Order::ShowSender => "drive-show-sender",
             Order::SetDrive { .. } => "drive-set",
             Order::SetRules { .. } => "drive-set-rules",
             Order::GiveKey { .. } => "drive-give-key",
@@ -268,6 +267,7 @@ impl Order {
         match self {
             Order::Bring { sha384, bytes, .. } | Order::BringBack { sha384, bytes, .. } => Attached::File { sha384: *sha384, bytes: *bytes },
             Order::Look
+            | Order::ShowSender
             | Order::SetDrive { .. }
             | Order::SetRules { .. }
             | Order::GiveKey { .. }
@@ -285,11 +285,13 @@ impl Order {
             Order::Look => Role::Admin,
             // the file is a program, and it reads the mail of everybody
             Order::Bring { .. } => Role::Owner,
+            // the answer is a public key. It opens nothing before a computer of the team lets it in
+            Order::ShowSender => Role::Admin,
             // whoever names the drive and its public key can read the copies. An admin can read the mailboxes themselves already
             Order::SetDrive { .. } => Role::Admin,
             // a rule can delete mail on the server, after a copy of it was proven. An admin can delete whole mailboxes in the mail server
             Order::SetRules { .. } | Order::StopDeleting { .. } | Order::GoOnDeleting { .. } => Role::Admin,
-            // the key can add copies and nothing else
+            // the key can add copies and nothing else: that is what the storage lets a mail server do
             Order::GiveKey { .. } | Order::TakeKey => Role::Admin,
             // the file is mail, and becomes nothing else. Everybody can send mail to a mailbox
             Order::BringBack { .. } => Role::Admin,
@@ -302,6 +304,8 @@ impl Order {
         match self {
             Order::Look => Does::Looks,
             Order::Bring { .. }
+            // the first time it makes the key
+            | Order::ShowSender
             | Order::SetDrive { .. }
             | Order::SetRules { .. }
             | Order::GiveKey { .. }
@@ -318,9 +322,11 @@ impl Order {
 pub enum Done {
     Looked(Looked),
     Brought(Brought),
+    /// The public key of [`Order::ShowSender`].
+    Sender(Base64),
     DriveSet(Copying),
     RulesSet,
-    /// The storage took it, it can do nothing but add copies, and both services run with it.
+    /// The storage took it, and both services run with it.
     KeyKept,
     /// Both services have stopped, and the key is gone.
     KeyTaken,
@@ -418,7 +424,7 @@ pub enum No {
     NotStarted,
     /// `azdrive` answered that it did not do it, or gave no answer.
     Refused,
-    /// The key has a space in it, a line break or a letter that no key has.
+    /// These are not the digits of a key.
     KeyUnfit,
     /// This server cannot lock the key up: its systemd is older than version 250.
     NoSeal,
@@ -426,9 +432,7 @@ pub enum No {
     NoDrive,
     /// systemd did not open the key for the service.
     KeyNotOpened,
-    /// The key can do more than add copies.
-    KeyTooWide,
-    /// `azdrive` is too old to say how much a key can do.
+    /// `azdrive` is too old: for this app, or for the storage.
     OldProgram,
     /// What the storage said when the key was tried.
     Storage(StorageSays),
@@ -464,24 +468,18 @@ pub enum MailboxSays {
     Other,
 }
 
-/// Why the storage did not take a copy with a key.
+/// What the storage says to a server that signs in with a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StorageSays {
     /// It did not answer.
     Down,
+    /// It does not know the key, or not any more. Example: somebody has made a new line for this server since.
     Denied,
-    KeyEnded,
-    /// It is full, or nobody can write there now.
+    /// It takes no files now: it is full, or nobody has paid for it.
     Full,
-    /// The clock of the server is wrong.
-    Clock,
-    /// It does not prove what it stored.
-    Unproven,
-    /// It cannot refuse to write over a copy.
-    Unsupported,
-    /// The list of blocked certificate authorities on the server cannot be read, so it makes no connections.
-    Trust,
+    /// Whoever answers is another storage than the one of the drive.
+    OtherStorage,
     /// Something that this program has no word for.
     Other,
 }
