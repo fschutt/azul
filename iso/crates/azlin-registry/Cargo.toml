@@ -20,7 +20,9 @@ azlin-contract = { workspace = true }
 # the signed logs of the teams and the spaces, and what a client asks about them (dispatch/team_log.rs, dispatch/spaces.rs)
 azlin-chain = { workspace = true }
 azlin-known = { workspace = true }
+azlin-links = { workspace = true }
 azlin-policy = { workspace = true }
+azlin-requests = { workspace = true }
 azlin-space-log = { workspace = true }
 azlin-spaces = { workspace = true }
 azlin-teamlog = { workspace = true }

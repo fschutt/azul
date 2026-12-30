@@ -465,6 +465,8 @@ dependencies = [
  "azlin-creds",
  "azlin-keys",
  "azlin-known",
+ "azlin-linkpass",
+ "azlin-links",
  "azlin-mesh",
  "azlin-metabatch",
  "azlin-metasafety",
@@ -472,6 +474,7 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
+ "azlin-requests",
  "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
@@ -820,6 +823,15 @@ name = "azlin-known"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-linkpass"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-links"
 version = "0.1.0"
 dependencies = [
@@ -1084,9 +1096,11 @@ dependencies = [
  "azlin-creds",
  "azlin-keys",
  "azlin-known",
+ "azlin-links",
  "azlin-policy",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-requests",
  "azlin-seams",
  "azlin-space-log",
  "azlin-spaces",
@@ -1094,6 +1108,20 @@ dependencies = [
  "azlin-wire",
  "blake3",
  "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-requests"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-content",
+ "azlin-crypto",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-spaces",
  "thiserror 2.0.21",
  "zeroize",
 ]
