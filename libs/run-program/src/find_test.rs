@@ -53,3 +53,15 @@ fn apples_placeholder_is_no_git() {
     // `true` is a program of its own there
     assert_eq!(among("true", &["/usr/bin".into()], &|| false), Ok("/usr/bin/true".into()));
 }
+
+/// Every Unix has `/bin/sh`. A file `sh` in a folder of `PATH` is not taken for it.
+#[cfg(unix)]
+#[test]
+fn a_program_of_the_system_is_not_looked_for_on_path() {
+    let own = folder("own", &["sh", "sudo-of-somebody"]);
+    let path = Some(own.as_os_str());
+    assert_eq!(find_in("sh", path, Places::Path), Ok(own.join("sh")));
+    let found = find_in("sh", path, Places::OfTheSystem).unwrap();
+    assert!(found == Path::new("/usr/bin/sh") || found == Path::new("/bin/sh"), "{found:?}");
+    assert_eq!(find_in("sudo-of-somebody", path, Places::OfTheSystem), Err(NotFound::Nowhere));
+}

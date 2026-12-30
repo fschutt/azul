@@ -48,5 +48,7 @@ windows-sys = { version = "0.61", default-features = false, features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Services",
+    # The folder of Windows (src/find.rs).
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
