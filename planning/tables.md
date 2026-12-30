@@ -1210,7 +1210,7 @@ original layout). The bullet versions are in architecture.md.
 | Field | personal / family / team / business default |
 |---|---|
 | `credential_ttl_s` | 12 h / 12 h / 12 h / 1 h |
-| `device_approval` | self / self / self or quorum / self or quorum |
+| `device_approval` | self or quorum / self or quorum / self or quorum / self or quorum |
 | `max_devices_per_member` | 10 |
 | `managed_default` | no / no (private spaces never) / no / yes |
 | `sso_required`, `sso_max_age_s` | no / no / optional / optional; a max age keeps sessions through identity-service outages |
@@ -1223,7 +1223,7 @@ original layout). The bullet versions are in architecture.md.
 | `external_sharing` | allowed / allowed / allowed / same workspace only |
 | `allowed_networks` | later: an allow-list checked in RAM, never stored |
 | `updates` | auto / ... / `managed_by_mdm` |
-| `min_client` | the smallest version that may write; empty unless an admin sets it |
+| `min_client` | the smallest version that may write; 0.0.0, which is every version, until an admin sets one |
 
 ### 5.10 table: the smallest and the largest value of each rule
 
