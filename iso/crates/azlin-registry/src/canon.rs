@@ -347,6 +347,7 @@ canon_id!(FamilyId, 16);
 canon_id!(CredentialNonce, 16);
 canon_id!(TokenHash, 32);
 canon_id!(SignerId, 48);
+canon_id!(Hash48, 48);
 
 macro_rules! canon_counter {
     ($ty:ty, $int:ty) => {

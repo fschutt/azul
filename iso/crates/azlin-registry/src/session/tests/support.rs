@@ -284,11 +284,11 @@ pub fn app_proof(
     )
 }
 
-/// Adds an app principal of the primary account with `key`, expiring on `expires`.
+/// Adds an app principal of the primary account with `key`, expiring on `expires` (`None`: it has no end).
 pub fn add_app(
     fx: &mut Fixture,
     key: &DocumentKey,
-    expires: DayStart,
+    expires: impl Into<Option<DayStart>>,
     state: MemberState,
     attestation: Option<&str>,
 ) -> MemberId {
@@ -297,11 +297,10 @@ pub fn add_app(
     let keys = keys_with(key);
     edit_member(fx, member, |row| {
         row.kind = MemberKind::App;
-        row.keys = keys;
+        row.keys = Some(keys);
         row.app = Some(AppFacts {
-            app_name: text("ci"),
-            scopes: scopes(&[1, 2, 3]),
-            expires_at: expires,
+            apps: scopes(b"ci\n"),
+            expires_at: expires.into(),
             attestation_policy: attestation.map(text),
         });
     });

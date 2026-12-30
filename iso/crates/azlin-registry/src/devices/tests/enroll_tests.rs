@@ -237,7 +237,7 @@ fn s9c_01_an_approval_needs_a_pending_device_of_that_member() {
 /// `hold_until` activates it (`hold_until` stays as history).
 #[test]
 fn s9c_02_quorum_and_recovery_enrollments_wait_the_hold() {
-    for path in [EnrolledBy::Quorum, EnrolledBy::RecoveryCode] {
+    for path in [EnrolledBy::Quorum, EnrolledBy::Code] {
         let mut w = World::business();
         let alice = w.alice;
         let n = new_device(40);

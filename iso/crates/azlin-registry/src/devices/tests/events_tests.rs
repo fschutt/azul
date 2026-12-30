@@ -91,7 +91,7 @@ fn s9c_18_events_and_audiences() {
     assert!(triples(&applied).is_empty());
     all.push(("finish", applied));
     // quorum and recovery approvals: the same notice
-    for (seed, path) in [(2u8, EnrolledBy::Quorum), (3u8, EnrolledBy::RecoveryCode)] {
+    for (seed, path) in [(2u8, EnrolledBy::Quorum), (3u8, EnrolledBy::Code)] {
         let n = new_device(seed);
         w.begin(alice, &n);
         let facts = crate::devices::DeviceAddFacts {
@@ -378,7 +378,7 @@ fn s9c_22_no_address_and_no_free_text() {
     run(&mut w, NOW, begin);
     let facts = w.own_facts(alice, &own, Some(approver));
     run(&mut w, NOW, DeviceCmd::EnrollApprove(facts));
-    for (seed, path) in [(2u8, EnrolledBy::Quorum), (3u8, EnrolledBy::RecoveryCode)] {
+    for (seed, path) in [(2u8, EnrolledBy::Quorum), (3u8, EnrolledBy::Code)] {
         let n = new_device(seed);
         let begin = w.begin_cmd(alice, &n);
         run(&mut w, NOW + 100, begin);
