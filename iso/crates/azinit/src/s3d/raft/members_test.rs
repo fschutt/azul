@@ -115,7 +115,7 @@ struct Server {
     raft: Arc<RaftNode>,
     sm: StateMachine,
     answers: Arc<Answers>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Server {
@@ -126,8 +126,12 @@ impl Server {
 
     /// The same with the clocks of a test.
     async fn with_clocks(id: u64, time: Arc<TimeKeeper>) -> Server {
+        Server::in_folder(id, time, tempfile::tempdir().unwrap()).await
+    }
+
+    /// A server that starts with what lies in `dir`, at an address of its own.
+    async fn in_folder(id: u64, time: Arc<TimeKeeper>, dir: tempfile::TempDir) -> Server {
         crate::util::install_crypto_provider();
-        let dir = tempfile::tempdir().unwrap();
         let seed = Seed::generate();
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -169,7 +173,7 @@ impl Server {
             raft,
             sm,
             answers,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -675,3 +679,6 @@ async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
         server.raft.shutdown().await;
     }
 }
+
+#[path = "restored_test.rs"]
+mod restored_test;

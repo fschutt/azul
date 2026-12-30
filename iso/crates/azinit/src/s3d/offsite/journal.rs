@@ -236,6 +236,15 @@ async fn keep(
     Ok(today)
 }
 
+/// The list as somebody has read it out of the copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Beside {
+    pub lines: Journal,
+    /// The last day of which the group of the snapshot has a list, counted from 1970. Whoever was thrown out later may be missing in it. Example: the
+    /// servers burnt down on Friday and the target took no file since Tuesday, so this is Tuesday. The operator sees it before he signs.
+    pub through: u64,
+}
+
 /// Reads the list for a snapshot that was made at `taken`: every line from the day before on, out of the directories of all groups. The lines
 /// from before are rows of the snapshot itself. `of` is the group whose snapshot it is.
 ///
@@ -249,10 +258,11 @@ pub async fn read(
     groups: &[GroupDir],
     of: &GroupDir,
     taken: UnixSecs,
-) -> Result<Journal, String> {
+) -> Result<Beside, String> {
     let day = day_of(taken);
-    let mut all = Journal::default();
+    let mut lines = Journal::default();
     let mut kept = false;
+    let mut through = 0;
     for group in groups {
         let dav = root.at(&group.dir);
         for name in dav.list(DIR).await.map_err(dav_err)? {
@@ -269,13 +279,16 @@ pub async fn read(
                 if !name.ends_with(END) {
                     continue;
                 }
-                all.add(&one(&dav, &path).await?);
-                kept |= path == opened && *group == *of && found <= day;
+                lines.add(&one(&dav, &path).await?);
+                if path == opened && *group == *of {
+                    kept |= found <= day;
+                    through = through.max(found);
+                }
             }
         }
     }
     if kept {
-        Ok(all)
+        Ok(Beside { lines, through })
     } else {
         Err(format!(
             "{}{DIR} has no list of removed devices of the day on which the snapshot was made: whoever was thrown out since would be in again",
