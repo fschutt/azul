@@ -631,7 +631,7 @@ mod command {
     }
 
     #[test]
-    fn a_hook_is_known_by_its_words_and_so_is_the_shell_that_ends_it() {
+    fn a_hook_is_known_by_its_words() {
         let program = Path::new("/opt/hook.sh");
         for words in ["/opt/hook.sh present example.test abc", "/opt/hook.sh cleanup example.test abc", "/bin/sh /opt/hook.sh present example.test abc", "/usr/bin/python3 -I /opt/hook.sh cleanup example.test abc"] {
             assert!(runs_hook(words, program), "{words}");
@@ -639,13 +639,9 @@ mod command {
         for words in ["", "/opt/hook.sh", "/opt/hook.sh present", "/opt/hook.sh other example.test abc", "/home/opt/hook.sh present example.test abc", "/opt/hook.shx present example.test abc", "sh -i"] {
             assert!(!runs_hook(words, program), "{words}");
         }
-        assert!(ends_hook("/bin/sh -c kill -9 -$0 4321"));
-        for words in ["/bin/sh -c kill -9 -$0 ", "/bin/sh -c kill -9 -$0 4321; id", "/bin/sh -c kill -9 -$0", "/bin/sh -c id", "sh -c kill -9 -$0 4321"] {
-            assert!(!ends_hook(words), "{words}");
-        }
     }
 
-    /// The words that the kernel has for the two processes are the ones that are looked for: a hook that takes too long, and the shell that ends it.
+    /// The words that the kernel has for the process are the ones that are looked for.
     #[test]
     #[cfg(target_os = "linux")]
     fn the_words_of_a_running_hook_are_the_ones_that_are_looked_for() {
@@ -688,7 +684,7 @@ mod command {
         let mut hook = CommandHook::new(&program);
         let failure = run(&mut hook, true, HOST, "v").unwrap_err();
         assert_eq!(failure.code, "dns-hook-failed");
-        assert!(failure.message.contains("ended with status 3") && failure.message.contains("_acme-challenge.www.example.test was not put in the zone"), "{}", failure.message);
+        assert!(failure.message.contains("ended with the code 3") && failure.message.contains("_acme-challenge.www.example.test was not put in the zone"), "{}", failure.message);
         let failure = run(&mut hook, false, HOST, "v").unwrap_err();
         assert!(failure.message.contains("was not taken away"), "{}", failure.message);
     }
