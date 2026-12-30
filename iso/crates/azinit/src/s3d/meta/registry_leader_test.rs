@@ -14,7 +14,6 @@ use azlin_regbase::{LeaderTime, MetaGroupId};
 use azlin_registry::dispatch::{Answer, Checks, Command};
 use azlin_registry::keys::{KeyCmd, KeyOutcome, KeyRows, RotationRules};
 use azlin_registry::{Change, RegistryRead, RegistryStore, StoreError};
-use azlin_seams::RestoreEpoch;
 use openraft::storage::RaftStateMachine;
 use openraft::{CommittedLeaderId, EntryPayload, LogId};
 use tempfile::TempDir;
@@ -55,10 +54,6 @@ impl Leads for Leader {
 
     fn now(&self) -> LeaderTime {
         LeaderTime::from_secs(self.now.load(Ordering::SeqCst))
-    }
-
-    fn restores(&self) -> RestoreEpoch {
-        RestoreEpoch::ZERO
     }
 
     async fn look_with<T: Send + 'static>(
