@@ -462,8 +462,9 @@ pub async fn read_guests(
     }
 }
 
-/// Asks the servers for the keys of all guests who may read in this space, as far as nobody has shown them just now. `who`
-/// answers for them afterwards ([`Who::key_of_guest`]). `now` is the time of the servers at this moment.
+/// Asks the servers for the keys of all guests who may read in this space, as far as nobody has shown them just now. A [`Who`]
+/// that is made from the list afterwards answers for them ([`Who::key_of_guest`]). `now` is the time of the servers at this
+/// moment.
 ///
 /// Example: Bob is taken out of "Plans", and Anna's laptop makes the next key. Carol of another company is in there too. Her
 /// newest key stands in the log of her company, which Anna may not read. So the servers show the entry with which Carol has
@@ -475,7 +476,6 @@ pub async fn read_guests(
 pub async fn read_guest_keys(
     client: &Client,
     list: &mut MemberList,
-    who: &mut Who,
     now: Stamp,
 ) -> Result<(), NotRead> {
     let (state, others) = list.with_others();
@@ -485,7 +485,6 @@ pub async fn read_guest_keys(
         let (state, others) = list.with_others();
         let some: BTreeSet<ToAsk> = some.iter().copied().collect();
         let _new_or_not = round.ask(client, state, others, &some).await?;
-        who.has_heard(list);
         round.end()?;
     }
     Ok(())
