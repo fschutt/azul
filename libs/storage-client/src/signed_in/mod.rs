@@ -40,7 +40,8 @@ pub use keys::{NoSpaceKey, OpensWith, SpaceKeys};
 pub use new_manager::{names_manager, NewManager, NotNamed, SentManager};
 pub use new_space::{NewSpace, NoSpace};
 pub use read::{
-    read_guests, read_keys, read_person, read_space, read_team, NotRead, Remembered,
+    read_guest_keys, read_guests, read_keys, read_person, read_space, read_team, NotRead,
+    Remembered,
 };
 pub use share::{shared, RightChange, RightStands, SharedAs, SharedWith};
 pub use space::{MemberList, Who};
