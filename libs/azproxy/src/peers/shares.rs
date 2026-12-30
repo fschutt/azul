@@ -172,9 +172,11 @@ impl Shares {
             let at = given.iter().position(|given| given.host == host && given.what == what);
             at.map(|at| given.remove(at))
         };
+        // The shelf has one place for a digest. The same file of another site may lie there, and that one may go before this one.
+        let is_only_here = |id: &Digest| !lock(&self.given).iter().any(|given| given.id == *id);
         // This server may have fetched the same file itself since, and taken it off the shelf after that.
         let id = match known {
-            Some(known) if known.path == path && known.stamp == stamp && net.shelf.ids(net.network()).contains(&known.id) => known.id,
+            Some(known) if known.path == path && known.stamp == stamp && is_only_here(&known.id) && net.shelf.ids(net.network()).contains(&known.id) => known.id,
             Some(old) => {
                 self.take_off(net, &old.id);
                 net.shelf.put(net.network(), path)?

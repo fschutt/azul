@@ -296,16 +296,19 @@ pub fn hosts(root: &Path) -> Result<Vec<String>, Failure> {
     Ok(hosts)
 }
 
-/// The texts that say whether `host` is on this server, the one that was issued last first. When the network that the server is in says something about the site, that
-/// alone counts: a site that is taken away there goes, also when the server was in another network before that has it still. Else the ones of the networks before
-/// count, so that no site goes away by a move. An error when one of them is not known: what the others say is not the whole then.
+/// The texts that say whether `host` is on this server, the one that was issued last first. The word of the network that the server is in puts aside the older words of
+/// the networks before: a site that is taken away there goes, also when a network from before has it still. A later word of one of those stays. Example: `blog` took
+/// the site away in June, the owner put it on `shop` in August, and in December this server moves from `shop` to `blog`. The site stays.
+///
+/// An error when one of them is not known: what the others say is not the whole then.
 fn that_count(root: &Path, host: &str) -> Result<Vec<NetworkSite>, Failure> {
+    let mut texts = held_everywhere(root, host)?;
     if let serverlist::Joined::In(network) = serverlist::joined(root)? {
-        if let Some(text) = held(root, &network, host)? {
-            return Ok(vec![text]);
+        if let Some(word) = texts.iter().find(|text| text.network == network).map(|text| text.issued) {
+            texts.retain(|text| text.network == network || text.issued > word);
         }
     }
-    held_everywhere(root, host)
+    Ok(texts)
 }
 
 /// The texts of `host` in all networks that this server was in, the one that was issued last first.
