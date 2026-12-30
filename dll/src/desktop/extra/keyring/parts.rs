@@ -23,7 +23,7 @@ use super::{
 const MOST_PARTS: usize = 64;
 
 /// What stands between the name of the secret and the version in the names of its other entries.
-const PART: &str = ":azul-part:";
+pub(super) const PART: &str = ":azul-part:";
 
 /// A version older than this that no first entry names is left over. A younger one may be of another program that writes its entries now and the
 /// first of them last: ten minutes, and a store takes a moment.
@@ -160,7 +160,8 @@ pub(crate) fn store(entries: &impl Entries, target: &str, blob: &[u8], protectio
         }
     }
     // the new secret is kept from here on: what fails now is no error of the store
-    let cleared = before.map_or(Ok(()), |old| clear(entries, target, &old));
+    // a clock that stands still gives two versions one name: then the entries of the old one are the new ones already
+    let cleared = before.filter(|old| old.version != version).map_or(Ok(()), |old| clear(entries, target, &old));
     let swept = sweep(entries, target, |of| of.at.saturating_add(LEFT_OVER_AFTER) <= version.at);
     Ok(Before::of(cleared.and(swept)))
 }
@@ -201,10 +202,12 @@ pub(crate) fn read(entries: &impl Entries, target: &str) -> io::Result<Option<(V
 pub(crate) fn remove(entries: &impl Entries, target: &str) -> io::Result<Before> {
     let last = entries.read(target)?.and_then(|entry| Parts::of_comment(entry.comment.as_deref()).ok().flatten());
     entries.remove(target)?;
-    let cleared = last.map_or(Ok(()), |parts| clear(entries, target, &parts));
-    // no version is in use now, so a young one goes too
-    let swept = sweep(entries, target, |_| true);
-    Ok(Before::of(cleared.and(swept)))
+    if let Some(parts) = last {
+        let _ = clear(entries, target, &parts); // drop: the look below tries what is left once more, and its answer counts
+    }
+    // a young version goes too. `windows.rs` lets the stores of this program wait for the end of this; one of another program loses its new entries
+    // here, and a read of what it stored is an error
+    Ok(Before::of(sweep(entries, target, |_| true)))
 }
 
 /// Removes the other entries of the versions of the secret at `target` that `is_over` names, but none of the version that its first entry names

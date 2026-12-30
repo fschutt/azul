@@ -930,7 +930,7 @@ fn platform_turn<T>(interaction: Interaction, op: impl FnOnce() -> T) -> T {
     apple::in_turn(interaction.quiet(), op)
 }
 
-/// The other keyrings need no turns.
+/// The other keyrings need no turns for a whole op. Windows has them around its calls to the Credential Manager (`windows.rs`).
 #[cfg(not(any(target_os = "ios", target_os = "macos")))]
 fn platform_turn<T>(_interaction: Interaction, op: impl FnOnce() -> T) -> T {
     op()

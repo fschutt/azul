@@ -6,7 +6,11 @@
 //! because Hello allows PIN fallback. If the Hello key is missing or rotated, the item becomes
 //! `Invalidated`.
 
-use std::{future::IntoFuture, io, ptr};
+use std::{
+    future::IntoFuture,
+    io, ptr,
+    sync::{Mutex, PoisonError},
+};
 
 use azul_core::keyring::{
     KeyringNeed, KeyringProtection, KeyringRequest, KeyringResult, KeyringSupport,
@@ -205,11 +209,22 @@ struct Record {
     protection: KeyringProtection,
 }
 
+/// Runs `op` after the ones before it in this process. Each request has a thread of its own, and a removal must not take the entries that a store
+/// of the same secret has just written. Only the calls to the Credential Manager stand in it, and no dialog.
+fn in_turn<T>(op: impl FnOnce() -> T) -> T {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    op()
+}
+
 /// Keeps `blob` as the secret `service:key`; `label`: the name of a plain one.
 fn store(service: &str, key: &str, blob: &[u8], protection: KeyringProtection, label: Option<&str>) -> io::Result<()> {
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
-    let version = Version { at: since, by: std::process::id() };
-    match parts::store(&Credentials, &target_of(service, key), blob, protection, label, version)? {
+    let before = in_turn(|| {
+        // the time of this turn: two stores at once would else have the same version
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
+        parts::store(&Credentials, &target_of(service, key), blob, protection, label, Version { at, by: std::process::id() })
+    })?;
+    match before {
         Before::Gone => {}
         Before::Left(why) => crate::plog_warn!("[keyring] \"{}\" is kept; entries of the secret before may be left: {}", key, why),
     }
@@ -217,11 +232,11 @@ fn store(service: &str, key: &str, blob: &[u8], protection: KeyringProtection, l
 }
 
 fn read(service: &str, key: &str) -> io::Result<Option<Record>> {
-    Ok(parts::read(&Credentials, &target_of(service, key))?.map(|(blob, protection)| Record { blob, protection }))
+    Ok(in_turn(|| parts::read(&Credentials, &target_of(service, key)))?.map(|(blob, protection)| Record { blob, protection }))
 }
 
 fn delete(service: &str, key: &str) -> io::Result<Before> {
-    parts::remove(&Credentials, &target_of(service, key))
+    in_turn(|| parts::remove(&Credentials, &target_of(service, key)))
 }
 
 /// The entries of the Credential Manager.
@@ -322,7 +337,8 @@ fn remove_entry(target: &str) -> io::Result<()> {
 /// The names of the generic credentials that begin with `start`. The system brings the credentials whole; only their names are copied.
 fn names_of(start: &str) -> io::Result<Vec<String>> {
     let advapi32 = advapi32()?;
-    let filter = wide(&format!("{start}*"));
+    // the system takes `*` for any text, but a key may have one in its name: the filter ends before it, and the names are compared below
+    let filter = wide(&format!("{}*", start.split('*').next().unwrap_or_default()));
     let mut count: DWORD = 0;
     let mut list: *mut PCREDENTIALW = ptr::null_mut();
     let ok = unsafe { (advapi32.CredEnumerateW)(filter.as_ptr(), 0, &mut count, &mut list) };
@@ -332,6 +348,9 @@ fn names_of(start: &str) -> io::Result<Vec<String>> {
             return Ok(Vec::new());
         }
         return Err(io::Error::from_raw_os_error(err as i32));
+    }
+    if list.is_null() {
+        return Ok(Vec::new());
     }
     // `list` is one allocated block with `count` pointers, which point inside it; copy the names out, then free it once.
     let names = unsafe {
@@ -603,3 +622,7 @@ fn unseal(sealed: &[u8], entropy: &[u8]) -> io::Result<Vec<u8>> {
     unsafe { LocalFree(out.pbData.cast()) };
     Ok(opened)
 }
+
+#[cfg(test)]
+#[path = "windows_test.rs"]
+mod windows_test;
