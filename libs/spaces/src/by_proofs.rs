@@ -104,6 +104,61 @@ fn ask(question: ToAsk) -> NotTaken {
     NotTaken::Ask(BTreeSet::from([question]))
 }
 
+/// Somebody of another account, as the order names him that lets him into a space.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: `guest_let_in`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LetIn {
+    /// His account, and he in it.
+    pub who: Actor,
+    /// The hash of the first entry of the team log of his account. A manager has signed it, so what a server shows of that
+    /// account has to lead back to it.
+    pub first_entry: Hash48,
+    /// How far the manager had read that log.
+    pub log: Place,
+}
+
+/// The guest whom this order lets in, or whose right it changes. `None`: it is about nobody of another account, or it takes
+/// a right away.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: a device that reads a member list, so that it knows with which entry the log of his account begins.
+#[must_use]
+pub fn guest_let_in(op: &SpaceOp) -> Option<LetIn> {
+    match op {
+        SpaceOp::Grant {
+            to:
+                GrantTo::Guest {
+                    account,
+                    member,
+                    first_entry,
+                    log,
+                },
+            ..
+        } => Some(LetIn {
+            who: Actor {
+                account: *account,
+                member: *member,
+            },
+            first_entry: *first_entry,
+            log: *log,
+        }),
+        SpaceOp::Grant { .. }
+        | SpaceOp::Create { .. }
+        | SpaceOp::Revoke { .. }
+        | SpaceOp::Rekey { .. }
+        | SpaceOp::History { .. }
+        | SpaceOp::Keep(_)
+        | SpaceOp::RequestSet(_)
+        | SpaceOp::RequestEnd { .. }
+        | SpaceOp::LogEndAdd { .. }
+        | SpaceOp::Stop { .. } => None,
+    }
+}
+
 /// The times of the two signed heads that a guest goes by.
 ///
 /// Implements planning/architecture.md section 5.12.
@@ -203,21 +258,37 @@ impl<'a> ByProofs<'a> {
         at: Stamp,
         signatures: &dyn SignatureVerifier,
     ) -> Result<(Signer, SpaceProposal), NotTaken> {
-        let device = entry.text.signer;
-        let here = list.account();
-        // A guest signs when he leaves.
+        let mut accounts = vec![list.account()];
+        accounts.extend(self.guests_of(list));
+        self.whose_key_fits(&accounts, entry, list.account(), at, signatures)
+    }
+
+    /// The accounts beside the one of the space of which somebody can have signed an entry of the list: a guest signs when
+    /// he leaves, and when he manages the space.
+    fn guests_of(&self, list: &SpaceState) -> BTreeSet<AccountId> {
         let guests = list.grants().filter_map(|grant| match grant.grantee {
             Grantee::External { account, .. } => Some(account),
             Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => None,
         });
         let logs = self.logs.iter().map(|team| team.account());
         let others = self.others.iter().map(|other| other.account());
-        let elsewhere = logs.chain(others).chain(guests);
-        let elsewhere: BTreeSet<AccountId> = elsewhere.filter(|account| *account != here).collect();
+        let all = logs.chain(others).chain(guests);
+        all.filter(|account| *account != list.account()).collect()
+    }
 
+    /// Looks the device up in these accounts, until the key of one fits the entry. `here` is the account of the space.
+    fn whose_key_fits(
+        &self,
+        accounts: &[AccountId],
+        entry: &SpaceEntry,
+        here: AccountId,
+        at: Stamp,
+        signatures: &dyn SignatureVerifier,
+    ) -> Result<(Signer, SpaceProposal), NotTaken> {
+        let device = entry.text.signer;
         let mut refused = None;
         let mut open = Vec::new();
-        for account in [here].into_iter().chain(elsewhere) {
+        for account in accounts.iter().copied() {
             let signer = match self.in_account(account, &device, at) {
                 Read::Known(signer) => signer,
                 Read::NotThere => continue,
@@ -252,6 +323,25 @@ impl<'a> ByProofs<'a> {
             return Err(NotTaken::Ask(questions));
         }
         Err(refused.unwrap_or(SpaceRefusal::SignerUnknown).into())
+    }
+
+    /// Whoever signed an entry, as somebody of another account than the space's: what he may do there is said by his grant
+    /// alone, and not by what he is at home.
+    fn facts_of_a_guest(
+        &self,
+        signer: &Signer,
+        device: DeviceId,
+        at: Stamp,
+    ) -> Result<SignerFacts, NotTaken> {
+        Ok(SignerFacts {
+            device,
+            member: signer.actor.member,
+            account: signer.actor.account,
+            member_kind: signer.kind,
+            device_active: self.was_there(&signer.actor, &device, at)?,
+            member_active: true,
+            account_role: AccountRole::Guest,
+        })
     }
 
     /// Whether this device was there at `at`: it had come, and neither it nor its person was out.
@@ -390,34 +480,8 @@ impl<'a> Host<'a> {
 
     /// The guest whom the order lets in, with the hash of the first entry of his account.
     fn guest_of_the_order(&self) -> Option<(Actor, Hash48)> {
-        match self.op? {
-            SpaceOp::Grant {
-                to:
-                    GrantTo::Guest {
-                        account,
-                        member,
-                        first_entry,
-                        log: _,
-                    },
-                ..
-            } => {
-                let guest = Actor {
-                    account: *account,
-                    member: *member,
-                };
-                Some((guest, *first_entry))
-            }
-            SpaceOp::Grant { .. }
-            | SpaceOp::Create { .. }
-            | SpaceOp::Revoke { .. }
-            | SpaceOp::Rekey { .. }
-            | SpaceOp::History { .. }
-            | SpaceOp::Keep(_)
-            | SpaceOp::RequestSet(_)
-            | SpaceOp::RequestEnd { .. }
-            | SpaceOp::LogEndAdd { .. }
-            | SpaceOp::Stop { .. } => None,
-        }
+        let guest = guest_let_in(self.op?)?;
+        Some((guest.who, guest.first_entry))
     }
 
     fn needs<T>(&self, question: ToAsk) -> Read<T> {
@@ -469,16 +533,7 @@ impl<'a> Host<'a> {
     /// Whoever signed the entry, at the place and at the time that count for it.
     fn facts(&self, signer: &Signer, device: DeviceId) -> Result<SignerFacts, NotTaken> {
         let Actor { account, member } = signer.actor;
-        let was_there = self.known.was_there(&signer.actor, &device, self.time)?;
-        let mut facts = SignerFacts {
-            device,
-            member,
-            account,
-            member_kind: signer.kind,
-            device_active: was_there,
-            member_active: true,
-            account_role: AccountRole::Guest,
-        };
+        let mut facts = self.known.facts_of_a_guest(signer, device, self.time)?;
         if account != self.here() {
             return Ok(facts);
         }
@@ -750,6 +805,41 @@ impl AccountView for Host<'_> {
             PersonSays::Yes
         }
     }
+}
+
+/// Who of the guests signed an entry of this list, for a device that has the team log of the space's account and has found
+/// none of its devices that counts at that time and whose key fits. `list` is the list before the entry, `at` the time that the servers gave to it. The
+/// result is for [`admit`], with a view of the account of the space.
+///
+/// Example: Carol leaves the folder, and her phone signs that. Anna's laptop has the log of Anna's company, and Carol's
+/// phone does not stand in it. So it asks about the phone in Carol's company, and takes the entry with the key that the
+/// proof shows.
+///
+/// # Errors
+///
+/// [`NotTaken::Ask`]: about these somebody has to ask first. [`NotTaken::Refused`]: the key of no guest fits either, or it is
+/// that of a device of the company itself. Example: Bob's laptop was taken out and signs once more. That is an alarm, and
+/// nobody is asked whether the laptop belongs to a guest.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: a member's device, for an entry of `space_chain_get`.
+pub fn signed_by_a_guest(
+    list: &SpaceState,
+    entry: &SpaceEntry,
+    at: Stamp,
+    known: &ByProofs<'_>,
+    signatures: &dyn SignatureVerifier,
+) -> Result<(SignerFacts, SpaceProposal), NotTaken> {
+    let here = list.account();
+    let own = known.whose_key_fits(&[here], entry, here, at, signatures);
+    if own.is_ok() {
+        return Err(SpaceRefusal::SignerNotActive.into());
+    }
+    let guests: Vec<AccountId> = known.guests_of(list).into_iter().collect();
+    let (signer, proposal) = known.whose_key_fits(&guests, entry, here, at, signatures)?;
+    let facts = known.facts_of_a_guest(&signer, entry.text.signer, at)?;
+    Ok((facts, proposal))
 }
 
 /// The member of the company who gets a right by this order.

@@ -15,12 +15,14 @@
 //! ([`crate::pieces`]).
 
 use azlin_cbor::{decode, encode, Limits, Value};
+use azlin_content::pack::{randomness_check, NotSealed};
 use azlin_regbase::{
     written::{case, case_of, fields, group, parts},
     DropId, LeaderTime, NotRead, RequestId, SealPublic, Written,
 };
 use azul_crypto::{
     ct::ct_eq,
+    header::HEADER_BYTES,
     kem::{KemPublic, KemSecret},
     seal as envelope, CryptoError, Policy, Rng,
 };
@@ -238,9 +240,13 @@ pub enum SealError {
     /// file of more than [`PIECES_MOST`] pieces.
     #[error("the name or the file is too long")]
     TooLong,
-    /// The envelope does not open: another key, another request, another drop, or changed bytes.
+    /// The envelope does not open: another request, another drop, or changed bytes.
     #[error("the file does not open with the key of this request")]
     NotOpened,
+    /// It is sealed to another key. Example: the manager gave the request a new key while somebody was sending. A device that has the older key
+    /// opens the file with that one.
+    #[error("the file was sealed to another key than this one")]
+    OtherKey,
     /// It is sealed in a way that a newer program knows.
     #[error("the file was sealed by a newer program")]
     Newer,
@@ -319,11 +325,25 @@ pub fn seal(
         .map_err(|_| SealError::NotSealed)
 }
 
+/// What the beginning of a piece shows to a server, which has no key: that it is an envelope, and that the bytes behind its header are random. So a
+/// program that forgot to seal a file hears that at once, and the file does not lie open on a disk.
+///
+/// `first` has at least the first 4,120 bytes of the piece, or all of a shorter one. Which key it is sealed to is no question here: the manager may have
+/// given the request a new key a minute ago.
+///
+/// # Errors
+///
+/// [`NotSealed::BadMagic`], [`NotSealed::NotRandom`], [`NotSealed::TooShort`].
+pub fn check_beginning(first: &[u8]) -> Result<(), NotSealed> {
+    envelope::peek(first).map_err(|_| NotSealed::BadMagic)?;
+    randomness_check(first.get(HEADER_BYTES..).unwrap_or_default())
+}
+
 /// Opens one piece with the secret key of its request.
 ///
 /// # Errors
 ///
-/// [`SealError::NotOpened`], [`SealError::Newer`], [`SealError::NoFile`]. The device shows such a file to a
+/// [`SealError::NotOpened`], [`SealError::OtherKey`], [`SealError::Newer`], [`SealError::NoFile`]. The device shows such a file to a
 /// manager; it throws nothing away.
 pub fn open(
     policy: &Policy,
@@ -337,12 +357,12 @@ pub fn open(
                 CryptoError::UnknownSuite(_)
                 | CryptoError::UnknownAlg(_)
                 | CryptoError::Unsupported { .. } => SealError::Newer,
+                CryptoError::WrongKey => SealError::OtherKey,
                 CryptoError::Refused(_)
                 | CryptoError::AuthFailed
                 | CryptoError::Malformed(_)
                 | CryptoError::TooLarge { .. }
                 | CryptoError::BadKey(_)
-                | CryptoError::WrongKey
                 | CryptoError::Rng
                 | CryptoError::CostOutOfRange { .. } => SealError::NotOpened,
             },

@@ -420,6 +420,7 @@ pub fn every_refusal() -> Vec<Refused> {
         KeyRefused::OfSomethingElse { epoch: epoch(4) },
         KeyRefused::NoPublicKey(team_of(SALES)),
         KeyRefused::NotAnyMore(person(DAVE)),
+        KeyRefused::NobodyOpens { epoch: epoch(6) },
         KeyRefused::Envelope(Unsound {
             epoch: epoch(5),
             why: WhyUnsound::Signer,

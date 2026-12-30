@@ -67,9 +67,10 @@ use super::between::{
 };
 use super::credential::Judge;
 use super::limits::pace::Rates;
-use super::limits::{Fair, Sizes};
+use super::limits::{Fair, Share, Sizes};
 use super::listed::{self, Row as ListedRow};
 use super::names::{where_lies, Bucket, Place, Shelf};
+use super::operator::Desks;
 use super::pay::Prices;
 use super::room::Used;
 use super::session::Guest;
@@ -192,6 +193,8 @@ pub(crate) struct World {
     pub(crate) looks: Looked,
     pub(crate) map: Option<MapMark>,
     pub(crate) fault: Option<Fault>,
+    /// Out of whose share each question came that had a right.
+    pub(crate) seats: Vec<Share>,
     /// How many bodies may still move at the same time.
     pub(crate) turns: usize,
     /// What this node knows about the rights of a person, instead of what his credential says.
@@ -296,6 +299,7 @@ impl Desk {
                 looks: Looked::Answered,
                 map: Some(map_number(3)),
                 fault: None,
+                seats: Vec::new(),
                 turns: 8,
                 rights: HashMap::new(),
                 strangers: None,
@@ -812,6 +816,10 @@ impl Store for Arc<Desk> {
         MapTrust::default()
     }
 
+    fn desks(&self) -> Option<&Desks> {
+        None
+    }
+
     fn prices(&self) -> Read<Arc<Prices>> {
         Read::NotKnown(Why::NoAnswer)
     }
@@ -844,13 +852,14 @@ impl Store for Arc<Desk> {
         self.signed(b"the signed seeds")
     }
 
-    fn enter(&self, _bucket: &Bucket, _moves: Moves) -> Result<(), TooFast> {
+    fn enter(&self, who: &Share, _moves: Moves) -> Result<(), TooFast> {
+        Desk::around(self).seats.push(who.clone());
         Ok(())
     }
 
-    fn charge(&self, _bucket: &Bucket, _bytes: ByteSize) {}
+    fn charge(&self, _who: &Share, _bytes: ByteSize) {}
 
-    async fn turn(&self, _bucket: &Bucket, _way: Way, _size: ByteSize) -> Option<Turn> {
+    async fn turn(&self, _who: &Share, _way: Way, _size: ByteSize) -> Option<Turn> {
         let mut around = Desk::around(self);
         around.turns = around.turns.checked_sub(1)?;
         Some(Turn(Arc::clone(self)))
@@ -1000,7 +1009,7 @@ impl Store for Arc<Desk> {
 }
 
 /// Randomness for the keys of the tests.
-struct Random;
+pub(crate) struct Random;
 
 impl Entropy for Random {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {

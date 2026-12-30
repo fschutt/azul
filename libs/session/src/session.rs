@@ -288,12 +288,12 @@ impl<K: Keep> Inner<K> {
         now: LocalTime,
     ) -> Result<Answered, NotTaken> {
         self.answers_the_newest(number)?;
-        let (credential, notices, own) = match answer {
+        let (credential, notice, own) = match answer {
             RefreshAnswerWire::Granted {
                 credential,
-                notices,
+                notice,
                 own,
-            } => (credential, notices, own),
+            } => (credential, notice, own),
             RefreshAnswerWire::Refused {
                 reason,
                 hold_until,
@@ -325,11 +325,7 @@ impl<K: Keep> Inner<K> {
                 .map_or_else(Saved::No, |()| Saved::Yes),
             Alone::NotSure(fault) => Saved::No(*fault),
         };
-        Ok(Answered::Renewed {
-            notices,
-            own,
-            saved,
-        })
+        Ok(Answered::Renewed { notice, own, saved })
     }
 
     /// The question with this number has its answer now, when it is the last one and has none yet.

@@ -5,7 +5,7 @@
 //! | file | checks |
 //! |---|---|
 //! | `lifecycle_tests` | S9D-06 (the unpaid timeline), S9D-08 (the tick), S9D-16 (the derivation's invariants) |
-//! | `notices_tests` | S9D-09 |
+//! | `notices_tests` | what the people of an account hear about it, and that it fits to what they can do |
 //! | `entitlement_tests` | S9D-01 to S9D-05, S9D-07, S9D-17, S9D-18 |
 //! | `operator_tests` | S9D-10 to S9D-14 |
 //! | `held_tests` | an account that holds more than its plan, or that nobody pays for, can still delete |

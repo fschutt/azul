@@ -9,20 +9,34 @@ use azlin_seams::{
     VerifyAt, VerifyKey,
 };
 use azlin_spaces::{
-    AccountView, Actor, GuestSays, HistoryDays, PersonSays, SignerFacts, SignerThen, SpaceKind,
-    StampsBy, TakenOut,
+    guest_let_in, AccountView, Actor, GuestSays, HistoryDays, LetIn, PersonSays, SignerFacts,
+    SignerThen, SpaceKind, SpaceOp, StampsBy, Standing, TakenOut,
 };
 use azlin_teamlog::{Device, DeviceState, TeamState, Then};
 
 use super::team::TeamLog;
 
 /// The team for one entry of a member list: as it was when the servers took the entry.
+///
+/// ## What is taken on trust of a guest
+///
+/// An order lets Carol in, who has an account of her own. This device may not read the log of her company, so it goes by
+/// what the order says of her: a manager has signed it, and the servers have compared it with that log. It gives her
+/// nothing yet. Before a file of hers counts, and before she gets a key, her device and she herself have to be shown with
+/// the signed entries of her company, and those lead back to the first entry that the order names
+/// (`Writers::with_others`). So whoever has the servers and lets somebody stay in the list who has left his company gets no
+/// file in by it.
+///
+/// Asking at once instead would let one guest stop everybody: when his company answers no more, nobody could read the list
+/// behind the entry that let him in.
 pub(super) struct View<'a> {
     log: &'a TeamLog,
     team: &'a TeamState,
     then: Then<'a>,
     policy: Policy,
     time: Stamp,
+    /// The guest whom the order lets in that is judged.
+    guest: Option<LetIn>,
 }
 
 impl<'a> View<'a> {
@@ -54,7 +68,16 @@ impl<'a> View<'a> {
             then: team.at_place(team.head()?.seq).ok()?,
             policy: team.policy().clone(),
             time,
+            guest: None,
         })
+    }
+
+    /// The same for an entry with this order.
+    pub(super) fn judging(self, op: &SpaceOp) -> View<'a> {
+        View {
+            guest: guest_let_in(op),
+            ..self
+        }
     }
 
     fn device_at(&self, device: &DeviceId, at: VerifyAt) -> Result<&'a Device, DirectoryError> {
@@ -157,14 +180,14 @@ impl AccountView for View<'_> {
         if self.same_account(of) {
             place.fits(self.log)
         } else {
-            // The log of a guest's company is not here.
-            Fits::NotReadYet
+            // See above: a guest is looked up when he writes.
+            Fits::Same
         }
     }
 
     fn taken_out_after(&self, of: AccountId, place: ChainSeq) -> Read<Vec<TakenOut>> {
         if !self.same_account(of) {
-            return Read::NotKnown(Why::NoAnswer);
+            return Read::Known(Vec::new());
         }
         let losses = self.then.taken_out_after(place);
         let here = self.team.account();
@@ -245,10 +268,18 @@ impl AccountView for View<'_> {
         Read::NotThere
     }
 
-    fn guest(&self, _account: AccountId, _member: MemberId) -> Read<GuestSays> {
-        Read::NotKnown(Why::NoAnswer)
+    fn guest(&self, account: AccountId, member: MemberId) -> Read<GuestSays> {
+        let who = Actor { account, member };
+        match &self.guest {
+            Some(guest) if guest.who == who => Read::Known(GuestSays {
+                first_entry: guest.first_entry,
+                standing: Standing::Active,
+            }),
+            Some(_) | None => Read::NotKnown(Why::NoAnswer),
+        }
     }
 
+    /// The passkeys of a guest stand in the log of his own company. The servers take no order of his that needs one either.
     fn person_says(&self, who: &Actor, entry: &Hash48, passkeys: &[PasskeyProof]) -> PersonSays {
         if !self.same_account(who.account) {
             return PersonSays::NotKnown;

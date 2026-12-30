@@ -300,6 +300,7 @@ fn groups_in(op: &Op) -> Vec<GroupId> {
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberManaged { .. }
         | Op::MemberRekey { .. }

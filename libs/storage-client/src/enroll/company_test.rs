@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_keys::{strong::recovery::WayForm, SeededEntropy};
 use azlin_regbase::{PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature};
-use azlin_seams::{AccountId, AccountKind, ChainSeq, MemberId, Stamp};
+use azlin_seams::{AccountId, AccountKind, ChainSeq, Hash48, MemberId, Stamp};
 use azlin_teamlog::{Op, PasskeyKey, PasskeyParty, Role, TrustedKeys};
 use azlin_wire::verbs::{TeamChange, TeamEntry, TeamRow, WrappedKey};
 use azul_crypto::compat::{base64url_nopad, es256_signature_to_der, sha256, Es256Key};
@@ -227,9 +227,14 @@ impl Passkey {
 
     /// What the browser gives back when the program asks about this order.
     pub(super) fn confirms(self, order: &AdminOrder) -> PasskeyProof {
+        self.says_yes_to(&order.hash())
+    }
+
+    /// The same for anything else that is signed: the hash is what the passkey is asked about.
+    pub(super) fn says_yes_to(self, hash: &Hash48) -> PasskeyProof {
         /// The person was there, and the chip saw who it was.
         const VERIFIED: u8 = 0x05;
-        let asked = base64url_nopad(order.hash().as_bytes());
+        let asked = base64url_nopad(hash.as_bytes());
         let client = format!(
             r#"{{"type":"webauthn.get","challenge":"{asked}","origin":"https://workspace.azlin.io","crossOrigin":false}}"#
         );
