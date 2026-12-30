@@ -115,11 +115,10 @@ fn a_line_older_than_the_window_and_a_file_older_than_the_window_are_left_out() 
     // a file that was last written 20 days ago cannot hold a line of the window, whatever the lines say
     let old = dir.path().join("stalwart.log.2026-11-20");
     std::fs::write(&old, lines_at(600)).unwrap();
-    let touched = Command::new("touch").arg("-d").arg("20 days ago").arg(&old).status().is_ok_and(|s| s.success());
-    if touched {
-        std::fs::write(dir.path().join("stalwart.log.2026-12-10"), "").unwrap();
-        assert_eq!(counted(24, dir.path()), Some(Delivery::default()));
-    }
+    let then = SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(then).unwrap();
+    std::fs::write(dir.path().join("stalwart.log.2026-12-10"), "").unwrap();
+    assert_eq!(counted(24, dir.path()), Some(Delivery::default()));
 }
 
 #[test]
