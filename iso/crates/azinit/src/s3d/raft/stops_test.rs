@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use azlin_metasafety::guard::{Retry, Taken};
-use azlin_metasafety::{EntryHash, SignedSkip, SkipPlace, SkipRecord, Stuck};
+use azlin_metasafety::{EntryHash, LeftAlone, SignedSkip, SkipPlace, SkipRecord, Stuck};
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::sign::{key_trust, MapTrust};
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
@@ -82,7 +82,7 @@ fn left_alone(stops: &Stops, db: &MetaDb, entry: &Entry) {
     let Err(Halt::LeftAlone(line)) = answer else {
         panic!("not left alone: {answer:?}");
     };
-    assert_eq!(line.0.index.get(), entry.log_id.index);
+    assert_eq!(line.0, LeftAlone::Stops(at(entry)));
     assert_eq!(stops.stuck(), Some(line));
 }
 

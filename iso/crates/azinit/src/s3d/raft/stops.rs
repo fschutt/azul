@@ -17,7 +17,7 @@ use azlin_metasafety::guard::{PassOver, Retry, Taken};
 use azlin_metasafety::skip::{SkipFault, SkipStore, Waiting};
 use azlin_metasafety::status::StuckLine;
 use azlin_metasafety::{
-    EntryHash, Guard, GuardError, LastApply, Marker, MarkerFault, MarkerStore, SignedSkip,
+    EntryHash, Guard, GuardError, LastApply, LeftAlone, Marker, MarkerFault, MarkerStore, SignedSkip,
     SkipPlace, Step,
 };
 use azlin_proto::placement::sign::MapTrust;
@@ -44,7 +44,7 @@ pub enum Halt {
     /// The database did not take it, or could not be read or written.
     #[error(transparent)]
     Failed(#[from] MetaError),
-    /// It stopped this server three times.
+    /// It stopped this server three times, or the operator's word to pass it over does not count any more.
     #[error("{0}")]
     LeftAlone(StuckLine),
     /// Whether it may be applied is not known: the note about it cannot be read or written.
@@ -65,8 +65,8 @@ pub struct Stops {
 pub struct Stand {
     /// The last entry that is in its meta.db.
     pub applied: LogIndex,
-    /// The entry that it leaves alone. It applies no later one.
-    pub stuck: Option<Stuck>,
+    /// The entry that it leaves alone, and why. It applies no later one.
+    pub stuck: Option<LeftAlone>,
     /// The entries for which the operator's word lies here.
     pub waiting: Vec<Stuck>,
 }
@@ -184,7 +184,7 @@ impl Stops {
     /// The entry that this server leaves alone, as a line for its status and for the notice to the operator.
     #[must_use]
     pub fn stuck(&self) -> Option<StuckLine> {
-        self.kept().stuck.map(StuckLine)
+        self.kept().stuck.clone().map(StuckLine)
     }
 
     /// How this server stands to the log, for its status page.
