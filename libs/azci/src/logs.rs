@@ -193,11 +193,11 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if options.plain() {
         let mut file = fs::File::open(job.log_path()).map_err(|e| crate::fsio::io_error(&job.log_path(), &e))?;
-        let _ = io::copy(&mut file, &mut io::stdout());
+        let _ = io::copy(&mut file, &mut crate::terminal::log_out());
         return Ok(0);
     }
-    let mut stdout = io::stdout().lock();
-    match show(&job, &options, &mut stdout) {
+    let mut out = crate::terminal::log_out();
+    match show(&job, &options, &mut out) {
         Ok(()) => Ok(0),
         // the reader went away (a pipe to head)
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(0),

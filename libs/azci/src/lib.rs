@@ -1,6 +1,14 @@
 //! AzCI runs shell commands as CI jobs inside Wasmer (WASIX). A system program runs natively only when the person at the node put it on that node's own list, or approved the native line of the repository of its job, or in the built-in kvm self-test with its fixed argv.
 //! Without arguments it opens a window; with arguments it is a command line.
 
+/// What azci says on its error output, in every file of it: as plain text, like [`say`]. The name of a branch, a job or a file is in many of these
+/// lines, and a stranger can have written it.
+macro_rules! eprintln {
+    ($($what:tt)*) => {
+        ::std::eprintln!("{}", $crate::terminal::plain(&::std::format!($($what)*)))
+    };
+}
+
 #[cfg(feature = "gui")]
 mod gui;
 // The keychain tests (window build) are the only users of this dev-dependency. The test build without the window names it here.
@@ -970,7 +978,7 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
 /// `run --attach`: the log of the job as it grows, then the exit code of the job.
 fn attach(job: &Job) -> Result<u8, String> {
     let options = logs::Options { follow: true, tail: None, since_ms: None, timestamps: false };
-    logs::show(job, &options, &mut io::stdout().lock()).map_err(|e| format!("logs: {e}"))?;
+    logs::show(job, &options, &mut terminal::log_out()).map_err(|e| format!("logs: {e}"))?;
     Ok(exit_code(&job.state()))
 }
 
@@ -1506,7 +1514,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
                 millis: 0,
                 ending: why,
             });
-            let _ = write!(io::stdout(), "{}", fs::read_to_string(&log).unwrap_or_default());
+            let _ = terminal::log_out().write_all(&fs::read(&log).unwrap_or_default());
             say(&format!("native: {}: {}", outcome.ending, short(step)));
             outcomes.push(outcome);
         }
