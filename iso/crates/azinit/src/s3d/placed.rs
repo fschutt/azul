@@ -579,8 +579,8 @@ impl MapCache {
         let (out, skip) = {
             let o = self.overlay.lock().unwrap_or_else(|p| p.into_inner());
             (
-                liveness::out_set(&cur.map, o.1.iter(), t),
-                liveness::skip_set(&cur.map, o.1.iter(), t),
+                liveness::out_set(&cur.map, o.merged.iter(), t),
+                liveness::skip_set(&cur.map, o.merged.iter(), t),
             )
         };
         let draining = self

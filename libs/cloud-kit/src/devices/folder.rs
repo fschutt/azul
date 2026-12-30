@@ -53,7 +53,7 @@ pub enum Here {
     Opening(AccountAddress),
     /// Somebody was invited into this account. Her keys are drawn, and whoever invited her has not let her in yet, or nobody knows it.
     Coming(AccountAddress),
-    /// Somebody came with the paper. This computer was signed in with it, and it counts when the wait is over.
+    /// Somebody came with the paper or with two cards. This computer was let in with them, and it counts when the wait is over.
     Back(AccountAddress),
     /// This computer is one of the devices of an account. Whether it still is, only the servers know.
     In(Account),

@@ -269,6 +269,17 @@ fn nothing_read<'a>(team: &TeamState, signatures: &'a dyn SignatureVerifier) -> 
     }
 }
 
+/// Whether this device is out of the account: it was taken out, its member was taken out or locked, or the account was
+/// deleted. A device that is not in the log at all is not out.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: the node, which shows somebody either the end of his account or that of his right in a space.
+#[must_use]
+pub fn is_out(team: &TeamState, me: &Me) -> bool {
+    out_since(team, me).is_some()
+}
+
 /// The place from which on this one is out. The entry that ordered it stands there or before it.
 fn out_since(team: &TeamState, me: &Me) -> Option<ChainSeq> {
     let device = team.device(&me.device)?;
