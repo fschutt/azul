@@ -11,6 +11,7 @@
 //! |---|---|
 //! | [`rules`] | `/etc/azlin/rules.json`: mailboxes, delete rule, delay, backlog choice, caps |
 //! | [`dropfile`] | `/etc/azlin/drop.json`: the storage, the space, the request and its public key |
+//! | [`first_key`] | a request never gets a second key |
 //! | [`letter`] | a message cut into pieces, sealed and signed |
 //! | [`proof`] | whether the storage holds a piece for good |
 //! | [`jmap`] | the part of JMAP the program needs, behind a trait, and its HTTP client |
@@ -30,6 +31,7 @@ pub mod check;
 pub mod cli;
 pub mod disk;
 pub mod engine;
+pub mod first_key;
 pub mod http;
 pub mod jmap;
 pub mod journal;
