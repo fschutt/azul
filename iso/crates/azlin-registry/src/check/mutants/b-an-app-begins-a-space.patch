@@ -1,0 +1,19 @@
+# row: W1S9G-b-an-app-begins-a-space
+# why: the yes for the grants of an app is taken where no grant can be, so every mail server makes new spaces
+# killers: azlin-registry:an_app_begins_no_space_by_its_grants
+diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
+--- a/iso/crates/azlin-registry/src/check/rights.rs
++++ b/iso/crates/azlin-registry/src/check/rights.rs
+@@ -702,10 +702,9 @@
+             return self.signs_in(caller, space);
+         }
+         let reaches = match &caller.with {
+-            With::Device => true,
++            With::Device | With::App(AppReach::Grants) => true,
+             With::App(AppReach::Named(scopes)) => Needs::Anything.within(scopes, space),
+-            // a space that is not there yet has no grant, so an app that lives by its grants begins none
+-            With::App(AppReach::Grants) | With::Link(_) | With::ComingBack => false,
++            With::Link(_) | With::ComingBack => false,
+         };
+         if !reaches {
+             return Err(No::Is(May::Smaller));

@@ -44,7 +44,7 @@ const LAPTOP: u8 = 55;
 
 // ---- the cast ------------------------------------------------------------------------------------------------
 
-fn team() -> SignedKit {
+pub(crate) fn team() -> SignedKit {
     static MADE: OnceLock<SignedKit> = OnceLock::new();
     MADE.get_or_init(make_team).clone()
 }
@@ -128,7 +128,7 @@ fn is_in(kit: &SignedKit, n: u8) -> bool {
 }
 
 /// How long the order of this entry waits; `None` when it counted at once.
-fn waits(effects: &Effects) -> Option<Span> {
+pub(crate) fn waits(effects: &Effects) -> Option<Span> {
     effects.registry.iter().find_map(|row| match row {
         RegistryDelta::Waiting(waiting) => waiting
             .counts_from
@@ -140,7 +140,7 @@ fn waits(effects: &Effects) -> Option<Span> {
 }
 
 /// The entry with the order that began to wait.
-fn asked(effects: &Effects) -> Place {
+pub(crate) fn asked(effects: &Effects) -> Place {
     let waiting = effects.registry.iter().find_map(|row| match row {
         RegistryDelta::Waiting(waiting) => Some(waiting.place),
         _ => None,
@@ -159,7 +159,7 @@ fn ends(effects: &Effects) -> Vec<WaitEnd> {
 }
 
 /// Everybody who reads this log from its first entry gets the same state.
-fn everybody_reads_the_same(kit: &SignedKit) {
+pub(crate) fn everybody_reads_the_same(kit: &SignedKit) {
     let entries: Vec<RawEntry> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<Stamp> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
     let read = replay(
@@ -183,7 +183,7 @@ fn no_role(op: OpName, role: Option<Role>) -> Result<(), Refusal> {
 }
 
 /// An order that changes no row.
-fn notes() -> Op {
+pub(crate) fn notes() -> Op {
     Op::App {
         name: AppName::new("notes").expect("valid"),
         body: vec![1],

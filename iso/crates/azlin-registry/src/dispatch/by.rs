@@ -222,6 +222,7 @@ fn belongs(change: &Change) -> Belongs {
         | Change::PutVoters(_)
         | Change::PutIssuer(_)
         | Change::PutTakenMap(_)
+        | Change::AddMapKey(_)
         | Change::PutKeyEpoch(_)
         | Change::DeleteKeyEpoch(_) => Belongs::default(),
     }

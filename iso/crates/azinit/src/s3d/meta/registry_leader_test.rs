@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use azlin_proto::keys::Seed;
-use azlin_proto::placement::fixture::{dc, first, map_key, map_key_of, root, server, vouched};
+use azlin_proto::placement::fixture::{dc, first, map_key, map_key_of, root, vouched};
 use azlin_proto::placement::map::{GroupKey, PaymentsKey, Rule};
 use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::placement::{ClusterMap, ServerId};
 use azlin_proto::raft::RaftResponse;
 use azlin_regbase::{LeaderTime, MetaGroupId};
 use azlin_registry::dispatch::{Answer, Checks, Command};
-use azlin_registry::keys::{KeyCmd, KeyOutcome, KeyRows, RotationRules};
+use azlin_registry::keys::{KeyCmd, KeyOutcome, KeyRows};
 use azlin_registry::{Change, RegistryRead, RegistryStore, StoreError};
 use openraft::storage::RaftStateMachine;
 use openraft::{CommittedLeaderId, EntryPayload, LogId};
@@ -22,6 +22,7 @@ use super::issue::{Leads, Signs};
 use super::look::look_with;
 use super::map::{Bringer, Brought};
 use super::{order, SqlRegistry};
+use crate::s3d::keyholder::bed::{clock_of, server_of};
 use crate::s3d::keyholder::{Before, Keys, Pins, Step};
 use crate::s3d::map::MapState;
 use crate::s3d::meta::StateMachine;
@@ -44,7 +45,8 @@ pub(crate) struct Leader {
     pub(crate) keys: Keys,
     /// The number of the last entry of the log.
     log: AtomicU64,
-    now: AtomicU64,
+    /// What the clock of the server shows, also to the keys.
+    now: Arc<AtomicU64>,
 }
 
 impl Leads for Leader {
@@ -94,17 +96,19 @@ impl Leader {
         let pins = Arc::new(Pins::open(&folders, seed.clone(), ME, Before::New));
         let sm = sm.unwrap().with_pins(pins.clone());
         let sm = sm.with_maps(maps.clone());
-        let keys = Keys::new(
+        let now = Arc::new(AtomicU64::new(T0));
+        let keys = Keys::with_clock(
             &seed,
             ME,
             dir.path(),
             pins.clone(),
             maps.clone(),
             sm.clone(),
+            clock_of(&now),
         );
         let mut map = first("eu1", Rule::ONE_SERVER, SIGNED);
         map.dcs.push(dc(1));
-        map.servers.push(server(ME, 1));
+        map.servers.push(server_of(ME, &seed));
         map.seeds = vec![ME];
         map.payments = vec![PaymentsKey {
             key: map_key_of(&root(), 0, 20).public().clone(),
@@ -119,7 +123,7 @@ impl Leader {
             pins,
             keys,
             log: AtomicU64::new(0),
-            now: AtomicU64::new(T0),
+            now,
         }
     }
 
@@ -143,6 +147,13 @@ impl Leader {
         self.hears_of_the_map();
         let brought = Bringer::default().look(self, &self.maps).await;
         assert_eq!(brought.unwrap(), Brought::Taken);
+    }
+
+    /// The operator lets server `id` in, which has made its keys from `seed`.
+    pub(crate) async fn let_in(&mut self, id: ServerId, seed: &Seed) {
+        self.map = self.map.successor(SIGNED);
+        self.map.servers.push(server_of(id, seed));
+        self.sign_map().await;
     }
 
     /// The operator asks this server for a new identity key and signs a map that names it.
@@ -193,10 +204,9 @@ impl Leader {
         let mut next = Some(step.unwrap());
         while let Some(cmd) = next {
             assert_eq!(leader.log_key(cmd).await.unwrap(), KeyOutcome::Done);
-            let plan = leader.keys.plan(leader.now(), RotationRules::DEFAULT);
-            let plan = plan.await.unwrap();
-            next = if let Some(key) = plan.stage {
-                let made = leader.keys.step(Step::NextKey(key), leader.now()).await;
+            let plan = leader.keys.plan(leader.now()).await.unwrap();
+            next = if plan.stage.is_some() {
+                let made = leader.keys.step(Step::NextKey, leader.now()).await;
                 Some(made.unwrap())
             } else if plan.probe.is_some() {
                 let tried = leader.keys.step(Step::Try, leader.now()).await;

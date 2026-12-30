@@ -1,0 +1,15 @@
+# row: W1S9I-i-in-the-name-of-somebody-else
+# why: an order may name another person of the account than the one who asked
+# killers: azlin-registry:an_order_is_in_the_name_of_whoever_asked
+diff --git a/iso/crates/azlin-registry/src/dispatch/by.rs b/iso/crates/azlin-registry/src/dispatch/by.rs
+--- a/iso/crates/azlin-registry/src/dispatch/by.rs
++++ b/iso/crates/azlin-registry/src/dispatch/by.rs
+@@ -82,7 +82,7 @@
+                 Asker::Known(known) => Some(known.who),
+                 Asker::Stranger | Asker::OtherNode => None,
+             };
+-            if asks != Some(said) {
++            if asks.map(|who| who.account) != Some(said.account) {
+                 return Err(Invariant::new("not_its_sender"));
+             }
+         }

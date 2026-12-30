@@ -132,6 +132,11 @@ impl TeamLog {
             .any(|line| line.entry.hash == *entry)
     }
 
+    /// The entries that were read, the first one first.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &RawEntry> {
+        self.lines.iter().map(|line| &line.entry)
+    }
+
     fn line(&self, at: ChainSeq) -> Option<&Line> {
         let found = self
             .lines

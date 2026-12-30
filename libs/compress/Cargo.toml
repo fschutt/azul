@@ -49,6 +49,10 @@ crc32fast = "1"
 
 # These tests make or open transforms. `tests/without_pictures.rs` is the test of a program that has none:
 #   cargo test -p azlin-compress --no-default-features
+[[example]]
+name = "hostile_file"
+required-features = ["pictures"]
+
 [[test]]
 name = "corpus"
 required-features = ["pictures"]

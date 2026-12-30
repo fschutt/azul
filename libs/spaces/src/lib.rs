@@ -30,6 +30,7 @@
 //! | `Writers`: who could write at an earlier moment, for the check of the space's log | [`writers`] | 5.9, 5.13 |
 //! | `RoleThen`: what an author was at that moment, for orders with a rule of their own | [`standing`](Writers::standing) | 5.9 |
 //! | `OtherTeam`: the same for somebody of an account whose log is not at hand | [`guests`] | 5.12 |
+//! | `take_by_proofs`: the check of the member list by a guest, who may not read the log of the team | [`by_proofs`] | 5.12 |
 //! | `charge`, `Charge`: whose quota a write counts against | [`charge`](mod@charge) | 5.4, 6.10 S14 |
 //!
 //! THE FLOW of one entry, for the node and for every device: `verify_entry` checks the signatures and
@@ -144,6 +145,7 @@ pub mod access;
 pub mod admit;
 pub mod apply;
 mod authority;
+pub mod by_proofs;
 pub mod charge;
 pub mod codec;
 pub mod epochs;
@@ -172,6 +174,7 @@ pub use apply::{
     ReplayRefusal, ReplayStep, RequestWrapNeed, SpaceDelta, SpaceEffects, SpaceNotice, StopServing,
     WaitEnd, WrapNeed,
 };
+pub use by_proofs::{settle_by_proofs, take_by_proofs, ByProofs, NotTaken};
 pub use charge::{charge, Charge, ChargeRefusal};
 pub use codec::{read_entry, write_entry, EntryFault, ENTRY_LIMITS};
 pub use epochs::{chain_visible_to, epoch_authorized, EpochChainView, EpochRecord, SpaceChains};
@@ -184,7 +187,7 @@ pub use grant::{
     capability_hash, Deletes, Grant, GrantState, Grantee, Payer, ShareId, Source,
     CAPABILITY_HASH_DOMAIN,
 };
-pub use guests::{Belongs, GuestsNow, InGroup, Moment, OtherTeam, Stood, ToAsk};
+pub use guests::{Belongs, GuestsNow, InGroup, Moment, OtherTeam, Stood, ToAsk, Whose};
 pub use keep::{HistoryDays, Keep, LockDays, LockRule};
 pub use kind::{HistoryMode, SpaceKind};
 pub use ops::{GrantTo, RekeyReason, SpaceOp, SpaceOpName, TableName};
@@ -213,7 +216,7 @@ pub use writers::{Due, DueReason, Writers};
 /// as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16b, S47a (the escalation lane attacks the same rules).
-pub const MUTANT_IDS: [&str; 88] = [
+pub const MUTANT_IDS: [&str; 89] = [
     "spaces_access_archived_writable",
     "spaces_access_external_ignores_account",
     "spaces_access_groups_ignored",
@@ -267,6 +270,7 @@ pub const MUTANT_IDS: [&str; 88] = [
     "spaces_override_quorum_skipped",
     "spaces_person_never_asked",
     "spaces_place_hash_unchecked",
+    "spaces_quorum_of_people_who_are_not_there",
     "spaces_rekey_admin_override",
     "spaces_rekey_chain_in_forward",
     "spaces_rekey_entry_goes_back",

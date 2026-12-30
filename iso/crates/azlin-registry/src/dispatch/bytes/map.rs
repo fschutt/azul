@@ -1,4 +1,4 @@
-//! The bytes of the order that brings a signed map.
+//! The bytes of the order that brings a signed map and the map keys.
 //!
 //! The map stands in it as the operator signed it. Whoever changes one letter has a map without a
 //! signature.
@@ -22,15 +22,17 @@ const SIGNATURES_MOST: usize = 128 * 1024;
 variants_in_bytes! { MapCmd {
     1 => First { issuer, map },
     2 => Next(map),
+    3 => Keys(keys),
 } }
 
-fields_in_bytes! { SentMap { row, key } }
+fields_in_bytes! { SentMap { row, keys } }
 
 variants_in_bytes! { MapReply {
     1 => Taken,
     2 => Settled,
     3 => Same,
     4 => Refused(why),
+    5 => KeysTaken,
 } }
 
 variants_in_bytes! { MapRefused {
@@ -47,6 +49,7 @@ variants_in_bytes! { MapRefused {
     11 => NoPaymentsKey,
     12 => NoVoters,
     13 => TooManyKeys,
+    14 => AnotherKeyWithThisNumber,
 } }
 
 fn text(r: &mut Reader<'_>, most: usize) -> Result<String, CanonError> {

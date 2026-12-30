@@ -1,8 +1,9 @@
 //! The leader's own work: the keys of the group, from the first one to the end of an old one, and what is due because time went by.
 
-use azlin_regbase::{DayStart, KeyEpoch, LeaderTime};
+use azlin_proto::keys::Seed;
+use azlin_regbase::{DayStart, KeyEpoch, LeaderTime, VoterId};
 use azlin_registry::entries::LogMark;
-use azlin_registry::rows::{DeviceState, KeyKind, KeyState};
+use azlin_registry::rows::{DeviceState, KeyState};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::Change;
 use azlin_seams::Hash48;
@@ -11,6 +12,7 @@ use super::super::issue::Signs;
 use super::super::leader_tests::{Leader, DAY, T0};
 use super::super::look::look;
 use super::*;
+use crate::s3d::keyholder::bed::Says;
 
 /// What the row of the credential key with this number says.
 fn state_of(leader: &Leader, number: u32) -> KeyState {
@@ -58,6 +60,63 @@ async fn the_next_key_waits_until_the_day_of_the_old_one_is_over() {
     leader.days_later(31);
     assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
     assert_eq!(state_of(&leader, 1), KeyState::Retired);
+}
+
+/// Server 2 has answered while server 1 did not lead. Now it is switched off, server 1 leads, and the group gets its keys and later the next
+/// one.
+#[tokio::test]
+async fn a_server_that_leads_since_now_seals_to_one_that_is_away() {
+    let mut leader = Leader::new().await;
+    let second = Seed::generate();
+    leader.let_in(2, &second).await;
+    leader.name_a_new_identity().await;
+    let entries = leader.entries();
+    let there = Says::of(&[(2, &second)]);
+    let report = look_at_keys(&leader, &there, &leader.keys, Role::Follows).await;
+    assert_eq!(report, QUIET);
+    assert_eq!(leader.entries(), entries, "it asks and logs nothing");
+    let nobody = Says::of(&[]);
+    for (day, credential_keys) in [(0, 1), (24, 2)] {
+        leader.days_later(day);
+        let report = look_at_keys(&leader, &nobody, &leader.keys, Role::Leads).await;
+        assert_eq!(report, QUIET, "day {day}");
+        let rows = leader.key_rows();
+        for kind in [KeyKind::Identity, KeyKind::Credential] {
+            assert!(rows.of_kind(kind).all(|row| {
+                let mut copies = row.sealed.iter();
+                copies.any(|(voter, _)| *voter == VoterId::new(2))
+            }));
+        }
+        assert_eq!(rows.of_kind(KeyKind::Credential).count(), credential_keys);
+    }
+}
+
+/// The entry that says "it failed" is applied like every other one. Without a word in the report nobody would hear of it.
+#[tokio::test]
+async fn the_operator_hears_of_a_key_that_failed_its_trial() {
+    let leader = Leader::founded().await;
+    leader.days_later(24);
+    let made = leader.keys.step(Step::NextKey, leader.now()).await;
+    let failed = KeyCmd::ProbeFailed {
+        epoch: KeyEpoch::new(2),
+        why: KeyFailure::SealOpenFailed,
+    };
+    for cmd in [made.unwrap(), failed] {
+        assert_eq!(leader.log_key(cmd).await.unwrap(), KeyOutcome::Done);
+    }
+    let report = look_after_keys(&leader, &leader.keys).await;
+    assert!(report.needs.is_empty(), "{report:?}");
+    let [said] = report.faults.as_slice() else {
+        panic!("{report:?}");
+    };
+    assert!(
+        said.contains("number 2") && said.contains("does not open"),
+        "{said}"
+    );
+    // another one is made, it works, and the fault is over
+    leader.days_later(25);
+    assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
+    assert_eq!(state_of(&leader, 3), KeyState::Probed);
 }
 
 /// Server 2 made the key that the map names, and server 1 leads. Server 1 has no such key, so server 2 sends it.

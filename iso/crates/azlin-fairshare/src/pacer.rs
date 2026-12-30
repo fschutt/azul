@@ -5,9 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use azlin_proto::units::{ByteSize, Millis, Throughput};
+use azlin_proto::units::{ByteSize, Millis};
 
-use crate::plan::{Direction, Pace, Plan};
+use crate::plan::{Direction, Pace, Plan, SlowRate};
 
 /// A slowed account goes on as soon as it may move what it would move in this time, or all that it wants if that is
 /// less. Without it the node would send single bytes.
@@ -26,7 +26,7 @@ pub enum Admit {
 /// All amounts are thousandths of a byte, because a rate per second times a time in milliseconds is just that.
 #[derive(Debug, Clone, Copy)]
 struct Bucket {
-    rate: Throughput,
+    rate: SlowRate,
     level: u128,
     at: Millis,
 }
@@ -82,12 +82,12 @@ impl<K: Ord + Copy> Pacer<K> {
 }
 
 /// What a customer sends in one piece at `rate`, in whole bytes and at least one.
-fn piece(rate: Throughput) -> u128 {
+fn piece(rate: SlowRate) -> u128 {
     (u128::from(rate.get()) * u128::from(PIECE.get()) / 1000).max(1)
 }
 
 impl Bucket {
-    fn fill(&mut self, rate: Throughput, burst: Millis, now: Millis) {
+    fn fill(&mut self, rate: SlowRate, burst: Millis, now: Millis) {
         // the time until now still ran with the old rate; a clock that went back adds no time
         let elapsed = now.saturating_sub(self.at);
         self.level += u128::from(self.rate.get()) * u128::from(elapsed.get());

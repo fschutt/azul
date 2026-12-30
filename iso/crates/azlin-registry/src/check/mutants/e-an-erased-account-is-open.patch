@@ -1,0 +1,15 @@
+# row: W1S9G-e-an-erased-account-is-open
+# why: nobody asks whether the account is being erased
+# killers: azlin-registry:an_account_that_is_erased_is_closed_for_everybody
+diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
+--- a/iso/crates/azlin-registry/src/check/rights.rs
++++ b/iso/crates/azlin-registry/src/check/rights.rs
+@@ -381,7 +381,7 @@
+                 return Ok(open);
+             }
+         }
+-        let open = open_to(&self.view, account)?;
++        let open = OpenTo::All;
+         self.open.set(Some((account, open)));
+         Ok(open)
+     }
