@@ -252,6 +252,7 @@ azworkspace-ssh-user-invalid = Enter a valid server username.
 azworkspace-ssh-port-invalid = The port must be a number from 1 to 65535.
 azworkspace-ssh-no-client = No ssh client found on this computer. Install OpenSSH Client first.
 azworkspace-ssh-auth-failed = { $host } did not accept the key for { $user }. Is the public key on the server?
+azworkspace-ssh-only-orders = { $host } runs no scripts of this computer.
 azworkspace-ssh-password-refused = { $host } did not accept the password for { $user }.
 azworkspace-ssh-password-expired = { $host } wants a new password for { $user } first. Change it in the console on the provider's page.
 azworkspace-ssh-host-key-changed = The key of { $host } is not the one you confirmed. Do not go on until you know why.

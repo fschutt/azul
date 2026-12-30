@@ -79,8 +79,13 @@ pub(crate) fn forget_job(ws: &Ws, server: &str) -> Option<WsJob> {
     ws_fleet::forget(&ws.workspace, &f, server).map(|job| WsJob::Fleet(Box::new(job)))
 }
 
-/// The look for what a server runs already: the sign-in worked, and no program of it is known.
+/// The look for what a server runs already: the sign-in worked, and no program of it is known. It is a script, so a server that takes only orders from this
+/// computer is not asked, and its card says that nobody looked. The button on it asks after the key opens a shell again.
 pub(crate) fn find_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    match opens_noted(ws, server) {
+        Opens::OnlyOrders => return None,
+        Opens::Shell => {}
+    }
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, false);
     ws_fleet::find(&ws.workspace, &f, server).map(|job| WsJob::Fleet(Box::new(job)))

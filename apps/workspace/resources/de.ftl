@@ -252,6 +252,7 @@ azworkspace-ssh-user-invalid = Das ist kein gültiger Benutzername.
 azworkspace-ssh-port-invalid = Der Port muss eine Zahl von 1 bis 65535 sein.
 azworkspace-ssh-no-client = Auf diesem Computer ist kein ssh-Programm installiert. Den OpenSSH-Client installieren.
 azworkspace-ssh-auth-failed = { $host } hat den Schlüssel für { $user } nicht angenommen. Liegt der öffentliche Schlüssel auf dem Server?
+azworkspace-ssh-only-orders = { $host } führt keine Skripte dieses Computers aus.
 azworkspace-ssh-password-refused = { $host } hat das Passwort für { $user } nicht angenommen.
 azworkspace-ssh-password-expired = { $host } verlangt zuerst ein neues Passwort für { $user }. Ändern Sie es in der Konsole auf der Seite des Anbieters.
 azworkspace-ssh-host-key-changed = Der Host-Schlüssel von { $host } hat sich geändert. Erst fortfahren, wenn der Grund bekannt ist.

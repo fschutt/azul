@@ -119,8 +119,10 @@ fn a_key_that_opens_only_orders_opens_a_shell_before_an_install() {
     let server = mail_server(&mut ws);
     ws.workspace.server_mut(&server).expect("the server").key = Some(generate_in_store(&MemoryKeyStore::new(), "k").expect("a key"));
     locked(&mut ws, &server);
+    assert!(crate::ws_host_fleet::find_job(&ws, &server).is_some());
     press(&mut ws, lock(LockAct::KeyOpens { server: server.clone(), opens: Opens::OnlyOrders }));
     assert_eq!(opens_noted(&ws, &server), Opens::OnlyOrders);
+    assert!(crate::ws_host_fleet::find_job(&ws, &server).is_none(), "the look for programs is a script too");
     press(&mut ws, install(&server, Program::Azproxy));
     assert!(ws.workspace.has_program(&server, Program::Azproxy));
     assert_eq!(opens_noted(&ws, &server), Opens::Shell);
