@@ -15,7 +15,7 @@ fn a_value_that_could_be_something_else_is_no_value() {
     for hostile in HOSTILE {
         assert!(text::<Endpoint>(hostile).is_err() && text::<Endpoint>(&format!("https://{hostile}")).is_err(), "{hostile:?}");
         assert!(text::<KeyId>(hostile).is_err(), "{hostile:?}");
-        assert!(text::<Base64>(hostile).is_err() || *hostile == "id", "{hostile:?}");
+        assert!(text::<Base64>(hostile).is_err(), "{hostile:?}");
     }
     // a signed request never goes without TLS
     assert!(text::<Endpoint>("http://storage.example.org").is_err());
@@ -55,7 +55,7 @@ fn rules_travel_by_mailbox_and_there_are_not_too_many() {
 #[test]
 fn only_the_order_that_brings_mail_has_a_file() {
     let address = text::<Address>("anna@example.org").unwrap();
-    let order = Order::BringBack { address: address.clone(), sha384: Digest([7; 48]), bytes: 5 };
-    assert_eq!(order.attached(), Attached::File { sha384: Digest([7; 48]), bytes: 5 });
+    let order = Order::BringBack { address: address.clone(), sha384: Digest::of(b"copies"), bytes: 5 };
+    assert_eq!(order.attached(), Attached::File { sha384: Digest::of(b"copies"), bytes: 5 });
     assert_eq!(Order::StopDeleting { address }.attached(), Attached::Nothing);
 }

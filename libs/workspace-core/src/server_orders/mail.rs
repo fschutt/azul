@@ -55,7 +55,7 @@ pub enum Got {
 
 type SentMail = Sent<azlin_root::Done, azlin_root::No, Words>;
 
-fn address_of(address: &str) -> Outcome<Address> {
+pub(super) fn address_of(address: &str) -> Outcome<Address> {
     Address::try_from(address.to_string()).map_err(|_| Words::new("azworkspace-mail-failed").arg("address", address).arg("detail", ""))
 }
 
@@ -129,6 +129,7 @@ impl OwnedServer<'_> {
             | azlin_root::Done::PortOpen { .. }
             | azlin_root::Done::PortClosed
             | azlin_root::Done::UpdatesOn
+            | azlin_root::Done::Drive(_)
             | azlin_root::Done::Accounts(_) => Err(self.no_answer()),
         }
     }

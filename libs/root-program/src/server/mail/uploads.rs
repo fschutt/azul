@@ -86,13 +86,19 @@ fn many(mail: &Administered<'_>, server: &dyn MailServer, system: &dyn System, p
         return Ok(());
     }
     // a file that is there has the usual ones: only a part of the last raise is in the mail server then
-    if before(place).map_err(Carried::No)?.is_none() {
+    let is_first = before(place).map_err(Carried::No)?.is_none();
+    if is_first {
         let bytes = serde_json::to_vec(&today).map_err(|_| Carried::No(No::NotWritten))?;
         let content = Content { bytes: Zeroizing::new(bytes), mode: 0o600 };
         let written = place.make_folder(Path::new("/etc/azlin"), 0o755).and_then(|()| place.put(Path::new(BEFORE), &content));
         written.map_err(|_| Carried::No(No::NotWritten))?;
     }
-    give(mail, MANY, server, system, place)
+    let given = give(mail, MANY, server, system, place);
+    if is_first && matches!(given, Err(Carried::No(_))) {
+        // drop: the limits did not change. A file that stays has the ones of today, and is only wrong when somebody changes them by hand later
+        let _ = place.remove(Path::new(BEFORE));
+    }
+    given
 }
 
 fn usual(mail: &Administered<'_>, server: &dyn MailServer, system: &dyn System, place: &Place) -> Result<(), Carried<Done, No>> {
