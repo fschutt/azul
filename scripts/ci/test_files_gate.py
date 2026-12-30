@@ -53,11 +53,13 @@ def rows(text, columns, name):
 
 def patterns(command):
     """The paths that a command names. A path is taken as a pattern: `scripts/ci/test_*.py` fits all of them."""
-    loops = [(name, values.split()) for name, values in LOOP.findall(command)]
+    loops = {}
+    for name, values in LOOP.findall(command):  # two loops of one line may use the same name
+        loops.setdefault(name, []).extend(values.split())
     found = {f"{folder}/{name}" for folder, name in DISCOVER.findall(command.replace('"', " ").replace("'", " "))}
     for word in WORD.findall(command):
         words = [word]
-        for name, values in loops:
+        for name, values in loops.items():
             words = [one.replace(f"${name}", value) for one in words for value in (values if f"${name}" in one else [""])]
         found.update(words)
     return {one.removeprefix("./") for one in found if "/" in one}
