@@ -121,7 +121,7 @@ async fn all_three_servers_have_the_accounts_of_the_copy() {
     introduce(&servers);
 
     // the map as it was, and later the one that gives the votes back
-    for voters in [&[1] as &[u64], &[1, 2, 3]] {
+    for voters in [&[1u64][..], &[1, 2, 3][..]] {
         becomes(&servers, &voting(&servers, voters)).await;
         until("everybody has the accounts", || async {
             servers.iter().all(|server| is_back(server, &lost))
