@@ -21,7 +21,7 @@ use azlin_metabatch::{
     Request, RequestId, DEFAULT_MAX_QUEUED_PER_ACCOUNT, DEFAULT_MAX_QUEUED_TOTAL,
     DEFAULT_MAX_REQUESTS, DEFAULT_MAX_WAIT,
 };
-use azlin_proto::raft::{RaftRequest, RaftResponse};
+use azlin_proto::raft::{OrderFrom, RaftRequest, RaftResponse};
 use azlin_proto::units::{ByteSize, Millis};
 use tokio::sync::{oneshot, Notify};
 use tokio::time::Instant;
@@ -132,7 +132,16 @@ fn shape(request: &RaftRequest) -> Option<(AccountKey, Option<Target>)> {
         RaftRequest::Charged { inner, .. }
         | RaftRequest::PutIfMoved { inner }
         | RaftRequest::PutIfAbsent { inner }
+        | RaftRequest::Asked { inner, .. }
         | RaftRequest::Proposed { inner, .. } => shape(inner),
+        RaftRequest::Registry { from, objects, .. } => match (from, objects) {
+            (OrderFrom::Somebody, Some(objects)) => shape(objects),
+            // whose order it is stands in the bytes of the registry, which are not read here: in one line with those of all
+            // others, whoever sends a lot of them would hold up everybody's
+            (OrderFrom::Somebody, None) => None,
+            // the regular work goes over many rows
+            (OrderFrom::Leader, Some(_) | None) => None,
+        },
         RaftRequest::BucketPurge { .. }
         | RaftRequest::Restore { .. }
         | RaftRequest::Retention { .. }
