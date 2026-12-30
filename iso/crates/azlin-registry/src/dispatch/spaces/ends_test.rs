@@ -256,6 +256,47 @@ fn the_table_beside_a_key_is_the_one_that_its_entry_names() {
     assert_eq!(said, wrong(&[PLANS]), "nobody has ever written there");
 }
 
+/// Nobody has written since, so the table is right in every row. It counts for ten minutes all the same, because whoever reads the entry later cannot see
+/// why it is so old.
+#[test]
+fn a_table_of_eleven_minutes_ago_is_asked_for_again() {
+    let mut bed = three_writers();
+    let nothing = table(&bed, SPACE, &[]);
+    bed.now += 11 * 60;
+    let said = makes_a_key(&mut bed, 2, Some(&nothing), Some(&nothing));
+    assert!(matches!(said, Err(Refused::ReadOn(_))), "{said:?}");
+
+    writes(&mut bed, BOB, CHAT, 1);
+    let old = table(&bed, SPACE, &[(CHAT, 1)]);
+    bed.now += 11 * 60;
+    let said = makes_a_key(&mut bed, 2, Some(&old), Some(&old));
+    assert_eq!(said, wrong(&[CHAT]));
+    let new = table(&bed, SPACE, &[(CHAT, 1)]);
+    bed.now += 10 * 60;
+    let said = makes_a_key(&mut bed, 2, Some(&new), Some(&new));
+    assert!(said.is_ok(), "{said:?}");
+}
+
+/// The clock of the server that signs the table can run a few seconds ahead of the one that takes the entry. A table of an hour later is another matter: the
+/// servers do not know the time, or a device has written it.
+#[test]
+fn a_server_whose_clock_runs_a_little_ahead_signs_a_good_table() {
+    let mut bed = three_writers();
+    writes(&mut bed, BOB, CHAT, 1);
+    let from_later = |bed: &mut Bed, seconds: u64| {
+        bed.now += seconds;
+        let table = table(bed, SPACE, &[(CHAT, 1)]);
+        bed.now -= seconds;
+        table
+    };
+    let much = from_later(&mut bed, 3_600);
+    let said = makes_a_key(&mut bed, 2, Some(&much), Some(&much));
+    assert_eq!(said, Err(Refused::TimeNotAgreed(TimeNotAgreed)));
+    let little = from_later(&mut bed, 3);
+    let said = makes_a_key(&mut bed, 2, Some(&little), Some(&little));
+    assert!(said.is_ok(), "{said:?}");
+}
+
 /// The table counts always. A manager can name the end of a conversation that began in the second in which the table was made, and no other one.
 #[test]
 fn an_end_is_added_only_where_the_table_has_none() {

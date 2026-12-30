@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_chain::{Home, Signed, SignedEnds};
+use azlin_chain::{Home, Signed, SignedEnds, HEAD_AGE_MOST};
 use azlin_regbase::{AccountId, LeaderTime, LogName, MemberId, RecordPlace, SpaceId};
 use azlin_seams::Epoch;
 use azlin_spaces::{check_tables, union, Caps, Grantee, SpaceOp, SpaceState};
@@ -23,6 +23,7 @@ use azlin_wire::verbs::SpaceChange;
 
 use super::refused::{by_the_rules, ListSays, Refused};
 use super::take::{broken, failed, Stop};
+use crate::apply::TimeNotAgreed;
 use crate::check::Places;
 use crate::dispatch::sync::read;
 use crate::error::StoreError;
@@ -99,7 +100,31 @@ fn first_of(wrong: BTreeSet<LogName>) -> Result<LogNames, Stop> {
     Ok(LogNames { logs })
 }
 
-/// The logs that this table does not have as they are.
+/// How the time of a table lies to the one of the entry that names it.
+enum Age {
+    Good,
+    /// The table is older than [`HEAD_AGE_MOST`], and the device asks for a new one. Whoever reads the entry a year later has to know that nobody held
+    /// a table back until it suited him, and the rows do not tell him.
+    Old,
+    /// The table is from more than [`HEAD_AGE_MOST`] later. Example: the servers do not know the time, and a wait of this list ends at noon. The entry
+    /// would get the time 11:59:59, and a server has signed the table at three. The device tries again when there is a time.
+    Ahead,
+}
+
+/// The server that signed the table and the one that takes the entry have a clock each, so a table from two seconds later is good.
+fn age(table: &SignedEnds, now: LeaderTime) -> Age {
+    let old = now.elapsed_since(table.at);
+    let ahead = table.at.elapsed_since(now);
+    if old.is_some_and(|by| by > HEAD_AGE_MOST) {
+        Age::Old
+    } else if ahead.is_some_and(|by| by > HEAD_AGE_MOST) {
+        Age::Ahead
+    } else {
+        Age::Good
+    }
+}
+
+/// The logs that this table does not have as they are. In one that is too old that is each of them.
 fn not_right(
     view: &impl RegistryRead,
     by: &Now<'_>,
@@ -107,8 +132,14 @@ fn not_right(
 ) -> Result<BTreeSet<LogName>, Stop> {
     let (account, space) = (by.list.account(), by.list.id());
     // A server signed it for another space, or a device has changed it.
-    if table.account != account || table.space != space || table.at > by.now {
+    if table.account != account || table.space != space {
         return Err(no_entry());
+    }
+    match age(table, by.now) {
+        Age::Good => {}
+        Age::Old if table.ends.is_empty() => return Err(Refused::ReadOn(by.places).into()),
+        Age::Old => return Ok(table.ends.iter().map(|row| row.log).collect()),
+        Age::Ahead => return Err(Refused::TimeNotAgreed(TimeNotAgreed).into()),
     }
     let there = read::ends(view, &account, &space).map_err(failed)?;
     let there: BTreeSet<LogName> = there.iter().map(|row| row.log).collect();
