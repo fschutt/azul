@@ -92,13 +92,24 @@ pub(crate) struct Found {
     pub(crate) proposal: Proposal,
 }
 
+/// How the server knows that it talks to the host of the repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HostKey {
+    /// The host showed the key that it publishes.
+    Published,
+    /// The app does not know what this host publishes. The host showed the key with this fingerprint at the first time, and has to show it from now on.
+    Shown(String),
+    /// The server did not say which key the host showed.
+    NotRead,
+}
+
 /// What came of fetching a repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub(crate) enum Fetched {
     Here(Box<Found>),
-    /// The repository does not let the server in: this public key is missing there.
-    NeedsKey(String),
+    /// The repository does not let the server in: the public key `line` is missing there.
+    NeedsKey { line: String, host: HostKey },
 }
 
 /// What the window asks of a server with azci. `node` is the name that azci has there. Every call waits: a worker makes it.
@@ -140,7 +151,7 @@ pub(crate) enum Work {
     #[default]
     Nothing,
     Fetching(Repository),
-    NeedsKey(Repository, String),
+    NeedsKey { repository: Repository, line: String, host: HostKey },
     Found(Box<Found>),
     Starting(Box<Found>),
     Started(Repository),
@@ -228,7 +239,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             if *ws.ci_server.on(&server) == Work::Fetching(repository.clone()) {
                 ws.ci_server.work = match result {
                     Ok(Fetched::Here(found)) => Work::Found(found),
-                    Ok(Fetched::NeedsKey(line)) => Work::NeedsKey(repository, line),
+                    Ok(Fetched::NeedsKey { line, host }) => Work::NeedsKey { repository, line, host },
                     Err(words) => Work::Failed(words),
                 };
             }
@@ -254,7 +265,7 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
     let work = ws.server_open.as_deref().map_or("nothing", |id| match ws.ci_server.on(id) {
         Work::Nothing => "nothing",
         Work::Fetching(_) => "fetching",
-        Work::NeedsKey(..) => "needs-key",
+        Work::NeedsKey { .. } => "needs-key",
         Work::Found(_) => "found",
         Work::Starting(_) => "starting",
         Work::Started(_) => "started",

@@ -23,7 +23,7 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws_ci_server::{failed, CiServers, Fetched, Found, Repository},
+    ws_ci_server::{failed, CiServers, Fetched, Found, HostKey, Repository},
     ws_mesh_real::AzciMesh,
     ws_runs_real::{run_of, step_of},
 };
@@ -35,6 +35,8 @@ const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The lines that [`FETCH`] answers with.
 const KEY: &str = "AZ-KEY=";
+/// The fingerprint of the key that a server of git showed when ssh met it for the first time.
+const HOST: &str = "AZ-HOST=";
 const MAIN: &str = "AZ-MAIN=";
 const COMMIT: &str = "AZ-COMMIT=";
 const WORKFLOWS: &str = "AZ-WORKFLOWS=";
@@ -42,6 +44,18 @@ const WORKFLOWS: &str = "AZ-WORKFLOWS=";
 const FILE: &str = "AZ-FILE";
 /// A command that failed says why after this line.
 const WHY: &str = "AZ-WHY";
+
+/// The keys that hosts of git publish for their servers, as ssh writes them down: at docs.github.com, docs.gitlab.com and support.atlassian.com. A CI server
+/// believes no other one there, also not when it meets the host for the first time.
+static PUBLISHED: [(&str, &str); 3] = [
+    ("github.com", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"),
+    ("gitlab.com", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf"),
+    ("bitbucket.org", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIazEu89wgQZ4bqs3d63QSMzYVa0MuJ2e2gKTKqu+UUO"),
+];
+
+fn published(host: &str) -> Option<&'static str> {
+    PUBLISHED.iter().find(|(name, _)| *name == host).map(|(_, key)| *key)
+}
 
 /// How [`FETCH`] and [`START`] begin. A server of git can print what it wants into the error output, so that one is kept apart from the answer. Only
 /// when the command fails it is printed, at the end. Only the account itself reads it; the files of the repository get the usual rights.
@@ -54,22 +68,28 @@ macro_rules! says_why {
     };
 }
 
-/// Fetches the repository on the server. The standard input has four lines ([`fetch_input`]): the host, the address over https, the one over ssh, and the
-/// name of the folder.
+/// Fetches the repository on the server. The standard input has five lines ([`fetch_input`]): the host, the address over https, the one over ssh, the
+/// name of the folder, and the key that the host publishes. When that one is empty, ssh takes the key that the host shows first, and the answer has its
+/// fingerprint, so that a person can compare it.
 ///
 /// azci there obeys no key that the settings of a clone name, so the key stands in the ssh settings of its account.
 static FETCH: Command = Command::fixed(concat!(
     says_why!(),
-    r#"IFS= read -r host; IFS= read -r https; IFS= read -r ssh; IFS= read -r folder; test -n "$folder"; exec </dev/null; "#,
+    r#"IFS= read -r host; IFS= read -r https; IFS= read -r ssh; IFS= read -r folder; IFS= read -r known; test -n "$folder"; exec </dev/null; "#,
     r#"command -v git >/dev/null || { echo "git is missing on the server" >&2; exit 43; }; "#,
-    r#"dir="$HOME/repos/$folder"; key="$HOME/.ssh/repositories"; "#,
+    r#"dir="$HOME/repos/$folder"; key="$HOME/.ssh/repositories"; hosts="$key.hosts"; "#,
     r#"if test -d "$dir/.git"; then :; else "#,
     r#"if git ls-remote -- "$https" HEAD >/dev/null 2>&1; then from=$https; else "#,
     r#"from=$ssh; mkdir -p -m 700 "$HOME/.ssh"; "#,
     r#"test -f "$key" || ssh-keygen -q -t ed25519 -N "" -C azci -f "$key"; "#,
     r#"grep -qxF "Host $host" "$HOME/.ssh/config" 2>/dev/null || (umask 077; "#,
-    r#"printf "Host %s\n  IdentityFile ~/.ssh/repositories\n  IdentitiesOnly yes\n  StrictHostKeyChecking accept-new\n" "$host" >> "$HOME/.ssh/config"); "#,
-    r#"if git ls-remote -- "$ssh" HEAD >/dev/null 2>&1; then :; else echo "AZ-KEY=$(cat "$key.pub")"; exit 0; fi; "#,
+    r#"if test -n "$known"; then echo "$host $known" >> "$hosts"; strict=yes; else strict=accept-new; fi; "#,
+    r#"printf "Host %s\n  IdentityFile ~/.ssh/repositories\n  IdentitiesOnly yes\n  UserKnownHostsFile ~/.ssh/repositories.hosts\n  StrictHostKeyChecking %s\n" "#,
+    r#""$host" "$strict" >> "$HOME/.ssh/config"); "#,
+    r#"if said=$(git ls-remote -- "$ssh" HEAD 2>&1 >/dev/null); then :; else "#,
+    r#"case "$said" in *"Host key verification failed"*) echo "$host did not show the key that it is known by" >&2; exit 45;; esac; "#,
+    r#"if test -z "$known"; then echo "AZ-HOST=$(ssh-keygen -l -F "$host" -f "$hosts" 2>/dev/null | grep -o "SHA256:[A-Za-z0-9+/]*" | head -n 1)"; fi; "#,
+    r#"echo "AZ-KEY=$(cat "$key.pub")"; exit 0; fi; "#,
     r#"fi; "#,
     r#"mkdir -p "$HOME/repos"; rm -rf "$dir.new"; git clone --quiet -- "$from" "$dir.new"; mv "$dir.new" "$dir"; "#,
     r#"fi; "#,
@@ -98,7 +118,7 @@ static RUNS: Command = Command::fixed(r#"exec "$HOME/.local/bin/azci" __runs"#);
 
 /// No part of a [`Repository`] has a line break or begins with `-`.
 fn fetch_input(repository: &Repository) -> String {
-    format!("{}\n{}\n{}\n{}\n", repository.host(), repository.https(), repository.ssh(), repository.folder())
+    format!("{}\n{}\n{}\n{}\n{}\n", repository.host(), repository.https(), repository.ssh(), repository.folder(), published(repository.host()).unwrap_or(""))
 }
 
 /// `is_native`: the approval has the line for jobs outside of a box.
@@ -117,7 +137,12 @@ fn fetched(repository: &Repository, said: &str, propose: Propose) -> Result<Fetc
     };
     let value = |name: &str| lines.lines().find_map(|line| line.strip_prefix(name)).map(str::trim).filter(|value| !value.is_empty());
     if let Some(line) = value(KEY) {
-        return Ok(Fetched::NeedsKey(line.chars().take(400).collect()));
+        let host = match (published(repository.host()), value(HOST)) {
+            (Some(_), _) => HostKey::Published,
+            (None, Some(print)) if print.starts_with("SHA256:") => HostKey::Shown(print.chars().take(60).collect()),
+            (None, Some(_) | None) => HostKey::NotRead,
+        };
+        return Ok(Fetched::NeedsKey { line: line.chars().take(400).collect(), host });
     }
     let (Some(main), Some(commit)) = (value(MAIN), value(COMMIT)) else { return Err(failed("the server did not name the main branch")) };
     let Some(workflows) = value(WORKFLOWS).and_then(|count| count.parse().ok()) else { return Err(failed("the server did not say how many workflows there are")) };
