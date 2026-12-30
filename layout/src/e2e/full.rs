@@ -27004,6 +27004,15 @@ fn serve_debug_event(
                 };
 
                 let mut map_guard = component_map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let names = super::names::check_library(&map_guard, &lib_name).and_then(|()| {
+                    let new = new_lib.components.as_ref().iter();
+                    new.map(|def| super::names::check_component(&map_guard, &lib_name, def.id.name.as_str())).collect::<Result<(), String>>()
+                });
+                if let Err(e) = names {
+                    drop(map_guard);
+                    send_err(request, e);
+                    return needs_update;
+                }
                 let there = map_guard.libraries.as_ref().iter().find(|l| l.name.as_str() == lib_name);
                 // A file does not put its components in the place of the built-in ones.
                 if there.is_some_and(|l| !l.modifiable) {
@@ -27153,6 +27162,9 @@ fn serve_debug_event(
             {
                 drop(map_guard);
                 send_err(request, format!("Library '{name}' already exists"));
+            } else if let Err(e) = super::names::check_library(&map_guard, name) {
+                drop(map_guard);
+                send_err(request, e);
             } else {
                 let new_lib = ComponentLibrary {
                     name: AzString::from(name.as_str()),
@@ -27219,6 +27231,11 @@ fn serve_debug_event(
             use azul_css::corety::AzString;
 
             let mut map_guard = component_map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(e) = super::names::check_component(&map_guard, library, name) {
+                drop(map_guard);
+                send_err(request, e);
+                return needs_update;
+            }
             let empty_libs = ComponentLibraryVec::from_const_slice(&[]);
             let mut libs =
                 core::mem::replace(&mut map_guard.libraries, empty_libs).into_library_owned_vec();

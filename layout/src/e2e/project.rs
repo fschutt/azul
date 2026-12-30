@@ -52,6 +52,7 @@ use serde_json::{json, Value};
 
 use super::{
     builder::{self, BuilderDocument, BuilderReply, BuilderSession, Remount},
+    names,
     replace::{put_all, save_all, Content, NewFile, Outcome, Replace, SavedFile, ASIDE},
 };
 use crate::{
@@ -1671,6 +1672,8 @@ pub(super) fn upsert_component(
     library: &str,
     def: ComponentDef,
 ) -> Result<(), String> {
+    names::check_library(map, library)?;
+    names::check_component(map, library, def.id.name.as_str())?;
     let empty = ComponentLibraryVec::from_const_slice(&[]);
     let mut libs = core::mem::replace(&mut map.libraries, empty).into_library_owned_vec();
     let name = def.id.name.as_str().to_string();
