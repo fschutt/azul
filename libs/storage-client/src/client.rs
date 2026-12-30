@@ -391,7 +391,8 @@ impl Client {
         time: Duration,
     ) -> Result<(Answered<Q::Answer>, Vec<u8>), NotAsked> {
         let to = tour.from_here(&self.limits).map_err(NotAsked::NoLink)?;
-        let linked = Box::pin(self.pool.link(to, &self.nodes, self.chart.has())).await;
+        let (wait, map) = (tour.wait(&self.limits), self.chart.has());
+        let linked = Box::pin(self.pool.link(to, wait, &self.nodes, map)).await;
         let link = match linked {
             Ok((node, link)) => {
                 tour.goes_to(&node);

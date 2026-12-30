@@ -60,7 +60,19 @@ struct Sockets {
 #[derive(Default)]
 struct Place {
     link: Option<Arc<Link>>,
-    failed: Option<(Instant, NoLink)>,
+    failed: Option<(Instant, Failed)>,
+}
+
+/// What failed at a node. The reason alone does not say it: a node can turn us away before its proof
+/// and after it.
+#[derive(Clone)]
+enum Failed {
+    /// It has not proved who it is. Another node is as good.
+    Proof(NoLink),
+    /// It has proved who it is, and then something about us failed: the person did not open the
+    /// keychain, or the device was taken out. No other node is tried because of it. The person would be
+    /// asked again at each one.
+    Greeting(NoLink),
 }
 
 /// A place, and what others may see of it while one question holds it.
@@ -88,9 +100,11 @@ impl Drop for Greeting {
     }
 }
 
-/// A node that has won: the connection that was there, or a new one on which it has proved itself.
+/// What ends a race: the connection that was there, or a new one on which the node has proved itself.
 enum Reached {
     Link(Arc<Link>),
+    /// The node had proved itself for another question just now, and the greeting failed.
+    NotGreeted(NoLink),
     Proven {
         greeting: Greeting,
         place: OwnedMutexGuard<Place>,
@@ -170,12 +184,16 @@ impl Pool {
     pub(crate) async fn link(
         &self,
         to: Vec<NodeAt>,
+        wait: Duration,
         nodes: &Nodes,
         map: HasMap,
     ) -> Result<(NodeAt, Arc<Link>), (Option<NodeAt>, NoLink)> {
-        let (at, reached) = self.race(to, nodes, |at| self.reach(at, nodes)).await?;
+        let (at, reached) = self
+            .race(to, wait, |at| self.reach(at, nodes), nodes)
+            .await?;
         let (_greeting, mut place, node) = match reached {
             Reached::Link(link) => return Ok((at, link)),
+            Reached::NotGreeted(why) => return Err((Some(at), why)),
             Reached::Proven {
                 greeting,
                 place,
@@ -191,7 +209,7 @@ impl Pool {
                 Ok((at, link))
             }
             Err(why) => {
-                place.failed = Some((Instant::now(), why.clone()));
+                place.failed = Some((Instant::now(), Failed::Greeting(why.clone())));
                 Err((Some(at), why))
             }
         }
@@ -204,20 +222,22 @@ impl Pool {
         to: Vec<NodeAt>,
         nodes: &Nodes,
     ) -> Result<(NodeAt, Proven), (Option<NodeAt>, NoLink)> {
-        self.race(to, nodes, |at| self.prove(at, nodes)).await
+        self.race(to, self.limits.next, |at| self.prove(at, nodes), nodes)
+            .await
     }
 
-    /// Tries the nodes in their order. When one has not answered after [`Limits::next`], the next one is
-    /// tried as well, and when one fails, the next one at once. The first that proves itself wins. The
-    /// others are dropped, and that closes their connections.
+    /// Tries the nodes in their order. When one has not answered after `wait`, the next one is tried as
+    /// well, and when one fails, the next one at once. The first that proves itself wins. The others are
+    /// dropped, and that closes their connections.
     ///
     /// Example: of three servers one is off, and it is the first in the order. The second one is dialled
     /// after 300 ms, and the question is on its way long before the first would have been given up.
     async fn race<'a, T, F>(
         &'a self,
         to: Vec<NodeAt>,
-        nodes: &Nodes,
+        wait: Duration,
         reach: impl Fn(NodeAt) -> F,
+        nodes: &Nodes,
     ) -> Result<(NodeAt, T), (Option<NodeAt>, NoLink)>
     where
         F: Future<Output = Result<T, NoLink>> + Send + 'a,
@@ -237,7 +257,7 @@ impl Pool {
             let ended = tokio::select! {
                 biased;
                 ended = first_end(&mut running) => ended,
-                () = tokio::time::sleep(self.limits.next), if waiting.peek().is_some() => continue,
+                () = tokio::time::sleep(wait), if waiting.peek().is_some() => continue,
             };
             match ended {
                 (at, Ok(reached)) => {
@@ -283,7 +303,12 @@ impl Pool {
         }
         place.link = None;
         match &place.failed {
-            Some((when, why)) if when.elapsed() < FRESH => return Err(why.clone()),
+            Some((when, failed)) if when.elapsed() < FRESH => {
+                return match failed.clone() {
+                    Failed::Proof(why) => Err(why),
+                    Failed::Greeting(why) => Ok(Reached::NotGreeted(why)),
+                };
+            }
             Some(_) | None => place.failed = None,
         }
         // While this question waited here, the one before it got its connection from another node, and
@@ -299,7 +324,7 @@ impl Pool {
                 node,
             }),
             Err(why) => {
-                place.failed = Some((Instant::now(), why.clone()));
+                place.failed = Some((Instant::now(), Failed::Proof(why.clone())));
                 Err(why)
             }
         }

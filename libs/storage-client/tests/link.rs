@@ -16,6 +16,7 @@ use azlin_mesh::{
     proof::{self, NoProof},
     SUITE,
 };
+use azlin_wire::refuse::{Refusal, Revoked, WhatRevoked};
 use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
 use common::{
@@ -442,28 +443,92 @@ async fn the_dead_address_of_a_server_does_not_hide_its_other_one() {
     client.stop().await;
 }
 
-/// The person has to open the keychain, and that takes longer than a client waits for a server. Several
-/// questions wait for it. None of them goes to the second server, where the person would be asked again.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_person_who_takes_time_is_asked_once() {
-    let storage = Storage::start(2);
+/// Three questions at the same time, on a new connection. All of them begin with the same server, and
+/// there are two others. Says how each one ended.
+async fn three_questions(storage: &Storage, person_needs: u64) -> Vec<Result<(), NotDone>> {
     let folder = Room::new("client");
-    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    let client = Client::start(settings(storage, &folder)).await.unwrap();
     let client = Arc::new(client);
     client.sign_in(Arc::new(storage.person().clone()));
-    // All of the questions begin with the server that answers here.
-    client.ping().await.unwrap();
-    client.network_changed();
-    let before = storage.person().was_asked();
-    storage.person().takes_time(5000);
     let ping = || {
         let client = Arc::clone(&client);
-        tokio::spawn(async move { client.ping().await })
+        tokio::spawn(async move { client.ping().await.map(|_| ()) })
     };
+    ping().await.unwrap().unwrap();
+    client.network_changed();
+    storage.person().takes_time(person_needs);
+    let mut ends = Vec::new();
     for question in [ping(), ping(), ping()] {
-        question.await.unwrap().unwrap();
+        ends.push(question.await.unwrap());
     }
-    assert_eq!(storage.person().was_asked() - before, 1);
+    client.stop().await;
+    ends
+}
+
+/// The person has to open the keychain, and that takes longer than a client waits for a server. The
+/// questions wait for it. None of them goes to another server, where the person would be asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_who_takes_time_is_asked_once() {
+    let storage = Storage::start(3);
+    let ends = three_questions(&storage, 5000).await;
+    assert_eq!(ends, [Ok(()), Ok(()), Ok(())]);
+    // Once for the first question of all, and once for these three.
+    assert_eq!(storage.person().was_asked(), 2);
+}
+
+/// The person does not open the keychain. That is the end of all three questions, and nobody asks again
+/// at the next server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_who_says_no_is_asked_once() {
+    let storage = Storage::start(3);
+    let person = storage.person().clone();
+    let refuses = tokio::spawn(async move {
+        while person.was_asked() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // While the keychain waits for the person.
+        person.refuses();
+    });
+    let ends = three_questions(&storage, 1000).await;
+    refuses.await.unwrap();
+    let no = Err(NotDone::NoNode(NoLink::NoCredential));
+    assert_eq!(ends, [no.clone(), no.clone(), no]);
+    assert_eq!(storage.person().was_asked(), 2);
+}
+
+/// The device was taken out of the account. The server that says so is believed by all three questions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_was_taken_out_says_hello_once() {
+    let storage = Storage::start(3);
+    let what = WhatRevoked::Device;
+    let revoked = Refusal::from(Revoked { what });
+    {
+        let mut state = storage.state();
+        state.fate(Verb::Hello, Fate::AsAlways);
+        state.fate(Verb::Hello, Fate::Refused(revoked.clone()));
+    }
+    let ends = three_questions(&storage, 1000).await;
+    let no = Err(NotDone::NoNode(NoLink::Refused(revoked)));
+    assert_eq!(ends, [no.clone(), no.clone(), no]);
+    assert_eq!(storage.state().count(Verb::Hello), 2);
+}
+
+/// Five servers are near, and the one that leads is far away. Each of the five would win against it, say
+/// that it leads, and use up one attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leader_that_is_far_away_is_reached() {
+    let mut storage = Storage::without_map();
+    storage.add_node(Proving::Late(Duration::from_secs(1)));
+    for near in 1..6 {
+        storage.add_node(Proving::Honestly);
+        storage.state().late.insert(near);
+    }
+    storage.publish_map(1);
+    let folder = Room::new("client");
+    let client = as_in_an_app(&storage, &folder, storage.nodes()).await;
+    let unknown = sealed(SPACE, b"a file").id();
+    assert_eq!(client.pack(SPACE, unknown).await.unwrap(), Found::NotThere);
+    assert_eq!(storage.state().asked.last().unwrap().0, 0);
     client.stop().await;
 }
 
