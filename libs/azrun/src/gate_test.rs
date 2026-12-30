@@ -44,18 +44,19 @@ fn a_caller_that_waits_too_long_is_turned_away_and_leaves_the_queue() {
 #[test]
 fn a_full_queue_turns_a_caller_away_at_once() {
     let gate = Gate::new(1);
-    let _held = gate.acquire(1, 1, LONG).unwrap();
+    let held = gate.acquire(1, 1, LONG).unwrap();
     let queued = {
         let gate = Arc::clone(&gate);
-        thread::spawn(move || gate.acquire(1, 1, Duration::from_millis(400)).is_err())
+        thread::spawn(move || gate.acquire(1, 1, Duration::from_secs(120)).is_ok())
     };
     while gate.waiting() < 1 {
         thread::sleep(Duration::from_millis(5));
     }
     let started = Instant::now();
-    assert_eq!(gate.acquire(1, 1, LONG).unwrap_err(), Denied::QueueFull);
-    assert!(started.elapsed() < Duration::from_millis(300));
-    assert!(queued.join().unwrap());
+    assert_eq!(gate.acquire(1, 1, Duration::from_secs(120)).unwrap_err(), Denied::QueueFull);
+    assert!(started.elapsed() < Duration::from_secs(60), "it did not wait for its turn");
+    drop(held);
+    assert!(queued.join().unwrap(), "the one in the queue gets the place");
 }
 
 #[test]

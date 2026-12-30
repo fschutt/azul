@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     thread,
@@ -103,7 +103,8 @@ impl Drop for Scratch {
 /// first and opens it then can get the file of the other site.
 pub struct Swapper {
     stop: Arc<AtomicBool>,
-    swaps: Option<thread::JoinHandle<u64>>,
+    swaps: Arc<AtomicU64>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Swapper {
@@ -112,10 +113,10 @@ impl Swapper {
     pub fn start(folder: &Path, foreign: &Path) -> Swapper {
         let (at, link, aside) = (folder.to_path_buf(), folder.with_extension("link"), folder.with_extension("aside"));
         std::os::unix::fs::symlink(foreign, &link).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
-        let swaps = thread::spawn(move || {
-            let (mut swaps, mut made) = (0, 0);
+        let (stop, swaps) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let (stopped, counted) = (Arc::clone(&stop), Arc::clone(&swaps));
+        let thread = thread::spawn(move || {
+            let mut made = 0;
             while !stopped.load(Ordering::Relaxed) {
                 for (from, to) in [(&at, &aside), (&link, &at), (&at, &link), (&aside, &at)] {
                     // The runner may have made a folder of this name in the moment where there was none: it gives way.
@@ -124,25 +125,38 @@ impl Swapper {
                         let _ = std::fs::rename(to, to.with_extension(format!("made{made}")));
                     }
                 }
-                swaps += 1;
+                counted.fetch_add(1, Ordering::Relaxed);
             }
-            swaps
         });
-        Swapper { stop, swaps: Some(swaps) }
+        Swapper { stop, swaps, thread: Some(thread) }
     }
 
-    /// Ends it, with the folder back in its place, and says how often it was swapped.
-    pub fn stop(mut self) -> u64 {
+    /// The numbers 0, 1, 2 and so on, one for each try of a test. They end when there were `least` tries and a hundred swaps meanwhile. On a busy
+    /// computer that takes more tries, and the test still sees the folder in all of its states.
+    pub fn tries(&self, least: usize) -> impl Iterator<Item = usize> + '_ {
+        const SWAPS: u64 = 100;
+        let (first, began) = (self.swaps.load(Ordering::Relaxed), Instant::now());
+        (0..).take_while(move |number| {
+            let swaps = self.swaps.load(Ordering::Relaxed) - first;
+            assert!(swaps >= SWAPS || began.elapsed() < Duration::from_secs(120), "{swaps} swaps in two minutes");
+            *number < least || swaps < SWAPS
+        })
+    }
+
+    /// Ends it, with the folder back in its place. What the test tried before has to work from here on.
+    pub fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.swaps.take().map_or(0, |swaps| swaps.join().unwrap())
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
     }
 }
 
 impl Drop for Swapper {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(swaps) = self.swaps.take() {
-            let _ = swaps.join();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -155,11 +169,6 @@ pub fn ends(work: impl FnOnce() + Send + 'static) -> bool {
         let _ = done.send(());
     });
     wait.recv_timeout(Duration::from_secs(10)).is_ok()
-}
-
-/// Makes a named pipe.
-pub fn pipe(path: &Path) {
-    assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
 }
 
 /// The command that starts the fake app: this test program, running the test `fake_app_entry`.

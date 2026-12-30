@@ -16,8 +16,10 @@ use crate::{
     testkit::Scratch,
 };
 
-fn sh(script: &str) -> Line {
-    Line { argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: None, panic_tag: None, walls: None }
+/// An app that does what the words say (`azul_testroom::child`).
+fn app(words: &[&str]) -> Line {
+    let program = azul_testroom::child().display().to_string();
+    Line { argv: std::iter::once(program).chain(words.iter().map(ToString::to_string)).collect(), env: Vec::new(), cwd: None, panic_tag: None, walls: None }
 }
 
 fn logs() -> Arc<Logs> {
@@ -43,7 +45,7 @@ fn runs(pid: u32) -> bool {
 #[test]
 fn runner_that_is_killed_entry() {
     let Ok(dir) = std::env::var("AZRUN_KILLED_RUNNER_DIR") else { return };
-    let app = child::spawn(&sh("sleep 300"), &logs(), &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
+    let app = child::spawn(&app(&["wait", "300000"]), &logs(), &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
     fs::write(Path::new(&dir).join("app.part"), app.pid().to_string()).unwrap();
     fs::rename(Path::new(&dir).join("app.part"), Path::new(&dir).join("app")).unwrap();
     thread::sleep(Duration::from_secs(300));
@@ -78,9 +80,9 @@ fn the_next_runner_ends_what_an_earlier_one_left_and_nothing_else() {
     let scratch = Scratch::new("sweep");
     let run_dir = scratch.path().join("apps/blog.test/v1");
     // Started without this crate's care, as something that an app started itself would be.
-    let start = |script: &str| Command::new("/bin/sh").args(["-c", script]).process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    let mut left = start("sleep 300 & sleep 300");
-    let mut other = start("sleep 300");
+    let start = |words: &[&str]| Command::new(azul_testroom::child()).args(words).process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut left = start(&["leave", "300000", "wait", "300000"]);
+    let mut other = start(&["wait", "300000"]);
     std::mem::forget(Note::write(&run_dir, left.id()).unwrap());
     // The number of a process that got it later: the moment differs.
     fs::write(run_dir.join(NOTES).join(other.id().to_string()), "1").unwrap();
@@ -108,12 +110,13 @@ fn an_app_gets_no_file_that_its_runner_was_started_with() {
     let file = File::create(&path).unwrap();
     sys::keep_open(file.as_raw_fd());
     let out = scratch.path().join("out");
-    let script = format!("if [ -e /dev/fd/{} ]; then echo open > {out}; else echo closed > {out}; fi", file.as_raw_fd(), out = out.display());
-    let plain = Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
+    let (number, answer) = (format!("/dev/fd/{}", file.as_raw_fd()), out.display().to_string());
+    let look = ["look", &number, &answer];
+    let plain = Command::new(azul_testroom::child()).args(look).status().unwrap();
     assert!(plain.success());
-    assert_eq!(fs::read_to_string(&out).unwrap(), "open\n", "a program that is started without care has it");
-    child::spawn(&sh(&script), &logs(), &[], 4096, Place::NoCaps, &Caps::default()).unwrap().wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
-    assert_eq!(fs::read_to_string(&out).unwrap(), "closed\n");
+    assert_eq!(fs::read_to_string(&out).unwrap(), "there\n", "a program that is started without care has it");
+    child::spawn(&app(&look), &logs(), &[], 4096, Place::NoCaps, &Caps::default()).unwrap().wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
+    assert_eq!(fs::read_to_string(&out).unwrap(), "not there\n");
 }
 
 /// Up to 0.3.2 the notes lay in the folder of the site. One that stays there says for ever that the folder is full.

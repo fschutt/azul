@@ -288,7 +288,7 @@ fn an_app_that_crashed_is_not_started_again_on_a_database_that_is_empty_now() {
     instance.wait_ready(Duration::from_secs(30)).unwrap();
     std::fs::remove_file(db.join("site")).unwrap();
     let pid = instance.view()["pid"].as_u64().unwrap();
-    assert!(std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+    assert!(azul_testroom::signal(u32::try_from(pid).unwrap(), 9));
     until("closed", || instance.state() == State::Unset);
     assert!(instance.port().is_none() && instance.enter().is_err());
     std::fs::write(db.join("site"), "").unwrap();

@@ -1151,6 +1151,7 @@ dependencies = [
  "azlin-storage",
  "azlin-syscalls",
  "azlin-system-dll",
+ "azlin-testroom",
  "libc",
  "rustix 1.1.6",
  "serde_json",
