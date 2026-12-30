@@ -8,15 +8,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_known::{Read, Why};
-use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
+use azlin_mesh::Id;
+use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::LeaderTime;
+use azlin_registry::{RegistryRead, StoreError};
+use azlin_wire::ids::NodeId;
+use azlin_wire::refuse::Leader;
 use azlin_wire::verbs::Load;
 use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::mpsc;
 
 use super::account::{Account, Around, Home, Move};
+use super::allowed::{by_the_credential, By, May, Said, Seen, Whether};
 use super::names::{Bucket, Place, Shelf};
 use super::room::Used;
 use crate::s3d::control::Looked;
@@ -88,6 +93,24 @@ pub trait Store: Send + Sync + 'static {
 
     fn standing(&self) -> Standing;
 
+    /// Whether somebody may do something, by the rows that this server has read. That it cannot read them is
+    /// `NotKnown`, and never a yes or a no.
+    fn may(&self, whether: &Whether) -> impl Future<Output = Read<May>> + Send;
+
+    /// Reads rows of the registry when somebody may see them. `whether` is looked up in the same state, so no answer is
+    /// newer than the right to see it.
+    fn look<T: Send + 'static>(
+        &self,
+        whether: &Whether,
+        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+    ) -> impl Future<Output = Read<Seen<T>>> + Send;
+
+    /// Reads as far as the leader of the metadata group has read now.
+    fn catch_up(&self) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// Who leads the metadata group, as far as this server knows.
+    fn leader(&self) -> impl Future<Output = Leader> + Send;
+
     fn load(&self) -> Load;
 
     fn now(&self) -> LeaderTime;
@@ -137,10 +160,12 @@ pub trait Store: Send + Sync + 'static {
     where
         B: Stream<Item = Result<Bytes, NodeError>> + Unpin + Send;
 
+    /// Asks the metadata group for a change that `by` wants.
     fn propose(
         &self,
+        by: By,
         request: RaftRequest,
-    ) -> impl Future<Output = Result<RaftResponse, NodeError>> + Send;
+    ) -> impl Future<Output = Result<Said, NodeError>> + Send;
 
     /// Gives up what was written and not committed.
     fn forget(&self, written: &BodyWritten) -> impl Future<Output = ()> + Send;
@@ -224,6 +249,40 @@ impl Store for NodeStore {
             Standing::Works
         } else {
             Standing::RowsTooOld
+        }
+    }
+
+    /// The rights of an app stand in its credential, and nobody else gets in yet.
+    async fn may(&self, whether: &Whether) -> Read<May> {
+        Read::Known(by_the_credential(whether))
+    }
+
+    async fn look<T: Send + 'static>(
+        &self,
+        _whether: &Whether,
+        _rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+    ) -> Read<Seen<T>> {
+        // this server keeps no copy of the registry yet
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    async fn catch_up(&self) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    async fn leader(&self) -> Leader {
+        let leader = self.node.raft.leader().await;
+        let rows = self.node.control.get();
+        let id = leader.and_then(|number| {
+            let row = rows.snap.nodes.iter();
+            let mut row = row.filter(|row| u64::try_from(row.id) == Ok(number));
+            Id::parse(&row.next()?.mesh_id)
+        });
+        match id {
+            Some(id) => Leader::Node {
+                node: NodeId::from_bytes(*id.bytes()),
+            },
+            None => Leader::Electing,
         }
     }
 
@@ -336,8 +395,8 @@ impl Store for NodeStore {
         .await
     }
 
-    async fn propose(&self, request: RaftRequest) -> Result<RaftResponse, NodeError> {
-        self.node.propose(request).await
+    async fn propose(&self, _by: By, request: RaftRequest) -> Result<Said, NodeError> {
+        self.node.propose(request).await.map(Said::Done)
     }
 
     async fn forget(&self, written: &BodyWritten) {

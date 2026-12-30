@@ -4,12 +4,11 @@
 use core::fmt;
 
 use azlin_cbor::Value;
-use azlin_content::PackId;
-use azlin_seams::Hash48;
+use azlin_content::{PackId, PackName};
 
 use crate::{
     ids::{DropId, RequestId},
-    written::{case, case_of, fields, group, hash_of_something, parts, NotRead, Written},
+    written::{case, case_of, fields, group, parts, NotRead, Written},
 };
 
 /// The name of an object of a space's repository, `log/00000000000000a7-3f9c`: one to four parts
@@ -131,6 +130,9 @@ pub enum ObjectClass {
     Repository,
     /// Files that came in through a file request.
     Drop,
+    /// Packs with older records of a conversation. A member who may write in the conversation can make
+    /// one, also when he may not write files. Its name is the name of a pack.
+    Records,
 }
 
 impl ObjectClass {
@@ -139,6 +141,7 @@ impl ObjectClass {
         ObjectClass::Pack,
         ObjectClass::Repository,
         ObjectClass::Drop,
+        ObjectClass::Records,
     ];
 }
 
@@ -148,6 +151,7 @@ impl Written for ObjectClass {
             ObjectClass::Pack => 1,
             ObjectClass::Repository => 2,
             ObjectClass::Drop => 3,
+            ObjectClass::Records => 4,
         })
     }
 
@@ -156,13 +160,15 @@ impl Written for ObjectClass {
             1 => Ok(ObjectClass::Pack),
             2 => Ok(ObjectClass::Repository),
             3 => Ok(ObjectClass::Drop),
+            4 => Ok(ObjectClass::Records),
             _ => Err(NotRead::UnknownCase),
         }
     }
 }
 
 impl ObjectName {
-    /// What kind of object has this name.
+    /// What kind of object has this name. A pack with records has the name of a pack, so the answer is
+    /// [`ObjectClass::Pack`] for it.
     #[must_use]
     pub const fn class(&self) -> ObjectClass {
         match self {
@@ -214,8 +220,9 @@ impl Written for ObjectName {
 pub struct Named {
     /// Which object.
     pub name: ObjectName,
-    /// The hash of its bytes.
-    pub hash: Hash48,
+    /// The BLAKE3 hash of its bytes, the one with which it was sent. The first half of it is the id
+    /// of a pack.
+    pub hash: PackName,
 }
 
 impl Written for Named {
@@ -227,7 +234,7 @@ impl Written for Named {
         let [name, hash] = fields(value)?;
         Ok(Named {
             name: Written::from_value(name)?,
-            hash: hash_of_something(hash)?,
+            hash: Written::from_value(hash)?,
         })
     }
 }

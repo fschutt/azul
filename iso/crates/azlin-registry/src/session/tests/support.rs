@@ -9,20 +9,21 @@ use std::path::PathBuf;
 use azlin_keys::{Entropy, EntropyError, Span, UnixTime};
 use azlin_regbase::{
     AccountRole, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, FamilyId,
-    KeyProof, LeaderTime, MemberId, MemberKind, ProofPurpose, SmallText, TokenHash,
+    LeaderTime, MemberId, MemberKind, ProofPurpose, SmallText, TokenHash,
 };
+use azlin_seams::RestoreEpoch;
 
 use crate::apply::Applied;
 use crate::family;
 use crate::rows::{
     AccountRow, AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, FamilyRow, MemberRow,
-    MemberState, RevokeReason,
+    MemberState, ProofOnConnection, RevokeReason,
 };
 use crate::session::{
     apply_refresh, DeviceProof, Grant, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
 use crate::store::{Change, RegistryRead};
-use crate::testkit::{key_proof, keys_with, signing_key, Fixture, TestToken};
+use crate::testkit::{first_entry, key_proof, keys_with, signing_key, Fixture, TestToken};
 
 pub use crate::testkit::SeededEntropy;
 
@@ -101,6 +102,7 @@ pub fn token_cmd_of(
         new_family: None,
         nonce: nonce(nonce_byte),
         client: client(),
+        restores: RestoreEpoch::ZERO,
         sso: None,
         attestation: None,
     }
@@ -110,7 +112,7 @@ pub fn token_cmd_of(
 pub fn key_cmd(
     fx: &Fixture,
     device: DeviceId,
-    proof: KeyProof,
+    proof: ProofOnConnection,
     new: &TestToken,
     new_family: FamilyId,
 ) -> RefreshCmd {
@@ -124,13 +126,14 @@ pub fn key_cmd(
         new_family: Some(new_family),
         nonce: nonce(2),
         client: client(),
+        restores: RestoreEpoch::ZERO,
         sso: None,
         attestation: None,
     }
 }
 
 /// A refresh by an app principal's key.
-pub fn app_cmd(fx: &Fixture, member: MemberId, proof: KeyProof) -> RefreshCmd {
+pub fn app_cmd(fx: &Fixture, member: MemberId, proof: ProofOnConnection) -> RefreshCmd {
     RefreshCmd {
         account: fx.account,
         subject: RefreshSubject::App { member, proof },
@@ -138,6 +141,7 @@ pub fn app_cmd(fx: &Fixture, member: MemberId, proof: KeyProof) -> RefreshCmd {
         new_family: None,
         nonce: nonce(3),
         client: client(),
+        restores: RestoreEpoch::ZERO,
         sso: None,
         attestation: None,
     }
@@ -248,24 +252,34 @@ pub fn give_device_key(fx: &mut Fixture, device: DeviceId, key: &DocumentKey) {
     edit_device(fx, device, |row| row.keys = keys);
 }
 
-/// The device's key proof for a challenge of one repeated byte.
-pub fn device_proof(fx: &Fixture, device: DeviceId, key: &DocumentKey, challenge: u8) -> KeyProof {
+/// The device's key proof on the connection of this byte.
+pub fn device_proof(
+    fx: &Fixture,
+    device: DeviceId,
+    key: &DocumentKey,
+    connection: u8,
+) -> ProofOnConnection {
     key_proof(
         ProofPurpose::Refresh,
         &fx.account,
         device.as_bytes(),
-        challenge,
+        connection,
         key,
     )
 }
 
-/// The app principal's key proof for a challenge of one repeated byte.
-pub fn app_proof(fx: &Fixture, member: MemberId, key: &DocumentKey, challenge: u8) -> KeyProof {
+/// The app principal's key proof on the connection of this byte.
+pub fn app_proof(
+    fx: &Fixture,
+    member: MemberId,
+    key: &DocumentKey,
+    connection: u8,
+) -> ProofOnConnection {
     key_proof(
         ProofPurpose::AppRefresh,
         &fx.account,
         member.as_bytes(),
-        challenge,
+        connection,
         key,
     )
 }
@@ -328,6 +342,7 @@ pub fn second_account(
         Change::PutMember(owner_row),
         Change::PutDevice(device_row),
         Change::PutFamily(family_row),
+        Change::AddEntry(first_entry(account)),
     ]);
     (account, device, family, token)
 }

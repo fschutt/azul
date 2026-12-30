@@ -17,12 +17,12 @@
 //!
 //! Who can write BOTH databases can still put both back to an older state. Only a memory outside of them
 //! would see that. And one payment is not tied to its order by a seal (`provider_ref`, `provider_session`,
-//! `provider_objects`): who can write `biz` gives a second order the payment of the first. So the switch
-//! below stops made-up rows; it is no proof of payment before the databases have a token each and the
+//! `provider_objects`): who can write `biz` gives a second order the payment of the first. So a
+//! seal stops made-up rows; it is no proof of payment before the databases have a token each and the
 //! payment is in the seal.
 //!
-//! The seals are always written and always checked. What a row without one leads to is the switch
-//! [`crate::Config::money_seal_required`]: off, the log says it; on, nothing is given for it.
+//! The seals are always written and always checked, and nothing is given for a row without its seal. No setting
+//! turns that off.
 
 use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Stmt, StmtKind};
 use azlin_proto::master::MasterKey;
@@ -30,10 +30,8 @@ use azlin_proto::rowsig::{mac_ok, row_mac, Msg};
 use azlin_proto::units::{UnixSecs, WorkerClock};
 use azlin_proto::{args, hex, sha256};
 
+use crate::tax_settings::{self, Reading, Trust};
 use crate::{db_err, log_err, Response, Service};
-
-/// The Worker setting that holds [`crate::Config::money_seal_required`].
-pub const MONEY_SEAL_REQUIRED_VAR: &str = "MONEY_SEAL_REQUIRED";
 
 /// An order as it was made: what its seal covers until it is paid. Without it, somebody orders one month
 /// and makes twelve of it before the payment arrives.
@@ -49,6 +47,9 @@ pub(crate) struct Order {
     pub provider: Option<String>,
     pub recurring: bool,
     pub tokens_only: bool,
+    /// The price list that the price is from. A renewal may keep it, so whoever could write it here could choose
+    /// the price of an older list.
+    pub ladder_version: Option<i64>,
 }
 
 impl Order {
@@ -65,6 +66,7 @@ impl Order {
             provider: r.opt_str("provider"),
             recurring: r.opt_i64("recurring") == Some(1),
             tokens_only: r.opt_i64("tokens_only") == Some(1),
+            ladder_version: r.opt_i64("ladder_version"),
         }
     }
 
@@ -80,6 +82,7 @@ impl Order {
             .opt_text(self.provider.as_deref())
             .int(i64::from(self.recurring))
             .int(i64::from(self.tokens_only))
+            .opt_int(self.ladder_version)
             .bytes()
     }
 }
@@ -94,10 +97,21 @@ pub(crate) struct Sale {
     pub issue_key_hash: Option<String>,
     pub approved_at: Option<UnixSecs<WorkerClock>>,
     pub recurring: bool,
+    /// What it costs: of a monthly plan, each month. A payment is held against it, so whoever could write it here
+    /// would get a month for a cent.
+    pub amount_cents: i64,
+    pub currency: Option<String>,
+    /// As in [`Order::ladder_version`]: a renewal reads it from the sale that it renews.
+    pub ladder_version: Option<i64>,
 }
 
+/// The columns of `checkouts` that [`Sale::of`] reads, and the seal. A row that was read without one of them has no
+/// good seal.
+pub(crate) const SALE_COLUMNS: &str =
+    "tier, months, issue_key_hash, approved_at, recurring, amount_cents, currency, ladder_version, mac";
+
 impl Sale {
-    /// The sale in the row `r` of `checkouts` (the columns of the same names).
+    /// The sale in the row `r` of `checkouts` ([`SALE_COLUMNS`]).
     pub fn of(id: &str, r: &Row<'_>) -> Sale {
         Sale {
             id: id.to_string(),
@@ -106,6 +120,9 @@ impl Sale {
             issue_key_hash: r.opt_str("issue_key_hash"),
             approved_at: r.opt_i64("approved_at").map(UnixSecs::new),
             recurring: r.opt_i64("recurring") == Some(1),
+            amount_cents: r.i64("amount_cents"),
+            currency: r.opt_str("currency"),
+            ladder_version: r.opt_i64("ladder_version"),
         }
     }
 
@@ -117,6 +134,9 @@ impl Sale {
             .opt_text(self.issue_key_hash.as_deref())
             .opt_int(self.approved_at.map(UnixSecs::get))
             .int(i64::from(self.recurring))
+            .int(self.amount_cents)
+            .opt_text(self.currency.as_deref())
+            .opt_int(self.ladder_version)
             .bytes()
     }
 }
@@ -154,38 +174,31 @@ pub fn seal(master: &MasterKey, msg: &[u8]) -> String {
     row_mac(master, msg)
 }
 
-/// Whether a row that decides about money is one that a server of ours wrote. `false` is only answered while
-/// the switch is off, and it is in the log then; the caller must not seal such a row again.
+/// Asks whether a server of ours wrote this row, which decides about money. The caller goes on only after `Ok`.
 ///
 /// # Errors
 ///
-/// 500 `internal` for a row without its seal when the switch is on. The answer does not say which row it
-/// was; the log does.
+/// 500 `internal` for a row without its seal. The answer does not say which row it was; the log does.
 pub(crate) async fn check<H: HttpPost>(
     svc: &Service<H>,
     what: &str,
     msg: &[u8],
     kept: Option<&str>,
     now: UnixSecs<WorkerClock>,
-) -> Result<bool, Response> {
+) -> Result<(), Response> {
     let masters = svc.verifying_masters(now.get()).await?;
     if mac_ok(&masters, msg, kept) {
-        return Ok(true);
+        return Ok(());
     }
-    let required = svc.money_seal_required();
     log_err(&format!(
-        "{what}: the row does not carry the seal of this server{}",
-        if required {
-            ", nothing is given for it"
-        } else {
-            " (MONEY_SEAL_REQUIRED is off)"
-        }
+        "{what}: the row does not carry the seal of this server, nothing is given for it"
     ));
-    if required {
-        let why = "a record of the payment database does not verify";
-        return Err(Response::error(500, "internal", why));
+    #[cfg(test)]
+    if svc.unsealed_rows_count() {
+        return Ok(());
     }
-    Ok(false)
+    let why = "a record of the payment database does not verify";
+    Err(Response::error(500, "internal", why))
 }
 
 /// What [`reseal`] did.
@@ -245,7 +258,7 @@ pub async fn reseal<H: HttpPost>(
         out.sealed += 1;
     };
     let mut paid = Vec::new();
-    let sql = "select id, tier, method, months, amount_cents, currency, renews, provider, recurring, tokens_only, issue_key_hash, approved_at, mac from checkouts where mac is not null";
+    let sql = "select id, tier, method, months, amount_cents, currency, renews, provider, recurring, tokens_only, ladder_version, issue_key_hash, approved_at, mac from checkouts where mac is not null";
     for r in rows_of(biz, sql).await?.iter() {
         let id = r.str("id");
         // the seal is the order's until it is paid, the sale's after
@@ -306,6 +319,20 @@ pub async fn reseal<H: HttpPost>(
         for chunk in stmts.chunks(100) {
             db.execute_many(chunk).await?;
         }
+    }
+    // the tax settings have one seal for all their rows
+    let trust = Trust::Masters(held.to_vec());
+    let settings = rows_of(biz, tax_settings::ALL_SQL).await?;
+    match tax_settings::of_rows(&settings, &trust) {
+        Reading::Known(settings) => {
+            let seal = settings.seal(master);
+            let sql = "update tax_settings set value = ? where key = ?";
+            biz.execute(sql, args![seal, tax_settings::SEAL_KEY])
+                .await?;
+            out.sealed += 1;
+        }
+        Reading::NotThere => {}
+        Reading::NotOurs => out.left += 1,
     }
     Ok(out)
 }
@@ -414,6 +441,35 @@ pub fn stopped(checkout: &str, stop: bool) -> Stmt {
         "insert into issued_months(ticket, issued, stopped) values(?, 0, ?) on conflict(ticket) do update set stopped = excluded.stopped",
         args![ticket(checkout), i64::from(stop)],
     )
+}
+
+/// The statement that notes in `accounts` whether a payment mandate is stopped. It is a row of its own, so the stop
+/// stays when the rows of the reversals that led to it are gone. The mandate stands there as a hash.
+#[must_use]
+pub fn mandate_note(mandate: &str, stop: bool) -> Stmt {
+    Stmt::new(
+        "insert into issued_months(ticket, issued, stopped) values(?, 0, ?) on conflict(ticket) do update set stopped = excluded.stopped",
+        args![mandate_ticket(mandate), i64::from(stop)],
+    )
+}
+
+fn mandate_ticket(mandate: &str) -> String {
+    hex(&sha256(
+        format!("azlin stopped mandate v1:{mandate}").as_bytes(),
+    ))
+}
+
+/// Whether `accounts` has the note that `mandate` is stopped.
+///
+/// # Errors
+/// The database did not answer.
+pub(crate) async fn mandate_noted<H: HttpPost>(
+    accounts: &Client<H>,
+    mandate: &str,
+) -> Result<bool, HranaError> {
+    let sql = "select stopped from issued_months where ticket = ?";
+    let rows = accounts.query(sql, args![mandate_ticket(mandate)]).await?;
+    Ok(rows.first().is_some_and(|r| r.i64("stopped") == 1))
 }
 
 /// Notes in `accounts` that the payment of `checkout` was taken back, or that it stands again. The row of

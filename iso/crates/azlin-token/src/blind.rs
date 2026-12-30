@@ -250,7 +250,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             refused(IssueRefusal::KeyIdRequired, why)
         })?
         .to_string();
-    let with_plan = "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at, recurring, recurring_ended, mac from checkouts where id = ?";
+    let with_plan = "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at, recurring, recurring_ended, amount_cents, currency, ladder_version, mac from checkouts where id = ?";
     // a database without the plans' columns is behind the code (503), not one where no plan runs:
     // the months a plan adds with each payment would be issued by the schedule of a prepaid
     // checkout (REVIEW28 X-AR3-N6)

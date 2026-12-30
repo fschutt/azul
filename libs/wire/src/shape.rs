@@ -4,8 +4,9 @@
 //! limit are written down. Three things read it: [`crate::scan`], which looks at a header before anything is copied out of it; the sizes
 //! below, with which a reader refuses a length before it takes memory for it; and the tests, which compare it with `planning/tables.md`.
 
-/// The deepest nesting of arrays and maps in a header, the header itself counted as 1. A deeper one does not compile ([`is_sound`]).
-pub const MAX_DEPTH: u8 = 4;
+/// The deepest nesting of arrays and maps in a header or a body, itself counted as 1. A deeper one does not compile ([`is_sound`]). The deepest is the
+/// body of `team_log_append`: its entries, one entry, its other signers, one of them, and who that is.
+pub const MAX_DEPTH: u8 = 6;
 
 /// One field of a header.
 #[derive(Clone, Copy, Debug)]

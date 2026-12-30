@@ -13,7 +13,7 @@ use crate::keys::{
 };
 use crate::rows::{KeyKind, RevokeReason};
 use crate::store::RegistryRead;
-use crate::testkit::{signing_key, CountingRead};
+use crate::testkit::{map_mark, signing_key, CountingRead};
 
 /// The standing of a key in the group, as a server with the numbers of today sees it.
 fn standing(world: &World, epoch: KeyEpoch, key: &SignerId, now: LeaderTime) -> KeyStanding {
@@ -203,7 +203,7 @@ fn a_map_with_higher_numbers_ends_every_key_below_them() {
     world.lead(at(23, 0));
     world.lead(at(30, 0));
     let numbers = EpochPin::new(e(40), e(41));
-    let named = KeyPins::of(GROUP, 1, EpochPin::NONE_YET, numbers);
+    let named = KeyPins::of(GROUP, map_mark(2), EpochPin::NONE_YET, numbers);
     world.pins = world.pins.raised_to(&named);
     for epoch in [1, 2] {
         let answer = standing(&world, e(epoch), &id_of(&world, epoch), at(30, 60));

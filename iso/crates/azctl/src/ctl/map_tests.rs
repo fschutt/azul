@@ -10,7 +10,7 @@ use azlin_proto::keys::Seed;
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::gate::Evidence;
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, Rule, Server};
-use azlin_proto::placement::sign::{MapKey, MapMemory, MapRow};
+use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow};
 
 use super::map::{self, Draft};
 use super::servers;
@@ -1790,6 +1790,7 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
             map::servers_epoch(&ctl, &[1]).await.unwrap(),
             Some(map::HeldEpoch {
                 epoch: 5,
+                hash: None,
                 by: map::Holder::Server(1)
             })
         );
@@ -2182,4 +2183,74 @@ fn a_restored_database_gets_the_lost_maps_back_and_is_never_built_on() {
             .unwrap();
         assert!(map::look(&ctl, "trial", "eu1").await.is_err());
     });
+}
+
+/// Two signed maps have the number of the published one, and a server says that it holds the other. The numbers are equal, so only the
+/// hash shows it. A map on top of the published one is not signed then.
+#[test]
+fn a_server_with_another_map_under_the_same_number_stops_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let mut draft = Draft::on(&first, T0);
+        draft.map.operator = "Nord".into();
+        map::save_draft("trial", &draft).unwrap();
+        let says = |hash: Option<String>| {
+            let ctl = &ctl;
+            let epoch = i64::try_from(first.epoch).unwrap();
+            async move {
+                let now = azlin_proto::control::DB_NOW_SQL;
+                ctl.client
+                    .execute(
+                        &format!("insert or replace into node_status (node_id, received_at, reported_at, map_epoch, map_hash) values (7, {now}, {now}, ?, ?)"),
+                        azlin_proto::args![epoch, hash],
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        let plan = || map::apply(&ctl, "trial", "eu1", 1, true, true, false, None);
+        let mut other = first.clone();
+        other.operator = "Somebody else".into();
+
+        says(Some(sign::map_hash(&other).to_string())).await;
+        let why = format!("{:#}", plan().await.expect_err("two maps, one number"));
+        assert!(
+            why.contains("server 7") && why.contains("map settle"),
+            "{why}"
+        );
+
+        for hash in [None, Some(sign::map_hash(&first).to_string())] {
+            says(hash).await;
+            if let Err(e) = plan().await {
+                let why = format!("{e:#}");
+                assert!(!why.contains("map settle"), "{why}");
+            }
+        }
+    });
+}
+
+/// `map progress` counts a server as up to date only when it names the published map, number and hash.
+#[test]
+fn a_server_has_the_published_map_only_with_its_hash() {
+    let first = fixture::grid(1, 1, 1, Rule::ONE_SERVER, fixture::even);
+    let row = fixture::map_key(0).sign(&first).unwrap();
+    let published = Some(row.mark().unwrap());
+    let epoch = first.epoch;
+    let own = Some(sign::map_hash(&first));
+    let other = Some(sign::map_hash(&first.successor(T0)));
+    for (named, hash, is) in [
+        (Some(epoch), own, map::Holds::Published),
+        (Some(epoch), other, map::Holds::AnotherWithThisNumber),
+        (Some(epoch), None, map::Holds::NumberOnly),
+        (Some(epoch + 1), other, map::Holds::Newer),
+        (Some(epoch - 1), other, map::Holds::Older),
+        (None, None, map::Holds::NotSaid),
+    ] {
+        assert_eq!(
+            map::Holds::of(named, hash, published),
+            is,
+            "{named:?} {hash:?}"
+        );
+    }
+    assert_eq!(map::Holds::of(Some(epoch), own, None), map::Holds::NotSaid);
 }

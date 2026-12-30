@@ -107,7 +107,7 @@ pub fn paid_row(account: AccountId, kind: AccountKind, period: DayStart) -> Acco
 /// The facts of an entitlement of this version: a personal plan paid until day 100.
 pub fn facts(account: AccountId, version: u64) -> EntitlementFacts {
     EntitlementFacts {
-        account,
+        whom: EntitlementFor::Account(account),
         kind: AccountKind::Personal,
         seats: 1,
         quota: ByteCount::gib(10),

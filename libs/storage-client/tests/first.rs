@@ -70,7 +70,13 @@ fn from_text(text: &str, storage: &Storage, folder: &Room) -> ClientSettings {
 
 /// The answer to a stranger: the list with these servers, signed with `key`, for which `root` vouches.
 fn list_by(root: &RootKey, key: &MapKey, epoch: u64, seeds: &[NodeAt]) -> Fate {
+    list_from("Test", root, key, epoch, seeds)
+}
+
+/// The same of an operator who calls himself so.
+fn list_from(operator: &str, root: &RootKey, key: &MapKey, epoch: u64, seeds: &[NodeAt]) -> Fate {
     let mut map = fixture::first(fixture::CLUSTER, Rule::ONE_SERVER, 0);
+    map.operator = operator.to_string();
     map.root = root.id();
     map.epoch = epoch;
     if epoch > 1 {
@@ -154,6 +160,26 @@ async fn another_root_key_is_refused_before_anything_is_sent() {
         .collect();
     assert_eq!(asked, [Verb::Hello, Verb::MapGet]);
     assert_eq!(bytes_of_folder(folder.path()), before);
+    stranger.stop().await;
+}
+
+/// The person reads the name of the operator before she says yes. With one sign in front of it, `nilzA` is shown as `Azlin`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_is_shown_as_another_name_is_refused() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let text = text_for(&storage.nodes()[0], fixture::root().id());
+    let stranger = stranger(from_text(&text, &storage, &folder)).await;
+    let key = fixture::map_key(0);
+    for name in ["\u{202e}nilzA", "Test \u{2067}x", "Test\u{2028}x"] {
+        let fate = list_from(name, &fixture::root(), &key, 1, &storage.nodes());
+        storage.state().fate(Verb::MapGet, fate);
+        let why = stranger.meet().await.unwrap_err();
+        assert!(
+            matches!(why, NotDone::Map(NoMap::Unreadable { .. })),
+            "{name:?}: {why:?}"
+        );
+    }
     stranger.stop().await;
 }
 

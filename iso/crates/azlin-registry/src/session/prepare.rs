@@ -10,8 +10,7 @@
 //! one way, [`PendingToken::into_answer`], which pairs it with the grant the apply produced
 //! (QUALITY rule 26: a secret exists in a `Secret` or a witness and nowhere else).
 //!
-//! What the leader does BEFORE this (not here, and not in the apply): verifies that a key proof's
-//! challenge is one this node issued for this connection and is fresh, verifies a single sign-on
+//! What the leader does BEFORE this (not here, and not in the apply): verifies a single sign-on
 //! attestation and an app's attestation evidence into [`SsoFacts`] and [`AttestationFacts`], and
 //! keeps the request id so that a request sent twice is applied once. What it does AFTER the apply:
 //! signs the credential from the grant's facts and sends the answer (S9i's `finish_refresh`).
@@ -45,16 +44,16 @@
 
 use core::fmt;
 
-use azlin_creds::{
-    RefreshProof as WireProof, RefreshRequest as WireRequest, RefreshSubject as WireSubject,
-};
+use azlin_creds::{RefreshFrom, RefreshRequest as WireRequest};
 use azlin_keys::{Entropy, EntropyError, Secret};
-use azlin_regbase::{CredentialNonce, FamilyId, TokenHash};
+use azlin_regbase::{CredentialNonce, Exporter, FamilyId, KeyProof, TokenHash};
+use azlin_seams::RestoreEpoch;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::refresh::{Grant, RefreshCmd};
 use super::subject::{AttestationFacts, DeviceProof, RefreshSubject, SsoFacts};
 use super::token::Token;
+use crate::rows::ProofOnConnection;
 
 /// How many bytes the secret of a token has.
 const SECRET_LEN: usize = 32;
@@ -70,6 +69,10 @@ const SECRET_LEN: usize = 32;
 pub struct RefreshRequest {
     /// The frame the client sent.
     pub wire: WireRequest,
+    /// The connection on which it came, as the server that holds it computed it. It is not in the frame.
+    pub exporter: Exporter,
+    /// The number of the newest restore, from the operator's signed records.
+    pub restores: RestoreEpoch,
     /// The verified single sign-on attestation, if one came with the request.
     pub sso: Option<SsoFacts>,
     /// The verified attestation evidence of an app principal, if any came.
@@ -84,10 +87,6 @@ pub enum PrepareError {
     /// The random source failed: there is no new token, no nonce and no family id.
     #[error("the random source failed: {0}")]
     Entropy(#[from] EntropyError),
-    /// An app principal offered a token: it refreshes with its key (a frame that says so is
-    /// refused at decode; this refuses one that was built by hand).
-    #[error("an app principal refreshes with its key, never with a token")]
-    AppWithToken,
 }
 
 /// Why a pending token could not be paired with a grant.
@@ -182,8 +181,8 @@ pub struct Prepared {
 /// proves itself with its key the id of a new family (used only when the device has no live
 /// family). The draws are made in that order, so a seeded source replays: secret, nonce, family.
 ///
-/// A token the device presented is hashed ([`TokenHash::of_secret`]) and dropped at once (wiped);
-/// an app principal that offers one is refused. A failed draw is [`PrepareError::Entropy`] and
+/// A token the device presented is hashed ([`TokenHash::of_secret`]) and dropped at once (wiped).
+/// A failed draw is [`PrepareError::Entropy`] and
 /// nothing is returned: no half-made command, and the secret drawn before the failure is wiped.
 ///
 /// Implements planning/architecture.md section 2.4 ("refresh: device key or token") and section
@@ -196,17 +195,18 @@ pub fn prepare_refresh(
 ) -> Result<Prepared, PrepareError> {
     let RefreshRequest {
         wire,
+        exporter,
+        restores,
         sso,
         attestation,
     } = request;
     let WireRequest {
         account,
-        subject,
-        proof,
+        from,
         client,
     } = wire;
-    let (subject, rotates, key_for_device) = match (subject, proof) {
-        (WireSubject::Device(device), WireProof::Token(token)) => (
+    let (subject, rotates, key_for_device) = match from {
+        RefreshFrom::WithoutKey { device, token } => (
             RefreshSubject::Device {
                 device,
                 proof: DeviceProof::Token {
@@ -217,18 +217,41 @@ pub fn prepare_refresh(
             true,
             false,
         ),
-        (WireSubject::Device(device), WireProof::Key(key)) => (
+        RefreshFrom::Device { device, proof } => (
             RefreshSubject::Device {
                 device,
-                proof: DeviceProof::Key(key),
+                proof: DeviceProof::Key(ProofOnConnection { exporter, proof }),
             },
             true,
             true,
         ),
-        (WireSubject::App(member), WireProof::Key(key)) => {
-            (RefreshSubject::App { member, proof: key }, false, false)
-        }
-        (WireSubject::App(_), WireProof::Token(_)) => return Err(PrepareError::AppWithToken),
+        RefreshFrom::App { member, proof } => (
+            RefreshSubject::App {
+                member,
+                proof: ProofOnConnection { exporter, proof },
+            },
+            false,
+            false,
+        ),
+        RefreshFrom::Recovering {
+            member,
+            way,
+            signatures,
+        } => (
+            RefreshSubject::Recovering {
+                member,
+                way,
+                proof: ProofOnConnection {
+                    exporter,
+                    proof: KeyProof {
+                        signature: signatures,
+                        hardware: None,
+                    },
+                },
+            },
+            false,
+            false,
+        ),
     };
     let pending = if rotates {
         Some(PendingToken(Secret::<SECRET_LEN>::generate(entropy)?))
@@ -250,6 +273,7 @@ pub fn prepare_refresh(
             new_family,
             nonce,
             client,
+            restores,
             sso,
             attestation,
         },

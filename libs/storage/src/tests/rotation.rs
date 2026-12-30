@@ -1251,7 +1251,7 @@ fn x_delta_azdrive_keys_30_the_mail_sealed_to_the_first_drop_key_still_opens_aft
     );
 }
 
-/// A second process on the same keyring - `azcloud mail-drop` - and a device that holds only the new key:
+/// A second process on the same keyring - `azdrive cloud mail-key` - and a device that holds only the new key:
 /// what asks to turn incoming mail on while a rotation stands between its Members step and its drop key
 /// step. Each must find the drop key file as the rotation left it, and leave it so (X-DELTA-KEYS3-2).
 fn turning_mail_on_is_refused_and_leaves_the_file(
