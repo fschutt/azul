@@ -1,5 +1,5 @@
 //! `azdrive cloud` for an account on Azlin servers that speak azlin/1: `signup --storage`, `join`, `invite`, `recover --paper`, `way-back`, `lockdown`,
-//! `refresh`, `status`, `mail-server`, `up`, `down`, `ls`, `rm`, and in test builds `sync`.
+//! `sign-out`, `refresh`, `status`, `mail-server`, `up`, `down`, `ls`, `rm`, and in test builds `sync`.
 //!
 //! The first command of an account names the storage by its `azlin://` line. From then on the state folder says whose it is, and every other
 //! command of the same folder goes to these servers ([`takes`]). No token server and no S3 is asked.
@@ -20,8 +20,8 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
-        connect, here, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, Fault, Here, Joining,
-        MadeWays, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, StillHas, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
+        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, Fault, Here, Joining,
+        MadeWays, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
     },
     settings::Settings,
     space::SpaceDrive,
@@ -57,6 +57,10 @@ pub(super) fn takes(command: &str, settings: &Settings, args: &Args) -> Result<b
     if !state.is_dir() {
         return Ok(false);
     }
+    // Also when nobody is signed in here: the last time the program can have ended before it had deleted all keys.
+    if command == "sign-out" {
+        return Ok(true);
+    }
     Ok(match here(&folder_of(settings, args)?)? {
         Here::Nobody => false,
         Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => true,
@@ -76,6 +80,7 @@ pub(super) fn run(command: &str, settings: &Settings, args: &Args) -> Result<Out
         "recover" => recover(settings, args),
         "way-back" => with_device(settings, args, |device| way_back(device, args)),
         "lockdown" => with_device(settings, args, |device| lockdown(device, args)),
+        "sign-out" => leaves(settings, args),
         "refresh" => with_device(settings, args, refresh),
         "status" => status(settings, args),
         "devices" => with_device(settings, args, devices),
@@ -363,6 +368,28 @@ fn old_paper_until(counts: Counts) -> String {
         None => String::from("The old one is worth nothing any more."),
         Some(from) => format!("It counts from {from} on: keep the old one until then."),
     }
+}
+
+/// "Sign out on this computer". The files of the folders stay, the keys go.
+fn leaves(settings: &Settings, args: &Args) -> Result<Output> {
+    let folder = folder_of(settings, args)?;
+    if matches!(here(&folder)?, Here::In(_)) && !args.on("--yes") {
+        bail!(
+            "this takes the computer out of your account and deletes its keys here. The files in your folders stay. Another device of yours, your paper \
+             or your cards let you in again. Nothing was done; with --yes it is"
+        );
+    }
+    let on_the_way = if args.on("--leave-uploads") { StillOnTheWay::LeaveBehind } else { StillOnTheWay::Wait };
+    let out = match sign_out(&folder, &starts, on_the_way)? {
+        SignedOut::Done(out) => out,
+        SignedOut::StillSends { uploads } => bail!(
+            "{uploads} uploads of this computer are not in the storage yet. Nothing was done. Try it again later, or with --leave-uploads: then your \
+             other devices never get them"
+        ),
+    };
+    let since = azul_storage::time::iso8601(out.at.as_secs());
+    let text = format!("this computer is out of the account since {since}, and its keys are deleted. The files in your folders are still here.\n");
+    Ok((json!({"ok": true, "out_since": since}), text))
 }
 
 /// Makes a new paper, or cards for three people, or both.

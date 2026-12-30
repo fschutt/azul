@@ -220,7 +220,11 @@ impl<'a> Inside<'a> {
 }
 
 /// The signatures of a key under an entry.
-fn signs(key: &DocumentKey, entry: &[u8], ent: &mut dyn Entropy) -> Result<SignatureSet, NoEntry> {
+pub(super) fn signs(
+    key: &DocumentKey,
+    entry: &[u8],
+    ent: &mut dyn Entropy,
+) -> Result<SignatureSet, NoEntry> {
     let text = canonical_of(entry).ok_or(TooLong)?;
     Ok(key
         .sign(&TEAM_LOG_DOMAIN, text, ent)

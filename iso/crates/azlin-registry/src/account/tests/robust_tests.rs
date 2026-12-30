@@ -8,8 +8,8 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::{AccountId, AccountKind, AnchorSet, KeyWindow, SmallText};
 
 use super::support::{
-    account_id, at, ctx_at, day, facts, op_facts, paid_row, row_of, with_map_keys, FakeDefaults,
-    FakeKeyRevocations, FakeOperator, FakeVerifier, World,
+    account_id, at, ctx_at, day, facts, op_facts, paid_row, row_of, signed_on, with_map_keys,
+    FakeDefaults, FakeKeyRevocations, FakeOperator, FakeVerifier, World,
 };
 use crate::account::{
     apply_delete, apply_entitlement, apply_key_revocation, apply_operator, settle, sweep_accounts,
@@ -102,7 +102,7 @@ fn generate(rng: &mut SeededRng) -> Vec<Item> {
                 let seq = 1 + rng.below(12);
                 Cmd::Op {
                     tag: format!("op {index} {seq} {action:?}"),
-                    facts: op_facts(account, action, seq),
+                    facts: signed_on(op_facts(account, action, seq), day(clocks[index])),
                 }
             }
             15 => Cmd::BadOp {

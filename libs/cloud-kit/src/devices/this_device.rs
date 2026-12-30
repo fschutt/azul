@@ -128,6 +128,23 @@ impl ThisDevice {
             Here::Opening(_) | Here::Coming(_) | Here::Back(_) => return Err(Fault::HalfOpened),
             Here::In(account) => account,
         };
+        let device = ThisDevice::start(folder, &account, starts)?;
+        match device.ready() {
+            Ok(()) => Ok(device),
+            Err(why) => {
+                // So that the folder is free again when the program tells the person about it.
+                device.stop();
+                Err(why)
+            }
+        }
+    }
+
+    /// Starts the client of the account of this folder, and signs in later.
+    pub(super) fn start(
+        folder: &AccountFolder,
+        account: &Account,
+        starts: &Starts,
+    ) -> Result<ThisDevice, Fault> {
         let own = folder.own_device(&account.address)?;
         let settings = starts(
             client_folder(folder),
@@ -136,13 +153,12 @@ impl ThisDevice {
         let version = settings.version;
         let client = started(folder, settings)?;
         let device = ThisDevice::of(folder, account.address, Arc::clone(&client), version, own);
-        let signed_in = device.and_then(|device| device.ready().map(|()| device));
-        if signed_in.is_err() {
-            // So that the folder is free again when the program tells the person about it.
+        if device.is_err() {
+            // So that the folder is free again.
             // drop: without a runtime there is no client that could be running
             drop(block_on(client.stop()));
         }
-        signed_in
+        device
     }
 
     /// The same with a client that is there already. It asks no server.
@@ -336,6 +352,11 @@ impl ThisDevice {
     fn lists(&self) -> MutexGuard<'_, Lists> {
         // The lists are changed only when a whole one was read and checked, so they are good after a panic too.
         self.0.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The team log as far as it was read. It asks nobody.
+    pub(super) fn team_as_read(&self) -> TeamLog {
+        self.lists().team.clone()
     }
 
     /// The team log, read on to its end.

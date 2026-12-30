@@ -319,7 +319,8 @@ const fn not_given(why: NotGiven) -> Refused {
 
 // ---- keys_add ----
 
-/// Leaves sealed keys for people who should have them. Each one is looked at by itself, and the answer says at its place what became of it.
+/// Leaves sealed keys for people who should have them, and notes which ones do not open. Each one is looked at by itself, and the answer says at its
+/// place what became of it.
 pub(super) async fn keys_add<S: Store>(
     allowed: Allowed<S, may::Own>,
     body: &mut impl Body,
@@ -327,26 +328,36 @@ pub(super) async fn keys_add<S: Store>(
     let who = allowed.who().ok_or(Refused::Stranger)?;
     // A key is signed by the device that sealed it, and an app has none.
     let device = who.device.ok_or(Refused::OutOfScope)?;
-    let NewWraps { keys } = document(body).await?;
+    let NewWraps { keys, damaged } = document(body).await?;
     let sealer = sealer(&allowed, who.account, device).await?;
     let looked = off_the_way(move || Looked::at(keys.into_vec(), |key| sealer.signed(key)));
     let Looked { signed, unsound } = looked.await?;
-    let added = match List::new(signed) {
-        // not one of them has the signature of this device
-        None => Vec::new(),
-        Some(keys) => {
-            let new = NewKeys {
-                account: who.account,
-                member: who.member,
-                device,
-                keys: NewWraps { keys },
-            };
-            allowed.order(new).await?.outcomes.into_vec()
+    let asked = damaged.as_slice().len();
+    let said = if signed.is_empty() && asked == 0 {
+        // Not one of the keys has the signature of this device, and there is nothing else to ask.
+        WrapsAdded {
+            outcomes: List::new(Vec::new()).ok_or(Refused::NotReadable)?,
+            damaged: List::new(Vec::new()).ok_or(Refused::NotReadable)?,
         }
+    } else {
+        let keys = List::new(signed).ok_or(Refused::NotReadable)?;
+        let new = NewKeys {
+            account: who.account,
+            member: who.member,
+            device,
+            keys: NewWraps { keys, damaged },
+        };
+        allowed.order(new).await?
     };
-    let outcomes = together(unsound, added).ok_or(Refused::NotReadable)?;
-    let outcomes = List::new(outcomes).ok_or(Refused::NotReadable)?;
-    let added = WrapsAdded { outcomes };
+    // An answer about another number of places belongs to another question.
+    if said.damaged.as_slice().len() != asked {
+        return Err(Refused::NotReadable);
+    }
+    let outcomes = together(unsound, said.outcomes.into_vec()).ok_or(Refused::NotReadable)?;
+    let added = WrapsAdded {
+        outcomes: List::new(outcomes).ok_or(Refused::NotReadable)?,
+        damaged: said.damaged,
+    };
     Reply::document(KeysAddAnswer {}, "what became of sealed keys", &added)
 }
 

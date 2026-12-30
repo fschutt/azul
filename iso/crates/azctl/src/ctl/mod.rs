@@ -15,6 +15,7 @@ macro_rules! say {
 
 pub mod abroad;
 pub mod account_invite;
+pub mod account_order;
 pub mod acme;
 pub mod alerts;
 pub mod api;
@@ -1545,9 +1546,13 @@ pub enum IncidentCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum LinkCmd {
-    /// Block a public link (and the object it maps to); nodes refuse it on their next poll.
+    /// Block a public link that was reported. The other links stay open.
     Block {
+        /// The 12 characters behind /l/ in its address.
         link_id: String,
+        /// The account it belongs to: 32 digits. Without it the link is one of a drive on the old servers.
+        #[arg(long, conflicts_with_all = ["reason", "report"])]
+        account: Option<azlin_regbase::AccountId>,
         #[arg(long, default_value = "notice (DSA Art. 16)")]
         reason: String,
         /// The content report this acts on, if any.
@@ -1556,9 +1561,12 @@ pub enum LinkCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Lift the block(s) on a link.
+    /// Let a blocked link open again.
     Unblock {
         link_id: String,
+        /// The account it belongs to: 32 digits. Without it the link is one of a drive on the old servers.
+        #[arg(long)]
+        account: Option<azlin_regbase::AccountId>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1945,6 +1953,8 @@ pub enum GoliveCmd {
 pub enum AccountCmd {
     /// A plan for somebody who has no account yet: a link that opens one account. A new cluster takes nobody without it.
     Invite(account_invite::InviteArgs),
+    #[command(flatten)]
+    Order(account_order::OrderCmd),
 }
 
 #[derive(Subcommand, Debug)]
@@ -7663,6 +7673,28 @@ async fn run(
             match cmd {
                 LinkCmd::Block {
                     link_id,
+                    account: Some(account),
+                    dry_run,
+                    ..
+                } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let does = account_order::about_link(&link_id, account_order::LinkIs::Blocked)?;
+                    let a = account_order::give(&ctl, &e, account, does, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, account_order::text))?;
+                }
+                LinkCmd::Unblock {
+                    link_id,
+                    account: Some(account),
+                    dry_run,
+                } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let does = account_order::about_link(&link_id, account_order::LinkIs::Open)?;
+                    let a = account_order::give(&ctl, &e, account, does, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, account_order::text))?;
+                }
+                LinkCmd::Block {
+                    link_id,
+                    account: None,
                     reason,
                     report,
                     dry_run,
@@ -7683,7 +7715,11 @@ async fn run(
                         })
                     })?;
                 }
-                LinkCmd::Unblock { link_id, dry_run } => {
+                LinkCmd::Unblock {
+                    link_id,
+                    account: None,
+                    dry_run,
+                } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = incident::link_unblock(&ctl, &link_id, dry_run).await?;
                     out::emit(&a, |a| {
@@ -9480,6 +9516,11 @@ async fn run(
                 AccountCmd::Invite(args) => {
                     let invited = account_invite::invite(&ctl, &e, &args).await?;
                     out::emit(&invited, account_invite::text)?;
+                }
+                AccountCmd::Order(cmd) => {
+                    live_guard_unless(&cfg, cmd.dry_run(), &e, yes).await?;
+                    let a = account_order::order(&ctl, &e, &cmd, yes).await?;
+                    out::emit(&a, |a| action_text(a, account_order::text))?;
                 }
             }
         }

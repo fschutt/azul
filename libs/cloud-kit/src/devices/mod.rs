@@ -23,6 +23,7 @@
 //! | `people.rs` | inviting another person, and sharing a space with her |
 //! | `coming.rs` | somebody comes in who was invited |
 //! | `keep.rs` | new keys after somebody has gone, and the keys for whoever has come |
+//! | `sign_out.rs` | this computer goes, and deletes its keys |
 //! | `reads.rs` | the signed lists and the keys of a space, for its drive |
 //! | `requests.rs` | what came into the file requests of a space |
 //! | `links.rs` | the links of a space, for whoever makes them |
@@ -59,6 +60,7 @@ mod people;
 mod reads;
 mod requests;
 mod send_back;
+mod sign_out;
 mod sign_up;
 mod space_change;
 mod this_device;
@@ -73,6 +75,7 @@ pub use azlin_client::enroll::{
 pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{Name, Names};
 pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
+pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_seams::AccountKind;
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
@@ -91,6 +94,7 @@ pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
 pub use people::{AnswerSeen, Colleague, ColleagueStands, Invited, Invitee, NameIs};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
+pub use sign_out::{sign_out, SignedOut, StillOnTheWay};
 pub use sign_up::SignUp;
 pub use space_change::NotChanged;
 pub use this_device::{HowNew, SpaceSeen, ThisDevice};

@@ -20,6 +20,7 @@ use azlin_wire::verbs::{
 use super::keys::seals_to;
 use super::lists::list_now;
 use super::sealed::Inside;
+use crate::damaged::Called;
 use crate::dispatch::sync::read::head_now;
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
@@ -107,6 +108,16 @@ impl MayFetch {
         !self.reads.is_empty()
     }
 
+    /// What they are in the list: they themselves and their groups. A wrap for one of these is a wrap for them.
+    pub(super) fn names(&self) -> impl Iterator<Item = &Grantee> {
+        self.reads.iter().chain(&self.sends)
+    }
+
+    /// Whether they may give the space a new key at any time.
+    pub(super) fn manages(&self) -> bool {
+        !self.manages.is_empty()
+    }
+
     /// Whether he may send files to this request.
     pub(super) fn sends_to(&self, list: &SpaceState, request: &RequestId) -> bool {
         let mut roles = self.sends.iter().filter_map(|to| list.grant(to));
@@ -115,7 +126,7 @@ impl MayFetch {
 
     /// Whether he may seal this older key to the newest one: he may change the key of the space, and by the list he may read that far back himself.
     pub(super) fn links(&self, older: Epoch) -> bool {
-        !self.manages.is_empty() && self.older.iter().any(|view| view.contains(older))
+        self.manages() && self.older.iter().any(|view| view.contains(older))
     }
 
     /// Whoever may read key 6 and not key 5 gets key 6 itself, and not key 5 wrapped to it.
@@ -273,8 +284,8 @@ pub(super) fn each_key_from(
     each_key(rows, account, space, to, begin.place(), each)
 }
 
-/// Everybody who should have the newest key of a space and has no wrap of it, and everybody who sends to a file request and does not have its
-/// address. They come in the order of [`MissingWrap`], from the one behind `after` on. Whoever has no good public key at the moment is not among
+/// Everybody who should have the newest key of a space and has no wrap of it, or one that does not open, and everybody who sends to a file request
+/// and does not have its address. They come in the order of [`MissingWrap`], from the one behind `after` on. Whoever has no good public key at the moment is not among
 /// them: nobody could seal to him.
 ///
 /// # Errors
@@ -302,9 +313,13 @@ pub fn missing(
     }
     let mut wraps = Vec::new();
     for (wrap, (to, inside)) in should {
-        if after.is_some_and(|after| wrap <= *after) || has(rows, list, to, inside, wrap.recipient)?
-        {
+        if after.is_some_and(|after| wrap <= *after) {
             continue;
+        }
+        match lies_there(rows, list, to, inside, wrap.recipient)? {
+            Lies::Here(called) if !called.is_missing() => continue,
+            // It is given out, and somebody says that it does not open.
+            Lies::Here(_) | Lies::Nowhere => {}
         }
         if wraps.len() >= most.max(1) {
             return Ok((wraps, Rest::More));
@@ -322,34 +337,56 @@ pub(super) const fn should_have(grant: &Grant, newest: Epoch) -> Inside {
     }
 }
 
+/// Whether a wrap lies at the place where somebody looks for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lies {
+    Nowhere,
+    /// One is there, and this stands beside it.
+    Here(Called),
+}
+
 /// Whether this key lies there for somebody, sealed to this public key of his.
-pub(super) fn has(
+pub(super) fn lies_there(
     rows: &(impl RegistryRead + ?Sized),
     list: &SpaceState,
     to: Grantee,
     inside: Inside,
     recipient: KeyId,
-) -> Result<bool, StoreError> {
-    let part = SpacePart::Key {
-        to: KeyFor::Somebody(to),
-        place: inside.place(recipient),
+) -> Result<Lies, StoreError> {
+    let Some(row) = wrap_at(rows, list, to, inside.place(recipient))? else {
+        return Ok(Lies::Nowhere);
     };
-    let key = SpaceRowKey::Of(list.id(), part);
-    let row = rows.space_row(&list.account(), &key)?;
-    match (row.map(|row| row.fact), inside) {
-        (None, _) => Ok(false),
+    let is_this_one = match inside {
         // The number of a key stands in its place. The address of every file request has the same place.
-        (Some(SpaceFact::Key(..)), Inside::Key(_) | Inside::Older(_)) => Ok(true),
-        (Some(SpaceFact::Key(_, row)), Inside::Address(_)) => Ok(inside.is_in(&row.key, list)),
-        (
-            Some(
-                SpaceFact::Root(_)
-                | SpaceFact::Now(_)
-                | SpaceFact::Grant(..)
-                | SpaceFact::Took(..)
-                | SpaceFact::Moved(..),
-            ),
-            _,
+        Inside::Key(_) | Inside::Older(_) => true,
+        Inside::Address(_) => inside.is_in(&row.key, list),
+    };
+    Ok(if is_this_one {
+        Lies::Here(row.called)
+    } else {
+        Lies::Nowhere
+    })
+}
+
+/// What lies at this place for somebody.
+pub(super) fn wrap_at(
+    rows: &(impl RegistryRead + ?Sized),
+    list: &SpaceState,
+    to: Grantee,
+    place: WrapPlace,
+) -> Result<Option<KeyRow>, StoreError> {
+    let to = KeyFor::Somebody(to);
+    let key = SpaceRowKey::Of(list.id(), SpacePart::Key { to, place });
+    let row = rows.space_row(&list.account(), &key)?;
+    match row.map(|row| row.fact) {
+        None => Ok(None),
+        Some(SpaceFact::Key(_, row)) => Ok(Some(row)),
+        Some(
+            SpaceFact::Root(_)
+            | SpaceFact::Now(_)
+            | SpaceFact::Grant(..)
+            | SpaceFact::Took(..)
+            | SpaceFact::Moved(..),
         ) => Err(StoreError::Corrupt("a key of a space")),
     }
 }

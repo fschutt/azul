@@ -25,7 +25,7 @@ use std::{
 
 use azcloud_kit::page_links::{make, stop, Signs, Wish};
 use azlin_keys::SeededEntropy;
-use azlin_linkkit::testing::{manifest, send_to, Connection, Storage, NOON};
+use azlin_linkkit::testing::{elsewhere, manifest, send_to, Connection, Storage, NOON};
 use azlin_wire::{
     values::Switch,
     verbs::{Guesses, LinkOpened, LoginOutcome, Rights},
@@ -126,7 +126,8 @@ fn scene(name: &str) -> Result<Storage, Box<dyn Error>> {
     let mut storage = Storage::new(shown, password, None, PIECE, &mut SeededEntropy::from_u64(1));
     let too_many = |whose| LoginOutcome::TooMany { whose, until: NOON };
     match name {
-        "folder" | "password" => {}
+        "folder" | "password" | "elsewhere" => {}
+        "elsewhere only" => storage.knows_link = false,
         "devices" => storage.counts_devices = true,
         "look" => {
             storage.open.rights = Rights::PreviewOnly;
@@ -153,7 +154,10 @@ fn answer() -> Result<(), Box<dyn Error>> {
         let answer = if let Some(name) = said["begin"].as_str() {
             storage = scene(name)?;
             connections.clear();
-            json!({ "link": Storage::link(word("base")).to_text().as_str(), "big": sha256(&noise(3_000_000)) })
+            let link = Storage::link(word("base"));
+            // This link says which storage has it.
+            let link = if name.starts_with("elsewhere") { link.at_storage(elsewhere()) } else { link };
+            json!({ "link": link.to_text().as_str(), "big": sha256(&noise(3_000_000)) })
         } else if let Some(number) = said["connection"].as_u64() {
             let connection = connections.entry(number).or_default();
             json!({ "answer": hex(&storage.answer_on(connection, &unhex(word("frame"))?)) })
