@@ -8,7 +8,7 @@ use azlin_erasure::Erased;
 use azlin_regbase::{
     AccountId, AccountRole, Again, DayStart, DeviceId, LeaderTime, MemberId, Place, SpaceId, Way,
 };
-use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48};
+use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48, RestoreEpoch};
 use azlin_spaces::{GrantRole, HistoryMode};
 use azlin_teamlog::{note_hash, EntitlementVersion, Op, Role, Which, Wipe};
 use azlin_wire::ids::Voucher;
@@ -850,7 +850,11 @@ fn a_deletion_that_waits_is_stopped() {
         bed.refused(AddsAs::Member, group, later),
         NotAdded::Account(AccountSays::ReadOnly(ReadOnlyWhy::Closing))
     );
-    let entry = Place { seq, hash };
+    let entry = Place {
+        seq,
+        hash,
+        restores: RestoreEpoch::ZERO,
+    };
     let stop = says(ALICES_LAPTOP, Op::Stop { entry });
     let stop = bed.change(vec![stop], Vec::new(), later);
     bed.must(AddsAs::Member, stop, later);

@@ -576,7 +576,7 @@ async fn an_app_that_is_too_old_hears_which_one_it_needs() {
 
 /// A device that has read more of the team log than this server goes to another one: this one may not know yet that somebody
 /// was let in, or taken out. RED when the server does not say how far it is, or when it says it to somebody who only has a
-/// link: how often a team changes is not his business.
+/// link, or who was taken out a minute ago: how often a team changes is not his business.
 #[tokio::test]
 async fn a_device_hears_how_far_this_server_has_read() {
     let bed = Bed::new();
@@ -589,6 +589,16 @@ async fn a_device_hears_how_far_this_server_has_read() {
     bed.desk.around().stand = Some(log_place(4));
     let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
     assert_eq!(stand(got), Setting::Is(log_place(4)));
+
+    for (may, says) in [
+        (May::Ended, Setting::Unset),
+        // this server does not know the entry yet that the credential names, and says how far it is
+        (May::Behind, Setting::Is(log_place(4))),
+    ] {
+        bed.desk.around().rights.insert(alice.member, may);
+        let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
+        assert_eq!(stand(got), says);
+    }
 
     let (guest, _) = bed.stranger();
     let (got, _) = bed.hello(&guest, &link_of(&bed, &alice)).await;

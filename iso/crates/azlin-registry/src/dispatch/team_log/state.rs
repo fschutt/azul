@@ -73,6 +73,9 @@ impl Refusal for NoTeam {
 /// second before that end. Example: a phone waits until noon, the servers lost the time at eleven, and somebody asks at three. The phone still
 /// waits, and that is right up to 11:59:59. The next entry of the log gets this time too.
 ///
+/// Ten minutes later nobody can sign that state any more: the program that holds the keys refuses a head whose time is that far from its own clock,
+/// and a device would refuse it as too old. So a team in which a wait would have ended gets no new head until the servers agree about the time.
+///
 /// # Errors
 ///
 /// See [`NoTeam`].

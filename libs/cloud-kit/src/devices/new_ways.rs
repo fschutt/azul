@@ -11,7 +11,7 @@ use azlin_client::{
     first::AccountAddress,
 };
 use azlin_keys::strong::recovery::{StrongCode, WayForm, WayOwner};
-use azlin_seams::{MemberId, OsEntropy, Stamp};
+use azlin_seams::{AccountId, MemberId, OsEntropy, Stamp};
 use azlin_teamlog::WaysStand;
 use zeroize::Zeroizing;
 
@@ -78,7 +78,7 @@ pub(super) fn printed_paper(
 ) -> Result<WayBack, Fault> {
     let code = StrongCode::generate(&mut OsEntropy).map_err(NoKeys::from)?;
     let owner = WayOwner {
-        account: address.account,
+        account: AccountId::from_bytes(*address.account.bytes()),
         member,
     };
     let way = WayBack::by_code(&owner, &code, WayForm::One, now)?;

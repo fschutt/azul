@@ -2,8 +2,9 @@
 //!
 //! *Example.* A program on Mallory's laptop seals rubbish to Anna as "the key of Sales". The servers see that his laptop
 //! has signed the envelope, and they cannot look inside. It lies in the place of the key, so they name nobody who misses
-//! one. Anna's device sees what is in it, and only she may say so: the servers take the envelope away and name her, and the
-//! next device of "Sales" that is awake seals the key to her again.
+//! one. Anna's device sees what is in it, and only she may say so. From then on the servers name her as somebody who misses the
+//! key, and the next device of "Sales" that is awake seals it to her again. Until that new envelope is there, the servers go on
+//! giving out the old one: they believe Anna that it is of no use to her, and they do not delete it on her word.
 
 use azlin_keys::strong::{space::WrapFailed, Fault, StrongError, WrapName};
 use azlin_seams::{DeviceId, KeyId};
@@ -60,8 +61,8 @@ impl Damaged {
     }
 }
 
-/// Tells the servers which envelopes give no key. They take them away, and then they name this person as one who misses the
-/// key. The rounds ([`keep_groups`](super::keep_groups) and the others) do it, and so does
+/// Tells the servers which envelopes give no key. They name this person as one who misses the key from then on, and a new
+/// envelope takes the place of the old one. The rounds ([`keep_groups`](super::keep_groups) and the others) do it, and so does
 /// [`read_person`](crate::signed_in::read_person).
 ///
 /// # Errors
