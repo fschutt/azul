@@ -492,7 +492,14 @@ impl MapState {
         }
     }
 
-    /// The root key that this node starts from, and its cluster. A dev build that has seen no root key keeps the first one that vouches in
+    /// The root key that this node starts from, and its cluster: the one that node.toml names, or the one that a dev build has kept. It is
+    /// there before the first map, and when the copy of the map does not hold. None: nobody named one, and none was seen.
+    pub fn starts_from(&self) -> Option<Issuer> {
+        let root = *self.root.read().unwrap_or_else(|p| p.into_inner());
+        root.issuer(&self.cluster)
+    }
+
+    /// The same root key, chosen now if it has to be. A dev build that has seen no root key keeps the first one that vouches in
     /// `rows` for a key of this cluster, and only when it can write it down: after a restart it would take another one.
     fn issuer(&self, rows: &[KeyRow]) -> Option<Issuer> {
         let mut root = self.root.write().unwrap_or_else(|p| p.into_inner());

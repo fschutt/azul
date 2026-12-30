@@ -14,11 +14,13 @@
 //!      another one      -> refused: a message is missing in the pack, was changed, or got another signature
 //! ```
 
-use azlin_content::pack::{pack_id, pack_name};
 use azlin_content::PackName;
 use azlin_regbase::{AccountId, Again, Named, RecordNumber, RecordPlace, SpaceId};
 use azlin_seams::{ByteCount, Hash48};
-use azlin_sync_node::{read_pack, BeforeRecord, SignedRecord, TidyUp, What, WhichLog, LOG_CAP};
+use azlin_sync_node::{
+    number_after, BeforeRecord, DeviceAuthor, RecordAuthor, SignedRecord, TidyUp, What, WhichLog,
+    LOG_CAP,
+};
 use azlin_wire::head::Header;
 use azlin_wire::limits::LOG_ENDS_MOST;
 use azlin_wire::values::{List, RecordBytes, Signatures};
@@ -32,18 +34,11 @@ use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::{Step, Stop, OTHER_ROW};
 use super::{Appended, LogAppend};
 use crate::error::{ApplyError, Invariant, StoreError};
-use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::sync_rows::{
     pack_object, AccountLogs, LogEndRow, PackedEnd, PackedRow, PackedRows, RecordRow, SameHash,
     SameRow, SpaceSync, Sum, SyncFact, SyncPart, SyncRow, SyncRowKey,
 };
-
-/// How far the numbers of a log go on above the last one of a copy, for each time that the storage was brought back from one.
-///
-/// Example: the copy is of Thursday and ends with message 100. On Friday morning ten more were written and lost, and some devices have read them.
-/// The first message after the restore has the number 4,294,967,396, so nobody takes it for the lost message 101.
-const ABOVE_A_COPY: u64 = 1 << 32;
 
 /// What the server found in a pack that is said to have the records of a log. The registry compares it with its own records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,9 +56,7 @@ impl PackRead {
     /// `None`: the pack does not have the records that `tidy` says, so the registry does not have to be asked.
     #[must_use]
     pub fn of(tidy: &TidyUp, pack: &[u8], older: Option<RecordNumber>) -> Option<PackRead> {
-        let records = read_pack(tidy.from, pack).ok()?;
-        tidy.check(records.iter().map(|logged| logged.record.text_bytes()))
-            .ok()?;
+        let records = tidy.open(pack).ok()?;
         let mut sum = Sum::START;
         let mut of_the_older = Sum::START;
         for logged in &records {
@@ -73,7 +66,7 @@ impl PackRead {
             }
         }
         Some(PackRead {
-            hash: pack_name(pack),
+            hash: tidy.pack,
             sum,
             of_the_older,
         })
@@ -131,17 +124,21 @@ pub(super) fn append<V: RegistryRead>(
     if let Some(stands) = same(step, log, &record)? {
         return Ok(stands);
     }
-    let sealed_with_the_key = match (&author, tidy) {
-        (Author::Person { .. } | Author::App { .. }, _) if author.changes() => true,
-        // His comment is sealed with the key of the link.
-        (Author::Visitor, None) => false,
-        (Author::Person { .. } | Author::App { .. } | Author::Visitor, _) => {
-            return Err(NoSync::NotHis(NotHis::Role).into())
-        }
+    let may = match (&author, tidy) {
+        (Author::Person { .. } | Author::App { .. }, _) => author.changes(),
+        (Author::Visitor, None) => true,
+        (Author::Visitor, Some(_)) => false,
     };
+    if !may {
+        return Err(NoSync::NotHis(NotHis::Role).into());
+    }
     let newest = step.space.key_epoch;
-    if sealed_with_the_key && record.text().key_epoch != newest {
-        return Err(NoSync::OtherKey { newest }.into());
+    match &record.text().author {
+        RecordAuthor::Device(DeviceAuthor { key_epoch, .. }) if *key_epoch != newest => {
+            return Err(NoSync::OtherKey { newest }.into())
+        }
+        // The comment of a visitor is sealed with the key of his link, and names no key of the space.
+        RecordAuthor::Device(_) | RecordAuthor::Visitor { .. } | RecordAuthor::Group => {}
     }
     let next = next(step, log, &record)?;
     if let Some(tidy) = tidy {
@@ -243,18 +240,15 @@ pub(super) fn next<V: RegistryRead>(
     })
 }
 
-/// The number of the next record: one more than the last one. The first one after a restore of the whole storage goes far above it, see
-/// [`ABOVE_A_COPY`].
+/// The number of the next record: one more than the last one. The first one after a restore of the whole storage goes far above it.
+///
+/// Example: the copy is of Thursday and ends with message 100. On Friday morning ten more were written and lost, and some devices have read them.
+/// The first message after the restore has the number 4,294,967,396, so nobody takes it for the lost message 101.
 fn number_behind(end: Option<&LogEndRow>, copies: u32) -> Result<RecordNumber, ApplyError> {
     const NONE_LEFT: Invariant = Invariant::new("a_log_has_no_number_left");
-    let (last, seen) = end.map_or((0, 0), |end| (end.end.number.get(), end.copies));
-    let more = match u64::from(copies.saturating_sub(seen)) {
-        0 => Some(1),
-        times => times.checked_mul(ABOVE_A_COPY),
-    };
-    more.and_then(|more| last.checked_add(more))
-        .and_then(RecordNumber::new)
-        .ok_or_else(|| NONE_LEFT.into())
+    let seen = end.map_or(0, |end| end.copies);
+    let last = end.map(|end| end.end.number);
+    number_after(last, copies.saturating_sub(seen)).ok_or_else(|| NONE_LEFT.into())
 }
 
 /// Whether the log has this place, and whether the author can have written behind it.
@@ -357,13 +351,6 @@ pub(super) fn write<V: RegistryRead>(
             gone: end.and_then(|end| end.gone),
         },
     ));
-    step.tells(DerivedEvent {
-        kind: EventKind::LogAppended,
-        account: step.account.account,
-        subject: EventSubject::Space(space),
-        audience: Audience::AllDevicesOfAccount,
-        index: step.ctx.index,
-    });
     Ok(Appended {
         again: Again::Now,
         place,
@@ -415,9 +402,8 @@ fn tidy_up<V: RegistryRead>(
             (tidy.from == BeforeRecord::At { place }).then_some(Summed::NOTHING)
         }
         (Some(older), Some(pack)) => {
-            let goes_on = pack == pack_id(&older.pack)
-                && tidy.from == older.from
-                && read.of_the_older == older.sum;
+            let goes_on =
+                pack == older.pack && tidy.from == older.from && read.of_the_older == older.sum;
             goes_on.then_some(Summed {
                 sum: older.sum,
                 count: older.count,
@@ -437,7 +423,7 @@ fn tidy_up<V: RegistryRead>(
     };
     let summed = sum_of(step, log, first, tidy.through, begins)?;
     let ours = summed.ok_or(BAD)?;
-    if ours.sum != read.sum || ours.count != tidy.count || pack_id(&read.hash) != tidy.pack {
+    if ours.sum != read.sum || ours.count != tidy.count || read.hash != tidy.pack {
         return Err(BAD.into());
     }
 
