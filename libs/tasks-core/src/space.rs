@@ -1,4 +1,7 @@
 //! The two places of a project as they are in the program: the space of a group, and a folder of this computer.
+//!
+//! The space lies in a folder or a bucket of one's own ([`SpaceGround::of`]), or on an Azlin storage ([`SpaceGround::on_azlin`], feature `azlin`). A
+//! project is the same on both.
 
 use std::{
     io::ErrorKind,
@@ -7,6 +10,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "azlin")]
+use azlin_space_kit::azlin::{AzlinSpace, HeldUp, Part, Then};
 use azlin_space_kit::{Role, Space, Written};
 use azul_storage::{
     durable::{self, Mode},
@@ -47,25 +52,76 @@ fn trouble(why: DriveError) -> Trouble {
 
 /// The space of a group, for one exchange: what this account can do is asked when it begins.
 pub struct SpaceGround<'a> {
-    space: &'a Space,
+    space: Where<'a>,
     drive: Arc<dyn Drive>,
     right: Right,
 }
 
+/// Where the space lies.
+enum Where<'a> {
+    OwnDrive(&'a Space),
+    #[cfg(feature = "azlin")]
+    Azlin(&'a AzlinSpace),
+}
+
+fn right(role: Role) -> Result<Right, Trouble> {
+    match role {
+        Role::Manager | Role::Editor => Ok(Right::Write),
+        Role::Viewer => Ok(Right::Read),
+        Role::Uploader => Err(Trouble::NoRight("this account only sends files to the group, and reads none".to_owned())),
+    }
+}
+
 impl<'a> SpaceGround<'a> {
-    /// The space.
+    /// The space, in a folder or a bucket of one's own.
     ///
     /// # Errors
     ///
     /// The drive was not reached, or this account cannot read here.
     pub fn of(space: &'a Space) -> Result<SpaceGround<'a>, Trouble> {
-        let right = match space.role().map_err(trouble)? {
-            Role::Manager | Role::Editor => Right::Write,
-            Role::Viewer => Right::Read,
-            Role::Uploader => return Err(Trouble::NoRight("this account only sends files to the group, and reads none".to_owned())),
-        };
-        Ok(SpaceGround { space, drive: space.drive().map_err(trouble)?, right })
+        let right = right(space.role().map_err(trouble)?)?;
+        Ok(SpaceGround { space: Where::OwnDrive(space), drive: space.drive().map_err(trouble)?, right })
     }
+
+    /// The space, on an Azlin storage.
+    ///
+    /// # Errors
+    ///
+    /// The storage was not reached, or this account cannot read here.
+    #[cfg(feature = "azlin")]
+    pub fn on_azlin(space: &'a AzlinSpace) -> Result<SpaceGround<'a>, Trouble> {
+        let right = right(space.role().map_err(trouble)?)?;
+        let drive = space.drive().map_err(trouble)?;
+        Ok(SpaceGround { space: Where::Azlin(space), drive: Arc::clone(drive.files()) as Arc<dyn Drive>, right })
+    }
+
+    /// Adds a line, on whichever of the two the space lies.
+    fn add(&self, log: &str, text: &str) -> Result<Written, DriveError> {
+        match self.space {
+            Where::OwnDrive(space) => Ok(space.log(log)?.add(text, None)),
+            #[cfg(feature = "azlin")]
+            Where::Azlin(space) => Ok(space.log(log)?.append(text)),
+        }
+    }
+}
+
+/// The lines of a log on an Azlin storage. A line that cannot be read yet is an error and no end: it may take twenty numbers, and a device that passed over it
+/// would give the next twenty to itself that somebody else has.
+#[cfg(feature = "azlin")]
+fn page(part: Part) -> Result<Page, Trouble> {
+    let next = match part.then {
+        Then::End => None,
+        Then::From(number) => Some(number),
+        Then::HeldUp { number, why } => {
+            let text = format!("line {number}: {why}");
+            return Err(match why {
+                HeldUp::KeyOnItsWay { .. } | HeldUp::NotYet(_) => Trouble::NotYet(text),
+                HeldUp::KeyNeverHere { .. } => Trouble::NoRight(text),
+            });
+        }
+    };
+    let lines = part.lines.into_iter().map(|line| crate::ground::Line { number: line.number, text: line.text, mark: line.mark });
+    Ok(Page { lines: lines.collect(), next })
 }
 
 impl Ground for SpaceGround<'_> {
@@ -118,20 +174,21 @@ impl Ground for SpaceGround<'_> {
     }
 
     fn note(&self, log: &str, text: &str) -> Noted {
-        let log = match self.space.log(log) {
-            Ok(log) => log,
-            Err(why) => return Noted::Not(trouble(why)),
-        };
-        match log.add(text, None) {
-            Written::Done(_) | Written::Unnoted { .. } => Noted::Done,
-            Written::Unsure { why, .. } => Noted::Unsure(trouble(why)),
-            Written::Theirs => Noted::Theirs,
-            Written::NotReached(why) | Written::Refused(why) => Noted::Not(trouble(why)),
+        match self.add(log, text) {
+            Ok(Written::Done(_) | Written::Unnoted { .. }) => Noted::Done,
+            Ok(Written::Unsure { why, .. }) => Noted::Unsure(trouble(why)),
+            Ok(Written::Theirs) => Noted::Theirs,
+            Ok(Written::NotReached(why) | Written::Refused(why)) | Err(why) => Noted::Not(trouble(why)),
         }
     }
 
     fn lines(&self, log: &str, from: u64) -> Result<Page, Trouble> {
-        let lines = self.space.log(log).and_then(|log| log.read(from, LINES)).map_err(trouble)?;
+        let space = match self.space {
+            Where::OwnDrive(space) => space,
+            #[cfg(feature = "azlin")]
+            Where::Azlin(space) => return page(space.log(log).and_then(|log| log.read(from, LINES)).map_err(trouble)?),
+        };
+        let lines = space.log(log).and_then(|log| log.read(from, LINES)).map_err(trouble)?;
         let next = lines.last().filter(|_| lines.len() >= LINES).map(|line| line.number + 1);
         let lines = lines.into_iter().map(|line| crate::ground::Line { number: line.number, text: line.text, mark: line.mark });
         Ok(Page { lines: lines.collect(), next })
