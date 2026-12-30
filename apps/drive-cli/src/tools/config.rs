@@ -144,7 +144,18 @@ pub fn parse_env_file(text: &str) -> Vars {
     out
 }
 
-fn load_config(path: &Path) -> Result<Vars, Failure> {
+/// Refuses `path` when it lies in the folder of the computer and somebody who is no administrator can change it: what lies there counts for every
+/// user. A place somewhere else is not judged here.
+///
+/// # Errors
+///
+/// As [`perm::check_the_computers`].
+pub fn check_place(vars: &Vars, path: &Path) -> Result<(), Failure> {
+    perm::check_the_computers(&system_config_dir(vars), path)
+}
+
+fn load_config(path: &Path, vars: &Vars) -> Result<Vars, Failure> {
+    check_place(vars, path)?;
     let bytes = perm::read_capped(path, MAX_CONFIG_BYTES)?;
     let text = String::from_utf8_lossy(&bytes);
     let values = parse_env_file(&text);
@@ -174,7 +185,7 @@ pub fn file_of(parsed: &Parsed, vars: &Vars) -> Option<PathBuf> {
 ///
 /// # Errors
 ///
-/// A failure (78) when a config file that was named is missing or too open.
+/// A failure (78) when a config file that was named is missing or too open, and the ones of [`check_place`].
 pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
     let system = parsed.has("system");
     let (config_file, file) = match file_of(parsed, vars) {
@@ -185,7 +196,7 @@ pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
                     format!("the config file {} is not there", path.display()),
                 ));
             }
-            let values = load_config(&path)?;
+            let values = load_config(&path, vars)?;
             (Some(path), values)
         }
         None => (None, Vars::new()),
@@ -206,6 +217,10 @@ pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
     let state_dir = pick("state-dir", "AZDRIVE_STATE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| state_dir(vars, system));
+    // Both can be in the folder of the computer: with --system, and for a user without a folder of his own.
+    for dir in [&config_dir, &state_dir] {
+        check_place(vars, dir)?;
+    }
     Ok(Settings {
         config_file,
         link: pick("link", "AZDRIVE_LINK").map(PathBuf::from),

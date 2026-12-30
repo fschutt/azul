@@ -1586,6 +1586,7 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             format!("backup run: there is no job file {job}.job in {}", user_jobs.display()),
         ));
     };
+    config::check_place(&cx.settings.vars, &path)?;
     let platform = cx.parts.platform.clone();
     let here = platform.logical(&path);
     let starts_for = StartsFor::of_job(&platform, &here, &config::system_config_dir(&cx.settings.vars));

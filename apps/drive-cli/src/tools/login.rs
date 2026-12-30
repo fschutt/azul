@@ -13,6 +13,7 @@ use azul_storage::verbs;
 use serde_json::{json, Value};
 
 use super::{
+    config,
     exit::{self, from_ops, Failure},
     keys::{self, WRITTEN_BY},
     perm, session, timefmt, Ctx,
@@ -111,6 +112,13 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         .map(|text| format!("{text}\n"))
         .map_err(|e| Failure::new(exit::FAILED, "json", format!("login: the link cannot be written: {e}")))?;
     let link = DriveLink::parse(link_text.as_bytes()).map_err(|code| session::link_failure(&code, from))?;
+    if cx.settings.system {
+        // Before the first file goes into it: the one that is made here is closed to the other users, and what is made in it is so too.
+        perm::make_the_computers_dir(&cx.settings.config_dir)?;
+        if let Some(file) = &link.credentials_file {
+            perm::check_credentials_of_the_computer(&cx.settings.config_dir, Path::new(file))?;
+        }
+    }
     let now = cx.parts.clock.now();
     let (credentials, expires) = session::credentials(&link, from, now)?;
 
@@ -120,6 +128,8 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     };
     let dir = cx.settings.config_dir.clone();
     let config_path = dir.join("config");
+    // Its lines go on into the new one.
+    config::check_place(&cx.settings.vars, &config_path)?;
     let existing = std::fs::read_to_string(&config_path).ok();
     let ours = existing.as_ref().is_some_and(|text| text.starts_with(CONFIG_MARKER));
     // a prefix that an earlier login wrote was for the earlier link

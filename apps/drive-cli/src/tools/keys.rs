@@ -12,7 +12,7 @@ use azlin_drop::{secretfile, DropPublic, DropPublicRecord, DropSecret};
 use serde_json::json;
 
 use super::{
-    config::Settings,
+    config::{self, Settings},
     exit::{self, Failure},
     perm, Ctx,
 };
@@ -68,7 +68,7 @@ pub fn load_secret(path: &Path) -> Result<DropSecret, Failure> {
 ///
 /// # Errors
 ///
-/// A failure (78, `no-recipient`) when there is none, and the ones of [`load_recipient`].
+/// A failure (78, `no-recipient`) when there is none, and the ones of [`config::check_place`] and [`load_recipient`].
 pub fn recipient(settings: &Settings) -> Result<(PathBuf, DropPublic), Failure> {
     let path = settings
         .recipient_candidates()
@@ -82,6 +82,7 @@ or store one with azdrive login --recipient FILE. For data that is meant to stay
                     .to_string(),
             )
         })?;
+    config::check_place(&settings.vars, &path)?;
     let public = load_recipient(&path)?;
     Ok((path, public))
 }

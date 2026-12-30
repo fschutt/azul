@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use azul_storage::Credentials;
 
 use super::{
-    config::Settings,
+    config::{self, Settings},
     exit::{self, Failure},
     perm, Parts,
 };
@@ -68,10 +68,11 @@ pub fn link_failure(code: &str, path: &Path) -> Failure {
 ///
 /// # Errors
 ///
-/// A failure (78, `no-login`) that says what to run.
+/// A failure (78, `no-login`) that says what to run, and the ones of [`config::check_place`].
 pub fn find_link(settings: &Settings) -> Result<PathBuf, Failure> {
     let candidates = settings.link_candidates();
     if let Some(found) = candidates.iter().find(|p| p.is_file()) {
+        config::check_place(&settings.vars, found)?;
         return Ok(found.clone());
     }
     let tried = candidates
