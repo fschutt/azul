@@ -1,0 +1,15 @@
+# row: SAFETY-zh-a-ban-of-the-spring-is-too-old
+# why: a registry that was restored from an old copy forgets a ban for good
+# killers: azlin-registry:a_ban_that_comes_after_its_last_day_locks_at_once
+diff --git a/iso/crates/azlin-registry/src/account/ban.rs b/iso/crates/azlin-registry/src/account/ban.rs
+--- a/iso/crates/azlin-registry/src/account/ban.rs
++++ b/iso/crates/azlin-registry/src/account/ban.rs
+@@ -86,7 +86,7 @@
+     signed: DayStart,
+     now: LeaderTime,
+ ) -> Result<Option<AccountRow>, AccountRefusal> {
+-    check_until(until, signed)?;
++    check_until(until, signed.max(DayStart::of(now)))?;
+     if is_over(row.ban_until, now) || row.ban_until == Some(until) {
+         return Ok(None);
+     }
