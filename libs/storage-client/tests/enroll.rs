@@ -12,19 +12,18 @@ use azlin_client::{
         arrived, missing_wraps, new_ways, paper_text, person_key, shown, Arrived, BadNote,
         DeviceNote, Foreknown, Inside, NewAccount, NewDevice, NewWays, NoEntry, NoKeys, NoLock,
         NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper, Renewed,
-        SeenCode, Shown, SignOut, SignersInLog, SpaceNote, Standing, TakeOut, TooOld, WayBack,
-        WayStanding, Whom, CODE_LIFE, IN_TIME,
+        SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack, WayStanding, Whom,
+        CODE_LIFE, IN_TIME,
     },
     first::{AccountAddress, AzlinText},
 };
 use azlin_keys::{
-    member::KeyBundle,
     strong::{
-        person::{open_older, PersonKey},
+        person::{open_person_key, KeyWrap, PersonKey, WrapName},
         recovery::{StrongCode, WayForm, WayOwner},
-        StrongEnvelope, StrongPublic,
+        KeyBundle, StrongEnvelope, StrongKeys, StrongPublic,
     },
-    EntropyError, VerifyAt,
+    EntropyError,
 };
 use azlin_regbase::{
     document_verifier, sign_key_proof, verify_key_proof, EntryRead, Exporter, Kept, Place,
@@ -601,26 +600,17 @@ fn locking_everything_else_leaves_the_thief_with_a_dead_key() {
     // What was sealed to the key before still opens: the next key opens that one.
     let mut keys = server.keys.iter();
     let link = keys.find(|key| key.kind == WrapKind::Older).unwrap();
-    let link = StrongEnvelope::from_bytes(&policy(), link.envelope.as_bytes()).unwrap();
+    let envelope = StrongEnvelope::from_bytes(&policy(), link.envelope.as_bytes()).unwrap();
+    let (epoch, to) = (link.epoch, link.recipient);
+    let name = WrapName::Older { epoch, to };
+    let link = KeyWrap { name, envelope };
     let named = PersonKey {
         epoch: Epoch::FIRST,
         keys: strong(before.keys.as_ref().unwrap()),
         since: ChainSeq::MIN,
     };
-    let signers = SignersInLog {
-        log: &server.log,
-        now: at(121),
-    };
-    let place = VerifyAt::ChainSeq(server.place().seq);
-    let older = open_older(
-        &policy(),
-        &link,
-        &on_laptop,
-        &member,
-        &named,
-        &signers,
-        place,
-    );
+    let next = StrongKeys::from_bundle(&on_laptop).unwrap();
+    let older = open_person_key(&policy(), &link, &member, &named, next.kem_secret());
     assert_eq!(older.unwrap().public(), new.person().public());
 }
 
