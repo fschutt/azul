@@ -37,6 +37,7 @@
 
 pub mod shares;
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use azlin_contract::native::Right;
@@ -54,6 +55,7 @@ use super::asked::{About, Asker, Known, May, Places, Reach, Whether, Yes};
 use super::{account, rows, NoRow};
 use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
 use crate::entries::{EntryKey, LogOf};
+use crate::erase_rows::{kept, open_to, OpenTo};
 use crate::error::StoreError;
 use crate::rows::{DeviceState, MemberState, RevocationSubject};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
@@ -76,6 +78,7 @@ pub fn may<R: RegistryRead + ?Sized>(
         view: &view,
         teams,
         now,
+        open: Cell::new(None),
     };
     match look.answer(whether) {
         Ok(yes) => Ok(May::Yes(yes)),
@@ -228,6 +231,9 @@ struct Look<'a> {
     view: &'a dyn RegistryRead,
     teams: &'a dyn TeamStates,
     now: LeaderTime,
+    /// What was read last about an erased account. The space mostly belongs to the account of whoever
+    /// asks, and then the same three rows are not read twice.
+    open: Cell<Option<(AccountId, OpenTo)>>,
 }
 
 impl Look<'_> {
@@ -355,6 +361,18 @@ impl Look<'_> {
         }
     }
 
+    /// What of an account is still open to people, when somebody has deleted it.
+    fn open_to(&self, account: AccountId) -> Result<OpenTo, No> {
+        if let Some((of, open)) = self.open.get() {
+            if of == account {
+                return Ok(open);
+            }
+        }
+        let open = open_to(&self.view, account)?;
+        self.open.set(Some((account, open)));
+        Ok(open)
+    }
+
     // ---- who asks ----
 
     /// Whether the credential still counts. Its signatures were checked when the connection began;
@@ -365,6 +383,12 @@ impl Look<'_> {
             return Err(No::Is(May::Expired));
         }
         let with = with(known)?;
+        match self.open_to(who.account)? {
+            // Whose account has spaces that stay, still reads them.
+            OpenTo::All | OpenTo::KeptSpaces => {}
+            // The answer to `session_refresh` says that the account is gone.
+            OpenTo::Nobody => return Err(No::Is(May::Expired)),
+        }
         // First how far this server has read. Without that, somebody who was let in a second ago
         // would hear "there is no such person".
         let team = self.team(&who.account)?.ok_or(No::Is(May::Behind))?;
@@ -417,6 +441,11 @@ impl Look<'_> {
         if let Some(id) = &who.device {
             let in_the_log = team.device(id).ok_or(No::Is(May::Never))?;
             let row = rows::device(&self.view, &who.account, &who.member, id)?;
+            // The answer with this credential never came to the device, and it has asked again since. So
+            // whoever has it took it from somewhere else.
+            if row.is_lost(&known.nonce) {
+                return Err(No::Is(May::Expired));
+            }
             for state in [device_in_the_row(&in_the_log.state), row.state] {
                 match state {
                     DeviceState::Active => {}
@@ -531,11 +560,27 @@ impl Look<'_> {
         self.by_grants(caller, &row, needs)
     }
 
+    /// Whether somebody still reads in a space of this account. Its rows go away while the account is
+    /// erased, so this is asked before they are read.
+    ///
+    /// Example: Anna has deleted her account, and a court wants her to keep "contracts". Bob can still
+    /// read there. Everything else of hers sounds to him as if it had never been.
+    fn is_open(&self, account: AccountId, space: SpaceId) -> Result<bool, No> {
+        Ok(match self.open_to(account)? {
+            OpenTo::All => true,
+            OpenTo::KeptSpaces => kept(&self.view, account, space)?.is_some(),
+            OpenTo::Nobody => false,
+        })
+    }
+
     /// The space as it is now. `None`: nobody has made one with this number.
     fn space(&self, space: SpaceId) -> Result<Option<SpaceRow>, No> {
         let Some(owner) = self.view.space_owner(&space)? else {
             return Ok(None);
         };
+        if !self.is_open(owner, space)? {
+            return Err(No::Is(May::Never));
+        }
         let key = SpaceRowKey::Of(space, SpacePart::Now);
         let row = self.view.space_row(&owner, &key)?;
         match row.map(|row| row.fact) {
@@ -691,6 +736,7 @@ impl Look<'_> {
             About::Invitation { account, member } => self.invited(account, member),
             // Without this question every number that somebody draws would open the door.
             About::NewAccount { account, voucher } => {
+                self.takes_somebody_in(account)?;
                 let paid = self.view.account(account)?.is_some();
                 if !paid && !self.invited_to_open(account, voucher.as_ref())? {
                     return Err(No::Is(May::Never));
@@ -731,7 +777,16 @@ impl Look<'_> {
         Ok(free && DayStart::of(self.now) < invitation.over_from)
     }
 
+    /// An account that is erased takes nobody in, not even when somebody pays for it again.
+    fn takes_somebody_in(&self, account: &AccountId) -> Result<(), No> {
+        match self.open_to(*account)? {
+            OpenTo::All => Ok(()),
+            OpenTo::KeptSpaces | OpenTo::Nobody => Err(No::Is(May::Never)),
+        }
+    }
+
     fn invited(&self, account: &AccountId, member: &MemberId) -> Result<Yes, No> {
+        self.takes_somebody_in(account)?;
         let row = rows::member(&self.view, account, member)?;
         let team = self.team(account)?.ok_or(No::Is(May::Never))?;
         let in_the_log = team.member(member).ok_or(No::Is(May::Never))?;
