@@ -69,9 +69,9 @@ fn add_line(file: &Path, text: &str) -> io::Result<()> {
     fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(format!("{text}\n").as_bytes())
 }
 
-/// The text of a file without the line ends at its end, as the shell gives it. A file that is not there has no text.
-fn text(file: &Path) -> String {
-    String::from_utf8_lossy(&fs::read(file).unwrap_or_default()).trim_end_matches('\n').to_string()
+/// The text of a file without the line ends at its end, as the shell gives it.
+fn text(file: &Path) -> io::Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(file)?).trim_end_matches('\n').to_string())
 }
 
 fn compile(here: &Path, words: &[String]) -> io::Result<u8> {
@@ -90,9 +90,11 @@ fn compile(here: &Path, words: &[String]) -> io::Result<u8> {
     let call = call_of(words);
     let source = call.source.display();
     if let Some(file) = &call.inputs {
-        let mut said = if call.test { format!("x.d: {source}\n") } else { format!("x.d: {source} {}\n# env-dep:FAKE_VAR=hello\n", text(&here.join("extra-inputs"))) };
+        let extra = here.join("extra-inputs");
+        let more = if extra.is_file() { text(&extra)? } else { String::new() };
+        let mut said = if call.test { format!("x.d: {source}\n") } else { format!("x.d: {source} {more}\n# env-dep:FAKE_VAR=hello\n") };
         if here.join("envdep").is_file() {
-            said += &format!("# env-dep:OUT_DIR={}\n", text(&here.join("envdep")));
+            said += &format!("# env-dep:OUT_DIR={}\n", text(&here.join("envdep"))?);
         }
         if here.join("bin-exe").is_file() {
             said += "# env-dep:CARGO_BIN_EXE_tool=/x/tool\n";
@@ -103,14 +105,14 @@ fn compile(here: &Path, words: &[String]) -> io::Result<u8> {
     if call.emit.is_none() {
         return Ok(0);
     }
-    let code = text(&call.source);
+    let code = text(&call.source)?;
     if code.contains("FAIL") {
         eprintln!("error: it fails");
         return Ok(1);
     }
     add_line(&here.join("count"), "x")?;
     add_line(&here.join("calls"), &words.join(" "))?;
-    let other = if here.join("nondeterministic").is_file() { text(&here.join("count")).lines().count().to_string() } else { String::new() };
+    let other = if here.join("nondeterministic").is_file() { text(&here.join("count"))?.lines().count().to_string() } else { String::new() };
     let (name, extra, to) = (&call.name, &call.extra, call.out.display());
     if call.test {
         let program = call.out.join(format!("{name}{extra}{}", env::consts::EXE_SUFFIX));
@@ -121,7 +123,7 @@ fn compile(here: &Path, words: &[String]) -> io::Result<u8> {
     }
     let mut body = format!("{name} {code} {other}");
     if here.join("leak").is_file() {
-        body += &format!(" {}", text(&here.join("leak")));
+        body += &format!(" {}", text(&here.join("leak"))?);
     }
     fs::write(call.out.join(format!("lib{name}{extra}.rlib")), format!("rlib {body}\n"))?;
     fs::write(call.out.join(format!("lib{name}{extra}.rmeta")), format!("rmeta {body}\n"))?;
