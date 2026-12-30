@@ -55,7 +55,7 @@ use std::{
 use azlin_client::Client;
 use azlin_known::Read;
 use azlin_regbase::DocumentKey;
-use azlin_seams::{Epoch, SpaceId};
+use azlin_seams::{AccountId, Epoch, SpaceId};
 use azlin_space_log::{Author, Members, Position};
 use azul_crypto::kdf::blake3_derive_key;
 use azul_storage::{
@@ -80,6 +80,8 @@ const INDEX_KEY: &str = "azlin 2026-12 key of the index of a drive in a space v1
 /// What the signed lists of a space say at one moment.
 #[derive(Clone)]
 pub struct ListsNow {
+    /// The account that the space belongs to. For a guest it is not his own.
+    pub account: AccountId,
     /// Who may write.
     pub members: Arc<dyn Members + Send>,
     /// How far this device has read the two lists. A new entry says it.
