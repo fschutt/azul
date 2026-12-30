@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::raft::RaftResponse;
-use openraft::{BasicNode, CommittedLeaderId, LogId};
+use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
+use openraft::{BasicNode, CommittedLeaderId, LogId, Vote};
 
 use super::tests::{group_of, put, test_net};
-use super::{all_hold, Earlier, Group, Membership, Metrics, RaftNode, Voters, VotersStay};
+use super::{all_hold, Earlier, Group, Membership, Metrics, OwnCopy, RaftNode, Voters, VotersStay};
 use crate::s3d::meta::{LogStore, StateMachine};
 
 /// The servers `ids` as members of a group.
@@ -106,6 +107,41 @@ fn members(node: &RaftNode) -> BTreeMap<u64, String> {
         Membership::Read(members) => members,
         Membership::Unread(why) => panic!("the leader knows its group: {why:?}"),
     }
+}
+
+/// All servers lost power, and a new leader does not know yet how much was saved. RED when a server takes the old number
+/// that the leader begins with, or none at all, for the end of what was saved: it would call its copy up to date and say
+/// that a file is not there which only has not arrived. iso/mutants/EARLIER-COMMIT.patch takes the old number.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_leader_says_how_much_was_saved_only_after_an_entry_of_its_own_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+    let sm =
+        StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snapshots")).unwrap();
+    let node = RaftNode::start(1, RaftNode::config(true), test_net(), log, sm)
+        .await
+        .unwrap();
+    // server 2 leads in term 5
+    let at = |term, index| Some(LogId::new(CommittedLeaderId::new(term, 2), index));
+    for (leader_commit, copy) in [
+        (None, OwnCopy::NotKnown),
+        (at(4, 0), OwnCopy::NotKnown),
+        (at(5, 1_000), OwnCopy::Behind),
+    ] {
+        let word = AppendEntriesRequest {
+            vote: Vote::new_committed(5, 2),
+            prev_log_id: None,
+            entries: vec![],
+            leader_commit,
+        };
+        let answer = node.append(word).await;
+        assert!(
+            matches!(answer, Ok(AppendEntriesResponse::Success)),
+            "{leader_commit:?}: {answer:?}"
+        );
+        assert_eq!(node.own_copy(), copy, "{leader_commit:?}");
+    }
+    node.shutdown().await;
 }
 
 /// Server 2 votes, and this server still has its word from before the last release. Server 3 runs that old one. RED when it

@@ -1523,6 +1523,10 @@ impl RaftNode {
 
     /// What a leader sends (`/raft/append`): new entries, or only that it is there. Either way it says up to which entry
     /// everything counts, and this server keeps that ([`Self::own_copy`]).
+    ///
+    /// A new leader does not know that until an entry of its own term counts. Example: all servers lose power. Entry 950
+    /// was saved, and the disks of all of them say "900 counts" when they start again. Until then the new leader says 900,
+    /// and that is not kept.
     pub async fn append(
         &self,
         req: AppendEntriesRequest<TypeConfig>,
@@ -1530,14 +1534,17 @@ impl RaftNode {
         let Some(raft) = self.handle() else {
             return Err(Box::new(RaftError::Fatal(openraft::error::Fatal::Stopped)));
         };
-        let committed = req.leader_commit.map_or(0, |at| at.index);
+        let term = req.vote.leader_id().term;
+        let committed = req.leader_commit.filter(|at| at.leader_id.term == term);
         let answer = raft.append_entries(req).await.map_err(Box::new)?;
         match answer {
             AppendEntriesResponse::Success
             | AppendEntriesResponse::PartialSuccess(_)
             | AppendEntriesResponse::Conflict => {
-                let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
-                heard.word(committed, tokio::time::Instant::now());
+                if let Some(committed) = committed {
+                    let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+                    heard.word(committed.index, tokio::time::Instant::now());
+                }
             }
             // a leader of an earlier term: what it says does not count any more
             AppendEntriesResponse::HigherVote(_) => {}

@@ -181,9 +181,9 @@ pub(crate) fn within_slack(leader_applied: u64, mine: u64) -> bool {
     leader_applied <= mine.saturating_add(CATCH_UP_SLACK)
 }
 
-/// This node knows a leader, is in its membership and applied about what the leader did: the state
-/// machine it audits against is the block's (a newcomer before its snapshot has an empty one). The
-/// answer the slot audit waits for and HeadBucket's usage proof is signed on (REVIEW28 B5-5).
+/// This node knows a leader, is in its membership and applied about what the leader did: HeadBucket's
+/// usage proof is signed on it (REVIEW28 B5-5). It is stricter than a server's own readiness: while
+/// people write a lot it can say no to a healthy server, which then signs a little later.
 pub(crate) async fn caught_up_with_leader(node: &Node) -> bool {
     let m = node.raft.metrics();
     // a core a storage failure stopped keeps its last leader in the metrics (R04)
@@ -331,7 +331,7 @@ pub async fn audit_loop(node: Arc<Node>) {
             continue;
         }
         let (ready, _) = node.is_ready_to_work();
-        if !ready || node.control.get().my_slot.is_none() || !caught_up_with_leader(&node).await {
+        if !ready || node.control.get().my_slot.is_none() {
             // asked for: keep the request until the node can do it
             if !st.gating() {
                 st.requested.store(true, Ordering::Relaxed);
