@@ -1,4 +1,4 @@
-//! What the servers say about the account itself: its paid time ends, or it is going to be closed.
+//! What the servers say about the account itself: its paid time ends, or it is closed.
 //!
 //! It comes beside each new credential ([`RefreshAnswerWire`](crate::RefreshAnswerWire)), and no e-mail
 //! says the same. So the line that a program shows is how people hear of it, for example "Paid until
@@ -23,6 +23,7 @@ const ENDS_SOON: u64 = 1;
 const ENDED: u64 = 2;
 const READ_ONLY: u64 = 3;
 const BANNED: u64 = 4;
+const ARCHIVED: u64 = 5;
 
 /// Where an account stands that needs its people to do something. The newest answer of the servers counts: when
 /// it has no notice any more, for example after a payment, the program takes the line away.
@@ -50,19 +51,20 @@ pub enum AccountNotice {
     },
     /// We have banned it. People can read and copy everything until `closes_on`, and add nothing.
     Banned {
-        /// From this day on nobody can open it.
+        /// From this day on nobody can open it. Then only its owners and admins still hear this.
         closes_on: DayStart,
     },
+    /// Its files lie in an offline copy, for example because nobody had paid for it for years. Nobody can open one
+    /// here, and a payment alone does not change that. Only its owners and admins hear this. They can delete the
+    /// account or stop its deletion, so these are the two things that the program offers.
+    Archived,
 }
 
 impl AccountNotice {
     pub(crate) fn to_value(self) -> Result<Value, CanonicalError> {
         let begins = |day: DayStart| uint_of(day.start().as_secs());
-        let map = |case, day| {
-            IntMapBuilder::new()
-                .put(N_CASE, uint_of(case))
-                .put(N_DAY, begins(day))
-        };
+        let without_a_day = |case| IntMapBuilder::new().put(N_CASE, uint_of(case));
+        let map = |case, day| without_a_day(case).put(N_DAY, begins(day));
         build(match self {
             AccountNotice::EndsSoon { ends_on } => map(ENDS_SOON, ends_on),
             AccountNotice::Ended {
@@ -71,6 +73,7 @@ impl AccountNotice {
             } => map(ENDED, ended_on).put(N_READ_ONLY_FROM, begins(read_only_from)),
             AccountNotice::ReadOnly { ended_on } => map(READ_ONLY, ended_on),
             AccountNotice::Banned { closes_on } => map(BANNED, closes_on),
+            AccountNotice::Archived => without_a_day(ARCHIVED),
         })
     }
 
@@ -94,6 +97,7 @@ impl AccountNotice {
             BANNED => AccountNotice::Banned {
                 closes_on: day(N_DAY)?,
             },
+            ARCHIVED => AccountNotice::Archived,
             _ => return Ok(None),
         };
         map.finish()?;

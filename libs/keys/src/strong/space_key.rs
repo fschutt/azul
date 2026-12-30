@@ -86,6 +86,14 @@ impl SpaceKey {
         Ok(SpaceKey { epoch, space: *space, seal, dedup })
     }
 
+    /// Makes the key with the number `epoch` without the one before it: both seeds are new. See
+    /// [`next_key_without_older`](super::space::next_key_without_older), the only caller.
+    pub(super) fn all_fresh(space: &SpaceId, epoch: Epoch, ent: &mut dyn Entropy) -> Result<SpaceKey, KeyError> {
+        let seal = Secret::generate(ent)?;
+        let dedup = DedupSeed { epoch, seed: Secret::generate(ent)? };
+        Ok(SpaceKey { epoch, space: *space, seal, dedup })
+    }
+
     /// Reads [`SpaceKey::to_plaintext`] as the key `epoch` of `space`.
     ///
     /// # Errors

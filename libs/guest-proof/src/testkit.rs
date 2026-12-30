@@ -32,9 +32,9 @@ use azlin_spaces::{
 };
 use azlin_teamlog::rows::{Row, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
-    account_number, entry_bytes, invite_hash, replay, settle, AccountRandom, DecodedEntry,
-    EntryCodec, InviteSecret, Op, PublicKeys, RawEntry, Role, Signer, TeamState, TrustedKeys,
-    Which, Wipe, TEAM_LOG_DOMAIN,
+    account_number, entry_bytes, invite_hash, names_hash, replay, settle, AccountRandom,
+    DecodedEntry, EntryCodec, InviteSecret, Op, PublicKeys, RawEntry, Role, Signer, TeamState,
+    TrustedKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::values::{
     List, SealedNames, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes, TeamStateRow,
@@ -93,6 +93,9 @@ impl Entropy for Drawn {
         Ok(())
     }
 }
+
+/// What stands beside an entry that names somebody. Nobody opens it in these tests.
+const NAMES: &[u8] = b"sealed names";
 
 /// The metadata group: it signs the heads. Its map names one group with one key, and that group keeps every account.
 #[derive(Debug)]
@@ -281,6 +284,11 @@ impl Company {
 
     /// The next entry of the log, signed by device `by` and confirmed by the devices `along`.
     pub fn adds(&mut self, by: u8, along: &[u8], op: Op) {
+        self.adds_signed(Signer::Device(device(by)), by, along, op);
+    }
+
+    /// The next entry of the log, signed by anybody whose key has the number `key`. Example: the code on a paper.
+    pub fn adds_signed(&mut self, signer: Signer, key: u8, along: &[u8], op: Op) {
         self.waits(10);
         let next = self.log.last().map(|(_, newest)| newest);
         let seq = next.map_or(ChainSeq::MIN, |newest| newest.seq.next().expect("short"));
@@ -290,16 +298,16 @@ impl Company {
             prev: next.map_or(Hash48::ZERO, |newest| newest.hash),
             at: self.now,
             epoch: self.state.tip().epoch(),
-            signer: Signer::Device(device(by)),
+            signer,
+            names: op.names_about().map(|_| names_hash(NAMES)),
             op,
-            names: None,
         };
         let along: Vec<DeviceId> = along.iter().map(|n| device(*n)).collect();
-        self.takes(self.signed(&entry, &device(by), &along));
+        self.takes(self.signed(&entry, &device(key), &along));
     }
 
     /// Any entry, signed with the keys of these devices. Whether it is allowed is the question of whoever takes
-    /// it.
+    /// it. The sealed names go beside it when it signs their hash.
     pub fn signed(&self, entry: &DecodedEntry, by: &DeviceId, along: &[DeviceId]) -> TeamEntry {
         let bytes = entry_bytes(entry).expect("a short entry");
         // `entry_bytes` has the domain in front, and `sign` puts it there itself.
@@ -317,7 +325,10 @@ impl Company {
             signatures: Signatures::new(sign(by).as_bytes().to_vec()).expect("a set"),
             cosigners: List::new(cosigners.collect()).expect("few"),
             passkeys: List::new(Vec::new()).expect("none"),
-            names: Setting::Is(SealedNames::new(b"sealed names".to_vec()).expect("short")),
+            names: match entry.names {
+                Some(_) => Setting::Is(SealedNames::new(NAMES.to_vec()).expect("short")),
+                None => Setting::Unset,
+            },
             entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
         }
     }
