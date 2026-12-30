@@ -3,13 +3,14 @@
 //! Eight tests, each `--rounds` times, the fifth and the sixth once. The last two need `--azdrive`:
 //!
 //! 1. `a_pack_goes_in_and_comes_back`: a client stores a pack, commits it, moves the head to a new signed entry
-//!    of the log and ends. A second client on another device reads the pack and the entry. Every byte is the
-//!    same.
+//!    of the log and ends. A head that needs a pack which nobody has stored is refused. A second client on another
+//!    device reads the pack and the entry. Every byte is the same.
 //! 2. `a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged`: three servers, and one gets SIGKILL
 //!    in the middle of an upload, `--kills` times ([`kills`]). What the client was told is there afterwards, and
 //!    what it was not told is there whole or not at all. The next kill waits until every piece is at home.
-//! 3. `a_wrong_key_gets_nothing`: a server with another key than the client knows, and four kinds of
-//!    credential that must not work. Each is tried beside a right one that does work.
+//! 3. `a_wrong_key_gets_nothing`: a server with another key than the client knows, a person whose account has
+//!    nothing to do with the space, and three things that no server may take: a proof by another key, a proof from another
+//!    connection, and a credential that another storage has signed. Each is tried beside a right one that does work.
 //! 4. `a_second_server_that_dies_too_early_costs_time_and_no_data`: the second server is killed before the
 //!    pieces of what was written without the first one are at home, `--second-kills` times ([`second`]). The
 //!    storage may stand still until it is back, and then everything is there.
@@ -23,6 +24,9 @@
 //!    that was taken out gets nothing ([`devices`]).
 //! 8. `a_synced_folder_survives_kills`: the same on three servers, and `--sync-kills` times a server or the
 //!    program is killed in the middle of a sync ([`device_kills`]).
+//!
+//! In each round of the first six a person opens an account of his own and lets a second computer in, as with the apps
+//! ([`people`]). No node trusts a key of the test.
 //!
 //! ```text
 //! azctl test native --folder /tmp/native-1
@@ -38,6 +42,7 @@
 //! test fails, the run ends there and the environment stays, stopped, with the logs of its nodes.
 
 pub mod client;
+pub mod computer;
 pub mod computers;
 pub mod device;
 pub mod device_kills;
@@ -49,8 +54,10 @@ pub mod joining;
 pub mod keys;
 pub mod kills;
 pub mod nodes;
+pub mod opening;
 pub mod orders;
 pub mod pack;
+pub mod people;
 pub mod pieces;
 pub mod plan;
 pub mod relay;
@@ -64,19 +71,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use azlin_proto::node_toml::AnchorsToml;
 use azlin_proto::outcome::Evidence;
 use azlin_proto::units::{ByteSize, Millis, Secs};
 use azlin_regbase::SpaceId;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
 
 use client::{Client, End};
-use keys::{Flaw, Keys};
+use devices::Lines;
 use nodes::{Cluster, Locks, Nodes};
-use orders::{Device, FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
+use orders::{Comes, FailureKind, KnownNode, Line, Names, Orders, Pause, Shows, Step, Told};
+use people::Person;
 use pieces::ChunkId;
-use relay::{Passed, Relay};
 use report::{Event, Files, Times};
 use verdict::{kept_at, Found, HeadIs, Ledger, Outcome, Shown, Up};
 
@@ -97,50 +101,30 @@ pub enum Which {
     ASyncedFolderSurvivesKills,
 }
 
-/// Whose credentials the nodes of a cluster take.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Trusts {
-    /// Those that the test signs, for clients that are not signed in.
-    TheTest,
-    /// Only their own, as `azctl dev up` makes them. Whoever wants in signs in.
-    Themselves,
-}
-
 /// The clusters of a run, one after the other, and the tests that each has.
-const PLAN: [(Cluster, Trusts, &[Which]); 6] = [
-    (
-        Cluster::OneServer,
-        Trusts::TheTest,
-        &[Which::APackGoesInAndComesBack, Which::AWrongKeyGetsNothing],
-    ),
+const PLAN: [(Cluster, &[Which]); 6] = [
+    (Cluster::OneServer, &[Which::APackGoesInAndComesBack]),
     (
         Cluster::ThreeServers,
-        Trusts::TheTest,
         &[
+            Which::AWrongKeyGetsNothing,
             Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged,
             Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData,
         ],
     ),
     (
         Cluster::ThreeDatacenters,
-        Trusts::TheTest,
         &[Which::ThreeDatacentersGoOnWithoutOne],
     ),
     (
         Cluster::Growing,
-        Trusts::TheTest,
         &[Which::AClusterGrowsFromTwoServersToFour],
     ),
     (
         Cluster::OneServer,
-        Trusts::Themselves,
         &[Which::OneDeviceSignsInAndSyncsAFolderOnARealNode],
     ),
-    (
-        Cluster::ThreeServers,
-        Trusts::Themselves,
-        &[Which::ASyncedFolderSurvivesKills],
-    ),
+    (Cluster::ThreeServers, &[Which::ASyncedFolderSurvivesKills]),
 ];
 
 impl Which {
@@ -229,6 +213,8 @@ const TO_END: Duration = Duration::from_secs(120);
 const NO_AZDRIVE: &str = "this test needs --azdrive";
 /// About how long the pack of the first and the third test is.
 const PACK: ByteSize = ByteSize::kb(2_500);
+/// The number of a pack that no test stores.
+const NEVER_SENT: u32 = u32::MAX;
 
 /// Runs the tests of `args`.
 ///
@@ -245,7 +231,6 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
         );
     }
     let files = Files::new(&args.folder).map_err(fault)?;
-    let keys = Keys::make().map_err(fault)?;
     let began = Event::Began {
         seed: args.seed,
         rounds: args.rounds,
@@ -257,7 +242,7 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
     let mut suite = Suite::new("native");
     let wanted = |which: Which| args.only.is_empty() || args.only.contains(&which);
     let mut red = false;
-    for (cluster, trusts, tests) in PLAN {
+    for (cluster, tests) in PLAN {
         if let Some(test) = tests.iter().find(|t| without && t.needs_azdrive()) {
             say!("not in this run: {}, which needs --azdrive", test.name());
             continue;
@@ -273,18 +258,9 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
             }
             continue;
         }
-        let anchors = match trusts {
-            Trusts::TheTest => keys.for_the_nodes().map_err(fault)?,
-            Trusts::Themselves => AnchorsToml::default(),
-        };
-        let nodes = Nodes::start(cluster, &anchors).await?;
-        if trusts == Trusts::TheTest {
-            nodes.open_account(&keys.account()).await.map_err(fault)?;
-        }
         let mut bench = Bench {
-            keys: &keys,
             files: &files,
-            nodes,
+            nodes: Nodes::start(cluster).await?,
             led_to: BTreeSet::new(),
         };
         let green =
@@ -305,7 +281,6 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
 
 /// What every test works with.
 pub struct Bench<'a> {
-    pub keys: &'a Keys,
     pub files: &'a Files,
     pub nodes: Nodes,
     /// The chunks of earlier rounds to which a name leads. They stay named, since the test deletes nothing.
@@ -459,11 +434,22 @@ impl Bench<'_> {
         name: &str,
         client: Client,
         orders: &Orders,
-        mut hear: impl FnMut(&Line) -> Result<(), String>,
+        hear: impl FnMut(&Line) -> Result<(), String>,
     ) -> Result<End, String> {
         let steps = u32::try_from(orders.steps.len().max(1)).unwrap_or(u32::MAX);
         let patience = orders.patience_secs.to_duration();
         let limit = patience.saturating_mul(steps).saturating_add(TO_END);
+        self.hears(name, client, limit, hear).await
+    }
+
+    /// Hears a client to its end, which has to come within `limit`, and writes down each line.
+    pub async fn hears(
+        &self,
+        name: &str,
+        client: Client,
+        limit: Duration,
+        mut hear: impl FnMut(&Line) -> Result<(), String>,
+    ) -> Result<End, String> {
         let hear_and_write = |line: &Line| {
             self.files.say(&Event::Told { client: name, line })?;
             hear(line)
@@ -475,23 +461,21 @@ impl Bench<'_> {
         end
     }
 
-    /// The orders of a client that speaks with the nodes at their own addresses. `writer` is the device whose
-    /// entries count in the space.
+    /// The orders of a client that speaks with the nodes at their own addresses. Its device begins as a copy of the one
+    /// in the folder `computer`, as a member of the space.
     fn orders(
         &self,
-        device: &Device,
-        writer: &Device,
+        computer: &Path,
         folder: &str,
         space: SpaceId,
         steps: Vec<Step>,
     ) -> Result<Orders, String> {
         Ok(Orders {
             folder: self.files.device(folder)?,
-            root: self.nodes.root()?,
+            computer: computer.to_path_buf(),
+            comes: Comes::AsAMember,
             nodes: self.known()?,
-            device: device.clone(),
             space: space.to_string(),
-            writers: vec![writer.who.clone()],
             patience_secs: Secs::from_duration(PATIENCE),
             connect_ms: Millis::from_duration(CONNECT),
             attempts: None,
@@ -585,7 +569,7 @@ impl Bench<'_> {
     /// The first test.
     async fn goes_in_and_comes_back(&self, round: u32) -> Result<Evidence, String> {
         let name = format!("pack-{round}");
-        let space = self.keys.space()?;
+        let person = Person::arrives(self, &name).await?;
         let kept = self.files.kept(&name)?;
         let mut ledger = Ledger::default();
         let store = Step::Store {
@@ -594,29 +578,45 @@ impl Bench<'_> {
             kept: kept_at(&kept, round),
             pause: Pause::Nowhere,
         };
-        let steps = vec![store, Step::MoveHead { mark: round }];
-        let device = self.keys.device(space, Flaw::None)?;
+        let head = Step::MoveHead {
+            mark: round,
+            names: Names::WhatWasStored,
+        };
+        let device = format!("{name}-writer");
         let writes = format!("{name}-writes");
-        let orders = self.orders(&device, &device, &writes, space, steps)?;
-        let end = self
-            .client(&writes, &orders, |line| {
-                ledger
-                    .hear(&line.told, &kept)
-                    .map_err(|why| why.to_string())
-            })
-            .await?;
-        all_done(&writes, &end)?;
+        let orders = self.orders(&person.writer, &device, person.space, vec![store, head])?;
+        let mut hear = |line: &Line| {
+            let heard = ledger.hear(&line.told, &kept);
+            heard.map_err(|why| why.to_string())
+        };
+        all_done(&writes, &self.client(&writes, &orders, &mut hear).await?)?;
+
+        // a head that names a pack without having stored it would lead every reader to nothing
+        let head = Step::MoveHead {
+            mark: round.wrapping_add(1),
+            names: Names::AndOneThatNobodyStored { pack: NEVER_SENT },
+        };
+        let lacks = format!("{name}-lacks");
+        let orders = self.orders(&person.writer, &device, person.space, vec![head])?;
+        match self.client(&lacks, &orders, &mut hear).await? {
+            End::GaveUp(why) if why.kind == FailureKind::Lacks => {}
+            other => {
+                return Err(format!(
+                    "{lacks} asked for a head whose pack nobody has stored: {other:?}"
+                ));
+            }
+        }
+
         // another device, another process, and nothing in common with the first one but the space
-        let reader = self.keys.device(space, Flaw::None)?;
         let reads = format!("{name}-reads");
-        let orders = self.orders(&reader, &device, &reads, space, vec![])?;
+        let orders = self.orders(&person.reader, &reads, person.space, vec![])?;
         let packs = ledger.packs();
         let found = self
             .look(&reads, orders, &packs, &mut ledger, Up::All)
             .await?;
         if found.packs != [Outcome::Kept] || ledger.moves() != 1 {
             return Err(format!(
-                "the first client ended well and was told less than it asked for: {found:?}, {} moves of the head",
+                "one pack was stored and one head moved, and the storage has: {found:?}, {} moves of the head",
                 ledger.moves()
             ));
         }
@@ -629,9 +629,9 @@ impl Bench<'_> {
     /// everybody would pass.
     async fn wrong_key(&self, round: u32) -> Result<Evidence, String> {
         let name = format!("key-{round}");
-        let space = self.keys.space()?;
-        let kept = self.files.kept(&name)?;
-        let right = self.keys.device(space, Flaw::None)?;
+        let right = Person::arrives(self, &name).await?;
+        let stranger = Person::arrives(self, &format!("{name}-stranger")).await?;
+        let (space, kept) = (right.space, self.files.kept(&name)?);
         let mut ledger = Ledger::default();
         let store = |pack: u32| Step::Store {
             pack,
@@ -640,8 +640,11 @@ impl Bench<'_> {
             pause: Pause::Nowhere,
         };
         let writes = format!("{name}-right");
-        let steps = vec![store(0), Step::MoveHead { mark: 0 }];
-        let orders = self.orders(&right, &right, &writes, space, steps)?;
+        let moves = |mark: u32| Step::MoveHead {
+            mark,
+            names: Names::WhatWasStored,
+        };
+        let orders = self.orders(&right.writer, &writes, space, vec![store(0), moves(0)])?;
         let hear = |line: &Line| {
             ledger
                 .hear(&line.told, &kept)
@@ -651,35 +654,34 @@ impl Bench<'_> {
         let packs = ledger.packs();
         let (_, id, _) = packs.first().ok_or("the client sealed no pack")?;
 
-        self.other_node(&name, &right, space).await?;
+        self.other_node(&name, &right, id).await?;
 
-        let forbidden = || "forbidden".to_string();
-        let turned_away = FailureKind::TurnedAway(forbidden());
-        let other_space = self.keys.device(self.keys.space()?, Flaw::None)?;
+        // the space of somebody else is as if it were not there: whoever asks does not even learn that it exists
+        let not_there = FailureKind::Refused("not_found".to_string());
+        let turned_away = FailureKind::TurnedAway("forbidden".to_string());
         let cases = [
-            (
-                "other-space",
-                other_space,
-                FailureKind::Refused(forbidden()),
-            ),
+            ("stranger", &stranger.reader, Shows::ItsOwn, not_there),
             (
                 "other-key",
-                self.keys.device(space, Flaw::OtherKey)?,
+                &right.reader,
+                Shows::AnotherKey,
                 turned_away.clone(),
             ),
             (
                 "other-connection",
-                self.keys.device(space, Flaw::OtherConnection)?,
+                &right.reader,
+                Shows::AnotherConnection,
                 turned_away.clone(),
             ),
             (
-                "ran-out",
-                self.keys.device(space, Flaw::RanOut)?,
+                "other-storage",
+                &right.reader,
+                Shows::AnotherStorage,
                 turned_away,
             ),
         ];
         let mut refused = 0;
-        for (number, (case, device, expected)) in (1..).zip(&cases) {
+        for (number, (case, computer, shows, expected)) in (1..).zip(&cases) {
             // each in a process of its own, since a refusal ends it
             let into = self.files.read(&format!("{name}-{case}"), 0);
             let steps = [
@@ -692,11 +694,12 @@ impl Bench<'_> {
                     },
                 ),
                 ("store", store(number)),
-                ("move", Step::MoveHead { mark: number }),
+                ("move", moves(number)),
             ];
             for (what, step) in steps {
                 let client = format!("{name}-{case}-{what}");
-                let orders = self.orders(device, &right, &client, space, vec![step])?;
+                let mut orders = self.orders(computer, &client, space, vec![step])?;
+                orders.comes = Comes::AsAStranger(*shows);
                 let mut told = Vec::new();
                 let end = self
                     .client(&client, &orders, |line| {
@@ -723,7 +726,7 @@ impl Bench<'_> {
         // and none of it has left a trace: the pack of the right device is there, theirs are not, and the
         // head is where it was
         let reads = format!("{name}-reads");
-        let orders = self.orders(&right, &right, &reads, space, vec![])?;
+        let orders = self.orders(&right.reader, &reads, space, vec![])?;
         let packs = ledger.packs();
         let found = self
             .look(&reads, orders, &packs, &mut ledger, Up::All)
@@ -743,48 +746,47 @@ impl Bench<'_> {
         )
     }
 
-    /// A node with another key than the client knows gets nothing from it, not even the credential. How much
-    /// the client says is counted at the relay: a right node hears more than the length of the credential,
-    /// and this one less. Each attempt has a handshake of a few KB, so there is only one.
-    async fn other_node(&self, name: &str, right: &Device, space: SpaceId) -> Result<(), String> {
-        let first = self.nodes.names().into_iter().next();
-        let door = self.nodes.door(&first.ok_or("the cluster has no node")?)?;
-        let credential = BASE64.decode(right.credential.expose());
-        let credential = credential
-            .map_err(|e| format!("the credential: {e}"))?
+    /// A node with another key than the client knows gets nothing from it, not even the credential. Somebody has turned
+    /// the addresses of the servers round, so at each of them another one answers. How much the client says is counted at
+    /// the relays: a right node hears more than the length of the credential, and these hear less. Each attempt has a
+    /// handshake of a few KB, so there is only one.
+    async fn other_node(&self, name: &str, right: &Person, pack: &str) -> Result<(), String> {
+        let credential = right.reader.join(computer::CREDENTIAL);
+        let credential = std::fs::metadata(&credential)
+            .map_err(|e| format!("{}: {e}", credential.display()))?
             .len();
-        let credential = u64::try_from(credential).unwrap_or(u64::MAX);
-        let ask = |case: &'static str, id: String| async move {
-            let relay = Relay::start(door.address).map_err(|e| format!("the relay: {e}"))?;
+        let ask = |case: &'static str, lines: Lines| async move {
             let client = format!("{name}-{case}");
-            let mut orders = self.orders(right, right, &client, space, vec![Step::ReadHead])?;
+            let read = Step::Read {
+                id: pack.to_string(),
+                into: self.files.read(&client, 0),
+            };
+            let mut orders = self.orders(&right.reader, &client, right.space, vec![read])?;
             orders.attempts = Some(1);
-            orders.nodes = vec![KnownNode {
-                id,
-                address: relay.address(),
-            }];
+            // it knows the servers from its map, and nobody tells it another way
+            orders.nodes = Vec::new();
             let mut answered = false;
             let hear = |line: &Line| {
                 answered |= is_an_answer(&line.told);
                 Ok(())
             };
             let end = self.client(&client, &orders, hear).await?;
-            Ok::<(End, bool, Passed), String>((end, answered, relay.passed()))
+            Ok::<(End, bool, u64), String>((end, answered, lines.most_heard()))
         };
-        let (end, answered, heard) = ask("right-node", door.node.clone()).await?;
-        if end != End::Done || !answered || heard.to_node < credential {
+        let (end, answered, heard) = ask("right-node", Lines::to(&self.nodes)?).await?;
+        if end != End::Done || !answered || heard < credential {
             return Err(format!(
-                "a client that knows the node: {end:?}, answered: {answered}, {heard:?}, and the credential alone has {credential} bytes"
+                "a client that knows the nodes: {end:?}, answered: {answered}, one node heard {heard} bytes, and the credential alone has {credential}"
             ));
         }
-        let (end, answered, heard) = ask("other-node", Keys::another_node()?).await?;
+        let (end, answered, heard) = ask("other-node", Lines::crossed(&self.nodes)?).await?;
         let kind = match &end {
             End::GaveUp(why) => Some(&why.kind),
             End::Done => None,
         };
-        if kind != Some(&FailureKind::OtherNode) || answered || heard.to_node >= credential {
+        if kind != Some(&FailureKind::OtherNode) || answered || heard >= credential {
             return Err(format!(
-                "a node with another key: {end:?}, {heard:?}, and the credential has {credential} bytes"
+                "nodes with other keys: {end:?}, one of them heard {heard} bytes, and the credential has {credential}"
             ));
         }
         Ok(())
@@ -802,7 +804,8 @@ fn is_an_answer(told: &Told) -> bool {
         | Told::EntryDamaged { .. }
         | Told::Read { .. }
         | Told::NotThere { .. } => true,
-        Told::Sealed { .. }
+        Told::AccountOpen { .. }
+        | Told::Sealed { .. }
         | Told::HeadAsked { .. }
         | Told::HeadNotNow { .. }
         | Told::NotNow { .. }
@@ -849,7 +852,8 @@ fn reads(told: &[Told]) -> Result<Vec<ReadOf<'_>>, String> {
                 let ms = after_ms.get();
                 return Err(format!("a time of {ms} ms has no answer before it"));
             }
-            Told::Sealed { .. }
+            Told::AccountOpen { .. }
+            | Told::Sealed { .. }
             | Told::Stored { .. }
             | Told::Committed { .. }
             | Told::HeadAsked { .. }

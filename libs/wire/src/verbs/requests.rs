@@ -277,8 +277,13 @@ impl Ask for InboxList {
     const VERB: Verb = Verb::InboxList;
     type Answer = InboxListAnswer;
 
+    /// [`InboxOf::Everything`] names no space. There the node looks for the space of each request by itself whether he may change it, and leaves out
+    /// the others.
     fn right(&self) -> Right {
-        Right::Change
+        match self.of {
+            InboxOf::Everything => Right::Own,
+            InboxOf::Space { .. } | InboxOf::Request { .. } => Right::Change,
+        }
     }
 
     fn check(&self) -> Result<(), Bad> {
