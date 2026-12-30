@@ -90,6 +90,8 @@ pub enum Newer {
     Good,
     /// It starts, and says nothing.
     Silent,
+    /// It ends by itself, again and again.
+    Falls,
     /// It changes the data and forgets a domain.
     ForgetsDomain,
     /// It does not listen at this port.
@@ -192,7 +194,7 @@ impl World {
         let mut ports: Vec<u16> = binds.map(|bind| bind.rsplit(':').next().unwrap().parse().unwrap()).collect();
         match self.newer.get() {
             Newer::WithoutPort(port) if self.is_newer() => ports.retain(|one| *one != port),
-            Newer::Good | Newer::Silent | Newer::ForgetsDomain | Newer::WithoutPort(_) => {}
+            Newer::Good | Newer::Silent | Newer::Falls | Newer::ForgetsDomain | Newer::WithoutPort(_) => {}
         }
         // it makes the keys of a domain by itself, when it runs as a service
         let domains: Vec<String> = kept.get("x:Domain").map(|all| all.keys().cloned().collect()).unwrap_or_default();
@@ -322,6 +324,10 @@ impl System for Rc<World> {
                 Mode::Service => well(),
                 Mode::Off | Mode::Recovery => self.started(),
             },
+            (["systemctl", "show", "--property=NRestarts", "stalwart.service"], _) => {
+                let count = if self.is_newer() && self.newer.get() == Newer::Falls { 14 } else { 0 };
+                Answered::Well(format!("NRestarts={count}\n")).into()
+            }
             (["systemctl", "enable", "--quiet", "stalwart.service"], _) => {
                 self.enabled.set(true);
                 well()
@@ -378,7 +384,7 @@ impl MailServer for Rc<World> {
         let answers = match self.mode.get() {
             Mode::Off => false,
             Mode::Recovery => true,
-            Mode::Service => self.named("x:NetworkListener").contains("admin") && !(self.is_newer() && self.newer.get() == Newer::Silent),
+            Mode::Service => self.named("x:NetworkListener").contains("admin") && !(self.is_newer() && [Newer::Silent, Newer::Falls].contains(&self.newer.get())),
         };
         if !answers {
             return Posted::No(No::NotUp);

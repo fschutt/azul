@@ -99,6 +99,7 @@ fn a_better_version_takes_the_place_of_the_old_one() {
 fn a_version_that_is_worse_goes_again() {
     let cases = [
         ("silent", Newer::Silent, Trouble::DoesNotAnswer),
+        ("falls", Newer::Falls, Trouble::DoesNotStart),
         ("domain", Newer::ForgetsDomain, Trouble::DomainGone("example.org".into())),
         ("port", Newer::WithoutPort(993), Trouble::PortClosed(993)),
     ];
@@ -108,6 +109,16 @@ fn a_version_that_is_worse_goes_again() {
         assert_eq!((why, now), (BTreeSet::from([trouble]), BTreeSet::new()));
         let Data::FromTheCopy { new } = data else { panic!("{data:?}") };
         assert!(bed.has(&format!("{}/data/kept", new.as_str())), "nothing is thrown away");
+    }
+}
+
+/// One that only says nothing may still be busy with the data, and gets its whole time. One that ends again and again is not waited for.
+#[test]
+fn a_version_that_ends_by_itself_is_given_up_early() {
+    for (name, newer, looks) in [("falls-early", Newer::Falls, 1), ("silent-long", Newer::Silent, PATIENCE as usize)] {
+        let (bed, world) = begun(&format!("mail-upgrade-{name}"), newer);
+        went_back(to_the_end(&bed, &world));
+        assert_eq!(world.called("systemctl show --property=NRestarts"), looks, "{name}");
     }
 }
 

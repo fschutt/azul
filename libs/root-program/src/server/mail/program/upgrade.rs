@@ -76,6 +76,8 @@ const SPARE: u64 = 256 << 20;
 const TO_COPY: Duration = Duration::from_secs(6 * 60 * 60);
 /// How often the new version is waited for, a minute each time. It changes all data at its first start.
 const PATIENCE: u32 = 10;
+/// So often it may end by itself and be started again by systemd before it is given up. A version that only needs long for the data does not end.
+const FALLS: u32 = 5;
 /// How often it is compared, once a second. It opens its ports one after the other.
 const LOOKS: u32 = 30;
 
@@ -472,12 +474,36 @@ fn test(here: Here<'_>, plan: &Plan) -> BTreeSet<Trouble> {
     }
 }
 
-/// What is worse than before with the version that runs. It has some minutes until it answers.
-fn worse(here: Here<'_>, was: &Was, minutes: u32) -> BTreeSet<Trouble> {
-    let Here { server, place, .. } = here;
-    if !(0..minutes).any(|_| until_it_answers(server, place).is_ok()) {
-        return BTreeSet::from([Trouble::DoesNotAnswer]);
+/// How often systemd started the mail server again because it had ended by itself.
+fn falls(system: &dyn System) -> Seen<u32> {
+    match system.run("systemctl", &["show", "--property=NRestarts", SERVICE], "", TO_START) {
+        Answered::Well(printed) => printed.trim().strip_prefix("NRestarts=").and_then(|count| count.parse().ok()).map_or(Seen::NotKnown, Seen::Known),
+        Answered::Badly | Answered::NotThere | Answered::NoAnswer => Seen::NotKnown,
     }
+}
+
+/// Waits some minutes until the version that runs answers.
+fn comes_up(here: Here<'_>, minutes: u32) -> Result<(), Trouble> {
+    let Here { server, system, place, .. } = here;
+    for _ in 0..minutes {
+        if until_it_answers(server, place).is_ok() {
+            return Ok(());
+        }
+        match falls(system) {
+            // nobody gets mail while it is waited for
+            Seen::Known(count) if count >= FALLS => return Err(Trouble::DoesNotStart),
+            Seen::Known(_) | Seen::NotKnown => {}
+        }
+    }
+    Err(Trouble::DoesNotAnswer)
+}
+
+/// What is worse than before with the version that runs.
+fn worse(here: Here<'_>, was: &Was, minutes: u32) -> BTreeSet<Trouble> {
+    if let Err(trouble) = comes_up(here, minutes) {
+        return BTreeSet::from([trouble]);
+    }
+    let server = here.server;
     let mut worse = BTreeSet::new();
     for look in 0..LOOKS {
         if look > 0 {
