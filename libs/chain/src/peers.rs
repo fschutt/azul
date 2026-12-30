@@ -26,11 +26,19 @@
 //! | the pinned head | `Same` (quiet) |
 //! | another hash at the pinned position | `Fork(alarm)` |
 //! | above the pinned position | `PeerAhead(Withheld alarm naming both positions)` |
+//!
+//! For the two new heads ([`compare_peer_team`], [`compare_peer_space`]) a peer that knows a later restore is
+//! `RestoreNotSeen` and no alarm. An example: the storage was set back in the night, and in the morning Anna's
+//! laptop meets her telephone, which has the record already. Nothing was hidden. The laptop asks for the record,
+//! and a server that does not give it is the one to name.
 
-use azlin_seams::mutant;
+use azlin_regbase::{Beside, Place};
+use azlin_seams::{mutant, RestoreEpoch};
 
-use crate::entry::{Alarm, HeadVerifier, SignedHead};
+use crate::entry::{Alarm, ChainId, HeadVerifier, SignedHead};
+use crate::heads::{SpaceHead, TeamHead};
 use crate::pin::HeadPin;
+use crate::signed::{DocumentVerifier, Signed};
 
 /// What a peer's head means to this device.
 ///
@@ -55,6 +63,14 @@ pub enum PeerVerdict {
     BadSignature,
     /// This device pins no head of the peer's chain: there is nothing to compare it with.
     Unpinned,
+    /// The peer knows a restore that this device has read no record of. The two positions say nothing beside
+    /// each other until it has.
+    RestoreNotSeen {
+        /// The newest restore that the peer knows.
+        peer: RestoreEpoch,
+        /// The newest restore that this device knows for the chain.
+        known: RestoreEpoch,
+    },
 }
 
 impl PeerVerdict {
@@ -123,4 +139,68 @@ pub fn compare_peer(local: &HeadPin, peer: &SignedHead, v: &dyn HeadVerifier) ->
         have: ours.hash,
         got: peer.head.hash,
     })
+}
+
+/// Compares the head of a team log that another device of the account holds with this device's pin, as
+/// [`compare_peer`].
+///
+/// Implements planning/architecture.md section 5.9 (a hidden removal shows quickly) and section 6.10 V3 (a
+/// restore is announced).
+///
+/// Caller: the peer-to-peer head exchange of the device clients.
+pub fn compare_peer_team(
+    local: &HeadPin,
+    peer: &Signed<TeamHead>,
+    by: &dyn DocumentVerifier,
+) -> PeerVerdict {
+    if by.verify_team_head(peer).is_err() {
+        return PeerVerdict::BadSignature;
+    }
+    compare_place(local, peer.says.chain(), peer.says.place)
+}
+
+/// Compares the head of a space that another device of the account holds with this device's pin, as
+/// [`compare_peer`].
+///
+/// Implements planning/architecture.md section 5.9 (a hidden removal shows quickly) and section 6.10 V3 (a
+/// restore is announced).
+///
+/// Caller: the peer-to-peer head exchange of the device clients.
+pub fn compare_peer_space(
+    local: &HeadPin,
+    peer: &Signed<SpaceHead>,
+    by: &dyn DocumentVerifier,
+) -> PeerVerdict {
+    if by.verify_space_head(peer).is_err() {
+        return PeerVerdict::BadSignature;
+    }
+    compare_place(local, peer.says.chain(), peer.says.place)
+}
+
+fn compare_place(local: &HeadPin, chain: ChainId, peer: Place) -> PeerVerdict {
+    let Some(ours) = local.place(&chain) else {
+        return PeerVerdict::Unpinned;
+    };
+    if peer.restores < local.restore_epoch() {
+        return PeerVerdict::PeerBehind;
+    }
+    match peer.beside(&ours) {
+        Beside::Same => PeerVerdict::Same,
+        Beside::Before | Beside::EarlierRestore => PeerVerdict::PeerBehind,
+        Beside::After => PeerVerdict::PeerAhead(Alarm::Withheld {
+            chain,
+            ours: ours.seq,
+            peer: peer.seq,
+        }),
+        Beside::OtherHash => PeerVerdict::Fork(Alarm::Fork {
+            chain,
+            seq: ours.seq,
+            have: ours.hash,
+            got: peer.hash,
+        }),
+        Beside::LaterRestore => PeerVerdict::RestoreNotSeen {
+            peer: peer.restores,
+            known: ours.restores,
+        },
+    }
 }

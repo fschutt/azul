@@ -807,7 +807,10 @@ pub fn problems(
     if published.is_some_and(|m| same_content(m, map)) && d.pending.is_empty() {
         out.push(Problem::NoChange);
     }
-    if let Err(e) = map.validate() {
+    // the number of receipts is worked out again before the draft is signed
+    let mut signed = map.clone();
+    map::settle_receipts(&mut signed);
+    if let Err(e) = signed.validate() {
         out.push(Problem::Invalid { why: e.to_string() });
     }
     out

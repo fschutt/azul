@@ -1322,6 +1322,7 @@ pub fn first_map_of(
         }
     }
     super::map::settle_voters(&mut m);
+    super::map::settle_receipts(&mut m);
     Ok(m)
 }
 
@@ -1357,6 +1358,7 @@ pub fn with_server(
         take_in(&mut next, disk)?;
     }
     super::map::settle_voters(&mut next);
+    super::map::settle_receipts(&mut next);
     Ok(next)
 }
 

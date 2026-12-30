@@ -190,7 +190,7 @@ impl fmt::Debug for Uses {
 
 /// Whose word counts for a reader: the root key, and the one of the operator's clusters that the reader is about. A server has both in
 /// `node.toml`, a program that shows prices has them from its build or from the operator's card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Issuer {
     pub root: RootId,
     pub cluster: ClusterName,

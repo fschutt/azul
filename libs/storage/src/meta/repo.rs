@@ -741,7 +741,8 @@ enum Pulled {
     OursIsGone(ObjectId),
 }
 
-/// One device's copy of the drive index.<B: Bucket, S: Sealer> {
+/// One device's copy of the drive index.
+pub struct MetaRepo<B: Bucket, S: Sealer> {
     pub(super) store: MetaStore<B, S>,
     pub(super) local: Local,
     pub(super) head: Option<ObjectId>,

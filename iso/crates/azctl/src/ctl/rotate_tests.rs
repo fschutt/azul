@@ -27,7 +27,16 @@ const DAY: i64 = 86_400;
 
 async fn rotate(ctl: &Ctl, answer: NotSignedHere<'_>, dry_run: bool) -> anyhow::Result<Action> {
     let root = fixture::root();
-    map::rotate(ctl, "trial", map::Root::Open(&root), answer, true, dry_run).await
+    map::rotate(
+        ctl,
+        "trial",
+        map::Root::Open(&root),
+        map::OldKey::SignsOneMoreDay,
+        answer,
+        true,
+        dry_run,
+    )
+    .await
 }
 
 fn price_list(version: u64) -> Ladder {
@@ -67,8 +76,16 @@ async fn made_elsewhere(ctl: &Ctl) -> MapKey {
     let row = fixture::vouched(&key, now());
     ctl.client
         .execute(
-            "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, 0)",
-            args![row.gen, row.pubkey.as_str(), row.vouch.as_str(), row.activated_at],
+            "insert into map_keys (gen, cluster, uses, lowest, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?, ?, 0)",
+            args![
+                row.gen,
+                row.cluster.as_str(),
+                row.uses.as_str(),
+                row.lowest,
+                row.pubkey.as_str(),
+                row.vouch.as_str(),
+                row.activated_at
+            ],
         )
         .await
         .unwrap();
@@ -333,5 +350,45 @@ fn a_rotation_that_found_no_key_is_not_taken_for_one_that_was_cut_off() {
         let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
         assert_eq!(done.result["gen"], 2);
         assert_eq!(newest(&ctl).await, (first.epoch + 1, 2));
+    });
+}
+
+/// The map key was stolen. The run that replaces it is cut off right after the new key is published: the old one signs nothing any more,
+/// and the newest map still has its signature. azctl reads that map all the same, since this computer has seen it before, and the next
+/// run signs it with the new key.
+#[test]
+fn a_stolen_key_ends_at_once_and_a_run_that_was_cut_off_is_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let root = fixture::root();
+        assert_eq!(newest(&ctl).await, (first.epoch, 0));
+        let ends = map::OldKey::EndsNow;
+        map::key_rotate_with(&ctl, "trial", map::Root::Open(&root), ends)
+            .await
+            .unwrap();
+        let trust = map::own_trust(&ctl, "trial").await.unwrap();
+        assert!(!trust.accepts(0, now()) && trust.accepts(1, now()));
+
+        assert_eq!(newest(&ctl).await, (first.epoch, 0));
+        rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
+        assert_eq!(newest(&ctl).await, (first.epoch + 1, 1));
+    });
+}
+
+/// A map key signs for one cluster. The first map of another one, or a second key for it, is refused before anything is asked or changed.
+#[test]
+fn a_second_cluster_gets_an_environment_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, _| async move {
+        let root = fixture::root();
+        let draft = map::draft(&ctl, "trial", "us1").await.map(|_| ());
+        let key = map::key_init_for(&ctl, "trial", "us1", map::Root::Open(&root))
+            .await
+            .map(|_| ());
+        for refused in [draft, key] {
+            let why = format!("{:#}", refused.expect_err("another cluster"));
+            assert!(why.contains("signs for the cluster eu1"), "{why}");
+        }
+        assert_eq!(map::key_rows(&ctl).await.unwrap().len(), 1);
     });
 }

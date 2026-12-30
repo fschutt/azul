@@ -103,6 +103,11 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("issuer_keys", "mac", "text"),
     // version 11: whether a drive ever had a recovery key, under the drive's MAC (rowsig::RecoveryKeys)
     ("drives", "had_recovery_key", "integer not null default 0"),
+    // version 12: what the root key's word for a map key names, and which of two maps with one number a server holds
+    ("map_keys", "cluster", "text not null default ''"),
+    ("map_keys", "uses", "text not null default ''"),
+    ("map_keys", "lowest", "integer not null default 0"),
+    ("node_status", "map_hash", "text"),
 ];
 
 /// A sentence when this computer's clock differs from the control database's by more than the lead of
