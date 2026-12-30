@@ -221,7 +221,6 @@ pub fn azproxy(arguments: &[String]) -> Result<String, String> {
         end => Err(format!("azproxy deploy {end}")),
     }
 }
-}
 
 /// Deploys the pages of every job of the run whose deploy step was left out for it, and judges the job again without that step. `files`: the
 /// `azproxy.json` of the pages; `put` brings a folder to the servers.
