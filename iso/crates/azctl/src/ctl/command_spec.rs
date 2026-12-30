@@ -314,9 +314,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("test kernel"),
     #[cfg(feature = "dev")] // as the command itself: AzCtl for a customer has no simulation in it
     local("test sim"),
-    #[cfg(feature = "dev")]
+    #[cfg(all(feature = "dev", feature = "native-test"))]
     local("test native"),
-    #[cfg(feature = "dev")]
+    #[cfg(all(feature = "dev", feature = "native-test"))]
     local("test native-device"),
     local("build"),
     local("build fetch"),

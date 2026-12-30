@@ -1,91 +1,155 @@
-//! Enrollment: begin, approve, cancel (planning/architecture.md section 7.5 "Enrollment and
-//! recovery that an attacker cannot use", section 5.3 `reg_device` columns `state`, `enrolled_by`,
-//! `hold_until`, `evidence`, section 5.9 `device_add`, section 5.10 `device_approval`,
-//! `max_devices_per_member`; build unit S9, lane W1-S9c).
+//! A new device says who it is, before anybody has let it in.
 //!
-//! Two messages (DRIFT D-4 of the brief: the plan names the verbs, not who sends what):
+//! Its row is `Pending`, and nobody hears of it: no event, no line in the log of the account. Somebody lets it in with an entry
+//! of the team log, which names the same keys ([`crate::dispatch::team_log`]). From then on it signs in like any other device.
 //!
-//! 1. BEGIN by the new device, before any credential: it registers its keys and is `Pending`,
-//!    silently (no event: nothing is announced until somebody approves). It can do nothing until
-//!    then: no credential, no wrap.
-//! 2. APPROVE is the logged `device_add` entry (the facts of the team log's verifier): the person's
-//!    own active device approves and the device is `Active` at once; a quorum of admins or a
-//!    recovery makes it `Pending` with an EXACT `hold_until = now + 48 hours`, and
-//!    the tick ends the hold. Every approval emits `log_appended` to every admin and to the
-//!    person's devices, in the same `Applied` that writes the pending row: the notice is never
-//!    later than the state.
-//!
-//! From then on the new device asks for its credentials like any other one: it signs with its key
-//! (`session::apply_refresh`).
-//!
-//! A pending device can be cancelled by any admin or any active device of the person (the veto of
-//! section 12 E2): it becomes `Revoked` for good.
+//! The usual way needs no such row: Anna's phone reads the code on the screen of her laptop and signs the entry. Only who has no
+//! device at hand asks here, and he is a stranger for the server. So he has to bring the word of somebody who knows him
+//! ([`Vouched`]) before he takes a place. Else somebody who knows Anna's number could fill the places for her devices every day.
 
-use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime, MemberId, MemberKind, SealedBlob};
-use azlin_teamlog::WITH_THE_PAPER;
+use azlin_regbase::{
+    AccountId, DayStart, DeviceId, HardwareKey, LeaderTime, MemberId, MemberKind, SealedBlob,
+    StrongColumns,
+};
 
+use azlin_policy::Policy;
+
+use super::limits::{devices_cap, MAX_PENDING_PER_MEMBER, PENDING_BEGIN_TTL};
+use super::refusal::DeviceRefusal;
+use super::{refused, unchanged, DeviceOutcome};
 use crate::apply::{Applied, ApplyCtx};
-use crate::error::{ApplyError, Invariant};
-use crate::events::{Audience, DerivedEvent, EventKind, EventSubject, LogSubject};
-use crate::policy::DeviceApproval;
+use crate::error::ApplyError;
 use crate::rows::{
-    DeviceEvidence, DeviceRow, DeviceState, EnrolledBy, LogAction, LogActor, MemberState,
-    RevocationSubject, RevokeReason,
+    DeviceEvidence, DeviceRow, DeviceState, EnrolledBy, MemberState, RevocationSubject,
 };
 use crate::store::{Change, RegistryRead};
 
-use super::facts::{Canceller, DeviceAddFacts, DeviceKeys, RecoveryEvidence};
-use super::hold::is_stale_begin;
-use super::limits::{devices_cap, MAX_PENDING_PER_MEMBER};
-use super::refusal::DeviceRefusal;
-use super::revoke::{
-    device_revoked_events, is_active_admin, is_active_device_of, log_change, revoke_device, word,
-};
-use super::{nothing, refused, DeviceOutcome, DeviceReply, OP_DEVICE_ADD};
-
-/// The end of a hold that starts with this entry: the leader's stamp plus 48 hours, an EXACT time
-/// (planning/architecture.md section 5.3: `hold_until` is the one time column that is not a day start).
-/// The length is no rule of the account: whoever was an admin for a minute could set it to nothing, and
-/// his device would be in at once. An overflow is a broken invariant (a hold that never ends).
-///
-/// Caller: `approve`.
-fn hold_end(ctx: &ApplyCtx) -> Result<LeaderTime, ApplyError> {
-    ctx.now
-        .checked_add(WITH_THE_PAPER)
-        .ok_or_else(|| ApplyError::Invariant(Invariant::new("hold_until_overflow")))
+/// The public keys of a device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceKeys {
+    /// What is sealed to it, and what its signatures are checked with: a classical and a post-quantum key each.
+    pub bundles: StrongColumns,
+    /// The key in its security chip, when it has one. From the first proof on it signs with this one too.
+    pub hardware: Option<HardwareKey>,
 }
 
-/// `device_enroll_begin` (planning/architecture.md section 7.4: "A second device is enrolled from
-/// the first (QR code and fingerprint phrase) or with the recovery code (D51)"): the new device
-/// registers its keys, a label sealed to the member and the kind of evidence it has. It is
-/// `Pending` with no hold, never anything else, and a begin never overwrites a row.
+/// The sign-in of the company has said who sits at this device. Whoever has one has checked the signature, the time and the group of
+/// that word.
 ///
-/// Refused: `NoSuchAccount`, `NoSuchMember`, `NotAPerson` (an app principal has no devices),
-/// `MemberNotActive` (removed, suspended or not joined), `CredentialsRevoked` (the member has a
-/// revocation row), `DeviceExists` (a device with this id exists with other keys or in another
-/// member, or it is revoked), `DevicesFull` (active plus pending devices at the policy's
-/// `max_devices_per_member`, clamped to the hard maximum), `TooManyPending`
-/// ([`MAX_PENDING_PER_MEMBER`] pending). The same begin again changes nothing. A begin nobody
-/// approved for longer than the TTL counts for nothing against the limits (it is expired by the
-/// sweep), so three stale begins never lock a member out of enrolling.
+/// **Nobody makes one today:** the word of the sign-in has no signed form yet, and until then the message for a new device is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vouched {
+    account: AccountId,
+    member: MemberId,
+    device: DeviceId,
+}
+
+impl Vouched {
+    /// The word for this person at this device.
+    #[cfg(any(test, feature = "testkit"))]
+    pub const fn for_tests(account: AccountId, member: MemberId, device: DeviceId) -> Vouched {
+        Vouched {
+            account,
+            member,
+            device,
+        }
+    }
+
+    /// Whether the word is about what is asked here. Mallory works in the company too, and his word is a good one, for him.
+    fn is_for(&self, cmd: &EnrollBegin) -> bool {
+        self.account == cmd.account && self.member == cmd.member && self.device == cmd.device
+    }
+}
+
+/// What a new device says about itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrollBegin {
+    pub account: AccountId,
+    pub member: MemberId,
+    /// The new device drew this number itself.
+    pub device: DeviceId,
+    pub keys: DeviceKeys,
+    /// The name of the device, sealed to its owner.
+    pub label_sealed: Option<SealedBlob>,
+    pub evidence: Option<DeviceEvidence>,
+}
+
+/// How far a new device has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Begun {
+    /// Nobody has let it in yet.
+    Waits,
+    /// Somebody has, and its order in the team log counts from this time on.
+    Held {
+        /// The end of the waiting time.
+        until: LeaderTime,
+    },
+    /// It is let in.
+    Approved,
+}
+
+/// Whether nobody has let this device in for longer than [`PENDING_BEGIN_TTL`]. On the last day of that time it is not so yet.
+pub(super) fn is_stale_begin(row: &DeviceRow, today: DayStart) -> bool {
+    match (row.state, row.hold_until) {
+        (DeviceState::Pending, None) => match row.last_seen.plus_days(PENDING_BEGIN_TTL) {
+            Some(lapses) => lapses < today,
+            None => false,
+        },
+        (DeviceState::Pending, Some(_))
+        | (DeviceState::Active, Some(_) | None)
+        | (DeviceState::Revoked, Some(_) | None) => false,
+    }
+}
+
+/// How far the device of this row is, when it is not out.
+fn begun(row: &DeviceRow) -> Option<Begun> {
+    match (row.state, row.hold_until) {
+        (DeviceState::Active, Some(_) | None) => Some(Begun::Approved),
+        (DeviceState::Pending, Some(until)) => Some(Begun::Held { until }),
+        (DeviceState::Pending, None) => Some(Begun::Waits),
+        (DeviceState::Revoked, Some(_) | None) => None,
+    }
+}
+
+/// Writes the row of a new device.
 ///
-/// The row's `enrolled_by` is not known yet; it is `Quorum` (the strictest of the paths that wait)
-/// until the approval sets it (DRIFT X-DELTA-W1S9C-3).
+/// The same device may ask any number of times, and the answer says how far it is. *Example:* the answer to the first question
+/// got lost on the train, and meanwhile Anna has let her laptop in with her phone. The laptop asks again, hears `Approved`, and
+/// its row stays as it is.
 ///
-/// Caller: `apply_device` (`DeviceCmd::EnrollBegin`, origin: before any credential).
-pub(crate) fn begin(
+/// A row is never written over: another device with the same number, a device of somebody else, and one that is out hear
+/// `device_exists`.
+///
+/// How many devices may wait is counted without those that nobody has let in for some days, so an old attempt takes nobody's
+/// place. How many a person may have at all say his rules, those of the account and of every group that he is in.
+///
+/// The word is asked before anything else, and also before the rows: a stranger does not hear whether there is such a person.
+///
+/// # Errors
+/// The store did not answer.
+///
+/// Caller: the order `device_enroll_begin`, with the rules of [`crate::dispatch::team_log::member_policy`].
+pub fn begin(
     view: &impl RegistryRead,
     ctx: &ApplyCtx,
-    account: &AccountId,
-    member: &MemberId,
-    device: &DeviceId,
-    keys: &DeviceKeys,
-    label_sealed: Option<&SealedBlob>,
-    evidence: Option<DeviceEvidence>,
-) -> Result<Applied<DeviceOutcome>, ApplyError> {
-    let Some(account_row) = view.account(account)? else {
+    vouched: &Vouched,
+    rules: &Policy,
+    cmd: &EnrollBegin,
+) -> Result<Applied<DeviceOutcome<Begun>>, ApplyError> {
+    if !vouched.is_for(cmd) {
+        return Ok(refused(DeviceRefusal::NobodyVouches));
+    }
+    let EnrollBegin {
+        account,
+        member,
+        device,
+        keys,
+        label_sealed,
+        evidence,
+    } = cmd;
+    if view.account(account)?.is_none() {
         return Ok(refused(DeviceRefusal::NoSuchAccount));
-    };
+    }
     let Some(member_row) = view.member(account, member)? else {
         return Ok(refused(DeviceRefusal::NoSuchMember));
     };
@@ -95,43 +159,39 @@ pub(crate) fn begin(
     if member_row.state != MemberState::Active {
         return Ok(refused(DeviceRefusal::MemberNotActive));
     }
-    if view
-        .revocation(&RevocationSubject::Member(*account, *member))?
-        .is_some()
-    {
+    let person = RevocationSubject::Member(*account, *member);
+    if view.revocation(&person)?.is_some() {
         return Ok(refused(DeviceRefusal::CredentialsRevoked));
     }
-    if let Some(existing) = view.device(device)? {
-        let same = existing.account == *account
-            && existing.member == *member
-            && existing.keys == keys.bundles
-            && existing.hardware == keys.hardware;
-        if same && existing.state != DeviceState::Revoked {
-            return Ok(nothing(DeviceReply::Enrolled {
-                hold_until: existing.hold_until,
-            }));
-        }
-        return Ok(refused(DeviceRefusal::DeviceExists));
+    if let Some(held) = view.device(device)? {
+        let the_same = held.account == *account
+            && held.member == *member
+            && held.keys == keys.bundles
+            && held.hardware == keys.hardware;
+        return Ok(match (the_same, begun(&held)) {
+            (true, Some(how_far)) => unchanged(how_far),
+            (true, None) | (false, Some(_) | None) => refused(DeviceRefusal::DeviceExists),
+        });
     }
     let today = DayStart::of(ctx.now);
     let mut live = 0usize;
-    let mut pending = 0usize;
+    let mut waiting = 0usize;
     for row in view.devices_of_member(account, member)? {
         match row.state {
             DeviceState::Active => live += 1,
             DeviceState::Pending => {
                 if !is_stale_begin(&row, today) {
                     live += 1;
-                    pending += 1;
+                    waiting += 1;
                 }
             }
             DeviceState::Revoked => {}
         }
     }
-    if live >= usize::from(devices_cap(&account_row.policy.core)) {
+    if live >= usize::from(devices_cap(rules)) {
         return Ok(refused(DeviceRefusal::DevicesFull));
     }
-    if pending >= usize::from(MAX_PENDING_PER_MEMBER) {
+    if waiting >= usize::from(MAX_PENDING_PER_MEMBER) {
         return Ok(refused(DeviceRefusal::TooManyPending));
     }
     let row = DeviceRow {
@@ -141,10 +201,11 @@ pub(crate) fn begin(
         keys: keys.bundles.clone(),
         hardware: keys.hardware,
         state: DeviceState::Pending,
+        // The entry that lets it in writes how it was. Until then the strictest way stands here.
         enrolled_by: EnrolledBy::Quorum,
         hold_until: None,
-        evidence,
-        label_sealed: label_sealed.cloned(),
+        evidence: *evidence,
+        label_sealed: label_sealed.clone(),
         push_sealed: None,
         p2p_id: None,
         wipe_requested_at: None,
@@ -158,198 +219,6 @@ pub(crate) fn begin(
         changes: vec![Change::PutDevice(row)],
         events: Vec::new(),
         effects: Vec::new(),
-        reply: DeviceOutcome::Done(DeviceReply::Enrolled { hold_until: None }),
-    })
-}
-
-/// The approval of a pending device: the logged `device_add` (planning/architecture.md section 5.9
-/// "`device_add`, `device_remove`: the member's own device; or a quorum (7.5)"; section 7.5 table).
-///
-/// - `EnrolledBy::OwnDevice`: the signer must be an ACTIVE device of the same member (not the new
-///   device itself); the device is `Active` at once, with no hold.
-/// - `EnrolledBy::Quorum`: the verified entry must carry the quorum and the account's
-///   `device_approval` must allow it; the device stays `Pending` with `hold_until` = now plus
-///   48 hours, exact.
-/// - `EnrolledBy::Code` and `EnrolledBy::Contacts`: for a MANAGED member the evidence must say the fresh single sign-on
-///   attestation AND the escrow opening happened (each necessary, neither sufficient); for an
-///   unmanaged member (personal, family) the hold alone applies (the passkey and code wraps are on
-///   by default there, section 5.5). The device stays `Pending` with the hold, exact.
-///
-/// The keys the entry names must be the keys the device registered, the member must be active, and
-/// only a pending device that was not approved yet can be approved: an approval never restarts a
-/// hold. The `log_appended` notice (op `device_add`, subject the device) goes to every admin and to
-/// the person's devices in the same `Applied` as the row.
-///
-/// Caller: `apply_device` (`DeviceCmd::EnrollApprove`); the facts come from the TEAMLOG-APPLY glue.
-pub(crate) fn approve(
-    view: &impl RegistryRead,
-    ctx: &ApplyCtx,
-    facts: &DeviceAddFacts,
-) -> Result<Applied<DeviceOutcome>, ApplyError> {
-    let Some(account_row) = view.account(&facts.account)? else {
-        return Ok(refused(DeviceRefusal::NoSuchAccount));
-    };
-    let Some(member_row) = view.member(&facts.account, &facts.member)? else {
-        return Ok(refused(DeviceRefusal::NoSuchMember));
-    };
-    if member_row.state != MemberState::Active {
-        return Ok(refused(DeviceRefusal::MemberNotActive));
-    }
-    let Some(row) = view.device(&facts.device)? else {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    };
-    if row.account != facts.account || row.member != facts.member {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    }
-    match row.state {
-        DeviceState::Revoked => return Ok(refused(DeviceRefusal::CredentialsRevoked)),
-        DeviceState::Active => return Ok(refused(DeviceRefusal::DeviceExists)),
-        DeviceState::Pending => {
-            if row.hold_until.is_some() {
-                return Ok(refused(DeviceRefusal::DeviceExists));
-            }
-        }
-    }
-    if row.keys != facts.keys.bundles || row.hardware != facts.keys.hardware {
-        return Ok(refused(DeviceRefusal::KeysDiffer));
-    }
-    let (state, hold_until) = match facts.path {
-        EnrolledBy::OwnDevice => {
-            let signed = match facts.signer {
-                Some(signer) => {
-                    signer != facts.device
-                        && is_active_device_of(view, &facts.account, &facts.member, &signer)?
-                }
-                None => false,
-            };
-            if !signed {
-                return Ok(refused(DeviceRefusal::NotYourDevice));
-            }
-            (DeviceState::Active, None)
-        }
-        EnrolledBy::Quorum => {
-            if !facts.quorum_met {
-                return Ok(refused(DeviceRefusal::QuorumNotMet));
-            }
-            if account_row.policy.core.device_approval == DeviceApproval::SelfOnly {
-                return Ok(refused(DeviceRefusal::ApprovalNotAllowed));
-            }
-            (DeviceState::Pending, Some(hold_end(ctx)?))
-        }
-        // The first device of an account or of an invited person comes with an entry of its own, and nobody approves it here.
-        EnrolledBy::Genesis | EnrolledBy::Invite => {
-            return Ok(refused(DeviceRefusal::ApprovalNotAllowed));
-        }
-        EnrolledBy::Code | EnrolledBy::Contacts => {
-            if member_row.managed {
-                let enough = matches!(
-                    facts.recovery,
-                    Some(RecoveryEvidence {
-                        sso_ok: true,
-                        escrow_opened: true
-                    })
-                );
-                if !enough {
-                    return Ok(refused(DeviceRefusal::RecoveryEvidence));
-                }
-            }
-            (DeviceState::Pending, Some(hold_end(ctx)?))
-        }
-    };
-    let today = DayStart::of(ctx.now);
-    let approved = DeviceRow {
-        state,
-        enrolled_by: facts.path,
-        hold_until,
-        added_seq: facts.entry_seq.get(),
-        ..row
-    };
-    let changes = vec![
-        Change::PutDevice(approved),
-        log_change(
-            facts.account,
-            today,
-            LogAction::DeviceAdd,
-            facts.signer.map(LogActor::Device),
-            facts.path.as_str(),
-        )?,
-    ];
-    let notice = DerivedEvent {
-        kind: EventKind::LogAppended,
-        account: facts.account,
-        subject: EventSubject::TeamLog {
-            seq: facts.entry_seq,
-            op: word(OP_DEVICE_ADD)?,
-            subject: LogSubject::Device(facts.device),
-        },
-        audience: Audience::AdminsAndMemberDevices(facts.member),
-        index: ctx.index,
-    };
-    Ok(Applied {
-        changes,
-        events: vec![notice],
-        effects: Vec::new(),
-        reply: DeviceOutcome::Done(DeviceReply::Enrolled { hold_until }),
-    })
-}
-
-/// The veto (planning/architecture.md section 7.5: "Any admin or any of the person's devices can
-/// cancel"; section 12 E2: "an existing device sees every request and can veto it"): an owner or
-/// admin of the account, or an ACTIVE device of the same member, cancels a PENDING device: it
-/// becomes `Revoked` (reason `Cancelled`) for good, and the admins, the
-/// person's devices and the cancelled device hear of it.
-///
-/// Refused: a device of another member, a plain member, helpdesk, a group admin, a guest, a pending
-/// or revoked device as the canceller (`NotYourDevice`), and an ACTIVE target (`NotActive`: use
-/// remove). Cancelling a device that is revoked already is a no-op.
-///
-/// Caller: `apply_device` (`DeviceCmd::EnrollCancel`).
-pub(crate) fn cancel(
-    view: &impl RegistryRead,
-    ctx: &ApplyCtx,
-    account: &AccountId,
-    device: &DeviceId,
-    by: &Canceller,
-) -> Result<Applied<DeviceOutcome>, ApplyError> {
-    let Some(row) = view.device(device)? else {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    };
-    if row.account != *account {
-        return Ok(refused(DeviceRefusal::NoSuchDevice));
-    }
-    let actor = match by {
-        Canceller::Admin(member) => {
-            if !is_active_admin(view, account, member)? {
-                return Ok(refused(DeviceRefusal::NotYourDevice));
-            }
-            LogActor::Member(*member)
-        }
-        Canceller::OwnDevice(own) => {
-            if !is_active_device_of(view, account, &row.member, own)? {
-                return Ok(refused(DeviceRefusal::NotYourDevice));
-            }
-            LogActor::Device(*own)
-        }
-    };
-    match row.state {
-        DeviceState::Revoked => return Ok(nothing(DeviceReply::Revoked { devices: 0 })),
-        DeviceState::Active => return Ok(refused(DeviceRefusal::NotActive)),
-        DeviceState::Pending => {}
-    }
-    let today = DayStart::of(ctx.now);
-    let mut changes = Vec::new();
-    revoke_device(&row, today, RevokeReason::Cancelled, None, &mut changes);
-    changes.push(log_change(
-        *account,
-        today,
-        LogAction::DeviceRemove,
-        Some(actor),
-        RevokeReason::Cancelled.as_str(),
-    )?);
-    Ok(Applied {
-        changes,
-        events: device_revoked_events(ctx, &row).to_vec(),
-        effects: Vec::new(),
-        reply: DeviceOutcome::Done(DeviceReply::Revoked { devices: 1 }),
+        reply: DeviceOutcome::Done(Begun::Waits),
     })
 }

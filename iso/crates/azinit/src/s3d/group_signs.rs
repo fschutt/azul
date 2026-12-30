@@ -21,7 +21,7 @@ use azlin_chain::{
 };
 use azlin_known::{Read, Why};
 use azlin_regbase::{AccountId, LeaderTime, MetaGroupId, SpaceId};
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use super::keyholder::Keys;
 use super::meta::registry::issue::NotSigned;
@@ -146,14 +146,6 @@ struct Asks {
     answer: oneshot::Sender<TimeAnswer>,
 }
 
-/// Whether somebody already makes the next signature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum First {
-    /// He makes it himself, for all that wait by then.
-    Yes,
-    No,
-}
-
 /// The signatures of the group, for the questions of this server.
 pub struct GroupSigns {
     keys: Keys,
@@ -213,6 +205,9 @@ impl GroupSigns {
     }
 
     /// The time for this question. `now` asks the leader of the group for his clock.
+    ///
+    /// Whoever has the turn signs for all that wait by then, and the others find their answer when the turn comes to them.
+    /// So nobody hangs on somebody who no longer waits: a verb that took too long is dropped, also in the middle of this.
     pub async fn time<F>(
         &self,
         question: TimeQuestion,
@@ -222,32 +217,29 @@ impl GroupSigns {
         F: Future<Output = Read<LeaderTime>> + Send,
     {
         let (answer, mut hears) = oneshot::channel();
-        let first = {
+        {
             let mut waiting = held(&self.waiting);
+            if waiting.len() >= QUESTIONS_MOST {
+                waiting.retain(|asks| !asks.answer.is_closed());
+            }
             if waiting.len() >= QUESTIONS_MOST {
                 return Read::NotKnown(Why::NoAnswer);
             }
             waiting.push(Asks { question, answer });
-            if waiting.len() == 1 {
-                First::Yes
-            } else {
-                First::No
-            }
-        };
-        match first {
-            First::Yes => {
-                let _turn = self.one_at_a_time.lock().await;
-                // whoever came until this moment is in the tree, and whoever comes later begins the next one
-                let all = std::mem::take(&mut *held(&self.waiting));
-                self.sign_time(all, now().await).await;
-                hears
-                    .try_recv()
-                    .map_or(Read::NotKnown(Why::NoAnswer), Read::Known)
-            }
-            First::No => hears
-                .await
-                .map_or(Read::NotKnown(Why::NoAnswer), Read::Known),
         }
+        let _turn = self.one_at_a_time.lock().await;
+        match hears.try_recv() {
+            Ok(answer) => return Read::Known(answer),
+            // somebody signed for this question and could not
+            Err(TryRecvError::Closed) => return Read::NotKnown(Why::NoAnswer),
+            Err(TryRecvError::Empty) => {}
+        }
+        // whoever came until this moment is in the tree, and whoever comes later begins the next one
+        let all = std::mem::take(&mut *held(&self.waiting));
+        self.sign_time(all, now().await).await;
+        hears
+            .try_recv()
+            .map_or(Read::NotKnown(Why::NoAnswer), Read::Known)
     }
 
     /// Answers everybody in `all`. Whoever gets nothing hears that by the end of his channel.

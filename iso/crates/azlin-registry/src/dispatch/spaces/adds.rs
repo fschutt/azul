@@ -28,13 +28,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use azlin_regbase::{AccountId, DeviceId, LeaderTime, SpaceId};
+use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId, SpaceId};
 use azlin_seams::Epoch;
 use azlin_spaces::{Grantee, SpaceState};
 use azlin_teamlog::{KeysNow, NewestKey, TeamState};
 use azlin_wire::body::Body as _;
 use azlin_wire::values::List;
-use azlin_wire::verbs::{KeyOf, NewWraps, WrapAdded, WrapKind, WrappedKey, WrapsAdded};
+use azlin_wire::verbs::{KeyOf, NewWraps, WrapAdded, WrapKind, WrapPlace, WrappedKey, WrapsAdded};
 
 use super::fetch::{each_key_from, has, may_fetch, should_have, MayFetch, Reader};
 use super::keys::{last_public_key, seals_to, KeyRefused};
@@ -42,6 +42,7 @@ use super::sealed::Inside;
 use super::take::{broken, failed, Stop};
 use super::{list_now, Refused, SpacesReply};
 use crate::apply::Applied;
+use crate::check::Who;
 use crate::dispatch::team_log::{later, team_now, NoTeam};
 use crate::dispatch::Entry;
 use crate::error::StoreError;
@@ -54,9 +55,22 @@ use crate::team_rows::{TeamFact, TeamRowOf};
 pub struct NewKeys {
     /// The account of whoever brings them. All of them are keys of this account.
     pub account: AccountId,
+    pub member: MemberId,
     /// The device that brings them, and that sealed every one of them.
-    pub by: DeviceId,
+    pub device: DeviceId,
     pub keys: NewWraps,
+}
+
+impl NewKeys {
+    /// Who brings them. It has to be the one who asked the server.
+    #[must_use]
+    pub const fn sent_by(&self) -> Who {
+        Who {
+            account: self.account,
+            member: self.member,
+            device: Some(self.device),
+        }
+    }
 }
 
 /// What becomes of the keys, each for itself.
@@ -109,7 +123,7 @@ pub(super) fn add(
                 outcome
             }
             KeyOf::Member { .. } | KeyOf::Group { .. } | KeyOf::Names => {
-                let added = later::one(view, &team, &account, &new.by, key, now);
+                let added = later::one(view, &team, &account, &new.device, key, now);
                 let (outcome, row) = added.map_err(failed)?;
                 let row = row.map(|key| TeamRowOf {
                     account,
@@ -163,7 +177,7 @@ impl<R: RegistryRead> Looks<'_, R> {
         let Some(list) = list else {
             return Ok(None);
         };
-        let device = self.team.device(&self.new.by);
+        let device = self.team.device(&self.new.device);
         let device = device.filter(|device| device.state.is_active_at(self.now));
         let brings = device.and_then(|device| {
             let by = Reader {
@@ -218,7 +232,7 @@ impl<R: RegistryRead> Looks<'_, R> {
         };
         let mut rows = Vec::new();
         for (to, inside) in whose {
-            if let Err(why) = inside.fits(key, &of.list, &self.new.by) {
+            if let Err(why) = inside.fits(key, &of.list, &self.new.device) {
                 return no(WrapAdded::Unsound { why });
             }
             let is_there = match to {

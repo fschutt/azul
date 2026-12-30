@@ -15,8 +15,8 @@ use crate::testkit::{connection, key_proof, keys_with, public_point, Fixture};
 
 use super::support::{
     add_app, app_cmd, app_proof, at, changes_nothing, commit, day, device_cmd, device_proof,
-    edit_account, edit_device, edit_member, give_device_key, grant_of, key_of, nonce, proof_cmd,
-    refusal_of, run, scopes, second_account, stamp, text, with_key, SCENARIO_NOW,
+    edit_account, edit_device, edit_member, give_device_key, grant_of, key_of, memory, nonce,
+    proof_cmd, refusal_of, run, scopes, second_account, stamp, text, with_key, SCENARIO_NOW,
 };
 
 const NOW: u64 = SCENARIO_NOW;
@@ -276,6 +276,7 @@ fn s9b_15_concurrent_instances_all_refresh() {
         cmd.nonce = nonce(instance);
         let applied = apply_refresh(
             &batch,
+            &memory(),
             &fx.ctx(100 + u64::from(instance), NOW + u64::from(instance)),
             &cmd,
         )

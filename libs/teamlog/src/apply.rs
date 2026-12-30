@@ -783,6 +783,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 removed_at: None,
                 out_from: None,
                 out_at: None,
+                locked_at: None,
                 log_seq: seq,
             };
             state.members.insert(*member, row.clone());
@@ -1051,12 +1052,14 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
         }
         Op::EscrowOpen { member, reason } => {
             // `escrow_open`: records when the wait ends (the wait itself is lane S17f's): the policy's
-            // `escrow_open_wait` for a member who is still a member, none for one already removed.
+            // `escrow_open_wait` for a member who is still a member, none for one already removed. A group of
+            // his can ask for a longer one.
             let found = state.members.get(member)?;
             let ready_at = match found.state {
                 MemberState::Removed => None,
                 MemberState::Active | MemberState::Suspended => {
-                    Some(stamp.checked_add(state.policy.escrow_open_wait)?)
+                    let wait = state.policy_for(member, stamp).escrow_open_wait;
+                    Some(stamp.checked_add(wait)?)
                 }
                 MemberState::Invited | MemberState::Pending => return None,
             };
@@ -1277,7 +1280,16 @@ fn device_remove(
     if hit.is_empty() {
         return None;
     }
-    let mut registry = Vec::with_capacity(hit.len().saturating_mul(2));
+    let mut registry = Vec::with_capacity(hit.len().saturating_mul(2).saturating_add(1));
+    match which {
+        Which::One { .. } => {}
+        Which::AllBut { member, .. } | Which::All { member } => {
+            let found = state.members.get_mut(member)?;
+            found.locked_at = Some(mark.stamp);
+            found.log_seq = mark.seq;
+            registry.push(RegistryDelta::Member(found.clone()));
+        }
+    }
     for id in &hit {
         take_device_out(state, id, wipe, mark, &mut registry);
     }

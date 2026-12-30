@@ -11,6 +11,7 @@ use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NoEntry, NoKeys, NoPersonKey, OwnDevice},
     first::{AccountAddress, Way},
+    new_keys::read_groups,
     signed_in::{
         read_keys, read_person, read_space, read_team, List, MemberList, OpensWith, SpaceKeys,
         TeamLog, Who,
@@ -121,7 +122,7 @@ impl ThisDevice {
     pub fn open(folder: &AccountFolder, starts: &Starts) -> Result<ThisDevice, Fault> {
         let account = match here(folder)? {
             Here::Nobody => return Err(Fault::NoAccount),
-            Here::Opening(_) => return Err(Fault::HalfOpened),
+            Here::Opening(_) | Here::Coming(_) | Here::Back(_) => return Err(Fault::HalfOpened),
             Here::In(account) => account,
         };
         let own = folder.own_device(&account.address)?;
@@ -196,7 +197,9 @@ impl ThisDevice {
     pub fn spaces(&self) -> Result<Vec<SpaceId>, Fault> {
         match here(&self.0.folder)? {
             Here::In(Account { spaces, .. }) => Ok(spaces),
-            Here::Nobody | Here::Opening(_) => Err(Fault::NoAccount),
+            Here::Nobody | Here::Opening(_) | Here::Coming(_) | Here::Back(_) => {
+                Err(Fault::NoAccount)
+            }
         }
     }
 
@@ -387,7 +390,16 @@ impl ThisDevice {
         let now = self.now()?;
         let person = self.person(&lists.team, now)?;
         let member = self.member(&lists.team.at(now))?;
-        let opens = OpensWith::new(member, &person).map_err(NoKeys::from)?;
+        // Somebody can be in a space only by a group, and then the key of the space is sealed to the key of the group.
+        let opens = self.asked(|| {
+            let own = OpensWith::new(member, &person).map_err(NoKeys::from)?;
+            Ok(block_on(read_groups(
+                &self.0.client,
+                &lists.team,
+                own,
+                now,
+            ))??)
+        })?;
         let who = who(&lists.team, &list, now)?;
         let keys = self.asked(|| Ok(block_on(read_keys(&self.0.client, &who, &opens))??))?;
         // drop: a phone without the key waits a little longer, and the next reading or another computer gives it one
@@ -406,7 +418,7 @@ impl ThisDevice {
 /// Whether a server refused because of who asks. A refusal for another reason, for example a full account, says nothing about this computer.
 fn refuses_this_device(why: &NotDone) -> bool {
     let status = match why {
-        NotDone::Refused(why) | NotDone::NoNode(NoLink::Refused(why)) => why.status(),
+        NotDone::Refused(why) | NotDone::NoNode(NoLink::Refused(why)) => why.to_ask_next().status(),
         NotDone::NoNode(NoLink::TurnedAway(status)) => *status,
         // The credential ran out between two questions.
         NotDone::NoNode(NoLink::NoCredential) | NotDone::NoRightAnyMore => return true,

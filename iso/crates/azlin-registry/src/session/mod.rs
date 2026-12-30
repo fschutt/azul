@@ -14,6 +14,7 @@
 //! | [`subject`] | who refreshes and what they prove: a device, an app principal or a recovery way; the verified SSO and attestation facts |
 //! | [`refresh`] | `apply_refresh`: the signature, the standing checks and the grant |
 //! | [`last`] | whether one computer asks with the key of a device, or two; whether a question is a late one |
+//! | `rules` | the strictest rules of the account and of the groups of a person |
 //! | [`expiry`] | the credential's lifetime |
 //! | [`refusal`] | `RefreshRefusal`: every refusal's status and reason word |
 //! | [`prepare`] | `prepare_refresh`: the leader's draw |
@@ -29,6 +30,7 @@ pub mod last;
 pub mod prepare;
 pub mod refresh;
 pub mod refusal;
+mod rules;
 pub mod subject;
 
 #[cfg(test)]

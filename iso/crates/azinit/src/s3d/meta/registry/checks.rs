@@ -2,16 +2,11 @@
 //!
 //! Every server of the group checks an order again when it applies, so each check gives the same answer everywhere: it
 //! goes by the paper, the rows and the time of the entry, and by nothing else.
-//!
-//! A check that is not there yet says no. So an order of the operator that nobody can check here changes nothing.
 
 use std::sync::{Arc, OnceLock};
 
 use azlin_proto::placement::sign::Issuer;
-use azlin_regbase::{document_verifier, AnchorSet, LeaderTime, SignedBytes};
-use azlin_registry::account::{
-    KeyRevocationFacts, KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier,
-};
+use azlin_regbase::document_verifier;
 use azlin_registry::dispatch::spaces::{RecentSpaces, SpaceStates};
 use azlin_registry::dispatch::team_log::{RecentTeams, TeamStates};
 use azlin_registry::dispatch::Checks;
@@ -19,6 +14,7 @@ use azlin_registry::{RegistryRead, StoreError};
 use azlin_seams::SetVerifier;
 use azlin_teamlog::PasskeyParty;
 
+use super::signed::SignedByTheOperator;
 use crate::s3d::map::MapState;
 use crate::s3d::native::pay::Entitlements;
 
@@ -56,15 +52,9 @@ impl Checker {
     pub fn new() -> Checker {
         Checker {
             signatures: document_verifier(),
-            // The same on every server: a passkey that counts on one and not on the other would leave the two with
-            // different rows.
-            passkeys: PasskeyParty {
-                name: "azlin.io".into(),
-                origins: vec![
-                    "https://workspace.azlin.io".into(),
-                    "https://drive.azlin.io".into(),
-                ],
-            },
+            // The same on every server and every device: a passkey that counts on one and not on the other would leave the two
+            // with different rows.
+            passkeys: PasskeyParty::of_our_apps(),
             teams: RecentTeams::new(IN_MEMORY),
             spaces: RecentSpaces::new(IN_MEMORY_SPACES),
             maps: OnceLock::new(),
@@ -103,8 +93,8 @@ impl Checker {
         Checks {
             entitlement: &Entitlements,
             defaults: &azlin_registry::policy::ByKind,
-            operator: &NotYet,
-            key_revocation: &NotYet,
+            operator: &SignedByTheOperator,
+            key_revocation: &SignedByTheOperator,
             signatures: &self.signatures,
             passkeys: &self.passkeys,
             teams: &self.teams,
@@ -126,30 +116,5 @@ impl Checker {
 impl Default for Checker {
     fn default() -> Checker {
         Checker::new()
-    }
-}
-
-/// Nobody can check this kind of paper here yet, so none of them counts.
-struct NotYet;
-
-impl OperatorVerifier for NotYet {
-    fn verify(
-        &self,
-        _signed: &SignedBytes,
-        _anchors: &AnchorSet,
-        _now: LeaderTime,
-    ) -> Result<OperatorFacts, OperatorError> {
-        Err(OperatorError::KeyRevoked)
-    }
-}
-
-impl KeyRevocationVerifier for NotYet {
-    fn verify(
-        &self,
-        _signed: &SignedBytes,
-        _anchors: &AnchorSet,
-        _now: LeaderTime,
-    ) -> Result<KeyRevocationFacts, OperatorError> {
-        Err(OperatorError::KeyRevoked)
     }
 }

@@ -13,7 +13,7 @@
 //! | `retry_after`, `not_ready` | the same after the wait that the node names |
 //! | `retry_after` because too few nodes are there | another node after the wait: this one may be the one that is cut off |
 //! | `retry_after` because one is away and the others are full | the same after the wait: they all say it |
-//! | `retry_after` because the node itself has to wait | a write may have been done: as for no answer |
+//! | `retry_after` because the node itself has to wait | a write may have been done: as for no answer. A question that only reads goes to another node after the wait |
 //! | `map_stale` | the same after the newer map |
 //! | `conflict` and every fatal status | the caller hears it at once |
 //!
@@ -179,7 +179,13 @@ impl Attempts {
         {
             return self.end(NotDone::NoRightAnyMore);
         }
-        let Some(at) = place_for(why) else {
+        let at = if node_waits && verb.only_reads() {
+            // This node cannot read its table, for example, and the others can.
+            Some(At::Other)
+        } else {
+            place_for(why)
+        };
+        let Some(at) = at else {
             return self.end(NotDone::Refused(refusal));
         };
         let asked = wait_of(why);

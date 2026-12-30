@@ -15,9 +15,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use azlin_policy::{clamp, Policy};
 use azlin_seams::{GroupId, MemberId, MemberKind, Stamp};
 
-use crate::members::MemberState;
+use crate::members::{Member, MemberState};
 use crate::ops::GroupKind;
 use crate::roles::Role;
 use crate::state::{TeamState, MAX_GROUP_DEPTH};
@@ -99,6 +100,12 @@ impl TeamState {
         if member.state != MemberState::Active {
             return BTreeMap::new();
         }
+        self.ranked_rows(member, now)
+    }
+
+    /// The same for a member in any state. A suspended member keeps his places in the groups.
+    fn ranked_rows(&self, member: &Member, now: Stamp) -> BTreeMap<GroupId, usize> {
+        let id = &member.id;
         let groups = self.groups();
         let direct = groups.groups_of(id).into_iter().flatten().copied();
         let direct = direct.filter(|group| groups.role_in(group, id, now).is_some());
@@ -122,6 +129,28 @@ impl TeamState {
     /// Caller: the directory glue (`groups_of`), `assertion_groups`.
     pub fn effective_groups(&self, member: &MemberId, now: Stamp) -> Vec<GroupId> {
         self.ranked_groups(member, now).into_keys().collect()
+    }
+
+    /// The rules that hold for a member at `now`: of the account and of every group that he is in, also through
+    /// a group above, the strictest value of each rule. For an unknown member they are the rules of the account.
+    ///
+    /// Example: the account allows ten devices for each person, and the group "finance" two. Bob of "finance"
+    /// gets no third one, whatever other groups he is in.
+    ///
+    /// A member who is suspended keeps the rules of his groups. Otherwise an admin would suspend Bob first, and
+    /// then the longer wait that "finance" asks for would not hold for his files.
+    ///
+    /// Implements planning/architecture.md section 5.10 ("groups inherit and may only tighten").
+    ///
+    /// Caller: `admit.rs` (the devices of a member, the opening of his files), the glue of the registry.
+    pub fn policy_for(&self, member: &MemberId, now: Stamp) -> Policy {
+        let account = self.policy().clone();
+        let Some(member) = self.member(member) else {
+            return account;
+        };
+        let groups = self.ranked_rows(member, now).into_keys();
+        let rules = groups.filter_map(|group| self.effective_policy_of(&group));
+        rules.fold(account, |strictest, of_group| clamp(&strictest, &of_group))
     }
 
     /// Whether the member is in the group at `now`, directly or through nesting.

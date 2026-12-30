@@ -13,7 +13,7 @@ use crate::digest::{
 };
 use crate::policy::PolicyCore;
 use crate::rows::{
-    AccountRow, AppFacts, DeviceRow, FamilyRow, KeyEpochRow, LogAction, LogLine, MemberRow,
+    AccountRow, AppFacts, DeviceRow, KeyEpochRow, LastGiven, LogAction, LogLine, MemberRow,
     RevocationRow, VoterSet,
 };
 use crate::testkit::{
@@ -33,11 +33,11 @@ fn hex(bytes: &[u8]) -> String {
 /// messages together from the tables in `canon.rs` and `digest.rs` and hashes them with a BLAKE3 of its own.
 /// Whoever changes the format changes that program too, and does not copy the values out of the failed test.
 const GOLDEN_REGISTRY_DIGEST: &str =
-    "ce1646714cd22877c633b4897d984f62977a4bdaa7f6cb6d62edb72d2ad11ea8";
+    "895cee60ef6e928b7e0eea47fd2d5cde70ac7cfa57d62b2b3c2dc39f02188e7e";
 
 /// The digest of the golden account (its one account).
 const GOLDEN_ACCOUNT_DIGEST: &str =
-    "20e83fa9fa7e852ace29e35892e6d26bb39bfa7750d30929e08763dac120bd76";
+    "a069a7619a8c16e81667cb0d5de73ac26d54a7c92250ee323993db02de0b4508";
 
 /// S9A-08 `state_digest_golden`: the digest of the golden registry equals a hex literal; the hashed
 /// message starts with the domain `azlin-registry-state-v1` and a version byte, and its BLAKE3 is
@@ -144,7 +144,7 @@ fn s9a_09_digest_is_field_sensitive() {
             // DRIFT X-DELTA-W1S9A-18: a member row is keyed by (account, member): with another account
             // it is ANOTHER row, under an account that has no account row here, and a row of an account
             // that does not exist is outside the registry digest (S9i's invariants refuse such a row).
-            // A device or a family is keyed by its own id: with another account it MOVES, and its old
+            // A device is keyed by its own id: with another account it MOVES, and its old
             // account's digest changes.
             assert_eq!(
                 digest, base,
@@ -166,11 +166,11 @@ fn s9a_09_digest_is_field_sensitive() {
         ("reg_account", "", AccountRow::FIELDS),
         ("reg_member", "", MemberRow::FIELDS),
         ("reg_device", "", DeviceRow::FIELDS),
-        ("reg_family", "", FamilyRow::FIELDS),
         ("reg_revocation", "", RevocationRow::FIELDS),
         ("reg_key_epoch", "", KeyEpochRow::FIELDS),
         ("reg_account", "policy.core", PolicyCore::FIELDS),
         ("reg_member", "app", AppFacts::FIELDS),
+        ("reg_device", "last_given", LastGiven::FIELDS),
     ];
     for (table, _nested, fields) in expected {
         for field in fields {
@@ -185,7 +185,6 @@ fn s9a_09_digest_is_field_sensitive() {
         ("reg_account", AccountRow::COLUMN_FIELDS),
         ("reg_member", MemberRow::COLUMN_FIELDS),
         ("reg_device", DeviceRow::COLUMN_FIELDS),
-        ("reg_family", FamilyRow::COLUMN_FIELDS),
         ("reg_revocation", RevocationRow::COLUMN_FIELDS),
         ("reg_key_epoch", KeyEpochRow::COLUMN_FIELDS),
     ] {
@@ -253,11 +252,11 @@ fn s9a_09_digest_is_field_sensitive() {
     }
     // a removed row is a change too
     let mut registry = golden.clone();
-    let family = golden
-        .families_page(&account, None, PageLimit::ONE)
+    let revocation = golden
+        .revocations_page(None, PageLimit::ONE)
         .unwrap()
         .remove(0);
-    registry.seed(&[Change::DeleteFamily(family.family)]);
+    registry.seed(&[Change::DeleteRevocation(revocation.subject)]);
     assert_ne!(registry_digest(&registry).unwrap(), base);
 }
 
@@ -266,7 +265,7 @@ fn s9a_09_digest_is_field_sensitive() {
 fn s9a_09_account_digest_is_isolated() {
     let mut fixture = Fixture::business(1, 2);
     let a = fixture.account;
-    // a second account B with a member, a device and a family
+    // a second account B with a member and a device
     let b = AccountId::from_bytes([0xb0; 16]);
     let owner_b = MemberId::from_bytes([0xb1; 16]);
     let changes = vec![
@@ -279,8 +278,7 @@ fn s9a_09_account_digest_is_isolated() {
         )),
     ];
     fixture.reg.seed(&changes);
-    let device_b = fixture.add_device(b, owner_b, crate::DeviceState::Active);
-    fixture.add_family(device_b).unwrap();
+    fixture.add_device(b, owner_b, crate::DeviceState::Active);
     let digest_a = account_digest(&fixture.reg, &a).unwrap();
     let digest_b = account_digest(&fixture.reg, &b).unwrap();
     let registry = registry_digest(&fixture.reg).unwrap();
@@ -301,7 +299,7 @@ fn s9a_09_account_digest_is_isolated() {
     edited.seed(&[Change::AppendLog(LogLine {
         account: b,
         at: DayStart::of(UnixTime::from_secs(1_800_000_000)),
-        action: LogAction::Lockdown,
+        action: LogAction::Locked,
         by: None,
         detail: SmallText::empty(),
     })]);

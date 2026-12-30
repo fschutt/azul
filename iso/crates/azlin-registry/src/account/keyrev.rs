@@ -43,13 +43,12 @@
 //! *Example:* a disk with a sealed copy was sold. The operator signs "the group's key 5f3c... is over", each
 //! voter checks the signature, the key loses all its copies in this step, and the leader makes the next one.
 //!
-//! The coordinator's answer (2026-11-14) to drift row X-DELTA-W1S9D-5 confirmed the reading; the row
-//! kind itself is DRIFT X-DELTA-W1S9D-21: S45d's `Row` has no payments-key revocation, and the signature
-//! domain of the row is the glue's to register.
+//! `azlin-keycert` has the text that the operator signs, with a map key.
 
-use azlin_regbase::{AnchorSet, DayStart, LeaderTime, SignedBytes, SignerId};
+use azlin_cluster_map::keys::MapTrust;
+use azlin_regbase::{AnchorSet, LeaderTime, SignedBytes, SignerId};
 
-use super::operator::OperatorError;
+use super::operator::{map_trust, OperatorError};
 use super::refusal::{AccountRefusal, AccountWrite};
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::ApplyError;
@@ -74,8 +73,8 @@ pub enum RevokedKind {
 ///
 /// Implements planning/architecture.md section 4.1 and X-D-11 (decision D-W1S9E3).
 ///
-/// Seam: constructed by the S45-INT-5 glue from the operator-signed row of `azlin-oprows` (DRIFT
-/// X-DELTA-W1S9D-21: S45d has no such row kind yet); read by `apply_key_revocation`.
+/// Seam: whoever implements [`KeyRevocationVerifier`] makes it of an `azlin_keycert::SignerRevocation` that he
+/// has checked; read by `apply_key_revocation`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyRevocationFacts {
     /// What the key is for.
@@ -87,26 +86,20 @@ pub struct KeyRevocationFacts {
     /// A key of the group ends as a whole and at once, whatever stands here: what it has signed lives for at
     /// most 12 hours, and nobody can tell which of it a thief has signed.
     pub from: LeaderTime,
-    /// The day the operator signed the row (carried for azctl; no rule here reads it).
-    pub signed_at: DayStart,
 }
 
-/// The seam that verifies a signed key revocation row against the group's anchors at the leader's
-/// stamp: the operator key's windows decide, as for every operator row.
-///
-/// The implementation must not keep a verdict between calls, must use no clock but `now`, and must not
-/// read the anchors from anywhere but its argument (X-D-08: every voter reaches the same verdict).
+/// The seam that checks the operator's signed word about a key. The rules are those of
+/// [`super::OperatorVerifier`]: the map keys come from `trust`, the time from `now`, and no answer is kept.
 ///
 /// Implements planning/architecture.md section 4.1 and section 1.2 rule 7.
 ///
-/// Seam: implemented by the S45-INT-5 glue over `azlin-oprows` and `azlin-keycert`; the tests of this
-/// module use a double.
+/// Seam: azinit implements it over `azlin-keycert`; the tests of this module use a double.
 pub trait KeyRevocationVerifier {
     /// The facts of `signed`, or the reason it does not verify.
     fn verify(
         &self,
         signed: &SignedBytes,
-        anchors: &AnchorSet,
+        trust: &MapTrust,
         now: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError>;
 }
@@ -181,13 +174,13 @@ pub fn apply_key_revocation<V>(
 where
     V: KeyRevocationVerifier + ?Sized,
 {
-    let anchors = view.anchors()?;
-    let facts = match ver.verify(&cmd.signed, &anchors, ctx.now) {
+    let trust = map_trust(view)?;
+    let facts = match ver.verify(&cmd.signed, &trust, ctx.now) {
         Ok(facts) => facts,
         Err(_) => return Ok(refused(AccountRefusal::BadOperatorRow)),
     };
     match facts.of {
-        RevokedKind::Payments => Ok(end_payments_key(anchors, &facts)),
+        RevokedKind::Payments => Ok(end_payments_key(view.anchors()?, &facts)),
         RevokedKind::Group => end_group_key(view, ctx, facts.key),
     }
 }

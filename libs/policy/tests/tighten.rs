@@ -216,14 +216,6 @@ tightenable!(
     AuditLevel::Admin => "admin"
 );
 tightenable!(
-    child_that_loosens_admin_quorum_is_refused_naming_field_parent_child,
-    child_that_tightens_admin_quorum_is_accepted,
-    Field::AdminQuorum,
-    |p: &mut Policy, v| p.admin_quorum = v,
-    AdminQuorum::new(3).expect("3") => "3",
-    AdminQuorum::new(2).expect("2") => "2"
-);
-tightenable!(
     child_that_loosens_link_makers_is_refused_naming_field_parent_child,
     child_that_tightens_link_makers_is_accepted,
     Field::LinkMakers,
@@ -415,6 +407,16 @@ account_only!(
     ManagedDefault::Yes => "yes"
 );
 account_only!(
+    child_that_loosens_admin_quorum_is_refused_naming_field_parent_child,
+    child_that_tightens_admin_quorum_is_accepted,
+    a_group_that_asks_for_more_admins_is_refused,
+    Field::AdminQuorum,
+    |p: &mut Policy, v| p.admin_quorum = v,
+    &[AdminQuorum::ONE, AdminQuorum::TWO, AdminQuorum::MOST],
+    AdminQuorum::TWO => "2",
+    AdminQuorum::ONE => "1"
+);
+account_only!(
     child_that_loosens_updates_is_refused_naming_field_parent_child,
     child_that_tightens_updates_is_accepted,
     child_that_changes_updates_the_other_way_is_refused,
@@ -521,7 +523,6 @@ fn a_child_that_tightens_everything_is_accepted_and_the_clamp_keeps_it() {
     tight.sso_max_age = Some(Span::hours(1));
     tight.escrow_open_wait = Span::hours(96);
     tight.audit_level = AuditLevel::AccessFull;
-    tight.admin_quorum = AdminQuorum::new(3).expect("3");
     tight.link_policy.makers = LinkMakers::Managers;
     tight.link_policy.audiences = AudienceSet::NONE;
     tight.link_policy.max_expiry = Some(Span::days(1));
@@ -544,16 +545,21 @@ fn a_child_that_tightens_everything_is_accepted_and_the_clamp_keeps_it() {
 
     assert_eq!(check_tightens(&loose, &tight), Ok(()));
     assert_eq!(clamp(&loose, &tight), tight);
-    // And the other way round: every one of the 27 tightenable fields is refused, once.
+    // And the other way round: every one of the 26 tightenable fields is refused, once.
     let refused = check_tightens(&tight, &loose).expect_err("everything loosened");
     let fields: Vec<Field> = refused.iter().map(|l| l.field).collect();
-    let account_only = [Field::ManagedDefault, Field::Updates, Field::Padding];
+    let account_only = [
+        Field::ManagedDefault,
+        Field::AdminQuorum,
+        Field::Updates,
+        Field::Padding,
+    ];
     let expected: Vec<Field> = Field::ALL
         .iter()
         .copied()
         .filter(|f| !account_only.contains(f))
         .collect();
-    assert_eq!(expected.len(), 27);
+    assert_eq!(expected.len(), 26);
     assert_eq!(fields, expected);
     assert_eq!(clamp(&tight, &loose), tight);
 }
@@ -619,10 +625,6 @@ fn smaller_and_larger_are_ordered_rules() {
         &[ByteCount::ZERO, ByteCount::kib(1), ByteCount::MAX],
         true,
     );
-    let quorums: Vec<AdminQuorum> = (1..=8)
-        .map(|n| AdminQuorum::new(n).expect("1 to 8"))
-        .collect();
-    laws::<LargerIsTighter, AdminQuorum>(&quorums, true);
 
     // The directions, by hand.
     assert!(SmallerIsTighter::at_least_as_tight(&10u8, &5u8));
@@ -745,6 +747,10 @@ fn a_subset_of_the_audiences_is_tighter() {
 #[test]
 fn a_field_of_the_account_only_has_one_acceptable_child() {
     laws::<SameAsParent, ManagedDefault>(ManagedDefault::ALL, false);
+    let quorums: Vec<AdminQuorum> = (1..=8)
+        .map(|n| AdminQuorum::new(n).expect("1 to 8"))
+        .collect();
+    laws::<SameAsParent, AdminQuorum>(&quorums, false);
     laws::<SameAsParent, UpdatePolicy>(UpdatePolicy::ALL, false);
     laws::<SameAsParent, PaddingPolicy>(PaddingPolicy::ALL, false);
     assert!(SameAsParent::at_least_as_tight(

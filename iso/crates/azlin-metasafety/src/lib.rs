@@ -9,7 +9,8 @@
 //!    ([`status`]) and an operator is told.
 //! 3. [`skip`]: the operator signs that this one entry is passed over. [`preflight`] looks first whether that is safe: an entry that
 //!    one server has applied is never skipped, because that server would then hold something that the others do not.
-//! 4. [`guard`]: what a server asks before each entry: apply it, pass it over, or stop.
+//! 4. [`guard`]: what a server asks before each entry: apply it, pass it over, or stop. A signed word that does not count any more, for
+//!    example because the map key was ended, passes over no entry: the server stands still there and asks for a new one.
 //!
 //! [`applyloop`] and [`faults`] are the same rules as a small model, for simulations: three servers, an entry that kills them, a skip.
 //!
@@ -48,7 +49,7 @@ mod text;
 pub use crashloop::{LastApply, Marker, MarkerFault, MarkerStore, Stuck, STOPS_BEFORE_GIVING_UP};
 pub use dryrun::{dry_run_batch, DryRun, DryRunError, Scratch, MAX_BATCH};
 pub use entry::EntryHash;
-pub use guard::{Guard, GuardError, Retry, Step, Taken};
+pub use guard::{Guard, GuardError, LeftAlone, Retry, Step, Taken};
 pub use preflight::{retry_preflight, skip_preflight, Preflight, RetryPreflight, ServerReport};
 pub use skip::{SignedSkip, SkipError, SkipPlace, SkipRecord, VerifiedSkip, MAX_SKIPS};
 

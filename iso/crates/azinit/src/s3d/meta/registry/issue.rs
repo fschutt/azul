@@ -21,7 +21,7 @@ use std::future::Future;
 
 use azlin_creds::{
     AssertionClaims, GrantClaims, Holder, RefreshAnswerWire, RefreshRequest as Shown, Scope,
-    Scopes, SsoClaim,
+    Scopes, ScopesError, SsoClaim,
 };
 use azlin_keys::OsEntropy;
 use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, SmallText};
@@ -40,13 +40,16 @@ use serde::{Deserialize, Serialize};
 
 use super::look::look_with;
 use super::order;
+use crate::s3d::keyholder::clock::AnotherTime;
 use crate::s3d::{Node, NodeError};
 
 /// Signs what the leader gives out.
 ///
-/// The key lies with a program of its own ([`crate::s3d::keyholder`]). It gets the facts of a paper as typed values and
-/// writes the paper itself. A call "sign these bytes" does not exist, so whoever takes over the program that asks can
-/// have papers written as long as he is in it, and leaves without the key.
+/// The key lies with the keyholder ([`crate::s3d::keyholder`]). It gets the facts of a paper as typed values and writes
+/// the paper itself. A call "sign these bytes" does not exist, and it checks the time in the facts with its own clock.
+///
+/// It runs in the process that asks. So whoever takes that process over can read the key in its memory. The callers use
+/// this trait alone, and they stay as they are when the keyholder becomes a program of its own.
 pub trait Signs: Send + Sync {
     /// Opens the credential key that is active in this server's rows now, if it is not open yet, and says which one it
     /// is.
@@ -76,6 +79,9 @@ pub enum NotSigned {
     /// Another key was opened since the question began.
     #[error("another credential key is open")]
     AnotherKey,
+    /// The facts have the time of another day.
+    #[error("{0}")]
+    AnotherTime(#[from] AnotherTime),
     /// One account had more papers written than it may in this time.
     #[error("too many papers for one account")]
     TooMany,
@@ -210,7 +216,7 @@ enum Before {
     /// Two rows contradict each other.
     Contradiction(Invariant),
     /// He may, and there is no credential for him.
-    NoPaper(NoClaims),
+    NoPaper(ScopesError),
 }
 
 /// Asks the rows of `view` whether `cmd` would be granted at `now`. It changes nothing.
@@ -361,24 +367,12 @@ fn written(answer: &RefreshAnswerWire) -> Result<Vec<u8>, NodeError> {
     Ok(bytes.to_vec())
 }
 
-/// Why a grant is no credential.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum NoClaims {
-    /// The row of an app names the apps for which it signs. A credential names the spaces that it reaches, and those
-    /// are not looked up yet.
-    #[error("the spaces of an app are not looked up yet")]
-    SpacesOfAnApp,
-    /// More scopes than a credential holds.
-    #[error("more scopes than a credential holds")]
-    TooManyScopes,
-}
-
 /// The facts of a grant as the ones of a credential. Nothing is added and nothing left out: which key signs is the only
 /// thing that the signer knows better.
 ///
 /// # Errors
-/// See [`NoClaims`].
-pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, NoClaims> {
+/// The scopes do not fit into a credential.
+pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, ScopesError> {
     let GrantFacts {
         account,
         member,
@@ -395,10 +389,9 @@ pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, NoClaims> {
     } = facts;
     let scopes = match reaches {
         Reaches::AllOfThePerson => None,
-        Reaches::Apps(_) => return Err(NoClaims::SpacesOfAnApp),
-        Reaches::Recovering => {
-            Some(Scopes::new(vec![Scope::Recovering]).map_err(|_| NoClaims::TooManyScopes)?)
-        }
+        // It names no space. Every server looks up what the grants of the app say when it asks for something.
+        Reaches::Apps(_) => Some(Scopes::new(vec![Scope::AppItself])?),
+        Reaches::Recovering => Some(Scopes::new(vec![Scope::Recovering])?),
     };
     Ok(GrantClaims {
         account: *account,

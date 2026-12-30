@@ -1,0 +1,24 @@
+# row: W1S9G-c-a-person-as-an-app
+# why: a person with the credential of an app does what her grants say, without one of her devices
+# killers: azlin-registry:the_word_for_an_app_opens_nothing_for_a_person
+diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
+--- a/iso/crates/azlin-registry/src/check/rights.rs
++++ b/iso/crates/azlin-registry/src/check/rights.rs
+@@ -466,7 +466,7 @@
+             }
+         }
+         match (row.kind, &with, &row.app) {
+-            (MemberKind::Person, With::Device | With::ComingBack | With::Link(_), _) => {}
++            (MemberKind::Person, _, _) => {}
+             (MemberKind::App, With::App(_), Some(app)) => {
+                 // an app works through its last day
+                 if app
+@@ -476,7 +476,7 @@
+                     return Err(No::Is(May::Expired));
+                 }
+             }
+-            (MemberKind::Person, With::App(_), _) | (MemberKind::App, _, _) => {
++            (MemberKind::App, _, _) => {
+                 return Err(No::Is(May::Never))
+             }
+         }

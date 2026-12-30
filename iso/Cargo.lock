@@ -393,6 +393,7 @@ dependencies = [
  "azinit",
  "azlin-chain",
  "azlin-client",
+ "azlin-cloud-kit",
  "azlin-clusterkeys",
  "azlin-content",
  "azlin-creds",
@@ -413,6 +414,7 @@ dependencies = [
  "azlin-run-program",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-storage",
  "azlin-tax",
  "azlin-token",
  "azlin-wire",
@@ -491,6 +493,7 @@ dependencies = [
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-teamlog",
+ "azlin-timeguard",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
@@ -627,13 +630,29 @@ name = "azlin-cloud-kit"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
+ "azlin-chain",
+ "azlin-client",
  "azlin-cluster-map",
+ "azlin-content",
  "azlin-contract",
+ "azlin-creds",
  "azlin-crypto",
+ "azlin-enroll",
  "azlin-foreign-folder",
+ "azlin-keys",
+ "azlin-known",
  "azlin-linkkit",
+ "azlin-regbase",
+ "azlin-requests",
  "azlin-run-program",
+ "azlin-seams",
+ "azlin-session",
+ "azlin-space-log",
+ "azlin-spaces",
  "azlin-storage",
+ "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-wire",
  "base64 0.22.1",
  "getrandom 0.2.17",
  "libc",
@@ -642,6 +661,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
+ "tokio",
  "unicode-normalization",
  "zeroize",
 ]
@@ -676,11 +696,9 @@ version = "0.1.0"
 dependencies = [
  "azlin-contain",
  "azlin-crypto",
- "azlin-preflate",
  "brotli",
  "crc32fast",
  "flate2",
- "lepton_jpeg",
  "zeroize",
  "zstd",
 ]
@@ -766,6 +784,18 @@ name = "azlin-directory"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-drop"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-drr"
 version = "0.1.0"
 dependencies = [
@@ -846,15 +876,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-fn"
-version = "0.1.0"
-dependencies = [
- "azlin-tls",
- "serde_json",
- "ureq",
-]
-
-[[package]]
 name = "azlin-foreign-folder"
 version = "0.1.0"
 dependencies = [
@@ -916,10 +937,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-keyfind"
-version = "0.1.0"
-
-[[package]]
 name = "azlin-keys"
 version = "0.1.0"
 dependencies = [
@@ -941,7 +958,6 @@ dependencies = [
  "azlin-beneath",
  "azlin-cbor",
  "azlin-cluster-map",
- "azlin-compress",
  "azlin-content",
  "azlin-contract",
  "azlin-crypto",
@@ -1103,37 +1119,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-pay-service"
-version = "0.1.0"
-dependencies = [
- "azlin-contract",
- "azlin-creds",
- "azlin-fn",
- "azlin-keys",
- "azlin-proto",
- "azlin-regbase",
- "azlin-sdt",
- "azlin-seams",
- "azlin-token",
- "serde_json",
-]
-
-[[package]]
 name = "azlin-policy"
 version = "0.1.0"
 dependencies = [
  "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-preflate"
-version = "0.1.0"
-dependencies = [
- "byteorder",
- "default-boxed",
- "deranged",
 ]
 
 [[package]]
@@ -1260,19 +1251,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-sdt"
-version = "0.1.0"
-dependencies = [
- "azlin-crypto",
- "azlin-keyfind",
- "brotli",
- "flate2",
- "serde_json",
- "unicode-normalization",
- "zeroize",
-]
-
-[[package]]
 name = "azlin-seams"
 version = "0.1.0"
 dependencies = [
@@ -1332,8 +1310,10 @@ dependencies = [
  "azlin-beneath",
  "azlin-build-marker",
  "azlin-compress",
+ "azlin-content",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-drop",
  "azlin-foreign-folder",
  "azlin-run-program",
  "base64 0.22.1",
@@ -1344,6 +1324,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
  "unicode-normalization",
  "zeroize",
 ]
@@ -1409,17 +1391,6 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-tls"
-version = "0.1.0"
-dependencies = [
- "azlin-crypto",
- "rustls",
- "rustls-rustcrypto-azul",
- "rustls-webpki",
- "ureq",
 ]
 
 [[package]]
@@ -1733,12 +1704,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bytemuck"
-version = "1.25.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
-
-[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2002,41 +1967,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "cookie"
-version = "0.18.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
-dependencies = [
- "percent-encoding",
- "time",
- "version_check",
-]
-
-[[package]]
 name = "cookie-factory"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9885fa71e26b8ab7855e2ec7cae6e9b380edff76cd052e07c683a0319d51b3a2"
 dependencies = [
  "futures",
-]
-
-[[package]]
-name = "cookie_store"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15b2c103cf610ec6cae3da84a766285b42fd16aad564758459e6ecf128c75206"
-dependencies = [
- "cookie",
- "document-features",
- "idna",
- "indexmap",
- "log",
- "serde",
- "serde_derive",
- "serde_json",
- "time",
- "url",
 ]
 
 [[package]]
@@ -2070,16 +2006,6 @@ name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
-
-[[package]]
-name = "cpu-time"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9e393a7668fe1fad3075085b86c781883000b4ede868f43627b34a87c8b7ded"
-dependencies = [
- "libc",
- "winapi",
-]
 
 [[package]]
 name = "cpubits"
@@ -2324,26 +2250,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "default-boxed"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b48cc7cb0b3bcd8acee5eb26e45f8f4b597c5e57a67deb86e3d1d4a1e57a1c31"
-dependencies = [
- "default-boxed-derive",
-]
-
-[[package]]
-name = "default-boxed-derive"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94bbd6a078996f7e3af0e053377eb5577dee801eae2f22af2cd1e58fa33a0f5e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 1.0.109",
-]
-
-[[package]]
 name = "defmt"
 version = "0.3.100"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2541,15 +2447,6 @@ dependencies = [
  "libc",
  "once_cell",
  "winapi",
-]
-
-[[package]]
-name = "document-features"
-version = "0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
-dependencies = [
- "litrs",
 ]
 
 [[package]]
@@ -3081,26 +2978,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval 0.7.3",
-]
-
-[[package]]
-name = "git-version"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad568aa3db0fcbc81f2f116137f263d7304f512a1209b35b85150d3ef88ad19"
-dependencies = [
- "git-version-macro",
-]
-
-[[package]]
-name = "git-version-macro"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53010ccb100b96a67bc32c0175f0ed1426b31b655d562898e57325f81c023ac0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -4818,23 +4695,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lepton_jpeg"
-version = "0.5.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69003b209d96151ec62e8d819623682d6eea5317aac38829356799a504d33caa"
-dependencies = [
- "bytemuck",
- "byteorder",
- "cpu-time",
- "default-boxed",
- "flate2",
- "git-version",
- "log",
- "thread-priority",
- "wide",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4877,12 +4737,6 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
-
-[[package]]
-name = "litrs"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "lock_api"
@@ -6759,40 +6613,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
-name = "rustls-rustcrypto-azul"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4eceea657632869ce1622a6cb84e64aec90f0130811bae6f21bb9d76f82c7438"
-dependencies = [
- "aead 0.6.1",
- "aes-gcm 0.11.1",
- "chacha20poly1305 0.11.0",
- "crypto-bigint",
- "crypto-common 0.2.2",
- "der 0.8.2",
- "digest 0.11.3",
- "ecdsa",
- "ed25519-dalek 3.0.0",
- "getrandom 0.4.3",
- "hmac 0.13.0",
- "ml-kem",
- "p256",
- "p384",
- "paste",
- "pkcs8 0.11.0",
- "rsa",
- "rustls",
- "rustls-pki-types",
- "sec1",
- "sha2 0.11.0",
- "signature 3.0.0",
- "ureq",
- "webpki-roots",
- "x25519-dalek 3.0.0",
- "zeroize",
-]
-
-[[package]]
 name = "rustls-webpki"
 version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7508,17 +7328,6 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"
-version = "1.0.109"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237"
-dependencies = [
- "proc-macro2",
- "quote",
- "unicode-ident",
-]
-
-[[package]]
-name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
@@ -7642,20 +7451,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "thread-priority"
-version = "3.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d2e834949be5111506bb252643498af1514f600d9e1dceedaa42afae155b67f"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "libc",
- "log",
- "rustversion",
- "windows",
 ]
 
 [[package]]
@@ -8132,37 +7927,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "ureq"
-version = "3.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
-dependencies = [
- "base64 0.23.1",
- "cookie_store",
- "log",
- "percent-encoding",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "ureq-proto",
- "utf8-zero",
- "webpki-roots",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
-dependencies = [
- "base64 0.23.1",
- "http",
- "httparse",
- "log",
-]
-
-[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8186,12 +7950,6 @@ name = "utf8-width"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "159a7cadce548703edd50d24069bc294c5415ecab0a480e0cd1ca06d112dc94a"
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"
@@ -8390,15 +8148,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c1c8e20c8a38fc7d65abfe74eb7280e4aa667e8eec8bc84996d2874810748d9"
 dependencies = [
  "rustls-pki-types",
-]
-
-[[package]]
-name = "wide"
-version = "1.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
-dependencies = [
- "bytemuck",
 ]
 
 [[package]]

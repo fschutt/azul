@@ -1,0 +1,15 @@
+# row: W1S9G-d-everybody-gets-an-account
+# why: nobody asks whether the operator gives accounts away
+# killers: azlin-registry:without_a_word_of_the_operator_nobody_gets_free_storage
+diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
+--- a/iso/crates/azlin-registry/src/check/rights.rs
++++ b/iso/crates/azlin-registry/src/check/rights.rs
+@@ -778,7 +778,7 @@
+     fn is_free(&self) -> Result<bool, No> {
+         Ok(match self.view.taken_map()?.map(|taken| taken.sign_up) {
+             Some(SignUp::Free(_)) => true,
+-            Some(SignUp::Paid | SignUp::Invited) | None => false,
++            Some(SignUp::Paid | SignUp::Invited) | None => true,
+         })
+     }
+ 
