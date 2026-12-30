@@ -72,6 +72,10 @@ pub enum BadList {
     /// say which entries were lost.
     #[error("the storage was set back to a copy (number {restores}), and this device has not read the notice of it yet")]
     SetBack { restores: RestoreEpoch },
+    /// The servers say that the storage was set back to a copy, and nobody shows the word of the operator for it, or it
+    /// does not say what is left of this list. Whoever has broken into the servers could take a removal back in this way.
+    #[error("the servers say that the storage was set back to a copy (number {restores}), and the operator has not signed what is left of this list")]
+    NotAnnounced { restores: RestoreEpoch },
     /// An entry goes by something that this device does not have: a later entry of the team log, or the log of a guest's
     /// company. That says nothing bad about anybody.
     #[error("entry {at} of the list names something that this device has not read yet")]
@@ -108,6 +112,7 @@ impl BadList {
             | BadList::Entry { .. }
             | BadList::HeadAhead { .. }
             | BadList::AnotherTeam { .. }
+            | BadList::NotAnnounced { .. }
             | BadList::NoProof { .. } => true,
             BadList::HeadOld { .. }
             | BadList::SetBack { .. }

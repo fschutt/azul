@@ -194,10 +194,13 @@ impl AccountView for View<'_> {
         Read::Known(losses.map(|loss| TakenOut::new(loss, of, here)).collect())
     }
 
-    /// Asked for a place that a restore took away. [`TeamLog`] says of none that it is one, for the notices of the
-    /// restores are not read yet.
-    fn last_common(&self, _of: AccountId, _place: &Place) -> Read<ChainSeq> {
-        Read::NotKnown(Why::NoAnswer)
+    /// Asked for a place that a restore took away.
+    fn last_common(&self, of: AccountId, place: &Place) -> Read<ChainSeq> {
+        if self.same_account(of) {
+            self.log.last_common(place)
+        } else {
+            Read::NotKnown(Why::NoAnswer)
+        }
     }
 
     fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>> {

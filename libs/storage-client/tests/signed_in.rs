@@ -6,7 +6,9 @@ mod common;
 
 use std::{collections::BTreeSet, ops::Range, sync::Arc, time::Instant};
 
-use azlin_chain::{Restores, SeenHead, SpaceHead, SpaceLog, StampedBeforeHead, TeamHead};
+use azlin_chain::{
+    ChainId, Head, RestoreRow, Restores, SeenHead, SpaceHead, SpaceLog, StampedBeforeHead, TeamHead,
+};
 use azlin_client::{
     enroll::{
         DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, SpaceNote, TakeOut, Whom, WithKey,
@@ -22,6 +24,7 @@ use azlin_client::{
     },
     Client,
 };
+use azlin_cluster_map::fixture::map_key;
 use azlin_contract::native::Verb;
 use azlin_keys::{
     strong::{
@@ -37,8 +40,8 @@ use azlin_seams::{
     Stamp,
 };
 use azlin_spaces::{
-    write_entry, EntryText, GrantRole, GrantTo, Grantee, HistoryDays, HistoryMode, Keep, Payer,
-    SpaceKind, SpaceOp, SpaceRefusal, SPACE_CHAIN_DOMAIN,
+    entry_hash, write_entry, EntryText, GrantRole, GrantTo, Grantee, HistoryDays, HistoryMode,
+    Keep, Payer, SpaceKind, SpaceOp, SpaceRefusal, SPACE_CHAIN_DOMAIN,
 };
 use azlin_teamlog::{
     canonical_of, entry_bytes, DecodedEntry, Op, Refusal, Signer as By, TrustedKeys, Wipe,
@@ -250,8 +253,13 @@ impl Anna {
             team: self.log().place().unwrap(),
             op,
         };
+        self.laptop_signs(&text, now)
+    }
+
+    /// Any entry of the member list, with the signature of the laptop.
+    fn laptop_signs(&self, text: &EntryText, now: Stamp) -> SpaceRow {
         let key = self.laptop.signing_key().unwrap();
-        let written = write_entry(&text).unwrap();
+        let written = write_entry(text).unwrap();
         let signatures = key.sign(&SPACE_CHAIN_DOMAIN, &written, &mut drawn(7));
         let signatures = signatures.unwrap().as_bytes().to_vec();
         SpaceRow {
@@ -1129,5 +1137,197 @@ async fn a_server_that_leaves_out_an_entry_is_left_for_another_one() {
     let asked = asked(&storage, Verb::SpaceChainGet).split_off(3);
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert_ne!(asked[0], asked[1]);
+    phone.stop().await;
+}
+
+/// The number of the restore that brings the storage back from the copy of Thursday, after it has burned down on Friday.
+const THURSDAY: RestoreEpoch = RestoreEpoch::new(1_767_052_800);
+
+/// The two lists of Anna as they are after the restore. `in_the_copy` has both as the copy has them.
+struct AfterFriday {
+    in_the_copy: Anna,
+    /// The entries that the laptop has written into the member list since then.
+    written: Vec<SpaceRow>,
+}
+
+impl AfterFriday {
+    /// On Thursday the log had the group of those who lead. On Friday came another group, and it became a manager of the
+    /// space. Both entries burned. Gives also what Anna's devices have read on Friday.
+    fn new() -> (AfterFriday, Anna) {
+        let mut anna = Anna::new();
+        anna.orders(group(LEADS), at(70));
+        anna.laptop_makes_the_space(at(100));
+        let in_the_copy = anna.clone();
+        anna.orders(group(OTHERS), at(150));
+        anna.laptop_grants(OTHERS, at(200));
+        let after = AfterFriday {
+            in_the_copy,
+            written: Vec::new(),
+        };
+        (after, anna)
+    }
+
+    fn after(place: Place) -> Place {
+        Place {
+            restores: THURSDAY,
+            ..place
+        }
+    }
+
+    /// The laptop makes the group of those who lead the manager of the space. The entry names the restore.
+    fn laptop_grants(&mut self, now: Stamp) {
+        let place = self.in_the_copy.list().place().unwrap();
+        let op = SpaceOp::Grant {
+            to: GrantTo::Group(LEADS),
+            role: GrantRole::Manager,
+            cap_bytes: None,
+            payer: Payer::Owner,
+        };
+        let text = EntryText {
+            space: SPACE,
+            seq: place.seq.next().unwrap(),
+            prev: place.hash,
+            epoch: THURSDAY,
+            signer: self.in_the_copy.laptop.id(),
+            team: AfterFriday::after(self.in_the_copy.log().place().unwrap()),
+            op,
+        };
+        self.written.push(self.in_the_copy.laptop_signs(&text, now));
+    }
+
+    /// The operator says with the map key how far the two lists go in the copy.
+    fn is_announced(&self, storage: &Storage) {
+        let anna = &self.in_the_copy;
+        let row = |chain, place: Place| RestoreRow::Chain {
+            head: Head {
+                chain,
+                seq: place.seq,
+                hash: place.hash,
+            },
+            before: RestoreEpoch::ZERO,
+        };
+        let rows = vec![
+            row(
+                ChainId::team_log(anna.new.account()),
+                anna.log().place().unwrap(),
+            ),
+            row(ChainId::space(SPACE), anna.list().place().unwrap()),
+        ];
+        storage.announce_rows(&[map_key(0)], THURSDAY.get(), rows);
+    }
+
+    /// The next question for the log hears the entries of the copy, and a head that names the restore.
+    fn shows_the_log(&self, storage: &Storage, signed: Stamp) {
+        let anna = &self.in_the_copy;
+        let state = team_of(anna, signed);
+        let mut node = storage.state();
+        let head = node.group.sign(TeamHead {
+            account: anna.new.account(),
+            place: AfterFriday::after(anna.log().place().unwrap()),
+            state,
+            signed,
+        });
+        let answer = TeamLogGetAnswer {
+            head,
+            rows: Rows::new(anna.team.len() as u64).unwrap(),
+            rest: Rest::End,
+        };
+        let rows = anna.team.iter();
+        let body: Vec<u8> = rows.flat_map(|row| frame(row).unwrap()).collect();
+        node.fate(Verb::TeamLogGet, Fate::says_with(answer, &body));
+    }
+
+    /// The same for the member list, with what came since then.
+    fn shows_the_list(&self, storage: &Storage, signed: Stamp) {
+        let anna = &self.in_the_copy;
+        let rows: Vec<&SpaceRow> = anna.space.iter().chain(&self.written).collect();
+        let last = rows.last().unwrap();
+        let mut node = storage.state();
+        let head = node.group.sign(SpaceHead {
+            account: anna.new.account(),
+            space: SPACE,
+            place: Place {
+                seq: last.seq,
+                hash: entry_hash(last.entry.entry.as_bytes()),
+                restores: THURSDAY,
+            },
+            log: SpaceLog::Never { restores: THURSDAY },
+            signed,
+        });
+        let answer = SpaceChainGetAnswer {
+            head,
+            rows: Rows::new(rows.len() as u64).unwrap(),
+            rest: Rest::End,
+        };
+        let rows = rows.into_iter();
+        let body: Vec<u8> = rows.flat_map(|row| frame(row).unwrap()).collect();
+        node.fate(Verb::SpaceChainGet, Fate::says_with(answer, &body));
+    }
+}
+
+/// The storage burned down on Friday and came back from the copy of Thursday. Anna's phone has read both lists on Friday. It
+/// goes back to what the operator has signed, and reads on from there. RED when the phone says for ever that the servers hide
+/// something, or when what was given on Friday still counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restore_every_device_reads_its_lists_again() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let (mut after, friday) = AfterFriday::new();
+    let phone = client(&storage, &folder).await;
+    shows_the_log(&storage, &friday, 0..friday.team.len(), at(300));
+    let mut team = reads_the_log(&phone, &friday).await.unwrap();
+    let mut list = MemberList::new(SPACE, &team);
+    shows_the_list(&storage, &friday, 0..2, at(300));
+    read_space(&phone, &mut list, &mut team).await.unwrap();
+    let of_friday = list.place().unwrap();
+
+    after.laptop_grants(at(400));
+    after.is_announced(&storage);
+    // Each head tells the phone of the restore. It reads the record then, and after that the list from its beginning.
+    (0..2).for_each(|_| after.shows_the_log(&storage, at(500)));
+    (0..2).for_each(|_| after.shows_the_list(&storage, at(500)));
+    read_team(&phone, &mut team, Reading::Member).await.unwrap();
+    let last = AfterFriday::after(after.in_the_copy.log().place().unwrap());
+    assert_eq!(team.place(), Some(last));
+    let now = team.at(at(500));
+    assert!(now.groups().contains(&LEADS));
+    assert!(!now.groups().contains(&OTHERS));
+
+    read_space(&phone, &mut list, &mut team).await.unwrap();
+    let last = list.place().unwrap();
+    assert_eq!((last.seq, last.restores), (of_friday.seq, THURSDAY));
+    assert_ne!(last.hash, of_friday.hash);
+    // No passkey has signed the order, so it counts a day later.
+    let read = at(400 + 2 * A_DAY);
+    team.take(&[], read).unwrap();
+    list.take(&[], &team, read).unwrap();
+    let records = Arc::clone(list.restores());
+    let who = Who::new(&team, &list, records, read).unwrap();
+    assert!(manages(&who, LEADS));
+    assert!(!manages(&who, OTHERS));
+    phone.stop().await;
+}
+
+/// The hostile act. Somebody has broken into the servers. On Friday Anna has taken her stolen laptop out, and he shows the
+/// lists of Thursday, in which it still gets every new key. He says that the storage was set back, and nobody but him says
+/// so. RED when the phone believes him.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_that_the_operator_has_not_signed_takes_nothing_back() {
+    let storage = Storage::start(3);
+    let folder = Room::new("client");
+    let (after, mut friday) = AfterFriday::new();
+    friday.takes_out_the_laptop(at(250));
+    let phone = client(&storage, &folder).await;
+    shows_the_log(&storage, &friday, 0..friday.team.len(), at(300));
+    let mut team = reads_the_log(&phone, &friday).await.unwrap();
+    let known = team.place();
+
+    after.shows_the_log(&storage, at(500));
+    let read = read_team(&phone, &mut team, Reading::Member).await;
+    let why = BadList::NotAnnounced { restores: THURSDAY };
+    assert!(why.is_alarm());
+    let list = List::Team;
+    assert_eq!(read, Err(NotRead::List { list, why }));
+    assert_eq!(team.place(), known);
     phone.stop().await;
 }
