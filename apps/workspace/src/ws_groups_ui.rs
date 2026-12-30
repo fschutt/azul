@@ -485,7 +485,12 @@ fn file_card(ws: &Ws, app: &RefAny) -> Dom {
         }
         _ if may => {
             rows.extend(crate::ws_folder::question(app, &crate::ws_folder::known(ws), Field::SharedFolder, &ws.drafts.shared_folder, "workspace-groups-file-folder-field"));
-            rows.push(controls(vec![primary(app, "azworkspace-publish-give-folder", "workspace-groups-file-give-folder", file_act(FileAct::Keep))]));
+            let mut buttons = vec![primary(app, "azworkspace-publish-give-folder", "workspace-groups-file-give-folder", file_act(FileAct::Keep))];
+            // without a folder there is no other state to go back to
+            if ws.publish_folder().is_some() {
+                buttons.insert(0, button(app, "azworkspace-cancel", "workspace-groups-file-folder-cancel", file_act(FileAct::OldFolder)));
+            }
+            rows.push(controls(buttons));
         }
         _ => {}
     }

@@ -75,5 +75,8 @@ fn a_folder_that_is_none_is_not_kept() {
         assert!(ws.groups_ui.folder_open, "the field stays to be corrected");
     }
     assert_eq!(ws.workspace.folder, "/srv/pages");
+    let _back = ws_actions::reduce(&mut ws, act(FileAct::OldFolder));
+    assert!(!ws.groups_ui.folder_open && ws.drafts.shared_folder.is_empty() && ws.notice.is_none());
+    assert_eq!(ws.publish_folder(), Some(PathBuf::from("/srv/pages")), "the folder from before stays");
     assert_eq!(checked(&ws, &"f".repeat(FOLDER_MAX + 1)).unwrap_err().key, "azworkspace-folder-bad");
 }

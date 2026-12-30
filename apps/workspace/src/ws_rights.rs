@@ -81,7 +81,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::AddPerson | Act::GiveAddress(_) | Act::MakeMailbox(_) | Act::Password(_) => people(),
         Act::People(_) => Need::Person,
         Act::Access(act) => access(act),
-        Act::GroupsFile(GroupsFileAct::Cancel | GroupsFileAct::Folder) => Need::Person,
+        Act::GroupsFile(GroupsFileAct::Cancel | GroupsFileAct::Folder | GroupsFileAct::OldFolder) => Need::Person,
         Act::GroupsFile(GroupsFileAct::Keep | GroupsFileAct::Write | GroupsFileAct::Read | GroupsFileAct::Import) => people(),
         Act::Sync(SyncAct::Look) => Need::Person,
         Act::Sync(SyncAct::Delete(..) | SyncAct::Delay(..) | SyncAct::Backlog(..) | SyncAct::Hold(..) | SyncAct::Export | SyncAct::AddStorage) => servers(ANY),

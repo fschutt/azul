@@ -41,6 +41,8 @@ pub(crate) enum FileAct {
     Folder,
     /// Keeps the folder that was typed.
     Keep,
+    /// Closes the question for another folder: the one from before stays.
+    OldFolder,
 }
 
 /// A button as an `Act`.
@@ -73,6 +75,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: FileAct, out: &mut Vec<Effect>) {
         FileAct::Folder => {
             ws.drafts.shared_folder.clone_from(&ws.workspace.folder);
             ws.groups_ui.folder_open = true;
+        }
+        FileAct::OldFolder => {
+            ws.drafts.shared_folder.clear();
+            ws.groups_ui.folder_open = false;
+            ws.notice = None;
         }
         FileAct::Keep => {
             if !may(ws) {
