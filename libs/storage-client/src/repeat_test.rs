@@ -1,13 +1,15 @@
 //! What follows each status and each fault, compared with the table of the protocol.
 
 use azlin_contract::native::StatusClass;
-use azlin_regbase::ClientVersion;
+use azlin_regbase::{ClientVersion, LeaderTime, MapEpoch};
+use azlin_seams::Hash48;
 use azlin_wire::{
-    ids::MapEpoch,
+    ids::MapMark,
     refuse::{
-        self, BadRequest, ClientTooOld, Conflict, Forbidden, Lagging, Leader, Locked, MapStale,
-        Missing, NotFound, NotReady, NotSealed, Overloaded, QuotaExceeded, QuotaLine, RetryAfter,
-        Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden, WhyNotSealed, WhyWait,
+        self, BadRequest, ClientTooOld, Conflict, Forbidden, HowEnded, Lagging, Leader, Locked,
+        MapStale, Missing, NotFound, NotReady, NotSealed, Overloaded, QuotaExceeded, QuotaLine,
+        RetryAfter, Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden, WhyNotSealed,
+        WhyWait,
     },
     values::{Amount, List, Wait},
     verbs::Held,
@@ -50,7 +52,10 @@ fn refusal(status: Status) -> Option<Refusal> {
         }
         .into(),
         Status::MapStale => MapStale {
-            epoch: MapEpoch::FIRST,
+            map: MapMark {
+                number: MapEpoch::FIRST,
+                hash: Hash48::from_bytes([1; 48]),
+            },
         }
         .into(),
         Status::Overloaded => Overloaded {
@@ -108,11 +113,15 @@ fn a_status_of_each_class_is_answered_as_the_table_says() {
     {
         let refusal = refusal(status).unwrap();
         assert_eq!(refusal.status(), status);
-        let next = attempts().refused(Verb::ObjectGet, refusal.clone(), &mut Always(0));
+        let next = attempts().refused(
+            Verb::ObjectGet,
+            Claimed::of(refusal.clone()),
+            &mut Always(0),
+        );
         match status.class().unwrap() {
             // The caller reads the head and merges; the client never repeats a `conflict` as it was.
             StatusClass::Retry if status == Status::Conflict => {
-                assert_eq!(next, Next::Over(NotDone::Refused(Claimed::new(refusal))));
+                assert_eq!(next, Next::Over(NotDone::Refused(Claimed::of(refusal))));
             }
             StatusClass::Retry => {
                 assert!(
@@ -145,7 +154,7 @@ fn a_status_of_each_class_is_answered_as_the_table_says() {
                 );
             }
             StatusClass::Fatal => {
-                assert_eq!(next, Next::Over(NotDone::Refused(Claimed::new(refusal))))
+                assert_eq!(next, Next::Over(NotDone::Refused(Claimed::of(refusal))))
             }
         }
     }
@@ -155,14 +164,14 @@ fn a_status_of_each_class_is_answered_as_the_table_says() {
 /// device that was taken out of the account stops at once.
 #[test]
 fn a_node_that_does_not_let_us_in_is_answered_by_the_same_table() {
-    let full = NoLink::Refused(Claimed::new(refusal(Status::Overloaded).unwrap()));
+    let full = NoLink::Refused(Claimed::of(refusal(Status::Overloaded).unwrap()));
     let next = attempts().no_link(full, &mut Always(0));
     assert!(
         matches!(next, Next::Again { at: At::Other, .. }),
         "{next:?}"
     );
 
-    let revoked = NoLink::Refused(Claimed::new(refusal(Status::Revoked).unwrap()));
+    let revoked = NoLink::Refused(Claimed::of(refusal(Status::Revoked).unwrap()));
     let next = attempts().no_link(revoked.clone(), &mut Always(0));
     assert_eq!(next, Next::Over(NotDone::NoNode(revoked)));
 
@@ -178,7 +187,7 @@ fn the_wait_that_a_node_names_is_kept_and_a_long_one_goes_to_the_caller() {
             wait: Wait::new(seconds * 1000).unwrap(),
         })
     };
-    let next = attempts().refused(Verb::ObjectGet, asking(20), &mut Always(255));
+    let next = attempts().refused(Verb::ObjectGet, Claimed::of(asking(20)), &mut Always(255));
     assert_eq!(
         next,
         Next::Again {
@@ -187,12 +196,12 @@ fn the_wait_that_a_node_names_is_kept_and_a_long_one_goes_to_the_caller() {
         }
     );
 
-    let next = attempts().refused(Verb::ObjectGet, asking(3600), &mut Always(255));
+    let next = attempts().refused(Verb::ObjectGet, Claimed::of(asking(3600)), &mut Always(255));
     let hour = Duration::from_secs(3600);
     assert_eq!(
         next,
         Next::Over(NotDone::Later {
-            why: Claimed::new(asking(3600)),
+            why: Claimed::of(asking(3600)),
             after: hour
         })
     );
@@ -207,12 +216,20 @@ fn a_server_that_cannot_say_whether_it_was_done_is_like_a_lost_answer() {
         wait,
         why: WhyWait::Node,
     });
-    let next = attempts().refused(Verb::HeadSet, node_waits.clone(), &mut Always(0));
+    let next = attempts().refused(
+        Verb::HeadSet,
+        Claimed::of(node_waits.clone()),
+        &mut Always(0),
+    );
     assert_eq!(next, Next::Look(Lost::NotSaid));
 
     let mut attempts = attempts();
     loop {
-        match attempts.refused(Verb::PackCommit, node_waits.clone(), &mut Always(0)) {
+        match attempts.refused(
+            Verb::PackCommit,
+            Claimed::of(node_waits.clone()),
+            &mut Always(0),
+        ) {
             Next::Again { at, .. } => assert_eq!(at, At::Same),
             next => {
                 assert_eq!(next, Next::Over(NotDone::Unknown(Lost::NotSaid)));
@@ -248,8 +265,9 @@ fn a_read_never_says_that_something_may_have_been_done() {
         }
         for why in [WhyWait::Node, WhyWait::TooFew] {
             let why = asks_to_wait(why);
-            let end = end_of(|attempts| attempts.refused(verb, why.clone(), &mut Always(0)));
-            let why = Claimed::new(why);
+            let end =
+                end_of(|attempts| attempts.refused(verb, Claimed::of(why.clone()), &mut Always(0)));
+            let why = Claimed::of(why);
             assert_eq!(end, NotDone::Later { why, after }, "{verb:?}");
         }
     }
@@ -273,12 +291,13 @@ fn end_of(mut attempt: impl FnMut(&mut Attempts) -> Next) -> NotDone {
 fn too_few_servers_is_no_lost_answer() {
     let too_few = asks_to_wait(WhyWait::TooFew);
     for verb in [Verb::HeadSet, Verb::PackCommit, Verb::HeadGet] {
-        let next = attempts().refused(verb, too_few.clone(), &mut Always(0));
+        let next = attempts().refused(verb, Claimed::of(too_few.clone()), &mut Always(0));
         assert!(
             matches!(next, Next::Again { at: At::Other, .. }),
             "{verb:?}: {next:?}"
         );
-        let end = end_of(|attempts| attempts.refused(verb, too_few.clone(), &mut Always(0)));
+        let end =
+            end_of(|attempts| attempts.refused(verb, Claimed::of(too_few.clone()), &mut Always(0)));
         assert!(matches!(end, NotDone::Later { .. }), "{verb:?}: {end:?}");
         assert_eq!(
             end.to_string(),
@@ -291,7 +310,7 @@ fn too_few_servers_is_no_lost_answer() {
 /// after a question. When it is only busy, the same one is asked again.
 #[test]
 fn a_hello_at_a_server_that_is_cut_off_goes_to_another_one() {
-    let too_few = NoLink::Refused(Claimed::new(asks_to_wait(WhyWait::TooFew)));
+    let too_few = NoLink::Refused(Claimed::of(asks_to_wait(WhyWait::TooFew)));
     let next = attempts().no_link(too_few.clone(), &mut Always(0));
     assert!(
         matches!(next, Next::Again { at: At::Other, .. }),
@@ -305,7 +324,7 @@ fn a_hello_at_a_server_that_is_cut_off_goes_to_another_one() {
         "too few storage servers are there now; it goes on when one is back"
     );
 
-    let busy = NoLink::Refused(Claimed::new(asks_to_wait(WhyWait::Questions)));
+    let busy = NoLink::Refused(Claimed::of(asks_to_wait(WhyWait::Questions)));
     let next = attempts().no_link(busy, &mut Always(0));
     assert!(matches!(next, Next::Again { at: At::Same, .. }), "{next:?}");
 }
@@ -321,7 +340,7 @@ fn a_write_that_got_lost_before_stays_not_known() {
             if std::mem::take(&mut is_first) {
                 attempts.no_answer(verb, Lost::Cut, &mut Always(0));
             }
-            attempts.refused(verb, too_few.clone(), &mut Always(0))
+            attempts.refused(verb, Claimed::of(too_few.clone()), &mut Always(0))
         });
         assert_eq!(end, NotDone::Unknown(Lost::Cut), "{verb:?}");
     }
@@ -332,10 +351,14 @@ fn a_write_that_got_lost_before_stays_not_known() {
 #[test]
 fn a_right_that_has_ended_has_an_answer_of_its_own() {
     let ended = Refusal::from(Forbidden {
-        why: WhyForbidden::Ended,
+        why: WhyForbidden::Ended {
+            how: HowEnded::OnDay {
+                time: LeaderTime::from_secs(1_830_000_000),
+            },
+        },
     });
     for verb in [Verb::HeadSet, Verb::PackPut, Verb::ObjectGet] {
-        let next = attempts().refused(verb, ended.clone(), &mut Always(0));
+        let next = attempts().refused(verb, Claimed::of(ended.clone()), &mut Always(0));
         assert_eq!(next, Next::Over(NotDone::NoRightAnyMore), "{verb:?}");
     }
 }
@@ -351,36 +374,41 @@ fn no_question_is_asked_more_than_five_times() {
     assert_eq!(asked, 5);
 }
 
+/// Another device can have moved the head on after this one, and the repeat would hear only that. Every other write says `Already` to the
+/// second one.
 #[test]
-fn a_write_that_counts_once_is_never_repeated_blindly() {
-    for verb in [Verb::HeadSet, Verb::LogAppend, Verb::TeamLogAppend] {
-        for lost in [
-            Lost::Late,
-            Lost::Ended,
-            Lost::Cut,
-            Lost::Odd,
-            Lost::TooLong,
-            Lost::NotSaid,
-        ] {
-            assert_eq!(
-                attempts().no_answer(verb, lost, &mut Always(0)),
-                Next::Look(lost),
-                "{verb:?}"
-            );
+fn only_a_head_is_looked_for_before_it_is_sent_again() {
+    let losts = [
+        Lost::Late,
+        Lost::Ended,
+        Lost::Cut,
+        Lost::Odd,
+        Lost::TooLong,
+        Lost::NotSaid,
+    ];
+    for lost in losts {
+        let next = attempts().no_answer(Verb::HeadSet, lost, &mut Always(0));
+        assert_eq!(next, Next::Look(lost));
+        for verb in [Verb::LogAppend, Verb::TeamLogAppend, Verb::PackCommit] {
+            let next = attempts().no_answer(verb, lost, &mut Always(0));
+            assert!(matches!(next, Next::Again { .. }), "{verb:?}: {next:?}");
+            // And at the end nobody says that it was not done.
+            let end = end_of(|attempts| attempts.no_answer(verb, lost, &mut Always(0)));
+            assert_eq!(end, NotDone::Unknown(lost), "{verb:?}");
         }
-        // A question that never left this device was not done, so it may be asked again.
-        let next = attempts().no_link(NoLink::Silent, &mut Always(0));
-        assert!(
-            matches!(
-                next,
-                Next::Again {
-                    at: At::NextAddress,
-                    ..
-                }
-            ),
-            "{verb:?}: {next:?}"
-        );
     }
+    // A question that never left this device was not done, so it may be asked again.
+    let next = attempts().no_link(NoLink::Silent, &mut Always(0));
+    assert!(
+        matches!(
+            next,
+            Next::Again {
+                at: At::NextAddress,
+                ..
+            }
+        ),
+        "{next:?}"
+    );
 }
 
 /// A `head_set` got no answer, a look showed the old head, and it is sent again. That goes on for five
