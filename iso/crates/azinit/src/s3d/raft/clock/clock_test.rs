@@ -179,10 +179,9 @@ async fn without_an_answer_the_last_time_is_good_for_a_day() {
     assert!(matches!(time.word(), ClockWord::NotCompared(_)));
 }
 
-/// Nobody has written a list of time servers into the settings. RED when that reads as "all is well", or when the status does not say what
-/// is missing.
+/// The list of time servers in the map has a fault. RED when that reads as "all is well", or when the status does not say what is wrong.
 #[tokio::test]
-async fn a_cluster_without_time_servers_deletes_nothing_and_says_why() {
+async fn a_cluster_that_can_ask_no_time_server_deletes_nothing_and_says_why() {
     let world = World::at_noon();
     let clock = world.clock(0);
     world.servers(&[]);
@@ -190,7 +189,7 @@ async fn a_cluster_without_time_servers_deletes_nothing_and_says_why() {
     time.begin(world.clone());
     assert_eq!(
         purge(&time, &clock, &[&[1]]).await,
-        Err(Waits::NoServers(NoServers::NotNamed))
+        Err(Waits::NoServers(NoServers("a key is none".into())))
     );
     let status = time.status();
     let ClockState::NotCertain {
@@ -200,7 +199,10 @@ async fn a_cluster_without_time_servers_deletes_nothing_and_says_why() {
     else {
         panic!("{status:?}");
     };
-    assert!(text.contains("azctl node-config time_servers"), "{text}");
+    assert!(
+        text.contains("azctl map time-servers") && text.contains("a key is none"),
+        "{text}"
+    );
     assert!(
         matches!(&status.deletions, Deletions::Waiting { why, .. } if why == "no-servers"),
         "{status:?}"
