@@ -517,15 +517,17 @@ async fn gift<H: HttpPost>(
         let why = "this storage is paid for without an end; keep the token for another one";
         return Err(Response::error(409, "no_end", why));
     }
-    // The first day of a period is the rest of today.
-    let first = u32::from(left == 0);
     let in_days = |days: i64| Days::from_i64(days).map_or(Days::MAX, |days| days.min(Days::MAX));
     let own = before.and_then(|state| state.tier.as_ref());
     let Some(own) = own.filter(|own| *own != bought) else {
         return Ok(Gift {
             tier: bought.clone(),
-            days: in_days(i64::from(days) + i64::from(first)),
-            rest: Rest::DayForDay,
+            days: in_days(i64::from(days)),
+            rest: if left == 0 {
+                Rest::BeginsToday
+            } else {
+                Rest::DayForDay
+            },
             credited: None,
         });
     };
@@ -534,16 +536,24 @@ async fn gift<H: HttpPost>(
         let worth = in_days(scaled(i64::from(left), old, new));
         return Ok(Gift {
             tier: bought.clone(),
-            days: in_days(i64::from(days) + i64::from(first)),
-            rest: Rest::Worth(worth),
+            days: in_days(i64::from(days)),
+            rest: if left == 0 {
+                Rest::BeginsToday
+            } else {
+                Rest::Worth(worth)
+            },
             credited: Some(worth.get()),
         });
     }
     let worth = scaled(i64::from(days), new, old).max(1);
     Ok(Gift {
         tier: own.clone(),
-        days: in_days(worth.saturating_add(i64::from(first))),
-        rest: Rest::DayForDay,
+        days: in_days(worth),
+        rest: if left == 0 {
+            Rest::BeginsToday
+        } else {
+            Rest::DayForDay
+        },
         credited: None,
     })
 }

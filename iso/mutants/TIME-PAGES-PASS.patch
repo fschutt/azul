@@ -1,0 +1,16 @@
+# row: time-of-the-group
+# why: a purge in pages needs no permit, only the one that does all at once
+# killers: azinit:s3d::raft::clock::gate::tests::what_goes_by_time_waits_for_it
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-PAGES-PASS.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/clock/gate.rs
++++ b/iso/crates/azinit/src/s3d/raft/clock/gate.rs
+@@ -50,7 +50,8 @@
+                 windows.chain([*at, *uploads_before, *cold_before]),
+             )
+         }
+-        RaftRequest::BucketPurge { at, .. } | RaftRequest::PurgeBucketPage { at, .. } => {
++        RaftRequest::PurgeBucketPage { .. } => Deletes::NotByTime,
++        RaftRequest::BucketPurge { at, .. } => {
+             by_time(MassKind::Purge, [*at])
+         }
+         RaftRequest::GcDone { before } => by_time(MassKind::LongDeleteQueue, [*before]),

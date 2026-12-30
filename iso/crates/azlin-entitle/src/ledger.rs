@@ -106,6 +106,9 @@ pub enum Rest {
     DayForDay,
     /// The days that are left are worth this many days in the new plan. Without a change of the plan they stay as they are.
     Worth(Days),
+    /// No day is left, so the period begins now, in the middle of a day. The rest of today comes on top of the days that were bought, and
+    /// it counts as a gift: whoever buys a month and gives it back on the same day has used one day of it, and not none.
+    BeginsToday,
 }
 
 /// What happens to an account's plan or period (4.1's flows).
@@ -441,18 +444,21 @@ fn decide<P: PlanBook + ?Sized>(
             }
             let changes = state.tier.as_ref().is_some_and(|had| had != tier);
             let left = state.left(today);
-            // what the days that are left count from now on
-            let kept = match rest {
-                _ if left.get() == 0 || !changes => left,
-                Rest::Worth(days) => *days,
-                Rest::DayForDay if source.kind == SourceKind::Operator => left,
-                Rest::DayForDay => return Err(LedgerError::RestNotWeighed),
+            // what the days that are left count from now on, and the rest of today where the period begins
+            let (kept, on_top) = match rest {
+                Rest::BeginsToday if left.get() == 0 => (left, 1),
+                _ if left.get() == 0 || !changes => (left, 0),
+                Rest::Worth(days) => (*days, 0),
+                Rest::DayForDay if source.kind == SourceKind::Operator => (left, 0),
+                Rest::DayForDay | Rest::BeginsToday => return Err(LedgerError::RestNotWeighed),
             };
             let base = today.plus(kept).ok_or(LedgerError::DayOverflow)?;
-            let end = base.plus(Days::new(net)).ok_or(LedgerError::DayOverflow)?;
+            let given = Days::new(net.saturating_add(on_top));
+            let end = base.plus(given).ok_or(LedgerError::DayOverflow)?;
             check_period(end, today)?;
             let gifts = gifts_in(state.gifts, left, kept);
             let new = if source.kind.is_gift() { net } else { 0 };
+            let new = new.saturating_add(on_top);
             state.gifts = Days::new(gifts.get().saturating_add(new));
             state.tier = Some(tier.clone());
             state.period_until = Some(end);

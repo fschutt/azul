@@ -14,6 +14,7 @@ use azlin_wire::values::Envelope;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
 use crate::canon::{from_slice, to_vec};
+use crate::damaged::{Called, Word};
 use crate::digest::registry_digest;
 use crate::entries::EntriesLimit;
 use crate::space_rows::{
@@ -102,9 +103,26 @@ fn key_row(account: AccountId, space: SpaceId, to: KeyFor, place: WrapPlace) -> 
             KeyRow {
                 to,
                 newest: Epoch::new(7).unwrap(),
+                called: Called::Never,
                 key,
             },
         ),
+    }
+}
+
+/// The same key after a device has said that it does not open.
+fn called_damaged(row: SpaceRowOf) -> SpaceRowOf {
+    let by = DeviceId::from_bytes([2; 16]);
+    let now = UnixTime::from_secs(1_800_000_000);
+    let Word::Noted(called) = Called::Never.damaged(by, now) else {
+        panic!("nobody has said it before");
+    };
+    let SpaceFact::Key(space, key) = row.fact else {
+        panic!("not the row of a key");
+    };
+    SpaceRowOf {
+        fact: SpaceFact::Key(space, KeyRow { called, ..key }),
+        ..row
     }
 }
 
@@ -187,7 +205,7 @@ fn rows() -> Vec<SpaceRowOf> {
             KeyFor::Somebody(member(1)),
             place(2, WrapKind::SpaceKey, 9),
         ),
-        key_row(ANNA, PHOTOS, KeyFor::Somebody(group), to_member),
+        called_damaged(key_row(ANNA, PHOTOS, KeyFor::Somebody(group), to_member)),
         key_row(ANNA, PHOTOS, KeyFor::LaterKey, place(1, WrapKind::Older, 2)),
         took,
         still_waits,

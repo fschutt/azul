@@ -38,7 +38,7 @@ use azlin_proto::disklife::burnin::{
 };
 use azlin_proto::disklife::health::{DiskHealth, TestKind, TestOutcome};
 use azlin_proto::inventory::{BurnInRecord, BurnInResult};
-use azlin_proto::keys::Seed;
+use azlin_proto::keys::{HasStoreKeys, StoreKeys};
 use azlin_proto::outcome::Read;
 use serde::{Deserialize, Serialize};
 
@@ -205,7 +205,7 @@ impl Run {
 pub struct BurnIns {
     node_id: u64,
     /// Signs the records and markers with the node key.
-    seed: Seed,
+    keys: StoreKeys,
     health: HealthFiles,
     /// The chaos hooks: a disk's injected read and write errors, bit flips and slowness reach the
     /// passes too.
@@ -222,14 +222,14 @@ pub struct BurnIns {
 impl BurnIns {
     pub fn new(
         node_id: u64,
-        seed: Seed,
+        keys: impl HasStoreKeys,
         health: HealthFiles,
         faults: Arc<Faults>,
         cfg: Config,
     ) -> Arc<BurnIns> {
         Arc::new(BurnIns {
             node_id,
-            seed,
+            keys: keys.store_keys(),
             health,
             faults,
             cfg,
@@ -945,7 +945,7 @@ impl Job {
             smart_after: self.p.smart_after.clone().unwrap_or_default(),
             reason: reason.clone(),
         };
-        let marker = Marker::new(record, &self.owner.seed);
+        let marker = Marker::new(record, &self.owner.keys);
         let waiting = RunRecord {
             record: marker.record.clone(),
             sig: marker.sig.clone(),
