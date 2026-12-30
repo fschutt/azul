@@ -117,6 +117,7 @@ pub mod schema;
 pub mod sealed_file;
 pub mod scrub;
 pub mod secret;
+pub mod server_word;
 #[cfg(feature = "shares")]
 pub mod shamir;
 pub mod shape;

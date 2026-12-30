@@ -1893,7 +1893,10 @@ pub fn begin_local(args: &[String], which: LocalNodes) -> anyhow::Result<LocalNo
             Fault::environment(format!("UDP port {} of [native]: {e}", native.port))
         })?,
     };
-    let handed = Handed { native };
+    let handed = Handed {
+        native,
+        ..Handed::default()
+    };
     let settings = StoreSettings {
         data_dirs: a.data_dirs.clone(),
         ..StoreSettings::of(&cfg, &[])
@@ -2464,6 +2467,17 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
     let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
+    // an entry that stopped this node three times is left alone, and one that the operator had passed over is not applied. A node that
+    // cannot read its notes about them does not start
+    let sm = raft::stops_door::guarded(sm, &meta_dir, &cfg.map.cluster, Some(&maps), &release)
+        .map_err(|e| {
+            crate::event!(
+                log::Level::Error,
+                "meta_corrupt",
+                "the notes about entries that stop this node: {e}; s3d does not start"
+            );
+            Fault::environment(format!("the notes about entries that stop this node: {e}"))
+        })?;
     let keys = keyholder::Keys::new(&cfg.seed, me, home.dir(), key_pins, maps, sm.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");

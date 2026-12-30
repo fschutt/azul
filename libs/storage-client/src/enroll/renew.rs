@@ -1,11 +1,9 @@
 //! The next key of a person, and a new set of ways back.
 
-use azlin_keys::{
-    member::KeyBundle,
-    strong::{
-        person::Older,
-        recovery::{SetNumber, WayPublic, WaySet},
-    },
+use azlin_keys::strong::{
+    person::Older,
+    recovery::{SetNumber, WayPublic, WaySet},
+    KeyBundle,
 };
 use azlin_seams::{Entropy, Epoch, MemberId};
 use azlin_teamlog::{NextMemberKeys, Op, PublicKeys, TeamState, TooLong};
