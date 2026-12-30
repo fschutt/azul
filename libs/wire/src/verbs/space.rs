@@ -599,7 +599,7 @@ impl SpaceListAnswer {
         }
         body.check()?;
         let spaces = body.spaces.as_slice().iter().map(|own| own.space);
-        self.rest.next(spaces, asked.after(), "spaces")
+        self.rest.next(spaces, asked.after())
     }
 
     /// The same for the list of the spaces without a manager.
@@ -618,7 +618,7 @@ impl SpaceListAnswer {
         }
         body.check()?;
         let spaces = body.spaces.as_slice().iter().map(|one| one.space);
-        self.rest.next(spaces, asked.after(), "spaces")
+        self.rest.next(spaces, asked.after())
     }
 }
 
