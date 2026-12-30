@@ -775,6 +775,7 @@ alloc-stats = []
 
 # Serves the app over HTTP (`AZ_BACKEND=web://ip:port`), with azproxy's TLS server for HTTPS.
 web = [
+    "logging",
     "azul-core",
     "azul-css",
     "azul-layout",
