@@ -28,10 +28,13 @@ use azlin_registry::store::PageLimit;
 use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
 use tokio::time::MissedTickBehavior;
 
+use super::checks::Follows;
 use super::issue::Leads;
+use super::look::follows;
 use super::map::Bringer;
 use crate::s3d::keyholder::ask::the_others;
 use crate::s3d::keyholder::{Keys, NoStep, Step};
+use crate::s3d::meta::StateMachine;
 use crate::s3d::{Node, NodeError};
 
 /// How often a server looks at the keys. A new leader begins within this time.
@@ -113,9 +116,13 @@ pub async fn run(node: Arc<Node>) {
     let mut keys = Report::default();
     let mut due: Vec<String> = Vec::new();
     let mut bringer = Bringer::default();
+    let mut stranger = None;
     let mut number: u32 = 0;
     loop {
         looks.tick().await;
+        if !is_ours(&node.sm, &mut stranger).await {
+            continue;
+        }
         if !node.raft.is_leader().await {
             hand_over_identity(&node).await;
             keys = Report::default();
@@ -144,6 +151,37 @@ pub async fn run(node: Arc<Node>) {
             due = faults;
         }
         number = number.wrapping_add(1);
+    }
+}
+
+/// Whether the registry follows the root key of this server. When it does not, this server gives nothing out: no credential, and no copy of a
+/// key of the group to a server that another root key lets vote. The operator hears of it once.
+async fn is_ours(sm: &StateMachine, said: &mut Option<Follows>) -> bool {
+    let follows = match follows(sm).await {
+        Ok(follows) => follows,
+        Err(why) => {
+            log::warn!(target: "azlin::registry", "the registry cannot be read now: {why}");
+            return false;
+        }
+    };
+    match &follows {
+        Follows::Ours | Follows::NobodyYet => {
+            *said = None;
+            true
+        }
+        Follows::Another { theirs, ours } => {
+            if said.as_ref() != Some(&follows) {
+                crate::event!(
+                    log::Level::Error,
+                    "map_refused",
+                    "the metadata group follows the root key {}, and this server was set up with {}: it answers no question about accounts",
+                    theirs.root,
+                    ours.root
+                );
+                *said = Some(follows);
+            }
+            false
+        }
     }
 }
 
