@@ -243,7 +243,7 @@ done
         service = instance.service(),
         // the app runner is a service of the system: a proxy that is a service of the user has none
         runner_line = match instance.mode() {
-            Mode::System => format!("{runner_as}if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {bin} {service}; if $SUDO test -e {bin}.crossing; then echo AZRUN_UPDATE=stopped; fi; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $RAS ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", bin = azrun::unit::BINARY_PATH, runner_as = crate::upgrade::runner_as(&names.user()), service = names.service(), home = names.home()),
+            Mode::System => format!("{runner_as}if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {bin} {service}; if $SUDO test -e {bin}.crossing || $SUDO test -e {bin}.back; then echo AZRUN_UPDATE=stopped; fi; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $RAS ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", bin = azrun::unit::BINARY_PATH, runner_as = crate::upgrade::runner_as(&names.user()), service = names.service(), home = names.home()),
             Mode::User => String::new(),
         },
     ))

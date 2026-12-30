@@ -172,6 +172,9 @@ pub(crate) fn package_function(rights: &str) -> String {
     )
 }
 
+/// The shell function that says of a unit whether its azrun has one user for all sites. One that gives each site a user starts with `!`.
+pub(crate) static ONE_USER: &str = "# UNIT: whether its azrun has one user for all sites. One that gives each site a user starts with `!`\none_user() { $SUDO test -f \"$1\" && ! $SUDO grep -q '^ExecStart=!' \"$1\"; }\n";
+
 /// The script for one server. `stage` holds the programs of `sent`, each under its own name; `serial` is the one of the release.
 /// `only`: a way back is for these programs alone (their SHA-256); empty for one that a person asked for.
 ///
@@ -211,7 +214,8 @@ PROBE=''
 SITES=''
 RUNNER=0
 RWAS=''
-# 1: this update takes the server from one user for all sites to a user for each. The file `azrun.crossing` is there as long as that is on its way
+# 1: this update takes the server from one user for all sites to a user for each. The file `azrun.crossing` with the serial of the
+# release is there as long as that is on its way, and `azrun.back` as long as the programs of before come back
 CROSSING=0
 HALTED=''
 # the client made the folder. Without it nobody waits for this script any more, and it was said that nothing was changed
@@ -238,9 +242,9 @@ swap() {{
   $SUDO test -f "$1.prev" || return 0
   second "$1" "$1.other" && $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
 }}
-# UNIT: whether it is the unit of an azrun that has one user for all sites. One that gives each site a user starts with `!`
-one_user() {{ $SUDO test -f "$1" && ! $SUDO grep -q '^ExecStart=!' "$1"; }}
-# the runner has stopped, and nobody writes in the folders of the sites
+# the one of before again, and what failed is not kept: a rollback never starts it. A second call finds nothing to do, so this goes on after a stop
+restore() {{ $SUDO test -f "$1.prev" || return 0; $SUDO mv -f -- "$1.prev" "$1"; }}
+{one_user}# the runner has stopped, and nobody writes in the folders of the sites
 halt() {{
   {systemctl} stop "$RSERVICE" || return 1
   case "$({query} is-active "$RSERVICE" 2>/dev/null)" in inactive|failed) return 0 ;; esac
@@ -327,8 +331,10 @@ start() {{
   if [ "$RUNNER" = 1 ] && [ -n "$WANT_RUNNER$WANT_ENGINE" ] && [ "$RWAS" != inactive ]; then {systemctl} restart "$RSERVICE"; fi
   {systemctl} restart "$SERVICE"
 }}
-# the runner that was stopped for the crossing runs again, and the crossing is not on its way any more
-resume() {{ {systemctl} start "$RSERVICE"; $SUDO rm -f -- "$RBIN.crossing"; }}
+# the crossing is not on its way any more
+settled() {{ if [ "$RUNNER" = 1 ]; then $SUDO rm -f -- "$RBIN.crossing" "$RBIN.back"; fi; }}
+# the runner that was stopped for the crossing runs again
+resume() {{ {systemctl} start "$RSERVICE"; settled; }}
 healthy() {{
   # the runner has to run when it ran before, or was started again
   if [ "$RUNNER" = 1 ] && [ "$RWAS" != inactive ] && {{ [ "$RWAS" = active ] || [ -n "$WANT_RUNNER$WANT_ENGINE" ]; }}; then
@@ -401,10 +407,13 @@ main() {{
     if ! "$STAGE/$F" $ASK >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not-run'; return 42; fi
   done
   STOPPED=0
+  RETURNING=0
   if [ "$RUNNER" = 1 ] && $SUDO test -e "$RBIN.crossing"; then STOPPED=1; fi
+  if [ "$RUNNER" = 1 ] && $SUDO test -e "$RBIN.back"; then STOPPED=1; RETURNING=1; fi
   if [ "$TASK" = finish ]; then
     if [ "$STOPPED" = 0 ]; then echo 'AZ-RESULT=unchanged'; return 0; fi
     WANT_RUNNER=finish
+    SERIAL=$($SUDO cat "$RBIN.crossing" 2>/dev/null | head -n 1)
   elif [ "$TASK" = upgrade ]; then
     if [ "$STOPPED" = 1 ]; then echo 'AZ-ERROR=half'; return 57; fi
     if ahead "$($SUDO cat "$BIN.serial" 2>/dev/null | head -n 1)" "$SERIAL"; then echo 'AZ-ERROR=older'; return 51; fi
@@ -442,7 +451,8 @@ main() {{
   ask "$STAGE/before" $SITES
   # an update that was stopped on the way has its new files ready
   if [ "$TASK" != finish ]; then each clean; fi
-  if [ "$TASK" = finish ]; then
+  if [ "$RETURNING" = 1 ]; then WHY='an earlier update failed and was stopped on its way back'
+  elif [ "$TASK" = finish ]; then
     if ! each commit; then echo 'AZ-ERROR=disk'; return 49; fi
     CROSSING=1
   elif [ "$TASK" = upgrade ]; then
@@ -468,21 +478,21 @@ main() {{
     if [ "$READY" = 1 ] && [ -n "$WANT_PHP" ]; then package "$STAGE/php" "$TOOLS" "$WANT_PHP" || READY=0; fi
     if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
     if [ "$CROSSING" = 1 ]; then
-      if ! $SUDO touch -- "$RBIN.crossing"; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
+      if ! printf '%s\n' "$SERIAL" > "$STAGE/serial" || ! $SUDO install -m 0644 "$STAGE/serial" "$RBIN.crossing"; then settled; each clean; echo 'AZ-ERROR=disk'; return 49; fi
       $SUDO sync -- "$RBIN.crossing" 2>/dev/null || true
       HALTED=$(date +%s)
       if ! halt; then resume; each clean; echo 'AZ-ERROR=runner-goes-on'; return 56; fi
     fi
     # what this update leaves alone keeps no older one: it would be of another release
     each forget
-    if ! each commit; then each swap; each forget; each clean; if [ "$CROSSING" = 1 ]; then resume; fi; echo 'AZ-ERROR=disk'; return 49; fi
+    if ! each commit; then each restore; each clean; if [ "$CROSSING" = 1 ]; then resume; fi; echo 'AZ-ERROR=disk'; return 49; fi
   else
     if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
     each swap
   fi
-  start
-  if healthy && cross_over; then
-    if [ "$RUNNER" = 1 ]; then $SUDO rm -f -- "$RBIN.crossing"; fi
+  if [ "$RETURNING" = 0 ]; then start; fi
+  if [ "$RETURNING" = 0 ] && healthy && cross_over; then
+    settled
     if [ "$CROSSING" = 1 ]; then
       returned
       if [ -n "$HALTED" ]; then echo "AZ-DOWN=$(($(date +%s) - HALTED))"; fi
@@ -491,7 +501,7 @@ main() {{
     fi
     # what was taken back is not kept: a second rollback never starts it, an update brings it again
     if [ "$TASK" = back ]; then each forget
-    elif [ "$TASK" = upgrade ] && printf '%s\n' "$SERIAL" > "$STAGE/serial"; then $SUDO install -m 0644 "$STAGE/serial" "$BIN.serial"
+    elif [ -n "$SERIAL" ] && printf '%s\n' "$SERIAL" > "$STAGE/serial"; then $SUDO install -m 0644 "$STAGE/serial" "$BIN.serial"
     fi
     said
   else
@@ -503,14 +513,15 @@ main() {{
       # another way when the call wrote the mark and its answer was lost, or when a server without sites got its first one in these seconds
       halt
       if $SUDO test -s "$RHOME/users"; then resume; each clean; echo 'AZ-RESULT=stays'; return 0; fi
+      # from here on it goes back, also after a stop. A new name needs no room on the disk
+      $SUDO mv -f -- "$RBIN.crossing" "$RBIN.back"
       $SUDO rm -f -- "$RHOME/users"
       CROSSING=0
     fi
-    each swap
-    # a program that failed is not kept: a rollback never starts it
-    if [ "$TASK" != back ]; then each forget; fi
+    # the programs that a rollback started stay kept when they fail, because an update brought them
+    if [ "$TASK" = back ]; then each swap; else each restore; fi
     start
-    if [ "$RUNNER" = 1 ]; then $SUDO rm -f -- "$RBIN.crossing"; fi
+    settled
     if healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
   fi
   each clean
@@ -540,6 +551,7 @@ exit $RC
         runner_home = names.home(),
         runner_as = runner_as(&names.user()),
         package = package_function("$RAS"),
+        one_user = ONE_USER,
         socket = names.socket(),
         want_proxy = want(Part::Proxy),
         want_runner = want(Part::Runner),

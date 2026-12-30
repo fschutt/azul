@@ -124,6 +124,55 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
     assert!(!bare.contains("for H in"), "a server with no package has no loop for them");
 }
 
+/// The part of the script before its first change, run by a real shell on a server in a folder.
+#[test]
+fn an_installed_runner_with_one_user_for_all_sites_is_not_replaced_by_one_with_a_user_for_each() {
+    let (one, each) = ("ExecStart=/x\n", "ExecStart=!/x\n");
+    // the unit that is there, the one of the new azrun, the files that are there, the word
+    let cases: [(Option<&str>, &str, &[&str], Option<&str>); 8] = [
+        (None, each, &[], None),
+        (Some(one), one, &[], None),
+        (Some(one), each, &[], Some("update-first")),
+        (Some(each), each, &["home/users"], None),
+        (Some(each), one, &["home/users"], Some("one-way")),
+        (Some(each), one, &[], None),
+        (Some(one), one, &["azrun.crossing"], Some("half")),
+        (Some(one), one, &["azrun.back"], Some("half")),
+    ];
+    for (number, (unit, new, files, word)) in cases.into_iter().enumerate() {
+        let dir = TempDir::new("azproxy-runner-before");
+        let at = |name: &str| dir.path().join(name);
+        for folder in ["stage", "home"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        let program = format!("#!/bin/sh\ncase \"$1\" in print-unit) printf '{}' ;; esac\n", new.replace('\n', "\\n"));
+        for name in ["stage/azrun", "stage/wasmer"] {
+            std::fs::write(at(name), &program).unwrap();
+        }
+        files.iter().for_each(|name| std::fs::write(at(name), "").unwrap());
+        if let Some(unit) = unit {
+            std::fs::write(at("unit"), unit).unwrap();
+        }
+        let sha = hex(&Suite::V1.digest(&[program.as_bytes()]));
+        let script = runner_script(&at("stage").display().to_string(), &sha, &sha, &[], None, &Instance::default(), &Names::new(None).unwrap());
+        let (before, _) = script.split_once("CHANGED=0\n").unwrap();
+        let before = before.replacen(&privilege_line("azrun"), "SUDO=''\nAS=''\n", 1);
+        let set = |line: &str| match line.split_once('=') {
+            Some(("BIN", _)) => format!("BIN={}", at("azrun").display()),
+            Some(("RHOME", _)) => format!("RHOME={}", at("home").display()),
+            Some(("UNIT", _)) => format!("UNIT={}", at("unit").display()),
+            _ => line.to_string(),
+        };
+        let ran = crate::shells::run(&(before.lines().map(set).collect::<Vec<_>>().join("\n") + "\necho REACHED\n"));
+        assert_eq!(ran.stdout.contains("REACHED"), word.is_none(), "{number}: {}", ran.stderr);
+        assert_eq!(ran.stderr.trim(), word.map_or_else(String::new, |word| format!("AZ-ERROR={word}")), "{number}");
+        if let Some(word) = word {
+            let said = azworkspace_core::ssh::Output { code: ran.status, stderr: ran.stderr, ..azworkspace_core::ssh::Output::default() };
+            assert_eq!(crate::remote::script_failure(&said, "installing the app runner").code, word);
+        }
+    }
+}
+
 struct Bench {
     _dir: TempDir,
     home: Home,

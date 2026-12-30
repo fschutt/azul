@@ -244,6 +244,16 @@ GOT=$(sha256sum "$STAGE/wasmer" | awk '{{ print $1 }}')
 if [ "$GOT" != "$WANT_ENGINE" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi
 chmod 0755 "$STAGE/azrun" "$STAGE/wasmer"
 if ! "$STAGE/azrun" version >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not-run' >&2; exit 42; fi
+# Between an azrun that has one user for all sites and one that gives each site a user lies a step that only an update takes: it tries the new one with a small
+# site of its own before a folder of a site changes. So this server gets that azrun by an update
+{one_user}if $SUDO test -e "$BIN.crossing" || $SUDO test -e "$BIN.back"; then echo 'AZ-ERROR=half' >&2; exit 57; fi
+if $SUDO test -f "$UNIT"; then
+  $SUDO "$STAGE/azrun" print-unit{instance_flag} --engine "$ENGINE" > "$STAGE/unit"
+  if one_user "$STAGE/unit"; then
+    if $SUDO test -e "$RHOME/users"; then echo 'AZ-ERROR=one-way' >&2; exit 54; fi
+  elif one_user "$UNIT" && ! $SUDO test -e "$RHOME/users"; then echo 'AZ-ERROR=update-first' >&2; exit 58
+  fi
+fi
 CHANGED=0
 RESTART=0
 if ! id {user} >/dev/null 2>&1; then
@@ -315,6 +325,7 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         engine_sha = sh_quote(engine_sha),
         privilege = privilege_line(&user),
         guard = link_guard("\"$RHOME\""),
+        one_user = crate::upgrade::ONE_USER,
         proxy_user = instance.user(),
     )
 }
