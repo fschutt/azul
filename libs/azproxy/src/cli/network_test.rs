@@ -165,6 +165,27 @@ fn a_server_that_was_off_hears_that_it_is_out_when_the_same_command_is_typed_aga
     assert_eq!((servers.held("two"), servers.joined("two"), servers.held("one")), (None, Joined::NoNetwork, listed(2, &["one"])));
 }
 
+/// The other half: a second computer has put `two` into the same network again since. The person at the first one does not know that. RED when the command takes
+/// `two` for a server that missed its removal, and so takes back what the second computer did.
+#[test]
+fn a_server_that_another_computer_put_into_the_same_network_again_is_not_taken_for_one_that_was_off() {
+    let (servers, first) = Servers::new(&["one", "two"]);
+    servers.found(&first, "main", &["one", "two"]);
+    done(&servers, &first, "remove two");
+    let second = second(&servers, &first, &["one", "two"], "one");
+    done(&servers, &second, "move two main");
+    let both = listed(3, &["one", "two"]);
+    assert_eq!((servers.held("one"), servers.held("two")), (both.clone(), both.clone()));
+    servers.given();
+    let failure = fails(&servers, &first, "remove two");
+    assert_eq!((failure.code.as_str(), failure.exit), ("other-network", exit::REFUSED), "{}", failure.message);
+    assert_eq!((servers.held("one"), servers.held("two"), servers.given()), (both.clone(), both.clone(), Vec::new()));
+    // This computer knows it now, and the same command means the new membership.
+    assert_eq!((kept(&first), first.network("main").unwrap().members), (both, names(&["one", "two"])));
+    done(&servers, &first, "remove two");
+    assert_eq!((servers.held("one"), servers.joined("two")), (listed(4, &["one"]), Joined::NoNetwork));
+}
+
 /// Without a control key nothing is signed, and none is made: no server would trust it.
 #[test]
 fn without_the_key_of_the_owner_no_list_is_signed_and_the_next_command_makes_up_for_it() {
