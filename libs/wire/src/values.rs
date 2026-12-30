@@ -4,7 +4,7 @@ use std::fmt;
 
 use azlin_cbor::Value;
 use azlin_known::{Read, Why};
-use azlin_regbase::{ClientVersion, Features, LeaderTime, SmallText, FEATURES_MAX};
+use azlin_regbase::{AccountKind, ClientVersion, Features, LeaderTime, SmallText, FEATURES_MAX};
 
 use crate::{
     bad::Bad,
@@ -161,6 +161,30 @@ impl Worth for ClientVersion {
     }
 }
 
+/// What an account was opened as. The kinds differ in the rules with which an account begins.
+impl Worth for AccountKind {
+    const KIND: Kind = Kind::Word(&[(1, "Personal"), (2, "Family"), (3, "Team"), (4, "Business")]);
+
+    fn to_value(&self) -> Value {
+        Value::Uint(match self {
+            AccountKind::Personal => 1,
+            AccountKind::Family => 2,
+            AccountKind::Team => 3,
+            AccountKind::Business => 4,
+        })
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        match number(value, field)? {
+            1 => Ok(AccountKind::Personal),
+            2 => Ok(AccountKind::Family),
+            3 => Ok(AccountKind::Team),
+            4 => Ok(AccountKind::Business),
+            _ => Err(Bad::UnknownWord { field }),
+        }
+    }
+}
+
 const SMALL_TEXT: u32 = 64;
 
 /// A short text to show, such as the name of a release: printable ASCII. It is never an outcome.
@@ -257,6 +281,8 @@ macro_rules! carried {
 carried! {
     /// A credential as `azlin_creds::Credential::encode` writes it, with the certificate of the key that signed it.
     CredentialBytes = CREDENTIAL_MOST;
+    /// The certificate of the key with which the metadata group signs, as `azlin_creds::Certificate::encode` writes it.
+    CertificateBytes = CERTIFICATE_MOST;
     /// The public key with which somebody signs, as `azlin_regbase::SignerPublic::to_bytes` writes it.
     PublicKey = PUBLIC_KEY_MOST;
     /// A set of signatures as `azul_crypto::sig::SigSet::to_bytes` writes it.

@@ -202,6 +202,8 @@ async fn invite_with<S: Site>(
     let link = InvitedAddress {
         storage: way_to(map)?.0,
         secret: InvitationSecret::from_bytes(*secret.expose()),
+        // the app writes the first rules of the account from this: those of a company, or of a private person
+        kind: args.kind,
     }
     .to_string();
     Ok(Invited {

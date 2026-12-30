@@ -31,9 +31,10 @@ pub enum NoNewKey {
     /// him the newest one yet, or it needs a new one first.
     #[error("this device has no key of the group {group} that counts now")]
     NoGroupKey { group: GroupId },
-    /// Nobody in these groups has a key of his own to which theirs could be sealed. The new key would be lost with this
-    /// device.
-    #[error("nobody could open a new key of these groups")]
+    /// Nobody has a key of his own to which the new one could be sealed, so it would be lost with this device. For a group:
+    /// nobody is in it. For a space: everybody who reads in it needs a new key of his own first. Example: "Plans" is shared
+    /// with "Sales" alone, and "Sales" needs a new key since this morning. It is made first, and then the one of "Plans".
+    #[error("nobody could open the new key yet")]
     NobodyOpens,
     /// The rules of the team log do not take the entry, for example because the person does not administer the group.
     #[error(transparent)]
@@ -48,6 +49,10 @@ pub enum NoNewKey {
     /// The table with the ends of the logs is of another space, or it was signed too long ago.
     #[error("the ends of the logs were read too long ago")]
     EndsOld,
+    /// A conversation of the space ends earlier by this table than this device has read it, or with another message. If the new
+    /// key named that end, the messages behind it would count for nobody. Another server can give the right table.
+    #[error("the table with the ends of the logs is not what this device has read")]
+    EndsDiffer,
     /// Somebody of another account is in the space, and the log of his account was not read. Without it nobody can say
     /// which key is his.
     #[error("the account of a guest was not read: {guest:?}")]

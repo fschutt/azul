@@ -47,7 +47,7 @@ use crate::restore::bed::{after_a_restore, record_for};
 use crate::rows::{DeviceState, Holds, MemberState};
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
-use crate::testkit::{signing_key, Fixture, SeededEntropy};
+use crate::testkit::{signing_key, Fixture, SeededEntropy, FIRST_KEY};
 
 /// The conversation in the space.
 const CHAT: LogName = LogName::from_bytes([0x61; 16]);
@@ -256,6 +256,7 @@ impl House {
                 device: Some(device(n)),
             },
             nonce: CredentialNonce::from_bytes([n; 16]),
+            signed_with: FIRST_KEY,
             rules: PolicyEpoch::new(1),
             place: self.bed.team_place(),
             reach: Reach::AllOfThePerson,

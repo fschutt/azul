@@ -689,11 +689,13 @@ async fn what_a_server_shows_beside_revoked_is_kept() {
         state: hash48("azlin-test-v1", &[b"the team"]),
         signed: NOW,
     };
+    let group = Arc::clone(&storage.state().group);
     let shown = RightProof {
         team: List::new(vec![entry]).unwrap(),
         space: List::new(Vec::new()).unwrap(),
-        team_head: storage.state().group.sign(head),
+        team_head: group.sign(head),
         space_head: Setting::Unset,
+        certificate: group.certificate(),
     };
     let revoked = Refusal::from(Revoked {
         what: WhatRevoked::Device,
@@ -740,11 +742,13 @@ async fn a_device_that_is_out_says_who_took_it_out() {
     assert_eq!(nobody_says_so, Err(NotShown::OnlyAWord));
 
     let root = company.settled().rows().unwrap().root();
+    let group = Arc::clone(&storage.state().group);
     let shown = RightProof {
         team: List::new(company.entries().cloned().collect()).unwrap(),
         space: List::new(Vec::new()).unwrap(),
-        team_head: storage.state().group.sign(company.head_with(root)),
+        team_head: group.sign(company.head_with(root)),
         space_head: Setting::Unset,
+        certificate: group.certificate(),
     };
     let revoked = Refusal::from(Revoked {
         what: WhatRevoked::Device,

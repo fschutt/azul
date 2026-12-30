@@ -387,7 +387,7 @@ fn the_old_version_of_a_draft_waits_to_go_when_the_drive_is_away() {
     let root = dir.folder();
     let account = Account {
         id: String::from("ada"),
-        azlin: Some(account::AzlinLink { token_url: String::new(), drive_id: String::from("d_1") }),
+        azlin: Some(account::AzlinLink { at: account::DriveAt::Bucket, token_url: String::new(), drive_id: String::from("d_1") }),
         ..crate::sample::sample_account()
     };
     let store_root = account::account_dir(&root, "ada");
@@ -400,13 +400,16 @@ fn the_old_version_of_a_draft_waits_to_go_when_the_drive_is_away() {
         store.put(&index, crate::store::index_to_jsonl(&[entry.clone()]).as_bytes()).unwrap();
         entry.uid
     };
+    let keyring: std::sync::Arc<dyn azul_storage::keyring::KeyringStore> = std::sync::Arc::new(azul_storage::keyring::MemoryKeyring::new());
     let context = crate::AzlinContext {
         account,
         // No credentials: the drive cannot be opened, and nothing is asked on the network.
         session: crate::account::Secret::new(String::new()),
         endpoints: crate::azlin::Endpoints::default(),
         store_root: store_root.clone(),
-        keyring: std::sync::Arc::new(azul_storage::keyring::MemoryKeyring::new()),
+        place: crate::space_mail::Place::of(&root, "ada", keyring.clone()),
+        mailboxes: crate::space_mail::Mailboxes::default(),
+        keyring,
     };
     let c = compose();
     let away = |uid: u32, step: OutgoingStep| OutgoingJob {

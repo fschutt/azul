@@ -45,6 +45,7 @@ use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
 use super::db::{agreed_time_of, MetaDb, MetaError};
 
+mod as_guest;
 pub mod checks;
 pub mod deletions;
 mod erase;
@@ -109,6 +110,8 @@ create table if not exists reg_sync_row(id blob primary key, due blob, row blob 
 create index if not exists reg_sync_row_due on reg_sync_row(due, id) where due is not null;
 create table if not exists reg_space_row(id blob primary key, row blob not null);
 create table if not exists reg_space_owner(id blob primary key, account blob not null);
+create table if not exists reg_as_guest(account blob not null, member blob not null, space blob not null,
+  primary key(account, member, space));
 create table if not exists reg_share_row(id blob primary key, row blob not null);
 create table if not exists reg_share_owner(id blob primary key, account blob not null);
 create table if not exists reg_team_row(id blob primary key, row blob not null);
@@ -917,6 +920,16 @@ impl RegistryRead for SqlRegistry<'_> {
 
     fn space_owner(&self, space: &SpaceId) -> Result<Option<Owner>, StoreError> {
         self.owner_of_space(space)
+    }
+
+    fn spaces_as_guest(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+        after: Option<&SpaceId>,
+        limit: PageLimit,
+    ) -> Result<Vec<SpaceId>, StoreError> {
+        self.as_guest_behind((account, member), after, limit)
     }
 
     fn team_row(

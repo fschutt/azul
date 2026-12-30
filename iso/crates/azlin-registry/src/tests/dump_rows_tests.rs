@@ -17,6 +17,7 @@ use azlin_teamlog::EntitlementVersion;
 use azlin_wire::values::{Envelope, SealedNote};
 use azlin_wire::verbs::{Audience, KeyOf, LinkKind, WrapKind, WrappedKey};
 
+use crate::damaged::Called;
 use crate::digest::registry_digest;
 use crate::dump::{dump_account, dump_within, load_dump, AccountDump, DUMP_ENTRIES_MOST};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
@@ -220,6 +221,7 @@ fn rows() -> Vec<Change> {
     let key = KeyRow {
         to: KeyFor::Somebody(Grantee::Member(OWNER)),
         newest: Epoch::FIRST,
+        called: Called::Never,
         key: WrappedKey {
             kind: WrapKind::SpaceKey,
             epoch: Epoch::FIRST,

@@ -261,7 +261,7 @@ pub(super) fn save_encrypted<D: azul_storage::Drive>(
         e => e.into(),
     };
     let entry = drive.entry(key).map_err(missing)?;
-    let packed = entry.object.as_ref().is_some_and(|o| o.packed.is_some());
+    let packed = entry.object().is_some_and(|o| o.packed.is_some());
     let mut source: Box<dyn Read + '_> = if packed {
         let plain = azul_storage::Drive::get(drive, key).map_err(missing)?;
         Box::new(std::io::Cursor::new(plain))

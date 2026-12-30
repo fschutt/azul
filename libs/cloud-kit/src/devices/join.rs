@@ -17,7 +17,12 @@ use azlin_session::Ended;
 use azul_crypto::policy::Policy;
 use azul_storage::runtime::block_on;
 
-use super::{fault::Fault, folder::AccountFolder, this_device::ThisDevice, words::words};
+use super::{
+    fault::Fault,
+    folder::{here, AccountFolder, Here, Starts},
+    this_device::ThisDevice,
+    words::words,
+};
 
 /// How long the servers may take until all of them know the entry that let this computer in.
 const UNTIL_KNOWN: Duration = Duration::from_secs(30);
@@ -29,7 +34,8 @@ const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// 2. The other computer reads the code. The person sees the same six words on both screens and lets this one in.
 /// 3. The other computer shows a line, and this one goes on with it ([`Joining::hears`]).
 ///
-/// Its keys are on no disk before the servers know it. When the program ends in the middle, it begins anew with other keys.
+/// Its keys are on no disk before the servers know it. When the program ends in the middle, it begins anew with other keys. A computer that is let
+/// in and has to wait is known already, so its keys are kept.
 #[derive(Debug)]
 pub struct Joining(NewDevice);
 
@@ -75,6 +81,9 @@ impl Joining {
     /// Goes on with the line that the other computer shows. When the network fails in the middle, the same call can be made again. `client` was started in the folder of `folder`
     /// ([`client_folder`](super::client_folder)) for the storage of that line.
     ///
+    /// When a colleague has let this computer in, it counts a day later, so that the person can say no when it is not hers. Then this gives
+    /// [`Fault::Waits`], and the keys lie in the folder. After that nobody shows a code any more: [`ThisDevice::open`] goes on by itself.
+    ///
     /// # Errors
     ///
     /// [`Fault::SignedOut`]: the servers do not know this computer. Nobody has let it in, or the line is an old one.
@@ -88,45 +97,78 @@ impl Joining {
     ) -> Result<ThisDevice, Fault> {
         let own = OwnDevice::from_secret_bytes(&self.0.own().to_secret_bytes())?;
         let device = ThisDevice::of(folder, *address, client, version, own)?;
-        first_credential(&device)?;
-        let account = device.account();
-        let team = device.team()?;
-        let now = device.now()?;
-        match self.0.standing(&team.at(now), &account, now) {
-            Ok(Standing::In { .. }) => {}
-            Ok(Standing::Waits { until, .. }) => return Err(Fault::Waits { until: Some(until) }),
-            Ok(Standing::Out) => return Err(Fault::SignedOut(Ended::TakenOut)),
-            Ok(Standing::NotThere | Standing::OtherKeys) | Err(_) => {
-                return Err(Fault::OtherAccount)
+        match comes_in(folder, &device) {
+            Ok(()) => Ok(device),
+            Err(waits @ Fault::Waits { .. }) => {
+                folder.waits(address, self.0.own())?;
+                Err(waits)
             }
+            Err(why) => Err(why),
         }
-
-        let named = team.note_for(&device.id());
-        let came = match block_on(device.client().note())?? {
-            LeftNote::Here(note) => Some(note),
-            LeftNote::NotThere => None,
-        };
-        let policy = Policy::strongest().at(now.as_secs());
-        let note = DeviceNote::open(
-            &policy,
-            &account,
-            device.own(),
-            named.as_ref(),
-            came.as_ref(),
-        )?;
-        let spaces = match note {
-            Foreknown::Nothing => Vec::new(),
-            Foreknown::Places(note) => take_over(&device, &note)?,
-        };
-        folder.is_in(*address, device.own(), spaces)?;
-        // drop: the note names the spaces that count, and the next look finds what is newer
-        drop(device.look_for_spaces());
-        Ok(device)
     }
 }
 
+/// The same for a computer that had to wait, with the keys that lie in the folder since then.
+pub(super) fn has_waited(
+    folder: &AccountFolder,
+    address: &AccountAddress,
+    starts: &Starts,
+) -> Result<ThisDevice, Fault> {
+    let device = ThisDevice::start(folder, address, starts)?;
+    match comes_in(folder, &device) {
+        Ok(()) => Ok(device),
+        Err(why) => {
+            device.stop();
+            Err(why)
+        }
+    }
+}
+
+/// The servers know this computer, and the signed log says that it counts. Then the folder belongs to the account.
+fn comes_in(folder: &AccountFolder, device: &ThisDevice) -> Result<(), Fault> {
+    first_credential(device)?;
+    let account = device.account();
+    let team = device.team()?;
+    let now = device.now()?;
+    match device.own().standing(&team.at(now), &account, now) {
+        Ok(Standing::In { .. }) => {}
+        Ok(Standing::Waits { until, .. }) => return Err(Fault::Waits { until: Some(until) }),
+        Ok(Standing::Out) => {
+            // Somebody has said no while it waited, and that is signed. The keys never count, so the folder is free for the next try.
+            if let Here::LetIn(address) = here(folder)? {
+                folder.forgets_let_in(&address)?;
+            }
+            return Err(Fault::SignedOut(Ended::TakenOut));
+        }
+        Ok(Standing::NotThere | Standing::OtherKeys) | Err(_) => return Err(Fault::OtherAccount),
+    }
+
+    let named = team.note_for(&device.id());
+    let came = match block_on(device.client().note())?? {
+        LeftNote::Here(note) => Some(note),
+        LeftNote::NotThere => None,
+    };
+    let policy = Policy::strongest().at(now.as_secs());
+    let note = DeviceNote::open(
+        &policy,
+        &account,
+        device.own(),
+        named.as_ref(),
+        came.as_ref(),
+    )?;
+    let spaces = match note {
+        Foreknown::Nothing => Vec::new(),
+        Foreknown::Places(note) => take_over(device, &note)?,
+    };
+    let member = device.member(&team.at(now))?;
+    folder.is_in(*device.address(), (device.own(), member), spaces)?;
+    // drop: the note names the spaces that count, and the next look finds what is newer
+    drop(device.look_for_spaces());
+    Ok(())
+}
+
 /// Signs in for the first time. The server that is asked can be a moment behind the one that took the entry.
-fn first_credential(device: &ThisDevice) -> Result<(), Fault> {
+pub(super) fn first_credential(device: &ThisDevice) -> Result<(), Fault> {
     let began = Instant::now();
     loop {
         match device.renew() {

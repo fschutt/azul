@@ -29,6 +29,7 @@ use openraft::raft::AppendEntriesRequest;
 use openraft::{BasicNode, CommittedLeaderId, Entry, EntryPayload, LogId, Vote};
 use tokio::time::Instant;
 
+use super::clock::stamps::NotSigned;
 use super::clock::testing::{
     keeper, tick, wait_until_certain, word_of, Clock, World, DAY, FAR_AHEAD,
 };
@@ -115,7 +116,7 @@ struct Server {
     raft: Arc<RaftNode>,
     sm: StateMachine,
     answers: Arc<Answers>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Server {
@@ -126,8 +127,12 @@ impl Server {
 
     /// The same with the clocks of a test.
     async fn with_clocks(id: u64, time: Arc<TimeKeeper>) -> Server {
+        Server::in_folder(id, time, tempfile::tempdir().unwrap()).await
+    }
+
+    /// A server that starts with what lies in `dir`, at an address of its own.
+    async fn in_folder(id: u64, time: Arc<TimeKeeper>, dir: tempfile::TempDir) -> Server {
         crate::util::install_crypto_provider();
-        let dir = tempfile::tempdir().unwrap();
         let seed = Seed::generate();
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -169,7 +174,7 @@ impl Server {
             raft,
             sm,
             answers,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -544,6 +549,12 @@ async fn a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead
     let first = &servers[place].raft;
     let stamp = first.stamp().await.unwrap();
     assert_eq!((stamp.time, stamp.sure), (noon, Sure::NotAgreed));
+    // what ends without an entry of its own does not end either: the pause after a lockdown, in which no file is deleted
+    assert_eq!(first.agreed_now().await.unwrap(), noon);
+    assert!(matches!(
+        first.time_to_sign(),
+        Err(NotSigned::ClockIsWrong(_))
+    ));
     assert_eq!(first.look_who_should_lead().await, HandedOver::Not);
     // what people save goes on
     save(&servers, 1).await;
@@ -620,8 +631,9 @@ async fn an_entry_of_tomorrow_is_not_taken() {
 }
 
 /// The time service of a data center is wrong, and two of three servers believe it. They agree with each other and are the majority, but
-/// the signed time servers contradict them. RED when the voters alone decide (iso/mutants/TIME-VOTERS-NOT-ASKED.patch leaves them out), or
-/// when a server says what its clock shows although it does not trust it (iso/mutants/TIME-WORD-WITHOUT-CHECK.patch).
+/// the signed time servers contradict them. RED when the leader alone decides (iso/mutants/TIME-VOTERS-NOT-ASKED.patch takes its clock for
+/// the one of every voter), or when a server says what its clock shows although it does not trust it
+/// (iso/mutants/TIME-WORD-WITHOUT-CHECK.patch).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
     let world = World::at_noon();
@@ -686,3 +698,6 @@ async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
         server.raft.shutdown().await;
     }
 }
+
+#[path = "restored_test.rs"]
+mod restored_test;

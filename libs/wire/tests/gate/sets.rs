@@ -157,7 +157,7 @@ fn the_kind_of_a_wrap_fits_to_whose_key_it_is() {
     let fitting = |kind: WrapKind| match kind {
         WrapKind::MemberKey | WrapKind::Escrow | WrapKind::Recovery => vec![member],
         WrapKind::GroupKey => vec![group],
-        WrapKind::SpaceKey | WrapKind::RequestAddress => vec![space],
+        WrapKind::SpaceKey => vec![space],
         WrapKind::Older => vec![member, space],
         WrapKind::Names => vec![KeyOf::Names],
     };

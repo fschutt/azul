@@ -20,14 +20,15 @@ use azlin_teamlog::rows::RowId;
 use azlin_teamlog::state::Life;
 use azlin_teamlog::{MemberState, Op, RawEntry, TeamState, Wipe};
 use azlin_wire::limits::{PROOF_ENTRIES_MOST, PROOF_MOST};
-use azlin_wire::values::{List, Setting};
+use azlin_wire::values::{CertificateBytes, List, Setting};
 use azlin_wire::verbs::{Cosigner, RightProof, SpaceEntry as SentEntry, TeamEntry};
 
 use crate::right::{own_place, what_ends, Ended, Ends, Me, Reader};
 use crate::show::{length, who_signed, Answer, Has, Need, NotShown, LOOK_BACK_MOST};
 
-/// Bytes that the two signed heads and what stands around the lists need (est.: a signature set has less than 5 KiB).
-const HEADS: usize = 16 * 1024;
+/// Bytes that the two signed heads, the certificate of their key and what stands around the lists need (est.: a signature set
+/// has less than 5 KiB, and the certificate at most 12 KiB).
+const HEADS: usize = 32 * 1024;
 
 /// Bytes that the answer of one passkey needs (est.).
 const PASSKEY: usize = 2 * 1024;
@@ -63,7 +64,8 @@ pub struct RightEntries {
 }
 
 impl RightEntries {
-    /// The proof with the signed heads. `None`: a message does not hold so many entries.
+    /// The proof with the signed heads and the certificate of the key that signed both. `None`: a message does not hold so
+    /// many entries.
     ///
     /// Implements planning/architecture.md section 7.5.
     ///
@@ -73,6 +75,7 @@ impl RightEntries {
         self,
         team_head: Signed<TeamHead>,
         space_head: Option<Signed<SpaceHead>>,
+        certificate: CertificateBytes,
     ) -> Option<RightProof> {
         Some(RightProof {
             team: List::new(self.team)?,
@@ -82,6 +85,7 @@ impl RightEntries {
                 Some(head) => Setting::Is(head),
                 None => Setting::Unset,
             },
+            certificate,
         })
     }
 }
