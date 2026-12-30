@@ -179,6 +179,25 @@ impl Client {
             .await
     }
 
+    /// The newest head of a space that this device has accepted, or that another device has told it ([`Client::join_noted`]). It goes into
+    /// the note for a new device. `None`: this device never joined the space, or has seen no head there.
+    ///
+    /// # Errors
+    ///
+    /// The note of this device cannot be read, or the client was stopped.
+    pub async fn newest_seen(&self, space: SpaceId) -> Result<Option<Served>, NotDone> {
+        self.until_stopped(Box::pin(async {
+            // Not in the middle of a look, which writes the note anew.
+            let _turn = self.heads.take(space).await;
+            match self.memory(space).await? {
+                Read::Known(memory) => Ok(memory.newest_known()),
+                Read::NotThere => Ok(None),
+                Read::NotKnown(why) => Err(NotDone::Disk(Trouble::NotReadable(why))),
+            }
+        }))
+        .await
+    }
+
     async fn joined(&self, space: SpaceId, fresh: Memory) -> Result<(), NotDone> {
         self.until_stopped(Box::pin(async {
             let _turn = self.heads.take(space).await;
