@@ -20,6 +20,7 @@ use rusqlite::Transaction;
 use super::super::db::{MetaDb, MetaError};
 use super::checks::Checker;
 use super::SqlRegistry;
+use crate::s3d::feed;
 use crate::s3d::native::answer::Refused;
 use crate::s3d::NodeError;
 
@@ -174,6 +175,8 @@ pub fn apply(
             }
         }
     };
+    // in the same step: a server that stopped between the two would have the change and never tell it to a device
+    feed::rows::write(tx, &answered.events)?;
     Ok(RaftResponse::Registry {
         answer: to_vec(&answered.answer),
         objects: objects.map(Box::new),
