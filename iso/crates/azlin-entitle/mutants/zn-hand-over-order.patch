@@ -4,10 +4,10 @@
 diff --git a/iso/crates/azlin-entitle/src/service.rs b/iso/crates/azlin-entitle/src/service.rs
 --- a/iso/crates/azlin-entitle/src/service.rs
 +++ b/iso/crates/azlin-entitle/src/service.rs
-@@ -69,8 +69,8 @@
+@@ -66,8 +66,8 @@
      draft: &EntitlementDraft,
  ) -> Result<HandedOver, HandOverError> {
-     let signed = sign(draft, canon, signer)?;
+     let signed = issuer.issue(draft)?;
 +    let marked = ledger.handed_over(&draft.account, draft.version);
      let enqueued = outbox.enqueue(now, signed)?;
 -    let marked = ledger.handed_over(&draft.account, draft.version);

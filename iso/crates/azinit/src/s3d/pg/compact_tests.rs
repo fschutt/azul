@@ -8,6 +8,7 @@ use super::*;
 use crate::s3d::pg::tests::{chunk, chunks, put_on, read, skey, write, Chunk, Stage0};
 use crate::s3d::store::faults::DiskFault;
 use crate::s3d::store::shard::{flaky, volume};
+use azlin_proto::pghealth::AwayMark;
 use azlin_proto::shard::Held;
 
 const NOW: i64 = 4_000_000_000;
@@ -239,12 +240,15 @@ async fn r25_a_compaction_aborts_when_a_partner_server_goes_down() {
             .insert(disk, j.clone());
         // strangers down and the partner up: the job runs on
         s.engine
-            .set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![
-                (Subject::Server(7), down),
-                (Subject::Disk(5), down),
-                (Subject::Dc(9), down),
-                (subject, Liveness::Up),
-            ]));
+            .set_cluster_view(crate::s3d::pg::ClusterView::committed(
+                vec![
+                    (Subject::Server(7), down),
+                    (Subject::Disk(5), down),
+                    (Subject::Dc(9), down),
+                    (subject, Liveness::Up),
+                ],
+                AwayMark::NEVER,
+            ));
         let watch = s
             .engine
             .clone()
@@ -255,9 +259,10 @@ async fn r25_a_compaction_aborts_when_a_partner_server_goes_down() {
             "{subject:?} up, strangers down: the job runs on"
         );
         s.engine
-            .set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![(
-                subject, down,
-            )]));
+            .set_cluster_view(crate::s3d::pg::ClusterView::committed(
+                vec![(subject, down)],
+                AwayMark::NEVER,
+            ));
         tokio::time::timeout(WATCH * 4, watch)
             .await
             .unwrap_or_else(|_| panic!("{subject:?} down: the watch did not abort the job"))

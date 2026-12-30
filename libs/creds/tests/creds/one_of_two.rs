@@ -7,12 +7,13 @@ use azlin_creds::{
     sign_entitlement, verify_assertion, verify_cert, verify_credential, verify_credential_bytes,
     verify_entitlement, AppPerms, AppScope, AssertError, Assertion, AssertionClaims,
     AssertionIssuer, CertError, Certificate, CredError, Credential, EntitlementClaims,
-    EntitlementError, Scope, Scopes, SignedEntitlement, Signer, SsoClaim, WireError, DOCUMENT_MAX,
-    MAX_GROUPS, MAX_SCOPES,
+    EntitlementError, EntitlementFor, HolderProof, Scope, Scopes, SignedEntitlement, Signer,
+    SsoClaim, WireError, DOCUMENT_MAX, MAX_GROUPS, MAX_SCOPES,
 };
 use azlin_regbase::{
     AccountKind, AccountRole, AnchorSet, DayStart, EntitlementState, Features, HardwareChip,
-    KeyWindow, RegionId, RegionSet, SetError, SignatureSet, SmallText, SpaceId, UserGroupId,
+    KeyWindow, ProofError, RegionId, RegionSet, SetError, SignatureSet, SmallText, SpaceId,
+    UserGroupId,
 };
 use azlin_seams::ByteCount;
 
@@ -27,6 +28,8 @@ fn assertion_claims() -> AssertionClaims {
         groups: Vec::new(),
         issued: at(ISSUED),
         expires: at(ISSUED + 300),
+        holder: device_key().public().id(),
+        place: place(),
     }
 }
 
@@ -39,7 +42,7 @@ fn assertion(f: &Fixture) -> Assertion {
 
 fn entitlement() -> SignedEntitlement {
     let claims = EntitlementClaims {
-        account: ACCOUNT,
+        whom: EntitlementFor::Account(ACCOUNT),
         kind: AccountKind::Team,
         seats: 25,
         quota: ByteCount::gib(500),
@@ -157,7 +160,17 @@ fn both_signatures_of_a_document_must_hold() {
         verify_credential(c, &shown(), &f.anchors, &placement(), now(ISSUED), &f.rules).map(drop)
     };
     let vouched = |a: &Assertion| {
-        verify_assertion(a, &f.anchors, &placement(), now(ISSUED), &f.rules, &ACCOUNT).map(drop)
+        let shown = held(a);
+        verify_assertion(
+            a,
+            &shown.paper(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules,
+            &ACCOUNT,
+        )
+        .map(drop)
     };
     let paid = |e: &SignedEntitlement| verify_entitlement(e, &payments(), at(90_000)).map(drop);
     assert_eq!(verdict(&credential), Ok(()), "the control");
@@ -188,6 +201,22 @@ fn both_signatures_of_a_document_must_hold() {
         )
         .expect("an assertion");
         assert_eq!(vouched(&forged), Err(AssertError::BadSignature));
+        // the paper is whole, and its holder has signed with one of his two keys only
+        let mut shown = held(&assertion);
+        shown.proof = HolderProof {
+            signatures: broken(&shown.proof.signatures),
+            ..shown.proof
+        };
+        let answer = verify_assertion(
+            &assertion,
+            &shown.paper(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules,
+            &ACCOUNT,
+        );
+        assert_eq!(answer.map(drop), Err(AssertError::Proof(ProofError::Bad)));
         let forged = SignedEntitlement::from_parts(
             entitlement.claims().clone(),
             *entitlement.key(),
@@ -234,7 +263,7 @@ fn the_largest_documents_fit_the_limit() {
         })
         .collect();
     let payload = azlin_creds::Canonical::canonical_bytes(&claims).expect("the claims");
-    let sig = f.cred.over(&azlin_creds::MEMBER_ASSERT_V1, &payload);
+    let sig = f.cred.over(&azlin_creds::MEMBER_ASSERT_V2, &payload);
     let bytes = Assertion::from_parts(claims, f.cert.clone(), sig)
         .expect("an assertion")
         .encode()

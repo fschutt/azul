@@ -13,7 +13,7 @@ use crate::s3d::store::shard::{
     AskDelete, BurnInGate, DiskSpec, PutError, ShardConfig, ShardStore,
 };
 use crate::s3d::turns_test::Turns;
-use azlin_proto::pghealth::DiskSpeed;
+use azlin_proto::pghealth::{AwayMark, DiskSpeed};
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::{pg_of, Placement, Placer, PG_COUNT};
 use azlin_proto::shard::{Held, PutShard, ShardKey};
@@ -2422,7 +2422,7 @@ fn k1_rf6_the_engine_and_the_writers_merge_the_groups_liveness_by_one_rule() {
             },
         ),
     ];
-    let view = ClusterView::committed(committed.clone());
+    let view = ClusterView::committed(committed.clone(), AwayMark::NEVER);
     s.engine.set_cluster_view(view.clone());
     let own = s
         .engine
@@ -2454,7 +2454,10 @@ fn k1_rf6_the_engine_and_the_writers_merge_the_groups_liveness_by_one_rule() {
         )),
         None,
     );
-    writers.set_overlay(ClusterView::committed(committed.clone()), &own);
+    writers.set_overlay(
+        ClusterView::committed(committed.clone(), AwayMark::NEVER),
+        &own,
+    );
     assert_eq!(
         engine,
         writers.overlay(),

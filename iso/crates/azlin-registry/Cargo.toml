@@ -19,8 +19,11 @@ azlin-proto = { workspace = true }
 azlin-contract = { workspace = true }
 # the signed logs of the teams and the spaces, and what a client asks about them (dispatch/team_log.rs, dispatch/spaces.rs)
 azlin-chain = { workspace = true }
+azlin-content = { workspace = true }
 azlin-known = { workspace = true }
+azlin-links = { workspace = true }
 azlin-policy = { workspace = true }
+azlin-requests = { workspace = true }
 azlin-space-log = { workspace = true }
 azlin-spaces = { workspace = true }
 azlin-teamlog = { workspace = true }
@@ -34,4 +37,8 @@ zeroize = { workspace = true }
 testkit = []
 
 [dev-dependencies]
+# the device's side of a refresh, against the real registry (tests/session_protocol.rs). The tests of that folder see the crate
+# from outside, so they need its test kit switched on
+azlin-session = { workspace = true }
+azlin-registry = { path = ".", features = ["testkit"] }
 azlin-proto = { workspace = true, features = ["pins"] }

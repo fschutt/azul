@@ -21,7 +21,6 @@ use std::{
     sync::PoisonError,
 };
 
-use azul_crypto::hash::blake3_256;
 use azul_storage::DriveError;
 
 use crate::{
@@ -112,7 +111,7 @@ pub(crate) fn hold(space: &Space, name: &str, sealed: &[u8]) -> Result<()> {
 }
 
 fn id_of(name: &str, sealed: &[u8]) -> String {
-    format!("{name}-{}", hex(&blake3_256(sealed)))
+    format!("{name}-{}", uploads::box_hash(sealed))
 }
 
 /// Opens a box that is held. The file is one that a manager decides about when its proof holds.

@@ -1,0 +1,15 @@
+# row: account-move
+# why: the map says that an account arrived although the new group does not have the same rows, and a week later the old ones are deleted
+# killers: azlin-metabatch:tests::s34b::moves::a_copy_that_differs_is_not_what_arrives, azlin-metabatch:tests::s34b::moves::whatever_happens_no_write_is_lost_and_the_move_ends
+# replay: iso/scripts/mutants.sh --patch iso/mutants/ARRIVED-UNCOMPARED.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azlin-metabatch/src/moves.rs
++++ b/iso/crates/azlin-metabatch/src/moves.rs
+@@ -174,7 +174,7 @@ fn on_the_way(seen: &Seen) -> Step {
+         // a copy from before the hold can be old, and the next one is a new one
+         (OldSide::Open, _) => Step::Hold,
+         (OldSide::Held(_) | OldSide::Gone, NewSide::Nothing) => Step::Copy,
+-        (OldSide::Held(old), NewSide::Copy(new)) if old == new => Step::SignArrived,
++        (OldSide::Held(_), NewSide::Copy(_)) => Step::SignArrived,
+         // half a copy can be from an earlier hold too: it is made again as a whole
+         (OldSide::Held(_) | OldSide::Gone, NewSide::Part | NewSide::Copy(_) | NewSide::Open(_)) => {
+             Step::DiscardCopy

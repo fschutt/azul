@@ -1421,11 +1421,8 @@ fn golden() -> ClusterMap {
     m
 }
 
-/// The golden map of form 2, `golden/map-2.json`, with the names filled in that a test cannot compute: the text and its hash were made
-/// by a program in another language, so this holds the form and not only the code to itself.
-#[test]
-fn the_golden_map_reads_and_is_written_the_same() {
-    let text = include_str!("../golden/map-2.json").trim_end();
+/// [`golden`] as it stands in `golden/map-2.json`: with names that a test cannot compute.
+fn golden_in_file() -> ClusterMap {
     let mut map = golden();
     map.root = RootId::from_bytes([0xab; 48]);
     map.prev = MapHash::from_bytes([0xcd; 48]);
@@ -1436,12 +1433,31 @@ fn the_golden_map_reads_and_is_written_the_same() {
     map.servers[1]
         .udp
         .push("[2001:db8::2]:12611".parse().expect("an address"));
+    map
+}
+
+/// The golden map of form 2: the text and its hash were made by a program in another language, so this holds the form and not only the
+/// code to itself.
+#[test]
+fn the_golden_map_reads_and_is_written_the_same() {
+    let text = include_str!("../golden/map-2.json").trim_end();
+    let map = golden_in_file();
     assert_eq!(read(text), Ok(map.clone()));
     assert_eq!(text_of(&map), text);
     assert_eq!(
         map_hash(&map).to_string(),
         include_str!("../golden/map-2.sha384").trim_end()
     );
+}
+
+/// The list of the seeds of that map, `golden/seeds-2.json`, made by the same other program from the map and its hash.
+#[test]
+fn the_golden_list_of_seeds_reads_and_is_written_the_same() {
+    let text = include_str!("../golden/seeds-2.json").trim_end();
+    let map = golden_in_file();
+    let list = SeedList::of(&map, map_hash(&map));
+    assert_eq!(list.text(), text);
+    assert_eq!(crate::seeds::read(text), Ok(list));
 }
 
 #[test]
