@@ -37,11 +37,15 @@ use super::allowed::{may, About, Allowed, Asked};
 use super::answer::Refused;
 use super::between::Body;
 use super::reply::{self, Reply};
-use super::store::{Store, Way};
+use super::store::{Moves, Store, Way};
 
 impl Asked for LogAppend {
     fn about(&self) -> About {
         About::Log(self.space, self.log)
+    }
+
+    fn moves(&self) -> Moves {
+        Moves::Bytes
     }
 }
 
@@ -60,6 +64,10 @@ impl Asked for LogGet {
             } => About::Orders(self.space),
             LogWanted::Ends | LogWanted::SignedEnds { .. } => About::Space(self.space),
         }
+    }
+
+    fn moves(&self) -> Moves {
+        Moves::Bytes
     }
 }
 
