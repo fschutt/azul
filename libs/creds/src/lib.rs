@@ -12,7 +12,7 @@
 //! | [`assertion`] | [`Assertion`], [`VerifiedAssertion`], `verify_assertion`: the member assertion services verify |
 //! | [`entitlement`] | [`EntitlementClaims`], [`SignedEntitlement`], `sign_entitlement`, `verify_entitlement` |
 //! | [`documents`] | `sign_team_head`, `sign_space_head`, `sign_time`, `sign_ends`: the documents of azlin-chain that a metadata group signs |
-//! | [`refresh`] | [`RefreshRequest`] and [`RefreshAnswerWire`]: the frames of a refresh (a signature over the connection; a grant or a refusal) |
+//! | [`refresh`] | [`RefreshRequest`] and [`RefreshAnswerWire`]: the frames of a refresh (a signature over the connection; a grant, a refusal, or "you have asked again since") |
 //! | [`scopes`] | [`Scopes`]: what a credential may do at most (only narrows) |
 //! | [`order`] | [`SignOrder`], [`SignFor`]: what a key is asked to sign: a typed document, never loose bytes |
 //! | [`signer`] | [`Signer`], the seam of the key holder; [`SeedSigner`] |

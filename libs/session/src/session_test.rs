@@ -1,7 +1,6 @@
 use azlin_creds::CredentialClaims;
-use azlin_regbase::{
-    verify_key_proof, MemberId, ProofKeys, ProofPurpose, RefusalWord, SmallText, Way,
-};
+use azlin_regbase::{verify_key_proof, DeviceId, ProofKeys, RefusalWord, SmallText, Way};
+use azlin_seams::RestoreEpoch;
 
 use super::*;
 use crate::{
@@ -16,23 +15,39 @@ use crate::{
 fn device() -> (Session<Shelf>, Shelf) {
     let shelf = Shelf::default();
     let session = Session::open(laptop(), shelf.clone());
-    let answered = session.begin().unwrap().answered(granted(claims(0)), at(0));
+    let answered = gets(&session, granted(claims(0)), at(0));
     assert_eq!(answered, Ok(is_renewed(Saved::Yes)));
     (session, shelf)
 }
 
-fn ask(turn: &Turn<Shelf>) -> RefreshRequest {
+fn ask(turn: &Turn<Shelf>) -> Question {
     let signs = Signs::Key(device_key());
     turn.question(&connection(1), CLIENT, signs, &mut random())
         .unwrap()
 }
 
-/// Which credential the next question names as the last one.
-fn names(session: &Session<Shelf>) -> Option<CredentialNonce> {
-    match ask(&session.begin().unwrap()).from {
-        RefreshFrom::Device { last, .. } => last,
+/// The device asks once, and this is the answer.
+fn gets(
+    session: &Session<Shelf>,
+    answer: RefreshAnswerWire,
+    now: LocalTime,
+) -> Result<Answered, NotTaken> {
+    let turn = session.begin().unwrap();
+    let question = ask(&turn);
+    turn.answered(question.number, answer, now)
+}
+
+/// Which credential a question names as the last one, and which number it has.
+fn says(question: &Question) -> (Option<CredentialNonce>, u32) {
+    match question.request.from {
+        RefreshFrom::Device { last, attempt, .. } => (last, attempt),
         RefreshFrom::App { .. } | RefreshFrom::Recovering { .. } => panic!("the laptop asks"),
     }
+}
+
+/// Which credential the next question names as the last one.
+fn names(session: &Session<Shelf>) -> Option<CredentialNonce> {
+    says(&ask(&session.begin().unwrap())).0
 }
 
 fn shows(after: u64) -> Arc<[u8]> {
@@ -55,13 +70,97 @@ fn is_renewed(saved: Saved) -> Answered {
 fn a_device_asks_again_at_once_and_names_the_same_credential() {
     let (session, _) = device();
     let turn = session.begin().unwrap();
-    let _lost = ask(&turn);
-    let RefreshFrom::Device { last, .. } = ask(&turn).from else {
-        panic!("the laptop asks");
-    };
-    assert_eq!(last, Some(nonce(0)));
+    assert_eq!(says(&ask(&turn)), (Some(nonce(0)), 1));
+    assert_eq!(says(&ask(&turn)), (Some(nonce(0)), 2));
     drop(turn);
-    assert_eq!(names(&session), Some(nonce(0)));
+    let turn = session.begin().unwrap();
+    assert_eq!(says(&ask(&turn)), (Some(nonce(0)), 3));
+}
+
+/// The laptop asks one server, hears nothing, and asks another one. Then the answer of the first one comes
+/// after all. The servers count the credential in it as lost, so the laptop does not take it.
+#[test]
+fn the_answer_to_a_question_that_was_given_up_is_not_taken() {
+    let (session, shelf) = device();
+    let written = shelf.written();
+    let turn = session.begin().unwrap();
+    let (first, second) = (ask(&turn).number, ask(&turn).number);
+    let said = turn.answered(first, granted(claims(HOUR)), at(2));
+    assert_eq!(said, Err(NotTaken::GivenUp));
+    assert_eq!(session.show(at(2)), Show::This(shows(0)));
+    assert_eq!(shelf.written(), written);
+
+    // The second one still waits for its answer, and takes it.
+    let said = turn.answered(second, granted(claims(2 * HOUR)), at(3));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+    assert_eq!(session.show(at(3)), Show::This(shows(2 * HOUR)));
+    // It is over now. An answer that comes twice counts once.
+    let said = turn.answered(second, granted(claims(3 * HOUR)), at(4));
+    assert_eq!(said, Err(NotTaken::GivenUp));
+}
+
+/// The same, and this time the program has gone to sleep between the two questions.
+#[test]
+fn a_question_of_an_earlier_turn_is_given_up_too() {
+    let (session, _) = device();
+    let first = ask(&session.begin().unwrap()).number;
+    let turn = session.begin().unwrap();
+    let said = turn.answered(first, granted(claims(HOUR)), at(2));
+    assert_eq!(said, Err(NotTaken::GivenUp));
+    let second = ask(&turn).number;
+    let said = turn.answered(first, granted(claims(HOUR)), at(2));
+    assert_eq!(said, Err(NotTaken::GivenUp));
+    let said = turn.answered(second, granted(claims(HOUR)), at(2));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+}
+
+/// The program was killed after its third question, and has begun to count anew. The servers say where they
+/// are, and the next question is a new one for them.
+#[test]
+fn a_device_goes_on_above_the_number_of_the_servers() {
+    let (session, _) = device();
+    let turn = session.begin().unwrap();
+    let question = ask(&turn);
+    assert_eq!(says(&question), (Some(nonce(0)), 1));
+    let answer = RefreshAnswerWire::NotTheNewest { attempt: 3 };
+    let said = turn.answered(question.number, answer, at(1));
+    assert_eq!(said, Ok(Answered::AskAgain));
+    let question = ask(&turn);
+    assert_eq!(says(&question), (Some(nonce(0)), 4));
+    // A lower number than the one of the device changes nothing.
+    let answer = RefreshAnswerWire::NotTheNewest { attempt: 1 };
+    let said = turn.answered(question.number, answer, at(1));
+    assert_eq!(said, Ok(Answered::AskAgain));
+    assert_eq!(says(&ask(&turn)), (Some(nonce(0)), 5));
+    assert_eq!(session.show(at(1)), Show::This(shows(0)));
+}
+
+/// With the next credential the count begins at 1 again.
+#[test]
+fn each_credential_has_its_own_count() {
+    let (session, _) = device();
+    let turn = session.begin().unwrap();
+    let _given_up = ask(&turn);
+    let question = ask(&turn);
+    let said = turn.answered(question.number, granted(claims(HOUR)), at(1));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+    assert_eq!(says(&ask(&turn)), (Some(nonce(HOUR)), 1));
+}
+
+/// Nobody signs the number that a server names. One that lies says the highest one there is, and the device
+/// asks the next server all the same.
+#[test]
+fn the_highest_number_ends_no_count() {
+    let (session, _) = device();
+    let turn = session.begin().unwrap();
+    let answer = RefreshAnswerWire::NotTheNewest { attempt: u32::MAX };
+    let said = turn.answered(ask(&turn).number, answer, at(1));
+    assert_eq!(said, Ok(Answered::AskAgain));
+    let _given_up = ask(&turn);
+    let question = ask(&turn);
+    assert_eq!(says(&question), (Some(nonce(0)), u32::MAX));
+    let said = turn.answered(question.number, granted(claims(HOUR)), at(1));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
 }
 
 /// The program is killed with a question on its way, and is started again at once.
@@ -81,8 +180,7 @@ fn each_question_names_the_last_credential() {
     let (session, _) = device();
     for hours in 1..4 {
         assert_eq!(names(&session), Some(nonce((hours - 1) * HOUR)));
-        let turn = session.begin().unwrap();
-        let _ = turn.answered(granted(claims(hours * HOUR)), at(hours * HOUR));
+        let _ = gets(&session, granted(claims(hours * HOUR)), at(hours * HOUR)).unwrap();
     }
     assert_eq!(names(&session), Some(nonce(3 * HOUR)));
 }
@@ -107,8 +205,10 @@ fn two_programs_of_one_device_share_one_answer() {
     let line = Session::open(laptop(), shelf);
     let turn = window.begin().unwrap();
     assert_eq!(line.begin().err(), Some(NotNow::OnItsWay));
-    let answered = turn.answered(granted(claims(HOUR)), at(3)).unwrap();
-    assert_eq!(answered, is_renewed(Saved::Yes));
+    let answered = turn.answered(ask(&turn).number, granted(claims(HOUR)), at(3));
+    assert_eq!(answered, Ok(is_renewed(Saved::Yes)));
+    assert_eq!(line.begin().err(), Some(NotNow::OnItsWay));
+    drop(turn);
 
     assert_eq!(line.show(at(3)), Show::This(shows(0)));
     assert_eq!(line.begin().err(), Some(NotNow::Renewed));
@@ -121,8 +221,7 @@ fn two_programs_of_one_device_share_one_answer() {
 fn an_older_record_does_not_take_the_place_of_a_newer_one() {
     let (session, shelf) = device();
     let of_before = shelf.record().unwrap();
-    let turn = session.begin().unwrap();
-    let _ = turn.answered(granted(claims(HOUR)), at(3)).unwrap();
+    let _ = gets(&session, granted(claims(HOUR)), at(3)).unwrap();
     shelf.has(&of_before);
     assert_eq!(names(&session), Some(nonce(HOUR)));
     assert_eq!(session.show(at(4)), Show::This(shows(HOUR)));
@@ -134,8 +233,7 @@ fn an_older_record_does_not_take_the_place_of_a_newer_one() {
 fn a_full_disk_costs_one_question_more() {
     let (session, shelf) = device();
     shelf.is_full(true);
-    let turn = session.begin().unwrap();
-    let answered = turn.answered(granted(claims(HOUR)), at(2)).unwrap();
+    let answered = gets(&session, granted(claims(HOUR)), at(2)).unwrap();
     assert_eq!(answered, is_renewed(Saved::No(KeepFault::NotWritten)));
     assert_eq!(session.show(at(2)), Show::This(shows(HOUR)));
     // The next question does not go back to the older record on the disk.
@@ -151,8 +249,7 @@ fn a_locked_keychain_locks_nobody_out() {
     shelf.is_locked(true);
     let session = Session::open(laptop(), shelf);
     assert_eq!(session.show(at(0)), Show::RenewFirst);
-    let turn = session.begin().unwrap();
-    let answered = turn.answered(granted(claims(0)), at(2)).unwrap();
+    let answered = gets(&session, granted(claims(0)), at(2)).unwrap();
     assert_eq!(answered, is_renewed(Saved::No(KeepFault::NotRead)));
     assert_eq!(session.show(at(2)), Show::This(shows(0)));
 }
@@ -165,8 +262,7 @@ fn a_damaged_record_costs_one_question_more() {
     assert_eq!(session.show(at(0)), Show::RenewFirst);
     assert_eq!(names(&session), None);
     assert_eq!(shelf.record().unwrap(), b"half a file", "it is not deleted");
-    let turn = session.begin().unwrap();
-    let answered = turn.answered(granted(claims(0)), at(0)).unwrap();
+    let answered = gets(&session, granted(claims(0)), at(0)).unwrap();
     assert_eq!(answered, is_renewed(Saved::Yes));
 }
 
@@ -176,8 +272,9 @@ fn a_damaged_record_costs_one_question_more() {
 #[test]
 fn the_question_of_one_connection_is_worth_nothing_on_another() {
     let (session, _) = device();
-    let request = ask(&session.begin().unwrap());
-    let RefreshFrom::Device { device, proof, .. } = request.from else {
+    let from = ask(&session.begin().unwrap()).request.from;
+    let says = from.says();
+    let RefreshFrom::Device { device, proof, .. } = from else {
         panic!("the question of a device");
     };
     let check = |exporter| {
@@ -185,15 +282,7 @@ fn the_question_of_one_connection_is_worth_nothing_on_another() {
             public: device_key().public(),
             hardware: None,
         };
-        let purpose = ProofPurpose::Refresh;
-        verify_key_proof(
-            purpose,
-            &ACCOUNT,
-            device.as_bytes(),
-            &exporter,
-            &keys,
-            &proof,
-        )
+        verify_key_proof(&says, &ACCOUNT, &exporter, &keys, &proof)
     };
     assert_eq!(device, DEVICE);
     assert!(check(connection(1)).is_ok());
@@ -216,9 +305,11 @@ fn an_app_and_a_paper_code_ask_as_themselves() {
             who,
         };
         let session = Session::open(me, Shelf::default());
-        let (purpose, signature) = match ask(&session.begin().unwrap()).from {
-            RefreshFrom::App { proof, .. } => (ProofPurpose::AppRefresh, proof.signature),
-            RefreshFrom::Recovering { signatures, .. } => (ProofPurpose::Recovery, signatures),
+        let (from, signature) = match ask(&session.begin().unwrap()).request.from {
+            RefreshFrom::App { member, proof } => (AsksFrom::App(member), proof.signature),
+            RefreshFrom::Recovering {
+                member, signatures, ..
+            } => (AsksFrom::Recovery(member), signatures),
             RefreshFrom::Device { .. } => panic!("somebody with a device"),
         };
         let keys = ProofKeys {
@@ -229,15 +320,7 @@ fn an_app_and_a_paper_code_ask_as_themselves() {
             signature,
             hardware: None,
         };
-        let id: &MemberId = &member;
-        let checked = verify_key_proof(
-            purpose,
-            &ACCOUNT,
-            id.as_bytes(),
-            &connection(1),
-            &keys,
-            &proof,
-        );
+        let checked = verify_key_proof(&from, &ACCOUNT, &connection(1), &keys, &proof);
         assert_eq!(checked, Ok(()), "{who:?}");
     }
 }
@@ -249,7 +332,7 @@ fn a_refusal_takes_nothing_away() {
     for word in RefusalWord::ALL {
         let (session, shelf) = device();
         let answer = RefreshAnswerWire::refused(*word, None, None);
-        let answered = session.begin().unwrap().answered(answer, at(2)).unwrap();
+        let answered = gets(&session, answer, at(2)).unwrap();
         assert!(matches!(answered, Answered::Refused(_)), "{word:?}");
         assert_eq!(session.show(at(2)), Show::This(shows(0)), "{word:?}");
         let again = Session::open(laptop(), shelf);
@@ -260,12 +343,12 @@ fn a_refusal_takes_nothing_away() {
 #[test]
 fn a_credential_for_somebody_else_changes_nothing() {
     let other = CredentialClaims {
-        device: Some(azlin_regbase::DeviceId::from_bytes([99; 16])),
+        device: Some(DeviceId::from_bytes([99; 16])),
         ..claims(HOUR)
     };
     let (session, shelf) = device();
     let written = shelf.written();
-    let said = session.begin().unwrap().answered(granted(other), at(2));
+    let said = gets(&session, granted(other), at(2));
     assert_eq!(said, Err(NotTaken::ForSomebodyElse));
     assert_eq!(session.show(at(2)), Show::This(shows(0)));
     assert_eq!(shelf.written(), written);
@@ -285,10 +368,74 @@ fn a_credential_from_another_history_is_not_taken() {
         },
         ..claims(HOUR)
     };
-    let said = session.begin().unwrap().answered(granted(forged), at(2));
+    let said = gets(&session, granted(forged), at(2));
     assert_eq!(said, Err(NotTaken::OtherHistory));
     assert_eq!(session.place(), Said::This(place(5)));
     assert_eq!(shelf.written(), written);
+}
+
+/// Somebody has taken over one server. It has kept a good credential of the laptop back, and gives it out
+/// when the laptop has a newer one already. Each server would take it, and the laptop would go back to what
+/// was true then.
+#[test]
+fn a_credential_that_a_server_kept_back_is_not_taken() {
+    let (session, shelf) = device();
+    let _ = gets(&session, granted(claims(2 * HOUR)), at(2 * HOUR)).unwrap();
+    let written = shelf.written();
+    for kept_back in [0, HOUR, 2 * HOUR - 1] {
+        let said = gets(&session, granted(claims(kept_back)), at(3 * HOUR));
+        assert_eq!(said, Err(NotTaken::Older), "{kept_back}");
+    }
+    assert_eq!(names(&session), Some(nonce(2 * HOUR)));
+    assert_eq!(shelf.written(), written);
+    // The clock of the servers may stand still for a while. The same second is no step back.
+    let same_second = CredentialClaims {
+        nonce: nonce(7),
+        ..claims(2 * HOUR)
+    };
+    let said = gets(&session, granted(same_second), at(3 * HOUR));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+}
+
+/// The servers of the laptop are at entry 5 of the team log. One that is at entry 4 still has a member in its
+/// list who was taken out with entry 5.
+#[test]
+fn a_credential_from_an_older_list_is_not_taken() {
+    let (session, shelf) = device();
+    let written = shelf.written();
+    let from = |place| CredentialClaims {
+        place,
+        ..claims(HOUR)
+    };
+    let said = gets(&session, granted(from(place(4))), at(2));
+    assert_eq!(said, Err(NotTaken::OlderList));
+    assert_eq!(session.place(), Said::This(place(5)));
+    assert_eq!(shelf.written(), written);
+    let said = gets(&session, granted(from(place(6))), at(2));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+    assert_eq!(session.place(), Said::This(place(6)));
+}
+
+/// The servers came back from a backup. They have fewer entries now, and their clock may be a little
+/// behind. The number of the restore says that this is the later list all the same.
+#[test]
+fn after_a_restore_the_device_takes_the_list_that_came_back() {
+    let (session, _) = device();
+    let _ = gets(&session, granted(claims(HOUR)), at(HOUR)).unwrap();
+    let restored = Place {
+        restores: RestoreEpoch::new(1),
+        ..place(3)
+    };
+    let from = |place, after| CredentialClaims {
+        place,
+        ..claims(after)
+    };
+    let said = gets(&session, granted(from(restored, HOUR - 2)), at(HOUR));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+    assert_eq!(session.place(), Said::This(restored));
+    // From now on the list from before the restore is the older one, however long it is.
+    let said = gets(&session, granted(from(place(9), 2 * HOUR)), at(HOUR));
+    assert_eq!(said, Err(NotTaken::OlderList));
 }
 
 // ---- what the person hears ----
@@ -298,11 +445,12 @@ fn a_credential_from_another_history_is_not_taken() {
 #[test]
 fn a_copied_key_is_said_and_locks_nobody_out() {
     let (session, _) = device();
-    let mut answer = granted(claims(HOUR));
-    answer.own[0].twice_on = Some(answer.own[0].last_seen);
-    answer.notices = vec![SmallText::new("period_ends_soon").unwrap()];
-    let (notices, own) = (answer.notices.clone(), answer.own.clone());
-    let answered = session.begin().unwrap().answered(answer, at(1)).unwrap();
+    let mut own = own();
+    own[0].twice_on = Some(own[0].last_seen);
+    let notices = vec![SmallText::new("period_ends_soon").unwrap()];
+    let new = credential(claims(HOUR));
+    let answer = RefreshAnswerWire::granted(new, notices.clone(), own.clone());
+    let answered = gets(&session, answer, at(1)).unwrap();
     let saved = Saved::Yes;
     let expected = Answered::Renewed {
         notices,
