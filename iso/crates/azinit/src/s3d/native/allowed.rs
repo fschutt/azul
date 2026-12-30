@@ -58,11 +58,12 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use azlin_chain::{TimeAnswer, TimeQuestion};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Verb;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, LeaderTime, SpaceId};
+use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::question::Ask;
 use azlin_wire::refuse::{Missing, WhatRevoked};
@@ -72,6 +73,7 @@ use super::account::Account;
 use super::answer::Refused;
 use super::limit::End;
 use super::names::Bucket;
+use super::pay::Prices;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
 use super::uploads::{Upload, Uploads};
@@ -85,7 +87,7 @@ use crate::s3d::NodeError;
 pub use azlin_proto::contract4::native::Right;
 /// Who asks for what, and what the registry says to it. The leader of the metadata group reads the same question once
 /// more, in the step in which it applies the change.
-pub use azlin_registry::check::{About, Asker, Known, May, Reach, Whether, Who, Yes};
+pub use azlin_registry::check::{About, Asker, Known, May, Part, Reach, Whether, Who, Yes};
 
 pub mod objects;
 pub mod orders;
@@ -94,7 +96,9 @@ pub mod orders;
 /// are taken.
 fn not_there(about: &About) -> Refused {
     match about {
-        About::Space(_) | About::Object(_, _) => Refused::Missing(Missing::Space),
+        About::Space(_) | About::Object(_, _) | About::Part(_, _, _) | About::Log(_, _) => {
+            Refused::Missing(Missing::Space)
+        }
         About::Upload(_) => Refused::Missing(Missing::Upload),
         About::Request(_) => Refused::Missing(Missing::Request),
         About::Link(_) => Refused::Missing(Missing::Link),
@@ -142,6 +146,8 @@ pub enum Seen<T> {
 /// What a right about objects holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfSpace {
+    /// The account that has the space.
+    owner: AccountId,
     space: SpaceId,
     bucket: Bucket,
     account: Account,
@@ -176,9 +182,11 @@ impl Held for OfSpace {
     const ASKS_THE_ACCOUNT: bool = true;
 
     fn of(found: Found) -> Option<OfSpace> {
+        let owner = found.owner?;
         Some(OfSpace {
+            owner,
             space: found.space?,
-            bucket: Bucket::of(&found.owner?),
+            bucket: Bucket::of(&owner),
             account: found.account?,
         })
     }
@@ -305,6 +313,22 @@ impl<S: Store> Free<S> {
     #[must_use]
     pub fn seeds(&self) -> Read<Arc<Signed>> {
         self.store.seeds()
+    }
+
+    /// How far this server has read the team log of an account.
+    pub async fn stand(&self, account: &AccountId) -> Read<Place> {
+        self.store.stand(account).await
+    }
+
+    /// The time, as the metadata group signs it for whoever asks.
+    pub async fn time(&self, question: TimeQuestion) -> Read<TimeAnswer> {
+        self.store.time(question).await
+    }
+
+    /// What an account costs here.
+    #[must_use]
+    pub fn prices(&self) -> Read<Arc<Prices>> {
+        self.store.prices()
     }
 
     /// Gives up an upload that nobody comes for any more.
@@ -621,58 +645,6 @@ impl<S: Store> Allowed<S, may::Anybody> {
     pub(super) async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, Refused> {
         let said = self.inner.free.store.refresh(asked).await;
         said.map_err(|why| Refused::by_store(&why, "giving out a credential"))
-    }
-}
-
-/// What an app may, by its credential alone. That is all that this server knows about somebody as long as it does not
-/// read the registry, so it lets no person and no link in.
-#[must_use]
-pub fn by_the_credential(whether: &Whether) -> May {
-    let yes = |owner| {
-        May::Yes(Yes {
-            owner,
-            space: None,
-            places: Places::default(),
-        })
-    };
-    let known = match (&whether.asker, whether.right) {
-        (_, Right::Anybody) => return yes(None),
-        (Asker::Known(known), _) => known,
-        (Asker::Stranger, _) => return May::Smaller,
-    };
-    let owner = Some(known.who.account);
-    let need = match whether.right {
-        Right::Read | Right::Open => AppPerms::READ,
-        // whoever makes a new state has to know the old one
-        Right::Change | Right::Append => AppPerms::READ.union(AppPerms::WRITE),
-        Right::Manage => AppPerms::MANAGE,
-        // the list of the uploads says who began one
-        Right::OwnUpload => return yes(owner),
-        Right::Anybody
-        | Right::Own
-        | Right::Member
-        | Right::Drop
-        | Right::Signed
-        | Right::OtherNode
-        | Right::Service
-        | Right::Joining
-        | Right::Recovering => return May::Smaller,
-    };
-    let (Reach::Only(scopes), Some(space)) = (&known.reach, whether.about.space()) else {
-        return May::Smaller;
-    };
-    let allows = |need| scopes.allows(&ScopedOp::App { space, need });
-    let is_an_app = scopes.as_slice().iter().any(|scope| match scope {
-        Scope::App(_) => true,
-        Scope::LinkRead { .. } | Scope::RequestUpload { .. } | Scope::LogAppend { .. } => false,
-    });
-    let one_of_them = [AppPerms::READ, AppPerms::WRITE, AppPerms::MANAGE];
-    if allows(need) {
-        yes(owner)
-    } else if is_an_app && !one_of_them.into_iter().any(allows) {
-        May::Never
-    } else {
-        May::Smaller
     }
 }
 
