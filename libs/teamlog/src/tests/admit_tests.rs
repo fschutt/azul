@@ -1,18 +1,24 @@
 //! Tests of `verify_signatures` and `admit` through the production functions (checks 5 to 8, 10 and 11
 //! of the brief; lane W1-S17c2): the chain, the signatures, the preconditions of every entry, the
-//! quorum of distinct people, the groups, the roles, the policy, the entitlement and the app ops. Every
+//! quorum of distinct people, the groups, the roles, the policy, the entitlement and the app ops. The orders about
+//! somebody's own devices, passkeys and ways back, and the waits, are in `person_tests.rs` and `waits_tests.rs`. Every
 //! entry is made and signed by `SignedKit` and checked by `verify_signatures` then `admit`.
 
 use azlin_chain::{ChainRefusal, RefusalClass};
-use azlin_policy::{AdminQuorum, PolicyPatch};
+use azlin_policy::{AdminQuorum, Policy, PolicyPatch};
 use azlin_seams::{AccountKind, ByteCount, ChainSeq, Span, Stamp};
+use azlin_webauthn::WebauthnError;
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::sig::sigset_len;
 
 use super::kit::{
-    account, at, device, group, hash, key, member, only_the_chain_moved, secret_hash,
+    account, along, at, delegate_key, device, device_add_op, device_remove_op, genesis_op, group,
+    hash, member, only_the_chain_moved, passkey_id, random, seal_key, secret_hash,
 };
-use super::signed::{dkeys, invite_op, join_op, sign_with, universe, Shape, SignedKit};
+use super::signed::{
+    answer, dkeys, invite_op, join_op, seen_by, sign_with, universe, unseen, yes_of, Shape,
+    SignedKit, ASKS, ONLY_PRESENT, PASSKEYS_OF, VERIFIED,
+};
 use crate::admit::{admit, Invalid, PolicyReason, Refusal, MAX_AHEAD};
 use crate::devices::DeviceState;
 use crate::members::MemberState;
@@ -20,7 +26,8 @@ use crate::ops::{
     AppName, EntitlementState, EntitlementVersion, EscrowReason, Op, OpName, PolicyScope,
     APP_BODY_MAX,
 };
-use crate::proposal::{AssertionVerdict, Signer};
+use crate::passkeys::PasskeyRefusal;
+use crate::proposal::{Signer, ASSERTIONS_MAX, COSIGS_MAX, PREIMAGE_MAX};
 use crate::replay::replay;
 use crate::roles::Role;
 use crate::state::{
@@ -39,16 +46,6 @@ fn notes() -> Op {
     }
 }
 
-/// A passkey assertion that holds, made by device `n`.
-fn av(n: u8) -> AssertionVerdict {
-    AssertionVerdict {
-        key: device(n),
-        user_verified: true,
-        challenge_matches: true,
-        rp_ok: true,
-    }
-}
-
 fn why(result: Result<(), Refusal>) -> Refusal {
     result.expect_err("the entry must be refused")
 }
@@ -56,14 +53,7 @@ fn why(result: Result<(), Refusal>) -> Refusal {
 /// The entry an honest device 1 would have signed with the signed fields of `shape`: an app op, validly
 /// signed, whose position, claimed time, restore epoch or account is what the shape says.
 fn shaped(kit: &SignedKit, shape: Shape) -> crate::proposal::RawEntry {
-    kit.entry_shaped(
-        Signer::Device(device(1)),
-        notes(),
-        &[],
-        Vec::new(),
-        None,
-        shape,
-    )
+    kit.entry_shaped(Signer::Device(device(1)), notes(), &[], None, shape)
 }
 
 // ---- check 5: the chain, the signatures, the signer ----------------------------------------------
@@ -146,7 +136,7 @@ fn a_stamp_that_runs_backwards_is_refused_whatever_the_entry_says_of_itself() {
     let proposal = verify_signatures(
         &kit.state,
         &entry,
-        &azlin_seams::FakeScheme,
+        &azlin_seams::FakeSets,
         &super::signed::trusted(),
         kit.decoder(),
     )
@@ -188,30 +178,27 @@ fn a_stamp_before_the_signed_time_is_refused() {
     }
 }
 
-/// An administrator lets in a second device for member 2. It has to wait for 48 hours. A hacked server gives
-/// the entry the stamp of two days ago, so that the time is over at once. A device that reads the log refuses
-/// the entry.
+/// An administrator lets in a second device for member 2, without a passkey. It has to wait for 24 hours. A hacked
+/// server gives the entry the stamp of yesterday, so that the time is over at once. A device that reads the log
+/// refuses the entry.
 #[test]
 fn a_server_cannot_end_a_hold_with_an_old_stamp() {
     let mut kit = team();
     kit.enrol(2, Role::Member, &[], None);
     let long_ago = kit.stamp();
-    kit.advance(Span::hours(48).as_secs());
+    kit.advance(Span::hours(24).as_secs());
     let now = kit.stamp();
-    let second = Op::DeviceAdd {
-        member: member(2),
-        device: device(70),
-        keys: dkeys(70),
-    };
-    let entry = kit.entry_by(1, &[], second);
+    let second = device_add_op(2, 70);
+    let entry = unseen(kit.entry_by(1, &[], second));
     let read_with = |stamp: Stamp| {
         replay(
             kit.state.clone(),
             std::slice::from_ref(&entry),
-            &azlin_seams::FakeScheme,
+            &azlin_seams::FakeSets,
             &super::signed::trusted(),
             kit.decoder(),
             &[stamp],
+            stamp,
         )
     };
     assert_eq!(
@@ -236,14 +223,14 @@ fn bad_signature_refused() {
     assert_eq!(kit.verdict(&flipped), Err(Refusal::BadSignature));
     // A signature of another key.
     let mut other_key = kit.entry_by(1, &[], notes());
-    other_key.sig = sign_with([9; 32], &other_key.preimage);
+    other_key.sig = sign_with(9, &other_key.preimage);
     assert_eq!(kit.verdict(&other_key), Err(Refusal::BadSignature));
     // A signature that is too short, one over another preimage, and none at all.
     let mut short = kit.entry_by(1, &[], notes());
     short.sig.truncate(10);
     assert_eq!(kit.verdict(&short), Err(Refusal::BadSignature));
     let mut moved = kit.entry_by(1, &[], notes());
-    moved.sig = sign_with([1; 32], b"the preimage of another entry");
+    moved.sig = sign_with(1, b"the preimage of another entry");
     assert_eq!(kit.verdict(&moved), Err(Refusal::BadSignature));
     let mut empty = kit.entry_by(1, &[], notes());
     empty.sig.clear();
@@ -277,7 +264,9 @@ fn a_corrupt_copy_is_fetched_again_and_is_no_fork() {
 fn every_part_of_an_entry_has_a_limit() {
     let kit = team();
     let mut many = kit.entry_by(1, &[], notes());
-    many.cosigs = (0..17u8).map(|n| (device(n), vec![0; 64])).collect();
+    many.cosigs = (0..=COSIGS_MAX as u8)
+        .map(|n| (along(n), vec![0; 64]))
+        .collect();
     assert!(matches!(
         kit.verdict(&many),
         Err(Refusal::Invalid(Invalid::Limit(_)))
@@ -289,12 +278,16 @@ fn every_part_of_an_entry_has_a_limit() {
         kit.verdict(&long_sig),
         Err(Refusal::Invalid(Invalid::Limit(_)))
     ));
-    let mut assertions = kit.entry_by(1, &[], notes());
-    assertions.assertions = (0..17u8).map(av).collect();
-    assert!(matches!(
-        kit.verdict(&assertions),
-        Err(Refusal::Invalid(Invalid::Limit(_)))
-    ));
+    // Sixteen passkeys are read, and the first one that does not hold refuses the entry. With seventeen none is
+    // read.
+    let mut fingers = kit.entry_by(1, &[], notes());
+    fingers.passkeys = vec![yes_of(1, &fingers); ASSERTIONS_MAX];
+    assert_eq!(kit.verdict(&fingers), Ok(()));
+    fingers.passkeys.push(yes_of(1, &fingers));
+    assert_eq!(
+        kit.verdict(&fingers),
+        Err(Refusal::Invalid(Invalid::Limit("the passkeys of an entry")))
+    );
     let mut sealed = kit.entry_by(1, &[], notes());
     sealed.sealed = Some(vec![0; 4097]);
     assert!(matches!(
@@ -302,7 +295,7 @@ fn every_part_of_an_entry_has_a_limit() {
         Err(Refusal::Invalid(Invalid::Limit(_)))
     ));
     let mut preimage = kit.entry_by(1, &[], notes());
-    preimage.preimage = vec![0; 65_537];
+    preimage.preimage = vec![0; PREIMAGE_MAX.get() as usize + 1];
     assert!(matches!(
         kit.verdict(&preimage),
         Err(Refusal::Invalid(Invalid::Limit(_)))
@@ -328,7 +321,7 @@ fn a_signature_of_the_strongest_suite_is_within_the_limit() {
         Err(Refusal::Invalid(Invalid::Limit(_)))
     ));
     let mut long_cosig = kit.entry_by(1, &[], notes());
-    long_cosig.cosigs = vec![(device(1), vec![0; longest])];
+    long_cosig.cosigs = vec![(along(1), vec![0; longest])];
     assert!(!matches!(
         kit.verdict(&long_cosig),
         Err(Refusal::Invalid(Invalid::Limit(_)))
@@ -337,7 +330,7 @@ fn a_signature_of_the_strongest_suite_is_within_the_limit() {
     let cap = azlin_seams::max_sig_len();
     assert_eq!(cap, 8192);
     let mut over = kit.entry_by(1, &[], notes());
-    over.cosigs = vec![(device(1), vec![0; cap + 1])];
+    over.cosigs = vec![(along(1), vec![0; cap + 1])];
     assert!(matches!(
         kit.verdict(&over),
         Err(Refusal::Invalid(Invalid::Limit(_)))
@@ -347,16 +340,10 @@ fn a_signature_of_the_strongest_suite_is_within_the_limit() {
 #[test]
 fn unknown_signer_refused() {
     let kit = team();
-    let stranger = kit.entry(Signer::Device(device(99)), notes(), &[], Vec::new(), None);
+    let stranger = kit.entry(Signer::Device(device(99)), notes(), &[], None);
     assert_eq!(kit.verdict(&stranger), Err(Refusal::SignerUnknown));
     // A device that exists in no state of this account, signing a genesis-looking join, is no one either.
-    let join = kit.entry(
-        Signer::Device(device(98)),
-        join_op(2, 2),
-        &[1],
-        Vec::new(),
-        None,
-    );
+    let join = kit.entry(Signer::Device(device(98)), join_op(2, 2), &[1], None);
     assert!(kit.verdict(&join).is_err());
 }
 
@@ -364,15 +351,8 @@ fn unknown_signer_refused() {
 fn pending_device_signs_nothing() {
     let mut kit = team();
     kit.enrol(2, Role::Member, &[], None);
-    // The owner, who is not member 2, adds a device for it: the quorum path, so it starts in its hold.
-    kit.must(
-        1,
-        Op::DeviceAdd {
-            member: member(2),
-            device: device(70),
-            keys: dkeys(70),
-        },
-    );
+    // The owner, who is not member 2, adds a device for him. Nobody saw it, so it starts with a wait.
+    kit.send_unseen(1, device_add_op(2, 70)).expect("admitted");
     let hold_until = match kit.state.device(&device(70)).expect("a device").state {
         DeviceState::Pending { hold_until } => hold_until,
         other => panic!("pending expected, was {other:?}"),
@@ -402,7 +382,7 @@ fn revoked_device_signs_nothing() {
     let mut kit = team();
     kit.enrol(2, Role::Member, &[], None);
     assert_eq!(kit.verdict(&kit.entry_by(2, &[], notes())), Ok(()));
-    kit.must(1, Op::DeviceRemove { device: device(2) });
+    kit.must(1, device_remove_op(2));
     assert_eq!(
         kit.verdict(&kit.entry_by(2, &[], notes())),
         Err(Refusal::SignerNotActive {
@@ -491,13 +471,7 @@ fn an_app_principal_signs_nothing_after_it_expires() {
             }),
         },
     );
-    let join = kit.entry(
-        Signer::Device(device(5)),
-        join_op(5, 5),
-        &[1],
-        Vec::new(),
-        None,
-    );
+    let join = kit.entry(Signer::Device(device(5)), join_op(5, 5), &[1], None);
     kit.push(join).expect("the app principal joins");
     assert_eq!(kit.verdict(&kit.entry_by(5, &[], notes())), Ok(()));
     // Its scope names `notes` only.
@@ -587,7 +561,7 @@ fn cosig_from_suspended_admin_not_counted() {
     );
     assert_eq!(kit.verdict(&kit.entry_by(1, &[3], make_admin())), Ok(()));
     // The same for a cosigner whose device is revoked.
-    kit.must_with(1, &[2], Op::DeviceRemove { device: device(3) });
+    kit.must_with(1, &[2], device_remove_op(3));
     assert_eq!(
         kit.verdict(&kit.entry_by(1, &[3], make_admin())),
         Err(Refusal::QuorumShort { have: 1, need: 2 })
@@ -597,32 +571,33 @@ fn cosig_from_suspended_admin_not_counted() {
 #[test]
 fn cosig_over_another_hash_not_counted() {
     let kit = universe();
-    // A cosignature of the second owner over ANOTHER entry (copied from it) is a signature that does not
-    // verify here: it is left out, so the quorum is short.
-    let other = kit.entry_by(1, &[2], Op::AuditKeySet { audit_pub: [1; 32] });
+    // A cosignature of the second owner over ANOTHER entry (copied from it) does not verify here, and an entry
+    // with a signature that does not hold is refused as a whole.
+    let audit = Op::AuditKeySet {
+        audit_pub: seal_key(1),
+    };
+    let other = kit.entry_by(1, &[2], audit);
     let copied = other.cosigs.clone();
     assert_eq!(copied.len(), 1);
     let mut entry = kit.entry_by(1, &[], make_admin());
     entry.cosigs = copied;
-    assert_eq!(
-        kit.verdict(&entry),
-        Err(Refusal::QuorumShort { have: 1, need: 2 })
-    );
+    assert_eq!(kit.verdict(&entry), Err(Refusal::BadSignature));
     // The same cosigner, signing this entry, counts.
     assert_eq!(kit.verdict(&kit.entry_by(1, &[2], make_admin())), Ok(()));
-    // A cosignature of an unknown device is left out too, and so is a damaged one.
+    // An unknown device among those who signed along refuses the entry too, and so does a damaged signature.
     let mut unknown = kit.entry_by(1, &[], make_admin());
-    unknown.cosigs = vec![(device(99), sign_with([99; 32], &unknown.preimage))];
-    assert_eq!(
-        kit.verdict(&unknown),
-        Err(Refusal::QuorumShort { have: 1, need: 2 })
-    );
+    unknown.cosigs = vec![(along(99), sign_with(99, &unknown.preimage))];
+    assert_eq!(kit.verdict(&unknown), Err(Refusal::SignerUnknown));
     let mut damaged = kit.entry_by(1, &[2], make_admin());
     damaged.cosigs[0].1[0] ^= 1;
-    assert_eq!(
-        kit.verdict(&damaged),
-        Err(Refusal::QuorumShort { have: 1, need: 2 })
-    );
+    assert_eq!(kit.verdict(&damaged), Err(Refusal::BadSignature));
+    // The same device twice.
+    let mut twice = kit.entry_by(1, &[2], make_admin());
+    twice.cosigs.push(twice.cosigs[0].clone());
+    assert!(matches!(
+        kit.verdict(&twice),
+        Err(Refusal::Invalid(Invalid::Args(_)))
+    ));
 }
 
 #[test]
@@ -632,56 +607,42 @@ fn escrow_open_needs_two_different_admins_with_uv_assertions() {
         member: member(subject),
         reason: EscrowReason::LegalRequest,
     };
-    let entry = |signer: u8, cosigners: &[u8], assertions: Vec<AssertionVerdict>| {
-        kit.entry(
-            Signer::Device(device(signer)),
-            open(24),
-            cosigners,
-            assertions,
-            None,
-        )
-    };
-    // Two different admins, each with an assertion with user verification over this entry: admitted.
-    assert_eq!(kit.verdict(&entry(1, &[3], vec![av(1), av(3)])), Ok(()));
+    // Both of them used their passkeys.
+    let entry = |signer: u8, cosigners: &[u8]| kit.entry_by(signer, cosigners, open(24));
+    assert_eq!(kit.verdict(&entry(1, &[3])), Ok(()));
     // One admin alone.
     assert_eq!(
-        kit.verdict(&entry(1, &[], vec![av(1)])),
+        kit.verdict(&entry(1, &[])),
         Err(Refusal::QuorumShort { have: 1, need: 2 })
     );
-    // Two devices of one person, each with an assertion: one person.
+    // Two devices of one person: one person.
     assert_eq!(
-        kit.verdict(&entry(1, &[11], vec![av(1), av(11)])),
+        kit.verdict(&entry(1, &[11])),
         Err(Refusal::QuorumShort { have: 1, need: 2 })
     );
     // A cosigner who is no admin.
     assert_eq!(
-        kit.verdict(&entry(1, &[7], vec![av(1), av(7)])),
+        kit.verdict(&entry(1, &[7])),
         Err(Refusal::QuorumShort { have: 1, need: 2 })
     );
-    // Two admins, but the second has no assertion: the quorum would be met without it, so the missing
-    // assertion is the reason.
+    // Two admins, but the second one used no passkey: the quorum would be met without it, so the missing
+    // passkey is the reason.
     assert_eq!(
-        kit.verdict(&entry(1, &[3], vec![av(1)])),
+        kit.verdict(&seen_by(entry(1, &[3]), &[1])),
         Err(Refusal::AssertionMissing)
     );
     assert_eq!(
-        kit.verdict(&entry(1, &[3], Vec::new())),
+        kit.verdict(&unseen(entry(1, &[3]))),
         Err(Refusal::AssertionMissing)
     );
-    // An assertion by a device that did not sign the entry is no assertion of a signer.
+    // The passkey of an admin who did not sign the entry is no passkey of a signer.
     assert_eq!(
-        kit.verdict(&entry(1, &[3], vec![av(1), av(4)])),
-        Err(Refusal::AssertionMissing)
+        kit.verdict(&seen_by(entry(1, &[3]), &[1, 4])),
+        Err(Refusal::Passkey(PasskeyRefusal::NotListed))
     );
     // Only an owner or an admin signs it; a group admin with a quorum of admins does not.
     assert_eq!(
-        why(kit.verdict(&kit.entry(
-            Signer::Device(device(5)),
-            open(24),
-            &[3],
-            vec![av(5), av(3)],
-            None
-        ))),
+        why(kit.verdict(&entry(5, &[3]))),
         Refusal::RoleMaySignNo {
             op: OpName::EscrowOpen,
             role: Some(Role::GroupAdmin)
@@ -696,87 +657,79 @@ fn escrow_open_needs_two_different_admins_with_uv_assertions() {
         .expect("a member")
         .managed = false;
     assert_eq!(
-        private.verdict(&private.entry(
-            Signer::Device(device(1)),
-            open(24),
-            &[3],
-            vec![av(1), av(3)],
-            None
-        )),
+        private.verdict(&private.entry_by(1, &[3], open(24))),
         Err(Refusal::PolicyForbids(PolicyReason::NotManaged))
     );
-    let unknown = kit.entry(
-        Signer::Device(device(1)),
-        open(77),
-        &[3],
-        vec![av(1), av(3)],
-        None,
-    );
+    let unknown = kit.entry_by(1, &[3], open(77));
     assert_eq!(kit.verdict(&unknown), Err(Refusal::SubjectUnknown));
     // A member who never joined has nothing to open.
     let mut invited = kit.clone();
     invited.must(1, invite_op(60, &[]));
-    let open_invited = invited.entry(
-        Signer::Device(device(1)),
-        open(60),
-        &[3],
-        vec![av(1), av(3)],
-        None,
-    );
     assert_eq!(
-        invited.verdict(&open_invited),
+        invited.verdict(&invited.entry_by(1, &[3], open(60))),
         Err(Refusal::PolicyForbids(PolicyReason::NotManaged)),
         "an invited member is not managed in a team account"
     );
 }
 
-#[test]
-fn assertion_over_another_entry_hash_refused() {
+/// What the check says to an opening that admin 1 signed with his passkey, when the passkey of admin 3 answers
+/// like this about the entry with this hash.
+fn when_the_second_admin_answers(
+    answer_of_3: impl FnOnce(&azlin_seams::Hash48) -> azlin_regbase::PasskeyProof,
+) -> Result<(), Refusal> {
     let kit = universe();
     let open = Op::EscrowOpen {
         member: member(24),
         reason: EscrowReason::LeaverHandover,
     };
-    let mut other_challenge = av(3);
-    other_challenge.challenge_matches = false;
-    let entry = kit.entry(
-        Signer::Device(device(1)),
-        open,
-        &[3],
-        vec![av(1), other_challenge],
-        None,
+    let mut entry = seen_by(kit.entry_by(1, &[3], open), &[1]);
+    let answer = answer_of_3(&entry.hash);
+    entry.passkeys.push(answer);
+    kit.verdict(&entry)
+}
+
+fn does_not_hold(why: WebauthnError) -> Result<(), Refusal> {
+    Err(Refusal::Passkey(PasskeyRefusal::Answer(why)))
+}
+
+#[test]
+fn assertion_over_another_entry_hash_refused() {
+    assert_eq!(
+        when_the_second_admin_answers(|entry| answer(3, entry, PASSKEYS_OF, ASKS, VERIFIED)),
+        Ok(())
     );
-    assert_eq!(kit.verdict(&entry), Err(Refusal::AssertionMissing));
+    assert_eq!(
+        when_the_second_admin_answers(|_| answer(3, &hash(7), PASSKEYS_OF, ASKS, VERIFIED)),
+        does_not_hold(WebauthnError::Challenge)
+    );
 }
 
 #[test]
 fn assertion_without_user_verification_refused() {
-    let kit = universe();
-    let open = Op::EscrowOpen {
-        member: member(24),
-        reason: EscrowReason::LeaverHandover,
-    };
-    let mut not_verified = av(3);
-    not_verified.user_verified = false;
-    let entry = kit.entry(
-        Signer::Device(device(1)),
-        open.clone(),
-        &[3],
-        vec![av(1), not_verified],
-        None,
+    assert_eq!(
+        when_the_second_admin_answers(|entry| answer(3, entry, PASSKEYS_OF, ASKS, ONLY_PRESENT)),
+        does_not_hold(WebauthnError::NotVerified)
     );
-    assert_eq!(kit.verdict(&entry), Err(Refusal::AssertionMissing));
-    // Nor does an assertion for another relying party count.
-    let mut wrong_rp = av(3);
-    wrong_rp.rp_ok = false;
-    let entry = kit.entry(
-        Signer::Device(device(1)),
-        open,
-        &[3],
-        vec![av(1), wrong_rp],
-        None,
+    // A passkey that was made for another domain, and a page that is not ours.
+    assert_eq!(
+        when_the_second_admin_answers(|entry| answer(3, entry, "evil.example", ASKS, VERIFIED)),
+        does_not_hold(WebauthnError::RelyingParty)
     );
-    assert_eq!(kit.verdict(&entry), Err(Refusal::AssertionMissing));
+    assert_eq!(
+        when_the_second_admin_answers(|entry| {
+            answer(3, entry, PASSKEYS_OF, "https://evil.example", VERIFIED)
+        }),
+        does_not_hold(WebauthnError::Origin)
+    );
+    // The passkey of admin 4 under the name of the one of admin 3.
+    assert_eq!(
+        when_the_second_admin_answers(|entry| {
+            let mut other = answer(4, entry, PASSKEYS_OF, ASKS, VERIFIED);
+            other.passkey = passkey_id(3);
+            other
+        }),
+        does_not_hold(WebauthnError::Signature)
+    );
 }
 
 // ---- check 7: groups -------------------------------------------------------------------------------
@@ -1113,7 +1066,7 @@ fn last_owner_cannot_be_demoted_removed_or_suspended() {
         );
     }
     assert_eq!(owner_gone(&kit), 1, "nothing was applied");
-    // With a second owner the first can go; then the second is the last.
+    // With a second owner the first can go, when the second has been one for 7 days.
     kit.must(
         1,
         Op::MemberRole {
@@ -1122,14 +1075,30 @@ fn last_owner_cannot_be_demoted_removed_or_suspended() {
             admin_scope: None,
         },
     );
+    let take_out = |n: u8| Op::MemberRemove { member: member(n) };
+    assert!(matches!(
+        kit.verdict(&kit.entry_by(2, &[], take_out(1))),
+        Err(Refusal::TooNewInTheRole { .. })
+    ));
+    kit.wait(Span::days(7));
+    // The first one has 48 hours to say no. Until then both are owners.
+    kit.must(2, take_out(1));
+    assert_eq!(owner_gone(&kit), 2);
+    let mut both = kit.clone();
+    kit.wait(Span::hours(48));
+    assert_eq!(owner_gone(&kit), 1);
     assert_eq!(
-        kit.verdict(&kit.entry_by(2, &[], Op::MemberRemove { member: member(1) })),
-        Ok(())
-    );
-    kit.must(2, Op::MemberRemove { member: member(1) });
-    assert_eq!(
-        kit.verdict(&kit.entry_by(2, &[], Op::MemberRemove { member: member(2) })),
+        kit.verdict(&kit.entry_by(2, &[], take_out(2))),
         Err(Refusal::LastOwner)
+    );
+    // Each of them takes out the other one, and both orders wait. The first one counts, and with that the signer of
+    // the second one is out.
+    both.must(1, take_out(2));
+    both.wait(Span::hours(49));
+    assert_eq!(owner_gone(&both), 1);
+    assert_eq!(
+        both.state.member(&member(2)).map(|m| m.state),
+        Some(MemberState::Active)
     );
 }
 
@@ -1159,15 +1128,8 @@ fn admin_cannot_make_or_touch_an_owner() {
             Op::MemberSuspend { member: member(2) },
         ),
         (OpName::MemberRemove, Op::MemberRemove { member: member(2) }),
-        (OpName::DeviceRemove, Op::DeviceRemove { device: device(2) }),
-        (
-            OpName::DeviceAdd,
-            Op::DeviceAdd {
-                member: member(2),
-                device: device(100),
-                keys: dkeys(100),
-            },
-        ),
+        (OpName::DeviceRemove, device_remove_op(2)),
+        (OpName::DeviceAdd, device_add_op(2, 100)),
     ];
     for (name, op) in tries {
         assert_eq!(
@@ -1287,11 +1249,7 @@ fn helpdesk_cannot_approve_a_device_alone() {
     kit.make_group(1, None);
     kit.enrol(2, Role::Helpdesk, &[1], Some(1));
     kit.enrol(3, Role::Member, &[1], None);
-    let add = Op::DeviceAdd {
-        member: member(3),
-        device: device(70),
-        keys: dkeys(70),
-    };
+    let add = device_add_op(3, 70);
     assert_eq!(
         why(kit.verdict(&kit.entry_by(2, &[], add.clone()))),
         Refusal::RoleMaySignNo {
@@ -1309,27 +1267,11 @@ fn helpdesk_cannot_approve_a_device_alone() {
     );
     // The owner may (a team account: one person), and the member's own device may.
     assert_eq!(
-        kit.verdict(&kit.entry_by(
-            1,
-            &[],
-            Op::DeviceAdd {
-                member: member(3),
-                device: device(70),
-                keys: dkeys(70),
-            },
-        )),
+        kit.verdict(&kit.entry_by(1, &[], device_add_op(3, 70),)),
         Ok(())
     );
     assert_eq!(
-        kit.verdict(&kit.entry_by(
-            3,
-            &[],
-            Op::DeviceAdd {
-                member: member(3),
-                device: device(70),
-                keys: dkeys(70),
-            },
-        )),
+        kit.verdict(&kit.entry_by(3, &[], device_add_op(3, 70),)),
         Ok(())
     );
     // Helpdesk opens no escrow, changes no role, makes no group.
@@ -1382,29 +1324,27 @@ fn helpdesk_may_suspend_in_scope() {
 
 #[test]
 fn business_role_change_to_admin_needs_two_people() {
-    // A business account asks two different people for an admin change.
+    // A business account asks two different people for an admin change. As long as its owner is the only one who
+    // could sign, he is enough.
     let mut business = SignedKit::new(AccountKind::Business);
-    business.must(1, invite_op(2, &[]));
-    let join = business.entry(
-        Signer::Device(device(2)),
-        join_op(2, 2),
-        &[1],
-        Vec::new(),
-        None,
-    );
-    business.push(join).expect("the join is admitted");
-    let promote = Op::MemberRole {
-        member: member(2),
+    business.enrol(2, Role::Member, &[], None);
+    business.enrol(3, Role::Member, &[], None);
+    let promote = |n: u8| Op::MemberRole {
+        member: member(n),
         role: Role::Admin,
         admin_scope: None,
     };
+    business.must(1, promote(2));
+    for alone in [&[][..], &[1], &[3]] {
+        assert_eq!(
+            business.verdict(&business.entry_by(1, alone, promote(3))),
+            Err(Refusal::QuorumShort { have: 1, need: 2 }),
+            "{alone:?}"
+        );
+    }
     assert_eq!(
-        business.verdict(&business.entry_by(1, &[], promote.clone())),
-        Err(Refusal::QuorumShort { have: 1, need: 2 })
-    );
-    assert_eq!(
-        business.verdict(&business.entry_by(1, &[1], promote)),
-        Err(Refusal::QuorumShort { have: 1, need: 2 })
+        business.verdict(&business.entry_by(1, &[2], promote(3))),
+        Ok(())
     );
     // With the quorum of the universe (two) a second person makes it.
     let kit = universe();
@@ -1422,19 +1362,9 @@ fn device_add_by_a_quorum_needs_the_policy_to_allow_it_and_respects_the_limit() 
     // A personal account's device_approval is `self`: no quorum enrols a device.
     let mut personal = SignedKit::new(AccountKind::Personal);
     personal.must(1, invite_op(2, &[]));
-    let join = personal.entry(
-        Signer::Device(device(2)),
-        join_op(2, 2),
-        &[1],
-        Vec::new(),
-        None,
-    );
+    let join = personal.entry(Signer::Device(device(2)), join_op(2, 2), &[1], None);
     personal.push(join).expect("the join is admitted");
-    let add = |new: u8| Op::DeviceAdd {
-        member: member(2),
-        device: device(new),
-        keys: dkeys(new),
-    };
+    let add = |new: u8| device_add_op(2, new);
     assert_eq!(
         personal.verdict(&personal.entry_by(1, &[], add(70))),
         Err(Refusal::PolicyForbids(PolicyReason::DeviceApprovalSelfOnly))
@@ -1453,7 +1383,7 @@ fn device_add_by_a_quorum_needs_the_policy_to_allow_it_and_respects_the_limit() 
         Err(Refusal::PolicyForbids(PolicyReason::MaxDevices { max: 10 }))
     );
     // A revoked device frees its place, but its id is never used again.
-    personal.must(2, Op::DeviceRemove { device: device(70) });
+    personal.must(2, device_remove_op(70));
     assert_eq!(
         personal.verdict(&personal.entry_by(2, &[], add(90))),
         Ok(())
@@ -1469,20 +1399,20 @@ fn device_remove_is_the_members_own_or_an_admins() {
     let kit = universe();
     // The device itself, another device of the same member, an admin.
     assert_eq!(
-        kit.verdict(&kit.entry_by(1, &[], Op::DeviceRemove { device: device(1) })),
+        kit.verdict(&kit.entry_by(1, &[], device_remove_op(1))),
         Ok(())
     );
     assert_eq!(
-        kit.verdict(&kit.entry_by(11, &[], Op::DeviceRemove { device: device(1) })),
+        kit.verdict(&kit.entry_by(11, &[], device_remove_op(1))),
         Ok(())
     );
     assert_eq!(
-        kit.verdict(&kit.entry_by(3, &[], Op::DeviceRemove { device: device(24) })),
+        kit.verdict(&kit.entry_by(3, &[], device_remove_op(24))),
         Ok(())
     );
     // Another member's device, by a member who is no admin.
     assert_eq!(
-        why(kit.verdict(&kit.entry_by(7, &[], Op::DeviceRemove { device: device(8) }))),
+        why(kit.verdict(&kit.entry_by(7, &[], device_remove_op(8)))),
         Refusal::RoleMaySignNo {
             op: OpName::DeviceRemove,
             role: Some(Role::Member)
@@ -1490,21 +1420,21 @@ fn device_remove_is_the_members_own_or_an_admins() {
     );
     // An admin's device by someone else: the quorum of an admin change; an unknown device; a revoked one.
     assert_eq!(
-        kit.verdict(&kit.entry_by(1, &[], Op::DeviceRemove { device: device(3) })),
+        kit.verdict(&kit.entry_by(1, &[], device_remove_op(3))),
         Err(Refusal::QuorumShort { have: 1, need: 2 })
     );
     assert_eq!(
-        kit.verdict(&kit.entry_by(1, &[4], Op::DeviceRemove { device: device(3) })),
+        kit.verdict(&kit.entry_by(1, &[4], device_remove_op(3))),
         Ok(())
     );
     assert_eq!(
-        kit.verdict(&kit.entry_by(1, &[], Op::DeviceRemove { device: device(99) })),
+        kit.verdict(&kit.entry_by(1, &[], device_remove_op(99))),
         Err(Refusal::SubjectUnknown)
     );
     let mut gone = kit.clone();
-    gone.must(1, Op::DeviceRemove { device: device(11) });
+    gone.must(1, device_remove_op(11));
     assert_eq!(
-        gone.verdict(&gone.entry_by(1, &[], Op::DeviceRemove { device: device(11) })),
+        gone.verdict(&gone.entry_by(1, &[], device_remove_op(11))),
         Err(Refusal::Invalid(Invalid::DeviceRevoked))
     );
 }
@@ -1633,7 +1563,7 @@ fn member_managed_rules() {
 fn escrow_set_and_audit_key_and_admin_quorum_ask_the_quorum_of_their_class() {
     let kit = universe();
     let escrow = |holders: &[u8]| Op::EscrowSet {
-        escrow_pub: [3; 32],
+        escrow_pub: seal_key(3),
         holders: holders.iter().map(|n| member(*n)).collect(),
     };
     assert_eq!(
@@ -1651,14 +1581,14 @@ fn escrow_set_and_audit_key_and_admin_quorum_ask_the_quorum_of_their_class() {
         kit.verdict(&kit.entry_by(1, &[4], escrow(&many))),
         Err(Refusal::Invalid(Invalid::Limit("escrow holders")))
     );
+    let audit = Op::AuditKeySet {
+        audit_pub: seal_key(4),
+    };
     assert_eq!(
-        kit.verdict(&kit.entry_by(1, &[], Op::AuditKeySet { audit_pub: [4; 32] })),
+        kit.verdict(&kit.entry_by(1, &[], audit.clone())),
         Err(Refusal::QuorumShort { have: 1, need: 2 })
     );
-    assert_eq!(
-        kit.verdict(&kit.entry_by(3, &[4], Op::AuditKeySet { audit_pub: [4; 32] })),
-        Ok(())
-    );
+    assert_eq!(kit.verdict(&kit.entry_by(3, &[4], audit)), Ok(()));
     // Lowering the quorum needs the CURRENT quorum.
     let lower = Op::AdminQuorumSet {
         quorum: AdminQuorum::ONE,
@@ -1851,13 +1781,7 @@ fn entitlement(version: u64) -> Op {
 fn entitlement_only_by_the_payments_key() {
     let mut kit = team();
     let by_payments = |kit: &SignedKit, version: u64| {
-        kit.entry(
-            Signer::PaymentsKey,
-            entitlement(version),
-            &[],
-            Vec::new(),
-            None,
-        )
+        kit.entry(Signer::PaymentsKey, entitlement(version), &[], None)
     };
     assert_eq!(kit.verdict(&by_payments(&kit, 1)), Ok(()));
     // A device, even the owner's, may not sign it.
@@ -1869,13 +1793,7 @@ fn entitlement_only_by_the_payments_key() {
         }
     );
     // A delegate key may not: nothing delegates an entitlement.
-    let delegate = kit.entry(
-        SignedKit::delegate_signer(40),
-        entitlement(1),
-        &[],
-        Vec::new(),
-        None,
-    );
+    let delegate = kit.entry(SignedKit::delegate_signer(40), entitlement(1), &[], None);
     assert_eq!(
         kit.verdict(&delegate),
         Err(Refusal::DelegationDoesNotCover {
@@ -1884,27 +1802,21 @@ fn entitlement_only_by_the_payments_key() {
     );
     // A key that is not the payments key does not verify; a signature of the owner's key neither.
     let mut forged = by_payments(&kit, 1);
-    forged.sig = sign_with([0xFB; 32], &forged.preimage);
+    forged.sig = sign_with(0xFB, &forged.preimage);
     assert_eq!(kit.verdict(&forged), Err(Refusal::BadSignature));
-    forged.sig = sign_with([1; 32], &forged.preimage);
+    forged.sig = sign_with(1, &forged.preimage);
     assert_eq!(kit.verdict(&forged), Err(Refusal::BadSignature));
     // With no trusted payments key no entitlement is admitted.
     let proposal = verify_signatures(
         &kit.state,
         &by_payments(&kit, 1),
-        &azlin_seams::FakeScheme,
+        &azlin_seams::FakeSets,
         &crate::proposal::TrustedKeys::none(),
         kit.decoder(),
     );
     assert_eq!(proposal.err(), Some(Refusal::BadSignature));
     // The payments key signs an entitlement and nothing else.
-    let invite = kit.entry(
-        Signer::PaymentsKey,
-        invite_op(2, &[]),
-        &[],
-        Vec::new(),
-        None,
-    );
+    let invite = kit.entry(Signer::PaymentsKey, invite_op(2, &[]), &[], None);
     assert_eq!(
         kit.verdict(&invite),
         Err(Refusal::RoleMaySignNo {
@@ -1940,7 +1852,7 @@ fn entitlement_cannot_add_a_member_or_change_a_role() {
         Op::MemberSuspend { member: member(24) },
     ];
     for op in attempts {
-        let entry = kit.entry(Signer::PaymentsKey, op.clone(), &[], Vec::new(), None);
+        let entry = kit.entry(Signer::PaymentsKey, op.clone(), &[], None);
         assert!(
             matches!(
                 kit.verdict(&entry),
@@ -1950,7 +1862,7 @@ fn entitlement_cannot_add_a_member_or_change_a_role() {
         );
     }
     // And an entitlement changes no member and no role.
-    let entitlement_entry = kit.entry(Signer::PaymentsKey, entitlement(9), &[], Vec::new(), None);
+    let entitlement_entry = kit.entry(Signer::PaymentsKey, entitlement(9), &[], None);
     kit.push(entitlement_entry).expect("admitted");
     let members_after: Vec<_> = kit.state.members().cloned().collect();
     assert_eq!(members_before, members_after);
@@ -2013,13 +1925,7 @@ fn app_op_by_guest_refused() {
         }
     );
     // A delegate key signs no app op either.
-    let delegate = kit.entry(
-        SignedKit::delegate_signer(40),
-        notes(),
-        &[],
-        Vec::new(),
-        None,
-    );
+    let delegate = kit.entry(SignedKit::delegate_signer(40), notes(), &[], None);
     assert!(matches!(
         kit.verdict(&delegate),
         Err(Refusal::DelegationDoesNotCover { .. })
@@ -2046,7 +1952,7 @@ fn unknown_op_refused_with_reason() {
     use crate::ops::UnknownOp;
     for word in [
         "space_grant",
-        "account_delete",
+        "space_delete",
         "grant_everything",
         "",
         "MEMBER_ROLE",
@@ -2070,8 +1976,10 @@ fn the_first_entry_is_the_genesis_and_only_the_first() {
         device: device(9),
         member_keys: dkeys(9),
         device_keys: dkeys(9),
+        random: random(),
+        policy: Policy::defaults(AccountKind::Team),
     };
-    let again = kit.entry(Signer::Device(device(9)), genesis, &[], Vec::new(), None);
+    let again = kit.entry(Signer::Device(device(9)), genesis, &[], None);
     match kit.verdict(&again) {
         Err(Refusal::Chain(ChainRefusal::GenesisAgain { have, got })) => {
             assert_eq!(Some(have), kit.state.genesis_hash());
@@ -2081,14 +1989,8 @@ fn the_first_entry_is_the_genesis_and_only_the_first() {
     }
     // On an empty log nothing but a genesis is the first entry: a join of a new device (which signs with
     // the key it registers, so its signature holds) is not.
-    let empty = SignedKit::empty(AccountKind::Team);
-    let join = empty.entry(
-        Signer::Device(device(2)),
-        join_op(2, 2),
-        &[],
-        Vec::new(),
-        None,
-    );
+    let empty = SignedKit::empty();
+    let join = empty.entry(Signer::Device(device(2)), join_op(2, 2), &[], None);
     assert_eq!(
         empty.verdict(&join),
         Err(Refusal::Chain(ChainRefusal::NotGenesis))
@@ -2099,6 +2001,8 @@ fn the_first_entry_is_the_genesis_and_only_the_first() {
         device: device(device_n),
         member_keys: dkeys(101),
         device_keys: dkeys(key_n),
+        random: random(),
+        policy: Policy::defaults(AccountKind::Team),
     };
     assert_eq!(
         empty.verdict(&empty.entry_by(1, &[], genesis(1, 1))),
@@ -2116,14 +2020,7 @@ fn the_first_entry_is_the_genesis_and_only_the_first() {
     );
     // The seq of a genesis is 0 and its prev is zero.
     let signed_with = |shape: Shape| {
-        empty.entry_shaped(
-            Signer::Device(device(1)),
-            genesis(1, 1),
-            &[],
-            Vec::new(),
-            None,
-            shape,
-        )
+        empty.entry_shaped(Signer::Device(device(1)), genesis(1, 1), &[], None, shape)
     };
     let late = signed_with(Shape {
         seq: Some(ChainSeq::new(1)),
@@ -2175,7 +2072,7 @@ fn verify_signatures_alone_refuses_an_entry_of_another_account() {
     let proposal = verify_signatures(
         &kit.state,
         &foreign,
-        &azlin_seams::FakeScheme,
+        &azlin_seams::FakeSets,
         &super::signed::trusted(),
         kit.decoder(),
     );
@@ -2191,7 +2088,7 @@ fn a_delegate_keys_signature_must_verify() {
     kit.must(
         1,
         Op::Delegate {
-            key: key(40),
+            key: delegate_key(40),
             ops: [OpName::MemberInvite].into_iter().collect(),
             expires: None,
         },
@@ -2200,13 +2097,12 @@ fn a_delegate_keys_signature_must_verify() {
         SignedKit::delegate_signer(40),
         invite_op(70, &[]),
         &[],
-        Vec::new(),
         None,
     );
     assert_eq!(kit.verdict(&entry), Ok(()));
     // The signature of another key is no signature of the delegate key; nor is a flipped bit of its own.
     let right = entry.sig.clone();
-    entry.sig = sign_with([41; 32], &entry.preimage);
+    entry.sig = sign_with(41, &entry.preimage);
     assert_eq!(kit.verdict(&entry), Err(Refusal::BadSignature));
     entry.sig = right;
     entry.sig[0] ^= 0x01;
@@ -2216,14 +2112,9 @@ fn a_delegate_keys_signature_must_verify() {
 #[test]
 fn the_payments_key_signs_an_entitlement_and_nothing_else() {
     // It creates no account: a genesis it signs is refused.
-    let empty = SignedKit::empty(AccountKind::Team);
-    let genesis = Op::Genesis {
-        owner: member(1),
-        device: device(1),
-        member_keys: dkeys(101),
-        device_keys: dkeys(1),
-    };
-    let created = empty.entry(Signer::PaymentsKey, genesis, &[], Vec::new(), None);
+    let empty = SignedKit::empty();
+    let genesis = genesis_op(AccountKind::Team);
+    let created = empty.entry(Signer::PaymentsKey, genesis, &[], None);
     assert_eq!(
         why(empty.verdict(&created)),
         Refusal::RoleMaySignNo {
@@ -2234,7 +2125,7 @@ fn the_payments_key_signs_an_entitlement_and_nothing_else() {
     // It joins nobody: no role signs a join, and the role gate never sees it.
     let mut kit = team();
     kit.must(1, invite_op(2, &[]));
-    let join = kit.entry(Signer::PaymentsKey, join_op(2, 2), &[1], Vec::new(), None);
+    let join = kit.entry(Signer::PaymentsKey, join_op(2, 2), &[1], None);
     assert_eq!(
         why(kit.verdict(&join)),
         Refusal::RoleMaySignNo {
@@ -2250,10 +2141,12 @@ fn the_payments_key_signs_an_entitlement_and_nothing_else() {
             group: group(9),
             parent: None,
         },
-        Op::AuditKeySet { audit_pub: [4; 32] },
+        Op::AuditKeySet {
+            audit_pub: seal_key(4),
+        },
     ] {
         let name = op.name();
-        let entry = kit.entry(Signer::PaymentsKey, op, &[], Vec::new(), None);
+        let entry = kit.entry(Signer::PaymentsKey, op, &[], None);
         assert_eq!(
             why(kit.verdict(&entry)),
             Refusal::RoleMaySignNo {
@@ -2284,13 +2177,7 @@ fn an_app_principal_signs_until_the_second_before_its_expiry_and_not_at_it() {
             }),
         },
     );
-    let join = kit.entry(
-        Signer::Device(device(5)),
-        join_op(5, 5),
-        &[1],
-        Vec::new(),
-        None,
-    );
+    let join = kit.entry(Signer::Device(device(5)), join_op(5, 5), &[1], None);
     kit.push(join).expect("the app principal joins");
     // One second before its `expires_at` it signs; at it, it is over.
     kit.advance(expires.as_secs() - kit.stamp().as_secs() - 1);
@@ -2312,7 +2199,7 @@ fn a_proposal_is_checked_against_the_device_key_of_the_state_that_admits_it() {
     let proposal = verify_signatures(
         &kit.state,
         &entry,
-        &azlin_seams::FakeScheme,
+        &azlin_seams::FakeSets,
         &super::signed::trusted(),
         kit.decoder(),
     )
@@ -2326,8 +2213,7 @@ fn a_proposal_is_checked_against_the_device_key_of_the_state_that_admits_it() {
         .devices
         .get_mut(&device(2))
         .expect("a device")
-        .keys
-        .sign = [77; 32];
+        .keys = dkeys(77);
     assert_eq!(
         admit(&other.state, &proposal, other.stamp()).err(),
         Some(Refusal::BadSignature)
@@ -2343,11 +2229,7 @@ fn device_add_is_for_an_active_member_only() {
     kit.must(1, Op::MemberSuspend { member: member(2) });
     kit.must(1, Op::MemberRemove { member: member(3) });
     kit.must(1, invite_op(4, &[]));
-    let add = |n: u8| Op::DeviceAdd {
-        member: member(n),
-        device: device(70),
-        keys: dkeys(70),
-    };
+    let add = |n: u8| device_add_op(n, 70);
     for (n, state) in [
         (2u8, MemberState::Suspended),
         (3, MemberState::Removed),
@@ -2431,24 +2313,18 @@ fn an_app_principal_is_never_managed_has_no_escrow_and_holds_none() {
             "an app principal is never managed"
         )))
     );
-    let open = kit.entry(
-        Signer::Device(device(1)),
-        Op::EscrowOpen {
-            member: member(70),
-            reason: EscrowReason::LegalRequest,
-        },
-        &[3],
-        vec![av(1), av(3)],
-        None,
-    );
+    let open = Op::EscrowOpen {
+        member: member(70),
+        reason: EscrowReason::LegalRequest,
+    };
     assert_eq!(
-        kit.verdict(&open),
+        kit.verdict(&kit.entry_by(1, &[3], open)),
         Err(Refusal::Invalid(Invalid::Args(
             "an app principal has no escrow"
         )))
     );
     let holder = Op::EscrowSet {
-        escrow_pub: [3; 32],
+        escrow_pub: seal_key(3),
         holders: [member(1), member(70)].into_iter().collect(),
     };
     assert_eq!(
@@ -2500,28 +2376,31 @@ fn a_member_is_in_at_most_the_most_groups_one_member_may_be_in() {
 #[test]
 fn escrow_openings_that_wait_are_bounded() {
     let mut kit = universe();
-    let open = |kit: &SignedKit| {
-        kit.entry(
-            Signer::Device(device(1)),
-            Op::EscrowOpen {
-                member: member(24),
-                reason: EscrowReason::LegalRequest,
-            },
-            &[3],
-            vec![av(1), av(3)],
-            None,
-        )
+    let open = Op::EscrowOpen {
+        member: member(24),
+        reason: EscrowReason::LegalRequest,
     };
-    for _ in 0..MAX_PENDING_ESCROW_OPENS {
-        let entry = open(&kit);
-        kit.push(entry).expect("an opening that waits is admitted");
+    // Of the orders of one person at most 64 wait, so it takes four of them.
+    let of_one_person = MAX_PENDING_ESCROW_OPENS / 4;
+    for (signer, cosigner) in [(1u8, 2u8), (2, 3), (3, 4), (4, 1)] {
+        for _ in 0..of_one_person {
+            kit.must_with(signer, &[cosigner], open.clone());
+        }
+        if signer != 4 {
+            assert_eq!(
+                kit.verdict(&kit.entry_by(signer, &[cosigner], open.clone())),
+                Err(Refusal::Invalid(Invalid::Limit(
+                    "orders of one person that wait"
+                )))
+            );
+        }
     }
     assert_eq!(
         kit.state.pending_escrow_opens().count(),
         MAX_PENDING_ESCROW_OPENS
     );
     assert_eq!(
-        kit.verdict(&open(&kit)),
+        kit.verdict(&kit.entry_by(20, &[1], open)),
         Err(Refusal::Invalid(Invalid::Limit(
             "escrow openings that wait"
         )))
@@ -2548,19 +2427,6 @@ fn a_group_may_replace_its_own_patch_with_a_looser_one_that_still_tightens_what_
         kit.verdict(&kit.entry_by(1, &[4], set(24))),
         Err(Refusal::PolicyForbids(PolicyReason::Loosens(_)))
     ));
-}
-
-#[test]
-fn an_assertion_holds_only_when_all_three_of_its_facts_do() {
-    for bits in 0..8u8 {
-        let verdict = AssertionVerdict {
-            key: device(1),
-            user_verified: bits & 1 != 0,
-            challenge_matches: bits & 2 != 0,
-            rp_ok: bits & 4 != 0,
-        };
-        assert_eq!(verdict.holds(), bits == 7, "{verdict:?}");
-    }
 }
 
 #[test]

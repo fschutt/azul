@@ -1,8 +1,8 @@
-//! Tests of the four group ops that sit next to the table v0 (`group_kind`, `group_rename`,
-//! `group_state`, `group_role`) and of the rules they add to the old group ops: the kind of a group and
-//! where it fits, the everyone group, archive and the end of a project, the role in a group and who may
-//! sign by it, the end of a membership, the notice to the person, and the state hash. The tests of the old
-//! ops stay as they were: a state without any of the new entries is checked and hashed exactly as before.
+//! Tests of four orders about a group (`group_kind`, `group_rename`, `group_state`, `group_role`) and of
+//! the rules that they add to the other group orders: the kind of a group and where it fits, the everyone
+//! group, archive and the end of a project, the role in a group and who may sign by it, the end of a
+//! membership, the notice to the person, and the state hash. A group that none of the four ever named is
+//! an active department, and its members are plain members.
 //!
 //! Implements planning/architecture.md section 5.9 (the group ops) and section 5.3 (`reg_group`,
 //! `reg_group_member`).
@@ -10,12 +10,12 @@
 use std::collections::BTreeSet;
 
 use azlin_policy::PolicyPatch;
-use azlin_seams::{AccountKind, FakeScheme, MemberId, Stamp};
+use azlin_seams::{AccountKind, FakeSets, MemberId, Stamp};
 
 use super::kit::{account, at, device, group, member};
-use super::signed::{trusted, SignedKit};
+use super::signed::{newest, trusted, SignedKit};
 use crate::admit::{CrossDepartmentAdd, Invalid, Refusal, CROSS_DEPARTMENT_ADD};
-use crate::authority::{row, TABLE_GROUPS_NEXT_TO_V0};
+use crate::authority::row;
 use crate::delegate::is_delegable;
 use crate::effects::{Audience, PersonChange, PersonNotice, RegistryDelta, Subject};
 use crate::groups::{GroupFacts, MemberFacts};
@@ -111,32 +111,32 @@ fn later(kit: &SignedKit, secs: u64) -> Stamp {
 
 // ---- the names and the table -------------------------------------------------------------------------
 
+/// The four orders this file is about.
+const FOUR_GROUP_OPS: [OpName; 4] = [
+    OpName::GroupKind,
+    OpName::GroupRename,
+    OpName::GroupState,
+    OpName::GroupRole,
+];
+
 #[test]
-fn the_group_ops_sit_next_to_the_twenty_of_table_v0() {
-    assert_eq!(OpName::ALL.len(), 20);
-    assert_eq!(OpName::GROUPS_NEXT_TO_V0.len(), 4);
+fn the_four_orders_about_a_group_are_named_in_the_one_table() {
     let mut words = BTreeSet::new();
-    for op in OpName::ALL.iter().chain(OpName::GROUPS_NEXT_TO_V0.iter()) {
+    for op in OpName::ALL {
         assert!(words.insert(op.as_str()), "{op} is named twice");
-        if *op != OpName::App {
-            assert_eq!(OpName::from_wire(op.as_str()).ok(), Some(*op));
-        }
     }
-    assert_eq!(words.len(), 24);
-    for word in ["group_kind", "group_rename", "group_state", "group_role"] {
-        assert!(words.contains(word));
+    for op in FOUR_GROUP_OPS {
+        assert!(words.contains(op.as_str()), "{op}");
+        assert_eq!(OpName::from_wire(op.as_str()).ok(), Some(op));
     }
     assert!(OpName::from_wire("group_delete").is_err());
 }
 
 #[test]
-fn every_new_op_has_a_row_that_no_delegate_and_no_own_device_may_use() {
-    for (found, op) in TABLE_GROUPS_NEXT_TO_V0
-        .iter()
-        .zip(OpName::GROUPS_NEXT_TO_V0)
-    {
+fn no_delegate_and_no_own_device_signs_one_of_the_four() {
+    for op in FOUR_GROUP_OPS {
+        let found = row(op);
         assert_eq!(found.op, op);
-        assert_eq!(row(op), found);
         assert!(!found.delegable);
         assert!(!found.own_member);
         assert!(!is_delegable(op));
@@ -451,7 +451,6 @@ fn the_everyone_group_keeps_its_kind_and_takes_no_change() {
         Signer::Device(device(1)),
         Op::GroupRename { group: group(6) },
         &[],
-        Vec::new(),
         Some(vec![1, 2, 3]),
     );
     match kit.push(rename) {
@@ -499,7 +498,6 @@ fn a_rename_carries_the_new_sealed_name_and_changes_the_row() {
         Signer::Device(device(1)),
         Op::GroupRename { group: group(3) },
         &[],
-        Vec::new(),
         Some(vec![7, 7, 7]),
     );
     let fx = kit.push(entry).expect("admitted");
@@ -821,7 +819,6 @@ fn an_admin_of_a_group_acts_on_it_and_on_every_group_below() {
         Signer::Device(device(5)),
         Op::GroupRename { group: group(30) },
         &[],
-        Vec::new(),
         Some(vec![4]),
     );
     kit.push(rename).expect("an admin renames a group below");
@@ -1040,12 +1037,13 @@ fn a_log_with_the_new_ops_replays_to_the_same_state() {
     let entries: Vec<RawEntry> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<Stamp> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
     let replayed = replay(
-        TeamState::empty(account(), AccountKind::Team),
+        TeamState::empty(account()),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     )
     .unwrap_or_else(|(position, why)| panic!("replay refused entry {position}: {why}"));
     assert_eq!(replayed.state_hash(), kit.state.state_hash());

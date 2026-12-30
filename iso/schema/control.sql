@@ -174,7 +174,7 @@ create table if not exists map_keys (   -- the operator's map keys: the cluster'
   vouched_by integer, vouch text,       -- always null; <the root key's open half>.<its signatures>: node.toml [map] root names that key
   activated_at integer not null, created_at integer not null,
   cluster text not null default '',     -- the one cluster that the key signs for
-  uses text not null default '',        -- what it may sign: map,seeds,prices,restores,skips,endpoints or a part of it
+  uses text not null default '',        -- what it may sign: map,seeds,prices,restores,skips,endpoints,orders or a part of it
   lowest integer not null default 0);   -- the lowest generation that still signs beside this one: a stolen key ends with the word for the next
 create table if not exists database_lists (  -- where a server finds the databases, and with which token (azlin_cluster_map::endpoints): `azctl db move` and `azctl db token rotate` write them, and the servers hand them on to each other
   server integer not null,              -- nodes.id

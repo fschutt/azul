@@ -17,13 +17,14 @@ use std::ops::Bound;
 
 use azlin_proto::placement::sign::Issuer;
 use azlin_regbase::{
-    AccountId, AnchorSet, DayStart, DeviceId, LeaderTime, MemberId, MetaGroupId, SpaceId,
-    UserGroupId,
+    AccountId, AnchorSet, DayStart, DeviceId, LeaderTime, MemberId, MetaGroupId, ObjectName,
+    SpaceId, UserGroupId,
 };
 use azlin_registry::canon::{from_slice, to_vec, Canon};
 use azlin_registry::entries::{
     EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST,
 };
+use azlin_registry::erase_rows::{check_taken, EraseRow, EraseRowKey};
 use azlin_registry::rows::{KEY_SEALED_MAX, VOTERS_MAX};
 use azlin_registry::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
 use azlin_registry::space_rows::{SpaceRowKey, SpaceRowOf};
@@ -34,16 +35,17 @@ use azlin_registry::sync_rows::{ObjectAt, ObjectFact, SyncRow, SyncRowKey};
 use azlin_registry::team_rows::{TeamRowKey, TeamRowOf};
 use azlin_registry::{
     anchors_fit, AccountRow, Change, DeviceRow, DeviceState, GroupMemberKey, GroupMemberRow,
-    GroupPolicyRow, GroupRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit, RegistryRead,
-    RegistryStore, RevocationRow, RevocationSubject, StoreError, TakenMap, VoterSet,
+    GroupPolicyRow, GroupRow, InvitationRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit,
+    RegistryRead, RegistryStore, RevocationRow, RevocationSubject, StoreError, TakenMap, VoterSet,
     GROUPS_OF_MEMBER_MAX,
 };
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, Hash48};
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
 use super::db::MetaError;
 
 pub mod checks;
+mod erase;
 pub mod issue;
 pub mod look;
 pub mod map;
@@ -55,7 +57,7 @@ pub mod upkeep;
 
 #[cfg(test)]
 #[path = "registry_bed_test.rs"]
-mod bed_tests;
+pub(crate) mod bed_tests;
 #[cfg(test)]
 #[path = "registry_entries_test.rs"]
 mod entries_tests;
@@ -85,6 +87,8 @@ create index if not exists reg_device_hold on reg_device(hold_due, id) where hol
 create index if not exists reg_device_unapproved on reg_device(unapproved, id) where unapproved is not null;
 create table if not exists reg_revocation(id blob primary key, prune_after blob, row blob not null);
 create index if not exists reg_revocation_prune on reg_revocation(prune_after, id) where prune_after is not null;
+create table if not exists reg_invitation(id blob primary key, over_from blob not null, row blob not null);
+create index if not exists reg_invitation_over on reg_invitation(over_from, id);
 create table if not exists reg_account_log(account blob not null, seq integer not null, row blob not null,
   primary key(account, seq));
 create table if not exists reg_key_epoch(id blob primary key, row blob not null);
@@ -103,6 +107,7 @@ create table if not exists reg_space_owner(id blob primary key, account blob not
 create table if not exists reg_share_row(id blob primary key, row blob not null);
 create table if not exists reg_share_owner(id blob primary key, account blob not null);
 create table if not exists reg_team_row(id blob primary key, row blob not null);
+create table if not exists reg_erase_row(id blob primary key, row blob not null);
 create table if not exists reg_state(name text primary key, row blob not null);
 "#;
 
@@ -155,6 +160,9 @@ stored!(MemberRow, "reg_member", |row| to_vec(&(
 )));
 stored!(DeviceRow, "reg_device", |row| to_vec(&row.device));
 stored!(RevocationRow, "reg_revocation", |row| to_vec(&row.subject));
+stored!(InvitationRow, "reg_invitation", |row| to_vec(
+    &row.secret_hash
+));
 stored!(KeyEpochRow, "reg_key_epoch", |row| key_epoch_id(
     &KeyEpochKey::of(row)
 ));
@@ -171,6 +179,7 @@ stored!(GroupPolicyRow, "reg_group_policy", |row| to_vec(&(
     row.group
 )));
 
+stored!(EraseRow, "reg_erase_row", |row| to_vec(&row.key()));
 stored!(EntryRow, "reg_log_entry", |row| entry_id(
     &row.account,
     &row.key
@@ -418,8 +427,9 @@ impl<'a> SqlRegistry<'a> {
         )
     }
 
-    /// Writes the next entry of a signed log. It is a plain insert, and there is no statement in this file that
-    /// changes or deletes one: what a device has signed and the group has taken stays as it is.
+    /// Writes the next entry of a signed log. It is a plain insert, and no statement changes one: what a device has
+    /// signed and the group has taken stays as it is. The member list of a space goes with an erased account
+    /// (`erase.rs`), and a team log stays for good.
     fn add_entry(&self, row: &EntryRow) -> Result<(), StoreError> {
         let expected = match self.newest_of(&row.account, &row.key.log)? {
             Some(newest) => newest.key.next(),
@@ -466,6 +476,14 @@ impl<'a> SqlRegistry<'a> {
             Change::DeleteRevocation(subject) => self.run(
                 "delete from reg_revocation where id = ?1",
                 params![to_vec(subject)],
+            ),
+            Change::PutInvitation(row) => self.run(
+                "insert or replace into reg_invitation(id, over_from, row) values(?1, ?2, ?3)",
+                params![row.id(), to_vec(&row.over_from), to_vec(row)],
+            ),
+            Change::DeleteInvitation(secret_hash) => self.run(
+                "delete from reg_invitation where id = ?1",
+                params![to_vec(secret_hash)],
             ),
             Change::AppendLog(line) => self.append_log(line),
             Change::PutAnchors(anchors) => self.put_state(ANCHORS, anchors),
@@ -523,6 +541,9 @@ impl<'a> SqlRegistry<'a> {
             Change::PutSyncRow(row) => self.put_sync_row(row),
             Change::DropSyncRow { account, key } => self.drop_sync_row(account, key),
             Change::ChangeObject(change) => self.change_object(change),
+            Change::PutEraseRow(row) => self.put_erase_row(row),
+            Change::DropEraseRow { account, which } => self.drop_erase_row(&which.of(*account)),
+            Change::TakeOut(out) => self.take_out(out),
         }
     }
 }
@@ -551,6 +572,7 @@ impl RegistryStore for SqlRegistry<'_> {
         for change in changes {
             fits(change)?;
         }
+        check_taken(changes, |account| self.is_being_erased(account))?;
         self.ran(self.conn.execute_batch("savepoint reg_commit"))?;
         let written = changes.iter().try_for_each(|change| self.write(change));
         if written.is_ok() {
@@ -588,6 +610,10 @@ impl RegistryRead for SqlRegistry<'_> {
 
     fn revocation(&self, subject: &RevocationSubject) -> Result<Option<RevocationRow>, StoreError> {
         self.one(&to_vec(subject))
+    }
+
+    fn invitation(&self, secret_hash: &Hash48) -> Result<Option<InvitationRow>, StoreError> {
+        self.one(&to_vec(secret_hash))
     }
 
     fn devices_of_member(
@@ -679,6 +705,14 @@ impl RegistryRead for SqlRegistry<'_> {
         after: Option<&RevocationSubject>,
         limit: PageLimit,
     ) -> Result<Vec<RevocationRow>, StoreError> {
+        self.range(&[], after.map(to_vec), rows_of(limit))
+    }
+
+    fn invitations_page(
+        &self,
+        after: Option<&Hash48>,
+        limit: PageLimit,
+    ) -> Result<Vec<InvitationRow>, StoreError> {
         self.range(&[], after.map(to_vec), rows_of(limit))
     }
 
@@ -918,6 +952,28 @@ impl RegistryRead for SqlRegistry<'_> {
         self.object_of(at)
     }
 
+    fn objects_page(
+        &self,
+        account: &AccountId,
+        space: &SpaceId,
+        after: Option<&ObjectName>,
+        limit: PageLimit,
+    ) -> Result<Vec<(ObjectName, ObjectFact)>, StoreError> {
+        self.objects_behind(account, space, after, limit)
+    }
+
+    fn erase_row(&self, key: &EraseRowKey) -> Result<Option<EraseRow>, StoreError> {
+        self.one(&to_vec(key))
+    }
+
+    fn erase_rows_page(
+        &self,
+        from: Bound<&EraseRowKey>,
+        limit: PageLimit,
+    ) -> Result<Vec<EraseRow>, StoreError> {
+        self.erase_rows_from(from, limit)
+    }
+
     fn devices_hold_due(
         &self,
         now: LeaderTime,
@@ -967,6 +1023,15 @@ impl RegistryRead for SqlRegistry<'_> {
             to_vec(&day),
             limit,
             RevocationRow::TABLE,
+        )
+    }
+
+    fn invitations_over(&self, day: DayStart, limit: PageLimit) -> Result<Vec<Hash48>, StoreError> {
+        self.due(
+            "select id from reg_invitation where over_from <= ?1 order by over_from, id limit ?2",
+            to_vec(&day),
+            limit,
+            InvitationRow::TABLE,
         )
     }
 }

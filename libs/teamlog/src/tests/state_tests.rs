@@ -4,13 +4,16 @@
 use azlin_policy::{Policy, PolicyPatch};
 use azlin_seams::{AccountKind, ChainSeq, Span};
 
-use super::kit::{account, at, device, group, key, keys, member, rich_business, secret_hash, Kit};
+use super::kit::{
+    account, at, delegate_key, device, device_add_op, device_remove_op, group, keys, member,
+    rich_business, seal_key, secret_hash, Kit,
+};
 use crate::devices::DeviceState;
 use crate::groups::{Group, Groups};
 use crate::members::MemberState;
 use crate::ops::{Op, PolicyScope};
 use crate::roles::Role;
-use crate::state::{TeamState, MAX_GROUP_DEPTH};
+use crate::state::{Life, TeamState, MAX_GROUP_DEPTH};
 
 #[test]
 fn view_is_plain_data_and_equal_for_equal_states() {
@@ -23,7 +26,7 @@ fn view_is_plain_data_and_equal_for_equal_states() {
     // The view is a copy: it holds the rows, in order, with no behaviour.
     let view = a.state.view();
     assert_eq!(view.account, account());
-    assert_eq!(view.kind, AccountKind::Business);
+    assert_eq!(view.life, Life::Open);
     assert_eq!(view.members.len(), 7);
     assert_eq!(view.devices.len(), 7);
     assert_eq!(view.groups.len(), 3);
@@ -34,8 +37,11 @@ fn view_is_plain_data_and_equal_for_equal_states() {
     assert_eq!(view.head, a.state.head());
     assert_eq!(view.policy_epoch, a.state.policy_epoch());
     assert_eq!(view.genesis_hash, a.state.genesis_hash());
-    assert_eq!(view.escrow_pub, Some([0xE5; 32]));
-    assert_eq!(view.audit_pub, Some([0xA7; 32]));
+    assert_eq!(view.escrow_pub, Some(seal_key(0xE5)));
+    assert_eq!(view.audit_pub, Some(seal_key(0xA7)));
+    assert_eq!(view.group_keys.len(), 1);
+    assert_eq!(view.refused_keys.len(), 1);
+    assert_eq!(view.waiting.len(), 2);
     assert_eq!(view.delegations.len(), 1);
     assert_eq!(view.pending_escrow_opens.len(), 1);
     assert!(view.entitlement.is_some());
@@ -51,24 +57,25 @@ fn view_is_plain_data_and_equal_for_equal_states() {
 }
 
 #[test]
-fn an_empty_state_has_no_head_and_the_default_policy_of_its_kind() {
+fn an_empty_state_has_no_head_and_the_first_entry_brings_the_policy() {
+    let state = TeamState::empty(account());
+    assert!(state.is_empty());
+    assert_eq!(state.account(), account());
+    assert_eq!(state.life(), Life::Open);
+    assert_eq!(state.head(), None);
+    assert_eq!(state.genesis_hash(), None);
+    assert_eq!(state.members().count(), 0);
+    assert_eq!(state.devices().count(), 0);
+    assert!(state.groups().is_empty());
+    assert_eq!(state.tip().next_seq(), Some(ChainSeq::MIN));
     for kind in [
         AccountKind::Personal,
         AccountKind::Family,
         AccountKind::Team,
         AccountKind::Business,
     ] {
-        let state = TeamState::empty(account(), kind);
-        assert!(state.is_empty());
-        assert_eq!(state.kind(), kind);
-        assert_eq!(state.account(), account());
-        assert_eq!(state.head(), None);
-        assert_eq!(state.genesis_hash(), None);
-        assert_eq!(state.members().count(), 0);
-        assert_eq!(state.devices().count(), 0);
-        assert!(state.groups().is_empty());
-        assert_eq!(state.policy(), &Policy::defaults(kind));
-        assert_eq!(state.tip().next_seq(), Some(ChainSeq::MIN));
+        let kit = Kit::new(kind);
+        assert_eq!(kit.state.policy(), &Policy::defaults(kind));
     }
 }
 
@@ -288,9 +295,9 @@ fn device_key_finds_every_state_and_nothing_for_an_unknown_device() {
     let kit = rich_business();
     let state = &kit.state;
     // device(1) Active, device(8) Pending, device(3) Revoked, device(6) revoked with its member.
-    assert_eq!(state.device_key(device(1)), Some(&keys(101).sign));
-    assert_eq!(state.device_key(device(8)), Some(&keys(8).sign));
-    assert_eq!(state.device_key(device(3)), Some(&keys(53).sign));
+    assert_eq!(state.device_key(device(1)), Some(keys(1).signer()));
+    assert_eq!(state.device_key(device(8)), Some(keys(8).signer()));
+    assert_eq!(state.device_key(device(3)), Some(keys(53).signer()));
     assert_eq!(state.device_key(device(99)), None);
     assert!(state.device_is_active_at(&device(1), at(0)));
     assert!(
@@ -374,8 +381,8 @@ fn the_state_after_a_rejected_op_is_the_state_before() {
         Op::MemberSuspend { member: member(77) },
         Op::MemberSuspend { member: member(5) },
         Op::MemberRemove { member: member(6) },
-        Op::DeviceRemove { device: device(77) },
-        Op::DeviceRemove { device: device(3) },
+        device_remove_op(77),
+        device_remove_op(3),
         Op::GroupCreate {
             group: group(11),
             parent: None,
@@ -418,19 +425,16 @@ fn the_state_after_a_rejected_op_is_the_state_before() {
             secret: crate::ops::InviteSecret([2; 32]),
         },
         Op::Delegate {
-            key: key(77),
+            key: delegate_key(77),
             ops: Default::default(),
             expires: None,
         },
-        Op::DeviceAdd {
-            member: member(77),
-            device: device(61),
-            keys: keys(61),
-        },
+        device_add_op(77, 61),
         Op::DeviceAdd {
             member: member(2),
             device: device(1),
             keys: keys(61),
+            note: None,
         },
     ];
     for op in misfits {

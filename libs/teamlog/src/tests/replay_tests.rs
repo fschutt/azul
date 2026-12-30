@@ -13,25 +13,32 @@ use azlin_chain::{
     Head, HeadVerifier, SignedHead,
 };
 use azlin_policy::{AdminQuorum, PolicyPatch};
+use azlin_regbase::{Place, SignerPublic, Way};
 use azlin_seams::sim::Rng;
 use azlin_seams::{
-    hash48, signing_input, AccountKind, ChainSeq, Domain, FakeScheme, Hash48, KeyId, MemberKind,
+    signing_input, AccountKind, ChainSeq, Domain, Epoch, FakeSets, Hash48, MemberKind,
     RestoreEpoch, SigAlg, SignatureVerifier, Span, Stamp, VerifyError,
 };
 
-use super::kit::{account, at, device, group, hash, key, member};
-use super::signed::{dkeys, invite_op, join_op, trusted, Shape, SignedKit};
+use super::kit::{
+    account, at, delegate_key, device, device_add_op, group, hash, key, member, passkeys_op,
+    rekey_op, seal_key, ways_op,
+};
+use super::signed::{dkeys, invite_op, join_op, newest, trusted, unseen, Shape, SignedKit};
 use crate::admit::{Invalid, Refusal, MAX_AHEAD};
 use crate::apply::apply;
+use crate::effects::RegistryDelta;
 use crate::members::{AppSpec, MemberState};
 use crate::ops::{
-    AppName, EntitlementState, EntitlementVersion, EscrowReason, InviteSecret, Op, OpName,
-    PolicyScope,
+    AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
+    InviteSecret, NextGroupKey, Op, OpName, PolicyScope, Which, Wipe,
 };
-use crate::proposal::{AssertionVerdict, RawEntry, Signer};
-use crate::replay::replay;
+use crate::proposal::{RawEntry, Signer};
+use crate::replay::{replay, replay_stored};
 use crate::roles::{needs_scope, Role};
+use crate::settle::settle;
 use crate::state::TeamState;
+use crate::waiting::WaitEnd;
 
 fn below(rng: &mut Rng, n: u64) -> u64 {
     rng.below(n).unwrap_or(0)
@@ -41,12 +48,12 @@ fn chance(rng: &mut Rng, num: u32, den: u32) -> bool {
     rng.chance(num, den)
 }
 
-fn good(n: u8) -> AssertionVerdict {
-    AssertionVerdict {
-        key: device(n),
-        user_verified: true,
-        challenge_matches: true,
-        rp_ok: true,
+/// One of the two ways back.
+fn any_way(rng: &mut Rng) -> Way {
+    if chance(rng, 1, 2) {
+        Way::Code
+    } else {
+        Way::Contacts
     }
 }
 
@@ -63,8 +70,9 @@ fn any_of(rng: &mut Rng, existing: &[u8], unknown_base: u8) -> u8 {
 }
 
 /// The next random entry of a sequence: an op of any kind with arguments that mostly name things that
-/// exist, signed by a device (mostly one that exists), cosigned by up to two, and in one case in
-/// twenty-five damaged: a bad signature, a wrong `prev` or position, a corrupt copy.
+/// exist, signed by a device (mostly one that exists) or by a way back in, cosigned by up to two, with the
+/// passkeys of those who signed or without them, and in one case in six damaged: a bad signature, a wrong `prev`
+/// or position, a corrupt copy.
 fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
     let devices: Vec<u8> = kit.state.devices().map(|d| d.id.as_bytes()[0]).collect();
     let members: Vec<u8> = kit.state.members().map(|m| m.id.as_bytes()[0]).collect();
@@ -84,9 +92,14 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
     let mut cosigners: Vec<u8> = (0..below(rng, 3))
         .map(|_| any_of(rng, &devices, 150))
         .collect();
-    let mut assertions = Vec::new();
+    // Whose device signs: most of the orders about a person are given by the person.
+    let himself = kit
+        .state
+        .device(&device(signer_device))
+        .map(|found| found.member.as_bytes()[0]);
+    let mut sealed = None;
     let mut signer = Signer::Device(device(signer_device));
-    let op = match below(rng, 23) {
+    let op = match below(rng, 34) {
         0 | 1 => {
             let n = 100 + below(rng, 40) as u8;
             let app = chance(rng, 1, 12);
@@ -168,15 +181,27 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
         }
         4 => {
             let n = 190 + below(rng, 40) as u8;
-            Op::DeviceAdd {
-                member: member(any_of(rng, &members, 160)),
-                device: device(n),
-                keys: dkeys(n),
+            device_add_op(any_of(rng, &members, 160), n)
+        }
+        5 => {
+            let one = device(any_of(rng, &devices, 150));
+            let person = member(any_of(rng, &members, 160));
+            Op::DeviceRemove {
+                which: match below(rng, 5) {
+                    0 => Which::AllBut {
+                        member: person,
+                        device: one,
+                    },
+                    1 => Which::All { member: person },
+                    _ => Which::One { device: one },
+                },
+                wipe: if chance(rng, 1, 3) {
+                    Wipe::Erase
+                } else {
+                    Wipe::Keep
+                },
             }
         }
-        5 => Op::DeviceRemove {
-            device: device(any_of(rng, &devices, 150)),
-        },
         6 | 7 => {
             let role = match below(rng, 6) {
                 0 => Role::Owner,
@@ -243,7 +268,7 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
             }
         }
         16 => Op::EscrowSet {
-            escrow_pub: [below(rng, 3) as u8; 32],
+            escrow_pub: seal_key(below(rng, 3) as u8),
             holders: (0..below(rng, 3))
                 .map(|_| member(any_of(rng, &members, 160)))
                 .collect(),
@@ -251,7 +276,7 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
         17 => {
             if chance(rng, 1, 2) {
                 Op::AuditKeySet {
-                    audit_pub: [below(rng, 3) as u8; 32],
+                    audit_pub: seal_key(below(rng, 3) as u8),
                 }
             } else {
                 Op::AdminQuorumSet {
@@ -261,14 +286,6 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
         }
         18 => {
             let subject = any_of(rng, &members, 160);
-            if chance(rng, 4, 5) {
-                assertions.push(good(signer_device));
-                for n in &cosigners {
-                    if chance(rng, 4, 5) {
-                        assertions.push(good(*n));
-                    }
-                }
-            }
             Op::EscrowOpen {
                 member: member(subject),
                 reason: EscrowReason::LegalRequest,
@@ -279,7 +296,7 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
                 .map(|_| OpName::ALL[below(rng, OpName::ALL.len() as u64) as usize])
                 .collect();
             Op::Delegate {
-                key: key(40 + below(rng, 3) as u8),
+                key: delegate_key(40 + below(rng, 3) as u8),
                 ops,
                 expires: if chance(rng, 1, 3) {
                     Some(at(kit.stamp().as_secs() + below(rng, 40)))
@@ -299,6 +316,94 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
                 seats: 3,
             }
         }
+        21 => {
+            let n = himself.unwrap_or(1);
+            let lists: [&[u8]; 4] = [&[n], &[n, 240], &[240], &[]];
+            passkeys_op(n, lists[below(rng, 4) as usize])
+        }
+        22 | 23 => {
+            let n = himself.unwrap_or(1);
+            let newest = kit
+                .state
+                .member(&member(n))
+                .and_then(|found| found.recovery.as_ref())
+                .map_or(0, |ways| ways.number.get());
+            let number = if chance(rng, 1, 6) {
+                newest + 2
+            } else {
+                newest + 1
+            };
+            let way = (any_way(rng), 241 + below(rng, 3) as u8);
+            ways_op(n, number, &[way])
+        }
+        24 => {
+            let n = himself.unwrap_or(1);
+            let newest = kit.state.member(&member(n)).map(|found| found.key_epoch);
+            let next = newest.map_or(1, |number| number.get() + below(rng, 3) as u32);
+            rekey_op(n, next.max(1), 244 + below(rng, 3) as u8)
+        }
+        25 => {
+            let n = 190 + below(rng, 40) as u8;
+            Op::DeviceRefuse {
+                device: device(n),
+                key: key(n),
+            }
+        }
+        26 | 27 => {
+            let waiting: Vec<Place> = kit.state.waiting().map(|waiting| waiting.place).collect();
+            let none = Place {
+                seq: ChainSeq::MIN,
+                hash: hash(3),
+                restores: RestoreEpoch::ZERO,
+            };
+            let which = below(rng, waiting.len() as u64) as usize;
+            Op::Stop {
+                entry: waiting.get(which).copied().unwrap_or(none),
+            }
+        }
+        28 => Op::GroupKind {
+            group: group(any_of(rng, &groups, 80)),
+            kind: [
+                GroupKind::Team,
+                GroupKind::Department,
+                GroupKind::Project,
+                GroupKind::Everyone,
+            ][below(rng, 4) as usize],
+        },
+        29 => Op::GroupState {
+            group: group(any_of(rng, &groups, 80)),
+            state: if chance(rng, 1, 2) {
+                GroupState::Active
+            } else {
+                GroupState::Archived
+            },
+            ends: chance(rng, 1, 3).then(|| at(kit.stamp().as_secs() + below(rng, 90_000))),
+        },
+        30 => {
+            sealed = chance(rng, 5, 6).then(|| vec![7; 9]);
+            Op::GroupRename {
+                group: group(any_of(rng, &groups, 80)),
+            }
+        }
+        31 => Op::GroupRole {
+            group: group(any_of(rng, &groups, 80)),
+            member: member(any_of(rng, &members, 160)),
+            role: [GroupRole::Member, GroupRole::Admin, GroupRole::Owner][below(rng, 3) as usize],
+            ends: chance(rng, 1, 3).then(|| at(kit.stamp().as_secs() + below(rng, 90_000))),
+        },
+        32 => {
+            let one = group(any_of(rng, &groups, 80));
+            let newest = kit.state.group_key(&one).map_or(0, |key| key.epoch.get());
+            let next = newest + 1 + u32::from(chance(rng, 1, 6));
+            Op::GroupRekey {
+                group: one,
+                keys: NextGroupKey {
+                    epoch: Epoch::new(next).expect("the first number is 1"),
+                    public: seal_key(230 + below(rng, 8) as u8),
+                },
+            }
+        }
+        33 if chance(rng, 1, 4) => Op::AccountDelete,
         _ => Op::App {
             name: AppName::new(if chance(rng, 1, 4) { "mail" } else { "notes" }).expect("valid"),
             body: vec![below(rng, 3) as u8; below(rng, 5) as usize],
@@ -311,7 +416,26 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
     {
         signer = Signer::DelegateKey(key(40 + below(rng, 3) as u8));
     }
-    let mut entry = kit.entry(signer, op, &cosigners, assertions, None);
+    // And a paper or two contacts sign for a person who has lost his devices.
+    if matches!(
+        op,
+        Op::DeviceAdd { .. }
+            | Op::DeviceRemove { .. }
+            | Op::RecoverySet { .. }
+            | Op::PasskeysSet { .. }
+            | Op::Stop { .. }
+    ) && chance(rng, 1, 5)
+    {
+        signer = Signer::Recovery {
+            member: member(himself.unwrap_or(1)),
+            way: any_way(rng),
+        };
+    }
+    let mut entry = kit.entry(signer, op, &cosigners, sealed);
+    // A program signed it, and nobody was at the keyboard.
+    if chance(rng, 1, 2) {
+        entry = unseen(entry);
+    }
     match below(rng, 60) {
         0 => entry.sig[0] ^= 1,
         // Signed with another position, or for a restore nobody announced: what an honest device that
@@ -389,13 +513,7 @@ fn start(rng: &mut Rng) -> SignedKit {
     );
     for n in 2..=4u8 {
         let _ = kit.send(1, invite_op(n, &[1]));
-        let join = kit.entry(
-            Signer::Device(device(n)),
-            join_op(n, n),
-            &[1],
-            Vec::new(),
-            None,
-        );
+        let join = kit.entry(Signer::Device(device(n)), join_op(n, n), &[1], None);
         let _ = kit.push(join);
     }
     let _ = kit.send(
@@ -424,6 +542,22 @@ struct Coverage {
     admitted: usize,
     admitted_ops: BTreeMap<String, usize>,
     refusals: BTreeMap<String, usize>,
+    /// How many orders began to wait.
+    waited: usize,
+    /// How their waits ended.
+    ends: BTreeMap<WaitEnd, usize>,
+}
+
+impl Coverage {
+    fn note(&mut self, rows: &[RegistryDelta]) {
+        for row in rows {
+            match row {
+                RegistryDelta::Waiting(_) => self.waited += 1,
+                RegistryDelta::WaitingOver { how, .. } => *self.ends.entry(*how).or_default() += 1,
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The word of a refusal, for the coverage table.
@@ -449,17 +583,30 @@ fn word(refusal: &Refusal) -> &'static str {
         Refusal::UnknownOp => "unknown_op",
         Refusal::SubjectUnknown => "subject_unknown",
         Refusal::ConsentMissing => "consent",
+        Refusal::StampedAhead { .. } => "stamped_ahead",
+        Refusal::Passkey(_) => "passkey",
+        Refusal::NotItsNumber => "not_its_number",
+        Refusal::TooNewInTheRole { .. } => "too_new",
+        Refusal::LastDevice => "last_device",
+        Refusal::KeyRefused => "key_refused",
+        Refusal::AnotherOneWaits => "another_one_waits",
+        Refusal::AccountDeleted => "account_deleted",
         Refusal::Invalid(_) => "invalid",
     }
 }
 
 /// Runs one seeded sequence: every step as the metadata group runs it and as a device runs it, and at the
-/// end the whole log from its first entry.
+/// end the whole log from its first entry. Hours and days pass in between, so orders that wait count, are
+/// stopped, or are over because of a later entry.
 fn run_sequence(seed: u64, steps: usize, coverage: &mut Coverage) {
     let mut rng = Rng::new(seed);
     let mut kit = start(&mut rng);
-    let kind = kit.state.kind();
     for step in 0..steps {
+        match below(&mut rng, 12) {
+            0 | 1 => kit.advance(Span::hours(1 + below(&mut rng, 40) as u32).as_secs()),
+            2 => kit.advance(Span::days(1 + below(&mut rng, 16) as u32).as_secs()),
+            _ => {}
+        }
         let entry = random_entry(&mut rng, &kit);
         let stamp = kit.stamp();
         let bytes_before = kit.state.canonical_bytes();
@@ -474,17 +621,20 @@ fn run_sequence(seed: u64, steps: usize, coverage: &mut Coverage) {
         let device_answer = replay(
             kit.state.clone(),
             std::slice::from_ref(&entry),
-            &FakeScheme,
+            &FakeSets,
             &trusted(),
             kit.decoder(),
             &[stamp],
+            stamp,
         );
         coverage.attempts += 1;
         match (server, device_answer) {
             (Ok(admitted), Ok(device_state)) => {
                 let mut server_state = kit.state.clone();
+                coverage.note(&settle(&mut server_state, stamp).registry);
                 let effects = apply(&mut server_state, admitted);
                 assert!(effects.applied, "seed {seed} step {step}");
+                coverage.note(&effects.registry);
                 assert_eq!(
                     server_state.state_hash(),
                     device_state.state_hash(),
@@ -519,18 +669,22 @@ fn run_sequence(seed: u64, steps: usize, coverage: &mut Coverage) {
     let entries: Vec<RawEntry> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<Stamp> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
     let replayed = replay(
-        TeamState::empty(account(), kind),
+        TeamState::empty(account()),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     )
     .unwrap_or_else(|(position, why)| {
         panic!("seed {seed}: replay refused entry {position}: {why}")
     });
     assert_eq!(replayed.state_hash(), kit.state.state_hash(), "seed {seed}");
     assert_eq!(replayed, kit.state, "seed {seed}");
+    // A node that starts reads the same log from its own store.
+    let stored = replay_stored(TeamState::empty(account()), &entries, &stamps);
+    assert_eq!(stored, Ok(replayed), "seed {seed}");
 }
 
 #[test]
@@ -557,6 +711,10 @@ fn replay_equals_incremental_for_5000_seeded_sequences() {
         "refusals seen: {:?}",
         coverage.refusals
     );
+    assert!(coverage.waited > 0, "no order of 5,000 sequences waited");
+    for how in [WaitEnd::Counts, WaitEnd::Stopped] {
+        assert!(coverage.ends.contains_key(&how), "{:?}", coverage.ends);
+    }
     for word in [
         "chain",
         "signed_ahead",
@@ -628,7 +786,6 @@ fn refused_entry_leaves_state_byte_identical() {
                 body: vec![],
             },
             &[],
-            Vec::new(),
             None,
         ),
     ];
@@ -673,14 +830,15 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     let kit = super::signed::universe();
     let mut entries: Vec<RawEntry> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<Stamp> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
-    let empty = || TeamState::empty(account(), AccountKind::Team);
+    let empty = || TeamState::empty(account());
     assert!(replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
-        &stamps
+        &stamps,
+        newest(&stamps)
     )
     .is_ok());
     // A damaged signature at position 17: the first 17 are fine, the 18th is where it stops.
@@ -688,10 +846,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     let answer = replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     );
     assert_eq!(answer.err(), Some((17, Refusal::BadSignature)));
     entries[17].sig[0] ^= 1;
@@ -706,10 +865,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     let answer = replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     );
     match answer {
         Err((5, Refusal::Chain(ChainRefusal::WrongPrev { .. }))) => {}
@@ -724,10 +884,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     match replay(
         empty(),
         &without,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &fewer,
+        newest(&fewer),
     ) {
         Err((9, Refusal::Chain(ChainRefusal::Gap { .. }))) => {}
         other => panic!("a gap at 9 expected, was {:?}", other.map(|_| ())),
@@ -737,10 +898,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
     match replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &backwards,
+        newest(&backwards),
     ) {
         Err((12, Refusal::Chain(ChainRefusal::StampBackwards))) => {}
         other => panic!(
@@ -754,10 +916,11 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
         replay(
             empty(),
             &entries,
-            &FakeScheme,
+            &FakeSets,
             &trusted(),
             kit.decoder(),
-            short
+            short,
+            newest(short)
         )
         .err(),
         Some((
@@ -766,8 +929,16 @@ fn replay_stops_at_the_first_refusal_and_says_where() {
         ))
     );
     // No entries: the state it started from.
-    let untouched =
-        replay(empty(), &[], &FakeScheme, &trusted(), kit.decoder(), &[]).expect("nothing to do");
+    let untouched = replay(
+        empty(),
+        &[],
+        &FakeSets,
+        &trusted(),
+        kit.decoder(),
+        &[],
+        newest(&[]),
+    )
+    .expect("nothing to do");
     assert_eq!(untouched, empty());
 }
 
@@ -784,9 +955,8 @@ fn head_preimage(head: &SignedHead) -> Vec<u8> {
 }
 
 /// The key of the group, and the name that a head has for it.
-fn group_key() -> (KeyId, Hash48) {
-    let key = KeyId::from_bytes([0xCC; 32]);
-    (key, hash48("azlin-teamlog-test-key", &[key.as_bytes()]))
+fn group_key() -> (SignerPublic, Hash48) {
+    (delegate_key(0xCC), hash(0xCC))
 }
 
 /// A verifier of test heads over the fake scheme.
@@ -798,9 +968,9 @@ impl HeadVerifier for HeadChecker {
         if h.signer != name {
             return Err(VerifyError::BadKey);
         }
-        FakeScheme.verify(
-            SigAlg::Ed25519,
-            &FakeScheme::public_key(&key),
+        FakeSets.verify(
+            SigAlg::Set(key.suite()),
+            key.keys(),
             &head_preimage(h),
             &h.sig,
         )
@@ -816,7 +986,7 @@ fn signed_head(head: Head, epoch: RestoreEpoch, signed_at: Stamp) -> SignedHead 
         signer: name,
         sig: Vec::new(),
     };
-    signed.sig = FakeScheme::sign(&key, &head_preimage(&signed));
+    signed.sig = FakeSets::sign(key.keys(), &head_preimage(&signed));
     signed
 }
 
@@ -862,14 +1032,15 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
     let entries: Vec<RawEntry> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<Stamp> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
     assert!(entries.len() > 40, "{} entries", entries.len());
-    let empty = || TeamState::empty(account(), AccountKind::Team);
+    let empty = || TeamState::empty(account());
     let from_genesis = replay(
         empty(),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     )
     .expect("verifies");
     assert_eq!(from_genesis, kit.state);
@@ -879,10 +1050,11 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
         let at_k = replay(
             empty(),
             &entries[..=k],
-            &FakeScheme,
+            &FakeSets,
             &trusted(),
             kit.decoder(),
             &stamps[..=k],
+            newest(&stamps[..=k]),
         )
         .expect("verifies");
         let head = at_k.head().expect("a head");
@@ -912,10 +1084,11 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
         let from_checkpoint = replay(
             fetched,
             rest,
-            &FakeScheme,
+            &FakeSets,
             &trusted(),
             kit.decoder(),
             &stamps[k + 1..],
+            newest(&stamps[k + 1..]),
         )
         .expect("the entries after the checkpoint verify");
         assert_eq!(from_checkpoint, from_genesis, "checkpoint at {k}");
@@ -937,10 +1110,11 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
     let at_k = replay(
         empty(),
         &entries[..=10],
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps[..=10],
+        newest(&stamps[..=10]),
     )
     .expect("verifies");
     let mut forged = signed_head(at_k.head().expect("a head"), RestoreEpoch::ZERO, stamps[10]);
@@ -951,16 +1125,17 @@ fn replay_from_checkpoint_state_equals_from_genesis() {
         Err(ChainRefusal::Corrupt)
     );
     let mut other_state = at_k.clone();
-    other_state.audit_pub = Some([1; 32]);
+    other_state.audit_pub = Some(seal_key(1));
     assert_ne!(other_state.state_hash(), at_k.state_hash());
     // A device that starts from a state that is not the one the entries follow refuses at once.
     let wrong_start = replay(
         other_state,
         &entries[11..],
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps[11..],
+        newest(&stamps[11..]),
     );
     assert!(
         wrong_start.is_ok(),

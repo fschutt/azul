@@ -13,11 +13,11 @@ use std::collections::BTreeSet;
 use azlin_policy::{AdminQuorum, PolicyPatch};
 use azlin_seams::Span;
 
-use super::kit::{device, group, key, member};
+use super::kit::{delegate_key, device, device_add_op, device_remove_op, group, member, seal_key};
 use super::signed::{actor_of, subject_of, universe, SignedKit, ROLES};
 use crate::admit::{Invalid, Refusal};
 use crate::ops::{EscrowReason, Op, OpName, PolicyScope};
-use crate::proposal::{AssertionVerdict, Signer};
+
 use crate::roles::Role;
 
 /// How the subject relates to the signer.
@@ -70,6 +70,7 @@ enum Why {
     Quorum,
     Assertion,
     State,
+    LastDevice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,11 +209,16 @@ fn expected(c: &Cell) -> Expect {
             }
             Admit
         }
-        // device_remove | an Active device of the same member; or an admin in scope | removing a device
-        // of an admin or owner by someone else: AdminChange.
+        // device_remove | an Active device of the same member, unless it is his only one and he has no way back
+        // in; or an admin in scope | removing a device of an admin or owner by someone else: AdminChange.
         Kind::DeviceRemove => {
             if c.is_self {
-                return Admit;
+                // Of the six who sign, only the owner has a second device.
+                return if a == Role::Owner {
+                    Admit
+                } else {
+                    Refuse(Why::LastDevice)
+                };
             }
             if !can(&[Role::Owner, Role::Admin]) {
                 return Refuse(Why::Role);
@@ -285,6 +291,7 @@ fn actual(result: Result<(), Refusal>) -> Result<(), Why> {
         Err(Refusal::QuorumShort { .. }) => Err(Why::Quorum),
         Err(Refusal::AssertionMissing) => Err(Why::Assertion),
         Err(Refusal::Invalid(Invalid::WrongMemberState(_))) => Err(Why::State),
+        Err(Refusal::LastDevice) => Err(Why::LastDevice),
         Err(other) => panic!("a refusal the matrix has no word for: {other:?}"),
     }
 }
@@ -309,10 +316,20 @@ fn subject_for(actor: Role, rel: Rel) -> Option<(u8, Role, bool)> {
     }
 }
 
-/// The entry of a cell, signed by the actor (with the cosigner when the quorum is met).
+/// Who signs along when the quorum is met: admin 4. About the devices of an owner only another owner has a say, and
+/// that is owner 2.
+fn second_person(c: &Cell) -> u8 {
+    match (c.kind, c.subject_role) {
+        (Kind::DeviceAdd | Kind::DeviceRemove, Role::Owner) => 2,
+        _ => 4,
+    }
+}
+
+/// The entry of a cell, signed by the actor (with the cosigner when the quorum is met). Both use their passkeys.
 fn entry_of(kit: &SignedKit, c: &Cell, subject: u8) -> crate::proposal::RawEntry {
     let device_n = actor_of(c.actor);
-    let cosigners: &[u8] = if c.met { &[4] } else { &[] };
+    let second = [second_person(c)];
+    let cosigners: &[u8] = if c.met { &second } else { &[] };
     let new_role = if c.subject_role == Role::Guest {
         Role::Member
     } else {
@@ -334,14 +351,8 @@ fn entry_of(kit: &SignedKit, c: &Cell, subject: u8) -> crate::proposal::RawEntry
             member: member(subject),
             managed: false,
         },
-        Kind::DeviceAdd => Op::DeviceAdd {
-            member: member(subject),
-            device: device(100),
-            keys: super::signed::dkeys(100),
-        },
-        Kind::DeviceRemove => Op::DeviceRemove {
-            device: device(subject),
-        },
+        Kind::DeviceAdd => device_add_op(subject, 100),
+        Kind::DeviceRemove => device_remove_op(subject),
         Kind::EscrowOpen => Op::EscrowOpen {
             member: member(subject),
             reason: EscrowReason::LegalRequest,
@@ -383,15 +394,17 @@ fn entry_of(kit: &SignedKit, c: &Cell, subject: u8) -> crate::proposal::RawEntry
             },
         },
         Kind::EscrowSet => Op::EscrowSet {
-            escrow_pub: [9; 32],
+            escrow_pub: seal_key(9),
             holders: [member(1), member(2)].into_iter().collect(),
         },
-        Kind::AuditKey => Op::AuditKeySet { audit_pub: [8; 32] },
+        Kind::AuditKey => Op::AuditKeySet {
+            audit_pub: seal_key(8),
+        },
         Kind::AdminQuorum => Op::AdminQuorumSet {
             quorum: AdminQuorum::TWO,
         },
         Kind::Delegate => Op::Delegate {
-            key: key(40),
+            key: delegate_key(40),
             ops: [OpName::MemberSuspend].into_iter().collect::<BTreeSet<_>>(),
             expires: None,
         },
@@ -406,32 +419,7 @@ fn entry_of(kit: &SignedKit, c: &Cell, subject: u8) -> crate::proposal::RawEntry
             app: None,
         },
     };
-    let assertions = if matches!(c.kind, Kind::EscrowOpen) {
-        let mut all = vec![AssertionVerdict {
-            key: device(device_n),
-            user_verified: true,
-            challenge_matches: true,
-            rp_ok: true,
-        }];
-        if c.met {
-            all.push(AssertionVerdict {
-                key: device(4),
-                user_verified: true,
-                challenge_matches: true,
-                rp_ok: true,
-            });
-        }
-        all
-    } else {
-        Vec::new()
-    };
-    kit.entry(
-        Signer::Device(device(device_n)),
-        op,
-        cosigners,
-        assertions,
-        None,
-    )
+    kit.entry_by(device_n, cosigners, op)
 }
 
 /// The kinds that ask for a subject member, with the relations that make sense for them.
@@ -634,6 +622,31 @@ fn matrix_admin_member_role_in_scope_lower_quorum_short() {
     assert_eq!(subject, subject_of(Role::GroupAdmin, true));
     assert_eq!(expected(&cell), Expect::Admit);
     assert_eq!(actual(kit.verdict(&entry_of(&kit, &cell, subject))), Ok(()));
+}
+
+#[test]
+fn an_admin_is_no_second_person_for_the_devices_of_an_owner() {
+    let kit = universe();
+    for (op, owners) in [
+        (device_add_op(20, 100), [2u8, 30]),
+        (device_remove_op(20), [2, 30]),
+    ] {
+        for admin in [3u8, 4, 21, 31] {
+            assert_eq!(
+                kit.verdict(&kit.entry_by(1, &[admin], op.clone())),
+                Err(Refusal::QuorumShort { have: 1, need: 2 }),
+                "{op:?} with admin {admin}"
+            );
+        }
+        for owner in owners {
+            assert_eq!(kit.verdict(&kit.entry_by(1, &[owner], op.clone())), Ok(()));
+        }
+        // The owner himself, asked from above, is no second person either.
+        assert_eq!(
+            kit.verdict(&kit.entry_by(1, &[20], op.clone())),
+            Err(Refusal::QuorumShort { have: 1, need: 2 })
+        );
+    }
 }
 
 #[test]

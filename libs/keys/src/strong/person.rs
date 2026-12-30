@@ -11,11 +11,14 @@
 //! key of each space is sealed to key 2. The phone needs no code for that, only the public halves of
 //! the ways, which stand in the team log.
 //!
+//! In a company that keeps a recovery key, the key of a managed person is sealed to that one as well. So the
+//! company still opens her files on the day after she has left.
+//!
 //! # The three rules
 //!
 //! 1. **Nobody is left out.** [`make_missing`] works from the person as the log has her *after* the
 //!    entry ([`Person`]): all devices that count, all ways of the set that counts and of every set that
-//!    waits. [`check_nobody_left_out`] is the same rule for whoever only takes a change, a server for
+//!    waits, and the company of a managed person. [`check_nobody_left_out`] is the same rule for whoever only takes a change, a server for
 //!    example, and it needs no secret.
 //! 2. **The old wrap goes last.** This module never deletes, and no function gives a list to delete
 //!    before the new wraps are stored: [`may_go`] looks at what is stored and at what the log says now. It can
@@ -37,7 +40,7 @@ pub use super::ring::{Opened, WrapFailed};
 use super::recovery::{SetNumber, StandingWays, Way, WaysError};
 use super::ring::{open_all, Named};
 use super::{unseal, wrap, Ctx, Holds, Signer, StrongEnvelope, StrongError, StrongKeys, StrongPublic, Target};
-use crate::ids::{ChainSeq, DeviceId, Epoch, KeyId, MemberId};
+use crate::ids::{DeviceId, Epoch, KeyId, MemberId};
 use crate::member::{KeyBundle, KeyError};
 use crate::seam::Entropy;
 
@@ -50,8 +53,6 @@ pub struct PersonKey {
     pub epoch: Epoch,
     /// The public halves.
     pub keys: StrongPublic,
-    /// The place of the entry that names it.
-    pub since: ChainSeq,
 }
 
 impl PersonKey {
@@ -79,9 +80,8 @@ pub struct PersonDevice {
     pub kem: KemPublic,
 }
 
-/// A person as the team log has her after an entry: her newest key, the devices that count, and the
-/// ways back. A device that waits for its time is not among the devices: it gets the key when its wait
-/// is over.
+/// A person as the team log has her after an entry: her newest key, and everybody to whom it is sealed. A
+/// device that waits for its time is not among the devices: it gets the key when its wait is over.
 ///
 /// Caller: every function of this module.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +94,9 @@ pub struct Person {
     pub devices: Vec<PersonDevice>,
     /// The ways back: the set that counts and those that wait.
     pub ways: StandingWays,
+    /// The recovery key of the company (`escrow_set` in the team log). It is there only for a managed person of a
+    /// company that has one.
+    pub company: Option<KemPublic>,
 }
 
 /// The key before the newest one, for whoever makes the envelopes.
@@ -130,6 +133,8 @@ pub enum LeftOut {
         /// The way in it.
         way: Way,
     },
+    /// The company of a managed person. Nobody would notice before she has left, and then her files stay closed.
+    Company,
 }
 
 /// Which stored envelopes may be deleted now.
@@ -143,15 +148,16 @@ pub enum MayGo {
     NotYet(LeftOut),
 }
 
-/// Everybody who has to have the newest key: the devices, then the ways.
+/// Everybody who has to have the newest key: the devices, then the ways, then the company.
 fn receivers(person: &Person) -> impl Iterator<Item = (LeftOut, &KemPublic)> {
     let devices = person.devices.iter().map(|device| (LeftOut::Device(device.device), &device.kem));
     let ways = person.ways.all().map(|(set, way)| (LeftOut::Way { set, way: way.way }, &way.seal));
-    devices.chain(ways)
+    let company = person.company.iter().map(|key| (LeftOut::Company, key));
+    devices.chain(ways).chain(company)
 }
 
-/// Whether every device that counts and every way back has the newest key of the person. `stored` is
-/// what lies on the server already together with what the change brings.
+/// Whether every device that counts, every way back and the company of a managed person has the newest key of the
+/// person. `stored` is what lies on the server already together with what the change brings.
 ///
 /// # Errors
 ///
@@ -172,7 +178,8 @@ pub fn check_nobody_left_out(person: &Person, stored: &BTreeSet<WrapName>) -> Re
 /// the one function for all changes:
 ///
 /// * the first key and the first ways (`stored` is empty);
-/// * a new key, `member_rekey`: one envelope for each device and each way, and the link;
+/// * a new key, `member_rekey`: one envelope for each device and each way, one for the company of a managed person,
+///   and the link;
 /// * a new set of ways, `recovery_set`: the newest key once for each way of the new set;
 /// * a new device, `device_add`: one envelope.
 ///
@@ -233,7 +240,7 @@ pub fn make_missing(
     match check_nobody_left_out(person, &have) {
         Ok(()) => Ok(made),
         Err(LeftOut::Way { set, way }) => Err(StrongError::Ways(WaysError::LeftOut { set, way })),
-        Err(LeftOut::Device(_)) => Err(StrongError::Key(KeyError::BundleMismatch)),
+        Err(LeftOut::Device(_) | LeftOut::Company) => Err(StrongError::Key(KeyError::BundleMismatch)),
     }
 }
 

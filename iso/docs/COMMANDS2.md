@@ -219,7 +219,8 @@ GUI: **Servers › Map**.
 | `reencode` | `pause <class>`, `resume <class>` | pauses or resumes a class's re-encoding (a signed config row) | W `ctl` |
 | `azctl cluster create` | | AzCtl's "New cluster": the eight databases (empty; each writer migrates its own), the map key in the Keychain, the cluster's root key, next map key and approver recovery key saved as a recovery-kit PDF (never uploaded), the genesis map with an empty server list, and the DNS TXT records. Approving the first server then makes it storage and the first voter (architecture 2.2, 2.19) | W all databases, `ctl`; Keychain; DNS provider |
 | `azctl meta recover` | `<surviving voter>` | break glass after a voter majority is lost for good: shows the last heartbeats and the provider's status, then, after the operator confirms, signs (map key, Touch ID) that the surviving voter is now the whole group; a restore epoch tells devices to send again what was committed after its last entry (architecture 2.4) | W `ctl` (signed epoch), metadata group |
-| `azctl meta skip` | `<index>` | passes over a committed metadata entry that every voter fails to apply: signed with the map key (Touch ID); every voter records it as skipped (architecture 2.4) | W metadata group |
+| `azctl meta skip` | `<index> [--cluster] [--dry-run]` | an entry that stops every server which tries it is passed over for good, and what it wrote is lost: first every server says how it stands to the entry, then the order, signed with the map key (Touch ID), goes to each of them; if it did not reach all, the same command goes on (architecture 2.4) | W metadata group |
+| `azctl meta retry` | `<index> [--cluster] [--dry-run]` | the servers that an entry stopped try it again, for a fault that is gone, such as a broken disk; refused as soon as one server has the order to pass it over | W metadata group |
 
 **The desired state**:
 

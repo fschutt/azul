@@ -122,6 +122,9 @@ pub enum EraseFault<F> {
     /// The registry says that rows are left and takes none.
     #[error("rows are left that do not go")]
     Stuck(Part),
+    /// The registry gives the same page of a space again and again.
+    #[error("the look for locks in a space does not advance")]
+    Circles(SpaceId),
     /// The journal has no line for the account.
     #[error("a deletion is under way, and the journal has no line for it")]
     NoLine,
@@ -332,6 +335,9 @@ fn look<S: Store>(
     let page = store.locks(account, &space, from.as_ref(), most)?;
     let locked = latest(locked, &page.locks, now);
     let stage = match page.next {
+        Next::From(mark) if page.read == 0 || from.as_ref() == Some(&mark) => {
+            return Err(EraseFault::Circles(space));
+        }
         Next::From(mark) => Stage::Looks {
             space,
             from: Some(mark),

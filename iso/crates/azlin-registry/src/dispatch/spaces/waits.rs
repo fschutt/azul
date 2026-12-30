@@ -19,6 +19,7 @@ use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Entry;
 use crate::entries::{LogMark, LogOf};
 use crate::error::{ApplyError, Invariant};
+use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::store::{Change, RegistryRead};
 
 /// Ends the waits of this list whose time has come, at the time of the entry. Without one nothing changes.
@@ -61,11 +62,19 @@ pub fn end_waits(
     };
     let mut changes = writes::follows(view, &state, &effects)?;
     changes.push(Change::PutLogMark(mark.clone()));
-    let events = writes::events(&entry.ctx, *account, *space, &effects);
+    // Whoever has a right from now on hears it by his row. The others hear that the list says something new, although it has no new entry: a device
+    // of a manager looks who has no key yet (`space_key_get`, `Missing`).
+    let list_is_new = DerivedEvent {
+        kind: EventKind::LogAppended,
+        account: *account,
+        subject: EventSubject::Space(*space),
+        audience: Audience::AllDevicesOfAccount,
+        index: entry.ctx.index,
+    };
     checks.spaces.keep(&mark, Arc::new(state));
     Ok(Applied {
         changes,
-        events,
+        events: vec![list_is_new],
         effects: Vec::new(),
         reply: (),
     })

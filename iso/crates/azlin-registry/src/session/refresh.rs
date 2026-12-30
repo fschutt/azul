@@ -17,8 +17,9 @@
 //!    whatever the state of the row is, and also when there is no such row;
 //! 2. the standing of the subject: the device (taken out, still waiting), the member (not active), the app
 //!    principal (not active, expired) and, for an app with an attestation policy, the facts;
-//! 3. the standing of the account: a ban whose grace is over, a lock, the client's version. An account in
-//!    the 14 days before it is deleted is not locked: its people still read;
+//! 3. the standing of the account: whether it is being erased, a ban whose grace is over, a lock, the
+//!    client's version. In the 14 days before an account is erased its people still read. After them it is
+//!    closed, except for the spaces of it that have to stay for a while;
 //! 4. for a device, the sign-in at the company. It does not hold an owner back: when that sign-in is down,
 //!    somebody has to be able to change the rule.
 //!
@@ -46,6 +47,7 @@ use azlin_seams::RestoreEpoch;
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::entries::team_place;
+use crate::erase_rows::{open_to, OpenTo};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::policy::PolicyCore;
 use crate::rows::{
@@ -195,6 +197,19 @@ impl From<Invariant> for Halt {
     }
 }
 
+/// The account for which somebody asks.
+struct Account {
+    row: AccountRow,
+    left: Left,
+}
+
+/// What is left of an account.
+enum Left {
+    All,
+    /// It is being erased, and some of its spaces have to stay for a while. They are read and not written.
+    KeptSpaces,
+}
+
 /// The account's side of a grant, once its standing is checked.
 struct Terms {
     access: DriveAccess,
@@ -257,20 +272,23 @@ fn by_device(
         .check_question(asked.named, asked.attempt, proof)
         .map_err(|_| RefreshRefusal::Unauthorized)?;
     check_device(&device)?;
-    let account = view
-        .account(&cmd.account)?
-        .ok_or(Invariant::new("device_without_account"))?;
+    let account = account_of(view, cmd, Invariant::new("device_without_account"))?;
     let member = view
         .member(&cmd.account, &device.member)?
         .ok_or(Invariant::new("device_without_member"))?;
     check_member(&member)?;
     let terms = account_terms(&account, ctx, cmd)?;
-    let sso = sso_terms(&account.policy.core, member.role, ctx.now, cmd.sso.as_ref())?;
+    let sso = sso_terms(
+        &account.row.policy.core,
+        member.role,
+        ctx.now,
+        cmd.sso.as_ref(),
+    )?;
     let facts = GrantFacts {
         account: cmd.account,
         member: device.member,
         device: Some(device.device),
-        policy_epoch: account.policy_epoch,
+        policy_epoch: account.row.policy_epoch,
         issued_at: ctx.now,
         expires_at: terms.expires_at,
         nonce: cmd.nonce,
@@ -357,16 +375,14 @@ fn by_app(
         }
     }
     let keys = member.keys.as_ref().ok_or(RefreshRefusal::Unauthorized)?;
-    let account = view
-        .account(&cmd.account)?
-        .ok_or(Invariant::new("member_without_account"))?;
+    let account = account_of(view, cmd, Invariant::new("member_without_account"))?;
     let terms = account_terms(&account, ctx, cmd)?;
     let grant = Grant {
         facts: GrantFacts {
             account: cmd.account,
             member: member.member,
             device: None,
-            policy_epoch: account.policy_epoch,
+            policy_epoch: account.row.policy_epoch,
             issued_at: ctx.now,
             expires_at: terms.expires_at,
             nonce: cmd.nonce,
@@ -421,9 +437,7 @@ fn by_recovery_way(
         .member(&cmd.account, member_id)?
         .ok_or(Invariant::new("way_without_member"))?;
     check_member(&member)?;
-    let account = view
-        .account(&cmd.account)?
-        .ok_or(Invariant::new("member_without_account"))?;
+    let account = account_of(view, cmd, Invariant::new("member_without_account"))?;
     let terms = account_terms(&account, ctx, cmd)?;
     let soon = ctx
         .now
@@ -434,7 +448,7 @@ fn by_recovery_way(
             account: cmd.account,
             member: member.member,
             device: None,
-            policy_epoch: account.policy_epoch,
+            policy_epoch: account.row.policy_epoch,
             issued_at: ctx.now,
             expires_at: terms.expires_at.min(soon),
             nonce: cmd.nonce,
@@ -475,12 +489,29 @@ fn check_member(member: &MemberRow) -> Result<(), RefreshRefusal> {
     }
 }
 
+/// The account that `cmd` names. One that is being erased is closed for everybody, and may have no row any
+/// more, so that is asked first.
+fn account_of(
+    view: &impl RegistryRead,
+    cmd: &RefreshCmd,
+    missing: Invariant,
+) -> Result<Account, Halt> {
+    let left = match open_to(view, cmd.account)? {
+        OpenTo::All => Left::All,
+        OpenTo::KeptSpaces => Left::KeptSpaces,
+        OpenTo::Nobody => return Err(RefreshRefusal::AccountLocked.into()),
+    };
+    let row = view.account(&cmd.account)?.ok_or(missing)?;
+    Ok(Account { row, left })
+}
+
 /// What the account lets this refresh have: a ban whose grace is over refuses, a locked account
 /// refuses, an old client refuses; then the credential's access and its end.
 ///
 /// A ban within its grace reads only: its credentials end within [`BANNED_CREDENTIAL_TTL`] and never
 /// after the grace (the token server's `issue_creds`).
-fn account_terms(account: &AccountRow, ctx: &ApplyCtx, cmd: &RefreshCmd) -> Result<Terms, Halt> {
+fn account_terms(account: &Account, ctx: &ApplyCtx, cmd: &RefreshCmd) -> Result<Terms, Halt> {
+    let Account { row: account, left } = account;
     let policy = &account.policy.core;
     // `ban_until` is the end of the grace (DRIFT X-DELTA-W1S9B-3): reads until then, nothing after
     let grace = match account.ban_until {
@@ -512,7 +543,12 @@ fn account_terms(account: &AccountRow, ctx: &ApplyCtx, cmd: &RefreshCmd) -> Resu
             expires_at = expires_at.min(cap).min(until.start());
             DriveAccess::Banned
         }
-        None => account_access(account),
+        None => match (account_access(account), left) {
+            (DriveAccess::Writable, Left::KeptSpaces) => {
+                DriveAccess::ReadOnly(ReadOnlyWhy::Closing)
+            }
+            (access, Left::All | Left::KeptSpaces) => access,
+        },
     };
     Ok(Terms { access, expires_at })
 }

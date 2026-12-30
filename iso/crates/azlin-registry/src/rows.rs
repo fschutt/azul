@@ -11,6 +11,7 @@
 //! | [`AccountRow`] | `reg_account` | the account: kind, state, holds, ban, entitlement, quota, policy |
 //! | [`MemberRow`] | `reg_member` | a person or an app in an account (and an app's facts) |
 //! | [`DeviceRow`] | `reg_device` | a device: keys, state, enrollment hold, last seen, the credential it got last |
+//! | [`InvitationRow`] | `reg_invitation` | a paid plan that waits for the first who shows its secret |
 //! | [`RevocationRow`] | `reg_revocation` | a revoked device, member, credential nonce or key epoch |
 //! | [`LogLine`] | `reg_account_log` | one line of an account's bounded log (the old lockdown log) |
 //! | [`KeyEpochRow`] | `reg_key_epoch` | a metadata group's identity or credential key, sealed to the voters |
@@ -38,9 +39,9 @@ use azlin_keys::Span;
 use azlin_regbase::{
     verify_key_proof, AccountId, AccountKind, AccountRole, AsksFrom, BoundError, ClientVersion,
     CredentialNonce, DayStart, DeviceId, Exporter, Features, HardwareKey, KeyEpoch, KeyProof,
-    LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError, ProofKeys,
-    RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerPublic,
-    SmallText, StrongColumns, UserGroupId, VoterId,
+    LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError, ProofKeys, RegionId,
+    RegionSet, SealPublic, SealedBlob, SignedBytes, SignerPublic, SmallText, StrongColumns,
+    UserGroupId, VoterId,
 };
 use azlin_seams::{ByteCount, Hash48, RestoreEpoch};
 
@@ -860,6 +861,31 @@ registry_tables! {
         /// ADDITION (D-3): the day from which the row may be pruned (a revoked credential nonce is
         /// forgotten once the credential has expired); `None`: kept.
         pub prune_after: Option<DayStart> => ["prune_after" DayStart Time],
+    }
+
+    /// A row of `reg_invitation` (DRIFT D-3): a paid plan that waits for the first who shows its secret.
+    ///
+    /// *Example:* somebody orders a team, and the payments service signs a paper with the hash of a secret in
+    /// it. The first entry of the new team log brings the secret, and the account gets its plan in the same
+    /// step.
+    ///
+    /// The paper says what the plan is and until when it can be used. No column repeats a part of it.
+    ///
+    /// Caller: `RegistryRead::invitation`, `Change::PutInvitation`; the order of the first entry.
+    table "reg_invitation", pub struct InvitationRow {
+        /// `secret_hash`: the hash of the secret. Who knows only the hash opens nothing. So the order of the
+        /// first entry brings the secret itself, and every server sees that somebody knew it. It stands in
+        /// the log from then on, where it is worth nothing any more: the invitation is used.
+        pub secret_hash: Hash48 => ["secret_hash" NotATime Hash],
+        /// `signed`: the paper of the payments service. Whoever uses the row checks its signature again, so
+        /// one that was signed with a key that was revoked since then gives no plan.
+        pub signed: SignedBytes => ["signed" NotATime Signed],
+        /// `used_by`: the account that has got the plan. `None`: nobody has shown the secret yet.
+        ///
+        /// A used row stays until its last day, so a second try with the same secret hears that it was used.
+        pub used_by: Option<AccountId> => ["used_by" NotATime Id],
+        /// `over_from`: the first day on which the paper is too old for everybody. The row goes away then.
+        pub over_from: DayStart => ["over_from" DayStart Time],
     }
 
     /// A line of an account's log (planning/architecture.md section 4.1: "Moved out of databases

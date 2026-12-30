@@ -3,10 +3,10 @@
 //! inviter's device confirms it ... before the `member_join` entry takes effect"; lane W1-S17c2). Every
 //! entry goes through `verify_signatures` and `admit` (`SignedKit`).
 
-use azlin_seams::{hash32, AccountKind, Hash32};
+use azlin_seams::{hash48, AccountKind};
 
-use super::kit::{device, key, member};
-use super::signed::{dkeys, invite_op, join_op, universe, SignedKit};
+use super::kit::{delegate_key, device, device_add_op, key, member};
+use super::signed::{dkeys, invite_op, join_op, universe, unseen, SignedKit};
 use crate::admit::{Invalid, Refusal};
 use crate::devices::DeviceState;
 use crate::invite::{invite_hash, INVITE_HASH_DOMAIN};
@@ -28,7 +28,6 @@ fn join_by(kit: &SignedKit, n: u8, secret: u8, cosigners: &[u8]) -> crate::propo
         Signer::Device(device(n)),
         join_op(n, secret),
         cosigners,
-        Vec::new(),
         None,
     )
 }
@@ -46,21 +45,18 @@ fn member_join_needs_the_invite_preimage() {
             "secret {wrong}"
         );
     }
-    // The hash is not the secret: the hash itself, as a "secret", does not open it.
+    // The hash is not the secret: the hash itself, as a "secret", does not open it. A secret has 32 bytes and a
+    // hash 48, so its first 32.
+    let mut first = [0; 32];
+    first.copy_from_slice(&invite_hash(&InviteSecret([2; 32])).as_bytes()[..32]);
     let hash_as_secret = Op::MemberJoin {
         member: member(2),
         device: device(2),
         member_keys: dkeys(152),
         device_keys: dkeys(2),
-        secret: InviteSecret(*invite_hash(&InviteSecret([2; 32])).as_bytes()),
+        secret: InviteSecret(first),
     };
-    let entry = kit.entry(
-        Signer::Device(device(2)),
-        hash_as_secret,
-        &[1],
-        Vec::new(),
-        None,
-    );
+    let entry = kit.entry(Signer::Device(device(2)), hash_as_secret, &[1], None);
     assert_eq!(kit.verdict(&entry), Err(Refusal::InviteInvalid));
     // A member nobody invited, and one the invitation is not for.
     assert_eq!(
@@ -76,9 +72,9 @@ fn member_join_needs_the_inviters_cosignature() {
     kit.enrol(3, Role::Admin, &[], None);
     kit.enrol(5, Role::Member, &[], None);
     kit.must(3, invite_op(4, &[]));
-    // No cosignature, a cosignature of an owner who is not the inviter, of a member, of the joiner
-    // itself: the inviter's device has not confirmed.
-    let cases: [&[u8]; 4] = [&[], &[1], &[5], &[4]];
+    // No cosignature, a cosignature of an owner who is not the inviter, of a member: the inviter's device has
+    // not confirmed.
+    let cases: [&[u8]; 3] = [&[], &[1], &[5]];
     for cosigners in cases {
         assert_eq!(
             kit.verdict(&join_by(&kit, 4, 4, cosigners)),
@@ -86,18 +82,16 @@ fn member_join_needs_the_inviters_cosignature() {
             "cosigners {cosigners:?}"
         );
     }
+    // The joiner's own device is in no log yet, so it signs along nowhere.
+    assert_eq!(
+        kit.verdict(&join_by(&kit, 4, 4, &[4])),
+        Err(Refusal::SignerUnknown)
+    );
     // The inviter's device confirms.
     assert_eq!(kit.verdict(&join_by(&kit, 4, 4, &[3])), Ok(()));
     // So does another device of the inviter.
     let mut two_devices = kit.clone();
-    two_devices.must(
-        3,
-        Op::DeviceAdd {
-            member: member(3),
-            device: device(33),
-            keys: dkeys(33),
-        },
-    );
+    two_devices.must(3, device_add_op(3, 33));
     assert_eq!(kit.verdict(&join_by(&kit, 4, 4, &[3, 1])), Ok(()));
     assert_eq!(
         two_devices.verdict(&join_by(&two_devices, 4, 4, &[33])),
@@ -106,7 +100,7 @@ fn member_join_needs_the_inviters_cosignature() {
     // A cosignature that does not verify is no confirmation.
     let mut damaged = join_by(&kit, 4, 4, &[3]);
     damaged.cosigs[0].1[0] ^= 1;
-    assert_eq!(kit.verdict(&damaged), Err(Refusal::InviteInvalid));
+    assert_eq!(kit.verdict(&damaged), Err(Refusal::BadSignature));
     // The inviter must still be an Active member: a suspended inviter confirms nothing.
     let mut suspended = kit.clone();
     suspended.must(1, Op::MemberSuspend { member: member(3) });
@@ -125,19 +119,13 @@ fn an_invitation_made_by_a_delegate_key_is_confirmed_by_an_owner_or_an_admin() {
         1,
         &[4],
         Op::Delegate {
-            key: key(40),
+            key: delegate_key(40),
             ops,
             expires: None,
         },
     );
     // The identity service invites member 70; nobody invited it, so no member's device is "the inviter".
-    let by_service = kit.entry(
-        Signer::DelegateKey(key(40)),
-        invite_op(70, &[3]),
-        &[],
-        Vec::new(),
-        None,
-    );
+    let by_service = kit.entry(Signer::DelegateKey(key(40)), invite_op(70, &[3]), &[], None);
     kit.push(by_service).expect("a delegate key invites");
     assert_eq!(
         kit.state
@@ -188,7 +176,7 @@ fn invite_cannot_be_used_twice() {
         device_keys: dkeys(90),
         secret: InviteSecret([2; 32]),
     };
-    let entry = kit.entry(Signer::Device(device(90)), again, &[1], Vec::new(), None);
+    let entry = kit.entry(Signer::Device(device(90)), again, &[1], None);
     assert_eq!(kit.verdict(&entry), Err(Refusal::InviteInvalid));
     // That secret opens no other member's invitation either: member 3's hash is another secret's.
     let borrowed = Op::MemberJoin {
@@ -198,7 +186,7 @@ fn invite_cannot_be_used_twice() {
         device_keys: dkeys(91),
         secret: InviteSecret([2; 32]),
     };
-    let entry = kit.entry(Signer::Device(device(91)), borrowed, &[1], Vec::new(), None);
+    let entry = kit.entry(Signer::Device(device(91)), borrowed, &[1], None);
     assert_eq!(kit.verdict(&entry), Err(Refusal::InviteInvalid));
     // Member 3 joins with its own.
     assert_eq!(kit.verdict(&join_by(&kit, 3, 3, &[1])), Ok(()));
@@ -218,11 +206,11 @@ fn join_by_a_wrong_secret_refused() {
         device_keys: dkeys(1),
         secret: InviteSecret([2; 32]),
     };
-    let entry = kit.entry(Signer::Device(device(1)), taken, &[1], Vec::new(), None);
+    let entry = kit.entry(Signer::Device(device(1)), taken, &[1], None);
     assert_eq!(kit.verdict(&entry), Err(Refusal::Invalid(Invalid::IdTaken)));
     // The new device signs with the key it registers: another signature does not do.
     let mut forged = join_by(&kit, 2, 2, &[1]);
-    forged.sig = super::signed::sign_with([77; 32], &forged.preimage);
+    forged.sig = super::signed::sign_with(77, &forged.preimage);
     assert_eq!(kit.verdict(&forged), Err(Refusal::BadSignature));
 }
 
@@ -233,10 +221,10 @@ fn the_invite_hash_is_a_domain_separated_hash_of_the_secret() {
     assert_ne!(invite_hash(&secret), invite_hash(&InviteSecret([8; 32])));
     assert_eq!(
         invite_hash(&secret),
-        hash32(INVITE_HASH_DOMAIN, &[&[7u8; 32]])
+        hash48(INVITE_HASH_DOMAIN, &[&[7u8; 32]])
     );
     // It is not the secret.
-    assert_ne!(invite_hash(&secret), Hash32::from_bytes([7; 32]));
+    assert_ne!(invite_hash(&secret).as_bytes()[..32], [7; 32]);
     assert_eq!(INVITE_HASH_DOMAIN, "azlin-teamlog-invite-v1");
 }
 
@@ -273,15 +261,9 @@ fn an_invitation_of_a_member_who_is_no_longer_invited_opens_nothing() {
 fn an_inviters_device_in_its_hold_does_not_confirm_a_join() {
     let mut kit = SignedKit::new(AccountKind::Team);
     kit.enrol(3, Role::Admin, &[], None);
-    // The owner enrols a second device for admin 3: the quorum path, so it starts in its hold.
-    kit.must(
-        1,
-        Op::DeviceAdd {
-            member: member(3),
-            device: device(70),
-            keys: dkeys(70),
-        },
-    );
+    // The owner enrols a second device for admin 3, and nobody saw it, so it starts with a wait of 24 hours.
+    let second = unseen(kit.entry_by(1, &[], device_add_op(3, 70)));
+    kit.must_push(second);
     assert!(matches!(
         kit.state.device(&device(70)).expect("a device").state,
         DeviceState::Pending { .. }

@@ -18,7 +18,7 @@ use crate::devices::{
 };
 use crate::rows::{DeviceRow, DeviceState, EnrolledBy, FamilyRow, MemberRow};
 use crate::store::{Change, PageLimit, RegistryRead};
-use crate::testkit::{key_proof, keys_with, signing_key, Fixture};
+use crate::testkit::{key_proof, keys_with, settled_log, signing_key, Fixture};
 
 /// A leader stamp inside the fixture's day (eight hours into 2027-01-15): not a day start.
 pub const NOW: u64 = 1_800_000_000;
@@ -96,7 +96,8 @@ pub struct World {
 impl World {
     /// The business fixture: an owner, one admin, two members.
     pub fn business() -> World {
-        let f = Fixture::business(1, 2);
+        let mut f = Fixture::business(1, 2);
+        f.reg.seed(&[settled_log(f.account, at(NOW + 1_000 * DAY))]);
         let account = f.account;
         let owner = f.owner;
         let admin = f.admins[0];

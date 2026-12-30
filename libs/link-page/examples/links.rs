@@ -25,10 +25,9 @@ use std::{
 
 use azcloud_kit::page_links::{make, stop, Signs, Wish};
 use azlin_keys::SeededEntropy;
-use azlin_linkkit::testing::{manifest, Connection, Storage, NOON};
+use azlin_linkkit::testing::{manifest, send_to, Connection, Storage, NOON};
 use azlin_wire::{
-    ids::RequestId,
-    values::{Setting, Switch},
+    values::Switch,
     verbs::{Guesses, LinkOpened, LoginOutcome, Rights},
 };
 use azul_storage::{
@@ -133,7 +132,7 @@ fn scene(name: &str) -> Result<Storage, Box<dyn Error>> {
             storage.open.rights = Rights::PreviewOnly;
             storage.open.watermark = Switch::On;
         }
-        "takes files" => storage.open.request = Setting::Is(RequestId::from_bytes([3; 16])),
+        "takes files" => storage.takes_files(&send_to(3), &mut SeededEntropy::from_u64(2)),
         "app" => storage.face.app_only = Switch::On,
         "named" => storage.face.open_log = Switch::On,
         "ended" => storage.says.push_back(LinkOpened::Ended),

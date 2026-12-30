@@ -6,26 +6,33 @@
 use azlin_chain::{ChainId, Head, Tip};
 use azlin_policy::{
     apply as apply_patch, AdminQuorum, AudienceSet, AuditLevel, DeviceApproval, ExternalSharing,
-    Field, LinkMakers, LinkPolicyPatch, ManagedDefault, PaddingPolicy, PolicyPatch,
+    Field, LinkMakers, LinkPolicyPatch, ManagedDefault, PaddingPolicy, Policy, PolicyPatch,
     RequestPolicyPatch, UpdatePolicy,
 };
-use azlin_regbase::ClientVersion;
+use azlin_regbase::{ClientVersion, CosignedBy, Place, Way};
 use azlin_seams::{
     AccountId, AccountKind, ByteCount, ChainSeq, Epoch, Hash48, PolicyEpoch, RestoreEpoch, Span,
 };
 
-use super::kit::{account, at, by, device, group, hash, keys, member, rich_business, secret_hash};
-use crate::apply::{apply, Admitted, EntryMeta};
+use super::kit::{
+    account, along, at, by, delegate_key, device, group, hash, key, keys, keys_of, member,
+    passkey_id, passkey_key, random, rich_business, seal_key, secret_hash, way_keys,
+};
+use crate::apply::{apply, Actor, Admitted, EntryMeta};
 use crate::codec::{entry_bytes, EntryCodec};
 use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, NotAnEntry};
-use crate::devices::{Device, DeviceState, EnrolledBy, PublicKeys};
+use crate::devices::{Device, DeviceState, EnrolledBy};
 use crate::groups::Group;
 use crate::hash::{entry_hash, policy_patch_bytes, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
-use crate::members::{AppSpec, Invite, Member, MemberState};
-use crate::ops::{EntitlementState, EntitlementVersion, EscrowReason, Op, OpName, PolicyScope};
+use crate::members::{AppSpec, InRole, Invite, KeyStands, Member, MemberState, WaySet};
+use crate::ops::{
+    EntitlementState, EntitlementVersion, EscrowReason, NextGroupKey, Op, OpName, PolicyScope,
+    WayKeys,
+};
 use crate::proposal::Signer;
 use crate::roles::Role;
-use crate::state::{Delegation, EntitlementFacts, PendingOpen, TeamState};
+use crate::state::{Delegation, EntitlementFacts, Life, PendingOpen, RefusedKey, TeamState};
+use crate::waiting::Waiting;
 
 fn base() -> TeamState {
     rich_business().state
@@ -35,16 +42,18 @@ fn base() -> TeamState {
 fn state_hash_independent_of_insertion_order() {
     let rich = base();
     // Two replicas that learned the same facts in opposite orders.
-    let mut forward = TeamState::empty(account(), AccountKind::Business);
-    let mut backward = TeamState::empty(account(), AccountKind::Business);
+    let mut forward = TeamState::empty(account());
+    let mut backward = TeamState::empty(account());
     for state in [&mut forward, &mut backward] {
         state.genesis_hash = rich.genesis_hash;
         state.tip = rich.tip.clone();
         state.policy = rich.policy.clone();
         state.policy_epoch = rich.policy_epoch;
-        state.escrow_pub = rich.escrow_pub;
+        state.escrow_pub = rich.escrow_pub.clone();
         state.escrow_holders = rich.escrow_holders.clone();
-        state.audit_pub = rich.audit_pub;
+        state.audit_pub = rich.audit_pub.clone();
+        state.group_keys = rich.group_keys.clone();
+        state.refused_keys = rich.refused_keys.clone();
         state.seal_epoch = rich.seal_epoch;
         state.entitlement = rich.entitlement.clone();
         // The past is a history. It has one order, that of the entries.
@@ -57,6 +66,8 @@ fn state_hash_independent_of_insertion_order() {
     let patches: Vec<_> = rich.group_patches.iter().collect();
     let delegations: Vec<&Delegation> = rich.delegations.values().collect();
     let opens: Vec<&PendingOpen> = rich.pending_opens.values().collect();
+    let orders: Vec<&Waiting> = rich.waiting.values().collect();
+    assert_eq!(orders.len(), 2, "a device and an escrow opening wait");
     for value in &members {
         forward.members.insert(value.id, (*value).clone());
     }
@@ -88,16 +99,24 @@ fn state_hash_independent_of_insertion_order() {
         backward.group_patches.insert(**group_id, (*patch).clone());
     }
     for value in &delegations {
-        forward.delegations.insert(value.key, (*value).clone());
+        forward.delegations.insert(value.key.id(), (*value).clone());
     }
     for value in delegations.iter().rev() {
-        backward.delegations.insert(value.key, (*value).clone());
+        backward
+            .delegations
+            .insert(value.key.id(), (*value).clone());
     }
     for value in &opens {
         forward.pending_opens.insert(value.seq, (*value).clone());
     }
     for value in opens.iter().rev() {
         backward.pending_opens.insert(value.seq, (*value).clone());
+    }
+    for value in &orders {
+        forward.waiting.insert(value.place.seq, (*value).clone());
+    }
+    for value in orders.iter().rev() {
+        backward.waiting.insert(value.place.seq, (*value).clone());
     }
     assert_eq!(forward.canonical_bytes(), backward.canonical_bytes());
     assert_eq!(forward.state_hash(), backward.state_hash());
@@ -141,7 +160,7 @@ fn entry_hash_is_the_hash_of_the_preimage_under_its_domain() {
 fn genesis_state_pins_genesis_hash() {
     let state = TeamState::genesis_state(
         account(),
-        AccountKind::Team,
+        &Policy::defaults(AccountKind::Team),
         member(1),
         device(1),
         &keys(1),
@@ -175,7 +194,7 @@ fn genesis_state_pins_genesis_hash() {
     // `apply` of the genesis entry makes the very same state. The chain of an account born after two
     // restores stands in restore epoch 2 from the start, and its genesis carries exactly that epoch (an
     // entry never moves the epoch: X-DELTA-W1S47A-3).
-    let mut via_apply = TeamState::empty(account(), AccountKind::Team);
+    let mut via_apply = TeamState::empty(account());
     via_apply.tip.raise_floor(RestoreEpoch::new(2));
     let meta = EntryMeta {
         account: account(),
@@ -183,6 +202,7 @@ fn genesis_state_pins_genesis_hash() {
         prev: azlin_seams::Hash48::ZERO,
         hash: hash(7),
         epoch: RestoreEpoch::new(2),
+        at: at(500),
     };
     let effects = apply(
         &mut via_apply,
@@ -196,6 +216,8 @@ fn genesis_state_pins_genesis_hash() {
                 device: device(1),
                 member_keys: keys(1),
                 device_keys: keys(101),
+                random: random(),
+                policy: Policy::defaults(AccountKind::Team),
             },
             None,
         ),
@@ -206,7 +228,7 @@ fn genesis_state_pins_genesis_hash() {
     // The genesis hash is part of the hash of the state: another genesis, another state.
     let other = TeamState::genesis_state(
         account(),
-        AccountKind::Team,
+        &Policy::defaults(AccountKind::Team),
         member(1),
         device(1),
         &keys(1),
@@ -458,6 +480,27 @@ fn group_mut(state: &mut TeamState, n: u8) -> &mut Group {
         .expect("a group of the base state")
 }
 
+/// The passkeys, the paper and the refused device of the base state, and the first order that waits in it.
+fn ways_mut(state: &mut TeamState) -> &mut WaySet {
+    member_mut(state, 2).recovery.as_mut().expect("a paper")
+}
+
+fn refused_mut(state: &mut TeamState) -> &mut RefusedKey {
+    state.refused_keys.values_mut().next().expect("a refusal")
+}
+
+fn waiting_mut(state: &mut TeamState) -> &mut Waiting {
+    state.waiting.values_mut().next().expect("an order")
+}
+
+fn group_key_mut(state: &mut TeamState) -> &mut NextGroupKey {
+    state.group_keys.get_mut(&group(12)).expect("a key")
+}
+
+fn later(at: &mut azlin_seams::Stamp) {
+    *at = at.checked_add(Span::secs(1)).expect("a time");
+}
+
 /// A case: the closure is coerced to a function pointer here, where its argument type is known.
 fn case(name: &'static str, change: fn(&mut TeamState)) -> Case {
     (name, change)
@@ -467,7 +510,16 @@ fn cases() -> Vec<Case> {
     vec![
         // ---- TeamState --------------------------------------------------------------------
         case("account", |s| s.account = AccountId::from_bytes([0xBB; 16])),
-        case("kind", |s| s.kind = AccountKind::Team),
+        case("life", |s| {
+            s.life = Life::Deleted {
+                by: Place {
+                    seq: ChainSeq::MIN,
+                    hash: hash(1),
+                    restores: RestoreEpoch::ZERO,
+                },
+                at: at(1),
+            }
+        }),
         case("genesis_hash", |s| s.genesis_hash = Some(hash(0x77))),
         case("genesis_hash none", |s| s.genesis_hash = None),
         case("tip head hash", |s| {
@@ -546,11 +598,11 @@ fn cases() -> Vec<Case> {
         case("policy_epoch", |s| s.policy_epoch = PolicyEpoch::new(99)),
         case("delegations: one more", |s| {
             let mut copy = s.delegations.values().next().expect("a delegation").clone();
-            copy.key = super::kit::key(41);
-            s.delegations.insert(copy.key, copy);
+            copy.key = delegate_key(41);
+            s.delegations.insert(copy.key.id(), copy);
         }),
         case("delegations: one less", |s| s.delegations.clear()),
-        case("escrow_pub", |s| s.escrow_pub = Some([1; 32])),
+        case("escrow_pub", |s| s.escrow_pub = Some(seal_key(1))),
         case("escrow_pub none", |s| s.escrow_pub = None),
         case("escrow_holders: one more", |s| {
             s.escrow_holders.insert(member(3));
@@ -558,7 +610,7 @@ fn cases() -> Vec<Case> {
         case("escrow_holders: one less", |s| {
             s.escrow_holders.remove(&member(1));
         }),
-        case("audit_pub", |s| s.audit_pub = Some([2; 32])),
+        case("audit_pub", |s| s.audit_pub = Some(seal_key(2))),
         case("audit_pub none", |s| s.audit_pub = None),
         case("seal_epoch", |s| {
             s.seal_epoch = Epoch::new(2).expect("epoch 2")
@@ -570,6 +622,91 @@ fn cases() -> Vec<Case> {
             copy.seq = ChainSeq::new(copy.seq.get() + 1);
             s.pending_opens.insert(copy.seq, copy);
         }),
+        case("group_keys: one less", |s| s.group_keys.clear()),
+        case("group_keys: one more", |s| {
+            let copy = group_key_mut(s).clone();
+            s.group_keys.insert(group(13), copy);
+        }),
+        case("group_key.epoch", |s| {
+            group_key_mut(s).epoch = Epoch::new(2).expect("epoch 2")
+        }),
+        case("group_key.public", |s| {
+            group_key_mut(s).public = seal_key(0xF4)
+        }),
+        case("refused_keys: one less", |s| s.refused_keys.clear()),
+        case("refused_keys: one more", |s| {
+            let copy = RefusedKey {
+                by: member(2),
+                ..refused_mut(s).clone()
+            };
+            s.refused_keys.insert((copy.key, copy.by), copy);
+        }),
+        case("waiting: one less", |s| {
+            s.waiting.pop_first();
+        }),
+        case("waiting: one more", |s| {
+            let mut copy = waiting_mut(s).clone();
+            copy.place.seq = ChainSeq::new(900);
+            s.waiting.insert(copy.place.seq, copy);
+        }),
+        // ---- RefusedKey ---------------------------------------------------------------------------
+        case("refused_key.key", |s| refused_mut(s).key = key(65)),
+        case("refused_key.device", |s| refused_mut(s).device = device(65)),
+        case("refused_key.by", |s| refused_mut(s).by = member(2)),
+        case("refused_key.at", |s| later(&mut refused_mut(s).at)),
+        case("refused_key.log_seq", |s| {
+            refused_mut(s).log_seq = ChainSeq::new(900)
+        }),
+        // ---- Waiting (the device d8 for m3, asked by the owner) ------------------------------------
+        case("waiting.place.seq", |s| {
+            waiting_mut(s).place.seq = ChainSeq::new(900)
+        }),
+        case("waiting.place.hash", |s| {
+            waiting_mut(s).place.hash = hash(0x78)
+        }),
+        case("waiting.place.restores", |s| {
+            waiting_mut(s).place.restores = RestoreEpoch::new(5)
+        }),
+        case("waiting.by device", |s| waiting_mut(s).by = by(1, 2)),
+        case("waiting.by member", |s| waiting_mut(s).by = by(2, 1)),
+        case("waiting.by paper", |s| {
+            waiting_mut(s).by = Actor::Recovery {
+                member: member(1),
+                way: Way::Code,
+            }
+        }),
+        case("waiting.by contacts", |s| {
+            waiting_mut(s).by = Actor::Recovery {
+                member: member(1),
+                way: Way::Contacts,
+            }
+        }),
+        case("waiting.by delegate", |s| {
+            waiting_mut(s).by = Actor::Delegate(key(40))
+        }),
+        case("waiting.by payments", |s| {
+            waiting_mut(s).by = Actor::Payments
+        }),
+        case("waiting.helpers device", |s| {
+            waiting_mut(s).helpers.push(along(2))
+        }),
+        case("waiting.helpers paper", |s| {
+            waiting_mut(s).helpers.push(CosignedBy::Recovery {
+                member: member(2),
+                way: Way::Code,
+            })
+        }),
+        case("waiting.helpers contacts", |s| {
+            waiting_mut(s).helpers.push(CosignedBy::Recovery {
+                member: member(2),
+                way: Way::Contacts,
+            })
+        }),
+        case("waiting.asked_at", |s| later(&mut waiting_mut(s).asked_at)),
+        case("waiting.counts_from", |s| {
+            later(&mut waiting_mut(s).counts_from)
+        }),
+        case("waiting.sealed", |s| waiting_mut(s).sealed = Some(vec![1])),
         // ---- Member (m2: an admin; m4: invited; m9: an app) ------------------------------------
         case("member.kind", |s| {
             member_mut(s, 2).kind = azlin_seams::MemberKind::App
@@ -582,19 +719,89 @@ fn cases() -> Vec<Case> {
         case("member.state", |s| {
             member_mut(s, 2).state = MemberState::Suspended
         }),
-        case("member.keys.sign", |s| {
-            member_mut(s, 2).keys.as_mut().expect("keys").sign = [0xF0; 32];
+        case("member.keys sign", |s| {
+            member_mut(s, 2).keys = Some(keys_of(0xF0, 62))
         }),
-        case("member.keys.kx", |s| {
-            member_mut(s, 2).keys.as_mut().expect("keys").kx = [0xF1; 32];
-        }),
-        case("member.keys.pq", |s| {
-            member_mut(s, 2).keys.as_mut().expect("keys").pq = Some(vec![1, 2, 3]);
-        }),
-        case("member.keys.strong", |s| {
-            member_mut(s, 2).keys.as_mut().expect("keys").strong = Some(vec![1, 2, 3]);
+        case("member.keys seal", |s| {
+            member_mut(s, 2).keys = Some(keys_of(62, 0xF1))
         }),
         case("member.keys none", |s| member_mut(s, 2).keys = None),
+        case("member.key_epoch", |s| {
+            member_mut(s, 2).key_epoch = Epoch::new(3).expect("epoch 3")
+        }),
+        case("member.key_seq", |s| {
+            member_mut(s, 2).key_seq = ChainSeq::new(900)
+        }),
+        case("member.key_stands", |s| {
+            member_mut(s, 2).key_stands = KeyStands::Due {
+                since: ChainSeq::MIN,
+            }
+        }),
+        case("member.key_stands since", |s| {
+            member_mut(s, 3).key_stands = KeyStands::Due {
+                since: ChainSeq::new(900),
+            }
+        }),
+        case("member.in_role", |s| {
+            member_mut(s, 2).in_role = InRole::FromTheStart
+        }),
+        case("member.in_role since", |s| {
+            member_mut(s, 2).in_role = InRole::Since(at(1))
+        }),
+        case("member.admin_since", |s| {
+            member_mut(s, 2).admin_since = InRole::FromTheStart
+        }),
+        case("member.admin_since since", |s| {
+            member_mut(s, 2).admin_since = InRole::Since(at(1))
+        }),
+        case("member.role_from", |s| {
+            member_mut(s, 2).role_from = ChainSeq::new(900)
+        }),
+        case("member.passkeys: one more", |s| {
+            let passkeys = &mut member_mut(s, 2).passkeys;
+            passkeys.insert(passkey_id(3), passkey_key(3));
+        }),
+        case("member.passkeys: one less", |s| {
+            member_mut(s, 2).passkeys.clear()
+        }),
+        case("member.passkeys: the key of one", |s| {
+            let passkeys = &mut member_mut(s, 2).passkeys;
+            passkeys.insert(passkey_id(2), passkey_key(3));
+        }),
+        case("member.passkeys: the id of one", |s| {
+            let passkeys = &mut member_mut(s, 2).passkeys;
+            passkeys.clear();
+            passkeys.insert(passkey_id(3), passkey_key(2));
+        }),
+        case("member.passkey_missed_until", |s| {
+            member_mut(s, 2).passkey_missed_until = Some(at(1))
+        }),
+        case("member.recovery none", |s| member_mut(s, 2).recovery = None),
+        case("member.out_from", |s| {
+            member_mut(s, 2).out_from = Some(ChainSeq::new(900))
+        }),
+        // ---- WaySet (m2: the first set, with a paper) ---------------------------------------------
+        case("ways.number", |s| {
+            ways_mut(s).number = Epoch::new(2).expect("epoch 2")
+        }),
+        case("ways: one more", |s| {
+            ways_mut(s).ways.insert(Way::Contacts, way_keys(61));
+        }),
+        case("ways: contacts and no paper", |s| {
+            let ways = &mut ways_mut(s).ways;
+            let keys = ways.remove(&Way::Code).expect("a paper");
+            ways.insert(Way::Contacts, keys);
+        }),
+        case("ways.sign", |s| {
+            let paper = ways_mut(s).ways.get_mut(&Way::Code);
+            paper.expect("a paper").sign = delegate_key(61);
+        }),
+        case("ways.seal", |s| {
+            let paper = ways_mut(s).ways.get_mut(&Way::Code);
+            paper.expect("a paper").seal = seal_key(61);
+        }),
+        case("ways.since", |s| later(&mut ways_mut(s).since)),
+        case("ways.log_seq", |s| ways_mut(s).log_seq = ChainSeq::new(900)),
         case("member.invite", |s| {
             member_mut(s, 2).invite = Some(Invite {
                 hash: secret_hash(1),
@@ -637,16 +844,18 @@ fn cases() -> Vec<Case> {
         }),
         // ---- Device (d8: pending, quorum, sealed label; d1: active) ----------------------------
         case("device.member", |s| device_mut(s, 8).member = member(2)),
-        case("device.keys.sign", |s| {
-            device_mut(s, 8).keys.sign = [0xF2; 32]
+        case("device.keys sign", |s| {
+            device_mut(s, 8).keys = keys_of(0xF2, 8)
         }),
-        case("device.keys.kx", |s| device_mut(s, 8).keys.kx = [0xF3; 32]),
-        case("device.keys.pq", |s| {
-            device_mut(s, 8).keys.pq = Some(vec![9])
+        case("device.keys seal", |s| {
+            device_mut(s, 8).keys = keys_of(8, 0xF3)
         }),
-        case("device.keys.strong", |s| {
-            device_mut(s, 8).keys.strong = Some(vec![9])
+        case("device.hold", |s| device_mut(s, 8).hold = Some(at(1))),
+        case("device.hold none", |s| device_mut(s, 8).hold = None),
+        case("device.out_from", |s| {
+            device_mut(s, 3).out_from = Some(ChainSeq::new(900))
         }),
+        case("device.out_from none", |s| device_mut(s, 3).out_from = None),
         case("device.state hold_until", |s| {
             let until = match device_mut(s, 8).state {
                 DeviceState::Pending { hold_until } => hold_until,
@@ -668,8 +877,11 @@ fn cases() -> Vec<Case> {
         case("device.enrolled_by", |s| {
             device_mut(s, 8).enrolled_by = EnrolledBy::OwnDevice
         }),
-        case("device.label_sealed none", |s| {
-            device_mut(s, 8).label_sealed = None
+        case("device.enrolled_by paper", |s| {
+            device_mut(s, 8).enrolled_by = EnrolledBy::Recovery(Way::Code)
+        }),
+        case("device.enrolled_by contacts", |s| {
+            device_mut(s, 8).enrolled_by = EnrolledBy::Recovery(Way::Contacts)
         }),
         case("device.label_sealed", |s| {
             device_mut(s, 8).label_sealed = Some(vec![9, 8])
@@ -806,9 +1018,10 @@ fn state_hash_changes_with_every_registry_field() {
     );
 }
 
-/// The number of fields of the structures the hash covers (the structures of the state, the rows and
-/// `PublicKeys`): 17 + 12 + 9 + 4 + 6 + 5 + 6 + 2 + 2 + 3. The policy's 30 leaves have their own test.
-const FIELD_COUNT: usize = 17 + 12 + 9 + 4 + 6 + 5 + 6 + 2 + 2 + 3;
+/// The number of fields of the structures the hash covers: `TeamState`, `Member`, `Device`, `Group`, `Delegation`,
+/// `EntitlementFacts`, `PendingOpen`, `Invite`, `AppSpec`, `WaySet`, `WayKeys`, `RefusedKey` and `Waiting`. The
+/// policy's 30 leaves have their own test.
+const FIELD_COUNT: usize = 20 + 22 + 11 + 4 + 6 + 5 + 6 + 2 + 2 + 4 + 2 + 5 + 6;
 
 // The functions below name EVERY field of one structure the hash covers, with no `..`: a field that is
 // added to a structure makes its function stop compiling, so it cannot be added without the author
@@ -817,7 +1030,7 @@ const FIELD_COUNT: usize = 17 + 12 + 9 + 4 + 6 + 5 + 6 + 2 + 2 + 3;
 fn fields_of_team_state(state: &TeamState) {
     let TeamState {
         account: _,
-        kind: _,
+        life: _,
         genesis_hash: _,
         tip: _,
         members: _,
@@ -833,6 +1046,9 @@ fn fields_of_team_state(state: &TeamState) {
         seal_epoch: _,
         entitlement: _,
         pending_opens: _,
+        group_keys: _,
+        refused_keys: _,
+        waiting: _,
         // Not hashed, and not counted in `FIELD_COUNT`: it is a table for looking up who could do what at
         // an earlier place of the log, and it follows from the same entries as all the rest. A device that
         // began at a checkpoint has a shorter one than a device that read from the first entry, and both
@@ -850,11 +1066,55 @@ fn fields_of_member(value: &Member) {
         managed: _,
         state: _,
         keys: _,
+        key_epoch: _,
+        key_seq: _,
+        key_stands: _,
+        in_role: _,
+        admin_since: _,
+        role_from: _,
+        passkeys: _,
+        passkey_missed_until: _,
+        recovery: _,
         invite: _,
         app: _,
         added_at: _,
         removed_at: _,
+        out_from: _,
         log_seq: _,
+    } = value;
+}
+
+fn fields_of_ways(value: &WaySet) {
+    let WaySet {
+        number: _,
+        ways,
+        since: _,
+        log_seq: _,
+    } = value;
+    for WayKeys { sign: _, seal: _ } in ways.values() {}
+}
+
+fn fields_of_refused_key(value: &RefusedKey) {
+    let RefusedKey {
+        key: _,
+        device: _,
+        by: _,
+        at: _,
+        log_seq: _,
+    } = value;
+}
+
+fn fields_of_waiting(value: &Waiting) {
+    let Waiting {
+        place: _,
+        // Not hashed, and not counted in `FIELD_COUNT`: the hash of its entry stands in `place`, and that hash
+        // covers every byte of the order.
+        order: _,
+        by: _,
+        helpers: _,
+        asked_at: _,
+        counts_from: _,
+        sealed: _,
     } = value;
 }
 
@@ -868,6 +1128,8 @@ fn fields_of_device(value: &Device) {
         label_sealed: _,
         added_at: _,
         revoked_at: _,
+        hold: _,
+        out_from: _,
         log_seq: _,
     } = value;
 }
@@ -927,15 +1189,6 @@ fn fields_of_app_spec(value: &AppSpec) {
     } = value;
 }
 
-fn fields_of_public_keys(value: &PublicKeys) {
-    let PublicKeys {
-        sign: _,
-        kx: _,
-        pq: _,
-        strong: _,
-    } = value;
-}
-
 #[test]
 fn every_field_of_every_structure_is_named_in_the_hash_tests() {
     // The functions above compile only while the structures have exactly these fields. Calling them
@@ -944,8 +1197,8 @@ fn every_field_of_every_structure_is_named_in_the_hash_tests() {
     fields_of_team_state(&state);
     for value in state.members.values() {
         fields_of_member(value);
-        if let Some(keys) = &value.keys {
-            fields_of_public_keys(keys);
+        if let Some(ways) = &value.recovery {
+            fields_of_ways(ways);
         }
         if let Some(invite) = &value.invite {
             fields_of_invite(invite);
@@ -962,6 +1215,8 @@ fn every_field_of_every_structure_is_named_in_the_hash_tests() {
         .pending_opens
         .values()
         .for_each(fields_of_pending_open);
+    state.refused_keys.values().for_each(fields_of_refused_key);
+    state.waiting.values().for_each(fields_of_waiting);
 }
 
 #[test]

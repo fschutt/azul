@@ -1145,7 +1145,9 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
         }
         Op::MemberRekey { member, keys } => {
             // `member_rekey`: from now on new things are sealed to these keys.
-            state.check_next_member_keys(member, keys).ok()?;
+            if state.check_next_member_keys(member, keys).is_err() {
+                return None;
+            }
             let found = state.members.get_mut(member)?;
             found.keys = Some(keys.keys.clone());
             found.key_epoch = keys.epoch;

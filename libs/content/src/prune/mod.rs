@@ -36,6 +36,7 @@
 //! | interrupted after | what is left | who clears it up |
 //! |---|---|---|
 //! | a new pack was stored | a pack that no entry has used | any cleaning after 14 days, from the list of the storage |
+//! | one of several entries | the packs that the others would have taken out | the next cleaning, from step 1 |
 //! | the new entry | packs that are out of use | step 4 of the next cleaning |
 //! | some of the deletions | the others | step 4 of the next cleaning |
 //!
@@ -44,11 +45,13 @@
 //! # A full account
 //!
 //! Putting packs together needs room for the new pack before the old ones go. So the packs that no file
-//! needs at all are taken out and deleted first, which needs no room. When there is still no room for a new
-//! pack, the cleaning ends without an error, and what was freed by then is free.
+//! needs at all are taken out and deleted first. An entry needs a little room too, for the parts of the index that it
+//! changes. In a space of a million chunks with many old packs these can be all 8,000 parts, 50 MB.
 //!
-//! The entry of a cleaning needs a little room too. New files stop one pack before the end of the plan and leave it
-//! free ([`Write`]).
+//! So a cleaning looks how much the place takes ([`Takes`]), and cuts its work into as many entries as it needs. Each of
+//! them fits, and gives more room than it takes, so the next one can be larger. The emptiest packs come first. When not
+//! even the smallest piece fits, the cleaning ends without an error ([`Ended::NoRoom`]), and what was freed by then is
+//! free. New files stop one pack before the end of the plan, so that this does not happen ([`Write`]).
 //!
 //! # The log of the space
 //!
@@ -61,10 +64,12 @@
 //! | `live.rs` | [`LiveChunks`]: what the kept versions need |
 //! | `plan.rs` | [`Plan`]: which packs go, and which are put together |
 //! | `clean.rs` | [`Cleaning`]: the steps in their order |
-//! | `room.rs` | [`Write`]: which writes a full account still takes |
+//! | `fit.rs` | how much one entry does, so that it fits |
+//! | `room.rs` | [`Takes`] and [`Write`]: which writes a full account still takes |
 //! | `objects.rs` | [`old_objects`]: what of the log may go |
 
 mod clean;
+mod fit;
 mod live;
 mod objects;
 mod plan;
@@ -72,6 +77,8 @@ mod room;
 
 #[cfg(test)]
 mod clean_test;
+#[cfg(test)]
+mod large_test;
 #[cfg(test)]
 mod objects_test;
 #[cfg(test)]
@@ -86,4 +93,4 @@ pub use clean::{
 pub use live::{LiveChunks, Needs, Unclear};
 pub use objects::{old_objects, InUse, NotJudged, Object, OldObjects, Stands, LOG};
 pub use plan::{Job, NoCleaning, Plan, Rest, Rules, Why};
-pub use room::{Room, Write, KEPT_FREE};
+pub use room::{Room, Takes, Write, KEPT_FREE};

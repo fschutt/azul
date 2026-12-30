@@ -1,0 +1,15 @@
+# row: W1S9D-y2-only-the-map-knows-stolen-keys
+# why: a stolen key that no map names any more counts like an honest one
+# killers: azlin-registry:a_stolen_key_that_no_map_names_any_more_is_still_a_stolen_one
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -407,7 +407,7 @@
+     let mut stolen = windows
+         .filter(|window| window.id() == *held.key())
+         .filter_map(|window| window.revoked_from)
+-        .chain(taken.and_then(|taken| taken.revoked.since(held.key())));
++        .chain(taken.and_then(|_| None));
+     Ok(
+         if stolen.any(|from| DayStart::of(from) <= held.claims().issued_at) {
+             HeldPaper::Over

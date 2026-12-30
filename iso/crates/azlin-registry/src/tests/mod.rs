@@ -12,11 +12,11 @@
 //! | `dump_tests` | S9A-10 |
 //! | `entries_tests` | the entries of the signed logs: written with their rows, never replaced, read page by page |
 //! | `space_rows_tests` | the rows about the spaces: whose space it is, the order of the keys, the overlay, the digest |
-//! | `family_tests` | S9A-15 to -20 |
 //! | `events_tests` | S9A-14 and the apply plumbing |
 //! | `group_rows_tests` | the rows of the user groups and the rule that no operator database holds a group table |
 //! | `group_store_tests` | the store seam of the user groups: pages, the overlay, the digest, the dump, `group_changes` |
 //! | `signing_tests` | S9A-28, second half: the rule against azlin-contract |
+//! | `invitation_tests` | the paid plans that wait for the first who shows their secret: until when they stay, the overlay, the digest |
 //! | `hygiene_tests` | S9A-21, -26 |
 
 mod digest_tests;
@@ -24,10 +24,10 @@ mod doc_tables;
 mod dump_tests;
 mod entries_tests;
 mod events_tests;
-mod family_tests;
 mod group_rows_tests;
 mod group_store_tests;
 mod hygiene_tests;
+mod invitation_tests;
 mod rows_tests;
 mod signing_tests;
 mod space_rows_tests;

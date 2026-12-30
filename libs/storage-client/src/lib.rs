@@ -57,8 +57,12 @@
 //! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
 //! | `objects`, `unneeded` | reading, listing, deleting, and what may be deleted |
 //! | `stored` | when a pack is safe, and the proof of it for somebody else |
-//! | `calls` | the two signed logs, the keys, the logs in a space, the devices, file requests: one question each |
+//! | `calls` | the two signed logs, the keys, the logs in a space, the devices, file requests, links: one question each |
+//! | `changes` | what changes in the spaces of this device, told by a server |
+//! | `watch` | follows the changes for a program: the place on the disk, the next try, and the end when somebody was taken out |
+//! | `visit` | the connection of somebody who opens a link |
 //! | `signs` | asks all day whether the servers are there; what a program shows about it |
+//! | `proof` | the signed entries behind "you have no right any more" |
 //! | `clock`, `group`, `never` | the time and other words that the metadata group has signed, and whether a space is really empty |
 //! | `question`, `rows` | when a person is asked before files go, and what a changed file does on this disk |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
@@ -72,6 +76,7 @@
 
 mod account;
 mod calls;
+mod changes;
 mod chart;
 mod client;
 mod clock;
@@ -90,6 +95,7 @@ mod node;
 mod nodes;
 mod objects;
 mod pool;
+mod proof;
 mod question;
 mod repeat;
 mod restored;
@@ -105,6 +111,8 @@ mod tls;
 mod turns;
 mod unneeded;
 mod uploads;
+mod visit;
+mod watch;
 
 pub use account::{Account, HelloNeeds, Holder, Introduction, NoCredential};
 pub use azlin_cluster_map::open::{Anchors, Refused as NoMap, Seen};
@@ -116,11 +124,12 @@ pub use azlin_wire::{
     verbs::{EntitlementTaken, Health, MayLose, Pieces, Platform},
 };
 pub use calls::{
-    AddsToSpace, Assertion, Handed, LeftNote, LogPart, Prices, Renewal, SpaceEnds, SpacePart,
-    TeamPart, WhoIsThere,
+    AddsToSpace, Assertion, Beside, Handed, LeftNote, LinkPage, LogPart, OlderHeads, Prices,
+    Renewal, SpaceEnds, SpacePart, TeamPart, WhoIsThere,
 };
+pub use changes::{Changes, Differing, Places, Reads, Told};
 pub use client::{Client, NoStart};
-pub use clock::{ComputerClock, NoTime};
+pub use clock::{ComputerClock, NoTime, Now};
 pub use disk::Trouble;
 pub use fault::{Lost, NoLink, NotDone};
 pub use group::NoGroupKey;
@@ -144,3 +153,5 @@ pub use stored::{NotProved, Stored, TooFewReceipts, PAPER_MOST};
 pub use tls::NoTls;
 pub use unneeded::{DeleteOrder, Instead, OtherOrder, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};
+pub use visit::{AsksOnAVisit, VisitsAs, Visitor};
+pub use watch::{Following, Heard, Out};

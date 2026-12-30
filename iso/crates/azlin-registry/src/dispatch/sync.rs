@@ -30,21 +30,21 @@
 mod author;
 mod bytes;
 pub mod due;
-mod heads;
+pub(crate) mod heads;
 pub mod objects;
 mod orders;
 pub mod read;
 pub mod records;
 pub mod refused;
 pub mod restore;
-mod step;
+pub(crate) mod step;
 
 #[cfg(test)]
 #[path = "sync/bed_test.rs"]
 mod bed;
 
 use azlin_regbase::{AccountId, Again, DeviceId, LeaderTime, MemberId, RecordPlace, SpaceId};
-use azlin_seams::{Hash48, RestoreEpoch};
+use azlin_seams::Hash48;
 use azlin_wire::verbs as wire;
 
 pub use due::{sweep_sync, SyncSwept};
@@ -126,6 +126,18 @@ pub enum OrderWay {
     Hold,
 }
 
+impl GivenOrder {
+    /// Whether the record is an order, for the space of the message, and of the kind that this message carries. A server asks this before it asks the
+    /// group, and a device before it signs. Who signed it and what he may do is decided by the group.
+    ///
+    /// # Errors
+    ///
+    /// It is another record.
+    pub fn is_what_was_asked(&self) -> Result<(), NoSync> {
+        orders::opened(self).map(drop)
+    }
+}
+
 /// The files of a space are to be again what they were, or a known restore brings one more signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreAsOf {
@@ -136,8 +148,6 @@ pub struct RestoreAsOf {
     pub record: wire::SignedRestore,
     /// These keys. The signature of a key that counts no longer makes room for a new one.
     pub keys: Vec<Hash48>,
-    /// The newest restore that the server knows from the signed records of the operator. A registry that came out of a copy does not know that.
-    pub newest: RestoreEpoch,
 }
 
 /// The answers.

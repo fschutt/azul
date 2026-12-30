@@ -98,7 +98,7 @@ pub use credential::{
 pub use documents::{sign_ends, sign_space_head, sign_team_head, sign_time, DocumentError};
 pub use entitlement::{
     sign_entitlement, verify_entitlement, verify_entitlement_with, EntitlementClaims,
-    EntitlementFor, GenuineEntitlement, SignedEntitlement, VerifiedEntitlement, ISSUE_SKEW,
+    EntitlementFor, GenuineEntitlement, SignedEntitlement, VerifiedEntitlement, Waits, ISSUE_SKEW,
 };
 pub use error::{
     AssertError, CanonicalError, CertError, CredError, EntitlementError, IssueError, IssuerError,

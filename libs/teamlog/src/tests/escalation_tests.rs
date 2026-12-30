@@ -19,11 +19,11 @@ use azlin_chain::{
 };
 use azlin_policy::{ExternalSharing, PolicyPatch};
 use azlin_seams::{
-    signing_input, AccountId, AccountKind, ChainSeq, Domain, FakeScheme, Hash48, RestoreEpoch, Span,
+    signing_input, AccountId, AccountKind, ChainSeq, Domain, FakeSets, Hash48, RestoreEpoch, Span,
 };
 
 use super::kit::{account, at, device, group, hash, member};
-use super::signed::{invite_op, join_op, sign_with, trusted, Shape, SignedKit};
+use super::signed::{invite_op, join_op, newest, sign_with, trusted, Shape, SignedKit};
 use crate::admit::{admit, PolicyReason, Refusal};
 use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
 use crate::hash::entry_hash;
@@ -114,12 +114,13 @@ fn an_old_valid_entry_cannot_be_replayed_at_a_new_position() {
     entries.push(forged.clone());
     stamps.push(kit.stamp());
     let answer = replay(
-        TeamState::empty(account(), AccountKind::Team),
+        TeamState::empty(account()),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     );
     assert_eq!(
         answer.err(),
@@ -158,7 +159,7 @@ fn every_typed_field_of_an_entry_is_bound_to_its_signed_bytes() {
         change(&mut copy);
         assert_eq!(kit.verdict(&copy), Err(Refusal::BadSignature), "{what}");
         // The same through `verify_signatures` alone: the binding is the signature check's.
-        let alone = verify_signatures(&kit.state, &copy, &FakeScheme, &trusted(), kit.decoder());
+        let alone = verify_signatures(&kit.state, &copy, &FakeSets, &trusted(), kit.decoder());
         assert_eq!(alone.err(), Some(Refusal::BadSignature), "{what}");
     };
     refused("seq", &|e| e.seq = ChainSeq::new(e.seq.get() + 1));
@@ -170,7 +171,7 @@ fn every_typed_field_of_an_entry_is_bound_to_its_signed_bytes() {
     // member's device.
     refused("signer", &|e| {
         e.signer = Signer::Device(device(1));
-        e.sig = sign_with([1; 32], &e.preimage);
+        e.sig = sign_with(1, &e.preimage);
     });
     refused("op", &|e| {
         e.op = Op::MemberSuspend { member: member(1) };
@@ -181,7 +182,6 @@ fn every_typed_field_of_an_entry_is_bound_to_its_signed_bytes() {
         Signer::Device(device(2)),
         notes(),
         &[],
-        Vec::new(),
         None,
         Shape {
             account: Some(AccountId::from_bytes([0x44; 16])),
@@ -220,7 +220,7 @@ fn a_preimage_of_another_domain_or_of_no_entry_is_no_signed_entry() {
     let resign = |entry: &RawEntry, preimage: Vec<u8>| {
         let mut copy = entry.clone();
         copy.hash = entry_hash(&preimage);
-        copy.sig = sign_with([2; 32], &preimage);
+        copy.sig = sign_with(2, &preimage);
         copy.preimage = preimage;
         copy
     };
@@ -519,7 +519,6 @@ fn an_entry_cannot_raise_the_restore_epoch() {
         Signer::Device(device(2)),
         notes(),
         &[],
-        Vec::new(),
         None,
         Shape {
             epoch: Some(far),
@@ -557,7 +556,6 @@ fn an_entry_cannot_raise_the_restore_epoch() {
             Signer::Device(device(1)),
             notes(),
             &[],
-            Vec::new(),
             None,
             Shape {
                 epoch: Some(RestoreEpoch::new(epoch)),
@@ -572,10 +570,11 @@ fn an_entry_cannot_raise_the_restore_epoch() {
         let device_answer = replay(
             kit.state.clone(),
             std::slice::from_ref(&entry),
-            &FakeScheme,
+            &FakeSets,
             &trusted(),
             kit.decoder(),
             &[kit.stamp()],
+            kit.stamp(),
         );
         assert_eq!(device_answer.err(), Some((0, expected)), "epoch {epoch}");
     }
@@ -590,7 +589,6 @@ fn only_a_verified_restore_moves_the_epoch_and_then_the_entries_of_the_new_epoch
             Signer::Device(device(2)),
             notes(),
             &[],
-            Vec::new(),
             None,
             Shape {
                 epoch: Some(RestoreEpoch::new(epoch)),
@@ -657,7 +655,7 @@ fn only_a_verified_restore_moves_the_epoch_and_then_the_entries_of_the_new_epoch
 fn an_account_born_after_a_restore_starts_in_that_epoch() {
     // The metadata group verifies the last restore record again and raises the floor of the empty state
     // before the genesis (TeamState::raise_floor documents it): the genesis carries exactly the floor.
-    let mut kit = SignedKit::empty(AccountKind::Team);
+    let mut kit = SignedKit::empty();
     kit.state.raise_floor(&restore(3)).expect("above the floor");
     let genesis = |kit: &SignedKit, epoch: Option<u64>| {
         kit.entry_shaped(
@@ -669,7 +667,6 @@ fn an_account_born_after_a_restore_starts_in_that_epoch() {
                 device_keys: super::signed::dkeys(1),
             },
             &[],
-            Vec::new(),
             None,
             Shape {
                 epoch: epoch.map(RestoreEpoch::new),
@@ -749,16 +746,10 @@ fn join_and_invite_still_work_through_the_binding() {
     // device signs its own join, with the key it registers, and the decoder says what that entry is.
     let mut kit = team();
     kit.must(1, invite_op(2, &[]));
-    let join = kit.entry(
-        Signer::Device(device(2)),
-        join_op(2, 2),
-        &[1],
-        Vec::new(),
-        None,
-    );
+    let join = kit.entry(Signer::Device(device(2)), join_op(2, 2), &[1], None);
     assert_eq!(kit.verdict(&join), Ok(()));
     // The proposal carries the entry as signed.
-    let proposal = verify_signatures(&kit.state, &join, &FakeScheme, &trusted(), kit.decoder())
+    let proposal = verify_signatures(&kit.state, &join, &FakeSets, &trusted(), kit.decoder())
         .expect("the signatures hold");
     assert_eq!(proposal.entry(), &join);
     assert!(admit(&kit.state, &proposal, kit.stamp()).is_ok());

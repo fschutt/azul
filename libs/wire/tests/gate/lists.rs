@@ -167,6 +167,42 @@ fn the_list_of_those_without_a_wrap_goes_on_after_the_last_one() {
     );
 }
 
+/// The note for a new device and the proof of a file request come whole. A question that wants a later part of them is not understood, and
+/// neither is one that names a number of a key.
+#[test]
+fn what_is_no_list_has_no_later_part() {
+    let request = KeysOf::Request {
+        space: SpaceId::from_bytes([0x15; 16]),
+        request: RequestId::from_bytes([0x16; 16]),
+    };
+    let after = Setting::Is(WrapPlace {
+        epoch: Epoch::FIRST,
+        kind: WrapKind::GroupKey,
+        recipient: KeyId::from_bytes([1; 32]),
+    });
+    for of in [KeysOf::Note, request] {
+        let first = SpaceKeyGet {
+            from: Epoch::FIRST,
+            ..asked(of, Setting::Unset)
+        };
+        assert_eq!(Ask::check(&first), Ok(()));
+        let later = SpaceKeyGet {
+            after,
+            ..first.clone()
+        };
+        assert_eq!(
+            Ask::check(&later),
+            Err(Bad::NotAllowed { field: "after" }),
+            "{of:?}"
+        );
+        assert_eq!(
+            Ask::check(&asked(of, Setting::Unset)),
+            Err(Bad::NotAllowed { field: "from" }),
+            "{of:?}"
+        );
+    }
+}
+
 /// "Stored" for the wrong wrap would leave somebody without a key, and nobody would look again.
 #[test]
 fn each_wrap_that_was_added_has_one_outcome() {

@@ -164,6 +164,10 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "takes such a certificate back, signed by a map key",
     ),
     proposed(
+        "azlin-account-order-v1",
+        "an order of the operator about an account: it is locked, its links are off, or its files are archived (4.1), signed with the map key",
+    ),
+    proposed(
         "azlin-space-entry-v1",
         "an entry of the log of a space (5.13): the files, and who changed them",
     ),
@@ -192,8 +196,8 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "a server says which parts of an object are on its disks, in the answer to `pack_commit`",
     ),
     proposed(
-        "azlin-restore-record-v1",
-        "the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key",
+        "azlin-restore-record-v2",
+        "the record of a restore: whether it is about one space or the whole storage, its number, the time and the root over its rows (2.17), signed by the operator with the map key",
     ),
     proposed(
         "azlin-meta-skip-v1",

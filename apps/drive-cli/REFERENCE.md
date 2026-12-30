@@ -1098,7 +1098,7 @@ List the devices of your account on storage servers.
 azdrive cloud devices
 ```
 
-Lists your devices as the signed list of the account has them: since when each one is in, and whether it still has to wait. This computer reads and checks the list itself. It is for an account on storage servers.
+Lists your devices as the signed list of the account has them: since when each one is in, and whether it still has to wait. This computer reads and checks the list itself. The servers add the day on which each one was seen last, and say when two computers use the key of one device: then somebody may have copied it. It is for an account on storage servers.
 
 Examples:
 

@@ -1,12 +1,12 @@
 //! Typed ids: the one definition of `AccountId`, `MemberId`, `DeviceId`, `SpaceId`, `GroupId`,
-//! `KeyId`, `Epoch` and `ChainSeq` for the whole engine (COMMON-W1R R3: azlin-regbase and
+//! `RequestId`, `KeyId`, `Epoch` and `ChainSeq` for the whole engine (COMMON-W1R R3: azlin-regbase and
 //! azlin-registry re-export them; the iso crates use them through a path dependency).
 //!
 //! Implements planning/architecture.md section 5.3 (the registry's `account_id`, `member_id`,
 //! `device_id`, `space_id`, `group_id`), section 5.5 (`rcpt`, the key id an epoch is committed
 //! under) and section 5.9 (positions in a chain). Build unit S15, lane W1-S15a.
 //!
-//! - The five 16-byte ids are opaque random bytes; the text form is 32 lowercase hex digits and
+//! - The six 16-byte ids are opaque random bytes; the text form is 32 lowercase hex digits and
 //!   [`FromStr`] accepts nothing else (no uppercase, no whitespace, no `0x`, no other length).
 //!   They have no `Default`: an id is made from bytes, from text or by `generate`.
 //! - Ids of different types do not unify:
@@ -76,6 +76,28 @@ pub(crate) fn parse_hex<const N: usize>(text: &str) -> Result<[u8; N], IdError> 
 /// entropy seam, no `Default`.
 macro_rules! id16 {
     ($(#[$meta:meta])* $name:ident) => {
+        id16! { @id $(#[$meta])* $name }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, concat!(stringify!($name), "({})"), self)
+            }
+        }
+    };
+    (short in a log: $(#[$meta:meta])* $name:ident) => {
+        id16! { @id $(#[$meta])* $name }
+
+        /// The first four bytes and `..`: a log line never has the whole id.
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let [a, b, c, d, ..] = self.0;
+                f.write_str(concat!(stringify!($name), "("))?;
+                write_hex(f, &[a, b, c, d])?;
+                f.write_str("..)")
+            }
+        }
+    };
+    (@id $(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name([u8; 16]);
@@ -107,12 +129,6 @@ macro_rules! id16 {
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write_hex(f, &self.0)
-            }
-        }
-
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, concat!(stringify!($name), "({})"), self)
             }
         }
 
@@ -165,6 +181,15 @@ id16! {
     ///
     /// Caller: S15c1 (group keys), S15c2 (rekey plans), S16/S17 (grants to groups).
     GroupId
+}
+
+id16! { short in a log:
+    /// The id of a file request: a place in a space where somebody can put files without reading any. The
+    /// device that makes it draws the id. Whoever has it can send files there, so a log line has only its
+    /// first bytes.
+    ///
+    /// Caller: [`Holds::Request`](crate::strong::Holds::Request), azlin-regbase (which gives it to all others).
+    RequestId
 }
 
 /// The id of a recipient's public key bundle: the `rcpt` of an envelope and the "recipient key id"
