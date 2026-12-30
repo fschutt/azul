@@ -33,6 +33,7 @@ use azworkspace_core::{
     mail_setup_fake::{SampleMail, OLD},
     server_files::ServerBinary,
     server_orders::{
+        accounts::Opens,
         drive::{Back, Brought, Copies, Copying, Drive, GoOn, Key, Looked, Order, Rules, Runs, Service, Services},
         mail::Got,
         program::{self, Certificate, Program},
@@ -53,7 +54,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     ws_mail_fakes::{knocked, reputation, Port25Sample},
-    ws_orders::{Came, Deleting, Door, Down, Met, Place, Stands},
+    ws_orders::{with_opens, Came, Deleting, Door, Down, Met, Place, Stands},
     ws_password::Asked,
     ws_password_fakes::SampleMailboxes,
 };
@@ -699,7 +700,11 @@ impl SampleDoor {
             TakesOrders::NotYet => Number::new(1),
             TakesOrders::Yes { known, .. } => known.last.next().unwrap_or(known.last),
         };
-        let orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last }, lock };
+        let opens = match at.orders {
+            TakesOrders::NotYet => Opens::Shell,
+            TakesOrders::Yes { opens, .. } => opens,
+        };
+        let orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last }, lock, opens };
         match &self.refuses {
             Some(words) => Came { orders: at.orders, met: Met::Not, result: Err(words.clone()) },
             None => Came { orders, met: Met::Not, result: Ok(answer) },
@@ -805,6 +810,18 @@ impl Door for SampleDoor {
 
     fn take_key_out(&self, at: &Place, old: &str, _own: &str) -> Came<()> {
         self.note_ssh(at, "take out", old)
+    }
+
+    fn key_opens(&self, at: &Place, opens: Opens) -> Came<()> {
+        let what = match opens {
+            Opens::Shell => "opens a shell",
+            Opens::OnlyOrders => "opens only orders",
+        };
+        let came = self.note_ssh(at, what, &at.own);
+        match &came.result {
+            Ok(()) => Came { orders: with_opens(came.orders, opens), ..came },
+            Err(_) => came,
+        }
     }
 
     fn new_key(&self) -> Outcome<()> {

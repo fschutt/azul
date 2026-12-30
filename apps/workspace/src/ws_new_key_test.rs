@@ -22,7 +22,7 @@ fn window(dir: &Path, door: SampleDoor) -> (Ws, Id) {
     let mut ws = Ws::with(dir.to_path_buf(), admin_model::sample(), Limits::default(), Services { door: Arc::new(door), ..Services::sample() }, None);
     ws.workspace.servers.truncate(1);
     ws.workspace.servers[0].key = Some(generate_in_store(&MemoryKeyStore::new(), "k").unwrap());
-    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(3) }, lock: Lock::Open };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(3) }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
     ws.sheet = Sheet::None;
     let id = ws.workspace.servers[0].id.clone();
     (ws, id)

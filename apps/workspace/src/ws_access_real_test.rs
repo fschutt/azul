@@ -316,7 +316,7 @@ fn a_server_gets_orders_only_when_it_takes_them_and_this_computer_has_the_key() 
     ws.workspace.servers[0].key = Some(generate_in_store(&MemoryKeyStore::new(), "k").unwrap());
     let id = ws.workspace.servers[0].id.clone();
     let known = Known { server: ServerId([5; 32]), last: Number::new(7) };
-    for (orders, why) in [(TakesOrders::NotYet, "azworkspace-orders-not-yet"), (TakesOrders::Yes { known, lock: Lock::Open }, "azworkspace-orders-no-key")] {
+    for (orders, why) in [(TakesOrders::NotYet, "azworkspace-orders-not-yet"), (TakesOrders::Yes { known, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell }, "azworkspace-orders-no-key")] {
         ws.workspace.servers[0].orders = orders;
         let heard = Arc::new(Heard::default());
         let reach = Reach { server: Served::new(&ws, &id, &heard).unwrap(), keep: String::new() };

@@ -91,7 +91,7 @@ impl WithKey {
 
     /// Gives an order over a connection of this key.
     fn give(&self, way: &Way, order: impl FnOnce(&dyn Door, &Place) -> Came<()>) -> Outcome<()> {
-        way.give(|door, at| order(door, &Place { ssh: self.ssh.clone(), target: self.target.clone(), ..at.clone() }))
+        way.give(|door, at| order(door, &Place { ssh: self.ssh.clone(), target: self.target.clone(), own: self.line.clone(), ..at.clone() }))
     }
 }
 

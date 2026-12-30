@@ -23,7 +23,7 @@ use crate::{
     groups::Groups,
     pages::Pages,
     runners::Runners,
-    server_orders::Known,
+    server_orders::{accounts::Opens, Known},
     dns_records::{mail_records, mail_today, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailMove, MailSpec, MailToday, State},
     limits::{cap_text, Limits},
     policy::PeerRule,
@@ -235,7 +235,18 @@ pub enum TakesOrders {
     /// The program for them was not put there from this computer.
     #[default]
     NotYet,
-    Yes { known: Known, lock: Lock },
+    Yes {
+        known: Known,
+        lock: Lock,
+        /// What the SSH key of this computer opens there.
+        #[serde(default = "a_shell")]
+        opens: Opens,
+    },
+}
+
+/// A new key opens a shell. So does a key of which this was not written down.
+fn a_shell() -> Opens {
+    Opens::Shell
 }
 
 /// Whether a server was locked down.

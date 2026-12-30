@@ -9,6 +9,7 @@ use azworkspace_core::{
     admin_model::{Lock, Server, TakesOrders},
     checks::Level,
     server_orders::{
+        accounts::Opens,
         ports::{firewall_name, Row, Stays, Usual},
         signers::{Digest, Role, Signers},
         OtherFirewall, ProgramThere, Protocol,
@@ -20,7 +21,7 @@ use crate::{
     ws_actions::Act,
     ws_key_work::KeyAct,
     ws_look::{button, controls, danger, line_row, muted, plain, primary, say},
-    ws_orders::{LockAct, Step, Then},
+    ws_orders::{opens_noted, runs_without_scripts, LockAct, Step, Then},
     ws_programs::ProgramsAct,
     ws_runners_ui::switch,
     ws_sshkeys::SshAct,
@@ -60,7 +61,7 @@ fn row_text(row: &Row) -> String {
 /// What starts by itself after the lock down.
 fn after(then: &Then) -> Option<Dom> {
     let words = match then {
-        Then::Nothing => return None,
+        Then::Nothing | Then::Adopt => return None,
         Then::Mail => t("azworkspace-lock-then-mail"),
         Then::Programs(act) => {
             let names: Vec<&str> = match act {
@@ -116,7 +117,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, id: &str) -> (&'static str, Dom) {
             match then {
                 // the program may run on another system, or for a login that is not root
                 Then::Programs(_) => buttons.push(danger(app, "azworkspace-lock-without", "workspace-lock-without", act(LockAct::Without(server.id.clone())))),
-                Then::Nothing | Then::Mail => {}
+                Then::Nothing | Then::Mail | Then::Adopt => {}
             }
             buttons.push(primary(app, "azworkspace-try-again", "workspace-lock-again", act(LockAct::Ask(server.id.clone()))));
             vec![plain(&say(words)).with_id("workspace-lock-not"), controls(buttons)]
@@ -128,13 +129,23 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, id: &str) -> (&'static str, Dom) {
 }
 
 /// Whether the server is locked down, for its page. A server that is locked down still says that it takes scripts, as long as a part of this app sends
-/// some there.
-pub(crate) fn state(server: &Server) -> Dom {
+/// some there. The button changes what the key of this computer opens; only an owner gets the shell back, so only an owner is asked.
+pub(crate) fn state(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
+    let is_owner = ws.ssh_ui.signers.get(&server.id).is_some_and(|signers| signers.role() == Role::Owner);
+    let press = |label: &str, id: &str, opens: Opens| button(app, label, id, act(LockAct::KeyOpens { server: server.id.clone(), opens }));
+    let change = match opens_noted(ws, &server.id) {
+        Opens::OnlyOrders if is_owner => Some(press("azworkspace-lock-scripts-allow", "workspace-server-scripts-allow", Opens::Shell)),
+        Opens::Shell if runs_without_scripts(ws, &server.id) => Some(press("azworkspace-lock-scripts-refuse", "workspace-server-scripts-refuse", Opens::OnlyOrders)),
+        Opens::OnlyOrders | Opens::Shell => None,
+    };
     let key = match server.orders {
         TakesOrders::NotYet | TakesOrders::Yes { lock: Lock::Open, .. } => "azworkspace-lock-state-open",
-        TakesOrders::Yes { lock: Lock::Down { .. }, .. } => "azworkspace-lock-state-down",
+        TakesOrders::Yes { lock: Lock::Down { .. }, opens: Opens::Shell, .. } => "azworkspace-lock-state-down",
+        TakesOrders::Yes { lock: Lock::Down { .. }, opens: Opens::OnlyOrders, .. } => "azworkspace-lock-state-orders",
     };
-    muted(&t(key)).with_id("workspace-server-lock-state")
+    let mut parts = vec![muted(&t(key)).with_id("workspace-server-lock-state")];
+    parts.extend(change);
+    controls(parts)
 }
 
 /// The start of the digest of a key in groups of four, as two people read it to each other.

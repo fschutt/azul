@@ -204,7 +204,7 @@ fn a_program_that_comes_after_the_lock_down_gets_its_ports() {
 fn a_lock_down_that_somebody_took_back_is_told() {
     let (mut ws, id) = window(Services::sample());
     let known = Known { server: ServerId([7; 32]), last: Number::new(3) };
-    ws.workspace.servers[0].orders = TakesOrders::Yes { known, lock: Lock::Down { at: 1 } };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known, lock: Lock::Down { at: 1 }, opens: Opens::Shell };
     let ports = BTreeSet::from([tcp(443)]);
     let _next = open(&mut ws, &id, &ports);
     assert!(matches!(ws.workspace.servers[0].orders, TakesOrders::Yes { lock: Lock::Open, .. }));
@@ -253,14 +253,92 @@ fn an_answer_about_an_address_of_before_is_not_kept() {
 
 #[test]
 fn the_highest_number_of_a_server_stays() {
-    let yes = |server: u8, last: u64, lock| TakesOrders::Yes { known: Known { server: ServerId([server; 32]), last: Number::new(last) }, lock };
-    let down = Lock::Down { at: 1 };
-    assert_eq!(newer(yes(1, 9, Lock::Open), yes(1, 7, down)), yes(1, 9, down));
-    assert_eq!(newer(yes(1, 7, Lock::Open), yes(1, 9, down)), yes(1, 9, down));
+    let record = |server: u8, last: u64, lock, opens| TakesOrders::Yes { known: Known { server: ServerId([server; 32]), last: Number::new(last) }, lock, opens };
+    let yes = |server, last, lock| record(server, last, lock, Opens::Shell);
+    let (down, before) = (Lock::Down { at: 1 }, yes(1, 6, Lock::Open));
+    assert_eq!(newer(before, yes(1, 9, Lock::Open), yes(1, 7, down)), yes(1, 9, down));
+    assert_eq!(newer(before, yes(1, 7, Lock::Open), yes(1, 9, down)), yes(1, 9, down));
+    // a look that began before the lock down ends after it, with the record from before
+    let locked = record(1, 8, down, Opens::OnlyOrders);
+    assert_eq!(newer(before, locked, yes(1, 9, Lock::Open)), record(1, 9, down, Opens::OnlyOrders));
+    // a look that saw the lock and then saw it gone says something new
+    assert_eq!(newer(locked, locked, record(1, 9, Lock::Open, Opens::OnlyOrders)), record(1, 9, Lock::Open, Opens::OnlyOrders));
     // the server was set up anew, and counts from the start
-    assert_eq!(newer(yes(1, 9, down), yes(2, 1, Lock::Open)), yes(2, 1, Lock::Open));
-    assert_eq!(newer(yes(1, 9, down), TakesOrders::NotYet), yes(1, 9, down));
-    assert_eq!(newer(TakesOrders::NotYet, yes(1, 1, Lock::Open)), yes(1, 1, Lock::Open));
+    assert_eq!(newer(before, locked, yes(2, 1, Lock::Open)), yes(2, 1, Lock::Open));
+    assert_eq!(newer(before, yes(1, 9, down), TakesOrders::NotYet), yes(1, 9, down));
+    assert_eq!(newer(TakesOrders::NotYet, TakesOrders::NotYet, yes(1, 1, Lock::Open)), yes(1, 1, Lock::Open));
+}
+
+/// The sample window as an owner, whose first server has no program that a script installs.
+fn owner(door: Arc<SampleDoor>) -> (Ws, Id) {
+    let (mut ws, id) = window(Services { door, ..Services::sample() });
+    ws.workspace.server_mut(&id).unwrap().user = "root".to_string();
+    ws.ssh_ui.signers.insert(id.clone(), signers(Role::Owner, Role::Admin));
+    (ws, id)
+}
+
+fn told_about_the_key(door: &SampleDoor) -> Vec<&'static str> {
+    door.ssh_keys().iter().map(|(what, ..)| *what).collect()
+}
+
+#[test]
+fn after_a_lock_down_the_key_opens_only_orders() {
+    let door = Arc::new(SampleDoor::default());
+    let (mut ws, id) = owner(door.clone());
+    press(&mut ws, LockAct::Bring(id.clone()));
+    let mut out = Vec::new();
+    reduce(&mut ws, LockAct::Down(id.clone()), &mut out);
+    let next = apply(&mut ws, run(job(&mut out).expect("work starts")));
+    assert_eq!(opens_noted(&ws, &id), Opens::Shell);
+    let mut follows: Vec<Effect> = next.jobs.into_iter().map(|job| Effect::Job(Box::new(job))).collect();
+    let _next = apply(&mut ws, run(job(&mut follows).expect("the key is next")));
+    assert_eq!((opens_noted(&ws, &id), told_about_the_key(&door)), (Opens::OnlyOrders, vec!["opens only orders"]));
+    assert_eq!(ws.notice.as_ref().unwrap().key, "azworkspace-lock-done", "the ports are what the person asked about");
+    assert_eq!(ws.workspace.servers[0].history[0].words.key, "azworkspace-lock-scripts-off");
+
+    // the person takes it back, and the next lock down does it again
+    press(&mut ws, LockAct::KeyOpens { server: id.clone(), opens: Opens::Shell });
+    assert_eq!((opens_noted(&ws, &id), ws.notice.take().unwrap().key.as_str()), (Opens::Shell, "azworkspace-lock-scripts-on"));
+}
+
+#[test]
+fn a_key_that_something_still_needs_keeps_its_shell() {
+    let door = || Arc::new(SampleDoor::default());
+    let without = |change: &dyn Fn(&mut Ws, &str)| {
+        let (mut ws, id) = owner(door());
+        locked(&mut ws, &id);
+        assert!(runs_without_scripts(&ws, &id));
+        change(&mut ws, &id);
+        runs_without_scripts(&ws, &id)
+    };
+    assert!(!without(&|ws, id| ws.workspace.note_program(id, Program::Azci, "ci", "1.0.0", 1)), "the CI is updated by scripts");
+    assert!(!without(&|ws, id| ws.workspace.server_mut(id).unwrap().key.as_mut().unwrap().generated = false), "a person uses this key elsewhere");
+    assert!(!without(&|ws, id| ws.workspace.server_mut(id).unwrap().user = "deploy".to_string()));
+    assert!(!without(&|ws, id| _ = ws.ssh_ui.signers.insert(id.to_string(), signers(Role::Admin, Role::Owner))), "only an owner gets the shell back");
+    assert!(!without(&|ws, id| {
+        let orders = ws.workspace.server(id).unwrap().orders;
+        ws.workspace.server_mut(id).unwrap().orders = with_lock(orders, |_| Lock::Open);
+    }));
+}
+
+#[test]
+fn a_script_gets_its_shell_only_while_it_runs() {
+    let door = Arc::new(SampleDoor::default());
+    let (mut ws, id) = owner(door.clone());
+    locked(&mut ws, &id);
+    press(&mut ws, LockAct::KeyOpens { server: id.clone(), opens: Opens::OnlyOrders });
+    let way = Way::to(&ws, &id).unwrap();
+    let during = way.script(|_, _| Ok(told_about_the_key(&door))).unwrap();
+    assert_eq!(during, ["opens only orders", "opens a shell"]);
+    assert_eq!(way.script(|_, _| Err::<(), _>(Words::new("x"))).unwrap_err().key, "x");
+    assert_eq!(told_about_the_key(&door).last(), Some(&"opens only orders"), "also after a script that failed");
+    keep_all(&mut ws, way.heard());
+    assert_eq!(opens_noted(&ws, &id), Opens::OnlyOrders);
+
+    // a server that does not open the shell gets no script
+    ws.services.door = Arc::new(SampleDoor::refusing(Words::new("azworkspace-orders-only-owner")));
+    let refused: Outcome<()> = Way::to(&ws, &id).unwrap().script(|_, _| panic!("a script was sent"));
+    assert_eq!(refused.unwrap_err().key, "azworkspace-orders-only-owner");
 }
 
 #[test]
@@ -328,8 +406,8 @@ fn a_server_that_knows_a_key_gets_no_order_with_a_new_one() {
     let door = RealDoor { keyring: keyring.clone(), home: None };
     let target = Target { host: "203.0.113.8".to_string(), port: 22, user: "root".to_string(), key_path: PathBuf::new(), known_hosts: PathBuf::new() };
     let known = Known { server: ServerId([5; 32]), last: Number::new(7) };
-    let orders = TakesOrders::Yes { known, lock: Lock::Open };
-    let mut at = Place { ssh: server.clone(), target, orders, person: "Anna".to_string(), new_key: NewKey::TakesOver };
+    let orders = TakesOrders::Yes { known, lock: Lock::Open, opens: Opens::Shell };
+    let mut at = Place { ssh: server.clone(), target, orders, own: String::new(), person: "Anna".to_string(), new_key: NewKey::TakesOver };
     let came = door.look(&at);
     assert_eq!((came.orders, came.result.unwrap_err().key.as_str()), (orders, "azworkspace-orders-no-key"));
     assert!(server.0.lock().unwrap().is_empty() && keyring.get(SIGNING_KEY_NAME).unwrap().is_none(), "nothing was sent, and no key was made");

@@ -12,7 +12,7 @@ use crate::{
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_nav::View,
-    ws_orders::{before_programs, open_for},
+    ws_orders::{before_programs, open_for, with_scripts, Then},
     ws_programs::{self, Answer, Out, ProgramsAct},
     ws_programs_ui,
 };
@@ -58,21 +58,24 @@ fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 
 /// What the buttons of the programs do. A server gets its first program only after it was locked down.
 pub(crate) fn reduce(ws: &mut Ws, act: ProgramsAct, out: &mut Vec<Effect>) {
-    let is_new = |server: &str, programs: &[Program]| !programs.iter().any(|program| ws.workspace.has_program(server, *program));
-    let server = match &act {
-        // the sheet of the lock down would stand over the steps of the install that runs
-        ProgramsAct::Install { .. } | ProgramsAct::InstallMany { .. } if ws.programs_ui.install_running() => None,
-        ProgramsAct::Install { server, program } if is_new(server, &[*program]) => Some(server.clone()),
-        ProgramsAct::InstallMany { server, programs, .. } if is_new(server, programs) => Some(server.clone()),
-        ProgramsAct::Install { .. } | ProgramsAct::InstallMany { .. } | ProgramsAct::Show | ProgramsAct::Done | ProgramsAct::OpenNetworks => None,
+    let (server, is_new) = {
+        let is_new = |server: &str, programs: &[Program]| !programs.iter().any(|program| ws.workspace.has_program(server, *program));
+        match &act {
+            // the sheet of the lock down would stand over the steps of the install that runs
+            ProgramsAct::Install { .. } | ProgramsAct::InstallMany { .. } if ws.programs_ui.install_running() => return start(ws, act, out),
+            ProgramsAct::Install { server, program } => (server.clone(), is_new(server, &[*program])),
+            ProgramsAct::InstallMany { server, programs, .. } => (server.clone(), is_new(server, programs)),
+            ProgramsAct::Show | ProgramsAct::Done | ProgramsAct::OpenNetworks => return start(ws, act, out),
+        }
     };
-    match server {
-        Some(server) => before_programs(ws, server, act, out),
-        None => start(ws, act, out),
+    if is_new {
+        before_programs(ws, server, act, out);
+    } else {
+        with_scripts(ws, &server, Then::Programs(act), out);
     }
 }
 
-/// The same for a server that is locked down.
+/// The same for a server that is locked down and takes scripts.
 pub(crate) fn start(ws: &mut Ws, act: ProgramsAct, out: &mut Vec<Effect>) {
     let pre = Pre::of(ws);
     let cmds = {

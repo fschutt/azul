@@ -36,7 +36,7 @@ fn window_on(door: SampleDoor) -> (Ws, Arc<SampleDoor>) {
     let mut ws = window();
     let door = Arc::new(door);
     ws.workspace.servers[0].key = Some(made_key());
-    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(1) }, lock: Lock::Open };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(1) }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
     ws.services.door = door.clone();
     ws.monitor.invented = false;
     (ws, door)
@@ -144,7 +144,7 @@ fn a_server_that_takes_no_orders_is_left_alone_and_the_page_says_why() {
 #[test]
 fn a_look_is_saved_when_a_server_turned_out_to_be_another_one() {
     let (mut ws, _) = window_on(SampleDoor::default());
-    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([8; 32]), last: Number::new(1) }, lock: Lock::Open };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([8; 32]), last: Number::new(1) }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
     let job = look_job(&ws, now(), true).expect("a look");
     assert!(apply(&mut ws, run(job)).save);
 }

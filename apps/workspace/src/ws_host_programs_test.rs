@@ -10,6 +10,7 @@ use azworkspace_core::{
     networks::NetworkKind,
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_sample::sample_with_pages,
+    server_orders::accounts::Opens,
     ssh_keys::generate_in_store,
     words::Words,
 };
@@ -20,7 +21,7 @@ use crate::{
     ws_actions::Act,
     ws_e2e::press,
     ws_key_work::KeyAct,
-    ws_orders::{ws_orders_test::locked, LockAct, Then},
+    ws_orders::{opens_noted, ws_orders_test::locked, LockAct, Then},
     ws_programs::{offered, ProgramSheet, StepsIn},
     ws_sshkeys::SshAct,
 };
@@ -109,6 +110,27 @@ fn the_first_program_waits_for_the_lock_down() {
     // an update asks nothing
     press(&mut ws, install(&server, Program::Azproxy));
     assert!(matches!(ws.programs_ui.run.as_ref().map(|run| &run.ended), Some(Some(Ok(_)))));
+}
+
+/// The install of these programs is a script.
+#[test]
+fn a_key_that_opens_only_orders_opens_a_shell_before_an_install() {
+    let mut ws = window();
+    let server = mail_server(&mut ws);
+    ws.workspace.server_mut(&server).expect("the server").key = Some(generate_in_store(&MemoryKeyStore::new(), "k").expect("a key"));
+    locked(&mut ws, &server);
+    press(&mut ws, lock(LockAct::KeyOpens { server: server.clone(), opens: Opens::OnlyOrders }));
+    assert_eq!(opens_noted(&ws, &server), Opens::OnlyOrders);
+    press(&mut ws, install(&server, Program::Azproxy));
+    assert!(ws.workspace.has_program(&server, Program::Azproxy));
+    assert_eq!(opens_noted(&ws, &server), Opens::Shell);
+
+    // a server that does not open it gets nothing
+    press(&mut ws, lock(LockAct::KeyOpens { server: server.clone(), opens: Opens::OnlyOrders }));
+    ws.services.door = Arc::new(crate::ws_fakes::SampleDoor::refusing(Words::new("azworkspace-orders-only-owner").arg("host", "h")));
+    press(&mut ws, install(&server, Program::Azci));
+    assert!(!ws.workspace.has_program(&server, Program::Azci));
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-orders-only-owner"));
 }
 
 #[test]

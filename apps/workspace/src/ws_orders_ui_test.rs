@@ -2,7 +2,14 @@
 
 use std::{collections::BTreeSet, path::PathBuf};
 
-use azworkspace_core::{admin_model, limits::Limits, server_orders::{ports::Row, Port}, words::Words};
+use azworkspace_core::{
+    admin_model,
+    key_store::MemoryKeyStore,
+    limits::Limits,
+    server_orders::{ports::Row, Known, Number, Port, ServerId},
+    ssh_keys::generate_in_store,
+    words::Words,
+};
 
 use super::*;
 use crate::{
@@ -52,6 +59,31 @@ fn the_sheet_names_what_closes_before_it_closes() {
     }
     for id in ["workspace-lock-port-0", "workspace-lock-port-3", "workspace-lock-old-program", "workspace-lock-other-firewall", "workspace-lock-down-yes"] {
         assert!(has_id(&dom, id), "{id}");
+    }
+}
+
+#[test]
+fn the_page_says_whether_scripts_run_and_only_an_owner_changes_it() {
+    let _words = crate::l10n::in_english();
+    let shown = |opens, role| {
+        let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), admin_model::sample(), Limits::default(), Services::sample(), None);
+        let known = Known { server: ServerId([7; 32]), last: Number::new(3) };
+        let server = &mut ws.workspace.servers[0];
+        server.key = Some(generate_in_store(&MemoryKeyStore::new(), "k").unwrap());
+        (server.user, server.orders) = ("root".to_string(), TakesOrders::Yes { known, lock: Lock::Down { at: 1 }, opens });
+        let server = server.clone();
+        ws.ssh_ui.signers.insert(server.id.clone(), signers(role, Role::Owner));
+        let (dom, mut out) = (state(&ws, &RefAny::new(()), &server), Vec::new());
+        texts(&dom, &mut out);
+        (out.join("\n"), has_id(&dom, "workspace-server-scripts-allow"), has_id(&dom, "workspace-server-scripts-refuse"))
+    };
+    let (words, allow, refuse) = shown(Opens::Shell, Role::Owner);
+    assert!(words.contains("still accepts scripts") && !allow && refuse, "{words}");
+    let (words, allow, refuse) = shown(Opens::OnlyOrders, Role::Owner);
+    assert!(words.contains("runs no scripts") && allow && !refuse, "{words}");
+    for opens in [Opens::Shell, Opens::OnlyOrders] {
+        let (words, allow, refuse) = shown(opens, Role::Admin);
+        assert!(!allow && !refuse, "{words}");
     }
 }
 
