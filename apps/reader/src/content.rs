@@ -31,7 +31,7 @@ use azul::{
     dom::{XmlAttributeMap, XmlNode, XmlNodeChild},
     str::{String as AzString, StringPair},
     vec::{StringPairVec, XmlNodeChildVec},
-    xml::{Xml, XmlTagName},
+    xml::{DocumentExtent, Xml, XmlTagName},
 };
 
 use crate::{
@@ -286,6 +286,7 @@ pub fn read_chapter(
     Chapter {
         xml: Xml {
             root: XmlNodeChildVec::from_vec(vec![XmlNodeChild::Element(html_node)]),
+            extent: DocumentExtent::Whole,
         },
         images: walk.images,
         anchors: walk.anchors,

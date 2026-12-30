@@ -23,7 +23,6 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    process::{Command as Process, Stdio},
     time::Duration,
 };
 
@@ -33,6 +32,7 @@ use azlin_metrics::{
     journal::{read_file, Journal},
     Limits, Refusal, Retention,
 };
+use azlin_run_program::{self as run, Cap, End, Env, Program, Run, Time, SYSTEM};
 
 use crate::time::{Clock, SystemClock};
 
@@ -48,6 +48,9 @@ pub static SPOOL_DIR: &str = "/var/lib/azlin/spool";
 pub static FILE_NAME: &str = "metrics.azm";
 /// The most bytes of a file of `/proc`, and of what a program prints, that are read.
 pub const ANSWER_MAX: usize = 1024 * 1024;
+/// How long one program may take: a `df` on a network drive that is gone never ends, and the rest of the look is still wanted. The service that
+/// runs the look ends it after a minute (`TimeoutStartSec`).
+const ASK_WITHIN: Duration = Duration::from_secs(10);
 /// A look older than this is "the timer is not alive" (seconds).
 pub const STALE_AFTER: u64 = 10 * 60;
 
@@ -74,12 +77,20 @@ impl Machine for ThisMachine {
         }
     }
 
-    // the service that runs this ends it after a minute (TimeoutStartSec), so there is no limit here
     fn ask(&mut self, question: &Question) -> Got {
         let (program, args) = question.command();
-        match Process::new(program).args(args).env("LC_ALL", "C").stdin(Stdio::null()).stderr(Stdio::null()).output() {
-            Ok(ran) => Got::printed(text_of(&ran.stdout), if ran.status.success() { Ended::Well } else { Ended::WithError }),
-            Err(why) => missing(&why),
+        let ran = Run::new(Program::on_path(program), args, Env::ours(&[SYSTEM]), Time::AtMost(ASK_WITHIN))
+            .plain_words()
+            .out(run::Output::Kept(Cap::first(ANSWER_MAX)))
+            .err(run::Output::Dropped)
+            .run();
+        match ran {
+            Ok(ran) => match ran.end {
+                End::Code(0) => Got::printed(ran.out.text().into_owned(), Ended::Well),
+                End::Code(_) => Got::printed(ran.out.text().into_owned(), Ended::WithError),
+                End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => Got::NotKnown,
+            },
+            Err(why) => missing(&std::io::Error::from(why)),
         }
     }
 

@@ -47,7 +47,7 @@ use crate::{
     whiteboard_export::{self, ExportRequest},
     whiteboard_git,
     whiteboard_glue::{lines_since, material_line, Flash},
-    whiteboard_io,
+    whiteboard_io::{self, Index},
     whiteboard_jump::{jump, FileView, JumpTarget},
     whiteboard_settings::{self, Settings},
     whiteboard_store::{self, StoreError},
@@ -227,7 +227,7 @@ fn boards_words(e: &BoardsError) -> String {
         args.push(("why", Arg::from(why.to_string())));
     }
     match e {
-        BoardsError::NotAnIndex(_) => {}
+        BoardsError::NotAnIndex(_) | BoardsError::NotRead(_) => {}
         BoardsError::TooNew { found } => args.push(("found", Arg::from(*found as usize))),
         BoardsError::TooLarge { bytes } => args.push(("bytes", Arg::from(*bytes))),
     }
@@ -393,7 +393,12 @@ extern "C" fn on_started(mut app: RefAny, mut msg: RefAny, mut info: CallbackInf
         return Update::DoNothing;
     };
     let Some((start, files)) = with_glue(&app, |g, _| {
-        let start = g.panel.wb.index_loaded(found.index, found.legacy_file, &Panel::first_board_name(), unix_ms());
+        let first = Panel::first_board_name();
+        let start = match found.index {
+            Index::Missing => g.panel.wb.index_loaded(None, found.legacy_file, &first, unix_ms()),
+            Index::Bytes(bytes) => g.panel.wb.index_loaded(Some(bytes), found.legacy_file, &first, unix_ms()),
+            Index::NotRead(why) => g.panel.wb.index_not_read(why, found.legacy_file, &first, unix_ms()),
+        };
         if let Some(told) = &start.told {
             g.panel.hint = Some(boards_words(told));
         }
@@ -405,7 +410,9 @@ extern "C" fn on_started(mut app: RefAny, mut msg: RefAny, mut info: CallbackInf
     whiteboard_io::spawn_write(&mut info, &app, files.clone(), start.effects, on_written as WriteBackCallbackType);
     read_board(&mut app, &start.load, &mut info);
     // the list of boards is there: what an earlier version kept for this folder can come into it
-    crate::earlier_ui::start(&app, &mut info);
+    if with_glue(&app, |g, _| g.panel.wb.list_can_change().is_ok()) == Some(true) {
+        crate::earlier_ui::start(&app, &mut info);
+    }
     Update::RefreshDom
 }
 

@@ -11,11 +11,11 @@ use azlin_chain::Restores;
 use azlin_client::{
     enroll::{
         delete_account, make_private, missing_wraps, new_ways, person_key, refuse, remove_member,
-        set_role, stop, suspend_member, take_out_for, AdminOrder, DeviceNote, Foreknown, GivenRole,
-        Inside, InvitedAs, Needs, NewAccount, NewDevice, NewInvitation, NewPerson, NewWays,
-        NoEntry, NoHelp, NoPersonKey, NoStop, NotAnew, NotLetIn, NotWelcome, OldDevices, OwnDevice,
-        Renewed, SeenAnswer, SeenCode, Sooner, Standing, Theirs, Vouched, WayBack, WayStanding,
-        WithKey,
+        resume_member, set_role, stop, suspend_member, take_out_for, AdminOrder, DeviceNote,
+        Foreknown, GivenRole, Inside, InvitedAs, Needs, NewAccount, NewDevice, NewInvitation,
+        NewPerson, NewWays, NoEntry, NoHelp, NoPersonKey, NoStop, NotAnew, NotLetIn, NotWelcome,
+        OldDevices, OwnDevice, Renewed, SeenAnswer, SeenCode, Sooner, Standing, Theirs, Vouched,
+        WayBack, WayStanding, WithKey,
     },
     new_keys::{
         names::{EntryNames, Name},
@@ -438,6 +438,77 @@ fn the_paper_stops_a_device_of_a_thief() {
     assert_eq!(again.err(), Some(NoStop::NotWaiting));
 }
 
+/// A stranger has a copy of Anna's paper. Bob stops his computer once, and has peace for a month.
+#[test]
+fn a_paper_that_somebody_above_has_stopped_brings_nobody_in_for_a_month() {
+    let (anna, bob, mut account) = two_owners();
+    let (paper, start, stay) = (old_paper(&anna), at(LATER), OldDevices::Stay);
+    let comes = |account: &Account, seed: u64, now: Stamp| {
+        let stranger = device(seed);
+        let team = account.team(now);
+        paper.bring_in(&team, stranger.own(), stay, now, &mut drawn(seed))
+    };
+    assert_eq!(paper.barred_until(&account.team(start), start), None);
+    let change = comes(&account, 34, start).unwrap();
+    account.takes(&change, start);
+    let (entry, now) = (account.last(start), at(LATER + 3600));
+    account.does(bob.first_device(), now, |inside, ent| {
+        stop(&entry, inside, ent)
+    });
+
+    let until = at(LATER + 3600 + 30 * A_DAY);
+    assert_eq!(paper.barred_until(&account.team(now), now), Some(until));
+    let another = way(&anna, &StrongCode::generate(&mut drawn(37)).unwrap());
+    assert_eq!(another.barred_until(&account.team(now), now), None);
+    let again = comes(&account, 35, now).err();
+    let barred = Refusal::WayIsBarred { until };
+    assert_eq!(again, Some(NoEntry::Refused(barred)));
+    // It is her paper, and it does not end with that.
+    let team = account.team(until);
+    assert_eq!(paper.standing(&team), WayStanding::Counts);
+    assert_eq!(paper.barred_until(&team, until), None);
+    assert!(comes(&account, 36, until).is_ok());
+}
+
+/// Ben's laptop was only in the other office. Anna ends the suspension, and it takes a day, because nobody has a passkey here.
+#[test]
+fn somebody_who_was_suspended_goes_on_with_what_he_had() {
+    let (anna, mut account) = Account::of_anna(AccountKind::Family);
+    let ben = account.gets(&anna, GivenRole::Member, 20, 100);
+    let (phone, member, his) = (
+        anna.first_device(),
+        ben.invitation().member,
+        ben.first_device(),
+    );
+    let state = |account: &Account, now: Stamp| {
+        let team = account.team(now);
+        let is_active = team.device_is_active_at(&his.id(), now);
+        (team.member(&member).unwrap().state, is_active)
+    };
+    let now = at(LATER);
+    let not_suspended = account.inside(phone, now, |inside| {
+        resume_member(&member, inside, &mut drawn(37)).err()
+    });
+    assert!(matches!(not_suspended, Some(NoEntry::Refused(_))));
+    let needs = account.does(phone, now, |inside, ent| {
+        suspend_member(&member, inside, ent)
+    });
+    assert_eq!(needs, Needs::OnlySending);
+    assert_eq!(state(&account, now).0, MemberState::Suspended);
+    let himself = account.log(now);
+    let himself = Inside::of(&himself, his, now).unwrap();
+    assert!(resume_member(&member, &himself, &mut drawn(38)).is_err());
+
+    let now = at(LATER + 3600);
+    let needs = account.does(phone, now, |inside, ent| {
+        resume_member(&member, inside, ent)
+    });
+    assert!(waits_for_a_day(needs), "{needs:?}");
+    assert_eq!(state(&account, now).0, MemberState::Suspended);
+    let next_day = day_after(LATER + 3600);
+    assert_eq!(state(&account, next_day), (MemberState::Active, true));
+}
+
 /// Somebody has Anna's only phone. He orders a new paper for her, so that hers ends in 30 days, and he keeps the new one.
 #[test]
 fn the_paper_stands_above_a_phone() {
@@ -581,16 +652,16 @@ fn a_second_owner_brings_a_colleague_back_who_has_lost_everything() {
     let back = comes_back(&anna, &bob, &mut account);
     let now = at(back.now);
     let team = account.team(now);
-    let key = back.renewed.person().public();
-    assert_ne!(key, anna.person().public());
+    let key = back.renewed.person().signer().verify_key();
+    assert_ne!(key, anna.person().signer().verify_key());
 
     // The laptop has her key, and so has the new paper. Both count at once, because Bob has let the laptop in after all others were
     // out. The old paper is worth nothing any more.
     let on_laptop = person_key(&team, &back.laptop, &account.wraps, now).unwrap();
-    assert_eq!(on_laptop.public(), key);
+    assert_eq!(on_laptop.signer().verify_key(), key);
     assert_eq!(back.new_paper.standing(&team), WayStanding::Counts);
     let by_paper = back.new_paper.person_key(&team, &account.wraps, now);
-    assert_eq!(by_paper.unwrap().public(), key);
+    assert_eq!(by_paper.unwrap().signer().verify_key(), key);
     assert_eq!(old_paper(&anna).standing(&team), WayStanding::NotKnown);
 
     // She is who she was: an owner, with the number that she had.
@@ -653,7 +724,10 @@ fn after_that_her_files_open_again() {
     // It opens the one that she had when it was made. With that key her diary opens too.
     let old = paper.person_keys(&account.log(now), &account.wraps, now);
     let [old] = old.unwrap().try_into().unwrap();
-    assert_eq!(old.public(), anna.person().public());
+    assert_eq!(
+        old.signer().verify_key(),
+        anna.person().signer().verify_key()
+    );
     let both = OpensWith::new(member, [person, &old]).unwrap();
     let list = account.list(DIARY, now);
     let diary = SpaceKeys::open(list.state(), &both, &account.wraps, now).unwrap();
@@ -684,7 +758,8 @@ fn no_new_key_while_her_paper_brings_a_device_in() {
     };
     let until = at(LATER + 2 * A_DAY);
     assert_eq!(anew(stay), Some(NotAnew::AnotherComes { until }));
-    // Somebody else has her paper, and the tablet is not hers. She says so, and gets her key.
+    // Somebody else has her paper, and the tablet is not hers. She says so, and gets her key. The tablet still waits: her paper stands above
+    // her own device. A program prints a new paper with it, and that one ends what the old one has begun.
     assert_eq!(anew(OldDevices::Out { wipe: Wipe::Keep }), None);
 }
 
@@ -719,7 +794,10 @@ fn of_two_new_devices_one_makes_the_key() {
     let team = account.team(now);
     assert!(!team.device_is_active_at(&phone.own().id(), now));
     let key = person_key(&team, laptop.own(), &account.wraps, now).unwrap();
-    assert_eq!(key.public(), renewed.person().public());
+    assert_eq!(
+        key.signer().verify_key(),
+        renewed.person().signer().verify_key()
+    );
 }
 
 /// Her phone is only at home. Then it gives her key to the new laptop, and nothing is lost.
@@ -752,7 +830,10 @@ fn no_new_key_as_long_as_another_device_has_the_old_one() {
     wraps.extend(given.unwrap().keys.into_vec());
     let team = account.team(now);
     let key = person_key(&team, laptop.own(), &wraps, now).unwrap();
-    assert_eq!(key.public(), anna.person().public());
+    assert_eq!(
+        key.signer().verify_key(),
+        anna.person().signer().verify_key()
+    );
 
     // She says that the phone is gone after all. It goes out in the same change. Her key was not due when the laptop came, so the new
     // paper waits: a laptop that Bob has brought in must not end her old paper on its own.
@@ -764,10 +845,10 @@ fn no_new_key_as_long_as_another_device_has_the_old_one() {
     let waits = new_paper.standing(&team);
     assert!(matches!(waits, WayStanding::Waits { .. }), "{waits:?}");
     // Both papers open the new key meanwhile.
-    let key = renewed.person().public();
+    let key = renewed.person().signer().verify_key();
     for paper in [old_paper(&anna), new_paper] {
         let opened = paper.person_key(&team, &account.wraps, now).unwrap();
-        assert_eq!(opened.public(), key);
+        assert_eq!(opened.signer().verify_key(), key);
     }
 }
 

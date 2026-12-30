@@ -233,14 +233,13 @@ impl Catalogue {
         if let Some(base) = matches!(program, "bash" | "sh").then(|| self.entries.get("azci-bash")).flatten() {
             return Some(base);
         }
-        if let Some(entry) = self.entries.get(program) {
-            return Some(entry);
+        let named = self.entries.get(program);
+        if named.is_some_and(|entry| entry.state == State::Built) {
+            return named;
         }
-        PROVIDES
-            .iter()
-            .find(|(_, programs)| programs.contains(&program))
-            .and_then(|(tool, _)| self.entries.get(*tool))
-            .or_else(|| self.entries.get("bash").filter(|_| program == "sh"))
+        let provides = PROVIDES.iter().find(|(_, programs)| programs.contains(&program)).and_then(|(tool, _)| self.entries.get(*tool));
+        // a row can say why there is no `flex` while `wasix-flex` brings the program
+        provides.filter(|tool| named.is_none() || tool.state == State::Built).or(named).or_else(|| self.entries.get("bash").filter(|_| program == "sh"))
     }
 
     /// The name of the tool that stands for a program, built or not.

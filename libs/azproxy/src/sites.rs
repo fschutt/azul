@@ -24,7 +24,7 @@ use std::{
 
 use azrun::{bridge::Link, network::Network};
 
-use crate::{http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, runner_says, server::Shared, store::served::OldApp};
+use crate::{address::is_near_name, http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, runner_says, server::Shared, store::served::OldApp};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -345,13 +345,12 @@ impl Sites {
     /// the mail for a new password. If somebody asks for that mail with `Host: evil.example`, the person who clicks sends the secret of the link there.
     #[must_use]
     pub fn leads(&self, host: &HostSaid, local: Option<IpAddr>) -> Leads {
-        static NEAR: [&str; 5] = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
         match host {
             HostSaid::Name(name) => {
                 let listed = |shared: &Arc<Shared>| shared.get().and_then(|site| site.meta.as_ref().map(|meta| meta.site.hosts.contains(name))) == Some(true);
                 if self.get(name).is_some() || self.read().values().any(listed) {
                     Leads::KnownName
-                } else if !name.contains('.') || NEAR.iter().any(|end| name.ends_with(end)) {
+                } else if is_near_name(name) {
                     Leads::NearHere
                 } else {
                     Leads::Stranger

@@ -33,15 +33,14 @@ mkdir -p "$2"
 OUT="$(cd "$2" && pwd)"
 WORK="${WORK:-$HOME/warm/azproxy-release}"
 JOBS="${JOBS:-4}"
-CARGO_FILES="${CARGO_HOME:-$HOME/.cargo}"
-case "$WORK$CARGO_FILES" in *[[:space:]=]*) die "WORK and the folder of cargo must have no space and no = in their paths" ;; esac
+case "$WORK" in *[[:space:]=]*) die "WORK must have no space and no = in its path" ;; esac
 mkdir -p "$WORK"
 WORK="$(cd "$WORK" && pwd)"
 # a script over ssh has no login shell: the tools of rustup are named here
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
 for tool in cargo rustup git cc curl dpkg-deb sha256sum readelf od flock python3 tar xz; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
 FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
-[ "$FREE" -ge 6000 ] || die "$FREE MiB are free; the build needs 6000"
+[ "$FREE" -ge 9000 ] || die "$FREE MiB are free; the build needs 9000"
 exec 9> "$WORK/lock"
 flock -n 9 || die "another build runs in $WORK"
 
@@ -59,11 +58,12 @@ pinned="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 [ -n "$pinned" ] && [ "$(rustc --version | cut -d' ' -f2)" = "$pinned" ] || die "the compiler is $(rustc --version), and rust-toolchain.toml names ${pinned:-none}"
 
 # these programs run as root on servers: nothing that another build left goes into them, so no compiler cache of the host (it may be
-# shared) and a new, empty folder for every build
+# shared) and new, empty folders for every build, one for the crates and one for what is compiled
 export RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
 CARGO_TARGET_DIR="$(mktemp -d "$WORK/target.XXXXXXXX")"
 export CARGO_TARGET_DIR
-trap 'rm -rf -- "${CARGO_TARGET_DIR:?}"' EXIT
+own_cargo_folder
+trap 'rm -rf -- "${CARGO_TARGET_DIR:?}" "${CARGO_FILES:?}"' EXIT
 # a panic unwinds: it costs one request, and not the program with every site (libs/azrun/src/fault.rs)
 export CARGO_PROFILE_RELEASE_PANIC=unwind CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols
 # C code that says when it was compiled (mimalloc does) says the time of the commit, on every host and whenever it is built

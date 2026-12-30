@@ -1,6 +1,6 @@
 //! The sockets: every server listens on 127.0.0.1 only, drops a peer that is not this computer
 //! (a socket that somehow got exposed, a forwarded port) or is a program of another account
-//! ([`crate::peer`]), holds at most so many connections,
+//! ([`azlin_run_program::peer`]), holds at most so many connections,
 //! runs each connection on a thread of its own, and reads lines and bytes with hard limits and
 //! timeouts ([`Input`]). [`RateLimiter`] slows a connection that sends commands faster than a
 //! person's mail program ever does.
@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::peer::{self, Owner, Unknown};
+use azlin_run_program::peer::{self, Owner, Unknown};
 
 /// A connection a server talks over: a socket, or a test's stand-in.
 pub trait Conn: Read + Write + Send {

@@ -16,6 +16,16 @@ fn an_address_of_a_home_an_office_or_this_machine_is_not_public() {
     }
 }
 
+/// A rented server has a public address, and what listens there for the machine itself does not expect a job.
+#[test]
+fn a_public_address_of_this_machine_or_its_network_is_not_outside() {
+    let at = |text: &str| text.parse::<IpAddr>().unwrap();
+    let ours = |address: IpAddr| address == at("140.82.121.6");
+    assert_eq!(["140.82.121.6", "140.82.121.7", "10.0.0.1"].map(|text| outside(at(text), ours)), [false, true, false]);
+    // the kernel gives a port on an address of its own only
+    assert!(is_of_this_network(at("127.0.0.1")) && is_of_this_network(at("::ffff:127.0.0.1")));
+}
+
 #[test]
 fn a_name_that_leads_into_this_machine_leads_nowhere() {
     let web = Web::new(&["old.example".to_string()]).unwrap();

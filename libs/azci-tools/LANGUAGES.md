@@ -63,10 +63,8 @@ None of these was started. Each is a build of hours on a runner, or a research t
 
 These fail on stock Wasmer 7.6.0 and on our patched build alike. Each has a case in `regress/cases` with the id in brackets. A case that passes one day is reported as NEWS. No page may say that one of these works.
 
-- A module with a 64-bit memory: Cranelift and Singlepass refuse it, and the LLVM engine is not in the store build (engine-memory64).
+- A module with a 64-bit memory: Cranelift refuses it (engine-memory64).
 - `lto = "thin"` and `lto = "fat"` with the `rustc` of the store: refused, because that `rustc` has LLVM 21 and cannot read the bitcode of its own standard library, which was made with LLVM 22 (rustc-lto-thin).
-- Singlepass on AArch64 with the `rustc` of the store: it stops with "Relocation to big for Arm64Call", the 128 MB limit of one call (singlepass-arm-rustc; the case runs on an Arm runner only).
-- Singlepass with a program that has exception handling, which is the default of wasixcc: it cannot run it, so such programs are built without it (singlepass-exceptions).
 - `posix_madvise`: the libc of WASIX declares the constant and has no function, so a program that calls it does not link (wasix-libc-posix-madvise).
 - wasixcc with C++ and exceptions off: the step `wasm-opt --asyncify` stops on libc++abi (wasixcc-asyncify-libcxxabi).
 - wasixcc and `fork`: `fork` is declared only when exceptions are off (wasixcc-fork-needs-no-exceptions).

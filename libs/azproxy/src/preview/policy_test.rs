@@ -47,6 +47,16 @@ fn a_sandbox_is_not_opened_and_the_terminal_says_to_reload_by_hand() {
 }
 
 #[test]
+fn a_policy_in_a_meta_tag_is_seen() {
+    for page in ["<META HTTP-EQUIV='Content-Security-Policy' content=\"script-src 'self'\">", "<head><meta charset=utf-8><meta\n content=\"default-src 'none'\"\n http-equiv=content-security-policy>"] {
+        assert!(is_in_page(page.as_bytes()), "{page}");
+    }
+    for page in ["", "<meta charset=utf-8><p>http-equiv=\"Content-Security-Policy\"</p>", "<meta name=description content=\"content-security-policy\">", "<meta http-equiv=refresh content=5>"] {
+        assert!(!is_in_page(page.as_bytes()), "{page}");
+    }
+}
+
+#[test]
 fn the_sentence_names_what_is_added_and_that_servers_send_the_policy_as_it_is() {
     let said = |stops: &[Stop]| sentence(&stops.iter().copied().collect());
     assert_eq!(said(&[Stop::Script]), "The Content-Security-Policy of a page would stop the reload. The preview adds the hash of its script to script-src; your servers send the policy as you wrote it.");

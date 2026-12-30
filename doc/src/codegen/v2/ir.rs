@@ -380,11 +380,6 @@ impl CodegenIR {
         )
         .then_some(lower)
     }
-
-    /// Get all trait functions (deepCopy, delete, partialEq, etc.)
-    pub fn trait_functions(&self) -> impl Iterator<Item = &FunctionDef> {
-        self.functions.iter().filter(|f| f.kind.is_trait_function())
-    }
 }
 
 impl Default for CodegenIR {
@@ -1193,12 +1188,6 @@ pub enum TypeCategory {
 }
 
 impl TypeCategory {
-    /// Check if this type should get a Python wrapper struct
-    /// Returns false for types that use C-API types directly
-    pub fn needs_python_wrapper(&self) -> bool {
-        matches!(self, TypeCategory::Regular | TypeCategory::CallbackDataPair)
-    }
-
     /// Check if this type should be completely skipped in Python
     pub fn skip_in_python(&self) -> bool {
         matches!(
@@ -1208,14 +1197,6 @@ impl TypeCategory {
                 | TypeCategory::GenericTemplate
                 | TypeCategory::DestructorOrClone
                 | TypeCategory::CallbackTypedef
-        )
-    }
-
-    /// Check if this is a callback-related type that needs trampolines
-    pub fn is_callback_related(&self) -> bool {
-        matches!(
-            self,
-            TypeCategory::CallbackTypedef | TypeCategory::CallbackDataPair
         )
     }
 
@@ -1296,11 +1277,6 @@ pub struct TypeTraits {
 }
 
 impl TypeTraits {
-    /// Build from a list of derive names and custom_impls
-    pub fn from_derives(derives: &[String], has_custom_drop: bool) -> Self {
-        Self::from_derives_and_custom_impls(derives, &[], has_custom_drop)
-    }
-
     /// Build from derives and custom_impls lists
     pub fn from_derives_and_custom_impls(
         derives: &[String],

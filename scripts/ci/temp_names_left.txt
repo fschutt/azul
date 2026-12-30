@@ -11,10 +11,11 @@ iso/crates/azctl/src/ctl/secrets.rs | asks-for-temp | tempfile_in | the crate te
 libs/foreign-folder/src/own.rs | asks-for-temp | absolute | the folder below it gets a new name and the mode 0700, and a name that is taken is refused
 libs/azci/src/action_fetch.rs | name-in-temp | azci-action- | create_dir on the next line refuses a name that is taken
 libs/azci/src/git.rs | asks-for-temp | absolute | the folder below it gets a random name and the mode 0700, and a name that is taken is refused
+libs/syscalls/src/profile_mac.rs | tmp-path | file-read-metadata | the text of a sandbox: a program may ask what kind of thing /tmp is, and reads no file there. The row goes when this gate leaves out the lines of a sandbox text, which open no file
+libs/azci/src/private.rs | name-in-temp | door_secrets::word | NewFolder: the one function of azci that makes such a folder, with a random name, mode 0700, and an error for a name that is taken
 libs/azci/src/repo_steps.rs | name-in-temp | azci-git- | create_new on the next line refuses a name that is taken
 libs/azci/src/services.rs | asks-for-temp | XDG_RUNTIME_DIR | the folder below it has a random name and the mode 0700
 libs/azci/src/services.rs | tmp-path | XDG_RUNTIME_DIR | the folder below it has a random name and the mode 0700
-libs/azci/src/update_host.rs | name-in-temp | door_secrets::word | a random name, and the folder gets the mode 0700
 libs/workspace-core/src/ssh_agent.rs | asks-for-temp | start_in | the folder of the agent below it has a random name and the mode 0700
 apps/drive-cli/src/tools/proof.rs | name-in-temp | join(base) | base ends with a random word, and the folder gets the mode 0700
 dll/src/web/lift_settings.rs | asks-for-temp | temp_dir: | the transpiler makes a new folder with a random name in it
@@ -54,8 +55,7 @@ libs/azci/src/lock_try_linux.rs | tmp-path | sweep( | removes what an earlier tr
 libs/azci/src/lock_try_linux.rs | tmp-path | other.join("kept") | a file with a random word in its name, which only this user can open
 
 # a folder that is named and in which this program makes no file
-libs/azci/src/forge.rs | asks-for-temp | current_dir | gh starts where no repository is; git refuses a repository of another user
-libs/azci/src/native_policy.rs | asks-for-temp | current_dir | gh starts where no repository is; git refuses a repository of another user
+libs/azci/src/question.rs | asks-for-temp | std::env::temp_dir() | gh starts where no repository is; git refuses a repository of another user
 libs/azci/src/own_sources.rs | tmp-path | TOPS | a list of folders that a source is never put on
 libs/azci/src/help_text.rs | tmp-path | HOME=/tmp | a sentence of the help about the inside of a box
 libs/azproxy/src/help.rs | tmp-path | examples: | examples of the help with files that the person has put there
@@ -68,3 +68,17 @@ apps/drive/src/e2e/mod.rs | asks-for-temp | unwrap_or_else | the folder of a tes
 apps/selftest/src/lib.rs | asks-for-temp | az-selftest-report.json | a program for tests of a device; the script that started it reads the report there
 apps/selftest/src/probes/files.rs | asks-for-temp | join(FOLDER) | a program for tests of a device; the script that started it reads the files there
 libs/cloud-kit/src/shared.rs | asks-for-temp | unwrap_or_else | empty lock files for a user without a home, which all programs of this user have to find; somebody else can hold them and read nothing
+
+# scripts: the inside of a box or of a container, with one user
+libs/azci-tools/postgresql-wasix/tests/guests.sh | script-name | /tmp/pw | the folder of the database guest inside of its box
+libs/azci/native-box-smoke.sh | script-name | run: | a step of a workflow, which runs inside of a box
+libs/azci/native-box-baits.py | script-name | LOOK = | a script that runs inside of a box
+libs/azci/src/docker_run.sh | script-name | * | the script inside of the box of a job
+libs/azci/tools-smoke.sh | script-name | marker | the test writes inside of the box and looks that the file is not outside
+libs/azci/tools-smoke.sh | script-name | host_entry | the test looks inside of the box for a name from outside
+apps/drive-cli/testbeds/linux.sh | script-name | /tmp/c.db | the script inside of a container with one user
+# scripts: a name that another program has chosen
+libs/azproxy/azproxy-on-host.sh | script-name | azlin-stage.* | the test looks that no folder with these names is left
+scripts/ci/azbuilder_proof.py | script-name | .X11-unix | the place where the X server puts its socket
+scripts/ydotool_start.sh | script-name | .ydotool_socket | removes the socket that ydotool has left; its own place for it
+scripts/verify_apk_launch.sh | script-name | * | runs on a GitHub runner with one user, where the workflow has put these files

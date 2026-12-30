@@ -174,7 +174,7 @@ fn place_of(ws: &Ws) -> Result<Place, Words> {
     if std::path::Path::new(folder).is_dir() {
         Ok(Place::Folder(folder.to_string()))
     } else {
-        Err(Words::new("azworkspace-team-no-folder").arg("path", folder))
+        Err(Words::new("azworkspace-folder-missing").arg("folder", folder))
     }
 }
 

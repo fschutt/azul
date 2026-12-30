@@ -10,7 +10,7 @@ tools = ["gawk"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_GAWK\" --entrypoint gawk -- 'BEGIN { n = split(\"a b c\", x); printf \"gawk %d %s\\n\", 6 * 7, toupper(x[n]) }'"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_GAWK\" --entrypoint gawk -- 'BEGIN { n = split(\"a b c\", x); printf \"gawk %d %s\\n\", 6 * 7, toupper(x[n]) }'"
 timeout = 180
 
 [pass]

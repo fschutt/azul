@@ -10,7 +10,7 @@ tools = ["python"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_PYTHON\" --entrypoint python -- -c 'import hashlib, json; print('\"'\"'ok'\"'\"', 6 * 7)'"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_PYTHON\" --entrypoint python -- -c 'import hashlib, json; print('\"'\"'ok'\"'\"', 6 * 7)'"
 timeout = 180
 
 [pass]

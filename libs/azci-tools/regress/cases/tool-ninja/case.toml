@@ -11,7 +11,7 @@ network = false
 
 [run]
 setup = "printf 'rule say\\n  command = echo hi > $out\\n  description = SAY $out\\nbuild out.txt: say\\n' > build.ninja"
-command = "\"{wasmer}\" run --volume '{work}:/w' \"$AZCI_TOOL_NINJA\" --entrypoint ninja -- -C /w -n"
+command = "\"$AZCI_WASMER\" run --volume \"$AZCI_WORK:/w\" \"$AZCI_TOOL_NINJA\" --entrypoint ninja -- -C /w -n"
 timeout = 180
 
 [pass]

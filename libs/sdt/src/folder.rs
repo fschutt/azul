@@ -19,7 +19,7 @@ use crate::{
     error::{Result, SdtError},
     json,
     limits::Limits,
-    source::DiskFile,
+    source::{read_plain_file, DiskFile},
     writer::Input,
 };
 
@@ -99,7 +99,7 @@ pub fn declaration(root: &Path) -> Result<Declared> {
     if meta.len() > DECLARATION_BYTES as u64 {
         return Err(refuse(format!("it is {} bytes, the most is {DECLARATION_BYTES}", meta.len())));
     }
-    let bytes = fs::read(&path).map_err(|error| SdtError::io(format!("{} cannot be read: {error}", path.display())))?;
+    let bytes = read_plain_file(&path, Some(meta.len()), DECLARATION_BYTES as u64)?;
     let parsed = json::parse(&bytes, DECLARATION_BYTES).map_err(|error| refuse(error.detail))?;
     crate::app::declared_from_json(&parsed).map_err(refuse)
 }

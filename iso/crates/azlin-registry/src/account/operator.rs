@@ -21,14 +21,14 @@
 //! | `Door(Open)` | takes that away: the state and the holds count again |
 //! | `LinksDisabled(b)` | `links_disabled`, nothing else |
 //! | `Link { link, is }` | the row beside this one link ([`crate::share_rows::BlockRow`]); the account's row keeps the number |
-//! | `ArchiveMark` | state `Archived`, from a locked account only |
+//! | `ArchiveMark` | state `Archived`: the account is closed. Only for one that is not paid for, or whose ban is over |
 //! | `ArchiveRelease` | takes the archive mark away: the account derives its state again |
 //! | `EraseAgain { day }` | the deletion of an erased account that came back with a restored copy begins again |
 //!
 //! A row changes the account's own columns and then the account is SETTLED (`lifecycle::settle`): the
 //! state, the holds and the next step follow the facts. A row that would change nothing (a `Lock` on
 //! a locked account, an `Unban` with no ban) and one that is refused (an `ArchiveMark` on an account
-//! that is not locked) leave their sequence number and nothing else (DRIFT X-DELTA-W1S9D-15).
+//! that somebody pays for) leave their sequence number and nothing else (DRIFT X-DELTA-W1S9D-15).
 //!
 //! `EraseAgain` settles no row: the account is closed from then on, and its rows go ([`crate::erase`]). It
 //! counts only when the journal of deletions has a line for the account with the same day. So with this order
@@ -98,7 +98,8 @@ pub enum OperatorAction {
         /// What it is from now on.
         is: LinkBlock,
     },
-    /// Marks a locked account archived: its live copy may be moved to offline storage.
+    /// Marks an account archived that nobody pays for, or whose ban is over. It is closed then, and its live copy may be moved to
+    /// offline storage. No date does this, only this order.
     ArchiveMark,
     /// Takes the archive mark away.
     ArchiveRelease,
@@ -290,15 +291,19 @@ fn unban(row: &AccountRow, now: LeaderTime) -> Option<Edit> {
     })
 }
 
-/// `ArchiveMark`: from a locked account only (the state it derives at the leader's stamp, which is
-/// what the account IS even when the tick has not written it yet); an account that is archived
-/// already is a repeat.
+/// `ArchiveMark`: only for an account that is not paid for or whose ban is over, by what it derives at
+/// the leader's stamp (which is what the account IS even when the tick has not written it yet). An
+/// account that is archived already is a repeat.
+///
+/// Example: the operator mistypes the id and names Emil's account, for which Emil pays every month. The
+/// order is refused, and Emil goes on working.
 fn archive_mark(row: &AccountRow, now: LeaderTime) -> Result<Option<Edit>, AccountRefusal> {
     if row.state == AccountState::Archived {
         return Ok(None);
     }
-    if derive_state(row, now).state != AccountState::Locked {
-        return Err(AccountRefusal::NotLocked);
+    let is = derive_state(row, now);
+    if is.state != AccountState::Locked && !is.holds.contains(ReadOnlyWhy::Unpaid) {
+        return Err(AccountRefusal::StillPaid);
     }
     let mut edited = row.clone();
     edited.state = AccountState::Archived;

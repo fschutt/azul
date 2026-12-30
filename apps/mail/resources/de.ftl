@@ -209,6 +209,7 @@ azmail-some-pictures = einige Bilder
 azmail-pictures-held = Nicht geladen, damit der Absender nicht sieht, dass Sie diese Nachricht lesen: { $held }
 azmail-download-pictures = Bilder herunterladen
 azmail-more-lines = ({ $count } weitere Zeilen)
+azmail-rest-not-shown = Die Nachricht ist zu lang. Der Rest wird nicht angezeigt.
 azmail-html-not-shown = Der HTML-Teil konnte nicht angezeigt werden: { $why }
 azmail-attachment-later = { $name } ist Teil der Nachricht. Einzelne Anhänge lassen sich noch nicht speichern.
 

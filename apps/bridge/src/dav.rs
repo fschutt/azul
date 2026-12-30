@@ -93,6 +93,31 @@ impl Lock {
     }
 }
 
+/// What a GET or HEAD is answered with.
+enum Found {
+    /// Complete: a listing, a refusal, the headers of a file, a small file.
+    Answer(Response),
+    File(FileAnswer),
+}
+
+/// The answer that has a file, or a part of one, as its body.
+struct FileAnswer {
+    /// Without the body.
+    response: Response,
+    key: String,
+    /// The version that the answer names: every piece has to be of it.
+    etag: Option<String>,
+    /// The first byte and the last one.
+    first: u64,
+    last: u64,
+}
+
+impl FileAnswer {
+    fn length(&self) -> u64 {
+        self.last - self.first + 1
+    }
+}
+
 /// What a request's path names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Resource {
@@ -883,6 +908,13 @@ impl Dav {
                     return;
                 }
             };
+            // A file of the drive goes out in pieces (never held whole).
+            if head.method == "GET" && self.pim.is_none() {
+                if self.get_streamed(&mut conn, &head) {
+                    continue;
+                }
+                return;
+            }
             let response = self.respond(&head, &body);
             let head_only = head.method == "HEAD";
             if http::write_response(&mut conn, &response, head_only, keep_alive).is_err() || !keep_alive {
@@ -964,6 +996,69 @@ impl Dav {
                 false
             }
         }
+    }
+
+    /// A GET of the drive: a file larger than a piece is read from the drive while it is sent. Whether the connection goes on.
+    fn get_streamed<C: Conn>(&self, conn: &mut C, head: &Head) -> bool {
+        self.recover_swaps_once();
+        let found = match key_of(&head.target) {
+            Err(status) => Ok(Found::Answer(Response::text(status, "Not a path of the drive."))),
+            Ok((key, folder_syntax)) => self.found(head, &key, folder_syntax),
+        };
+        let keep_alive = head.keep_alive();
+        let answer = match found {
+            Ok(Found::Answer(response)) => response,
+            Err(e) => drive_answer(e),
+            Ok(Found::File(file)) => match self.piece(&file, file.first) {
+                Err(e) => drive_answer(e),
+                Ok(first) => return self.send_file(conn, file, first, keep_alive) && keep_alive,
+            },
+        };
+        http::write_response(conn, &answer, false, keep_alive).is_ok() && keep_alive
+    }
+
+    /// Sends `file`, whose `first` piece is read. False when the rest did not go out: the connection ends before the length that was
+    /// said, so the other program does not take what it has for the whole file.
+    fn send_file<C: Conn>(&self, conn: &mut C, mut file: FileAnswer, first: Vec<u8>, keep_alive: bool) -> bool {
+        let mut at = file.first + first.len() as u64;
+        file.response.headers.push((String::from("Content-Length"), file.length().to_string()));
+        file.response.body = first;
+        if http::write_response(conn, &file.response, false, keep_alive).is_err() {
+            return false;
+        }
+        file.response.body = Vec::new();
+        while at <= file.last {
+            let piece = match self.piece(&file, at) {
+                Ok(piece) => piece,
+                Err(e) => {
+                    eprintln!("azul-bridge: a file was cut off at {at} bytes: {e}");
+                    return false;
+                }
+            };
+            if net::send(conn, &piece).is_err() {
+                return false;
+            }
+            at += piece.len() as u64;
+        }
+        true
+    }
+
+    /// The piece of `file` that begins at the byte `at`, of the version that the answer names.
+    fn piece(&self, file: &FileAnswer, at: u64) -> Result<Vec<u8>, DriveError> {
+        let last = file.last.min(at.saturating_add(self.limits.get_piece_bytes.max(1) - 1));
+        let range = ByteRange::new(at, Some(last));
+        let bytes = match &file.etag {
+            Some(etag) => match self.drive.get_range_if(&file.key, range, &Precondition::Matches(etag.clone())) {
+                // (a drive that cannot ask for a version)
+                Err(DriveError::Unsupported(_)) => self.drive.get_range(&file.key, range)?,
+                answer => answer?,
+            },
+            None => self.drive.get_range(&file.key, range)?,
+        };
+        if bytes.len() as u64 != last - at + 1 {
+            return Err(DriveError::Corrupt { key: file.key.clone(), reason: String::from("the file has not the length that the drive names") });
+        }
+        Ok(bytes)
     }
 
     // ---- the methods ----
@@ -1187,9 +1282,26 @@ impl Dav {
         Ok(Response::new(Status::MULTI_STATUS).with_body("application/xml; charset=utf-8", out.into_bytes()))
     }
 
+    /// The whole answer to a GET or HEAD.
     fn get(&self, head: &Head, key: &str, folder_syntax: bool) -> Result<Response, DriveError> {
+        match self.found(head, key, folder_syntax)? {
+            Found::Answer(response) => Ok(response),
+            Found::File(mut file) => {
+                let mut at = file.first;
+                while at <= file.last {
+                    let piece = self.piece(&file, at)?;
+                    at += piece.len() as u64;
+                    file.response.body.extend(piece);
+                }
+                Ok(file.response)
+            }
+        }
+    }
+
+    /// What a GET or HEAD of `key` is answered with. The bytes of a large file, or of a part of one, are not read yet.
+    fn found(&self, head: &Head, key: &str, folder_syntax: bool) -> Result<Found, DriveError> {
         match self.resource(key, folder_syntax)? {
-            Resource::Missing => Ok(Response::text(Status::NOT_FOUND, "Not there.")),
+            Resource::Missing => Ok(Found::Answer(Response::text(Status::NOT_FOUND, "Not there."))),
             Resource::Folder => {
                 let prefix = if key.is_empty() { String::new() } else { format!("{key}/") };
                 let level = ops::list_folder_all(&*self.drive, &prefix)?;
@@ -1218,7 +1330,7 @@ impl Dav {
                     ));
                 }
                 html.push_str("</ul></body></html>");
-                Ok(Response::new(Status::OK).with_body("text/html; charset=utf-8", html.into_bytes()))
+                Ok(Found::Answer(Response::new(Status::OK).with_body("text/html; charset=utf-8", html.into_bytes())))
             }
             Resource::File(info) => {
                 let mut response_headers: Vec<(String, String)> = vec![
@@ -1247,38 +1359,34 @@ impl Dav {
                     ));
                 }
                 let range = head.header("Range").and_then(|r| parse_range(r, info.size));
-                let head_only = head.method == "HEAD";
-                let (status, body, length) = match range {
+                let (status, first, length) = match range {
                     Some(Err(())) => {
                         let mut response = Response::text(Status::RANGE_NOT_SATISFIABLE, "Outside the file.");
                         response.headers.push((String::from("Content-Range"), format!("bytes */{}", info.size)));
-                        return Ok(response);
+                        return Ok(Found::Answer(response));
                     }
                     Some(Ok((start, end))) => {
                         response_headers.push((
                             String::from("Content-Range"),
                             format!("bytes {start}-{end}/{}", info.size),
                         ));
-                        let body = if head_only {
-                            Vec::new()
-                        } else {
-                            self.drive.get_range(key, ByteRange::new(start, Some(end)))?
-                        };
-                        (Status::PARTIAL, body, end - start + 1)
+                        (Status::PARTIAL, start, end - start + 1)
                     }
-                    None => {
-                        let body = if head_only { Vec::new() } else { self.drive.get(key)? };
-                        (Status::OK, body, info.size)
-                    }
+                    None => (Status::OK, 0, info.size),
                 };
-                if head_only {
-                    response_headers.push((String::from("Content-Length"), length.to_string()));
+                let mut response = Response { status, headers: response_headers, body: Vec::new() };
+                if head.method == "HEAD" {
+                    response.headers.push((String::from("Content-Length"), length.to_string()));
+                    return Ok(Found::Answer(response));
                 }
-                Ok(Response {
-                    status,
-                    headers: response_headers,
-                    body,
-                })
+                // One read for a small file: a part of an encrypted one takes several.
+                if length == info.size && length <= self.limits.get_piece_bytes {
+                    response.body = self.drive.get(key)?;
+                    return Ok(Found::Answer(response));
+                }
+                // (a part of a file and a large file have a last byte)
+                let last = first + length.max(1) - 1;
+                Ok(Found::File(FileAnswer { response, key: key.to_string(), etag: info.etag, first, last }))
             }
         }
     }

@@ -10,7 +10,7 @@ tools = ["wasix-valkey"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_WASIX_VALKEY\" -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_WASIX_VALKEY\" -- --version"
 timeout = 180
 
 [pass]

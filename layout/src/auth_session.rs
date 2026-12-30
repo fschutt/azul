@@ -598,6 +598,27 @@ pub fn state_of(authorize_url: &str) -> Option<String> {
     url_query_param(authorize_url, "state").filter(|state| !state.is_empty())
 }
 
+/// Whether nobody on the way can read what is sent to `url`: it is `https`, or it does not leave this computer.
+#[must_use]
+pub fn is_private_on_the_way(url: &str) -> bool {
+    let Some((scheme, rest)) = url.trim().split_once("://") else {
+        return false;
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => true,
+        "http" => {
+            let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+            split_host_port(authority).is_some_and(|(host, _)| {
+                matches!(
+                    host.to_ascii_lowercase().as_str(),
+                    "127.0.0.1" | "localhost" | "[::1]"
+                )
+            })
+        }
+        _other => false,
+    }
+}
+
 /// Whether `url` (where the browser came back to) is `redirect_uri` exactly: the same scheme
 /// and host (any case), the same port, the same path (an empty one is `/`); its query and
 /// fragment do not count.
@@ -690,8 +711,7 @@ pub fn percent_encode(component: &str) -> String {
 }
 
 /// The one-shot HTTP listener of a loopback redirect (RFC 8252 section 7.3): bound to the
-/// loopback interface only, ONE request taken - the first complete one - and answered with a
-/// small page, then closed.
+/// loopback interface only, answers with a small page, and closes with the answer of the provider.
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 pub mod loopback {
     use std::{
@@ -702,8 +722,8 @@ pub mod loopback {
 
     use super::{finish, AuthSessionResult, AuthSessionStatus, Redirect};
 
-    /// How long a connection may take to send its request before it is dropped (and does not
-    /// count as THE request: a browser's preconnect sends nothing).
+    /// How long a connection may take to send its request before it is dropped (a browser's
+    /// preconnect sends nothing).
     pub const IDLE_SECS: u64 = 5;
 
     /// The longest request head read: a redirect's request line and its headers.
@@ -719,11 +739,11 @@ pub mod loopback {
         3em; line-height: 1.5;\"><h1>You can close this tab</h1><p>The app has the answer of \
         the sign-in.</p></body></html>";
 
-    /// The page of any other request: the sign-in did not finish.
+    /// The page of any other request.
     const PAGE_FAILED: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-        <title>Sign-in not finished</title></head><body style=\"font-family: sans-serif; \
-        margin: 3em; line-height: 1.5;\"><h1>The sign-in did not finish</h1><p>This is not the \
-        answer the app waited for. You can close this tab and sign in again from the app.</p>\
+        <title>Not a sign-in</title></head><body style=\"font-family: sans-serif; \
+        margin: 3em; line-height: 1.5;\"><h1>This is not the answer of the sign-in</h1><p>The \
+        app still waits for it. You can close this tab and sign in again from the app.</p>\
         </body></html>";
 
     /// A bound listener, waiting to be [`Loopback::wait`]ed on.
@@ -804,9 +824,9 @@ pub mod loopback {
             self.port
         }
 
-        /// Waits until `deadline` for ONE request, answers it and closes: `Redirected` for a
-        /// GET of the redirect URI with the state of `authorize_url`, `Failed` for anything
-        /// else (answered with a page that says so), `TimedOut` without a request.
+        /// Waits until `deadline` for a GET of the redirect URI with the state of
+        /// `authorize_url` (`Redirected`), and then closes. Every other request gets a page that
+        /// says so and does not end the wait. `TimedOut` when the answer did not come.
         #[must_use]
         pub fn wait(self, deadline: Instant, authorize_url: &str) -> AuthSessionResult {
             self.wait_with(deadline, Duration::from_secs(IDLE_SECS), authorize_url)
@@ -856,8 +876,9 @@ pub mod loopback {
             }
         }
 
-        /// One connection: `None` when it sent no complete request within `idle` (it does not
-        /// count), else the session's answer - the request answered with its page.
+        /// One connection: the answer of the provider, or `None` for everything else. A page in the browser can send requests to
+        /// every port of this computer, and none of them may end the sign-in: it is told that there is nothing here, and the
+        /// listener waits on.
         fn serve(
             &self,
             mut stream: TcpStream,
@@ -872,28 +893,17 @@ pub mod loopback {
             let mut parts = request_line.split(' ');
             let method = parts.next().unwrap_or_default();
             let target = parts.next().unwrap_or_default();
-            let result = if method != "GET" {
-                let method: String = method.chars().take(16).collect();
-                AuthSessionResult::ended(
-                    AuthSessionStatus::Failed,
-                    &self.redirect_uri,
-                    &format!("the browser sent a {method} request, not the sign-in's redirect"),
-                )
-            } else if !target.starts_with('/') {
-                AuthSessionResult::ended(
-                    AuthSessionStatus::Failed,
-                    &self.redirect_uri,
-                    "the browser's request names no path",
-                )
-            } else {
-                finish(
-                    &format!("{}{target}", self.origin),
-                    &self.redirect_uri,
-                    authorize_url,
-                )
-            };
-            respond(&mut stream, result.is_redirected());
-            Some(result)
+            let answer = (method == "GET" && target.starts_with('/'))
+                .then(|| {
+                    finish(
+                        &format!("{}{target}", self.origin),
+                        &self.redirect_uri,
+                        authorize_url,
+                    )
+                })
+                .filter(AuthSessionResult::is_redirected);
+            respond(&mut stream, answer.is_some());
+            answer
         }
     }
 
@@ -924,7 +934,7 @@ pub mod loopback {
         let (status, page) = if done {
             ("200 OK", PAGE_DONE)
         } else {
-            ("400 Bad Request", PAGE_FAILED)
+            ("404 Not Found", PAGE_FAILED)
         };
         let answer = format!(
             "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \
@@ -1378,6 +1388,33 @@ mod tests {
 
     // ---- The loopback listener ----
 
+    /// A host name that only looks like this computer is another one.
+    #[test]
+    fn only_https_and_this_computer_are_private_on_the_way() {
+        for url in [
+            "https://a.example/x",
+            "HTTPS://a.example",
+            "http://127.0.0.1:8080/x",
+            "http://localhost",
+            "http://[::1]:9/x?y",
+        ] {
+            assert!(is_private_on_the_way(url), "{url}");
+        }
+        for url in [
+            "http://a.example/x",
+            "http://127.0.0.1.a.example/",
+            "http://127.0.0.1@a.example/",
+            "http://a.example\\@127.0.0.1/",
+            "http://localhost.a.example",
+            "http://10.0.0.1/",
+            "ftp://127.0.0.1/",
+            "127.0.0.1",
+            "",
+        ] {
+            assert!(!is_private_on_the_way(url), "{url}");
+        }
+    }
+
     #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
     mod listener {
         use std::{
@@ -1446,7 +1483,7 @@ mod tests {
         }
 
         #[test]
-        fn the_listener_takes_one_request_only_and_closes() {
+        fn the_listener_closes_with_the_answer() {
             let listener = bind("http://127.0.0.1/cb");
             let port = listener.port();
             let waiting = std::thread::spawn(move || listener.wait(in_secs(10), AUTH));
@@ -1463,39 +1500,35 @@ mod tests {
             );
         }
 
+        /// A page in the browser asks every port of this computer while the person signs in. None of its requests ends the sign-in,
+        /// and none is taken for the answer.
+        ///
+        /// Mutation: the first complete request ends the wait, as it was: the answer finds nobody.
         #[test]
-        fn a_first_request_to_another_path_fails_the_sign_in_and_is_answered_so() {
+        fn a_request_that_is_not_the_answer_does_not_end_the_sign_in() {
             let listener = bind("http://127.0.0.1/cb");
             let port = listener.port();
-            let waiting = std::thread::spawn(move || listener.wait(in_secs(10), AUTH));
-            let answer = send(port, &get("/favicon.ico"));
+            let waiting = std::thread::spawn(move || listener.wait(in_secs(60), AUTH));
+            for request in [
+                get("/favicon.ico"),
+                get("/cb?code=x&state=forged"),
+                get("/cb?code=x"),
+                get("cb?code=x&state=st4te"),
+                String::from(
+                    "POST /cb?code=x&state=st4te HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+                ),
+            ] {
+                let answer = send(port, &request);
+                assert!(answer.starts_with("HTTP/1.1 404"), "{request}: {answer}");
+            }
+            let answer = send(port, &get("/cb?code=real&state=st4te"));
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
             let result = waiting.join().unwrap();
-            assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
-            assert_eq!(result.status, AuthSessionStatus::Failed);
-            assert_eq!(result.redirect_url.as_str(), "");
-        }
-
-        #[test]
-        fn a_redirect_with_another_state_fails_the_sign_in() {
-            let listener = bind("http://127.0.0.1/cb");
-            let port = listener.port();
-            let waiting = std::thread::spawn(move || listener.wait(in_secs(10), AUTH));
-            let answer = send(port, &get("/cb?code=x&state=forged"));
-            let result = waiting.join().unwrap();
-            assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
-            assert_eq!(result.status, AuthSessionStatus::Failed);
-        }
-
-        #[test]
-        fn a_post_is_not_the_redirect() {
-            let listener = bind("http://127.0.0.1/cb");
-            let port = listener.port();
-            let waiting = std::thread::spawn(move || listener.wait(in_secs(10), AUTH));
-            let _ = send(
-                port,
-                "POST /cb?code=x&state=st4te HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+            assert_eq!(result.status, AuthSessionStatus::Redirected);
+            assert_eq!(
+                result.redirect_url.as_str(),
+                format!("http://127.0.0.1:{port}/cb?code=real&state=st4te")
             );
-            assert_eq!(waiting.join().unwrap().status, AuthSessionStatus::Failed);
         }
 
         #[test]

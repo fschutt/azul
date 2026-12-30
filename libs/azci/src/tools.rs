@@ -29,6 +29,10 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+/// The variables that name a tool store of the user's own: a file, and a database server.
+pub static OWN_FILE: &str = "AZCI_SQLITE";
+pub static OWN_SERVER: &str = "AZCI_TURSO_URL";
+
 impl Database {
     /// `libsql://...` or `https://...` is a server, anything else a file.
     pub fn at(address: &str, token: Option<String>) -> Database {
@@ -45,9 +49,9 @@ impl Database {
     /// The store the user set up: `AZCI_SQLITE`, or `AZCI_TURSO_URL` with
     /// `AZCI_TURSO_TOKEN`. `None` without one.
     pub fn own() -> Result<Option<Database>, String> {
-        let database = if let Some(file) = variable("AZCI_SQLITE") {
+        let database = if let Some(file) = variable(OWN_FILE) {
             Database::File(PathBuf::from(file))
-        } else if let Some(url) = variable("AZCI_TURSO_URL") {
+        } else if let Some(url) = variable(OWN_SERVER) {
             Database::at(&url, variable("AZCI_TURSO_TOKEN"))
         } else {
             return Ok(None);

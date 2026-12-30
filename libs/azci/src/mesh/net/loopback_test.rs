@@ -29,6 +29,7 @@ use crate::scratch::Held;
 use crate::{
     clock::now_s,
     end::Cause,
+    file_worker::Worker,
     job::{Job, Spec, Status, Store},
     mesh::listener::LetsIn,
     remote::{self, Late, Record},
@@ -36,7 +37,7 @@ use crate::{
 
 use super::{
     blobs::{self, BlobStore},
-    client::{self, Announced, Caller, Direct, Files, Follow, JoinWant, Target},
+    client::{self, Announced, Caller, Direct, Files, Follow, JoinWant, Results, Target},
     endpoint::{self, Lan},
     exec::{Executor, Finished, Running},
     keys::{self, Identity, DOMAIN_JOIN},
@@ -112,6 +113,10 @@ struct Shell {
 }
 
 impl Executor for ShellExecutor {
+    fn worker(&self) -> Result<Worker, String> {
+        Ok(Worker::locked())
+    }
+
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
         let number = self.started.fetch_add(1, Ordering::SeqCst);
         let dir = self.base.join(format!("job-{number}"));
@@ -316,7 +321,7 @@ async fn ping_by_hints(from: &Node, to: &Node) -> String {
 fn tree_with(top: &Path, text: &str) -> Files {
     fs::create_dir_all(top).unwrap();
     fs::write(top.join("input.txt"), text).unwrap();
-    let (manifest, paths) = blobs::build_manifest(top, &["input.txt".to_string()]).unwrap();
+    let (manifest, paths) = blobs::build_manifest(Worker::locked(), top, &["input.txt".to_string()]).unwrap();
     Files { manifest, paths, tools: Vec::new() }
 }
 
@@ -376,7 +381,7 @@ async fn a_machine_joins_only_when_a_person_accepts_then_a_job_runs_and_comes_ba
     let mut log: Vec<u8> = Vec::new();
     let spec = job("cat input.txt; mkdir -p out; echo built > out/result.txt; echo second line");
     let keep6 = scratch("loop1-tree");
-    let outcome = client::submit(&conn, &lap, &store, tree_with(&keep6, "hello from the mac\n"), &spec, Some(&out), now_s(), &mut log).await.unwrap();
+    let outcome = client::submit(&conn, &lap, &store, tree_with(&keep6, "hello from the mac\n"), &spec, Some(Results { to: &out, worker: &Ok(Worker::locked()) }), now_s(), &mut log).await.unwrap();
     assert_eq!((outcome.status, outcome.exit, outcome.files), (JobStatus::Passed, Some(0), 1));
     let log = String::from_utf8_lossy(&log).to_string();
     assert!(log.contains("hello from the mac") && log.contains("second line"), "{log}");
@@ -650,7 +655,7 @@ async fn a_detached_job_goes_on_without_its_submitter_and_only_that_machine_foll
     // the log from the first byte, then the answer and the files
     let out = scratch("loop5-out");
     let mut log: Vec<u8> = Vec::new();
-    let outcome = client::attach(&conn, &lap, &store, &code, 0, Some(&out), &mut log, now_s()).await.unwrap();
+    let outcome = client::attach(&conn, &lap, &store, &code, 0, Some(Results { to: &out, worker: &Ok(Worker::locked()) }), &mut log, now_s()).await.unwrap();
     assert_eq!((outcome.status, outcome.exit), (JobStatus::Passed, Some(0)));
     assert_eq!(String::from_utf8(log).unwrap(), "hello\nsecond\n");
     assert_eq!(outcome.written, vec!["out/result.txt".to_string()]);
@@ -1565,6 +1570,10 @@ struct SecretExecutor {
 }
 
 impl Executor for SecretExecutor {
+    fn worker(&self) -> Result<Worker, String> {
+        Ok(Worker::locked())
+    }
+
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
         self.shell.start(spec, fill)
     }
@@ -1636,7 +1645,7 @@ fn workflow_job(name: &str, node: &str, command: &str) -> (Store, Job, crate::sc
     let (src, index) = (store.root.join("src"), store.root.join("index"));
     fs::create_dir_all(&src).unwrap();
     fs::write(src.join("input.txt"), "from the run\n").unwrap();
-    super::ci_net::write_index(&src, &["input.txt".to_string()], &index).unwrap();
+    super::ci_net::write_index(Worker::locked(), &src, &["input.txt".to_string()], &index).unwrap();
     fs::write(job.dir.join("parts"), json!({"src": src, "index": index, "given": []}).to_string()).unwrap();
     (store, job, kept)
 }

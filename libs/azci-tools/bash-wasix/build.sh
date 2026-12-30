@@ -59,14 +59,22 @@ QUIET='-w -Wno-incompatible-function-pointer-types -Wno-implicit-function-declar
 [ -z "${AZCI_STRICT:-}" ] || QUIET='-Werror=implicit-function-declaration -Wno-incompatible-function-pointer-types -Wno-int-conversion -Wno-deprecated-non-prototype'
 
 # OSTYPE is that of a runner of GitHub: `[[ $OSTYPE == linux* ]] && make test` left the tests out, and the step passed
-# the defines of every Makefile of the tree; the quotes inside are kept by eval
-# shellcheck disable=SC2089
-DEFS="-O2 $QUIET "'-fno-trapping-math -DPACKAGE=\"bash\" -DLOCALEDIR=\"/usr/local/share/locale\" -DCONF_HOSTTYPE=\"wasm32\" -DCONF_OSTYPE=\"linux-gnu\" -DCONF_MACHTYPE=\"wasm32-wasmer-wasi\" -DCONF_VENDOR=\"wasmer\" -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS'
+# starts the compiler with the defines of every Makefile of the tree, the flags of one folder and the arguments that follow it
+cc_in() { # FOLDER ARGUMENT..
+  local folder; folder="$(flags_of "$1")" || return 1
+  shift
+  # QUIET and the flags of a folder are lists of words of this script, without a space inside a word
+  # shellcheck disable=SC2086
+  "$CC" -O2 $QUIET -fno-trapping-math '-DPACKAGE="bash"' '-DLOCALEDIR="/usr/local/share/locale"' '-DCONF_HOSTTYPE="wasm32"' '-DCONF_OSTYPE="linux-gnu"' \
+    '-DCONF_MACHTYPE="wasm32-wasmer-wasi"' '-DCONF_VENDOR="wasmer"' -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS \
+    ${HAS_SIGINTERRUPT:+"$HAS_SIGINTERRUPT"} $folder "$@"
+}
 
 # config.h was made with a libc that had no siginterrupt; nojobs.c then brings a static one, which clashes with the libc that has it
+HAS_SIGINTERRUPT=''
 printf '#include <signal.h>\nint f(void) { return siginterrupt(2, 0); }\n' > has-siginterrupt.c
 if "$CC" -Werror=implicit-function-declaration -c -fsyntax-only has-siginterrupt.c 2>/dev/null; then
-  DEFS="$DEFS -DHAVE_SIGINTERRUPT=1"
+  HAS_SIGINTERRUPT=-DHAVE_SIGINTERRUPT=1
 fi
 
 # the flags of one folder, as its own Makefile has them: its folder, the folder above it, the top folder, include and lib
@@ -83,14 +91,13 @@ flags_of() {
 compile() {
   mode="$1"; o="$2"; d="$(dirname "$o")"; d="${d#./}"; [ "$d" = "" ] && d=.
   if [ "$mode" = syntax ]; then
-    eval "\"$CC\" $DEFS $(flags_of "$d") -c -fsyntax-only \"$o.c\"" || { echo "build.sh: syntax check failed: $o.c" >&2; return 1; }
+    cc_in "$d" -c -fsyntax-only "$o.c" || { echo "build.sh: syntax check failed: $o.c" >&2; return 1; }
   else
-    eval "\"$CC\" $DEFS $(flags_of "$d") -c \"$o.c\" -o \"$o.o\"" || { echo "build.sh: compile failed: $o.c" >&2; return 1; }
+    cc_in "$d" -c "$o.c" -o "$o.o" || { echo "build.sh: compile failed: $o.c" >&2; return 1; }
   fi
 }
-export -f compile flags_of
-# shellcheck disable=SC2090
-export CC DEFS
+export -f compile cc_in flags_of
+export CC QUIET HAS_SIGINTERRUPT
 if [ -z "${AZCI_ONLY_LINK:-}" ]; then
   # every file once with -fsyntax-only (the objects and shell.c), so that one run shows all errors
   { cat objects.list; echo ./shell; } > syntax.list
@@ -113,7 +120,7 @@ while read -r o; do objs+=("$o.o"); done < objects.list
 t0=$(date +%s)
 # shell.c is the main program: it is compiled in the link step, as in the Makefile
 # the output of the link is kept in link.log: wasm-ld reports a function that two objects declare with different signatures as a warning only
-eval "\"$CC\" $DEFS $(flags_of .) shell.c \"\${objs[@]}\" -Wl,--max-memory=4294967296 -Wl,-z,stack-size=8388608 -o bash.wasm" 2>&1 | tee link.log
+cc_in . shell.c "${objs[@]}" -Wl,--max-memory=4294967296 -Wl,-z,stack-size=8388608 -o bash.wasm 2>&1 | tee link.log
 if grep -q 'signature mismatch' link.log; then
   echo "build.sh: the link reported function signature mismatches (link.log), a call of such a function traps when it runs:" >&2
   grep -A3 'signature mismatch' link.log | head -n 60 >&2

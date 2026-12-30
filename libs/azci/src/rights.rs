@@ -11,7 +11,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -617,8 +617,8 @@ struct Place<'a> {
     moved: bool,
 }
 
-/// The scripts that were weighed, each with how many scripts started it. One that is started again weighs the same: a script can start another one in each of
-/// its 20,000 lines, and that one a third.
+/// The scripts that were weighed for a job, each with how many scripts started it. One that is started again weighs the same, also in another step: a script can
+/// start another one in each of its 20,000 lines, that one a third, and 2,000 steps can start the first.
 type Seen = BTreeSet<(String, usize)>;
 
 /// Adds the weight of a script with the scripts that it starts. One that starts in another folder is not read: it counts as every kind.
@@ -735,6 +735,9 @@ pub fn kinds_of_job(workflow: &Workflow, key: &str, root: &Path) -> Result<Kinds
     let report = crate::check::check(workflow, &crate::catalogue::Catalogue::default(), Some(root));
     let class = report.classes.iter().find(|class| class.job == key).ok_or_else(|| format!("the workflow has no job {key} that runs"))?;
     let mut kinds = kinds_of_class(class);
+    let mut seen = Seen::new();
+    // the scripts of the steps themselves: each cell of a matrix has the same ones
+    let mut weighed: HashSet<(&str, Shell, bool)> = HashSet::new();
     let read = |path: &str| {
         let path = Path::new(path.trim_start_matches("./"));
         let inside = path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
@@ -748,7 +751,9 @@ pub fn kinds_of_job(workflow: &Workflow, key: &str, root: &Path) -> Result<Kinds
                     shell @ (Shell::Bash | Shell::Pwsh) => {
                         let folder = step.working_directory.as_deref().or(step.raw.directory.as_deref()).unwrap_or("");
                         let moved = !matches!(folder.trim_end_matches('/'), "" | ".");
-                        weigh_script(script, shell, Place { read: &read, depth: 0, moved }, &mut Seen::new(), &mut kinds);
+                        if weighed.insert((script.as_str(), shell, moved)) {
+                            weigh_script(script, shell, Place { read: &read, depth: 0, moved }, &mut seen, &mut kinds);
+                        }
                     }
                     Shell::Interpreter(name) => kinds.weigh(Weight::Unclear(format!("a script for {name}"))),
                 },

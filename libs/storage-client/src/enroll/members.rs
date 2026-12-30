@@ -78,9 +78,7 @@ pub fn set_role(
 }
 
 /// The order that stops everything that somebody's devices sign, and leaves him in the list with his groups and his spaces. It is
-/// the first step when somebody leaves.
-///
-/// There is no order that ends it. Whoever was suspended can only be removed, so a program says that before it asks.
+/// the first step when somebody leaves. [`resume_member`] ends it.
 ///
 /// # Errors
 ///
@@ -91,6 +89,24 @@ pub fn suspend_member(
     ent: &mut dyn Entropy,
 ) -> Result<AdminOrder, NoEntry> {
     let order = Op::MemberSuspend { member: *member };
+    AdminOrder::make(inside, order, ent)
+}
+
+/// The order that ends a suspension. The person has all devices, groups and roles as before. An owner or an admin of the whole account
+/// gives it, and for an owner another owner. It counts at once with a passkey, and otherwise after a day ([`AdminOrder::needs`]).
+///
+/// *Example.* The help desk has suspended Ben, because his laptop was reported as stolen, and it was only in the other office. Anna lets
+/// him go on. What his devices have signed in between counts for nobody, and what he had begun before has ended: he does that again.
+///
+/// # Errors
+///
+/// As for [`set_role`]. The person is not suspended.
+pub fn resume_member(
+    member: &MemberId,
+    inside: &Inside<'_>,
+    ent: &mut dyn Entropy,
+) -> Result<AdminOrder, NoEntry> {
+    let order = Op::MemberResume { member: *member };
     AdminOrder::make(inside, order, ent)
 }
 

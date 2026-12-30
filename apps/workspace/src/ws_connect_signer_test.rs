@@ -57,7 +57,7 @@ fn pump(ws: &mut Ws, cmds: Vec<ws_connect::Cmd>, run: &mut Run) {
                     run.notices.push(w);
                 }
             }
-            screen::Cmd::Copy(text) => run.copied.push(text),
+            screen::Cmd::Copy(text) | screen::Cmd::CopySays(text, _) => run.copied.push(text),
             screen::Cmd::CopySecret(text) => run.copied.push(text.to_string()),
             screen::Cmd::Out(Out::OpenUrl(url)) => run.opened_urls.push(url),
             screen::Cmd::Out(Out::OpenUpdates) => crate::ws_host_fleet::open(ws),

@@ -65,7 +65,7 @@ if [ -n "${SITE_SCREENS_ONLY:-}" ]; then
   echo "site screens: a partial run (SITE_SCREENS_ONLY=$SITE_SCREENS_ONLY): its result is not for the site"
 fi
 
-rm -rf "$WORK" "$OUT"
+python3 scripts/own_folder.py "$WORK" "$OUT"
 mkdir -p "$LINK" "$WORK/shots"
 
 if [ -n "${AZ_SITE_LIB_DIR:-}" ]; then

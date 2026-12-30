@@ -297,24 +297,21 @@ impl State {
     }
 }
 
-/// What runs the WebAssembly: one of Wasmer's backends. Other engines come later.
+/// What runs the WebAssembly: one of Wasmer's backends. Its Singlepass and LLVM compilers are not offered: their licence (BUSL-1.1)
+/// allows production use only to sponsors of Wasmer. Other engines come later.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
     #[default]
     Cranelift,
-    Singlepass,
-    Llvm,
     V8,
 }
 
 impl Engine {
-    const ALL: [Engine; 4] = [Engine::Cranelift, Engine::Singlepass, Engine::Llvm, Engine::V8];
+    const ALL: [Engine; 2] = [Engine::Cranelift, Engine::V8];
 
     pub fn name(self) -> &'static str {
         match self {
             Engine::Cranelift => "wasmer:cranelift",
-            Engine::Singlepass => "wasmer:singlepass",
-            Engine::Llvm => "wasmer:llvm",
             Engine::V8 => "wasmer:v8",
         }
     }
@@ -323,8 +320,6 @@ impl Engine {
     pub fn wasmer_flag(self) -> &'static str {
         match self {
             Engine::Cranelift => "--cranelift",
-            Engine::Singlepass => "--singlepass",
-            Engine::Llvm => "--llvm",
             Engine::V8 => "--v8",
         }
     }

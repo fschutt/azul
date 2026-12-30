@@ -81,7 +81,6 @@ pub fn front(plan: &Plan) -> Front {
         return Front::Missing(why);
     }
     match (found.prepend, router) {
-        (Value::Text(path) | Value::Filled(path), _) if !path.starts_with('/') => Front::Missing(Why::Relative(path)),
         (_, Router::Named { path, word }) => Front::Stands { path, word: words[word].clone() },
         (_, Router::Unread(why)) => Front::Missing(why),
         (_, Router::Absent) => Front::Unneeded,
@@ -93,7 +92,7 @@ pub fn front(plan: &Plan) -> Front {
 pub fn router_for(plan: &Plan) -> Option<String> {
     match front(plan) {
         Front::Stands { path, .. } => Some(format!(
-            "<?php\n// Written by the app runner for this start: PHP reads the start file before a script, and not before a router.\nrequire '{GUEST_SECRETS}/{PREPEND_FILE}';\nreturn require {};\n",
+            "<?php\n// Written by the app runner for this start: PHP 8.3 reads the start file before a script, and not before a router.\nif (!defined('AZL_STARTED')) {{\n    require '{GUEST_SECRETS}/{PREPEND_FILE}';\n}}\nreturn require {};\n",
             php_string(&path)
         )),
         Front::Unneeded | Front::Missing(_) => None,

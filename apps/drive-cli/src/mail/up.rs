@@ -349,7 +349,8 @@ impl Uploader {
                 Ok(Sent::Acked)
             }
             Handed::TooFew => Err(file("too-few-receipts")),
-            Handed::IdTaken => Err(file(OBJECT_TAKEN)),
+            // For a mail that a device has filed already there is no paper any more. Under a new name it gets one, and the devices file it once.
+            Handed::IdTaken | Handed::TakenOut => Err(file(OBJECT_TAKEN)),
             Handed::NoFirst => {
                 let tries = self.tries.get(name).map_or(0, |tries| tries.so_far);
                 Err(file(if tries < TRIES_WITHOUT_FIRST { "first-missing" } else { OBJECT_TAKEN }))

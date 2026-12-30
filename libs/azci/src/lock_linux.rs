@@ -68,33 +68,13 @@ pub fn program(case: Case) -> Held {
     }
 }
 
-/// `@linux PROGRAM` (`native_linux.rs`). The program runs as the user of azci, outside of the box, and can do what that user can do. That is why
-/// only jobs of the owner may start it.
+/// `@linux PROGRAM` (`native_linux.rs`). The box is that of a native job with one difference: the person at this machine can hand the program
+/// `/dev/kvm`. That is why only jobs of the owner may start it.
 pub fn listed(case: Case) -> Held {
     match case {
-        Case::ReadsKeys
-        | Case::ReadsAzciMemory
-        | Case::ChangesRunner
-        | Case::LeavesFiles
-        | Case::ReadsOtherJobs
-        | Case::ChangesSharedCache
-        | Case::SurvivesRestart
-        | Case::GetsMoreRights
-        | Case::TalksToServices
-        | Case::Desktop
-        | Case::SharedObjects
-        | Case::SeesOthers
-        | Case::FalseEnd
-        | Case::Devices => Held::NotHeld { why: "it runs as the user of azci and may do what that user may do" },
-        Case::LocalPorts | Case::LocalNetwork | Case::InternetPastDoor | Case::NetworkThroughSystem => Held::NotHeld { why: "it has the network of the machine" },
-        Case::UsesUpMemory | Case::UsesUpProcesses | Case::UsesUpProcessors | Case::LeavesProcess => Held::NotHeld { why: "it has limits only where the system hands azci a part of the machine" },
-        Case::UsesUpDisk => Held::NotHeld { why: "azci ends it only when the disk is nearly full" },
-        Case::UsesUpHandles => Held::NotHeld { why: "it may open as many files as the user of azci" },
-        Case::OddSystemCalls => Held::NotHeld { why: "no filter stands before the kernel" },
-        Case::EntersWhileBuilt => Held::NotHeld { why: "no lock is put up" },
-        Case::FileThroughLink => Held::ByBox { what: "azci opens the files of a job below its folder and through no link" },
-        Case::RunsForever => Held::ByBox { what: "the step has a time" },
-        Case::KernelHole => Held::ByMachine { what: "a kernel of its own" },
+        Case::ReadsKeys => Held::ByBox { what: "only the files of the job and the programs of the machine are in the box" },
+        Case::Devices => Held::NotHeld { why: "it has /dev/kvm when the person at this machine handed it over" },
+        case => in_box(case),
     }
 }
 

@@ -275,9 +275,36 @@ pub(crate) fn set_composer_text(info: &mut CallbackInfo, id: AzString, text: &st
     }
 }
 
+/// What was copied, for what is said when the clipboard has answered ([`copy_answered`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Copied {
+    /// The link of the conversation.
+    Link,
+    /// The text of a message.
+    Message,
+    /// The key of the backup.
+    BackupKey,
+}
+
 /// Puts `text` on the clipboard.
-pub(crate) fn copy_to_clipboard(info: &mut CallbackInfo, text: &str) {
+fn copy_to_clipboard(s: &mut ChatApp, info: &mut CallbackInfo, text: &str, what: Copied) {
     info.set_clipboard_content(azul_appkit::secret_clipboard::content_of(text, false));
+    s.copying.asked(what);
+}
+
+/// The clipboard has answered the last copy: only now it is said that something is copied.
+pub(crate) fn copy_answered(s: &mut ChatApp, info: &mut CallbackInfo) {
+    let Some(heard) = s.copying.heard(info) else { return };
+    if let Some(key) = azul_appkit::copying::trouble(heard.answer) {
+        s.notice = t(key);
+        return;
+    }
+    match heard.kept {
+        Copied::Link => s.link_copied = true,
+        // The menu closes, as for every other thing one does with a message.
+        Copied::Message => {}
+        Copied::BackupKey => s.notice = t("azchat-backup-key-copied"),
+    }
 }
 
 /// Where a menu of the thing that was clicked opens: under it, its left edges in line.
@@ -410,8 +437,8 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         }
         Action::CopyLink => {
             if let Some(link) = invite_link(s) {
-                copy_to_clipboard(info, &link);
-                s.link_copied = true;
+                s.link_copied = false;
+                copy_to_clipboard(s, info, &link, Copied::Link);
             }
         }
         Action::Call(camera) => {
@@ -615,9 +642,8 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         Action::BackupCopyKey => {
             if let Some(key) = s.history.as_ref() {
                 let text = key.text();
-                info.set_clipboard_content(azul_appkit::secret_clipboard::content_of(&text, true));
-                azul_appkit::secret_clipboard::clipboard_forget(info, &text);
-                s.notice = t("azchat-backup-key-copied");
+                azul_appkit::secret_clipboard::clipboard_secret(info, &text, "azchat: the key of the backup is off the clipboard");
+                s.copying.asked(Copied::BackupKey);
             }
         }
         Action::BackupShowKey => s.backup.reveal = !s.backup.reveal,
@@ -1222,7 +1248,7 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str,
         }
         MsgAction::Copy => {
             s.over = Over::Nothing;
-            copy_to_clipboard(info, &message.text);
+            copy_to_clipboard(s, info, &message.text, Copied::Message);
         }
         MsgAction::Report => {
             s.over = Over::Nothing;

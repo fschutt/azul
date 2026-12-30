@@ -709,6 +709,7 @@ fn estimator_node_heights(xml: &str, label: &str) {
     let parsed = azul_layout::xml::parse_xml_string(xml).expect("parse");
     let full = azul_layout::xml::dom_from_parsed_xml(azul_layout::xml::Xml {
         root: parsed.into(),
+        extent: azul_layout::xml::DocumentExtent::Whole,
     });
     let mut content = Dom::create_div();
     content.css = full.css.clone();
@@ -796,6 +797,7 @@ fn estimator_root_height(xml: &str) -> f32 {
     let parsed = azul_layout::xml::parse_xml_string(xml).expect("parse");
     let full = azul_layout::xml::dom_from_parsed_xml(azul_layout::xml::Xml {
         root: parsed.into(),
+        extent: azul_layout::xml::DocumentExtent::Whole,
     });
     let mut content = Dom::create_div();
     content.css = full.css.clone();

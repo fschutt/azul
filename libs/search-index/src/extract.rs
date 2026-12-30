@@ -89,7 +89,8 @@ pub fn extract(name: &str, bytes: &[u8], extractors: &Extractors) -> Option<Stri
 ///
 /// # Errors
 ///
-/// `Fault::Full`: files before this one stopped so many readers that the memory for one more is not there. It says nothing about this file.
+/// `Fault::Full`: files before this one stopped so many readers that the memory for one more is not there. `Fault::NoThread`: the system starts no
+/// more threads. Both say nothing about this file.
 pub(crate) fn text_of(name: &str, bytes: Vec<u8>, extractors: &Extractors) -> Result<Option<String>, Fault> {
     match kind_of(name) {
         None => return Ok(None),
@@ -104,7 +105,7 @@ pub(crate) fn text_of(name: &str, bytes: Vec<u8>, extractors: &Extractors) -> Re
     match azlin_contain::run(read, |()| true) {
         Ok(text) => text,
         Err(Fault::Panicked(_) | Fault::Declined) => Ok(None),
-        Err(Fault::Full) => Err(Fault::Full),
+        Err(fault @ (Fault::Full | Fault::NoThread)) => Err(fault),
     }
 }
 

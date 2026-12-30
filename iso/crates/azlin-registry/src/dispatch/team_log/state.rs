@@ -73,6 +73,9 @@ impl Refusal for NoTeam {
 /// second before that end. Example: a phone waits until noon, the servers lost the time at eleven, and somebody asks at three. The phone still
 /// waits, and that is right up to 11:59:59. The next entry of the log gets this time too.
 ///
+/// Ten minutes later nobody can sign that state any more: the program that holds the keys refuses a head whose time is that far from its own clock,
+/// and a device would refuse it as too old. So a team in which a wait would have ended gets no new head until the servers agree about the time.
+///
 /// # Errors
 ///
 /// See [`NoTeam`].
@@ -90,7 +93,8 @@ pub fn team_as_it_stands(
         .ok_or(NoTeam::NotBegun)?;
     let mut state = team_at(rows, teams, &mark)?;
     let until = settles_to(rows, now)?;
-    if mark.due.is_some_and(|due| due <= until) {
+    // The day in the mark says when the regular work looks again. After a contradiction that is an hour later, and the wait has ended all the same.
+    if next_end(&state, mark.settled).is_some_and(|end| end <= until) {
         let mut later = TeamState::clone(&state);
         settle(&mut later, until);
         state = Arc::new(later);

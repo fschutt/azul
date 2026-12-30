@@ -170,8 +170,8 @@ pub(crate) enum Switched {
 /// What a job found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
-    Tested { entry: Box<RelayEntry>, from_form: bool, result: Result<RelayVerdict, Words>, at: u64, heard: Vec<Told> },
-    Switched { entry: Box<RelayEntry>, result: Result<Switched, Words>, heard: Vec<Told> },
+    Tested { entry: Box<RelayEntry>, from_form: bool, result: Result<RelayVerdict, Words>, at: u64, server: String, heard: Vec<Told> },
+    Switched { entry: Box<RelayEntry>, result: Result<Switched, Words>, server: String, heard: Vec<Told> },
     /// `forgot` is the words that say the key could not be taken out of the key store.
     SwitchedOff { domain: String, result: Result<OldRelays, Words>, forgot: Option<Words>, heard: Vec<Told> },
     Kept(Result<(), Words>),
@@ -191,11 +191,11 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
     match job {
         Job::Test { entry, secret, from_form, from, services } => {
             let result = test(&services, &from, &entry, secret, limits);
-            Answer::Tested { entry, from_form, result, at: azul_appkit::update::unix_now(), heard: from.heard() }
+            Answer::Tested { entry, from_form, result, at: azul_appkit::update::unix_now(), server: from.server().to_string(), heard: from.heard() }
         }
         Job::SwitchOn { entry, secret, others, to, services } => {
             let result = switch_on(&services, &to, &entry, &secret, &others, limits);
-            Answer::Switched { entry, result, heard: to.heard() }
+            Answer::Switched { entry, result, server: to.server().to_string(), heard: to.heard() }
         }
         Job::SwitchOff { domain, remaining, to, services } => {
             let result = load_secrets(&services, &remaining).and_then(|secrets| {
@@ -268,11 +268,20 @@ fn plan_spf(ws: &mut Ws, domain: &str) -> bool {
     ws.workspace.set_spf_include(domain, include)
 }
 
+/// Work was dropped before it began: nothing waits for it.
+pub(crate) fn never_began(ws: &mut Ws, job: &Job) {
+    match job {
+        Job::Test { from: way, .. } | Job::SwitchOn { to: way, .. } => ws_orders::script_ended(ws, way.server()),
+        Job::SwitchOff { .. } | Job::Keep { .. } => {}
+    }
+}
+
 /// Puts an answer into the state.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
     match answer {
-        Answer::Tested { entry, from_form, result, at, heard } => {
+        Answer::Tested { entry, from_form, result, at, server, heard } => {
+            ws_orders::script_ended(ws, &server);
             next.save |= !heard.is_empty();
             ws_orders::keep_all(ws, heard);
             let ui = &mut ws.mail_ui.relay;
@@ -291,7 +300,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 ui.set_look(&entry.domain, Look { at, result, host: entry.host.clone(), port: entry.port });
             }
         }
-        Answer::Switched { entry, result, heard } => {
+        Answer::Switched { entry, result, server, heard } => {
+            ws_orders::script_ended(ws, &server);
             next.save |= !heard.is_empty();
             ws_orders::keep_all(ws, heard);
             match result {
@@ -434,8 +444,7 @@ pub(crate) fn reduce(ws: &mut Ws, what: RelayAct, out: &mut Vec<Effect>) {
         RelayAct::CopyInclude(domain) => {
             match ws.mail_ui.relay.settings.for_domain(&domain).and_then(mail_relay::include_to_copy) {
                 Some(include) => {
-                    out.push(Effect::Copy(include));
-                    ws.notice = Some(Words::new("azworkspace-relay-include-copied"));
+                    out.push(Effect::CopySays(include, Words::new("azworkspace-relay-include-copied")));
                 }
                 None => ws.notice = Some(Words::new("azworkspace-relay-no-include")),
             }
@@ -561,6 +570,7 @@ fn test_form(ws: &mut Ws, out: &mut Vec<Effect>) {
     if let Some(form) = ws.mail_ui.relay.form.as_mut() {
         form.said = Said::Working;
     }
+    from.note_script(ws, out);
     let services = ws.services.clone();
     work(ws, "azworkspace-relay-busy-test", job(Job::Test { entry: Box::new(entry), secret: Some(secret), from_form: true, from, services }), out);
 }
@@ -582,6 +592,7 @@ fn switch_form(ws: &mut Ws, out: &mut Vec<Effect>) {
     if let Some(form) = ws.mail_ui.relay.form.as_mut() {
         form.said = Said::Working;
     }
+    to.note_script(ws, out);
     let others = others_of(ws, &entry.domain);
     let services = ws.services.clone();
     work(ws, "azworkspace-relay-busy-on", job(Job::SwitchOn { entry: Box::new(entry), secret, others, to, services }), out);
@@ -595,6 +606,7 @@ fn test_saved(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
     match server_of(ws, domain) {
         Ok(from) => {
             ws.mail_ui.relay.pending = Some(domain.to_string());
+            from.note_script(ws, out);
             let services = ws.services.clone();
             work(ws, "azworkspace-relay-busy-test", job(Job::Test { entry: Box::new(entry), secret: None, from_form: false, from, services }), out);
         }

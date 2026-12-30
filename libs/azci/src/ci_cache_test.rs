@@ -438,7 +438,7 @@ fn the_directory_caches_of_a_job_are_looked_up_on_the_node_that_has_them() {
     let (memory, root) = files_in("hits");
     let work = root.join("work");
     put(&work, "deps/a", "x");
-    memory.dircache.save("deps-1", &["deps".to_string()], &work, 1 << 20).unwrap();
+    memory.dircache.save(&Ok(crate::file_worker::Worker::locked()), "deps-1", &["deps".to_string()], &work, 1 << 20).unwrap();
     let mut build = printed("build");
     build.caches = vec![
         CacheUse { key: "deps-1".to_string(), restore_keys: Vec::new(), paths: vec!["deps".to_string()] },

@@ -1,7 +1,7 @@
 #!/bin/bash
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$SCRIPT_DIR/../../target/release"
-LOG_DIR="/tmp/azul-run-logs"
+LOG_DIR="$BUILD_DIR/example-logs"
 export DYLD_LIBRARY_PATH="$BUILD_DIR"
 mkdir -p "$LOG_DIR"
 

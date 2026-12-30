@@ -191,10 +191,6 @@ impl SpecRegistry {
         Self { specs }
     }
 
-    pub fn get_spec(&self, id: &str) -> Option<&SpecInfo> {
-        self.specs.get(id)
-    }
-
     pub fn list_specs(&self) -> Vec<&SpecInfo> {
         self.specs.values().collect()
     }

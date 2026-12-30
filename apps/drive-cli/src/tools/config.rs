@@ -8,7 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{args::Parsed, exit::Failure, perm};
+use super::{
+    args::Parsed,
+    exit::Failure,
+    perm::{self, OpenFile},
+};
 
 /// A snapshot of the environment: the variables this program reads.
 pub type Vars = BTreeMap<String, String>;
@@ -144,14 +148,44 @@ pub fn parse_env_file(text: &str) -> Vars {
     out
 }
 
-fn load_config(path: &Path) -> Result<Vars, Failure> {
-    let bytes = perm::read_capped(path, MAX_CONFIG_BYTES)?;
+/// Refuses `path` when it lies in the folder of the computer and somebody who is no administrator can change it: what lies there counts for every
+/// user. A place somewhere else is not judged here.
+///
+/// # Errors
+///
+/// As [`perm::check_the_computers`].
+pub fn check_place(vars: &Vars, path: &Path) -> Result<(), Failure> {
+    perm::check_the_computers(&system_config_dir(vars), path)
+}
+
+/// Opens a file that this run reads. One that lies in the folder of the computer is refused when somebody who is no administrator can change it: the
+/// run stops and does not go on without the file.
+///
+/// # Errors
+///
+/// As [`OpenFile::open`] and [`OpenFile::check_the_computers`].
+pub fn open_file<'a>(vars: &Vars, path: &'a Path) -> Result<OpenFile<'a>, Failure> {
+    let file = match OpenFile::open(path) {
+        Ok(file) => file,
+        Err(why) => {
+            // Whose file it is tells a person more than that she may not read it.
+            check_place(vars, path)?;
+            return Err(why);
+        }
+    };
+    file.check_the_computers(&system_config_dir(vars))?;
+    Ok(file)
+}
+
+fn load_config(path: &Path, vars: &Vars) -> Result<Vars, Failure> {
+    let file = open_file(vars, path)?;
+    let bytes = file.read(MAX_CONFIG_BYTES)?;
     let text = String::from_utf8_lossy(&bytes);
     let values = parse_env_file(&text);
     if values.contains_key("AZDRIVE_PING_URL") {
-        perm::check_private(path, "the config file holds a URL that is a secret")?;
+        file.check_private("the config file holds a URL that is a secret")?;
     } else {
-        perm::check_not_writable(path, "the config file")?;
+        file.check_not_writable("the config file")?;
     }
     Ok(values)
 }
@@ -174,7 +208,7 @@ pub fn file_of(parsed: &Parsed, vars: &Vars) -> Option<PathBuf> {
 ///
 /// # Errors
 ///
-/// A failure (78) when a config file that was named is missing or too open.
+/// A failure (78) when a config file that was named is missing or too open, and the ones of [`check_place`].
 pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
     let system = parsed.has("system");
     let (config_file, file) = match file_of(parsed, vars) {
@@ -185,7 +219,7 @@ pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
                     format!("the config file {} is not there", path.display()),
                 ));
             }
-            let values = load_config(&path)?;
+            let values = load_config(&path, vars)?;
             (Some(path), values)
         }
         None => (None, Vars::new()),
@@ -206,6 +240,10 @@ pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
     let state_dir = pick("state-dir", "AZDRIVE_STATE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| state_dir(vars, system));
+    // Both can be in the folder of the computer: with --system, and for a user without a folder of his own.
+    for dir in [&config_dir, &state_dir] {
+        check_place(vars, dir)?;
+    }
     Ok(Settings {
         config_file,
         link: pick("link", "AZDRIVE_LINK").map(PathBuf::from),

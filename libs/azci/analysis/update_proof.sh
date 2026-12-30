@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The proof of `azci node update`, the warning of `azci run`, the build string with the commit and the forge code, on one CI runner. Runners only
-# (it edits ~/.ssh and starts an sshd). Every number and line it prints is measured on the runner that printed it.
+# (it installs azci in the home of the user). Every number and line it prints is measured on the runner that printed it.
 #   bash libs/azci/analysis/update_proof.sh
 # One UPDPROOF line for each step; the output of each command is in azci-out/update.
 # The node is an sshd of this runner on the loopback: a real ssh node on ONE Linux machine, not the network of the owner.
 set -u
-test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
+test -n "${CI:-}" || { echo "for CI runners only: it installs azci and its settings in the home of the user"; exit 1; }
 HERE="$PWD"
 OUT="$HERE/azci-out/update"
 W="${RUNNER_TEMP:-$HOME}/azci-update"
@@ -73,15 +73,11 @@ code_of() { tail -n 1 "$OUT/$1.txt" | sed 's/^exit //'; }
 job_of() { grep -E '^[0-9]+$' "$OUT/$1.txt" | tail -n 1; } # the job number: the one line that is only digits (the warnings above it are not)
 
 # the node: an sshd of this runner on the loopback, holding the build b
-mkdir -p ~/.ssh
-ssh-keygen -q -t ed25519 -N '' -f "$W/key"
-cat "$W/key.pub" >> ~/.ssh/authorized_keys
-chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
-sudo -n systemctl start ssh
-sudo -n /usr/sbin/sshd -p 2411
-block node-add 900 "$A" node add "$(id -un)@127.0.0.1:2411" --key "$W/key" --name here --binary "$B"
+. "$HERE/libs/azci/analysis/own_sshd.sh"
+own_sshd "$W/ssh" 2411 || { echo "no ssh server for the node"; exit 1; }
+block node-add 900 "$A" node add "$(id -un)@127.0.0.1:2411" --key "$W/ssh/key" --name here --binary "$B"
 NODE_BIN="$HOME/.local/bin/azci"
-there() { ssh -i "$W/key" -p 2411 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$(id -un)@127.0.0.1" "$@"; }
+there() { ssh -i "$W/ssh/key" -p 2411 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$(id -un)@127.0.0.1" "$@"; }
 digest_there() { there 'sha384sum "$HOME"/.local/bin/azci' 2>/dev/null | cut -c1-16; }
 note "the node runs $(there '"$HOME"/.local/bin/azci --version' 2>&1)"
 note "node program sha384 $(digest_there) (b is $(sha384sum "$B" | cut -c1-16))"

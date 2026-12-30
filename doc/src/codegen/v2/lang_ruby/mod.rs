@@ -139,3 +139,7 @@ mod field_accessor_tests;
 #[cfg(test)]
 #[path = "plain_values_test.rs"]
 mod plain_values_tests;
+
+#[cfg(test)]
+#[path = "callback_answer_test.rs"]
+mod callback_answer_tests;

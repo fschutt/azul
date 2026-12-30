@@ -379,3 +379,15 @@ fn a_site_that_follows_a_link_is_the_publishers_and_closes_like_the_others() {
         assert_eq!(setup.site.current().unwrap().is_some(), live, "what is live stays live, and nothing new comes");
     }
 }
+
+/// No approval file means that the site needs none. So a disk that does not say whether the file is there must not read as one without it.
+#[test]
+fn an_approval_that_cannot_be_looked_at_is_a_failure_and_not_a_site_without_one() {
+    let setup = setup();
+    assert_eq!(load(&setup.proxy, HOST).unwrap().map(|_| ()), None);
+    // where the folder of the approvals should be lies a file
+    std::fs::create_dir_all(super::dir(&setup.proxy)).unwrap();
+    std::fs::remove_dir(super::dir(&setup.proxy)).unwrap();
+    std::fs::write(super::dir(&setup.proxy), b"").unwrap();
+    assert_eq!(load(&setup.proxy, HOST).map(|_| ()).unwrap_err().exit, 74);
+}

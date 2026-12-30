@@ -3,6 +3,7 @@
 use azlin_cluster_map::fixture::{even, grid, map_key, pay_at};
 use azlin_cluster_map::map::{FreeAccount, Rule, SignUp};
 use azlin_contract::native::Right;
+use azlin_contract::ReadOnlyWhy;
 use azlin_creds::{AppPerms, AppScope, Scope, Scopes};
 use azlin_erasure::{Erased, Erasing, Kept, OncePart, Stage};
 use azlin_regbase::{
@@ -22,9 +23,9 @@ use crate::check::{About, Asker, Known, May, Places, Reach, SignedWith, Yes};
 use crate::cluster_rows::{RevokedKeys, TakenMap};
 use crate::erase_rows::EraseRow;
 use crate::rows::{
-    AccountDoor, AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, InvitationRow,
-    LastGiven, LostCredential, MemberRow, MemberState, RevocationRow, RevocationSubject,
-    RevokeReason,
+    AccountDoor, AccountRow, AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, Holds,
+    InvitationRow, LastGiven, LostCredential, MemberRow, MemberState, RevocationRow,
+    RevocationSubject, RevokeReason,
 };
 use crate::store::{Change, MemRegistry, RegistryRead};
 use crate::testkit::{CountingRead, FaultyRead, FIRST_KEY};
@@ -212,11 +213,80 @@ fn a_credential_ends_with_its_time_and_with_the_rules() {
     assert_eq!(bed.hears(CARL, Right::Read, space()), May::Expired);
     assert!(is_yes(&bed.with(newer.clone(), Right::Read, space())));
 
-    // an unpaid account changes nobody's right, a locked one lets nobody in
+    // an unpaid account changes nobody's right, a locked one lets nobody read
     set(&mut bed, &|row| row.state = AccountState::ReadOnly);
     assert!(is_yes(&bed.with(newer.clone(), Right::Read, space())));
     set(&mut bed, &|row| row.state = AccountState::Locked);
     assert_eq!(bed.with(newer, Right::Read, space()), May::Expired);
+}
+
+/// Emil has not paid for years, and the operator has marked his account as archived. He still deletes it, or stops that. No file comes out,
+/// also not in the space of somebody else, and nobody else of the account does anything.
+#[test]
+fn a_shut_account_is_only_ended() {
+    let mut bed = Bed::new();
+    let rights = [
+        Right::Own,
+        Right::Member,
+        Right::Read,
+        Right::Open,
+        Right::Change,
+        Right::Append,
+        Right::Manage,
+        Right::Signed,
+        Right::OwnUpload,
+        Right::Recovering,
+    ];
+    let abouts = || [About::Account, About::Space(PHOTOS), About::Members(PHOTOS)];
+    let mut paper = bed.known(ANNA);
+    paper.who.device = None;
+    paper.reach = Reach::Only(Scopes::new(vec![Scope::Recovering]).expect("one scope"));
+    let mut of_an_app = bed.known(ANNA);
+    of_an_app.reach = Reach::Only(Scopes::new(vec![Scope::AppItself]).expect("one scope"));
+
+    let shuts: [fn(&mut AccountRow); 3] = [
+        |row| row.state = AccountState::Archived,
+        |row| {
+            row.state = AccountState::Deleting;
+            row.holds = Holds::empty().with(ReadOnlyWhy::Archived).expect("a mark");
+        },
+        |row| row.ban_until = Some(DayStart::of(at(NOW))),
+    ];
+    let open = bed.fx.reg.account(&account()).expect("the store answers");
+    let open = open.expect("the account of Anna");
+    for (which, shut) in shuts.into_iter().enumerate() {
+        assert!(bed.fx.set_account(account(), |row| {
+            *row = open.clone();
+            shut(row);
+        }));
+        for right in rights {
+            for about in abouts() {
+                let heard = bed.hears(ANNA, right, about.clone());
+                let ends_it = match right {
+                    Right::Member => true,
+                    Right::Signed => about == About::Account,
+                    _ => false,
+                };
+                let what = format!("{which}: {right:?}, {about:?}: {heard:?}");
+                if ends_it {
+                    let May::Yes(yes) = heard else {
+                        panic!("{what}");
+                    };
+                    assert_eq!((yes.owner, yes.space), (Some(account()), None), "{what}");
+                } else {
+                    assert_eq!(heard, May::Expired, "{what}");
+                }
+                for known in [bed.known(BOB), bed.known(CARL), of_an_app.clone()] {
+                    let heard = bed.with(known, right, about.clone());
+                    assert_eq!(heard, May::Expired, "{what}");
+                }
+            }
+        }
+        let back = bed.with(paper.clone(), Right::Recovering, About::Account);
+        assert!(is_yes(&back), "{which}: {back:?}");
+        let photos = bed.with(paper.clone(), Right::Read, About::Space(PHOTOS));
+        assert_eq!(photos, May::Expired, "{which}");
+    }
 }
 
 #[test]
@@ -587,11 +657,14 @@ fn whoever_was_invited_sends_his_first_entry() {
     bed.fx.reg.seed(&[Change::PutMember(row)]);
     assert_eq!(joins(&bed, nobody), May::Never);
 
-    // taken back before he came: first the row says so, then the log
+    // Taken back before he came: first the row says so, then the log. He hears the same as `nobody`. RED when he hears that
+    // the right ended: a stranger with a list of numbers finds out who was in the account once.
     bed.member_is(EMIL, MemberState::Removed);
-    assert_eq!(joins(&bed, member(EMIL)), May::Ended);
+    assert_eq!(joins(&bed, member(EMIL)), May::Never);
+    bed.member_is(BOB, MemberState::Suspended);
+    assert_eq!(joins(&bed, member(BOB)), May::Never);
     bed.leaves(CARL);
-    assert_eq!(joins(&bed, member(CARL)), May::Ended);
+    assert_eq!(joins(&bed, member(CARL)), May::Never);
 }
 
 #[test]

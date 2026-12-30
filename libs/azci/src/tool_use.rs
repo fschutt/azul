@@ -169,6 +169,9 @@ pub const BASE_REGISTRY: &str = "AZCI_BASE_REGISTRY";
 pub fn fetch_for_job(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {
     // the shell of a job is the one of the base: `--tool bash` names what is there
     let names: Vec<String> = names.iter().filter(|name| *name != "bash" && *name != guest_ca::NAME).cloned().collect();
+    if let Some(line) = replicate::own_store_line() {
+        eprintln!("tools: {line}");
+    }
     let mut tools = fetch(store, &names, wanted)?;
     let setup = Setup::from_env()?;
     let brought = base_besides(&names).into_iter().map(|base| bring_base(store, &setup, base)).collect::<Result<Vec<Used>, String>>();

@@ -7448,7 +7448,7 @@ fn render_glyphs_lcd(
         }
         render_scanlines_aa_solid(ras, sl, &mut rb, &agg_color);
     } else {
-        // Legacy sRGB-space blending (AZ_LCD_BLEND=legacy).
+        // Legacy sRGB-space blending (AZ_TEXT_AA=legacy).
         let mut pf = PixfmtRgba32Lcd::new(&mut ra, lut);
         pf.set_subpixel_order(order);
         if let Some((x1, _, x2, _)) = clip_box {
@@ -15475,11 +15475,7 @@ mod autotest_generated {
             assert_eq!(got.lcd_blend.is_none(), mode == TextAa::Legacy);
         }
 
-        // Both spellings of the legacy blend, the blend's levels, both spellings
-        // of "no tiles".
-        assert!(TextAaSettings::from_vars(vars(&[("AZ_LCD_BLEND", "Legacy")]))
-            .lcd_blend
-            .is_none());
+        // The blend's levels, and "no tiles".
         let tuned = TextAaSettings::from_vars(vars(&[
             ("AZ_LCD_CONTRAST", "7"),
             ("AZ_LCD_CHROMA_LIMIT", "9"),
@@ -15492,7 +15488,6 @@ mod autotest_generated {
             (7, 9, 200)
         );
         assert!(!TextAaSettings::from_vars(vars(&[("AZ_LCD_PRETILE", "0")])).lcd_pretile);
-        assert!(!TextAaSettings::from_vars(vars(&[("AZ_NO_LCD_PRETILE", "")])).lcd_pretile);
 
         assert_eq!(TextAaSettings::grayscale().mode, TextAa::Grayscale);
         assert!(!TextAaSettings::grayscale().lcd_enabled());

@@ -16,10 +16,12 @@ PORT="${1:?usage: $0 <port> [expected_before=5] [expected_after=8]}"
 EXPECTED_BEFORE="${2:-5}"
 EXPECTED_AFTER="${3:-8}"
 HOST="http://localhost:${PORT}/"
+ANSWERS="$(mktemp -d)" || exit 2
+trap 'rm -rf "${ANSWERS:?}"' EXIT
 
 # Wait up to ~10s for the AZ_DEBUG server to come up.
 attempts=0
-until debug_curl -s --max-time 1 -X POST -d '{"op":"get_html_string"}' "$HOST" -o /tmp/probe_before.json 2>/dev/null && [ -s /tmp/probe_before.json ]; do
+until debug_curl -s --max-time 1 -X POST -d '{"op":"get_html_string"}' "$HOST" -o "$ANSWERS/before.json" 2>/dev/null && [ -s "$ANSWERS/before.json" ]; do
     attempts=$((attempts + 1))
     if [ "$attempts" -gt 20 ]; then
         echo "[probe] AZ_DEBUG server on :$PORT did not respond within 10s" >&2
@@ -43,7 +45,7 @@ except Exception as e:
 " "$1"
 }
 
-BEFORE=$(parse_counter /tmp/probe_before.json)
+BEFORE=$(parse_counter "$ANSWERS/before.json")
 echo "[probe] BEFORE counter: $BEFORE"
 
 for _ in 1 2 3; do
@@ -51,8 +53,8 @@ for _ in 1 2 3; do
     sleep 0.3
 done
 
-debug_curl -s --max-time 2 -X POST -d '{"op":"get_html_string"}' "$HOST" -o /tmp/probe_after.json
-AFTER=$(parse_counter /tmp/probe_after.json)
+debug_curl -s --max-time 2 -X POST -d '{"op":"get_html_string"}' "$HOST" -o "$ANSWERS/after.json"
+AFTER=$(parse_counter "$ANSWERS/after.json")
 echo "[probe] AFTER  counter: $AFTER"
 
 if [ "$BEFORE" = "$EXPECTED_BEFORE" ] && [ "$AFTER" = "$EXPECTED_AFTER" ]; then

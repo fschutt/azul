@@ -4308,7 +4308,7 @@ pub fn used_in(
 /// - a share's write stays in its grant's bucket and prefix, a part by its upload's key, and
 ///   gets the grant's cap (K12-1);
 /// - a write that adds bytes gets its bucket's quota; only the leader's own keeps an
-///   exemption (K12-1);
+///   exemption, and one of another server that has one is refused (K12-1);
 /// - once every node reads protocol 6, it goes under its proposer's request id, scoped to that
 ///   proposer ([`azlin_proto::raft::scoped_request_id`]), with the proposer and the time.
 pub fn seal_entry(
@@ -4384,6 +4384,12 @@ pub fn seal_entry(
     // on an encrypted drive a deletion is an entry of its log and a new head: an account of azlin/1 has a
     // little more room for these, so that it can delete when it is full (`native::room`)
     let entry_line = native::room::of_entry(&req, v.snap, orphaned, frozen_at);
+    // A write of a restore may bring back a deleted file, and goes past the quota. No other server can show that the operator ordered one.
+    if from != v.me && matches!(req.quota_mut(), Some((_, QuotaCheck::Exempt(_)))) {
+        return Err(SealRefusal::Refused(
+            "only the leader itself writes the files of a restore back".into(),
+        ));
+    }
     stamp_quota(&mut req, v.snap, orphaned, from != v.me).map_err(SealRefusal::UnknownBucket)?;
     if let (Some(frozen_at), Some((_, quota))) = (frozen_at, req.quota_mut()) {
         *quota = s3::auth::index_quota(*quota, frozen_at);

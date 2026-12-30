@@ -647,6 +647,36 @@
         "op": "wait_frame"
       },
       {
+        "op": "scroll_into_view",
+        "selector": "#workspace-website-new",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-website-new"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-newsite-open"
+      },
+      {
         "op": "assert_exists",
         "selector": "#workspace-page-open-file"
       },

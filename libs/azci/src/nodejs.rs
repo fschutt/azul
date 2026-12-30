@@ -13,10 +13,11 @@ use std::{
     process::Command,
 };
 
+use azlin_run_program::Program;
 use azul_crypto::hash::{HashAlg, Hasher};
 use serde_json::Value;
 
-use crate::{private, runtime};
+use crate::{private, question, runtime};
 
 /// The major versions that have a pinned archive. The first is the one for whoever names no version.
 pub static MAJORS: [u32; 2] = [24, 22];
@@ -157,14 +158,12 @@ pub fn judge(answer: &str, major: u32) -> Seen {
 
 /// The answer of `node --version` of the program that the path of this node finds, `None` when the program is absent or fails.
 pub fn system_answer() -> Option<String> {
-    let output = Command::new("node").arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    question::answer(Program::on_path("node"), &["--version"]).map(|said| said.trim().to_string())
 }
 
 /// The answer of `--version` of the program at `program`.
 pub fn answer_of(program: &Path) -> Option<String> {
-    let output = Command::new(program).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    question::answer(Program::file(std::path::absolute(program).ok()?), &["--version"]).map(|said| said.trim().to_string())
 }
 
 /// Whether the folder of the pin in `store` holds the unpacked pinned archive: the digest file names the digest of the pin, and the

@@ -64,9 +64,7 @@ impl Joined {
         let kept = Arc::new(serverlist::kept(store, network)?);
         let shares = Arc::new(Shares::new(store, clock));
         let (asks, list) = (Arc::clone(&shares), Arc::clone(&kept));
-        // A link has no certificate, so the authorities that a person has blocked have no part in it: the signed list of the owner says who may be at the other end.
-        let provider = Arc::new(azlin_tls::strict_provider());
-        let net = Net::new(store.link_key()?, provider, kept, Box::new(move |_, from, file| asks.may(&list, from, file))).map_err(|why| Failure::config("link-key", why.to_string()))?;
+        let net = super::net_of(store, kept, Box::new(move |_, from, file| asks.may(&list, from, file)))?;
         Ok(Joined { net, shares, door: OnceLock::new(), coming: Mutex::default(), count: AtomicU64::new(0), over: AtomicBool::new(false) })
     }
 

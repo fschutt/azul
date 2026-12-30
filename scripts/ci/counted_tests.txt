@@ -41,3 +41,6 @@ fn          | 13 | -      | -p azlin-fn --features https
 space-log   | 103 | -       | -p azlin-space-log --features testkit --test log
 space-log-doc | 2 | -     | -p azlin-space-log --features testkit --doc
 space-log-lib | 2 | -     | -p azlin-space-log --features testkit --lib
+storage-drives | 55 | - | -p azlin-storage --lib --features sql,opendal,testing -- database opendal_drive
+cloud-kit-bare | 1165 | - | -p azlin-cloud-kit
+bridge-keys | 260 | libazul | -p azlin-bridge --lib --features os-keyring

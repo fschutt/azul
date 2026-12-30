@@ -70,7 +70,8 @@ choice! {
     #[derive(Copy)]
     Dropped {
         1 Now { pieces: Pieces },
-        /// The same file with the same id is there. `pieces` is how safe it is now.
+        /// The same file with the same id is there. `pieces` is how safe it is now. Whoever has only the address of the request hears this also when a
+        /// device has taken the file out since.
         2 Already { pieces: Pieces },
         /// Another file with this id is there.
         3 IdTaken,
@@ -82,6 +83,13 @@ choice! {
         7 OtherSender,
         /// The first piece that this one names is not there.
         8 NoFirst,
+        /// The same file with the same id came before, and a device of the space has taken it out since. No server has anything of it that it could sign
+        /// for, so this is no proof that it was ever stored. Example: a mail server sends a mail and the answer gets lost. Before it sends the mail
+        /// again, the phone of its reader has filed it.
+        ///
+        /// Only somebody with a grant for this request hears it. Whoever has nothing but its address hears [`Dropped::Already`], as if the file lay there,
+        /// because it is not for him to know when somebody reads it.
+        9 TakenOut,
     }
 }
 
@@ -136,7 +144,8 @@ impl Answer for RequestUploadAnswer {
             | Dropped::TooManyFiles
             | Dropped::TooManyBytes
             | Dropped::OtherSender
-            | Dropped::NoFirst => BodyLength::None,
+            | Dropped::NoFirst
+            | Dropped::TakenOut => BodyLength::None,
         }
     }
 }
