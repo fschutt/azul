@@ -23,7 +23,7 @@ use super::objects::needed_by;
 use super::records::page;
 use super::step::{object_row, space_row, sync_of, thing, with, OTHER_ROW};
 use crate::error::StoreError;
-use crate::store::{Change, PageLimit, RegistryRead};
+use crate::store::{Change, PageLimit, RegistryRead, PAGE_MAX};
 use crate::sync_rows::{
     each_sync_row, pack_object, ByHead, EndsRow, GoOn, Gone, HeadRow, HeadWriter, HoldRow,
     LogEndRow, ObjectAt, ObjectFact, ObjectSeen, RecordRow, SyncFact, SyncPart, SyncRow,
@@ -493,6 +493,9 @@ pub fn keep_ends(account: AccountId, space: SpaceId, key_epoch: Epoch, table: Ve
 /// Example: Carol is taken out. The table says that the conversation "sales" ends with record 40, and Carol has written record 41 in the second
 /// before. With this table her record would count for nobody, and for no reason that anybody could see. So the device asks for the table again.
 ///
+/// A right table is a few seconds old, so only a few records stand behind its ends. This looks at no more than [`BEHIND_MOST`] of them, in all logs
+/// together, and takes a table that is older for a wrong one: whoever signs an old one again must not hold up the group.
+///
 /// # Errors
 ///
 /// A row cannot be read.
@@ -506,18 +509,28 @@ pub fn not_in_the_table(
     loses: &dyn Fn(&RecordAuthor) -> bool,
 ) -> Result<Vec<LogName>, StoreError> {
     let mut wrong = Vec::new();
+    let mut left = BEHIND_MOST;
     for now in ends(rows, account, space)? {
         let log = WhichLog::Named { log: now.log };
         let named = table.end(&now.log);
         let holds = match named {
             Some(end) if end == now.end => true,
             Some(end) if end.number < now.end.number => {
-                let same = place_is(rows, account, space, log, end)?;
-                same && !wrote_behind(rows, account, space, log, Some(end.number), loses)?
+                place_is(rows, account, space, log, end)?
+                    && behind(
+                        rows,
+                        account,
+                        space,
+                        log,
+                        Some(end.number),
+                        loses,
+                        &mut left,
+                    )?
+                    .is_fine()
             }
             Some(_) => false,
             // Nobody named it. It can be so new that it was not there when the table was signed.
-            None => !wrote_behind(rows, account, space, log, None, loses)?,
+            None => behind(rows, account, space, log, None, loses, &mut left)?.is_fine(),
         };
         if !holds {
             wrong.push(now.log);
@@ -542,37 +555,58 @@ fn place_is(
     }
 }
 
-/// Whether one of them wrote a record behind this one.
-fn wrote_behind(
+/// How many records behind the ends of one table the group looks at: one page of rows, without the last row, which only says that there are more.
+pub const BEHIND_MOST: usize = PAGE_MAX - 1;
+
+/// Who wrote behind an end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Behind {
+    /// Nobody, or only people who keep their right.
+    OthersOnly,
+    /// Somebody who loses his right.
+    OneWhoLoses,
+    /// There are too many records to look at.
+    TooMany,
+}
+
+impl Behind {
+    const fn is_fine(self) -> bool {
+        match self {
+            Behind::OthersOnly => true,
+            Behind::OneWhoLoses | Behind::TooMany => false,
+        }
+    }
+}
+
+/// Looks at the records behind this one. `left` is how many the group still looks at for this table.
+fn behind(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
     space: &SpaceId,
     log: WhichLog,
-    behind: Option<RecordNumber>,
+    end: Option<RecordNumber>,
     loses: &dyn Fn(&RecordAuthor) -> bool,
-) -> Result<bool, StoreError> {
-    let from = match behind {
+    left: &mut usize,
+) -> Result<Behind, StoreError> {
+    let from = match end {
         None => Some(RecordNumber::FIRST),
         Some(number) => number.next(),
     };
-    let Some(mut from) = from else {
-        return Ok(false);
+    let Some(from) = from else {
+        return Ok(Behind::OthersOnly);
     };
-    loop {
-        let records = page(rows, account, *space, log, from, PageLimit::MAX)?;
-        let Some(last) = records.last().map(|row| row.place.number) else {
-            return Ok(false);
-        };
-        for row in records {
-            if loses(&author(&row)?) {
-                return Ok(true);
-            }
+    // One more than it looks at, to see whether there are more.
+    let limit = PageLimit::new(left.saturating_add(1))?;
+    for row in page(rows, account, *space, log, from, limit)? {
+        if *left == 0 {
+            return Ok(Behind::TooMany);
         }
-        match last.next() {
-            Some(next) => from = next,
-            None => return Ok(false),
+        *left -= 1;
+        if loses(&author(&row)?) {
+            return Ok(Behind::OneWhoLoses);
         }
     }
+    Ok(Behind::OthersOnly)
 }
 
 fn author(row: &RecordRow) -> Result<RecordAuthor, StoreError> {

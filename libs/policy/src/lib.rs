@@ -117,7 +117,7 @@ macro_rules! policy_fields {
             (SsoMaxAge, "sso_max_age", sso_max_age, SmallerLimitIsTighter, SSO_MAX_AGE),
             (EscrowOpenWait, "escrow_open_wait", escrow_open_wait, LargerIsTighter, ESCROW_OPEN_WAIT),
             (AuditLevel, "audit_level", audit_level, HigherRankIsTighter, Open),
-            (AdminQuorum, "admin_quorum", admin_quorum, LargerIsTighter, ADMIN_QUORUM),
+            (AdminQuorum, "admin_quorum", admin_quorum, SameAsParent, ADMIN_QUORUM),
             (LinkMakers, "link_policy.makers", link_policy.makers, HigherRankIsTighter, Open),
             (LinkAudiences, "link_policy.audiences", link_policy.audiences, SubsetIsTighter, Open),
             (LinkMaxExpiry, "link_policy.max_expiry", link_policy.max_expiry, SmallerLimitIsTighter, MAX_EXPIRY),

@@ -11,7 +11,10 @@ mod common;
 use azlin_content::pack::pack_name;
 use azlin_content::PackName;
 use azlin_regbase::RecordPlace;
-use azlin_sync_node::{write_pack, BeforeRecord, LoggedRecord, NoRecordPack, SignedRecord, TidyUp};
+use azlin_sync_node::{
+    begins_like_a_record_pack, write_pack, BeforeRecord, LoggedRecord, NoRecordPack, SignedRecord,
+    TidyUp,
+};
 use common::*;
 
 const MARK: &[u8] = b"azlin-records-1\n";
@@ -56,6 +59,10 @@ fn by_hand(records: &[LoggedRecord]) -> Vec<u8> {
 fn a_pack_gives_back_the_records_that_were_put_into_it() {
     let all = filled(6).rows;
     let first = write_pack(BeforeRecord::First, &all[..4]).expect("four records");
+    assert!(begins_like_a_record_pack(&first));
+    for other in [&first[1..], &first[..15], b"AZP2 and so on\n\n"] {
+        assert!(!begins_like_a_record_pack(other));
+    }
     let word_of_it = word(&first, BeforeRecord::First, &all[..4]);
     assert_eq!(
         word_of_it.open(log_id(1, 1), &first).as_deref(),

@@ -60,6 +60,7 @@ fn member_row(n: u8, since: ChainSeq) -> Row {
         state: MemberState::Active,
         ends: None,
         out_from: None,
+        out_at: None,
     })
 }
 

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use azlin_proto::units::{ByteSize, Millis, Throughput};
 
 use super::{Admit, Pacer};
-use crate::plan::{Direction, Grant, Pace, Plan, Standing};
+use crate::plan::{Direction, Grant, Pace, Plan, SlowRate, Standing, Standstill};
 use crate::test_rng::Rng;
 
 const SECOND: Millis = Millis::new(1000);
@@ -16,13 +16,24 @@ fn plan(slowed: &[(u32, u64)]) -> Plan<u32> {
             .iter()
             .map(|(account, rate)| {
                 let grant = Grant {
-                    download: Pace::AtMost(Throughput::bytes_per_sec(*rate)),
+                    download: Pace::AtMost(
+                        SlowRate::new(Throughput::bytes_per_sec(*rate)).unwrap(),
+                    ),
                     upload: Pace::Free,
                 };
                 (*account, grant)
             })
             .collect::<BTreeMap<_, _>>(),
     }
+}
+
+/// The slowest rate there is still ends every wait. RED when somebody can be slowed to 0.
+#[test]
+fn nobody_is_slowed_to_zero() {
+    assert_eq!(SlowRate::new(Throughput::bytes_per_sec(0)), Err(Standstill));
+    let mut pacer = pacer(&[(1, 1)]);
+    assert_eq!(asks(&mut pacer, 1, 1, 0), 0);
+    assert_eq!(asks(&mut pacer, 1, 1, 1000), 1);
 }
 
 fn pacer(slowed: &[(u32, u64)]) -> Pacer<u32> {

@@ -107,6 +107,10 @@ step "1b   AzCtl's lock holds only what iso's or azul's gates judged (it links a
 # the exact version of iso's lock (azctl's tree) or of azul's (the rest).
 python3 "$HERE/root_lock_matches.py" "$ISO/../apps/azctl/Cargo.lock" "$ISO/Cargo.lock" || rc=1
 
+step "1c   The lock of the payments holds only what iso's or azul's gates judged"
+# crates/azlin-pay-service is a program for a site, with an HTTPS client that no server has.
+python3 "$HERE/root_lock_matches.py" --either crates/azlin-pay-service/Cargo.lock "$ISO/Cargo.lock" || rc=1
+
 step "2/6  Environment access from build-time code"
 # --workflows: this repository's workflow files hold the secret names that must never be read by
 # a dependency, even on a run where they are not set.
@@ -150,6 +154,9 @@ if command -v cargo-deny >/dev/null; then
     echo "-- $w"
     (cd "$w" && cargo deny --locked check 2>&1 | tail -20) || rc=1
   done
+  # The payments run in the sandbox of a site: iso/deny.toml, for that target too.
+  echo "-- crates/azlin-pay-service"
+  (cd crates/azlin-pay-service && cargo deny --locked --target wasm32-wasip1 --target x86_64-unknown-linux-gnu check 2>&1 | tail -20) || rc=1
   # The fuzz crate has a lock of its own and uses iso/deny.toml. It is never shipped: advisories only.
   echo "-- fuzz"
   (cd fuzz && cargo deny --locked check advisories 2>&1 | tail -20) || rc=1
@@ -174,7 +181,8 @@ fi
 step "5b   Advisories that RustSec does not have (OSV; the locks of iso and AzCtl)"
 # cargo-deny and cargo-audit read RustSec. OSV adds what is published at GitHub only.
 python3 "$AZUL_SC/osv_guard.py" --lock iso/Cargo.lock --lock iso/azworker/token/Cargo.lock \
-  --lock iso/azworker/watcher/Cargo.lock --lock iso/fuzz/Cargo.lock --lock apps/azctl/Cargo.lock \
+  --lock iso/azworker/watcher/Cargo.lock --lock iso/crates/azlin-pay-service/Cargo.lock \
+  --lock iso/fuzz/Cargo.lock --lock apps/azctl/Cargo.lock \
   --json "$REPORTS/osv.json" || rc=1
 
 step "6/6  cargo-vet (per-version audit state)"

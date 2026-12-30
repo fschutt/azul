@@ -1,6 +1,7 @@
-//! The time servers of a cluster, as they stand in its settings.
+//! The time servers of a cluster.
 //!
-//! `azctl node-config time_servers '[…]'` writes a list, and the operator's key signs it like every setting:
+//! The program has a list ([`DEFAULT`]). A cluster can have another one in its settings: `azctl node-config time_servers '[…]'` writes it,
+//! signed like every setting:
 //!
 //! ```json
 //! [
@@ -11,10 +12,10 @@
 //! ```
 //!
 //! `key` is the long-term public key of the server in Base64, as its operator publishes it. The servers have to speak version 1 of
-//! Roughtime (RFC 10049). Three different operators are the least: one that lies is then outvoted by the other two.
+//! Roughtime (RFC 10049) at its own port, the only one that this program may send such packets to. Three different operators are the least:
+//! one that lies is then outvoted by the other two.
 //!
-//! There is no list in the program. Without a setting the time is never certain, and what goes by time is not deleted. The status and the
-//! log say so.
+//! A list that does not read is not replaced by that of the program. The time is then not certain, and the status says what is wrong.
 
 use azlin_proto::units::Millis;
 use azlin_regbase::SmallText;
@@ -27,17 +28,56 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 
 use super::{machine_millis, Asked, Clocks, NoServers, Reply, Round, Rounds};
+use crate::s3d::BuildKind;
 
 /// The name of the setting.
 pub const KEY: &str = "time_servers";
 
+/// The port of Roughtime (RFC 10049 section 12.1). The locks and the firewall of the server let its questions out to this one alone.
+pub const PORT: u16 = 5319;
+
+/// A time server of the program's own list.
+#[derive(Clone, Copy, Debug)]
+struct Known {
+    operator: &'static str,
+    address: &'static str,
+    key: &'static str,
+}
+
+/// The time servers that a cluster asks when its settings name no others. Each operator shows the key and "RFC 10049" on a page of its own,
+/// and the key is in the DNS as well. On 30 December 2026 each of them answered a question of version 1, with both signatures right.
+///
+/// - STUPI AB, <https://roughtime.se/>, read on 2026-12-30.
+/// - SIDN Labs (`TimeNL`), <https://rough.time.nl/>, read on 2026-12-30. The page calls the service experimental.
+/// - Tanner Ryan, <https://time.txryan.com/>, read on 2026-12-30.
+///
+/// Three operators are the least that a round needs, so while one of these is away no mass deletion begins. Cloudflare publishes a key too
+/// and did not answer version 1 on that day.
+const DEFAULT: [Known; 3] = [
+    Known {
+        operator: "stupi",
+        address: "roughtime.se:5319",
+        key: "S3AzfZJ5CjSdkJ21ZJGbxqdYP/SoE8fXKY0+aicsehI=",
+    },
+    Known {
+        operator: "sidn labs",
+        address: "rough.time.nl:5319",
+        key: "v2CievhgKsxzlWPwIkYFUXeA51Akhkv5uhJCj1/kbiY=",
+    },
+    Known {
+        operator: "tanner ryan",
+        address: "time.txryan.com:5319",
+        key: "iBVjxg/1j7y1+kQUTBYdTabxCppesU/07D4PMDJk2WA=",
+    },
+];
+
 /// One line of the setting.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Row {
-    operator: String,
-    address: String,
-    key: String,
+pub(super) struct Row {
+    pub(super) operator: String,
+    pub(super) address: String,
+    pub(super) key: String,
 }
 
 /// Where a time server is, and who runs it.
@@ -72,29 +112,59 @@ impl TimeServers {
     }
 }
 
-/// What the settings say.
+/// Whom a server asks for the time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Listed {
-    /// These servers.
+    /// These time servers.
     Servers(TimeServers),
-    /// None that could be asked.
+    /// The clock of the machine ([`OwnMachine`]).
+    OwnMachine,
+    /// Nobody: the time is not certain.
     Nobody(NoServers),
 }
 
-/// Reads the setting.
+/// Whom a build of this `kind` asks when this is the setting of its cluster.
 #[must_use]
-pub fn listed(setting: Option<&str>) -> Listed {
-    match setting.map(str::trim) {
-        None | Some("") => Listed::Nobody(NoServers::NotNamed),
-        Some(text) => match read(text) {
-            Ok(servers) => Listed::Servers(servers),
-            Err(why) => Listed::Nobody(NoServers::NotReadable(why)),
-        },
+pub fn listed(setting: Option<&str>, kind: BuildKind) -> Listed {
+    let rows = match (setting.map(str::trim), kind) {
+        (None, BuildKind::Dev) => return Listed::OwnMachine,
+        (None, BuildKind::Release) => Ok(DEFAULT.iter().map(Row::from).collect()),
+        (Some(""), BuildKind::Dev | BuildKind::Release) => {
+            return Listed::Nobody(NoServers::NotNamed)
+        }
+        (Some(text), BuildKind::Dev | BuildKind::Release) => {
+            serde_json::from_str::<Vec<Row>>(text).map_err(|why| why.to_string())
+        }
+    };
+    match rows.and_then(checked).and_then(at_the_port) {
+        Ok(servers) => Listed::Servers(servers),
+        Err(why) => Listed::Nobody(NoServers::NotReadable(why)),
     }
 }
 
-fn read(text: &str) -> Result<TimeServers, String> {
-    let rows: Vec<Row> = serde_json::from_str(text).map_err(|why| why.to_string())?;
+impl From<&Known> for Row {
+    fn from(known: &Known) -> Row {
+        Row {
+            operator: known.operator.to_owned(),
+            address: known.address.to_owned(),
+            key: known.key.to_owned(),
+        }
+    }
+}
+
+/// A question to another port would not leave the server, and the status would say "no answer came".
+fn at_the_port(servers: TimeServers) -> Result<TimeServers, String> {
+    match servers.places.iter().find(|place| place.port != PORT) {
+        None => Ok(servers),
+        Some(place) => Err(format!(
+            "{} is at port {}, and time servers are asked at port {PORT} only",
+            place.host, place.port
+        )),
+    }
+}
+
+/// Reads each row, and looks whether there are enough operators.
+pub(super) fn checked(rows: Vec<Row>) -> Result<TimeServers, String> {
     let mut operators: Vec<String> = Vec::new();
     let mut entries = Vec::with_capacity(rows.len());
     let mut places = Vec::with_capacity(rows.len());
@@ -153,8 +223,8 @@ fn key(text: &str) -> Result<ServerKey, String> {
     ServerKey::new(bytes).map_err(|why| why.to_string())
 }
 
-/// The clock of the machine in place of the time servers, for a cluster of a developer on one machine that has no list and often no way to
-/// the internet. A server whose clock a test has moved is found out by it, because the machine's own clock was not moved. A release build
+/// The clock of the machine in place of the time servers, for a cluster of a developer on one machine that often has no way to the
+/// internet. A server whose clock a test has moved is found out by it, because the machine's own clock was not moved. A release build
 /// never uses it.
 #[derive(Clone, Copy, Debug)]
 pub struct OwnMachine;

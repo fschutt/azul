@@ -1,15 +1,19 @@
 //! Who gets which key of a space, and which parts the answers have.
 
 use azlin_regbase::RequestId;
-use azlin_seams::Stamp;
+use azlin_seams::{Hash48, RestoreEpoch, Stamp};
 use azlin_space_log::UpTo;
 use azlin_spaces::{FileRequest, HistoryMode, SpaceOp};
 use azlin_wire::verbs::WhyUnsound;
 
 use super::super::bed::*;
+use super::super::lists::NoMemory;
 use super::super::sealed::Unsound;
 use super::super::Refused;
 use super::*;
+use crate::entries::EntryRow;
+use crate::restore::bed::{entry, writes_up_to};
+use crate::store::Change;
 use crate::testkit::FaultyRead;
 
 const EVERYTHING: Begin = Begin {
@@ -320,5 +324,132 @@ fn the_parts_of_a_list_are_the_list() {
                 assert_eq!(came, all, "{newest} entries from {start}, parts of {most}");
             }
         }
+    }
+}
+
+/// Each entry is as long as an entry can be, with the signatures of 16 administrators. A part ends when it has some megabytes and says that more
+/// follows, and all parts together are the list.
+#[test]
+fn a_part_of_a_list_ends_before_it_gets_too_long() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    let long = azlin_wire::values::Signatures::new(vec![7; 7_168]).expect("the longest one");
+    let along = azlin_wire::ids::Cosigner {
+        by: azlin_regbase::CosignedBy::Device {
+            device: device(ALICE),
+        },
+        signatures: long,
+    };
+    let mut entry = bed.entry(ALICE, rekey(2, UpTo::Nothing));
+    entry.cosigners = azlin_wire::values::List::new(vec![along; 16]).expect("16 of them");
+    let bytes = entry.encode().expect("a message with small fields");
+    let first = bed.list().chain_head().expect("the first entry").seq.get() + 1;
+    // Twice as many as fit into one part.
+    let count = 2 * u64::try_from(LIST_BYTES / bytes.len()).expect("a small number") + 2;
+    let rows = (first..first + count).map(|seq| {
+        Change::AddEntry(EntryRow {
+            account: account(),
+            key: EntryKey {
+                log: LogOf::Space(SPACE),
+                seq: ChainSeq::new(seq),
+            },
+            time: at(bed.now),
+            hash: Hash48::ZERO,
+            entry: bytes.clone(),
+        })
+    });
+    let rows: Vec<Change> = rows.collect();
+    bed.reg.seed(&rows);
+    let newest = ChainSeq::new(first + count - 1);
+    let (mut from, mut came, mut parts) = (ChainSeq::MIN, Vec::new(), 0);
+    loop {
+        let part = list_part(&bed.reg, &account(), &SPACE, newest, from, 10_000);
+        let ListPart { rows, rest } = part.expect("a registry that answers");
+        let long = rows
+            .iter()
+            .map(|row| row.entry.encode().expect("an entry").len());
+        assert!(long.sum::<usize>() <= LIST_BYTES + bytes.len());
+        came.extend(rows.iter().map(|row| row.seq));
+        parts += 1;
+        let last = rows.last().expect("a part with an entry").seq;
+        match rest {
+            Rest::More => from = last.next().expect("a short list"),
+            Rest::End => break,
+        }
+    }
+    let all: Vec<ChainSeq> = (ChainSeq::MIN.get()..=newest.get())
+        .map(ChainSeq::new)
+        .collect();
+    assert_eq!(came, all);
+    assert!(
+        parts > 1,
+        "it fits into one part, and the test looks at nothing"
+    );
+}
+
+fn head_of(bed: &Bed, space: &SpaceId, now: u64) -> Option<SpaceHead> {
+    let checks = checks(bed.teams, &NoMemory);
+    let head = space_head_of(&bed.reg, &checks, &account(), space, at(now));
+    head.expect("a registry that answers")
+}
+
+/// The group signs where the list ends and where the files end. A new laptop believes "there are no files" only because of this.
+#[test]
+fn the_head_of_a_space_names_the_end_of_its_list_and_of_its_files() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    let head = head_of(&bed, &SPACE, bed.now).expect("a space");
+    let end = bed.list().chain_head().expect("its entries");
+    assert_eq!((head.account, head.space), (account(), SPACE));
+    assert_eq!((head.place.seq, head.place.hash), (end.seq, end.hash));
+    let empty = SpaceLog::Never {
+        next: HeadNumber::FIRST.non_zero(),
+        restores: RestoreEpoch::ZERO,
+    };
+    assert_eq!(head.log, empty);
+    writes_up_to(&mut bed.reg, SPACE, 3, 1);
+    let head = head_of(&bed, &SPACE, bed.now).expect("a space");
+    let last = entry(3, 1);
+    let there = SpaceLog::At {
+        entry: LastEntry {
+            number: NonZeroU64::new(3).expect("a number from 1 on"),
+            hash: last.hash(),
+        },
+        restores: RestoreEpoch::ZERO,
+    };
+    assert_eq!(head.log, there);
+    assert_eq!(head_of(&bed, &OTHER_SPACE, bed.now), None);
+}
+
+/// The clock of this server is an hour behind the one of the leader, who wrote the time into the newest entry. A head from before its own newest entry
+/// would look like that of a server that hides something.
+#[test]
+fn a_head_is_never_older_than_what_it_names() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.now += 3_600;
+    let written = bed.now;
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    let head = head_of(&bed, &SPACE, written - 3_600).expect("a space");
+    assert_eq!(head.signed, at(written));
+    let later = head_of(&bed, &SPACE, written + 60).expect("a space");
+    assert_eq!(later.signed, at(written + 60));
+}
+
+/// "This space has no files" is signed, and a new laptop deletes what it has elsewhere because of it. So it is never said because a row could not be read.
+#[test]
+fn a_row_that_cannot_be_read_gives_no_head() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    writes_up_to(&mut bed.reg, SPACE, 2, 1);
+    let whole = head_of(&bed, &SPACE, bed.now);
+    let checks = checks(bed.teams, &NoMemory);
+    let mut nth = 1;
+    loop {
+        let rows = FaultyRead::new(&bed.reg, nth);
+        let said = space_head_of(&rows, &checks, &account(), &SPACE, at(bed.now));
+        if rows.calls() < nth {
+            assert_eq!(said, Ok(whole));
+            break;
+        }
+        assert_eq!(said, Err(StoreError::Unavailable), "read {nth}");
+        nth += 1;
     }
 }

@@ -51,6 +51,7 @@
 
 use core::cmp::Ordering;
 
+use azlin_cluster_map::map::FreeAccount;
 use azlin_creds::SignedEntitlement;
 use azlin_keys::Span;
 use azlin_regbase::{
@@ -380,6 +381,32 @@ where
     }
 }
 
+/// The account of somebody who opens one where the operator gives storage away: it gets what the signed map says.
+///
+/// No paper lies in the row. *Example:* Emil opens a free account, and in May he pays for more. His first paper has the
+/// version 1 and takes the place of what the map gave him.
+///
+/// The caller has asked whether the account is there, and whether it was erased.
+///
+/// # Errors
+/// The store did not answer.
+///
+/// Caller: the order of the first entry of a team log.
+pub(crate) fn open_free<D: PolicyDefaults + ?Sized>(
+    view: &impl RegistryRead,
+    defaults: &D,
+    ctx: &ApplyCtx,
+    account: &AccountId,
+    free: &FreeAccount,
+) -> Result<Applied<AccountOutcome>, ApplyError> {
+    let row = AccountRow {
+        seats: free.seats,
+        quota: ByteCount::new(free.bytes),
+        ..without_a_plan(defaults, ctx, account, free.kind)
+    };
+    made(view, ctx, &row)
+}
+
 /// The first entitlement of an account: the account is made. The caller has asked [`is_erased`].
 fn create<D: PolicyDefaults + ?Sized>(
     view: &impl RegistryRead,
@@ -389,11 +416,23 @@ fn create<D: PolicyDefaults + ?Sized>(
     signed: &SignedBytes,
     facts: &EntitlementFacts,
 ) -> Result<Applied<AccountOutcome>, ApplyError> {
+    let mut row = without_a_plan(defaults, ctx, account, facts.kind);
+    write_plan(&mut row, facts, signed);
+    made(view, ctx, &row)
+}
+
+/// A new account that has no storage and no seat yet.
+fn without_a_plan<D: PolicyDefaults + ?Sized>(
+    defaults: &D,
+    ctx: &ApplyCtx,
+    account: &AccountId,
+    kind: AccountKind,
+) -> AccountRow {
     // DRIFT X-DELTA-W1S9D-7: `meta_group` is the placement fact (S9g's AccountGroups reads it); it is set
     // here, from the group the entry runs in, and no put changes it
-    let mut row = AccountRow {
+    AccountRow {
         account: *account,
-        kind: facts.kind,
+        kind,
         meta_group: ctx.group,
         region: None,
         state: AccountState::Writable,
@@ -412,15 +451,22 @@ fn create<D: PolicyDefaults + ?Sized>(
         features: Features::empty(),
         operator_seq: 0,
         step_due: None,
-        policy: defaults.policy_for(facts.kind),
+        policy: defaults.policy_for(kind),
         policy_epoch: PolicyEpoch::ZERO,
         genesis_hash: None,
         audit_pub: None,
         escrow_pub: None,
         min_client: None,
-    };
-    write_plan(&mut row, facts, signed);
-    let after = noted(view, settle(&row, ctx.now))?;
+    }
+}
+
+/// Writes the row of a new account.
+fn made(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    row: &AccountRow,
+) -> Result<Applied<AccountOutcome>, ApplyError> {
+    let after = noted(view, settle(row, ctx.now))?;
     // an account made already lapsed starts from a writable baseline, so its first lines say so
     let before = AccountRow {
         state: AccountState::Writable,

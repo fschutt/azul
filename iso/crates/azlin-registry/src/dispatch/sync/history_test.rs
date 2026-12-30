@@ -4,13 +4,15 @@ use azlin_chain::{
     ChainId, Common, Head, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows,
     RestoreSig, RestoreSigner,
 };
-use azlin_regbase::Again;
+use azlin_cluster_map::fixture::{issuer, map_key, map_key_of, root_of, vouched};
+use azlin_cluster_map::keys::MapKey;
+use azlin_regbase::{Again, LogName};
 use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch, Span};
 use azlin_space_log::{EntryNumber, LogPoint};
 use azlin_sync_node::{Order, WhichLog};
 use azlin_wire::head::Header;
-use azlin_wire::ids::{HeadNumber, TreeHash};
-use azlin_wire::values::{Amount, Setting, Switch};
+use azlin_wire::ids::HeadNumber;
+use azlin_wire::values::{Amount, List, Setting, Switch};
 use azlin_wire::verbs as wire;
 use azlin_wire::verbs::{Deleted, Needed, NeededBy, Restored, Restoring, Returned};
 
@@ -22,7 +24,7 @@ use super::step::HIDDEN_LEAST;
 use super::{OrderWay, RestoreAsOf};
 use crate::space_rows::{Moved, SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, RegistryRead};
-use crate::sync_rows::{ByHead, HeadPlace, SignedRow, SyncFact, SyncPart, SyncRow, CLUSTER};
+use crate::sync_rows::{ByHead, HeadPlace, SignedRow, SyncFact, SyncPart, SyncRow};
 use Who::{Anna, Bob};
 
 fn days(days: u32) -> Span {
@@ -373,6 +375,20 @@ fn the_list_says_what_needs_an_object() {
 
 // ---- the operator sets the files back ----
 
+/// A storage whose map is signed with [`map_key`] 1.
+fn under_an_operator() -> Bed {
+    let mut bed = Bed::new();
+    bed.commits(&[Change::PutIssuer(issuer())]);
+    gets_a_map_key(&mut bed, 1);
+    bed
+}
+
+/// The operator makes the next key for the map. The one before it counts for one more day.
+fn gets_a_map_key(bed: &mut Bed, gen: u32) {
+    let now = i64::try_from(bed.now.as_secs()).expect("a time of today");
+    bed.commits(&[Change::AddMapKey(vouched(&map_key(gen), now))]);
+}
+
 fn restore(bed: &Bed, number: u64, from: HeadNumber, entry: LogPoint) -> RestoreAsOf {
     let newest = bed.newest().expect("a head");
     RestoreAsOf {
@@ -386,13 +402,12 @@ fn restore(bed: &Bed, number: u64, from: HeadNumber, entry: LogPoint) -> Restore
                 without_the_gone: Switch::Off,
             },
         },
-        record: record(bed, number, entry, 1),
-        keys: vec![Hash48::from_bytes([1; 48])],
+        record: record(bed, number, entry),
     }
 }
 
-/// The record of a restore, signed with this key of the map. What the signature is worth is checked before the order.
-fn record(bed: &Bed, number: u64, entry: LogPoint, key: u8) -> wire::SignedRestore {
+/// The record of a restore, signed with the first key of the map.
+fn record(bed: &Bed, number: u64, entry: LogPoint) -> wire::SignedRestore {
     let end = LogEnd::Entry {
         number: head(entry.number.get()).non_zero(),
         hash: entry.hash,
@@ -400,20 +415,25 @@ fn record(bed: &Bed, number: u64, entry: LogPoint, key: u8) -> wire::SignedResto
     let rows = RestoreRows::of_space(bed.space.space, end, RestoreEpoch::ZERO);
     let rows = rows.expect("a tree with one row");
     let record = rows.record(RestoreEpoch::new(number), bed.now);
-    let record = signed_by(record.expect("a restore after the first history"), key);
+    let record = record.expect("a restore after the first history");
     let rows = rows.show(|_| true).expect("the row");
-    wire::SignedRestore::try_from(RestoreNotice { record, rows }).expect("a record of the operator")
+    signed_by(RestoreNotice { record, rows }, &map_key(1))
 }
 
-fn signed_by(record: RestoreRecord, key: u8) -> RestoreRecord {
-    RestoreRecord {
-        signatures: vec![RestoreSig {
-            by: RestoreSigner::MapKey,
-            key: Hash48::from_bytes([key; 48]),
-            sig: vec![key; 64],
-        }],
-        ..record
-    }
+/// The record with the signature of this key and no other.
+fn signed_by(notice: RestoreNotice, key: &MapKey) -> wire::SignedRestore {
+    let signature = key.sign_restore(&notice.record.signed_bytes());
+    let by = RestoreSig {
+        by: RestoreSigner::MapKey,
+        key: Hash48::from_bytes(*key.public().map_key_id().bytes()),
+        sig: signature.expect("a signature"),
+    };
+    let record = RestoreRecord {
+        signatures: vec![by],
+        ..notice.record
+    };
+    let sent = wire::SignedRestore::try_from(RestoreNotice { record, ..notice });
+    sent.expect("a record of the operator")
 }
 
 /// The entry that a head names.
@@ -442,7 +462,7 @@ fn moves(bed: &Bed) -> Vec<Moved> {
 
 #[test]
 fn the_operator_brings_the_files_of_thursday_back() {
-    let mut bed = Bed::new();
+    let mut bed = under_an_operator();
     let letters = bed.sends_pack(b"the letters");
     let trash = bed.sends_pack(b"encrypted by somebody");
     let thursday = bed.changes(Anna, &[letters.clone()], &[]);
@@ -494,10 +514,29 @@ fn the_operator_brings_the_files_of_thursday_back() {
     assert_eq!(again, is);
 }
 
+/// Only the files go back to Thursday. What was written in the conversations since then is there, so their numbers go on.
+#[test]
+fn setting_the_files_back_leaves_the_logs_alone() {
+    let mut bed = under_an_operator();
+    // Restore number 1 brought the whole storage back, years ago.
+    bed.comes_back_by(1);
+    let chat = LogName::from_bytes([0x61; 16]);
+    let letters = bed.sends_pack(b"the letters");
+    let thursday = bed.changes(Anna, &[letters.clone()], &[]);
+    bed.says(Anna, chat, b"who has the letters?");
+    bed.changes(Bob, &[], &[letters]);
+    let entry = entry_of(&bed, thursday.number);
+    let asked = restore(&bed, 5, thursday.number, entry);
+    bed.restores(asked).expect("a restore that fits");
+    let next = bed.says(Bob, chat, b"they are back").number;
+    assert_eq!((next.restore(), next.place()), (RestoreEpoch::new(1), 2));
+    assert_eq!(bed.logged(chat).len(), 2);
+}
+
 /// Some packs of Thursday are gone for good. The operator reads how many and decides.
 #[test]
 fn setting_back_brings_the_deleted_packs_back_or_says_how_many_are_gone() {
-    let mut bed = Bed::new();
+    let mut bed = under_an_operator();
     bed.keeps_for(365);
     let (one, two) = (bed.sends_pack(b"one"), bed.sends_pack(b"two"));
     let thursday = bed.changes(Anna, &[one.clone(), two.clone()], &[]);
@@ -534,32 +573,29 @@ fn setting_back_brings_the_deleted_packs_back_or_says_how_many_are_gone() {
 /// Both kinds of a restore count together: that of one space, and that of the whole storage.
 #[test]
 fn no_number_of_a_restore_is_given_twice() {
-    let mut bed = Bed::new();
+    let mut bed = under_an_operator();
     let first = bed.changes(Anna, &[], &[]);
     bed.changes(Bob, &[], &[]);
     let entry = entry_of(&bed, first.number);
-    let mut asked = restore(&bed, 1, first.number, entry);
-    // The whole storage came back from a copy before, and that was number 4.
+    let one = restore(&bed, 1, first.number, entry);
     let newest = RestoreEpoch::new(4);
-    bed.commits(&[Change::PutSyncRow(SyncRow {
-        account: CLUSTER,
-        fact: SyncFact::Restores(newest),
-    })]);
+    bed.comes_back_by(4);
     let refused = Err(NoSync::OtherRestore { newest });
-    assert_eq!(bed.restores(asked.clone()), refused);
-    asked.record.number = RestoreEpoch::new(5);
-    assert!(bed.restores(asked.clone()).is_ok());
+    assert_eq!(bed.restores(one), refused);
+    let five = restore(&bed, 5, first.number, entry);
+    assert!(bed.restores(five).is_ok());
 
-    // The same number with another content is another restore.
-    asked.record.root = TreeHash::from_bytes([6; 48]);
+    // The same number with another time is another restore.
+    bed.later(days(1));
+    let other = restore(&bed, 5, first.number, entry);
     let newest = RestoreEpoch::new(5);
     let refused = Err(NoSync::OtherRestore { newest });
-    assert_eq!(bed.restores(asked), refused);
+    assert_eq!(bed.restores(other), refused);
 }
 
 #[test]
 fn a_restore_names_the_entry_that_the_head_has() {
-    let mut bed = Bed::new();
+    let mut bed = under_an_operator();
     let first = bed.changes(Anna, &[], &[]);
     let second = bed.changes(Bob, &[], &[]);
     let entry = entry_of(&bed, second.number);
@@ -570,22 +606,72 @@ fn a_restore_names_the_entry_that_the_head_has() {
     assert_eq!(bed.restores(nowhere), Err(NoSync::NoSuchHead));
 }
 
+/// A leader that somebody has taken over can write whatever it likes into an order, and the other servers of the group look at the signature
+/// themselves. Nobody goes back to Thursday because of it.
+#[test]
+fn nobody_sets_files_back_without_the_operator() {
+    let mut bed = under_an_operator();
+    let first = bed.changes(Anna, &[], &[]);
+    bed.changes(Bob, &[], &[]);
+    let entry = entry_of(&bed, first.number);
+    let asked = restore(&bed, 1, first.number, entry);
+    let refused = |bed: &mut Bed, record: wire::SignedRestore, what: &str| {
+        let before = bed.newest();
+        let forged = RestoreAsOf {
+            record,
+            ..asked.clone()
+        };
+        assert_eq!(bed.restores(forged), Err(NoSync::BadRestore), "{what}");
+        assert_eq!(bed.newest(), before, "{what}");
+    };
+
+    let notice = RestoreNotice::from(asked.record.clone());
+    let mallory = map_key_of(&root_of(2), 1, 1);
+    let by_mallory = signed_by(notice.clone(), &mallory);
+    refused(&mut bed, by_mallory.clone(), "a key of another root");
+    let mut two = asked.record.clone();
+    let both = [asked.record.signed.as_slice(), by_mallory.signed.as_slice()].concat();
+    two.signed = List::new(both).expect("two signatures");
+    refused(&mut bed, two, "one of two signatures is false");
+    let mut later = asked.record.clone();
+    later.number = RestoreEpoch::new(2);
+    refused(&mut bed, later, "the signature is under another number");
+
+    // The key was stolen, and the operator has a new one. A day later the old one signs no restore any more.
+    gets_a_map_key(&mut bed, 2);
+    bed.later(days(2));
+    refused(&mut bed, asked.record.clone(), "a key that was replaced");
+    let good = signed_by(notice, &map_key(2));
+    let done = bed.restores(RestoreAsOf {
+        record: good,
+        ..asked.clone()
+    });
+    assert!(matches!(done, Ok(Restored::SetBack { .. })), "{done:?}");
+
+    // A group that has not taken a map yet knows no operator.
+    let mut young = Bed::new();
+    young.changes(Anna, &[], &[]);
+    refused(&mut young, asked.record.clone(), "no map");
+}
+
 /// The operator has a new key of the map, and the devices believe only keys that count now.
 #[test]
 fn a_known_restore_gets_the_signature_of_a_new_key() {
-    let mut bed = Bed::new();
+    let mut bed = under_an_operator();
     let first = bed.changes(Anna, &[], &[]);
     bed.changes(Bob, &[], &[]);
     let entry = entry_of(&bed, first.number);
     let asked = restore(&bed, 1, first.number, entry);
     bed.restores(asked.clone()).expect("a restore");
 
-    let sign = |bed: &mut Bed, key: u8| {
+    let sign = |bed: &mut Bed, gen: u32| {
         let mut again = asked.clone();
         again.ask.what = Restoring::SignAgain;
-        again.record.signed = record(bed, 1, entry, key).signed;
+        again.record = signed_by(asked.record.clone().into(), &map_key(gen));
         bed.restores(again)
     };
+    assert_eq!(sign(&mut bed, 2), Err(NoSync::BadRestore), "not known yet");
+    gets_a_map_key(&mut bed, 2);
     let (now, already) = (Again::Now, Again::Already);
     assert_eq!(sign(&mut bed, 2), Ok(Restored::Signed { again: now }));
     assert_eq!(sign(&mut bed, 2), Ok(Restored::Signed { again: already }));
@@ -594,12 +680,17 @@ fn a_known_restore_gets_the_signature_of_a_new_key() {
         read::restore_document(&bed.reg, account, &bed.space.space, RestoreEpoch::new(1));
     let document = document.expect("rows that fit").expect("the restore");
     assert_eq!(document.signed.as_slice().len(), 2);
+    // Key 1 is ended after a day. It adds no signature any more, and the one that it made stays as long as there is room.
+    bed.later(days(2));
+    assert_eq!(sign(&mut bed, 1), Err(NoSync::BadRestore));
+    assert_eq!(sign(&mut bed, 2), Ok(Restored::Signed { again: already }));
     let unknown = restore(&bed, 7, first.number, entry);
     let unknown = RestoreAsOf {
         ask: wire::RestoreAsOf {
             what: Restoring::SignAgain,
             ..unknown.ask
         },
+        record: signed_by(unknown.record.into(), &map_key(2)),
         ..unknown
     };
     assert_eq!(bed.restores(unknown), Err(NoSync::NoSuchRestore));
@@ -609,7 +700,7 @@ fn a_known_restore_gets_the_signature_of_a_new_key() {
 /// the signed record says so. A record that cannot be read is a fault: "there was no restore" would be another answer about him.
 #[test]
 fn the_records_of_all_restores_say_what_is_left_of_a_list() {
-    let mut bed = Bed::new();
+    let mut bed = under_an_operator();
     let first = bed.changes(Anna, &[], &[]);
     bed.changes(Bob, &[], &[]);
     let (account, space) = (bed.account.account, bed.space.space);
@@ -629,10 +720,9 @@ fn the_records_of_all_restores_say_what_is_left_of_a_list() {
     };
     let rows = RestoreRows::new([row]).expect("a tree with one row");
     let (of_the_files, of_all) = (RestoreEpoch::new(1), RestoreEpoch::new(2));
-    let record = signed_by(rows.record(of_all, bed.now).expect("a later restore"), 1);
+    let record = rows.record(of_all, bed.now).expect("a later restore");
     let rows = rows.show(|_| true).expect("the row");
-    let sent = wire::SignedRestore::try_from(RestoreNotice { record, rows });
-    let document = sent.expect("a record of the operator").encode();
+    let document = signed_by(RestoreNotice { record, rows }, &map_key(1)).encode();
     let mut puts = |document: Vec<u8>| {
         let number = of_all;
         let fact = SyncFact::OfTeam(SignedRow { number, document });

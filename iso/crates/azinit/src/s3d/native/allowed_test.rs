@@ -1,136 +1,128 @@
-//! Which right lets whom do what, and what happens when it ends while something is under way.
+//! Which right lets whom do what, and what happens when it ends while something is under way. What a credential gives says
+//! the registry, and it has the tests of that (`azlin_registry::check`).
 
-use azlin_creds::{AppScope, LinkRef, LogRef, RequestRef};
-use azlin_regbase::{DeviceId, MemberId};
-use azlin_wire::head::Header;
-use azlin_wire::ids::DropId;
-use azlin_wire::refuse::{Forbidden, Refusal, WhyForbidden};
-use azlin_wire::values::List;
+use azlin_proto::contract4::native::Status;
+use azlin_regbase::{LogName, Place as PlaceInLog, RequestId};
+use azlin_registry::dispatch::sync::{HeadDone, SyncReply};
+use azlin_registry::sync_rows::HeadPlace;
+use azlin_seams::{Epoch, Hash48};
+use azlin_wire::head::Header as _;
+use azlin_wire::ids::{Again, DropId, HeadHash, HeadNumber, ObjectName, UploadId};
+use azlin_wire::refuse::{Forbidden, HowEnded, Refusal};
 use azlin_wire::verbs::{
-    Deleted, Deletions, Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet, HeadSetAnswer, Newest,
-    ObjectDelete, ObjectDeleteBody,
+    Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet, HeadSetAnswer, Newest, ObjectDelete,
 };
+use bytes::Bytes;
 
-use super::super::names::Lies;
+use super::super::answer::Ended;
+use super::super::session::Guest;
 use super::super::test_bed::*;
 use super::objects::{Reads, WritesObjects};
 use super::*;
 
-fn known(reach: Reach) -> Asker {
-    let device = match reach {
-        Reach::AllOfThePerson => Some(DeviceId::from_bytes([7; 16])),
-        Reach::Only(_) => None,
-    };
-    Asker::Known(Known {
-        who: Who {
-            account: ALICE,
-            member: MemberId::from_bytes([5; 16]),
-            device,
-        },
-        reach,
-        until: LeaderTime::from_secs(NOW + HOUR),
-    })
+/// Who somebody is in his account.
+fn member(guest: &Guest) -> azlin_regbase::MemberId {
+    guest.session().unwrap().known.who.member
 }
 
-fn only(scope: Scope) -> Asker {
-    known(Reach::Only(Scopes::new(vec![scope]).unwrap()))
-}
-
-fn app(perms: AppPerms) -> Asker {
-    only(Scope::App(AppScope { space: HERS, perms }))
-}
-
-/// One caller of each kind, and for each the rights that he has in the space of Alice by his credential alone. The table is
-/// written by hand. RED when a new right, or a new kind of credential, gets in without somebody deciding it.
-#[test]
-fn what_a_credential_gives_by_itself() {
-    use Right::{Anybody, Append, Change, Manage, Open, OwnUpload, Read};
-    let (read, write, manage) = (AppPerms::READ, AppPerms::WRITE, AppPerms::MANAGE);
-    let link = LinkRef::from_bytes([3; 16]);
-    let request = RequestRef::from_bytes([3; 16]);
-    let log = LogRef::from_bytes([3; 16]);
-    let table: [(&str, Asker, &[Right]); 10] = [
-        ("a stranger", Asker::Stranger, &[Anybody]),
-        (
-            "a device, whose rights are in the registry",
-            known(Reach::AllOfThePerson),
-            &[Anybody, OwnUpload],
-        ),
-        (
-            "a link",
-            only(Scope::LinkRead { link }),
-            &[Anybody, OwnUpload],
-        ),
-        (
-            "a file request",
-            only(Scope::RequestUpload { request }),
-            &[Anybody, OwnUpload],
-        ),
-        (
-            "a comment log",
-            only(Scope::LogAppend { log }),
-            &[Anybody, OwnUpload],
-        ),
-        (
-            "an app that reads",
-            app(read),
-            &[Anybody, Read, Open, OwnUpload],
-        ),
-        ("an app that writes", app(write), &[Anybody, OwnUpload]),
-        (
-            "an app that reads and writes",
-            app(read.union(write)),
-            &[Anybody, Read, Open, Change, Append, OwnUpload],
-        ),
-        (
-            "an app that manages",
-            app(manage),
-            &[Anybody, Manage, OwnUpload],
-        ),
-        (
-            "an app with everything",
-            app(read.union(write).union(manage)),
-            &[Anybody, Read, Open, Change, Append, Manage, OwnUpload],
-        ),
+/// RED when a new right gets in without a credential, or with one whose time is over, and nobody has decided that.
+#[tokio::test]
+async fn most_rights_hang_on_a_credential_that_counts_now() {
+    let without = [
+        Right::Anybody,
+        Right::Drop,
+        Right::OtherNode,
+        Right::Service,
+        Right::Joining,
     ];
-    for (name, asker, has) in table {
-        for &right in Right::ALL {
+    let bed = Bed::new();
+    let laptop = bed.laptop().await;
+    let known = laptop.session().unwrap().known.clone();
+    let until = known.until.as_secs();
+    let laptop = Asker::Known(Box::new(known));
+    for &right in Right::ALL {
+        let says = |asker: &Asker, now| {
             let whether = Whether {
                 asker: asker.clone(),
                 right,
                 about: About::Space(HERS),
             };
-            let may = by_the_credential(&whether);
-            let yes = matches!(may, May::Yes(_));
-            assert_eq!(yes, has.contains(&right), "{name}, {right:?}: {may:?}");
-        }
+            in_time_of(&whether, LeaderTime::from_secs(now))
+        };
+        let (stranger, too_late) = if without.contains(&right) {
+            (Ok(()), Ok(()))
+        } else {
+            (Err(Refused::Stranger), Err(Refused::Expired))
+        };
+        assert_eq!(says(&Asker::Stranger, NOW), stranger, "{right:?}");
+        assert_eq!(says(&laptop, until - 1), Ok(()), "{right:?}");
+        assert_eq!(says(&laptop, until), too_late, "{right:?}");
     }
 }
 
-/// An app of another space hears that there is none. A link hears that its role is too small: it knows the space already.
+/// RED when the answer says of a space that it is there: whoever tries numbers then learns which ones are taken.
 #[test]
-fn a_space_that_an_app_was_never_given_is_not_there() {
-    let whether = |asker, space| Whether {
-        asker,
-        right: Right::Read,
-        about: About::Space(space),
+fn whoever_never_had_a_right_hears_that_there_is_none() {
+    let name = name_of(&pack(1_000));
+    let log = LogName::from_bytes([1; 16]);
+    let space = Refused::Missing(Missing::Space);
+    let new = |voucher, why| {
+        let account = ALICE;
+        let about = About::NewAccount { account, voucher };
+        (about, Refused::Forbidden(WhyForbidden::NewAccount { why }))
     };
-    let all = AppPerms::READ.union(AppPerms::WRITE);
-    assert_eq!(by_the_credential(&whether(app(all), HIS)), May::Never);
-    let writes = app(AppPerms::WRITE);
-    assert_eq!(by_the_credential(&whether(writes, HERS)), May::Smaller);
+    for (about, hears) in [
+        (About::Space(HERS), space.clone()),
+        (About::Object(HERS, name), space.clone()),
+        (About::Log(HERS, log), space.clone()),
+        (About::Members(HERS), space.clone()),
+        (About::Orders(HERS), space),
+        (
+            About::Upload(UploadId::from_bytes([1; 16])),
+            Refused::Missing(Missing::Upload),
+        ),
+        // the app offers to pay, or says that the link was not copied whole
+        new(None, WhyNoAccount::NobodyPaid),
+        new(
+            Some(Hash48::from_bytes([1; 48])),
+            WhyNoAccount::InvitationUnknown,
+        ),
+    ] {
+        assert_eq!(not_there(&about), hears, "{about:?}");
+    }
 }
 
-/// RED when a link for one file gets the others too, or the head, which names all of them.
+/// RED when a link for one file gets the others too.
 #[test]
 fn a_link_opens_the_object_in_the_header_and_no_other() {
     let (one, two) = (name_of(&pack(1_000)), name_of(&pack(1_000)));
-    let about = About::Object(HERS, one.clone());
     let reaches = <may::Open as Reads>::reaches;
-    assert!(reaches(&about, &Lies::Object(one.clone())));
-    assert!(!reaches(&about, &Lies::Object(two)));
-    assert!(!reaches(&about, &Lies::Head));
-    assert!(!reaches(&About::Space(HERS), &Lies::Object(one)));
+    let about = About::Object(HERS, one.clone());
+    assert!(reaches(&about, &one));
+    assert!(!reaches(&about, &two));
+    assert!(!reaches(&About::Space(HERS), &one));
+}
+
+/// The owner of an account can take Bob out of a space in which he is not himself. For that he reads its member list and its
+/// orders. RED when he gets a file with it, or puts one there.
+#[test]
+fn a_right_to_a_list_of_people_is_none_to_a_file() {
+    let one = name_of(&pack(1_000));
+    for (about, files) in [
+        (About::Space(HERS), true),
+        (About::Members(HERS), false),
+        (About::Orders(HERS), false),
+    ] {
+        for reaches in [
+            <may::Read as Reads>::reaches,
+            <may::Change as Reads>::reaches,
+            <may::Append as Reads>::reaches,
+            <may::Manage as Reads>::reaches,
+            <may::Change as WritesObjects>::may_put,
+        ] {
+            assert_eq!(reaches(&about, &one), files, "{about:?}");
+        }
+    }
 }
 
 /// RED when whoever has the address of a file request can write into another one, or among the files of the space.
@@ -141,18 +133,26 @@ fn a_file_request_takes_what_is_for_it_and_nothing_else() {
         RequestId::from_bytes([2; 16]),
     );
     let drop = DropId::from_bytes([3; 16]);
-    let file = |request| Lies::Object(ObjectName::Drop { request, drop });
+    let file = |request| ObjectName::Drop { request, drop };
     let may_put = <may::Drop as WritesObjects>::may_put;
     let about = About::Request(his);
     assert!(may_put(&about, &file(his)));
     assert!(!may_put(&about, &file(another)));
-    assert!(!may_put(&about, &Lies::Object(name_of(&pack(1_000)))));
-    assert!(!may_put(&about, &Lies::Object(part("log/1"))));
-    assert!(!may_put(&about, &Lies::Head));
+    assert!(!may_put(&about, &name_of(&pack(1_000))));
+    assert!(!may_put(&about, &part("log/1")));
 }
 
+const HOW: HowEnded = HowEnded::ByEntry {
+    place: PlaceInLog {
+        seq: azlin_seams::ChainSeq::MIN,
+        hash: Hash48::from_bytes([5; 48]),
+        restores: azlin_seams::RestoreEpoch::ZERO,
+    },
+};
+
+/// What somebody hears whose right has ended, when the server can show the entry.
 fn ended() -> Refusal {
-    let why = WhyForbidden::Ended;
+    let why = WhyForbidden::Ended { how: HOW };
     Forbidden { why }.into()
 }
 
@@ -160,8 +160,26 @@ fn set_head() -> HeadSet {
     HeadSet {
         space: HERS,
         expected: Expected::Never,
-        key_epoch: azlin_seams::Epoch::new(1).unwrap(),
+        key_epoch: Epoch::new(1).unwrap(),
     }
+}
+
+/// The body of `head_set`.
+fn a_head() -> Vec<u8> {
+    let new = new_head(b"a head", &part("log/1"), b"an entry");
+    new.encode().unwrap()
+}
+
+/// The registry took the head.
+fn taken() -> SyncReply {
+    SyncReply::Head(HeadDone {
+        again: Again::Now,
+        at: HeadPlace {
+            number: HeadNumber::new(1).unwrap(),
+            hash: HeadHash::from_bytes([1; 48]),
+            time: LeaderTime::from_secs(NOW),
+        },
+    })
 }
 
 /// Bob is taken out of the space. In the same second his program sends a file to another server, which has not heard of it.
@@ -170,59 +188,54 @@ fn set_head() -> HeadSet {
 #[tokio::test]
 async fn who_was_taken_out_writes_nothing_over_another_server() {
     let bed = Bed::new();
-    let bob = bed
-        .authority
-        .app(ALICE, &[(HERS, AppPerms::READ.union(AppPerms::WRITE))]);
-    let guest = bed.guest(&bob).await;
+    let guest = bed.laptop().await;
+    let bob = member(&guest);
+    let yes = bed.desk.around().rights[&bob].clone();
+    bed.desk.around().ended = Some(Ended {
+        how: HOW,
+        proof: Bytes::from_static(b"the entries of the list"),
+    });
     let (kept, _) = bed.store(&guest, HERS, &pack(1_000)).await;
     let bytes = pack(2_000);
     let upload = bed.upload(&guest, HERS, &bytes).await;
+    // the leader knows, and this server does not yet
     let out = |bed: &Bed| {
         let mut around = bed.desk.around();
-        around.rights.clear();
-        around.rights_of_the_leader.insert(bob.member, May::Ended);
+        around.rights.insert(bob, yes.clone());
+        around.rights_of_the_leader.insert(bob, May::Ended);
     };
 
     out(&bed);
-    let got = bed
-        .ask(&guest, commit(HERS, upload, name_of(&bytes)), b"")
-        .await;
-    assert_eq!(got.refused(), ended());
+    let ask = commit(HERS, upload, name_of(&bytes));
+    assert_eq!(bed.ask(&guest, ask, b"").await.refused(), ended());
     assert_eq!(bed.desk.entries().last(), Some(&"SessionAbort"));
     out(&bed);
-    let got = bed.ask(&guest, set_head(), b"a head").await;
+    let got = bed.ask(&guest, set_head(), &a_head()).await;
     assert_eq!(got.refused(), ended());
     out(&bed);
-    let names = List::new(vec![kept.clone()]).unwrap();
-    let body = ObjectDeleteBody { names }.encode().unwrap();
-    let got = bed.ask(&guest, ObjectDelete { space: HERS }, &body).await;
-    let told = Deletions::decode(&got.body).unwrap();
-    assert!(!told.outcomes.as_slice().contains(&Deleted::Gone));
+    let order = record().encode().unwrap();
+    let got = bed.ask(&guest, ObjectDelete { space: HERS }, &order).await;
+    assert_eq!(got.refused(), ended());
+    assert!(bed.desk.sync_orders().is_empty());
 
     // this server has caught up by now, so it refuses the next question by itself
     let before = bed.desk.entries().len();
-    let got = bed.ask(&guest, set_head(), b"a head").await;
+    let got = bed.ask(&guest, set_head(), &a_head()).await;
     assert_eq!(got.refused(), ended());
     assert_eq!(bed.desk.entries().len(), before);
 
     // nothing of it is there, and what was there before is
     let alice = bed.alice().await;
     let there = bed.read(&alice, &kept).await;
-    assert_eq!(there.body.len(), 1_000);
+    assert_eq!((there.status(), there.whole), (Status::Ok, true));
     let gone = bed.read(&alice, &name_of(&bytes)).await;
-    assert_eq!(
-        gone.status(),
-        azlin_proto::contract4::native::Status::NotFound
-    );
+    assert_eq!(gone.status(), Status::NotFound);
     let head = HeadGet {
         space: HERS,
         newest: Newest::Never,
     };
-    let head = bed
-        .ask(&alice, head, b"")
-        .await
-        .done::<HeadGetAnswer>()
-        .head;
+    let head = bed.ask(&alice, head, b"").await;
+    let head = head.done::<HeadGetAnswer>().head;
     assert!(matches!(head, HeadNow::Never { .. }), "{head:?}");
 }
 
@@ -231,21 +244,23 @@ async fn who_was_taken_out_writes_nothing_over_another_server() {
 #[tokio::test]
 async fn a_leader_that_is_behind_refuses_nobody_for_good() {
     let bed = Bed::new();
-    let alice = bed
-        .authority
-        .app(ALICE, &[(HERS, AppPerms::READ.union(AppPerms::WRITE))]);
-    let guest = bed.guest(&alice).await;
-    bed.desk
-        .around()
-        .rights_of_the_leader
-        .insert(alice.member, May::Behind);
-    let got = bed.ask(&guest, set_head(), b"a head").await;
-    let status = azlin_proto::contract4::native::Status::Lagging;
-    assert_eq!(got.status(), status);
-    bed.desk.around().rights_of_the_leader.clear();
-    bed.desk.around().rights.clear();
-    let got = bed.ask(&guest, set_head(), b"a head").await;
-    got.done::<HeadSetAnswer>();
+    let laptop = bed.laptop().await;
+    let who = member(&laptop);
+    let yes = bed.desk.around().rights[&who].clone();
+    let leader = |says| {
+        let mut around = bed.desk.around();
+        around.rights.insert(who, yes.clone());
+        around.rights_of_the_leader.insert(who, says);
+    };
+    leader(May::Behind);
+    let got = bed.ask(&laptop, set_head(), &a_head()).await;
+    assert_eq!(got.status(), Status::Lagging);
+    assert!(bed.desk.sync_orders().is_empty());
+
+    leader(yes.clone());
+    bed.desk.will_say(taken());
+    let got = bed.ask(&laptop, set_head(), &a_head()).await;
+    assert_eq!(got.done::<HeadSetAnswer>().again, Again::Now);
 }
 
 /// A handler that was written for one right gets nothing from a question that needs another one. RED when the handler of
@@ -266,8 +281,7 @@ async fn a_question_makes_the_right_that_it_needs_and_no_other() {
 #[tokio::test]
 async fn a_right_that_ends_is_noticed_while_a_question_goes_on() {
     let bed = Bed::new();
-    let alice = bed.authority.app(ALICE, &[(HERS, AppPerms::READ)]);
-    let guest = bed.guest(&alice).await;
+    let guest = bed.alice().await;
     let ask = HeadGet {
         space: HERS,
         newest: Newest::Never,
@@ -275,10 +289,12 @@ async fn a_right_that_ends_is_noticed_while_a_question_goes_on() {
     let allowed: Allowed<_, may::Read> = bed.verbs.inner().enter(&guest, &ask).await.ok().unwrap();
     assert_eq!(allowed.still().await, Ok(()));
     assert_eq!(allowed.look(|rows| rows.account(&ALICE)).await, Ok(None));
-    bed.desk.around().rights.insert(alice.member, May::Ended);
-    assert_eq!(allowed.still().await, Err(Refused::Ended));
+    let out = Refused::Ended(Read::NotKnown(Why::NoAnswer));
+    let who = member(&guest);
+    bed.desk.around().rights.insert(who, May::Ended);
+    assert_eq!(allowed.still().await, Err(out.clone()));
     let rows = allowed.look(|rows| rows.account(&ALICE)).await;
-    assert_eq!(rows, Err(Refused::Ended));
+    assert_eq!(rows, Err(out));
     bed.desk.around().rights.clear();
     bed.desk.around().now = NOW + 100 * HOUR;
     assert_eq!(allowed.still().await, Err(Refused::Expired));
@@ -288,7 +304,9 @@ async fn a_right_that_ends_is_noticed_while_a_question_goes_on() {
 /// question waits for the rows of the database.
 #[test]
 fn people_are_taken_out_whatever_the_account_owes() {
-    assert!(stands_for(Standing::RowsTooOld, work_of(Right::Signed)).is_ok());
+    for right in [Right::Signed, Right::Joining, Right::Recovering, Right::Own] {
+        assert!(stands_for(Standing::RowsTooOld, work_of(right)).is_ok());
+    }
     assert!(!<<may::Signed as Kind>::Held as Held>::ASKS_THE_ACCOUNT);
     let objects = stands_for(Standing::RowsTooOld, work_of(Right::Change));
     assert_eq!(objects, Err(Refused::NotNow));

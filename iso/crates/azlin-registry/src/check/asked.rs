@@ -364,6 +364,7 @@ impl Canon for Scope {
                 w.u8(perms.bits());
             }
             Scope::Recovering => w.u8(5),
+            Scope::AppItself => w.u8(6),
         }
     }
 
@@ -383,6 +384,7 @@ impl Canon for Scope {
                 perms: AppPerms::new(r.u8()?).ok_or(CanonError::BadValue("AppPerms"))?,
             }),
             5 => Scope::Recovering,
+            6 => Scope::AppItself,
             _ => return Err(CanonError::BadTag("Scope")),
         })
     }

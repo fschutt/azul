@@ -67,6 +67,17 @@ pub struct Expected<'a> {
     pub keys: &'a VerifyKeys,
 }
 
+/// Who sealed a key that no signed entry names.
+///
+/// Caller: [`open_request_key`](super::request::open_request_key), [`open_names_key`](super::names::open_names_key).
+#[derive(Clone, Copy, Debug)]
+pub struct SealedBy<'a> {
+    /// A device of an active person of the account.
+    pub device: &'a DeviceId,
+    /// Its public keys, from the log of its team and never from the message that brought the envelope.
+    pub keys: &'a VerifyKeys,
+}
+
 impl StrongEnvelope {
     /// Checks everything that can be checked without a secret.
     ///

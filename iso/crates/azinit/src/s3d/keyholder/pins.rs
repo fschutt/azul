@@ -10,6 +10,9 @@
 //!   state machine calls the first one before an entry about a key counts as applied, and before a snapshot does.
 //! - **Two disks where there are two.** The numbers are in every place that the node names (the home of its state and the mirror of the
 //!   metadata disk). At the start every copy that is good counts, and of each number the highest.
+//! - **No old copy stays.** A place that did not take the newest numbers loses the ones that it has, and gets the newest at the next look
+//!   ([`Pins::catch_up`]). An example: the mirror took "key 5" and then breaks, key 5 is revoked, and the first disk burns. The mirror's
+//!   copy would be the only one then, and it would bring key 5 back.
 //! - **Missing is a no.** A server that has the database and no numbers does not begin with zeros ([`Pinned::Missing`]). Only a server that
 //!   has taken part in no cluster yet begins, and it writes that down before it reads its first map.
 //! - **Only this server writes it.** The file has a tag from the server's seed and its number. A file of another server, or one that
@@ -17,7 +20,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use azlin_proto::ct_eq;
 use azlin_proto::keys::Seed;
@@ -77,6 +80,13 @@ enum Known {
     Lost(String),
 }
 
+/// What this server knows, and where that does not lie yet.
+struct State {
+    known: Known,
+    /// The places that did not take the newest numbers.
+    behind: Vec<PathBuf>,
+}
+
 /// The numbers could not be written in any place, so they do not count and neither does what raised them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the numbers of the group's keys are not on a disk: {0}")]
@@ -87,7 +97,7 @@ pub struct Pins {
     places: Vec<PathBuf>,
     seed: Seed,
     me: ServerId,
-    now: Mutex<Known>,
+    now: Mutex<State>,
 }
 
 impl Pins {
@@ -101,10 +111,13 @@ impl Pins {
             places,
             seed,
             me,
-            now: Mutex::new(Known::Kept(Kept::NotNamed)),
+            now: Mutex::new(State {
+                known: Known::Kept(Kept::NotNamed),
+                behind: Vec::new(),
+            }),
         };
         let now = pins.read_all(before);
-        if let Known::Lost(why) = &now {
+        if let Known::Lost(why) = &now.known {
             crate::event!(
                 log::Level::Error,
                 "group_keys",
@@ -117,9 +130,38 @@ impl Pins {
 
     /// The numbers as they are on the disk.
     pub fn now(&self) -> Pinned {
-        match &*self.now.lock().unwrap_or_else(PoisonError::into_inner) {
+        match &self.held().known {
             Known::Kept(Kept::Numbers(pins)) => Pinned::Known(*pins),
             Known::Kept(Kept::NotNamed) | Known::Lost(_) => Pinned::Missing,
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, State> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes the numbers in the places that did not take them before. The server calls this every few seconds, whether it leads or not.
+    pub fn catch_up(&self) {
+        let mut now = self.held();
+        let Known::Kept(kept) = now.known else {
+            return;
+        };
+        let behind = std::mem::take(&mut now.behind);
+        for place in behind {
+            let bytes = self.bytes(kept);
+            let written = bytes.and_then(|bytes| put(&place, &bytes));
+            match written {
+                Ok(()) => crate::event!(
+                    log::Level::Info,
+                    "group_keys",
+                    "the numbers of the group's keys are in {} again",
+                    place.display()
+                ),
+                Err(why) => {
+                    log::debug!(target: "azlin::group_keys", "{why}");
+                    now.behind.push(place);
+                }
+            }
         }
     }
 
@@ -168,14 +210,16 @@ impl Pins {
     /// Writes what `raised` makes of the numbers and then uses it. The lock is held while it writes, so two raises come one after the
     /// other and the lower one never lands on the disk last.
     fn raise(&self, raised: impl FnOnce(Kept) -> Kept) -> Result<Pinned, NotKept> {
-        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
-        let Known::Kept(kept) = &*now else {
+        let mut now = self.held();
+        let Known::Kept(kept) = now.known else {
             return Ok(Pinned::Missing);
         };
-        let next = raised(*kept);
-        if next != *kept {
-            self.write(next)?;
-            *now = Known::Kept(next);
+        let next = raised(kept);
+        if next != kept {
+            *now = State {
+                behind: self.write(next)?,
+                known: Known::Kept(next),
+            };
         }
         Ok(match next {
             Kept::NotNamed => Pinned::Missing,
@@ -183,30 +227,45 @@ impl Pins {
         })
     }
 
-    /// Writes `kept` in every place. One place is enough: a server whose second disk fails goes on, and says so.
-    fn write(&self, kept: Kept) -> Result<(), NotKept> {
+    /// Writes `kept` in every place, and gives the places that did not take it. One place is enough: a server whose second disk fails goes
+    /// on, and says so.
+    ///
+    /// # Errors
+    /// No place took it. Each has what it had before.
+    fn write(&self, kept: Kept) -> Result<Vec<PathBuf>, NotKept> {
         let bytes = self.bytes(kept).map_err(NotKept)?;
         let mut failed = Vec::new();
         for place in &self.places {
-            if let Err(why) = DurableFile::secret(place).replace(&bytes) {
-                failed.push(format!("{}: {why}", place.display()));
+            if let Err(why) = put(place, &bytes) {
+                failed.push((place, why));
             }
         }
         if failed.len() == self.places.len() {
-            return Err(NotKept(if failed.is_empty() {
+            let whys: Vec<String> = failed.into_iter().map(|(_, why)| why).collect();
+            return Err(NotKept(if whys.is_empty() {
                 "the node names no place for them".into()
             } else {
-                failed.join("; ")
+                whys.join("; ")
             }));
         }
-        for why in failed {
-            crate::event!(
-                log::Level::Warn,
-                "group_keys",
-                "one copy of the numbers of the group's keys is not written: {why}"
-            );
+        let mut behind = Vec::new();
+        for (place, why) in failed {
+            // the newest numbers are on another disk by now
+            match DurableFile::secret(place).remove() {
+                Ok(()) => crate::event!(
+                    log::Level::Warn,
+                    "group_keys",
+                    "one copy of the numbers of the group's keys is not written, and the older one there is removed: {why}"
+                ),
+                Err(stays) => crate::event!(
+                    log::Level::Error,
+                    "group_keys",
+                    "one copy of the numbers of the group's keys is an old one, and it can be neither written ({why}) nor removed ({stays}). Replace that disk before the other one"
+                ),
+            }
+            behind.push(place.clone());
         }
-        Ok(())
+        Ok(behind)
     }
 
     fn bytes(&self, kept: Kept) -> Result<Vec<u8>, String> {
@@ -231,39 +290,59 @@ impl Pins {
         tag.map_err(|why| why.to_string())
     }
 
-    fn read_all(&self, before: Before) -> Known {
-        let mut named: Option<KeyPins> = None;
-        let mut not_named = false;
+    fn read_all(&self, before: Before) -> State {
+        let lost = |why: String| State {
+            known: Known::Lost(why),
+            behind: Vec::new(),
+        };
+        let mut good = Vec::new();
         let mut bad = Vec::new();
         for place in &self.places {
             match self.read(place) {
-                Ok(Some(Kept::Numbers(pins))) => {
-                    named = Some(named.map_or(pins, |so_far| so_far.raised_to(&pins)));
-                }
-                Ok(Some(Kept::NotNamed)) => not_named = true,
+                Ok(Some(kept)) => good.push((place, kept)),
                 Ok(None) => {}
                 Err(why) => bad.push(format!("{}: {why}", place.display())),
             }
         }
         for why in &bad {
-            log::error!(target: "azlin::group_keys", "a copy of the numbers of the group's keys does not count: {why}");
+            crate::event!(
+                log::Level::Error,
+                "group_keys",
+                "a copy of the numbers of the group's keys does not count: {why}"
+            );
         }
-        let kept = match (named, bad.first(), not_named, before) {
+        let numbers = good.iter().filter_map(|(_, kept)| match kept {
+            Kept::Numbers(pins) => Some(*pins),
+            Kept::NotNamed => None,
+        });
+        let named = numbers.reduce(|so_far, pins| so_far.raised_to(&pins));
+        let kept = match (named, bad.first(), good.first(), before) {
             (Some(pins), _, _, _) => Kept::Numbers(pins),
             // what stood in it may have been numbers
-            (None, Some(why), _, _) => return Known::Lost(why.clone()),
-            (None, None, true, _) => Kept::NotNamed,
-            (None, None, false, Before::New) => Kept::NotNamed,
-            (None, None, false, Before::Known) => {
-                return Known::Lost(format!(
+            (None, Some(why), _, _) => return lost(why.clone()),
+            (None, None, Some(_), _) => Kept::NotNamed,
+            (None, None, None, Before::New) => Kept::NotNamed,
+            (None, None, None, Before::Known) => {
+                return lost(format!(
                     "the file {FILE} is gone, and this server was in the cluster before"
                 ))
             }
         };
+        for (place, _) in good.iter().filter(|(_, older)| *older != kept) {
+            crate::event!(
+                log::Level::Warn,
+                "group_keys",
+                "the copy of the numbers of the group's keys in {} is older than another one: that disk was away, or a backup came back",
+                place.display()
+            );
+        }
         // every place has the newest from now on: a new disk, or a copy that was behind
         match self.write(kept) {
-            Ok(()) => Known::Kept(kept),
-            Err(why) => Known::Lost(why.to_string()),
+            Ok(behind) => State {
+                known: Known::Kept(kept),
+                behind,
+            },
+            Err(why) => lost(why.to_string()),
         }
     }
 
@@ -292,6 +371,12 @@ impl Pins {
             Some(_) | None => Err("it has another form".into()),
         }
     }
+}
+
+/// Writes `bytes` as the file `place`. The error names the place.
+fn put(place: &Path, bytes: &[u8]) -> Result<(), String> {
+    let written = DurableFile::secret(place).replace(bytes);
+    written.map_err(|why| format!("{}: {why}", place.display()))
 }
 
 #[cfg(test)]
