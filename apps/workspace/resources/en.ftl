@@ -2,7 +2,6 @@
 
 ## The window
 azworkspace-title = Azlin Workspace
-azworkspace-wizard-title = Azlin Workspace Setup
 azworkspace-about-title = About Azlin Workspace
 azworkspace-about-summary = Installs the Azlin apps and keeps them up to date.
 azworkspace-version = Version
@@ -37,7 +36,6 @@ azworkspace-button-finish = Finish
 azworkspace-button-cancel = Cancel
 
 ## The wizard's pages
-azworkspace-welcome-title = Install Azlin apps
 azworkspace-welcome-text = Installs the apps you pick into a folder of your own.
 azworkspace-welcome-signed = Every app is checked against its signature.
 azworkspace-welcome-unsigned = Test build: apps are checked against their checksum only.
@@ -76,9 +74,6 @@ azworkspace-installed-status = { $count ->
 }
 azworkspace-log-installed = Installed { $app } { $version }
 azworkspace-log-failed = { $app } was not installed: { $reason }
-azworkspace-finish-title = Azlin apps installed
-azworkspace-finish-text = The Azlin apps are installed.
-azworkspace-finish-show-apps = Show installed apps
 
 ## The apps
 azworkspace-app-runtime = The library every Azlin app runs on.
@@ -133,20 +128,6 @@ azworkspace-update-all = { $count ->
 azworkspace-busy = Another task is still running. Wait until it is done.
 azworkspace-nothing-to-update = All apps are already up to date.
 azworkspace-no-apps = No apps installed
-azworkspace-column-app = App
-azworkspace-column-installed = Installed
-azworkspace-column-available = Available
-azworkspace-column-channel = Channel
-azworkspace-column-size = Size
-azworkspace-column-updated = Last updated
-azworkspace-column-actions = Actions
-azworkspace-status-checking = Checking...
-azworkspace-status-working = Working...
-azworkspace-status-up-to-date = Up to date
-azworkspace-status-available = available
-azworkspace-status-staged = ready to install
-azworkspace-status-skipped = skipped
-azworkspace-status-failed = Check failed
 azworkspace-update = Update
 azworkspace-revert-to = Revert to { $version }
 azworkspace-uninstall = Uninstall
@@ -169,8 +150,6 @@ azworkspace-updates-found = { $count ->
 azworkspace-check-failed = A check failed: { $reason }
 
 ## The update settings
-azworkspace-settings = Update settings
-azworkspace-back-to-apps = Back to apps
 azworkspace-settings-every-app = All apps
 azworkspace-settings-each-app = Individual apps
 azworkspace-settings-channel = Channel
@@ -1356,8 +1335,6 @@ azworkspace-ob-address-title = DNS provider of your domain
 azworkspace-ob-quick-address = Check domain
 azworkspace-ob-quick-running = Checking domain...
 azworkspace-ob-quick-address-empty = Enter your domain first.
-azworkspace-ob-quick-address-found = Found
-azworkspace-ob-quick-address-provider = Found. The DNS is at { $provider }.
 azworkspace-ob-question-label = Quick check
 azworkspace-ob-question-storage = If you skip this, where is your mail?
 azworkspace-ob-question-storage-a1 = Only on my server
@@ -1648,8 +1625,6 @@ azworkspace-sync-idle-title = Upload key missing
 azworkspace-sync-idle = The backup program starts once the server has its upload key.
 azworkspace-sync-setting-title = Delete mail from server after backup
 azworkspace-sync-setting-lead = The server deletes a message once it is in the storage and checked. Mail apps (IMAP) only show what is still on the server.
-azworkspace-sync-on = On
-azworkspace-sync-off = Off
 azworkspace-sync-wait-label = Wait before deleting
 azworkspace-sync-delay-none = No wait
 azworkspace-sync-delay-hour = 1 hour
@@ -2806,13 +2781,11 @@ azworkspace-busy-port25-send = Sending ticket
 azworkspace-port25-title = Can this server send mail?
 azworkspace-port25-not-looked = Not checked yet
 azworkspace-port25-which = Where does your server run?
-azworkspace-port25-change = Another provider
 azworkspace-port25-asks = The provider asks for:
 azworkspace-port25-unconfirmed = Some of this is not confirmed on the page of the provider. Check it there.
 azworkspace-port25-open-support = Open support page of { $provider }
 azworkspace-port25-ticket-title = Ticket text
 azworkspace-port25-ticket-english = The ticket is in English.
-azworkspace-port25-copy = Copy ticket
 azworkspace-port25-send-for-me = Send ticket
 azworkspace-port25-purpose = Server purpose (in English)
 azworkspace-port25-purpose-placeholder = Small business mail server
@@ -4661,7 +4634,6 @@ azworkspace-databases-audit-unread = The log has not been read yet.
 azworkspace-databases-audit-tampered = From entry { $seq } on, the log was changed or entries are missing.
 azworkspace-databases-audit-verify = Verify log
 azworkspace-databases-backend-failed = The servers reported a database error. The log has the reason.
-azworkspace-databases-backend-key-failed = Owner key not readable: { $why }
 azworkspace-databases-backend-not-built = This version of Azlin cannot connect databases with { $what } yet.
 azworkspace-databases-no-server = No server has { $host } yet. Deploy the website first.
 azworkspace-databases-missed = { $servers } did not take the change. Try again.
