@@ -1171,3 +1171,19 @@ fn x_arch30_3_a_shortage_of_the_server_is_not_a_vanished_disk() {
     );
     assert_eq!(planted.fired(), 1);
 }
+
+/// RED when an operator's burn-in overwrites a disk while two maps are in dispute, or when he does not hear why it is refused.
+#[test]
+fn no_disk_is_emptied_during_a_dispute() {
+    let dispute = crate::s3d::store::shard::a_dispute();
+    let (status, why) = may_empty(&MayDelete::No(dispute)).unwrap_err();
+    assert_eq!(status, 409);
+    for part in [
+        "2 signed maps have the number 2",
+        "azctl map settle",
+        "give it again afterwards",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    assert_eq!(may_empty(&MayDelete::Yes), Ok(()));
+}

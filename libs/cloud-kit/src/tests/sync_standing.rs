@@ -18,6 +18,8 @@ use crate::{
     store::{Conditional, RemoteObject, RemoteStore},
     sync::{
         evict_file,
+        local::{hash_bytes, BaseEntry, LocalIndex},
+        problems::{Code, Problem, Severity},
         remote::{index_key, RemoteIndex},
         session::{AutoDownload, SyncSession, SyncStates, INDEX_FILE},
         standing::{Behind, Why},
@@ -268,6 +270,113 @@ fn a_computer_that_is_added_sends_nothing_that_the_drives_ignore_file_leaves_out
             assert!(!there().contains_key("old.txt"), "{name}: deleted on the drive before");
         }
         assert!(there().contains_key(&new), "{name}: it waited for one pass");
+    }
+}
+
+/// A person wrote `!.git` for the backup of their own folder. The line has no effect any more, and the backup said that it was whole.
+#[test]
+fn a_backup_says_that_a_line_for_a_repository_has_no_effect() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-vain", &store, |setup| setup.backup = true);
+    a.write("shop/a.txt", b"a");
+    a.write("shop/.git/config", b"[core]");
+    a.pass();
+    assert_eq!(a.pass().0.behind(), None, "without the line nobody expects it there");
+    a.write(".azcloudignore", b"!.git\n");
+    for pass in 0..2 {
+        let found = behind(&a.pass().0);
+        assert_eq!((found.why, found.names), (Why::Ignored, vec![String::from(".azcloudignore")]), "pass {pass}");
+    }
+    let of_the_file = |p: &Problem| p.code == Code::IgnoreChange && p.key == ".azcloudignore";
+    let row = a.session.problems().problems.into_iter().find(of_the_file).expect("a row for the ignore file");
+    assert!(row.detail.contains("shop/.git") && row.detail.contains("no effect"), "{}", row.detail);
+    a.write(".azcloudignore", b"*.bak\n");
+    a.pass();
+    assert_eq!(a.pass().0.behind(), None, "the person took the line out");
+}
+
+/// The `.git` of a project came to the drive through a line of another member, before such a line lost its effect. The file here goes on, the one on the
+/// drive stays as it was, and nobody heard of it.
+#[test]
+fn a_repository_that_is_on_the_drive_and_syncs_no_longer_is_told() {
+    let store = Arc::new(S3Bucket::new());
+    let (a, b) = (paired("standing-line", &store, |_| {}), paired("standing-had", &store, |_| {}));
+    a.write(".azcloudignore", b"!.git\n");
+    a.pass();
+    b.pass();
+    b.write("shop/.git/config", b"[core]");
+    let index_path = b.state.path().join(INDEX_FILE);
+    let load = || LocalIndex::load(&index_path).unwrap().expect("a base");
+    // No pass sends such a file any more, so what an earlier version knew of it is written by hand.
+    let st = azul_storage::beneath::stat_path(&b.folder.path().join("shop/.git/config")).unwrap();
+    let any = load().files[".azcloudignore"].clone();
+    let synced = BaseEntry { size: st.size, mtime_ns: st.mtime_ns, ctime_ns: st.ctime_ns, ino: st.ino, dev: st.dev, ..any };
+    let pass = || {
+        let mut index = load();
+        index.files.insert(String::from("shop/.git/config"), synced.clone());
+        index.save(&index_path).unwrap();
+        let (states, _) = b.pass();
+        let of_the_file = |p: &Problem| p.code == Code::IgnoreChange && p.key == ".azcloudignore";
+        (states, b.session.problems().problems.into_iter().find(of_the_file).expect("a row for the ignore file"))
+    };
+    let (states, row) = pass();
+    assert!(row.detail.contains("1 files that came to the drive") && row.detail.contains("shop/.git/config"), "{}", row.detail);
+    assert_eq!((row.severity, states.behind()), (Severity::Warning, None), "the drive has it as it is here");
+    b.write("shop/.git/config", b"[core]\n\tbare = false\n");
+    let (states, row) = pass();
+    assert_eq!((row.severity, behind(&states).why), (Severity::Error, Why::Ignored), "edited since: {}", row.detail);
+}
+
+/// A member wrote a line into the ignore file of a shared drive. The new files of everybody else stayed on their computers, and they took them for sent.
+#[test]
+fn a_person_hears_which_files_the_ignore_file_of_another_one_keeps_here() {
+    let store = Arc::new(S3Bucket::new());
+    let (a, b) = (paired("standing-writes", &store, |_| {}), paired("standing-hears", &store, |_| {}));
+    a.write(".azcloudignore", b"plans/\n*.txt\n");
+    a.write("a.txt", b"a");
+    a.pass();
+    b.write("plans/new.md", b"new");
+    b.write("b.txt", b"b");
+    // The first pass brings the ignore file.
+    b.pass();
+    let (states, _) = b.pass();
+    let told = |device: &Paired| {
+        let of_the_file = |p: &Problem| p.code == Code::IgnoreChange && p.key == ".azcloudignore";
+        device.session.problems().problems.into_iter().find(of_the_file)
+    };
+    let row = told(&b).expect("a row for the ignore file");
+    assert!(row.detail.contains("leaves out 2 files and folders") && row.detail.contains("b.txt") && row.detail.contains("plans"), "{}", row.detail);
+    assert_eq!((row.severity, states.behind()), (Severity::Warning, None), "it is no fault of the folder");
+    a.write("mine.txt", b"mine");
+    a.pass();
+    assert_eq!(told(&a), None, "who wrote the file knows what it leaves out");
+}
+
+/// Two people change the ignore file at the same time, and the question which one counts waits. The first pass forgot that a file had been left
+/// out, and the second one sent the private edit of it to the shared drive.
+#[test]
+fn what_was_left_out_stays_here_while_two_versions_of_the_ignore_file_wait_for_an_answer() {
+    let store = Arc::new(S3Bucket::new());
+    let (a, b) = (paired("standing-theirs", &store, |_| {}), paired("standing-mine", &store, |_| {}));
+    a.write("private/shared.txt", b"once shared");
+    a.pass();
+    b.pass();
+    a.write(".azcloudignore", b"private/\n");
+    a.pass();
+    // The first pass brings the ignore file, and the second one leaves out what it names.
+    b.pass();
+    b.pass();
+    b.write("private/shared.txt", b"private by now");
+    b.pass();
+
+    a.write(".azcloudignore", b"/private/\n");
+    a.pass();
+    b.write(".azcloudignore", b"notes/\n");
+    let there = || RemoteIndex::parse(&store.read(&index_key("Documents/")).expect("an index")).unwrap().files;
+    for pass in 1..=3 {
+        b.pass();
+        assert_eq!(fs::read(b.folder.path().join(".azcloudignore")).unwrap(), b"notes/\n", "pass {pass}: the question waits");
+        assert_eq!(there()["private/shared.txt"].hash, hash_bytes(b"once shared"), "pass {pass}: the edit stays here");
     }
 }
 

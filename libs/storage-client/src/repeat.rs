@@ -87,12 +87,12 @@ impl Attempts {
     pub(crate) fn no_link(&mut self, why: NoLink, rng: &mut dyn Rng) -> Next {
         // The node has judged who we are, by the same statuses as for a question.
         let judged = match &why {
-            NoLink::Refused(refusal) => Some((refusal.status(), wait_of(refusal))),
-            NoLink::TurnedAway(status) => Some((*status, None)),
+            NoLink::Refused(refusal) => Some((place_for(refusal), wait_of(refusal))),
+            NoLink::TurnedAway(status) => Some((place_after(*status), None)),
             _ => None,
         };
-        if let Some((status, asked)) = judged {
-            return match place_after(status) {
+        if let Some((at, asked)) = judged {
+            return match at {
                 Some(at) => self.again(at, asked, NotDone::NoNode(why), rng),
                 None => self.end(NotDone::NoNode(why)),
             };
@@ -177,14 +177,7 @@ impl Attempts {
         {
             return self.end(NotDone::NoRightAnyMore);
         }
-        let at = match waits_for {
-            // This node may be the one that is cut off, and the others are still enough.
-            Some(WhyWait::TooFew) => Some(At::Other),
-            Some(WhyWait::Uploads | WhyWait::Questions | WhyWait::Node) | None => {
-                place_after(why.status())
-            }
-        };
-        let Some(at) = at else {
+        let Some(at) = place_for(&why) else {
             return self.end(NotDone::Refused(why));
         };
         let asked = wait_of(&why);
@@ -239,6 +232,19 @@ impl Attempts {
         // Without randomness the wait is the whole one.
         let _ = rng.fill(&mut byte);
         whole / 2 + (whole / 2).mul_f64(f64::from(byte[0]) / 255.0)
+    }
+}
+
+/// Where the question goes after this refusal, of the question itself or of the `hello` before it.
+/// None: it is not repeated.
+const fn place_for(why: &Refusal) -> Option<At> {
+    match why {
+        Refusal::RetryAfter(wait) => match wait.why {
+            // This node may be the one that is cut off, and the others are still enough.
+            WhyWait::TooFew => Some(At::Other),
+            WhyWait::Uploads | WhyWait::Questions | WhyWait::Node => place_after(why.status()),
+        },
+        why => place_after(why.status()),
     }
 }
 

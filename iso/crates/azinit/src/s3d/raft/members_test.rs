@@ -1,0 +1,440 @@
+//! A cluster that grows from one server to six, in one process: every server has its own log, its own copy of the
+//! metadata, its own keys and its own port, and they speak over real links. What is asked is always the same: does each
+//! server of the map know what was saved, whether it votes or not, and does one that is no part of it say so?
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use azlin_mesh::Id;
+use azlin_proto::ingest::chunk_id;
+use azlin_proto::keys::Seed;
+use azlin_proto::outcome::Read;
+use azlin_proto::placement::map::VoterCount;
+use azlin_proto::placement::pg_of;
+use azlin_proto::raft::{
+    ChunkRef, ObjectMeta, Proof, QuotaCheck, RaftRequest, RaftResponse, StoredBytes, PROTOCOL,
+};
+use azlin_proto::rpc;
+use bytes::Bytes;
+use hyper::StatusCode;
+use openraft::BasicNode;
+use tokio::time::Instant;
+
+use super::{network, Earlier, Group, OwnCopy, RaftNode, Voters, VotersStay};
+use crate::s3d::cluster::net::id_of;
+use crate::s3d::cluster::{bind, serve, Client, ControlPlane, Net, Peer, RpcHandler};
+use crate::s3d::control::Control;
+use crate::s3d::meta::{LogStore, StateMachine};
+use crate::s3d::pg::budget::Budgets;
+use crate::s3d::pg::check::Catalog;
+use crate::s3d::pg::tests::{chunk, write, Chunk, Stage0};
+use crate::s3d::pg::unsaved::Freshness;
+use crate::s3d::placed::MetaCatalog;
+
+/// Longer than anything here takes. Nothing waits for it unless something is wrong.
+const SOON: Duration = Duration::from_secs(60);
+/// Later than any shard the tests write, so none counts as young.
+const NOW: i64 = 4_000_000_000;
+
+/// What a server answers to the others.
+struct Answers {
+    id: u64,
+    raft: Arc<RaftNode>,
+    away: AtomicBool,
+}
+
+impl Answers {
+    async fn answer(&self, path: &str, body: &[u8]) -> Option<Vec<u8>> {
+        match path {
+            "/raft/append" => {
+                let answer = self.raft.append(rpc::decode(body).ok()?).await.ok()?;
+                Some(rpc::encode(&answer))
+            }
+            "/raft/vote" => {
+                let answer = self.raft.vote(rpc::decode(body).ok()?).await.ok()?;
+                Some(rpc::encode(&answer))
+            }
+            "/raft/snapshot" => {
+                let raft = self.raft.handle()?;
+                let answer = raft.install_snapshot(rpc::decode(body).ok()?).await.ok()?;
+                Some(rpc::encode(&answer))
+            }
+            "/rpc/ping" => {
+                let ping = self.raft.ping(self.id, "1.0.0".into(), true, false);
+                Some(rpc::encode(&ping))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl RpcHandler for Answers {
+    fn handle(
+        &self,
+        _: Peer,
+        _: String,
+        path: String,
+        _: http::HeaderMap,
+        body: Bytes,
+    ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>> {
+        Box::pin(async move {
+            if self.away.load(Ordering::SeqCst) {
+                return (StatusCode::SERVICE_UNAVAILABLE, Bytes::new());
+            }
+            match self.answer(&path, &body).await {
+                Some(answer) => (StatusCode::OK, Bytes::from(answer)),
+                None => (StatusCode::INTERNAL_SERVER_ERROR, Bytes::new()),
+            }
+        })
+    }
+}
+
+struct Server {
+    id: u64,
+    link: Id,
+    addr: String,
+    net: Net,
+    client: Arc<Client>,
+    raft: Arc<RaftNode>,
+    sm: StateMachine,
+    answers: Arc<Answers>,
+    _dir: tempfile::TempDir,
+}
+
+impl Server {
+    /// A server with an empty log, which knows nobody yet.
+    async fn start(id: u64) -> Server {
+        crate::util::install_crypto_provider();
+        let dir = tempfile::tempdir().unwrap();
+        let seed = Seed::generate();
+        let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let net = Net::new(&seed).unwrap();
+        net.begin(ControlPlane::Answered);
+        let control = Control::new(
+            i64::try_from(id).unwrap(),
+            None,
+            None,
+            seed.box_key(),
+            Duration::from_secs(10),
+            86_400,
+        );
+        let client = Arc::new(Client::new(Arc::new(control), Some(net.clone())));
+        let factory = network::Factory {
+            client: client.clone(),
+            sends: network::SnapshotSends::new(Arc::new(Budgets::unlimited())),
+        };
+        let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+        let sm =
+            StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snapshots")).unwrap();
+        let raft = RaftNode::start(id, RaftNode::config(true), factory, log, sm.clone())
+            .await
+            .unwrap();
+        let answers = Arc::new(Answers {
+            id,
+            raft: raft.clone(),
+            away: AtomicBool::new(false),
+        });
+        let handler: Arc<dyn RpcHandler> = answers.clone();
+        tokio::spawn(serve(listener, Some(net.clone()), handler));
+        Server {
+            id,
+            link: id_of(&seed),
+            addr,
+            net,
+            client,
+            raft,
+            sm,
+            answers,
+            _dir: dir,
+        }
+    }
+
+    /// The metadata as the repair of this server asks it.
+    fn metadata(&self) -> MetaCatalog {
+        MetaCatalog::of(
+            self.id,
+            self.sm.clone(),
+            self.raft.clone(),
+            self.client.clone(),
+        )
+    }
+
+    /// It answers nobody from now on, or it does again.
+    fn goes_away(&self, away: bool) {
+        self.answers.away.store(away, Ordering::SeqCst);
+    }
+}
+
+/// Every server knows every other one: its key, its address.
+fn introduce(servers: &[Server]) {
+    let listed: Vec<(u64, Id)> = servers.iter().map(|s| (s.id, s.link)).collect();
+    let addrs: Vec<(u64, String)> = servers.iter().map(|s| (s.id, s.addr.clone())).collect();
+    for server in servers {
+        let at = servers
+            .iter()
+            .map(|s| (s.addr.parse::<SocketAddr>().unwrap().ip(), s.link));
+        server.net.nodes().set(listed.clone(), at.collect());
+        *server.client.addr_override.write().unwrap() = addrs.iter().cloned().collect();
+    }
+}
+
+/// The group that a map with these servers gives: as many voters as it can have, the lowest numbers first.
+fn group(servers: &[Server]) -> Group {
+    let voters = VoterCount::at_most(servers.len()).count();
+    let voters = servers.iter().take(voters).map(|s| s.id).collect();
+    let all = servers.iter().map(|s| (s.id, BasicNode::new(&s.addr)));
+    Group::new(voters, all.collect()).unwrap()
+}
+
+/// Asks again and again until `done`.
+async fn until<F: Future<Output = bool>>(what: &str, done: impl Fn() -> F) {
+    let deadline = Instant::now() + SOON;
+    while !done().await {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn leader(servers: &[Server]) -> &Server {
+    let deadline = Instant::now() + SOON;
+    loop {
+        for server in servers {
+            if server.raft.is_leader().await {
+                return server;
+            }
+        }
+        assert!(Instant::now() < deadline, "no leader");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The leader's loop, faster: it makes the group `want` and tries again as long as something is missing.
+async fn becomes(servers: &[Server], want: &Group) {
+    let deadline = Instant::now() + SOON;
+    loop {
+        let raft = &leader(servers).await.raft;
+        let done = raft.change_membership(want).await;
+        if done.is_ok() && raft.is_made_of(want) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the group is not {want}: {done:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Server 1 alone, which leads.
+async fn first() -> Vec<Server> {
+    let servers = vec![Server::start(1).await];
+    introduce(&servers);
+    let alone = group(&servers).voting();
+    servers[0].raft.initialize(alone).await.unwrap();
+    leader(&servers).await;
+    servers
+}
+
+/// One more server, which every other one knows.
+async fn one_more(servers: &mut Vec<Server>) {
+    let id = u64::try_from(servers.len()).unwrap() + 1;
+    servers.push(Server::start(id).await);
+    introduce(servers);
+}
+
+/// Saves a file of one chunk, number `n`, and says which chunk that is.
+async fn save(servers: &[Server], n: u8) -> Chunk {
+    let nonce = [n; 32];
+    let id = chunk_id(&nonce, 0, 0);
+    let quota = QuotaCheck::Enforce(StoredBytes(u64::MAX));
+    let open = RaftRequest::SessionOpen {
+        bucket: "b".into(),
+        session: [n; 16],
+        nonce,
+        reserved: 100,
+        chunk_limit: 1,
+        ttl_secs: 3600,
+        at: 10,
+        quota,
+        replaces: None,
+    };
+    let commit = RaftRequest::Commit {
+        bucket: "b".into(),
+        key: format!("file {n}"),
+        meta: ObjectMeta {
+            size: azlin_proto::units::ByteSize::new(100),
+            etag: "e".into(),
+            created_at: 11,
+            chunks: vec![ChunkRef::placed(id, 100, [1; 32], 7)],
+            ..Default::default()
+        },
+        if_match: None,
+        if_none_match_any: false,
+        quota,
+        proof: Proof {
+            session: [n; 16],
+            object: 0,
+            receipts: Vec::new(),
+            missing: Vec::new(),
+            shards: Vec::new(),
+            checked: true,
+        },
+    };
+    let raft = &leader(servers).await.raft;
+    let opened = raft.propose_to_log(open).await;
+    assert!(matches!(opened, Ok(RaftResponse::Ok)), "{n}: {opened:?}");
+    let saved = raft.propose_to_log(commit).await;
+    assert!(
+        matches!(saved, Ok(RaftResponse::Written { .. })),
+        "{n}: {saved:?}"
+    );
+    Chunk {
+        id,
+        pg: pg_of(&id),
+        ..chunk(u32::from(n))
+    }
+}
+
+/// How many shards the repair of `server` makes anew when one of the six of `saved` is missing.
+async fn rebuilt_by(server: &Server, saved: &Chunk) -> u64 {
+    let stage = Stage0::new();
+    write(&stage, saved, &[5]).await;
+    stage.engine.set_catalog(Arc::new(server.metadata()));
+    let report = stage.pass(NOW).await;
+    report.healed.iter().map(|(_, h)| h.rebuilt).sum()
+}
+
+fn votes(server: &Server) -> Voters {
+    server.raft.voters(&Earlier::Never)
+}
+
+/// RED when a server without a vote is left out of the group: it stays "not known" for ever, and its repair makes no
+/// shard anew. iso/mutants/FOLLOWERS-LEFT-OUT.patch leaves it out. RED too when the server that was taken out at the end
+/// goes on saying that it is up to date, or that a file which was saved since is not there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_server_of_the_map_has_its_own_copy_whether_it_votes_or_not() {
+    let mut servers = first().await;
+    for n in 2..=6u8 {
+        let before = save(&servers, n).await;
+        one_more(&mut servers).await;
+        let new = &servers[usize::from(n) - 1];
+        // it is on the map and nobody has let it in: it says that it does not know, and not that nothing is there
+        assert_eq!(new.raft.own_copy(), OwnCopy::NotKnown, "{n}");
+        let asked = new.metadata().chunk(&before.id).await;
+        assert!(matches!(asked, Read::Failed(_)), "{n}: {asked:?}");
+
+        let want = group(&servers);
+        becomes(&servers, &want).await;
+        until("the new server is up to date", || async {
+            new.raft.own_copy() == OwnCopy::UpToDate
+                && new.metadata().freshness().await == Freshness::UpToDate
+        })
+        .await;
+        assert_eq!(votes(new), Voters::Are(vec![want.voters().clone()]), "{n}");
+        let asked = new.metadata().chunk(&before.id).await;
+        assert!(matches!(asked, Read::Found(_)), "{n}: {asked:?}");
+        assert_eq!(rebuilt_by(new, &before).await, 1, "{n}");
+    }
+
+    // the map takes server 6 out again
+    let five = group(&servers[..5]);
+    becomes(&servers[..5], &five).await;
+    let since = save(&servers[..5], 7).await;
+    let gone = &servers[5];
+    until("server 6 says that it does not know", || async {
+        gone.raft.own_copy() == OwnCopy::NotKnown
+    })
+    .await;
+    let asked = gone.metadata().chunk(&since.id).await;
+    assert!(matches!(asked, Read::Failed(_)), "{asked:?}");
+    assert_eq!(gone.metadata().freshness().await, Freshness::MayBeBehind);
+    for server in &servers {
+        server.raft.shutdown().await;
+    }
+}
+
+/// With two servers both vote until there is a map, and the first map leaves the vote to one of them. RED when the other
+/// one is no member any more: it would go on with the copy it had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_loses_its_vote_stays_in_the_group() {
+    let mut servers = first().await;
+    one_more(&mut servers).await;
+    let all = servers.iter().map(|s| (s.id, BasicNode::new(&s.addr)));
+    becomes(&servers, &Group::all_vote(all.collect()).unwrap()).await;
+    becomes(&servers, &group(&servers)).await;
+    let only_one = Voters::Are(vec![BTreeSet::from([1])]);
+    until("server 2 has no vote", || async {
+        votes(&servers[1]) == only_one
+    })
+    .await;
+    let since = save(&servers, 1).await;
+    until("server 2 knows what was saved since", || async {
+        let asked = servers[1].metadata().chunk(&since.id).await;
+        matches!(asked, Read::Found(_))
+    })
+    .await;
+    for server in &servers {
+        server.raft.shutdown().await;
+    }
+}
+
+/// A server without a vote goes away. RED when a write, an entry of the newest protocol, a new server or the freshness
+/// of another copy waits for it. RED too when a leader that never heard it lets it hold back the newest entries for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_without_a_vote_that_is_away_holds_up_nothing() {
+    let mut servers = first().await;
+    one_more(&mut servers).await;
+    becomes(&servers, &group(&servers)).await;
+    let first = servers[0].raft.clone();
+    servers[1].goes_away(true);
+    let started = Instant::now();
+    save(&servers, 1).await;
+    assert!(started.elapsed() < Duration::from_secs(5), "a write waited");
+    assert!(first.speaks(PROTOCOL).await, "it said so before it went");
+    let fresh = servers[0].metadata().freshness().await;
+    assert_eq!(fresh, Freshness::UpToDate);
+
+    // This leader has just been chosen and never heard server 2. It cannot know what that one reads, so until its next look at
+    // the group it logs no entry of a newer protocol; then server 2 is out until it answers.
+    {
+        let _no_round_runs = first.words.round.lock().await;
+        first.words.retain(&BTreeMap::new());
+    }
+    assert!(!first.speaks(PROTOCOL).await);
+    let two = group(&servers);
+    assert!(!first.is_made_of(&two), "there is something to do");
+    let done = first.change_membership(&two).await;
+    assert_eq!(done, Err(VotersStay::NoAnswer(vec![2])));
+    assert!(first.speaks(PROTOCOL).await);
+    save(&servers, 2).await;
+
+    // server 2 stays away, and server 3 comes in
+    let third = Server::start(3).await;
+    servers.push(third);
+    introduce(&servers);
+    let all = servers.iter().map(|s| (s.id, BasicNode::new(&s.addr)));
+    let three = Group::new([1].into(), all.collect()).unwrap();
+    let done = first.change_membership(&three).await;
+    assert_eq!(done, Err(VotersStay::NoAnswer(vec![2])));
+    until("server 3 is up to date", || async {
+        servers[2].metadata().freshness().await == Freshness::UpToDate
+    })
+    .await;
+
+    // it is back
+    servers[1].goes_away(false);
+    becomes(&servers, &three).await;
+    until("server 2 is up to date", || async {
+        servers[1].metadata().freshness().await == Freshness::UpToDate
+    })
+    .await;
+    for server in &servers {
+        server.raft.shutdown().await;
+    }
+}

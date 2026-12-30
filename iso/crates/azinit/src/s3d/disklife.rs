@@ -50,6 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use super::burnin::{self, BurnInDisk, RunRecord};
 use super::health::HealthFiles;
+use super::map::MayDelete;
 use super::store::shard::reader::ReadStats;
 use super::Node;
 use crate::util::{now, safe_fs};
@@ -1115,9 +1116,22 @@ async fn uncounted_volumes(d: &DataDisk) -> u64 {
 pub async fn start_burnin(node: &Arc<Node>, body: &[u8]) -> Result<BurnInAnswer, (u16, String)> {
     let req: BurnInRequest = azlin_proto::admin_doc::parse_object(body)
         .map_err(|e| (400, format!("the request: {e}")))?;
+    may_empty(&node.maps.may_delete())?;
     match burnin_data_disk(node, &req).await {
         Err((404, _)) if req.format => start_format(node, &req).await,
         other => other,
+    }
+}
+
+/// Whether a disk may be emptied now. A burn-in overwrites the whole disk, and while two maps are in
+/// dispute nothing is deleted, not even on the operator's word: the dispute is settled first.
+fn may_empty(may: &MayDelete) -> Result<(), (u16, String)> {
+    match may {
+        MayDelete::Yes => Ok(()),
+        MayDelete::No(dispute) => Err((
+            409,
+            super::store::shard::order_refused("the burn-in", dispute),
+        )),
     }
 }
 
@@ -1174,6 +1188,8 @@ async fn burnin_data_disk(
         );
         return Err((409, why.to_string()));
     }
+    // asked again: the disk was looked at in between, and a format can have waited for minutes
+    may_empty(&node.maps.may_delete())?;
     let n = node.clone();
     let d2 = d.clone();
     blocking(move || wipe(&DiskSide::of(&n), &d2, map))

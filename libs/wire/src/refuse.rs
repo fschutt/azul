@@ -87,6 +87,8 @@ words! {
         3 Node,
         /// Too few servers of the group are there, or none leads it, for example because they choose a new leader. Nothing of this question was done:
         /// whoever asks again later loses nothing. A node says this only when it knows it. When a write may have happened, it says `Node`.
+        /// It speaks of this question only. When the one before it got no answer, that one may still have been done. Example: a `pack_commit` gets no
+        /// answer, the client asks again and hears `TooFew`. Then it does not say "nothing was done", because the first one may have landed.
         4 TooFew,
     }
 }

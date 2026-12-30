@@ -37,6 +37,8 @@ zeroize = { version = "1.8", features = ["alloc"] }
 slow-tests = []
 
 [dev-dependencies]
+# A clock for the tests of speed: how long the thread has computed.
+azlin-testroom = { path = "../testroom" }
 azlin-storage = { path = "../storage", features = ["testing"] }
 
 [lib]

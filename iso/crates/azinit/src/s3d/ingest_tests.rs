@@ -327,7 +327,7 @@ async fn c4_2_a_write_is_acknowledged_without_its_slow_sixth_disk() {
 
 /// REVIEW28 C4-2 (work order T3): a whole-chunk read asks five of the six shards and takes the
 /// FIRST FOUR that arrive: it does not wait for the fifth, whose disk is slow. Red when the read
-/// waits for every shard it asked (the `have.len() >= DATA_SHARDS` stop of `read_chunk` deleted).
+/// waits for every shard it asked (the stop of `ReadPlan` at `enough` shards deleted).
 #[tokio::test]
 async fn c4_2_a_whole_chunk_read_does_not_wait_for_the_fifth_shard() {
     let s = stage0();
@@ -672,7 +672,7 @@ async fn b3_ts9_two_positions_that_go_around_their_dead_homes_never_choose_one_d
 // ---- X-DELTA-TESTFIX-2, -6: positions that go around a skipped datacenter or dead disks, under limits ----
 
 /// The signing key of server `server` of [`three_dcs`].
-fn server_key(server: u32) -> SigningKey {
+pub(super) fn server_key(server: u32) -> SigningKey {
     SigningKey::from_bytes(&[server as u8; 32])
 }
 
@@ -680,7 +680,7 @@ fn server_key(server: u32) -> SigningKey {
 /// per datacenter, one per server, servers not used whole), ids from 1 in that order, each server
 /// signing with [`server_key`]. The stage-0 map above is one server with a limit of six: no limit
 /// binds there, so two positions that go around their homes cannot break one.
-fn three_dcs() -> ClusterMap {
+pub(super) fn three_dcs() -> ClusterMap {
     let mut m = azlin_proto::placement::fixture::first("test", Rule::THREE_DCS, 0);
     m.epoch = 1;
     let (mut server, mut disk) = (0u32, 0u32);
@@ -1104,6 +1104,50 @@ async fn x_delta_testfix_2_a_chunk_written_around_a_skipped_datacenter_breaks_no
     }
 }
 
+/// Three datacenters with one server each, and one of them is dark. In the first 5 minutes the rule stays at two
+/// shards per datacenter, so a chunk finds only 4 places and is not saved: "unavailable", which a client hears as
+/// "too few servers are there, nothing was done". After that the writers go around it, and 3 + 3 count. RED when the
+/// first of the two ends as an error that says something else, for example that the data is broken.
+#[tokio::test(start_paused = true)]
+async fn with_one_datacenter_of_three_dark_a_write_waits_and_then_goes_around_it() {
+    let mut map = three_dcs();
+    // the first server of each datacenter stays
+    map.servers.retain(|s| s.id % 3 == 1);
+    map.disks.retain(|d| d.server % 3 == 1);
+    map.set_rule(Rule::THREE_DCS_ONE_SERVER);
+    let dark = map.servers[0].id;
+    let fail: BTreeMap<u32, Duration> = map
+        .disks
+        .iter()
+        .filter(|d| d.server == dark)
+        .map(|d| (d.id, Duration::from_millis(5)))
+        .collect();
+    let mut skip = OutSet::default();
+    skip.servers.insert(dark);
+    let waits = Arc::new(Placed::new(map.clone(), &OutSet::default()));
+    let around = Arc::new(Placed::with_skip(map, &OutSet::default(), skip));
+    for i in 0..CHUNKS {
+        let id = chunk_id(&NONCE, 0, i);
+        let write = |view: &Arc<Placed>| {
+            let disks = Arc::new(Cluster {
+                fail: fail.clone(),
+                failed: Mutex::new(Vec::new()),
+            });
+            let (view, data) = (view.clone(), Bytes::from(body(CHUNK_LEN)));
+            async move { write_chunk(&disks, &view, bucket_id(BUCKET), id, data).await }
+        };
+        match write(&waits).await {
+            Err(why @ NodeError::Unavailable(_)) => {
+                let told = crate::s3d::native::answer::Refused::by_store(&why, "writing a pack");
+                assert_eq!(told, crate::s3d::native::answer::Refused::TooFew);
+            }
+            other => panic!("chunk {i}: {other:?}"),
+        }
+        let (_, receipts) = write(&around).await.expect("3 + 3 count now");
+        assert!(receipts.len() >= ACK_RECEIPTS, "chunk {i}");
+    }
+}
+
 /// A disk that drains (the disk monitor advised it, or the map says so) still holds its shards
 /// until the PG engine moved them, and readers find them there. A whole-chunk read asks the
 /// positions on other disks first: its fifth, spare read went to the draining disk too and kept
@@ -1134,4 +1178,72 @@ async fn a_chunk_read_leaves_the_shard_on_a_draining_disk_for_last() {
         assert_eq!(read_chunk(&s.shards, &draining, c).await.unwrap(), b);
     }
     assert_eq!(reads(slow), before, "the draining disk was not read");
+}
+
+/// A map view with a dispute that begins after `chunks` chunks.
+#[derive(Clone)]
+struct DisputeAfter {
+    view: Arc<Placed>,
+    asked: Arc<std::sync::atomic::AtomicU32>,
+    chunks: u32,
+}
+
+impl Views for DisputeAfter {
+    fn view(&self) -> Option<Arc<Placed>> {
+        Some(self.view.clone())
+    }
+
+    fn saw_newer(&self, _epoch: u64) -> bool {
+        false
+    }
+
+    fn dispute(&self) -> Option<Dispute> {
+        let asked = self
+            .asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (asked >= self.chunks).then(crate::s3d::store::shard::a_dispute)
+    }
+}
+
+/// RED when an upload goes on during a dispute, also one that began before it, or when the client hears anything but "try
+/// again". What was saved before reads all the while.
+#[tokio::test]
+async fn an_upload_stops_during_a_dispute_and_reads_go_on() {
+    let s = stage0();
+    let before = body(1 << 20);
+    let saved = write(&s, &before, 1).await.unwrap();
+    for chunks in [0, 1u8] {
+        let nonce = [100 + chunks; 32];
+        let views = DisputeAfter {
+            view: s.view.clone(),
+            asked: Arc::default(),
+            chunks: u32::from(chunks),
+        };
+        let b = body(9 << 20);
+        let said = write_body(
+            s.shards.clone(),
+            views,
+            BUCKET,
+            nonce,
+            3,
+            stream(&b),
+            azlin_proto::units::ByteSize::tib(1),
+        )
+        .await;
+        match said {
+            Err(NodeError::Unavailable(why)) => assert!(why.contains("try again later"), "{why}"),
+            other => panic!("{chunks}: {:?}", other.map(|w| w.chunks.len())),
+        }
+        // the chunk that the dispute came before has no shard on any disk
+        let chunk = chunk_id(&nonce, 0, u32::from(chunks));
+        let pg = pg_of(&chunk);
+        for disk in 1..=12 {
+            let keys = (0..6).map(|pos| ShardKey { pg, chunk, pos }).collect();
+            let held = s.shards.store.peek(disk, keys).await.unwrap();
+            let live =
+                |h: &azlin_proto::shard::Held| matches!(h, azlin_proto::shard::Held::Live { .. });
+            assert!(!held.iter().any(live), "disk {disk}: {held:?}");
+        }
+        assert_eq!(read_all(&s, &saved).await.unwrap(), before);
+    }
 }

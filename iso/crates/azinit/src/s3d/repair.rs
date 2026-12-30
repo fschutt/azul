@@ -34,6 +34,9 @@ use azlin_proto::restore_latch::{
 use azlin_proto::restore_status::{self as rs, Request, RestoreRan};
 use futures::StreamExt;
 
+use super::map::MayDelete;
+use super::placed::Trash;
+use super::store::shard::order_refused;
 use super::{datapath, Node, NodeError};
 use crate::util::now;
 use azlin_proto::units::UnixSecs;
@@ -178,9 +181,9 @@ pub(crate) fn within_slack(leader_applied: u64, mine: u64) -> bool {
     leader_applied <= mine.saturating_add(CATCH_UP_SLACK)
 }
 
-/// This node knows a leader, is in its membership and applied about what the leader did: the state
-/// machine it audits against is the block's (a newcomer before its snapshot has an empty one). The
-/// answer the slot audit waits for and HeadBucket's usage proof is signed on (REVIEW28 B5-5).
+/// This node knows a leader, is in its membership and applied about what the leader did: HeadBucket's
+/// usage proof is signed on it (REVIEW28 B5-5). It is stricter than a server's own readiness: while
+/// people write a lot it can say no to a healthy server, which then signs a little later.
 pub(crate) async fn caught_up_with_leader(node: &Node) -> bool {
     let m = node.raft.metrics();
     // a core a storage failure stopped keeps its last leader in the metrics (R04)
@@ -328,7 +331,7 @@ pub async fn audit_loop(node: Arc<Node>) {
             continue;
         }
         let (ready, _) = node.is_ready_to_work();
-        if !ready || node.control.get().my_slot.is_none() || !caught_up_with_leader(&node).await {
+        if !ready || node.control.get().my_slot.is_none() {
             // asked for: keep the request until the node can do it
             if !st.gating() {
                 st.requested.store(true, Ordering::Relaxed);
@@ -758,11 +761,12 @@ pub struct RetentionCutoffs {
 /// every bucket's window in dev builds. A bucket with no window gets no cutoff and is named in
 /// `no_window`. None while this node's clock sync fails (`time_sync_failed`): a leader whose clock
 /// may run ahead purges nothing, since a cutoff from a clock ahead takes deleted versions still
-/// inside their window.
+/// inside their window. `trash` says from when the time counts ([`Trash::over_before`]).
 pub fn retention_cutoffs(
     t: i64,
     buckets: &[(String, Option<azlin_proto::units::Secs>)],
-    dev_window: Option<i64>,
+    dev_window: Option<azlin_proto::units::Secs>,
+    trash: &Trash,
     time_sync_failed: bool,
 ) -> Option<RetentionCutoffs> {
     if time_sync_failed {
@@ -771,12 +775,21 @@ pub fn retention_cutoffs(
     let mut cut = RetentionCutoffs::default();
     for (name, window) in buckets {
         // a dev build's window is its own choice: it stands where the row's window is none
-        match dev_window.or_else(|| window.map(azlin_proto::units::Secs::to_i64)) {
-            Some(span) => cut.purge.push((name.clone(), t.saturating_sub(span))),
+        match dev_window.or(*window) {
+            Some(span) => cut.purge.push((name.clone(), trash.over_before(t, span))),
             None => cut.no_window.push(name.clone()),
         }
     }
     Some(cut)
+}
+
+/// Why nothing is purged now: two maps are in dispute, or the control state is too old
+/// ([`purge_control_refusal`]). None when a purge may go on.
+pub fn purge_refusal(may: &MayDelete, age: azlin_proto::units::Secs) -> Option<String> {
+    match may {
+        MayDelete::No(dispute) => Some(format!("nothing is deleted now: {dispute}")),
+        MayDelete::Yes => purge_control_refusal(age),
+    }
 }
 
 /// How old the control state may be for a purge (REVIEW28 B3-2): ten polls. A purge acts on what the
@@ -822,9 +835,12 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
     node.control.refresh_now().await;
     let st = node.control.get();
     let t = now();
+    let trash = node.maps.trash();
+    let cancelled_before = trash.over_before(t, CANCELLED_BUCKET_SECS);
     let inputs = RetentionInputs {
         t,
         control_age: control_age(node),
+        trash,
         flag: node
             .cfg
             .dev
@@ -841,17 +857,10 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             .snap
             .buckets
             .iter()
-            .filter(|b| {
-                b.deleted_at
-                    .is_some_and(|d| t - d > CANCELLED_BUCKET_SECS.to_i64())
-            })
+            .filter(|b| b.deleted_at.is_some_and(|d| d < cancelled_before))
             .map(|b| b.name.clone())
             .collect(),
-        dev_window: node
-            .cfg
-            .dev
-            .delete_purge_secs
-            .map(azlin_proto::units::Secs::to_i64),
+        dev_window: node.cfg.dev.delete_purge_secs,
         init_status: super::netops::status(),
         paged: node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await,
         limit: PURGE_PAGE_ROWS,
@@ -868,12 +877,15 @@ pub struct RetentionInputs {
     /// How old the control state is ([`control_age`]): a purge waits for a fresh one
     /// ([`PURGE_CONTROL_MAX_AGE`]).
     pub control_age: azlin_proto::units::Secs,
+    /// While two maps are in dispute the tick purges nothing. After it a deleted version, a cancelled bucket and an
+    /// upload that was begun get their whole time again.
+    pub trash: Trash,
     pub flag: i64,
     /// Each bucket's window ([`purge_window`] of its retention days): none where that makes no
     /// span, and the tick keeps every deleted version of such a bucket.
     pub buckets: Vec<(String, Option<azlin_proto::units::Secs>)>,
     pub cancelled: Vec<String>,
-    pub dev_window: Option<i64>,
+    pub dev_window: Option<azlin_proto::units::Secs>,
     pub init_status: Option<azlin_proto::admin_doc::NetStatus>,
     pub paged: bool,
     pub limit: u32,
@@ -895,7 +907,7 @@ where
     let t = i.t;
     let time_sync_failed = super::netops::time_sync_failed_since(i.init_status.as_ref()).is_some();
     let Some(RetentionCutoffs { purge, no_window }) =
-        retention_cutoffs(t, &i.buckets, i.dev_window, time_sync_failed)
+        retention_cutoffs(t, &i.buckets, i.dev_window, &i.trash, time_sync_failed)
     else {
         crate::event!(
             log::Level::Warn,
@@ -907,7 +919,7 @@ where
             bytes: 0,
         });
     };
-    if let Some(why) = purge_control_refusal(i.control_age) {
+    if let Some(why) = purge_refusal(&i.trash.may_delete, i.control_age) {
         crate::event!(
             log::Level::Warn,
             "retention",
@@ -938,13 +950,14 @@ where
             }
         );
     }
+    let uploads_before = i.trash.over_before(t, UPLOAD_EXPIRY_SECS);
     let r = if i.paged {
         let (mut objects, mut bytes) = (0u64, 0u64);
         let mut done = false;
         for _ in 0..PAGES_MAX {
             let page = RaftRequest::RetentionPage {
                 at: t,
-                uploads_before: t - UPLOAD_EXPIRY_SECS.to_i64(),
+                uploads_before,
                 cold_before: t - i.flag,
                 purge: purge.clone(),
                 limit: i.limit,
@@ -972,7 +985,7 @@ where
     } else {
         propose(RaftRequest::Retention {
             at: t,
-            uploads_before: t - UPLOAD_EXPIRY_SECS.to_i64(),
+            uploads_before,
             cold_before: t - i.flag,
             purge,
         })
@@ -987,17 +1000,14 @@ where
 }
 
 /// Purges every version, upload and counter of `bucket` (a cancelled drive's after its 30 days,
-/// a moved-away copy, an archived drive's live copy): in pages of [`PURGE_PAGE_ROWS`] once every
+/// a moved-away copy, an archived drive's live copy), refused with the reason while two maps are in
+/// dispute: in pages of [`PURGE_PAGE_ROWS`] once every
 /// node reads protocol 6 (K7-2), in one entry before. The versions and bytes purged.
 pub async fn purge_bucket(node: &Node, bucket: &str, at: i64) -> Result<(u64, u64), NodeError> {
     // the same rule as the tick's (B3-2): the control rows are read again, and a purge waits for a
     // fresh state
     node.control.refresh_now().await;
-    if let Some(why) = purge_control_refusal(control_age(node)) {
-        return Err(NodeError::Unavailable(format!(
-            "purging {bucket}: {why}; tried again"
-        )));
-    }
+    purge_order(bucket, &node.maps.may_delete(), control_age(node))?;
     let paged = node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await;
     purge_bucket_with(
         &mut |req| node.propose(req),
@@ -1007,6 +1017,27 @@ pub async fn purge_bucket(node: &Node, bucket: &str, at: i64) -> Result<(u64, u6
         PURGE_PAGE_ROWS,
     )
     .await
+}
+
+/// Whether the purge of a whole bucket that somebody ordered may begin. An error says why not.
+fn purge_order(
+    bucket: &str,
+    may: &MayDelete,
+    age: azlin_proto::units::Secs,
+) -> Result<(), NodeError> {
+    match may {
+        MayDelete::Yes => {}
+        MayDelete::No(dispute) => {
+            let order = format!("the purge of {bucket}");
+            return Err(NodeError::Unavailable(order_refused(&order, dispute)));
+        }
+    }
+    match purge_control_refusal(age) {
+        None => Ok(()),
+        Some(why) => Err(NodeError::Unavailable(format!(
+            "purging {bucket}: {why}; tried again"
+        ))),
+    }
 }
 
 /// [`purge_bucket`] over `propose` (the node's, or a test's), in pages of `limit` rows when
@@ -2134,6 +2165,7 @@ mod tests {
                 ("ok".into(), purge_window(30)),
             ],
             None,
+            &Trash::always(),
             false,
         )
         .unwrap()
@@ -2146,9 +2178,15 @@ mod tests {
         assert_eq!(cut[1], ("neg".into(), t - RETENTION_DAYS_MIN * 86_400));
         assert_eq!(cut[2], ("ok".into(), t - 30 * 86_400));
         // a dev build's short window stays the dev build's
-        let dev = retention_cutoffs(t, &[("b".into(), purge_window(30))], Some(60), false)
-            .unwrap()
-            .purge;
+        let dev = retention_cutoffs(
+            t,
+            &[("b".into(), purge_window(30))],
+            Some(azlin_proto::units::Secs::new(60)),
+            &Trash::always(),
+            false,
+        )
+        .unwrap()
+        .purge;
         assert_eq!(dev[0].1, t - 60);
     }
 
@@ -2193,7 +2231,7 @@ mod tests {
     /// cutoff of now.
     #[test]
     fn p1_7_a_bucket_with_no_window_gets_no_cutoff_and_the_others_keep_theirs() {
-        use azlin_proto::units::Days;
+        use azlin_proto::units::{Days, Secs};
         let t = 2_000_000_000;
         let days = |n: u32| Some(Days::new(n).secs());
         let buckets = [
@@ -2201,7 +2239,7 @@ mod tests {
             ("lost".to_string(), None),
             ("long".to_string(), days(3650)),
         ];
-        let cut = retention_cutoffs(t, &buckets, None, false).unwrap();
+        let cut = retention_cutoffs(t, &buckets, None, &Trash::always(), false).unwrap();
         assert_eq!(
             cut.purge,
             [
@@ -2216,12 +2254,103 @@ mod tests {
             "a cutoff of now takes every deleted version: {cut:?}"
         );
         // a dev build's window is its own choice: it stands for a bucket with none too
-        let dev = retention_cutoffs(t, &buckets, Some(60), false).unwrap();
+        let dev =
+            retention_cutoffs(t, &buckets, Some(Secs::new(60)), &Trash::always(), false).unwrap();
         assert_eq!(dev.purge.len(), 3);
         assert!(dev.purge.iter().all(|(_, before)| *before == t - 60));
         assert!(dev.no_window.is_empty());
         // a leader whose clock sync fails still purges nothing at all
-        assert_eq!(retention_cutoffs(t, &buckets, None, true), None);
+        assert_eq!(
+            retention_cutoffs(t, &buckets, None, &Trash::always(), true),
+            None
+        );
+    }
+
+    /// A file has 3 of its 30 days left when a dispute of 7 days begins. RED when its days run on: it is then gone at the moment the
+    /// dispute is settled, and nobody could fetch it back meanwhile. RED too when it never goes, or when a file that was deleted
+    /// after the dispute gets more than its 30 days.
+    #[test]
+    fn the_time_of_the_trash_starts_anew_after_a_dispute() {
+        const DAY: i64 = 86_400;
+        let window = azlin_proto::units::Days::new(30).secs();
+        let settled = 500 * DAY;
+        let trash = Trash {
+            may_delete: MayDelete::Yes,
+            anew_from: Some(settled),
+        };
+        let kept = |deleted: i64, t: i64| deleted > trash.over_before(t, window);
+        let old = settled - 34 * DAY;
+        assert!(kept(old, settled));
+        assert!(kept(old, settled + 30 * DAY - 1));
+        assert!(!kept(old, settled + 30 * DAY));
+        let later = settled + DAY;
+        assert!(kept(later, settled + 31 * DAY - 1));
+        assert!(!kept(later, settled + 31 * DAY));
+        // the tick goes by it, for every bucket with a window
+        let buckets = [("b".to_string(), purge_window(30))];
+        let cut = |t| {
+            let cut = retention_cutoffs(t, &buckets, None, &trash, false).unwrap();
+            cut.purge[0].1
+        };
+        assert_eq!(cut(settled + 29 * DAY), 0);
+        assert_eq!(cut(settled + 31 * DAY), settled + DAY);
+    }
+
+    /// RED when the tick or the purge of a whole bucket, also the one an operator orders, goes on during a dispute, or when it
+    /// does not say why it waits.
+    #[tokio::test]
+    async fn nothing_is_purged_during_a_dispute_and_the_reason_is_said() {
+        let t = 500 * 86_400;
+        let mut inputs = RetentionInputs {
+            t,
+            control_age: azlin_proto::units::Secs::ZERO,
+            trash: Trash {
+                may_delete: MayDelete::No(super::super::store::shard::a_dispute()),
+                anew_from: Some(t),
+            },
+            flag: DELETE_FLAG_SECS.to_i64(),
+            buckets: vec![("b".into(), purge_window(30))],
+            cancelled: vec!["gone".into()],
+            dev_window: None,
+            init_status: None,
+            paged: false,
+            limit: 2,
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let propose = |req: RaftRequest| {
+            asked.borrow_mut().push(req);
+            std::future::ready(Ok(RaftResponse::Purged {
+                objects: 0,
+                bytes: 0,
+            }))
+        };
+        retention_run(&inputs, propose).await.unwrap();
+        assert!(asked.borrow().is_empty());
+        let fresh = azlin_proto::units::Secs::ZERO;
+        let why = purge_order("gone", &inputs.trash.may_delete, fresh).unwrap_err();
+        let why = why.to_string();
+        for part in [
+            "the purge of gone is refused",
+            "2 signed maps have the number 2",
+            "azctl map settle",
+            "give it again afterwards",
+        ] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert!(purge_order("gone", &MayDelete::Yes, fresh).is_ok());
+        // the same tick at the moment at which it is settled: nothing is over yet, whatever its date says
+        inputs.trash.may_delete = MayDelete::Yes;
+        retention_run(&inputs, propose).await.unwrap();
+        let first = asked.borrow().first().cloned();
+        let Some(RaftRequest::Retention {
+            uploads_before,
+            purge,
+            ..
+        }) = first
+        else {
+            panic!("{first:?}");
+        };
+        assert_eq!((uploads_before, purge), (0, vec![("b".to_string(), 0)]));
     }
 
     /// P1-7 through the leader's own loop (`retention_run`, what `retention_tick` runs) over a
@@ -2292,6 +2421,7 @@ mod tests {
             let mut inputs = RetentionInputs {
                 t,
                 control_age: azlin_proto::units::Secs::ZERO,
+                trash: Trash::always(),
                 flag: DELETE_FLAG_SECS.to_i64(),
                 buckets: vec![("b".into(), purge_window(30)), ("kept".into(), None)],
                 cancelled: vec![],
@@ -2367,6 +2497,7 @@ mod tests {
         let inputs = RetentionInputs {
             t: 500 * 86_400,
             control_age: azlin_proto::units::Secs::ZERO,
+            trash: Trash::always(),
             flag: DELETE_FLAG_SECS.to_i64(),
             buckets: (0..NO_WINDOW_NAMED + 2)
                 .map(|n| (format!("lost{n}"), None))
@@ -2469,6 +2600,7 @@ mod tests {
         let mut inputs = RetentionInputs {
             t,
             control_age: azlin_proto::units::Secs::ZERO,
+            trash: Trash::always(),
             flag: DELETE_FLAG_SECS.to_i64(),
             buckets: vec![
                 ("b".into(), purge_window(30)),
@@ -2616,6 +2748,7 @@ mod tests {
         let mut inputs = RetentionInputs {
             t,
             control_age: Secs::new(86_400),
+            trash: Trash::always(),
             flag: DELETE_FLAG_SECS.to_i64(),
             buckets: vec![("gone".into(), purge_window(30))],
             cancelled: vec!["gone".into()],

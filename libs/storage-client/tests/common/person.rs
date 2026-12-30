@@ -3,9 +3,10 @@
 use std::{
     fmt,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use azlin_client::{Account, Holder, Introduction, NoCredential};
@@ -49,6 +50,10 @@ pub struct Person {
     key: Arc<DocumentKey>,
     /// How often this person was asked who he is.
     asked: Arc<AtomicUsize>,
+    /// How long this person needs to open the keychain, in milliseconds.
+    needs: Arc<AtomicU64>,
+    /// The keychain stays closed.
+    refuses: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for Person {
@@ -62,7 +67,19 @@ impl Person {
         Person {
             key: Arc::new(DocumentKey::generate(&mut Random).unwrap()),
             asked: Arc::new(AtomicUsize::new(0)),
+            needs: Arc::new(AtomicU64::new(0)),
+            refuses: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// From now on this person takes so long until the keychain is open.
+    pub fn takes_time(&self, milliseconds: u64) {
+        self.needs.store(milliseconds, Ordering::SeqCst);
+    }
+
+    /// From now on this person does not open the keychain.
+    pub fn refuses(&self) {
+        self.refuses.store(true, Ordering::SeqCst);
     }
 
     pub fn was_asked(&self) -> usize {
@@ -120,6 +137,10 @@ impl Person {
 impl Account for Person {
     fn hello(&self, exporter: &Exporter) -> Result<Introduction, NoCredential> {
         self.asked.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(self.needs.load(Ordering::SeqCst)));
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err(NoCredential);
+        }
         let from = HelloFrom::Device(DEVICE);
         let proof = sign_hello_proof(&from, &ACCOUNT, exporter, &self.key, &mut Random);
         Ok(Introduction {

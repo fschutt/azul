@@ -312,8 +312,7 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn a_local_file_round_trips() {
-        let dir = std::env::temp_dir().join("azul_fetch_test");
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = azul_testroom::Room::new("fetch");
         let path = dir.join("cover bytes.bin");
         std::fs::write(&path, b"hello").expect("write");
 
@@ -322,7 +321,5 @@ mod tests {
         // of the decode step.
         let url = alloc::format!("file://{}", path.display().to_string().replace(' ', "%20"));
         assert_eq!(fetch_uri(&url).unwrap(), b"hello");
-
-        let _ = std::fs::remove_file(&path);
     }
 }

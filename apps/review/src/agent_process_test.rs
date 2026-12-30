@@ -1,7 +1,6 @@
 //! Running a program for an agent: the prompt on standard input, capped output, the deadline and
 //! the cancel that kill the program and its helpers, and the search for the program. The programs
-//! are `/bin/sh -c` one-liners (no script files: a script written and run at once races a parallel
-//! test's `fork` for "text file busy").
+//! are the child of `azul_testroom`, which does what its words say.
 
 use std::path::{Path, PathBuf};
 
@@ -127,17 +126,16 @@ fn of_the_two_files_of_npm_the_one_that_this_system_can_start_is_taken() {
 mod unix {
     use std::{
         cell::Cell,
-        process::{Command, Stdio},
         rc::Rc,
         time::Instant,
     };
 
     use super::*;
 
-    fn sh(script: &str) -> Spec {
+    fn child(words: &[&str]) -> Spec {
         Spec {
-            program: PathBuf::from("/bin/sh"),
-            args: vec!["-c".to_string(), script.to_string()],
+            program: azul_testroom::child(),
+            args: words.iter().map(ToString::to_string).collect(),
             cwd: None,
             env_set: Vec::new(),
             env_remove: Vec::new(),
@@ -172,7 +170,7 @@ mod unix {
 
     #[test]
     fn the_prompt_goes_in_on_standard_input_and_what_comes_out_is_read() {
-        let mut spec = sh("cat");
+        let mut spec = child(&["copy"]);
         spec.stdin = b"hello\nworld\n".to_vec();
         let out = quick(&spec).expect("runs");
         assert_eq!(out.code, Some(0));
@@ -183,21 +181,21 @@ mod unix {
 
     #[test]
     fn an_exit_code_and_standard_error_come_back_and_a_failing_program_is_no_failure_of_ours() {
-        let out = quick(&sh("echo oops >&2; exit 3")).expect("runs");
+        let out = quick(&child(&["err", "oops", "code", "3"])).expect("runs");
         assert_eq!(out.code, Some(3));
         assert_eq!(out.stderr_text(), "oops\n");
     }
 
     #[test]
     fn a_program_ended_by_a_signal_has_no_code() {
-        let out = quick(&sh("kill -9 $$")).expect("runs");
+        let out = quick(&child(&["signal", "9"])).expect("runs");
         assert_eq!(out.code, None);
     }
 
     #[test]
     fn the_working_folder_and_the_environment_are_the_calls() {
         let dir = temp("cwd");
-        let mut spec = sh("pwd; echo \"$AGB_ONE-${AGB_TWO:-unset}\"");
+        let mut spec = child(&["out", "{folder}", "out", "{env:AGB_ONE}-{env:AGB_TWO}"]);
         spec.cwd = Some(dir.clone());
         spec.env_set = vec![
             ("AGB_ONE".to_string(), "1".to_string()),
@@ -210,13 +208,13 @@ mod unix {
             std::fs::canonicalize(&lines[0]).expect("a real folder"),
             std::fs::canonicalize(&dir).expect("a real folder")
         );
-        assert_eq!(lines[1], "1-unset");
+        assert_eq!(lines[1], "1-", "the second variable is taken away");
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_program_that_never_ends_is_killed_at_the_deadline() {
-        let mut spec = sh("sleep 30");
+        let mut spec = child(&["wait", "30000"]);
         spec.timeout_ms = 300;
         let began = Instant::now();
         let mut clock = ManualClock::with_real_pause(1);
@@ -228,7 +226,7 @@ mod unix {
         );
         assert!(
             began.elapsed().as_secs() < 10,
-            "it did not wait for the sleep"
+            "it did not wait for the program"
         );
     }
 
@@ -236,25 +234,17 @@ mod unix {
     fn a_helper_the_program_started_is_killed_with_it() {
         let dir = temp("group");
         let pid_file = dir.join("pid");
-        let mut spec = sh(&format!(
-            "sleep 31 & echo $! > '{}'; wait",
-            pid_file.display()
-        ));
+        let file = pid_file.to_str().expect("a text");
+        let mut spec = child(&["leave", "31000", "write", file, "{child}", "reap"]);
         spec.timeout_ms = 400;
         assert_eq!(quick(&spec), Err(Failure::TimedOut));
-        let pid: i32 = std::fs::read_to_string(&pid_file)
+        let pid: u32 = std::fs::read_to_string(&pid_file)
             .expect("the helper wrote its pid")
             .trim()
             .parse()
             .expect("a pid");
         let gone = (0..100).any(|_| {
-            let alive = Command::new("/bin/kill")
-                .args(["-0", &pid.to_string()])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
+            let alive = azul_testroom::runs(pid);
             if alive {
                 std::thread::sleep(Duration::from_millis(30));
             }
@@ -282,14 +272,14 @@ mod unix {
         let cancel = move || seen.get() >= 150;
         let mut ctl = Control::new(&mut clock, &cancel);
         let began = Instant::now();
-        assert_eq!(run(&sh("sleep 30"), &mut ctl), Err(Failure::Cancelled));
+        assert_eq!(run(&child(&["wait", "30000"]), &mut ctl), Err(Failure::Cancelled));
         assert!(time.get() >= 150 && time.get() < 200, "{}", time.get());
         assert!(began.elapsed().as_secs() < 10);
     }
 
     #[test]
     fn what_a_program_writes_is_capped_and_it_is_still_waited_for_to_its_end() {
-        let mut spec = sh("head -c 3000000 /dev/zero | tr '\\0' x; echo done >&2");
+        let mut spec = child(&["fill", "3000000", "err", "done"]);
         spec.max_stdout = 1_000;
         let out = quick(&spec).expect("runs");
         assert_eq!(out.stdout.len(), 1_000);
@@ -300,7 +290,7 @@ mod unix {
 
     #[test]
     fn standard_error_is_capped_on_its_own() {
-        let mut spec = sh("head -c 200000 /dev/zero | tr '\\0' e >&2");
+        let mut spec = child(&["fill-err", "200000"]);
         spec.max_stderr = 100;
         let out = quick(&spec).expect("runs");
         assert_eq!(
@@ -312,12 +302,12 @@ mod unix {
     #[test]
     fn a_big_prompt_is_written_without_a_deadlock_whether_the_program_reads_it_or_not() {
         let big = vec![b'p'; 300_000];
-        let mut echo = sh("cat");
+        let mut echo = child(&["copy"]);
         echo.stdin = big.clone();
         echo.max_stdout = 1 << 20;
         let out = quick(&echo).expect("runs");
         assert_eq!(out.stdout.len(), big.len());
-        let mut deaf = sh("true");
+        let mut deaf = child(&[]);
         deaf.stdin = big;
         assert_eq!(quick(&deaf).expect("runs").code, Some(0));
     }
@@ -325,23 +315,23 @@ mod unix {
     #[test]
     fn a_helper_that_outlives_the_program_does_not_hold_the_answer_back() {
         let began = Instant::now();
-        let out = quick(&sh("sleep 6 & echo done")).expect("runs");
+        let out = quick(&child(&["leave", "6000", "out", "done"])).expect("runs");
         assert_eq!(out.stdout_text(), "done\n");
         assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
     }
 
     #[test]
     fn a_program_that_is_not_there_is_not_found_and_one_that_may_not_run_is_refused() {
-        let mut spec = sh("true");
+        let mut spec = child(&[]);
         spec.program = PathBuf::from("/nonexistent/folder/program");
         assert_eq!(quick(&spec), Err(Failure::NotFound));
         let dir = temp("denied");
         let file = dir.join("not-executable");
-        std::fs::write(&file, "#!/bin/sh\ntrue\n").expect("a file");
+        std::fs::write(&file, "text").expect("a file");
         spec.program = file.clone();
         assert_eq!(quick(&spec), Err(Failure::PermissionDenied));
         assert!(!is_program(&file));
-        assert!(is_program(Path::new("/bin/sh")));
+        assert!(is_program(&azul_testroom::child()));
         assert!(!is_program(&dir), "a folder is no program");
         let _ = std::fs::remove_dir_all(dir);
     }

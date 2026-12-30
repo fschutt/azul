@@ -45,11 +45,13 @@ use azlin_proto::backup::{self, Export, OFFSITE_DIR};
 use azlin_proto::hrana::{Client, HttpPost, Value};
 use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::sealed_file::Recipients;
-use azlin_proto::units::{ByteSize, Days};
+use azlin_proto::units::{ByteSize, Days, NodeClock, UnixSecs};
 use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 
+use super::map::MayDelete;
 use super::offsite::{self, DavClient};
+use super::placed::{counts_anew, Trash};
 use super::Node;
 use crate::util::now;
 
@@ -129,10 +131,7 @@ fn parse_all<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Recipients, Str
 /// node.toml's `toml` list. A row that is there and names nobody that parses is said (the source
 /// carries why) and node.toml's list is used: an export that stays encrypted to the set it had is
 /// better than none, and the operator is told. Neither source naming a recipient is an error.
-pub fn recipients_of(
-    toml: &[String],
-    row: Option<&str>,
-) -> Result<(Recipients, Source), String> {
+pub fn recipients_of(toml: &[String], row: Option<&str>) -> Result<(Recipients, Source), String> {
     let from_toml = || parse_all(toml.iter().map(String::as_str));
     let Some(row) = row.map(str::trim).filter(|r| !r.is_empty()) else {
         let keys = from_toml()?;
@@ -184,7 +183,6 @@ pub fn plan_with(cfg: &OffsiteToml, keep: Days, row: Option<&str>) -> Result<Pla
 /// stop every node's daily export for that year, silently (D11, `planning/architecture.md` 1.4
 /// rule 2 and 2.17; X-DELTA-DESYNC1-2: the one clamp every schedule has, not a number of its own).
 pub fn due(last: Option<i64>, now: i64) -> bool {
-    use azlin_proto::units::{NodeClock, UnixSecs};
     last.is_none_or(|t| {
         crate::util::stamp::due(
             UnixSecs::<NodeClock>::new(t),
@@ -239,15 +237,29 @@ pub struct Done {
     pub pruned: Vec<String>,
 }
 
-/// Reads the control database `db`, seals it and puts it into the copy `dav` at `now`, then
-/// deletes the exports `plan` no longer keeps. The upload goes to a name of its own first and
-/// takes the export's place once whole, so a broken one never stands as an export.
+/// Reads the control database `db`, seals it and puts it into the copy `dav` at `now`. After it the exports go that
+/// `plan` no longer keeps, and what an earlier day's upload left unfinished, as far as `trash` allows it.
 pub async fn export_to<H: HttpPost>(
     db: &Client<H>,
     dav: &DavClient,
     plan: &Plan,
     key: &SigningKey,
-    now: i64,
+    now: UnixSecs<NodeClock>,
+    trash: impl Fn() -> Trash + Send + Sync,
+) -> Result<Done, String> {
+    let mut done = put_new(db, dav, plan, key, now).await?;
+    done.pruned = prune_old(dav, plan, now, trash).await;
+    Ok(done)
+}
+
+/// Puts a new export into the copy, and the older ones stay. The upload goes to a name of its own first and
+/// takes the export's place once whole, so a broken one never stands as an export.
+async fn put_new<H: HttpPost>(
+    db: &Client<H>,
+    dav: &DavClient,
+    plan: &Plan,
+    key: &SigningKey,
+    now: UnixSecs<NodeClock>,
 ) -> Result<Done, String> {
     let strange = backup::strange_tables(db)
         .await
@@ -255,7 +267,7 @@ pub async fn export_to<H: HttpPost>(
     if !strange.is_empty() {
         log::warn!(target: "azlin::backup_export", "not in the export, since they are no tables of ours: {}", strange.join(", "));
     }
-    let e = backup::read_export(db, &plan.env, now)
+    let e = backup::read_export(db, &plan.env, now.get())
         .await
         .map_err(|e| format!("the control database: {e}"))?;
     let (tables, rows) = (e.tables.len(), e.tables.iter().map(|t| t.rows.len()).sum());
@@ -267,23 +279,51 @@ pub async fn export_to<H: HttpPost>(
     let shown = offsite::shown_url(dav.target());
     let target = |e: offsite::DavError| format!("the off-site target {shown}: {e}");
     dav.ready().await.map_err(target)?;
-    let name = backup::file_name(&plan.env, now);
+    let name = backup::file_name(&plan.env, now.get());
     let at = format!("{OFFSITE_DIR}{name}");
     let part = format!("{OFFSITE_DIR}{}", backup::part_name(&name));
     dav.put_bytes(&part, Bytes::from(sealed))
         .await
         .map_err(target)?;
     dav.rename(&part, &at).await.map_err(target)?;
-    // an export that is there counts even when the old ones could not go: the next one tries again
+    Ok(Done {
+        name,
+        tables,
+        rows,
+        size,
+        to: plan.describe(),
+        pruned: Vec::new(),
+    })
+}
+
+/// Deletes the exports that `plan` no longer keeps at `now` from the copy, and gives their names. An export that is
+/// there counts even when the old ones could not go: the next one tries again. While two
+/// maps are in dispute they stay, since one of them can be what shows which map came first. After it they get their days again.
+/// `trash` ([`super::placed::MapCache::trash`]) is asked before each of them for both together: a dispute can end while this runs.
+pub(super) async fn prune_old(
+    dav: &DavClient,
+    plan: &Plan,
+    now: UnixSecs<NodeClock>,
+    trash: impl Fn() -> Trash + Send + Sync,
+) -> Vec<String> {
     let mut pruned = Vec::new();
     match dav.list(OFFSITE_DIR).await {
         Ok(names) => {
             // and what an earlier day's export left unfinished (DURABLE27 round 2)
-            let stale = backup::stale_parts(&plan.env, &names, now);
-            for n in backup::expired(&plan.env, &names, now, plan.keep)
-                .into_iter()
-                .chain(stale)
-            {
+            let stale = backup::stale_parts(&plan.env, &names, now.get());
+            let expired = backup::expired(&plan.env, &names, now.get(), plan.keep);
+            for n in expired.into_iter().chain(stale) {
+                let trash = trash();
+                match trash.may_delete {
+                    MayDelete::Yes if counts_anew(trash.anew_from, now.get(), plan.keep.secs()) => {
+                        break;
+                    }
+                    MayDelete::Yes => {}
+                    MayDelete::No(dispute) => {
+                        log::warn!(target: "azlin::backup_export", "the old exports stay: {dispute}");
+                        break;
+                    }
+                }
                 match dav.delete(&format!("{OFFSITE_DIR}{n}")).await {
                     Ok(()) => pruned.push(n),
                     Err(e) => {
@@ -296,14 +336,7 @@ pub async fn export_to<H: HttpPost>(
             log::warn!(target: "azlin::backup_export", "the old exports stay until the next export: {e}")
         }
     }
-    Ok(Done {
-        name,
-        tables,
-        rows,
-        size,
-        to: plan.describe(),
-        pruned,
-    })
+    pruned
 }
 
 /// When the last export went off site, as of `now`: the newest info event [`EVENT_KIND`] of any
@@ -399,7 +432,9 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
     let db = export_client(node).await?;
     let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
     let dav = DavClient::new(&node.cfg.offsite, http)?;
-    export_to(&db, &dav, &plan, &node.cfg.seed.identity(), at).await
+    let key = node.cfg.seed.identity();
+    let trash = || node.maps.trash();
+    export_to(&db, &dav, &plan, &key, UnixSecs::new(at), trash).await
 }
 
 /// The daily export of a node node_config names: it looks every ten minutes whether one is due,

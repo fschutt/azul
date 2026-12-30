@@ -242,7 +242,7 @@ impl Rig {
         let cache = std::env::temp_dir().join("azrun-engine-test-cache");
         std::fs::create_dir_all(&cache).unwrap();
         let sandboxes = Sandboxes::new(&dir.path().join("home"), PathBuf::from(from_env("AZRUN_TEST_PROGRAM")), PathBuf::from(from_env("AZRUN_TEST_TOOLS")), cache, Arc::default(), Arc::default(), Landlock::Needed).unwrap().with_limits(own);
-        Rig { pools: Pools::start(limits, Arc::new(sandboxes)), logs: Logs::open(None, &Limits::default()), dir, set }
+        Rig { pools: Pools::start(limits, Arc::new(sandboxes), &Arc::default()), logs: Logs::open(None, &Limits::default()), dir, set }
     }
 
     /// The rig before any sandbox stands by.

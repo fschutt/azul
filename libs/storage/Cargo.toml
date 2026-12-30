@@ -88,15 +88,17 @@ opendal = { version = "0.59.3", default-features = false, optional = true, featu
 http = { version = "1.4", optional = true }
 futures = { version = "0.3", default-features = false, features = ["std"], optional = true }
 # ---- feature `sql`: databases browsed as files (DatabaseDrive) ----
-# sqlx 0.8 is the driver OpenDAL's postgresql / mysql / sqlite services use; no
-# macros, no migrations; rustls with ring and the webpki roots; SQLite bundled
-# (compiled from its C source by `cc`: no system library).
-sqlx = { version = "0.8.6", default-features = false, optional = true, features = [
+# No macros, no migrations; rustls with ring and the webpki roots; SQLite bundled (compiled from its
+# C source by `cc`: no system library), without the loading of extensions that `sqlite` turns on.
+# `mysql-rsa`: without it a login without TLS fails on every MySQL 8 server.
+# One crate of a program may link SQLite: rusqlite of apps/drive-cli has the same libsqlite3-sys.
+sqlx = { version = "0.9.1", default-features = false, optional = true, features = [
     "runtime-tokio",
     "tls-rustls-ring-webpki",
-    "sqlite",
+    "sqlite-bundled",
     "postgres",
     "mysql",
+    "mysql-rsa",
 ] }
 # The one runtime of both (src/runtime.rs).
 tokio = { version = "1.52", default-features = false, optional = true, features = ["rt", "rt-multi-thread"] }

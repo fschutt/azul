@@ -27,6 +27,7 @@ use crate::{
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Sending},
+    node::NodeAt,
     nodes::Whom,
 };
 
@@ -34,8 +35,9 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found<T> {
     Here(T),
-    /// The space is there, and it has no such object. A space that is not there, or that belongs to
-    /// somebody else, is [`NotDone::Refused`].
+    /// The space is there, and it has no such object: two servers have said so, or the only one that
+    /// this client knows. A space that is not there, or that belongs to somebody else, is
+    /// [`NotDone::Refused`].
     NotThere,
 }
 
@@ -112,25 +114,32 @@ impl Client {
             from: ReadBytes::new(from).ok_or_else(unwritable)?,
             much,
         };
-        // "Not there" is believed. A server that has not come as far as the others may not say it:
-        // it answers `lagging`, and the question goes on to the one that leads.
-        let answer = self
-            .ask(
-                |_| Ok(question.clone()),
-                Bytes::new(),
-                length,
-                Whom::Anybody,
-            )
-            .await;
-        let answer = match answer {
-            Ok(answer) => answer,
-            // A space that is not there is another answer, and one for a person.
-            Err(Unanswered::Refused(Refusal::NotFound(why), _))
-                if matches!(why.what, Missing::Object | Missing::Restore) =>
-            {
-                return Ok(Found::NotThere);
+        // A server that has not come as far as the others may not say "not there": it answers
+        // `lagging`, and the question goes on to the one that leads. But one that hides an object says
+        // it too. So a second server is asked, and when the storage has none, the word of the one
+        // counts. A second one that cannot be reached is no answer.
+        let mut whom = Whom::Anybody;
+        let answer = loop {
+            let is_second = matches!(whom, Whom::Others(_));
+            let make = |_| Ok(question.clone());
+            match self.ask(make, Bytes::new(), length, whom).await {
+                Ok(answer) => break answer,
+                // A space that is not there is another answer, and one for a person.
+                Err(Unanswered::Refused {
+                    why: Refusal::NotFound(why),
+                    from,
+                    ..
+                }) if matches!(why.what, Missing::Object | Missing::Restore) => {
+                    if is_second {
+                        return Ok(Found::NotThere);
+                    }
+                    whom = Whom::Others(vec![from]);
+                }
+                Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) if is_second => {
+                    return Ok(Found::NotThere);
+                }
+                Err(why) => return Err(why.into_not_done()),
             }
-            Err(why) => return Err(why.into_not_done()),
         };
         // As much as was asked for, by the length that the node itself names.
         answer
@@ -282,8 +291,19 @@ impl Client {
                 .tour(Whom::Leader, &mut OsRng)
                 .map_err(NotDone::NoNode)?;
             let mut last = NotDone::NoNode(NoLink::NoneKnown);
-            for node in tour.once(&self.limits) {
-                let link = match Box::pin(self.pool.dial(&node, self.chart.has(), None)).await {
+            let mut left: Vec<NodeAt> = tour.once(&self.limits).collect();
+            while !left.is_empty() {
+                let reached = Box::pin(self.pool.stranger(left.clone(), &self.nodes)).await;
+                let (at, node) = match reached {
+                    Ok(reached) => reached,
+                    // None of them answers.
+                    Err((_, why)) => {
+                        last = NotDone::NoNode(why);
+                        break;
+                    }
+                };
+                left.retain(|other| *other != at);
+                let link = match Box::pin(self.pool.greet(node, self.chart.has(), None)).await {
                     Ok(link) => link,
                     Err(why) => {
                         last = NotDone::NoNode(why);

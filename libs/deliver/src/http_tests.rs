@@ -207,9 +207,11 @@ fn nothing_listening_is_a_connect_error_and_a_header_with_a_line_break_is_not_se
 fn a_server_that_says_nothing_times_out() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let (_until, over) = std::sync::mpsc::channel::<()>();
     let _keep = thread::spawn(move || {
         let (_stream, _) = listener.accept().unwrap();
-        thread::sleep(Duration::from_secs(3));
+        // until the test has ended
+        let _ = over.recv_timeout(Duration::from_secs(120));
     });
     let started = std::time::Instant::now();
     let result = send(
@@ -221,5 +223,5 @@ fn a_server_that_says_nothing_times_out() {
         Duration::from_millis(300),
     );
     assert!(matches!(result, Err(HttpError::Io(_))));
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(60));
 }

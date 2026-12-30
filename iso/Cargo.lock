@@ -563,8 +563,10 @@ dependencies = [
 name = "azlin-chain"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-keys",
  "azlin-merkle",
+ "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",
  "zeroize",
@@ -991,6 +993,7 @@ dependencies = [
 name = "azlin-policy"
 version = "0.1.0"
 dependencies = [
+ "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",
 ]
@@ -1047,6 +1050,9 @@ dependencies = [
 name = "azlin-regbase"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
+ "azlin-cluster-map",
+ "azlin-content",
  "azlin-crypto",
  "azlin-keys",
  "azlin-seams",
@@ -1128,6 +1134,7 @@ name = "azlin-sync-node"
 version = "0.1.0"
 dependencies = [
  "azlin-chain",
+ "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",
 ]
@@ -1213,6 +1220,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-chain",
+ "azlin-cluster-map",
  "azlin-content",
  "azlin-contract",
  "azlin-known",

@@ -25,11 +25,11 @@ use azul_crypto::{
 };
 
 use crate::{
-    list::{judge, tell, Known, List, News, Refused, Signed, Stand, Taken, Told, Wrong, MOST_KNOWN_BYTES},
+    list::{judge, salvage, tell, Known, List, News, Refused, Signed, Stand, Taken, Told, Wrong, MOST_KNOWN_BYTES},
     me::{Member, Members},
     peer::{lock, Failed},
     record::{Reply, MOST_RECORD},
-    Id,
+    Id, NetworkKind,
 };
 
 /// The first word of the question which list another server holds.
@@ -125,6 +125,9 @@ impl<E> From<Trouble> for NotChanged<E> {
 #[derive(Clone, Debug)]
 pub enum Stored {
     Safe,
+    /// It is in the file, and the file was damaged before: what was in it is in this file now. The owner has to hear it, since a list that nobody can read
+    /// any more may have had a higher number.
+    InPlaceOfDamaged(PathBuf),
     /// It holds in this program, and is not in the file or may not outlive a power cut. [`Kept::question`] tries it again.
     Not(Arc<Trouble>),
 }
@@ -432,6 +435,7 @@ fn text_of(bytes: &[u8]) -> Result<&str, Refused> {
 #[derive(Debug)]
 pub struct Kept {
     path: PathBuf,
+    kind: NetworkKind,
     network: String,
     owner: VerifyKeys,
     last: Mutex<Last>,
@@ -439,11 +443,11 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// The list of `network` in the file `path`, in a folder that is there and that only the user of the service can write to and others cannot open (0700 or 0750).
+    /// The list of `network`, which is of this kind, in the file `path`, in a folder that is there and that only the user of the service can write to and others cannot open (0700 or 0750).
     /// `owner` is whom this machine trusts. Whoever takes the file away takes this server out of the network, also while a program runs.
     #[must_use]
-    pub fn new(path: &Path, network: &str, owner: VerifyKeys) -> Kept {
-        Kept { path: path.to_path_buf(), network: network.to_string(), owner, last: Mutex::default(), others: Mutex::default() }
+    pub fn new(path: &Path, kind: NetworkKind, network: &str, owner: VerifyKeys) -> Kept {
+        Kept { path: path.to_path_buf(), kind, network: network.to_string(), owner, last: Mutex::default(), others: Mutex::default() }
     }
 
     #[must_use]
@@ -456,10 +460,11 @@ impl Kept {
         if network == self.network { self.held().member(id) } else { Member::No }
     }
 
-    /// Whom this server lets in, for [`crate::Me::new`]: the members of the network of this list. [`members`] is for several networks.
+    /// Whom this server lets in, for [`crate::Me::new`]: the members of the network of this list.
     #[must_use]
     pub fn members(self: &Arc<Kept>) -> Members {
-        members(vec![Arc::clone(self)])
+        let kept = Arc::clone(self);
+        Members::new(self.kind, move |network, id| kept.member(network, id))
     }
 
     fn io(&self, error: io::Error) -> Trouble {
@@ -494,7 +499,7 @@ impl Kept {
             return Err(Trouble::Refused(Wrong::TooLong.into()));
         }
         let text = text_of(&bytes).map_err(Trouble::Refused)?;
-        Ok(Some((judge(newest, text, &self.network, &self.owner)?, stamp)))
+        Ok(Some((judge(newest, text, self.kind, &self.network, &self.owner)?, stamp)))
     }
 
     /// The file beside the list that says when a program of this machine left the network. It is written anew each time, and what it holds says nothing.
@@ -692,6 +697,39 @@ impl Kept {
         self.sync()
     }
 
+    /// The file beside the list that has the bytes of a damaged one.
+    fn aside(&self) -> PathBuf {
+        let mut aside = self.path.clone().into_os_string();
+        aside.push(".damaged");
+        PathBuf::from(aside)
+    }
+
+    /// Writes the bytes of a damaged file beside it, for a person who looks for the reason. Only under [`Kept::lock`].
+    fn set_aside(&self, damaged: &[u8]) -> Result<PathBuf, Trouble> {
+        let aside = self.aside();
+        let copied = (|| {
+            match fs::remove_file(&aside) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            let mut options = OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(&aside)?.write_all(damaged)
+        })();
+        copied.map_err(|error| Trouble::Io(aside.clone(), Arc::new(error)))?;
+        Ok(aside)
+    }
+
+    /// The bytes of a damaged file, and what can still be read of it.
+    fn salvaged(&self) -> Result<(Vec<u8>, Option<Known>), Trouble> {
+        let mut bytes = Vec::new();
+        File::open(&self.path).and_then(|file| file.take(MOST_KNOWN_BYTES as u64).read_to_end(&mut bytes)).map_err(|error| self.io(error))?;
+        let rest = salvage(&String::from_utf8_lossy(&bytes), self.kind, &self.network, &self.owner)?;
+        Ok((bytes, rest))
+    }
+
     /// The name of the file is on the disk as well: a removal must outlive a power cut.
     fn sync(&self) -> Result<(), Trouble> {
         #[cfg(unix)]
@@ -715,6 +753,9 @@ impl Kept {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Left::Before,
             Err(error) => return Err(self.io(error)),
         };
+        // The names and addresses of the network go with it.
+        // drop: this server is out also when that copy cannot be removed
+        let _ = fs::remove_file(self.aside());
         self.is_gone(&mut lock(&self.last));
         self.sync().map(|()| left)
     }
@@ -734,41 +775,64 @@ impl Kept {
 
     /// Puts what holds into the file, and returns what is in there then: more, when another program has stored a newer one. `before` is what the caller saw: when
     /// that was a list and there is none now, the file was taken away while this one waited for the lock.
-    fn store(&self, held: &Known, before: &Held) -> Result<Known, Trouble> {
+    ///
+    /// A damaged file stays as it is when a server offers a list: the number in it was perhaps higher, and a server could bring a list of before. The owner's list
+    /// takes its place, together with what can still be read of it. Example: the file has list 9, which takes out a server, and behind it list 8 with a
+    /// damaged byte. The owner offers list 5 from a computer that knows no newer one. List 9 goes into the new file, and that server stays out.
+    fn store(&self, held: &Known, before: &Held, by: By) -> Result<(Known, Stored), Trouble> {
         let _lock = self.lock()?;
         let is_taken_away = {
             let last = lock(&self.last);
             last.file == Seen::Once || (before.known().is_some() && matches!(last.held, Held::NoFile)) || self.left()? != last.left
         };
-        let file = match self.read_stamped(None)? {
-            Some((file, _)) => file.held,
-            None if is_taken_away => return Err(Refused::NoNetwork.into()),
-            None => {
-                self.write(held)?;
-                return Ok(held.clone());
+        let (file, damaged) = match self.read_stamped(None) {
+            Ok(Some((file, _))) => (Some(file.held), None),
+            Ok(None) if is_taken_away => return Err(Refused::NoNetwork.into()),
+            Ok(None) => (None, None),
+            Err(Trouble::Refused(Refused::Malformed(_) | Refused::NotSigned)) if by == By::Owner => {
+                let (bytes, rest) = self.salvaged()?;
+                (rest, Some(bytes))
             }
+            Err(trouble) => return Err(trouble),
         };
-        let both = match judge(Some(&file), &held.text(), &self.network, &self.owner) {
+        let Some(file) = file else {
+            let stored = damaged.map_or(Ok(Stored::Safe), |bytes| self.set_aside(&bytes).map(Stored::InPlaceOfDamaged))?;
+            self.write(held)?;
+            return Ok((held.clone(), stored));
+        };
+        let both = match judge(Some(&file), &held.text(), self.kind, &self.network, &self.owner) {
             Ok(taken) => taken.held,
             // The file has all of it, and a newer list.
             Err(Refused::Older { .. }) => file.clone(),
             Err(refused) => return Err(refused.into()),
         };
-        if both == file {
-            self.sync()?;
-        } else {
-            self.write(&both)?;
-        }
+        let stored = match damaged {
+            Some(bytes) => {
+                let aside = self.set_aside(&bytes)?;
+                self.write(&both)?;
+                Stored::InPlaceOfDamaged(aside)
+            }
+            None if both == file => {
+                self.sync()?;
+                Stored::Safe
+            }
+            None => {
+                self.write(&both)?;
+                Stored::Safe
+            }
+        };
         // Another list with the same number stays the newest one in the file: nobody's change is written over, and both programs say it until the owner signs the next.
         // Whoever is taken out by the one that is known here is out in the file as well.
         if both.stand().serial == held.stand().serial && both.newest().list() != held.newest().list() {
             return Err(Trouble::OtherFile(self.path.clone()));
         }
-        Ok(both)
+        Ok((both, stored))
     }
 
-    /// Takes the list `text` that another server or the owner offers, when it is newer than the one that holds or takes out somebody whom that one does not. It
-    /// holds from this moment on, also when it cannot be stored. [`Kept::made`], [`Known::kept_out`] and [`News::Conflict`] are to be said to the owner.
+    /// Takes the list `text` that a person offers with a command, when it is newer than the one that holds or takes out somebody whom that one does not. It
+    /// holds from this moment on, also when it cannot be stored. It takes the place of a damaged file, so a list that came from another server over a link goes to
+    /// [`Kept::offer_from_server`] and never here. [`Kept::made`], [`Known::kept_out`], [`News::Conflict`] and [`Stored::InPlaceOfDamaged`] are to be said to
+    /// the owner.
     ///
     /// # Errors
     ///
@@ -802,12 +866,12 @@ impl Kept {
                 lock(&self.last).left = left;
             }
         }
-        let mut taken = judge(held.as_known(), text, &self.network, &self.owner)?;
+        let mut taken = judge(held.as_known(), text, self.kind, &self.network, &self.owner)?;
         if matches!(taken.news, News::Same | News::Conflict { .. }) && matches!(held, Held::List(_)) {
             return Ok(Offered { taken, stored: Stored::Safe });
         }
-        let (known, stored) = match self.store(&taken.held, &held) {
-            Ok(known) => (known, Stored::Safe),
+        let (known, stored) = match self.store(&taken.held, &held, by) {
+            Ok(stored) => stored,
             // The file was replaced or taken away meanwhile: nothing of this list counts, and `held` says what does.
             Err(Trouble::Refused(refused @ (Refused::OtherOrigin | Refused::NoNetwork))) => return Err(refused),
             Err(trouble) => (taken.held.clone(), Stored::Not(Arc::new(trouble))),
@@ -820,7 +884,7 @@ impl Kept {
             Held::NoFile | Held::List(_) | Held::NotStored(..) | Held::Before(..) | Held::NotRead(_) => {}
         }
         // Another thread may have got a newer one meanwhile.
-        let (known, news) = match judge(last.newest.as_deref(), &known.text(), &self.network, &self.owner) {
+        let (known, news) = match judge(last.newest.as_deref(), &known.text(), self.kind, &self.network, &self.owner) {
             Ok(now) => (Arc::new(now.held), now.news),
             // There was no list here any more, and this is one of the network that was founded again.
             Err(Refused::OtherOrigin) if matches!(held, Held::NoFile) => (Arc::new(known), News::Newer),
@@ -828,7 +892,7 @@ impl Kept {
         };
         last.note(&known, news);
         last.held = match &stored {
-            Stored::Safe => {
+            Stored::Safe | Stored::InPlaceOfDamaged(_) => {
                 last.stamp = None;
                 Held::List(Arc::clone(&known))
             }
@@ -1029,11 +1093,11 @@ impl Kept {
             None if !is_first => return Err(NotChanged::NoList),
             None => {
                 rng.fill(&mut origin).map_err(|_| NotChanged::NoRandomness)?;
-                List::new(&self.network)
+                List::new(self.kind, &self.network)
             }
         };
         change(&mut list).map_err(NotChanged::Stopped)?;
-        (list.network, list.origin) = (self.network.clone(), origin);
+        (list.kind, list.network, list.origin) = (self.kind, self.network.clone(), origin);
         let next = List::follow(held.as_ref(), list, now).ok_or(NotChanged::NumbersUsedUp)?;
         let known = Known::alone(Signed::sign(next, keys, rng).map_err(Trouble::Refused)?);
         let stored = match self.write(&known) {
@@ -1045,19 +1109,13 @@ impl Kept {
         // The owner himself says what holds, also when this is the first list of a network that is made anew.
         if held.is_none() || last.newest.as_ref().is_none_or(|newest| newest.stand().serial < known.stand().serial) {
             let now = match &stored {
-                Stored::Safe => Held::List(Arc::clone(&known)),
+                Stored::Safe | Stored::InPlaceOfDamaged(_) => Held::List(Arc::clone(&known)),
                 Stored::Not(why) => Held::NotStored(Arc::clone(&known), Arc::clone(why)),
             };
             *last = Last { stamp: None, file: Seen::Once, left: last.left, held: now, newest: Some(Arc::clone(&known)), made: Made::FromTheLast };
         }
         Ok(Changed { known, stored })
     }
-}
-
-/// Whom this server lets in, for [`crate::Me::new`], when it is in several networks: the members of each list.
-#[must_use]
-pub fn members(lists: Vec<Arc<Kept>>) -> Members {
-    Arc::new(move |network, id| lists.iter().find(|kept| kept.network == network).map_or(Member::No, |kept| kept.member(network, id)))
 }
 
 #[cfg(test)]

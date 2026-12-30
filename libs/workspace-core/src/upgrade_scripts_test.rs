@@ -185,7 +185,8 @@ fn the_look_says_when_something_was_written_since_the_copy() {
     fs::write(bed.at("lib/data/d"), "new mail").unwrap();
     assert!(newer(&bed));
     // the clock went back in the meantime: the file is older than the copy, and still it is new
-    assert!(Command::new("touch").arg("-d").arg("2020-01-01").arg(bed.at("lib/data/d")).status().unwrap().success());
+    let in_2020 = std::time::UNIX_EPOCH + Duration::from_secs(1_577_836_800);
+    fs::File::options().write(true).open(bed.at("lib/data/d")).unwrap().set_modified(in_2020).unwrap();
     assert!(newer(&bed));
     // a file that came and went: something wrote there
     fs::remove_file(bed.at("lib/data/d")).unwrap();
@@ -380,14 +381,13 @@ fn going_back_without_the_new_program_leaves_the_data() {
 fn a_script_waits_for_another_one_and_changes_nothing_when_it_cannot_begin() {
     let bed = Bed::copied();
     let before = bed.marker_text();
-    // another script holds the lock
+    // the test holds the lock, as another script would
     fs::create_dir_all(bed.at("lock")).unwrap();
-    let mut other = Command::new("flock").arg("-F").arg(bed.at("lock/lock")).args(["sleep", "30"]).spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    let other = fs::File::create(bed.at("lock/lock")).unwrap();
+    other.lock().unwrap();
     let ran = bed.run(&rollback("0").replace("-w 60 ", "-w 1 "));
     assert!(ran.code == 34 && ran.said.contains("AZ-ERROR=busy"), "{}", ran.said);
-    other.kill().unwrap();
-    other.wait().unwrap();
+    other.unlock().unwrap();
     // whoever can open the file of the lock can hold it, so its folder is closed, also one that was open before
     fs::set_permissions(bed.at("lock"), fs::Permissions::from_mode(0o755)).unwrap();
     bed.run(&rollback("0").replace("/var/backups/azlin", "/no-such-folder"));

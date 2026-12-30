@@ -257,7 +257,7 @@ fn azci_job_is_told_which_machine_sent_the_job() {
 fn a_process_number_of_an_earlier_start_is_not_killed() {
     let store = store_in("oldpid");
     let job = made(&store);
-    let mut other = std::os::unix::process::CommandExt::process_group(&mut Command::new("sleep"), 0).arg("30").spawn().unwrap();
+    let mut other = std::os::unix::process::CommandExt::process_group(&mut Command::new(azul_testroom::child()), 0).args(["wait", "30000"]).spawn().unwrap();
     crate::private::write(&mark(&job, "inner.pid"), format!("{} 1-another-start", other.id())).unwrap();
     reap(&store, &job);
     assert!(other.try_wait().unwrap().is_none(), "the process with the same number goes on");

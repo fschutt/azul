@@ -41,10 +41,13 @@ pub trait Header: Sized {
 
     /// # Errors
     ///
-    /// A fault in this crate: a type let a value pass that is over its own limit.
+    /// A value is over the limit of its field, so every reader would refuse it. Example: a time after the year 9999, whose type comes out of another
+    /// crate and does not know this limit.
     fn encode(&self) -> Result<Vec<u8>, NotWritten> {
         let value = self.fill(IntMapBuilder::new()).build()?;
-        Ok(azlin_cbor::encode(&value, &limits::<Self>())?)
+        let bytes = azlin_cbor::encode(&value, &limits::<Self>())?;
+        scan::check(&bytes, Self::FIELDS)?;
+        Ok(bytes)
     }
 
     /// # Errors

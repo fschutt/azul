@@ -388,10 +388,7 @@ fn a_key_that_leaks_into_what_the_program_says_is_scrubbed() {
 
 #[cfg(unix)]
 mod through_a_program {
-    use std::{
-        os::unix::fs::PermissionsExt,
-        path::{Path, PathBuf},
-    };
+    use std::path::PathBuf;
 
     use super::*;
     use crate::agent_backend::{never_cancelled, run_task, Body, ManualClock};
@@ -404,29 +401,6 @@ mod through_a_program {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a folder");
         dir
-    }
-
-    /// A program of the test's own that records what it is given and answers with `body`. A script
-    /// written and started at once can meet "text file busy" when another test forks in between, so it
-    /// is tried until it starts.
-    fn stand_in(dir: &Path, body: &str) -> PathBuf {
-        let path = dir.join("claude");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("a script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("executable");
-        for _ in 0..200 {
-            match std::process::Command::new(&path)
-                .arg("--probe")
-                .stdin(std::process::Stdio::null())
-                .output()
-            {
-                Err(e) if e.raw_os_error() == Some(26) => {
-                    std::thread::sleep(std::time::Duration::from_millis(10))
-                }
-                _ => break,
-            }
-        }
-        path
     }
 
     fn run_with(
@@ -447,12 +421,11 @@ mod through_a_program {
     fn the_whole_path_runs_the_program_with_the_prompt_on_stdin_and_reads_its_envelope() {
         let dir = temp("whole");
         std::fs::write(dir.join("envelope.json"), OK_EDITING).expect("fixture");
-        let program = stand_in(
+        let [args, stdin, envelope] = ["args", "stdin", "envelope.json"].map(|name| dir.join(name).display().to_string());
+        let program = azul_testroom::stand_in(
             &dir,
-            &format!(
-                "case \"$1\" in --probe) exit 0;; esac\nprintf '%s\\n' \"$@\" > '{d}/args'\ncat > '{d}/stdin'\ncat '{d}/envelope.json'",
-                d = dir.display()
-            ),
+            "claude",
+            &["args", &args, "keep", &stdin, "cat", &envelope],
         );
         let response = run_with(program, Task::Editing, 30).expect("answers");
         let Body::Review(reply) = &response.body else {
@@ -481,7 +454,7 @@ mod through_a_program {
     #[test]
     fn a_program_that_never_answers_is_stopped_at_the_timeout_and_the_error_says_how_long() {
         let dir = temp("slow");
-        let program = stand_in(&dir, "case \"$1\" in --probe) exit 0;; esac\nsleep 30");
+        let program = azul_testroom::stand_in(&dir, "claude", &["wait", "30000"]);
         let err = run_with(program, Task::Editing, 1).expect_err("timeout");
         assert_eq!(err, AgentError::Timeout { secs: 1 });
         let _ = std::fs::remove_dir_all(dir);

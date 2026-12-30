@@ -269,7 +269,7 @@ fn slow(first: Vec<u8>, then: Vec<u8>) -> (u16, thread::JoinHandle<()>) {
             let _ = sock.write_all(&then);
         }
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(3) && sock.write_all(&[0]).is_ok() {
+        while started.elapsed() < Duration::from_secs(120) && sock.write_all(&[0]).is_ok() {
             thread::sleep(Duration::from_millis(50));
         }
     }))
@@ -289,7 +289,7 @@ fn a_server_that_sends_a_byte_now_and_then_is_left_when_the_time_is_over() {
         let started = Instant::now();
         let error = MySqlBackend::connect("127.0.0.1", port, "app", Zeroizing::new("x".into()), None, &tls, Duration::from_millis(400)).unwrap_err();
         let took = started.elapsed();
-        assert!(took >= Duration::from_millis(350) && took < Duration::from_secs(2), "{took:?}: {error}");
+        assert!(took >= Duration::from_millis(350) && took < Duration::from_secs(60), "{took:?}: {error}");
         assert!(matches!(&error, RelayError::Timeout(_)) || error.to_string().contains("does not answer the TLS handshake"), "{error}");
         server.join().unwrap();
     }

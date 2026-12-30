@@ -15,6 +15,7 @@
 //! What the verbs share: [`credential`] checks who somebody is, [`account`] what his account may do, and [`room`]
 //! how much it may hold.
 //! [`names`] and [`mark`] say how an object is called in the store, [`uploads`] and [`commit`] bring one there.
+//! [`limit`] is how long a client waits, and what it hears then.
 //! [`answer`] and [`reply`] are the way back to the client, and [`store`] is all that they know of the node.
 
 pub mod account;
@@ -24,23 +25,41 @@ pub mod commit;
 pub mod counts;
 pub mod credential;
 pub mod door;
+pub mod enroll;
+pub mod guests;
 pub mod heads;
 pub mod keys;
+mod limit;
+pub mod limits;
+pub mod links;
+pub mod log;
 pub mod mark;
 pub mod names;
+pub mod object_restore;
 pub mod objects;
+pub mod operator;
 pub mod packs;
+pub mod pay;
+pub mod refresh;
 pub mod reply;
+pub mod requests;
+pub mod retention;
 pub mod room;
 pub mod session;
 pub mod settings;
+pub mod spaces;
 pub mod store;
+pub mod team_log;
 pub mod uploads;
 pub mod verbs;
+pub mod watch;
 
 #[cfg(test)]
 #[path = "gate_test.rs"]
 mod gate_tests;
+#[cfg(test)]
+#[path = "late_test.rs"]
+mod late_tests;
 #[cfg(test)]
 #[path = "bed_test.rs"]
 pub(crate) mod test_bed;

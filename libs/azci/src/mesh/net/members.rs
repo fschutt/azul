@@ -25,7 +25,7 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 use azlin_mesh::{
     kept::{Held, Kept, Left, NotChanged, Offered, Stored, Trouble},
     list::{judge, Known, List, News, Refused, Server, TakenOut, MOST_BYTES},
-    Id, Member as Membership,
+    Id, Member as Membership, NetworkKind,
 };
 use azlin_mesh_requests::MACHINE_NAME_MAX;
 use azul_crypto::{
@@ -183,6 +183,8 @@ pub enum InFile {
     Yes,
     /// It holds in this program. Why it is not in the file, or may be gone after a power cut.
     No(String),
+    /// It is in the file, which was damaged before. The sentence says where the damaged one is now.
+    InPlaceOfDamaged(String),
     /// It was read from a message, and nobody kept it.
     NotKept,
 }
@@ -192,7 +194,7 @@ impl InFile {
     pub fn trouble(&self) -> Option<&str> {
         match self {
             InFile::Yes | InFile::NotKept => None,
-            InFile::No(why) => Some(why),
+            InFile::No(why) | InFile::InPlaceOfDamaged(why) => Some(why),
         }
     }
 }
@@ -201,6 +203,7 @@ impl From<Stored> for InFile {
     fn from(stored: Stored) -> InFile {
         match stored {
             Stored::Safe => InFile::Yes,
+            Stored::InPlaceOfDamaged(aside) => InFile::InPlaceOfDamaged(format!("the file of the list was damaged and is written anew; what was in it is in {}", aside.display())),
             Stored::Not(why) => InFile::No(why.to_string()),
         }
     }
@@ -339,7 +342,7 @@ impl Network {
     }
 
     fn at(home: &Home, name: &str, owner: VerifyKeys) -> Network {
-        Network { name: name.to_string(), kept: Arc::new(Kept::new(&home.members_file(), name, owner.clone())), home: home.clone(), owner }
+        Network { name: name.to_string(), kept: Arc::new(Kept::new(&home.members_file(), NetworkKind::Ci, name, owner.clone())), home: home.clone(), owner }
     }
 
     /// Writes down whose signature counts from now on.
@@ -428,7 +431,7 @@ impl Network {
         match (view.settings >= settings, view.in_file) {
             (false, _) => Err(format!("the list of the members names version {} of the settings, not {settings}", view.settings)),
             (true, InFile::No(why)) => Err(why),
-            (true, InFile::Yes | InFile::NotKept) => Ok(()),
+            (true, InFile::Yes | InFile::InPlaceOfDamaged(_) | InFile::NotKept) => Ok(()),
         }
     }
 
@@ -547,7 +550,7 @@ pub fn found(home: &Home, owner: &Owner, founder: &Identity, machine: &str, netw
 /// A list that a machine got when it joined, read against the owner that it came with. Nothing is kept: the caller compares the network with the one
 /// that the person confirmed first.
 pub fn read_first(network: &str, owner: &VerifyKeys, text: &str) -> Result<View, String> {
-    let known = match judge(None, text, network, owner) {
+    let known = match judge(None, text, NetworkKind::Ci, network, owner) {
         Ok(taken) => taken.held,
         Err(Refused::OtherNetwork(other)) => return Err(format!("the list that came back is of {other}, not of {network}")),
         Err(refused) => return Err(refused.to_string()),

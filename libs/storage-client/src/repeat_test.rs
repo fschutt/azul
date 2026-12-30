@@ -284,6 +284,29 @@ fn too_few_servers_is_no_lost_answer() {
     }
 }
 
+/// A server that is cut off from the others says so to the `hello` already. The next server is asked, as
+/// after a question. When it is only busy, the same one is asked again.
+#[test]
+fn a_hello_at_a_server_that_is_cut_off_goes_to_another_one() {
+    let too_few = NoLink::Refused(asks_to_wait(WhyWait::TooFew));
+    let next = attempts().no_link(too_few.clone(), &mut Always(0));
+    assert!(
+        matches!(next, Next::Again { at: At::Other, .. }),
+        "{next:?}"
+    );
+
+    // When all of them say so, a person reads the same as after a question.
+    let end = end_of(|attempts| attempts.no_link(too_few.clone(), &mut Always(0)));
+    assert_eq!(
+        end.to_string(),
+        "too few storage servers are there now; it goes on when one is back"
+    );
+
+    let busy = NoLink::Refused(asks_to_wait(WhyWait::Questions));
+    let next = attempts().no_link(busy, &mut Always(0));
+    assert!(matches!(next, Next::Again { at: At::Same, .. }), "{next:?}");
+}
+
 /// The first attempt of a write got lost, and to every one after it the servers say that too few of
 /// them are there. That is true of those attempts and says nothing about the first.
 #[test]

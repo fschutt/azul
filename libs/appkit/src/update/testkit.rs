@@ -12,6 +12,7 @@ use azul_app_release::{
     keys::{KeyStatement, DOMAIN},
     list::Rollout,
     pins::RootPin,
+    safe_from::SafeFrom,
     sign::{list_of, Asset, Plan},
     text::hex,
 };
@@ -65,6 +66,8 @@ pub(crate) struct Publish<'a> {
     pub channel: &'a str,
     pub issued: u64,
     pub rollout: Rollout,
+    /// The first version without a known hole, for every app; `None`: no hole is known.
+    pub safe_from: Option<SafeFrom>,
     /// The key that signs the list: 1 is the release key, any other a stranger's.
     pub key: usize,
 }
@@ -76,6 +79,7 @@ impl Publish<'_> {
             channel: "stable",
             issued: NOW - DAY,
             rollout: Rollout::Everyone,
+            safe_from: None,
             key: 1,
         }
     }
@@ -138,13 +142,18 @@ impl Web {
             issued: p.issued,
             days: 400,
             rollout: p.rollout.clone(),
+            safe_from: p
+                .safe_from
+                .iter()
+                .map(|v| ("*".to_string(), v.clone()))
+                .collect(),
             notes: BTreeMap::from([(
                 "*".to_string(),
                 vec![("en".to_string(), format!("This is {}.", p.version))],
             )]),
             folders: folders.collect(),
         };
-        let list = list_of(&self.folder, &assets, &plan, None).unwrap();
+        let list = list_of(&self.folder, &assets, &plan, None, &[]).unwrap();
         let statement = KeyStatement {
             number: 1,
             issued: NOW - 30 * DAY,

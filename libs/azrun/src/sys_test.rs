@@ -17,6 +17,8 @@ fn the_walls_of_the_kernel_stand_without_the_ones_of_the_engine() {
     UnixStream::connect(&socket).unwrap();
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = tcp.local_addr().unwrap().port();
+    let program = azul_testroom::child();
+    assert!(std::process::Command::new(&program).status().unwrap().success());
     let checked = {
         let (tree, other, dir) = (tree.clone(), other.clone(), dir.path().to_path_buf());
         thread::spawn(move || {
@@ -30,7 +32,7 @@ fn the_walls_of_the_kernel_stand_without_the_ones_of_the_engine() {
             assert!(fs::read_to_string(&other).is_err() && fs::read_to_string("/etc/passwd").is_err() && fs::read_dir(&dir).is_err());
             assert!(fs::write(tree.join("a.php"), "x").is_err() && fs::write(tree.join("b.php"), "x").is_err() && fs::write(dir.join("c"), "x").is_err());
             assert!(fs::remove_file(tree.join("a.php")).is_err() && fs::rename(tree.join("a.php"), tree.join("b.php")).is_err() && fs::create_dir(tree.join("d")).is_err());
-            assert!(std::process::Command::new("/bin/true").status().is_err());
+            assert!(std::process::Command::new(&program).status().is_err());
             // The socket of the runner belongs to the same user, and Landlock does not look at a connection to it.
             assert_eq!(UnixStream::connect(&socket).unwrap_err().raw_os_error(), Some(97));
             if version >= 4 {

@@ -7,7 +7,7 @@ use crate::testkit::{rig, runner, test_limits, version_dir};
 fn call(runner: &Arc<Runner>, method: &str, target: &str, body: &str) -> (u16, String) {
     let request = Request { method: method.to_string(), target: target.to_string(), version: "HTTP/1.1".to_string(), headers: vec![("Content-Length".to_string(), body.len().to_string())] };
     let mut out = Vec::new();
-    handle(runner, &request, &mut Cursor::new(body.as_bytes().to_vec()), &mut out);
+    in_network(runner, &request, &mut Cursor::new(body.as_bytes().to_vec()), &mut out);
     let text = String::from_utf8(out).unwrap();
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     (head.split_whitespace().nth(1).unwrap().parse().unwrap(), body.trim_end().to_string())
@@ -25,8 +25,6 @@ fn announce_body(dir: &std::path::Path, version: u64, mode: &str) -> String {
 fn the_calls_announce_switch_restart_and_stop_a_version_and_report_its_state() {
     let rig = rig(test_limits());
     let runner = runner(&rig);
-    let (status, text) = call(&runner, "GET", "/v1/health", "");
-    assert_eq!((status, json(&text)["ok"].as_bool()), (200, Some(true)), "{text}");
     let dir = version_dir(&rig, 1, "memory_mb = 64", "", "");
     let (status, text) = call(&runner, "POST", "/v1/version", &announce_body(&dir, 1, "candidate"));
     assert_eq!(status, 200, "{text}");
@@ -77,7 +75,7 @@ fn a_call_that_cannot_be_done_answers_json_with_a_sentence_and_the_right_status(
     assert!(text.contains("at most 1 KiB"), "{text}");
     let chunked = Request { method: "POST".to_string(), target: "/v1/version".to_string(), version: "HTTP/1.1".to_string(), headers: vec![("Transfer-Encoding".to_string(), "chunked".to_string())] };
     let mut out = Vec::new();
-    handle(&runner, &chunked, &mut Cursor::new(Vec::new()), &mut out);
+    in_network(&runner, &chunked, &mut Cursor::new(Vec::new()), &mut out);
     assert!(String::from_utf8(out).unwrap().starts_with("HTTP/1.1 411"), "a call has its length in Content-Length");
     runner.shutdown();
 }

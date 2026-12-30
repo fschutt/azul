@@ -1,0 +1,15 @@
+# row: S1138
+# why: an upload that was never finished holds the update of the server that looks after its group for up to 7 days
+# killers: azinit:s3d::pg::settled_test::a_chunk_that_no_file_has_holds_no_update_and_is_counted_apart
+# replay: iso/scripts/mutants.sh --patch iso/mutants/UNSAVED-COUNTS.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/pg/unsaved.rs
++++ b/iso/crates/azinit/src/s3d/pg/unsaved.rs
+@@ -59,7 +59,7 @@
+             return Counts::Yes;
+         }
+         match catalog.chunk(chunk).await {
+-            Read::Absent => Counts::Unsaved,
++            Read::Absent => Counts::Yes,
+             Read::Found(_) | Read::Failed(_) => Counts::Yes,
+         }
+     }

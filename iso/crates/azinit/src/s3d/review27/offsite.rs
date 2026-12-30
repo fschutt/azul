@@ -368,6 +368,10 @@ impl Mem {
 }
 
 impl Source for Mem {
+    fn trash(&self) -> crate::s3d::placed::Trash {
+        crate::s3d::placed::Trash::always()
+    }
+
     // these tests are about the copier's other rules; a purge leaves their copy at once
     async fn purge_policy(&self) -> (azlin_proto::units::Secs, bool) {
         (azlin_proto::units::Secs::ZERO, false)
@@ -575,6 +579,10 @@ impl Renumbered {
 }
 
 impl Source for Renumbered {
+    fn trash(&self) -> crate::s3d::placed::Trash {
+        self.mem.trash()
+    }
+
     async fn versions_after(
         &self,
         after: &VersionCursor,
@@ -1049,6 +1057,10 @@ struct OneVersion {
 }
 
 impl Source for OneVersion {
+    fn trash(&self) -> crate::s3d::placed::Trash {
+        crate::s3d::placed::Trash::always()
+    }
+
     async fn versions_after(
         &self,
         after: &VersionCursor,

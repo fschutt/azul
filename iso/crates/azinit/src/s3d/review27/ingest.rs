@@ -242,6 +242,10 @@ impl Views for Cache {
         }
         true
     }
+
+    fn dispute(&self) -> Option<azlin_proto::placement::sign::Dispute> {
+        None
+    }
 }
 
 /// R21: a write takes one map view for its whole body and lands `StaleMap` in the "other answer"

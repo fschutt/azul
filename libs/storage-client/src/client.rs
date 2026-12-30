@@ -107,7 +107,11 @@ pub(crate) enum Unanswered {
     /// It may have been done, and a repeat could do it twice: read first.
     Look(Lost),
     /// The node refused. The body is the head that won, or the refused refresh.
-    Refused(Refusal, Vec<u8>),
+    Refused {
+        why: Refusal,
+        body: Vec<u8>,
+        from: NodeId,
+    },
     Over(NotDone),
 }
 
@@ -122,7 +126,7 @@ impl Unanswered {
     pub(crate) fn into_not_done(self) -> NotDone {
         match self {
             Unanswered::Look(lost) => NotDone::Unknown(lost),
-            Unanswered::Refused(why, _) => NotDone::Refused(why),
+            Unanswered::Refused { why, .. } => NotDone::Refused(why),
             Unanswered::Over(why) => why,
         }
     }
@@ -344,8 +348,10 @@ impl Client {
         Q::Answer: Send,
     {
         loop {
+            let asked = self.once(sending, tour, time).await;
+            // The one that has answered, which need not be the first that was tried.
             let node = tour.node()?;
-            let next = match self.once(sending, &node, time).await {
+            let next = match asked {
                 Ok((Answered::Done(said), body)) => {
                     self.nodes.has_answered(node);
                     return Ok(Answer {
@@ -359,7 +365,9 @@ impl Client {
                     self.learn(&why);
                     match attempts.refused(Q::VERB, why, &mut OsRng) {
                         Next::Over(NotDone::Refused(why)) => {
-                            return Err(Stop::Unanswered(Unanswered::Refused(why, body)));
+                            let from = node.id;
+                            let refused = Unanswered::Refused { why, body, from };
+                            return Err(Stop::Unanswered(refused));
                         }
                         next => next,
                     }
@@ -385,14 +393,28 @@ impl Client {
     async fn once<Q: Ask>(
         &self,
         sending: &Sending<Q>,
-        node: &NodeAt,
+        tour: &mut Tour,
         time: Duration,
     ) -> Result<(Answered<Q::Answer>, Vec<u8>), NotAsked> {
-        let link = self
-            .pool
-            .link(node, self.chart.has())
-            .await
-            .map_err(NotAsked::NoLink)?;
+        let to = tour.from_here(&self.limits).map_err(NotAsked::NoLink)?;
+        let (wait, map) = (tour.wait(&self.limits), self.chart.has());
+        let linked = Box::pin(self.pool.link(to, wait, &self.nodes, map)).await;
+        let link = match linked {
+            Ok((node, link)) => {
+                tour.goes_to(&node);
+                link
+            }
+            Err((node, why)) => {
+                match (node, &why) {
+                    // It has answered, so it had the question as far as the tour goes. It does not stand in
+                    // for another one that takes longer: it would say the same again.
+                    (Some(node), NoLink::Refused(_)) => tour.goes_to(&node),
+                    (Some(node), _) => tour.is_at(&node),
+                    (None, _) => {}
+                }
+                return Err(NotAsked::NoLink(why));
+            }
+        };
         self.chart.hear_of(link.node().map);
         link.ask(sending, time).await.map_err(|why| match why {
             Broke::NotSent => NotAsked::NoLink(NoLink::Ended),

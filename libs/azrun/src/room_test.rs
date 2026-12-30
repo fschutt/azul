@@ -24,7 +24,7 @@ fn the_lower_limit_of_a_group_counts() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_process_can_be_marked_as_the_first_to_end() {
-    let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let mut child = std::process::Command::new(azul_testroom::child()).args(["wait", "30000"]).spawn().unwrap();
     let mark = |mark: Mark| {
         ends_first(child.id(), mark).unwrap();
         fs::read_to_string(format!("/proc/{}/oom_score_adj", child.id())).unwrap()
@@ -47,8 +47,8 @@ fn a_process_with_a_name_that_is_no_text_is_seen_like_any_other() {
     use std::os::unix::{ffi::OsStrExt, process::CommandExt};
     let scratch = crate::testkit::Scratch::new("room-name");
     let program = scratch.path().join(std::ffi::OsStr::from_bytes(b"a\xff) S 1"));
-    std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
-    let mut child = std::process::Command::new(&program).arg0("sleep").arg("30").spawn().unwrap();
+    std::os::unix::fs::symlink(azul_testroom::child(), &program).unwrap();
+    let mut child = std::process::Command::new(&program).arg0("child").args(["wait", "30000"]).spawn().unwrap();
     let name = || fs::read(format!("/proc/{}/comm", child.id())).unwrap();
     // `spawn` may return a moment before the system has set the name and counted the memory.
     let until = Instant::now() + Duration::from_secs(10);

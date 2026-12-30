@@ -12,26 +12,31 @@ pub mod datapath;
 pub mod disklife;
 pub mod disks;
 pub mod ec;
+pub mod feed;
 pub mod gc;
 pub mod health;
 pub mod ingest;
 pub mod inventory;
+pub mod keyholder;
 pub mod leader_jobs;
 pub mod map;
 pub mod memory;
 pub mod meta;
 pub mod native;
 pub mod netops;
+pub mod node_rows;
 pub mod node_token;
 pub mod offsite;
 pub mod owner;
 pub mod pg;
 pub mod placed;
 pub mod platform;
+mod propose;
 pub mod raft;
 pub mod release_floor;
 pub mod remote;
 pub mod repair;
+pub mod restore;
 pub mod s3;
 #[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
@@ -42,6 +47,8 @@ pub mod status;
 pub mod store;
 pub mod tls;
 pub mod tls_node;
+#[cfg(test)]
+mod turns_test;
 pub mod turso_export;
 pub mod upgrade;
 
@@ -746,7 +753,7 @@ impl Node {
             req = RaftRequest::PieceMissing { chunk_id, slot, k };
         }
         // a placed commit counts only with receipts that save every chunk under the newest map
-        placed::check_proof(self, &mut req)?;
+        placed::check_proof(&self.maps, &mut req)?;
         // another server's liveness report speaks only of its own disks
         if let RaftRequest::Liveness {
             reporter, entries, ..
@@ -909,7 +916,6 @@ impl Node {
     /// [`Node::propose`] under request id `id`: the same entry proposed again under the same id
     /// (after an answer that never came, or by a new leader for the same operator's order) gets
     /// the first answer, and nothing applies twice (RF4).
-    #[allow(clippy::match_single_binding)] // the answer named once, where its arms read it
     pub async fn propose_with_id(
         &self,
         req: RaftRequest,
@@ -919,51 +925,7 @@ impl Node {
         if !raft::entry_fits(&req) {
             return Err(NodeError::TooLarge);
         }
-        let mut last = String::new();
-        let mut wait = LEADER_WAIT;
-        for attempt in 0..PROPOSE_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
-            }
-            let Some(leader) = self.leader_or_wait(&mut wait).await else {
-                last = "no leader".into();
-                continue;
-            };
-            if leader == self.node_id {
-                match self
-                    .propose_local(req.clone(), self.node_id, Some(id))
-                    .await
-                {
-                    Ok(r) => return Ok(r),
-                    Err(ProposeError::NotLeader(_)) => continue,
-                    Err(ProposeError::NotProposed(e)) => return Err(NodeError::Unavailable(e)),
-                    Err(ProposeError::MaybeApplied(e)) => return Err(NodeError::MaybeApplied(e)),
-                    Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
-                }
-            }
-            match self
-                .cluster
-                // the request, then its id (rpc::Propose::encode_with_id): a leader of the
-                // release before reads the request alone
-                .post::<_, ProposeReply>(
-                    leader,
-                    "/rpc/propose",
-                    &(&req, id),
-                    Duration::from_secs(30),
-                )
-                .await
-            {
-                answer => match forwarded(answer) {
-                    Forwarded::Done(r) => return r,
-                    Forwarded::Again(why) => {
-                        if let Some(why) = why {
-                            last = why;
-                        }
-                    }
-                },
-            }
-        }
-        Err(NodeError::Unavailable(format!("no majority: {last}")))
+        propose::propose(self, &req, id).await
     }
 
     async fn at_leader<T, F, Fut>(
@@ -1184,6 +1146,7 @@ impl Node {
     fn readiness(&self) -> Readiness {
         readiness_of(
             &self.raft.metrics(),
+            self.raft.own_copy(),
             ControlState {
                 removed: self.control.removed(),
                 loaded: self.control.is_loaded(),
@@ -1209,6 +1172,7 @@ pub struct ControlState {
 /// drive with a start at each stage).
 pub fn readiness_of(
     m: &raft::Metrics,
+    copy: raft::OwnCopy,
     control: ControlState,
     draining: bool,
     audit: &repair::AuditState,
@@ -1221,11 +1185,7 @@ pub fn readiness_of(
         // a core a storage failure stopped keeps its last leader in the metrics: not ready
         // until it runs again (R04)
         leader: raft_leader_ok(m),
-        caught_up: match (m.last_log_index, m.last_applied.as_ref()) {
-            (Some(l), Some(a)) => a.index + 64 >= l,
-            (None, _) => true,
-            _ => false,
-        },
+        copy,
         fresh: control.fresh,
         auditing: audit.gating(),
         starting: startup.not_serving(),
@@ -1248,8 +1208,8 @@ pub struct Readiness {
     pub draining: bool,
     /// Raft has a leader.
     pub leader: bool,
-    /// The Raft log is applied to within 64 entries of its end.
-    pub caught_up: bool,
+    /// How far this server's copy of the metadata is.
+    pub copy: raft::OwnCopy,
     /// The control cache is fresh enough for writes ([`control::Control::is_fresh`]).
     pub fresh: bool,
     /// The first slot audit of a newcomer runs.
@@ -1278,10 +1238,15 @@ impl Readiness {
         if !self.leader {
             return (false, "no raft leader".into());
         }
-        if !self.caught_up {
-            return (false, "raft log not caught up".into());
+        match self.copy {
+            raft::OwnCopy::UpToDate => (true, "ok".into()),
+            raft::OwnCopy::Behind => (false, "raft log not caught up".into()),
+            raft::OwnCopy::NotKnown => (
+                false,
+                "no word from the other servers of the metadata group: how far this server's copy is, is not known"
+                    .into(),
+            ),
         }
-        (true, "ok".into())
     }
 
     /// Whether the node takes requests (`/health`, which the load balancer follows). A stale
@@ -1480,13 +1445,13 @@ impl Node {
                 let req: openraft::raft::AppendEntriesRequest<raft::TypeConfig> =
                     rpc::decode(&body).map_err(bad)?;
                 self.speaks_for_itself(peer, "raft append", req.vote.leader_id.voted_for())?;
-                let Some(raft) = self.raft.handle() else {
+                if !self.raft.has_core() {
                     return Err((
                         StatusCode::SERVICE_UNAVAILABLE,
                         "raft core not running".into(),
                     ));
-                };
-                let r = raft.append_entries(req).await.map_err(internal)?;
+                }
+                let r = self.raft.append(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/vote") => {
@@ -2634,9 +2599,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // read before the bootstrap marks the disks
     let earlier = raft::earlier_group(&dirs, node.node_id);
-    // membership: every node of the block is a voter; a node with an empty log forms a new
-    // block only when every member answers without a log, else the running block's leader adds
-    // it
+    // membership: every server of the map is in the group, and the map says who votes; a voter with an empty log forms a
+    // new group only when every other voter answers without a log, else the running group's leader adds it
     tokio::spawn(bootstrap_loop(node.clone(), dirs.clone()));
 
     // background work
@@ -3011,20 +2975,19 @@ fn voters_of(nodes: &[azlin_proto::control::Node], n: u32) -> Option<BTreeMap<u6
     (n > 0 && slots.len() == n as usize && voters.len() == n as usize).then_some(voters)
 }
 
-/// The metadata group's voters: the cluster map's ([`placed::map_voters`]: its `meta_voters`, or
-/// every server it lists) once there is one, else the block's node rows (empty while the layout is
-/// not full).
-fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
+/// The metadata group: the cluster map's ([`placed::map_group`]: every server it lists, and which of them vote) once there is
+/// one, else the block's node rows, which all vote (none while the layout is not full).
+fn members_of(control: &Control) -> Option<raft::Group> {
     if let Some(v) = control
         .map()
         .and_then(|m| m.current())
-        .and_then(|c| placed::map_voters(&c.map))
+        .and_then(|c| placed::map_group(&c.map))
     {
-        return v;
+        return Some(v);
     }
     let st = control.get();
     let (k, m) = st.layout();
-    voters_of(&st.snap.nodes, k.saturating_add(m)).unwrap_or_default()
+    voters_of(&st.snap.nodes, k.saturating_add(m)).and_then(raft::Group::all_vote)
 }
 
 /// A node whose Raft log is empty (a new block, a replacement, a wiped meta disk) asks its peers
@@ -3064,7 +3027,9 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
-        let members = members_of(&node.control);
+        // Only the ones that vote form a new group, and only they are asked: with two servers the first one alone, whether
+        // the second is there or not. That one waits for the leader, like any other without a vote.
+        let members = members_of(&node.control).map_or_else(BTreeMap::new, |group| group.voting());
         let me_in = members.contains_key(&node.node_id);
         let peers: Vec<u64> = members
             .keys()
@@ -3260,20 +3225,92 @@ pub(crate) async fn destroy_input<S: DestroyInput>(input: &S) -> Result<S::State
     Ok(input.state())
 }
 
-/// The leader keeps the Raft membership equal to the block's `nodes` rows. `node replace` puts the
+/// What [`membership_loop`] has of its node, so that a test can run the loop itself.
+pub(crate) trait VoterHost: DestroyInput + Send + Sync + 'static {
+    /// The wait before the next turn.
+    async fn wait(&self);
+    async fn is_leader(&self) -> bool;
+    /// Two maps with one number that this server has seen, while the root key has not said which one counts.
+    fn dispute(&self) -> Option<azlin_proto::placement::sign::Dispute>;
+    /// The group as the map or the node rows have it; none while a slot has no node.
+    fn wanted(&self) -> Option<raft::Group>;
+    /// Why there is none `wanted`.
+    fn not_full(&self) -> String;
+    fn is_made_of(&self, want: &raft::Group) -> bool;
+    /// Makes `want` the group. An error says what is not done yet.
+    async fn change(&self, want: &raft::Group) -> Result<(), String>;
+}
+
+impl VoterHost for Node {
+    async fn wait(&self) {
+        tokio::time::sleep(Duration::from_secs(self.intervals().membership)).await;
+    }
+
+    async fn is_leader(&self) -> bool {
+        self.raft.is_leader().await
+    }
+
+    fn dispute(&self) -> Option<azlin_proto::placement::sign::Dispute> {
+        self.maps.dispute()
+    }
+
+    fn wanted(&self) -> Option<raft::Group> {
+        members_of(&self.control)
+    }
+
+    fn not_full(&self) -> String {
+        let st = self.control.get();
+        let (k, m) = st.layout();
+        let rows: Vec<String> = st
+            .snap
+            .nodes
+            .iter()
+            .map(|n| format!("{} in slot {}", n.name, n.slot))
+            .collect();
+        let vote: std::collections::BTreeSet<u64> =
+            self.raft.metrics().membership_config.voter_ids().collect();
+        format!(
+            "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {vote:?}",
+            rows.join(", "),
+        )
+    }
+
+    fn is_made_of(&self, want: &raft::Group) -> bool {
+        self.raft.is_made_of(want)
+    }
+
+    async fn change(&self, want: &raft::Group) -> Result<(), String> {
+        self.raft
+            .change_membership(want)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Whether the leader may change the voters. An error says why not.
+fn voters_may_change(
+    dispute: Option<&azlin_proto::placement::sign::Dispute>,
+) -> Result<(), String> {
+    match dispute {
+        None => Ok(()),
+        Some(dispute) => Err(dispute.to_string()),
+    }
+}
+
+/// The leader keeps the Raft membership equal to the map, or to the block's `nodes` rows without one. `node replace` puts the
 /// new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure. It changes
 /// the voters only on rows it read again just now ([`destroy_input`]): a stale leader would revert
-/// a replace.
-async fn membership_loop(node: Arc<Node>) {
-    let every = Duration::from_secs(node.intervals().membership);
+/// a replace. While two maps are in dispute the voters stay as they are: the maps name them too.
+async fn membership_loop<H: VoterHost>(node: Arc<H>) {
     let mut waiting: Option<String> = None;
     loop {
-        tokio::time::sleep(every).await;
-        if !node.raft.is_leader().await {
+        node.wait().await;
+        if !node.is_leader().await {
             waiting = None;
             continue;
         }
-        if let Err(why) = destroy_input(&*node).await {
+        let input = destroy_input(&*node).await;
+        if let Err(why) = input.and_then(|_| voters_may_change(node.dispute().as_ref())) {
             let why = format!("the Raft voters stay as they are: {why}");
             if waiting.as_deref() != Some(why.as_str()) {
                 status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
@@ -3281,46 +3318,31 @@ async fn membership_loop(node: Arc<Node>) {
             }
             continue;
         }
-        let want = members_of(&node.control);
-        if want.is_empty() {
+        let Some(want) = node.wanted() else {
             // A slot without a node: the voters stay as they are until the layout is full.
-            let st = node.control.get();
-            let (k, m) = st.layout();
-            let rows: Vec<String> = st
-                .snap
-                .nodes
-                .iter()
-                .map(|n| format!("{} in slot {}", n.name, n.slot))
-                .collect();
-            let vote: std::collections::BTreeSet<u64> =
-                node.raft.metrics().membership_config.voter_ids().collect();
-            let why = format!(
-                "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {vote:?}",
-                rows.join(", "),
-            );
+            let why = node.not_full();
             if waiting.as_deref() != Some(why.as_str()) {
                 status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
                 waiting = Some(why);
             }
             continue;
-        }
+        };
         // a new server is a member before it votes, so the members alone do not say that it is done
-        if node.raft.is_made_of(&want) {
+        if node.is_made_of(&want) {
             waiting = None;
             continue;
         }
-        let to: Vec<u64> = want.keys().copied().collect();
-        match node.raft.change_membership(want).await {
+        match node.change(&want).await {
             Ok(()) => {
                 waiting = None;
                 status::status_event(
                     azlin_proto::events::EventKind::Membership,
-                    format!("the Raft voters are {to:?}"),
+                    format!("the metadata group is {want}"),
                 );
             }
             Err(e) => {
                 // Said once for each reason and not in every round: a server that is being installed can take an hour.
-                let why = format!("the Raft voters do not become {to:?} yet: {e}");
+                let why = format!("the metadata group does not become {want} yet: {e}");
                 if waiting.as_deref() != Some(why.as_str()) {
                     status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
                     waiting = Some(why);
@@ -4103,6 +4125,36 @@ const PROPOSE_ATTEMPTS: u32 = 4;
 /// instead of waiting again on every retry.
 const LEADER_WAIT: Duration = Duration::from_secs(3);
 
+impl propose::Group for Node {
+    fn me(&self) -> u64 {
+        self.node_id
+    }
+
+    async fn leader(&self, wait: &mut Duration) -> Option<u64> {
+        self.leader_or_wait(wait).await
+    }
+
+    async fn here(&self, entry: &RaftRequest, id: [u8; 16]) -> Result<RaftResponse, ProposeError> {
+        self.propose_local(entry.clone(), self.node_id, Some(id))
+            .await
+    }
+
+    async fn there(
+        &self,
+        leader: u64,
+        entry: &RaftRequest,
+        id: [u8; 16],
+    ) -> Result<ProposeReply, cluster::ClusterError> {
+        // the request, then its id (rpc::Propose::encode_with_id): a leader of the release before reads the
+        // request alone
+        let body = (entry, id);
+        let limit = Duration::from_secs(30);
+        self.cluster
+            .post::<_, ProposeReply>(leader, "/rpc/propose", &body, limit)
+            .await
+    }
+}
+
 /// `leader()` once one is known, waiting for it out of `budget` and taking the time waited off it.
 async fn wait_for_leader<F, Fut>(mut leader: F, budget: &mut Duration) -> Option<u64>
 where
@@ -4137,6 +4189,90 @@ mod seal_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RED when the leader puts a server into the voters, or takes one out, by one of two maps that are in dispute.
+    #[test]
+    fn no_voter_changes_during_a_dispute() {
+        let dispute = store::shard::a_dispute();
+        let why = voters_may_change(Some(&dispute)).unwrap_err();
+        assert!(why.contains("the number 2"), "{why}");
+        assert_eq!(voters_may_change(None), Ok(()));
+    }
+
+    /// A leader whose rows name server 3, which does not vote yet.
+    struct LeaderOfTwo {
+        turns: turns_test::Turns,
+        dispute: std::sync::Mutex<Option<azlin_proto::placement::sign::Dispute>>,
+        /// The voters after each change.
+        changes: std::sync::Mutex<Vec<Vec<u64>>>,
+    }
+
+    impl DestroyInput for LeaderOfTwo {
+        type State = ();
+
+        async fn refresh(&self) {}
+
+        fn age(&self) -> azlin_proto::units::Secs {
+            azlin_proto::units::Secs::ZERO
+        }
+
+        fn state(&self) {}
+    }
+
+    impl VoterHost for LeaderOfTwo {
+        async fn wait(&self) {
+            self.turns.wait().await;
+        }
+
+        async fn is_leader(&self) -> bool {
+            true
+        }
+
+        fn dispute(&self) -> Option<azlin_proto::placement::sign::Dispute> {
+            self.dispute.lock().unwrap().clone()
+        }
+
+        fn wanted(&self) -> Option<raft::Group> {
+            raft::Group::all_vote((1..=3).map(|id| (id, BasicNode::default())).collect())
+        }
+
+        fn not_full(&self) -> String {
+            unreachable!("the rows are full")
+        }
+
+        fn is_made_of(&self, want: &raft::Group) -> bool {
+            let ids: Vec<u64> = want.voters().iter().copied().collect();
+            self.changes.lock().unwrap().last() == Some(&ids)
+        }
+
+        async fn change(&self, want: &raft::Group) -> Result<(), String> {
+            let ids = want.voters().iter().copied().collect();
+            self.changes.lock().unwrap().push(ids);
+            Ok(())
+        }
+    }
+
+    /// The loop itself: server 3 becomes a voter after the dispute and not during it. RED when the loop does not ask;
+    /// iso/mutants/S1112-voter-loop.patch takes the question out.
+    #[tokio::test]
+    async fn the_loop_changes_no_voter_during_a_dispute() {
+        let leader = Arc::new(LeaderOfTwo {
+            turns: Default::default(),
+            dispute: std::sync::Mutex::new(Some(store::shard::a_dispute())),
+            changes: Default::default(),
+        });
+        let running = tokio::spawn(membership_loop(leader.clone()));
+        for _ in 0..2 {
+            leader.turns.one().await;
+            assert!(leader.changes.lock().unwrap().is_empty());
+        }
+        *leader.dispute.lock().unwrap() = None;
+        for _ in 0..2 {
+            leader.turns.one().await;
+            assert_eq!(*leader.changes.lock().unwrap(), [vec![1, 2, 3]]);
+        }
+        running.abort();
+    }
 
     /// ARCH27 RF7 (BuildKind): the node is a dev build exactly when it has the `dev` feature,
     /// whatever its control URL: an image built without one is no longer a dev build by default
@@ -4727,7 +4863,7 @@ mod tests {
         };
         let audit = repair::AuditState::default();
         let start = startup::Startup::default();
-        let at_loaded = readiness_of(&m, control, false, &audit, &start);
+        let at_loaded = readiness_of(&m, raft::OwnCopy::UpToDate, control, false, &audit, &start);
         assert_eq!(
             at_loaded.serves(),
             (
@@ -4740,7 +4876,7 @@ mod tests {
             "the background work waits for nothing of the start"
         );
         start.placed_decided();
-        let placed = readiness_of(&m, control, false, &audit, &start);
+        let placed = readiness_of(&m, raft::OwnCopy::UpToDate, control, false, &audit, &start);
         assert_eq!(
             placed.serves(),
             (
@@ -4749,7 +4885,11 @@ mod tests {
             )
         );
         start.overlay_seen();
-        assert!(readiness_of(&m, control, false, &audit, &start).serves().0);
+        assert!(
+            readiness_of(&m, raft::OwnCopy::UpToDate, control, false, &audit, &start)
+                .serves()
+                .0
+        );
     }
 
     /// R04: a core a storage failure stopped keeps its last leader in the metrics; `/health`
@@ -4764,7 +4904,7 @@ mod tests {
         let stopped = Readiness {
             loaded: true,
             leader: raft_leader_ok(&m),
-            caught_up: true,
+            copy: raft::OwnCopy::UpToDate,
             fresh: true,
             ..Default::default()
         };
@@ -4784,7 +4924,7 @@ mod tests {
         let up = Readiness {
             loaded: true,
             leader: true,
-            caught_up: true,
+            copy: raft::OwnCopy::UpToDate,
             fresh: true,
             ..Default::default()
         };
@@ -4821,7 +4961,11 @@ mod tests {
                 ..up
             },
             Readiness {
-                caught_up: false,
+                copy: raft::OwnCopy::Behind,
+                ..up
+            },
+            Readiness {
+                copy: raft::OwnCopy::NotKnown,
                 ..up
             },
             Readiness {

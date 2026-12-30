@@ -30,7 +30,14 @@ fn numbers_count_as_numbers_and_a_pre_release_comes_before_its_release() {
 
 #[test]
 fn a_version_is_numbers_and_safe_in_a_name() {
-    for right in ["0.3.0", "1.0", "2.0.0-rc.1", "1.2.3+77"] {
+    for right in [
+        "0.3.0",
+        "1.0",
+        "2.0.0-rc.1",
+        "1.0.0-beta",
+        "1.2.3+77",
+        "1.2.3+build7",
+    ] {
         assert!(is_version(right), "{right}");
     }
     for wrong in [
@@ -45,6 +52,10 @@ fn a_version_is_numbers_and_safe_in_a_name() {
         "latest",
         "..",
         "1.0.0-\u{e4}",
+        // "p101" would come before "p99"
+        "7.6.0-p101",
+        "1.0.0-rc10",
+        "1.0.0-beta.2a",
     ] {
         assert!(!is_version(wrong), "{wrong:?}");
     }

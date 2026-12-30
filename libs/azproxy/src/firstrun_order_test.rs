@@ -51,7 +51,7 @@ fn server(name: &str, app: Word, order: Option<(u8, Stage)>) -> ProxySites {
     let mut row = SiteInfo::from_json(&serde_json::json!({ "host": HOST, "mode": "auto", "staged": [], "previews": { "count": 0, "open": 0, "last_end": 0 }, "bytes": 0, "changed": 0 })).unwrap();
     row.services.app = Some(ServiceState::new(1, app, 1, ""));
     row.services.setup = order.map(|(id, state)| Outcome { at: 1, id: azlin_sdt::text::hex(&[id; 16]), what: Do::Setup, state, said: "words".to_string() });
-    ProxySites { proxy: name.to_string(), address: String::new(), sites: Ok(vec![row]), memory: None, peers: None, disk: None }
+    ProxySites { proxy: name.to_string(), address: String::new(), sites: Ok(vec![row]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }
 }
 
 const STEP: Stage = Stage::Refused(Why::Step);

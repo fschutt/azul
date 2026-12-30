@@ -36,15 +36,15 @@ mod unix {
 
     #[test]
     fn a_command_that_ends_by_itself_keeps_its_exit_code() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "exit 7"]);
+        let mut command = Command::new(azul_testroom::child());
+        command.args(["code", "7"]);
         assert_eq!(run_limited(&mut command, Duration::from_secs(20), Duration::from_secs(1)).unwrap(), Some(7));
     }
 
     #[test]
     fn a_command_over_its_limit_is_ended_with_its_group_and_says_124() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 30 & sleep 30"]);
+        let mut command = Command::new(azul_testroom::child());
+        command.args(["leave", "30000", "wait", "30000"]);
         let began = std::time::Instant::now();
         let code = run_limited(&mut command, Duration::from_millis(300), Duration::from_secs(5)).unwrap();
         assert_eq!(code, Some(LIMIT_EXIT));
@@ -53,8 +53,8 @@ mod unix {
 
     #[test]
     fn a_command_that_ignores_the_first_signal_is_killed_after_the_grace() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "trap '' TERM; sleep 30"]);
+        let mut command = Command::new(azul_testroom::child());
+        command.args(["deaf", "wait", "30000"]);
         let began = std::time::Instant::now();
         let code = run_limited(&mut command, Duration::from_millis(200), Duration::from_millis(500)).unwrap();
         assert_eq!(code, Some(LIMIT_EXIT));
@@ -63,21 +63,21 @@ mod unix {
 
     #[test]
     fn the_end_of_a_command_is_its_code_the_limit_or_the_signal() {
-        let run = |script: &str, limit_ms: u64| {
-            let mut command = Command::new("sh");
-            command.args(["-c", script]);
+        let run = |words: &[&str], limit_ms: u64| {
+            let mut command = Command::new(azul_testroom::child());
+            command.args(words);
             run_limited_how(&mut command, Duration::from_millis(limit_ms), Duration::from_secs(5)).unwrap()
         };
-        assert_eq!(run("exit 7", 20_000), Ended::Code(7));
-        assert_eq!(run("kill -9 $$", 20_000), Ended::Signal(9));
-        assert_eq!(run("kill -15 $$", 20_000), Ended::Signal(15));
-        assert_eq!(run("sleep 30", 300), Ended::Limit);
+        assert_eq!(run(&["code", "7"], 20_000), Ended::Code(7));
+        assert_eq!(run(&["signal", "9"], 20_000), Ended::Signal(9));
+        assert_eq!(run(&["signal", "15"], 20_000), Ended::Signal(15));
+        assert_eq!(run(&["wait", "30000"], 300), Ended::Limit);
     }
 
     #[test]
     fn a_command_that_a_signal_ends_answers_none_in_run_limited() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "kill -9 $$"]);
+        let mut command = Command::new(azul_testroom::child());
+        command.args(["signal", "9"]);
         assert_eq!(run_limited(&mut command, Duration::from_secs(20), Duration::from_secs(1)).unwrap(), None);
     }
 }
@@ -91,13 +91,13 @@ fn a_group_is_signalled_only_when_its_pid_leads_it_and_is_not_one_of_azci() {
     assert!(!kill_group(std::process::id()), "the group of azci is left alone");
     assert!(!kill_group(u32::MAX), "a number above every pid");
     // a child inside the group of the test: left alone
-    let mut plain = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let mut plain = std::process::Command::new(azul_testroom::child()).args(["wait", "30000"]).spawn().unwrap();
     assert!(!kill_group(plain.id()));
-    assert!(plain.try_wait().unwrap().is_none(), "the sleep still runs");
+    assert!(plain.try_wait().unwrap().is_none(), "the child still runs");
     plain.kill().unwrap();
     plain.wait().unwrap();
     // a child that leads its own group: ended with the process it started
-    let mut leader = std::process::Command::new("sh").args(["-c", "sleep 30 & wait"]).process_group(0).spawn().unwrap();
+    let mut leader = std::process::Command::new(azul_testroom::child()).args(["leave", "30000", "reap"]).process_group(0).spawn().unwrap();
     assert!(kill_group(leader.id()));
     let status = leader.wait().unwrap();
     assert!(!status.success(), "{status}");
@@ -112,21 +112,21 @@ fn a_group_that_azci_made_is_ended_after_its_leader_exited_and_was_reaped() {
     use std::process::Stdio;
     use std::sync::mpsc;
     use std::time::Duration;
-    let mut leader = std::process::Command::new("sh").args(["-c", "sleep 31 & exit 0"]).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
+    let mut leader = std::process::Command::new(azul_testroom::child()).args(["leave", "31000"]).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
     let pid = leader.id();
     let mut pipe = leader.stdout.take().unwrap();
     assert!(leader.wait().unwrap().success());
-    // the sleep keeps the end of the pipe open until it is gone
+    // the child that is left keeps the end of the pipe open until it is gone
     let (done, ended) = mpsc::channel();
     std::thread::spawn(move || {
         let mut sink = Vec::new();
         let _ = pipe.read_to_end(&mut sink);
         let _ = done.send(());
     });
-    assert!(ended.recv_timeout(Duration::from_millis(300)).is_err(), "the sleep that the leader started runs");
+    assert!(ended.recv_timeout(Duration::from_millis(300)).is_err(), "what the leader started runs");
     assert!(!kill_group(pid), "the guarded form leaves the number of a process that is gone alone");
     assert!(kill_own_group(pid));
-    assert!(ended.recv_timeout(Duration::from_secs(10)).is_ok(), "the sleep ended with its group");
+    assert!(ended.recv_timeout(Duration::from_secs(10)).is_ok(), "it ended with its group");
     assert!(!kill_own_group(0) && !kill_own_group(1) && !kill_own_group(std::process::id()));
 }
 
@@ -135,13 +135,13 @@ fn a_group_that_azci_made_is_ended_after_its_leader_exited_and_was_reaped() {
 fn a_command_over_its_limit_ends_with_the_exit_code_of_the_limit_on_windows() {
     use std::{process::Command, time::{Duration, Instant}};
     let began = Instant::now();
-    let mut command = Command::new("ping");
-    command.args(["-n", "30", "127.0.0.1"]);
+    let mut command = Command::new(azul_testroom::child());
+    command.args(["wait", "30000"]);
     let code = run_limited(&mut command, Duration::from_secs(1), Duration::from_secs(1)).unwrap();
     assert_eq!(code, Some(LIMIT_EXIT));
     assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
-    let mut quick = Command::new("cmd");
-    quick.args(["/C", "exit 7"]);
+    let mut quick = Command::new(azul_testroom::child());
+    quick.args(["code", "7"]);
     assert_eq!(run_limited(&mut quick, Duration::from_secs(20), Duration::from_secs(1)).unwrap(), Some(7));
 }
 
@@ -192,19 +192,16 @@ fn a_start_is_tried_again_while_the_system_answers_busy_and_ends_at_once_on_anot
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_script_that_is_open_for_writing_is_run_when_the_writer_is_done() {
-    use std::{io::Write, os::unix::fs::PermissionsExt};
+fn a_program_that_is_open_for_writing_is_run_when_the_writer_is_done() {
     let folder = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-busy-{}", std::process::id())));
     std::fs::create_dir_all(&folder).unwrap();
-    let script = folder.join("busy.sh");
-    let mut writer = std::fs::File::create(&script).unwrap();
-    writer.write_all(b"#!/bin/sh\nexit 7\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let program = azul_testroom::stand_in(&folder, "busy", &["code", "7"]);
+    let writer = std::fs::OpenOptions::new().append(true).open(&program).unwrap();
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
         drop(writer);
     });
-    let mut command = std::process::Command::new(&script);
+    let mut command = std::process::Command::new(&program);
     let ended = run_limited_how(&mut command, std::time::Duration::from_secs(20), std::time::Duration::from_secs(1));
     release.join().unwrap();
     assert!(matches!(ended, Ok(Ended::Code(7))), "{ended:?}");
@@ -216,8 +213,8 @@ fn a_script_that_is_open_for_writing_is_run_when_the_writer_is_done() {
 fn a_program_ends_with_the_one_that_started_it() {
     use std::os::unix::process::ExitStatusExt;
     let mut child = std::thread::spawn(|| {
-        let mut command = std::process::Command::new("sh");
-        ends_with_us(command.args(["-c", "while :; do :; done"]));
+        let mut command = std::process::Command::new(azul_testroom::child());
+        ends_with_us(command.args(["wait", "120000"]));
         command.spawn().unwrap()
     })
     .join()

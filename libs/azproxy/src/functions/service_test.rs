@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::app_database::Need;
-use crate::fixtures::{container_with, keyset, open, HOST, PROGRAM, SITE};
+use crate::{fixtures::{container_with, keyset, open, HOST, PROGRAM, SITE}, runner_says::socket_for};
 
 fn text(functions: bool) -> String {
     let list = "[[site.web.server_functions]]\nname = \"cart.count\"\ncode = \"count_cart\"\nwho = [\"anon\"]\n\
@@ -199,7 +199,7 @@ fn with_a_program(dir: &TempDir, number: u64, at: &str, rows: &str) -> Site {
 
 /// Writes a secret where `azproxy set --site HOST --secret NAME` puts it.
 fn set_secret(store: &Store, name: &str, value: &str) {
-    let folder = store.proxy_root().join("secrets").join(HOST);
+    let folder = store.proxy().secrets_dir().join(HOST);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(name), value).unwrap();
 }
@@ -215,7 +215,7 @@ fn a_program_waits_for_a_secret_that_nobody_has_set_and_the_other_versions_go_on
     let (again, lines) = look(&mut service, &store, &shared, 1000);
     let sentence = format!("functions: the secret PAY_SECRET is not set for {HOST}: azproxy set --site {HOST} --secret PAY_SECRET --network NAME");
     assert!(again && lines == [sentence.as_str()], "{lines:?}");
-    assert!(runner.take().is_empty() && Secret::read(store.proxy_root(), HOST, "PAY_SECRET").is_none(), "nothing is made up");
+    assert!(runner.take().is_empty() && Secret::read(&store.proxy(), HOST, "PAY_SECRET").is_none(), "nothing is made up");
     assert_eq!(ServiceState::load(&store.functions_state_file()).unwrap().word, Word::Failed);
     // It would be looked at with all its files every few seconds, for as long as nobody sets the secret.
     let tree = shared.get().unwrap().dir().join("tree");

@@ -1273,6 +1273,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "azlin-space-entry-hash-v1",
         "hash: an entry of the log of a space",
     ),
+    (
+        "azlin-space-log-sealed-v1",
+        "hash: the sealed bytes that an entry of the log of a space names",
+    ),
     ("azlin-space-version-v1", "hash: a version of a file"),
     ("azlin-spaces-capability-v1", "hash: a capability"),
     ("azlin-spaces-entry-v1", "hash: an entry of a space chain"),
@@ -1321,10 +1325,6 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     (
         "azlin-offsite-v1",
         "seal: a file of a copy in another place",
-    ),
-    (
-        "azlin-space-log-sealed-v1",
-        "seal: the text of an entry of the log of a space",
     ),
     ("azlin-teamlog-sealed-v1", "seal: a field of a team log"),
     ("azlin-workspace-copy-v1", "seal: the copy of a workspace"),

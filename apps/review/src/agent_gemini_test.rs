@@ -329,10 +329,7 @@ fn a_key_that_leaks_into_what_the_program_says_is_scrubbed() {
 
 #[cfg(unix)]
 mod through_a_program {
-    use std::{
-        os::unix::fs::PermissionsExt,
-        path::{Path, PathBuf},
-    };
+    use std::path::PathBuf;
 
     use super::*;
     use crate::agent_backend::{never_cancelled, run_task, Body, ManualClock};
@@ -345,27 +342,6 @@ mod through_a_program {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a folder");
         dir
-    }
-
-    /// A program of the test's own (see the claude tests for why it is tried until it starts).
-    fn stand_in(dir: &Path, body: &str) -> PathBuf {
-        let path = dir.join("gemini");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("a script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("executable");
-        for _ in 0..200 {
-            match std::process::Command::new(&path)
-                .arg("--probe")
-                .stdin(std::process::Stdio::null())
-                .output()
-            {
-                Err(e) if e.raw_os_error() == Some(26) => {
-                    std::thread::sleep(std::time::Duration::from_millis(10))
-                }
-                _ => break,
-            }
-        }
-        path
     }
 
     fn run_with(
@@ -390,12 +366,11 @@ mod through_a_program {
     fn the_whole_path_runs_the_program_with_the_request_on_stdin_and_reads_its_json() {
         let dir = temp("whole");
         std::fs::write(dir.join("ok.json"), OK_FROM_SOURCE).expect("fixture");
-        let program = stand_in(
+        let [args, cwd, stdin, ok] = ["args", "cwd", "stdin", "ok.json"].map(|name| dir.join(name).display().to_string());
+        let program = azul_testroom::stand_in(
             &dir,
-            &format!(
-                "case \"$1\" in --probe) exit 0;; esac\nprintf '%s\\n' \"$@\" > '{d}/args'\npwd > '{d}/cwd'\ncat > '{d}/stdin'\ncat '{d}/ok.json'",
-                d = dir.display()
-            ),
+            "gemini",
+            &["args", &args, "write", &cwd, "{folder}", "keep", &stdin, "cat", &ok],
         );
         let scratch = dir.join("scratch");
         std::fs::create_dir_all(&scratch).expect("a folder");
@@ -427,7 +402,12 @@ mod through_a_program {
         let dir = temp("signedout");
         std::fs::write(dir.join("out"), EXPIRED_STDOUT).expect("fixture");
         std::fs::write(dir.join("err"), EXPIRED_STDERR).expect("fixture");
-        let program = stand_in(&dir, &format!("case \"$1\" in --probe) exit 0;; esac\ncat > /dev/null\ncat '{d}/out'\ncat '{d}/err' >&2\nexit 130", d = dir.display()));
+        let [out, err] = ["out", "err"].map(|name| dir.join(name).display().to_string());
+        let program = azul_testroom::stand_in(
+            &dir,
+            "gemini",
+            &["swallow", "cat", &out, "cat-err", &err, "code", "130"],
+        );
         let err = run_with(program, None).expect_err("signed out");
         assert!(
             matches!(err, AgentError::NotLoggedIn { ref program, .. } if program == "gemini"),

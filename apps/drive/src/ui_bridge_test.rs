@@ -38,6 +38,16 @@ fn the_page_says_that_the_password_is_new() {
     assert_eq!(said(&view).len(), 1);
 }
 
+/// The access lay in a file that every program of the person can read, and only a line of the log could have said so.
+#[test]
+fn the_page_says_that_other_programs_can_read_the_access() {
+    let mut view = BridgeView { now: Now::Serves, at_rest: AtRest::ClosedSoon, ..BridgeView::default() };
+    assert_eq!(said(&view).len(), 1);
+    view.at_rest = AtRest::Readable;
+    let says = said(&view);
+    assert!(says.len() == 2 && says[1].contains("other programs can read"), "{says:?}");
+}
+
 /// A port that changed is said with both numbers: the other programs still go to the old one.
 #[test]
 fn the_page_names_a_port_that_changed() {

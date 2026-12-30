@@ -40,13 +40,14 @@ use serde_json::json;
 
 use super::overlay::MAINTENANCE_SECS;
 use super::{my_server, PgEngine, PgHost};
+use crate::s3d::map::MayDelete;
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::shard::index::{Index, IndexConfig, Moved, VolumeRow};
 use crate::s3d::store::shard::volume::{
     advise, names, open_read, read_checked, scan, settle_unread, volume_numbers, volume_path,
     Doubt, Flaw, Hint, Patience, Repeated, Volume, TAKE_OUT_MAX,
 };
-use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore, INDEX_COPY};
+use crate::s3d::store::shard::{AskDelete, DiskSpec, ShardConfig, ShardStore, INDEX_COPY};
 use crate::s3d::Node;
 use crate::util::exclusive::{Exclusive, Running};
 use crate::util::ioclass::IoClass;
@@ -395,6 +396,16 @@ pub struct Work {
     /// be aborted).
     pub faults: Arc<Faults>,
     pub label: String,
+    /// Asked before old volumes go: while two maps are in dispute they stay ([`AskDelete`]).
+    pub ask: AskDelete,
+}
+
+/// Why no old volume goes now, if two maps are in dispute. The job stops then, and says so.
+fn waits(w: &Work) -> Option<String> {
+    match w.ask.now() {
+        MayDelete::Yes => None,
+        MayDelete::No(dispute) => Some(format!("no old volume is removed now: {dispute}")),
+    }
 }
 
 /// A disk's latency fault slows its compaction as it slows every other I/O of the disk (the
@@ -419,6 +430,11 @@ fn settle(w: &Work, ix: &mut Index, f: &mut JobFile) -> io::Result<()> {
         return Ok(());
     };
     if win.relocated {
+        if let Some(why) = waits(w) {
+            // the index points at the copies already, so the old volumes hold nothing that is read;
+            // a later job finds them without a live shard and removes them
+            return Err(io::Error::other(why));
+        }
         remove_volumes(&w.shard_dir, win.lo..=win.hi)?;
         let left = ix.forget_volumes(win.lo, win.hi)?;
         if left > 0 {
@@ -623,6 +639,9 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
     loop {
         if w.job.abort.load(Ordering::Relaxed) {
             return Ok(Status::Aborted);
+        }
+        if let Some(why) = waits(w) {
+            return Err(why);
         }
         let old: Vec<VolumeRow> = ix
             .volumes()
@@ -993,6 +1012,12 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
         }
         drop(done);
         drop(files);
+        // asked again after the copying, which takes hours: up to here the old volumes are what the
+        // index points at, and the window can still be given up
+        if let Some(why) = waits(w) {
+            abandon_window(w, f, None)?;
+            return Err(why);
+        }
         ix.relocate(&moved, &bad, &fresh_rows, lo, hi)
             .map_err(|e| format!("the index commit of volumes {lo}..={hi}: {e}"))?;
         // taken out for good now (a window given up before this commit took none, and counted none
@@ -1082,6 +1107,11 @@ impl PgEngine {
     ) -> Result<Partners, String> {
         if !store.has_disk(disk) {
             return Err(format!("disk {disk} is not open on this server"));
+        }
+        if let MayDelete::No(dispute) = store.may_delete() {
+            return Err(format!(
+                "a compaction removes old volumes, and nothing is deleted now: {dispute}"
+            ));
         }
         let own = self.own_liveness(map, me, store, azlin_proto::units::UnixSecs::new(now));
         let entries = self.liveness_with(&own);
@@ -1322,6 +1352,7 @@ impl PgEngine {
                 job: job.clone(),
                 faults: store.faults().clone(),
                 label: spec.label(),
+                ask: store.ask().clone(),
             };
             let watcher = self.clone().watch(store.clone(), disk, partners);
             let blocking = tokio::task::spawn_blocking(move || {
@@ -1452,6 +1483,13 @@ impl PgEngine {
                     self.overlay
                         .set_maintenance(disk, t.saturating_add(MAINTENANCE_SECS.to_i64()));
                     renewed = t;
+                }
+                if let MayDelete::No(dispute) = store.may_delete() {
+                    self.abort_compaction(
+                        disk,
+                        &format!("nothing is deleted now: {dispute}; this disk comes back at once"),
+                    );
+                    return;
                 }
                 let failed = store.stats().into_iter().find(|s| s.failed).map(|s| s.disk);
                 let gone = open_at_start

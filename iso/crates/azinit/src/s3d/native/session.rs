@@ -18,6 +18,7 @@ use super::account::Account;
 use super::answer::Refused;
 use super::between::{Body, Link};
 use super::counts::Counted;
+use super::limit::in_time;
 use super::names::Bucket;
 use super::reply::{whole, Reply};
 use super::store::{Moves, Standing, Store, TooFast};
@@ -119,7 +120,9 @@ impl<S: Store> Inner<S> {
             Caller::Known => {
                 let body = whole(body, HELLO_BODY_MOST).await?;
                 let shown = HelloBody::decode(&body)?;
-                let credential = self.judge.check(&self.store, &guest.link, shown).await?;
+                // the look into the control database is several questions, and each may take 20 seconds by itself
+                let judged = self.judge.check(&self.store, &guest.link, shown);
+                let credential = in_time(self.rules.answer, Refused::TooFew, judged).await?;
                 self.known_from_now(guest, credential)?;
             }
             // whoever has shown a credential does not become a stranger again

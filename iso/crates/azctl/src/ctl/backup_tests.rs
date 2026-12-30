@@ -70,6 +70,24 @@ fn servers_key() -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&[21; 32])
 }
 
+/// The daily export that a server makes at `made_at`, signed with its `key`, while no two maps are in dispute.
+async fn server_exports<H: HttpPost>(
+    db: &Client<H>,
+    copy: &azinit::s3d::offsite::DavClient,
+    plan: &azinit::s3d::turso_export::Plan,
+    key: &ed25519_dalek::SigningKey,
+    made_at: i64,
+) -> azinit::s3d::turso_export::Done {
+    let trash = || azinit::s3d::placed::Trash {
+        may_delete: azinit::s3d::map::MayDelete::Yes,
+        anew_from: None,
+    };
+    let now = azlin_proto::units::UnixSecs::new(made_at);
+    azinit::s3d::turso_export::export_to(db, copy, plan, key, now, trash)
+        .await
+        .unwrap()
+}
+
 fn export() -> Export {
     let rows = vec![
         vec![
@@ -624,9 +642,7 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
     )
     .unwrap();
     let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
-    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, &servers_key(), made_at)
-        .await
-        .unwrap();
+    let done = server_exports(&db, &copy, &plan, &servers_key(), made_at).await;
     assert_eq!(done.name, "turso-trial-2026-10-29.azlb");
     assert!(done.tables > 20 && done.rows >= 84, "{done:?}");
     let before = azlin_proto::backup::read_export(&db, "trial", made_at)
@@ -1108,9 +1124,7 @@ async fn a_stale_part_upload_is_deleted_by_the_next_export() {
     let (cfg, copy) = copy_with_parts(dir.path()).await;
     let plan = azinit::s3d::turso_export::plan_of(&cfg, azlin_proto::units::Days::new(30)).unwrap();
     let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
-    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, &servers_key(), made_at)
-        .await
-        .unwrap();
+    let done = server_exports(&db, &copy, &plan, &servers_key(), made_at).await;
     assert_eq!(
         done.pruned,
         vec!["turso-trial-2026-10-20.azlb.part".to_string()]
@@ -1725,7 +1739,7 @@ fn a_servers_export_is_sealed_to_the_strong_identity_once_the_row_names_it() {
 /// lost laptop) opened no export a server made, and nothing warned.
 #[tokio::test]
 async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
-    use azinit::s3d::turso_export::{export_to, plan_of, plan_with};
+    use azinit::s3d::turso_export::{plan_of, plan_with};
     azinit::util::install_crypto_provider();
     let dir = tempfile::tempdir().unwrap();
     let db = turso_in(&dir.path().join("turso"));
@@ -1759,18 +1773,14 @@ async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
     // without the row: A alone opens it (the old behaviour, the fallback)
     let old = plan_of(&cfg, days).unwrap();
     assert_eq!(old.source, Source::Toml);
-    let first = export_to(&db, &copy, &old, &servers_key(), made_at)
-        .await
-        .unwrap();
+    let first = server_exports(&db, &copy, &old, &servers_key(), made_at).await;
     let file = get(&first.name).await;
     assert!(open(&a, &file).is_ok());
     assert!(open(&b, &file).is_err(), "B is not a recipient yet");
     // with the row: both open the next day's
     let plan = plan_with(&cfg, days, Some(&row)).unwrap();
     assert_eq!(plan.source, Source::Row);
-    let next = export_to(&db, &copy, &plan, &servers_key(), made_at + 86_400)
-        .await
-        .unwrap();
+    let next = server_exports(&db, &copy, &plan, &servers_key(), made_at + 86_400).await;
     let file = get(&next.name).await;
     let (by_a, by_b) = (open(&a, &file).unwrap(), open(&b, &file).unwrap());
     assert_eq!(by_a, by_b);
@@ -1896,7 +1906,7 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
     use super::super::faulty_db_tests::{fail_from, with_faulty_db_keys};
     use super::super::keychain::tests::Counting;
     use super::super::keychain::Keyring;
-    use azinit::s3d::turso_export::{export_to, plan_with};
+    use azinit::s3d::turso_export::plan_with;
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().to_path_buf();
     let store = std::sync::Arc::new(Counting::default());
@@ -1991,9 +2001,7 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             assert_eq!(proof().await, NodeExport::NoneYet);
             // a server exports on the 3rd, encrypted to the repo's set: it opens
             let plan = plan_with(&ours, days, None).unwrap();
-            let made = export_to(&server_db, &copy, &plan, &servers_key(), day(3))
-                .await
-                .unwrap();
+            let made = server_exports(&server_db, &copy, &plan, &servers_key(), day(3)).await;
             match proof().await {
                 NodeExport::Opened { name, tables, .. } => {
                     assert_eq!(name, made.name);
@@ -2003,18 +2011,14 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             }
             // somebody else's server writes a file of the same shape on the same day: red
             let theirs = ed25519_dalek::SigningKey::from_bytes(&[22; 32]);
-            export_to(&server_db, &copy, &plan, &theirs, day(3))
-                .await
-                .unwrap();
+            server_exports(&server_db, &copy, &plan, &theirs, day(3)).await;
             match proof().await {
                 NodeExport::NotOpened { why, .. } => {
                     assert!(why.contains("none of our servers signed it"), "{why}");
                 }
                 other => panic!("a stranger's export was taken for a server's: {other:?}"),
             }
-            export_to(&server_db, &copy, &plan, &servers_key(), day(3))
-                .await
-                .unwrap();
+            server_exports(&server_db, &copy, &plan, &servers_key(), day(3)).await;
             // this computer's own timer exported on the 4th: its file is here and in the copy, and
             // is skipped - the server's of the 3rd is the one looked at
             let mine = "turso-trial-2026-11-04.azlb";
@@ -2034,9 +2038,7 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             // a server exports on the 5th to a set this key is not in: red, and it says why
             let stranger = age::x25519::Identity::generate().to_public().to_string();
             let wrong = plan_with(&node_toml(vec![stranger]), days, None).unwrap();
-            let bad = export_to(&server_db, &copy, &wrong, &servers_key(), day(5))
-                .await
-                .unwrap();
+            let bad = server_exports(&server_db, &copy, &wrong, &servers_key(), day(5)).await;
             match proof().await {
                 NodeExport::NotOpened { name, why } => {
                     assert_eq!(name, bad.name);

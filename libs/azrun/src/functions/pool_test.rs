@@ -19,7 +19,12 @@ struct Rig {
 
 impl Rig {
     fn new(limits: PoolLimits) -> Rig {
-        Rig { pools: Pools::start(limits, Arc::new(Direct::new())), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") }
+        Rig::beside(limits, &Arc::default())
+    }
+
+    /// The pools of one network of a machine whose other pools are in `together`.
+    fn beside(limits: PoolLimits, together: &Arc<Together>) -> Rig {
+        Rig { pools: Pools::start(limits, Arc::new(Direct::new()), together), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") }
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -148,18 +153,25 @@ fn two_hundred_calls_at_once_get_their_own_answer_each_from_a_process_of_its_own
 
 #[test]
 fn a_full_queue_and_a_long_wait_say_when_to_come_back() {
-    let limits = PoolLimits { running_per_site: 1, queue: 1, queue_wait: Duration::from_millis(300), ..patient() };
+    let limits = PoolLimits { running_per_site: 1, queue: 1, queue_wait: Duration::from_secs(2), ..patient() };
     let rig = Rig::with(limits);
     rig.until_ready("shop.test", 1, 1);
     thread::scope(|scope| {
-        let slow = scope.spawn(|| rig.call(&json!({ "do": "slow", "ms": 1500 })));
-        thread::sleep(Duration::from_millis(200));
+        let gate = Arc::clone(&rig.pools.lock().gates["shop.test"]);
+        let until = |what: &str, is_so: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(60);
+            while !is_so() {
+                assert!(Instant::now() < end, "{what}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let slow = scope.spawn(|| rig.call(&json!({ "do": "slow", "ms": 4000 })));
+        until("the first one runs", &|| gate.free() == 0);
         let waits = scope.spawn(|| rig.call(&json!({ "do": "echo" })));
-        thread::sleep(Duration::from_millis(100));
-        let began = Instant::now();
-        assert!(matches!(rig.call(&json!({ "do": "echo" })), Err(Failure::Busy { retry_after_s: 1.. })));
-        assert!(began.elapsed() < Duration::from_millis(150), "a full queue answers at once");
-        assert!(matches!(waits.join().unwrap(), Err(Failure::Busy { retry_after_s: 1.. })));
+        until("the second one waits", &|| gate.waiting() == 1);
+        // the whole time of the queue is the answer of a full one, given at once. Whoever has waited is told a second
+        assert!(matches!(rig.call(&json!({ "do": "echo" })), Err(Failure::Busy { retry_after_s: 2 })));
+        assert!(matches!(waits.join().unwrap(), Err(Failure::Busy { retry_after_s: 1 })));
         assert!(slow.join().unwrap().is_ok());
     });
 }
@@ -338,6 +350,97 @@ fn a_call_takes_the_place_of_a_sandbox_that_nobody_asked_for() {
     assert!(rig.call(&json!({ "do": "echo" })).is_ok());
 }
 
+/// A server went into another network, and the sites of both have functions. RED when each network has the whole cap for itself, so that the machine runs twice as
+/// many sandboxes as it has memory for, or when a call of the one waits in vain because the sandboxes of the other stand by.
+#[test]
+fn two_networks_share_the_places_of_the_machine() {
+    let together = Arc::default();
+    let limits = PoolLimits { sandboxes: 2, ahead: 1, ..patient() };
+    let (first, second) = (Rig::beside(limits.clone(), &together), Rig::beside(limits, &together));
+    for site in ["one.test", "two.test"] {
+        first.announce(set(site, 1, first.dir.path()));
+        first.until_ready(site, 1, 1);
+    }
+    second.announce(set("shop.test", 1, second.dir.path()));
+    let all = || first.pools.view(None)["alive"].as_u64().unwrap() + second.pools.view(None)["alive"].as_u64().unwrap();
+    // Longer than two looks of a keeper.
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(all(), 2, "the second one starts none ahead");
+    assert!(second.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok(), "a call gets a place");
+    assert!(first.call_of("one.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok(), "also one of the first network after it");
+    // The places of a network that ended are free.
+    first.pools.shutdown();
+    second.announce(set("blog.test", 1, second.dir.path()));
+    second.until_ready("shop.test", 1, 1);
+    second.until_ready("blog.test", 1, 1);
+    assert_eq!(together.lock().alive.len(), 1);
+}
+
+/// Two calls of another network wait: one came before the call of this one, one after it. RED when a network takes a free place that is for a call that came first.
+#[test]
+fn a_free_place_is_for_the_call_that_came_first() {
+    let together: Arc<Together> = Arc::default();
+    let rig = Rig::beside(PoolLimits { sandboxes: 1, ahead: 1, ..patient() }, &together);
+    let echo = |wait: u64| rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_millis(wait));
+    // Other pools that never look: their calls wait as long as the test wants. The first one stands there before a sandbox could be started ahead.
+    let other = ("other.test".to_string(), 1);
+    let first = together.queue(u64::MAX, &other);
+    rig.announce(set("shop.test", 1, rig.dir.path()));
+    assert!(matches!(echo(1500), Err(Failure::Busy { .. })), "the place is for the call that waits already");
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| echo(60_000));
+        let until = Instant::now() + Duration::from_secs(60);
+        while together.lock().queue.len() < 2 {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _later = together.queue(u64::MAX, &other);
+        drop(first);
+        assert!(waits.join().unwrap().is_ok(), "nobody is before it any more");
+    });
+    assert!(together.lock().queue.is_empty());
+}
+
+/// RED when a network whose calls come without a pause keeps the only place, or when the one that was there first gets it each time.
+#[test]
+fn three_networks_with_calls_without_a_pause_share_one_place() {
+    let together = Arc::default();
+    let limits = PoolLimits { sandboxes: 1, ahead: 1, ..patient() };
+    let rigs = [(); 3].map(|()| Rig::beside(limits.clone(), &together));
+    for rig in &rigs {
+        rig.announce(set("shop.test", 1, rig.dir.path()));
+    }
+    let answered = [(); 3].map(|()| AtomicUsize::new(0));
+    thread::scope(|scope| {
+        let until = Instant::now() + Duration::from_secs(60);
+        let all_have = || answered.iter().all(|count| count.load(Ordering::SeqCst) >= 3);
+        for (rig, count) in rigs.iter().zip(&answered) {
+            for _ in 0..2 {
+                scope.spawn(move || {
+                    while !all_have() && Instant::now() < until {
+                        if rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok() {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        }
+    });
+    assert!(answered.iter().all(|count| count.load(Ordering::SeqCst) >= 3), "{answered:?}");
+}
+
+/// RED when a call that comes while others wait takes the sandbox that was started for the first of them.
+#[test]
+fn a_new_call_does_not_go_before_the_ones_that_wait() {
+    let together: Arc<Together> = Arc::default();
+    let key = ("shop.test".to_string(), 1);
+    let (first, second) = (together.queue(1, &key), together.queue(1, &key));
+    let _elsewhere = together.queue(2, &key);
+    assert_eq!([Some(&first), Some(&second), None].map(|ticket| together.before(1, &key, ticket)), [0, 1, 2]);
+    drop(first);
+    assert_eq!([Some(&second), None].map(|ticket| together.before(1, &key, ticket)), [0, 1]);
+}
+
 #[test]
 fn a_call_for_something_that_is_not_there_is_told_so() {
     for_both(|_, rig| {
@@ -411,7 +514,7 @@ impl Start for Refusing {
 /// Calls a version of whose program no sandbox starts, twenty times at once and then once more. Gives the last answer, the starts and the log.
 fn call_without_a_program(why: NoStart) -> (Failure, usize, String) {
     let starter = Arc::new(Refusing { why, starts: AtomicUsize::new(0), over: Default::default() });
-    let pools = Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>);
+    let pools = Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>, &Arc::default());
     let rig = Rig { pools, logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
     rig.announce(set_of(Of::TheSite, "shop.test", 1, rig.dir.path()));
     thread::scope(|scope| {
@@ -507,7 +610,7 @@ fn until_waiting(rig: &Rig, version: u64, count: u64) {
 fn calls_that_wait_for_a_program_take_no_place_from_the_version_that_is_ready() {
     let starter = Arc::new(Waits { direct: Direct::new(), begins: Mutex::new(false), changed: Condvar::new() });
     let limits = PoolLimits { running_per_site: 2, queue: 3, ..patient() };
-    let rig = Rig { pools: Pools::start(limits, Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    let rig = Rig { pools: Pools::start(limits, Arc::clone(&starter) as Arc<dyn Start>, &Arc::default()), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
     rig.announce(set_of(Of::Tools, "shop.test", 1, rig.dir.path()));
     let mut preview = set_of(Of::TheSite, "shop.test", 2, &rig.dir.path().join("preview"));
     preview.live = false;
@@ -560,7 +663,7 @@ impl Made {
 
     /// A runner with one site, whose version is not announced yet.
     fn rig(self: &Arc<Made>) -> Rig {
-        Rig { pools: Pools::start(patient(), Arc::new(Starter(Arc::clone(self)))), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") }
+        Rig { pools: Pools::start(patient(), Arc::new(Starter(Arc::clone(self))), &Arc::default()), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") }
     }
 }
 
@@ -779,7 +882,7 @@ impl Cell for Prints {
 fn a_sandbox_that_ended_counts_also_when_a_call_finds_it() {
     let limits = PoolLimits::default();
     // Nobody starts its keeper.
-    let pools = Pools { limits, starter: Arc::new(Direct::new()), state: Mutex::new(State::default()), changed: Condvar::new() };
+    let pools = Pools { limits, starter: Arc::new(Direct::new()), together: Arc::default(), number: 1, state: Mutex::new(State::default()), changed: Condvar::new() };
     let mut entry = Entry::new(Arc::new(set("shop.test", 1, std::path::Path::new("/nowhere"))), String::new(), Logs::open(None, &Limits::default()));
     let cell = Prints { stream: UnixStream::pair().unwrap().0, spent: Arc::new(Mutex::new(Spent::Gone)), looks: AtomicUsize::new(0), ended: Some(Ended::ByItself("exit code 0".to_string())) };
     entry.ready.push_back(Spare::new(Box::new(cell), Duration::from_secs(2)));
@@ -846,10 +949,31 @@ impl Start for NoHost {
 #[test]
 fn a_program_that_the_host_cannot_load_is_compiled_again_after_the_pauses_of_a_compiler() {
     let starter = Arc::new(NoHost { compiled: AtomicUsize::new(0), starts: AtomicUsize::new(0) });
-    let rig = Rig { pools: Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    let rig = Rig { pools: Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>, &Arc::default()), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
     rig.announce(set_of(Of::TheSite, "shop.test", 1, rig.dir.path()));
     rig.until("the second pause is longer", || rig.log().contains("the next try is in 4 seconds"));
     assert_eq!((starter.compiled.load(Ordering::SeqCst), starter.starts.load(Ordering::SeqCst)), (2, 2), "{}", rig.log());
+}
+
+/// The call of the first network waits for the compiler, which may take minutes. It stands in no queue for the one place that there is.
+#[test]
+fn a_call_that_waits_for_its_program_holds_no_place_of_another_network() {
+    let together: Arc<Together> = Arc::default();
+    let limits = || PoolLimits { sandboxes: 1, ..patient() };
+    let starter = Arc::new(Waits { direct: Direct::new(), begins: Mutex::new(false), changed: Condvar::new() });
+    let first = Rig { pools: Pools::start(limits(), Arc::clone(&starter) as Arc<dyn Start>, &together), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    first.announce(set_of(Of::TheSite, "shop.test", 1, first.dir.path()));
+    let second = Rig::beside(limits(), &together);
+    second.announce(set("other.test", 1, second.dir.path()));
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| first.call(&json!({ "do": "echo" })));
+        until_waiting(&first, 1, 1);
+        // It would wait for as long as the compiler of the first one, which this test does not let begin.
+        assert!(second.call_of("other.test", 1, &json!({ "do": "echo" }), Duration::from_secs(20)).is_ok(), "{}", second.log());
+        assert!(!waits.is_finished(), "{}", first.log());
+        starter.begin();
+        assert!(waits.join().unwrap().is_ok(), "{}", first.log());
+    });
 }
 
 /// Its host does not come, and `at_once` starts wait for it.
@@ -873,7 +997,7 @@ impl Start for OneHost {
 #[test]
 fn a_host_that_did_not_come_is_one_failure_for_all_who_waited_for_it() {
     let starter = Arc::new(OneHost { at_once: 4, waiting: Mutex::new(0), changed: Condvar::new() });
-    let rig = Rig { pools: Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    let rig = Rig { pools: Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>, &Arc::default()), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
     rig.announce(set_of(Of::TheSite, "shop.test", 1, rig.dir.path()));
     thread::scope(|scope| {
         let calls: Vec<_> = (0..4).map(|_| scope.spawn(|| rig.call(&json!({ "do": "echo" })))).collect();
@@ -910,7 +1034,7 @@ impl Start for FailsLate {
 #[test]
 fn what_a_late_start_says_of_the_old_program_is_not_noted_for_the_new_one() {
     let starter = Arc::new(FailsLate { direct: Direct::new(), began: AtomicUsize::new(0), goes_on: Mutex::new(false), changed: Condvar::new() });
-    let rig = Rig { pools: Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    let rig = Rig { pools: Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>, &Arc::default()), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
     rig.announce(set("shop.test", 1, rig.dir.path()));
     rig.until("the first start has begun", || starter.began.load(Ordering::SeqCst) == 1);
     let mut new = set("shop.test", 1, rig.dir.path());
@@ -930,7 +1054,7 @@ fn after_a_restart_a_call_waits_for_its_program() {
     let starter = Arc::new(Waits { direct: Direct::new(), begins: Mutex::new(false), changed: Condvar::new() });
     // Two sandboxes for all sites, and five sites that wait for the compiler.
     let limits = PoolLimits { sandboxes: 2, queue_wait: Duration::from_millis(50), ..patient() };
-    let rig = Rig { pools: Pools::start(limits, Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    let rig = Rig { pools: Pools::start(limits, Arc::clone(&starter) as Arc<dyn Start>, &Arc::default()), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
     for site in ["a.test", "b.test", "c.test", "d.test", "shop.test"] {
         let mut set = set_of(Of::TheSite, site, 1, &rig.dir.path().join(site));
         set.functions.iter_mut().for_each(|function| function.time_ms = if site == "a.test" { 400 } else { 30_000 });

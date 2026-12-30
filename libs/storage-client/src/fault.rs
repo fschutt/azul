@@ -61,12 +61,17 @@ pub enum NoLink {
     BadAddress,
 }
 
+const TOO_FEW: &str = "too few storage servers are there now; it goes on when one is back";
+
 impl fmt::Display for NoLink {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             NoLink::NoneKnown => out.write_str("no storage server is known"),
             NoLink::OtherNode => {
                 out.write_str("another server answers at the address of the storage server")
+            }
+            NoLink::NoProof(NoProof::OtherKind(_)) => {
+                out.write_str("the server at this address is no storage server")
             }
             NoLink::NoProof(why) => write!(out, "the server at this address: {why}"),
             NoLink::Silent => out.write_str("the storage server did not answer in time"),
@@ -75,6 +80,10 @@ impl fmt::Display for NoLink {
                 out.write_str("the server speaks another protocol, or another version of it")
             }
             NoLink::Ended => out.write_str("the server ended the connection at once"),
+            NoLink::Refused(Refusal::RetryAfter(RetryAfter {
+                why: WhyWait::TooFew,
+                ..
+            })) => out.write_str(TOO_FEW),
             NoLink::Refused(why) => refused(why.status(), out),
             NoLink::TurnedAway(status) => refused(*status, out),
             NoLink::NoCredential => out.write_str("this device could not say who it is"),
@@ -277,9 +286,7 @@ impl fmt::Display for NotDone {
                         ..
                     }),
                 ..
-            } => {
-                out.write_str("too few storage servers are there now; it goes on when one is back")
-            }
+            } => out.write_str(TOO_FEW),
             NotDone::Later { why, after } => write!(
                 out,
                 "the storage server asks to come back in {} s: {}",

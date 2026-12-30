@@ -1,7 +1,6 @@
 //! A database browsed as files: a PostgreSQL or MySQL / MariaDB database or a SQLite file,
 //! its tables as folders, every row a JSON file named by its key, a table's rows as a CSV file -
-//! read-only. The layout and the SQL are [`crate::tables`]'s; this is the driver: sqlx 0.8, the
-//! one OpenDAL's postgresql / mysql / sqlite services use.
+//! read-only. The layout and the SQL are [`crate::tables`]'s; this is the driver: sqlx 0.9.
 //!
 //! Every call blocks: it runs on [`crate::runtime`]'s runtime from the calling thread (an azul
 //! `Thread`, never a UI callback). Opening checks the settings and connects to nothing; the
@@ -14,6 +13,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fmt,
+    net::IpAddr,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -24,6 +24,7 @@ use sqlx::{
     mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlSslMode},
     postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode},
     sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions},
+    AssertSqlSafe,
 };
 
 use crate::{
@@ -51,7 +52,7 @@ pub(crate) const PG_READ_ONLY: &str = "SET SESSION CHARACTERISTICS AS TRANSACTIO
 pub(crate) const MYSQL_READ_ONLY: &str = "SET SESSION TRANSACTION READ ONLY";
 
 /// How to connect, per engine.
-enum Connect {
+pub(crate) enum Connect {
     Sqlite(SqliteConnectOptions),
     Postgres(PgConnectOptions),
     Mysql(MySqlConnectOptions),
@@ -89,7 +90,7 @@ macro_rules! on_pool {
 /// Rows of three texts.
 async fn fetch_triples(
     pool: &Pool,
-    sql: &str,
+    sql: &'static str,
     binds: &[String],
 ) -> Result<Vec<(String, String, String)>, sqlx::Error> {
     on_pool!(pool, p, Db => {
@@ -101,14 +102,15 @@ async fn fetch_triples(
     })
 }
 
-/// Rows of two texts.
+/// Rows of two texts. `sql` is a query of [`crate::tables`]: the names of tables and columns in it
+/// are quoted there, and every value of a row goes in through `binds`.
 async fn fetch_pairs(
     pool: &Pool,
-    sql: &str,
+    sql: String,
     binds: &[String],
 ) -> Result<Vec<(String, String)>, sqlx::Error> {
     on_pool!(pool, p, Db => {
-        let mut query = sqlx::query_as::<Db, (String, String)>(sql);
+        let mut query = sqlx::query_as::<Db, (String, String)>(AssertSqlSafe(sql));
         for value in binds {
             query = query.bind(value.clone());
         }
@@ -116,10 +118,10 @@ async fn fetch_pairs(
     })
 }
 
-/// Rows of one text.
-async fn fetch_texts(pool: &Pool, sql: &str, binds: &[String]) -> Result<Vec<String>, sqlx::Error> {
+/// Rows of one text. For `sql` the same holds as for [`fetch_pairs`].
+async fn fetch_texts(pool: &Pool, sql: String, binds: &[String]) -> Result<Vec<String>, sqlx::Error> {
     on_pool!(pool, p, Db => {
-        let mut query = sqlx::query_scalar::<Db, String>(sql);
+        let mut query = sqlx::query_scalar::<Db, String>(AssertSqlSafe(sql));
         for value in binds {
             query = query.bind(value.clone());
         }
@@ -242,7 +244,36 @@ fn sqlite_connect(options: &BTreeMap<String, String>) -> Result<(Connect, String
     Ok((Connect::Sqlite(connect), label))
 }
 
-fn postgres_connect(
+/// The variables from which sqlx fills settings that cannot be emptied again afterwards: another address
+/// for every host, certificates and a key, options for the session.
+static PG_VARIABLES: [&str; 5] = ["PGHOSTADDR", "PGOPTIONS", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY"];
+
+/// Refuses to connect when the environment (`is_set`) has a word in the connection: a drive uses its own
+/// settings alone. A PGHOSTADDR, for example, would send its password to another computer. `host` as an
+/// address is safe from that one: [`postgres_connect`] sets it over the variable.
+pub(crate) fn only_the_drives_settings(is_set: &dyn Fn(&str) -> bool, host: &str) -> Result<(), DriveError> {
+    let has_an_address = host.parse::<IpAddr>().is_ok();
+    let found: Vec<&str> = PG_VARIABLES
+        .iter()
+        .copied()
+        .filter(|name| is_set(name) && !(has_an_address && *name == "PGHOSTADDR"))
+        .collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    // Whoever has a certificate authority of their own hears that this way is closed for now.
+    let authority = if found.contains(&"PGSSLROOTCERT") {
+        ". A drive has no setting for a certificate authority of your own yet"
+    } else {
+        ""
+    };
+    Err(DriveError::InvalidConfig(format!(
+        "the environment of this program sets {}, which would change the connection to {host}. A drive uses its own settings alone. Remove that from the environment, then start the program again{authority}",
+        found.join(", ")
+    )))
+}
+
+pub(crate) fn postgres_connect(
     options: &BTreeMap<String, String>,
     secrets: &SecretOptions,
 ) -> Result<(Connect, String), DriveError> {
@@ -264,15 +295,20 @@ fn postgres_connect(
             )))
         }
     };
-    let mut connect = PgConnectOptions::new()
+    only_the_drives_settings(&|name| std::env::var_os(name).is_some(), host)?;
+    // sqlx starts with what PGHOST, PGUSER, PGPASSWORD and the others say, so each of them is set here.
+    // Without a password an empty one is set, which is what sqlx sends for none: the one in PGPASSWORD or
+    // in ~/.pgpass is for another server.
+    let mut connect = PgConnectOptions::new_without_pgpass()
         .host(host)
         .port(port)
         .database(database)
         .username(user)
         .ssl_mode(ssl)
-        .application_name("azul-storage");
-    if let Some(password) = password(secrets) {
-        connect = connect.password(password);
+        .application_name("azul-storage")
+        .password(password(secrets).unwrap_or(""));
+    if let Ok(address) = host.parse::<IpAddr>() {
+        connect = connect.hostaddr(address);
     }
     Ok((Connect::Postgres(connect), format!("{database} on {host}")))
 }
@@ -295,6 +331,7 @@ fn mysql_connect(
             )))
         }
     };
+    // sqlx reads no variable and no file for MySQL.
     let mut connect = MySqlConnectOptions::new()
         .host(host)
         .port(port)
@@ -671,7 +708,7 @@ impl DatabaseDrive {
         let sql = self
             .dialect
             .rows_sql(&table.reference, &table.columns, &table.key, limit, offset);
-        let found = fetch_pairs(pool, &sql, &[])
+        let found = fetch_pairs(pool, sql, &[])
             .await
             .map_err(|e| self.failure(e, folder))?;
         Ok(found
@@ -700,7 +737,7 @@ impl DatabaseDrive {
         let (sql, binds) =
             self.dialect
                 .row_sql(&table.reference, &table.columns, &table.key, &lookup);
-        let found = fetch_texts(pool, &sql, &binds)
+        let found = fetch_texts(pool, sql, &binds)
             .await
             .map_err(|e| self.failure(e, &key))?;
         found
