@@ -44,7 +44,7 @@ pub const HOST_MAX: usize = 253;
 /// The most proxies this module lists.
 pub const MAX_PROXIES: usize = 256;
 /// The longest `NAME@HOST` without its `@`: a file name has 255 bytes at most, and the part file it is written to first ([`PartFile`]) has 24 more.
-const SITE_FILE_BYTES: usize = 230;
+pub(crate) const SITE_FILE_BYTES: usize = 230;
 /// The longest name of an object of a drive.
 pub const OBJECT_MAX: usize = 1024;
 /// The longest name of an instance of a proxy on its server: the user `azproxy-NAME` must fit the 32 characters of a user name.
@@ -342,7 +342,7 @@ pub fn site_id(home: &Path, name: &str, site: Option<&str>, rng: &mut dyn Rng) -
     let file = match site {
         None => name.to_string(),
         Some(host) if valid_host(host) && host.len() + name.len() <= SITE_FILE_BYTES => format!("{name}@{host}"),
-        Some(host) => return Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", SITE_FILE_BYTES - name.len()))),
+        Some(host) => return Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", SITE_FILE_BYTES.saturating_sub(name.len())))),
     };
     site_id_in(&home.join("sites"), &file, rng)
 }

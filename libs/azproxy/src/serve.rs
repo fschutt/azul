@@ -93,8 +93,9 @@ struct Seen {
     runs: Vec<Arc<SiteRun>>,
 }
 
-/// The way from the main loop to the thread that writes those files. The loop never waits for the disk: systemd starts a program anew whose loop
-/// stands still, and a network disk that hangs for two minutes would then take every site away, the ones on other disks too.
+/// The way from the main loop to the thread that writes those files. The loop does not wait until they are written: systemd starts a program anew
+/// whose loop stands still, and a disk that takes no writes for two minutes would then take every site away. The loop itself still reads the folder of
+/// this server once a second, to see new versions.
 struct ToTheDisk {
     way: mpsc::SyncSender<Seen>,
     late: Trouble,

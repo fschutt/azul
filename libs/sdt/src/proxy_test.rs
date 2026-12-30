@@ -223,6 +223,9 @@ fn every_site_of_a_proxy_has_an_id_of_its_own_and_a_name_that_is_no_host_has_non
     }
     let long = format!("{}.test", "a".repeat(246));
     assert_eq!(site_id(dir.path(), "web", Some(&long), &mut SeqRng::counting(1, 16)).unwrap_err().code, "sdt-site-name", "a name that would not fit as a file name");
+    // The name of the proxy alone is longer than both may be together.
+    let refused = site_id(dir.path(), &"p".repeat(250), Some("a.test"), &mut SeqRng::counting(1, 16)).unwrap_err();
+    assert!(refused.code == "sdt-site-name" && refused.detail.contains("not more than 0 characters"), "{refused:?}");
 }
 
 #[cfg(unix)]
