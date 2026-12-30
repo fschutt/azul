@@ -340,7 +340,7 @@ fn s9e_20_an_app_principals_credential_always_narrows() {
         perms: AppPerms::READ,
     })])
     .expect("a scope");
-    // device None, family None, scopes Some: fine.
+    // device None, scopes Some: fine.
     let app = as_app(claims_of(grant()), scopes.clone());
     let credential = signed_credential(&f.cred, &f.cert, app.clone());
     let verified = verify_credential(
@@ -369,22 +369,6 @@ fn s9e_20_an_app_principals_credential_always_narrows() {
         .err(),
         Some(CredError::Malformed)
     );
-    // A device credential without its family: malformed.
-    let mut device = claims_of(grant());
-    device.family = None;
-    let credential = signed_credential(&f.cred, &f.cert, device);
-    assert_eq!(
-        verify_credential(
-            &credential,
-            &shown(),
-            &f.anchors,
-            &placement(),
-            now(ISSUED),
-            &f.rules
-        )
-        .err(),
-        Some(CredError::Malformed)
-    );
     // Present and empty scopes allow nothing and are no credential either.
     let mut empty = app.clone();
     empty.scopes = Some(Scopes::empty());
@@ -401,14 +385,13 @@ fn s9e_20_an_app_principals_credential_always_narrows() {
         .err(),
         Some(CredError::Malformed)
     );
-    // The issuer refuses all three before it signs.
+    // The issuer refuses it before it signs.
     let issuer = CredentialIssuer::new(&f.cred, f.cert.clone(), &f.anchors, at(ISSUED), &mut ent())
         .expect("issuer");
     let to_grant = |c: azlin_creds::CredentialClaims| azlin_creds::GrantClaims {
         account: c.account,
         member: c.member,
         device: c.device,
-        family: c.family,
         policy_epoch: c.policy_epoch,
         scopes: c.scopes,
         issued_at: c.issued_at,

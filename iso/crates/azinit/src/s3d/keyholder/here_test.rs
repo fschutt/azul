@@ -17,7 +17,6 @@ fn facts(account: u8, now: LeaderTime) -> GrantClaims {
         account: AccountId::from_bytes([account; 16]),
         member: MemberId::from_bytes([2; 16]),
         device: None,
-        family: None,
         policy_epoch: PolicyEpoch::ZERO,
         scopes: Some(Scopes::new(vec![Scope::LogAppend { log }]).unwrap()),
         issued_at: now,

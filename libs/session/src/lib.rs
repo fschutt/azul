@@ -1,27 +1,30 @@
 //! The session of a device: how it gets a new credential before the old one ends, and why no lost
 //! message, full disk or second program can lock its owner out.
 //!
-//! A credential lives for some hours. The device asks for the next one with `session_refresh`. Most
-//! devices prove themselves with their key. Whoever has no key has a token instead, and the server
-//! gives a new token with each credential. The old one is spent then.
+//! A credential lives for some hours. The device asks for the next one with `session_refresh`, and
+//! proves with its key that it is the one. The key is all that it needs: there is no other secret that
+//! could be lost, stolen or spent. A new device asks in the same way as soon as it is let in.
 //!
-//! A token has a trap, and most of this crate is about it. The server gives a token up when somebody
-//! shows it a second time after the next one was used, because that is what a thief would do. A
-//! device that is not careful looks the same:
+//! So whatever goes wrong, the device asks again, and at once:
 //!
-//! | what happens | what the thief-alarm would see | what this crate does |
-//! |---|---|---|
-//! | the answer is lost, and the device asks again while the first question is still on its way | the old token twice | it waits until no server can be working on the first one ([`GONE`]) |
-//! | two programs of one computer ask at the same time | the old token twice | one asks, the other one takes what it got ([`NotNow::Renewed`]) |
-//! | the new token is used, and the program ends before it is written down | the old token after the new one | it is written down first |
+//! | what happens | what follows |
+//! |---|---|
+//! | the answer is lost, and a server may still be working on the question | the device asks again, and both answers are good |
+//! | a server is behind, or too busy | the next server is asked, with a new signature for its connection |
+//! | two programs of one computer want one at the same time | one asks, and the other one takes what it got |
+//! | the disk is full, or the record is damaged | this run of the program goes on; the next one asks once more |
 //!
-//! With a key none of this matters: each question is signed anew for its connection, so a device
-//! with a key asks again at once.
+//! Each question names the credential that the device got last. That stops nobody, it only makes a copy
+//! of the key visible: somebody who has copied it asks too, and from then on the two name different ones.
+//! The person sees in the list of the devices on which day that was: [`OwnDevice::twice_on`]. So that one
+//! device alone never looks like that, one program asks at a time ([`Keep::alone`]), and only the answer to
+//! the last question counts ([`Turn::answered`]).
 //!
 //! | module | what it has |
 //! |---|---|
 //! | [`who`] | who asks, and the proof with his key: [`Me`] |
-//! | [`session`] | [`Session`]: the credential that counts now; [`Turn`] and [`Sent`]: a question for the next one |
+//! | [`outside`] | the same proofs with a key that the program cannot read, as in a browser |
+//! | [`session`] | [`Session`]: the credential that counts now; [`Turn`]: the questions for the next one |
 //! | [`answer`] | what an answer means for the program: [`Answered`], [`Refused`] |
 //! | [`keep`] | the place where the program keeps it: [`Keep`] |
 //! | [`mod@reach`] | whether a server has read far enough for this device: [`Reach`] |
@@ -46,6 +49,7 @@
 
 pub mod answer;
 pub mod keep;
+pub mod outside;
 pub mod reach;
 pub mod session;
 pub mod who;
@@ -56,7 +60,9 @@ mod record;
 mod testkit_test;
 
 pub use answer::{Answered, Closed, Ended, NotTaken, Refused, Said, Saved};
+pub use azlin_creds::OwnDevice;
 pub use keep::{Keep, KeepFault, NotAlone, Stored};
+pub use outside::{HelloToSign, QuestionToSign};
 pub use reach::{further, reach, Reach};
-pub use session::{AskAgain, LocalTime, NoQuestion, NotNow, Sent, Session, Show, Turn, GONE};
+pub use session::{LocalTime, NotNow, Session, Show, Turn};
 pub use who::{Chip, Me, NoSignature, NotSigned, Signs, Who};

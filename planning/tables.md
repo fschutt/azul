@@ -509,7 +509,6 @@ H48(name, part) is SHA-384 over `"azlin-hash48-v1"`, a zero byte, then the name 
 | Probe of a new key | `azlin-key-probe-v1` | that key | 1 which: 0 identity key, 1 credential key; 2 metadata group; 3 number of the key; 4 id of the key: 48 bytes |
 | Refresh with the device's key | `azlin-refresh-v2` | the device's key | account, device, the connection's exporter (RFC 8446 section 7.5): 64 bytes |
 | Refresh of an app | `azlin-app-refresh-v2` | the app's key | account, member, the connection's exporter: 64 bytes |
-| End of an enrolment | `azlin-enroll-finish-v2` | the new device's key | account, device, the connection's exporter: 64 bytes |
 | Somebody comes back | `azlin-recovery-v1` | the key of the recovery way | account, member, the connection's exporter: 64 bytes; the same bytes for the refresh and for `hello` |
 | `hello` of a device | `azlin-hello-v1` | the device's key | account, device, the connection's exporter: 64 bytes |
 | `hello` of an app | `azlin-app-hello-v1` | the app's key | account, member, the connection's exporter: 64 bytes |
