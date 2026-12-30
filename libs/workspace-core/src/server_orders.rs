@@ -4,8 +4,8 @@
 //! answers into sentences.
 //!
 //! ```ignore
-//! let server = OwnedServer { ssh, target, keys: &signing_keys, program: &|processor| fetch(processor), limit };
-//! let Taken { mut known, program } = server.take_orders(kept, &mut OsRng)?;   // the caller keeps `known` with the server, and shows an old program
+//! let server = OwnedServer { ssh, target, keys: &signing_keys, name: "Anna, laptop", program: &|processor| fetch(processor), limit };
+//! let Taken { mut known, program, signers } = server.take_orders(kept, &mut OsRng)?;   // the caller keeps `known`, and shows `signers.unknown()`
 //! let around = server.look_around(&mut known, &mut OsRng)?;        // what listens, for the person to choose from
 //! let locked = server.lock_down(&mut known, open, &mut OsRng, &mut std::thread::sleep)?;
 //! let opened = server.open_ports(&mut known, &installed.reached_by.ports(), &mut OsRng);   // after a program was installed
@@ -15,6 +15,7 @@ pub mod access;
 pub mod accounts;
 pub mod mail;
 pub mod ports;
+pub mod signers;
 
 use std::{collections::BTreeSet, fmt::Debug, time::Duration};
 
@@ -22,7 +23,7 @@ use azlin_orders::{
     frame,
     ready::{ready, Ready, Stays},
     send::{Brought, Login, Sender, Sent},
-    ClaimNo, Ended, Left, Refusal, Rng,
+    ClaimNo, Ended, Left, Refusal, Rng, Role,
 };
 pub use azlin_orders::{
     send::{Known, Processor},
@@ -35,6 +36,7 @@ use azlin_root::{
 pub use azlin_root::{Around, Firewall, Listener, OtherFirewall, Port, Protocol, Seen, SignIn, Updates};
 use azul_crypto::sig::SigningKeys;
 
+use self::signers::Signers;
 use crate::{
     orders::ToServer,
     ssh::{SshTransport, Target},
@@ -45,8 +47,10 @@ use crate::{
 pub struct OwnedServer<'a> {
     pub ssh: &'a dyn SshTransport,
     pub target: &'a Target,
-    /// The signing key of the workspace. The server takes orders from its owner alone.
+    /// The signing key of this computer. The server takes orders only of the keys in its list.
     pub keys: &'a SigningKeys,
+    /// How this computer is called in the list of a server that it sets up, for example `Anna, laptop`.
+    pub name: &'a str,
     /// Gets the program for a processor, for example from the signed release.
     pub program: &'a dyn Fn(Processor) -> Outcome<Vec<u8>>,
     /// How long one order may take. A lock down can install a package first, which takes minutes.
@@ -59,6 +63,7 @@ pub struct Taken {
     /// The caller keeps it with the server.
     pub known: Known,
     pub program: ProgramThere,
+    pub signers: Signers,
 }
 
 /// Which program a server has.
@@ -102,7 +107,7 @@ pub struct Tried {
 impl OwnedServer<'_> {
     fn with<T>(&self, work: impl FnOnce(&Sender<'_, ToServer<'_>>) -> T) -> T {
         let way = ToServer { ssh: self.ssh, target: self.target, limit: self.limit };
-        work(&Sender { way: &way, login: Login::of(&self.target.user), keys: self.keys })
+        work(&Sender { way: &way, login: Login::of(&self.target.user), keys: self.keys, name: self.name })
     }
 
     fn words(&self, key: &str) -> Words {
@@ -121,6 +126,7 @@ impl OwnedServer<'_> {
     fn of_refusal(&self, refusal: &Refusal) -> Words {
         match refusal {
             Refusal::NotSigned => self.words("azworkspace-orders-other-owner"),
+            Refusal::NotAllowed { needs: Role::Owner } => self.words("azworkspace-orders-only-owner"),
             Refusal::Busy => self.words("azworkspace-orders-busy"),
             Refusal::Waiting { .. } => self.words("azworkspace-orders-waiting"),
             Refusal::NoRoom => self.words("azworkspace-orders-no-room"),
@@ -132,6 +138,8 @@ impl OwnedServer<'_> {
             | Refusal::OtherProgram { .. }
             | Refusal::OtherVersion { .. }
             | Refusal::Used { .. }
+            | Refusal::TooFar { .. }
+            | Refusal::NotAllowed { needs: Role::Admin }
             | Refusal::Unreadable(_)
             | Refusal::OtherFile { .. }
             | Refusal::State(_)
@@ -204,15 +212,16 @@ impl OwnedServer<'_> {
             Err(words) => words,
         };
         Err(match self.with(|sender| ready::<Order, _, _>(sender, kept, self.program, rng)) {
-            Ready::Takes { known, .. } => return Ok(Taken { known, program: ProgramThere::Newest }),
-            Ready::TakesOld { known, version, why } => {
+            Ready::Takes { known, looked, .. } => return Ok(Taken { known, program: ProgramThere::Newest, signers: Signers::of(looked, self.keys) }),
+            Ready::TakesOld { known, looked, why } => {
                 let why = match why {
                     Stays::NoFile(words) => words,
                     Stays::NoNewer => self.words("azworkspace-orders-file-older"),
                     Stays::NotTaken(no) => self.refused(&no),
                     Stays::Refused(refusal) => self.of_refusal(&refusal),
                 };
-                return Ok(Taken { known, program: ProgramThere::Old { says: self.words("azworkspace-orders-old-program").arg("version", version), why } });
+                let program = ProgramThere::Old { says: self.words("azworkspace-orders-old-program").arg("version", looked.program.version), why };
+                return Ok(Taken { known, program, signers: Signers::of(looked, self.keys) });
             }
             Ready::NotStarted(words) | Ready::NoFile(words) => words,
             Ready::NoAnswer => self.no_answer(),

@@ -6,7 +6,7 @@ use azlin_orders::{
     answer_line,
     frame::{Facts, LastOrder, Looked, Undo},
     send::{Command, Door, Reached},
-    Claimed, Digest, Number, OrderSet, OsRng, Release, ServerId, StatePart, Unsure, Zeroizing,
+    Claimed, Digest, Entry, Keys, Number, OrderSet, OsRng, PublicKey, Release, ServerId, StatePart, Unsure, Zeroizing,
 };
 use azlin_root::{Firewall, Protocol, Seen, SignIn, Updates, UpdatesNo};
 use azul_crypto::sig::{default_suite, sig_keygen};
@@ -43,7 +43,7 @@ pub(super) fn own(answer: Answer) -> (Door, Reached<Words>) {
     (Door::Order, prints(&answer_line(&answer).unwrap()))
 }
 
-fn framed(answer: Framed) -> (Door, Reached<Words>) {
+pub(super) fn framed(answer: Framed) -> (Door, Reached<Words>) {
     (Door::Order, prints(&answer_line(&answer).unwrap()))
 }
 
@@ -53,7 +53,14 @@ fn looked(orders: u32) -> (Door, Reached<Words>) {
 
 fn looked_with(orders: u32, version: Release) -> (Door, Reached<Words>) {
     let program = Facts { name: Order::NAME.to_string(), orders, version, sha384: Digest::of(b"program") };
-    framed(Ended::Done(frame::Done::Looked(Looked { program, last: LastOrder::None, undo: Undo::Quiet })))
+    framed(Ended::Done(frame::Done::Looked(Looked { program, keys: list(&[]), last: LastOrder::None, undo: Undo::Quiet })))
+}
+
+/// The list of the server: Anna, an owner, and an admin for each name. The app of these tests has a key that is none of them.
+pub(super) fn list(admins: &[&str]) -> Keys {
+    let entry = |name: &str, role| Entry { name: name.into(), role, key: PublicKey::of(&sig_keygen(default_suite(false), &mut OsRng).unwrap().0) };
+    let admins = admins.iter().map(|name| entry(name, Role::Admin));
+    Keys::try_from(std::iter::once(entry("Anna", Role::Owner)).chain(admins).collect::<Vec<Entry>>()).unwrap()
 }
 
 /// Runs `work` against a server that gives these answers, and sees that it asked for all of them.
@@ -65,7 +72,7 @@ pub(super) fn with<T>(answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&O
         Processor::X86_64 => Ok(b"program".to_vec()),
         Processor::Aarch64 => Err(Words::new("azworkspace-ssh-no-client")),
     };
-    let server = OwnedServer { ssh: &ssh, target: &target, keys: &keys, program: &program, limit: Duration::from_secs(1) };
+    let server = OwnedServer { ssh: &ssh, target: &target, keys: &keys, name: "Anna", program: &program, limit: Duration::from_secs(1) };
     let came = work(&server, &mut Known { server: ServerId([5; 32]), last: Number::new(41) });
     assert!(ssh.0.lock().unwrap().is_empty(), "the server was asked for less");
     came
@@ -82,7 +89,7 @@ fn a_new_server_gets_the_program_and_then_takes_orders() {
     let server = ServerId([7; 32]);
     let claimed = answer_line(&Ended::<Claimed, ClaimNo>::Done(Claimed::New { server })).unwrap();
     let answers = vec![(Door::Machine, prints("Linux x86_64\n")), (Door::Place, prints("")), (Door::Claim, prints(&claimed)), looked(Order::VERSION)];
-    let Taken { known, program } = with(answers, |owned, _| owned.take_orders(None, &mut OsRng)).unwrap();
+    let Taken { known, program, .. } = with(answers, |owned, _| owned.take_orders(None, &mut OsRng)).unwrap();
     assert_eq!((known.server, known.last, program), (server, Number::new(1), ProgramThere::Newest));
     // one that is known is only looked at
     assert!(with(vec![looked(Order::VERSION)], |owned, known| owned.take_orders(Some(*known), &mut OsRng)).is_ok());
@@ -122,6 +129,7 @@ fn a_server_that_cannot_take_orders_is_said_in_words() {
     assert_eq!(known(vec![looked(Order::VERSION + 1)]), "azworkspace-orders-app-older");
     assert_eq!(known(vec![framed(Ended::Refused(Refusal::NotSigned))]), "azworkspace-orders-other-owner");
     assert_eq!(known(vec![framed(Ended::Refused(Refusal::State(StatePart::Lock)))]), "azworkspace-orders-refused");
+    assert_eq!(known(vec![framed(Ended::Refused(Refusal::NotAllowed { needs: Role::Owner }))]), "azworkspace-orders-only-owner");
 }
 
 #[test]

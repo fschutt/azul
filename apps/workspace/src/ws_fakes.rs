@@ -32,7 +32,7 @@ use azworkspace_core::{
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
-    server_orders::{mail::Got, Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates},
+    server_orders::{mail::Got, signers::{Digest, Signers}, Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates},
     ssh::{HostKey, SshTransport, Target},
     stalwart_ssh::Reach,
     words::{Outcome, Words},
@@ -40,7 +40,7 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws_orders::{Came, Door, Down, Place, Stands},
+    ws_orders::{Came, Door, Down, Met, Place, Stands},
     ws_password::Asked,
     ws_password_fakes::SampleMailboxes,
 };
@@ -684,8 +684,8 @@ impl SampleDoor {
         };
         let orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last }, lock };
         match &self.refuses {
-            Some(words) => Came { orders: at.orders, result: Err(words.clone()) },
-            None => Came { orders, result: Ok(answer) },
+            Some(words) => Came { orders: at.orders, met: Met::Not, result: Err(words.clone()) },
+            None => Came { orders, met: Met::Not, result: Ok(answer) },
         }
     }
 }
@@ -734,9 +734,18 @@ impl Door for SampleDoor {
             None => Lock::Open,
         };
         match &self.refuses {
-            Some(words) => Came { orders: at.orders, result: Err(words.clone()) },
+            Some(words) => Came { orders: at.orders, met: Met::Not, result: Err(words.clone()) },
             None => self.came(at, lock, self.mailboxes.give(address, asked)).flat(),
         }
+    }
+
+    fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers> {
+        let lock = match at.orders {
+            TakesOrders::Yes { lock, .. } => lock,
+            TakesOrders::NotYet => Lock::Open,
+        };
+        let after = seen.without(key).map_err(|_| Words::new("azworkspace-orders-refused").arg("host", at.target.host.as_str()).arg("reason", "no owner"));
+        self.came(at, lock, after).flat()
     }
 }
 

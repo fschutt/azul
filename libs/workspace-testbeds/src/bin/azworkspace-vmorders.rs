@@ -159,17 +159,17 @@ impl Trial {
     fn step(&self, step: &str, rest: &[String]) -> Result<(), String> {
         let keys = owner(&self.work)?;
         let fetch = |processor| self.fetch(processor);
-        let server = OwnedServer { ssh: &self.ssh, target: &self.target, keys: &keys, program: &fetch, limit: LIMIT };
+        let server = OwnedServer { ssh: &self.ssh, target: &self.target, keys: &keys, name: "trial", program: &fetch, limit: LIMIT };
         let words = |words: Words| words.to_string();
         if step == "take" {
             self.pin_host()?;
-            let Taken { known, program } = server.take_orders(self.known()?, &mut OsRng).map_err(words)?;
-            println!("it takes the orders of this folder: {known:?}, {program:?}");
+            let Taken { known, program, signers } = server.take_orders(self.known()?, &mut OsRng).map_err(words)?;
+            println!("it takes the orders of this folder: {known:?}, {program:?}, {signers:?}");
             return self.keep(known);
         }
         let mut known = self.known()?.ok_or("run `take` first")?;
         let way = ToServer { ssh: &self.ssh, target: &self.target, limit: LIMIT };
-        let sender = Sender { way: &way, login: Login::of(&self.target.user), keys: &keys };
+        let sender = Sender { way: &way, login: Login::of(&self.target.user), keys: &keys, name: "trial" };
         let done = match step {
             "look" => server.look_around(&mut known, &mut OsRng).map(|around| println!("{around:#?}")).map_err(words),
             "lock-down" => server.lock_down(&mut known, ports(rest)?, &mut OsRng, &mut std::thread::sleep).map(|locked| println!("{locked:#?}")).map_err(words),
@@ -201,13 +201,13 @@ impl Trial {
     fn stranger(&self, way: &ToServer<'_>, known: Known) -> Result<(), String> {
         let keys = new_keys(&mut OsRng)?;
         let mut theirs = known;
-        let sender = Sender { way, login: Login::of(&self.target.user), keys: &keys };
+        let sender = Sender { way, login: Login::of(&self.target.user), keys: &keys, name: "trial" };
         match sender.own(&mut theirs, Order::LookAround, &[], &mut OsRng) {
             Sent::Ended(Ended::Refused(Refusal::NotSigned)) => println!("an order with another key: refused"),
             other => return Err(format!("an order with another key: {other:?}")),
         }
         let fetch = |processor| self.fetch(processor);
-        let server = OwnedServer { ssh: &self.ssh, target: &self.target, keys: &keys, program: &fetch, limit: LIMIT };
+        let server = OwnedServer { ssh: &self.ssh, target: &self.target, keys: &keys, name: "trial", program: &fetch, limit: LIMIT };
         match server.take_orders(None, &mut OsRng) {
             Err(words) => println!("another owner: refused, {words}"),
             Ok(_) => return Err("another owner took the server".to_string()),

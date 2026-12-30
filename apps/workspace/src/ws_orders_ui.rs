@@ -7,8 +7,10 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     admin_model::{Lock, Server, TakesOrders},
+    checks::Level,
     server_orders::{
         ports::{firewall_name, Row, Stays, Usual},
+        signers::{Digest, Role, Signers},
         OtherFirewall, ProgramThere, Protocol,
     },
 };
@@ -17,7 +19,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_key_work::KeyAct,
-    ws_look::{button, controls, danger, muted, plain, primary, say},
+    ws_look::{button, controls, danger, line_row, muted, plain, primary, say},
     ws_orders::{LockAct, Step, Then},
     ws_runners_ui::switch,
     ws_sshkeys::SshAct,
@@ -116,6 +118,33 @@ pub(crate) fn state(server: &Server) -> Dom {
         TakesOrders::Yes { lock: Lock::Down { .. }, .. } => "azworkspace-lock-state-down",
     };
     muted(&t(key)).with_id("workspace-server-lock-state")
+}
+
+/// The start of the digest of a key in groups of four, as two people read it to each other.
+fn print(key: Digest) -> String {
+    let digits: Vec<char> = key.to_string().chars().take(20).collect();
+    digits.chunks(4).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+/// The other computers that may give orders to the server. This app has let none of them in, so each is a warning until an owner takes it out.
+pub(crate) fn others(app: &RefAny, server: &Server, signers: &Signers) -> Vec<Dom> {
+    let mut rows = Vec::new();
+    for (i, entry) in signers.unknown().enumerate() {
+        let role = t(match entry.role {
+            Role::Owner => "azworkspace-role-owner",
+            Role::Admin => "azworkspace-role-admin",
+        });
+        let key = entry.key.print();
+        let words = t_args("azworkspace-signers-unknown", &[("name", Arg::from(entry.name.as_str())), ("role", Arg::from(role)), ("key", Arg::from(print(key)))]);
+        let take_out = || danger(app, "azworkspace-signers-take-out", &format!("workspace-signer-out-{i}"), act(LockAct::TakeOut { server: server.id.clone(), key }));
+        let end = match signers.role() {
+            Role::Owner => vec![take_out()],
+            Role::Admin => Vec::new(),
+        };
+        rows.push(line_row(&format!("workspace-signer-{i}"), Level::Warn, "", &words, end));
+    }
+    rows.extend(signers.last_by().map(|name| muted(&t_args("azworkspace-signers-last", &[("name", Arg::from(name))])).with_id("workspace-signers-last")));
+    rows
 }
 
 #[cfg(test)]

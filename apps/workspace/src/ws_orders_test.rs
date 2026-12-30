@@ -7,11 +7,16 @@ use azworkspace_core::{
     key_store::MemoryKeyStore,
     limits::Limits,
     secret_stores::Zeroizing,
-    server_orders::{ports::Stays, Number, Protocol, ServerId, Tried},
+    server_orders::{
+        ports::Stays,
+        signers::{Entry, Keys, LastOrder, PublicKey, Role},
+        Number, Protocol, ServerId, Tried,
+    },
     signed_doc::SIGNING_KEY_NAME,
     ssh::{Command, HostKey, Output, Reached},
     ssh_keys::generate_in_store,
 };
+use azul_crypto::sig::{default_suite, sig_keygen};
 
 use super::*;
 use crate::{
@@ -50,6 +55,14 @@ fn press(ws: &mut Ws, act: LockAct) {
     let job = job(&mut out).expect("work starts");
     let next = apply(ws, run(job));
     assert!(next.save, "what the server is known by now is written down");
+}
+
+/// What a server says when these two computers may give orders to it and the window runs on the first.
+pub(crate) fn signers(own: Role, other: Role) -> Signers {
+    let entry = |name: &str, role| Entry { name: name.into(), role, key: PublicKey::of(&sig_keygen(default_suite(false), &mut OsRng).unwrap().0) };
+    let entries = vec![entry("Anna, laptop", own), entry("Clara, tower", other)];
+    let own = entries[0].key.print();
+    Signers::new(Keys::try_from(entries).unwrap(), own, LastOrder::None)
 }
 
 /// Locks a sample server down. Mail, HTTPS and SSH stay open.
@@ -287,13 +300,36 @@ impl SshTransport for Linux {
 }
 
 #[test]
+fn a_key_that_a_server_takes_is_kept_and_goes_with_a_press_of_an_owner() {
+    let (mut ws, id) = window(Services::sample());
+    let (of, at) = place_of(&ws, &id).unwrap();
+    let seen = signers(Role::Owner, Role::Admin);
+    let clara = seen.unknown().next().unwrap().key.print();
+    // what one piece of work heard stays when the next one heard nothing
+    let told = |met| Told { of: of.clone(), orders: at.orders, met };
+    keep_all(&mut ws, vec![told(Met::Said(seen.clone())), told(Met::Not)]);
+    assert_eq!(ws.ssh_ui.signers.get(&id), Some(&seen));
+    press(&mut ws, LockAct::TakeOut { server: id.clone(), key: clara });
+    assert_eq!(ws.ssh_ui.signers[&id].unknown().count(), 0);
+    assert_eq!(ws.notice.take().unwrap(), Words::new("azworkspace-signers-out").arg("name", "Clara, tower").arg("server", &ws.workspace.servers[0].name));
+
+    // a refusal leaves the warning where it is
+    let refusing = SampleDoor::refusing(Words::new("azworkspace-orders-only-owner"));
+    let (mut ws, id) = window(Services { door: Arc::new(refusing), ..Services::sample() });
+    ws.ssh_ui.signers.insert(id.clone(), seen);
+    press(&mut ws, LockAct::TakeOut { server: id.clone(), key: clara });
+    assert_eq!(ws.ssh_ui.signers[&id].unknown().count(), 1);
+    assert_eq!(ws.notice.take().unwrap(), Words::new("azworkspace-orders-only-owner"));
+}
+
+#[test]
 fn a_server_that_knows_a_key_gets_no_order_with_a_new_one() {
     let (server, keyring) = (Arc::new(Linux::default()), Arc::new(SampleKeyring::default()));
     let door = RealDoor { keyring: keyring.clone(), home: None };
     let target = Target { host: "203.0.113.8".to_string(), port: 22, user: "root".to_string(), key_path: PathBuf::new(), known_hosts: PathBuf::new() };
     let known = Known { server: ServerId([5; 32]), last: Number::new(7) };
     let orders = TakesOrders::Yes { known, lock: Lock::Open };
-    let mut at = Place { ssh: server.clone(), target, orders };
+    let mut at = Place { ssh: server.clone(), target, orders, person: "Anna".to_string() };
     let came = door.look(&at);
     assert_eq!((came.orders, came.result.unwrap_err().key.as_str()), (orders, "azworkspace-orders-no-key"));
     assert!(server.0.lock().unwrap().is_empty() && keyring.get(SIGNING_KEY_NAME).unwrap().is_none(), "nothing was sent, and no key was made");

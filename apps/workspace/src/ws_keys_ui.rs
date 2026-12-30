@@ -437,6 +437,7 @@ pub(crate) fn server_keys(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
     }
     let title = pieces::block("flex-grow: 1; min-width: 0px;", heading(&t("azworkspace-keys-of-server-title")));
     let mut rows = vec![pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![title, card_bar(app, &sign_in)]), crate::ws_orders_ui::state(server)];
+    rows.extend(ws.ssh_ui.signers.get(&server.id).into_iter().flat_map(|signers| crate::ws_orders_ui::others(app, server, signers)));
     let keys: Vec<ListedKey> = listed(ws).into_iter().filter(|key| key.opens(&server.id)).collect();
     if keys.is_empty() {
         rows.push(plain(&t("azworkspace-keys-none")));

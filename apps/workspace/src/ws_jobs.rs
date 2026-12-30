@@ -17,7 +17,7 @@ use azul::{
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, TakesOrders, Went, Workspace},
+    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, Went, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
     cloudflare::{Endpoints, InTheWay},
@@ -52,7 +52,7 @@ use crate::{
     ws_claims::{self, Claim, Word},
     ws_keystore::KeyringKeys,
     ws_onboard::Quick,
-    ws_orders::{self, Door, Place, Whose},
+    ws_orders::{self, Door, Place, Told, Whose},
     ws_password::Asked,
     ws_sign_out,
 };
@@ -309,7 +309,7 @@ pub(crate) enum WsResult {
     /// A fix ran on the server.
     Fixed { server: String, fix: Fix, result: Result<(), Words>, at: u64 },
     /// What servers that take orders said of themselves while a piece of work ran.
-    Heard(Vec<(Whose, TakesOrders)>),
+    Heard(Vec<Told>),
     /// A mailbox was made, or why not. The password is the one the server made: it is shown once.
     MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words>, ended: Option<Box<EndedSignIns>> },
     /// What the test mail found: one line of the checks.
@@ -774,7 +774,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::MakeMailbox { of, at, door, domain, local, asked } => {
             let came = door.password(&at, &format!("{local}@{domain}"), asked);
             // the number of the order is used up also when the server refused it
-            emit(WsResult::Heard(vec![(of, came.orders)]));
+            emit(WsResult::Heard(vec![Told { of, orders: came.orders, met: came.met }]));
             let (result, ended) = match came.result {
                 Ok(Got::NewPassword { password, ended }) => (Ok(Some(password)), Some(ended)),
                 Ok(Got::Mailbox(Made::ByTheServer(password))) => (Ok(Some(password)), None),

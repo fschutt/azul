@@ -56,6 +56,8 @@ pub(crate) struct SshUi {
     pub(crate) drafts: crate::ws_key_work::SshDrafts,
     /// The sheet of the lock down of a server. It goes on without the sheet when somebody closes that.
     pub(crate) lock: Option<crate::ws_orders::LockUi>,
+    /// Whose orders each server takes, by the id of the server, as it said when this window last asked it.
+    pub(crate) signers: std::collections::BTreeMap<String, azworkspace_core::server_orders::signers::Signers>,
     /// The public lines shown whole (by the line itself); every other long line is shortened.
     pub(crate) whole_keys: Vec<String>,
 }

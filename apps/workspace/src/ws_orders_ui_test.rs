@@ -5,7 +5,11 @@ use std::{collections::BTreeSet, path::PathBuf};
 use azworkspace_core::{admin_model, limits::Limits, server_orders::{ports::Row, Port}, words::Words};
 
 use super::*;
-use crate::{has_id, ws::Services, ws_orders::LockUi};
+use crate::{
+    has_id,
+    ws::Services,
+    ws_orders::{ws_orders_test::signers, LockUi},
+};
 
 fn texts(dom: &Dom, out: &mut Vec<String>) {
     if let Some(text) = dom.root.node_type.get_text().into_option() {
@@ -49,6 +53,22 @@ fn the_sheet_names_what_closes_before_it_closes() {
     for id in ["workspace-lock-port-0", "workspace-lock-port-3", "workspace-lock-old-program", "workspace-lock-other-firewall", "workspace-lock-down-yes"] {
         assert!(has_id(&dom, id), "{id}");
     }
+}
+
+#[test]
+fn another_computer_that_gives_orders_is_a_warning_and_only_an_owner_takes_it_out() {
+    let _words = crate::l10n::in_english();
+    let server = admin_model::sample().servers[0].clone();
+    let shown = |own, other| {
+        let mut out = Vec::new();
+        let rows = others(&RefAny::new(()), &server, &signers(own, other));
+        rows.iter().for_each(|row| texts(row, &mut out));
+        (rows.iter().any(|row| has_id(row, "workspace-signer-out-0")), out.join("\n"))
+    };
+    let (may, words) = shown(Role::Owner, Role::Admin);
+    assert!(may && words.contains("Clara, tower (Administrator)") && !words.contains("Anna"), "{words}");
+    let (may, words) = shown(Role::Admin, Role::Owner);
+    assert!(!may && words.contains("Clara, tower (Owner)"), "{words}");
 }
 
 #[test]

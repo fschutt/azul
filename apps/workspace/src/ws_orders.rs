@@ -1,7 +1,10 @@
 //! Orders to the servers of the workspace: what an order needs from the window, what the window keeps of a server, and the lock down.
 //!
-//! An order is signed with the signing key of the workspace, and the program `azlin-root` on the server carries it out
+//! An order is signed with the signing key of this computer, and the program `azlin-root` on the server carries it out
 //! ([`azworkspace_core::server_orders`]). A server that never had this program gets it only after a person said yes ([`LockAct::Bring`]).
+//!
+//! With each order the server also says whose orders it takes. A key that this app did not let in is shown on the page of the server until an owner takes
+//! it out ([`LockAct::TakeOut`]).
 //!
 //! After a lock down every port but those of the ticks is closed. A program that is installed later gets its ports from [`open_for`].
 //! The install of the mail server waits for the lock down ([`before_mail`]), because a new server is open to everybody.
@@ -28,6 +31,7 @@ use azworkspace_core::{
     server_orders::{
         mail::Got,
         ports::{firewall_name, note_open, rows, text, ticked, Row},
+        signers::{Digest, Signers},
         Around, Firewall, Known, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, SignIn, Taken,
     },
     signed_doc::{signing_keys, stored_signing_keys},
@@ -60,6 +64,16 @@ pub(crate) struct Place {
     pub(crate) ssh: Arc<dyn SshTransport>,
     pub(crate) target: Target,
     pub(crate) orders: TakesOrders,
+    /// Who works in this window. It stands with the name of the computer in the list of a server that is set up from here.
+    pub(crate) person: String,
+}
+
+/// Whether the server said whose orders it takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Met {
+    /// It was not asked, or did not answer.
+    Not,
+    Said(Signers),
 }
 
 /// What came of the orders of one piece of work, and what the window keeps of the server from now on. The caller keeps `orders` also when the result is an
@@ -67,14 +81,23 @@ pub(crate) struct Place {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Came<T> {
     pub(crate) orders: TakesOrders,
+    pub(crate) met: Met,
     pub(crate) result: Outcome<T>,
 }
 
 impl<T> Came<Outcome<T>> {
     /// An order that failed counts like a way that was closed.
     pub(crate) fn flat(self) -> Came<T> {
-        Came { orders: self.orders, result: self.result.and_then(|result| result) }
+        Came { orders: self.orders, met: self.met, result: self.result.and_then(|result| result) }
     }
+}
+
+/// What a server said of itself during some work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Told {
+    pub(crate) of: Whose,
+    pub(crate) orders: TakesOrders,
+    pub(crate) met: Met,
 }
 
 /// How a server stands, and which program it has for orders.
@@ -106,6 +129,9 @@ pub(crate) trait Door: Send + Sync {
 
     /// Makes the mailbox `address`, or gives it a new password that the server makes.
     fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got>;
+
+    /// Takes a key out of the list of the server. `seen` is the list that the person looked at.
+    fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers>;
 }
 
 /// Orders over ssh, signed with the key from the keyring.
@@ -139,31 +165,33 @@ impl RealDoor {
     pub(crate) fn give<T>(&self, at: &Place, orders: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> Came<T> {
         match at.orders {
             TakesOrders::Yes { .. } => self.with(at, |server, known, _| orders(server, known)),
-            TakesOrders::NotYet => Came { orders: at.orders, result: Err(Words::new("azworkspace-orders-not-yet").arg("host", at.target.host.as_str())) },
+            TakesOrders::NotYet => Came { orders: at.orders, met: Met::Not, result: Err(Words::new("azworkspace-orders-not-yet").arg("host", at.target.host.as_str())) },
         }
     }
 
     /// Makes the server take orders, and gives it those of `orders`.
     fn with<T>(&self, at: &Place, orders: impl FnOnce(&OwnedServer<'_>, &mut Known, ProgramThere) -> T) -> Came<T> {
-        let not = |words| Came { orders: at.orders, result: Err(words) };
+        let not = |words| Came { orders: at.orders, met: Met::Not, result: Err(words) };
         let keys = match self.keys(at.orders) {
             Ok(keys) => keys,
             Err(words) => return not(words),
         };
         let fetch = |processor| self.program(processor);
-        let server = OwnedServer { ssh: at.ssh.as_ref(), target: &at.target, keys: &keys, program: &fetch, limit: ORDER_TIME };
+        let computer = azci::mesh::net::client::hostname();
+        let name = if at.person.is_empty() { computer } else { format!("{}, {computer}", at.person) };
+        let server = OwnedServer { ssh: at.ssh.as_ref(), target: &at.target, keys: &keys, name: &name, program: &fetch, limit: ORDER_TIME };
         let (kept, was) = match at.orders {
             TakesOrders::NotYet => (None, Lock::Open),
             TakesOrders::Yes { known, lock } => (Some(known), lock),
         };
-        let Taken { mut known, program } = match server.take_orders(kept, &mut OsRng) {
+        let Taken { mut known, program, signers } = match server.take_orders(kept, &mut OsRng) {
             Ok(taken) => taken,
             Err(words) => return not(words),
         };
         // a server that was set up anew has another id, and nobody locked it down
         let lock = if kept.is_some_and(|kept| kept.server == known.server) { was } else { Lock::Open };
         let result = orders(&server, &mut known, program);
-        Came { orders: TakesOrders::Yes { known, lock }, result: Ok(result) }
+        Came { orders: TakesOrders::Yes { known, lock }, met: Met::Said(signers), result: Ok(result) }
     }
 }
 
@@ -223,6 +251,10 @@ impl Door for RealDoor {
         };
         self.give(at, passed).flat()
     }
+
+    fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers> {
+        self.give(at, |server, known| server.take_out(known, seen, key, &mut OsRng)).flat()
+    }
 }
 
 // ---- the sheet ----
@@ -265,6 +297,8 @@ pub(crate) enum LockAct {
     Turn(Port),
     /// Locks the server down with the ticks as they are.
     Down(Id),
+    /// Takes this key out of the list of the server. The page showed it as one that the app does not know.
+    TakeOut { server: Id, key: Digest },
 }
 
 /// A server and the address that it had at the press.
@@ -277,15 +311,15 @@ pub(crate) struct Whose {
 
 /// What the servers said of themselves while a piece of work ran. The window keeps it ([`keep_all`]).
 #[derive(Default)]
-pub(crate) struct Heard(Mutex<Vec<(Whose, TakesOrders)>>);
+pub(crate) struct Heard(Mutex<Vec<Told>>);
 
 impl Heard {
-    fn note(&self, of: &Whose, orders: TakesOrders) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).push((of.clone(), orders));
+    fn note(&self, told: Told) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(told);
     }
 
     /// What came since the last call.
-    pub(crate) fn take(&self) -> Vec<(Whose, TakesOrders)> {
+    pub(crate) fn take(&self) -> Vec<Told> {
         std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
@@ -310,7 +344,7 @@ impl Served {
         let came = door.give(&place, orders);
         if came.orders != place.orders {
             place.orders = came.orders;
-            self.heard.note(&self.of, came.orders);
+            self.heard.note(Told { of: self.of.clone(), orders: came.orders, met: came.met });
         }
         came.result
     }
@@ -322,6 +356,7 @@ pub(crate) enum LockJob {
     Look { of: Whose, at: Place, door: Arc<dyn Door> },
     Down { of: Whose, at: Place, door: Arc<dyn Door>, open: BTreeSet<Port> },
     Open { of: Whose, at: Place, door: Arc<dyn Door>, ports: BTreeSet<Port> },
+    TakeOut { of: Whose, at: Place, door: Arc<dyn Door>, seen: Signers, key: Digest },
 }
 
 /// What the work came to.
@@ -330,6 +365,8 @@ pub(crate) enum LockAnswer {
     Looked { of: Whose, came: Came<Stands> },
     Down { of: Whose, came: Came<Down> },
     Opened { of: Whose, ports: BTreeSet<Port>, came: Came<Opened> },
+    /// `name`: how the key was called in the list.
+    TookOut { of: Whose, name: String, came: Came<Signers> },
 }
 
 /// Runs the work.
@@ -340,6 +377,10 @@ pub(crate) fn run(job: LockJob) -> LockAnswer {
         LockJob::Open { of, at, door, ports } => {
             let came = door.open(&at, &ports);
             LockAnswer::Opened { of, ports, came }
+        }
+        LockJob::TakeOut { of, at, door, seen, key } => {
+            let name = seen.unknown().find(|entry| entry.key.print() == key).map(|entry| entry.name.as_str().to_string()).unwrap_or_default();
+            LockAnswer::TookOut { of, name, came: door.take_out(&at, &seen, key) }
         }
     }
 }
@@ -353,7 +394,9 @@ pub(crate) fn place_of(ws: &Ws, server: &str) -> Option<(Whose, Place)> {
     let orders = ws.workspace.server(server)?.orders;
     let target = target_of(ws, server)?;
     let of = Whose { server: server.to_string(), host: target.host.clone(), port: target.port };
-    Some((of, Place { ssh: ws.services_for(server).ssh, target, orders }))
+    let me = ws.actor();
+    let person = ws.workspace.people.iter().find(|person| person.id == me).map(|person| person.name.clone()).unwrap_or_default();
+    Some((of, Place { ssh: ws.services_for(server).ssh, target, orders, person }))
 }
 
 /// The work that opens `ports` on `server`, for a program that listens there now. Another administrator could have locked the server down, so a server
@@ -477,6 +520,15 @@ pub(crate) fn reduce(ws: &mut Ws, act: LockAct, out: &mut Vec<Effect>) {
             show(ws, server, Step::Locking, then);
             work(ws, "azworkspace-busy-lock", job_of(job), out);
         }
+        LockAct::TakeOut { server, key } => {
+            let Some(seen) = ws.ssh_ui.signers.get(&server).cloned() else { return };
+            let Some((of, at)) = place_of(ws, &server) else {
+                ws.notice = Some(Words::new("azworkspace-fix-needs-key"));
+                return;
+            };
+            let job = LockJob::TakeOut { of, at, door: ws.services.door.clone(), seen, key };
+            work(ws, "azworkspace-busy-server", job_of(job), out);
+        }
     }
 }
 
@@ -492,17 +544,24 @@ fn newer(kept: TakesOrders, came: TakesOrders) -> TakesOrders {
 
 /// Keeps what the work learned, and answers the name of the server. `None`: the server is gone, or it got another address in the meantime and is another
 /// machine now.
-fn keep(ws: &mut Ws, of: &Whose, orders: TakesOrders) -> Option<String> {
+fn keep(ws: &mut Ws, of: &Whose, orders: TakesOrders, met: Met) -> Option<String> {
     let server = ws.workspace.server_mut(&of.server).filter(|server| server.host == of.host && server.port == of.port)?;
     server.orders = newer(server.orders, orders);
-    Some(server.name.clone())
+    let name = server.name.clone();
+    match met {
+        Met::Said(signers) => {
+            ws.ssh_ui.signers.insert(of.server.clone(), signers);
+        }
+        Met::Not => {}
+    }
+    Some(name)
 }
 
 /// Keeps what some work heard of servers.
-pub(crate) fn keep_all(ws: &mut Ws, heard: Vec<(Whose, TakesOrders)>) {
-    for (of, orders) in heard {
+pub(crate) fn keep_all(ws: &mut Ws, heard: Vec<Told>) {
+    for Told { of, orders, met } in heard {
         // drop: a server that is gone from the list, or has another address now, is not the one that was heard
-        let _ = keep(ws, &of, orders);
+        let _ = keep(ws, &of, orders, met);
     }
 }
 
@@ -570,7 +629,7 @@ fn opened_lines(name: &str, wanted: &BTreeSet<Port>, was: Lock, result: Outcome<
 /// Ports were to open.
 fn opened(ws: &mut Ws, of: &Whose, ports: &BTreeSet<Port>, came: Came<Opened>) -> Next {
     let was = lock_noted(ws, &of.server);
-    let Some(name) = keep(ws, of, came.orders) else {
+    let Some(name) = keep(ws, of, came.orders, came.met) else {
         ws.notice = Some(no_longer(of));
         return Next::nothing();
     };
@@ -600,7 +659,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
     let mut next = Next::save();
     match answer {
         LockAnswer::Looked { of, came } => {
-            let step = match (keep(ws, &of, came.orders), came.result) {
+            let step = match (keep(ws, &of, came.orders, came.met), came.result) {
                 (Some(_), Ok(stands)) => step_of(stands, &of),
                 (Some(_), Err(words)) => Step::Not(words),
                 (None, _) => Step::Not(no_longer(&of)),
@@ -608,7 +667,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
             go_on(ws, of.server, step);
         }
         LockAnswer::Down { of, came } => {
-            let Some(name) = keep(ws, &of, came.orders) else {
+            let Some(name) = keep(ws, &of, came.orders, came.met) else {
                 let words = no_longer(&of);
                 go_on(ws, of.server, Step::Not(words));
                 return Next::nothing();
@@ -646,6 +705,21 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
             }
         }
         LockAnswer::Opened { of, ports, came } => return opened(ws, &of, &ports, came),
+        LockAnswer::TookOut { of, name: key, came } => {
+            let Some(name) = keep(ws, &of, came.orders, came.met) else {
+                ws.notice = Some(no_longer(&of));
+                return Next::nothing();
+            };
+            let (went, words) = match came.result {
+                Ok(signers) => {
+                    ws.ssh_ui.signers.insert(of.server.clone(), signers);
+                    (Went::Well, Words::new("azworkspace-signers-out").arg("name", key).arg("server", &name))
+                }
+                Err(words) => (Went::Wrong, words),
+            };
+            ws.workspace.note_done(&of.server, azul_appkit::update::unix_now(), went, words.clone());
+            ws.notice = Some(words);
+        }
     }
     next
 }

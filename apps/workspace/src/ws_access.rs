@@ -18,7 +18,7 @@ use azworkspace_core::{
         seam::{AccessSystems, Off},
         work::{Came, DayStep, Removal, Start, StartWhat},
     },
-    admin_model::{TakesOrders, Workspace},
+    admin_model::Workspace,
     checks::Level,
     groups::GroupCtx,
     networks::NetworkKind,
@@ -34,7 +34,7 @@ use crate::{
     ws_groups::{person_name, GroupSheet},
     ws_jobs::{self, Next, WsJob},
     ws_lines::{self, Line},
-    ws_orders::{keep_all, Heard, RealDoor, Served, Whose},
+    ws_orders::{keep_all, Heard, RealDoor, Served, Told},
     ws_password::Asked,
 };
 
@@ -226,7 +226,7 @@ pub(crate) enum Answer {
     Looked { place: Place, seen: Result<Seen, Off> },
     LooksDone,
     /// The number of the last order of a server, and whether it is locked down.
-    Heard(Vec<(Whose, TakesOrders)>),
+    Heard(Vec<Told>),
     Stepped { job: String, step: u32, came: Came },
     /// The names of what did not start.
     StartedAgain { server: String, account: String, came: Result<Vec<String>, Off> },
