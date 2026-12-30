@@ -1365,8 +1365,9 @@ servers × 12 disks is about 15 KB and always travels whole.
   two answers.
 - AzCtl writes each signed epoch into the `ctl` database (4.1). Nodes read it there and cache the newest good map on
   their first data disk.
-- Every request and every node-to-node message carries the sender's epoch. A message with an older epoch gets
-  `map_stale` with the newer epoch; a message with a newer epoch makes the receiver fetch that epoch (`map_get` verb).
+- Every request and every node-to-node message names the sender's map by its epoch and its hash (`MapMark`): the number
+  alone does not say which text it means. A message with an older epoch gets `map_stale` with epoch and hash of the newer
+  map; a message with a newer epoch makes the receiver fetch that map (`map_get` verb).
 - Changes spread with normal traffic even while Turso[^turso] is down. AzCtl can also push a map to one node over `wg0`,
   and it spreads from there.
 - AzCtl refuses to sign a placement-changing epoch while two earlier ones are still unsettled (their moves not
@@ -1476,12 +1477,13 @@ are small.
   only the stripes with fewer than k + 1 receipts, then commits.
 
 **A shard write** (`shard_put`, or the ingest node's forward in mode b, 2.6) goes to the node that owns the target disk.
-It carries the session token, the map epoch[^epoch], the shard's length and BLAKE3, and the stripe's length and BLAKE3.
+It carries the session token, epoch[^epoch] and hash of the map, the shard's length and BLAKE3, and the stripe's length
+and BLAKE3.
 - The node checks the token and checks that the disk is a valid candidate for `(pg, position)` under the newest epoch it
   knows. It appends the shard (group commit[^group-commit], 2.15) and, after `fdatasync`[^fdatasync], answers with a
-  **receipt**: epoch, bucket[^bucket], stripe id, position, disk, length and shard BLAKE3, signed by the node key the
-  map lists.
-- The node can also answer `map_stale` (with the newer epoch), not a candidate, full (the writer uses the next
+  **receipt**: epoch and hash of the map, bucket[^bucket], stripe id, position, disk, length and shard BLAKE3, signed by
+  the node key the map lists.
+- The node can also answer `map_stale` (with the newer map's epoch and hash), not a candidate, full (the writer uses the next
   candidate) or busy (the writer retries or uses the next candidate). A repeat of a stored shard with the same hash
   returns the receipt again; a write to the same position with a different hash is refused.
 - **The commit** (`pack_commit`) carries the stripe list (id, length, stripe BLAKE3) and the receipts. The metadata
