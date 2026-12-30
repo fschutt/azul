@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Flavor, Platform};
 
 use super::super::super::common::{
-    clipboard::{bytes_offered_as, ClipboardCopy, Published, Secrecy},
+    clipboard::{bytes_offered_as, offered_names, ClipboardCopy, Published, Secrecy},
     debug_server::LogCategory,
 };
 use crate::{
@@ -51,9 +51,20 @@ pub(super) enum Claim {
     NotTaken,
 }
 
+/// Who offers a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offerer {
+    Source(SourceId),
+    /// The source went with its window, and no other window could take the copy over. A paste in this process still gets it: a
+    /// text that was cut is nowhere else. No message about it can come any more, so [`Parked::selection_is`] ends it.
+    Nobody,
+    /// The same, and since then the compositor has said that the selection is empty.
+    NobodyAndEmpty,
+}
+
 /// What one source offers.
 struct Offered<T> {
-    by: SourceId,
+    by: Offerer,
     what: T,
 }
 
@@ -77,7 +88,10 @@ impl<T> Parked<T> {
 
     /// `what` is offered by `by` from now on. The copy from before is gone, and with it what its source could still say.
     fn put(&self, by: SourceId, what: T) {
-        *self.lock() = Some(Offered { by, what });
+        *self.lock() = Some(Offered {
+            by: Offerer::Source(by),
+            what,
+        });
     }
 
     /// Nobody offers a copy any more.
@@ -88,8 +102,40 @@ impl<T> Parked<T> {
     /// The compositor cancelled `source`. A copy of another source stays.
     fn cancelled(&self, source: SourceId) {
         let mut held = self.lock();
-        if held.as_ref().is_some_and(|offered| offered.by == source) {
+        if held
+            .as_ref()
+            .is_some_and(|offered| offered.by == Offerer::Source(source))
+        {
             *held = None;
+        }
+    }
+
+    /// The window of `source` closes, and its copy is offered by nobody from here on.
+    fn left_by(&self, source: SourceId) {
+        if let Some(offered) = self
+            .lock()
+            .as_mut()
+            .filter(|offered| offered.by == Offerer::Source(source))
+        {
+            offered.by = Offerer::Nobody;
+        }
+    }
+
+    /// The compositor names the selection of now. A copy that nobody offers any more ends when it is the one of another program.
+    /// The news about our own can still be on the way to another window, so `is_ours` compares.
+    fn selection_is(&self, now: Selection<'_>, is_ours: impl Fn(&T, &[String]) -> bool) {
+        let mut held = self.lock();
+        let Some(offered) = held.as_mut() else {
+            return;
+        };
+        match (offered.by, now) {
+            // Its `cancelled` comes.
+            (Offerer::Source(_), _) => {}
+            (Offerer::Nobody | Offerer::NobodyAndEmpty, Selection::Empty) => {
+                offered.by = Offerer::NobodyAndEmpty;
+            }
+            (Offerer::Nobody, Selection::Offers(names)) if is_ours(&offered.what, names) => {}
+            (Offerer::Nobody | Offerer::NobodyAndEmpty, Selection::Offers(_)) => *held = None,
         }
     }
 
@@ -103,14 +149,31 @@ impl<T> Parked<T> {
     fn read_from<R>(&self, source: SourceId, look: impl FnOnce(&T) -> Option<R>) -> Option<R> {
         self.lock()
             .as_ref()
-            .filter(|offered| offered.by == source)
+            .filter(|offered| offered.by == Offerer::Source(source))
             .and_then(|offered| look(&offered.what))
     }
 
     /// The source that offers the copy.
     fn source(&self) -> Option<SourceId> {
-        self.lock().as_ref().map(|offered| offered.by)
+        match self.lock().as_ref()?.by {
+            Offerer::Source(source) => Some(source),
+            Offerer::Nobody | Offerer::NobodyAndEmpty => None,
+        }
     }
+}
+
+/// What the compositor says about the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Selection<'a> {
+    /// There is none.
+    Empty,
+    /// One that is offered under these names.
+    Offers(&'a [String]),
+}
+
+/// The compositor told a window what the selection is now.
+pub(super) fn selection_is(now: Selection<'_>) {
+    NATIVE_COPY.selection_is(now, |payload, names| offered_names(payload) == names);
 }
 
 /// The copy on the native Wayland selection, `Some` while we own it.
@@ -468,8 +531,8 @@ pub(super) fn hand_off_selection(closing: LinuxWindowId) {
         .unwrap_or(Claim::NotTaken);
     match claim {
         Claim::Taken(source) => NATIVE_COPY.put(source, payload),
-        // Other programs cannot have it any more. A paste inside this process still can.
-        Claim::NotTaken => {}
+        // Other programs cannot have it any more. A paste inside this process still can, until one of them copies something.
+        Claim::NotTaken => NATIVE_COPY.left_by(source),
     }
     plog_info!(
         "[wl-clipboard] selection handed from closing window {} to window {}: {:?}",
@@ -609,6 +672,44 @@ mod tests {
 
         assert_eq!(second(Published::Done), Published::Done);
         assert_eq!(plain_from(&parked, source), None);
+    }
+
+    /// A window with a copy closes, and no other window can take the copy over. A paste in the app gives it, until another program
+    /// copies something. The app kept its old text for ever.
+    ///
+    /// Mutation: no `left_by`: the last assertion is red.
+    #[test]
+    fn a_copy_that_nobody_offers_ends_with_the_next_one() {
+        let (closed, names) = (SourceId(0xa2), |text: &str| {
+            offered_names(copy_of(text).payload())
+        });
+        let is_ours =
+            |payload: &ClipboardPayload, offered: &[String]| offered_names(payload) == offered;
+        let pasted = |parked: &Parked<ClipboardPayload>| parked.read(|_| Some(())).is_some();
+        let other = ["image/png".to_owned()];
+
+        for empty_in_between in [false, true] {
+            let parked = Parked::empty();
+            assert_eq!(publish_from(&parked, "cut", closed), Published::NotKnown);
+            // Another program copies while the window is open: `cancelled` says so, and only that.
+            parked.selection_is(Selection::Offers(&other), is_ours);
+            assert!(pasted(&parked));
+
+            parked.left_by(closed);
+            assert_eq!(parked.source(), None);
+            // The news about our own copy was still on the way to another window.
+            parked.selection_is(Selection::Offers(&names("cut")), is_ours);
+            assert!(pasted(&parked), "a text that was cut is nowhere else");
+            if empty_in_between {
+                parked.selection_is(Selection::Empty, is_ours);
+                assert!(pasted(&parked));
+                // Our source is gone for certain now, so the same names are those of another azul app.
+                parked.selection_is(Selection::Offers(&names("cut")), is_ours);
+            } else {
+                parked.selection_is(Selection::Offers(&other), is_ours);
+            }
+            assert!(!pasted(&parked), "empty in between: {empty_in_between}");
+        }
     }
 
     /// The same for selected text and the middle click.

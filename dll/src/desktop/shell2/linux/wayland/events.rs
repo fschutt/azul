@@ -2394,6 +2394,11 @@ extern "C" fn data_device_selection(
     window.clipboard_offer = id;
     // Promote this offer's MIME list so clipboard reads avoid probing unsupported flavors.
     window.drag.begin_selection(id);
+    super::clipboard::selection_is(if id.is_null() {
+        super::clipboard::Selection::Empty
+    } else {
+        super::clipboard::Selection::Offers(window.drag.clipboard_mimes())
+    });
 }
 
 // Primary selection (`zwp_primary_selection_v1`: select-to-copy / middle-click paste)

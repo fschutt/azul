@@ -7644,6 +7644,9 @@ impl Drop for WaylandWindow {
             // Hand off owned clipboard data to another open window before closing
             // this connection (Wayland has no ICCCM SAVE_TARGETS).
             clipboard::hand_off_selection(self.surface as u64);
+            // Selected text goes with its window. No `cancelled` can come for it on a closed connection, and a middle click in
+            // another window would give it for ever.
+            clipboard::primary_cancelled(clipboard::SourceId::of(self.primary_selection_source));
             // Destroy any held primary-selection offer while the display is still connected.
             if !self.primary_selection_offer.is_null() {
                 events::destroy_primary_offer(self, self.primary_selection_offer);
