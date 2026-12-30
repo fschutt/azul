@@ -169,8 +169,8 @@ impl Requests {
         &self.dir
     }
 
-    /// The file of a request, of a decision (`accept`, `refuse`, `ask`) or of the answer (`result`). The one place where a handle
-    /// becomes a file name: it goes through [`handle_of`], so `../../notes` is `notes` in this folder.
+    /// The file of a request, of a decision (`accept`, `refuse`, `ask`) or of the answer (`result`). The handle goes
+    /// through [`handle_of`], so `../../notes` is `notes` in this folder.
     #[must_use]
     pub fn file(&self, handle: &str, ending: &str) -> PathBuf {
         self.dir.join(format!("{}.{ending}", handle_of(handle)))

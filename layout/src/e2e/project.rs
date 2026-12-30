@@ -56,7 +56,7 @@ use super::{
 };
 use crate::{
     settings::PlatformEnv,
-    zip::{components_below, PathRefusal, ZipReadConfig, ZipReadError},
+    zip::{components_below, names_a_file_on_windows, PathRefusal, ZipReadConfig, ZipReadError},
 };
 
 /// The manifest file at the project root.
@@ -970,10 +970,6 @@ impl ProjectSession {
         if parts.iter().any(|part| is_skipped(part)) {
             return Ok(Place::Skipped);
         }
-        // (there it names a second stream of a file, or a folder in another way)
-        if cfg!(windows) && parts.iter().any(|part| part.contains(':')) {
-            return Err("a file name has no ':' on Windows".to_string());
-        }
         for part in &mut parts {
             if let Some(name) = disk.name_in(&dir, part) {
                 *part = name;
@@ -1160,9 +1156,15 @@ pub(super) fn ensure_inside(root: &Path, path: &Path, rel: &str) -> Result<PathB
     }
 }
 
-/// A library or component name that is one plain path segment.
+/// A library or component name that is one plain path segment. On Windows it is also no name of a device: a component
+/// called `aux` there is said to be not saved, and the others are saved.
 fn is_safe_segment(s: &str) -> bool {
-    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0', ':'])
+    is_safe_segment_on(s, cfg!(windows))
+}
+
+fn is_safe_segment_on(s: &str, on_windows: bool) -> bool {
+    let is_plain = !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0', ':']);
+    is_plain && (!on_windows || names_a_file_on_windows(s))
 }
 
 fn expand_home(p: &str, platform: &PlatformEnv) -> PathBuf {
@@ -1767,6 +1769,17 @@ mod tests {
         for s in ["", ".", "..", "a/b", "a\\b", "c:", "a\0"] {
             assert!(!is_safe_segment(s), "{s:?}");
         }
+    }
+
+    /// A project from a Mac can have a component called `aux`. On Windows one such name must not stop the others from
+    /// being saved, so it is sorted out by its name and does not come as far as its path.
+    #[test]
+    fn a_device_of_windows_is_no_safe_segment_there() {
+        for s in ["aux", "con", "NUL", "com1"] {
+            assert!(!is_safe_segment_on(s, true), "{s:?}");
+            assert!(is_safe_segment_on(s, false), "{s:?}");
+        }
+        assert!(is_safe_segment_on("auxiliary", true));
     }
 
     #[test]

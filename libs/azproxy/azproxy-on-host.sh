@@ -207,7 +207,12 @@ JSON
 
   # An honest engine makes no call that its list refuses: one here means that the list lacks a call which one of these programs needs.
   state="$(printf '%s\n' "$tail" | on_server 'read -r T; $S curl -s --fail --unix-socket "/run/azrun$T/azrun.sock" http://localhost/v1/state')"
-  printf '%s' "$state" | python3 -I "$here/refused_calls.py" || fail "the kernel refused calls of the apps or the functions"
+  r=0; printf '%s' "$state" | python3 -I "$here/refused_calls.py" || r=$?
+  case "$r" in
+    0) ;;
+    3) fail "azrun does not say which calls the kernel refused: is it older than this check?" ;;
+    *) fail "the kernel refused calls of the apps or the functions" ;;
+  esac
   ok "the kernel refused no call of the apps and the functions"
 fi
 

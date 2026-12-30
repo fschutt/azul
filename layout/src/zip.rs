@@ -348,7 +348,7 @@ pub(crate) fn components_below(path: &str) -> Result<Vec<&str>, PathRefusal> {
 
 /// Whether Windows makes a file with this name. `NUL`, `con.txt` and `Com1 .log` are devices there,
 /// whatever the folder and the ending; `10:30.txt` is a stream called `30.txt` of a file called `10`.
-fn names_a_file_on_windows(component: &str) -> bool {
+pub(crate) fn names_a_file_on_windows(component: &str) -> bool {
     if component.contains(':') {
         return false;
     }
