@@ -135,6 +135,29 @@ fn an_order_that_needs_a_passkey_asks_for_hers_and_cannot_wait() {
     assert!(Anna::new().deletes_the_account(at(60)).is_none());
 }
 
+/// An order that waits is found by its own entry. Example: Anna has made Carol an admin without a passkey, and that waits until tomorrow. Now she does
+/// it with her passkey, and it counts at once. The older order still waits, and she must not hear "from tomorrow on".
+#[test]
+fn an_order_that_counts_is_not_taken_for_an_older_one_that_waits() {
+    let mut anna = Anna::new();
+    let now = at(10);
+    let (hash, change) = anna.inside(now, |inside| {
+        let new = NewPasskey::draw(inside, "anna@example.com", &mut OsEntropy).unwrap();
+        let passkey = new.made(&made(new.question())).unwrap();
+        let order = passkey.add(inside, &mut OsEntropy).unwrap();
+        (order.hash(), order.change(inside).unwrap())
+    });
+    anna.takes(Some(&change), now);
+    let log = anna.log.at(now);
+    let waits = Decided::Waits {
+        until: at(10 + DAY),
+    };
+    assert_eq!(became(&log, |waiting| waiting.place.hash == hash), waits);
+    let of_today = Hash48::from_bytes([3; 48]);
+    let stands = became(&log, |waiting| waiting.place.hash == of_today);
+    assert_eq!(stands, Decided::Counts);
+}
+
 /// Anna takes a passkey out because her key ring was stolen. That counts at once, and nobody asks her for the passkey that she does not have.
 #[test]
 fn nobody_is_asked_when_a_passkey_changes_nothing() {
@@ -168,13 +191,16 @@ fn the_line_beside_the_question_is_read_out_of_the_entry() {
         About::of(&Op::MemberResume { member }),
         Some(About::ResumesPerson(member))
     );
-    let role = Role::Admin;
-    let gets = Op::MemberRole {
-        member,
-        role,
-        admin_scope: None,
-    };
-    assert_eq!(About::of(&gets), Some(About::Role { member, role }));
+    // "An admin of a group" is only half of what she confirms. The other half is which group.
+    let sales = Some(GroupId::from_bytes([9; 16]));
+    for (role, of) in [(Role::Admin, None), (Role::GroupAdmin, sales)] {
+        let gets = Op::MemberRole {
+            member,
+            role,
+            admin_scope: of,
+        };
+        assert_eq!(About::of(&gets), Some(About::Role { member, role, of }));
+    }
 
     let shares = SpaceOp::Grant {
         to: GrantTo::Member(member),

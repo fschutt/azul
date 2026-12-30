@@ -7,8 +7,8 @@
 //!
 //! | row | key inside the account | what |
 //! |---|---|---|
-//! | [`SyncFact::Account`] | - | how many bytes the logs of the account have |
-//! | [`SyncFact::Person`] | person | how many of them are his, and how fast he writes new heads |
+//! | [`SyncFact::Account`] | - | how many bytes the logs of the account have, and how many spaces were made in it |
+//! | [`SyncFact::Person`] | person | how many of both are his, and how fast he writes new heads |
 //! | [`SyncFact::Now`] | space | the newest head, the newest restore, how many holds lie on the whole space |
 //! | [`SyncFact::Head`] | space, number | one head as it was |
 //! | [`SyncFact::Object`] | space, name | who needs an object, its locks, whether it was deleted |
@@ -129,23 +129,49 @@ impl SameHash {
 
 // ---- the rows ----
 
-/// The bytes of all records with a name that no pack has yet. The text of a record counts, and its signatures too. Records that a pack has stay here
-/// for a while, and they count as a part of that pack.
-///
-/// Orders are not in it. Otherwise somebody fills the logs with messages, and a manager can no longer stop the order to erase everything.
+/// What all people of an account use together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AccountLogs {
+pub struct AccountUses {
+    /// The bytes of all records with a name that no pack has yet. The text of a record counts, and its signatures too. Records that a pack has stay
+    /// here for a while, and they count as a part of that pack.
+    ///
+    /// Orders are not in it. Otherwise somebody fills the logs with messages, and a manager can no longer stop the order to erase everything.
     pub bytes: ByteCount,
+    /// The spaces that were made in it. An archived one counts too, because its rows stay.
+    pub spaces: u32,
+}
+
+impl AccountUses {
+    /// An account in which nobody has done anything yet.
+    pub const NOTHING: AccountUses = AccountUses {
+        bytes: ByteCount::ZERO,
+        spaces: 0,
+    };
 }
 
 /// What one person uses of the things that the whole account shares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersonRow {
     pub person: Person,
-    /// His part of [`AccountLogs`].
+    /// His part of [`AccountUses::bytes`].
     pub logs: ByteCount,
     /// When the last of his heads is paid off. Each one takes 30 seconds, and he may be ahead by a good number of them.
     pub heads: LeaderTime,
+    /// The spaces that he has made in this account.
+    pub spaces: u32,
+}
+
+impl PersonRow {
+    /// Somebody who has not done anything in this account yet.
+    #[must_use]
+    pub const fn new(person: Person) -> PersonRow {
+        PersonRow {
+            person,
+            logs: ByteCount::ZERO,
+            heads: LeaderTime::from_secs(0),
+            spaces: 0,
+        }
+    }
 }
 
 /// A head that is or was the newest one.
@@ -653,7 +679,7 @@ pub struct EndsRow {
 /// What a row says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncFact {
-    Account(AccountLogs),
+    Account(AccountUses),
     Person(PersonRow),
     Now(SpaceId, SpaceSync),
     Head(SpaceId, HeadRow),
@@ -1380,6 +1406,7 @@ impl Canon for PersonRow {
         self.person.put(w);
         self.logs.put(w);
         self.heads.put(w);
+        w.u32(self.spaces);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<PersonRow, CanonError> {
@@ -1387,6 +1414,7 @@ impl Canon for PersonRow {
             person: Person::get(r)?,
             logs: <ByteCount as Canon>::get(r)?,
             heads: LeaderTime::get(r)?,
+            spaces: r.u32()?,
         })
     }
 }
@@ -1667,6 +1695,7 @@ impl Canon for SyncFact {
             SyncFact::Account(row) => {
                 w.u8(1);
                 row.bytes.put(w);
+                w.u32(row.spaces);
             }
             SyncFact::Person(row) => {
                 w.u8(16);
@@ -1721,8 +1750,9 @@ impl Canon for SyncFact {
         let tag = r.u8()?;
         match tag {
             1 => {
-                return Ok(SyncFact::Account(AccountLogs {
+                return Ok(SyncFact::Account(AccountUses {
                     bytes: <ByteCount as Canon>::get(r)?,
+                    spaces: r.u32()?,
                 }))
             }
             13 => {

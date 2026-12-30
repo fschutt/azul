@@ -26,6 +26,7 @@ fn team_head() -> TeamHead {
         account: ACCOUNT,
         place: place(),
         state: Hash48::from_bytes([7; 48]),
+        times: Hash48::from_bytes([9; 48]),
         signed: at(ISSUED),
     }
 }
@@ -35,6 +36,7 @@ fn space_head() -> SpaceHead {
         account: ACCOUNT,
         space: SPACE,
         place: place(),
+        times: Hash48::from_bytes([9; 48]),
         log: SpaceLog::Never {
             restores: RestoreEpoch::from_value(&Value::Uint(0)).expect("no restore"),
         },

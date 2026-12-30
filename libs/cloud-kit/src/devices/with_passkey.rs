@@ -34,9 +34,9 @@ use azlin_client::{
     NotDone,
 };
 use azlin_regbase::PasskeyId;
-use azlin_seams::{DeviceId, MemberId, OsEntropy, SpaceId, Stamp};
+use azlin_seams::{DeviceId, GroupId, MemberId, OsEntropy, SpaceId, Stamp};
 use azlin_spaces::{GrantRole, SpaceOp};
-use azlin_teamlog::{Op, PasskeyRefusal, Refusal, Role};
+use azlin_teamlog::{Op, PasskeyRefusal, Refusal, Role, TeamState, Waiting};
 use azlin_wire::verbs::{GrantSet, TeamChange};
 use azul_storage::runtime::block_on;
 
@@ -109,6 +109,8 @@ pub enum About {
     Role {
         member: MemberId,
         role: Role,
+        /// The group for whose people an admin of a group or a helpdesk is there.
+        of: Option<GroupId>,
     },
     LetsIn {
         device: DeviceId,
@@ -205,9 +207,14 @@ impl About {
         if let Op::MemberResume { member } = op {
             return Some(About::ResumesPerson(*member));
         }
-        if let Op::MemberRole { member, role, .. } = op {
-            let (member, role) = (*member, *role);
-            return Some(About::Role { member, role });
+        if let Op::MemberRole {
+            member,
+            role,
+            admin_scope,
+        } = op
+        {
+            let (member, role, of) = (*member, *role, *admin_scope);
+            return Some(About::Role { member, role, of });
         }
         if let Op::DeviceAdd { member, device, .. } = op {
             let (device, of) = (*device, *member);
@@ -325,7 +332,14 @@ impl ThisDevice {
                     })
                 });
                 match sent {
-                    Ok(()) => Ok(Answered::Done(self.became(order.order())?)),
+                    // An older order for the same thing can still wait, without a passkey. So it is this very entry that is looked for.
+                    Ok(()) => {
+                        let log = self.team()?.at(self.now()?);
+                        let hash = order.hash();
+                        Ok(Answered::Done(became(&log, |waiting| {
+                            waiting.place.hash == hash
+                        })))
+                    }
                     Err(why) => Ok(answered_wrong(why)?),
                 }
             }
@@ -397,16 +411,8 @@ impl ThisDevice {
         self.changes(Sends::New, |inside, team| {
             wants.change(&wants.signs(self, inside, team)?, inside)
         })?;
-        self.became(order.order())
-    }
-
-    /// What the log says about an order that was sent.
-    fn became(&self, order: &Op) -> Result<Decided, Fault> {
         let log = self.team()?.at(self.now()?);
-        let waiting = log.waiting().find(|waiting| waiting.order == *order);
-        Ok(waiting.map_or(Decided::Counts, |waiting| Decided::Waits {
-            until: waiting.counts_from,
-        }))
+        Ok(became(&log, |waiting| waiting.order == *order.order()))
     }
 
     /// This computer behind the end of the log, with the key of its person and with the names.
@@ -483,6 +489,14 @@ impl ThisDevice {
             false => Err(last.into()),
         }
     }
+}
+
+/// What the log says about an order that is in it. `is` finds it among those that wait.
+fn became(log: &TeamState, is: impl Fn(&Waiting) -> bool) -> Decided {
+    let waiting = log.waiting().find(|waiting| is(waiting));
+    waiting.map_or(Decided::Counts, |waiting| Decided::Waits {
+        until: waiting.counts_from,
+    })
 }
 
 /// The question about this order. `None`: it goes out without one.

@@ -216,15 +216,23 @@ impl Person {
     /// The role that he had after the entry at `place`, when `row` is his row now.
     ///
     /// A signed order has to have given him the role that the row says. Since when he has it is said by the row,
-    /// because an order can wait. What he was before that is said by the entries before that order.
-    pub(crate) fn role_after(&self, place: ChainSeq, row: &MemberRow) -> Option<Role> {
+    /// because an order can wait. What he was before that is said by the entries before that order. `to_come` are orders about
+    /// him that stand further back in the answer which is being read.
+    pub(crate) fn role_after(
+        &self,
+        place: ChainSeq,
+        row: &MemberRow,
+        to_come: Option<&BTreeMap<ChainSeq, Role>>,
+    ) -> Option<Role> {
         let gave_it = |(at, role): &(&ChainSeq, &Role)| **at <= row.role_from && **role == row.role;
-        let (given, _) = self.roles.iter().rev().find(gave_it)?;
+        let read = self.roles.iter().rev().find(gave_it).map(|(at, _)| *at);
         if row.role_from <= place {
-            return Some(row.role);
+            return read.map(|_| row.role);
         }
+        let comes = to_come.and_then(|orders| orders.iter().rev().find(gave_it));
+        let given = read.max(comes.map(|(at, _)| *at))?;
         let mut before = self.roles.range(..=place).rev();
-        before.find(|(at, _)| *at < given).map(|(_, role)| *role)
+        before.find(|(at, _)| **at < given).map(|(_, role)| *role)
     }
 }
 
@@ -420,6 +428,23 @@ impl Account {
         }
     }
 
+    /// The highest place of this log that something signed has shown: the end of the newest head that was taken, or a later
+    /// place that somebody has named since. [`None`]: neither has come yet.
+    ///
+    /// Example: whoever makes the next key of a space writes the place into it that he knows of the company of each guest. From
+    /// then on every device of the space refuses an older answer about that company ([`Account::must_reach`]).
+    ///
+    /// Caller: `azlin-storage-client`, for the table of a new key.
+    #[must_use]
+    pub fn known_place(&self) -> Option<Place> {
+        let shown = self.newest.as_ref().map(|newest| newest.told().place);
+        if self.is_behind() {
+            self.least
+        } else {
+            shown
+        }
+    }
+
     /// Whether the newest head that was taken comes up to everything that was named. When it does not, ask
     /// again before somebody is judged by it.
     #[must_use]
@@ -438,8 +463,8 @@ impl Account {
     /// clock that only runs forward.
     ///
     /// [`Read::NotKnown`]: ask the servers for him (`WhoIs::Member`), give the answer to [`Account::take`], and ask here once
-    /// more. That happens too when the newest head is older than a head may be, or ends before a place that somebody has
-    /// named: he can have left since, or have a new key. When it stays like that, he gets no key and the others do.
+    /// more. That happens too when his row is older than a head may be, or when somebody has named a later place: he can have
+    /// left since, or have a new key. When it stays like that, he gets no key and the others do.
     /// [`Read::NotThere`]: nobody seals anything to him. He was removed or suspended, his time as an app is over, or the
     /// account has nobody with this number.
     ///
@@ -451,8 +476,13 @@ impl Account {
     /// Caller: whoever makes the next key of a space (`azlin-storage-client`, `new_keys`), for each guest in it.
     pub fn key_now(&self, member: &MemberId, now: Stamp) -> Read<KeyNow<'_>> {
         let not_known = Read::NotKnown(Why::NoAnswer);
-        let signed = self.newest.as_ref().map(|newest| newest.told().signed);
-        let age = signed.map(|signed| now.as_secs().saturating_sub(signed.as_secs()));
+        let person = self.members.get(member);
+        let found = person.and_then(|person| Some((person, person.row.as_ref()?)));
+        // His row can have come before the newest head, with an answer about somebody else in between. An order that waited can
+        // have taken him out since.
+        let newest = || self.newest.as_ref().map(|newest| newest.told().signed);
+        let shown = found.map_or_else(newest, |(_, seen)| Some(seen.signed));
+        let age = shown.map(|shown| now.as_secs().saturating_sub(shown.as_secs()));
         if age.is_none_or(|age| age > HEAD_AGE_MOST.as_secs()) || self.is_behind() {
             return not_known;
         }
@@ -461,9 +491,7 @@ impl Account {
             Read::Known(Belongs::NoMore { .. }) | Read::NotThere => return Read::NotThere,
             Read::NotKnown(why) => return Read::NotKnown(why),
         }
-        let person = self.members.get(member);
-        let Some((person, seen)) = person.and_then(|person| Some((person, person.row.as_ref()?)))
-        else {
+        let Some((person, seen)) = found else {
             return not_known;
         };
         if seen.row.ends.is_some_and(|ends| ends <= now) {
@@ -474,12 +502,34 @@ impl Account {
         };
         match (key.state, &person.keys) {
             (KeyIs::Due, _) => Read::Known(KeyNow::Due),
+            (KeyIs::Good, _) if self.lost_a_device_after(member, key.from) => not_known,
             (KeyIs::Good, Some(known)) if known.are(key) => Read::Known(KeyNow::Good {
                 keys: &known.keys,
                 from: known.place,
             }),
             (KeyIs::Good, Some(_) | None) => not_known,
         }
+    }
+
+    /// Whether this device knows that one of this member's devices was taken out behind that place. It had the key of that place,
+    /// so whatever a server says, the key is not good any more.
+    ///
+    /// A device that was refused before the end of its wait never had a key.
+    fn lost_a_device_after(&self, member: &MemberId, place: ChainSeq) -> bool {
+        let mut his = self
+            .devices
+            .values()
+            .filter(|device| device.member == *member);
+        his.any(|device| {
+            let row = device.row.as_ref().map(|seen| &seen.row);
+            row.is_some_and(|row| {
+                let had_the_key = match (row.hold, row.taken_out) {
+                    (Some(hold), Some(taken_out)) => hold < taken_out,
+                    (Some(_) | None, _) => true,
+                };
+                had_the_key && row.out_from.is_some_and(|out| out > place)
+            })
+        })
     }
 
     /// How a device and its member were at a place that something signed names.
@@ -702,7 +752,7 @@ impl OtherTeam for Account {
         };
         match (person.was(at), &person.row) {
             (Was::There, Some(seen)) => person
-                .role_after(at.place, &seen.row)
+                .role_after(at.place, &seen.row, None)
                 .map_or(not_shown, Read::Known),
             // Only a device waits.
             (Was::There | Was::Waits { .. } | Was::NotKnown, _) => not_shown,
@@ -718,7 +768,7 @@ impl OtherTeam for Account {
         let (Was::There, Some(seen)) = (person.was(at), &person.row) else {
             return not_shown;
         };
-        let Some(role) = person.role_after(at.place, &seen.row) else {
+        let Some(role) = person.role_after(at.place, &seen.row, None) else {
             return not_shown;
         };
         // The member as he was at that place: active, and in the role that he had there.

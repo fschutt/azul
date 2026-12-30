@@ -1,5 +1,6 @@
 //! Who gets which key of a space, and which parts the answers have.
 
+use azlin_chain::list_times;
 use azlin_seams::{Hash48, RestoreEpoch, Stamp};
 use azlin_space_log::UpTo;
 use azlin_spaces::{FileRequest, HistoryMode, SpaceOp};
@@ -8,6 +9,7 @@ use azlin_wire::verbs::WrapAdded;
 use super::super::bed::*;
 use super::super::keys::KeyRefused;
 use super::super::lists::NoMemory;
+use super::super::sent::read;
 use super::super::Refused;
 use super::*;
 use crate::entries::EntryRow;
@@ -372,6 +374,36 @@ fn the_head_of_a_space_names_the_end_of_its_list_and_of_its_files() {
     };
     assert_eq!(head.log, there);
     assert_eq!(head_of(&bed, &OTHER_SPACE, bed.now), None);
+}
+
+/// The leader sets the time of an entry, so whoever writes the entry cannot sign it. A device adds up the times that came with the entries and compares
+/// the sum with the signed head. A server that says that Bob was let in a second later than he was gets another sum.
+#[test]
+fn a_head_names_the_times_of_the_entries_as_a_device_gets_them() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.now += 60;
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    bed.now += 3_600;
+    bed.lets_in(person(CAROL), GrantRole::Viewer);
+    let head = head_of(&bed, &SPACE, bed.now + 5).expect("a space");
+    let newest = head.place.seq;
+    let part = list_part(&bed.reg, &account(), &SPACE, newest, ChainSeq::MIN, 100);
+    let part = part.expect("a registry that answers");
+    assert_eq!(part.rest, Rest::End);
+    let added_up = |rows: &[ListedEntry]| {
+        let mut times = None;
+        for row in rows {
+            let hash = read(&row.entry).expect("an entry of the list").hash;
+            times = Some(list_times(times.as_ref(), row.seq, &hash, row.time));
+        }
+        times
+    };
+    assert_eq!(added_up(&part.rows), Some(head.times));
+    for place in 0..part.rows.len() {
+        let mut rows = part.rows.clone();
+        rows[place].time = Stamp::from_secs(rows[place].time.as_secs() + 1);
+        assert_ne!(added_up(&rows), Some(head.times), "entry {place}");
+    }
 }
 
 /// The clock of this server is an hour behind the one of the leader, who wrote the time into the newest entry. A head from before its own newest entry

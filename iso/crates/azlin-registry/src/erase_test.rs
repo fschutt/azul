@@ -401,8 +401,9 @@ fn tables(account: AccountId, state: AccountState, spaces: [SpaceId; 2]) -> Vec<
         }),
         sync(
             account,
-            SyncFact::Account(crate::sync_rows::AccountLogs {
+            SyncFact::Account(crate::sync_rows::AccountUses {
                 bytes: ByteCount::new(77),
+                spaces: 1,
             }),
         ),
         set_back(account),

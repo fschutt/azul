@@ -209,6 +209,7 @@ fn facts() -> Vec<SyncFact> {
             person,
             logs: ByteCount::new(76),
             heads: at(1),
+            spaces: 2,
         })
     };
     let packed = |first, from, rows| {
@@ -252,8 +253,9 @@ fn facts() -> Vec<SyncFact> {
         until: at(3),
     };
     vec![
-        SyncFact::Account(AccountLogs {
+        SyncFact::Account(AccountUses {
             bytes: ByteCount::new(77),
+            spaces: 3,
         }),
         person(somebody(1, 1)),
         person(visitors(1)),

@@ -306,6 +306,7 @@ impl Vlan {
             } else {
                 VlanState::Failed
             },
+            made_from: Some(cfg.clone()),
             iface: self.plan.as_ref().map(|p| p.name.clone()),
             uplink: self.plan.as_ref().map(|p| p.uplink.clone()),
             vlan_id: Some(cfg.vlan_id),
