@@ -741,7 +741,7 @@ pub fn accounts(proxy: &Store) -> Result<Vec<AccountName>, Failure> {
         .filter_map(|entry| {
             let name = entry.file_name();
             let name = name.to_str()?;
-            AccountName::parse(name.strip_suffix(".key").or_else(|| name.strip_suffix(".thumbprint"))?).ok()
+            AccountName::parse(name.strip_suffix(crate::acme::KEY_ENDING).or_else(|| name.strip_suffix(".thumbprint"))?).ok()
         })
         .collect();
     found.sort_by(|one, other| one.as_str().cmp(other.as_str()));

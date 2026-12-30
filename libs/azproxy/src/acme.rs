@@ -1145,6 +1145,15 @@ impl AccountName {
     }
 }
 
+/// How the name of a file with the key of an account ends, on this computer and on a server.
+pub(crate) static KEY_ENDING: &str = ".key";
+
+/// The file with the key `stem` in `folder`: `stem` is the name of an account ([`AccountName`]), or that name with the thumbprint of an earlier key behind it.
+#[must_use]
+pub(crate) fn key_in(folder: &Path, stem: &str) -> PathBuf {
+    folder.join(format!("{stem}{KEY_ENDING}"))
+}
+
 /// The file of the account key for a scope ([`Holder::scope`]) and an authority:
 /// `<home>/acme/account-SCOPE-AUTHORITY.key`.
 ///
@@ -1152,7 +1161,7 @@ impl AccountName {
 ///
 /// A usage failure (64) for a scope that is no name, or a directory URL whose host is not a name.
 pub fn account_file(home: &Home, scope: &str, directory: &str) -> Result<PathBuf, Failure> {
-    Ok(acme_dir(home).join(format!("{}.key", AccountName::of(scope, directory)?.as_str())))
+    Ok(key_in(&acme_dir(home), AccountName::of(scope, directory)?.as_str()))
 }
 
 /// The file that keeps the last certificate and its key for a host (the chain, then the key, mode 0600): what is put on the servers, and

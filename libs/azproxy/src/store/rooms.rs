@@ -347,7 +347,7 @@ impl Base {
     }
 
     fn bridge_key_is_there(&self) -> bool {
-        fs::symlink_metadata(self.root.join("bridge.key")).is_ok()
+        fs::symlink_metadata(self.root.join(super::BRIDGE_KEY)).is_ok()
     }
 
     /// The first folder of a server that is new: it has no key yet, and it is in no network. The caller makes the key after it, so a beginning that was cut off
