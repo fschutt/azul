@@ -1,13 +1,12 @@
-//! The keys of a space: who opens which, what a planted key is worth, and which old wraps may go. All keys are
-//! made from fixed seeds.
+//! The keys of a space: who opens which, what a planted key is worth, and which wraps are made. All keys are made
+//! from fixed seeds.
 
 use super::check::Expected;
 use super::hierarchy::new_group_key;
 use super::space::*;
 use super::*;
-use crate::ids::{Epoch, KeyId};
+use crate::ids::{Epoch, KeyId, SpaceId};
 use crate::seam::{FailingEntropy, SeededEntropy};
-use crate::strong::person::WrapName;
 use std::collections::BTreeSet;
 
 struct Party {
@@ -29,7 +28,7 @@ struct Plans {
     anna: Party,
     list: Vec<NamedSpaceKey>,
     newest: SpaceKey,
-    stored: Vec<SpaceWrap>,
+    stored: Vec<KeyWrap>,
     ent: SeededEntropy,
 }
 
@@ -44,9 +43,9 @@ impl Plans {
         plans
     }
 
-    fn now(&self, receivers: &[&KemPublic], still_to_come: StillToCome) -> SpaceNow {
+    fn now(&self, receivers: &[&KemPublic]) -> SpaceNow {
         let newest = *self.list.last().expect("a key");
-        SpaceNow { newest, receivers: receivers.iter().map(|key| (*key).clone()).collect(), still_to_come }
+        SpaceNow { newest, receivers: receivers.iter().map(|key| (*key).clone()).collect() }
     }
 
     fn names(&self) -> BTreeSet<WrapName> {
@@ -55,7 +54,7 @@ impl Plans {
 
     /// Makes the wraps that are missing and stores them. The answer is how many it made.
     fn store(&mut self, receivers: &[&KemPublic], older: OlderKey<'_>) -> usize {
-        let now = self.now(receivers, StillToCome::Nobody);
+        let now = self.now(receivers);
         let signer = Signer { device: &self.anna.id, keys: &self.anna.keys };
         let made = make_missing(&self.policy, &now, &self.newest, older, &self.names(), &signer, &mut self.ent).expect("wraps");
         let count = made.len();
@@ -72,16 +71,15 @@ impl Plans {
         self.store(receivers, if linked { OlderKey::Linked(&older) } else { OlderKey::Unlinked });
     }
 
-    fn open(&self, mine: &[&KemSecret]) -> OpenedSpace {
-        let (newest, older) = self.list.split_last().expect("a key");
-        SpaceRing::open(&self.policy, newest, older, &self.stored, mine).expect("keys")
+    fn open(&self, mine: &[&KemSecret]) -> Opened<SpaceKey> {
+        open_space_keys(&self.policy, &self.list, &self.stored, mine).expect("keys")
     }
 
     /// The numbers of the keys that somebody opens.
     fn reach(&self, mine: &[&KemSecret]) -> Vec<u32> {
         let opened = self.open(mine);
         assert_eq!(opened.failed, vec![]);
-        opened.ring.held().map(Epoch::get).collect()
+        opened.keys.keys().map(|epoch| epoch.get()).collect()
     }
 }
 
@@ -95,7 +93,7 @@ fn a_new_space_opens_for_a_device_a_person_and_the_people_of_a_group() {
     assert_eq!(plans.stored.len(), 2);
     for me in [bob.keys.kem_secret(), &key_of_sales] {
         let opened = plans.open(&[me]);
-        let ToWrite::With(key) = opened.ring.to_write() else { panic!("the key is missing") };
+        let key = &opened.keys[&Epoch::FIRST];
         assert_eq!(key.to_plaintext().expose(), plans.newest.to_plaintext().expose());
     }
     assert_eq!(plans.reach(&[eve.keys.kem_secret()]), Vec::<u32>::new());
@@ -147,15 +145,16 @@ fn who_was_taken_out_opens_no_later_key() {
 }
 
 #[test]
-fn a_device_without_the_newest_key_is_told_so_and_has_no_key_to_write_with() {
+fn who_waits_for_a_wrap_of_the_newest_key_still_reads_what_is_old() {
     // Bob's own key was due when key 2 was made, so there is no wrap for him.
     let (bob, carol) = (party(2), party(3));
     let mut plans = Plans::new(&[&bob.kem, &carol.kem]);
     plans.next(&[&carol.kem], true);
-    let opened = plans.open(&[bob.keys.kem_secret()]);
-    let ToWrite::Missing { newest, has } = opened.ring.to_write() else { panic!("he would write with an old key") };
-    assert_eq!((newest, has), (plans.list[1], Some(Epoch::FIRST)));
-    assert!(opened.ring.get(Epoch::FIRST).is_some(), "he still reads what is old");
+    assert_eq!(plans.reach(&[bob.keys.kem_secret()]), vec![1]);
+    // His new key gets the wrap, and with it he reads everything.
+    let new = party(20);
+    assert_eq!(plans.store(&[&carol.kem, &new.kem], OlderKey::Stored), 1);
+    assert_eq!(plans.reach(&[new.keys.kem_secret()]), vec![1, 2]);
 }
 
 // ---- keys that do not count --------------------------------------------------------------------------------
@@ -166,7 +165,7 @@ fn a_key_that_the_list_does_not_name_is_refused() {
     let (bob, eve) = (party(2), party(3));
     let mut plans = Plans::new(&[&bob.kem, &eve.kem]);
     let hers = next_space_key(&plans.newest, DedupChoice::Carry, &mut SeededEntropy::from_u64(5)).expect("a key");
-    let now = SpaceNow { newest: NamedSpaceKey::of(&hers), receivers: vec![bob.kem.clone()], still_to_come: StillToCome::Nobody };
+    let now = SpaceNow { newest: NamedSpaceKey::of(&hers), receivers: vec![bob.kem.clone()] };
     let signer = Signer { device: &eve.id, keys: &eve.keys };
     let ent = &mut SeededEntropy::from_u64(6);
     let planted = make_missing(&plans.policy, &now, &hers, OlderKey::Linked(&plans.newest), &BTreeSet::new(), &signer, ent).expect("wraps");
@@ -176,19 +175,70 @@ fn a_key_that_the_list_does_not_name_is_refused() {
     plans.stored.extend(planted.clone());
     assert_eq!(plans.reach(&[bob.keys.kem_secret()]), vec![1]);
 
-    // Now the list names the real one. Hers does not open as key 2, and Bob sees whose device made it.
+    // Now the list names the real one, and hers says about itself that another key is inside.
     plans.stored = of_key_1.clone();
     plans.next(&[&bob.kem], true);
     let real = std::mem::replace(&mut plans.stored, of_key_1);
     plans.stored.extend(planted);
     let opened = plans.open(&[bob.keys.kem_secret()]);
-    assert_eq!(opened.ring.held().collect::<Vec<_>>(), vec![Epoch::FIRST]);
-    let to_bob = opened.failed.iter().find(|failed| matches!(failed.name, WrapName::Key { .. })).expect("the wrap for him");
-    assert_eq!(to_bob.made_by, eve.id);
-    assert_eq!(to_bob.why, StrongError::Key(KeyError::BundleMismatch));
+    assert_eq!(opened.keys.keys().copied().collect::<Vec<_>>(), vec![Epoch::FIRST]);
+    let [failed] = opened.failed.as_slice() else { panic!("{:?}", opened.failed) };
+    assert_eq!((failed.made_by, &failed.why), (eve.id, &StrongError::CtxMismatch));
     // With the good ones beside them, he has everything.
     plans.stored.extend(real);
-    assert_eq!(plans.open(&[bob.keys.kem_secret()]).ring.held().count(), 2);
+    assert_eq!(plans.open(&[bob.keys.kem_secret()]).keys.len(), 2);
+}
+
+/// Eve makes the wraps of key 2. Here is her own key, in an envelope that says "the key 2 that the list names".
+#[test]
+fn an_envelope_that_lies_about_the_key_inside_names_the_device_that_made_it() {
+    let (bob, eve) = (party(2), party(3));
+    let mut plans = Plans::new(&[&bob.kem, &eve.kem]);
+    let hers = next_space_key(&plans.newest, DedupChoice::Carry, &mut SeededEntropy::from_u64(5)).expect("a key");
+    plans.next(&[&bob.kem, &eve.kem], true);
+    let signer = Signer { device: &eve.id, keys: &eve.keys };
+    let to_bob = WrapName::Key { epoch: hers.epoch, to: KeyId::of_kem(&bob.kem) };
+    for bad in plans.stored.iter_mut().filter(|wrap| wrap.name == to_bob) {
+        let ctx = plans.list[1].ctx(&to_bob);
+        let target = Target { to: &bob.kem, ctx: &ctx };
+        bad.envelope = wrap(&plans.policy, &target, hers.to_plaintext().expose(), &signer, &mut SeededEntropy::from_u64(6)).expect("sealed");
+    }
+    let opened = plans.open(&[bob.keys.kem_secret()]);
+    assert_eq!(opened.keys.keys().copied().collect::<Vec<_>>(), vec![Epoch::FIRST]);
+    let why = StrongError::Key(KeyError::BundleMismatch);
+    assert_eq!(opened.failed, vec![WrapFailed { name: to_bob, made_by: eve.id, why }]);
+}
+
+#[test]
+fn a_good_older_key_goes_to_a_later_key_when_its_link_is_bad() {
+    // Eve made key 2, and what she sealed to it as "key 1" is some other key.
+    let (bob, eve, carol) = (party(2), party(3), party(4));
+    let mut plans = Plans::new(&[&bob.kem, &eve.kem]);
+    let key_1 = plans.newest.duplicate();
+    plans.next(&[&bob.kem, &eve.kem], true);
+    let other = SpaceKey::generate(&plans.list[0].space, Epoch::FIRST, DedupChoice::Fresh, None, &mut SeededEntropy::from_u64(5)).expect("a key");
+    let (link_key, _) = kem_of(&plans.newest.chain_secret()).expect("the key of the link");
+    let link = WrapName::Older { epoch: Epoch::FIRST, to: KeyId::of_kem(&link_key) };
+    let signer = Signer { device: &eve.id, keys: &eve.keys };
+    for bad in plans.stored.iter_mut().filter(|wrap| wrap.name == link) {
+        let ctx = plans.list[0].ctx(&link);
+        let target = Target { to: &link_key, ctx: &ctx };
+        bad.envelope = wrap(&plans.policy, &target, other.to_plaintext().expose(), &signer, &mut SeededEntropy::from_u64(6)).expect("sealed");
+    }
+
+    // Bob has key 1 from his own wrap, and is told all the same.
+    let opened = plans.open(&[bob.keys.kem_secret()]);
+    assert_eq!(opened.keys.len(), 2);
+    assert_eq!(opened.failed.iter().map(|bad| (bad.name, bad.made_by)).collect::<Vec<_>>(), vec![(link, eve.id)]);
+
+    // Eve is out. Bob makes key 3, links key 2 to it, and key 1 as well.
+    plans.next(&[&bob.kem], true);
+    assert_eq!(plans.store(&[&bob.kem], OlderKey::Linked(&key_1)), 1);
+    // Carol comes and reads the whole past.
+    plans.store(&[&bob.kem, &carol.kem], OlderKey::Stored);
+    let opened = plans.open(&[carol.keys.kem_secret()]);
+    assert_eq!(opened.keys.len(), 3);
+    assert_eq!(opened.keys[&Epoch::FIRST].key_id(), key_1.key_id());
 }
 
 #[test]
@@ -197,12 +247,16 @@ fn a_wrap_opens_only_as_the_key_that_it_names() {
     let mut plans = Plans::new(&[&bob.kem]);
     plans.next(&[&bob.kem], true);
     let me = bob.keys.kem_secret();
-    let wrap = plans.stored.last().expect("a wrap");
-    assert!(open_space_key(&plans.policy, &wrap.envelope, &plans.list[1], me).is_ok());
-    let elsewhere = NamedSpaceKey { space: SpaceId::from_bytes([8; 16]), ..plans.list[1] };
-    for other in [plans.list[0], elsewhere] {
-        let outcome = open_space_key(&plans.policy, &wrap.envelope, &other, me);
-        assert_eq!(outcome.err(), Some(StrongError::CtxMismatch));
+    let wrap = plans.stored.last().expect("a wrap").clone();
+    let real = plans.list[1];
+    let open = |named: NamedSpaceKey| open_space_keys(&plans.policy, &[named], std::slice::from_ref(&wrap), &[me]).expect("keys");
+    assert_eq!(open(real).keys.len(), 1);
+    let elsewhere = NamedSpaceKey { space: SpaceId::from_bytes([8; 16]), ..real };
+    let another = NamedSpaceKey { id: plans.list[0].id, ..real };
+    for other in [elsewhere, another] {
+        let opened = open(other);
+        assert_eq!(opened.keys.len(), 0);
+        assert_eq!(opened.failed.iter().map(|failed| &failed.why).collect::<Vec<_>>(), vec![&StrongError::CtxMismatch]);
     }
 }
 
@@ -213,15 +267,12 @@ fn every_wrap_passes_the_check_of_the_server_and_fits_into_a_message() {
     let (bob, carol) = (party(2), party(3));
     let mut plans = Plans::new(&[&bob.kem]);
     plans.next(&[&bob.kem, &carol.kem], true);
-    let space = plans.list[0].space;
     assert_eq!(plans.stored.len(), 1 + 3, "one link, and one wrap for each");
     let keys = plans.anna.keys.public().expect("public").verify;
     for wrap in &plans.stored {
-        let ctx = match wrap.name {
-            WrapName::Key { epoch, .. } => Ctx::space_epoch(&space, epoch),
-            WrapName::Older { epoch } => Ctx::chain(&space, epoch),
-        };
-        let expected = Expected { ctx: &ctx, to: &wrap.to, signer: &plans.anna.id, keys: &keys };
+        let named = plans.list.iter().find(|key| key.epoch == wrap.name.epoch()).expect("a key of the list");
+        let (ctx, to) = (named.ctx(&wrap.name), wrap.name.to());
+        let expected = Expected { ctx: &ctx, to: &to, signer: &plans.anna.id, keys: &keys };
         assert_eq!(wrap.envelope.check(&plans.policy, &expected), Ok(()));
         assert!(wrap.envelope.to_bytes().len() <= ENVELOPE_MOST);
     }
@@ -248,7 +299,7 @@ fn a_failed_random_source_makes_no_key_and_no_wrap() {
         let mut ent = FailingEntropy::after(bytes);
         let next = next_space_key(&first, DedupChoice::Fresh, &mut ent)?;
         let receivers = vec![bob.kem.clone(), carol.kem.clone()];
-        let now = SpaceNow { newest: NamedSpaceKey::of(&next), receivers, still_to_come: StillToCome::Nobody };
+        let now = SpaceNow { newest: NamedSpaceKey::of(&next), receivers };
         make_missing(&policy, &now, &next, OlderKey::Linked(&first), &BTreeSet::new(), &signer, &mut ent)
     };
     let mut bytes = 0;
@@ -271,7 +322,7 @@ fn a_key_that_does_not_fit_the_list_or_the_one_before_is_refused() {
     let second = plans.newest.duplicate();
     plans.next(&[&bob.kem], true);
     let third = &plans.newest;
-    let now = plans.now(&[&bob.kem], StillToCome::Nobody);
+    let now = plans.now(&[&bob.kem]);
     let signer = Signer { device: &anna.id, keys: &anna.keys };
     let refusal = |key: &SpaceKey, older: OlderKey<'_>| {
         // The source has no byte to give: it is refused before anything is drawn.
@@ -280,57 +331,8 @@ fn a_key_that_does_not_fit_the_list_or_the_one_before_is_refused() {
     };
     let (other_key, wrong_order) = (Some(StrongError::Key(KeyError::BundleMismatch)), Some(StrongError::Key(KeyError::NotNextEpoch)));
     assert_eq!(refusal(&second, OlderKey::Linked(&first)), other_key);
-    assert_eq!(refusal(third, OlderKey::Linked(&first)), wrong_order);
     assert_eq!(refusal(third, OlderKey::First), wrong_order);
-}
-
-// ---- what may go -------------------------------------------------------------------------------------------
-
-#[test]
-fn an_older_wrap_goes_only_when_everybody_has_the_newest_key() {
-    let (bob, carol) = (party(2), party(3));
-    let both = [&bob.kem, &carol.kem];
-    let mut plans = Plans::new(&both);
-    // Carol's own key is due, so key 2 goes to Bob alone.
-    plans.next(&[&bob.kem], true);
-    let waiting = plans.now(&[&bob.kem], StillToCome::Somebody);
-    assert_eq!(may_go(&waiting, &plans.names()), vec![], "key 1 is all that Carol can open");
-    // She has a new key. The list says so before she has the wrap.
-    let new = party(30);
-    let after = [&bob.kem, &new.kem];
-    let now = plans.now(&after, StillToCome::Nobody);
-    assert_eq!(may_go(&now, &plans.names()), vec![]);
-    plans.store(&after, OlderKey::Stored);
-    let go = may_go(&now, &plans.names());
-    let of = |key: &KemPublic| WrapName::Key { epoch: Epoch::FIRST, to: KeyId::of_kem(key) };
-    assert_eq!(BTreeSet::from_iter(go.iter().copied()), BTreeSet::from([of(&bob.kem), of(&carol.kem)]));
-    // The power goes off after any of them: everybody opens everything all the same.
-    for name in go {
-        plans.stored.retain(|wrap| wrap.name != name);
-        for me in [&bob, &new] {
-            assert_eq!(plans.reach(&[me.keys.kem_secret()]), vec![1, 2]);
-        }
-    }
-    assert_eq!(may_go(&now, &plans.names()), vec![]);
-}
-
-#[test]
-fn without_a_link_the_older_keys_stay_with_those_who_have_them() {
-    let bob = party(2);
-    let mut plans = Plans::new(&[&bob.kem]);
-    plans.next(&[&bob.kem], false);
-    let now = plans.now(&[&bob.kem], StillToCome::Nobody);
-    assert_eq!(may_go(&now, &plans.names()), vec![]);
-    // The key that Bob had before goes when he has the new one.
-    let new = party(20);
-    let now = plans.now(&[&new.kem], StillToCome::Nobody);
-    assert_eq!(may_go(&now, &plans.names()), vec![]);
-    plans.store(&[&new.kem], OlderKey::Stored);
-    let second = plans.newest.epoch;
-    assert_eq!(may_go(&now, &plans.names()), vec![WrapName::Key { epoch: second, to: KeyId::of_kem(&bob.kem) }]);
-    // A key with a higher number than the list has: its entry may be on its way.
-    let ahead = WrapName::Key { epoch: second.next().expect("a number"), to: KeyId::of_kem(&new.kem) };
-    let mut names = plans.names();
-    names.insert(ahead);
-    assert!(!may_go(&now, &names).contains(&ahead));
+    assert_eq!(refusal(third, OlderKey::Linked(third)), wrong_order);
+    let of_another_space = first_space_key(&SpaceId::from_bytes([8; 16]), &mut SeededEntropy::from_u64(3)).expect("a key");
+    assert_eq!(refusal(third, OlderKey::Linked(&of_another_space)), Some(StrongError::Key(KeyError::WrongSpace)));
 }

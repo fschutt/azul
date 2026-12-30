@@ -606,7 +606,7 @@ pub fn open_space_key_via_group(
 /// Whether `newer`'s dedup material can follow from `older`'s by a rotation: either the dedup
 /// seed was replaced (the newer dedup epoch is the newer epoch itself) or it was carried (the same
 /// dedup epoch and the same seed). Every pair that `SpaceKey::generate` makes satisfies it.
-pub(crate) fn dedup_is_consistent(older: &SpaceKey, newer: &SpaceKey) -> bool {
+fn dedup_is_consistent(older: &SpaceKey, newer: &SpaceKey) -> bool {
     if newer.dedup.epoch == newer.epoch {
         return true;
     }
@@ -615,7 +615,8 @@ pub(crate) fn dedup_is_consistent(older: &SpaceKey, newer: &SpaceKey) -> bool {
 
 /// The checks of a pair of keys that are to be linked: both are the space's, `newer` follows
 /// `older` by one epoch, and their dedup material is consistent. DRIFT X-DELTA-W1S15C1-9.
-pub(crate) fn check_link_pair(older: &SpaceKey, newer: &SpaceKey, space: &SpaceId) -> Result<(), KeyError> {
+#[cfg(any(test, feature = "test-support"))]
+fn check_link_pair(older: &SpaceKey, newer: &SpaceKey, space: &SpaceId) -> Result<(), KeyError> {
     if older.space != *space || newer.space != *space {
         return Err(KeyError::WrongSpace);
     }

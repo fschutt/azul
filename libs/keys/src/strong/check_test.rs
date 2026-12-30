@@ -2,7 +2,7 @@
 
 use super::check::Expected;
 use super::*;
-use crate::ids::{Epoch, KeyId};
+use crate::ids::{Epoch, SpaceId};
 use crate::seam::SeededEntropy;
 
 struct Device {
@@ -19,7 +19,8 @@ fn device(number: u8) -> Device {
 }
 
 fn plans(epoch: u32) -> Ctx {
-    Ctx::space_epoch(&SpaceId::from_bytes([9; 16]), Epoch::new(epoch).expect("an epoch"))
+    let epoch = Epoch::new(epoch).expect("an epoch");
+    Ctx { of: Holds::Space(SpaceId::from_bytes([9; 16])), epoch, key: KeyId::from_bytes([4; 32]) }
 }
 
 fn sealed(by: &Device, to: &Device, ctx: &Ctx) -> StrongEnvelope {
