@@ -20,6 +20,8 @@ use crate::s3d::feed::rows::{Item, Sees, Whom};
 use crate::s3d::feed::Feed;
 use crate::s3d::native::answer::Refused;
 use crate::s3d::native::limit::End;
+use crate::s3d::native::limits::{Share, Watching};
+use crate::s3d::native::names::Bucket;
 use crate::s3d::native::store::Store;
 
 /// Whether he may do something in a space now.
@@ -54,6 +56,17 @@ impl<S: Store> Allowed<S, may::Own> {
     #[must_use]
     pub fn sits_apart(self) -> Allowed<S, may::Own> {
         Allowed { seat: None, ..self }
+    }
+
+    /// Takes a place among the streams of news of this server. It counts for his account until it is dropped. One
+    /// account gets a fifth of them at most: a company with 60,000 devices spreads over several servers.
+    ///
+    /// # Errors
+    /// His account has its share, or there is no place at all. Another server may have one.
+    pub fn watching(&self) -> Result<Watching, Refused> {
+        let who = self.who().ok_or(Refused::Stranger)?;
+        let share = Share::Of(Bucket::of(&who.account));
+        self.inner.free.store.fair().watch(&share)
     }
 
     #[must_use]

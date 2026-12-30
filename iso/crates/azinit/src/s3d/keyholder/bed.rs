@@ -10,10 +10,12 @@ use azlin_proto::placement::names::BoxId;
 use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::placement::{ClusterMap, Server, ServerId};
 use azlin_regbase::{
-    AnchorSet, AnchorsFrom, KeyWindow, LeaderTime, LogIndex, MetaGroupId, SignerPublic, VoterId,
+    AnchorSet, AnchorsFrom, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MetaGroupId, SignerPublic,
+    VoterId,
 };
 use azlin_registry::keys::{apply_key, KeyCmd, KeyOutcome, KeyRows, RotationRules};
-use azlin_registry::rows::{KeyEpochRow, VoterSet};
+use azlin_registry::rows::{KeyEpochRow, KeyKind, VoterSet};
+use azlin_registry::testkit::end_group_key;
 use azlin_registry::{ApplyCtx, Change, RegistryRead, RegistryStore};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -140,6 +142,22 @@ impl Bed {
         self.pins.looked_at(&rows).unwrap();
         self.db.execute_batch("commit").unwrap();
         applied.reply
+    }
+
+    /// The operator says that the credential key with this number is over, and the entry is applied as [`Bed::log`] does it.
+    pub fn revoke(&mut self, epoch: KeyEpoch, now: LeaderTime) {
+        let rows = self.key_rows().into_iter();
+        let mut keys = rows.filter(|row| row.kind == KeyKind::Credential && row.epoch == epoch);
+        let key = keys.next().unwrap().public.id();
+        self.index += 1;
+        let ctx = ApplyCtx::new(GROUP, LogIndex::new(self.index), now);
+        let mut registry = SqlRegistry::new(&self.db);
+        let applied = end_group_key(&registry, &ctx, key).unwrap();
+        assert!(!applied.changes.is_empty(), "{:?}", applied.reply);
+        registry.commit(&applied.changes).unwrap();
+        self.pins
+            .looked_at(&KeyRows::read(&registry, GROUP).unwrap())
+            .unwrap();
     }
 
     /// The leader does what the plan says until no step goes on. Gives the reasons of the steps that did not go in the last round.

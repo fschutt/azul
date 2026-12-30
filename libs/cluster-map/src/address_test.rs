@@ -66,6 +66,38 @@ fn a_text_with_an_account_is_not_taken_for_one_without() {
     }
 }
 
+/// Somebody whom the operator has invited opens the link, and her app has the storage and the secret from it.
+#[test]
+fn an_invitation_names_the_storage_and_has_the_whole_secret() {
+    let without = format!("azlin://203.0.113.7:12611/{}?map={}", key(), root());
+    let secret = "0f".repeat(32);
+    let text = format!("{without}&invite={secret}");
+    let AzlinText::Invited(read) = AzlinText::read(&text).expect("an invitation") else {
+        panic!("{text}");
+    };
+    assert_eq!(
+        AzlinText::read(&without),
+        Ok(AzlinText::Storage(read.storage))
+    );
+    assert_eq!(read.secret, InvitationSecret::from_bytes([0x0f; 32]));
+    assert_eq!(read.to_string(), text);
+    // whoever reads a log could open the account before her
+    assert!(!format!("{read:?}").contains("0f0f"));
+
+    let number = "00112233445566778899aabbccddeeff";
+    for odd in [
+        format!("{without}&invite="),
+        format!("{without}&invite={}", &secret[2..]),
+        format!("{without}&invite={secret}00"),
+        format!("{without}&invite={}", secret.to_uppercase()),
+        format!("{text}&invite={secret}"),
+        format!("{text}&account={number}"),
+        format!("{without}&account={number}&invite={secret}"),
+    ] {
+        assert_eq!(why(&odd), NotRead::OddField, "{odd}");
+    }
+}
+
 /// The list is closed: these six words, and each hands its rest to its app untouched.
 #[test]
 fn each_word_leads_to_its_app_and_no_other_word_does() {

@@ -139,6 +139,7 @@ fn storage() -> StorageAddress {
     match AzlinText::read(&text).expect("the text of a storage") {
         AzlinText::Storage(address) => address,
         AzlinText::Account(AccountAddress { storage, .. }) => storage,
+        AzlinText::Invited(_) => panic!("an invitation"),
         AzlinText::App(_) => panic!("a text for an app"),
     }
 }

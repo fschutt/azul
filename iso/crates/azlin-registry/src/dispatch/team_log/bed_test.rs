@@ -211,6 +211,8 @@ pub struct Bed {
     pub fx: Fixture,
     pub account: AccountId,
     pub end: End,
+    /// The newest restore of the storage that the devices know, and that their entries name.
+    pub restores: RestoreEpoch,
     teams: Box<dyn TeamStates>,
     keys: BTreeMap<u8, Keys>,
     signatures: SetVerifier,
@@ -249,6 +251,7 @@ impl Bed {
             fx,
             account,
             end: None,
+            restores: RestoreEpoch::ZERO,
             teams,
             keys,
             signatures: document_verifier(),
@@ -625,7 +628,7 @@ impl Bed {
             seq,
             prev,
             at: at(signed),
-            epoch: RestoreEpoch::ZERO,
+            epoch: self.restores,
             signer: Signer::Device(device(says.by)),
             op: says.op.clone(),
         });

@@ -185,7 +185,7 @@ pub struct Member {
     /// admin who becomes an owner today counts against another owner in 7 days, and for everybody else he
     /// goes on counting.
     pub admin_since: InRole,
-    /// The first place of the log at which he has the role that he has now: 1 for the owner who opened the
+    /// The first place of the log at which he has the role that he has now: 0 for the owner who opened the
     /// account, the place of the invitation, or the place of the last change. For a change that waited it is
     /// the place after the newest entry of that moment. Example: a guest asks whether Anna was an admin when
     /// she invited Bob at 40; she is an admin from 31 on, so the answer is yes.

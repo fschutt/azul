@@ -469,7 +469,7 @@ fn begin(
             let state = state::team_at(view, entry.checks.teams, mark)?;
             Ok(TeamState::clone(&state))
         }
-        (None, None) => Ok(TeamState::empty(*account)),
+        (None, None) => state::before_the_first(view, account),
         (Some(_), None) | (None, Some(_)) => {
             Err(StoreError::Corrupt("a team log without its mark"))
         }

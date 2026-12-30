@@ -29,6 +29,7 @@ use azlin_registry::{
 use azlin_seams::Hash48;
 use rusqlite::{params, Connection};
 
+use super::super::checks::Checker;
 use super::super::leader_tests::Leader;
 use super::super::{entry_id, SqlRegistry, SCHEMA};
 use super::*;
@@ -206,16 +207,13 @@ impl Leads for Behind<'_> {
         self.group.now()
     }
 
-    fn restores(&self) -> RestoreEpoch {
-        self.group.restores()
-    }
-
-    async fn look<T: Send + 'static>(
+    async fn look_with<T: Send + 'static>(
         &self,
-        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+        rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, NodeError> {
-        let old = self.old.lock().unwrap();
-        rows(&SqlRegistry::new(&old)).map_err(|why| NodeError::Internal(why.to_string()))
+        let (old, checker) = (self.old.lock().unwrap(), Checker::new());
+        let read = rows(&SqlRegistry::new(&old), &checker.checks());
+        read.map_err(|why| NodeError::Internal(why.to_string()))
     }
 
     async fn log(&self, order: &Command) -> Result<Answer, NodeError> {
@@ -522,15 +520,11 @@ async fn a_key_that_was_replaced_on_the_way_is_not_used() {
             self.group.now()
         }
 
-        fn restores(&self) -> RestoreEpoch {
-            self.group.restores()
-        }
-
-        async fn look<T: Send + 'static>(
+        async fn look_with<T: Send + 'static>(
             &self,
-            rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+            rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
         ) -> Result<T, NodeError> {
-            self.group.look(rows).await
+            self.group.look_with(rows).await
         }
 
         async fn log(&self, order: &Command) -> Result<Answer, NodeError> {

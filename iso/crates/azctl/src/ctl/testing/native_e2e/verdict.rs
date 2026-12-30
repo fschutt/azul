@@ -21,8 +21,8 @@
 //! that leads before they answer. The client library knows whether an answer came from there and does not pass
 //! it on, so the test makes no exception for a node that says of itself that it may be behind.
 //!
-//! A head names an entry of the log, and the entry is stored in pieces like a pack. So while a node is down a
-//! reader may see the number of the head and not get its entry. The number has to be right also then. Other bytes
+//! A head is a row of the registry, which every node that votes has whole. It names an entry of the log, and the entry
+//! is stored in pieces like a pack. So while a node is down a reader may see the number of the head and not get its entry. The number has to be right also then. Other bytes
 //! than those of the entry are a loss at any time, also for an entry before the newest one.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,7 +91,7 @@ pub struct MayWait {
     pub head: bool,
 }
 
-/// Something that a client was told is there, by the name that the storage has for it.
+/// Something in pieces that a client was told is there, by the name that the storage has for it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Thing {
@@ -104,7 +104,6 @@ pub enum Thing {
         number: u64,
         object: String,
     },
-    Head,
 }
 
 /// What the client was told about a pack.
@@ -266,7 +265,8 @@ impl Ledger {
                 return Err(Wrong::Unclear(format!("a read was answered with: {why}")));
             }
             // what a reader found is judged by `judge_head` and `judge_pack`; a failure is no promise
-            Told::HeadIs { .. }
+            Told::AccountOpen { .. }
+            | Told::HeadIs { .. }
             | Told::HeadUnread { .. }
             | Told::HeadNotNow { .. }
             | Told::Read { .. }
@@ -307,7 +307,7 @@ impl Ledger {
             .collect()
     }
 
-    /// Everything that has to be there, by the names of the storage.
+    /// Every pack and every entry that has to be there, by the names of the storage.
     pub fn confirmed(&self) -> Vec<Thing> {
         let packs = self.packs.iter();
         let packs = packs.filter(|(_, pack)| pack.word == Word::Committed);
@@ -320,8 +320,7 @@ impl Ledger {
             number: head.number,
             object: head.object.clone(),
         });
-        let head = self.head.iter().map(|_| Thing::Head);
-        packs.chain(entries).chain(head).collect()
+        packs.chain(entries).collect()
     }
 
     /// The packs that were sealed, and of which nobody knows yet whether they are there.

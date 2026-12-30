@@ -13,6 +13,11 @@ use crate::sync_rows::{HeadStays, HeadWriter};
 
 const FRIDAY: u64 = 1_900_000_000;
 
+/// The number of a restore as the logs of a space have it.
+fn of(restore: RestoreEpoch) -> u32 {
+    u32::try_from(restore.get()).expect("a time before 2106")
+}
+
 /// The copy is of Thursday. It comes back on Friday, the new server breaks as well, and the same copy comes back on Saturday. The copy knows
 /// nothing of Friday, so a number out of the copy alone would be the same both times: a laptop that wrote on Friday would take Saturday for
 /// Friday, and keep what is gone.
@@ -55,8 +60,9 @@ fn the_head_of_the_copy_comes_back_with_a_new_number() {
     assert_eq!(row.stays, HeadStays::Newest);
     assert_eq!(row.value, entry(9, 1).to_head_value());
     assert_eq!(row.at.time.as_secs(), FRIDAY);
-    // The logs go on far above the last record of the copy.
-    assert_eq!((newest(&copy, SPACE).0.copies, sync.copies), (0, 1));
+    // The next records of the logs carry the number of this restore.
+    let copies = (newest(&copy, SPACE).0.copies, sync.copies);
+    assert_eq!(copies, (0, of(restore)));
 
     // Head 9 is an old one now, and stays as long as the history does.
     let old = crate::store::RegistryRead::sync_row(
@@ -76,7 +82,10 @@ fn a_space_without_files_begins_at_1_again_and_says_that_it_was_set_back() {
     let (store, restore) = comes_back(&storage(), FRIDAY);
     let (sync, row) = newest(&store, SPACE);
     assert!(row.is_none());
-    assert_eq!((sync.heads, sync.restores, sync.copies), (None, restore, 1));
+    assert_eq!(
+        (sync.heads, sync.restores, sync.copies),
+        (None, restore, of(restore))
+    );
     let record = record_for(&store, SPACE, restore);
     assert_eq!(record.log(&SPACE), Some(LogEnd::Empty));
 }
@@ -90,7 +99,7 @@ fn a_restore_after_a_restore_names_the_one_before() {
     let (monday, second) = comes_back(&friday, FRIDAY + 3 * DAY);
     let (sync, row) = newest(&monday, SPACE);
     assert_eq!(row.expect("a head").at.number, head(11));
-    assert_eq!(sync.copies, 2);
+    assert_eq!(sync.copies, of(second));
     let record = record_for(&monday, SPACE, second);
     for name in [
         RowName::Log(SPACE),

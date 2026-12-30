@@ -2,8 +2,9 @@
 //! key.
 //!
 //! ```text
-//! azctl map group-key                       the key that the first server has made
-//! azctl map payments-key --file bills.pub   the key of the service that signs what somebody has paid for
+//! azctl map group-key set                       the key that the first server has made
+//! azctl map payments-key set --file bills.pub   the key of the service that signs what somebody has paid for
+//! azctl map payments-key set                    the key of this computer, for a storage of one's own
 //! ```
 //!
 //! **Where the first one comes from.** The identity key certifies the keys that sign the credentials of the devices, so whoever puts his own
@@ -17,7 +18,7 @@
 
 use std::fmt;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use azlin_clusterkeys::identity::BESIDE;
 use azlin_proto::placement::address::fingerprint;
@@ -28,9 +29,10 @@ use azlin_proto::units::Secs;
 use serde::Serialize;
 
 use super::super::control::Ctl;
-use super::super::out;
 use super::super::words::Said;
-use super::{draft, now, save_draft};
+use super::super::{out, payments_key};
+use super::end_key::EndedKey;
+use super::{draft, now, save_draft, DEFAULT_CLUSTER};
 
 /// The number of the first metadata group.
 const FIRST_GROUP: u16 = 0;
@@ -38,6 +40,42 @@ const FIRST_GROUP: u16 = 0;
 const FRESH: Secs = Secs::mins(10);
 /// The most bytes that are read of a file with a public key: it is a line of 3,500 characters.
 const MOST_OF_A_FILE: u64 = 8 * 1024;
+
+/// `azctl map group-key`.
+#[derive(clap::Subcommand, Debug, Clone)]
+pub enum GroupKeyCmd {
+    /// Name the key that the first server made for the metadata group. It certifies the keys that sign in every device.
+    Set {
+        /// The server whose key counts (default: the first one that has made one).
+        #[arg(long)]
+        server: Option<ServerId>,
+        #[arg(long, default_value = DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// End a key of the group that somebody else may have: the identity key, or one that it certified.
+    Revoke {
+        #[command(flatten)]
+        ended: EndedKey,
+    },
+}
+
+/// `azctl map payments-key`.
+#[derive(clap::Subcommand, Debug, Clone)]
+pub enum PaymentsKeyCmd {
+    /// Name the key that signs what somebody has paid for. The one before it stays good for 45 days.
+    Set {
+        /// The public key of a payments service: base64, on one line (default: the key of this computer).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long, default_value = DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// End a payments key that somebody else may have.
+    Revoke {
+        #[command(flatten)]
+        ended: EndedKey,
+    },
+}
 
 /// The key that a server has made for the metadata group.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +109,7 @@ pub enum Named {
     Before,
 }
 
-/// What `azctl map group-key` and `azctl map payments-key` say.
+/// What `azctl map group-key set` and `azctl map payments-key set` say.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NamedKey {
     /// Whose key it is.
@@ -223,7 +261,7 @@ fn not_before(map: &ClusterMap, now: i64) -> i64 {
     now.max(map.created_at)
 }
 
-/// `azctl map group-key`: the key of the first server comes into the draft.
+/// `azctl map group-key set`: the key of the first server comes into the draft.
 ///
 /// # Errors
 /// As [`first_group_key`] and [`name_group_key`].
@@ -248,17 +286,22 @@ pub async fn group_key(
     })
 }
 
-/// `azctl map payments-key --file FILE`: the public key in the file comes into the draft.
+/// `azctl map payments-key set`: the public key in `file` comes into the draft. Without a file it is the one of this computer.
+///
+/// *Example:* somebody runs a storage for her family, and no payments service. Her own computer signs who may store how much.
 ///
 /// # Errors
-/// The file does not read, or there is no key in it, or as [`name_payments_key`].
+/// The file does not read, or there is no key in it. Or the key store of this computer does not answer. Or as [`name_payments_key`].
 pub async fn payments_key(
     ctl: &Ctl,
     env: &str,
     cluster: &str,
-    file: &Path,
+    file: Option<&Path>,
 ) -> anyhow::Result<NamedKey> {
-    let key = read_key(file)?;
+    let key = match file {
+        Some(file) => read_key(file)?,
+        None => payments_key::own_or_new(env)?,
+    };
     let (mut draft, _) = draft(ctl, env, cluster).await?;
     let named = name_payments_key(&mut draft.map, &key, now())?;
     save_draft(env, &draft)?;

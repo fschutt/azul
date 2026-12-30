@@ -1,0 +1,78 @@
+use azlin_seams::Hash48;
+
+use super::*;
+use crate::azlin::rig_test::{Room, LOG};
+
+const ANNA: u8 = 1;
+const BOB: u8 = 2;
+
+fn number(number: u64) -> RecordNumber {
+    RecordNumber::new(number).expect("a number")
+}
+
+#[test]
+fn a_line_keeps_its_verdict_when_its_signatures_are_dropped() {
+    let room = Room::with(&[ANNA, BOB]);
+    let anna = room.log_of(ANNA);
+    anna.post("one").expect("the text is taken");
+    let first = anna.look().expect("the storage answers").lines;
+    let rows = room.rows();
+    assert!(rows.iter().all(|row| !row.record.signatures().is_empty()), "the storage keeps them");
+    let mut lines = Lines::new(room.space(), LOG, BeforeRecord::First);
+    for row in rows {
+        lines.take(row.number, row.time, row.record, None).expect("it follows");
+    }
+    let knows = room.knows(ANNA);
+    assert_eq!(lines.say(knows.as_ref()), first);
+    assert!(lines.rows().iter().all(|row| row.record.signatures().is_empty()), "4 KiB for each message are free again");
+    // The member list goes on, so everything is judged anew.
+    room.new_key();
+    let again = lines.say(room.knows(ANNA).as_ref());
+    assert_eq!(again, first);
+}
+
+#[test]
+fn a_record_of_another_log_is_not_taken() {
+    let room = Room::with(&[ANNA]);
+    let anna = room.log_of(ANNA);
+    anna.post("one").expect("the text is taken");
+    anna.look().expect("the storage answers");
+    let row = room.rows().remove(0);
+    let mut other = Lines::new(room.space(), LogName::from_bytes([8; 16]), BeforeRecord::First);
+    assert_eq!(other.take(row.number, row.time, row.record.clone(), None), Err(NotInThisLog::OtherLog));
+    let mut lines = Lines::new(room.space(), LOG, BeforeRecord::First);
+    assert_eq!(lines.take(row.number, row.time, row.record.clone(), None), Ok(()));
+    let twice = lines.take(row.number, row.time, row.record, None);
+    assert_eq!(twice, Err(NotInThisLog::NotAfter { number: number(1), last: number(1) }));
+    assert_eq!(lines.rows().len(), 1);
+}
+
+#[test]
+fn two_readings_are_the_same_up_to_the_first_other_record() {
+    let room = Room::with(&[ANNA]);
+    let read = |many: usize, begin: BeforeRecord| {
+        let mut lines = Lines::new(room.space(), LOG, begin);
+        for row in room.rows().into_iter().take(many) {
+            lines.take(row.number, row.time, row.record, None).expect("it follows");
+        }
+        lines
+    };
+    let anna = room.log_of(ANNA);
+    for text in ["one", "two", "three"] {
+        anna.post(text).expect("the text is taken");
+        anna.look().expect("the storage answers");
+    }
+    let (all, two) = (read(3, BeforeRecord::First), read(2, BeforeRecord::First));
+    assert_eq!((all.same_as(&two), two.same_as(&all), all.same_as(&all)), (2, 2, 3));
+    room.set_back_to(1);
+    anna_writes_another(&room);
+    assert_eq!(all.same_as(&read(2, BeforeRecord::First)), 1);
+    let begin = BeforeRecord::At { place: RecordPlace { number: number(9), running: Hash48::from_bytes([1; 48]) } };
+    assert_eq!(all.same_as(&Lines::new(room.space(), LOG, begin)), 0);
+}
+
+fn anna_writes_another(room: &std::sync::Arc<Room>) {
+    let anna = room.log_of(ANNA);
+    anna.post("another").expect("the text is taken");
+    anna.look().expect("the storage answers");
+}

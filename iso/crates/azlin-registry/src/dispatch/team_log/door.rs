@@ -23,7 +23,7 @@ use azlin_wire::verbs::{EntryAdded, WhyUnsound};
 use super::new_account::lies_under;
 use super::outside::who_seals;
 use super::refused::{InvitationSays, RuleSays};
-use super::state::{team_now, NoTeam};
+use super::state::{before_the_first, team_now, NoTeam};
 use super::{place, read, AddsAs, Append, NotAdded, Stands};
 use crate::account::AccountRefusal;
 use crate::dispatch::spaces::sealed::{Sealer, Unsound};
@@ -107,7 +107,8 @@ pub fn look_at(
         return Ok(Err(why));
     }
     if let AddsAs::First { invitation } = &change.by {
-        if let Err(why) = opens(&change.account, &entries, checks, now) {
+        let nobody = before_the_first(rows, &change.account)?;
+        if let Err(why) = opens(nobody, &entries, checks, now) {
             return Ok(Err(why.into()));
         }
         if let Err(why) = may_have_storage(rows, &change.account, invitation.as_ref(), now)? {
@@ -149,15 +150,14 @@ fn keeps_its_own_program(entries: &[RawEntry], client: ClientVersion) -> Result<
     Ok(())
 }
 
-/// Whether these entries open this account: its number was made from the key that signs, and nobody of another account has a part in it. No row
-/// is needed for that, because nobody is in the account yet.
+/// Whether these entries open this account: its number was made from the key that signs, and nobody of another account has a part in it.
+/// `team` is the account before its first entry.
 fn opens(
-    account: &AccountId,
+    mut team: TeamState,
     entries: &[RawEntry],
     checks: &Checks<'_>,
     now: LeaderTime,
 ) -> Result<(), NotAdded> {
-    let mut team = TeamState::empty(*account);
     check_change(&team, entries, now)?;
     let trusted = TrustedKeys::new(Vec::new()).with_passkeys_of(checks.passkeys.clone());
     for entry in entries {

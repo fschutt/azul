@@ -416,6 +416,33 @@ fn the_secret_of_an_invitation_goes_into_no_order_that_opens_nothing() {
     bed.must(invited, right, 0);
 }
 
+/// The storage burnt down and came back from a copy. Then Anna opens her account with the link. Her first entry names the restore, as every
+/// entry does from then on, and one that names none is from a time that is gone.
+#[test]
+fn after_a_restore_of_the_storage_a_new_account_can_be_opened() {
+    let mut bed = Bed::open();
+    let (store, restore) = crate::restore::bed::comes_back(&bed.fx.reg, at(A_DAY).as_secs());
+    bed.fx.reg = store;
+    bed.invite_for_an_account();
+    let invited = AddsAs::First {
+        invitation: Some(LINK),
+    };
+    let (account, from_before) = bed.account_of(ALICES_PHONE);
+    (bed.account, bed.end) = (account, None);
+    let now = A_DAY + 60;
+    let says = NotAdded::Rules(RuleSays::NotInPlace);
+    let door = bed.at_the_door(invited, from_before.clone(), now);
+    assert_eq!(door, Err(Stays::Refused(says)));
+    assert_eq!(bed.refused(invited, from_before, now), says);
+
+    bed.restores = restore;
+    let first = bed.first_change_of(ALICES_PHONE, now);
+    let door = bed.at_the_door(invited, first.clone(), now);
+    assert_eq!(door, Ok(()));
+    bed.must(invited, first, now);
+    assert_eq!(bed.team(now).tip().epoch(), restore);
+}
+
 // ---- the message and its entries ----
 
 /// Somebody without a credential gets in at the door because he opens an account, or because he names an invitation. What he sends then

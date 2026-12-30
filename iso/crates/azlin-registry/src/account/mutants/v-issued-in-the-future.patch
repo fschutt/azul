@@ -4,12 +4,12 @@
 diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
 --- a/iso/crates/azlin-registry/src/account/entitlement.rs
 +++ b/iso/crates/azlin-registry/src/account/entitlement.rs
-@@ -284,7 +284,7 @@
-             | EntitlementError::BadSignature,
-         ) => return Ok(refused(AccountRefusal::BadEntitlement)),
-     };
--    if issued_too_late(facts.issued_at, ctx.now) {
-+    if false && issued_too_late(facts.issued_at, ctx.now) {
-         return Ok(refused(AccountRefusal::IssuedInTheFuture));
+@@ -315,7 +315,7 @@
+         | EntitlementError::KeyWindow
+         | EntitlementError::BadSignature => AccountRefusal::BadEntitlement,
+     })?;
+-    if issued_too_late(facts.issued_at, now) {
++    if false && issued_too_late(facts.issued_at, now) {
+         return Err(AccountRefusal::IssuedInTheFuture);
      }
-     match view.account(&cmd.account)? {
+     Ok(facts)

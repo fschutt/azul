@@ -172,11 +172,8 @@ pub(crate) struct LiveStorage {
 }
 
 impl LiveStorage {
-    pub(crate) async fn at(
-        address: &StorageAddress,
-        folder: PathBuf,
-    ) -> anyhow::Result<LiveStorage> {
-        let Way { anchors, nodes } = Way::by_text(address);
+    pub(crate) async fn by(way: Way, folder: PathBuf) -> anyhow::Result<LiveStorage> {
+        let Way { anchors, nodes } = way;
         let settings = ClientSettings {
             folder,
             anchors,
@@ -407,6 +404,7 @@ pub(crate) fn storage_of(line: &str) -> anyhow::Result<StorageAddress> {
     match AzlinText::read(line) {
         Ok(AzlinText::Storage(address)) => Ok(address),
         Ok(AzlinText::Account(account)) => Ok(account.storage),
+        Ok(AzlinText::Invited(invited)) => Ok(invited.storage),
         Ok(AzlinText::App(_)) => Err(none("it is for an app and names no storage".to_string())),
         Err(why) => Err(none(why.to_string())),
     }
@@ -427,7 +425,7 @@ pub async fn deliver(between: &Between) -> anyhow::Result<Round> {
     let site = LiveSite::at(&between.site)?;
     let key = key_in(&between.key_file, For::Settle)?;
     let address = storage_of(&between.storage)?;
-    let storage = LiveStorage::at(&address, between.folder.clone()).await?;
+    let storage = LiveStorage::by(Way::by_text(&address), between.folder.clone()).await?;
     let desk = Desk {
         site: &site,
         key: &key,
