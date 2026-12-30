@@ -36,7 +36,9 @@ use serde_json::Value;
 
 use crate::blind::{redeem_refused, scaled, worths, ShownToken};
 use crate::money_seal::{self, Spend};
-use crate::{db_err, log_err, payments, tiers, tx_err, ApiResult, Response, Service};
+use crate::{
+    db_err, error_code, log_err, payments, tiers, tx_err, ApiResult, Response, Service,
+};
 
 /// The days of one month that is paid for.
 const MONTH: u32 = 30;
@@ -863,6 +865,65 @@ pub async fn delivered<H: HttpPost>(
         }
     }
     Err(try_again())
+}
+
+/// Accounts that [`again`] has gone through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgainPage {
+    /// So many of them get a new entitlement.
+    pub accounts: u32,
+    /// The next page begins behind this account. `None`: that was the last one.
+    pub next: Option<AccountId>,
+}
+
+/// Every account gets its entitlement once more, with a higher number and the day of today: at most `most` accounts behind
+/// `after`. This is for the day on which somebody stole the payments key. The storage forgets what that key signed since then,
+/// and an account whose own entitlement is older than the theft may have got one from the thief as well. So all of them get a
+/// new one, and the new key signs it.
+///
+/// # Errors
+///
+/// The database does not answer. The same page can be asked for again.
+pub async fn again<H: HttpPost>(
+    svc: &Service<H>,
+    plans: &Plans,
+    after: Option<&AccountId>,
+    most: u32,
+    now: UnixSecs<WorkerClock>,
+) -> Result<AgainPage, Response> {
+    let sql = "select account, version from paid_accounts where version > 0 and account > ? order by account limit ?";
+    let after = after.map(AccountId::to_string).unwrap_or_default();
+    let rows = svc
+        .dbs
+        .accounts
+        .query(sql, args![after, i64::from(most)])
+        .await
+        .map_err(db_err)?;
+    let mut page = AgainPage {
+        accounts: 0,
+        next: None,
+    };
+    for r in rows.iter() {
+        let account: AccountId = r
+            .str("account")
+            .parse()
+            .map_err(|_| unreadable("the account"))?;
+        let newest = u64::try_from(r.i64("version")).map_err(|_| unreadable("version"))?;
+        page.next = Some(account);
+        match delivered(svc, plans, &account, Delivered::HasAnother { newest }, now).await {
+            Ok(()) => page.accounts += 1,
+            // The database or a seal: the page stops, and nobody is left out without a word.
+            Err(why) if why.status >= 500 => return Err(why),
+            Err(why) => log_err(&format!(
+                "an account gets no new entitlement: {}",
+                error_code(&why)
+            )),
+        }
+    }
+    if rows.len() < most as usize {
+        page.next = None;
+    }
+    Ok(page)
 }
 
 #[cfg(test)]
