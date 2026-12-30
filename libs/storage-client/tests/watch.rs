@@ -10,7 +10,7 @@ use azlin_seams::SpaceId;
 use azlin_wire::{
     ids::HeadNumber,
     refuse::{Forbidden, ProofSent, Revoked, WhatRevoked, WhyForbidden},
-    verbs::{Ended, Level, News},
+    verbs::{Ended, KeysAt, Level, News},
 };
 use azul_testroom::Room;
 use common::{
@@ -109,6 +109,31 @@ async fn a_device_that_slept_misses_no_change() {
         assert_eq!(program.takes().await, Heard::News(what));
     }
     assert_eq!((named(&storage, 0), named(&storage, 1)), (None, Some(5)));
+}
+
+/// While the laptop slept, somebody sealed it a key of the space, and somebody else waits for a key of the account. The program hears of both, each with
+/// its place, because what it has to do is not the same. RED when the client swallows one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_hears_that_a_key_came_and_that_somebody_waits_for_one() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let words = [
+        News::KeyArrived {
+            at: KeysAt::Space { space: SPACE },
+        },
+        News::KeyAwaited {
+            at: KeysAt::Account { account: ACCOUNT },
+        },
+    ];
+    let told = (3..).zip(words.clone());
+    let told = told.map(|(place, what)| Tell::News(news(place, what)));
+    storage.state().scripts.push_back(told.collect());
+
+    let mut program = Program::start(&storage, &folder).await;
+    assert_eq!(program.takes().await, Heard::ReadAgain);
+    for word in words {
+        assert_eq!(program.takes().await, Heard::News(word));
+    }
 }
 
 /// The program has heard of a change, and the power goes before the files are written. The place on the disk is the one before the

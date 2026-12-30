@@ -324,9 +324,9 @@ impl LinkStorage for ThisDevice {
 /// The links of one space.
 #[derive(Clone)]
 pub struct SpaceLinks {
-    storage: Arc<dyn LinkStorage>,
-    keys: Arc<dyn Keys>,
-    space: SpaceId,
+    pub(super) storage: Arc<dyn LinkStorage>,
+    pub(super) keys: Arc<dyn Keys>,
+    pub(super) space: SpaceId,
 }
 
 impl fmt::Debug for SpaceLinks {

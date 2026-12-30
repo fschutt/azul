@@ -275,8 +275,8 @@ fn s9a_12_every_refusal_maps_to_a_native_status() {
     }
 }
 
-/// S9A-13 `event_kinds_are_the_5_13_table`: the ten kinds of the events table, in order, with the
-/// same words.
+/// S9A-13 `event_kinds_are_the_5_13_table`: the kinds of the events table, in order, with the same words. The one that is not in the table is told
+/// to no device.
 #[test]
 fn s9a_13_event_kinds_are_the_5_13_table() {
     let Some(tables) = tables() else { return };
@@ -286,9 +286,10 @@ fn s9a_13_event_kinds_are_the_5_13_table() {
         .iter()
         .flat_map(|row| backticked_words(&row[0]))
         .collect();
-    assert_eq!(from_plan.len(), 10, "{from_plan:?}");
+    assert_eq!(from_plan.len(), 11, "{from_plan:?}");
     let from_code: Vec<String> = EventKind::VARIANTS
         .iter()
+        .filter(|kind| **kind != EventKind::WipeRequested)
         .map(|k| k.as_str().to_string())
         .collect();
     assert_eq!(from_plan, from_code);

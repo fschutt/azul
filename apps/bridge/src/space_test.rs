@@ -1,5 +1,6 @@
 //! What the bridge says about mails that stay in the storage, and how it asks for the line of the other computer.
 
+use azcloud_kit::devices::Fault;
 use azlin_regbase::DropId;
 use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
 
@@ -15,36 +16,31 @@ fn stay(n: u8, why: Stays) -> Stay {
     }
 }
 
-const MISSING: Stays = Stays::NotComplete { there: 1, of: Some(3) };
-
 #[test]
 fn each_thing_that_stays_is_said_once_while_it_lasts() {
     let mut told = Told::default();
-    let now = Instant::now();
     let both = [stay(1, Stays::FalseKey), stay(2, Stays::TooLong)];
-    let first = told.news(&both, now);
+    let first = told.news(&both);
     assert_eq!(first.len(), 2);
     assert!(first[0].starts_with("ALARM"), "{}", first[0]);
     assert!(first[1].contains("longer"), "{}", first[1]);
-    assert!(told.news(&both, now).is_empty(), "a mail program lists its folders every few seconds");
+    assert!(told.news(&both).is_empty(), "a mail program lists its folders every few seconds");
     // Another reason is something new, and what went and comes back is new too.
-    assert_eq!(told.news(&[stay(2, Stays::Changed)], now).len(), 1);
-    assert_eq!(told.news(&both, now).len(), 2);
+    assert_eq!(told.news(&[stay(2, Stays::Changed)]).len(), 1);
+    assert_eq!(told.news(&both).len(), 2);
 }
 
 #[test]
-fn a_mail_on_its_way_is_no_news_until_an_hour_is_over() {
+fn a_mail_on_its_way_is_no_news_and_one_that_stopped_in_the_middle_is() {
     let mut told = Told::default();
-    let began = Instant::now();
-    let pieces = [stay(1, MISSING), stay(2, Stays::NoFirst), stay(3, Stays::Kept)];
-    assert!(told.news(&pieces, began).is_empty());
-    let nearly = began + PIECES_COME_WITHIN - Duration::from_secs(1);
-    assert!(told.news(&pieces, nearly).is_empty());
-    let late = began + PIECES_COME_WITHIN;
-    let said = told.news(&pieces, late);
+    let on_its_way = [stay(1, Stays::OnItsWay), stay(2, Stays::OnItsWay), stay(3, Stays::Kept)];
+    assert!(told.news(&on_its_way).is_empty());
+    let missing = Stays::NotComplete { there: 1, of: Some(3) };
+    let late = [stay(1, missing), stay(2, Stays::NoFirst), stay(3, Stays::Kept)];
+    let said = told.news(&late);
     assert_eq!(said.len(), 2, "a mail that is in its folder is never said: {said:?}");
     assert!(said[0].contains("only 1 of its 3 pieces"), "{}", said[0]);
-    assert!(told.news(&pieces, late).is_empty());
+    assert!(told.news(&late).is_empty());
 }
 
 #[test]

@@ -65,6 +65,8 @@ pub enum Part {
     Rows,
     /// A file came in through a file request.
     Drops,
+    /// Somebody waits for a sealed key.
+    Awaited,
 }
 
 impl Part {
@@ -73,6 +75,7 @@ impl Part {
             Part::Head => 1,
             Part::Rows => 2,
             Part::Drops => 4,
+            Part::Awaited => 8,
         }
     }
 }
@@ -83,7 +86,7 @@ pub struct Parts(u8);
 
 impl Parts {
     pub const NONE: Parts = Parts(0);
-    pub const ALL: Parts = Parts(1 | 2 | 4);
+    pub const ALL: Parts = Parts(1 | 2 | 4 | 8);
 
     #[must_use]
     pub const fn of(part: Part) -> Parts {

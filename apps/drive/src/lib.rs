@@ -215,6 +215,10 @@ mod space_state;
 /// "Other storage" in Add drive: an account on a storage that somebody else runs.
 #[cfg(feature = "encryption")]
 mod storage_page;
+#[cfg(feature = "encryption")]
+mod camera;
+#[cfg(feature = "encryption")]
+mod code_squares;
 /// The encrypted drives lock while their user is away; their transfers pause.
 mod suspend;
 #[cfg(test)]

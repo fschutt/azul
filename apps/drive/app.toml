@@ -61,6 +61,13 @@ microsoft = "Productivity"   # new: the Microsoft Store category
 freedesktop = ["System", "FileManager"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
 [[permission]]
+kind = "camera"
+used = true
+used_in = "apps/drive/src/camera.rs"   # the code of another computer of the person is read from its screen
+# effect: Info.plist NSCameraUsageDescription; CAMERA; Appx capability webcam
+purpose = { en = "The code that AzDrive shows on another computer of yours is read with the camera.", de = "Der Code, den AzDrive auf einem anderen Ihrer Computer zeigt, wird mit der Kamera gelesen." }   # new
+
+[[permission]]
 kind = "biometric"
 used = true
 used_in = "apps/drive/src/presence.rs:158"   # from code: the first use in the sources
