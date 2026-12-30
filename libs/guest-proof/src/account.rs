@@ -41,6 +41,8 @@ pub(crate) struct Person {
     /// The place of the entry with which he joined.
     pub(crate) joined: Option<ChainSeq>,
     pub(crate) roles: BTreeMap<ChainSeq, Role>,
+    /// The group below which he administrates, since that place. Example: Dora looks after "sales" and all groups in it.
+    pub(crate) scopes: BTreeMap<ChainSeq, Option<GroupId>>,
     pub(crate) row: Option<Seen<MemberRow>>,
 }
 
@@ -64,6 +66,12 @@ pub(crate) enum Was {
 }
 
 impl Person {
+    /// The group below which he administrated before the entry at `place`.
+    pub(crate) fn scope_before(&self, place: ChainSeq) -> Option<GroupId> {
+        let (_, scope) = self.scopes.range(..place).next_back()?;
+        *scope
+    }
+
     fn was(&self, at: &Moment) -> Was {
         let Some(Seen { row, head, signed }) = &self.row else {
             return Was::NotKnown;
