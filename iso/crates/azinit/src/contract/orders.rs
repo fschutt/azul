@@ -18,7 +18,6 @@
 //! Example: the operator turns the private network on with a wrong number, and the server cannot be reached any more. Nobody says yes over a new
 //! connection, and ten minutes later the old settings are back.
 
-use azlin_known::Read;
 use azlin_mesh::Id;
 use azlin_orders::{
     Attached, Digest, Does, Entry, HexBytes, Keys, NoKeys, OrderSet, PublicKey, Release, Role,
@@ -26,8 +25,8 @@ use azlin_orders::{
 };
 use azlin_proto::admin_doc::{
     AllowDowngradeRequest, BurnInAborting, BurnInAnswer, DiskLifeDoc, DiskRescan, DisksDoc,
-    KeyRequest, LogEntryName, MetaRetryAnswer, MetaSkipAnswer, MetaSkipRequest, NetStatus,
-    NodeAdminStatus, OffsiteLocate, OffsiteStatus,
+    FirewallState, KeyRequest, LogEntryName, MetaRetryAnswer, MetaSkipAnswer, MetaSkipRequest,
+    NetStatus, NodeAdminStatus, OffsiteLocate, OffsiteStatus, VlanState,
 };
 use azlin_proto::node_toml::{remove_key, set_key, NodeToml, Vswitch};
 use azlin_proto::placement::sign::{MapTrust, PublicKeys};
@@ -35,6 +34,8 @@ use azlin_regbase::AccountId;
 use azlin_wire::ids::DeskSalt;
 use azlin_wire::verbs::OrderDesk;
 use serde::{Deserialize, Serialize};
+
+pub mod desk;
 
 // ---- for which desk, and by whom ------------------------------------------------------------------------------------------------
 
@@ -484,25 +485,74 @@ pub enum PrivateNet {
     Is(Vswitch),
 }
 
+/// The two sections of a `node.toml` that an order can change, as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetSettings {
+    pub filter: Filter,
+    pub private: PrivateNet,
+}
+
+impl NetSettings {
+    #[must_use]
+    pub fn of(node: &NodeToml) -> NetSettings {
+        NetSettings {
+            filter: if node.firewall.enabled {
+                Filter::On
+            } else {
+                Filter::Off
+            },
+            private: node
+                .vswitch
+                .clone()
+                .map_or(PrivateNet::None, PrivateNet::Is),
+        }
+    }
+}
+
 /// Why a change does not get into a `node.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct NoSuchNet(String);
 
 impl NetChange {
-    /// What has to be ordered so that a server with the settings `now` is as before this change.
+    /// The change after which the server is as it was with the settings `now`.
     #[must_use]
-    pub fn back(&self, now: &NodeToml) -> NetChange {
+    pub fn back(&self, now: &NetSettings) -> NetChange {
         match self {
-            NetChange::Firewall(_) => NetChange::Firewall(if now.firewall.enabled {
-                Filter::On
-            } else {
-                Filter::Off
-            }),
-            NetChange::Vswitch(_) => NetChange::Vswitch(match &now.vswitch {
-                Some(section) => PrivateNet::Is(section.clone()),
-                None => PrivateNet::None,
-            }),
+            NetChange::Firewall(_) => NetChange::Firewall(now.filter),
+            NetChange::Vswitch(_) => NetChange::Vswitch(now.private.clone()),
+        }
+    }
+
+    /// Whether the network of a server is as this change wants it, by what init says about it.
+    #[must_use]
+    pub fn is_seen_in(&self, net: &NetStatus) -> bool {
+        match self {
+            NetChange::Firewall(Filter::On) => net.firewall.state == FirewallState::On,
+            NetChange::Firewall(Filter::Off) => net.firewall.state == FirewallState::Off,
+            NetChange::Vswitch(PrivateNet::None) => net.vswitch.state == VlanState::Off,
+            NetChange::Vswitch(PrivateNet::Is(wanted)) => {
+                let is = &net.vswitch;
+                is.state == VlanState::Up
+                    && is.vlan_id == Some(wanted.vlan_id)
+                    && is.address.as_ref() == Some(&wanted.address)
+                    && is.mtu == Some(wanted.mtu)
+            }
+        }
+    }
+
+    /// Whether a server can have it at all.
+    ///
+    /// # Errors
+    /// It is no private network: the number or the address does not fit.
+    pub fn check(&self) -> Result<(), NoSuchNet> {
+        match self {
+            NetChange::Vswitch(PrivateNet::Is(section)) => {
+                let checked = azlin_proto::netops::validate_vswitch(section);
+                checked.map(drop).map_err(NoSuchNet)
+            }
+            NetChange::Vswitch(PrivateNet::None) | NetChange::Firewall(_) => Ok(()),
         }
     }
 
@@ -513,6 +563,7 @@ impl NetChange {
     pub fn apply(&self, text: &str) -> Result<String, NoSuchNet> {
         let no = |why: &dyn std::fmt::Display| NoSuchNet(why.to_string());
         let as_toml = |section: Result<toml::Value, toml::ser::Error>| section.map_err(|e| no(&e));
+        self.check()?;
         match self {
             NetChange::Firewall(filter) => {
                 let mut section = NodeToml::parse(text).map_err(|e| no(&e))?.firewall;
@@ -524,7 +575,6 @@ impl NetChange {
                 set_key(text, "firewall", section).map_err(|e| no(&e))
             }
             NetChange::Vswitch(PrivateNet::Is(section)) => {
-                azlin_proto::netops::validate_vswitch(section).map_err(|e| no(&e))?;
                 let section = as_toml(toml::Value::try_from(section))?;
                 set_key(text, "vswitch", section).map_err(|e| no(&e))
             }
@@ -589,15 +639,6 @@ impl OrderSet for MachineOrder {
             MachineOrder::SetNet(_) => Does::Changes,
         }
     }
-}
-
-/// Reads the salt of a desk out of its file.
-#[must_use]
-pub fn salt_of(bytes: Read<Vec<u8>>) -> Read<DeskSalt> {
-    bytes.and_then(|bytes| match <[u8; 32]>::try_from(bytes) {
-        Ok(salt) => Read::Known(DeskSalt::from_bytes(salt)),
-        Err(_) => Read::NotKnown(azlin_known::Why::Unreadable),
-    })
 }
 
 #[cfg(test)]

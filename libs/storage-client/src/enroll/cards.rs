@@ -60,6 +60,9 @@ pub enum NoCards {
 }
 
 impl Cards {
+    /// How many cards are made at once.
+    pub const MADE: usize = CARDS as usize;
+
     /// Reads the cards in this text, one after the other. Empty lines do not count.
     ///
     /// # Errors
@@ -159,6 +162,12 @@ impl NewCards {
     #[must_use]
     pub const fn way(&self) -> &WayBack {
         &self.way
+    }
+
+    /// The way back alone. The texts are printed by then.
+    #[must_use]
+    pub fn into_way(self) -> WayBack {
+        self.way
     }
 
     /// One text for each card, in buffers that are wiped when they drop.

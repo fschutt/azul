@@ -577,7 +577,7 @@ async fn an_entry_of_tomorrow_is_not_taken() {
     // server 2 leads in term 5
     let from_two = |at: i64, counts: Option<u64>| {
         let mut request = put("k", 0);
-        request.stamp(at);
+        request.stamp(at, Sure::Agreed);
         let of = |index| LogId::new(CommittedLeaderId::new(5, 2), index);
         AppendEntriesRequest {
             vote: Vote::new_committed(5, 2),

@@ -264,8 +264,10 @@ impl Ledger {
             Told::ReadUnclear { why } => {
                 return Err(Wrong::Unclear(format!("a read was answered with: {why}")));
             }
-            // what a reader found is judged by `judge_head` and `judge_pack`; a failure is no promise
+            // what a reader found is judged by `judge_head` and `judge_pack`; a failure is no promise. A pack with too
+            // few signatures is as much there as any other: the answer "committed" is the promise
             Told::AccountOpen { .. }
+            | Told::FewSigned { .. }
             | Told::HeadIs { .. }
             | Told::HeadUnread { .. }
             | Told::HeadNotNow { .. }

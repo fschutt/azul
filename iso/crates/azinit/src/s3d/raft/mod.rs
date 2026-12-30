@@ -30,7 +30,7 @@ use std::time::Duration;
 use azlin_metabatch::BatchStats;
 use azlin_proto::raft::{RaftRequest, RaftResponse, BATCH_PROTOCOL};
 use azlin_regbase::LeaderTime;
-use azlin_timeguard::{Leadership, MassKind, MassPermit, Stamp};
+use azlin_timeguard::{Leadership, MassKind, MassPermit, Stamp, Sure};
 use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
@@ -1206,6 +1206,46 @@ impl RaftNode {
                         "there is no time for the entry: {why}"
                     )));
                 }
+            }
+        }
+    }
+
+    /// The latest time on which the servers agree: the one of now, or the last one before it while they are not sure of that.
+    ///
+    /// A wait that ends without an entry of its own ends by this time. Example: after a lockdown no file is deleted for two days. While the
+    /// servers cannot agree on the time the two days are not over.
+    ///
+    /// # Errors
+    ///
+    /// The same as for [`RaftNode::stamp`], or the database does not say it.
+    #[allow(clippy::result_large_err)] // openraft's error types, as they come
+    pub async fn agreed_now(&self) -> Result<LeaderTime, ProposeError> {
+        let stamp = self.stamp().await?;
+        match stamp.sure {
+            Sure::Agreed => Ok(stamp.time),
+            Sure::NotAgreed => {
+                let logged = self.sm.read(|db| db.agreed_time()).await.map_err(|why| {
+                    ProposeError::NotProposed(format!(
+                        "the leader cannot read the last time on which the servers agreed: {why}"
+                    ))
+                })?;
+                Ok(logged.max(self.time.last_agreed()))
+            }
+        }
+    }
+
+    /// What time it is for a server that leads: the time that the next entry would get. Another server says its own clock.
+    ///
+    /// Whoever signs a paper goes by it, see [`TimeKeeper::about_now`].
+    #[must_use]
+    pub fn time_now(&self) -> LeaderTime {
+        let led = self.term_that_i_lead();
+        let time = led.map(|(term, voters)| self.time.about_now(term, &voters));
+        match time {
+            Ok(Ok(time)) => time,
+            // it cannot log anything now, so what it signs comes to no more than a wrong date
+            Ok(Err(_)) | Err(_) => {
+                LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
             }
         }
     }

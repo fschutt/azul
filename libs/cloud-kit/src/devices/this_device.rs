@@ -132,15 +132,14 @@ impl ThisDevice {
         );
         let version = settings.version;
         let client = started(folder, settings)?;
-        let device = ThisDevice::of(folder, account.address, client, version, own)?;
-        match device.ready() {
-            Ok(()) => Ok(device),
-            Err(why) => {
-                // So that the folder is free again when the program tells the person about it.
-                device.stop();
-                Err(why)
-            }
+        let device = ThisDevice::of(folder, account.address, Arc::clone(&client), version, own);
+        let signed_in = device.and_then(|device| device.ready().map(|()| device));
+        if signed_in.is_err() {
+            // So that the folder is free again when the program tells the person about it.
+            // drop: without a runtime there is no client that could be running
+            drop(block_on(client.stop()));
         }
+        signed_in
     }
 
     /// The same with a client that is there already. It asks no server.

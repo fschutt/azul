@@ -25,6 +25,8 @@ azlin-cbor = { workspace = true }
 azlin-chain = { workspace = true }
 azlin-cluster-map = { workspace = true }
 azlin-content = { workspace = true }
+# the signed entries that prove that a right ended (dispatch/proof.rs)
+azlin-guest-proof = { workspace = true }
 azlin-known = { workspace = true }
 azlin-links = { workspace = true }
 azlin-policy = { workspace = true }

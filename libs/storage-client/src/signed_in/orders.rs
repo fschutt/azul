@@ -349,7 +349,7 @@ pub(super) fn next_entry(lists: &JustRead<'_>, op: SpaceOp) -> Result<EntryText,
 }
 
 /// What the order needs before it counts.
-fn needs(lists: &JustRead<'_>, op: &SpaceOp) -> Result<Takes, NoOrder> {
+pub(super) fn needs(lists: &JustRead<'_>, op: &SpaceOp) -> Result<Takes, NoOrder> {
     let who = &lists.who;
     let view = View::new(lists.team, who.team(), &lists.me.id(), who.now());
     let view = view.ok_or(NoNewKey::ListsShort)?;

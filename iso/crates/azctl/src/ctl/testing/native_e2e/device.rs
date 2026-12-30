@@ -326,6 +326,12 @@ impl Process {
         match computer.device().client().store(self.space, sealed).await {
             Ok(there) => {
                 self.voice.say(Told::Committed { pack: number });
+                if let Err(why) = &there.stored {
+                    self.voice.say(Told::FewSigned {
+                        pack: number,
+                        why: why.to_string(),
+                    });
+                }
                 Try::Done(there.object)
             }
             Err(why) => tried(&why),

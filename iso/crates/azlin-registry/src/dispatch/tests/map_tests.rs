@@ -3,7 +3,7 @@
 
 use azlin_cluster_map::fixture::{
     disk, even, first, grid, issuer, issuer_for, map_key, map_key_for, map_key_of, root, root_of,
-    vouched, vouched_by, CLUSTER,
+    vouched, vouched_by, vouched_for, CLUSTER,
 };
 use azlin_cluster_map::keys::{KeyRow, MapKey, PublicKeys, Uses};
 use azlin_cluster_map::map::{
@@ -13,15 +13,15 @@ use azlin_cluster_map::map::{
 use azlin_cluster_map::sign::MapRow;
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AccountKind, AnchorsFrom, KeyWindow, LeaderTime, LogIndex, MapHash, MetaGroupId, SignerId,
-    VoterId,
+    AccountKind, AnchorSet, AnchorsFrom, KeyWindow, LeaderTime, LogIndex, MapHash, MetaGroupId,
+    SignerId, SignerPublic, VoterId,
 };
 
 use crate::apply::{refusal_defects, ApplyCtx, Sure};
 use crate::canon::{from_slice, to_vec};
-use crate::cluster_rows::TakenMap;
+use crate::cluster_rows::{RevokedKeys, TakenMap};
 use crate::digest::registry_digest;
-use crate::dispatch::map::{apply_map, MapCmd, MapRefused, MapReply, SentMap};
+use crate::dispatch::map::{apply_map, MapCmd, MapRefused, MapReply, SentMap, KEYS_OF_A_MAP};
 use crate::error::StoreError;
 use crate::store::{Change, MemRegistry, Overlay, RegistryRead, RegistryStore};
 use crate::testkit::filler_signer;
@@ -528,9 +528,8 @@ fn the_keys_of_a_refused_map_stay() {
 /// The root key lets key 2 sign something that this program does not know. A server with a newer program takes the row.
 #[test]
 fn a_map_key_of_a_later_release_stops_this_server_and_is_not_refused() {
-    let group = Group::with(&map_one());
-    let mut row = vouched(&map_key(2), MADE);
-    row.uses.push_str(",parcels");
+    let mut group = Group::with(&map_one());
+    let row = vouched_for(&map_key(2), "map,parcels", MADE);
     let ctx = ApplyCtx::new(
         MetaGroupId::FIRST,
         LogIndex::new(2),
@@ -539,6 +538,14 @@ fn a_map_key_of_a_later_release_stops_this_server_and_is_not_refused() {
     );
     let applied = apply_map(&group.reg, &ctx, &MapCmd::Keys(vec![row]));
     assert_eq!(applied, Err(StoreError::NeedsUpdate.into()));
+
+    // The root never said this. Whoever sends it stops no server.
+    let mut made_up = vouched(&map_key(2), MADE);
+    made_up.uses.push_str(",parcels");
+    let before = group.map_keys();
+    let not_signed = MapReply::Refused(MapRefused::NotSigned);
+    assert_eq!(group.hears(&MapCmd::Keys(vec![made_up])), not_signed);
+    assert_eq!(group.map_keys(), before);
 }
 
 /// What the order asks before, the store asks again.
@@ -640,11 +647,6 @@ fn a_map_without_what_the_registry_needs_is_refused() {
     let too_early = after(&one, |map| map.payments[0].from = -1);
     let why = group.refuses(signed(&too_early));
     assert_eq!(why, MapRefused::Unreadable);
-    let too_many = after(&one, |map| {
-        map.payments = (100..=164).map(pays).collect();
-    });
-    let why = group.refuses(signed(&too_many));
-    assert_eq!(why, MapRefused::TooManyKeys);
 
     let mut empty = first(CLUSTER, Rule::ONE_SERVER, MADE);
     empty.payments = vec![pays(20)];
@@ -656,6 +658,34 @@ fn a_map_without_what_the_registry_needs_is_refused() {
     let no_voters = MapReply::Refused(MapRefused::NoVoters);
     assert_eq!(group.hears(&founding), no_voters);
     assert_eq!(group.reg.issuer(), Ok(None));
+}
+
+/// The registry remembers each payments key that was revoked, also when no map names it any more. When that list is full it takes no
+/// map, because a stolen key that it forgets would count again.
+#[test]
+fn a_list_of_revoked_keys_that_is_full_takes_no_map() {
+    let one = map_one();
+    let mut group = Group::with(&one);
+    let some_time = UnixTime::from_secs(5);
+    let revoked = |number: usize| {
+        let mut key = public(1).to_bytes();
+        key[..8].copy_from_slice(&number.to_be_bytes());
+        KeyWindow {
+            public: SignerPublic::new(KEYS_OF_A_MAP, &key).expect("a key of this length"),
+            not_before: some_time,
+            not_after: None,
+            revoked_from: Some(some_time),
+        }
+    };
+    let mut taken = group.taken();
+    taken.revoked.learn(&AnchorSet {
+        payments: (0..=RevokedKeys::MOST).map(revoked).collect(),
+        ..group.reg.anchors().expect("anchors")
+    });
+    assert_eq!(taken.revoked.count(), RevokedKeys::MOST + 1);
+    group.reg.seed(&[Change::PutTakenMap(taken)]);
+    let why = group.refuses(signed(&after(&one, |_| {})));
+    assert_eq!(why, MapRefused::TooManyKeys);
 }
 
 #[test]
