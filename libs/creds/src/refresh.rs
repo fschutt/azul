@@ -2,13 +2,13 @@
 //! (planning/architecture.md section 2.4 "refresh: device key or token -> short-lived credentials",
 //! section 5.3 "Devices use rotating families. **App principals never do** ... They authenticate with a
 //! non-rotating, scoped, expiring key pair instead", DRIFT X-D-07: a device whose token is lost refreshes
-//! with its device KEY over the node's challenge; COMMON-W1R R6 and patch P-S9e-4: the frames are
-//! azlin-creds', the reason words are azlin-regbase's).
+//! with its device KEY; COMMON-W1R R6 and patch P-S9e-4: the frames are azlin-creds', the reason words are
+//! azlin-regbase's).
 //!
-//! - [`RefreshRequest`]: the account, WHO refreshes (a device, or an app principal), the PROOF (the
-//!   family token of a device, or a key proof over the node's challenge: `azlin_regbase::proof`, with the
-//!   signature of the device's hardware key beside it when the device has one), and the client's version
-//!   (the `min_client` rule).
+//! - [`RefreshRequest`]: the account, WHO refreshes and with what ([`RefreshFrom`]), and the client's version
+//!   (the `min_client` rule). A device, an app principal and a recovery way sign over the connection
+//!   (`azlin_regbase::proof`), so what they send is worth nothing on another connection. Only a device
+//!   that has no key sends a token, which anybody could use who has it.
 //! - [`RefreshAnswerWire`]: either a grant (the credential's bytes, the rotated token, the day the family
 //!   runs out, notices) or a refusal (the machine word of the reason, whether the token was spent, the end
 //!   of a hold, the minimum client version).
@@ -28,8 +28,8 @@ use core::fmt;
 use azlin_cbor::{decode_secret, IntMap, Limits, Value};
 use azlin_keys::Secret;
 use azlin_regbase::{
-    AccountId, Challenge, ClientVersion, DayStart, DeviceId, FamilyId, HardwareSignature, KeyProof,
-    LeaderTime, MemberId, RefusalWord, SignatureSet, SmallText,
+    AccountId, ClientVersion, DayStart, DeviceId, FamilyId, HardwareSignature, KeyProof,
+    LeaderTime, MemberId, RefusalWord, SignatureSet, SmallText, Way,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -46,8 +46,8 @@ pub const CREDENTIAL_MAX: usize = DOCUMENT_MAX as usize;
 /// about two hundred bytes, so the buffer never grows.
 const REQUEST_ROOM: usize = 256;
 
-/// The limits of a request as it arrives. A request with a token has about 100 bytes, one with a key
-/// proof about 5,000: a signature set (4,765 bytes) and, when the device has a hardware key, 64 more.
+/// The limits of a request as it arrives. A request with a token has about 100 bytes, one with a
+/// signature about 5,000: a signature set (4,765 bytes) and, when the device has a hardware key, 64 more.
 const REQUEST_LIMITS: Limits = Limits {
     max_input: 8 * 1024,
     max_depth: 3,
@@ -67,21 +67,24 @@ const ANSWER_LIMITS: Limits = Limits {
 
 // The wire keys of a request.
 const R_ACCOUNT: u64 = 1;
-const R_SUBJECT_KIND: u64 = 2;
+const R_FROM: u64 = 2;
 const R_SUBJECT: u64 = 3;
-const R_PROOF_KIND: u64 = 4;
-const R_FAMILY: u64 = 5;
-const R_SECRET: u64 = 6;
-const R_CHALLENGE: u64 = 7;
-const R_SIGNATURE: u64 = 8;
-const R_CLIENT: u64 = 9;
-const R_HARDWARE: u64 = 10;
+const R_FAMILY: u64 = 4;
+const R_SECRET: u64 = 5;
+const R_SIGNATURE: u64 = 6;
+const R_CLIENT: u64 = 7;
+const R_HARDWARE: u64 = 8;
+const R_WAY: u64 = 9;
 
-// The numbers of the subject and proof kinds.
-const SUBJECT_DEVICE: u64 = 1;
-const SUBJECT_APP: u64 = 2;
-const PROOF_TOKEN: u64 = 1;
-const PROOF_KEY: u64 = 2;
+// The numbers of the cases of `RefreshFrom`.
+const FROM_DEVICE: u64 = 1;
+const FROM_APP: u64 = 2;
+const FROM_WITHOUT_KEY: u64 = 3;
+const FROM_RECOVERING: u64 = 4;
+
+// The numbers of the ways, as in the signed list.
+const WAY_CODE: u64 = 1;
+const WAY_CONTACTS: u64 = 2;
 
 // The wire keys of an answer.
 const A_CREDENTIAL: u64 = 1;
@@ -93,27 +96,6 @@ const A_REASON: u64 = 6;
 const A_SPENT_NOTHING: u64 = 7;
 const A_HOLD_UNTIL: u64 = 8;
 const A_MIN_CLIENT: u64 = 9;
-
-/// Who refreshes: a device (it holds a rotating family) or an app principal (it holds a key pair and no
-/// family: planning/architecture.md section 5.3).
-///
-/// Caller: `RefreshRequest`; S9b's `RefreshSubject` is built from it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum RefreshSubject {
-    /// A device of the account.
-    Device(DeviceId),
-    /// An app principal of the account (a member of kind `app`).
-    App(MemberId),
-}
-
-impl fmt::Debug for RefreshSubject {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            RefreshSubject::Device(d) => write!(f, "Device({:?})", Short(d.as_bytes())),
-            RefreshSubject::App(m) => write!(f, "App({:?})", Short(m.as_bytes())),
-        }
-    }
-}
 
 /// The token of a device family: the family's id and the secret half (32 bytes). A BEARER SECRET: it has
 /// no `Clone`, no `Copy`, no `Default`, no `PartialEq`, its `Debug` prints `***`, and the secret is wiped
@@ -152,28 +134,67 @@ impl fmt::Debug for FamilyToken {
     }
 }
 
-/// What a client offers to prove it may refresh: the family token of a device, or a signature with the
-/// device key (or the app principal's key) over the node's challenge. The token is for a DEVICE only: an
-/// app principal never rotates a token.
+/// Who asks for a credential, and with what he proves it.
 ///
-/// Caller: `RefreshRequest`; S9b's `DeviceProof` and `AppProof` are built from it.
-pub enum RefreshProof {
-    /// The device's family token.
-    Token(FamilyToken),
-    /// A key proof over the node's challenge (`azlin_regbase::proof`).
-    Key(KeyProof),
+/// Implements planning/architecture.md section 2.4 ("refresh: device key or token") and DRIFT X-D-07.
+///
+/// Caller: `RefreshRequest`; S9b's `RefreshSubject` is built from it.
+pub enum RefreshFrom {
+    /// A device with a key. It signs over the connection, and its hardware key too when it has one.
+    Device {
+        /// Which device.
+        device: DeviceId,
+        /// The signatures.
+        proof: KeyProof,
+    },
+    /// An app principal (a member of kind `app`). It signs over the connection.
+    App {
+        /// Which one.
+        member: MemberId,
+        /// The signatures.
+        proof: KeyProof,
+    },
+    /// A device that has no key, for example a browser that forgets everything. It holds a token that
+    /// changes at each refresh, and a token that is used twice locks the family.
+    WithoutKey {
+        /// Which device.
+        device: DeviceId,
+        /// The token.
+        token: FamilyToken,
+    },
+    /// Somebody without a working device, with a key that comes out of a recovery way. He gets a credential
+    /// for ten minutes with the scope `Recovering` alone.
+    Recovering {
+        /// Whose way it is.
+        member: MemberId,
+        /// Which of his ways. The signed list has the public key of each.
+        way: Way,
+        /// The signatures over the connection (`ProofPurpose::Recovery`).
+        signatures: SignatureSet,
+    },
 }
 
-impl fmt::Debug for RefreshProof {
+/// The ids as four bytes and `..`, never the secret of a token.
+impl fmt::Debug for RefreshFrom {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RefreshProof::Token(token) => write!(f, "Token({token:?})"),
-            RefreshProof::Key(proof) => write!(
+            RefreshFrom::Device { device, proof } => {
+                write!(f, "Device({:?}, {proof:?})", Short(device.as_bytes()))
+            }
+            RefreshFrom::App { member, proof } => {
+                write!(f, "App({:?}, {proof:?})", Short(member.as_bytes()))
+            }
+            RefreshFrom::WithoutKey { device, token } => {
+                write!(f, "WithoutKey({:?}, {token:?})", Short(device.as_bytes()))
+            }
+            RefreshFrom::Recovering {
+                member,
+                way,
+                signatures,
+            } => write!(
                 f,
-                "Key(challenge {:?}, {:?}, hardware {:?})",
-                Short(proof.challenge.as_bytes()),
-                proof.signature,
-                proof.hardware
+                "Recovering({:?}, {way:?}, {signatures:?})",
+                Short(member.as_bytes())
             ),
         }
     }
@@ -188,10 +209,8 @@ impl fmt::Debug for RefreshProof {
 pub struct RefreshRequest {
     /// The account.
     pub account: AccountId,
-    /// Who refreshes.
-    pub subject: RefreshSubject,
-    /// The proof.
-    pub proof: RefreshProof,
+    /// Who refreshes, and the proof.
+    pub from: RefreshFrom,
     /// The client's version (the account's `min_client` rule).
     pub client: ClientVersion,
 }
@@ -200,8 +219,7 @@ impl fmt::Debug for RefreshRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RefreshRequest")
             .field("account", &Short(self.account.as_bytes()))
-            .field("subject", &self.subject)
-            .field("proof", &self.proof)
+            .field("from", &self.from)
             .field("client", &self.client)
             .finish()
     }
@@ -290,72 +308,91 @@ fn read_version(items: &[Value]) -> Result<ClientVersion, WireError> {
     }
 }
 
+/// The way with this number on the wire.
+fn read_way(number: u64) -> Result<Way, WireError> {
+    match number {
+        WAY_CODE => Ok(Way::Code),
+        WAY_CONTACTS => Ok(Way::Contacts),
+        _ => Err(WireError::Malformed),
+    }
+}
+
 impl RefreshRequest {
-    /// The canonical bytes of the request, in a buffer that is wiped when it drops. An app principal
-    /// offering a TOKEN is refused (`NotCanonical`): app principals never rotate one.
+    /// The canonical bytes of the request, in a buffer that is wiped when it drops.
     ///
     /// Caller: S9h (the client's request), the tests.
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, CanonicalError> {
-        if matches!(
-            (&self.subject, &self.proof),
-            (RefreshSubject::App(_), RefreshProof::Token(_))
-        ) {
-            return Err(CanonicalError::NotCanonical);
-        }
-        let (signature_len, entries) = match &self.proof {
-            RefreshProof::Token(_) => (0, 7),
-            RefreshProof::Key(proof) => (
+        let (signature_len, entries) = match &self.from {
+            RefreshFrom::Device { proof, .. } | RefreshFrom::App { proof, .. } => (
                 proof.signature.as_bytes().len(),
-                7 + u64::from(proof.hardware.is_some()),
+                5 + u64::from(proof.hardware.is_some()),
             ),
+            RefreshFrom::WithoutKey { .. } => (0, 6),
+            RefreshFrom::Recovering { signatures, .. } => (signatures.as_bytes().len(), 6),
         };
         let mut out = Out::with_capacity(REQUEST_ROOM.saturating_add(signature_len));
         out.map(entries);
         out.uint(R_ACCOUNT);
         out.bytes(self.account.as_bytes());
-        out.uint(R_SUBJECT_KIND);
-        match &self.subject {
-            RefreshSubject::Device(device) => {
-                out.uint(SUBJECT_DEVICE);
+        out.uint(R_FROM);
+        // The keys of a canonical map rise: the hardware signature and the way come after the version.
+        match &self.from {
+            RefreshFrom::Device { device, proof } => {
+                self.signed(&mut out, FROM_DEVICE, device.as_bytes(), proof);
+            }
+            RefreshFrom::App { member, proof } => {
+                self.signed(&mut out, FROM_APP, member.as_bytes(), proof);
+            }
+            RefreshFrom::WithoutKey { device, token } => {
+                out.uint(FROM_WITHOUT_KEY);
                 out.uint(R_SUBJECT);
                 out.bytes(device.as_bytes());
-            }
-            RefreshSubject::App(member) => {
-                out.uint(SUBJECT_APP);
-                out.uint(R_SUBJECT);
-                out.bytes(member.as_bytes());
-            }
-        }
-        out.uint(R_PROOF_KIND);
-        match &self.proof {
-            RefreshProof::Token(token) => {
-                out.uint(PROOF_TOKEN);
                 out.uint(R_FAMILY);
                 out.bytes(token.family.as_bytes());
                 out.uint(R_SECRET);
                 out.bytes(token.secret.expose());
+                out.uint(R_CLIENT);
+                out.version(self.client);
             }
-            RefreshProof::Key(proof) => {
-                out.uint(PROOF_KEY);
-                out.uint(R_CHALLENGE);
-                out.bytes(proof.challenge.as_bytes());
+            RefreshFrom::Recovering {
+                member,
+                way,
+                signatures,
+            } => {
+                out.uint(FROM_RECOVERING);
+                out.uint(R_SUBJECT);
+                out.bytes(member.as_bytes());
                 out.uint(R_SIGNATURE);
-                out.bytes(proof.signature.as_bytes());
-            }
-        }
-        out.uint(R_CLIENT);
-        out.version(self.client);
-        if let RefreshProof::Key(proof) = &self.proof {
-            if let Some(hardware) = &proof.hardware {
-                out.uint(R_HARDWARE);
-                out.bytes(hardware.as_bytes());
+                out.bytes(signatures.as_bytes());
+                out.uint(R_CLIENT);
+                out.version(self.client);
+                out.uint(R_WAY);
+                out.uint(match way {
+                    Way::Code => WAY_CODE,
+                    Way::Contacts => WAY_CONTACTS,
+                });
             }
         }
         Ok(out.finish())
     }
 
-    /// The request of canonical bytes, STRICTLY (the codec's checks, exactly one proof whose fields are
-    /// all there, a token only for a device); the decoded tree is wiped when it drops and the token's
+    /// The rest of a request of somebody with a key: who it is, his signatures, the version.
+    fn signed(&self, out: &mut Out, from: u64, subject: &[u8; 16], proof: &KeyProof) {
+        out.uint(from);
+        out.uint(R_SUBJECT);
+        out.bytes(subject);
+        out.uint(R_SIGNATURE);
+        out.bytes(proof.signature.as_bytes());
+        out.uint(R_CLIENT);
+        out.version(self.client);
+        if let Some(hardware) = &proof.hardware {
+            out.uint(R_HARDWARE);
+            out.bytes(hardware.as_bytes());
+        }
+    }
+
+    /// The request of canonical bytes, STRICTLY (the codec's checks, exactly one case whose fields are all
+    /// there, and no field of another case); the decoded tree is wiped when it drops and the token's
     /// secret goes straight into a `Secret<32>`. A key nobody knows is ignored unless `crit` lists it.
     ///
     /// Caller: the verb handler of S6, the tests.
@@ -363,60 +400,62 @@ impl RefreshRequest {
         let tree = decode_secret(bytes, &REQUEST_LIMITS)?;
         let mut map = IntMap::new(tree.as_value())?;
         let account = AccountId::from_bytes(map.req_bytes_n::<16>(R_ACCOUNT)?);
-        let subject_kind = map.req_u64(R_SUBJECT_KIND)?;
-        let subject_id = map.req_bytes_n::<16>(R_SUBJECT)?;
-        let subject = match subject_kind {
-            SUBJECT_DEVICE => RefreshSubject::Device(DeviceId::from_bytes(subject_id)),
-            SUBJECT_APP => RefreshSubject::App(MemberId::from_bytes(subject_id)),
-            _ => return Err(WireError::Malformed),
-        };
-        let proof_kind = map.req_u64(R_PROOF_KIND)?;
+        let from = map.req_u64(R_FROM)?;
+        let subject = map.req_bytes_n::<16>(R_SUBJECT)?;
         let family = map.opt_bytes_n::<16>(R_FAMILY)?;
         // The wrapper wipes whatever is left of the secret on every path out of this function.
         let mut token_secret = Zeroizing::new(map.opt_bytes_n::<32>(R_SECRET)?);
-        let challenge = map.opt_bytes_n::<16>(R_CHALLENGE)?;
         let signature = match map.opt_bytes(R_SIGNATURE)? {
             Some(bytes) => Some(SignatureSet::from_bytes(bytes)?),
             None => None,
         };
-        let hardware = map.opt_bytes_n::<{ HardwareSignature::LEN }>(R_HARDWARE)?;
         let client = read_version(map.req_array(R_CLIENT)?)?;
+        let hardware = map
+            .opt_bytes_n::<{ HardwareSignature::LEN }>(R_HARDWARE)?
+            .map(HardwareSignature::from_bytes);
+        let way = match map.opt_u64(R_WAY)? {
+            Some(number) => Some(read_way(number)?),
+            None => None,
+        };
         map.finish()?;
-        let proof = match (
-            proof_kind,
-            family,
-            Option::as_mut(&mut token_secret),
-            challenge,
-            signature,
-        ) {
-            (PROOF_TOKEN, Some(family), Some(raw), None, None) if hardware.is_none() => {
+        let token = match (family, Option::as_mut(&mut token_secret)) {
+            (Some(family), Some(raw)) => {
                 let secret = Secret::from_bytes(*raw);
                 raw.zeroize();
-                Ok(RefreshProof::Token(FamilyToken::new(
-                    FamilyId::from_bytes(family),
-                    secret,
-                )))
+                Some(FamilyToken::new(FamilyId::from_bytes(family), secret))
             }
-            (PROOF_KEY, None, None, Some(challenge), Some(signature)) => {
-                Ok(RefreshProof::Key(KeyProof {
-                    challenge: Challenge::from_bytes(challenge),
-                    signature,
-                    hardware: hardware.map(HardwareSignature::from_bytes),
-                }))
-            }
-            _ => Err(WireError::Malformed),
+            (None, None) => None,
+            (Some(_), None) | (None, Some(_)) => return Err(WireError::Malformed),
         };
-        let proof = proof?;
-        if matches!(
-            (&subject, &proof),
-            (RefreshSubject::App(_), RefreshProof::Token(_))
-        ) {
-            return Err(WireError::Malformed);
-        }
+        let from = match (from, token, signature, hardware, way) {
+            (FROM_DEVICE, None, Some(signature), hardware, None) => RefreshFrom::Device {
+                device: DeviceId::from_bytes(subject),
+                proof: KeyProof {
+                    signature,
+                    hardware,
+                },
+            },
+            (FROM_APP, None, Some(signature), hardware, None) => RefreshFrom::App {
+                member: MemberId::from_bytes(subject),
+                proof: KeyProof {
+                    signature,
+                    hardware,
+                },
+            },
+            (FROM_WITHOUT_KEY, Some(token), None, None, None) => RefreshFrom::WithoutKey {
+                device: DeviceId::from_bytes(subject),
+                token,
+            },
+            (FROM_RECOVERING, None, Some(signatures), None, Some(way)) => RefreshFrom::Recovering {
+                member: MemberId::from_bytes(subject),
+                way,
+                signatures,
+            },
+            _ => return Err(WireError::Malformed),
+        };
         Ok(RefreshRequest {
             account,
-            subject,
-            proof,
+            from,
             client,
         })
     }
