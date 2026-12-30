@@ -253,16 +253,29 @@ fn inject_head(
     let raised = alarms_of(w, di) > alarms;
     let observed = match job.pin_verdict {
         Some(azlin_chain::PinVerdict::Advanced) => Observed::Accepted(String::from("advanced")),
+        Some(azlin_chain::PinVerdict::FilesAdvanced) => {
+            Observed::Accepted(String::from("files advanced"))
+        }
         Some(azlin_chain::PinVerdict::Unchanged) => Observed::Quiet(String::from("unchanged")),
         Some(azlin_chain::PinVerdict::RefusedOlder { .. }) => Observed::Refused {
             class: RefusalClass::Refuse,
             alarm: raised,
             what: String::from("RefusedOlder"),
         },
+        Some(azlin_chain::PinVerdict::OlderFiles { .. }) => Observed::Refused {
+            class: RefusalClass::Refuse,
+            alarm: raised,
+            what: String::from("OlderFiles"),
+        },
         Some(azlin_chain::PinVerdict::Fork(_)) => Observed::Refused {
             class: RefusalClass::Alarm,
             alarm: raised,
             what: String::from("Fork"),
+        },
+        Some(azlin_chain::PinVerdict::FilesFork(_)) => Observed::Refused {
+            class: RefusalClass::Alarm,
+            alarm: raised,
+            what: String::from("FilesFork"),
         },
         Some(azlin_chain::PinVerdict::BadSignature) => Observed::Refused {
             class: RefusalClass::Refuse,

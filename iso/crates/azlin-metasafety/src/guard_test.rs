@@ -237,3 +237,56 @@ fn a_snapshot_past_the_entry_frees_a_stuck_server() {
     assert_eq!(guard.stuck(), None);
     assert_eq!(guard.before(at(81), hash(81)), Ok(Step::Apply));
 }
+
+/// Three losses of power in a row looked like a bad entry. The operator has it tried again.
+#[test]
+fn an_entry_can_be_tried_again() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 49);
+    for _ in 0..3 {
+        assert_eq!(guard.before(at(50), hash(50)), Ok(Step::Apply));
+        guard = guard_at(&disk, 49);
+    }
+    let fifty = Stuck {
+        index: at(50),
+        entry: hash(50),
+    };
+    assert_eq!(guard.stuck(), Some(fifty));
+    let other = Stuck {
+        entry: hash(99),
+        ..fifty
+    };
+    let not_stuck = Ok(Retry::NotStuck { applied: at(49) });
+    assert_eq!(guard.retry(other), not_stuck);
+
+    disk.set(Mood::Full);
+    assert!(guard.retry(fifty).is_err());
+    assert_eq!(guard.stuck(), Some(fifty), "the note is still there");
+    disk.set(Mood::Works);
+    assert_eq!(guard.retry(fifty), Ok(Retry::TriesAgain));
+    assert_eq!(guard.stuck(), None);
+    assert_eq!(disk.note(), LastApply::Finished);
+    assert_eq!(guard.retry(fifty), not_stuck, "it tries already");
+    // it has as many tries as the first time
+    for _ in 0..3 {
+        assert_eq!(guard.stuck(), None);
+        assert_eq!(guard.before(at(50), hash(50)), Ok(Step::Apply));
+        guard = guard_at(&disk, 49);
+    }
+    assert_eq!(guard.stuck(), Some(fifty));
+}
+
+#[test]
+fn an_entry_with_a_skip_is_not_tried_again() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 49);
+    assert_eq!(guard.waiting().count(), 0);
+    let taken = guard.take_skip(skip_of(50), &trust(), NOW);
+    assert_eq!(taken, Ok(Taken::Waits));
+    let fifty = Stuck {
+        index: at(50),
+        entry: hash(50),
+    };
+    assert_eq!(guard.waiting().collect::<Vec<_>>(), [fifty]);
+    assert_eq!(guard.retry(fifty), Ok(Retry::SkipWaits));
+}

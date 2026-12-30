@@ -31,16 +31,28 @@ use crate::patch::PolicyPatch;
 use crate::tighten::Show;
 
 /// What a rule accepts.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `Policy::outside`, `PolicyPatch::outside`.
 pub trait Ends<T> {
     /// Whether the value is one that the rule may have.
     fn allows(&self, value: &T) -> bool;
 }
 
 /// Every value is fine.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `policy_fields!`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Open;
 
 /// From the smallest value to the largest one, both included. A rule that may have no limit can always be without one.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: the ends below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Between<T> {
     /// The smallest value.
@@ -50,6 +62,10 @@ pub struct Between<T> {
 }
 
 /// The smallest value or anything above it. A rule that may have no limit can always be without one.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: the ends below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AtLeast<T>(pub T);
 
@@ -113,18 +129,30 @@ impl<T: Show> EndText for AtLeast<T> {
 }
 
 /// `credential_ttl`. With one second nobody could work. With a month somebody who was thrown out would go on for a month.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `policy_fields!`.
 pub const CREDENTIAL_TTL: Between<Span> = Between {
     smallest: Span::minutes(15),
     largest: Span::hours(12),
 };
 
 /// `escrow_open_wait`. Without a wait the keys of a colleague would be open before he hears of it, and with ten years never.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `policy_fields!`.
 pub const ESCROW_OPEN_WAIT: Between<Span> = Between {
     smallest: Span::hours(24),
     largest: Span::days(14),
 };
 
 /// `sso_max_age`. Below an hour nobody would stay signed in.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `policy_fields!`.
 pub const SSO_MAX_AGE: Between<Span> = Between {
     smallest: Span::hours(1),
     largest: Span::days(90),
@@ -132,27 +160,51 @@ pub const SSO_MAX_AGE: Between<Span> = Between {
 
 /// `max_devices_per_member`. With one device nobody could change to a new computer, because the old one has to let it in. The
 /// rule is asked when a device comes in. It takes no device out.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `policy_fields!`.
 pub const MAX_DEVICES: Between<u8> = Between {
     smallest: 2,
     largest: 50,
 };
 
 /// `admin_quorum`. The type cannot hold another number; the row is here because the table of the plan has it.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `policy_fields!`.
 pub const ADMIN_QUORUM: Between<AdminQuorum> = Between {
     smallest: AdminQuorum::ONE,
     largest: AdminQuorum::MOST,
 };
 
 /// `link_policy.max_expiry` and `request_policy.max_expiry`.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `policy_fields!`.
 pub const MAX_EXPIRY: AtLeast<Span> = AtLeast(Span::days(1));
 
 /// `request_policy.max_files`. Whoever wants no requests says so with `request_policy.allowed`.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `policy_fields!`.
 pub const MAX_FILES: AtLeast<u32> = AtLeast(1);
 
 /// `request_policy.max_bytes`.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `policy_fields!`.
 pub const MAX_BYTES: AtLeast<ByteCount> = AtLeast(ByteCount::mib(1));
 
 /// A value that its rule may not have.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: the bytes of a team log entry (azlin-teamlog), the first entry of an account.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{field}: {value} is outside of {ends}")]
 pub struct OutsideEnds {
@@ -213,6 +265,10 @@ impl PolicyPatch {
 }
 
 /// `min_client` asks for a newer program than the one that signs the rule.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: `min_client_fits`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the rule asks for version {asked}, and the device that signs it has {signer}")]
 pub struct MinClientAbove {
@@ -227,6 +283,10 @@ pub struct MinClientAbove {
 ///
 /// The server that takes the entry asks this, because it knows the version of the device. Who only reads the team log does not
 /// know it.
+///
+/// Implements planning/architecture.md section 5.10 ("Every rule has an end in both directions").
+///
+/// Caller: the registry, where it takes a `policy_set`.
 pub fn min_client_fits(asked: ClientVersion, signer: ClientVersion) -> Result<(), MinClientAbove> {
     if asked <= signer {
         Ok(())

@@ -8,7 +8,10 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -713,6 +716,55 @@ fn az_s5_a_drive_synced_by_name_whose_memo_is_lost_is_no_rollback() {
     let sent = a.sync(&*drive);
     assert_eq!(sent.files_up, 1, "{}", sent.summary());
     assert_eq!(s3.read("Documents/three.md").as_deref(), Some(&b"3"[..]));
+}
+
+/// The drive of a space hears that its storage was set back while it reads the list of files. The list lacked the newest
+/// file then, the pass knew of no restore, and the file went to the trash here.
+#[test]
+fn a_restore_that_is_heard_of_during_the_read_belongs_to_that_list() {
+    let s3 = FakeS3::new();
+    let drive = NamesHashes(s3_drive(&s3));
+    let a = Device::new("dev-heard-late");
+    a.write("kept.md", b"in the copy");
+    a.sync(&drive);
+    a.write("lag.md", b"committed after the copy");
+    a.sync(&drive);
+    s3.remove("Documents/lag.md");
+    let asked = AtomicU64::new(0);
+    let pass = |restores: &(dyn Fn() -> Option<crate::sync::RestoreNotice> + Sync)| {
+        let hooks = RunHooks {
+            restores: Some(restores),
+            ..RunHooks::default()
+        };
+        sync_to(Target::Named(&drive), &a.root(), &a.index(), &a.opts(), &hooks)
+    };
+    // A storage that is set back again and again: nothing is decided on any of these lists.
+    let restless = pass(&|| {
+        let epoch = 1 + asked.fetch_add(1, Ordering::SeqCst);
+        Some(crate::sync::RestoreNotice {
+            epoch,
+            ..crate::sync::RestoreNotice::default()
+        })
+    });
+    assert!(restless.is_err());
+    assert!(a.tree().contains_key("lag.md"));
+
+    asked.store(0, Ordering::SeqCst);
+    let report = pass(&|| {
+        let heard = asked.fetch_add(1, Ordering::SeqCst) > 0;
+        heard.then(|| crate::sync::RestoreNotice {
+            epoch: 100,
+            ..crate::sync::RestoreNotice::default()
+        })
+    })
+    .unwrap();
+    assert_eq!(report.deleted_here, 0, "{}", report.summary());
+    assert!(a.tree().contains_key("lag.md"));
+    assert_eq!(
+        s3.read("Documents/lag.md").as_deref(),
+        Some(&b"committed after the copy"[..]),
+        "sent again"
+    );
 }
 
 /// AZ-S5, RF45. An announced restore of a drive synced by name is taken as the restore it is,

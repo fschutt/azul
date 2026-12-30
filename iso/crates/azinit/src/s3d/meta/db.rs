@@ -2662,12 +2662,18 @@ fn expire_sessions_some(tx: &Transaction<'_>, at: i64, limit: u64) -> Result<u64
     Ok(n)
 }
 
-/// Whether `bucket`/`key` has any version, live or deleted (ST-34).
+/// Whether `bucket`/`key` has a version that is there or can still come back (ST-34).
+///
+/// Example: Anna deletes a pack. As long as she can bring it back, nobody writes it a second time:
+/// the registry would later purge the new object in place of the old one. Once the registry has
+/// given it up ([`moves::GIVEN_UP`]) it is gone for everybody, and a device may send the same pack
+/// again, although the regular work has not cleared the row away yet.
 fn any_version(tx: &Transaction<'_>, bucket: &str, key: &str) -> Result<bool> {
     Ok(tx
         .query_row(
-            "select 1 from objects where bucket=?1 and key=?2 limit 1",
-            params![bucket, key],
+            "select 1 from objects where bucket=?1 and key=?2 \
+             and (deleted_at is null or deleted_at > ?3) limit 1",
+            params![bucket, key, moves::GIVEN_UP],
             |r| r.get::<_, i64>(0),
         )
         .optional()?
