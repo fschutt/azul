@@ -46,8 +46,9 @@ pub enum KeysNow {
     /// key and gives none to anybody. Files are saved all the same, with the keys that are there. The program says it and asks again later.
     NoSignedTime,
     /// This computer does not have the key of the person, and no other device of hers is left that could give it: a colleague has let this one in. The
-    /// key is on her paper. The program asks her for it, and only when she has no paper either, for a new beginning
-    /// (`azlin_client::enroll::Renewed::anew`). That one closes what nobody but her could open, so no computer does it by itself.
+    /// key is on her paper, or two cards of colleagues make it: the program asks her for them, and `ThisDevice::finds_her_key` takes them. Only when
+    /// she has none of these, `ThisDevice::makes_her_key` begins with a new one. That closes what nobody but her could open, so no computer does it by
+    /// itself.
     NobodyHasHerKey,
 }
 
