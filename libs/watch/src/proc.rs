@@ -148,6 +148,13 @@ impl Proc {
         Some(Process { id, parent, account: account_of(&folder)?, name, words })
     }
 
+    /// When a process was started, counted by the kernel since the start of the server. A number of a process is given again, and this one tells the two apart.
+    #[must_use]
+    pub fn began(&self, id: u32) -> Option<u64> {
+        let text = read(&self.0.join(id.to_string()).join("stat"), 4_096)?;
+        text.get(text.rfind(')')? + 1..)?.split_whitespace().nth(19)?.parse().ok()
+    }
+
     /// The service of systemd that a process was started in, as the folder of its control group: `/system.slice/azproxy.service`. A process stays in it
     /// when the one that started it has ended, and only root can take it out; from a service of a user, that user can. `None` for what a person started
     /// in a sign-in.

@@ -649,6 +649,32 @@ fn what_a_script_of_the_owner_leaves_behind_and_what_an_editor_runs_is_not_told(
 }
 
 #[test]
+fn what_a_script_of_the_owner_left_behind_is_known_to_the_next_watch_and_its_number_alone_is_not_enough() {
+    let server = Server::new();
+    let started = |id: u32, name: &str, parent: u32, words: &str, began: u64| {
+        server.proc.write(&format!("{id}/cgroup"), "0::/system.slice/azproxy.service\n");
+        server.process(id, name, parent, words);
+        server.proc.write(&format!("{id}/stat"), format!("{id} ({name}) S {parent} 1 1 0 -1 4194560 1 0 0 0 5 6 0 0 20 0 1 0 {began} 1000 1"));
+    };
+    started(200, "azproxy", 1, "azproxy serve", 100);
+    let (mut watch, _) = server.begin(NOW);
+    started(210, "hook.sh", 200, "/bin/sh /opt/hook.sh present example.org abc", 5_000);
+    started(211, "agent", 210, "agent --stay", 5_001);
+    assert_eq!(looks(&mut watch, NOW, 2), vec![]);
+    // the script ends, and the watch starts again, as with each update
+    fs::remove_dir_all(server.proc.0.join("210")).unwrap();
+    started(211, "agent", 1, "agent --stay", 5_001);
+    drop(watch);
+    let children = |alerts: Vec<Alert>| alerts.iter().filter(|alert| matches!(alert.what, What::Child { .. })).count();
+    let (mut watch, alerts) = server.begin(NOW + 10_000);
+    assert_eq!((children(alerts), children(looks(&mut watch, NOW + 10_000, 2))), (0, 0));
+    drop(watch);
+    // another program got the number
+    started(211, "nc", 1, "nc -l", 9_000);
+    assert_eq!(children(server.begin(NOW + 20_000).1), 1);
+}
+
+#[test]
 fn a_program_that_changes_its_name_with_each_look_makes_few_alerts_and_hides_no_port_of_root() {
     let server = Server::new();
     server.process(200, "azproxy", 1, "azproxy serve");

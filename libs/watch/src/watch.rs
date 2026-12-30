@@ -88,6 +88,7 @@ const COPY_MS: u64 = 7 * 24 * 3_600_000;
 static CHANGES: &str = "changes.json";
 static LEFT: &str = "left.json";
 static WEAK: &str = "weak.json";
+static NAMED: &str = "named.json";
 static NOT_ALL: &str = "not-all.json";
 
 /// How far below a service its programs are known.
@@ -208,6 +209,14 @@ struct Began {
 struct LeftTold {
     left: Vec<Left>,
     not_read: u64,
+}
+
+/// A process that belongs to a program which the owner named for a service. The next watch reads it: when the script has ended, nothing else says where
+/// what it left running came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Named {
+    process: u32,
+    began: u64,
 }
 
 /// The last signed change of an item. A failed update puts back what was there, and so does the owner who takes an update back.
@@ -508,6 +517,8 @@ impl Watch {
         let mut news = watch.began(now);
         watch.forget_blind();
         watch.look_at_ports(now);
+        let named: Vec<Named> = read_json(&own.join(NAMED)).unwrap_or_default();
+        watch.belongs = named.iter().filter(|named| watch.proc.began(named.process) == Some(named.began)).map(|named| (named.process, Belongs::Named)).collect();
         // who is signed in already is no news
         news.extend(watch.look_at_processes(now).into_iter().filter(|news| matches!(news.what, What::Child { .. })));
         if watch.sees_only_own() {
@@ -1026,7 +1037,11 @@ impl Watch {
         });
         let Some(at) = at else { return };
         let is_named = self.is_named(id, &self.setup.services[at]);
-        self.belongs.insert(id, if is_named { Belongs::Named } else { Belongs::To { at } });
+        let belongs = if is_named { Belongs::Named } else { Belongs::To { at } };
+        if self.belongs.insert(id, belongs) != Some(belongs) && belongs == Belongs::Named {
+            let named = self.belongs.iter().filter(|(_, belongs)| **belongs == Belongs::Named).filter_map(|(id, _)| Some(Named { process: *id, began: self.proc.began(*id)? }));
+            self.keep(NAMED, &named.collect::<Vec<_>>());
+        }
     }
 
     fn counts_all(&self, at: usize) -> bool {
