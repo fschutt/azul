@@ -471,6 +471,13 @@ impl fmt::Debug for DeviceToken {
 pub struct SeenDevice([u8; 16]);
 
 impl SeenDevice {
+    /// Reads one back from the row of a link.
+    ///
+    /// Caller: the row of a link in the registry.
+    pub const fn from_bytes(bytes: [u8; 16]) -> SeenDevice {
+        SeenDevice(bytes)
+    }
+
     /// The bytes of the hash.
     pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0

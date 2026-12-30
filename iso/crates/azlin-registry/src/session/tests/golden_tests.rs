@@ -1,10 +1,9 @@
-//! S9B-26 `golden_fixture_when_s5_lands`: the facts of a grant against azlin-creds' claims. The
+//! S9B-26: the facts of a grant against azlin-creds' claims. The
 //! glue from `GrantFacts` to `CredentialClaims` (the key epoch is the signer's) is S9i's `claims_of`;
 //! the one here is the test's own, so that the two types are known to line up field by field and
 //! through the canonical bytes while that unit does not exist.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use azlin_creds::{Canonical, CredentialClaims, Holder, SsoClaim};
@@ -119,28 +118,26 @@ fn s9b_26_grant_facts_map_onto_credential_claims() {
     );
 }
 
-/// S9B-26: once azlin-contract's contract 4 has the credential fixture, the facts the fixture's claims
-/// came from produce its claims. Until then this check WAITS for the fixture: it says
-/// `SKIPPED: waits for S5 credential family` and passes (the reading of COMMON-W1R R7 for a file of
-/// another checkout), instead of an `#[ignore]`, which the azctl gate `g10_every_ignored_test_has_a_row`
-/// would turn red at HEAD until the integration unit lists it in `iso/scripts/ignored-tests.tsv`
-/// (DRIFT X-DELTA-W1S9B-18). A fixture that is there but is not a claims payload fails the check.
+/// S9B-26: the claims of the credential that azlin-creds publishes as an example, for readers in other
+/// languages too, come back out of the facts of the registry.
 #[test]
-fn s9b_26_golden_fixture_when_s5_lands() {
+fn s9b_26_the_published_credential_comes_back_out_of_the_facts() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../libs/contract/fixtures/credential_v2.valid.cbor");
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            println!(
-                "SKIPPED: waits for S5 credential family ({} is not there yet)",
-                path.display()
-            );
-            return;
-        }
-        Err(error) => panic!("{} is not readable: {error}", path.display()),
-    };
-    let claims = CredentialClaims::decode_payload(&bytes).expect("the fixture decodes");
+        .join("../../../libs/creds/tests/vectors/credential_v3.json");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{} is not readable: {error}", path.display()));
+    // One example per line; its bytes are hexadecimal.
+    let line = text
+        .lines()
+        .find(|line| line.contains("\"credential_device_payload\""))
+        .expect("the example of a device's credential");
+    let (_, rest) = line.split_once("\"hex\": \"").expect("its bytes");
+    let (hex, _) = rest.split_once('"').expect("their end");
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hexadecimal digits"))
+        .collect();
+    let claims = CredentialClaims::decode_payload(&bytes).expect("the example decodes");
     let facts = facts_of(&claims);
     assert_eq!(claims_of(&facts, claims.key_epoch), claims);
 }

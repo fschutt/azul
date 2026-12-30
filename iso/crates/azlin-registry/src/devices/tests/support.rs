@@ -227,7 +227,7 @@ impl World {
         recovery: Option<RecoveryEvidence>,
     ) -> DeviceAddFacts {
         DeviceAddFacts {
-            path: EnrolledBy::RecoveryCode,
+            path: EnrolledBy::Code,
             recovery,
             ..self.own_facts(member, dev, None)
         }

@@ -1,0 +1,15 @@
+# row: account-move
+# why: an account is read before its writes are held back, and what was written in between stays behind
+# killers: azlin-metabatch:tests::s34b::export::what_was_read_before_the_hold_does_not_leave
+# replay: iso/scripts/mutants.sh --patch iso/mutants/OLD-ROWS-LEAVE.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azlin-metabatch/src/export.rs
++++ b/iso/crates/azlin-metabatch/src/export.rs
+@@ -208,7 +208,7 @@ pub fn export_all(
+     read: LogIndex,
+     held: LogIndex,
+ ) -> Result<(Vec<PartBlob>, MoveManifest), ExportError> {
+-    if read < held {
++    if read < held && held < read {
+         return Err(ExportError::BeforeTheHold { read, held });
+     }
+     if !parts.iter().map(|p| p.name()).eq(PartName::ALL) {

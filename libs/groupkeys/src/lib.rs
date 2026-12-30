@@ -1,6 +1,6 @@
 //! `azlin-groupkeys`: the key tree of nested groups.
 //!
-//! A group has one key per epoch. The key is a key pair of `azlin-crypto` (a KEM key under a
+//! A group has one key at a time, and the keys are numbered. A key is a key pair of `azlin-crypto` (a KEM key under a
 //! numbered suite, the strongest by default). The secret half is sealed ("wrapped") to the direct
 //! members of the group and to the keys of its child groups:
 //!
@@ -14,26 +14,30 @@
 //! member costs one wrap, not one per group above. A member of Engineering cannot open the Docs
 //! key: the wraps only go up.
 //!
-//! A removal ends access. [`reconcile`] gives the group a new epoch and every group above it,
-//! because the person who left could open the groups above through the old key. The groups
-//! beside and below are not touched. A path is at most 17 groups deep ([`MAX_DEPTH`]).
+//! **Who leaves loses the next key.** *Example.* Dora leaves the Docs team. From that entry of the team log on
+//! the keys of Docs, of Engineering and of Everyone are due, because she could open all three. An
+//! administrator's device makes the new ones, the deepest first, and names their public halves in the log. The
+//! keys of the groups beside and below stay as they are.
 //!
-//! The crate has three parts.
+//! The parts:
 //!
-//! * [`Shape`] is what the groups should be, built by the caller from the team log.
-//! * [`KeyTree`] is the public state: the current key of each group and the wraps. It is what the
-//!   registry stores. [`KeyRing`] is the secrets one member has opened with [`unlock`].
-//! * [`reconcile`] compares shape and tree, makes the keys and wraps that are missing and
-//!   retires what ended. It is all or nothing and takes the random source as a parameter.
+//! * [`Shape`] is who is in which group and which group is in which. The caller builds it from the team log.
+//! * [`KeyTree`] has the keys that the log names and the wraps that the server has. [`KeyRing`] has the
+//!   secrets that one person has opened with [`unlock`].
+//! * [`reconcile`] makes the keys and the wraps that are missing. It makes everything or changes nothing, and
+//!   it takes the random source as a parameter.
+//! * [`may_go`] says which wraps are of no use any more, after the new ones are stored.
 //!
-//! Everything cryptographic goes through `azlin-crypto`: key pairs by `kem_keygen`, wraps by
-//! `seal_to` and `open`. The wraps are the crate's `AZX` envelopes, so the suite is in the header
-//! and a stronger suite is a new epoch. No primitive crate is named here. No I/O, no clock, no
-//! global state. Every input is capped ([`TreeLimits`]).
+//! **The log has the last word, never the server.** It says who is in a group, which key a group has, and
+//! that a key is due. A server that hides a wrap makes a key missing. It cannot give a group a key of its own,
+//! make an older key the newest one, or hide that somebody left.
 //!
-//! The secrets of the groups never leave a [`KeyRing`]. A ring made by [`reconcile`] holds the
-//! new keys of the groups it rekeyed, including those above the group the caller can reach. Drop
-//! the ring when the call is done and open a new one with [`unlock`] from the stored wraps.
+//! All sealing goes through `azlin-crypto`, so the suite is in the head of each wrap, and a stronger suite is
+//! simply the next key. The crate reads no file, no clock and no network. Every input has a cap
+//! ([`TreeLimits`]).
+//!
+//! The ring after [`reconcile`] has the new keys of all groups that it made one for, also of groups that the
+//! person is not in. Drop it when the call is done and open a new one from the stored wraps.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -42,9 +46,9 @@
 )]
 
 pub mod error;
-pub mod ids;
 pub mod limits;
 pub mod reconcile;
+pub mod retire;
 pub mod shape;
 pub mod tree;
 pub mod wrap;
@@ -53,9 +57,14 @@ pub mod wrap;
 mod testkit;
 
 pub use error::TreeError;
-pub use ids::{Epoch, GroupId, MemberId};
 pub use limits::{TreeLimits, MAX_DEPTH};
-pub use reconcile::{default_suite, reconcile, Inputs, Pending, PendingWhy, Rekeyed, Report};
+pub use reconcile::{
+    default_suite, reconcile, Inputs, MemberKey, Part, Pending, PendingWhy, Receiver, Report,
+    Stands,
+};
+pub use retire::{may_go, InUse};
 pub use shape::Shape;
-pub use tree::{unlock, Failed, KeyRecord, KeyRing, KeyTree, Unlocked};
-pub use wrap::{open_wrap, Slot, Wrap, WrapTo};
+pub use tree::{
+    unlock, Failed, KeyRecord, KeyRing, KeyTree, ReadTree, Refused, Unlocked, WhyRefused,
+};
+pub use wrap::{open_wrap, Slot, Wrap};

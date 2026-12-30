@@ -284,7 +284,7 @@ impl Canon for WrapPlace {
     }
 
     fn get(r: &mut Reader<'_>) -> Result<WrapPlace, CanonError> {
-        let epoch = Epoch::get(r)?;
+        let epoch = <Epoch as Canon>::get(r)?;
         let number = r.u8()?;
         let mut all = WrapKind::ALL.iter().copied();
         let kind = all.find(|kind| number_of(*kind) == number);
@@ -419,7 +419,7 @@ impl Canon for SpaceRow {
             space,
             account: AccountId::get(r)?,
             kind: get_word(r, "SpaceKind")?,
-            key_epoch: Epoch::get(r)?,
+            key_epoch: <Epoch as Canon>::get(r)?,
             history: get_word(r, "HistoryMode")?,
             chain_head: Head {
                 chain: ChainId::space(space),

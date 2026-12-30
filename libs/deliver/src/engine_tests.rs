@@ -1,21 +1,27 @@
 //! The engine against a Stalwart stand-in: new mail, old mail, the acks, the delete rule, and what
-//! goes wrong. The sealed files are opened with the drive's secret, as a device would.
+//! goes wrong. The sealed files are opened with the key of the request, as a device would.
 
-use std::{fs, path::PathBuf, time::SystemTime};
+use std::{cell::RefCell, fs, path::PathBuf, time::SystemTime};
 
+use azlin_content::{pack::pack_name, PackName};
 use azlin_drop::{
-    handover::{name_of_sealed, object_key, sha256_hex, Ack},
-    plain::{self, DropMeta, Folder},
-    DropPublicRecord, DropSecret, Seeded,
+    handover::{name_of_sealed, FILE_CHANGED},
+    ErrNote, Seeded,
 };
+use azlin_regbase::SignerPublic;
+use azlin_requests::{Folder, Mail, PIECE_MOST};
 use serde_json::json;
 
 use crate::{
     engine::{Engine, PassReport, Paths},
     fake_jmap::{FakeConnect, Stand, Where},
-    journal::{Journal, Step},
+    journal::{At, Event, Journal, PieceLine, Step},
+    letter,
+    proof::{NoPapers, Papers, MAP_FILE},
     rules::{mailbox_id, Backlog, MailboxRule, Rules},
+    spool::Spool,
     status,
+    test_storage::{map, Receipts, Storage, ALL},
     testdir::TestDir,
     time::{Clock, FixedClock},
 };
@@ -29,7 +35,8 @@ struct Harness {
     stand: Stand,
     clock: FixedClock,
     engine: Engine,
-    secret: DropSecret,
+    /// The storage that `drop.json` names.
+    storage: RefCell<Storage>,
     paths: Paths,
     restarts: u32,
 }
@@ -44,6 +51,10 @@ impl Harness {
     }
 
     fn restart(&mut self) {
+        self.restart_with(Box::new(Receipts));
+    }
+
+    fn restart_with(&mut self, papers: Box<dyn Papers>) {
         self.restarts += 1;
         let entropy = Seeded::new(format!("engine run {}", self.restarts).as_bytes());
         self.engine = Engine::new(
@@ -53,6 +64,7 @@ impl Harness {
                 stand: self.stand.clone(),
             }),
             Box::new(entropy),
+            papers,
         )
         .unwrap();
         self.engine.set_free(Box::new(|_| Some(u64::MAX)));
@@ -64,11 +76,6 @@ impl Harness {
             .rules;
         change(&mut rules);
         fs::write(&self.paths.rules, rules.to_json()).unwrap();
-    }
-
-    fn write_link(&self, suite: u16, key_id: &str, public: &str) {
-        let drop_file = json!({ "version": 1, "drive": "d_1", "drop": { "suite": suite, "key_id": key_id, "public": public } });
-        fs::write(&self.paths.drop_file, drop_file.to_string()).unwrap();
     }
 
     fn sealed_names(&self) -> Vec<String> {
@@ -83,36 +90,44 @@ impl Harness {
         names
     }
 
-    /// What `azdrive` does: upload, read back, write the ack.
+    fn spool(&self) -> Spool {
+        Spool::open(&self.paths.spool).unwrap()
+    }
+
+    /// The public key with which the server signs its mails.
+    fn sender(&self) -> SignerPublic {
+        letter::sender(&self.paths.state, &mut Seeded::new(b"is there already")).unwrap().public().clone()
+    }
+
+    /// What `azdrive sync` does with every piece that has no ack: it goes to the storage, and all three servers sign.
     fn azdrive(&self) {
-        for name in self.sealed_names() {
-            let ack_path = self.paths.spool.join(format!("{name}.ack"));
-            if ack_path.exists() {
-                continue;
-            }
-            let bytes = fs::read(self.paths.spool.join(format!("{name}.azx"))).unwrap();
-            let ack = Ack {
-                object: object_key(&name).unwrap(),
-                size: bytes.len() as u64,
-                sha256: sha256_hex(&bytes),
-                at: 1,
-            };
-            fs::write(ack_path, ack.to_json()).unwrap();
+        self.azdrive_signed_by(&ALL);
+    }
+
+    fn azdrive_signed_by(&self, servers: &[u32]) {
+        for name in self.spool().waiting() {
+            self.upload(&name, servers);
         }
     }
 
-    /// A device opens a sealed file of the spool.
-    fn open(&self, name: &str) -> (DropMeta, Vec<u8>) {
-        let bytes = fs::read(self.paths.spool.join(format!("{name}.azx"))).unwrap();
-        let plain = azlin_drop::open(
-            &self.secret,
-            &[5],
-            format!("drop:{name}").as_bytes(),
-            &bytes,
-        )
-        .unwrap();
-        let (meta, message) = plain::decode(&plain).unwrap();
-        (meta, message.to_vec())
+    fn upload(&self, name: &str, servers: &[u32]) {
+        let paper = self.storage.borrow().take_in(&self.spool(), name, &self.sender(), servers);
+        self.spool().write_ack(name, &paper).unwrap();
+    }
+
+    fn has_ack(&self, name: &str) -> bool {
+        self.paths.spool.join(format!("{name}.ack")).exists()
+    }
+
+    /// A device opens the mail that this piece of the spool belongs to.
+    fn open(&self, name: &str) -> (Mail, Vec<u8>) {
+        self.storage.borrow().read_mail(&self.spool(), &self.sealed_names(), name)
+    }
+
+    /// The pieces of a message as the journal names them.
+    fn pieces(&self, email: &str) -> Vec<PieceLine> {
+        let item = self.engine.journal().item(&self.id(), email).unwrap();
+        item.pieces.iter().map(|piece| PieceLine { drop: piece.drop, hash: piece.hash }).collect()
     }
 
     fn deliver(&self, bytes: &[u8]) -> String {
@@ -162,14 +177,8 @@ fn harness_with(old_mails: usize, backlog: Backlog, delete: bool, delay: u64) ->
     };
     let rules = Rules::with_mailboxes(vec![rule]);
     fs::write(&paths.rules, rules.to_json()).unwrap();
-    let (secret, public) =
-        DropSecret::generate(&mut Seeded::new(b"drop key of the drive")).unwrap();
-    let record = DropPublicRecord::of(&public);
-    fs::write(
-        &paths.drop_file,
-        json!({ "version": 1, "drive": "d_1", "drop": record }).to_string(),
-    )
-    .unwrap();
+    let storage = Storage::new(1);
+    fs::write(&paths.drop_file, storage.dropped.to_json()).unwrap();
     let clock = FixedClock::new(T0);
     let mut engine = Engine::new(
         paths.clone(),
@@ -178,6 +187,7 @@ fn harness_with(old_mails: usize, backlog: Backlog, delete: bool, delay: u64) ->
             stand: stand.clone(),
         }),
         Box::new(Seeded::new(b"engine run 0")),
+        Box::new(Receipts),
     )
     .unwrap();
     // The disk of the machine that runs the test is not what is tested.
@@ -187,7 +197,7 @@ fn harness_with(old_mails: usize, backlog: Backlog, delete: bool, delay: u64) ->
         stand,
         clock,
         engine,
-        secret,
+        storage: RefCell::new(storage),
         paths,
         restarts: 0,
     }
@@ -195,6 +205,180 @@ fn harness_with(old_mails: usize, backlog: Backlog, delete: bool, delay: u64) ->
 
 fn harness() -> Harness {
     harness_with(0, Backlog::Undecided, true, DAY)
+}
+
+/// A harness whose rule deletes at once, with one new message that is sealed and waits in the spool.
+fn one_sealed(message: &[u8]) -> (Harness, String) {
+    let mut h = harness_with(0, Backlog::Undecided, true, 0);
+    h.pass();
+    h.clock.advance(1);
+    let email = h.deliver(message);
+    h.pass();
+    assert_eq!(h.step_of(&email), Some(Step::Sealed));
+    (h, email)
+}
+
+/// The rule: a mail leaves the mail server only when so many different servers of the storage have signed that they hold it as
+/// the map of the storage asks for. Here it asks for two of three.
+#[test]
+fn no_mail_is_deleted_at_the_old_provider_before_enough_receipts() {
+    let (mut h, email) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
+    let name = h.sealed_names().remove(0);
+    // nobody has signed, one server has, and one server has signed five times; server 9 is not in the map
+    for servers in [&[][..], &[1], &[1, 1, 1, 1, 1], &[1, 9]] {
+        h.azdrive_signed_by(servers);
+        let report = h.pass();
+        assert_eq!((report.verified, report.deleted), (0, 0), "{servers:?}: {report:?}");
+        assert!(report.errors.iter().any(|e| e == &format!("ack-too-few:{name}")), "{servers:?}: {report:?}");
+        assert!(h.stand.has(ADDRESS, &email), "{servers:?}");
+        assert!(!h.has_ack(&name), "the upload side asks the storage again");
+        assert_eq!(h.sealed_names(), std::slice::from_ref(&name), "the copy here stays too");
+    }
+    h.azdrive_signed_by(&[1, 3]);
+    let report = h.pass();
+    assert_eq!((report.verified, report.deleted), (1, 1), "{report:?}");
+    assert!(!h.stand.has(ADDRESS, &email));
+    assert!(h.sealed_names().is_empty());
+}
+
+/// A mail of more than 4 MiB lies in the storage in several pieces, and each of them has receipts of its own.
+#[test]
+fn a_mail_with_one_piece_missing_is_not_deleted() {
+    let message = [b"Subject: a film\r\n\r\n".to_vec(), vec![b'x'; 2 * PIECE_MOST]].concat();
+    for missing in 0..3 {
+        let (mut h, email) = one_sealed(&message);
+        let names: Vec<String> = h.pieces(&email).iter().map(|piece| piece.drop.to_string()).collect();
+        assert_eq!(names.len(), 3);
+        assert_eq!(h.open(&names[0]).1, message);
+        for name in names.iter().filter(|name| **name != names[missing]) {
+            h.upload(name, &ALL);
+        }
+        for _ in 0..3 {
+            let report = h.pass();
+            assert_eq!((report.verified, report.deleted), (0, 0), "piece {missing}: {report:?}");
+            h.clock.advance(DAY);
+        }
+        assert_eq!(h.sealed_names(), std::slice::from_ref(&names[missing]), "only this one waits");
+        // the journal still knows it after a rotation and a restart
+        h.engine.set_rotate_bytes(1);
+        h.pass();
+        h.restart();
+        h.pass();
+        assert!(h.stand.has(ADDRESS, &email), "piece {missing}");
+        assert_eq!(h.step_of(&email), Some(Step::Sealed), "piece {missing}");
+        h.upload(&names[missing], &ALL);
+        let report = h.pass();
+        assert_eq!((report.verified, report.deleted), (1, 1), "piece {missing}: {report:?}");
+    }
+}
+
+/// Whoever took over the program that uploads can put any receipts there that the storage ever gave to anybody.
+#[test]
+fn receipts_for_something_else_delete_nothing_and_the_mail_is_sealed_again() {
+    let hash_of = |h: &Harness, name: &str| pack_name(&h.spool().read_sealed(name, u64::MAX).unwrap());
+    let other_bytes = |h: &Harness, _: PackName, name: &str| {
+        h.storage.borrow().paper(name.parse().unwrap(), pack_name(b"something else"), &ALL)
+    };
+    let other_name = |h: &Harness, hash: PackName, _: &str| h.storage.borrow().paper("ab".repeat(16).parse().unwrap(), hash, &ALL);
+    let other_space = |_: &Harness, hash: PackName, name: &str| Storage::new(2).paper(name.parse().unwrap(), hash, &ALL);
+    type Forged = fn(&Harness, PackName, &str) -> Vec<u8>;
+    for (what, forged) in [("bytes", other_bytes as Forged), ("name", other_name), ("space", other_space)] {
+        let (mut h, email) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
+        let name = h.sealed_names().remove(0);
+        let paper = forged(&h, hash_of(&h, &name), &name);
+        h.spool().write_ack(&name, &paper).unwrap();
+        let report = h.pass();
+        assert_eq!((report.verified, report.deleted), (0, 0), "{what}: {report:?}");
+        assert!(report.errors.iter().any(|e| e.starts_with("ack-mismatch:")), "{what}: {report:?}");
+        assert!(h.stand.has(ADDRESS, &email), "{what}");
+        let again = h.sealed_names();
+        assert_eq!(again.len(), 1, "{what}");
+        assert_ne!(again[0], name, "{what}: what the storage has under the old name is not the message");
+        assert_eq!(h.open(&again[0]).1, b"Subject: x\r\n\r\ny\r\n", "{what}");
+        h.azdrive();
+        let report = h.pass();
+        assert_eq!((report.verified, report.deleted), (1, 1), "{what}: {report:?}");
+    }
+}
+
+/// A server that was taken out of the storage is still in an older map, and its key may be in the wrong hands.
+#[test]
+fn an_older_map_or_a_second_one_with_the_same_number_deletes_nothing() {
+    let (mut h, first) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
+    h.storage.borrow_mut().map = map(7, 1);
+    h.azdrive();
+    assert_eq!(h.pass().deleted, 1);
+    assert!(!h.stand.has(ADDRESS, &first));
+    h.clock.advance(1);
+    let email = h.deliver(b"Subject: z\r\n\r\nz\r\n");
+    h.pass();
+    for (handed_out, code) in [(map(6, 1), "map-old:"), (map(7, 2), "map-two-with-one-number:")] {
+        h.storage.borrow_mut().map = handed_out;
+        h.restart();
+        h.azdrive();
+        let report = h.pass();
+        assert_eq!((report.verified, report.deleted), (0, 0), "{report:?}");
+        assert!(report.errors.iter().any(|e| e.starts_with(code)), "{report:?}");
+        assert!(h.stand.has(ADDRESS, &email));
+    }
+    h.storage.borrow_mut().map = map(8, 1);
+    h.azdrive();
+    assert_eq!(h.pass().deleted, 1);
+}
+
+/// The file that says which map is the newest is broken: this program cannot see an older one now, so no paper counts.
+#[test]
+fn a_file_of_the_newest_map_that_cannot_be_read_stops_the_deletion() {
+    let (mut h, email) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
+    let name = h.sealed_names().remove(0);
+    h.azdrive();
+    fs::write(h.paths.state.join(MAP_FILE), "{").unwrap();
+    let report = h.pass();
+    assert_eq!((report.verified, report.deleted), (0, 0), "{report:?}");
+    assert!(report.errors.contains(&"map-file-unreadable".to_string()), "{report:?}");
+    assert!(h.stand.has(ADDRESS, &email) && h.has_ack(&name), "nothing is asked again, it would say the same");
+    fs::remove_file(h.paths.state.join(MAP_FILE)).unwrap();
+    assert_eq!(h.pass().deleted, 1);
+}
+
+#[test]
+fn a_program_that_cannot_check_receipts_deletes_nothing() {
+    let (mut h, email) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
+    h.restart_with(Box::new(NoPapers));
+    h.azdrive();
+    for _ in 0..2 {
+        let report = h.pass();
+        assert_eq!((report.verified, report.deleted), (0, 0), "{report:?}");
+        h.clock.advance(DAY);
+    }
+    assert!(h.stand.has(ADDRESS, &email));
+    assert_eq!(h.sealed_names().len(), 1);
+    // the paper is still there for a program that can
+    h.restart();
+    assert_eq!(h.pass().deleted, 1);
+}
+
+/// The storage takes a later piece only when the first one is there. So when the first one is written last, a stop in between
+/// leaves nothing of the mail there.
+#[test]
+fn a_stop_between_two_pieces_seals_the_whole_message_again() {
+    let message = vec![b'x'; PIECE_MOST + 1];
+    let (mut h, email) = one_sealed(&message);
+    let before = h.pieces(&email);
+    assert_eq!(before.len(), 2);
+    // as the stop left it: the line `sealing`, and the file of the first piece is missing
+    let mut journal = Journal::open(&h.paths.state).unwrap();
+    journal.append(&Event::new(T0 + 2, &h.id(), Step::Sealing).email(&email).hash("00").pieces(before.clone())).unwrap();
+    drop(journal);
+    fs::remove_file(h.paths.spool.join(format!("{}.azx", before[0].drop))).unwrap();
+    h.restart();
+    h.pass();
+    assert_eq!(h.step_of(&email), Some(Step::Sealed));
+    let after = h.pieces(&email);
+    assert_eq!(after.len(), 2);
+    assert!(before.iter().all(|old| after.iter().all(|new| new.drop != old.drop)));
+    assert_eq!(h.sealed_names().len(), 2, "the file of the old second piece is gone");
+    assert_eq!(h.open(&after[0].drop.to_string()).1, message);
 }
 
 #[test]
@@ -210,10 +394,10 @@ fn new_mail_is_sealed_and_a_device_opens_it() {
     assert_eq!(h.step_of(&email), Some(Step::Sealed));
     let names = h.sealed_names();
     assert_eq!(names.len(), 1);
-    let (meta, plain) = h.open(&names[0]);
+    let (mail, plain) = h.open(&names[0]);
     assert_eq!(plain, message);
-    assert_eq!((meta.received, meta.folder), (T0 + 60, Folder::Inbox));
-    assert_eq!(meta.keywords, vec!["$seen".to_string()]);
+    assert_eq!((mail.received().as_secs(), mail.folder()), (T0 + 60, &Folder::Inbox));
+    assert_eq!(mail.flags(), ["$seen".to_string()]);
     assert!(
         h.stand.has(ADDRESS, &email),
         "nothing is deleted before the drive has it"
@@ -242,8 +426,8 @@ fn a_message_in_junk_is_marked_as_spam() {
         report.sealed, 1,
         "only the inbox and junk are read: {report:?}"
     );
-    let (meta, _) = h.open(&h.sealed_names()[0]);
-    assert_eq!(meta.folder, Folder::Spam);
+    let (mail, _) = h.open(&h.sealed_names()[0]);
+    assert_eq!(mail.folder(), &Folder::Junk);
 }
 
 #[test]
@@ -286,56 +470,20 @@ fn a_delay_of_zero_deletes_in_the_pass_that_verifies() {
     assert!(!h.stand.has(ADDRESS, &email));
 }
 
+/// The sync side sees that a file is not the one that the question speaks of, and says so.
 #[test]
-fn an_ack_with_another_hash_is_not_believed() {
-    let mut h = harness_with(0, Backlog::Undecided, true, 0);
-    h.pass();
-    h.clock.advance(1);
-    let email = h.deliver(b"Subject: x\r\n\r\ny\r\n");
-    h.pass();
-    let name = h.sealed_names().remove(0);
-    let wrong = Ack {
-        object: object_key(&name).unwrap(),
-        size: 10,
-        sha256: sha256_hex(b"something else"),
-        at: 1,
-    };
-    fs::write(h.paths.spool.join(format!("{name}.ack")), wrong.to_json()).unwrap();
-    let report = h.pass();
-    assert_eq!(report.verified, 0);
-    assert!(
-        report.errors.iter().any(|e| e.starts_with("ack-mismatch:")),
-        "{report:?}"
-    );
-    assert!(h.stand.has(ADDRESS, &email));
-    assert!(
-        !h.paths.spool.join(format!("{name}.ack")).exists(),
-        "the ack is removed so azdrive does it again"
-    );
-    h.azdrive();
-    let report = h.pass();
-    assert_eq!((report.verified, report.deleted), (1, 1), "{report:?}");
-}
-
-/// The program that uploads can write in the spool: it puts another file in place of the message, uploads that and
-/// says so truthfully. The message is in no storage, so it stays on the server.
-#[test]
-fn a_file_that_was_exchanged_in_the_spool_does_not_delete_the_message() {
-    let mut h = harness_with(0, Backlog::Undecided, true, 0);
-    h.pass();
-    h.clock.advance(1);
-    let email = h.deliver(b"Subject: x\r\n\r\ny\r\n");
-    h.pass();
+fn a_file_that_was_exchanged_in_the_spool_is_sealed_again() {
+    let (mut h, email) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
     let name = h.sealed_names().remove(0);
     fs::write(h.paths.spool.join(format!("{name}.azx")), b"something else").unwrap();
-    h.azdrive();
+    let note = ErrNote { code: FILE_CHANGED.to_string(), at: 1, tries: 1 };
+    h.spool().write_note(&name, &note.to_json()).unwrap();
     let report = h.pass();
     assert_eq!((report.verified, report.deleted), (0, 0), "{report:?}");
-    assert!(report.errors.iter().any(|e| e.starts_with("file-changed:")), "{report:?}");
     assert!(h.stand.has(ADDRESS, &email));
     let again = h.sealed_names();
     assert_eq!(again.len(), 1);
-    assert_ne!(again[0], name, "what lies under the old name in the storage is not the message");
+    assert_ne!(again[0], name);
     assert_eq!(h.open(&again[0]).1, b"Subject: x\r\n\r\ny\r\n");
     h.azdrive();
     let report = h.pass();
@@ -353,13 +501,12 @@ fn an_exchanged_file_is_not_taken_for_the_message_after_a_crash_or_a_rotation() 
     h.pass();
     let name = h.sealed_names().remove(0);
     let mut journal = Journal::open(&h.paths.state).unwrap();
-    let digest = journal.item(&h.id(), &email).unwrap().digest.clone();
-    assert!(digest.is_some());
-    let mut ev = crate::journal::Event::new(T0 + 2, &h.id(), Step::Sealing).email(&email).object(&name);
-    ev.v.clone_from(&digest);
-    journal.append(&ev).unwrap();
+    let pieces = h.pieces(&email);
+    assert_eq!(pieces.len(), 1);
+    journal.append(&Event::new(T0 + 2, &h.id(), Step::Sealing).email(&email).pieces(pieces.clone())).unwrap();
     assert!(journal.rotate_if_over(0, T0 + 3).unwrap());
-    assert_eq!(journal.item(&h.id(), &email).unwrap().digest, digest);
+    let kept = &journal.item(&h.id(), &email).unwrap().pieces[0];
+    assert_eq!((kept.drop, kept.hash, kept.at), (pieces[0].drop, pieces[0].hash, At::Spool));
     drop(journal);
     fs::write(h.paths.spool.join(format!("{name}.azx")), b"something else").unwrap();
     h.restart();
@@ -369,29 +516,17 @@ fn an_exchanged_file_is_not_taken_for_the_message_after_a_crash_or_a_rotation() 
 }
 
 #[test]
-fn an_ack_for_another_object_or_a_broken_ack_is_not_believed() {
-    let mut h = harness_with(0, Backlog::Undecided, true, 0);
-    h.pass();
-    h.clock.advance(1);
-    h.deliver(b"Subject: x\r\n\r\ny\r\n");
-    h.pass();
+fn an_ack_that_is_no_paper_is_not_believed() {
+    let (mut h, email) = one_sealed(b"Subject: x\r\n\r\ny\r\n");
     let name = h.sealed_names().remove(0);
-    let bytes = fs::read(h.paths.spool.join(format!("{name}.azx"))).unwrap();
-    let other = Ack {
-        object: format!(".azlin/drop/{}", "0".repeat(32)),
-        size: bytes.len() as u64,
-        sha256: sha256_hex(&bytes),
-        at: 1,
-    };
-    fs::write(h.paths.spool.join(format!("{name}.ack")), other.to_json()).unwrap();
-    assert_eq!(h.pass().verified, 0);
-    fs::write(h.paths.spool.join(format!("{name}.ack")), "not json").unwrap();
-    let report = h.pass();
-    assert_eq!(report.verified, 0);
-    assert!(
-        report.errors.iter().any(|e| e.starts_with("ack-bad:")),
-        "{report:?}"
-    );
+    // the second is the word of the upload side, which was enough in the first version of the spool
+    for text in ["not json", "{\"object\":\"x\",\"size\":1,\"sha256\":\"00\",\"at\":1}", ""] {
+        h.spool().write_ack(&name, text.as_bytes()).unwrap();
+        let report = h.pass();
+        assert_eq!((report.verified, report.deleted), (0, 0), "{text:?}: {report:?}");
+        assert!(report.errors.iter().any(|e| e == &format!("ack-bad:{name}")), "{text:?}: {report:?}");
+        assert!(h.stand.has(ADDRESS, &email) && !h.has_ack(&name), "{text:?}");
+    }
 }
 
 #[test]
@@ -535,16 +670,7 @@ fn a_crash_between_the_file_and_its_line_finds_the_file_again() {
     // The journal as a crash would have left it: `sealing` is the last line of the message.
     let state = h.paths.state.clone();
     let mut journal = Journal::open(&state).unwrap();
-    let item = journal.item(&h.id(), &email).unwrap().clone();
-    journal
-        .append(
-            &crate::journal::Event::new(T0 + 2, &h.id(), Step::Sealing)
-                .email(&email)
-                .hash(&item.hash)
-                .object(&name)
-                .value(item.digest.as_deref().unwrap()),
-        )
-        .unwrap();
+    journal.append(&Event::new(T0 + 2, &h.id(), Step::Sealing).email(&email).pieces(h.pieces(&email))).unwrap();
     drop(journal);
     let downloads = h.stand.with(|s| s.faults.downloads);
     h.restart();
@@ -561,7 +687,7 @@ fn a_crash_between_the_file_and_its_line_finds_the_file_again() {
 }
 
 #[test]
-fn a_crash_before_the_file_seals_again_under_the_same_name() {
+fn a_crash_before_the_file_seals_again() {
     let mut h = harness();
     h.pass();
     h.clock.advance(1);
@@ -569,22 +695,15 @@ fn a_crash_before_the_file_seals_again_under_the_same_name() {
     h.pass();
     let name = h.sealed_names().remove(0);
     let mut journal = Journal::open(&h.paths.state).unwrap();
-    let item = journal.item(&h.id(), &email).unwrap().clone();
-    journal
-        .append(
-            &crate::journal::Event::new(T0 + 2, &h.id(), Step::Sealing)
-                .email(&email)
-                .hash(&item.hash)
-                .object(&name),
-        )
-        .unwrap();
+    journal.append(&Event::new(T0 + 2, &h.id(), Step::Sealing).email(&email).pieces(h.pieces(&email))).unwrap();
     drop(journal);
     fs::remove_file(h.paths.spool.join(format!("{name}.azx"))).unwrap();
     h.restart();
     let report = h.pass();
     assert_eq!(report.sealed, 1, "{report:?}");
-    assert_eq!(h.sealed_names(), vec![name.clone()]);
-    assert_eq!(h.open(&name).1, b"Subject: x\r\n\r\ny\r\n");
+    let names = h.sealed_names();
+    assert_eq!(names.len(), 1);
+    assert_eq!(h.open(&names[0]).1, b"Subject: x\r\n\r\ny\r\n");
 }
 
 #[test]
@@ -615,7 +734,10 @@ fn an_unknown_suite_in_the_link_seals_nothing_and_deletes_nothing() {
     h.pass();
     h.azdrive();
     // The drop file changes to a suite this build does not know, before the verified message is deleted.
-    h.write_link(9, &"00".repeat(16), "AAAA");
+    let known = fs::read_to_string(&h.paths.drop_file).unwrap();
+    let mut file: serde_json::Value = serde_json::from_str(&known).unwrap();
+    file["key"] = json!("AAkA"); // the suite 9, and one byte
+    fs::write(&h.paths.drop_file, file.to_string()).unwrap();
     h.clock.advance(5);
     let second = h.deliver(b"Subject: second\r\n\r\ny\r\n");
     let report = h.pass();
@@ -862,14 +984,9 @@ fn a_foreign_ack_is_counted_and_removed_when_old() {
     let mut h = harness();
     let name = "cd".repeat(16);
     fs::create_dir_all(&h.paths.spool).unwrap();
-    let ack = Ack {
-        object: object_key(&name).unwrap(),
-        size: 1,
-        sha256: sha256_hex(b"x"),
-        at: 1,
-    };
+    let paper = h.storage.borrow().paper(name.parse().unwrap(), pack_name(b"x"), &ALL);
     let ack_path: PathBuf = h.paths.spool.join(format!("{name}.ack"));
-    fs::write(&ack_path, ack.to_json()).unwrap();
+    fs::write(&ack_path, paper).unwrap();
     h.pass();
     assert_eq!(h.status().foreign_acks, 1);
     assert!(ack_path.exists(), "a young foreign ack is left");
@@ -995,7 +1112,7 @@ fn the_status_file_says_what_the_page_shows() {
     h.pass();
     let status = h.status();
     assert_eq!(status.state, "running");
-    assert_eq!(status.drop_suite, Some(5));
+    assert_eq!(status.drop_suite, Some(azlin_regbase::new_key_suite().0));
     assert_eq!(status.spool_files, 1);
     assert!(status.spool_bytes > 1668);
     let mailbox = &status.mailboxes[0];
@@ -1032,22 +1149,13 @@ fn every_folder_but_the_drafts_is_copied_with_its_path_and_only_incoming_mail_is
     let new = h.deliver(b"Subject: new\r\n\r\nin\r\n");
     h.stand.deliver(ADDRESS, Where::Other, b"Subject: draft\r\n\r\nno\r\n", h.clock.now());
     h.pass();
-    let mut places: Vec<(Option<String>, Option<String>)> = h
-        .sealed_names()
-        .iter()
-        .map(|name| h.open(name).0)
-        .map(|meta| (meta.mailbox, meta.place))
-        .collect();
-    places.sort();
-    let anna = Some(ADDRESS.to_string());
-    assert_eq!(
-        places,
-        vec![
-            (anna.clone(), None),
-            (anna.clone(), Some("Sent".to_string())),
-            (anna, Some("Work/2026".to_string())),
-        ]
-    );
+    let mails: Vec<Mail> = h.sealed_names().iter().map(|name| h.open(name).0).collect();
+    assert!(mails.iter().all(|mail| mail.mailbox() == Some(ADDRESS)));
+    let places: Vec<&Folder> = mails.iter().map(Mail::folder).collect();
+    assert_eq!(places.len(), 3);
+    for place in [Folder::Inbox, Folder::Other("Sent".to_string()), Folder::Other("Work/2026".to_string())] {
+        assert!(places.contains(&&place), "{place:?} is not in {places:?}");
+    }
     h.azdrive();
     h.clock.advance(60);
     h.pass();
@@ -1115,7 +1223,7 @@ fn a_message_whose_object_name_is_taken_is_sealed_again() {
     h.pass();
     let before = h.sealed_names();
     assert_eq!(before.len(), 1);
-    let note = azlin_drop::ErrNote { code: azlin_drop::handover::OBJECT_TAKEN.to_string(), at: 1, tries: 1 };
+    let note = ErrNote { code: azlin_drop::handover::OBJECT_TAKEN.to_string(), at: 1, tries: 1 };
     fs::write(h.paths.spool.join(format!("{}.err", before[0])), note.to_json()).unwrap();
     h.pass();
     let after = h.sealed_names();
@@ -1174,7 +1282,7 @@ fn a_storage_that_calls_every_name_taken_is_not_filled() {
         let now = h.sealed_names();
         assert_eq!(now.len(), 1);
         names.insert(now[0].clone());
-        let note = azlin_drop::ErrNote { code: azlin_drop::handover::OBJECT_TAKEN.to_string(), at: 1, tries: 1 };
+        let note = ErrNote { code: azlin_drop::handover::OBJECT_TAKEN.to_string(), at: 1, tries: 1 };
         fs::write(h.paths.spool.join(format!("{}.err", now[0])), note.to_json()).unwrap();
         last = h.pass().errors;
     }
@@ -1401,10 +1509,11 @@ fn a_server_that_cannot_give_the_bytes_for_five_passes_loses_no_copy() {
     assert_eq!(h.step_of(&email), Some(Step::Sealed));
 }
 
-fn another_drive(h: &Harness) -> DropSecret {
-    let (secret, public) = DropSecret::generate(&mut Seeded::new(b"drop key of another drive")).unwrap();
-    fs::write(&h.paths.drop_file, json!({ "version": 1, "drive": "d_2", "drop": DropPublicRecord::of(&public) }).to_string()).unwrap();
-    secret
+/// `drop.json` names another space from now on.
+fn another_drive(h: &Harness) {
+    let other = Storage::new(2);
+    fs::write(&h.paths.drop_file, other.dropped.to_json()).unwrap();
+    h.storage.replace(other);
 }
 
 #[test]
@@ -1431,15 +1540,14 @@ fn what_goes_to_the_new_drive_opens_with_its_key() {
     h.clock.advance(60);
     let email = h.deliver(b"Subject: x\r\n\r\nx\r\n");
     h.pass();
-    let secret = another_drive(&h);
+    another_drive(&h);
     h.restart();
     h.pass();
     let name = h.sealed_names().remove(0);
-    let bytes = fs::read(h.paths.spool.join(format!("{name}.azx"))).unwrap();
-    let opens = azlin_drop::open(&secret, &[5], format!("drop:{name}").as_bytes(), &bytes).is_ok();
+    assert_eq!(h.open(&name).1, b"Subject: x\r\n\r\nx\r\n");
     h.azdrive();
     h.pass();
-    assert!(opens || h.stand.has(ADDRESS, &email), "uploaded to a drive that cannot open it, then deleted from the server");
+    assert!(h.stand.has(ADDRESS, &email), "it is old mail for the new space, which is copied and stays");
 }
 
 #[test]
@@ -1448,7 +1556,7 @@ fn a_message_brought_back_is_not_deleted_when_the_answer_was_lost() {
     h.pass();
     h.clock.advance(60);
     let raw = b"Subject: precious\r\n\r\nx\r\n";
-    let meta = DropMeta::new(T0 - 9000, Folder::Inbox, &[]).of(ADDRESS, None);
+    let meta = azlin_drop::DropMeta::new(T0 - 9000, azlin_drop::Folder::Inbox, &[]).of(ADDRESS, None);
     let frames = azlin_drop::frame::frame(&meta, raw).unwrap();
     let restore = |h: &Harness| {
         let connect = BetweenConnect { stand: h.stand.clone(), hook: std::rc::Rc::new(Box::new(|_: &Stand, _: &str| {}) as Hook) };
@@ -1597,7 +1705,7 @@ fn an_upload_quota_ends_the_run_and_loses_no_message() {
     let h = harness_with(0, Backlog::Copy, true, 0);
     let mut frames = Vec::new();
     for n in 0..5u64 {
-        let meta = DropMeta::new(T0 - 9000 + n, Folder::Inbox, &[]).of(ADDRESS, None);
+        let meta = azlin_drop::DropMeta::new(T0 - 9000 + n, azlin_drop::Folder::Inbox, &[]).of(ADDRESS, None);
         frames.extend(azlin_drop::frame::frame(&meta, format!("Subject: {n}\r\n\r\nx\r\n").as_bytes()).unwrap());
     }
     let restore = || crate::restore::run(&h.paths, ADDRESS, &h.clock, &FakeConnect { stand: h.stand.clone() }, &mut &frames[..]);

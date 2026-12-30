@@ -444,3 +444,41 @@ fn an_old_kit_is_told_from_one_that_still_fits() {
     };
     assert_eq!(kit.misfits(&gone), [Misfit::CopyGone]);
 }
+
+/// A sheet lies in a safe for years, so every later version reads this one. A second program made it from the description of the form,
+/// with stand-in keys: the bytes 1 to 160 in a row.
+const PRINTED: &str = "\
+azlin-recovery-kit-1
+cluster: eu1 =d797af
+made: 2026-12-30 =5736af
+root: 0410-6105-0R3G-G28A-1C60-T3GF-208H-44RM-2MB1-E60S-38DH-R78Y-3WG0 =02b8c8
+next-map-key: 44H2-6915-4RKJ-GA9A-5CP2-TBHF-60RK-4CSM-6MV3-EE1S-78XK-RF9Y-7X00 =f78e68
+approver: 8514-6H25-8S3M-GJAA-9D64-TKJF-A18N-4MTM-ANB5-EP2S-B9DN-RQAY-BXG0 =85ca44
+copy-url: https://dav.example.org/azlin/ =2df137
+copy-user: reader =518f21
+copy-password: only%20reads:%20100%25 =1af459
+copy-key: C5H6-6S35-CSKP-GTBA-DDP6-TVKF-E1RQ-4WVM-ENV7-EY3S-F9XQ-RZBY-FY00 =26c6d8
+databases: G618-7145-GT3R-H2CA-HE68-V3MF-J28S-54WM-JPB9-F64S-KADS-S7CY-KYG0 =b4caf7
+all: =e1140c271978d3dc41484b57
+";
+
+#[test]
+fn a_sheet_that_was_printed_in_2026_is_still_read() {
+    let run =
+        |first: u8| -> [u8; 32] { std::array::from_fn(|at| first + u8::try_from(at).unwrap()) };
+    let kit = RecoveryKit::from_text(PRINTED).unwrap();
+    assert_eq!(kit.cluster().as_str(), "eu1");
+    assert_eq!(kit.made().get(), DAY);
+    assert_eq!(*kit.root.seed(), run(1));
+    assert_eq!(*kit.next_map_key.expose(), run(33));
+    assert_eq!(*kit.approver.expose(), run(65));
+    let OffSite::At(copy) = kit.copy() else {
+        panic!("the sheet names a copy")
+    };
+    assert_eq!(copy.url, "https://dav.example.org/azlin/");
+    assert_eq!(copy.login.user(), "reader");
+    assert_eq!(copy.login.password(), "only reads: 100%");
+    assert_eq!(*copy.seal.expose(), run(97));
+    assert_eq!(*kit.export().strong().unwrap().expose(), run(129));
+    assert_eq!(*kit.to_text(), *PRINTED, "and it is still written so");
+}
