@@ -4,12 +4,12 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-LOG-AHEAD-STOPS-ALL.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/raft/mod.rs
 +++ b/iso/crates/azinit/src/s3d/raft/mod.rs
-@@ -2032,7 +2032,7 @@
-         let log = self.sm.read(|db| db.leader_time()).await;
-         let log = log.map_err(|why| NotAppended::LogNotRead(why.to_string()))?;
-         let log = LeaderTime::from_secs(u64::try_from(log).unwrap_or(0));
--        if time <= reached.max(log) {
-+        if false && time <= reached.max(log) {
+@@ -2033,7 +2033,7 @@
+         let Some((index, time, by)) = ahead else {
+             return Ok(());
+         };
+-        if time <= reached {
++        if false && time <= reached {
              return Ok(());
          }
-         let why = NotAppended::Ahead {
+         // what was written before this program started is known only as far as it was applied

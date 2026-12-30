@@ -667,6 +667,33 @@ async fn while_the_log_is_ahead_files_are_still_saved() {
     server.raft.shutdown().await;
 }
 
+/// A server does not know the time yet and takes an entry of tomorrow, which does not count at that moment. Then it learns the time. RED when
+/// it refuses the next message: with it comes the word that the entry counts, and while the other server is away nobody could write
+/// (iso/mutants/TIME-ONLY-WHAT-WAS-APPLIED.patch).
+#[tokio::test]
+async fn an_entry_that_is_in_the_log_and_does_not_count_yet_lets_the_next_one_in() {
+    let world = World::at_noon();
+    let clock = world.clock(0);
+    let server = Server::with_clocks(1, keeper(1, &clock)).await;
+    let tomorrow = world.secs() + DAY;
+    let first = from_two(0, &[tomorrow], None);
+    let answer = server.raft.append(first).await;
+    assert!(answer.is_ok(), "{answer:?}");
+
+    server.raft.time().begin(world.clone());
+    wait_until_certain(server.raft.time()).await;
+    let later = from_two(1, &[tomorrow + 1], Some(0));
+    let answer = server.raft.append(later).await;
+    assert!(
+        matches!(answer, Err(NotAppended::Ahead { index: 1, .. })),
+        "{answer:?}"
+    );
+    let next = from_two(1, &[tomorrow], Some(0));
+    let answer = server.raft.append(next).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    server.raft.shutdown().await;
+}
+
 /// The time service of a data center is wrong, and two of three servers believe it. They agree with each other and are the majority, but
 /// the signed time servers contradict them. RED when the leader alone decides (iso/mutants/TIME-VOTERS-NOT-ASKED.patch takes its clock for
 /// the one of every voter), or when a server says what its clock shows although it does not trust it

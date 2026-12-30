@@ -20,6 +20,7 @@ pub mod group;
 pub mod network;
 pub mod stops;
 pub mod stops_door;
+mod taken;
 mod trial;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,13 +36,14 @@ use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
 use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
-use openraft::{BasicNode, ChangeMembers, Config, EntryPayload, Raft, RaftMetrics};
+use openraft::{BasicNode, ChangeMembers, Config, Raft, RaftMetrics};
 use serde::{Deserialize, Serialize};
 
 use self::clock::gate::{deletes, Deletes};
 use self::clock::stamps::{Leads, NoStamp, NotSigned};
 use self::clock::{Ahead, TimeKeeper};
 pub use self::group::{Group, OwnCopy};
+use self::taken::{Sent, Taken};
 use super::meta::{LogStore, StateMachine};
 
 openraft::declare_raft_types!(
@@ -233,6 +235,8 @@ pub struct RaftNode {
     time: Arc<TimeKeeper>,
     /// The last entry that was not taken because its time lies in the future. It stands in the log of this program once.
     refused_entry: AtomicU64,
+    /// How far the times in its log go.
+    taken: std::sync::Mutex<Taken>,
     /// Whether this server waits for another one to lead ([`Silence`]).
     silent: AtomicBool,
 }
@@ -951,6 +955,7 @@ impl RaftNode {
             turn: tokio::sync::Mutex::new(()),
             time,
             refused_entry: AtomicU64::new(0),
+            taken: std::sync::Mutex::default(),
             silent: AtomicBool::new(false),
             words,
             asker,
@@ -1973,10 +1978,15 @@ impl RaftNode {
             let stopped: RaftError<u64> = RaftError::Fatal(openraft::error::Fatal::Stopped);
             return Err(stopped.into());
         };
-        self.times_have_come(&req).await?;
+        let sent = Sent::of(&req);
+        self.times_have_come(&req, &sent).await?;
         let term = req.vote.leader_id().term;
         let committed = req.leader_commit.filter(|at| at.leader_id.term == term);
         let answer = raft.append_entries(req).await?;
+        {
+            let mut taken = self.taken.lock().unwrap_or_else(|p| p.into_inner());
+            *taken = taken.after(&sent, &answer);
+        }
         match answer {
             AppendEntriesResponse::Success
             | AppendEntriesResponse::PartialSuccess(_)
@@ -2004,35 +2014,32 @@ impl RaftNode {
     async fn times_have_come(
         &self,
         req: &AppendEntriesRequest<TypeConfig>,
+        sent: &Sent,
     ) -> Result<(), NotAppended> {
         let counts = |index: u64| req.leader_commit.is_some_and(|at| index <= at.index);
-        let (mut ahead, mut reached) = (None, LeaderTime::from_secs(0));
-        for entry in &req.entries {
-            let EntryPayload::Normal(request) = &entry.payload else {
-                continue;
-            };
-            let time = request.time().and_then(|time| u64::try_from(time).ok());
-            let Some(time) = time.map(LeaderTime::from_secs) else {
-                continue;
-            };
-            let index = entry.log_id.index;
-            if counts(index) {
-                reached = reached.max(time);
+        let taken = *self.taken.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut ahead, mut reached) = (None, taken.before(sent));
+        for (entry, time) in sent.entries() {
+            if counts(entry.index) {
+                reached = reached.max(*time);
                 continue;
             }
-            match (self.time.is_ahead(time), ahead) {
+            match (self.time.is_ahead(*time), ahead) {
                 (Ahead::No, _) => {}
-                (Ahead::By(_), Some((_, latest, _))) if latest >= time => {}
-                (Ahead::By(by), Some(_) | None) => ahead = Some((index, time, by)),
+                (Ahead::By(_), Some((_, latest, _))) if latest >= *time => {}
+                (Ahead::By(by), Some(_) | None) => ahead = Some((entry.index, *time, by)),
             }
         }
         let Some((index, time, by)) = ahead else {
             return Ok(());
         };
+        if time <= reached {
+            return Ok(());
+        }
+        // what was written before this program started is known only as far as it was applied
         let log = self.sm.read(|db| db.leader_time()).await;
         let log = log.map_err(|why| NotAppended::LogNotRead(why.to_string()))?;
-        let log = LeaderTime::from_secs(u64::try_from(log).unwrap_or(0));
-        if time <= reached.max(log) {
+        if time <= LeaderTime::from_secs(u64::try_from(log).unwrap_or(0)) {
             return Ok(());
         }
         let why = NotAppended::Ahead {

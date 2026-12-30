@@ -4,12 +4,12 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/EARLIER-COMMIT.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/raft/mod.rs
 +++ b/iso/crates/azinit/src/s3d/raft/mod.rs
-@@ -1975,7 +1975,7 @@
-         };
-         self.times_have_come(&req).await?;
+@@ -1981,7 +1981,7 @@
+         let sent = Sent::of(&req);
+         self.times_have_come(&req, &sent).await?;
          let term = req.vote.leader_id().term;
 -        let committed = req.leader_commit.filter(|at| at.leader_id.term == term);
 +        let committed = req.leader_commit.filter(|at| at.leader_id.term <= term);
          let answer = raft.append_entries(req).await?;
-         match answer {
-             AppendEntriesResponse::Success
+         {
+             let mut taken = self.taken.lock().unwrap_or_else(|p| p.into_inner());
