@@ -2,6 +2,7 @@
 //! from every time server. No wait begins then and none ends, and whatever takes a right away goes on.
 
 use azlin_regbase::{LeaderTime, Place};
+use azlin_seams::RestoreEpoch;
 use azlin_teamlog::{InRole, MemberState, Op, Role, TeamState};
 
 use super::bed::*;
@@ -40,7 +41,11 @@ fn phone_is_in(team: &TeamState, now: LeaderTime) -> bool {
 /// The place of the newest entry, as a stop names it.
 fn place(bed: &Bed) -> Place {
     let (seq, hash) = bed.end.expect("a log with an entry");
-    Place { seq, hash }
+    Place {
+        seq,
+        hash,
+        restores: RestoreEpoch::ZERO,
+    }
 }
 
 /// Alice makes Bob an admin without a passkey, so it would wait for a day. The time in the log stands still, and it can jump by a day when the

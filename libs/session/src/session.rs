@@ -222,7 +222,10 @@ impl<K: Keep> Session<K> {
     /// The program has the texts, and shows the line as long as this is there.
     ///
     /// The servers say it with each credential. It is kept beside it, so the line is there at the next start of
-    /// the program too, and in every program of this device. After a payment the next credential comes without it.
+    /// the program too, and in every program of this device.
+    ///
+    /// After a payment the next credential comes without it, and that can be hours away. So a program that has heard of
+    /// a payment calls [`Session::begin`] at once. Otherwise "Pay" stands there, and somebody pays twice.
     #[must_use]
     pub fn notice(&self) -> Option<AccountNotice> {
         match &self.0.held().has {

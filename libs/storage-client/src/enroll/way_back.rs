@@ -155,6 +155,9 @@ impl WayBack {
     /// The entries with which the device `new` comes in, signed by the way. No envelope goes with them: nobody here has the
     /// key of the person, and the one that is sealed to the way lies on the servers already.
     ///
+    /// Whoever calls it has read the log just now. An older one does no harm: when the log has gone on, the servers refuse the entries,
+    /// because they name the one before them. And while the servers do not know the time they let no device in.
+    ///
     /// # Errors
     ///
     /// The way does not count, or the rules of the log do not take the entries.

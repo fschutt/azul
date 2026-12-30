@@ -313,7 +313,8 @@ impl Bed {
         self.sends(Named { name, hash }, bytes.len())
     }
 
-    fn sends(&mut self, named: Named, length: usize) -> Named {
+    /// An object comes, whatever kind it is.
+    pub fn sends(&mut self, named: Named, length: usize) -> Named {
         let fact = ObjectFact {
             hash: named.hash,
             length: ByteCount::new(length as u64),
