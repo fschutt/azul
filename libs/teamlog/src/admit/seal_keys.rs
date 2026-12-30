@@ -56,6 +56,7 @@ pub(super) fn can_be_sealed_to(op: &Op) -> Result<(), Refusal> {
         | Op::PasskeysSet { .. }
         | Op::Stop { .. }
         | Op::AccountDelete => Ok(()),
+        Op::OrderCarry { order } => can_be_sealed_to(&order.says().op),
     }
 }
 

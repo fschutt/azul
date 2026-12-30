@@ -602,7 +602,9 @@ pub(super) fn stop(c: &Ctx<'_>, entry: &Place) -> Result<Vec<MemberId>, Refusal>
         | Op::App { .. }
         | Op::DeviceRefuse { .. }
         | Op::MemberRekey { .. }
-        | Op::Stop { .. } => false,
+        | Op::Stop { .. }
+        // What waits is the order in it.
+        | Op::OrderCarry { .. } => false,
     };
     if may {
         Ok(Vec::new())
