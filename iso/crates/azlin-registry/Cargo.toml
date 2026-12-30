@@ -41,6 +41,8 @@ zeroize = { workspace = true }
 testkit = []
 
 [dev-dependencies]
+# two companies with real logs, for the people of other accounts (src/dispatch/guests_test.rs)
+azlin-guest-proof = { workspace = true, features = ["testkit"] }
 azlin-keys = { workspace = true, features = ["test-support"] }
 azlin-cluster-map = { workspace = true, features = ["fixtures"] }
 # the device's side of a refresh, against the real registry (tests/session_protocol.rs). The tests of that folder see the crate

@@ -6,6 +6,11 @@
 //! by the clock on its wall. It draws 32 random bytes and asks. The metadata group puts the questions of
 //! that moment into a tree and signs the time together with the root. The device finds its own bytes in the
 //! tree, so the answer was made after its question.
+//!
+//! From then on the device counts on with a clock that only runs forward ([`Running`]). It counts from its question
+//! and not from the answer. Another example: a server takes the question at eight, has the time signed, and hands the
+//! answer over at eleven. The device then thinks that it is two, and asks again for whatever looks too old. If it
+//! counted from the answer, it would think that it is eight, and the head of five to eight would be new.
 
 use azlin_cbor::{Limits, Value};
 use azlin_merkle::{
@@ -13,9 +18,10 @@ use azlin_merkle::{
 };
 use azlin_regbase::written::{fields, group};
 use azlin_regbase::{MetaGroupId, NotRead, Written};
-use azlin_seams::{mutant, Domain, Hash48, Span, Stamp, VerifyError};
+use azlin_seams::{mutant, Domain, Hash48, Span, Stamp};
 
-use crate::signed::{Document, DocumentVerifier, NoDocument, Signed, TIME_V1};
+use crate::fresh::HEAD_AGE_MOST;
+use crate::signed::{Document, DocumentVerifier, NoDocument, NotByTheGroup, Signed, TIME_V1};
 use crate::text;
 
 /// The most hashes on the way from a question to the root: a million questions in one signature.
@@ -58,13 +64,65 @@ impl TimeQuestion {
     }
 }
 
+/// So long a device counts on from one signed time. Then it asks again.
+///
+/// Implements planning/architecture.md section 2.4 (time is the leader's stamp).
+///
+/// Caller: `GroupTime::at`.
+pub const TIME_LASTS: Span = Span::hours(12);
+
+/// A reading of a clock that only runs forward: how long the computer has been running, **with the time in which it
+/// slept**. It is `CLOCK_BOOTTIME` on Linux and Android, `mach_continuous_time` on a Mac and an iPhone, and
+/// `QueryInterruptTime` on Windows. `std::time::Instant` is no such clock on Linux and on a Mac: it stands still while
+/// the computer sleeps, and after three days in a bag the head of three days ago would be new.
+///
+/// Implements planning/architecture.md section 2.4 (time is the leader's stamp).
+///
+/// Caller: the client reads the clock, for `AskedTime` and for `Proven::fresh`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Running(Span);
+
+impl Running {
+    /// So long after the computer was started.
+    #[must_use]
+    pub const fn since_the_start(by: Span) -> Running {
+        Running(by)
+    }
+}
+
+/// A question that this device has drawn, and when that was.
+///
+/// Implements planning/architecture.md section 2.4 (time is the leader's stamp).
+///
+/// Caller: the client, which keeps it until the answer is here; `TimeAnswer::check`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AskedTime {
+    question: TimeQuestion,
+    at: Running,
+}
+
+impl AskedTime {
+    /// `question` was drawn at `at`. The clock is read before the question leaves the device, never when the answer
+    /// is here.
+    #[must_use]
+    pub const fn new(question: TimeQuestion, at: Running) -> AskedTime {
+        AskedTime { question, at }
+    }
+
+    /// The question, to send it.
+    #[must_use]
+    pub const fn question(&self) -> TimeQuestion {
+        self.question
+    }
+}
+
 /// The time, as a metadata group signs it for everybody who asked at that moment.
 ///
 /// In the signed text the fields have the numbers 1 to 4, in the order that they have here.
 ///
 /// Implements planning/architecture.md section 2.4 (time is the leader's stamp).
 ///
-/// Caller: `TimeAnswer`, `DocumentVerifier::verify_time`.
+/// Caller: `TimeAnswer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SignedTime {
     /// The metadata group that says it.
@@ -81,7 +139,7 @@ pub struct SignedTime {
 ///
 /// Implements planning/architecture.md section 2.4.
 ///
-/// Caller: the answer to `ping`; the client, which checks it against its [`TimeQuestion`].
+/// Caller: the answer to `ping`; the client, which checks it against its [`AskedTime`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimeAnswer {
     /// The signed time.
@@ -106,7 +164,9 @@ pub struct TimeAnswer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GroupTime {
     group: MetaGroupId,
+    /// What was signed. It was at least so late when the question was drawn.
     time: Stamp,
+    asked: Running,
 }
 
 impl GroupTime {
@@ -116,22 +176,39 @@ impl GroupTime {
         self.group
     }
 
-    /// The time.
-    #[must_use]
-    pub fn time(&self) -> Stamp {
-        self.time
-    }
-
-    /// The time a while later. `by` comes from a clock that only runs forward, such as the time since the start of
-    /// the computer.
-    #[must_use]
-    pub fn later(self, by: Span) -> GroupTime {
-        let secs = self.time.as_secs().saturating_add(by.as_secs());
-        GroupTime {
-            time: Stamp::from_secs(secs),
-            ..self
+    /// The time at this reading of the clock. It can be too late, by as long as the answer took, and never too early.
+    ///
+    /// # Errors
+    ///
+    /// [`AskAgain`].
+    pub fn at(&self, now: Running) -> Result<Stamp, AskAgain> {
+        let passed = now
+            .0
+            .checked_sub(self.asked.0)
+            .ok_or(AskAgain::ClockWentBack)?;
+        if passed > TIME_LASTS && !mutant!("chain_time_lasts_for_good") {
+            return Err(AskAgain::TooLongAgo);
         }
+        if mutant!("chain_time_stands_still") {
+            return Ok(self.time);
+        }
+        self.time.checked_add(passed).ok_or(AskAgain::ClockWentBack)
     }
+}
+
+/// Why a signed time from before says nothing about now. The device asks for a new one.
+///
+/// Implements planning/architecture.md section 2.4 (time is the leader's stamp).
+///
+/// Caller: `GroupTime::at`, `NotFresh`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum AskAgain {
+    /// It was signed more than [`TIME_LASTS`] ago. The clocks of two computers drift apart.
+    #[error("the last signed time is too long ago")]
+    TooLongAgo,
+    /// The clock that only runs forward shows less than before, so it was started anew, or it is none of these.
+    #[error("the clock of this computer that only runs forward went back")]
+    ClockWentBack,
 }
 
 impl Document for SignedTime {
@@ -190,20 +267,21 @@ pub enum TimeRefusal {
         /// The group in the answer.
         says: MetaGroupId,
     },
-    /// The metadata group did not sign it, or it cannot be checked.
-    #[error("the signature of the time does not verify: {0}")]
-    BadSignature(VerifyError),
+    /// The metadata group did not sign it, or its key is not known here.
+    #[error("{0}")]
+    NotSigned(#[from] NotByTheGroup),
     /// The question of this device is not in the tree. The answer is an old one, or it was made for another
     /// device.
     #[error("the time was signed for another question")]
     OtherQuestion,
-    /// This group has signed a later time before: the clocks of its servers differ. The device says so and asks
-    /// another server. Nobody is locked out by it, because the later time is gone with the program.
+    /// By a time that this group has signed before it is more than ten minutes later ([`HEAD_AGE_MOST`]): the clocks of
+    /// its servers differ. The device says so and asks another server. Nobody is locked out by it, because the later
+    /// time is gone with the program.
     #[error(
-        "the clocks of the servers differ: one said {known:?} before, and this one says {says:?}"
+        "the clocks of the servers differ: by one it is {known:?}, and this one says {says:?}"
     )]
     Earlier {
-        /// The later time that was heard before.
+        /// How late it is by the earlier answer.
         known: Stamp,
         /// The time in the answer.
         says: Stamp,
@@ -211,19 +289,22 @@ pub enum TimeRefusal {
 }
 
 impl TimeAnswer {
-    /// The time, when the metadata group `group` signed it after this device drew `question`. It is the group
+    /// The time, when the metadata group `group` signed it after this device drew its question. It is the group
     /// that the device asked. `known` is the latest time of this group since the program was started, `None` when
     /// there is none.
+    ///
+    /// The clocks of two servers never show the same second. When the new time lies up to ten minutes behind the known
+    /// one, the later one goes on.
     ///
     /// # Errors
     ///
     /// [`TimeRefusal`].
     pub fn check(
         &self,
-        question: &TimeQuestion,
+        asked: &AskedTime,
         group: MetaGroupId,
         known: Option<GroupTime>,
-        by: &dyn DocumentVerifier,
+        by: DocumentVerifier<'_>,
     ) -> Result<GroupTime, TimeRefusal> {
         if self.path.len() > TIME_PATH_MOST {
             return Err(TimeRefusal::PathTooLong);
@@ -235,26 +316,29 @@ impl TimeAnswer {
                 says: says.group,
             });
         }
-        by.verify_time(&self.time)
-            .map_err(TimeRefusal::BadSignature)?;
+        by.of_group(group, &self.time)?;
         let proof = InclusionProof {
             index: self.place,
             size: says.rows,
             path: self.path.iter().map(in_tree).collect::<Result<_, _>>()?,
         };
-        let leaf = TreeAlg::Sha384.leaf_hash(question.as_bytes());
+        let leaf = TreeAlg::Sha384.leaf_hash(asked.question.as_bytes());
         verify_inclusion(&leaf, &proof, &in_tree(&says.root)?)
             .map_err(|_| TimeRefusal::OtherQuestion)?;
-        match known {
-            Some(known) if known.group == group && says.time < known.time => {
-                Err(TimeRefusal::Earlier {
-                    known: known.time,
-                    says: says.time,
-                })
-            }
-            Some(_) | None => Ok(GroupTime {
+        // When the known time does not reach to this question, what was signed then still holds: it is not earlier now.
+        let known = known
+            .filter(|known| known.group == group)
+            .map(|known| known.at(asked.at).unwrap_or(known.time));
+        let behind = known.and_then(|known| known.elapsed_since(says.time));
+        match (known, behind) {
+            (Some(known), Some(by)) if by > HEAD_AGE_MOST => Err(TimeRefusal::Earlier {
+                known,
+                says: says.time,
+            }),
+            (known, _) => Ok(GroupTime {
                 group,
-                time: says.time,
+                time: known.map_or(says.time, |known| known.max(says.time)),
+                asked: asked.at,
             }),
         }
     }
@@ -335,6 +419,17 @@ impl TimeQuestions {
             rows: self.tree.size(),
             root: self.root,
         }
+    }
+
+    /// The answers for all questions, in the order in which they came.
+    ///
+    /// # Errors
+    ///
+    /// [`NoTime::OtherQuestions`] when `time` was not made by [`TimeQuestions::time`] of this value.
+    pub fn answers(&self, time: &Signed<SignedTime>) -> Result<Vec<TimeAnswer>, NoTime> {
+        (0..self.tree.size().0)
+            .map(|place| self.answer(LeafIndex(place), time))
+            .collect()
     }
 
     /// The answer for the question that came at this place, counted from 0.

@@ -5,18 +5,23 @@ use std::sync::Arc;
 use azlin_creds::GrantClaims;
 use azlin_proto::contract4::native::Status;
 use azlin_proto::raft::RaftRequest;
-use azlin_regbase::{AccountId, DeviceId, FamilyId, HelloFrom, LogIndex, SpaceId};
+use azlin_regbase::{AccountId, DeviceId, HelloFrom, LeaderTime, LogIndex, SpaceId};
+use azlin_registry::check::Places;
+use azlin_registry::events::from_changes::from_changes;
 use azlin_registry::events::{Audience, DerivedEvent, EventKind, EventSubject};
-use azlin_wire::ids::{DropId, HeadHash, HeadNumber, ObjectName, RequestId, UploadId};
+use azlin_registry::sync_rows::{HeadPlace, KeptHeads, SpaceSync, SyncFact, SyncRow};
+use azlin_registry::{Change, RegistryStore};
+use azlin_wire::ids::{DropId, HeadHash, HeadNumber, ObjectName, RequestId};
 use rusqlite::params;
 
 use super::rows::{self, Page, Round, Since, Wanted};
 use super::source::{Coming, Source};
 use crate::s3d::meta::db::{MetaDb, MetaError};
-use crate::s3d::native::allowed::{May, Places, Yes};
-use crate::s3d::native::mark::Mark;
+use crate::s3d::meta::registry::SqlRegistry;
+use crate::s3d::native::allowed::{May, Who, Yes};
+use crate::s3d::native::mark::{Holds, Mark};
 use crate::s3d::native::names::Place;
-use crate::s3d::native::session::{Guest, Who};
+use crate::s3d::native::session::Guest;
 use crate::s3d::native::test_bed::Bed;
 use crate::s3d::placed::tests::MemMeta;
 use crate::s3d::raft::OwnCopy;
@@ -87,36 +92,53 @@ impl Memory {
         index
     }
 
-    fn puts(&self, place: &Place, mark: &str) -> LogIndex {
+    /// Somebody gives a space its next head: the row that the order of such a head writes, and what follows from it.
+    pub(crate) fn head(&self, owner: AccountId, space: SpaceId, number: u64) -> LogIndex {
         let index = self.entry();
-        let version = i64::try_from(index.get()).unwrap();
-        let (bucket, key) = (place.bucket().as_str(), place.key());
+        let number = HeadNumber::new(number).unwrap();
+        let newest = HeadPlace {
+            number,
+            hash: HeadHash::from_bytes([7; 48]),
+            time: LeaderTime::from_secs(1),
+        };
+        let heads = KeptHeads {
+            oldest: number,
+            newest,
+        };
+        let now = SpaceSync {
+            heads: Some(heads),
+            ..SpaceSync::EMPTY
+        };
+        let row = Change::PutSyncRow(SyncRow {
+            account: owner,
+            fact: SyncFact::Now(space, now),
+        });
         self.0.with_db(|db| {
-            let old = "update objects set deleted_at = 1 where bucket = ?1 and key = ?2 and deleted_at is null";
-            db.conn.execute(old, params![bucket, key]).unwrap();
-            let new = "insert into objects(bucket, key, version, size, etag, created_at, chunks) values(?1, ?2, ?3, 1, ?4, 0, x'')";
-            db.conn.execute(new, params![bucket, key, version, mark]).unwrap();
+            let mut registry = SqlRegistry::new(&db.conn);
+            let changes = [row];
+            let events = from_changes(&registry, &changes, index).unwrap();
+            registry.commit(&changes).unwrap();
+            rows::write(&db.conn, &events).unwrap();
         });
         index
     }
 
-    /// Somebody gives a space its next head.
-    pub(crate) fn head(&self, owner: AccountId, space: SpaceId, number: u64) -> LogIndex {
-        let mark = Mark::Head {
-            number: HeadNumber::new(number).unwrap(),
-            hash: HeadHash::from_bytes([7; 48]),
-        };
-        self.puts(&Place::head(&owner, &space), &mark.to_string())
-    }
-
-    /// Somebody sends an object that is no head.
+    /// Somebody sends an object.
     pub(crate) fn object(&self, owner: AccountId, space: SpaceId, name: &ObjectName) -> LogIndex {
-        let mark = Mark::Pack {
-            hash: azlin_content::pack::pack_name(b"a pack"),
-            upload: UploadId::from_bytes([3; 16]),
-        };
+        let index = self.entry();
+        let version = i64::try_from(index.get()).unwrap();
         let place = Place::object(&owner, &space, name);
-        self.puts(&place, &mark.to_string())
+        let (bucket, key) = (place.bucket().as_str(), place.key());
+        let mark = Mark {
+            holds: Holds::Files,
+            hash: azlin_content::pack::pack_name(b"a pack"),
+        };
+        self.0.with_db(|db| {
+            let new = "insert into objects(bucket, key, version, size, etag, created_at, chunks) values(?1, ?2, ?3, 1, ?4, 0, x'')";
+            let row = params![bucket, key, version, mark.to_string()];
+            db.conn.execute(new, row).unwrap();
+        });
+        index
     }
 
     /// A file comes in through a file request.
@@ -169,7 +191,6 @@ pub(crate) async fn device(bed: &Bed, account: AccountId, number: u8) -> (Who, G
     let device = DeviceId::from_bytes([number; 16]);
     let claims = GrantClaims {
         device: Some(device),
-        family: Some(FamilyId::from_bytes([number; 16])),
         ..person.claims()
     };
     let credential = bed.authority.sign(claims);

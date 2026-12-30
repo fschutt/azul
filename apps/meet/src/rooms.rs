@@ -10,7 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Prefix of the link a meeting is shared by.
+use azlin_cluster_map::address::{App, AzlinText, NotRead};
+
+/// Prefix of the link a meeting is shared by. It is read with [`AzlinText`], as every `azlin://` text.
 pub const APP_LINK_PREFIX: &str = "azlin://meet/";
 
 /// Polls without a connection after which an unanswered dial is tried again.
@@ -125,8 +127,22 @@ pub fn read_room_link(input: &str) -> Option<RoomLink> {
 fn parse_link_key(input: &str) -> Option<RoomKey> {
     let s = input.split('?').next().unwrap_or("");
     let s = s.trim_end_matches('/');
-    if let Some(key) = strip_prefix_ignore_case(s, APP_LINK_PREFIX) {
-        return parse_room_key(key);
+    match AzlinText::read(s) {
+        Ok(AzlinText::App(text)) if text.app() == App::Meet => return parse_room_key(text.rest()),
+        // `azlin://chat/...` is for AzChat, and an address with a port is a storage.
+        Ok(AzlinText::App(_) | AzlinText::Storage(_) | AzlinText::Account(_)) => return None,
+        // A web address, or a room without anything in front of it.
+        Err(NotRead::OtherText) => {}
+        Err(
+            NotRead::TooLong
+            | NotRead::Broken
+            | NotRead::Unknown
+            | NotRead::Empty
+            | NotRead::BadAddress
+            | NotRead::NoKey
+            | NotRead::NoRoot
+            | NotRead::OddField,
+        ) => return None,
     }
     let Some((scheme, rest)) = s.split_once("://") else {
         return parse_room_key(s);
@@ -729,6 +745,8 @@ mod tests {
             "hello",
             "azlin://meet/",
             "azlin://chat/a2h859hyqkfaa11nhzxfh3gd7f",
+            // An address is a storage, whatever stands behind it.
+            "azlin://203.0.113.7:12611/a2h859hyqkfaa11nhzxfh3gd7f",
             "https://meet.example.com/",
             "https://meet.example.com/rooms/",
             "https://meet.example.com/other/a2h859hyqkfaa11nhzxfh3gd7f",

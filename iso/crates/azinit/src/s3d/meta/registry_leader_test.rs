@@ -98,6 +98,7 @@ impl Leader {
         let folders = [dir.path().to_path_buf()];
         let pins = Arc::new(Pins::open(&folders, seed.clone(), ME, Before::New));
         let sm = sm.unwrap().with_pins(pins.clone());
+        let sm = sm.with_maps(maps.clone());
         let keys = Keys::new(
             &seed,
             ME,

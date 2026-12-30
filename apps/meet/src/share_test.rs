@@ -18,6 +18,7 @@ fn only_a_link_of_the_meet_host_that_names_a_room_is_this_apps() {
 fn the_links_of_the_other_azlin_apps_and_other_schemes_are_left_alone() {
     assert_eq!(room_link_of("azlin://drive/abc-def-ghj"), None, "another app's host of the shared scheme");
     assert_eq!(room_link_of("azlin://meeting/abc-def-ghj"), None, "a host that only starts like ours");
+    assert_eq!(room_link_of(&format!("azlin://203.0.113.7:12611/{ROOM_ID}")), None, "an address is a storage");
     assert_eq!(room_link_of("azlin://meet"), None, "no room");
     assert_eq!(room_link_of("azlin://meet/not-a-room"), None, "no room of that name");
     assert_eq!(room_link_of("https://example.org/rooms/abc-def-ghj"), None, "a web address is not declared");

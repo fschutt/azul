@@ -5,7 +5,7 @@
 use azcloud_kit::operators::{check_name, skeleton};
 use azlin_client::{
     first::{Event, Fault, Met, NotRead, Picker, Step},
-    NoMap, NotDone,
+    NoMap, NoStart, NotDone, Trouble,
 };
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
@@ -122,9 +122,9 @@ fn foot(children: Vec<Dom>) -> Dom {
         .with_children(DomVec::from(children))
 }
 
-/// What the person reads when it did not work. Most reasons have one thing that she can do.
+/// What the person reads when it did not work. Most reasons have one thing that she can do. For the others the log has the reason
+/// (`storage_page`).
 pub(crate) fn words_of(fault: &Fault) -> Text {
-    let failed = |why: String| Phrase::new("azdrive-operators-failed").arg("why", why);
     Text::from(match fault {
         Fault::Text(NotRead::OtherText | NotRead::Unknown) => Phrase::new("azdrive-storage-no-address"),
         Fault::Text(
@@ -137,7 +137,10 @@ pub(crate) fn words_of(fault: &Fault) -> Text {
             | NotRead::OddField,
         ) => Phrase::new("azdrive-storage-not-whole"),
         Fault::OtherApp(_) => Phrase::new("azdrive-storage-other-link"),
-        Fault::NoStart(why) => failed(why.to_string()),
+        Fault::NoStart(NoStart::Folder(Trouble::InUse)) => Phrase::new("azdrive-storage-in-use"),
+        Fault::NoStart(NoStart::Folder(_) | NoStart::Map(_) | NoStart::Limit(_) | NoStart::Tls(_) | NoStart::NoRuntime) => {
+            Phrase::new("azdrive-storage-again")
+        }
         Fault::PosesAs(name) => Phrase::new("azdrive-storage-poses").arg("name", name.clone()),
         Fault::NotDone(why) => match why {
             NotDone::NoNode(_) | NotDone::NoAnswer(_) | NotDone::NoMapYet => Phrase::new("azdrive-storage-silent"),
@@ -155,7 +158,7 @@ pub(crate) fn words_of(fault: &Fault) -> Text {
             | NotDone::Later { .. }
             | NotDone::Unknown(_)
             | NotDone::Stopped
-            | NotDone::Disk(_) => failed(why.to_string()),
+            | NotDone::Disk(_) => Phrase::new("azdrive-storage-again"),
         },
     })
 }

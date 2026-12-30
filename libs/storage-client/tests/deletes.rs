@@ -11,7 +11,7 @@ use azlin_sync_node::Order;
 use azlin_wire::{
     ids::{ObjectName, RepositoryName},
     limits::NAMES_MOST,
-    verbs::{After, Deleted, ObjectClass, Rest, Returned, WhichObjects},
+    verbs::{After, Deleted, ObjectClass, Returned, WhichObjects},
 };
 use common::{
     device::{Device, Shared},
@@ -64,7 +64,7 @@ async fn what_is_stored_is_listed_and_what_is_deleted_can_come_back() {
     let list = |after| list_of(WhichObjects::There, after);
     let page = list(After::Start).await;
     let listed: Vec<ObjectName> = page.objects.iter().map(|it| it.name.clone()).collect();
-    assert_eq!((&listed, page.rest), (&names, Rest::End));
+    assert_eq!((&listed, page.next), (&names, None));
     let after = After::Name {
         name: names[0].clone(),
     };

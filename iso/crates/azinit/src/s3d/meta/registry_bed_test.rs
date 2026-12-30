@@ -45,8 +45,6 @@ pub(crate) fn filled(base: &Fixture) -> MetaDb {
     changes.extend(members.into_iter().map(Change::PutMember));
     let devices = base.reg.devices_page(&base.account, None, limit).unwrap();
     changes.extend(devices.into_iter().map(Change::PutDevice));
-    let families = base.reg.families_page(&base.account, None, limit).unwrap();
-    changes.extend(families.into_iter().map(Change::PutFamily));
     changes.push(Change::AddEntry(first_entry(base.account)));
     SqlRegistry::new(&db.conn).commit(&changes).unwrap();
     db

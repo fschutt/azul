@@ -165,9 +165,13 @@
 //! <drive id> burst|mass` (asked), `AZDRIVE_SYNC_ANSWERED <drive id> burst mine|mass-delete
 //! delete|mass-delete keep`, `AZDRIVE_SYNC_HACKED <drive id>`, `AZDRIVE_SYNC_RENAMED <drive id>
 //! <key>`, `AZDRIVE_SYNC_FETCHED <drive id>` (cloud-only files a copy, move or download of a
-//! plain drive's own listing waited for).
+//! plain drive's own listing waited for). A storage of an account of azlin/1, by the number of the account:
+//! `AZDRIVE_SERVER_SILENT|BACK <account> <server>`, `AZDRIVE_SERVERS_NONE|AGAIN <account>` (none of its servers
+//! answers, one does again), `AZDRIVE_SPACE_SAYS <drive id> <key of the text>`, `AZDRIVE_SPACE_ANEW <drive id>`.
 //! An Azlin drive is "Read-only (payment due)" when its token server's drive status says so.
 
+#[cfg(feature = "encryption")]
+mod account_devices;
 #[cfg(feature = "encryption")]
 mod accounts;
 mod actions;
@@ -187,6 +191,9 @@ mod legacy_copies_tests;
 /// The file operations on the drives the app really opens (`Slot::open`), not on bare folders.
 #[cfg(test)]
 mod files_tests;
+/// The `azlin://` addresses that the system asks AzDrive to open.
+#[cfg(feature = "encryption")]
+mod opened;
 /// The window's close while transfers, sync passes or an encryption run.
 mod closing;
 /// When a drive's keys are read from the keychain (lazily, quietly, in rounds) and wiped.
@@ -199,9 +206,16 @@ mod lifecycle_tests;
 mod unlock;
 #[cfg(test)]
 mod unlock_tests;
-/// The encrypted drives lock while their user is away; their transfers pause.
+/// What there is to say about the servers of a storage: one is silent, or it is back.
+#[cfg(feature = "encryption")]
+mod server_watch;
+/// What there is to say about the drive of a space: the bar over it, and the notification.
 #[cfg(feature = "encryption")]
 mod space_state;
+/// "Other storage" in Add drive: an account on a storage that somebody else runs.
+#[cfg(feature = "encryption")]
+mod storage_page;
+/// The encrypted drives lock while their user is away; their transfers pause.
 mod suspend;
 #[cfg(test)]
 mod suspend_test;
@@ -249,6 +263,10 @@ mod add_flow;
 /// The storage operators beside Azlin: Add drive's page of them, and the way of a drive's requests to its own.
 mod operators;
 mod ui_operators;
+#[cfg(feature = "encryption")]
+mod ui_storage_page;
+#[cfg(feature = "encryption")]
+mod ui_storage_pick;
 mod way;
 /// Cash by post: the two pages, the waiting line, a claim code picked up, the daily look.
 mod cash;
@@ -1268,6 +1286,9 @@ pub(crate) enum Popup {
     /// The versions of a file on an encrypted drive.
     #[cfg(feature = "encryption")]
     Versions(Box<versions::Dialog>),
+    /// The computers of the account of a space.
+    #[cfg(feature = "encryption")]
+    Devices(Box<account_devices::Dialog>),
     /// The folder sync's dialogs: pairing a drive with a folder, a conflict (D52), stopping.
     Sync(sync_view::SyncDialog),
     /// "Restore as of..." of an Azlin drive: the time typed, why not, a restore on its way.
@@ -4298,6 +4319,10 @@ pub(crate) extern "C" fn on_job_done(
             code,
             result,
         } => add_flow::joined(&mut info, &handle, s, serial, &code, result),
+        #[cfg(feature = "encryption")]
+        Outcome::Storage { serial, done } => add_flow::storage_done(&mut info, &handle, s, serial, done),
+        #[cfg(feature = "encryption")]
+        Outcome::Devices(outcome) => account_devices::done(s, outcome),
         Outcome::Operators { serial, done } => add_flow::operators_done(&mut info, &handle, s, serial, done),
     }
     // A dialog that waited for the one before it (a new drive's recovery sheet, an answer that
@@ -4564,8 +4589,10 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         // (`unlock.rs`), and the keyring's gate stays closed.
         s.unlocks.gathering = true;
         azul_appkit::ui::on_window_created(&s.kit, info);
-        // A picker is another program's window: only AzDrive itself can start with the computer.
+        // A picker is another program's window: only AzDrive itself opens addresses, and can start with the computer.
         if s.picker.is_none() {
+            #[cfg(feature = "encryption")]
+            info.set_open_handler(app.clone(), opened::on_open);
             azul_appkit::at_login::offer(&s.kit, info, LOGIN_ITEM);
         }
         // The size the window opened at (a window manager may have changed it).

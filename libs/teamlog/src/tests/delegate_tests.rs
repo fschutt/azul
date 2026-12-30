@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use azlin_seams::Stamp;
 
-use super::kit::{at, device, group, key, member, secret_hash};
+use super::kit::{at, delegate_key, device_remove_op, group, key, member, secret_hash};
 use super::signed::{invite_op, universe, Shape, SignedKit};
 use crate::admit::{Invalid, Refusal};
 use crate::delegate::{delegable_ops, is_delegable};
@@ -19,7 +19,7 @@ use crate::state::MAX_DELEGATIONS;
 /// A `delegate` entry: the key `key_n` may sign `ops` until `expires`.
 fn delegate_to(key_n: u8, ops: &[OpName], expires: Option<Stamp>) -> Op {
     Op::Delegate {
-        key: key(key_n),
+        key: delegate_key(key_n),
         ops: ops.iter().copied().collect::<BTreeSet<_>>(),
         expires,
     }
@@ -34,13 +34,7 @@ fn with_delegation(ops: &[OpName], expires: Option<Stamp>) -> SignedKit {
 
 /// An entry signed by the delegate key `key_n`, with cosigners (device numbers).
 fn by_delegate(kit: &SignedKit, key_n: u8, cosigners: &[u8], op: Op) -> RawEntry {
-    kit.entry(
-        Signer::DelegateKey(key(key_n)),
-        op,
-        cosigners,
-        Vec::new(),
-        None,
-    )
+    kit.entry(Signer::DelegateKey(key(key_n)), op, cosigners, None)
 }
 
 fn suspend(n: u8) -> Op {
@@ -138,10 +132,7 @@ fn delegate_key_signs_only_its_ops() {
             OpName::MemberRemove,
             Op::MemberRemove { member: member(24) },
         ),
-        (
-            OpName::DeviceRemove,
-            Op::DeviceRemove { device: device(24) },
-        ),
+        (OpName::DeviceRemove, device_remove_op(24)),
         (
             OpName::App,
             Op::App {
