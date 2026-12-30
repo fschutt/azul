@@ -18,8 +18,8 @@ use std::{
 };
 
 use azlin_mesh::{
-    files::{self, Finished, Getting, Shelf},
-    open, Digest,
+    files::{self, Finished, Getting, May, Shelf},
+    open, Digest, Id,
 };
 use azul_crypto::hash::{HashAlg, HashRole};
 use serde::{Deserialize, Serialize};
@@ -510,8 +510,9 @@ fn asked(body: &[u8]) -> Result<Vec<String>, String> {
 
 impl Giving {
     /// Nothing is given yet.
-    pub fn new(network: &str, store: &BlobStore) -> Arc<Giving> {
-        Arc::new(Giving { network: network.to_string(), store: store.clone(), shelf: Shelf::default(), files: Mutex::new(HashMap::new()), turn: tokio::sync::Mutex::new(()) })
+    pub fn new(network: &str, to: Id, store: &BlobStore) -> Arc<Giving> {
+        let shelf = Shelf::new(Box::new(move |_, from, _| if *from == to { May::Have } else { May::Not }));
+        Arc::new(Giving { network: network.to_string(), store: store.clone(), shelf, files: Mutex::new(HashMap::new()), turn: tokio::sync::Mutex::new(()) })
     }
 
     fn files(&self) -> std::sync::MutexGuard<'_, HashMap<String, PathBuf>> {
@@ -571,10 +572,10 @@ impl Giving {
 
     /// Answers the question `first` about a file and the ones that follow it: [`open::fetch`] puts all its questions on one stream, and closes it when it has
     /// what it wants.
-    pub async fn pieces(self: &Arc<Self>, talk: &mut Talk, first: Vec<u8>) -> Result<(), String> {
+    pub async fn pieces(self: &Arc<Self>, from: Id, talk: &mut Talk, first: Vec<u8>) -> Result<(), String> {
         let mut words = first;
         loop {
-            self.piece(talk, words).await?;
+            self.piece(from, talk, words).await?;
             words = match talk.question(MAX_CONTROL, Duration::from_secs(FRAME_WAIT_S)).await {
                 Ok(Question::Mesh(words)) => words,
                 Ok(Question::Ask(..)) => return Err("a question about something else on a stream for a file".to_string()),
@@ -584,11 +585,11 @@ impl Giving {
         }
     }
 
-    /// Answers one question about a file.
-    async fn piece(self: &Arc<Self>, talk: &mut Talk, question: Vec<u8>) -> Result<(), String> {
+    /// Answers one question about a file. `from` is the machine that proved itself on the link.
+    async fn piece(self: &Arc<Self>, from: Id, talk: &mut Talk, question: Vec<u8>) -> Result<(), String> {
         let giving = Arc::clone(self);
         // it reads the disk
-        let (first, body) = tokio::task::spawn_blocking(move || giving.shelf.answer(&giving.network, &question)).await.map_err(s)?.ok_or("a question that is not about a file")?;
+        let (first, body) = tokio::task::spawn_blocking(move || giving.shelf.answer(&giving.network, &from, &question)).await.map_err(s)?.ok_or("a question that is not about a file")?;
         talk.reply_mesh(first, &body).await.map_err(s)
     }
 
@@ -615,13 +616,14 @@ impl Giving {
 
 /// Answers the questions of the machine at the other end for the files of `giving` and for nothing else, until the task is dropped or the link ends.
 pub async fn give_on(link: Link, giving: Arc<Giving>) {
+    let from = *link.peer();
     while let Ok(mut talk) = link.next().await {
         let giving = Arc::clone(&giving);
         tokio::spawn(async move {
             // a question that breaks off has nobody who waits for the answer
             let Ok(question) = talk.question(MAX_CONTROL, Duration::from_secs(60)).await else { return };
             let answered = match question {
-                Question::Mesh(words) => giving.pieces(&mut talk, words).await,
+                Question::Mesh(words) => giving.pieces(from, &mut talk, words).await,
                 Question::Ask(Ask::Files, body) => giving.give(&mut talk, &body).await,
                 Question::Ask(Ask::Sizes, body) => giving.say_sizes(&mut talk, &body).await,
                 Question::Ask(..) => Err("this machine answers questions about the files of its job here, and no others".to_string()),

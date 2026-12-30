@@ -13,6 +13,7 @@
 //! [`ShardConfig::queue_bytes`], the read queue a fixed number of waiting reads and one buffer per
 //! reader thread, the index a fixed page cache.
 
+mod ask;
 #[cfg(test)]
 #[path = "flaky_tests.rs"]
 pub(crate) mod flaky;
@@ -42,9 +43,13 @@ use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 use tokio::sync::{oneshot, Semaphore};
 
+#[cfg(test)]
+pub(crate) use self::ask::{a_dispute, Switch};
+pub use self::ask::{order_refused, AskDelete};
 use self::index::{Entry, Index, IndexConfig, VolumeRow};
 use self::reader::{range_plan, Check, ReadConfig, ReadError, Reader};
 use self::writer::{DiskStatus, Job, WriterState};
+use crate::s3d::map::MayDelete;
 use crate::s3d::store::faults::Faults;
 use crate::util::ioclass::IoClass;
 use azlin_proto::units::ByteSize;
@@ -296,7 +301,12 @@ impl DiskSpec {
 }
 
 impl ShardDisk {
-    fn open(spec: &DiskSpec, cfg: &ShardConfig, faults: Arc<Faults>) -> io::Result<ShardDisk> {
+    fn open(
+        spec: &DiskSpec,
+        cfg: &ShardConfig,
+        faults: Arc<Faults>,
+        ask: AskDelete,
+    ) -> io::Result<ShardDisk> {
         let label = spec.label();
         let shard_dir = volume::shard_dir(&spec.dir);
         std::fs::create_dir_all(&shard_dir)?;
@@ -397,6 +407,7 @@ impl ShardDisk {
             looked: azlin_proto::retry::CapWindow::new(),
             up: Instant::now(),
             cap_told: false,
+            ask,
         };
         let queue = JOB_QUEUE.min(budget_total as usize);
         let (jobs, handle) = writer::spawn(state, queue)?;
@@ -776,6 +787,8 @@ pub struct ShardStore {
     faults: Arc<Faults>,
     /// How the disks are kept.
     cfg: ShardConfig,
+    /// Asked before a shard is removed; every disk's writer has it too.
+    ask: AskDelete,
     /// Disks taken out of service, until their last holder dropped them: a disk is never opened
     /// again while its old writer thread may still append to the same files.
     detached: Mutex<BTreeMap<u32, Weak<ShardDisk>>>,
@@ -804,19 +817,21 @@ pub struct ShardStore {
 impl ShardStore {
     /// Opens every disk of `specs`. A disk that cannot be opened (another map id, a broken file
     /// system) is left out with a `shard_disk` event; when none of several opens, that is an
-    /// error. No disks at all is fine: the map lists none for this server yet.
-    pub fn open(
+    /// error. No disks at all is fine: the map lists none for this server yet. `ask` is asked before
+    /// any shard is removed.
+    pub fn open_asking(
         specs: Vec<DiskSpec>,
         key: SigningKey,
         faults: Arc<Faults>,
         cfg: ShardConfig,
+        ask: AskDelete,
     ) -> io::Result<ShardStore> {
         let mut disks = BTreeMap::new();
         let mut errors = Vec::new();
         let mut unopened = BTreeMap::new();
         let sign_pubkey = azlin_proto::b64(key.verifying_key().as_bytes());
         for spec in &specs {
-            match ShardDisk::open(spec, &cfg, faults.clone()) {
+            match ShardDisk::open(spec, &cfg, faults.clone(), ask.clone()) {
                 Ok(d) => {
                     if let Some(why) = d.check_burnin(cfg.burnin, &sign_pubkey) {
                         log::warn!(target: "azlin::shard_disk", "map disk {} ({}) takes no shards: {why}", spec.id, d.label);
@@ -847,6 +862,7 @@ impl ShardStore {
             key,
             faults,
             cfg,
+            ask,
             detached: Mutex::new(BTreeMap::new()),
             attaching: Mutex::new(()),
             lost: Mutex::new(BTreeMap::new()),
@@ -857,7 +873,30 @@ impl ShardStore {
         })
     }
 
-    /// [`ShardStore::open`] for the node: every disk opens on a thread of its own, side by side.
+    /// [`ShardStore::open_asking`] for a store without a cluster map. Only the tests have one: a node
+    /// that opened its disks this way would delete during a dispute.
+    #[cfg(test)]
+    pub fn open(
+        specs: Vec<DiskSpec>,
+        key: SigningKey,
+        faults: Arc<Faults>,
+        cfg: ShardConfig,
+    ) -> io::Result<ShardStore> {
+        Self::open_asking(specs, key, faults, cfg, AskDelete::always())
+    }
+
+    /// Whether something may be deleted now ([`AskDelete`]). The writers ask by themselves; this is for
+    /// what removes files beside them, and for a caller that can save itself the work.
+    pub fn may_delete(&self) -> MayDelete {
+        self.ask.now()
+    }
+
+    /// The question itself, for a job that works on a disk while the store has it closed.
+    pub fn ask(&self) -> &AskDelete {
+        &self.ask
+    }
+
+    /// [`ShardStore::open_asking`] for the node: every disk opens on a thread of its own, side by side.
     /// The store starts with the disks that are open within [`OPEN_READY`]; each slower one (an
     /// index rebuilt from its volumes) joins it when its open ends, and until then it is
     /// [`ShardStore::known`], so nothing opens it a second time. One slow disk no longer keeps
@@ -867,8 +906,9 @@ impl ShardStore {
         key: SigningKey,
         faults: Arc<Faults>,
         cfg: ShardConfig,
+        ask: AskDelete,
     ) -> io::Result<Arc<ShardStore>> {
-        Self::open_shared_within(specs, key, faults, cfg, OPEN_READY)
+        Self::open_shared_within(specs, key, faults, cfg, ask, OPEN_READY)
     }
 
     /// [`ShardStore::open_shared`], waiting `ready` (instead of [`OPEN_READY`]) for the slow
@@ -878,15 +918,16 @@ impl ShardStore {
         key: SigningKey,
         faults: Arc<Faults>,
         cfg: ShardConfig,
+        ask: AskDelete,
         ready: Duration,
     ) -> io::Result<Arc<ShardStore>> {
         let (tx, rx) = std::sync::mpsc::channel::<(DiskSpec, io::Result<ShardDisk>)>();
         for spec in &specs {
-            let (tx, spec, faults) = (tx.clone(), spec.clone(), faults.clone());
+            let (tx, spec, faults, ask) = (tx.clone(), spec.clone(), faults.clone(), ask.clone());
             std::thread::Builder::new()
                 .name(format!("open-disk{}", spec.id))
                 .spawn(move || {
-                    let opened = ShardDisk::open(&spec, &cfg, faults);
+                    let opened = ShardDisk::open(&spec, &cfg, faults, ask);
                     // the receiver is gone only when the node is: nothing waits for the disk
                     let _ = tx.send((spec, opened));
                 })?;
@@ -904,7 +945,7 @@ impl ShardStore {
                 Err(_) => break,
             }
         }
-        let store = Arc::new(ShardStore::open(Vec::new(), key, faults, cfg)?);
+        let store = Arc::new(ShardStore::open_asking(Vec::new(), key, faults, cfg, ask)?);
         let mut errors = Vec::new();
         for (spec, opened) in ended {
             if let Err(e) = store.take_opened(&spec, opened) {
@@ -1900,7 +1941,7 @@ impl ShardStore {
                 format!("map disk {} is still opening", spec.id),
             ));
         }
-        let d = match ShardDisk::open(spec, &self.cfg, self.faults.clone()) {
+        let d = match ShardDisk::open(spec, &self.cfg, self.faults.clone(), self.ask.clone()) {
             Ok(d) => d,
             Err(e) => {
                 // away for the sweeps of the delete queues until an attach opens it
@@ -2107,6 +2148,11 @@ fn info(disk: u32, e: &Entry, header: Option<&ShardHeader>) -> ShardInfo {
 #[cfg(test)]
 #[path = "pg_tests.rs"]
 mod pg_tests;
+
+#[cfg(test)]
+#[path = "ask_test.rs"]
+mod ask_test;
+
 /// What opening a disk recovered, for the `store_recovered` event: needles a crash left past the
 /// index's end, torn ones marked void, volumes closed at a break; none after a clean stop or for
 /// a new, empty disk.

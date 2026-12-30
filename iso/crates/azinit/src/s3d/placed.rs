@@ -2,7 +2,7 @@
 //! commits objects with their shards' receipts.
 //!
 //! - [`meta_paths`]: where the metadata group keeps its files (the SSD, a mirror of the Raft log).
-//! - [`map_voters`]: the metadata group's voters are as many servers as the map says, of those that may vote.
+//! - [`map_group`]: the metadata group is every server of the map, and as many of them vote as it says, of those that may.
 //! - [`MapCache`]: the newest verified map, prepared for placing and checking receipts; the shard
 //!   RPCs check puts against it.
 //! - [`try_open`]: once the map names this server's disks, their shard store opens and the node
@@ -35,23 +35,26 @@ use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerState};
 use azlin_proto::placement::names::MapHash;
+use azlin_proto::placement::sign::Dispute;
 use azlin_proto::raft::{
     ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, QuotaCheck, RaftRequest, RaftResponse,
     SESSION_SECS,
 };
 use azlin_proto::receipt::Receipt;
-use azlin_proto::units::ByteSize;
+use azlin_proto::units::{ByteSize, Secs, UnixSecs};
 use bytes::Bytes;
 use openraft::BasicNode;
 
 use super::cluster::shards::{MapView, ShardService};
 use super::control::Control;
 use super::ingest::{self, Placed, StoreShards};
-use super::map::MapState;
+use super::map::{MapState, MayDelete};
+use super::pg::check::Known;
+use super::pg::unsaved::Freshness;
 use super::pg::ClusterView;
 use super::raft::ProposeError;
 use super::store::shard::index::IndexConfig;
-use super::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
+use super::store::shard::{AskDelete, BurnInGate, DiskSpec, ShardConfig, ShardStore};
 use super::{Node, NodeError};
 use crate::util::now;
 
@@ -150,16 +153,18 @@ fn first_holding<'a>(
     Ok(None)
 }
 
-/// The metadata group's voters as the map gives them, at their servers' cluster addresses: as many as it says, of the servers that may
-/// vote, one of each datacenter first ([`ClusterMap::voting`]). So a server added after the first map waits for the group's leader to
-/// add it, and never forms a group of its own from its one-node block. None when the map lists no server: the block's rows decide then.
-pub fn map_voters(map: &ClusterMap) -> Option<BTreeMap<u64, BasicNode>> {
-    let mut out = BTreeMap::new();
-    for id in map.voting() {
-        let addr = map.server(id)?.cluster_addr.clone();
-        out.insert(u64::from(id), BasicNode { addr });
-    }
-    (!out.is_empty()).then_some(out)
+/// The metadata group as the map gives it: every server that it lists and did not remove, at its cluster address, and as many voters
+/// as it says, of the servers that may vote, one of each datacenter first ([`ClusterMap::voting`]). A server without a vote has shards
+/// too, and only a copy of the metadata tells it which of them a saved file has. A server added after the first map waits for the
+/// group's leader to add it, and never forms a group of its own from its one-node block. None when the map lists no server: the block's
+/// rows decide then.
+pub fn map_group(map: &ClusterMap) -> Option<super::raft::Group> {
+    let servers = map.members().map(|s| {
+        let addr = s.cluster_addr.clone();
+        (u64::from(s.id), BasicNode { addr })
+    });
+    let voters = map.voting().into_iter().map(u64::from).collect();
+    super::raft::Group::new(voters, servers.collect())
 }
 
 /// Where to dial a server the block's node rows do not know (another block's, or one the map
@@ -400,6 +405,42 @@ pub struct MapCache {
 /// advised to drain.
 type PreparedView = (u64, OutSet, OutSet, BTreeSet<DiskId>, Arc<Placed>);
 
+/// Whether something may be deleted now, and from when the time counts for what is deleted after a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trash {
+    pub may_delete: MayDelete,
+    /// After a dispute everything in the trash gets its whole time again, from this moment on ([`MapState::anew_from`]).
+    pub anew_from: Option<i64>,
+}
+
+/// Whether at `t` less time than `window` has passed since the time of the trash began anew at `anew_from`. Then nothing in it
+/// is over yet, whatever its own time says.
+pub fn counts_anew(anew_from: Option<i64>, t: i64, window: Secs) -> bool {
+    anew_from.is_some_and(|from| t.saturating_sub(from) < window.to_i64())
+}
+
+impl Trash {
+    /// No dispute, now or before.
+    #[cfg(test)]
+    pub fn always() -> Trash {
+        Trash {
+            may_delete: MayDelete::Yes,
+            anew_from: None,
+        }
+    }
+
+    /// Before when something must have come into the trash so that its `window` is over at `t`. Example: a file has 3 of its 30
+    /// days left when a dispute begins, and it is settled a week later. Then the file has 30 days again. 0 when nothing in the
+    /// trash is over.
+    pub fn over_before(&self, t: i64, window: Secs) -> i64 {
+        if counts_anew(self.anew_from, t, window) {
+            0
+        } else {
+            t.saturating_sub(window.to_i64())
+        }
+    }
+}
+
 impl MapCache {
     pub fn new(state: Arc<MapState>, control: Option<Arc<Control>>) -> MapCache {
         MapCache {
@@ -424,6 +465,29 @@ impl MapCache {
             }
         }
         *self.overlay.lock().unwrap_or_else(|p| p.into_inner()) = (view, merged);
+    }
+
+    /// Whether something may be deleted now, or two maps of one number wait for the owner's word
+    /// ([`MapState::may_delete`]).
+    pub fn may_delete(&self) -> MayDelete {
+        self.state.may_delete()
+    }
+
+    /// What whoever deletes something after a time goes by. The order of the two reads counts: a map that settles a dispute
+    /// writes the moment first from which the time counts anew, and ends the dispute then. Read the other way round, the answer
+    /// could be "yes" without that moment, and files that nobody could fetch back would go.
+    pub fn trash(&self) -> Trash {
+        let may_delete = self.state.may_delete();
+        Trash {
+            may_delete,
+            anew_from: self.state.anew_from(),
+        }
+    }
+
+    /// The two maps of one number that wait for the owner's word, if there are any
+    /// ([`MapState::dispute`]). Until then this server begins no upload.
+    pub fn dispute(&self) -> Option<Dispute> {
+        self.state.dispute()
     }
 
     /// The group's table the overlay was last made of: what the PG engine's views take.
@@ -516,6 +580,10 @@ impl ingest::Views for Arc<MapCache> {
     fn saw_newer(&self, epoch: u64) -> bool {
         MapView::saw_newer(&**self, epoch);
         true
+    }
+
+    fn dispute(&self) -> Option<Dispute> {
+        MapCache::dispute(self)
     }
 }
 
@@ -1308,17 +1376,21 @@ pub async fn read_part(
 }
 
 /// At the leader, before a placed commit is logged: its receipts must save every chunk under the
-/// newest map this server has. The receipts are then dropped from the entry, the positions
-/// without one recorded, and the proof marked checked. Whatever a forwarding server set is
-/// ignored: the check always runs here.
-pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeError> {
+/// newest map this server has. While two maps are in dispute nothing is confirmed. The receipts are
+/// then dropped from the entry, the positions without one recorded, and the proof marked checked.
+/// Whatever a forwarding server set is ignored: the check always runs here. A change that brings no
+/// shards (a delete, a rename) has no proof and goes on during a dispute.
+pub fn check_proof(maps: &MapCache, req: &mut RaftRequest) -> Result<(), ProposeError> {
     let Some((bucket, chunks, proof)) = req.proof_mut() else {
         return Ok(());
     };
     proof.checked = false;
     proof.missing.clear();
     proof.shards.clear();
-    let Some(view) = node.maps.view() else {
+    if let Some(dispute) = maps.dispute() {
+        return Err(ProposeError::NotProposed(ingest::writes_wait(&dispute)));
+    }
+    let Some(view) = maps.view() else {
         return Err(ProposeError::NotProposed(
             "the leader has no cluster map yet".into(),
         ));
@@ -1335,7 +1407,7 @@ pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeErro
             Ok(())
         }
         Err(AckRefusal::NewerEpoch { receipt, .. }) => {
-            node.maps.saw_newer(receipt);
+            maps.saw_newer(receipt);
             Err(ProposeError::NotProposed(format!(
                 "receipts of map epoch {receipt}: fetching it"
             )))
@@ -1481,6 +1553,10 @@ pub fn try_open(node: &Node) -> Result<bool, NotOpened> {
         node.cfg.seed.identity(),
         node.store.faults.clone(),
         cfg,
+        AskDelete::of({
+            let maps = node.maps.clone();
+            move || maps.may_delete()
+        }),
     )
     .map_err(|e| NotOpened::Failed(e.to_string()))?;
     let svc = Arc::new(ShardService {
@@ -1741,32 +1817,129 @@ pub async fn placed_loop(node: Arc<Node>) {
 pub struct MetaCatalog {
     /// The node's state machine (a clone: it shares meta.db).
     sm: super::meta::StateMachine,
+    /// For [`Catalog::freshness`](super::pg::check::Catalog::freshness): how far this server is, and how far the others
+    /// are.
+    raft: Arc<super::raft::RaftNode>,
+    cluster: Arc<super::cluster::Client>,
+    me: u64,
 }
+
+/// Why something that is missing in this server's copy is not called missing.
+const COPY_BEHIND: &str = "this server's copy of the metadata is not up to date";
+
+/// So long the other members of the group may take to say how far they are. A pass of the repair waits for it.
+const HOW_FAR_WAIT: Duration = Duration::from_secs(1);
+/// So long this server may then take to get there.
+const CATCH_UP_WAIT: Duration = Duration::from_secs(1);
 
 impl MetaCatalog {
     pub fn new(node: &Node) -> MetaCatalog {
+        MetaCatalog::of(
+            node.node_id,
+            node.sm.clone(),
+            node.raft.clone(),
+            node.cluster.clone(),
+        )
+    }
+
+    pub(crate) fn of(
+        me: u64,
+        sm: super::meta::StateMachine,
+        raft: Arc<super::raft::RaftNode>,
+        cluster: Arc<super::cluster::Client>,
+    ) -> MetaCatalog {
         MetaCatalog {
-            sm: node.sm.clone(),
+            sm,
+            raft,
+            cluster,
+            me,
+        }
+    }
+
+    /// Whether "not there" in this server's copy counts: only while the copy moves with the group. A server that was taken
+    /// out of it does not know what was saved since.
+    fn moves(&self) -> bool {
+        match self.raft.own_copy() {
+            super::raft::OwnCopy::UpToDate => true,
+            super::raft::OwnCopy::Behind | super::raft::OwnCopy::NotKnown => false,
+        }
+    }
+
+    /// Whether every file that was saved before this question is in this server's copy. The leader applies a commit
+    /// before it says "saved", and it is one of the voters, so this server asks each of them how far it is and waits
+    /// until it is there itself ([`newest`](super::pg::unsaved::newest), [`has_all`](super::pg::unsaved::has_all)). It
+    /// also waits for the end of its own log: after a power cut of all servers that may be further than what they applied.
+    async fn how_fresh(&self) -> Freshness {
+        let m = self.raft.metrics();
+        if m.running_state.is_err() {
+            return Freshness::MayBeBehind;
+        }
+        // a server without a vote never led, so nobody asks it, and it may be away
+        let voters: BTreeSet<u64> = m.membership_config.voter_ids().collect();
+        let member = m.membership_config.nodes().any(|(id, _)| *id == self.me);
+        if !member || !m.current_leader.is_some_and(|id| voters.contains(&id)) {
+            return Freshness::MayBeBehind;
+        }
+        let term = m.current_term;
+        let others = voters.into_iter().filter(|id| *id != self.me);
+        let asked = others.map(|id| async move {
+            let said = self.cluster.ping(id).await;
+            said.ok().and_then(|ping| super::raft::PeerRaft::of(&ping))
+        });
+        let said = tokio::time::timeout(HOW_FAR_WAIT, futures::future::join_all(asked)).await;
+        let newest = said
+            .ok()
+            .and_then(|said| super::pg::unsaved::newest(term, said));
+        let Some(newest) = newest else {
+            return Freshness::MayBeBehind;
+        };
+        let newest = m.last_log_index.map_or(newest, |end| end.max(newest));
+        let there = async {
+            while !super::pg::unsaved::has_all(self.raft.metrics().last_applied, term, newest) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        match tokio::time::timeout(CATCH_UP_WAIT, there).await {
+            Ok(()) => Freshness::UpToDate,
+            Err(_) => Freshness::MayBeBehind,
         }
     }
 }
 
 impl super::pg::check::Catalog for MetaCatalog {
+    fn freshness(&self) -> futures::future::BoxFuture<'_, Freshness> {
+        Box::pin(self.how_fresh())
+    }
+
     fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
         let chunk = *chunk;
         Box::pin(async move {
+            match self.known(&chunk).await {
+                Known::Is(read) => read,
+                Known::NotYet => Read::Failed(COPY_BEHIND.into()),
+            }
+        })
+    }
+
+    fn known<'a>(&'a self, chunk: &'a [u8; 16]) -> futures::future::BoxFuture<'a, Known> {
+        let chunk = *chunk;
+        Box::pin(async move {
+            // asked before the read: a copy that gets there after it says nothing about what was read
+            let moves = self.moves();
             match self.sm.read(move |db| db.chunk(&chunk)).await {
-                Read::Found(c) if c.is_placed() => Read::Found((c.len, c.blake3)),
+                Read::Found(c) if c.is_placed() => Known::Is(Read::Found((c.len, c.blake3))),
+                Read::Failed(e) => Known::Is(Read::Failed(e)),
                 // a row of the block store is no commit of a placement group
-                Read::Found(_) | Read::Absent => Read::Absent,
-                Read::Failed(e) => Read::Failed(e),
+                Read::Found(_) | Read::Absent if moves => Known::Is(Read::Absent),
+                Read::Found(_) | Read::Absent => Known::NotYet,
             }
         })
     }
 
     fn receipts(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<Vec<Receipt>>> {
         let chunk = *chunk;
-        Box::pin(self.sm.read(move |db| {
+        let moves = self.moves();
+        let read = self.sm.read(move |db| {
             db.chunk(&chunk).and_then(|c| {
                 db.chunk_shards(&chunk).map(|shards| {
                     shards
@@ -1784,7 +1957,13 @@ impl super::pg::check::Catalog for MetaCatalog {
                         .collect()
                 })
             })
-        }))
+        });
+        Box::pin(async move {
+            match read.await {
+                Read::Absent if !moves => Read::Failed(COPY_BEHIND.into()),
+                read => read,
+            }
+        })
     }
 }
 
@@ -1871,6 +2050,11 @@ impl LivenessSide for Node {
 
     fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {
         self.maps.set_overlay(view, own);
+        if let Some(cur) = self.control.map().and_then(|m| m.current()) {
+            let away =
+                super::pg::plan::away_disks(&cur.map, &self.maps.overlay(), UnixSecs::new(now()));
+            self.pg.saw_away(away, &cur.map);
+        }
     }
 
     fn overlay_seen(&self) {

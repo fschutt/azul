@@ -1,6 +1,9 @@
 //! The map's trust: only maps count that a map key signed for which the root vouches, a node never goes back to an older epoch or over
 //! to a fork, and a rotated key takes over through the root's word.
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+
 use super::*;
 use crate::fixture::{even, grid, link, map_key, map_key_of, root, root_of, vouched, vouched_by};
 use crate::map::{
@@ -47,6 +50,8 @@ fn memory_by(m: &ClusterMap, key_gen: u32) -> MapMemory {
         cluster_version: m.cluster_version,
         removed: Vec::new(),
         key_numbers: m.key_numbers.clone(),
+        settles: false,
+        dispute: None,
     }
 }
 
@@ -271,14 +276,590 @@ fn a_fork_is_refused() {
     assert!(out.take.is_none());
     assert!(matches!(out.refused[0].refusal, Refusal::Fork { .. }));
     assert!(out.refused[0].refusal.alerts());
-    // and an epoch 3 built on the fork does not chain onto what the node holds
+    // and an epoch 3 built on the fork does not chain onto what the node holds: it names a second epoch 2, which nobody lists
     let on_fork = key.sign(&other.successor(T0)).expect("signs");
     let out = accept(&anchored(&key), Some(&held), "eu1", &[on_fork], T0);
     assert!(out.take.is_none());
-    assert_eq!(refused(&out), [(3, Refusal::BrokenChain { prev_epoch: 2 })]);
+    assert_eq!(
+        refused(&out)[0],
+        (3, Refusal::BrokenChain { prev_epoch: 2 })
+    );
+    assert_eq!(disputed(&out), Some(2));
     // two different maps at one epoch in one poll: neither is taken
     let out = accept(&anchored(&key), None, "eu1", &[maps[1].1.clone(), fork], T0);
     assert_eq!(taken(&out), None);
+}
+
+/// Two histories that part after map 1: `one` is 1, 2, 3 and `other` is 1, 2', 3'. In 2 disk 3 has another weight, in 2' disk 4.
+struct TwoSides {
+    key: MapKey,
+    trust: MapTrust,
+    one: Vec<(ClusterMap, MapRow)>,
+    other: Vec<(ClusterMap, MapRow)>,
+}
+
+impl TwoSides {
+    fn new() -> TwoSides {
+        let key = map_key(0);
+        let first = chain(&key, 1).remove(0);
+        let side = |disk: usize| {
+            let mut second = first.0.successor(T0);
+            second.disks[disk].weight_milli = 500;
+            let third = second.successor(T0);
+            let signed = |map: ClusterMap| {
+                let row = key.sign(&map).expect("signs");
+                (map, row)
+            };
+            vec![first.clone(), signed(second), signed(third)]
+        };
+        TwoSides {
+            trust: anchored(&key),
+            one: side(3),
+            other: side(4),
+            key,
+        }
+    }
+
+    /// The rows of `one` and of `other` with these numbers.
+    fn rows(&self, one: &[usize], other: &[usize]) -> Vec<MapRow> {
+        let of = |side: &[(ClusterMap, MapRow)], numbers: &[usize]| {
+            let rows = numbers.iter().map(|n| side[n - 1].1.clone());
+            rows.collect::<Vec<_>>()
+        };
+        [of(&self.one, one), of(&self.other, other)].concat()
+    }
+
+    fn hashes(&self, epoch: usize) -> [MapHash; 2] {
+        [
+            map_hash(&self.one[epoch - 1].0),
+            map_hash(&self.other[epoch - 1].0),
+        ]
+    }
+
+    /// Map 4 on top of `one`, with the word of `root` about `counts`.
+    fn settled_by(&self, root: &RootKey, counts: &[(u64, MapHash)]) -> MapRow {
+        let row = self.key.sign(&self.one[2].0.successor(T0)).expect("signs");
+        root.settle(&row, counts.iter().copied().collect())
+            .expect("settles")
+    }
+
+    /// Map 4 with a word that says it is of the root key and is signed by another one: what somebody without the root key can write.
+    fn settled_by_a_stranger(&self, counts: &[(u64, MapHash)]) -> MapRow {
+        let stranger = root_of(2);
+        let mut map = self.one[2].0.successor(T0);
+        let row = self.key.sign(&map).expect("signs");
+        map.root = stranger.id();
+        let theirs = map_key_of(&stranger, 0, 7).sign(&map).expect("signs");
+        let word = stranger
+            .settle(&theirs, counts.iter().copied().collect())
+            .expect("settles");
+        let word = word.word().expect("a word");
+        MapRow {
+            sig: format!("{}.{word}", row.sig),
+            ..row
+        }
+    }
+
+    /// Map 4 with a word that a thief of the map key writes: it names the root key and has the map key's signature.
+    fn settled_by_the_map_key(&self) -> MapRow {
+        let row = self.settled();
+        let (signed, word) = row.sig.rsplit_once('.').expect("three parts");
+        let mut word: serde_json::Value =
+            serde_json::from_slice(&STANDARD.decode(word).expect("base64")).expect("a word");
+        let text = word["word"].as_str().expect("a text").to_string();
+        word["sig"] = self.key.sign_map(&text).expect("signs").into();
+        let word = STANDARD.encode(word.to_string());
+        MapRow {
+            sig: format!("{signed}.{word}"),
+            ..row
+        }
+    }
+
+    /// Map 4 as the operator makes it: the maps of `one` count.
+    fn settled(&self) -> MapRow {
+        let counts = [(2, self.hashes(2)[0]), (3, self.hashes(3)[0])];
+        self.settled_by(&root(), &counts)
+    }
+
+    /// A look at `rows` by a node that keeps `held`, and what it keeps after it.
+    fn look(&self, held: &MapMemory, rows: &[MapRow]) -> (Outcome, MapMemory) {
+        let out = accept(&self.trust, Some(held), "eu1", rows, T0);
+        let mut keeps = match &out.take {
+            Some((row, map)) => MapMemory::of(row, map),
+            None => held.clone(),
+        };
+        keeps.dispute = out.dispute.clone();
+        (out, keeps)
+    }
+}
+
+/// The number of the dispute that is open after this look, when the node says so among its refusals as well.
+fn disputed(out: &Outcome) -> Option<u64> {
+    let said = out.refused.iter().find_map(|r| match &r.refusal {
+        Refusal::Disputed { dispute } => Some(dispute),
+        _ => None,
+    });
+    assert_eq!(said, out.dispute.as_ref(), "{:?}", out.refused);
+    assert!(said.is_none() || out.refused.iter().any(|r| r.refusal.alerts()));
+    said.map(|d| d.epoch)
+}
+
+/// RED when a node that has seen 2 and 2' jumps over the disputed number to map 3.
+#[test]
+fn the_map_after_a_disputed_one_is_not_taken() {
+    let sides = TwoSides::new();
+    let held = memory(&sides.one[0].0);
+    let (out, keeps) = sides.look(&held, &sides.rows(&[1, 2, 3], &[2]));
+    assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+    assert_eq!(
+        keeps.dispute.map(|d| d.hashes),
+        Some(sides.hashes(2).into_iter().collect())
+    );
+    // the maps below the disputed number are taken
+    let fourth = sides.one[2].0.successor(T0);
+    let mut other = fourth.clone();
+    other.disks[5].weight_milli = 700;
+    let mut rows = sides.rows(&[2, 3], &[]);
+    rows.extend([fourth, other].map(|m| sides.key.sign(&m).expect("signs")));
+    let (out, keeps) = sides.look(&held, &rows);
+    assert_eq!((taken(&out), disputed(&out)), (Some((3, 0)), Some(4)));
+    assert_eq!(keeps.epoch, 3);
+}
+
+/// RED when the held map falls out of the comparison because the database lists it beside the other one.
+#[test]
+fn two_rows_with_the_held_number_in_one_answer_stop_later_maps() {
+    let sides = TwoSides::new();
+    let held = memory(&sides.one[1].0);
+    let (out, keeps) = sides.look(&held, &sides.rows(&[2, 3], &[2]));
+    assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+    assert!(keeps.same_map(&held), "it keeps the map it has");
+}
+
+/// The database has one row for a number, so this is how a node really meets it: it holds 2, the row is replaced, and later maps of
+/// both sides come. RED when the node forgets the dispute with the row.
+#[test]
+fn a_dispute_is_remembered_after_its_row_is_deleted_and_after_a_restart() {
+    let sides = TwoSides::new();
+    let held = memory(&sides.one[1].0);
+    let (out, keeps) = sides.look(&held, &sides.rows(&[], &[2]));
+    assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+    let looks = [
+        sides.rows(&[2, 3], &[]),
+        sides.rows(&[], &[2, 3]),
+        sides.rows(&[3], &[]),
+        sides.rows(&[1], &[]),
+        Vec::new(),
+    ];
+    for rows in looks {
+        // what the node reads back from its own disk after a restart
+        let text = serde_json::to_string(&keeps).expect("writes");
+        let read: MapMemory = serde_json::from_str(&text).expect("reads");
+        let (out, after) = sides.look(&read, &rows);
+        assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+        assert_eq!(after, keeps);
+    }
+}
+
+/// A node of before has no such field in its file, and one without a dispute writes none.
+#[test]
+fn a_memory_without_a_dispute_reads_and_is_written_as_before() {
+    let held = memory(&chain(&map_key(0), 1)[0].0);
+    let text = serde_json::to_string(&held).expect("writes");
+    assert!(!text.contains("dispute"), "{text}");
+    let read: MapMemory = serde_json::from_str(&text).expect("reads");
+    assert_eq!(read, held);
+}
+
+/// RED when the word of the root key does not bring every node to map 4, whichever side it is on and whatever it has seen.
+#[test]
+fn the_root_key_settles_a_dispute() {
+    let sides = TwoSides::new();
+    let settled = sides.settled();
+    let one = |n: usize| memory(&sides.one[n - 1].0);
+    let other = |n: usize| memory(&sides.other[n - 1].0);
+    let cases = [
+        ("holds 1", one(1), sides.rows(&[2, 3], &[2])),
+        ("holds 2", one(2), sides.rows(&[], &[2])),
+        ("holds 3", one(3), sides.rows(&[], &[3])),
+        ("holds 2'", other(2), sides.rows(&[2, 3], &[])),
+        ("holds 3'", other(3), sides.rows(&[2, 3], &[])),
+        ("holds 3' and knows of nothing", other(3), Vec::new()),
+    ];
+    for (who, held, seen) in cases {
+        let (out, keeps) = sides.look(&held, &seen);
+        assert_eq!(taken(&out), None, "{who}: {:?}", out.refused);
+        // in the same look, and later when only the last row is listed
+        for (held, rows) in [
+            (&held, [seen.clone(), vec![settled.clone()]].concat()),
+            (&keeps, vec![settled.clone()]),
+        ] {
+            let (out, after) = sides.look(held, &rows);
+            assert_eq!(taken(&out), Some((4, 0)), "{who}: {:?}", out.refused);
+            assert_eq!(after.dispute, None, "{who}");
+            assert_eq!(out.anew_from, Some(T0), "{who}");
+            // and the chain goes on from there
+            let fifth = out.take.expect("map 4").1.successor(T0);
+            let fifth = sides.key.sign(&fifth).expect("signs");
+            assert_eq!(taken(&sides.look(&after, &[fifth]).0), Some((5, 0)));
+        }
+    }
+}
+
+/// RED when a node goes on with its map 2 although a map 3 is built on another 2, or when it then no longer finds map 4, which settles it.
+#[test]
+fn a_map_that_names_another_one_before_it_opens_a_dispute() {
+    let sides = TwoSides::new();
+    let [ours, theirs] = [&sides.one, &sides.other].map(|side| memory(&side[1].0));
+    let hashes = Some(sides.hashes(2).into_iter().collect());
+    let (out, keeps) = sides.look(&ours, &sides.rows(&[1], &[3]));
+    assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+    assert_eq!(keeps.dispute.map(|d| d.hashes), hashes);
+    // map 2 is taken in the same look, and 3' does not follow it
+    let (out, keeps) = sides.look(&memory(&sides.one[0].0), &sides.rows(&[2], &[3]));
+    assert_eq!((taken(&out), disputed(&out)), (Some((2, 0)), Some(2)));
+    assert_eq!(keeps.dispute.map(|d| d.hashes), hashes);
+
+    let rows = [sides.rows(&[3], &[]), vec![sides.settled()]].concat();
+    let (out, keeps) = sides.look(&theirs, &rows);
+    assert_eq!((taken(&out), keeps.dispute), (Some((4, 0)), None));
+}
+
+/// The database was set back to map 1, and the operator signed a new map 2 there. RED when a node with map 3 says only that this one is
+/// old, or when it also says so about the map 2 that its own is built on.
+#[test]
+fn a_node_knows_the_map_right_below_its_own() {
+    let sides = TwoSides::new();
+    let third = &sides.one[2].0;
+    let held = memory(third);
+    let look =
+        |rows: Vec<MapRow>| accept_over(&sides.trust, Some(&held), Some(third), "eu1", &rows, T0);
+    let out = look(sides.rows(&[1], &[2]));
+    assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+    for rows in [
+        sides.rows(&[1, 2], &[]),
+        sides.rows(&[1], &[]),
+        sides.rows(&[3], &[2]),
+    ] {
+        assert_eq!(look(rows).dispute, None);
+    }
+    // map 4 settled it. Somebody deletes 3 and 4 and puts 3' back
+    let row = sides.settled();
+    let fourth = row.parse().expect("a map");
+    let held = MapMemory::of(&row, &fourth);
+    let rows = sides.rows(&[1], &[3]);
+    let out = accept_over(&sides.trust, Some(&held), Some(&fourth), "eu1", &rows, T0);
+    assert_eq!(refused(&out), [(3, Refusal::Older { held: 4 })]);
+}
+
+/// 3 and 3' are both built on 2, and the one that counts is 2', which has no map 3. RED when nothing can end the dispute about 3 then.
+#[test]
+fn a_dispute_ends_when_the_history_left_the_other_one_below_it() {
+    let sides = TwoSides::new();
+    let mut again = sides.one[2].0.clone();
+    again.disks[5].weight_milli = 700;
+    let again = sides.key.sign(&again).expect("signs");
+    let (_, keeps) = sides.look(
+        &memory(&sides.one[1].0),
+        &[sides.rows(&[3], &[]), vec![again]].concat(),
+    );
+    assert_eq!(keeps.dispute.as_ref().map(|d| d.epoch), Some(3));
+    let word = sides.settled_by(&root(), &[(2, sides.hashes(2)[1])]);
+    let (out, after) = sides.look(&keeps, &[word]);
+    assert_eq!((taken(&out), after.dispute), (Some((4, 0)), None));
+}
+
+/// A node holds 2', and map 3 is gone from the database. Map 4 does not fit 2': a server that was removed there is a member. RED when
+/// the node stops at it and never sees map 5, with which the root key says that 2 counts.
+#[test]
+fn a_word_of_the_root_key_is_found_behind_a_map_that_does_not_fit() {
+    let key = map_key(0);
+    let trust = anchored(&key);
+    let (first, theirs, _) = with_a_removed_server(&key);
+    let held = memory(&theirs);
+    let ours = first.successor(T0 + 1);
+    let fourth = ours.successor(T0).successor(T0);
+    let fifth = key.sign(&fourth.successor(T0)).expect("signs");
+    let counts = [(2, map_hash(&ours)), (4, map_hash(&fourth))];
+    let word = root()
+        .settle(&fifth, counts.into_iter().collect())
+        .expect("settles");
+    let fourth = key.sign(&fourth).expect("signs");
+    let look = |rows: &[MapRow]| accept_over(&trust, Some(&held), Some(&theirs), "eu1", rows, T0);
+    assert_eq!(taken(&look(&[fourth.clone(), fifth])), None);
+    let out = look(&[fourth, word]);
+    assert_eq!(taken(&out), Some((5, 0)), "{:?}", out.refused);
+}
+
+/// Files lie in the trash while nobody can fetch them back. RED when their time does not start anew with the map that settles the
+/// dispute: also on a server that sees that map only together with later ones, or not at all, and on one that starts with a clock that is
+/// ten days behind. RED too when an ordinary next map starts it anew.
+#[test]
+fn the_time_of_the_trash_starts_anew_with_the_map_that_settles_a_dispute() {
+    let sides = TwoSides::new();
+    let held = memory(&sides.one[1].0);
+    let settled = sides.settled();
+    let fifth = settled.parse().expect("a map").successor(T0);
+    let sixth = sides.key.sign(&fifth.successor(T0)).expect("signs");
+    let year = 365 * 86_400;
+    let ahead = sides.key.sign(&fifth.successor(T0 + year)).expect("signs");
+    let fifth = sides.key.sign(&fifth).expect("signs");
+    let look = |rows: &[MapRow], now: i64| {
+        let out = accept(&sides.trust, Some(&held), "eu1", rows, now);
+        (taken(&out).map(|(epoch, _)| epoch), out.anew_from)
+    };
+    let day = 86_400;
+    let third = sides.rows(&[3], &[]);
+    assert_eq!(look(&third, T0), (Some(3), None));
+    let all = [third, vec![settled.clone(), fifth, sixth.clone()]].concat();
+    assert_eq!(look(&all, T0 + day), (Some(6), Some(T0 + day)));
+    assert_eq!(look(&[settled], T0 - 10 * day), (Some(4), Some(T0)));
+    assert_eq!(look(&[sixth], T0 + day), (Some(6), Some(T0 + day)));
+    // the map key alone cannot say until when the trash is kept
+    assert_eq!(look(&[ahead], T0), (Some(6), Some(T0)));
+}
+
+/// RED when a server whose copy of its map is damaged does not take the same map from a row that has lost the word of the root key: it
+/// would stand still without a map.
+#[test]
+fn a_row_without_the_word_is_still_the_same_map() {
+    let sides = TwoSides::new();
+    let row = sides.settled();
+    let map = row.parse().expect("a map");
+    let settled = MapMemory::of(&row, &map);
+    let mut plain = row.clone();
+    let word = format!(".{}", row.word().expect("a word"));
+    plain.sig = plain.sig.replace(&word, "");
+    assert!(plain.word().is_none());
+    assert!(MapMemory::of(&plain, &map).same_map(&settled));
+    assert!(!memory(&sides.one[2].0).same_map(&settled));
+}
+
+/// RED when something ends a dispute that is not the word of this cluster's root key about this number and one of its maps.
+#[test]
+fn an_order_of_the_map_key_ends_no_dispute() {
+    let sides = TwoSides::new();
+    let (_, keeps) = sides.look(&memory(&sides.one[1].0), &sides.rows(&[], &[2]));
+    let [ours, theirs] = sides.hashes(2);
+    let third = map_hash(&sides.one[2].0);
+    let plain = sides.key.sign(&sides.one[2].0.successor(T0)).expect("4");
+    let mut moved = plain.clone();
+    let word = sides.settled().word().expect("a word").to_string();
+    moved.sig = format!("{}.{word}", moved.sig);
+    let mut stolen = sides
+        .key
+        .sign(&sides.one[2].0.successor(T0 + 1))
+        .expect("4");
+    stolen.sig = format!("{}.{word}", stolen.sig);
+    let mut broken = plain.clone();
+    broken.sig.push_str(".AAAA");
+    let bad = |out: &Outcome| {
+        let is = |r: &MapRefusal| matches!(r.refusal, Refusal::BadSettlement { .. });
+        out.refused.iter().any(is)
+    };
+    for (what, row, unreadable) in [
+        ("no word", plain, false),
+        (
+            "another number",
+            sides.settled_by(&root(), &[(3, ours)]),
+            false,
+        ),
+        (
+            "another root key",
+            sides.settled_by_a_stranger(&[(2, ours)]),
+            true,
+        ),
+        ("the word of another map", stolen, true),
+        (
+            "an order of the map key",
+            sides.settled_by_the_map_key(),
+            true,
+        ),
+        ("a broken word", broken, true),
+    ] {
+        let (out, after) = sides.look(&keeps, std::slice::from_ref(&row));
+        assert_eq!(
+            (taken(&out), disputed(&out)),
+            (None, Some(2)),
+            "{what}: {:?}",
+            out.refused
+        );
+        assert_eq!(bad(&out), unreadable, "{what}: {:?}", out.refused);
+        assert_eq!(after, keeps, "{what}");
+    }
+    // either of the two may be the one that counts, also a third one that this server never saw, and a word stays good with the row it
+    // was made for
+    let [theirs, third] = [theirs, third].map(|hash| sides.settled_by(&root(), &[(2, hash)]));
+    for row in [theirs, third, moved] {
+        assert_eq!(taken(&sides.look(&keeps, &[row]).0), Some((4, 0)));
+    }
+}
+
+/// On the side that counts, a map with the word of the root key may change no more than any other: here the numbers of the keys go back
+/// in map 4. RED
+/// when it is taken, or when the node then no longer takes map 5, which the operator signs after he has seen that.
+#[test]
+fn what_no_map_may_change_holds_for_one_that_settles_too() {
+    let sides = TwoSides::new();
+    let one_key = KeyNumbers {
+        given_out: 1,
+        signs_from: 1,
+    };
+    let counted = vec![GroupNumbers {
+        identity: one_key,
+        ..GroupNumbers::none_yet(0)
+    }];
+    let held = MapMemory {
+        key_numbers: counted.clone(),
+        ..memory(&sides.one[1].0)
+    };
+    let (_, keeps) = sides.look(&held, &sides.rows(&[], &[2]));
+    let fourth = sides.settled();
+    let (out, after) = sides.look(&keeps, std::slice::from_ref(&fourth));
+    assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+    assert!(
+        matches!(out.refused[0].refusal, Refusal::LowerKeyNumbers { .. }),
+        "{:?}",
+        out.refused
+    );
+    assert_eq!(after, keeps);
+    let mut fifth = fourth.parse().expect("a map").successor(T0);
+    fifth.key_numbers = counted;
+    let row = sides.key.sign(&fifth).expect("signs");
+    let counts = std::collections::BTreeMap::from([(2, sides.hashes(2)[0])]);
+    let row = root().settle(&row, counts).expect("settles");
+    let (out, after) = sides.look(&keeps, &[fourth, row]);
+    assert_eq!((taken(&out), after.dispute), (Some((5, 0)), None));
+}
+
+/// Somebody with the stolen map key signed 2': server 2 is removed there, disk 1 is out, the numbers of the keys are higher. RED when a
+/// server that took 2' holds that against map 4, or when it empties a disk that has been in use.
+#[test]
+fn a_server_with_the_map_that_lost_takes_the_one_that_counts() {
+    let key = map_key(0);
+    let trust = anchored(&key);
+    let (first, mut theirs, _) = with_a_removed_server(&key);
+    theirs.disks[0].state = DiskState::Draining;
+    theirs.key_numbers[0].identity = KeyNumbers {
+        given_out: 9,
+        signs_from: 9,
+    };
+    let held = MapMemory::of(&key.sign(&theirs).expect("signs"), &theirs);
+    let ours = first.successor(T0 + 1);
+    let third = |change: &dyn Fn(&mut ClusterMap)| {
+        let mut next = ours.successor(T0);
+        change(&mut next);
+        let row = key.sign(&next).expect("signs");
+        let counts = std::collections::BTreeMap::from([(2, map_hash(&ours))]);
+        root().settle(&row, counts).expect("settles")
+    };
+    let look = |row: MapRow| accept_over(&trust, Some(&held), Some(&theirs), "eu1", &[row], T0);
+    let out = look(third(&|_| ()));
+    assert_eq!(taken(&out), Some((3, 0)), "{:?}", out.refused);
+    let out = look(third(&|m| m.disks[0].state = DiskState::BurnIn));
+    let emptied = Refusal::BadTransition {
+        disk: first.disks[0].id,
+        from: DiskState::Draining,
+        to: DiskState::BurnIn,
+    };
+    assert_eq!((taken(&out), refused(&out)), (None, vec![(3, emptied)]));
+    // pieces lie on disk 1, so it has to stay in the list
+    let out = look(third(&|m| {
+        m.disks.remove(0);
+    }));
+    let dropped = Refusal::DroppedDisk {
+        disk: first.disks[0].id,
+        was: DiskState::Draining,
+    };
+    assert_eq!((taken(&out), refused(&out)), (None, vec![(3, dropped)]));
+}
+
+/// RED when a person who reads the refusal does not learn what still works.
+#[test]
+fn the_text_of_a_dispute_says_what_stands_still_and_what_goes_on() {
+    let sides = TwoSides::new();
+    let (out, _) = sides.look(&memory(&sides.one[1].0), &sides.rows(&[], &[2]));
+    let last = out.refused.last().expect("the dispute");
+    let text = last.refusal.to_string();
+    let [ours, theirs] = sides.hashes(2).map(|hash| hash.to_string());
+    for part in [
+        "2 signed maps have the number 2",
+        &ours[..12],
+        &theirs[..12],
+        "Until the root key says which one counts, no new file is taken",
+        "on an encrypted drive nothing can be saved, renamed or deleted",
+        "Reading goes on",
+        "taking a device or a person out works",
+        "nothing is lost",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+/// RED when somebody who only writes the database, or who found an old map key, can stop the cluster.
+#[test]
+fn a_map_without_a_good_signature_opens_no_dispute() {
+    let sides = TwoSides::new();
+    let held = memory(&sides.one[1].0);
+    let mut forged = sides.other[1].1.clone();
+    forged.sig = sides.one[1].1.sig.clone();
+    let stranger = map_key_of(&root_of(2), 0, 7);
+    let mut of_a_stranger = sides.other[1].0.clone();
+    of_a_stranger.root = stranger.root();
+    let of_a_stranger = stranger.sign(&of_a_stranger).expect("signs");
+    let mut unsigned = sides.other[1].1.clone();
+    unsigned.sig.clear();
+    for bad in [forged, of_a_stranger, unsigned] {
+        for held in [&held, &memory(&sides.one[0].0)] {
+            let rows = [vec![bad.clone()], sides.rows(&[2, 3], &[])].concat();
+            let (out, keeps) = sides.look(held, &rows);
+            assert_eq!(taken(&out), Some((3, 0)), "{:?}", out.refused);
+            assert_eq!(keeps.dispute, None);
+        }
+    }
+    // the same map twice, and another one below the held number
+    let rows = [sides.rows(&[2, 2, 3], &[]), sides.rows(&[3], &[])].concat();
+    assert_eq!(sides.look(&held, &rows).1.dispute, None);
+    let third = memory(&sides.one[2].0);
+    let (out, _) = sides.look(&third, &sides.rows(&[3], &[2]));
+    assert_eq!(out.dispute, None, "{:?}", out.refused);
+}
+
+#[test]
+fn a_replaced_key_opens_no_dispute() {
+    let (k0, k1, trust) = two_generations();
+    let maps = chain(&k0, 2);
+    let mut other = maps[1].0.clone();
+    other.disks[3].weight_milli = 500;
+    let by_new = k1.sign(&other).expect("signs");
+    let rows = [maps[1].1.clone(), by_new];
+    let now = T0 + 3600;
+    let retired = Refusal::RetiredKey { key_gen: 0 };
+    // held by the new key, and the old one still signs by the clock
+    let held = memory_by(&other, 1);
+    let out = accept(&trust, Some(&held), "eu1", &rows, now);
+    assert_eq!(refused(&out), [(2, retired.clone())]);
+    // the other way round it does: the held map is by the old key, and the new one signed another
+    let held = memory_by(&maps[1].0, 0);
+    let out = accept(&trust, Some(&held), "eu1", &rows, now);
+    assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+    // after the end of the old key only the new one counts
+    let below = memory_by(&maps[0].0, 0);
+    let out = accept(&trust, Some(&below), "eu1", &rows, now + KEY_OVERLAP_SECS);
+    assert_eq!((taken(&out), out.dispute.clone()), (Some((2, 1)), None));
+}
+
+#[test]
+fn the_root_key_settles_only_what_lies_below_the_map() {
+    let sides = TwoSides::new();
+    let row = &sides.one[2].1;
+    let hash = sides.hashes(2)[0];
+    let settle = |counts: &[(u64, MapHash)]| root().settle(row, counts.iter().copied().collect());
+    assert!(settle(&[(2, hash)]).is_ok());
+    assert!(settle(&[]).is_err());
+    assert!(settle(&[(2, hash), (3, hash)]).is_err());
+    let counts = std::collections::BTreeMap::from([(2, hash)]);
+    assert!(root_of(2).settle(row, counts).is_err());
 }
 
 #[test]

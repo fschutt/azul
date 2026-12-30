@@ -244,15 +244,18 @@ struct Case {
     /// The version in place when it is undone (`None`: there was none), and when it is done.
     old: Option<&'static str>,
     new: &'static str,
+    /// The version to go back to when it is done.
+    kept: Option<&'static str>,
 }
 
-const CASES: [Case; 4] = [
+const CASES: [Case; 5] = [
     Case {
         what: "the first install",
         before: &[],
         act: |hands, at| put(hands, at, &mut version("9")),
         old: None,
         new: "9",
+        kept: None,
     },
     Case {
         what: "the first update",
@@ -260,6 +263,7 @@ const CASES: [Case; 4] = [
         act: |hands, at| put(hands, at, &mut version("9")),
         old: Some("1"),
         new: "9",
+        kept: Some("1"),
     },
     Case {
         what: "an update",
@@ -267,6 +271,7 @@ const CASES: [Case; 4] = [
         act: |hands, at| put(hands, at, &mut version("9")),
         old: Some("2"),
         new: "9",
+        kept: Some("2"),
     },
     Case {
         what: "a revert",
@@ -274,8 +279,37 @@ const CASES: [Case; 4] = [
         act: back,
         old: Some("2"),
         new: "1",
+        kept: None,
+    },
+    Case {
+        what: "an update of a version that never worked",
+        before: &["1", "2"],
+        act: |hands, at| put_over(hands, at, Installed::Goes, &mut version("9")),
+        old: Some("2"),
+        new: "9",
+        kept: Some("1"),
     },
 ];
+
+#[test]
+fn a_version_that_never_worked_is_not_the_one_to_go_back_to() {
+    for system in SYSTEMS {
+        let (_dir, at) = app("swap-never-worked");
+        let hands = Dying::alive(system);
+        let goes =
+            |v: &'static str| put_over(&hands, &at, Installed::Goes, &mut version(v)).unwrap();
+        let there = || (whole(&at.current()), whole(&at.prev()));
+        put(&hands, &at, &mut version("1")).unwrap();
+        // the only one that there is stays
+        goes("2");
+        assert_eq!(there(), (Some("2".into()), Some("1".into())), "{system:?}");
+        goes("3");
+        assert_eq!(there(), (Some("3".into()), Some("1".into())), "{system:?}");
+        is_tidy(&at);
+        back(&hands, &at).unwrap();
+        assert_eq!(there(), (Some("1".into()), None), "{system:?}");
+    }
+}
 
 /// Stops `case` after each number of steps. `after` gets the folder as the dead process left it.
 fn at_every_step(case: &Case, system: System, after: &mut dyn FnMut(usize, &Folders)) -> usize {
@@ -316,7 +350,7 @@ fn is_repaired(what: &str, case: &Case, system: System, at: &Folders) {
     if version_now.as_deref() == Some(case.new) && case.new == "9" {
         assert_eq!(
             whole(&at.prev()).as_deref(),
-            case.old,
+            case.kept,
             "{what}: the version to go back to"
         );
     }

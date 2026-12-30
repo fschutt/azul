@@ -59,8 +59,9 @@ impl<S: Store> Inner<S> {
     /// Asks the metadata group to make `written` the object at `place`, if `only_if` holds there.
     ///
     /// # Errors
-    /// Nobody knows whether it counted: the group did not answer. Whoever asks the same again hears what became
-    /// of it, and [`Inner::settle`] decides it.
+    /// [`Refused::TooFew`]: it did not count, and it never will, because nothing was logged. Every other one:
+    /// nobody knows whether it counted. Whoever asks the same again hears what became of it, and
+    /// [`Inner::settle`] decides it.
     pub(super) async fn commit(
         &self,
         written: &BodyWritten,
@@ -122,7 +123,7 @@ impl<S: Store> Inner<S> {
     /// answer for good. In the other order a commit that was still on its way could count after the look.
     ///
     /// # Errors
-    /// The metadata group does not answer now.
+    /// The metadata group does not answer now. That is never [`Refused::TooFew`]: the commit before this may count.
     pub(super) async fn settle(
         &self,
         written: &BodyWritten,
@@ -132,10 +133,11 @@ impl<S: Store> Inner<S> {
         if let Some(session) = written.session {
             let end = RaftRequest::SessionAbort { session, at: 0 };
             let ended = self.store.propose(end).await;
-            ended.map_err(|why| Refused::by_store(&why, "ending an upload"))?;
+            ended.map_err(|why| Refused::by_store(&why, "ending an upload").after_a_step())?;
         }
         let row = self.store.row(place).await;
-        let row = row.map_err(|why| Refused::by_store(&why, "looking for an object"))?;
+        let row =
+            row.map_err(|why| Refused::by_store(&why, "looking for an object").after_a_step())?;
         match row {
             Some(row) if row.etag == mark.to_string() => {
                 version_of(row.version, row.created_at).map(Fate::Counted)

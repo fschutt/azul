@@ -1,0 +1,15 @@
+# row: S1112
+# why: the loop that keeps the voters does not ask whether two maps are in dispute: a server becomes a voter by one of two maps
+# killers: azinit:s3d::tests::the_loop_changes_no_voter_during_a_dispute
+# replay: iso/scripts/mutants.sh --patch iso/mutants/S1112-voter-loop.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/mod.rs
++++ b/iso/crates/azinit/src/s3d/mod.rs
+@@ -3303,7 +3303,7 @@ async fn membership_loop<H: VoterHost>(node: Arc<H>) {
+             continue;
+         }
+         let input = destroy_input(&*node).await;
+-        if let Err(why) = input.and_then(|_| voters_may_change(node.dispute().as_ref())) {
++        if let Err(why) = input.and_then(|_| voters_may_change(None)) {
+             let why = format!("the Raft voters stay as they are: {why}");
+             if waiting.as_deref() != Some(why.as_str()) {
+                 status::status_event(azlin_proto::events::EventKind::Membership, why.clone());

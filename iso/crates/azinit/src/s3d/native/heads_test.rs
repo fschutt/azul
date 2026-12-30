@@ -3,7 +3,7 @@
 use azlin_proto::contract4::native::Status;
 use azlin_regbase::SpaceId;
 use azlin_seams::Epoch;
-use azlin_wire::refuse::{BadRequest, Conflict, Lost, Refusal, WhyBad};
+use azlin_wire::refuse::{BadRequest, Conflict, Lost, Refusal, WhyBad, WhyWait};
 
 use super::super::test_bed::*;
 use super::*;
@@ -142,11 +142,61 @@ async fn a_lost_answer_is_looked_up() {
 
     bed.desk.around().fault = Some(Fault::LostBefore("Commit"));
     let got = bed.ask(&alice, cas(on(1, b"one")), b"two").await;
-    assert_eq!(got.status(), Status::RetryAfter);
+    // it was handed to the group, so nobody promises that nothing was done
+    assert_eq!(got.waits(), WhyWait::Node);
     assert_eq!(bed.desk.entries().last(), Some(&"SessionAbort"));
     assert_eq!(read(&bed, &alice).await, now);
     let got = bed.ask(&alice, cas(on(1, b"one")), b"two").await;
     assert_eq!(got.done::<HeadSetAnswer>().number.get(), 2);
+}
+
+/// While the group has no leader, or too few pieces of the old head can be read, nothing of a question is done, and
+/// the client hears that. RED when it hears "it may have been done": it then says so to its user, also of a read.
+#[tokio::test]
+async fn with_too_few_servers_nothing_is_done_and_the_answer_says_so() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let got = bed.ask(&alice, cas(Expected::Never), b"one").await;
+    got.done::<HeadSetAnswer>();
+    let get = HeadGet {
+        space: HERS,
+        newest: Newest::Never,
+    };
+    let set = || cas(on(1, b"one"));
+
+    bed.desk.around().fault = Some(Fault::NoLeader);
+    let got = bed.ask(&alice, get.clone(), b"").await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
+    let got = bed.ask(&alice, set(), b"two").await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
+
+    // the leader goes between the bytes and their commit
+    bed.desk.around().fault = Some(Fault::NoLeaderFor("Commit"));
+    let got = bed.ask(&alice, set(), b"two").await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
+    let last = bed.desk.entries().pop();
+    assert_eq!(last, Some("SessionAbort"), "the bytes keep their room");
+    bed.desk.around().fault = None;
+    assert_eq!(read(&bed, &alice).await, (at(1, b"one"), b"one".to_vec()));
+
+    bed.desk.break_disks();
+    let got = bed.ask(&alice, get, b"").await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
+    let got = bed.ask(&alice, set(), b"two").await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
+}
+
+/// The new head counts, its answer gets lost, and then the group has no leader, so the node cannot look. RED when it
+/// says "nothing was done": the client then sends the same change again without a look, on a head that is gone.
+#[tokio::test]
+async fn a_head_that_may_count_is_never_called_not_done() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    bed.desk.around().fault = Some(Fault::LostAfterThenNoLeader("Commit"));
+    let got = bed.ask(&alice, cas(Expected::Never), b"one").await;
+    assert_eq!(got.waits(), WhyWait::Node);
+    bed.desk.around().fault = None;
+    assert_eq!(read(&bed, &alice).await, (at(1, b"one"), b"one".to_vec()));
 }
 
 /// RED when a node that cannot read says "nobody has written one yet": the device then begins the space anew.

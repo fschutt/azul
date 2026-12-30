@@ -446,7 +446,7 @@ fn the_sheets_show_the_commands_that_do_the_same() {
     let back = commands(&ws, &DeploySheet::RollBack { page: company.clone() });
     assert!(back[0].starts_with("azproxy deploy --percent 100"), "{back:?}");
     let preview = commands(&ws, &DeploySheet::Preview { page: company.clone() });
-    assert!(preview[0].starts_with("azproxy preview --site www.example.org --version 5"), "{preview:?}");
+    assert!(preview[0].starts_with("azproxy site preview www.example.org --version 5"), "{preview:?}");
     assert!(preview[0].contains("--minutes 60"));
     assert!(commands(&ws, &DeploySheet::Links { page: company }).is_empty());
 }

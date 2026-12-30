@@ -175,7 +175,10 @@ fn repair_status_says_settled_or_how_long_it_takes() {
         settled: true,
     };
     assert!(repair_status_text(&d).contains("every placement group is whole and in place"));
+    // no node has work, and one of them has not looked since a server came back
     d.settled = false;
+    let t = repair_status_text(&d);
+    assert!(t.contains("not known yet"), "{t}");
     d.bytes_left = 4_000_000_000;
     d.rate = 100_000_000;
     d.eta_secs = Some(azlin_proto::units::Secs::new(40));

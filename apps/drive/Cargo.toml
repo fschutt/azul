@@ -82,6 +82,8 @@ azlin-bridge = { path = "../bridge", features = ["os-keyring"] }
 ctor = "1.0"
 
 [dev-dependencies]
+# Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.
+azlin-testroom = { path = "../../libs/testroom" }
 # The one temporary folder for tests (azul_storage::testing::TempDir), and the keyring a test reaches
 # (`azlin_keyring()`, which `run` and `wrap` build): a map of the process, never the owner's system
 # keychain (the libazul the tests link ignores AZ_KEYRING=memory; X-TESTFIX-AZUL2-4). Dev only:

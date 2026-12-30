@@ -14,7 +14,7 @@ use azlin_sdt::{
     sitemeta_web::{Code, CodeProgram, ServerFunction},
 };
 use azrun::{
-    bridge::{self, Link},
+    bridge,
     functions::{
         set::{self, FunctionSet, Runtime},
         GUEST_TREE,
@@ -30,7 +30,7 @@ use crate::{
     door::Door,
     peers::secrets::Secret,
     relay::audit::AuditLog,
-    runner_says::{missing_runner, socket_for},
+    runner_says::{self, missing_runner},
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -89,19 +89,19 @@ fn secret_names(meta: &SiteMeta) -> Vec<String> {
 /// start. The program of a site mostly asks for the key of another service. A value that was made here would look like a wrong key there, so the version
 /// waits, and the status of the site names what to set.
 fn secrets_for(store: &Store, shared: &Shared, host: &str, meta: &SiteMeta, relay: Option<&azrun::plan::RelayLink>) -> Result<Vec<(String, String)>, NoSecrets> {
-    let (root, names) = (store.proxy_root(), secret_names(meta));
+    let (proxy, names) = (store.proxy(), secret_names(meta));
     match meta.web.program() {
         None | Some(CodeProgram::Php) => {}
         Some(CodeProgram::Module(_)) => {
             // The password for the relay is made here for each site, and nobody sets it.
-            let is_there = |name: &str| (relay.is_some() && name == "DB_PASSWORD") || Secret::read(root, host, name).is_some();
+            let is_there = |name: &str| (relay.is_some() && name == "DB_PASSWORD") || Secret::read(&proxy, host, name).is_some();
             let unset: Vec<String> = names.iter().filter(|name| !is_there(name)).cloned().collect();
             if !unset.is_empty() {
                 return Err(NoSecrets::Unset(unset));
             }
         }
     }
-    app::secrets_of(root, host, &names, relay, shared.hub().map(Arc::as_ref))
+    app::secrets_of(&proxy, host, &names, relay, app::Lacking::of(shared))
 }
 
 /// What runs the functions of a version, the folder in which they find its files, and the variables that all of them share.
@@ -194,7 +194,7 @@ impl Service {
         let state_file = store.functions_state_file();
         let Some(host) = self.shown.first().and_then(|shown| app::host_of(&shown.site)) else {
             if self.desk.is_some() {
-                let link = Link::new(socket_for(store.proxy_root()));
+                let link = runner_says::link(store);
                 if let Some(desk) = &self.desk {
                     for version in self.told.keys() {
                         let _ = link.stop_functions(desk.host(), *version);
@@ -232,7 +232,7 @@ impl Service {
         }
         let audit = AuditLog::open(store.functions_audit_file(), AUDIT_BYTES, AUDIT_FILES).ok();
         let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| eprintln!("azproxy: {line}"));
-        let desk = Arc::new(Functions::new(host, Arc::new(Link::new(socket_for(store.proxy_root()))), audit, say).counted_in(Arc::clone(&shared.numbers)));
+        let desk = Arc::new(Functions::new(host, Arc::new(runner_says::link(store)), audit, say).counted_in(Arc::clone(&shared.numbers)));
         shared.set_functions(Some(Arc::clone(&desk)));
         self.desk = Some(Arc::clone(&desk));
         desk
@@ -244,7 +244,7 @@ impl Service {
         desk.set_versions(
             self.shown.iter().map(|shown| Version { root: shown.site.root, number: shown.site.version, live: Some(shown.site.root) == live, list: Arc::new(functions_of(&shown.site).to_vec()) }).collect(),
         );
-        if let Some(why) = missing_runner(store.proxy_root()) {
+        if let Some(why) = missing_runner(store) {
             return Err(why);
         }
         let group = app::runner_group(store);
@@ -253,7 +253,7 @@ impl Service {
             let (may, line) = (Arc::clone(&desk), Arc::new(|line: &str| eprintln!("azproxy: {line}")));
             self.door = Some(reach::open(&store.reach_socket(host), group, Arc::new(move |asked| may.may_reach(asked)), Arc::new(connect_public), line)?);
         }
-        let link = Link::new(socket_for(store.proxy_root()));
+        let link = runner_says::link(store);
         let state = link.state(None).map_err(|note| format!("app runner: {note}"))?;
         if state["server_functions"].as_bool() != Some(true) {
             return Err(state["no_functions"].as_str().unwrap_or("the app runner of this server runs no server functions: update it (azproxy update)").to_string());
@@ -271,7 +271,7 @@ impl Service {
             // Once for each version: this looks at every file of it.
             if !self.told.contains_key(&site.version) || self.laid.get(&site.version) != Some(&site.root) {
                 if let Some(group) = group {
-                    app::open_the_way(store.proxy_root(), site.dir(), group)?;
+                    app::open_the_way(store.base_root(), site.dir(), group)?;
                 }
                 bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("the files of version {} cannot be laid out: {note}", site.version))?;
                 self.laid.insert(site.version, site.root);

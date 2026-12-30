@@ -74,8 +74,8 @@ mod tests {
         );
         let png = render_dom_to_image(dom, css, 200.0, 100.0, 1.0).unwrap();
         assert!(!png.is_empty());
-        // Write to tmp for manual inspection
-        let _ = std::fs::write("/tmp/azul_svg_rounded_rect.png", &png);
+        // Written to target/tmp, for whoever wants to look at it
+        let _ = std::fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/azul_svg_rounded_rect.png"), &png);
     }
 
     #[test]
@@ -100,7 +100,7 @@ mod tests {
         let css = css_for(".target", "width:100px;height:100px;background-color:gold;");
         let png = render_dom_to_image(dom, css, 100.0, 100.0, 1.0).unwrap();
         assert!(!png.is_empty());
-        let _ = std::fs::write("/tmp/azul_svg_star.png", &png);
+        let _ = std::fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/azul_svg_star.png"), &png);
     }
 
     #[test]
@@ -116,9 +116,9 @@ mod tests {
         let png = render_svg_to_png(&svg_data, 900, 900).unwrap();
         assert!(!png.is_empty());
         assert_eq!(&png[0..4], &[0x89, b'P', b'N', b'G']);
-        std::fs::write("/tmp/azul_tiger_svg.png", &png).unwrap();
+        std::fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/azul_tiger_svg.png"), &png).unwrap();
         eprintln!(
-            "Tiger rendered to /tmp/azul_tiger_svg.png ({} bytes)",
+            "Tiger rendered to azul_tiger_svg.png in target/tmp ({} bytes)",
             png.len()
         );
     }
@@ -135,9 +135,9 @@ mod tests {
 
         let png = render_svg_to_png(&svg_data, 400, 400).unwrap();
         assert!(!png.is_empty());
-        std::fs::write("/tmp/azul_test_svg.png", &png).unwrap();
+        std::fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/azul_test_svg.png"), &png).unwrap();
         eprintln!(
-            "Test SVG rendered to /tmp/azul_test_svg.png ({} bytes)",
+            "Test SVG rendered to azul_test_svg.png in target/tmp ({} bytes)",
             png.len()
         );
     }

@@ -54,7 +54,7 @@ fn a_link_is_not_followed_and_a_pipe_keeps_nobody_waiting() {
     assert_eq!(folder.folder("folder").map(|_| ()), Err(Fault::Link(bed.path().join("in/folder"))));
     assert_eq!(folder.text("file", 10), Err(Fault::Link(bed.path().join("in/file"))));
     let pipe = bed.path().join("in/pipe");
-    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    azul_testroom::named_pipe(&pipe);
     assert_eq!(folder.is("pipe"), Ok(Some(Is::Other)));
     assert!(matches!(folder.text("pipe", 10), Err(Fault::OtherKind { .. })));
 }

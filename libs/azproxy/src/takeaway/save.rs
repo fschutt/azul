@@ -15,8 +15,8 @@ use azdrive_cli::tools::{
     timefmt::{size, utc},
 };
 
-use super::{below, earlier_of, is_file, look, people, plain, places, secrets, trouble, version_of, Listing, SiteHas};
-use crate::catchup::SIGNED_FILE;
+use super::{below, earlier_of, folders_of, is_file, look, people, plain, places, secrets, trouble, version_of, Listing, Part, SiteHas};
+use crate::store::{Store, SIGNED_FILE};
 
 /// What stays free on a disk that files are copied to.
 const LEAVE_FREE: u64 = 64 * 1024 * 1024;
@@ -102,18 +102,26 @@ fn file(from: &Path, to: &Path) -> Result<(), Failure> {
     target.sync_all().map_err(|error| trouble(to, &error))
 }
 
+/// The folder in what is kept for the websites of networks that the server went out of, each in the folder with the name of its network.
+static NETWORKS_BEFORE: &str = "networks-before";
+
+/// Where the website `site` goes in the folder `kept`.
+fn place_of(kept: &Path, site: &SiteHas) -> PathBuf {
+    site.from.map_or_else(|| kept.to_path_buf(), |from| kept.join(NETWORKS_BEFORE).join(from.to_string())).join(&site.host)
+}
+
 /// Whether there is room at `to` for what does not lie on the same disk.
-fn room(listing: &Listing, root: &Path, runner: Option<&Path>, to: &Path) -> Result<(), Failure> {
+fn room(listing: &Listing, parts: &[Part], to: &Path) -> Result<(), Failure> {
     let disk = |path: &Path| fs::metadata(path).map(|meta| meta.dev());
     let target = disk(to).map_err(|error| trouble(to, &error))?;
     // One that cannot be looked at counts as another disk: the check is then too strict, never too loose.
     let is_elsewhere = |path: PathBuf| !disk(&path).is_ok_and(|disk| disk == target);
     let mut needed = 0u64;
-    for site in &listing.sites {
-        if let Some((_, amount)) = site.version.filter(|_| is_elsewhere(root.join("sites"))) {
+    for (site, part) in listing.sites.iter().filter_map(|site| Some((site, parts.iter().find(|part| part.from == site.from)?))) {
+        if let Some((_, amount)) = site.version.filter(|_| is_elsewhere(part.store.sites_dir())) {
             needed = needed.saturating_add(amount.bytes);
         }
-        let Some(runner) = runner else { continue };
+        let Some(runner) = &part.runner else { continue };
         for (name, amount) in &site.data {
             if is_elsewhere(runner.join("mounts").join(&site.host).join(name)) {
                 needed = needed.saturating_add(amount.bytes);
@@ -139,8 +147,8 @@ fn room(listing: &Listing, root: &Path, runner: Option<&Path>, to: &Path) -> Res
 /// # Errors
 ///
 /// Every failure leaves the server as it was: the part that was made is taken away again.
-pub fn save(root: &Path, runner: Option<&Path>, to: &Path, now: u64) -> Result<Option<PathBuf>, Failure> {
-    let listing = look(root, runner, None)?;
+pub fn save(proxy: &Store, runner: Option<&Path>, to: &Path, now: u64) -> Result<Option<PathBuf>, Failure> {
+    let (listing, parts) = (look(proxy, runner, None)?, folders_of(proxy, runner)?);
     if listing.has_nothing() {
         return Ok(None);
     }
@@ -154,13 +162,13 @@ pub fn save(root: &Path, runner: Option<&Path>, to: &Path, now: u64) -> Result<O
     if meta.mode() & 0o077 != 0 {
         return Err(Failure::config("dir-too-open", format!("{} is open to other users: chmod 700 it", to.display())));
     }
-    room(&listing, root, runner, to)?;
+    room(&listing, &parts, to)?;
     let stamp: String = utc(now).chars().map(|c| match c { ' ' => '-', ':' => '.', c => c }).collect();
     let taken = |name: &str| fs::symlink_metadata(to.join(name)).is_ok() || fs::symlink_metadata(to.join(format!("{name}.part"))).is_ok();
     let name = std::iter::once(stamp.clone()).chain((2..1000).map(|number| format!("{stamp}-{number}"))).find(|name| !taken(name)).ok_or_else(|| Failure::new(exit::FAILED, "exists", format!("{} is full of folders of this second", to.display())))?;
     let (part, whole) = (to.join(format!("{name}.part")), to.join(&name));
     folder(&part)?;
-    let done = fill(root, runner, &listing, &part, &whole, now).and_then(|()| fs::rename(&part, &whole).map_err(|error| trouble(&whole, &error))).and_then(|()| sync(to));
+    let done = fill(&Kept { base: proxy.base_root(), runner, listing: &listing, whole: &whole, now }, &parts, &part).and_then(|()| fs::rename(&part, &whole).map_err(|error| trouble(&whole, &error))).and_then(|()| sync(to));
     if let Err(failure) = done {
         // The folder was made above and holds second names and copies: the originals are where they were.
         let left = if part.exists() { fs::remove_dir_all(&part).err() } else { None };
@@ -172,11 +180,41 @@ pub fn save(root: &Path, runner: Option<&Path>, to: &Path, now: u64) -> Result<O
     Ok(Some(whole))
 }
 
-fn fill(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whole: &Path, now: u64) -> Result<(), Failure> {
+/// What is kept from which server, and where it lies in the end.
+struct Kept<'a> {
+    /// The folder of the proxy.
+    base: &'a Path,
+    /// The home of the app runner.
+    runner: Option<&'a Path>,
+    listing: &'a Listing,
+    whole: &'a Path,
+    now: u64,
+}
+
+fn fill(kept: &Kept<'_>, parts: &[Part], part: &Path) -> Result<(), Failure> {
     let mut run = Run::default();
+    if parts.len() > 1 {
+        folder(&part.join(NETWORKS_BEFORE))?;
+    }
+    for of in parts {
+        fill_from(of, kept.listing, part, &mut run)?;
+    }
+    if !run.others.is_empty() {
+        perm::write_file(&part.join("not-kept.txt"), format!("{}\n", run.others.join("\n")).as_bytes(), 0o600, false)?;
+    }
+    perm::write_file(&part.join("PUT-BACK.txt"), how_to(kept, part, !run.others.is_empty()).as_bytes(), 0o600, false)?;
+    sync(part)
+}
+
+/// Keeps the websites from the folder of one network.
+fn fill_from(of: &Part, listing: &Listing, part: &Path, run: &mut Run) -> Result<(), Failure> {
+    let (root, runner) = (of.store.room_root(), of.runner.as_deref());
+    if let Some(from) = of.from {
+        folder(&part.join(NETWORKS_BEFORE).join(from.to_string()))?;
+    }
     let places = places(root, runner)?;
-    for site in &listing.sites {
-        let to = part.join(&site.host);
+    for site in listing.sites.iter().filter(|site| site.from == of.from) {
+        let to = place_of(part, site);
         folder(&to)?;
         let place = places.get(&site.host).and_then(|place| place.folder.as_deref());
         let version = place.map(version_of).transpose()?.flatten().and_then(|(_, name)| place.map(|from| from.join("versions").join(name)));
@@ -198,7 +236,7 @@ fn fill(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whol
         if !keys.is_empty() {
             folder(&to.join("keys"))?;
             for key in &keys {
-                file(&root.join("secrets").join(&site.host).join(key), &to.join("keys").join(key))?;
+                file(&of.store.secrets_dir().join(&site.host).join(key), &to.join("keys").join(key))?;
             }
             sync(&to.join("keys"))?;
         }
@@ -222,44 +260,62 @@ fn fill(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whol
         }
         sync(&to)?;
     }
-    if !run.others.is_empty() {
-        perm::write_file(&part.join("not-kept.txt"), format!("{}\n", run.others.join("\n")).as_bytes(), 0o600, false)?;
+    match of.from {
+        Some(from) => sync(&part.join(NETWORKS_BEFORE).join(from.to_string())).and_then(|()| sync(&part.join(NETWORKS_BEFORE))),
+        None => Ok(()),
     }
-    perm::write_file(&part.join("PUT-BACK.txt"), how_to(root, runner, listing, part, whole, !run.others.is_empty(), now).as_bytes(), 0o600, false)?;
-    sync(part)
 }
 
 /// The commands that put it back, for a person who reads the folder a year later.
-#[allow(clippy::too_many_arguments)]
-fn how_to(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whole: &Path, others: bool, now: u64) -> String {
+fn how_to(kept: &Kept<'_>, part: &Path, others: bool) -> String {
+    let Kept { base, runner, listing, whole, now } = *kept;
     let user_of = |folder: &Path| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // A service of the system has a folder and a user of the same name; one of a user has its files in his home.
-    let of_the_system = root.starts_with("/var/lib");
-    let owner = |folder: &Path| if of_the_system { format!(" -o {0} -g {0}", user_of(folder)) } else { String::new() };
+    let of_the_system = base.starts_with("/var/lib");
+    // The folder of the network that the server is in when the files come back. `now` is a link that the service itself can change, so nobody but the user of the
+    // service goes through it: the commands read a file as root and hand its text over.
+    let root = base.join(crate::store::rooms::NOW).display().to_string();
+    let as_user = |folder: &Path| if of_the_system { format!("runuser -u {} -- ", user_of(folder)) } else { String::new() };
+    let as_service = as_user(base);
+    let make = |folders: &str| format!("  {as_service}install -d -m 0700 {folders}\n");
+    let put = |from: &str, to: &str| format!("  {as_service}sh -c 'umask 077; cat > \"$1\"' sh {to} < {from}\n");
     let mut text = format!(
         "This is what azproxy kept when it was taken away from this server on {} UTC.\n\nTo put a website back, install azproxy on a server first (azproxy install USER@HOST, with --runner for a website with an app). Copy this\nfolder there, go into it and run the commands of the website{}, in this order.\n",
         utc(now),
         if of_the_system { " as root" } else { "" }
     );
+    if runner.is_some() && listing.sites.iter().any(|site| site.from.is_none() && !site.data.is_empty()) {
+        text.push_str(&format!("\nFirst, for the files of the apps: the name of the network that the server is in now\n  network=$({as_service}readlink {root}); network=${{network##*/}}\n"));
+    }
     for site in &listing.sites {
         let host = &site.host;
-        text.push_str(&format!("\n== {host}\n{}\n", site.kept_text()));
+        text.push_str(&format!("\n== {}\n{}\n", site.label(), site.kept_text()));
+        if let Some(from) = site.from {
+            text.push_str(&format!("  # it lies in {NETWORKS_BEFORE}/{from}/{host}. The server had gone out of that network, so nothing puts it back by itself\n"));
+            continue;
+        }
         if !site.keys.is_empty() {
-            let (root, own) = (root.display(), owner(root));
-            text.push_str(&format!("  # the keys of the app; in a network on every server\n  install -d -m 0700{own} {root}/secrets {root}/secrets/{host}\n  install -m 0600{own} {host}/keys/* {root}/secrets/{host}/\n"));
+            text.push_str("  # the keys of the app; in a network on every server\n");
+            text.push_str(&make(&format!("{root}/secrets {root}/secrets/{host}")));
+            text.push_str(&format!("  tar -C {host}/keys -cf - . | {as_service}tar -C {root}/secrets/{host} -xf -\n"));
         }
         if let Some(runner) = runner.filter(|_| !site.data.is_empty()) {
-            let (own, at, user) = (owner(runner), runner.display(), user_of(runner));
-            text.push_str(&format!("  # the files of the app\n  install -d -m 0750{own} {at}/mounts {at}/mounts/{host}\n  cp -R {host}/data/. {at}/mounts/{host}/\n  chown -R {user}:{user} {at}/mounts/{host}\n  find {at}/mounts/{host} -type d -exec chmod 0750 {{}} +\n  find {at}/mounts/{host} -type f -exec chmod 0640 {{}} +\n"));
+            let (own, home) = (as_user(runner), runner.display());
+            let at = format!("{home}/networks/\"$network\"");
+            text.push_str(&format!("  # the files of the app\n  {own}install -d -m 0750 {home}/networks {at} {at}/mounts {at}/mounts/{host}\n  tar -C {host}/data -cf - . | {own}tar -C {at}/mounts/{host} -xf -\n  {own}find {at}/mounts/{host} -type d -exec chmod 0750 {{}} +\n  {own}find {at}/mounts/{host} -type f -exec chmod 0640 {{}} +\n"));
         }
         if site.access {
-            text.push_str(&format!("  # how visitors sign in, before the deploy: without it the website would be open, and its visitors would be strangers to the app\n  install -d -m 0700{own} {root}/sites {root}/sites/{host} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/access.txt {root}/sites/{host}/visitor/access.txt\n", own = owner(root), root = root.display()));
+            text.push_str("  # how visitors sign in, before the deploy: without it the website would be open, and its visitors would be strangers to the app\n");
+            text.push_str(&make(&format!("{root}/sites {root}/sites/{host} {root}/sites/{host}/visitor")));
+            text.push_str(&put(&format!("{host}/access.txt"), &format!("{root}/sites/{host}/visitor/access.txt")));
         }
         if site.version.is_some() {
             text.push_str(&how_to_deploy(site, whole, part.join(host).join("site.sdt").is_file(), of_the_system));
         }
         if site.visitors {
-            text.push_str(&format!("  # the visitors with their passkeys, after the deploy\n  install -d -m 0700{own} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/visitors.txt {root}/sites/{host}/visitor/visitors.txt\n", own = owner(root), root = root.display()));
+            text.push_str("  # the visitors with their passkeys, after the deploy\n");
+            text.push_str(&make(&format!("{root}/sites/{host}/visitor")));
+            text.push_str(&put(&format!("{host}/visitors.txt"), &format!("{root}/sites/{host}/visitor/visitors.txt")));
         }
         if !site.earlier.is_empty() {
             text.push_str(&format!("  # {host}/earlier holds the visitors and the sign-in of the times before the website was taken away and came again. Nothing uses them\n"));

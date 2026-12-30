@@ -1334,9 +1334,9 @@ fn an_open_that_recovered_after_a_crash_says_so_and_a_clean_one_does_not() {
 /// the operator sees why new shards go elsewhere.
 #[tokio::test]
 async fn a_disk_that_fills_up_leaves_one_disk_full_event() {
-    crate::util::logging::init("", log::LevelFilter::Info, false);
+    // the writer of the disk logs it on its own thread; no other test opens a disk with this id
+    let said = crate::util::logging::Watch::new("azlin-data93:");
     let dir = tempfile::tempdir().unwrap();
-    // a disk id no other test opens: the event buffer is the whole process's
     let store = open(dir.path(), &[93], cfg());
     put(&store, 93, chunk(60), 0, 4_000).await;
     store.faults().set(
@@ -1351,10 +1351,8 @@ async fn a_disk_that_fills_up_leaves_one_disk_full_event() {
         let req = put_req(93, chunk(n), 0, &bytes);
         assert!(store.put(&req, Bytes::from(bytes)).await.is_err(), "full");
     }
-    let full: Vec<_> = crate::util::logging::take_events()
-        .into_iter()
-        .filter(|e| e.kind == "disk_full" && e.message.starts_with("azlin-data93:"))
-        .collect();
+    let mut full = said.events();
+    full.retain(|e| e.kind == "disk_full");
     assert_eq!(full.len(), 1, "{full:?}");
 }
 

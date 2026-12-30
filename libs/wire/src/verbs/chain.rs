@@ -9,6 +9,7 @@ use azlin_regbase::{DeviceId, LeaderTime, SignerId, SpaceId, UserGroupId};
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch};
 
 use crate::{
+    bad::Bad,
     body::BodyLength,
     head::Header,
     limits::{COSIGNERS_MOST, ENVELOPES_MOST},
@@ -160,6 +161,10 @@ impl Answer for EntriesAnswer {
             SpaceRow::MOST
         };
         BodyLength::Frames { each: EACH }
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        self.rest.check(self.rows)
     }
 }
 

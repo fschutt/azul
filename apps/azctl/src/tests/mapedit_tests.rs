@@ -482,7 +482,7 @@ fn hovering_a_server_or_a_disk_shows_its_facts() {
             "Bay: Slot 07",
             "State: Being tested \u{2192} In use",
             "Share: 100 % (8.3 % of all new data)",
-            "It holds 4.0 TB."
+            "It holds 4.0 TB"
         ]
     );
 }

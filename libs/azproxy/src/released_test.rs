@@ -1,13 +1,14 @@
+use std::path::Path;
+
 use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    commands,
-    control::trust,
-    fixtures::{container, keyset, Keyset, SITE},
-    proxylist::{accept as take_list, sign as sign_list, Member, ProxyList},
-    records::{fingerprint, generate_control_key, public_text},
+    fixtures::{container, in_network, keyset, signed_list, Keyset, SITE},
+    peers::takes::tests::leaves,
+    records::generate_control_key,
+    serverlist::ServerList,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -15,7 +16,7 @@ const HOST: &str = "site.example.org";
 const DAYS: u64 = 30;
 
 fn sample() -> Release {
-    Release { network: "main".to_string(), host: HOST.to_string(), new: [0xaa; 32], old: Some([0xbb; 32]), percent: 5, database: Database::NotOnAFile, issued: NOW }
+    Release { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), new: [0xaa; 32], old: Some([0xbb; 32]), percent: 5, database: Database::NotOnAFile, issued: NOW }
 }
 
 /// A server that trusts the owner and is in the network `main`, with a site in the mode staged.
@@ -28,17 +29,9 @@ struct Bench {
 
 fn bench() -> Bench {
     let dir = TempDir::new("azproxy-released");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
     let store = Store::new(dir.path().join("a"));
-    commands::keygen(store.root(), &mut Vec::new()).unwrap();
-    trust(&store, &public_text(&public), false).unwrap();
-    let list = ProxyList {
-        network: "main".to_string(),
-        serial: 1,
-        issued: NOW,
-        members: vec![Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
-    };
-    take_list(&store, &sign_list(&list, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    in_network("main", 1, &owner, &[("a", &store)]);
     store.ensure_site(HOST).unwrap();
     Bench { dir, store, keys: keyset(), owner }
 }
@@ -83,7 +76,7 @@ impl Bench {
 }
 
 fn release(new: [u8; 32], old: Option<[u8; 32]>, percent: u8, issued: u64) -> Release {
-    Release { network: "main".to_string(), host: HOST.to_string(), new, old, percent, database: Database::NotOnAFile, issued }
+    Release { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), new, old, percent, database: Database::NotOnAFile, issued }
 }
 
 #[test]
@@ -124,8 +117,8 @@ fn only_the_key_of_the_owner_makes_a_release_and_every_byte_counts() {
     assert_eq!(open(&public, &text.replace("percent 5", "percent 6"), NOW).unwrap_err().code, "release-signature");
     assert_eq!(open(&public, &text, NOW - 2 * 86_400).unwrap_err().code, "release-future");
     // The signature of a list is no signature of a release, whatever the text says.
-    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: Vec::new() };
-    let signature = sign_list(&list, &secret, NOW, &mut OsRng).unwrap().lines().last().unwrap().to_string();
+    let list = ServerList { network: "main".to_string(), origin: crate::fixtures::ORIGIN, serial: 1, issued: NOW, members: Vec::new() };
+    let signature = signed_list(&list, &secret).lines().last().unwrap().to_string();
     assert_eq!(open(&public, &format!("{}{signature}\n", sample().body()), NOW).unwrap_err().code, "release-signature");
 }
 
@@ -137,14 +130,13 @@ fn a_server_keeps_the_release_that_was_signed_last_and_none_of_another_network()
     assert!(matches!(bench.take(&sample()).unwrap(), Taken::Same(_)), "the same one again is no error");
     assert_eq!(code(&Release { issued: NOW - 1, ..sample() }), "release-older");
     assert_eq!(code(&Release { percent: 50, ..sample() }), "release-conflict");
-    assert_eq!(held(bench.store.root(), HOST), Some(sample()), "what is held stays");
+    assert_eq!(held(&bench.store, HOST), Some(sample()), "what is held stays");
     assert!(matches!(bench.take(&Release { percent: 50, issued: NOW + 1, ..sample() }).unwrap(), Taken::New(_)));
-    assert_eq!(code(&Release { network: "other".to_string(), issued: NOW + 2, ..sample() }), "release-network");
+    assert_eq!(code(&Release { network: "other".to_string(), origin: crate::fixtures::ORIGIN, issued: NOW + 2, ..sample() }), "release-network");
     let old = bench.signed(&Release { issued: NOW + 3, ..sample() });
     assert_eq!(accept(&bench.store, &old, NOW + (DAYS + 1) * 86_400, DAYS).unwrap_err().code, "release-expired");
     // A server that was taken out of the network takes none of it any more.
-    let out = ProxyList { network: "main".to_string(), serial: 2, issued: NOW, members: Vec::new() };
-    take_list(&bench.store, &sign_list(&out, &bench.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    leaves(&bench.store, &bench.owner);
     assert_eq!(code(&Release { issued: NOW + 4, ..sample() }), "release-network");
 }
 
@@ -255,10 +247,10 @@ fn a_rollback_reaches_a_server_that_never_had_the_version_that_was_taken_back() 
 fn a_site_that_is_taken_away_takes_its_release_with_it() {
     let bench = bench();
     bench.take(&sample()).unwrap();
-    assert_eq!(list_text(&bench.store, "main"), format!("{HOST} {NOW} -\n"));
-    assert_eq!(list_text(&bench.store, "other"), "", "a member of another network learns nothing");
+    assert_eq!(list_text(&bench.store, &crate::fixtures::no_servers("main")), format!("{HOST} {NOW} -\n"));
+    assert_eq!(list_text(&bench.store, &crate::fixtures::no_servers("other")), "", "a member of another network learns nothing");
     forget(&bench.store, HOST, NOW + 60).unwrap();
-    assert!(held(bench.store.root(), HOST).is_none() && list_text(&bench.store, "main").is_empty());
+    assert!(held(&bench.store, HOST).is_none() && list_text(&bench.store, &crate::fixtures::no_servers("main")).is_empty());
     // Another server that was off hands out the release from before: it is not taken again, and the next one of the owner is.
     assert_eq!(bench.take(&sample()).unwrap_err().code, "release-older");
     assert_eq!(bench.take(&Release { issued: NOW + 60, ..sample() }).unwrap_err().code, "release-older");
@@ -375,16 +367,10 @@ fn the_release_of_the_last_command_is_the_one_that_the_servers_hold() {
     let mut bench = bench();
     let home = crate::home::Home::new(bench.dir.path().join("owner"));
     let keys = home.control_keys(true).unwrap().keys;
-    let public = public_text(&keys.verify_keys());
+    // The owner has another key now, and gives the server his list anew.
+    crate::control::trust(&bench.store, &crate::records::public_text(&keys.verify_keys()), true).unwrap();
     bench.owner = keys;
-    trust(&bench.store, &public, true).unwrap();
-    let list = ProxyList {
-        network: "main".to_string(),
-        serial: 2,
-        issued: NOW,
-        members: vec![Member { name: "a".to_string(), id: fingerprint(&bench.store.bridge_public().unwrap()), link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
-    };
-    take_list(&bench.store, &sign_list(&list, &bench.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    in_network("main", 2, &bench.owner, &[("a", &bench.store)]);
     home.save_record(&owner_record()).unwrap();
     let ssh = Reached { key: crate::scripted::Scripted::on("192.0.2.10", 22, 1).key, bench: &bench, given: std::sync::Mutex::new(Vec::new()) };
     azworkspace_core::ssh::pin(&home.known_hosts(), &ssh.key).unwrap();
@@ -405,7 +391,7 @@ fn the_release_of_the_last_command_is_the_one_that_the_servers_hold() {
     let before = ssh.given.lock().unwrap().len();
     let (last, told) = give(two, None, 100, NOW + 70);
     assert_eq!((last.issued, told.len(), ssh.given.lock().unwrap().len()), (NOW + 3_601, 1, before + 2), "refused once, then signed again");
-    assert_eq!(held(bench.store.root(), HOST), Some(last));
+    assert_eq!(held(&bench.store, HOST), Some(last));
     assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
 }
 

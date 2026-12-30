@@ -50,7 +50,7 @@ fn only_the_process_that_was_seen_is_ended() {
         process::{Command, Stdio},
     };
     let real = Path::new("/proc");
-    let mut child = Command::new("sleep").arg("600").stdin(Stdio::null()).spawn().unwrap();
+    let mut child = Command::new(azul_testroom::child()).args(["wait", "600000"]).stdin(Stdio::null()).spawn().unwrap();
     let Read::Known(seen) = process(real, child.id()) else { panic!("not read") };
     assert_eq!((seen.parent, seen.state), (std::process::id(), State::Runs));
 

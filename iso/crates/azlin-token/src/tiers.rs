@@ -526,8 +526,14 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     // another read may have taken a newer map meanwhile
     let newer = |m: &ClusterMap| st.map_memory.as_ref().is_none_or(|h| h.epoch <= m.epoch);
     if let Some((row, map)) = outcome.take.filter(|(_, map)| newer(map)) {
-        st.map_memory = Some(MapMemory::of(&row, &map));
+        st.map_memory = Some(MapMemory {
+            dispute: outcome.dispute,
+            ..MapMemory::of(&row, &map)
+        });
         st.capacity = Some(prices::capacity_of(&map));
+    } else if let (Some(held), Some(dispute)) = (st.map_memory.as_mut(), outcome.dispute) {
+        // two valid maps with one number: the one that was read before stays until the root key has said which one counts
+        held.dispute = Some(dispute);
     }
     if trusted {
         st.map_key_rows = trust.rows().to_vec();

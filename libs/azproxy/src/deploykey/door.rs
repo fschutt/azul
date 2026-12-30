@@ -44,7 +44,6 @@ use super::{
     PATH,
 };
 use crate::{
-    catchup::MOST_FILE_BYTES,
     firstrun::{self, Outcome},
     http::{self, Response},
     limits::Limits,
@@ -66,6 +65,8 @@ pub const MOST_OF_SITE: usize = 3;
 /// The tickets that are read at the same moment before anybody has proven anything: of all addresses, and of one.
 pub const MOST_UNPROVEN: usize = 64;
 const MOST_OF_ADDRESS: usize = 4;
+/// The most bytes of a package. A visitor of the internet sends it, before its publisher is known.
+const MOST_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// The seconds that a ticket has to come: it is a few kilobytes in one piece. A place that somebody holds with nothing is free again soon.
 const TICKET_SECONDS: u64 = 4;
 /// When a stranger hears that there is nothing, counted from the end of his ticket: longer than the look at the list and the check of a
@@ -139,7 +140,7 @@ impl Uploads {
     pub fn wait_for_the_others(&self, now: u64) {
         let Some(proxy) = self.proxy.get() else { return };
         let own = crate::control::proxy_fingerprint(proxy).unwrap_or_default();
-        let shared = |host: &String| proxy.site(host).ok().and_then(|site| list::held(&site, now).ok().flatten()).is_some_and(|keys| !keys.keys.is_empty() && keys.servers.iter().any(|server| *server != own));
+        let shared = |host: &String| proxy.site(host).ok().and_then(|site| list::held(&site, now).ok().flatten()).is_some_and(|keys| !keys.keys.is_empty() && keys.servers.iter().any(|server| server.id != own));
         let sites: BTreeSet<String> = proxy.site_names().into_iter().filter(shared).collect();
         *locked(&self.shut_at) = Some(Instant::now());
         self.deaf.store(!sites.is_empty(), Ordering::SeqCst);
@@ -389,7 +390,7 @@ impl Upload<'_> {
             return Ok(answer(
                 200,
                 &json!({
-                    "v": 1, "server": crate::control::proxy_fingerprint(&Store::new(self.site.proxy_root()))?, "site": keys.site, "key": key.name, "may": key.may.word(), "until": key.until, "next": next,
+                    "v": 1, "server": crate::control::proxy_fingerprint(&self.site.proxy())?, "site": keys.site, "key": key.name, "may": key.may.word(), "until": key.until, "next": next,
                     "site_id": live.as_ref().map(|live| hex(&live.site_id)), "live": live.as_ref().map(|live| live.version),
                     "app": services.app.as_ref().map(|app| app.word.text()), "app_version": services.app.as_ref().map(|app| app.version), "setup": setup.as_ref().map(Outcome::to_json),
                 }),

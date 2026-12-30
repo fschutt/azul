@@ -88,10 +88,11 @@ fn publish(web: &Path, root: &Pair, named: &Pair, key: &Pair, version: &str) {
         issued: now,
         days: 400,
         rollout: Rollout::Everyone,
+        safe_from: BTreeMap::new(),
         notes: BTreeMap::new(),
         folders: BTreeMap::from([("azwriter".to_string(), "docs".to_string())]),
     };
-    let list = list_of(web, &[Asset { name, app: "AzWriter".into(), column: column.into() }], &plan, None).unwrap();
+    let list = list_of(web, &[Asset { name, app: "AzWriter".into(), column: column.into() }], &plan, None, &[]).unwrap();
     let statement = KeyStatement { number: 1, issued: now, until: now + 86_400, root: root.0.clone(), key: named.0.clone() };
     let bundle = Bundle::new(Vec::new(), signed(root, statement.text()), signed(key, list.text()));
     std::fs::write(web.join("stable.json"), bundle.to_bytes()).unwrap();
@@ -113,13 +114,9 @@ fn program(fetching: &Fetching) -> String {
     std::fs::read_to_string(&writer(fetching).registration.binary).unwrap()
 }
 
-#[test]
-fn a_signed_release_is_installed_updated_and_taken_back_and_a_forged_one_is_refused() {
-    let dir = TempDir::new("jobs-signed");
-    let web = dir.path().join("web");
-    let (root, key, stranger) = (pair(), pair(), pair());
-    let address = serve(web.clone());
-    let azlin_dir = dir.path().join(".azlin");
+/// A computer whose Azlin folder is below `dir`. It believes `root`, and asks `address` for updates.
+fn computer(dir: &Path, address: &str, root: &Pair) -> Fetching {
+    let azlin_dir = dir.join(".azlin");
     let config = serde_json::json!({"updates": {
         "manifest_url": format!("{address}/{{channel}}.json"),
         "root_public_key": RootPin::of(1, &root.0).to_string(),
@@ -128,21 +125,30 @@ fn a_signed_release_is_installed_updated_and_taken_back_and_a_forged_one_is_refu
     std::fs::write(azlin_dir.join("config.json"), config.to_string()).unwrap();
     let (shared, problem) = AzlinConfig::load(&azlin_dir.join("config.json"));
     assert_eq!(problem, None);
-    let f = Fetching {
+    Fetching {
         places: Places {
             config: azlin_dir.join("config.json"),
             install_dir: azlin_dir.join("apps"),
             azlin_dir,
-            home: dir.path().to_path_buf(),
-            data_home: dir.path().join(".local/share"),
-            start_menu: dir.path().join("Start Menu"),
+            home: dir.to_path_buf(),
+            data_home: dir.join(".local/share"),
+            start_menu: dir.join("Start Menu"),
             os: Os::Linux,
         },
         updates: shared.updates,
         keys: &[],
         floors: &[],
         cohort: 99,
-    };
+    }
+}
+
+#[test]
+fn a_signed_release_is_installed_updated_and_taken_back_and_a_forged_one_is_refused() {
+    let dir = TempDir::new("jobs-signed");
+    let web = dir.path().join("web");
+    let (root, key, stranger) = (pair(), pair(), pair());
+    let address = serve(web.clone());
+    let f = computer(dir.path(), &address, &root);
     let entry = model::entry("azwriter").unwrap();
 
     publish(&web, &root, &key, &key, "1.0.0");
@@ -206,4 +212,45 @@ fn nothing_is_installed_when_the_choices_cannot_be_written() {
     let failed = steps.iter().filter(|s| matches!(s, Progress::Installed { result: Err(why), .. } if why.contains("config.json"))).count();
     assert_eq!((failed, steps.len()), (2, 4), "{steps:?}");
     assert!(!dir.path().join("apps").exists());
+}
+
+#[test]
+fn a_version_that_did_not_open_is_named_and_stays_on_offer_after_the_person_went_back() {
+    let dir = TempDir::new("jobs-did-not-open");
+    let web = dir.path().join("web");
+    let (root, key) = (pair(), pair());
+    let f = computer(dir.path(), &serve(web.clone()), &root);
+    let entry = model::entry("azwriter").unwrap();
+    publish(&web, &root, &key, &key, "1.0.0");
+    done(Job::Install { apps: vec![entry], channel: Channel::Stable, autoupdate: true, install_dir: None }, &f);
+    publish(&web, &root, &key, &key, "1.1.0");
+    done(Job::Update { apps: vec![(writer(&f), None)] }, &f);
+    assert_eq!(program(&f), "program 1.1.0");
+    let named = || {
+        let steps = done(Job::Requests, &f);
+        let [Progress::DidNotOpen { apps }] = steps.as_slice() else { panic!("{steps:?}") };
+        apps.iter().map(|(key, line)| format!("{key} {} {}", line.version, line.back)).collect::<Vec<_>>()
+    };
+    assert!(named().is_empty(), "nobody has started it");
+
+    let paths = f.places.app("azwriter");
+    let _due = opened::started(&paths, "1.1.0", unix_now() - 61);
+    assert_eq!(named(), ["azwriter 1.1.0 1.0.0"]);
+    assert_eq!(program(&f), "program 1.1.0", "it is only said");
+
+    let steps = done(Job::GoBack { entry }, &f);
+    assert!(steps.iter().any(|s| matches!(s, Progress::WentBack { result: Ok((left, r)), .. } if left == "1.1.0" && r.version == "1.0.0")), "{steps:?}");
+    assert_eq!(program(&f), "program 1.0.0");
+    assert!(named().is_empty());
+    // Read again as the next AzWorkspace does.
+    let (shared, _) = AzlinConfig::load(&f.places.config);
+    let f = Fetching { updates: shared.updates, ..f.clone() };
+    let steps = done(Job::Check { apps: vec![writer(&f)] }, &f);
+    assert!(steps.iter().any(|s| matches!(s, Progress::Checked { status: Status::Staged(r), .. } if r.version == "1.1.0")), "{steps:?}");
+
+    let _due = opened::started(&paths, "1.0.0", unix_now());
+    std::fs::write(opened::file(&paths), "{}").unwrap();
+    let steps = done(Job::Uninstall { entry }, &f);
+    assert!(steps.iter().any(|s| matches!(s, Progress::Uninstalled { result: Ok(()), .. })), "{steps:?}");
+    assert!(!opened::file(&paths).exists(), "an uninstall takes the record along");
 }

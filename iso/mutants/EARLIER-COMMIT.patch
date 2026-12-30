@@ -1,0 +1,15 @@
+# row: S1139
+# why: after a power cut a server takes the old number that a new leader begins with for the end of what was saved
+# killers: azinit:s3d::raft::voters_tests::a_new_leader_says_how_much_was_saved_only_after_an_entry_of_its_own_counts
+# replay: iso/scripts/mutants.sh --patch iso/mutants/EARLIER-COMMIT.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -1535,7 +1535,7 @@
+             return Err(Box::new(RaftError::Fatal(openraft::error::Fatal::Stopped)));
+         };
+         let term = req.vote.leader_id().term;
+-        let committed = req.leader_commit.filter(|at| at.leader_id.term == term);
++        let committed = req.leader_commit.filter(|at| at.leader_id.term <= term);
+         let answer = raft.append_entries(req).await.map_err(Box::new)?;
+         match answer {
+             AppendEntriesResponse::Success
