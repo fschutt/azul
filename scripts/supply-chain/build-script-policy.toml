@@ -2357,35 +2357,28 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "runs a Python interpreter (PYO3_PYTHON/VIRTUAL_ENV/CONDA_PREFIX/PATH) to probe ABI and emit link cfgs"
-reviewed = ["0.27.2:dee465b672f4ddf2f75eb55d9310db46ffe4ee6b7a7a14422ab54bb8526b6f1f"]
+reviewed = ["0.29.3:6bf2eff0c5e679812801049305267b039b8cda37fdebc484110a0622155bb342"]
 
 [crate."pyo3-build-config"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "spawns the host Python interpreter to introspect ABI/lib config, writes it to OUT_DIR"
-reviewed = ["0.27.2:390bfd339609406f489cc045aaf1d346aa11e1b638f9928d77e8c9e7e45c4ecc"]
+reviewed = ["0.29.3:cd1f49f53cd37b77a0410406b80fb04275354ff6510e17c11bb20a174cf38328"]
 
 [crate."pyo3-ffi"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "runs the target Python interpreter to read its sysconfig, then emits libpython link + version cfgs"
-reviewed = ["0.27.2:1d3000cc8a6a4cfff56ac046977c00fa5948b624450f4fb7581e0fdec79861bb"]
+reviewed = ["0.29.3:fa647c8259b6d16b5e8682c384603ad88192c7489db5fe12c91ab356beec47b1"]
 
 [crate."pyo3-macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro expanding #[pyclass]/#[pymethods]; backend reads the PyO3 config inside rustc"
-reviewed = ["0.27.2:c3544bbb636ce3444ebab862fcb76349111cb97c546b244c21addb11abb451ea"]
-
-[crate."pyo3-macros-backend"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "build.rs prints check-cfg + rustc-version feature cfgs; src expands #[pyclass]/#[pymethods]"
-reviewed = ["0.27.2:d37d275e8d0e49f0c1dc5810a116decf1b613a1199f6a304b9d2ee379af5c424"]
+reviewed = ["0.29.3:e6996c3551e7450be8cd38e22e1def6d9dd486a941255f5a8370cb5423543da7"]
 
 [crate."quinn"]  # build-script
 allow = true
