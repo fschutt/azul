@@ -10,14 +10,14 @@ use azlin_seams::SpaceId;
 use azlin_sync_node::{Order, SignedRecord, What};
 use azlin_wire::{
     claimed::Claimed,
-    head::Header,
+    head::{Body, Header},
     ids::{Named, ObjectClass, ObjectName},
     limits::NAMES_MOST,
     refuse::{Missing, NotFound, Refusal},
     values::{Count, ReadBytes, ReadLength},
     verbs::{
         After, Deleted, Deletions, HowMuch, Listed, ObjectDelete, ObjectGet, ObjectList,
-        ObjectRestore, Objects, PingAnswer, Rest, Returned, Returns, Wanted, WhichObjects,
+        ObjectRestore, Objects, PingAnswer, Returned, Returns, Wanted, WhichObjects,
     },
 };
 use bytes::Bytes;
@@ -82,8 +82,8 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     pub objects: Vec<Listed>,
-    /// Whether the list goes on after the last of them.
-    pub rest: Rest,
+    /// Where the next page begins. `None`: this was the last one.
+    pub next: Option<After>,
 }
 
 impl Client {
@@ -194,46 +194,25 @@ impl Client {
         after: After,
     ) -> Result<Claimed<Page>, NotDone> {
         let most = Count::new(u64::from(NAMES_MOST)).ok_or_else(unwritable)?;
-        let make = |_| {
-            Ok(ObjectList {
-                space,
-                class,
-                which,
-                after: after.clone(),
-                most,
-            })
+        let asked = ObjectList {
+            space,
+            class,
+            which,
+            after,
+            most,
         };
+        let make = |_| Ok(asked.clone());
         self.until_stopped(Box::pin(async {
             let answer = self
                 .ask(make, Bytes::new(), Objects::MOST, Whom::Anybody)
                 .await;
             let answer = answer.map_err(Unanswered::into_not_done)?;
             let odd = |_| NotDone::NoAnswer(Lost::Odd);
-            let objects = Objects::decode(&answer.body)
-                .map_err(odd)?
-                .objects
-                .into_vec();
+            let page = Objects::read(&answer.body).map_err(odd)?;
             // A node that begins the list anew each time would keep a caller busy for ever.
-            let mut last = match &after {
-                After::Start => None,
-                After::Name { name } => Some(name),
-            };
-            for object in &objects {
-                let is_of_the_class = match class {
-                    // A pack with the records of a log has the name of a pack.
-                    ObjectClass::Records => object.name.class() == ObjectClass::Pack,
-                    ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Drop => {
-                        object.name.class() == class
-                    }
-                };
-                if !is_of_the_class || last.is_some_and(|last| *last >= object.name) {
-                    return Err(NotDone::NoAnswer(Lost::Odd));
-                }
-                last = Some(&object.name);
-            }
-            let rest = answer.said.to_ask_next().rest;
-            rest.check_count(objects.len()).map_err(odd)?;
-            Ok(Claimed::of(Page { objects, rest }))
+            let next = answer.said.to_check().next(&asked, &page).map_err(odd)?;
+            let objects = page.objects.into_vec();
+            Ok(Claimed::of(Page { objects, next }))
         }))
         .await
     }
@@ -262,20 +241,16 @@ impl Client {
             };
             let page = self.list(space, ObjectClass::Pack, WhichObjects::There, after);
             let page = page.await?;
-            let Page { objects, rest } = page.to_ask_next();
+            let Page { objects, next } = page.to_ask_next();
             for object in objects {
                 if let ObjectName::Pack { id } = &object.name {
                     left.remove(id);
                 }
             }
             let is_past = |object: &Listed| object.name >= ObjectName::Pack { id: last };
-            after = match (rest, objects.last()) {
-                (Rest::More, Some(object)) if !is_past(object) => After::Name {
-                    name: object.name.clone(),
-                },
-                (Rest::More | Rest::End, _) => {
-                    return Ok(Claimed::of(left.into_iter().collect()));
-                }
+            after = match next {
+                Some(next) if !objects.last().is_some_and(is_past) => next.clone(),
+                Some(_) | None => return Ok(Claimed::of(left.into_iter().collect())),
             };
         }
         Err(NotDone::NoAnswer(Lost::Odd))
