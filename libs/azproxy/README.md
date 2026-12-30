@@ -241,17 +241,18 @@ A network is a name for proxies that get the same pages. It is a file on the own
 folder of azproxy. AzWorkspace reads and writes the same file through the library of this program. The `/deploy` of AzDrive
 puts a page on one proxy, the one of its record in `proxies/NAME`, and does not read the networks:
 
-The first server that is installed makes the network `main`; a later one joins when it is told to (`install --network main`,
-or `network add`):
+A server that is installed without `--network` joins the network `default`, which is made when there is none. `install --network shop`
+puts it into `shop` instead. A server that is in a network stays in it when it is installed again. `azproxy network` shows all of them:
 
 ```text
-azproxy network add main two
+azproxy install root@203.0.113.7
 azproxy deploy ./site --site pages.example.org
-azproxy status --network main
+azproxy network
 ```
 
-* `deploy` needs the folder (or a `.sdt` file) and, the first time, the site. With one network the network is not said, and
-  the folder is remembered for the site (`folders/HOST.txt` in the folder of azproxy), so the next time `azproxy deploy ./site`
+* `deploy` needs the folder (or a `.sdt` file) and, the first time, the site. Without `--network` a new site goes to `default`; when there
+  are other networks and no `default`, `deploy` names them and stops. The network and
+  the folder are remembered for the site (`folders/HOST.txt` in the folder of azproxy), so the next time `azproxy deploy ./site`
   is all. The first version goes live at once; after it the site is in the mode `staged`, so a new version is kept on every
   server until `azproxy deploy --percent N` names who sees it, and the version that is live keeps answering. With
   `"first": "staged"` under `deploy` in `azproxy.json` the first version is kept on the servers too, and so is each next one until a version has

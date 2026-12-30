@@ -102,13 +102,26 @@ fn the_first_network_is_made_without_being_asked_and_shown_from_the_second() {
     let (mut ws, _) = with_proxies();
     let limits = Limits::default();
     let c = ctx(ANNA, &limits);
-    let first = ws.ensure_main_network(&c, NetworkKind::Pages).expect("main");
-    assert_eq!(ws.network(&first).map(|n| n.name.as_str()), Some(MAIN_NETWORK));
-    assert_eq!(ws.ensure_main_network(&c, NetworkKind::Pages).expect("the same"), first);
+    let first = ws.ensure_first_network(&c, NetworkKind::Pages).expect("default");
+    assert_eq!(ws.network(&first).map(|n| n.name.as_str()), Some(DEFAULT_NETWORK));
+    assert_eq!(ws.ensure_first_network(&c, NetworkKind::Pages).expect("the same"), first);
     assert!(!ws.networks_shown(NetworkKind::Pages));
     ws.add_network(&c, "edge", NetworkKind::Pages).expect("a second network");
     assert!(ws.networks_shown(NetworkKind::Pages));
     assert!(!ws.networks_shown(NetworkKind::Runners), "the runners have none");
+    let mesh = ws.ensure_first_network(&c, NetworkKind::Runners).expect("main");
+    assert_eq!(ws.network(&mesh).map(|n| n.name.as_str()), Some(MAIN_NETWORK));
+}
+
+#[test]
+fn a_pages_server_that_nobody_placed_never_joins_a_network_with_another_name() {
+    let (mut ws, _) = with_proxies();
+    let limits = Limits::default();
+    let c = ctx(ANNA, &limits);
+    let shop = ws.add_network(&c, "shop", NetworkKind::Pages).expect("a network").id;
+    let first = ws.ensure_first_network(&c, NetworkKind::Pages).expect("default");
+    assert_ne!(first, shop);
+    assert_eq!(ws.network(&first).map(|n| n.name.as_str()), Some(DEFAULT_NETWORK));
 }
 
 #[test]

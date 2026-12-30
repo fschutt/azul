@@ -69,7 +69,7 @@ azproxy remove pages
 azproxy remove old-box --forget
 ```
 
-Make a group of servers. A network is a name for proxies that get the same pages. `--location` and `--label` give the server a place, and `status --network` shows the places and the nearest servers:
+Make a group of servers. A network is a name for proxies that get the same pages. A server that you install without `--network` joins the network `default`, and `azproxy deploy` puts a new site there. `azproxy network` shows your networks, their servers and whether each one answers. `--location` and `--label` give the server a place, and `status --network` shows the places and the nearest servers:
 
 ```bash
 azproxy install root@203.0.113.7 --key ~/.ssh/id_ed25519 --name us-east --public --network main --location 37.77,-122.42 --label "San Francisco"
@@ -127,6 +127,7 @@ azproxy install (--ssh USER@HOST[:PORT] | --server NAME) [--key FILE] [--name NA
 
 Other verbs:
 
+- `azproxy network [--json]`: every network with its servers, and whether each one answers. The exit status is 75 when one does not.
 - `azproxy network create NAME [PROXY...]`, `network add NAME PROXY...`, `network remove NAME PROXY...`, `network list`, `network show NAME`: edit the networks by hand. A network holds at most 15 proxies; a proxy may be in two networks.
 - `azproxy list [--json]`: the proxies installed from this computer.
 - `azproxy update [NAME... | --network NAME] [--check | --rollback] [--json]`: bring all your servers, the named ones or those of a network to the newest signed release. `--rollback` starts the programs again that ran before the last update. For a program that you built yourself, run `azproxy install USER@HOST --binary FILE` again.
