@@ -241,14 +241,9 @@ struct Mark<'a> {
 }
 
 impl Mark<'_> {
-    /// Whether a list that offers `version` is behind this mark. The fix 0.4.0-beta.2 says nothing of the version 0.3.2 of the stable channel, which
-    /// may have the same fix.
+    /// Whether a list that offers `version` is behind this mark.
     fn is_ahead_of(&self, version: &str) -> bool {
-        match self.safe_from {
-            SafeFrom::NoHoleKnown => false,
-            SafeFrom::Version(safe) => version::newer(safe, version),
-            SafeFrom::NotYet => version::newer(self.beside, version),
-        }
+        self.safe_from.is_ahead_of(self.beside, version)
     }
 }
 

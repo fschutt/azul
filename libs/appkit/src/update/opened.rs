@@ -114,7 +114,7 @@ pub struct DidNotOpen {
 }
 
 /// The version in place, when its last start showed no window: 60 seconds have passed since then, or the program has ended. A person who closed it before
-/// its window came sees the line as well, and that does no harm. `is_running` says whether a process is still there.
+/// its window came sees the line as well, and the next update then keeps the version before this one, not this one. `is_running` says whether a process is still there.
 #[must_use]
 pub fn did_not_open(
     paths: &AppPaths,
@@ -123,7 +123,7 @@ pub fn did_not_open(
 ) -> Option<DidNotOpen> {
     let start: Start = read_json(&file(paths))?;
     let there: Release = read_json(&paths.current().join(RELEASE_FILE))?;
-    let back = install::previous_release(paths)?.version;
+    let back = install::previous_release(paths)?;
     let is_late = match start.window {
         Window::Drawn => false,
         Window::NotYet { since_unix } => {
@@ -133,7 +133,7 @@ pub fn did_not_open(
     (is_late && start.version == there.version).then(|| DidNotOpen {
         hole: seen::hole_of(paths, &back),
         version: start.version,
-        back,
+        back: back.version,
     })
 }
 

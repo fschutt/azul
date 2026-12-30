@@ -94,6 +94,16 @@ impl SafeFrom {
         }
     }
 
+    /// Whether this, the value beside the version `beside` of one channel, is ahead of `offered`, the newest version of another one. The fix
+    /// 0.4.0-beta.2 says nothing of the version 0.3.2 of the stable channel, which may have the same fix.
+    #[must_use]
+    pub fn is_ahead_of(&self, beside: &str, offered: &str) -> bool {
+        match self {
+            SafeFrom::NoHoleKnown | SafeFrom::Version(_) => self.is_above(offered),
+            SafeFrom::NotYet => version::newer(beside, offered),
+        }
+    }
+
     /// Whether this forgets a hole that `before` named, the value beside the older version `offered`.
     ///
     /// After `not-yet` beside 0.2.5 only a version above 0.2.5 can be the fix: `safe-from 0.2.5` would call the version safe that has the hole.

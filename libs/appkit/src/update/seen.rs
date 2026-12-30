@@ -13,7 +13,6 @@ use azul_app_release::{
     bundle::{Bundle, FILE_MAX},
     list::List,
     marks::{Marks, Place},
-    Refusal,
 };
 
 use super::{read_json, read_small_text, write_bytes, AppPaths, Release, RELEASE_FILE};
@@ -41,46 +40,65 @@ pub(super) fn keep(bundle: &Bundle, place: &Place) {
 pub enum Hole {
     Known,
     NoneKnown,
-    /// The newest list that this computer has seen cannot be read, or none names the app.
+    /// The newest list that this computer has seen cannot be read, or does not name the app, or another channel names a hole that may be in it.
     NotKnown,
 }
 
-/// What the lists say about `version` of the app of `paths`: the kept ones and the one that came with the installed version. A hole that one of
-/// them names is known. That there is none says only the newest list that this computer has seen.
+/// Whether `back`, the version of the app of `paths` to go back to, has a hole.
+///
+/// The list of its own channel answers. A hole that the other channel names counts when its fix is within reach of the own channel. A fix that is
+/// ahead of it, 0.4.0-beta.2 when stable has 0.3.3, says nothing of 0.3.2: the own list has answered it when it is the newer one, else nobody has.
 #[must_use]
-pub fn hole_of(paths: &AppPaths, version: &str) -> Hole {
-    let places = Channel::ALL.map(|channel| paths.marks(channel));
-    let kept = places.iter().filter_map(|place| {
-        let text = read_small_text(&file(place), FILE_MAX)?;
+pub fn hole_of(paths: &AppPaths, back: &Release) -> Hole {
+    let Some(own_channel) = Channel::parse(&back.channel) else {
+        return Hole::NotKnown;
+    };
+    let kept = Channel::ALL.iter().filter_map(|channel| {
+        let text = read_small_text(&file(&paths.marks(*channel)), FILE_MAX)?;
         // collapse-ok: a damaged file is the answer "not known"
         Bundle::from_bytes(text.as_bytes()).ok()
     });
     let installed = read_json::<Release>(&paths.current().join(RELEASE_FILE));
     let lists: Vec<List> = kept
         .chain(installed.and_then(|release| release.proof))
+        .chain(back.proof.clone())
         // collapse-ok: the same
         .filter_map(|bundle| List::parse(&bundle.list.text).ok())
         .collect();
-    if lists
-        .iter()
-        .any(|list| list.safe_from(&paths.key).has_hole(version))
-    {
+    let newest_of = |channel: Channel| {
+        let of_it = lists.iter().filter(|list| list.channel == channel.name());
+        of_it.max_by_key(|list| list.issued)
+    };
+    let Some(own) = newest_of(own_channel) else {
+        return Hole::NotKnown;
+    };
+    let Some(offered) = own.newest(&paths.key) else {
+        return Hole::NotKnown;
+    };
+    if offered.safe_from.has_hole(&back.version) {
         return Hole::Known;
     }
-    let names_the_app = lists.iter().any(|list| list.newest(&paths.key).is_some());
-    let newest = lists.iter().map(|list| list.issued).max();
-    let seen: Result<Vec<u64>, Refusal> = places
-        .iter()
-        .map(|place| Marks::read(place).map(|marks| marks.issued))
-        .collect();
-    match (seen, newest) {
-        (Ok(seen), Some(newest))
-            if names_the_app && seen.iter().all(|issued| *issued <= newest) =>
-        {
-            Hole::NoneKnown
+    let answers = Channel::ALL.map(|channel| {
+        let list = newest_of(channel);
+        let named = list
+            .and_then(|list| list.newest(&paths.key))
+            .filter(|release| release.safe_from.has_hole(&back.version));
+        let is_ahead = named.is_some_and(|r| r.safe_from.is_ahead_of(&r.version, &offered.version));
+        if named.is_some() && !is_ahead {
+            return Hole::Known;
         }
-        (Ok(_) | Err(_), Some(_) | None) => Hole::NotKnown,
-    }
+        let issued = list.map_or(0, |list| list.issued);
+        // Marks that cannot be read: there may have been a newer list.
+        let seen = Marks::read(&paths.marks(channel)).map_or(u64::MAX, |marks| marks.issued);
+        if (is_ahead && issued > own.issued) || seen > issued.max(own.issued) {
+            return Hole::NotKnown;
+        }
+        Hole::NoneKnown
+    });
+    [Hole::Known, Hole::NotKnown]
+        .into_iter()
+        .find(|answer| answers.contains(answer))
+        .unwrap_or(Hole::NoneKnown)
 }
 
 #[cfg(test)]
