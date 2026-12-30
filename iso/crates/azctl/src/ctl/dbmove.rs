@@ -40,7 +40,7 @@ use super::control::Ctl;
 use super::dbcheck;
 use super::dbsetup::{self, database_name, provider_name, TOKEN_DAYS};
 use super::keychain;
-use super::map::{own_trust, published, signing_key};
+use super::map::{own_trust, published, signing_key, DEFAULT_CLUSTER};
 use super::out::{self, Action};
 use super::providers::configured;
 use super::secrets;
@@ -203,6 +203,56 @@ pub enum Renew {
     Server(ServerId),
     /// Every token of this database: somebody else may have one.
     Stolen(Db),
+}
+
+/// What the person says after `azctl db token rotate`.
+#[derive(clap::Args, Debug, Clone)]
+pub struct RotateTokens {
+    /// This server alone, by its number: one that has no list yet, for example.
+    #[arg(long, conflicts_with = "stolen")]
+    pub server: Option<ServerId>,
+    /// End every token of this database at once, because somebody else may have one: ctl, rel, ops and so on.
+    #[arg(long, value_parser = database)]
+    pub stolen: Option<Db>,
+    #[arg(long, default_value = DEFAULT_CLUSTER)]
+    pub cluster: String,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+impl RotateTokens {
+    #[must_use]
+    pub fn renew(&self) -> Renew {
+        match (self.stolen, self.server) {
+            (Some(db), _) => Renew::Stolen(db),
+            (None, Some(server)) => Renew::Server(server),
+            (None, None) => Renew::Servers,
+        }
+    }
+}
+
+/// What the person says after `azctl db move`.
+#[derive(clap::Args, Debug, Clone)]
+pub struct MoveDatabase {
+    /// The database that gets an address of its own: rel.
+    #[arg(value_parser = database)]
+    pub database: Db,
+    #[arg(long, default_value = DEFAULT_CLUSTER)]
+    pub cluster: String,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+/// The database with the name `text`.
+///
+/// # Errors
+/// There is none; the answer has the names of all.
+pub fn database(text: &str) -> Result<Db, String> {
+    let named = Db::ALL.into_iter().find(|db| db.name() == text);
+    named.ok_or_else(|| {
+        let names: Vec<&str> = Db::ALL.into_iter().map(Db::name).collect();
+        format!("the databases are {}", names.join(", "))
+    })
 }
 
 /// `azctl db token rotate`: new tokens for the servers, and after a theft for everybody. The plan (`dry_run`) changes nothing.
