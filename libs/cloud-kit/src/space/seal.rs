@@ -109,6 +109,15 @@ impl Seals {
         Ok(self.keys.newest()?.epoch)
     }
 
+    /// Somebody else has said that there is a key with this number. When the lists of this device do not name it yet, they are read anew by this
+    /// question ([`Keys::numbered`]).
+    pub(super) fn ask_for(&self, epoch: Epoch) {
+        match self.keys.numbered(epoch) {
+            // What this device has by now is asked with [`Seals::newest`].
+            Read::Known(_) | Read::NotThere | Read::NotKnown(_) => {}
+        }
+    }
+
     /// The first piece of an object, or the only one.
     pub(super) fn first(&self, name: &RepositoryName, first: &First) -> Result<SealedPack, DriveError> {
         let mut plain = Vec::with_capacity(HEAD + first.bytes.len());

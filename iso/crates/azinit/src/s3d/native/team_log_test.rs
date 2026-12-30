@@ -383,7 +383,7 @@ async fn the_first_entry_of_an_account_goes_on_when_somebody_has_paid() {
     {
         let mut around = bed.desk.around();
         around.registry.seed(&[Change::PutAccount(paid)]);
-        let says = Answer::TeamLog(TeamLogReply::Added(added));
+        let says = Answer::TeamLog(TeamLogReply::Added(added.clone()));
         around.replies.push_back(says);
     }
     // another company sends its own first entry under this number

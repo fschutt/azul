@@ -17,8 +17,8 @@ use azlin_wire::{
     limits::ENVELOPES_MOST,
     values::{Envelope, List, Setting},
     verbs::{
-        Adding, KeyOf, KeysOf, MissingWrap, NewWraps, TeamChange, TeamLogAppend, WrapKind,
-        WrappedKey,
+        Adding, KeyOf, KeysOf, MissingWrap, NewWraps, TeamChange, TeamLogAppend, WrapAt, WrapKind,
+        WrapPlace, WrappedKey,
     },
 };
 use azul_crypto::{
@@ -72,8 +72,13 @@ pub async fn read_groups(
     let ids = person.own_ids();
     let damaged = failed.iter().filter_map(|failed| {
         let (group, epoch, to) = failed.slot;
-        let (of, kind) = (KeyOf::Group { group }, WrapKind::GroupKey);
-        Damaged::of(of, kind, (epoch, to), failed.made_by, &failed.why, &ids)
+        let place = WrapPlace {
+            epoch,
+            kind: WrapKind::GroupKey,
+            recipient: to,
+        };
+        let of = KeyOf::Group { group };
+        Damaged::new(WrapAt { of, place }, failed.made_by, &failed.why, &ids)
     });
     let damaged = damaged.collect();
     Ok(person.with_groups(ring, damaged))
