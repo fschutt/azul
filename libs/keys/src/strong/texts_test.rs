@@ -1,7 +1,7 @@
 //! The text forms of the strong lane: a contact card, a request, a share and a reply. The keys are
 //! made from fixed seeds and are throw-away test keys.
 
-use super::recovery::{seal_share, split, StrongCode};
+use super::recovery::{seal_share, split, ContactsSecret};
 use super::texts::*;
 use super::*;
 use crate::envelope::RecoveryMethod;
@@ -43,8 +43,8 @@ fn share_ctx() -> Ctx {
 
 /// A share of a fixed code, sealed by `owner` to `contact`.
 fn sealed_share(owner: &Party, contact: &Party) -> (StrongEnvelope, Vec<u8>) {
-    let code = StrongCode::generate(&mut SeededEntropy::from_u64(1)).expect("a code");
-    let shares = split(&code, 2, 3, &mut SeededEntropy::from_u64(2)).expect("shares");
+    let secret = ContactsSecret::generate(&mut SeededEntropy::from_u64(1)).expect("a secret");
+    let shares = split(&secret, 2, 3, &mut SeededEntropy::from_u64(2)).expect("shares");
     let sealed = seal_share(&Policy::strongest(), &shares[0], &public_of(contact).kem, &share_ctx(), &signer(owner), &mut SeededEntropy::from_u64(3)).expect("sealed");
     (sealed, shares[0].to_bytes().to_vec())
 }
