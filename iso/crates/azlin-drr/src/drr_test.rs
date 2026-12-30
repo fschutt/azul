@@ -259,6 +259,23 @@ fn d7_each_limit_is_told_and_the_work_comes_back() {
     assert_eq!(line.len(), 12);
 }
 
+/// RED when the smallest line that is let through has no room for all that one account may bring.
+#[test]
+fn d7_an_account_that_is_alone_gets_all_its_places() {
+    let config = Config {
+        total_cap: 8,
+        ..small()
+    };
+    let mut line = Drr::new(config, None).unwrap();
+    for part in 0..5 {
+        line.push(1, Weight::EQUAL, ByteSize::mib(1), part).unwrap();
+    }
+    // and there is still one for each of the others
+    for key in 2..=4 {
+        line.push(key, Weight::EQUAL, ByteSize::mib(1), 0).unwrap();
+    }
+}
+
 #[test]
 fn d7_a_refused_piece_changes_no_turn() {
     let script = |disturb: bool| {
@@ -582,12 +599,13 @@ fn d12_it_does_what_the_rules_say() {
     for seed in 0..2000 {
         let mut rng = Rng(seed);
         let max_keys = 1 + rng.below(8) as usize;
+        let per_key_cap = 1 + rng.below(12) as usize;
         let quantum = 1 + rng.below(40);
         let config = Config {
             quantum: ByteSize::new(quantum),
             least_cost: ByteSize::new(1 + rng.below(quantum)),
-            per_key_cap: 1 + rng.below(12) as usize,
-            total_cap: max_keys + rng.below(30) as usize,
+            per_key_cap,
+            total_cap: per_key_cap + max_keys - 1 + rng.below(30) as usize,
             max_keys,
         };
         let share = rng.below(901) as u16;
@@ -732,6 +750,15 @@ fn numbers_that_cannot_work_stop_the_start() {
         ConfigError::FewerPlacesThanAccounts {
             total_cap: 3,
             max_keys: 4
+        }
+    );
+    // five of one account, and a place for each of the three others
+    assert_eq!(
+        fails(with(|c| c.total_cap = 7), None),
+        ConfigError::AnAccountAloneFindsNoPlace {
+            per_key_cap: 5,
+            total_cap: 7,
+            needs: 8
         }
     );
     let own = Background {

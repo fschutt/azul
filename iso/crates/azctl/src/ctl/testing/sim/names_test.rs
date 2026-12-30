@@ -37,10 +37,16 @@ fn two_devices_a_cut_and_a_new_leader_make_one_object_and_one_conflict() {
     });
     some("the first device won", |report| report.winner == Some(0));
     some("the second device won", |report| report.winner == Some(1));
+    // this line comes only from the time in which the network changes
+    some("the reader saw the name before the end", |report| {
+        let mut lines = report.story.iter();
+        lines.any(|line| line.ends_with("the reader sees the name 2"))
+    });
 }
 
 /// RED when "nothing was done" is said of a commit that counts later, when an upload that was taken back gets its name after all,
-/// or when a server gives out an object that the others do not have.
+/// when a server gives out an object that the others do not have, or when somebody who asks once more in a whole network does not
+/// hear who has the name.
 #[test]
 fn what_three_devices_are_told_during_twenty_seconds_of_faults_is_so_at_the_end() {
     let reports: Vec<Report> = (1..=12)
@@ -57,9 +63,13 @@ fn what_three_devices_are_told_during_twenty_seconds_of_faults_is_so_at_the_end(
         let lines = reports.iter().flat_map(|report| &report.story);
         lines.filter(|line| line.contains(what)).count()
     };
-    for what in [": Mine", ": Other(", ": NotDone"] {
+    for what in [": Mine", ": Other(", ": NotDone", ": Unsure"] {
         assert!(told(what) > 0, "no device was told{what}");
     }
+    assert!(
+        told("the reader sees the name") > 0,
+        "the reader saw no name"
+    );
 }
 
 /// A group in which one server is enough gives one name to two devices. The checks have to see it, else they prove nothing about
@@ -93,6 +103,15 @@ fn the_check_knows_a_lie() {
     assert!(told(Knows::NotDone, Some(other)));
     assert!(!told(Knows::NotDone, Some(mine)));
     assert!(told(Knows::Unsure, Some(mine)));
+
+    let mut seen = Seen::default();
+    seen.sees(1, Sight::NotThere).unwrap();
+    seen.sees(1, Sight::Object(mine)).unwrap();
+    seen.sees(1, Sight::NoAnswer).unwrap();
+    seen.sees(1, Sight::Object(mine)).unwrap();
+    seen.sees(2, Sight::Object(other)).unwrap();
+    seen.sees(1, Sight::Object(other)).unwrap_err();
+    seen.sees(1, Sight::NotThere).unwrap_err();
 }
 
 #[test]

@@ -1,15 +1,15 @@
-//! The operator's rows: lock, unlock, ban, unban, public links, the archive mark (planning/
-//! architecture.md section 4.1 "operator rows that take access away are signed too", section 1.2 rule
-//! 7 "authority is a signature, never a row"; COMMANDS2 section 12; build unit S9, lane W1-S9d).
+//! The operator's orders about an account: lock, unlock, ban, unban, public links, the archive mark, and an
+//! erased account that goes once more after a restore (planning/architecture.md section 4.1 "operator rows
+//! that take access away are signed too", section 1.2 rule 7 "authority is a signature, never a row"; storage
+//! protocol 8.10; COMMANDS2 section 12).
 //!
-//! Link blocks, takedowns, bans, legal holds and operator-wide revocations carry the operator key's
-//! signature, and nodes ignore unsigned ones: a Turso insider or a leaked AzCtl token can neither
-//! lock an account nor lift a ban. [`apply_operator`] verifies the row through the seam
-//! [`OperatorVerifier`] and applies it to the account's row; a row is ordered by a per-account
-//! sequence number (`reg_account.operator_seq`), so a REPLAYED old row changes nothing: a `Ban` that
-//! an `Unban` followed is never applied again.
+//! Each order carries the signature of a map key that may sign orders. Whoever can write into the control
+//! database, or has stolen a token of AzCtl, can neither lock an account nor lift a ban. [`apply_operator`]
+//! checks the order through the seam [`OperatorVerifier`] and applies it to the account's row. The orders
+//! about one account have numbers (`reg_account.operator_seq`), so an old order that is sent again changes
+//! nothing: a `Ban` that an `Unban` followed is never applied again.
 //!
-//! The seven actions (the same seven as S45d's `AccountAction`; the mapping is the glue's):
+//! The eight actions (`azlin-oprows` has the text that is signed):
 //!
 //! | action | what it does to the account's row |
 //! |---|---|
@@ -20,24 +20,32 @@
 //! | `LinksDisabled(b)` | `links_disabled`, nothing else |
 //! | `ArchiveMark` | state `Archived`, from a locked account only |
 //! | `ArchiveRelease` | takes the archive mark away: the account derives its state again |
+//! | `EraseAgain { day }` | the deletion of an erased account that came back with a restored copy begins again |
 //!
 //! A row changes the account's own columns and then the account is SETTLED (`lifecycle::settle`): the
 //! state, the holds and the next step follow the facts. A row that would change nothing (a `Lock` on
 //! a locked account, an `Unban` with no ban) and one that is refused (an `ArchiveMark` on an account
 //! that is not locked) leave their sequence number and nothing else (DRIFT X-DELTA-W1S9D-15).
 //!
+//! `EraseAgain` settles no row: the account is closed from then on, and its rows go ([`crate::erase`]). It
+//! counts only when the journal of deletions has a line for the account with the same day. So with this order
+//! nobody, not even the operator, can erase an account that did not ask for it.
+//!
 //! The order of the checks: the signature (a row that does not verify says nothing about which
 //! accounts exist), the account, the sequence number, then the action's own rules.
 
+use azlin_cluster_map::keys::{key_trust, MapTrust};
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::{AccountId, AnchorSet, DayStart, LeaderTime, SignedBytes};
+use azlin_erasure::NotAgain;
+use azlin_regbase::{AccountId, DayStart, LeaderTime, SignedBytes};
 
 use super::ban;
 use super::held::noted;
 use super::lifecycle::{derive_state, log_line, plus, settle, step_lines, Detail};
 use super::refusal::{refused, stale, AccountOutcome, AccountRefusal, AccountReply, AccountWrite};
 use crate::apply::{Applied, ApplyCtx};
-use crate::error::ApplyError;
+use crate::erase::once_more;
+use crate::error::{ApplyError, StoreError};
 use crate::rows::{AccountRow, AccountState, LogAction, LogActor};
 use crate::store::{Change, RegistryRead};
 
@@ -46,7 +54,7 @@ use crate::store::{Change, RegistryRead};
 ///
 /// Implements planning/architecture.md section 4.1 and COMMANDS2 section 12.
 ///
-/// Seam: constructed by the S45-INT-5 glue from S45d's `AccountAction`, the same seven variants.
+/// Seam: whoever implements [`OperatorVerifier`] makes it of `azlin_oprows::Does`, which has the same cases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperatorAction {
     /// The account reads but cannot write.
@@ -66,6 +74,11 @@ pub enum OperatorAction {
     ArchiveMark,
     /// Takes the archive mark away.
     ArchiveRelease,
+    /// The account was erased, and a restored copy has brought it back: it goes once more.
+    EraseAgain {
+        /// The day in its line of the journal of deletions.
+        day: DayStart,
+    },
 }
 
 /// What an operator row says, once its signature is verified: the account, the action, the
@@ -74,7 +87,7 @@ pub enum OperatorAction {
 /// Implements planning/architecture.md section 4.1 (DRIFT D-8 of the brief: the sequence number is
 /// the anti-replay field the plan does not name).
 ///
-/// Seam: constructed by the S45-INT-5 glue from S45d's verified `AccountRow` of `azlin-oprows`.
+/// Seam: whoever implements [`OperatorVerifier`] makes it of an `azlin_oprows::AccountOrder` that he has checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OperatorFacts {
     /// The account the row is about.
@@ -92,17 +105,17 @@ pub struct OperatorFacts {
 /// Why an operator row did not verify: the verifier's answer; the apply turns every one into
 /// `forbidden`, `bad_operator_row`.
 ///
-/// Seam: constructed by the S45-INT-5 glue from the verification of `azlin-keycert`.
+/// Seam: whoever implements [`OperatorVerifier`] or [`super::KeyRevocationVerifier`] makes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OperatorError {
     /// The bytes do not decode as an operator row.
     #[error("the operator row does not decode")]
     Malformed,
-    /// The signing key is not an operator key of the anchors.
-    #[error("the signing key is not an operator key of the anchors")]
+    /// The registry knows no map key with this name that the root key vouches for, or it may sign no orders.
+    #[error("the signing key is no map key that may sign orders")]
     UnknownKey,
-    /// No window of the signing key covers the leader's stamp.
-    #[error("no window of the operator key covers the leader's stamp")]
+    /// The time of the entry lies before or behind the days on which the key is good.
+    #[error("the signing key is not good at this time")]
     KeyWindow,
     /// The signing key is revoked.
     #[error("the operator key is revoked")]
@@ -112,24 +125,33 @@ pub enum OperatorError {
     BadSignature,
 }
 
-/// The seam that verifies a signed operator row against the group's anchors at the leader's stamp.
+/// The seam that checks a signed order of the operator.
 ///
-/// The implementation must not keep a verdict between calls, must use no clock but `now`, and must
-/// not read the anchors from anywhere but its argument (X-D-08: every voter reaches the same
-/// verdict).
+/// `trust` has the map keys that the registry holds, as far as the root key of the cluster vouches for them.
+/// Whoever implements this keeps no answer between two calls, uses no clock but `now`, and takes the keys from
+/// nowhere but `trust`: every server of the group applies the order on its own, and all have to come to the
+/// same rows.
 ///
 /// Implements planning/architecture.md section 4.1 and section 1.2 rule 7.
 ///
-/// Seam: implemented by the S45-INT-5 glue over `azlin-oprows` and `azlin-keycert`; the tests of
-/// this module use a double.
+/// Seam: azinit implements it over `azlin-oprows`; the tests of this module use a double.
 pub trait OperatorVerifier {
     /// The facts of `signed`, or the reason it does not verify.
     fn verify(
         &self,
         signed: &SignedBytes,
-        anchors: &AnchorSet,
+        trust: &MapTrust,
         now: LeaderTime,
     ) -> Result<OperatorFacts, OperatorError>;
+}
+
+/// The map keys that the registry holds, as far as the root key vouches for them. A group that has taken no map
+/// yet knows no root key, so no order of the operator counts there.
+///
+/// Every server of the group reads the same rows, so all know the same keys, whatever the database of the maps
+/// says to one of them.
+pub(super) fn map_trust(view: &impl RegistryRead) -> Result<MapTrust, StoreError> {
+    Ok(key_trust(view.issuer()?.as_ref(), &view.map_keys()?, &[]))
 }
 
 /// The command that carries a signed operator row to the metadata group (the verb `operator_row_put`,
@@ -257,22 +279,49 @@ fn archive_release(row: &AccountRow) -> Option<Edit> {
     })
 }
 
-/// The edit an action makes to a row: `Ok(None)` when it changes nothing, a refusal when its own
-/// rules say no.
-fn edit_for(
+/// `EraseAgain`: the deletion begins once more ([`once_more`]).
+///
+/// The account leaves the list of those with a step to do, as at the first beginning: a deletion can wait for
+/// years because of a legal hold.
+fn erase_again(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
     row: &AccountRow,
-    action: OperatorAction,
-    now: LeaderTime,
-) -> Result<Option<Edit>, AccountRefusal> {
-    match action {
-        OperatorAction::Lock => Ok(lock(row)),
-        OperatorAction::Unlock => Ok(unlock(row, now)),
-        OperatorAction::Ban { until } => ban_edit(row, until, now),
-        OperatorAction::Unban => Ok(unban(row, now)),
-        OperatorAction::LinksDisabled(disabled) => Ok(links(row, disabled)),
-        OperatorAction::ArchiveMark => archive_mark(row, now),
-        OperatorAction::ArchiveRelease => Ok(archive_release(row)),
-    }
+    seq: u64,
+    day: DayStart,
+) -> Result<Applied<AccountOutcome>, ApplyError> {
+    let refused = |why| Ok(only_heard(row, seq, AccountOutcome::Refused(why)));
+    let mut changes = match once_more(view, ctx.now, row.account, day) {
+        Ok(changes) => changes,
+        Err(NotAgain::UnderWay) => {
+            let reply = AccountReply::of(row, AccountWrite::Unchanged);
+            return Ok(only_heard(row, seq, AccountOutcome::Done(reply)));
+        }
+        Err(NotAgain::NotErased) => return refused(AccountRefusal::NotErased),
+        Err(NotAgain::Banned) => return refused(AccountRefusal::AccountBanned),
+        Err(NotAgain::Gone) => return refused(AccountRefusal::NoSuchAccount),
+        Err(NotAgain::Store(why)) => return Err(ApplyError::Store(why)),
+    };
+    let after = AccountRow {
+        operator_seq: seq,
+        step_due: None,
+        ..row.clone()
+    };
+    let reply = AccountReply::of(&after, AccountWrite::Updated);
+    changes.push(Change::PutAccount(after));
+    changes.push(Change::AppendLog(log_line(
+        row.account,
+        ctx.now,
+        LogAction::DeleteRequested,
+        Some(LogActor::Operator),
+        Detail::Plain,
+    )?));
+    Ok(Applied {
+        changes,
+        events: Vec::new(),
+        effects: Vec::new(),
+        reply: AccountOutcome::Done(reply),
+    })
 }
 
 /// What a signed row leaves that changes nothing or is refused: its number.
@@ -300,7 +349,7 @@ fn only_heard(row: &AccountRow, seq: u64, reply: AccountOutcome) -> Applied<Acco
 /// account's `operator_seq` is `Stale { current }` and changes nothing (a replay); a row whose action
 /// would change nothing or is refused leaves its number (`only_heard`); otherwise the account's row is written with
 /// the new sequence number, settled, together with the lines of the action and of the steps it
-/// caused. It emits no event and no effect.
+/// caused. It emits no event and no effect. `EraseAgain` goes its own way (`erase_again`).
 ///
 /// Implements planning/architecture.md section 4.1 and section 1.2 rule 7; DRIFT D-8 of the brief.
 ///
@@ -314,8 +363,8 @@ pub fn apply_operator<V>(
 where
     V: OperatorVerifier + ?Sized,
 {
-    let anchors = view.anchors()?;
-    let facts = match ver.verify(&cmd.signed, &anchors, ctx.now) {
+    let trust = map_trust(view)?;
+    let facts = match ver.verify(&cmd.signed, &trust, ctx.now) {
         Ok(facts) => facts,
         Err(_) => return Ok(refused(AccountRefusal::BadOperatorRow)),
     };
@@ -325,7 +374,20 @@ where
     if facts.seq <= row.operator_seq {
         return Ok(stale(row.operator_seq));
     }
-    let edit = match edit_for(&row, facts.action, ctx.now) {
+    let edit = match facts.action {
+        OperatorAction::Lock => Ok(lock(&row)),
+        OperatorAction::Unlock => Ok(unlock(&row, ctx.now)),
+        OperatorAction::Ban { until } => ban_edit(&row, until, ctx.now),
+        OperatorAction::Unban => Ok(unban(&row, ctx.now)),
+        OperatorAction::LinksDisabled(disabled) => Ok(links(&row, disabled)),
+        OperatorAction::ArchiveMark => archive_mark(&row, ctx.now),
+        OperatorAction::ArchiveRelease => Ok(archive_release(&row)),
+        OperatorAction::EraseAgain { day } => {
+            return erase_again(view, ctx, &row, facts.seq, day);
+        }
+    };
+    // `Ok(None)`: the action changes nothing. An error: its own rules say no.
+    let edit = match edit {
         Ok(Some(edit)) => edit,
         Ok(None) => {
             let reply = AccountReply::of(&row, AccountWrite::Unchanged);

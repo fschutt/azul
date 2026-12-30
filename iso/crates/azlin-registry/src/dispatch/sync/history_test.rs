@@ -4,7 +4,7 @@ use azlin_chain::{
     ChainId, Common, Head, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows,
     RestoreSig, RestoreSigner,
 };
-use azlin_regbase::Again;
+use azlin_regbase::{Again, LogName};
 use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch, Span};
 use azlin_space_log::{EntryNumber, LogPoint};
 use azlin_sync_node::{Order, WhichLog};
@@ -22,7 +22,7 @@ use super::step::HIDDEN_LEAST;
 use super::{OrderWay, RestoreAsOf};
 use crate::space_rows::{Moved, SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, RegistryRead};
-use crate::sync_rows::{ByHead, HeadPlace, SignedRow, SyncFact, SyncPart, SyncRow, CLUSTER};
+use crate::sync_rows::{ByHead, HeadPlace, SignedRow, SyncFact, SyncPart, SyncRow};
 use Who::{Anna, Bob};
 
 fn days(days: u32) -> Span {
@@ -494,6 +494,25 @@ fn the_operator_brings_the_files_of_thursday_back() {
     assert_eq!(again, is);
 }
 
+/// Only the files go back to Thursday. What was written in the conversations since then is there, so their numbers go on.
+#[test]
+fn setting_the_files_back_leaves_the_logs_alone() {
+    let mut bed = Bed::new();
+    // Restore number 1 brought the whole storage back, years ago.
+    bed.comes_back_by(1);
+    let chat = LogName::from_bytes([0x61; 16]);
+    let letters = bed.sends_pack(b"the letters");
+    let thursday = bed.changes(Anna, &[letters.clone()], &[]);
+    bed.says(Anna, chat, b"who has the letters?");
+    bed.changes(Bob, &[], &[letters]);
+    let entry = entry_of(&bed, thursday.number);
+    let asked = restore(&bed, 5, thursday.number, entry);
+    bed.restores(asked).expect("a restore that fits");
+    let next = bed.says(Bob, chat, b"they are back").number;
+    assert_eq!((next.restore(), next.place()), (RestoreEpoch::new(1), 2));
+    assert_eq!(bed.logged(chat).len(), 2);
+}
+
 /// Some packs of Thursday are gone for good. The operator reads how many and decides.
 #[test]
 fn setting_back_brings_the_deleted_packs_back_or_says_how_many_are_gone() {
@@ -539,12 +558,8 @@ fn no_number_of_a_restore_is_given_twice() {
     bed.changes(Bob, &[], &[]);
     let entry = entry_of(&bed, first.number);
     let mut asked = restore(&bed, 1, first.number, entry);
-    // The whole storage came back from a copy before, and that was number 4.
     let newest = RestoreEpoch::new(4);
-    bed.commits(&[Change::PutSyncRow(SyncRow {
-        account: CLUSTER,
-        fact: SyncFact::Restores(newest),
-    })]);
+    bed.comes_back_by(4);
     let refused = Err(NoSync::OtherRestore { newest });
     assert_eq!(bed.restores(asked.clone()), refused);
     asked.record.number = RestoreEpoch::new(5);

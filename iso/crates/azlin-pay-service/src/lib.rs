@@ -34,6 +34,8 @@ use serde_json::{json, Value};
 pub mod calls;
 pub mod desk;
 pub mod functions;
+#[cfg(not(target_family = "wasm"))]
+pub mod new_key;
 pub mod settings;
 pub mod sign;
 pub mod web;

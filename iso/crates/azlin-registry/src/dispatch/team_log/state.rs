@@ -123,6 +123,16 @@ pub fn member_policy(
     Ok(policy_of(&team, member, now))
 }
 
+/// When all devices of this person but one, or all of them, were taken out for the last time.
+///
+/// Example: Anna's phone is stolen, and she locks everything but her laptop at noon. Her links from before noon do not open, because the thief may
+/// have made some of them. Somebody who sells an old phone takes out this one device, and her links go on.
+///
+/// Caller: whoever opens a link, with the team of [`team_now`].
+pub fn locked_at(team: &TeamState, member: &MemberId) -> Option<LeaderTime> {
+    team.member(member)?.locked_at
+}
+
 /// The state of a team at the mark of its log, from the memory or from the entries.
 pub(super) fn team_at(
     rows: &(impl RegistryRead + ?Sized),

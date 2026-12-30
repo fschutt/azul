@@ -1,10 +1,12 @@
 //! Why no key is made and none is sealed.
 
+use azlin_groupkeys::TreeError;
 use azlin_keys::strong::StrongError;
+use azlin_seams::GroupId;
 use azlin_spaces::Grantee;
 
 use crate::{
-    enroll::NoKeys,
+    enroll::{NoEntry, NoKeys},
     signed_in::{BadList, NoSpaceKey},
 };
 
@@ -25,6 +27,20 @@ pub enum NoNewKey {
     /// meanwhile. It writes nothing into the space until somebody has sealed key 8 to its person.
     #[error(transparent)]
     NotMine(#[from] NoSpaceKey),
+    /// The person does not have a key of this group to which something may be sealed: he is not in it, nobody has given
+    /// him the newest one yet, or it needs a new one first.
+    #[error("this device has no key of the group {group} that counts now")]
+    NoGroupKey { group: GroupId },
+    /// Nobody in these groups has a key of his own to which theirs could be sealed. The new key would be lost with this
+    /// device.
+    #[error("nobody could open a new key of these groups")]
+    NobodyOpens,
+    /// The rules of the team log do not take the entry, for example because the person does not administer the group.
+    #[error(transparent)]
+    Team(#[from] NoEntry),
+    /// The groups of the log are more than a tree of keys may have.
+    #[error("the keys of the groups: {0}")]
+    Groups(TreeError),
     /// The rules of the space do not take the entry, for example because the person does not manage the space. The
     /// servers would say the same, so it is not sent.
     #[error("the space does not allow a new key: {0}")]
@@ -49,5 +65,15 @@ pub enum NoNewKey {
 impl From<StrongError> for NoNewKey {
     fn from(why: StrongError) -> NoNewKey {
         NoNewKey::Keys(why.into())
+    }
+}
+
+impl From<TreeError> for NoNewKey {
+    fn from(why: TreeError) -> NoNewKey {
+        if let TreeError::Keys(why) = why {
+            why.into()
+        } else {
+            NoNewKey::Groups(why)
+        }
     }
 }

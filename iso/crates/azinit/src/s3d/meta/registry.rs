@@ -15,12 +15,13 @@
 use std::cell::RefCell;
 use std::ops::Bound;
 
-use azlin_proto::placement::sign::Issuer;
+use azlin_proto::placement::sign::{Issuer, KeyRow};
 use azlin_regbase::{
     AccountId, AnchorSet, DayStart, DeviceId, LeaderTime, MemberId, MetaGroupId, ObjectName,
     SpaceId, UserGroupId,
 };
 use azlin_registry::canon::{from_slice, to_vec, Canon};
+use azlin_registry::cluster_rows::{adds_map_key, MAP_KEYS_MAX};
 use azlin_registry::entries::{
     EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST,
 };
@@ -53,6 +54,7 @@ pub mod member;
 pub mod order;
 mod parts;
 pub mod right;
+mod signed;
 pub mod sync;
 pub mod upkeep;
 
@@ -108,6 +110,7 @@ create table if not exists reg_share_row(id blob primary key, row blob not null)
 create table if not exists reg_share_owner(id blob primary key, account blob not null);
 create table if not exists reg_team_row(id blob primary key, row blob not null);
 create table if not exists reg_erase_row(id blob primary key, row blob not null);
+create table if not exists reg_map_key(id blob primary key, row blob not null);
 create table if not exists reg_state(name text primary key, row blob not null);
 "#;
 
@@ -166,6 +169,7 @@ stored!(InvitationRow, "reg_invitation", |row| to_vec(
 stored!(KeyEpochRow, "reg_key_epoch", |row| key_epoch_id(
     &KeyEpochKey::of(row)
 ));
+stored!(KeyRow, "reg_map_key", |row| row.gen.to_be_bytes().to_vec());
 stored!(GroupRow, "reg_group", |row| to_vec(&(
     row.account,
     row.group
@@ -358,6 +362,18 @@ impl<'a> SqlRegistry<'a> {
         )
     }
 
+    /// Writes a map key. It is a plain insert, and no statement changes one or takes one away.
+    fn add_map_key(&self, row: &KeyRow) -> Result<(), StoreError> {
+        let held: Option<KeyRow> = self.one(&row.id())?;
+        if !adds_map_key(held.as_ref(), row)? {
+            return Ok(());
+        }
+        self.run(
+            "insert into reg_map_key(id, row) values(?1, ?2)",
+            params![row.id(), to_vec(row)],
+        )
+    }
+
     fn put_account(&self, row: &AccountRow) -> Result<(), StoreError> {
         let step_due = row.step_due.map(|day| to_vec(&day));
         self.run(
@@ -490,6 +506,7 @@ impl<'a> SqlRegistry<'a> {
             Change::PutVoters(voters) => self.put_state(VOTERS, voters),
             Change::PutIssuer(issuer) => self.put_state(ISSUER, issuer),
             Change::PutTakenMap(taken) => self.put_state(TAKEN_MAP, taken),
+            Change::AddMapKey(row) => self.add_map_key(row),
             Change::PutKeyEpoch(row) => self.run(
                 "insert or replace into reg_key_epoch(id, row) values(?1, ?2)",
                 params![row.id(), to_vec(row)],
@@ -730,6 +747,14 @@ impl RegistryRead for SqlRegistry<'_> {
 
     fn taken_map(&self) -> Result<Option<TakenMap>, StoreError> {
         self.state(TAKEN_MAP)
+    }
+
+    fn map_keys(&self) -> Result<Vec<KeyRow>, StoreError> {
+        let rows = self.range(&[], None, one_more_than(MAP_KEYS_MAX))?;
+        if rows.len() > MAP_KEYS_MAX {
+            return Err(StoreError::TooLarge("map keys"));
+        }
+        Ok(rows)
     }
 
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {

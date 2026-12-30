@@ -17,11 +17,11 @@ use azlin_client::{
     NoCredential, NotDone, Renewal, Renewed,
 };
 use azlin_creds::{OwnDevice as Seen, RefreshAnswerWire, RefreshRequest};
-use azlin_regbase::{DocumentKey, Exporter};
+use azlin_regbase::{DocumentKey, Exporter, HelloProof};
 use azlin_seams::{AccountId, OsEntropy};
 use azlin_session::{
-    Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, QuestionNumber, Session,
-    Show, Signs, Stored, Turn, Who,
+    Answered, Issuers, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, QuestionNumber,
+    Session, Show, Signs, Stored, Turn, Who,
 };
 use azlin_wire::values::CredentialBytes;
 use azul_storage::runtime::block_on;
@@ -123,6 +123,13 @@ impl Voice {
         &self.key
     }
 
+    /// The signature that belongs to this connection. It says who asks, also while there is no credential.
+    fn proves(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential> {
+        let me = self.session.me();
+        me.hello(exporter, Signs::Key(&self.key), &mut OsEntropy)
+            .map_err(|_| NoCredential)
+    }
+
     /// Whether it is time to ask for the next credential. A program that runs all day looks at this now and then.
     pub(super) fn renews(&self) -> Renews {
         match self.session.show(local_time()) {
@@ -155,13 +162,9 @@ impl Account for Voice {
             Show::This(credential) | Show::ThisAndRenew(credential) => credential,
             Show::RenewFirst => return Err(NoCredential),
         };
-        let proof = self
-            .session
-            .me()
-            .hello(exporter, Signs::Key(&self.key), &mut OsEntropy);
         Ok(Introduction {
             credential: CredentialBytes::new(credential.to_vec()).ok_or(NoCredential)?,
-            holder: Holder::Key(proof.map_err(|_| NoCredential)?),
+            holder: Holder::Key(self.proves(exporter)?),
         })
     }
 }
@@ -225,17 +228,26 @@ impl Renewal for Asks {
         Ok(asked.request)
     }
 
-    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<Result<Answered, NotTaken>> {
+    fn proves(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential> {
+        self.voice.proves(exporter)
+    }
+
+    fn answered(
+        &self,
+        answer: RefreshAnswerWire,
+        issuers: &dyn Issuers,
+    ) -> Renewed<Result<Answered, NotTaken>> {
         // The client gives an answer only to a question that went out.
         let Some(number) = *self.last() else {
             return Renewed::Over(Err(NotTaken::Unreadable));
         };
-        match self.turn.answered(number, answer, local_time()) {
+        match self.turn.answered(number, answer, issuers, local_time()) {
             // One server says something that does not count, and the others may be well.
             Ok(Answered::AskAgain)
             | Err(
                 NotTaken::Unreadable
                 | NotTaken::ForSomebodyElse
+                | NotTaken::NotGivenOut(_)
                 | NotTaken::Older
                 | NotTaken::OlderList,
             ) => Renewed::AskAnother,

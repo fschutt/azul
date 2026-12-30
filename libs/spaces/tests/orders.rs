@@ -9,7 +9,7 @@ use azlin_policy::RequestPolicy;
 use azlin_regbase::{LogName, RecordNumber, RecordPlace, SealPublic};
 use azlin_seams::{AccountKind, AccountRole, MemberKind, Span, Stamp};
 use azlin_spaces::{
-    check_tables, FileRequest, Grantee, HistoryMode, LogEndRow, RekeyReason, RequestRow,
+    check_tables, Actor, FileRequest, Grantee, HistoryMode, LogEndRow, RekeyReason, RequestRow,
     RequestWrapNeed, SpaceDelta, SpaceKind, SpaceOp, SpaceOpName, SpaceRefusal, SpaceRole,
     TableName, UpTo,
 };
@@ -30,6 +30,14 @@ fn inbox(n: u8, expires: Option<Stamp>) -> FileRequest {
         expires,
         most_files: FileRequest::START_FILES,
         most_bytes: FileRequest::START_SIZE,
+    }
+}
+
+/// The member `n` of the account of the space.
+fn actor(n: u8) -> Actor {
+    Actor {
+        account: account(1),
+        member: member(n),
     }
 }
 
@@ -82,6 +90,8 @@ fn the_policy_bounds_a_file_request() {
     let row = RequestRow {
         request: good.clone(),
         made_at: at(now),
+        by: actor(1),
+        set_at: at(now),
         ended_at: None,
     };
     assert_eq!(effects.rows[1..], [SpaceDelta::Request(row)]);
@@ -144,6 +154,33 @@ fn an_open_request_keeps_its_key() {
     w.do_by(1, sets(more.clone()));
     let row = w.state.request(&request(1)).expect("it is open");
     assert_eq!((&row.request, row.made_at), (&more, made));
+}
+
+/// Anna (1) makes a request, and Bob (5) changes it later. From then on he stands behind it.
+#[test]
+fn a_request_names_whoever_set_it_last() {
+    let mut w = created();
+    w.do_by(1, grant_op(m(5), SpaceRole::Manager));
+    let made = w.now();
+    w.do_by(1, sets(inbox(1, None)));
+    let row = |w: &World| w.state.request(&request(1)).expect("the row stays").clone();
+    let first = row(&w);
+    assert_eq!((first.by, first.set_at), (actor(1), made));
+    w.clock += 500;
+    let later = w.now();
+    // The same request once more is a change too: somebody says yes to it again.
+    w.do_by(5, sets(inbox(1, None)));
+    let second = row(&w);
+    assert_eq!(second.request, first.request);
+    assert_eq!(
+        (second.made_at, second.by, second.set_at),
+        (made, actor(5), later)
+    );
+    // Whoever ends it does not stand behind it.
+    w.clock += 500;
+    w.do_by(1, ends(1));
+    let ended = row(&w);
+    assert_eq!((ended.by, ended.set_at), (actor(5), later));
 }
 
 fn log(n: u8) -> LogName {

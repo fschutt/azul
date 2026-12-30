@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use azlin_proto::units::{ByteSize, Millis, Secs, Throughput};
 
 use super::{Config, ConfigError, FairShare, LinkSample, Observed, Reading};
-use crate::plan::{Direction, Pace, Plan, Standing};
+use crate::plan::{Direction, Pace, Plan, SlowRate, Standing};
 use crate::test_rng::Rng;
 use crate::weight::{Permille, PlanWeights, Weight};
 
@@ -23,7 +23,7 @@ fn sample(capacity: u64, used: u64) -> Reading {
 }
 
 fn at_most(rate: u64) -> Pace {
-    Pace::AtMost(Throughput::bytes_per_sec(rate))
+    Pace::AtMost(SlowRate::new(Throughput::bytes_per_sec(rate)).unwrap())
 }
 
 /// A line of `capacity` bytes per second, one second after the other. Uploads stay at zero.
@@ -304,11 +304,12 @@ fn f17_downloads_and_uploads_are_shared_separately() {
 fn a_counter_that_cannot_be_read_is_not_an_empty_line() {
     let mut line = Line::new(1000 * MB, Config::STANDARD);
     let before = line.second(&crowd(1000 * MB));
-    for _ in 0..3 {
+    // a network card that does not say how fast it is says 0
+    for unread in [Reading::NotKnown, sample(0, 750 * MB), sample(0, 0)] {
         for (account, bytes) in crowd(750 * MB) {
             line.see(account, bytes);
         }
-        let plan = line.tick(Reading::NotKnown);
+        let plan = line.tick(unread);
         assert_eq!(plan.download, Standing::NotKnown);
         assert_eq!(plan.slowed, before.slowed, "it stays as it was decided");
     }

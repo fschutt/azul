@@ -410,6 +410,7 @@ impl TeamState {
                 removed_at: None,
                 out_from: None,
                 out_at: None,
+                locked_at: None,
                 log_seq: ChainSeq::MIN,
             },
         );

@@ -23,6 +23,7 @@ use azlin_regbase::{LogIndex, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::dispatch::tick::{tick, TickCmd, Ticked};
 use azlin_registry::dispatch::{Answer, Broken, Command, Entry};
+use azlin_registry::entries::LogOf;
 use azlin_registry::keys::{KeyCmd, KeyOutcome, OperatorNeed, RotationPlan, RotationRules};
 use azlin_registry::store::PageLimit;
 use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
@@ -384,14 +385,18 @@ pub async fn do_what_is_due(leader: &impl Leads) -> Vec<String> {
             .await;
         let due = match due {
             Ok(due) => due,
-            Err(why) => return vec![format!("what is due in the registry was not read: {why}")],
+            Err(why) => {
+                faults.push(format!("what is due in the registry was not read: {why}"));
+                break;
+            }
         };
-        faults = due.contradictions;
+        // A list that contradicts its tables rests for an hour, so the next page does not name it again. Another part does, each time.
+        add_new(&mut faults, due.contradictions);
         if !due.changes {
             break;
         }
         match leader.log(&Command::Tick(order)).await {
-            Ok(Answer::Tick(ticked)) => faults = contradictions_of(&ticked),
+            Ok(Answer::Tick(ticked)) => add_new(&mut faults, contradictions_of(&ticked)),
             Ok(other) => {
                 faults.push(format!(
                     "the registry gave the answer to another order: {other:?}"
@@ -406,6 +411,15 @@ pub async fn do_what_is_due(leader: &impl Leads) -> Vec<String> {
         }
     }
     faults
+}
+
+/// Adds the lines that are not there yet.
+fn add_new(faults: &mut Vec<String>, more: Vec<String>) {
+    for line in more {
+        if !faults.contains(&line) {
+            faults.push(line);
+        }
+    }
 }
 
 fn would_do(
@@ -449,9 +463,20 @@ fn contradictions_of(ticked: &Ticked) -> Vec<String> {
     let broken = parts
         .iter()
         .filter_map(|(part, broken)| Some((part, (*broken)?)));
-    broken
+    let mut lines: Vec<String> = broken
         .map(|(part, broken)| contradiction(part, broken))
-        .collect()
+        .collect();
+    // The run went on without these: nobody can change such a list until somebody has looked at it.
+    let lists = teams.iter().flat_map(|settled| &settled.contradictions);
+    lines.extend(lists.map(|one| {
+        let account = &one.account;
+        let list = match &one.log {
+            LogOf::Team => format!("the team log of {account:?}"),
+            LogOf::Space(space) => format!("the member list of {space:?}, {account:?}"),
+        };
+        contradiction(&list, &one.broken)
+    }));
+    lines
 }
 
 fn contradiction(part: &str, broken: &Broken) -> String {

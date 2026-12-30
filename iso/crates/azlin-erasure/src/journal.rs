@@ -13,8 +13,8 @@
 //! order counts within a day, and the account is erased a second time.
 //!
 //! A line alone erases no account. It closes it. So a journal that somebody has changed can lock people out, and an operator sees that and
-//! takes a good one; but it can destroy no files. Only the order in the team log does that. When the copy is older than the order, the
-//! devices of the account send the missing entries again, as after every restore, and the 14 days run once more. Until then it stays closed.
+//! takes a good one; but it can destroy no files. For that it takes the order in the team log, or, when the copy is older than the order, the
+//! signed word of the operator: this account, and the day in its line ([`crate::begin_again`]). Until then it stays closed.
 //!
 //! # The file
 //!
@@ -42,7 +42,7 @@ const HASH_LEN: usize = 48;
 /// The line of one erased account.
 ///
 /// No paper about a payment makes a row for an account that has a line, whatever its version is. Example: Anna is charged once more on the day
-/// on which her account goes, and the paper comes an hour later. With a row the account would be [`Standing::SetAside`] for ever. The
+/// on which her account goes, and the paper comes an hour later. With a row the account would be [`Standing::SetAside`] from then on. The
 /// payments service gives her the money back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Erased {
@@ -201,8 +201,8 @@ pub enum Standing {
     /// Its deletion is under way. Only a space with a [`crate::Kept`] row can be read, by those who could read it before. Every write is
     /// refused, except the end of a hold.
     Erasing,
-    /// A restored copy from before the deletion has it. It is closed for everybody. It takes one thing: entries of its team log that are
-    /// sent again, because the order may be among them.
+    /// A restored copy from before the deletion has it. It is closed for everybody. It takes one thing: the operator's signed word that it
+    /// goes once more ([`crate::begin_again`]). A line alone erases no account: whoever can write into a journal could name anybody there.
     SetAside,
     /// It is gone.
     Gone,

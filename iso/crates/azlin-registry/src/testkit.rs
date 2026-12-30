@@ -20,6 +20,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use azlin_cluster_map::keys::MapTrust;
 use azlin_contract::ReadOnlyWhy;
 use azlin_keys::{Entropy, EntropyError, Epoch, Span, UnixTime};
 use azlin_regbase::{
@@ -705,9 +706,6 @@ impl Vary for RevocationSubject {
             RevocationSubject::Device(id) => RevocationSubject::Device(id.mutated()),
             RevocationSubject::Member(account, member) => {
                 RevocationSubject::Member(*account, member.mutated())
-            }
-            RevocationSubject::CredentialNonce(nonce) => {
-                RevocationSubject::CredentialNonce(nonce.mutated())
             }
             RevocationSubject::KeyEpoch(group, epoch) => {
                 RevocationSubject::KeyEpoch(*group, epoch.mutated())
@@ -1405,9 +1403,9 @@ pub fn golden_changes() -> Vec<Change> {
             prune_after: None,
         },
         RevocationRow {
-            subject: RevocationSubject::CredentialNonce(CredentialNonce::from_bytes([0xd1; 16])),
+            subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(2)),
             at: day(13),
-            reason: RevokeReason::Operator,
+            reason: RevokeReason::Compromised,
             prune_after: Some(day(14)),
         },
         RevocationRow {
@@ -1701,7 +1699,7 @@ impl KeyRevocationVerifier for OperatorSays {
     fn verify(
         &self,
         _signed: &SignedBytes,
-        _anchors: &AnchorSet,
+        _trust: &MapTrust,
         _now: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError> {
         Ok(self.0)
@@ -1721,7 +1719,6 @@ pub fn end_group_key(
         of: RevokedKind::Group,
         key,
         from: ctx.now,
-        signed_at: DayStart::of(ctx.now),
     });
     let cmd = KeyRevocationCmd {
         signed: signed(0xe7, 90),

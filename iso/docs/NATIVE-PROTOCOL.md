@@ -99,6 +99,7 @@ understood as something else.
 | `0x020b` | `space_chain_get` | `0x02` space |
 | `0x020c` | `space_history_set` | `0x02` space |
 | `0x020d` | `keys_add` | `0x02` space |
+| `0x020e` | `space_list` | `0x02` space |
 | `0x0301` | `link_create` | `0x03` sharing |
 | `0x0302` | `link_update` | `0x03` sharing |
 | `0x0303` | `link_revoke` | `0x03` sharing |
