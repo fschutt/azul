@@ -98,7 +98,7 @@ pub use keep::{KeysNow, NextKeyBy, SpaceKeyNow};
 pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
-pub use mail_server::{MailServer, RequestIs};
+pub use mail_server::{MailServer, MailServerStands, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
 pub use paying::{

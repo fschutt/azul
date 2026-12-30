@@ -899,6 +899,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
         crate::ws_lines::Place::Network(id) => crate::ws_host_fleet::reduce(ws, crate::ws_fleet::FleetAct::Publish(id.clone()), out),
         crate::ws_lines::Place::People => ws.open_section(Section::People),
+        crate::ws_lines::Place::Group(id) => crate::ws_groups::show(ws, id),
         crate::ws_lines::Place::Backup => crate::ws_recovery::to_backup(ws, out),
         crate::ws_lines::Place::Recovery(_) => out.extend(reduce(ws, Act::Recovery(crate::ws_recovery::RecoveryAct::Open))),
         crate::ws_lines::Place::NewKey => crate::ws_new_key::reduce(ws, crate::ws_new_key::NewKeyAct::Open, out),

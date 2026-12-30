@@ -3,7 +3,7 @@
 use azlin_regbase::Way;
 use azlin_spaces::{GrantRole, HistoryMode};
 use azlin_wire::ids::Cosigner;
-use azlin_wire::values::{List, Signatures, SpaceEntryBytes};
+use azlin_wire::values::{List, SpaceEntryBytes};
 
 use super::super::bed::*;
 use super::*;
@@ -55,7 +55,7 @@ fn a_way_back_signs_nothing_in_a_space() {
             member: member(ALICE),
             way: Way::Code,
         },
-        signatures: Signatures::new(vec![1; 32]).expect("a short signature"),
+        signatures: signs_along(ALICE, b"the entry"),
     };
     sent.cosigners = List::new(vec![paper]).expect("one");
     assert!(matches!(read(&sent), Err(NotAnEntry::SignedByAWayBack)));

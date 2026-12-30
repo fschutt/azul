@@ -5,6 +5,7 @@ use azlin_guest_proof::testkit::{group, member, Company};
 use azlin_seams::ChainSeq;
 use azlin_spaces::{Deletes, GrantRole, GrantState, Payer, Source};
 use azlin_teamlog::Op;
+use azlin_wire::limits::SPACES_MOST;
 use azlin_wire::verbs::SpaceIs;
 
 use super::*;
@@ -74,7 +75,7 @@ fn alice_hears(bed: &Bed, ours: &Company, without: Option<u8>) -> Vec<(SpaceId, 
     match asks(bed, &bed.credential(ours, ALICE), without, None) {
         WithoutManager::Part {
             spaces,
-            rest: Rest::End,
+            rest: SpacesRest::End,
         } => spaces.iter().map(|one| (one.space, one.others)).collect(),
         other => panic!("no whole list: {other:?}"),
     }
@@ -117,9 +118,10 @@ fn who_is_suspended_takes_care_of_nothing() {
     assert_eq!(alice_hears(&bed, &ours, None), [photos]);
 }
 
-/// Carl is out of the photos, so only Dora is left beside Bob. She counts as long as her own company has her.
+/// Carl is out of the photos, so only Dora is left beside Bob. She can open them as long as her own company has her. Also as their manager she is not the one
+/// who takes care of them: Alice can name somebody of the own company, and hears that she should.
 #[test]
-fn a_guest_counts_until_her_company_lets_her_go() {
+fn a_guest_can_open_a_space_and_does_not_take_care_of_it() {
     let (ours, mut theirs) = (alices(), doras());
     let mut bed = folders(&ours, &theirs);
     let carl = (PHOTOS, Grantee::Member(member(CARL)));
@@ -130,7 +132,7 @@ fn a_guest_counts_until_her_company_lets_her_go() {
 
     let dora = (PHOTOS, as_guest(&theirs, DORA));
     gives(&mut bed, &ours, dora, manager, GrantState::Active);
-    assert_eq!(without_bob(&bed), []);
+    assert_eq!(without_bob(&bed), [(PHOTOS, Others::SomebodyIsIn)]);
 
     let member = member(DORA);
     theirs.adds(ALICE, &[], Op::MemberRemove { member });
@@ -210,9 +212,13 @@ fn a_long_list_comes_in_parts() {
     let WithoutManager::Part { spaces, rest } = asks(&bed, &alice, None, None) else {
         panic!("Alice may ask");
     };
-    assert_eq!((spaces.len(), rest), (usize::from(most), Rest::More));
+    let SpacesRest::More { after } = rest else {
+        panic!("there is one more");
+    };
+    assert_eq!(spaces.len(), usize::from(most));
     let last = spaces.last().map(|one| one.space);
     assert_eq!(last, Some(folder(most - 1)));
+    assert!(folder(most - 1) <= after && after < folder(most));
     let one = UnmanagedSpace {
         space: folder(most),
         state: SpaceIs::Archived { since: bed.now },
@@ -220,7 +226,43 @@ fn a_long_list_comes_in_parts() {
     };
     let the_last_part = WithoutManager::Part {
         spaces: vec![one],
-        rest: Rest::End,
+        rest: SpacesRest::End,
     };
-    assert_eq!(asks(&bed, &alice, None, last), the_last_part);
+    assert_eq!(asks(&bed, &alice, None, Some(after)), the_last_part);
+}
+
+/// Every folder but the diary has a manager. The server stops after each folder, so two of the three answers name none.
+#[test]
+fn an_answer_without_a_folder_is_not_the_end() {
+    let (ours, theirs) = (alices(), doras());
+    let bed = folders(&ours, &theirs);
+    let alice = Asker::Known(Box::new(bed.credential(&ours, ALICE)));
+    let most = PartMost {
+        found: 1_000,
+        looked_at: 1,
+    };
+    let (mut parts, mut after) = (Vec::new(), None);
+    loop {
+        let walk = Walk::behind(after, most);
+        let (rows, without) = (&bed.fx.reg, Some(member(ERIN)));
+        let part = part_without(rows, &bed.teams, &alice, without, walk, bed.now);
+        let Ok(WithoutManager::Part { spaces, rest }) = part else {
+            panic!("Alice may ask");
+        };
+        parts.push(spaces.iter().map(|one| one.space).collect::<Vec<_>>());
+        match rest {
+            SpacesRest::More { after: next } => after = Some(next),
+            SpacesRest::End => break,
+        }
+    }
+    let mut all = [PHOTOS, DIARY, CONTRACTS];
+    all.sort();
+    let wanted = all.map(|space| {
+        if space == DIARY {
+            vec![space]
+        } else {
+            Vec::new()
+        }
+    });
+    assert_eq!(parts, wanted);
 }

@@ -3,11 +3,14 @@
 use std::sync::Arc;
 
 use azlin_chain::{ChainId, ChainRefusal, Restores, SeenHead};
+use azlin_guest_proof::KeyNow;
 use azlin_known::{Read, Why};
 use azlin_regbase::{
     document_verifier, CosignedBy, EntryRead, Kept, PasskeyProof, Place, ReadList,
 };
-use azlin_seams::{signing_input, AccountId, ChainSeq, Hash48, RestoreEpoch, SpaceId, Stamp};
+use azlin_seams::{
+    signing_input, AccountId, ChainSeq, Hash48, MemberId, RestoreEpoch, SpaceId, Stamp,
+};
 use azlin_space_log::{Author, KeyChange, Members, Position, Writer};
 use azlin_spaces::{
     admit, apply, fits_the_heads, guest_let_in, settle, settle_by_proofs, signed_by_a_guest,
@@ -594,6 +597,21 @@ impl Who {
     #[must_use]
     pub const fn now(&self) -> Stamp {
         self.now
+    }
+
+    /// To which key the next key of the space is sealed for this guest. `now` is the time of the servers at this moment, and not
+    /// the one of the lists.
+    ///
+    /// [`Read::NotKnown`]: nobody has shown it just now ([`read_guest_keys`](super::read_guest_keys)). [`Read::NotThere`]: his
+    /// company has let him go, so nothing is sealed to him. [`KeyNow::Due`]: he gets the key of the space later, when he has a new
+    /// key himself.
+    pub fn key_of_guest(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+        now: Stamp,
+    ) -> Read<KeyNow<'_>> {
+        self.list.others.key_now(account, member, now)
     }
 
     /// Asks both lists about one thing.

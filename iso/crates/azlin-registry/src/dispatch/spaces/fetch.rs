@@ -20,12 +20,13 @@ use azlin_wire::verbs::{
 use super::keys::seals_to;
 use super::lists::list_now;
 use super::sealed::{before, Inside, Opens};
+use super::writes::next_end;
 use crate::apply::settles_to;
 use crate::damaged::{Brings, Next, Room, Whose};
 use crate::dispatch::sync::read::head_now;
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
-use crate::entries::{EntryKey, LogMark, LogOf};
+use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
 use crate::space_rows::{
     each_space_row, Further, KeyFor, KeyRow, SpaceFact, SpacePart, SpaceRowKey,
@@ -518,8 +519,9 @@ pub fn space_head_of(
         return Ok(None);
     };
     let list = list_now(rows, checks.spaces, account, space)?;
-    let end = list.as_ref().and_then(|list| list.chain_head());
-    let end = end.ok_or(StoreError::Corrupt("the mark of a list without an entry"))?;
+    const NO_ENTRY: StoreError = StoreError::Corrupt("the mark of a list without an entry");
+    let list = list.ok_or(NO_ENTRY)?;
+    let end = list.chain_head().ok_or(NO_ENTRY)?;
     let team = team_now(rows, checks.teams, account, now).map_err(|why| match why {
         NoTeam::NotBegun => StoreError::Corrupt("a space of an account without a team log"),
         NoTeam::Unreadable(why) => why,
@@ -534,11 +536,12 @@ pub fn space_head_of(
             restores: team.tip().epoch(),
         },
         log: files_now(rows, account, space)?,
-        signed: right_until(rows, &mark, now)?,
+        signed: right_until(rows, &list, now.max(mark.settled))?,
     }))
 }
 
-/// The time up to which a member list is right as it stands, for whoever looks at `now`. The next entry of the list would get this time too.
+/// The time up to which a member list is right as it stands, for whoever looks at `now`, which is at least as late as the rows. The next entry of the
+/// list would get this time too.
 ///
 /// As a rule that is `now`. While the servers cannot agree how late it is, no wait ends, and it is the last second before the end of the first one.
 /// Example: Carol becomes a manager at noon, the servers lost the time at eleven, and somebody asks at three. The head says 11:59:59. Then Anna stops
@@ -551,14 +554,15 @@ pub fn space_head_of(
 /// Caller: [`space_head_of`].
 fn right_until(
     rows: &(impl RegistryRead + ?Sized),
-    mark: &LogMark,
+    list: &SpaceState,
     now: LeaderTime,
 ) -> Result<LeaderTime, StoreError> {
-    let now = now.max(mark.settled);
     let until = settles_to(rows, now)?;
-    let first_end = mark.due.filter(|due| *due > until);
-    let last = first_end.and_then(|end| end.checked_sub(Span::secs(1)));
-    Ok(last.map_or(now, |last| now.min(last)))
+    if until == now {
+        return Ok(now);
+    }
+    let before_the_end = next_end(list, until).and_then(|end| end.checked_sub(Span::secs(1)));
+    Ok(before_the_end.map_or(now, |last| now.min(last)))
 }
 
 /// How far the files of a space are. The number and the hash are those of the entry in the log of the space, which the head names.

@@ -29,7 +29,7 @@ use super::{
     after_restore::{read_records, Through},
     bad::{BadList, List},
     keys::{keys_of_person, OpensWith, PersonKeys, SpaceKeys},
-    others::{Heard, Round},
+    others::{Heard, Round, QUESTIONS},
     space::{MemberList, Who},
     team::TeamLog,
 };
@@ -527,6 +527,35 @@ pub async fn read_guests(
             Heard::NothingNew => return round.end(),
         }
     }
+}
+
+/// Asks the servers for the keys of all guests who may read in this space, as far as nobody has shown them just now. `who`
+/// answers for them afterwards ([`Who::key_of_guest`]). `now` is the time of the servers at this moment.
+///
+/// Example: Bob is taken out of "Plans", and Anna's laptop makes the next key. Carol of another company is in there too. Her
+/// newest key stands in the log of her company, which Anna may not read. So the servers show the entry with which Carol has
+/// signed it, and the laptop seals the key of "Plans" to that one.
+///
+/// # Errors
+///
+/// As for [`read_guests`]. Somebody who is not shown is none: he stays "not known", and nothing is sealed to him.
+pub async fn read_guest_keys(
+    client: &Client,
+    list: &mut MemberList,
+    who: &mut Who,
+    now: Stamp,
+) -> Result<(), NotRead> {
+    let (state, others) = list.with_others();
+    let ask = others.keys_to_ask(state, now);
+    for some in ask.chunks(QUESTIONS) {
+        let mut round = Round::default();
+        let (state, others) = list.with_others();
+        let some: BTreeSet<ToAsk> = some.iter().copied().collect();
+        let _new_or_not = round.ask(client, state, others, &some).await?;
+        who.has_heard(list);
+        round.end()?;
+    }
+    Ok(())
 }
 
 /// Asks for the keys of the person of this device, and opens them, the newest first. The log says which ones they have to
