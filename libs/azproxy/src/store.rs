@@ -96,8 +96,10 @@ pub fn keep_signed(file: &Path, version: &Path) {
     }
     let part = version.join(format!("{SIGNED_FILE}.part"));
     if fs::copy(file, &part).is_ok() {
+        // drop: a copy that is not there costs only that way
         let _ = fs::rename(&part, &target);
     }
+    // drop: it is gone when it got its name
     let _ = fs::remove_file(&part);
 }
 

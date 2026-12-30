@@ -445,6 +445,10 @@ static PROBE_FLAGS: [Flag; 6] = [
 ];
 
 
+static KEYGEN_FLAGS: [Flag; 2] = [
+    Flag { name: "new-link-key", value: None, help: "make a new key for the links to the other servers in place of the one that is there. azproxy network move does it for a server that was in the network before" },
+    ROOT_FLAG,
+];
 static NETWORK_FLAGS: [Flag; 1] = [JSON_FLAG];
 const JSON_FLAG: Flag = Flag { name: "json", value: None, help: "print the result as JSON (one object) instead of lines" };
 
@@ -493,12 +497,12 @@ pub static COMMANDS: [Command; 48] = [
     },
     Command {
         name: "network",
-        summary: "name the proxies that get the same pages",
-        usage: "network [--json] | network (create NAME [PROXY...] | add NAME PROXY... | remove NAME PROXY... | list | show NAME)",
-        details: "azproxy network shows every network of this computer, its servers and whether each one answers; default stands first. The exit status is 75 when a server does not answer. install puts a server into the network default when it is told no other one, and deploy puts a site there.\n\nA network is a list of proxies that you installed from this computer. A deploy to the network puts the same file on each of them. The secret half of the key of a proxy stays on its server. The proxies share one signed proxy list: install --network and remove sign a new one with the control key and give it to each server, and each server takes a newer list from the others (port 80, every 10 seconds). Before a list is signed, each server is asked for the one it has: when another computer of yours changed the network, that is taken over first and said. Only remove takes a server out.\n\nA network has at most 15 proxies. A proxy can be in more than one network.\n\nadd puts proxies in: the next deploy reaches them. remove takes proxies out and raises the epoch of the network. A proxy that is out gets no further file; it keeps the files it has and still answers with them. Take the site off it with azproxy site remove HOST --proxy NAME.\n\nThe list is a file in the folder of azproxy on this computer (networks/NAME). AzWorkspace reads and writes the same file through the library of this program; the /deploy of AzDrive puts a page on one proxy and does not read networks.",
+        summary: "the servers that show the same sites",
+        usage: "network [--json] | network create NAME | network move SERVER NAME | network remove SERVER | network delete NAME",
+        details: "azproxy network shows every network of this computer, its servers and whether each one answers; default stands first. The exit status is 75 when a server does not answer.\n\nA network is a group of servers that show the same sites. A deploy to it puts the same file on each of them, and a server that was off takes what it missed from the others. A server is in one network at most, and a network has at most 15 servers. azproxy install puts a new server into default, or into the one of --network.\n\ncreate makes an empty network. move takes a server out of the network where it is and puts it into the other one, which brings its sites; the server has to answer. remove takes a server out of its network: the others refuse it from then on, and it gets no further version. It keeps the sites that it has and still answers with them; to take one away: azproxy site remove HOST --proxy SERVER. A server that was off during a move or a removal is told by the same command later. delete takes away a network that has no server.\n\nThe servers know each other by a list that the control key of this computer signs. Each change signs a new one, and the servers hand it to each other. Before that each server is asked for the list it has: when another computer of yours changed the network, that is taken over first and said. A server that was taken out stays out; when it is moved back, the command has it make a new key for its links to the others.",
         flags: &NETWORK_FLAGS,
-        positionals: 40,
-        examples: &["azproxy network", "azproxy network create main one two", "azproxy network add main three", "azproxy network remove main two", "azproxy network show main"],
+        positionals: 3,
+        examples: &["azproxy network", "azproxy network create shop", "azproxy network move web1 shop", "azproxy network remove web1", "azproxy network delete shop"],
     },
     Command {
         name: "follow",
@@ -843,7 +847,7 @@ pub static COMMANDS: [Command; 48] = [
         positionals: 0,
         examples: &["azproxy mcp --tools"],
     },
-    Command { name: "keygen", summary: "make the keys of the proxy that are missing, and print their public halves", usage: "keygen [--root DIR]", details: "Prints BRIDGE_PUBLIC=<hexadecimal digits>, the public key that names the proxy in its records (3,330 digits, the public key of suite 3), LINK_ID=<96 hexadecimal digits>, by which the other servers of a network know it, and AZ-STATE=changed or unchanged. A key that an earlier version made is printed under suite 3 and needs no new key. The secret halves stay in bridge.key and link.key (mode 0600) and are never printed. install runs this; you rarely do.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
+    Command { name: "keygen", summary: "make the keys of the proxy that are missing, and print their public halves", usage: "keygen [--new-link-key] [--root DIR]", details: "Prints BRIDGE_PUBLIC=<hexadecimal digits>, the public key that names the proxy in its records (3,330 digits, the public key of suite 3), LINK_ID=<96 hexadecimal digits>, by which the other servers of a network know it, and AZ-STATE=changed or unchanged. A key that an earlier version made is printed under suite 3 and needs no new key. The secret halves stay in bridge.key and link.key (mode 0600) and are never printed. install runs this; you rarely do.", flags: &KEYGEN_FLAGS, positionals: 0, examples: &[] },
     Command { name: "print-unit", summary: "print the systemd unit of the service", usage: "print-unit [--root DIR] [--instance NAME] [--mode system|user]", details: "The unit install writes: its own user, no new privileges, a read-only disk except the state folder, the one capability to bind a low port. With --instance it is the unit of that instance: its own service, user, state folder and settings file. With --mode user it is the unit of a service of the user: the program and the settings in the home of the user (%h), no new privileges and a filter of the system calls.", flags: &PRINT_UNIT_FLAGS, positionals: 0, examples: &[] },
     Command {
         name: "acme-check",
