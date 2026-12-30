@@ -26,6 +26,8 @@ use super::dav::{Dav, DavError, Moved, Over};
 use super::layout::{self, File, Kind, State};
 use super::orders::{Answer, Order, What, ORDER_MAX};
 use super::{http_client, seal, BodyStream, SIDECAR_MAX};
+use crate::contract::started::{LineName, Started};
+use crate::s3d::node_rows::line::Wires;
 use crate::s3d::node_rows::talk::{self, Stream};
 use crate::s3d::NodeError;
 use crate::util::dns::NodeResolver;
@@ -394,6 +396,27 @@ impl Program {
         })
         .await
     }
+}
+
+/// `azinit copy`, from `init::locks::begin` on: does the orders of the store until init ends it.
+///
+/// # Errors
+/// The line to the store is broken.
+pub async fn main(started: Started<CopySettings>) -> anyhow::Result<i32> {
+    // `init` is the line to it, open for as long as this runs
+    let Started {
+        settings,
+        locks,
+        mut handed,
+        init: _init,
+    } = started;
+    crate::util::logging::init("[copy] ", log::LevelFilter::Info, true);
+    log::info!(target: "azlin::locks", "{locks}");
+    let dns = NodeResolver::for_node(&settings.dns, &settings.dns_fallback, None, None);
+    let program = Arc::new(settings.program(&dns));
+    let wires = Wires::of(&mut handed.lines, LineName::Copies)?;
+    program.run(|| wires.next()).await?;
+    Ok(0)
 }
 
 fn no_name(path: &str) -> DavError {

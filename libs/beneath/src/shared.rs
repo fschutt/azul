@@ -35,7 +35,7 @@ pub enum NameRead {
 /// A name that no device puts on a disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadName {
-    /// The name for a person, with a mark in the place of each sign that cannot be seen.
+    /// The name for a person, on one line, with a mark in the place of each sign that cannot be seen or that begins a new line.
     pub shown: String,
     pub why: WhyNever,
 }
@@ -134,7 +134,7 @@ impl SharedName {
         }
     }
 
-    /// The name for a person. A sign that cannot be seen is written as `<U+200D>`.
+    /// The name for a person, on one line. A sign that cannot be seen is written as `<U+200D>`, and one that begins a new line as `<U+2028>`.
     #[must_use]
     pub fn shown(&self) -> String {
         with_marks(&self.0)
@@ -170,7 +170,7 @@ fn turns_the_text(c: char) -> bool {
     matches!(u32::from(c), 0x202A..=0x202E | 0x2066..=0x2069)
 }
 
-/// A character that shows nothing.
+/// A character that shows nothing, or that begins a new line: "invoice.pdf", and below it "signed by the bank".
 #[must_use]
 pub fn is_invisible(c: char) -> bool {
     matches!(u32::from(c),
@@ -178,11 +178,17 @@ pub fn is_invisible(c: char) -> bool {
         | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xE0000..=0xE0FFF)
 }
 
-/// The text with a mark for each sign that a person cannot see.
+/// The two signs of Unicode that begin a new line or a new paragraph. To `char::is_control` they are no control characters, and a list on a screen
+/// shows a second row for them: `a.pdf<U+2028>Shared by Anna.txt` would look like a file with a line of ours below it.
+fn begins_a_line(c: char) -> bool {
+    matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// The text with a mark for each sign that a person cannot see, or that would begin a new line.
 fn with_marks(text: &str) -> String {
     text.chars()
         .fold(String::with_capacity(text.len()), |mut out, c| {
-            if is_invisible(c) || c.is_control() {
+            if is_invisible(c) || begins_a_line(c) || c.is_control() {
                 out.push_str(&format!("<U+{:04X}>", u32::from(c)));
             } else {
                 out.push(c);
@@ -190,3 +196,7 @@ fn with_marks(text: &str) -> String {
             out
         })
 }
+
+#[cfg(test)]
+#[path = "shared_test.rs"]
+mod shared_test;

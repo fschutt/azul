@@ -97,6 +97,8 @@ statements! {
     // what this server reports about itself
     Status, Own::Arg(0), "insert into node_status(node_id, release, role, term, applied_index, missing_pieces, repair_bytes_left, repair_rate, repair_eta, last_scrub_at, disk_used, disk_total, started_at, ready, reported_at, failed_disks) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) on conflict(node_id) do update set release=excluded.release, role=excluded.role, term=excluded.term, applied_index=excluded.applied_index, missing_pieces=excluded.missing_pieces, repair_bytes_left=excluded.repair_bytes_left, repair_rate=excluded.repair_rate, repair_eta=excluded.repair_eta, last_scrub_at=excluded.last_scrub_at, disk_used=excluded.disk_used, disk_total=excluded.disk_total, started_at=excluded.started_at, ready=excluded.ready, reported_at=excluded.reported_at, failed_disks=excluded.failed_disks";
     Received, Own::Arg(1), format!("update node_status set reported_at = ?1, received_at = {DB_NOW_SQL} where node_id = ?2");
+    /// What it says about itself, with its signature.
+    Word, Own::Arg(2), azlin_proto::server_word::store_sql();
     TokenUntil, Own::Arg(1), "update node_status set token_until = ?1 where node_id = ?2";
     Conditions, Own::Arg(1), "update node_status set conditions = ?1 where node_id = ?2";
     RaftProtocol, Own::Arg(1), "update node_status set raft_protocol = ?1 where node_id = ?2";

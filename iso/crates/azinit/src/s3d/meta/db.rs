@@ -480,6 +480,7 @@ impl MetaDb {
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::registry::SCHEMA)?;
+        conn.execute_batch(crate::s3d::feed::rows::SCHEMA)?;
         migrate(&conn)?;
         sync_retained(&conn)?;
         Ok(MetaDb::on(conn))
@@ -556,6 +557,7 @@ impl MetaDb {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::registry::SCHEMA)?;
+        conn.execute_batch(crate::s3d::feed::rows::SCHEMA)?;
         Ok(MetaDb::on(conn))
     }
 

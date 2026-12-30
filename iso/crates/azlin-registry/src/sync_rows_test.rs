@@ -100,6 +100,8 @@ fn keys() -> Vec<SyncRowKey> {
             .chain(of(space(2)))
             .map(|(space, part)| SyncRowKey::Of(space, part)),
     );
+    keys.push(SyncRowKey::Restores);
+    keys.push(SyncRowKey::Signed(RestoreEpoch::new(1)));
     keys
 }
 
@@ -127,7 +129,10 @@ fn head_row(at_number: u64, stays: HeadStays) -> HeadRow {
         key_epoch: Epoch::new(4).unwrap(),
         restores: RestoreEpoch::new(2),
         restored: Some(head(9)),
-        locked: Some(at(5)),
+        locked: Some(Lock {
+            kind: LockKind::Governance,
+            until: at(5),
+        }),
         stays,
         value: b"sealed".to_vec(),
     }
@@ -141,12 +146,13 @@ fn facts() -> Vec<SyncFact> {
             by_head,
             gone,
             links: 1,
-            logs: 2,
+            log: Some(LogName::from_bytes([2; 16])),
             holds: 3,
-            lock: Some(Lock {
-                kind: LockKind::Compliance,
-                until: at(9),
-            }),
+            locks: Locks {
+                governance: None,
+                compliance: Some(at(9)),
+                shorter: Some(number(8)),
+            },
             ..ObjectRow::new(named(name))
         };
         SyncFact::Object(s, row)
@@ -159,7 +165,8 @@ fn facts() -> Vec<SyncFact> {
                 first: number(first),
                 from,
                 through: place(20),
-                pack: PackId::from_bytes([5; 16]),
+                pack: PackName::from_bytes([5; 32]),
+                count: 20,
                 sum: Sum::START.and(number(1), NOW, b"one"),
                 rows,
             },
@@ -204,6 +211,7 @@ fn facts() -> Vec<SyncFact> {
                     newest: head_row(8, HeadStays::Newest).at,
                 }),
                 restores: RestoreEpoch::new(1),
+                copies: 1,
                 holds: 2,
                 logs: 3,
             },
@@ -251,6 +259,8 @@ fn facts() -> Vec<SyncFact> {
                     first: number(1),
                     through: place(20),
                 }),
+                copies: 2,
+                gone: Some(number(7)),
             },
         ),
         SyncFact::LogEnd(
@@ -259,7 +269,9 @@ fn facts() -> Vec<SyncFact> {
                 log: WhichLog::Orders,
                 end: place(1),
                 time: NOW,
+                copies: 0,
                 packed: None,
+                gone: None,
             },
         ),
         SyncFact::Record(
@@ -303,8 +315,26 @@ fn facts() -> Vec<SyncFact> {
             RestoreRow {
                 number: RestoreEpoch::new(3),
                 document: b"signed".to_vec(),
+                head: None,
             },
         ),
+        SyncFact::Restore(
+            space(2),
+            RestoreRow {
+                number: RestoreEpoch::new(4),
+                document: b"signed".to_vec(),
+                head: Some(HeadPlace {
+                    number: head(8),
+                    hash: HeadHash::from_bytes([8; 48]),
+                    time: NOW,
+                }),
+            },
+        ),
+        SyncFact::Restores(RestoreEpoch::new(4)),
+        SyncFact::Signed(SignedRow {
+            number: RestoreEpoch::new(4),
+            document: b"signed".to_vec(),
+        }),
         SyncFact::Ends(
             s,
             EndsRow {
@@ -477,4 +507,23 @@ fn the_sum_changes_with_every_byte_and_with_the_order() {
     assert_ne!(one, Sum::START.and(number(1), at(1), b"one"));
     let swapped = Sum::START.and(number(2), at(1), b"two");
     assert_ne!(two, swapped.and(number(1), NOW, b"one"));
+}
+
+#[test]
+fn a_strict_lock_for_a_year_leaves_the_softer_one_for_ten_years_soft() {
+    let lock = |kind, until| Lock {
+        kind,
+        until: at(until),
+    };
+    let locks = Locks::NONE
+        .and(lock(LockKind::Governance, 10))
+        .and(lock(LockKind::Compliance, 1));
+    assert_eq!(locks.until(at(0)), Some(at(10)));
+    assert_eq!(locks.strict_until(at(0)), Some(at(1)));
+    assert_eq!(locks.strict_until(at(1)), None, "its last moment is over");
+    let shorter = locks.and(lock(LockKind::Governance, 5));
+    assert_eq!(
+        shorter, locks,
+        "a second lock makes the first one no shorter"
+    );
 }

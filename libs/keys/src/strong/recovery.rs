@@ -19,10 +19,9 @@
 //!   puts the secret together again.
 //! * [`WayKeys`] are the two pairs of a way, [`WayPublic`] their public halves, [`WaySet`] what one
 //!   entry of the team log names, [`StandingWays`] all sets that open something at this moment.
-//! * [`seal_to_way`] and [`open_with_way`] carry the key of the person.
 //!
-//! What is sealed when the key of the person or a set changes, and what may be deleted afterwards, is
-//! in [`person`](super::person). The text of a code has 52 Crockford symbols, in 13 groups of four. An
+//! What is sealed to a way when the key of the person or a set changes, how it is opened, and what may be
+//! deleted afterwards, is in [`person`](super::person). The text of a code has 52 Crockford symbols, in 13 groups of four. An
 //! old code of 128 bits is still read by `recovery::RecoveryCode`; it is never written again.
 //!
 //! Caller: ENROLL-WIRE (the set-up, the recovery screen), KEYS-IN (AzDrive).
@@ -37,15 +36,12 @@ use azul_crypto::recovery_code::{code_from_text, code_to_text};
 use azul_crypto::sig::{SigningKeys, VerifyKeys};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::{open, open_with, wrap, Reader, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, StrongPublic, Target, STRONG_SUITE};
-use crate::envelope::{Ctx, CtxKind, RecoveryMethod};
+use super::{Reader, StrongError, STRONG_SUITE};
 use crate::ids::{AccountId, MemberId};
-use crate::member::{KeyBundle, KeyError};
 use crate::recovery::shamir::{gf_inv, gf_mul};
 use crate::recovery::RecoveryError;
 use crate::seam::Entropy;
 use crate::secret::Secret;
-use crate::sign::VerifyAt;
 
 /// The size of a code, the symbols and the groups of its text: the constants of the codec in
 /// `azul_crypto::recovery_code`, which the drive key of azlin-storage reads too.
@@ -73,6 +69,14 @@ const SEAL_CONTEXT: Context = Context("azlin 2026-12 way back sealing seed v1");
 
 /// The seeds of a signing key of suite 3: Ed25519 and ML-DSA-87, 32 bytes each.
 const SIGN_SEED_BYTES: usize = 64;
+
+/// The 32 bytes of a typed text, written into the secret itself, so that no copy of them is left that nobody wipes.
+fn value_from_text(text: &str) -> Result<Secret<CODE_BYTES>, StrongError> {
+    let typed = code_from_text(text)?;
+    let mut value = Secret::from_bytes([0u8; CODE_BYTES]);
+    value.expose_mut().copy_from_slice(typed.expose());
+    Ok(value)
+}
 
 /// A recovery code of 256 bits: wiped when dropped, never printed, never copied by accident (no
 /// `Clone`, no `Copy`, no `PartialEq`: compare with [`StrongCode::ct_eq`]).
@@ -118,8 +122,7 @@ impl StrongCode {
     ///
     /// Caller: ENROLL-WIRE (the recovery screen).
     pub fn parse(text: &str) -> Result<StrongCode, StrongError> {
-        let code = code_from_text(text)?;
-        Ok(StrongCode(Secret::from_bytes(*code.expose())))
+        Ok(StrongCode(value_from_text(text)?))
     }
 }
 
@@ -201,15 +204,11 @@ impl Way {
     /// Every way, the one that counts most first.
     pub const ALL: [Way; 2] = [Way::Code, Way::Contacts];
 
-    /// The word of the way, as the context of an envelope and the derivation have it.
+    /// The word of the way, as the derivation of its keys has it.
     pub const fn word(self) -> &'static str {
-        self.method().word()
-    }
-
-    const fn method(self) -> RecoveryMethod {
         match self {
-            Way::Code => RecoveryMethod::Code,
-            Way::Contacts => RecoveryMethod::Contacts,
+            Way::Code => "code",
+            Way::Contacts => "contacts",
         }
     }
 }
@@ -335,6 +334,13 @@ impl WayKeys {
         &self.sign
     }
 
+    /// The secret that opens what is sealed to this way, for [`open_person_key`](super::person::open_person_key).
+    ///
+    /// Caller: ENROLL-WIRE.
+    pub fn seal_secret(&self) -> &KemSecret {
+        &self.seal
+    }
+
     /// The public halves, as `recovery_set` names them.
     ///
     /// Caller: ENROLL-WIRE (the set-up), the comparison of a typed code with the set in the log.
@@ -352,7 +358,7 @@ impl fmt::Debug for WayKeys {
 
 /// The public halves of a way: `{ way, sign, seal }` of `recovery_set`.
 ///
-/// Caller: the glue between the team log and this crate, [`seal_to_way`].
+/// Caller: the glue between the team log and this crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WayPublic {
     /// Which way.
@@ -378,8 +384,8 @@ pub enum WaysError {
     NoWay,
     /// The same way twice in one set.
     Twice(Way),
-    /// Two ways of the sets have the same key for sealing or for signing. Each way has a secret of
-    /// its own, and a new set has new secrets.
+    /// Two ways have the same key for sealing or for signing. Each way has a secret of its own. Only a way
+    /// that a new set takes over as it was stands in two sets.
     SameKey(Way),
     /// A set that waits has a number that is not above the one that counts, or two that wait have the
     /// same one.
@@ -473,6 +479,9 @@ fn shares_a_key(one: &WayPublic, other: &WayPublic) -> bool {
 /// ten days ago with her phone alone, so it counts in 20 days. Today her laptop makes a new key. If it
 /// were sealed to the old set only, the new paper would open the account in 20 days and find an old key.
 ///
+/// A new set may take a way over as it was. *Example:* Anna has a new paper, and the cards of her two contacts
+/// stay good. Then the contacts stand in both sets with the same keys.
+///
 /// Caller: `person`, the glue between the team log and this crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StandingWays {
@@ -498,7 +507,8 @@ impl StandingWays {
                 return Err(StrongError::Ways(WaysError::Number(set.number)));
             }
             for way in &set.ways {
-                if earlier.clone().chain([&counts]).flat_map(|other| &other.ways).any(|other| shares_a_key(other, way)) {
+                let mut others = earlier.clone().chain([&counts]).flat_map(|other| &other.ways);
+                if others.any(|other| other != way && shares_a_key(other, way)) {
                     return Err(StrongError::Ways(WaysError::SameKey(way.way)));
                 }
             }
@@ -513,70 +523,17 @@ impl StandingWays {
         &self.counts
     }
 
-    /// Every way of every set, with the number of its set: the one that counts first.
+    /// Every way of every set, the set that counts first. A way that stands in two sets comes once, with the
+    /// number of the first: the key of the person is sealed to it once, and a server refuses the same envelope twice.
     ///
     /// Caller: `person`.
     pub fn all(&self) -> impl Iterator<Item = (SetNumber, &WayPublic)> {
-        core::iter::once(&self.counts).chain(&self.waiting).flat_map(|set| set.ways.iter().map(move |way| (set.number, way)))
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The key of the person, sealed to a way
-// ---------------------------------------------------------------------------------------------
-
-/// Seals the key of the person to one way, signed by a device of the person. Only the public half of
-/// the way is needed, so nobody has to type the code when the key changes.
-///
-/// Caller: `person` (every change of the key or of the ways). A caller outside this crate takes the
-/// functions there: they leave out no way.
-pub fn seal_to_way(
-    policy: &Policy,
-    key: &KeyBundle,
-    member: &MemberId,
-    to: &WayPublic,
-    signer: &Signer<'_>,
-    ent: &mut dyn Entropy,
-) -> Result<StrongEnvelope, StrongError> {
-    let ctx = Ctx::recovery(member, to.way.method());
-    wrap(policy, &Target { to: &to.seal, ctx: &ctx }, key.to_plaintext().expose(), signer, ent)
-}
-
-/// Opens the key of the person with a way. `expect` is the key that the team log names for the person:
-/// another one, or an older one that a server hands out, is `Key(BundleMismatch)`.
-///
-/// The checks run in this order: the context, the device that signed (through `dir` at `at`), the
-/// signature, and only then the cipher. `at` is the place of the entry that brought the envelope, not
-/// `VerifyAt::Now`: the laptop that signed it may be the one that burned.
-///
-/// Caller: ENROLL-WIRE (the new device, when its wait is over).
-pub fn open_with_way(
-    policy: &Policy,
-    envelope: &StrongEnvelope,
-    keys: &WayKeys,
-    expect: &StrongPublic,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<KeyBundle, StrongError> {
-    let ctx = Ctx::recovery(&keys.owner.member, keys.way.method());
-    let plaintext = open_with(policy, envelope, &keys.seal, &ctx, dir, at)?;
-    named_key(&plaintext, expect)
-}
-
-/// The key bundle of these bytes, if it is the one that the team log names.
-pub(super) fn named_key(plaintext: &[u8], expect: &StrongPublic) -> Result<KeyBundle, StrongError> {
-    let bundle = KeyBundle::from_plaintext(plaintext).map_err(StrongError::Key)?;
-    if StrongKeys::from_bundle(&bundle)?.public()? != *expect {
-        return Err(StrongError::Key(KeyError::BundleMismatch));
-    }
-    Ok(bundle)
-}
-
-/// The recovery context of a method, or the error that says it is another one.
-fn require_method(ctx: &Ctx, method: RecoveryMethod) -> Result<(), StrongError> {
-    match (ctx.kind(), ctx.method()) {
-        (CtxKind::Recovery, Some(found)) if found == method => Ok(()),
-        _ => Err(StrongError::Code(RecoveryError::WrongCtx)),
+        let sets = core::iter::once(&self.counts).chain(&self.waiting);
+        sets.clone().enumerate().flat_map(move |(index, set)| {
+            let before = sets.clone().take(index);
+            let new = move |way: &&WayPublic| !before.clone().any(|other| other.ways.contains(way));
+            set.ways.iter().filter(new).map(move |way| (set.number, way))
+        })
     }
 }
 
@@ -604,8 +561,7 @@ fn card_number(text: &str) -> Result<u8, StrongError> {
 /// the value `y` there, and the split id (the check value of the secret). Wiped when dropped, never
 /// printed, not `Clone`.
 ///
-/// Caller: ENROLL-WIRE (the setup screen splits, the recovery screen combines), `seal_share`,
-/// `open_share`.
+/// Caller: ENROLL-WIRE (the setup screen splits, the recovery screen combines).
 pub struct ContactShare {
     x: u8,
     k: u8,
@@ -690,7 +646,7 @@ impl ContactShare {
         let mut number = || card_number(field()?);
         let (x, k, n) = (number()?, number()?, number()?);
         let split_id = crate::ids::parse_hex::<CHECK_BYTES>(field()?).map_err(|_| StrongError::Code(RecoveryError::TextDigit))?;
-        let y = Secret::from_bytes(*code_from_text(field()?)?.expose());
+        let y = value_from_text(field()?)?;
         let share = ContactShare { x, k, n, y, split_id };
         share.check()?;
         Ok(share)
@@ -699,7 +655,7 @@ impl ContactShare {
     /// The 39 bytes of the share: `x`, `k`, `n`, the split id and `y`, in a buffer that is wiped
     /// when dropped.
     ///
-    /// Caller: `seal_share`, ENROLL-WIRE.
+    /// Caller: the tests.
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::with_capacity(SHARE_BYTES));
         out.extend_from_slice(&[self.x, self.k, self.n]);
@@ -710,7 +666,7 @@ impl ContactShare {
 
     /// Reads [`ContactShare::to_bytes`]: exactly 39 bytes, a share that can come from a split.
     ///
-    /// Caller: `open_share`, ENROLL-WIRE.
+    /// Caller: the tests.
     pub fn from_bytes(bytes: &[u8]) -> Result<ContactShare, StrongError> {
         let mut reader = Reader::new(bytes);
         let x = reader.u8("share-index")?;
@@ -811,38 +767,4 @@ pub fn combine(shares: &[ContactShare]) -> Result<ContactsSecret, StrongError> {
         return Err(StrongError::Code(RecoveryError::CheckMismatch));
     }
     Ok(secret)
-}
-
-/// Seals a share to a contact's KEM key as a strong wrap, for the context `recovery/<member>/share`,
-/// signed by the device `signer`.
-///
-/// Caller: ENROLL-WIRE (account setup: one call per trusted contact).
-pub fn seal_share(
-    policy: &Policy,
-    share: &ContactShare,
-    to: &KemPublic,
-    ctx: &Ctx,
-    signer: &Signer<'_>,
-    ent: &mut dyn Entropy,
-) -> Result<StrongEnvelope, StrongError> {
-    require_method(ctx, RecoveryMethod::Share)?;
-    let bytes = share.to_bytes();
-    wrap(policy, &Target { to, ctx }, &bytes, signer, ent)
-}
-
-/// Opens a share with the contact's strong keys. The signer is verified through `dir` at `at`
-/// before anything is decrypted.
-///
-/// Caller: ENROLL-WIRE (a contact answers a request for recovery).
-pub fn open_share(
-    policy: &Policy,
-    envelope: &StrongEnvelope,
-    keys: &StrongKeys,
-    expect: &Ctx,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<ContactShare, StrongError> {
-    require_method(expect, RecoveryMethod::Share)?;
-    let bytes = open(policy, envelope, keys, expect, dir, at)?;
-    ContactShare::from_bytes(&bytes)
 }

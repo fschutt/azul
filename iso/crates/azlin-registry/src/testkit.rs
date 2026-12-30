@@ -6,7 +6,7 @@
 //! Names other lanes' tests use: [`Fixture`] (`new`, `personal`, `business`, `add_device`,
 //! `pending_device`, `set_account`, `ctx`, `commit`), [`golden_registry`],
 //! [`check_fixture_invariants`], [`for_each_field_mutation`], [`FaultyRead`], [`CountingRead`],
-//! [`SeededRng`], [`SeededEntropy`], [`TestToken`], [`signing_key`], [`key_proof`], [`keys_with`],
+//! [`SeededRng`], [`SeededEntropy`], [`signing_key`], [`key_proof`], [`keys_with`],
 //! [`filler_keys`]. Add, never rename.
 //!
 //! KEYS. A row holds 4,291 bytes of public keys. Where a test signs, it takes [`signing_key`] and puts
@@ -21,31 +21,30 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_keys::{Entropy, EntropyError, Epoch, Secret, Span, UnixTime};
+use azlin_keys::{Entropy, EntropyError, Epoch, Span, UnixTime};
 use azlin_regbase::{
     bundle_lens, new_key_suite, sign_key_proof, AccountId, AccountKind, AccountRole, AnchorSet,
     AnchorsFrom, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, Exporter,
-    FamilyId, Features, Generation, GroupId, HardwareChip, HardwareKey, HardwareKind,
-    HardwareSignature, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MapEpoch, MapHash, MapMark,
-    MemberId, MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, ProofPurpose, RegionId,
-    RegionSet, SealPublic, SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText,
-    StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
+    Features, GroupId, HardwareChip, HardwareKey, HardwareKind, HardwareSignature, KeyEpoch,
+    KeyWindow, LeaderTime, LogIndex, MapEpoch, MapHash, MapMark, MemberId, MemberKind,
+    MetaGroupEpoch, MetaGroupId, PolicyEpoch, ProofPurpose, RegionId, RegionSet, SealPublic,
+    SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns, UserGroupId,
+    VoterId,
 };
-use azlin_seams::{hash48, ByteCount, Hash48};
+use azlin_seams::{hash48, ByteCount, Hash48, RestoreEpoch};
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::StoreError;
 use crate::events::DerivedEvent;
-use crate::family;
 use crate::policy::{
     AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest,
 };
 use crate::rows::{
     AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow, DeviceState,
-    EnrolledBy, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow,
-    KeyFailure, KeyKind, KeyState, LogAction, LogActor, LogLine, MemberRow, MemberState,
-    ProofOnConnection, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    EnrolledBy, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow, KeyFailure, KeyKind,
+    KeyState, LastGiven, LogAction, LogActor, LogLine, MemberRow, MemberState, ProofOnConnection,
+    RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
 use crate::store::{
     Change, GroupMemberKey, KeyEpochKey, LogSeq, LoggedLine, MemRegistry, PageLimit, RegistryRead,
@@ -168,9 +167,7 @@ vary_id!(
     MemberId,
     DeviceId,
     GroupId,
-    FamilyId,
     CredentialNonce,
-    TokenHash,
     SignerId,
     Hash48
 );
@@ -197,9 +194,9 @@ vary_counter!(
     MetaGroupEpoch,
     LogIndex,
     KeyEpoch,
-    Generation,
     PolicyEpoch,
-    RegionId
+    RegionId,
+    RestoreEpoch
 );
 
 impl Vary for Epoch {
@@ -551,20 +548,6 @@ impl Vary for RegionSet {
     }
 }
 
-impl Vary for UsedHashes {
-    fn mutated(&self) -> UsedHashes {
-        if self.is_empty() {
-            UsedHashes::sample()
-        } else {
-            UsedHashes::empty()
-        }
-    }
-
-    fn sample() -> UsedHashes {
-        UsedHashes::empty().pushed(TokenHash::sample())
-    }
-}
-
 impl Vary for ClientVersion {
     fn mutated(&self) -> ClientVersion {
         ClientVersion::new(self.major(), self.minor(), self.patch().wrapping_add(1))
@@ -717,7 +700,6 @@ impl Vary for LogActor {
 impl Vary for RevocationSubject {
     fn mutated(&self) -> RevocationSubject {
         match self {
-            RevocationSubject::Family(id) => RevocationSubject::Family(id.mutated()),
             RevocationSubject::Device(id) => RevocationSubject::Device(id.mutated()),
             RevocationSubject::Member(account, member) => {
                 RevocationSubject::Member(*account, member.mutated())
@@ -732,7 +714,7 @@ impl Vary for RevocationSubject {
     }
 
     fn sample() -> RevocationSubject {
-        RevocationSubject::Family(FamilyId::sample())
+        RevocationSubject::Device(DeviceId::sample())
     }
 }
 
@@ -753,7 +735,7 @@ impl Vary for VoterSet {
     }
 }
 
-// ---- the seeded generator and the test token -----------------------------------------------------
+// ---- the seeded generator -----------------------------------------------------------------------
 
 /// A xorshift64* generator: the same seed gives the same sequence on every machine, with no
 /// dependency (planning/architecture.md section 1.4 rule 2: a failing seed replays exactly).
@@ -828,31 +810,6 @@ impl Entropy for SeededEntropy {
             *byte = (self.0.next_u64() >> 24) as u8;
         }
         Ok(())
-    }
-}
-
-/// A token for a test: the secret and its hash. `Secret` does not print, copy or compare.
-///
-/// Caller: `Fixture::personal`, the tests of S9b and S9c.
-#[derive(Debug)]
-pub struct TestToken {
-    /// The token's secret.
-    pub secret: Secret<32>,
-    /// Its hash: what the registry stores.
-    pub hash: TokenHash,
-}
-
-impl TestToken {
-    /// A token from a generator.
-    pub fn new(rng: &mut SeededRng) -> TestToken {
-        TestToken::from_bytes(rng.bytes::<32>())
-    }
-
-    /// The token with these secret bytes.
-    pub fn from_bytes(bytes: [u8; 32]) -> TestToken {
-        let secret = Secret::from_bytes(bytes);
-        let hash = TokenHash::of_secret(&secret);
-        TestToken { secret, hash }
     }
 }
 
@@ -970,12 +927,12 @@ fn fixture_today() -> DayStart {
     DayStart::of(UnixTime::from_secs(1_800_000_000))
 }
 
-/// A registry with accounts built for tests, and spare ids and a spare token to build more.
+/// A registry with accounts built for tests, and spare ids to build more.
 ///
-/// `Fixture::new()` is an empty registry; `Fixture::personal()` has one personal account (its owner,
-/// one active device, one family with its first token) and `Fixture::business(admins, members)` a
+/// `Fixture::new()` is an empty registry; `Fixture::personal()` has one personal account (its owner
+/// and one active device) and `Fixture::business(admins, members)` a
 /// business account with an owner, admins and members, each with devices. The fields name the
-/// PRIMARY account's ids (`account`, `owner`, `device`, `family`, `token`): in `new()` they are
+/// PRIMARY account's ids (`account`, `owner`, `device`): in `new()` they are
 /// spare ids no row uses yet.
 ///
 /// Caller: the tests of every registry lane (S9b to S9i), S34b, S40a.
@@ -992,10 +949,6 @@ pub struct Fixture {
     pub owner: MemberId,
     /// The owner's first device.
     pub device: DeviceId,
-    /// The family of that device.
-    pub family: FamilyId,
-    /// The first token of that family.
-    pub token: TestToken,
     /// The admins of a business fixture (the owner is not among them).
     pub admins: Vec<MemberId>,
     /// The plain members of a business fixture.
@@ -1023,8 +976,6 @@ impl Fixture {
         let account = AccountId::from_bytes(rng.bytes::<16>());
         let owner = MemberId::from_bytes(rng.bytes::<16>());
         let device = DeviceId::from_bytes(rng.bytes::<16>());
-        let family = FamilyId::from_bytes(rng.bytes::<16>());
-        let token = TestToken::new(&mut rng);
         Fixture {
             reg: MemRegistry::new(),
             rng,
@@ -1032,16 +983,14 @@ impl Fixture {
             account,
             owner,
             device,
-            family,
-            token,
             admins: Vec::new(),
             members: Vec::new(),
             next_seq: 1,
         }
     }
 
-    /// A fixture with one personal account: its owner (active), one active device and one family
-    /// with its first token (`token`, generation 0, unused).
+    /// A fixture with one personal account: its owner (active) and one active device, which has not asked
+    /// for a credential yet.
     pub fn personal() -> Fixture {
         let mut fixture = Fixture::new();
         let account = fixture.account;
@@ -1049,19 +998,10 @@ impl Fixture {
         let account_row = fixture.account_row(account, AccountKind::Personal);
         let owner_row = fixture.member_row(account, owner, AccountRole::Owner, MemberState::Active);
         let device_row = fixture.device_row(account, owner, fixture.device, DeviceState::Active);
-        let family_row = family::first(
-            account,
-            owner,
-            fixture.device,
-            fixture.family,
-            fixture.token.hash,
-            fixture.today,
-        );
         fixture.reg.seed(&[
             Change::PutAccount(account_row),
             Change::PutMember(owner_row),
             Change::PutDevice(device_row),
-            Change::PutFamily(family_row),
             Change::AddEntry(first_entry(account)),
         ]);
         fixture
@@ -1192,6 +1132,8 @@ impl Fixture {
             p2p_id: None,
             wipe_requested_at: None,
             last_seen: self.today,
+            last_given: None,
+            twice_on: None,
             added_seq: 0,
             removed_seq: None,
         }
@@ -1241,26 +1183,6 @@ impl Fixture {
         self.next_seq = self.next_seq.saturating_add(1);
         self.reg.seed(&[Change::PutDevice(row)]);
         device
-    }
-
-    /// Adds a family of the device with a fresh first token and returns the ids and the token.
-    pub fn add_family(&mut self, device: DeviceId) -> Option<(FamilyId, TestToken)> {
-        let row = match self.reg.device(&device) {
-            Ok(Some(row)) => row,
-            Ok(None) | Err(_) => return None,
-        };
-        let family_id = FamilyId::from_bytes(self.id_bytes());
-        let token = TestToken::new(&mut self.rng);
-        let family = family::first(
-            row.account,
-            row.member,
-            device,
-            family_id,
-            token.hash,
-            self.today,
-        );
-        self.reg.seed(&[Change::PutFamily(family)]);
-        Some((family_id, token))
     }
 
     /// Changes the account's row with `edit` and writes it back; `false` when there is no such
@@ -1345,7 +1267,6 @@ pub fn golden_changes() -> Vec<Change> {
     let device = DeviceId::from_bytes([0x31; 16]);
     let pending = DeviceId::from_bytes([0x32; 16]);
     let revoked = DeviceId::from_bytes([0x33; 16]);
-    let family = FamilyId::from_bytes([0x41; 16]);
     let day = |n: u64| DayStart::of(UnixTime::from_secs(1_800_000_000 + n * 86_400));
     let small = text;
 
@@ -1433,6 +1354,12 @@ pub fn golden_changes() -> Vec<Change> {
         p2p_id: Some([0xb5; 32]),
         wipe_requested_at: Some(day(8)),
         last_seen: day(10),
+        last_given: Some(LastGiven {
+            named: Some(CredentialNonce::from_bytes([0xc1; 16])),
+            gave: CredentialNonce::from_bytes([0xc2; 16]),
+            restores: RestoreEpoch::new(1),
+        }),
+        twice_on: Some(day(9)),
         added_seq: 2,
         removed_seq: None,
     };
@@ -1446,6 +1373,8 @@ pub fn golden_changes() -> Vec<Change> {
         push_sealed: None,
         p2p_id: None,
         wipe_requested_at: None,
+        last_given: None,
+        twice_on: None,
         added_seq: 5,
         ..device_row.clone()
     };
@@ -1455,32 +1384,7 @@ pub fn golden_changes() -> Vec<Change> {
         removed_seq: Some(6),
         ..device_row.clone()
     };
-    let family_row = FamilyRow {
-        family,
-        account,
-        member: owner,
-        device,
-        current: TokenHash::from_bytes([0xc1; 32]),
-        used: UsedHashes::new(vec![
-            TokenHash::from_bytes([0xc2; 32]),
-            TokenHash::from_bytes([0xc3; 32]),
-        ])
-        .unwrap_or_else(|_| UsedHashes::empty()),
-        generation: Generation::new(2),
-        current_used: true,
-        created_at: day(0),
-        rotated_at: day(9),
-        last_used: day(10),
-        revoked_at: Some(day(11)),
-        reason: Some(RevokeReason::Reuse),
-    };
     let revocations = [
-        RevocationRow {
-            subject: RevocationSubject::Family(family),
-            at: day(11),
-            reason: RevokeReason::Reuse,
-            prune_after: None,
-        },
         RevocationRow {
             subject: RevocationSubject::Device(revoked),
             at: day(12),
@@ -1510,9 +1414,9 @@ pub fn golden_changes() -> Vec<Change> {
         LogLine {
             account,
             at: day(11),
-            action: LogAction::TokenReuse,
+            action: LogAction::DeviceRemove,
             by: Some(LogActor::Member(owner)),
-            detail: small("family"),
+            detail: small("device_removed"),
         },
         LogLine {
             account,
@@ -1569,7 +1473,6 @@ pub fn golden_changes() -> Vec<Change> {
         Change::PutDevice(device_row),
         Change::PutDevice(pending_row),
         Change::PutDevice(revoked_row),
-        Change::PutFamily(family_row),
     ];
     changes.extend(revocations.into_iter().map(Change::PutRevocation));
     changes.extend(log.into_iter().map(Change::AppendLog));
@@ -1584,7 +1487,7 @@ pub fn golden_changes() -> Vec<Change> {
 
 /// Checks that a registry is consistent the way fixtures are built: every account has exactly one
 /// owner and the owner is active; every member's account exists; every device belongs to a member
-/// of its account; every family belongs to a device of its account and member; a pending device
+/// of its account; a pending device
 /// that came in with a printed code or with contacts has a hold; no member or device row is orphaned. `Err` says
 /// what is wrong.
 pub fn check_fixture_invariants(r: &impl RegistryRead) -> Result<(), String> {
@@ -1642,32 +1545,11 @@ fn check_account(r: &impl RegistryRead, account: &AccountRow) -> Result<(), Stri
             ));
         }
     }
-    let families = r
-        .families_page(&id, None, PageLimit::MAX)
-        .map_err(|e| e.to_string())?;
-    for family in &families {
-        let device = devices.iter().find(|device| device.device == family.device);
-        match device {
-            None => {
-                return Err(format!(
-                    "family {:?} belongs to no device of its account",
-                    family.family
-                ))
-            }
-            Some(device) if device.member != family.member => {
-                return Err(format!(
-                    "family {:?} names another member than its device",
-                    family.family
-                ))
-            }
-            Some(_) => {}
-        }
-    }
     Ok(())
 }
 
-/// For every field of the first row of every table of the registry (and of the nested policy and
-/// app facts) calls `f(table, field, registry)` with a copy of `base` in which that one field has
+/// For every field of the first row of every table of the registry (and of the nested policy, app
+/// facts and last credential) calls `f(table, field, registry)` with a copy of `base` in which that one field has
 /// another value. Every such copy must have another digest than `base` (S9A-09): a field that is
 /// not part of the digest is found by it. A table with no row in `base` is skipped.
 pub fn for_each_field_mutation(
@@ -1709,10 +1591,12 @@ pub fn for_each_field_mutation(
             for (field, row) in device.field_mutations() {
                 f("reg_device", field, put(base, Change::PutDevice(row)));
             }
-        }
-        for family in base.families_page(&account.account, None, PageLimit::MAX)? {
-            for (field, row) in family.field_mutations() {
-                f("reg_family", field, put(base, Change::PutFamily(row)));
+            if let Some(last) = &device.last_given {
+                for (field, last) in last.field_mutations() {
+                    let mut row = device.clone();
+                    row.last_given = Some(last);
+                    f("reg_device", field, put(base, Change::PutDevice(row)));
+                }
             }
         }
     }
@@ -1722,6 +1606,15 @@ pub fn for_each_field_mutation(
                 "reg_revocation",
                 field,
                 put(base, Change::PutRevocation(row)),
+            );
+        }
+    }
+    for invitation in base.invitations_page(None, PageLimit::MAX)? {
+        for (field, row) in invitation.field_mutations() {
+            f(
+                "reg_invitation",
+                field,
+                put(base, Change::PutInvitation(row)),
             );
         }
     }

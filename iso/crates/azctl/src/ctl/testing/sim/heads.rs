@@ -25,6 +25,7 @@ use azinit::s3d::native::account::{Account, Around, Home, Move};
 use azinit::s3d::native::allowed::{by_the_credential, By, May, Said, Seen, Whether};
 use azinit::s3d::native::between::{Behind, Body, Broke, Gone, Link, Out, Start};
 use azinit::s3d::native::credential::Judge;
+use azinit::s3d::native::limits::{Seat as Seated, Turn};
 use azinit::s3d::native::mark::Mark;
 use azinit::s3d::native::names::{Bucket, Place, Shelf};
 use azinit::s3d::native::room::Used;
@@ -68,6 +69,7 @@ use tokio::sync::mpsc;
 
 use super::super::linearizability::{self, Event, Op, Outcome};
 use super::group::{Counts, Group, Seat, NOW};
+use super::share::{Machine, Setup};
 use super::Rng;
 
 const ACCOUNT: AccountId = AccountId::from_bytes([0xa1; 16]);
@@ -77,6 +79,24 @@ const HOUR: u64 = 3_600;
 const KNOWS_AFTER: Duration = Duration::from_secs(120);
 /// How long the group has at the end to bring every server to the same state.
 const REST: Duration = Duration::from_secs(8);
+
+/// One device: whose it is, and the space that it writes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Person {
+    pub(super) account: AccountId,
+    pub(super) space: SpaceId,
+    pub(super) member: MemberId,
+}
+
+/// So many people of one account who write in the same space.
+fn together(devices: usize) -> Vec<Person> {
+    let person = |number: usize| Person {
+        account: ACCOUNT,
+        space: SPACE,
+        member: MemberId::from_bytes([u8::try_from(number + 1).expect("a few devices"); 16]),
+    };
+    (0..devices).map(person).collect()
+}
 
 /// What one course of events came to.
 #[derive(Debug, Clone, Default)]
@@ -118,12 +138,14 @@ struct Disks(Mutex<BTreeMap<[u8; 16], Bytes>>);
 struct Front {
     seat: Seat,
     disks: Arc<Disks>,
-    row: Row,
+    rows: Arc<ControlSnapshot>,
+    /// Its places and its disk, and how they are shared out.
+    machine: Arc<Machine>,
 }
 
-fn row() -> Row {
+fn row(account: &AccountId) -> Row {
     Row {
-        name: ACCOUNT.to_string(),
+        name: account.to_string(),
         block_id: 1,
         quota_bytes: ByteSize::gib(1),
         read_only: false,
@@ -147,19 +169,20 @@ impl Front {
 }
 
 impl Store for Front {
-    type Seat = ();
-    type Turn = ();
+    type Seat = Seated;
+    type Turn = Turn;
 
     fn account(&self, bucket: &Bucket) -> Read<Account> {
-        if bucket.as_str() != self.row.name {
+        let mut rows = self.rows.buckets.iter();
+        let Some(row) = rows.find(|row| row.name == bucket.as_str()) else {
             return Read::NotThere;
-        }
+        };
         let around = Around {
             home: Home::Here,
             moves: Move::No,
             frozen_at: None,
         };
-        Read::Known(Account::of(&self.row, around, self.now()))
+        Read::Known(Account::of(row, around, self.now()))
     }
 
     async fn look_again(&self) -> Looked {
@@ -192,7 +215,7 @@ impl Store for Front {
     }
 
     fn load(&self) -> Load {
-        Load::Free
+        self.machine.load()
     }
 
     fn now(&self) -> LeaderTime {
@@ -207,21 +230,20 @@ impl Store for Front {
         Front::signed()
     }
 
-    fn enter(&self, _bucket: &Bucket, _moves: Moves) -> Result<(), TooFast> {
-        Ok(())
+    fn enter(&self, bucket: &Bucket, moves: Moves) -> Result<Self::Seat, TooFast> {
+        self.machine.enter(bucket, moves)
     }
 
-    fn charge(&self, _bucket: &Bucket, _bytes: ByteSize) {}
+    fn charge(&self, bucket: &Bucket, bytes: ByteSize) {
+        self.machine.charge(bucket, bytes);
+    }
 
-    async fn turn(&self, _bucket: &Bucket, _way: Direction) -> Option<()> {
-        Some(())
+    async fn turn(&self, bucket: &Bucket, way: Direction) -> Option<Turn> {
+        self.machine.turn(bucket, way).await
     }
 
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
-        let rows = ControlSnapshot {
-            buckets: vec![self.row.clone()],
-            ..ControlSnapshot::default()
-        };
+        let rows = Arc::clone(&self.rows);
         let bucket = bucket.as_str().to_string();
         let used = self
             .seat
@@ -291,6 +313,7 @@ impl Store for Front {
             .into_iter()
             .collect::<Result<Vec<Bytes>, _>>()?
             .concat();
+        self.machine.disk(bucket).await?;
         let len = u32::try_from(bytes.len()).map_err(|_| NodeError::TooLarge)?;
         let chunk = ChunkRef {
             id: chunk_id(&nonce, 0, 0),
@@ -430,18 +453,21 @@ impl Authority {
     }
 
     /// Somebody who may read and write in the space, and his `hello` on the connection with this exporter.
-    fn hello(&self, number: usize, exporter: [u8; 64], drawn: &mut Drawn) -> HelloBody {
-        let member = MemberId::from_bytes([u8::try_from(number + 1).expect("a few devices"); 16]);
+    fn hello(&self, person: &Person, exporter: [u8; 64], drawn: &mut Drawn) -> HelloBody {
+        let Person {
+            account,
+            space,
+            member,
+        } = *person;
         let key = DocumentKey::generate(drawn).expect("a key");
         let scope = Scope::App(AppScope {
-            space: SPACE,
+            space,
             perms: AppPerms::READ.union(AppPerms::WRITE),
         });
         let claims = GrantClaims {
-            account: ACCOUNT,
+            account,
             member,
             device: None,
-            family: None,
             policy_epoch: PolicyEpoch::ZERO,
             scopes: Some(Scopes::new(vec![scope]).expect("one scope")),
             issued_at: at(NOW),
@@ -452,7 +478,7 @@ impl Authority {
             hardware: None,
             place: ListPlace {
                 seq: ChainSeq::MIN,
-                hash: hash48("azctl simulation, a team log", &[ACCOUNT.as_bytes()]),
+                hash: hash48("azctl simulation, a team log", &[account.as_bytes()]),
                 restores: RestoreEpoch::ZERO,
             },
         };
@@ -464,7 +490,7 @@ impl Authority {
         let from = HelloFrom::App(member);
         let proof = sign_hello_proof(
             &from,
-            &ACCOUNT,
+            &account,
             &Exporter::from_bytes(exporter),
             &key,
             drawn,
@@ -518,7 +544,7 @@ impl Out for Got {
 }
 
 /// What a device hears.
-enum Heard<A> {
+pub(super) enum Heard<A> {
     Done(A, Vec<u8>),
     Refused(Refusal, Vec<u8>),
     /// The answer got lost.
@@ -527,13 +553,22 @@ enum Heard<A> {
 
 /// A head, as a device knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Known {
+pub(super) struct Known {
     number: HeadNumber,
     hash: HeadHash,
     value: Vec<u8>,
 }
 
 impl Known {
+    /// The head that a server has just taken.
+    pub(super) fn of(answer: &HeadSetAnswer, value: Vec<u8>) -> Known {
+        Known {
+            number: answer.number,
+            hash: answer.hash,
+            value,
+        }
+    }
+
     fn expected(known: Option<&Known>) -> Expected {
         match known {
             None => Expected::Never,
@@ -546,7 +581,7 @@ impl Known {
 }
 
 /// What a device knows about a head after one question.
-enum Wrote {
+pub(super) enum Wrote {
     Counts(Known),
     /// The head of another device is there.
     Other(Known),
@@ -555,18 +590,53 @@ enum Wrote {
     Unsure,
 }
 
+/// The question that puts a new head after the one that a device knows.
+pub(super) fn new_head(
+    person: &Person,
+    on: Option<&Known>,
+    value: &[u8],
+) -> Result<(HeadSet, Vec<u8>), String> {
+    let ask = HeadSet {
+        space: person.space,
+        expected: Known::expected(on),
+        key_epoch: Epoch::new(1).expect("an epoch"),
+    };
+    let body = NewHead {
+        entry: HeadBytes::new(value.to_vec()).expect("a short value"),
+        needs: List::new(Vec::new()).expect("an empty list"),
+        freed: List::new(Vec::new()).expect("an empty list"),
+    };
+    let body = body.write().map_err(|why| format!("a new head: {why:?}"))?;
+    Ok((ask, body))
+}
+
 /// The servers, with a device or two.
-struct Site {
-    group: Arc<Group>,
+pub(super) struct Site {
+    pub(super) group: Arc<Group>,
     servers: Vec<Verbs<Front>>,
+    pub(super) people: Vec<Person>,
     devices: Vec<Guest>,
     questions: Mutex<(u64, u64)>,
 }
 
 impl Site {
     /// Servers that have a leader, and devices that have shown their credentials.
-    async fn open(servers: u64, devices: usize, seed: u64, counts: Counts) -> Result<Site, String> {
-        let group = Group::new(servers, seed, counts, row());
+    pub(super) async fn open(
+        servers: u64,
+        people: Vec<Person>,
+        seed: u64,
+        counts: Counts,
+        setup: Setup,
+    ) -> Result<Site, String> {
+        let accounts: BTreeMap<String, Row> = people
+            .iter()
+            .map(|person| (person.account.to_string(), row(&person.account)))
+            .collect();
+        let rows = ControlSnapshot {
+            buckets: accounts.into_values().collect(),
+            ..ControlSnapshot::default()
+        };
+        let group = Group::new(servers, seed, counts, rows.buckets.clone());
         tokio::spawn(Arc::clone(&group).live());
         let mut drawn = Drawn(Rng(seed
             .wrapping_add(0x5eed)
@@ -574,32 +644,35 @@ impl Site {
             | 1));
         let authority = Authority::new(&mut drawn);
         let disks = Arc::new(Disks::default());
+        let rows = Arc::new(rows);
         let front = |me| Front {
             seat: Seat {
                 group: Arc::clone(&group),
                 me,
             },
             disks: Arc::clone(&disks),
-            row: row(),
+            rows: Arc::clone(&rows),
+            machine: Machine::start(setup),
         };
         let servers =
             (1..=servers).map(|me| Verbs::new(front(me), authority.judge(), Rules::STANDARD));
         let mut site = Site {
             servers: servers.collect(),
             group: Arc::clone(&group),
+            people,
             devices: Vec::new(),
             questions: Mutex::new((0, 0)),
         };
         while group.leads_now().is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        for number in 0..devices {
+        for number in 0..site.people.len() {
             let mut exporter = [0; 64];
             drawn.fill(&mut exporter).expect("bytes from the seed");
             // one connection stands for the one to each server: the credential is good at all of them
             let guest = site.servers[0].enter(Link { exporter });
             let shown = authority
-                .hello(number, exporter, &mut drawn)
+                .hello(&site.people[number], exporter, &mut drawn)
                 .encode()
                 .expect("a body");
             site.devices.push(guest);
@@ -620,7 +693,7 @@ impl Site {
     }
 
     /// Asks one server. Its answer can get lost.
-    async fn ask<A: Answer>(
+    pub(super) async fn ask<A: Answer>(
         &self,
         device: usize,
         server: u64,
@@ -659,14 +732,14 @@ impl Site {
         self.questions.lock().expect("a number").1 += 1;
     }
 
-    fn any_server(&self) -> u64 {
+    pub(super) fn any_server(&self) -> u64 {
         1 + self.group.below(self.group.size())
     }
 
     /// The head that is there. `None`: the server cannot tell now.
     async fn read(&self, device: usize, server: u64) -> Result<Option<Option<Known>>, String> {
         let ask = HeadGet {
-            space: SPACE,
+            space: self.people[device].space,
             newest: Newest::Never,
         };
         let (answer, value) = match self
@@ -690,33 +763,18 @@ impl Site {
         }))
     }
 
-    async fn write(
+    pub(super) async fn write(
         &self,
         device: usize,
         server: u64,
         on: Option<&Known>,
         value: &[u8],
     ) -> Result<Wrote, String> {
-        let ask = HeadSet {
-            space: SPACE,
-            expected: Known::expected(on),
-            key_epoch: Epoch::new(1).expect("an epoch"),
-        };
-        let body = NewHead {
-            entry: HeadBytes::new(value.to_vec()).expect("a short value"),
-            needs: List::new(Vec::new()).expect("an empty list"),
-            freed: List::new(Vec::new()).expect("an empty list"),
-        };
-        let body = body.write().map_err(|why| format!("a new head: {why:?}"))?;
+        let (ask, body) = new_head(&self.people[device], on, value)?;
         let heard = self.ask::<HeadSetAnswer>(device, server, ask, body).await?;
         let (refusal, there) = match heard {
-            Heard::Done(HeadSetAnswer { number, hash, .. }, _) => {
-                let value = value.to_vec();
-                return Ok(Wrote::Counts(Known {
-                    number,
-                    hash,
-                    value,
-                }));
+            Heard::Done(answer, _) => {
+                return Ok(Wrote::Counts(Known::of(&answer, value.to_vec())));
             }
             Heard::Lost => {
                 self.unsure();
@@ -877,7 +935,7 @@ impl Site {
         Ok(head)
     }
 
-    fn report(&self, seed: u64, problems: Vec<String>) -> Report {
+    pub(super) fn report(&self, seed: u64, problems: Vec<String>) -> Report {
         let (questions, unsure) = *self.questions.lock().expect("a number");
         let problems = [self.group.problems(), problems].concat();
         Report {
@@ -897,12 +955,12 @@ impl Site {
 // ---- the courses ----
 
 /// What a device writes. Nobody else writes the same bytes.
-fn value(device: usize, turn: u64) -> Vec<u8> {
+pub(super) fn value(device: usize, turn: u64) -> Vec<u8> {
     format!("the head that device {device} wrote as its number {turn}").into_bytes()
 }
 
 /// One course on a clock and a thread of its own.
-fn runs<T>(course: impl std::future::Future<Output = T>) -> T {
+pub(super) fn runs<T>(course: impl std::future::Future<Output = T>) -> T {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .start_paused(true)
@@ -923,7 +981,7 @@ pub(super) fn run(seed: u64) -> Vec<(&'static str, Report)> {
 fn two_devices(seed: u64, counts: Counts) -> Report {
     runs(async {
         let servers = 3 + 2 * (seed % 2);
-        match Site::open(servers, 2, seed, counts).await {
+        match Site::open(servers, together(2), seed, counts, Setup::PLENTY).await {
             Ok(site) => match both_write(&site).await {
                 Ok(winner) => Report {
                     winner: Some(winner),
@@ -1031,7 +1089,8 @@ fn many_heads(seed: u64, counts: Counts) -> Report {
     const TURNS: u64 = 12;
     runs(async {
         let servers = 3 + 2 * (seed % 2);
-        let site = match Site::open(servers, DEVICES, seed, counts).await {
+        let people = together(DEVICES);
+        let site = match Site::open(servers, people, seed, counts, Setup::PLENTY).await {
             Ok(site) => site,
             Err(why) => {
                 return Report {

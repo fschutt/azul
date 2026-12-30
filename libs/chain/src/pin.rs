@@ -398,7 +398,7 @@ impl HeadPin {
         account: AccountId,
         head: Signed<TeamHead>,
         known: &Restores,
-        by: &dyn DocumentVerifier,
+        by: DocumentVerifier<'_>,
     ) -> PinVerdict {
         let (chain, place) = match head.check(account, by) {
             Ok(says) => (says.chain(), says.place),
@@ -415,7 +415,7 @@ impl HeadPin {
         space: SpaceId,
         head: Signed<SpaceHead>,
         known: &Restores,
-        by: &dyn DocumentVerifier,
+        by: DocumentVerifier<'_>,
     ) -> PinVerdict {
         let (chain, place, log) = match head.check(account, space, by) {
             Ok(says) => (says.chain(), says.place, says.log),
@@ -445,7 +445,7 @@ impl HeadPin {
             // The first head of a list. The record of its restore needs no row for the list: a space that was made
             // after the restore has none.
             let read = offered.restores <= self.restore_epoch
-                || known.get(offered.restores).is_some()
+                || known.is_about(&RowName::Chain(chain), offered.restores)
                 || mutant!("chain_pin_first_head_sets_the_restore");
             return if read {
                 Ok(Step::Up)
@@ -518,7 +518,7 @@ impl HeadPin {
                 Some(after) => Err(not_seen(says, after)),
                 // Nothing is known of the files yet.
                 None if says == RestoreEpoch::ZERO
-                    || known.get(says).is_some()
+                    || known.is_about(&RowName::Log(space), says)
                     || mutant!("chain_pin_first_files_set_the_restore") =>
                 {
                     Ok(Step::Up)
@@ -699,6 +699,6 @@ fn not_seen(head: RestoreEpoch, known: RestoreEpoch) -> PinVerdict {
 fn refused(why: DocumentRefusal) -> PinVerdict {
     match why {
         DocumentRefusal::OtherList => PinVerdict::OtherList,
-        DocumentRefusal::BadSignature(_) => PinVerdict::BadSignature,
+        DocumentRefusal::NotSigned(_) => PinVerdict::BadSignature,
     }
 }

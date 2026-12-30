@@ -290,6 +290,10 @@ carried! {
     SealedTitle = TITLE_MOST;
     /// The message of a link, sealed with its key.
     SealedMessage = MESSAGE_MOST;
+    /// The key of a link, sealed with the key of its space (`azlin_linkkit::own`).
+    SealedLinkKey = LINK_KEY_SEALED_MOST;
+    /// The public key of a file request, sealed with the key of the link that takes files for it.
+    SealedRequestKey = REQUEST_KEY_SEALED_MOST;
     /// A piece of the tables of an account, in the form in which an account moves.
     Segment = SEGMENT_MOST;
 }

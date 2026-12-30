@@ -149,11 +149,8 @@ fn the_state_in_a_header_says_which_body_follows() {
         (LinkOpened::Password, BodyLength::None),
         (LinkOpened::Ended, BodyLength::None),
     ] {
-        assert_eq!(
-            Answer::body(&LinkResolveAnswer { outcome }),
-            body,
-            "{outcome:?}"
-        );
+        let answer = LinkResolveAnswer { outcome };
+        assert_eq!(Answer::body(&answer), body, "{answer:?}");
     }
     let page = |page| Answer::body(&LogGetAnswer { page });
     let through = RecordNumber::FIRST;

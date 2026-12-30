@@ -17,6 +17,8 @@
 //! - [`head`]: which field of a message's header counts, and where programs would read another one.
 //! - [`mail_drive`]: the drive an Azlin account's mail lives in - through the encryption when it
 //!   is encrypted (feature `encryption`), its incoming-mail drops filed into it.
+//! - `mail_in`: the mails that a mail server put into the request of a space, taken in (feature `encryption`).
+//! - `mail_in_space`: the mailbox of a person in a space on Azlin servers (feature `space`).
 //! - [`message`]: MIME parsing for the index lines and the reading pane's model.
 //! - [`mutf7`]: IMAP's modified UTF-7 mailbox names.
 //! - [`pending_code`]: the marker of a new drive whose recovery code may not have been shown (the
@@ -48,6 +50,10 @@ pub mod jmap;
 pub mod jmap_submit;
 pub mod kept;
 pub mod mail_drive;
+#[cfg(feature = "encryption")]
+pub mod mail_in;
+#[cfg(feature = "space")]
+pub mod mail_in_space;
 pub mod mail_restore;
 pub mod managesieve;
 pub mod message;

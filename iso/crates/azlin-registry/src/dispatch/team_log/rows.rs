@@ -20,7 +20,8 @@ use azlin_wire::values::SealedNote;
 use crate::account::{apply_delete, AccountOutcome, AccountRefusal, DeleteFacts};
 use crate::apply::{Applied, ApplyCtx};
 use crate::devices::{
-    device_event, device_revoked_events, log_change, revoke_device, revoke_member, DeviceOutcome,
+    device_event, device_revoked_events, log_change, revoke_device, revoke_member, Cut,
+    DeviceOutcome,
 };
 use crate::entries::{EntryRow, LogMark};
 use crate::error::{ApplyError, Invariant, StoreError};
@@ -367,12 +368,12 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
             },
             keys: member.keys.as_ref().map(|keys| keys.columns().clone()),
             key_epoch: member.key_epoch,
-            quota_cap: held.and_then(|held| held.quota_cap),
+            quota_cap: held.as_ref().and_then(|held| held.quota_cap),
             log_seq: member.log_seq.get(),
             added_at: DayStart::of(member.added_at),
             removed_at: member.removed_at.map(DayStart::of),
             app: match &member.app {
-                Some(app) => Some(app_facts(app)?),
+                Some(app) => Some(app_facts(app, held.and_then(|held| held.app))?),
                 None => None,
             },
         };
@@ -490,6 +491,8 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                 p2p_id: None,
                 wipe_requested_at: None,
                 last_seen: self.today(),
+                last_given: None,
+                twice_on: None,
                 added_seq: device.log_seq.get(),
                 removed_seq: None,
             },
@@ -515,17 +518,17 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         };
         let mut changes = Vec::new();
         let cut = revoke_device(
-            &self.seen,
             row,
             self.today(),
             reason,
             Some(device.log_seq.get()),
             &mut changes,
-        )?;
+        );
         self.seen.push(&changes);
         self.drop(TeamRowKey::Note(device.id))?;
-        if !cut.device {
-            return Ok(());
+        match cut {
+            Cut::Now => {}
+            Cut::Before => return Ok(()),
         }
         if person_goes {
             // The admins hear one thing, that the person is out. Each of the devices hears it for itself.
@@ -595,13 +598,12 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         }
         let mut changes = Vec::new();
         revoke_device(
-            &self.seen,
             &row,
             self.today(),
             RevokeReason::Cancelled,
             Some(refused.log_seq.get()),
             &mut changes,
-        )?;
+        );
         self.seen.push(&changes);
         self.events.extend(device_revoked_events(&self.ctx, &row));
         Ok(())
@@ -878,7 +880,8 @@ fn sealed(bytes: Option<&[u8]>) -> Result<Option<SealedBlob>, ApplyError> {
     }
 }
 
-fn app_facts(app: &log::AppSpec) -> Result<AppFacts, ApplyError> {
+/// `held` is what the row says until now. What a device has to prove about itself is no part of the log, so that stays.
+fn app_facts(app: &log::AppSpec, held: Option<AppFacts>) -> Result<AppFacts, ApplyError> {
     let mut names = Vec::new();
     for name in &app.scopes {
         names.extend_from_slice(name.as_str().as_bytes());
@@ -887,6 +890,6 @@ fn app_facts(app: &log::AppSpec) -> Result<AppFacts, ApplyError> {
     Ok(AppFacts {
         apps: AppScopes::new(names).map_err(|_| broken("names_of_apps_too_long"))?,
         expires_at: app.expires_at.map(DayStart::of),
-        attestation_policy: None,
+        attestation_policy: held.and_then(|held| held.attestation_policy),
     })
 }

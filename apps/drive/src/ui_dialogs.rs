@@ -335,7 +335,10 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
             );
             #[cfg(not(feature = "encryption"))]
             let keys_go = false;
-            let what = if keys_go {
+            let is_space = s.slot_index(drive_id).is_some_and(|index| s.slots[index].entry.space().is_some());
+            let what = if is_space {
+                "azdrive-forget-what-space"
+            } else if keys_go {
                 "azdrive-forget-what"
             } else {
                 "azdrive-forget-what-keys-stay"
@@ -464,6 +467,8 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
         Popup::Links(dialog) => crate::links::dialog_parts(dialog, app),
         #[cfg(feature = "encryption")]
         Popup::Versions(dialog) => crate::versions::dialog_parts(dialog, s, app),
+        #[cfg(feature = "encryption")]
+        Popup::Devices(dialog) => crate::account_devices::dialog_parts(dialog, app),
         Popup::Restore {
             drive_id,
             text,

@@ -1,13 +1,11 @@
-//! S9A-23 `ids_are_strict` and the checks of the counters and the token hash.
+//! S9A-23 `ids_are_strict` and the checks of the counters.
 
 use std::collections::BTreeMap;
 
-use azlin_keys::Secret;
 use azlin_regbase::{
-    CredentialNonce, FamilyId, Generation, IdParseError, KeyEpoch, LogIndex, MetaGroupEpoch,
-    MetaGroupId, TokenHash, VoterId,
+    CredentialNonce, IdParseError, KeyEpoch, LogIndex, MetaGroupEpoch, MetaGroupId, PeerId,
+    RequestId, VoterId,
 };
-use azul_crypto::kdf::blake3_derive_key;
 
 use crate::common::{Counting, Failing, Rng};
 
@@ -78,9 +76,9 @@ macro_rules! strict_id {
     };
 }
 
-strict_id!(s9a_23_family_ids_are_strict, FamilyId, 16);
 strict_id!(s9a_23_credential_nonces_are_strict, CredentialNonce, 16);
-strict_id!(s9a_23_token_hashes_are_strict, TokenHash, 32);
+strict_id!(s9a_23_request_ids_are_strict, RequestId, 16);
+strict_id!(s9a_23_peer_ids_are_strict, PeerId, 32);
 
 /// Ids sort bytewise: a `BTreeMap`'s order is the order of the bytes (it is the digest order of the
 /// registry).
@@ -93,7 +91,7 @@ fn s9a_23_ids_sort_bytewise() {
         for byte in bytes.iter_mut() {
             *byte = rng.next() as u8;
         }
-        ids.push(FamilyId::from_bytes(bytes));
+        ids.push(CredentialNonce::from_bytes(bytes));
     }
     let mut map = BTreeMap::new();
     for (index, id) in ids.iter().enumerate().rev() {
@@ -105,22 +103,22 @@ fn s9a_23_ids_sort_bytewise() {
     sorted.dedup();
     assert_eq!(in_map, sorted);
 
-    let low = TokenHash::from_bytes([0; 32]);
+    let low = PeerId::from_bytes([0; 32]);
     let mut high_bytes = [0u8; 32];
     high_bytes[31] = 1;
-    let high = TokenHash::from_bytes(high_bytes);
+    let high = PeerId::from_bytes(high_bytes);
     assert!(low < high);
     let mut first_bytes = [0u8; 32];
     first_bytes[0] = 1;
-    assert!(TokenHash::from_bytes(first_bytes) > high);
+    assert!(PeerId::from_bytes(first_bytes) > high);
 }
 
 /// `Debug` of an id of this crate prints at most its first four bytes.
 #[test]
 fn s9a_23_debug_prints_at_most_four_bytes() {
-    let family = FamilyId::from_bytes([0xab; 16]);
-    let text = format!("{family:?}");
-    assert!(text.starts_with("FamilyId("), "{text}");
+    let request = RequestId::from_bytes([0xab; 16]);
+    let text = format!("{request:?}");
+    assert!(text.starts_with("RequestId("), "{text}");
     assert!(text.contains("abababab"), "{text}");
     assert!(!text.contains("ababababab"), "five bytes: {text}");
 
@@ -131,8 +129,8 @@ fn s9a_23_debug_prints_at_most_four_bytes() {
         "{text}"
     );
 
-    let hash = TokenHash::from_bytes([0xef; 32]);
-    let text = format!("{hash:?}");
+    let peer = PeerId::from_bytes([0xef; 32]);
+    let text = format!("{peer:?}");
     assert!(
         text.contains("efefefef") && !text.contains("efefefefef"),
         "{text}"
@@ -143,14 +141,14 @@ fn s9a_23_debug_prints_at_most_four_bytes() {
 #[test]
 fn s9a_23_generate_takes_the_entropy_seam_and_fails_without_it() {
     let mut entropy = Counting(0);
-    let first = FamilyId::generate(&mut entropy).expect("entropy");
-    let second = FamilyId::generate(&mut entropy).expect("entropy");
+    let first = RequestId::generate(&mut entropy).expect("entropy");
+    let second = RequestId::generate(&mut entropy).expect("entropy");
     assert_ne!(first, second);
     assert_eq!(first.as_bytes()[0], 1);
     assert_eq!(second.as_bytes()[0], 17);
     assert!(CredentialNonce::generate(&mut entropy).is_ok());
 
-    assert!(FamilyId::generate(&mut Failing).is_err());
+    assert!(RequestId::generate(&mut Failing).is_err());
     assert!(CredentialNonce::generate(&mut Failing).is_err());
 }
 
@@ -164,48 +162,9 @@ fn s9a_23_counters_never_wrap() {
     assert_eq!(MetaGroupEpoch::new(u64::MAX).next(), None);
     assert_eq!(LogIndex::new(u64::MAX).next(), None);
     assert_eq!(KeyEpoch::new(u32::MAX).next(), None);
-    assert_eq!(Generation::new(u32::MAX).next(), None);
-    assert_eq!(Generation::ZERO.next(), Some(Generation::new(1)));
+    assert_eq!(KeyEpoch::ZERO.next(), Some(KeyEpoch::new(1)));
     assert_eq!(LogIndex::new(41).next().map(LogIndex::get), Some(42));
     assert_eq!(LogIndex::new(7).to_string(), "7");
-    assert_eq!(format!("{:?}", Generation::new(3)), "Generation(3)");
+    assert_eq!(format!("{:?}", KeyEpoch::new(3)), "KeyEpoch(3)");
     assert!(LogIndex::new(1) < LogIndex::new(2));
-}
-
-/// A token hash is BLAKE3's `derive_key` under `azlin-token-hash-v1` of the secret's bytes: the one
-/// derivation (a hash made another way never matches), and equal hashes compare equal.
-#[test]
-fn s9a_23_a_token_hash_is_the_domain_separated_hash_of_the_secret() {
-    assert_eq!(TokenHash::DOMAIN, "azlin-token-hash-v1");
-    let secret = Secret::<32>::from_bytes([7u8; 32]);
-    let hash = TokenHash::of_secret(&secret);
-    assert_eq!(
-        hash.as_bytes(),
-        &*blake3_derive_key("azlin-token-hash-v1", &[7u8; 32])
-    );
-    // another secret, another hash; another domain, another hash
-    let other = TokenHash::of_secret(&Secret::<32>::from_bytes([8u8; 32]));
-    assert_ne!(hash, other);
-    assert_ne!(
-        hash.as_bytes(),
-        &*blake3_derive_key("azlin-token-hash-v2", &[7u8; 32])
-    );
-    // a secret of another length hashes too (S9b picks the token's secret length)
-    let long = TokenHash::of_secret(&Secret::<48>::from_bytes([7u8; 48]));
-    assert_ne!(hash, long);
-    // equality is the constant-time one and agrees with the bytes
-    let copy = TokenHash::from_bytes(*hash.as_bytes());
-    assert!(hash == copy && hash.ct_equal(&copy) && bool::from(hash.ct_choice(&copy)));
-    assert!(!hash.ct_equal(&other) && !bool::from(hash.ct_choice(&other)));
-    // one differing byte anywhere is unequal
-    for index in 0..32 {
-        let mut bytes = *hash.as_bytes();
-        bytes[index] ^= 0x01;
-        assert!(
-            !hash.ct_equal(&TokenHash::from_bytes(bytes)),
-            "byte {index}"
-        );
-    }
-    // the text round-trips
-    assert_eq!(TokenHash::parse_hex(&hash.to_hex()), Ok(hash));
 }

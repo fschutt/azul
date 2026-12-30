@@ -8,48 +8,39 @@
 //!
 //! | type | what | size |
 //! |---|---|---|
-//! | [`FamilyId`] | a token family (`reg_family.family_id`) | 16 bytes |
-//! | [`CredentialNonce`] | the nonce of one credential (`reg_revocation` subject) | 16 bytes |
+//! | [`CredentialNonce`] | the nonce of one credential (`reg_revocation` subject; the row of a device keeps the last two) | 16 bytes |
 //! | [`RequestId`], [`DropId`] | a file request, and one file in it | 16 bytes |
 //! | [`LogName`] | a log inside a space | 16 bytes |
 //! | [`PeerId`] | where a device can be reached directly | 32 bytes |
 //! | [`RecordNumber`] | the place of a record in its log, from 1 | `u64` |
-//! | [`TokenHash`] | BLAKE3 of a token secret under `azlin-token-hash-v1`: not a secret, never the token | 32 bytes |
 //! | [`VoterId`] | the Raft node id of a voter | `u64` |
 //! | [`MetaGroupId`] | which METADATA group (group 0 is the first); not a user group | `u16` |
 //! | [`MetaGroupEpoch`] | raised by an account move or a restore (the cursor of section 5.13) | `u64` |
 //! | [`LogIndex`] | the Raft log index of a committed entry | `u64` |
 //! | [`KeyEpoch`] | the epoch of a metadata group's identity or credential key | `u32` |
-//! | [`Generation`] | how many times a token family has rotated | `u32` |
 //!
 //! The 16- and 32-byte ids are random bytes chosen by the PROPOSER of an entry (an apply draws
-//! nothing: [`FamilyId::generate`] takes the entropy seam); their text is lower-case hex and
+//! nothing: [`CredentialNonce::generate`] takes the entropy seam); their text is lower-case hex and
 //! [`FromStr`] / `parse_hex` accept nothing else. None has a `Default`: an id is made from bytes,
 //! from text or by `generate`. `Debug` of an id of this module prints at most the first four
-//! bytes, so a log line never carries a whole family id or hash.
+//! bytes, so a log line never carries a whole id.
 //!
 //! ```compile_fail,E0599
 //! // no id has a Default: an all-zero id is a value somebody must choose.
-//! let _ = azlin_regbase::FamilyId::default();
-//! ```
-//!
-//! ```compile_fail,E0599
-//! let _ = azlin_regbase::TokenHash::default();
+//! let _ = azlin_regbase::CredentialNonce::default();
 //! ```
 //!
 //! ```compile_fail,E0308
 //! // ids of different types do not unify.
-//! fn takes_family(_: azlin_regbase::FamilyId) {}
-//! takes_family(azlin_regbase::CredentialNonce::from_bytes([0; 16]));
+//! fn takes_a_request(_: azlin_regbase::RequestId) {}
+//! takes_a_request(azlin_regbase::CredentialNonce::from_bytes([0; 16]));
 //! ```
 
 use core::fmt;
-use core::hash::{Hash, Hasher};
 use core::num::NonZeroU64;
 use core::str::FromStr;
 
-use azlin_keys::{Entropy, EntropyError, Secret};
-use subtle::{Choice, ConstantTimeEq};
+use azlin_keys::{Entropy, EntropyError};
 
 pub use azlin_keys::{AccountId, DeviceId, GroupId, MemberId, SpaceId};
 
@@ -215,16 +206,6 @@ macro_rules! counter {
 }
 
 byte_id! {
-    /// The id of a token family: `reg_family.family_id` (planning/architecture.md section 5.3
-    /// "Devices use rotating families"). Chosen by the proposer of the entry that makes the
-    /// family.
-    ///
-    /// Caller: S9b (refresh, the new family of a key-proof refresh), S9c (enroll finish), S9g
-    /// (a credential names its family).
-    FamilyId, 16
-}
-
-byte_id! {
     /// The nonce of one credential (planning/architecture.md section 5.11 `nonce`; section 5.3
     /// `reg_revocation` "credential nonce"). Chosen by the leader before it proposes the refresh.
     ///
@@ -365,128 +346,4 @@ counter! {
     ///
     /// Caller: S9e (certificates and claims), S9f (rotation), S9g (a revoked epoch refuses).
     KeyEpoch, u32
-}
-
-counter! {
-    /// How many times a token family has rotated: 0 for a family whose first token was never
-    /// rotated away (planning/architecture.md section 5.3 `reg_family`; the old code's
-    /// `generation`).
-    ///
-    /// Caller: azlin-registry's `family` rules, S9b (the grant names its generation).
-    Generation, u32
-}
-
-/// The hash of a token secret: BLAKE3 in its `derive_key` mode under the context
-/// [`TokenHash::DOMAIN`] (`azlin-token-hash-v1`) over the secret's bytes. It is what the registry
-/// stores of a token (`reg_family.current` and the used hashes); it is NOT a secret and never the
-/// token, and it cannot be turned back into one.
-///
-/// Equality is CONSTANT TIME (the comparison of a presented token's hash with a stored one must
-/// not tell where the bytes differ): `==` on two hashes is safe by construction, and
-/// [`TokenHash::ct_choice`] gives the `subtle::Choice` for code that must not branch on it.
-/// `Ord` and `Hash` are bytewise (map and digest order); `Debug` prints four bytes at most.
-///
-/// Implements planning/architecture.md section 5.3 (`reg_family`: "current and previous token
-/// hash"); the hash domain is registered for uniqueness in W1/CONFLICTS.md C-12.
-///
-/// Caller: S9b (`token_hash(secret)` of a new token, `classify` of a presented one), S9c.
-#[derive(Clone, Copy)]
-pub struct TokenHash([u8; 32]);
-
-impl TokenHash {
-    /// The number of bytes of a token hash.
-    pub const LEN: usize = 32;
-
-    /// The BLAKE3 context a token secret is hashed under.
-    pub const DOMAIN: &'static str = "azlin-token-hash-v1";
-
-    /// The hash with these bytes (as read back from a row).
-    pub const fn from_bytes(bytes: [u8; 32]) -> TokenHash {
-        TokenHash(bytes)
-    }
-
-    /// The bytes of the hash.
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    /// The hash of a token's secret: the one derivation of a token hash (a second copy anywhere
-    /// is a defect: a hash made another way never matches).
-    pub fn of_secret<const N: usize>(secret: &Secret<N>) -> TokenHash {
-        let hash = azul_crypto::kdf::blake3_derive_key(TokenHash::DOMAIN, secret.expose());
-        TokenHash(*hash)
-    }
-
-    /// Whether the two hashes are equal, in constant time.
-    pub fn ct_equal(&self, other: &TokenHash) -> bool {
-        bool::from(self.ct_choice(other))
-    }
-
-    /// The constant-time equality as a `Choice`, for a classification that must not short-circuit
-    /// on which hash matched.
-    pub fn ct_choice(&self, other: &TokenHash) -> Choice {
-        self.0.as_slice().ct_eq(other.0.as_slice())
-    }
-
-    /// The text of the hash: 64 lower-case hex digits.
-    pub fn to_hex(&self) -> String {
-        self.to_string()
-    }
-
-    /// The hash of this text. Strict: exactly 64 lower-case hex digits.
-    pub fn parse_hex(text: &str) -> Result<TokenHash, IdParseError> {
-        parse_hex::<32>(text).map(TokenHash)
-    }
-}
-
-/// Constant time.
-impl PartialEq for TokenHash {
-    fn eq(&self, other: &TokenHash) -> bool {
-        self.ct_equal(other)
-    }
-}
-
-impl Eq for TokenHash {}
-
-impl PartialOrd for TokenHash {
-    fn partial_cmp(&self, other: &TokenHash) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for TokenHash {
-    fn cmp(&self, other: &TokenHash) -> core::cmp::Ordering {
-        self.0.cmp(&other.0)
-    }
-}
-
-impl Hash for TokenHash {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
-    }
-}
-
-/// Lower-case hex.
-impl fmt::Display for TokenHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_hex(f, &self.0)
-    }
-}
-
-/// The first four bytes and `..`: never the whole hash.
-impl fmt::Debug for TokenHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("TokenHash(")?;
-        write_hex(f, self.0.iter().take(DEBUG_PREFIX_LEN))?;
-        f.write_str("..)")
-    }
-}
-
-/// Strict, as [`TokenHash::parse_hex`].
-impl FromStr for TokenHash {
-    type Err = IdParseError;
-
-    fn from_str(text: &str) -> Result<TokenHash, IdParseError> {
-        TokenHash::parse_hex(text)
-    }
 }

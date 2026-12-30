@@ -5,13 +5,12 @@ use azlin_creds::Certificate;
 
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{Canon, Reader, Writer};
 use crate::devices;
 use crate::error::CanonError;
 use crate::keys::{KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
-use crate::session;
 
 /// The most bytes that are read as a certificate: a public key, the signatures of the identity key
 /// and a few numbers. The strongest suite needs about 8 KB.
@@ -126,6 +125,21 @@ impl Canon for Certificate {
 
 fields_in_bytes! { AccountSweep { stepped, purge_due } }
 
+impl Canon for InvitationSweep {
+    fn put(&self, w: &mut Writer) {
+        let InvitationSweep { gone, more } = self;
+        w.count(*gone);
+        more.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<InvitationSweep, CanonError> {
+        Ok(InvitationSweep {
+            gone: r.count()?,
+            more: bool::get(r)?,
+        })
+    }
+}
+
 fields_in_bytes! { KeySweep { retired } }
 
 impl Canon for devices::SweepReport {
@@ -147,30 +161,6 @@ impl Canon for devices::SweepReport {
             activated: r.count()?,
             expired: r.count()?,
             pruned: r.count()?,
-            more: bool::get(r)?,
-        })
-    }
-}
-
-impl Canon for session::SweepReport {
-    fn put(&self, w: &mut Writer) {
-        let session::SweepReport {
-            examined,
-            never_opened,
-            idle,
-            more,
-        } = self;
-        w.count(*examined);
-        w.count(*never_opened);
-        w.count(*idle);
-        more.put(w);
-    }
-
-    fn get(r: &mut Reader<'_>) -> Result<session::SweepReport, CanonError> {
-        Ok(session::SweepReport {
-            examined: r.count()?,
-            never_opened: r.count()?,
-            idle: r.count()?,
             more: bool::get(r)?,
         })
     }

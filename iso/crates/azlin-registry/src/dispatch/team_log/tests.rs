@@ -1,27 +1,28 @@
 //! What a change of the team log writes, and when nothing of it is written.
 
+use std::collections::BTreeSet;
+
 use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::{AccountId, Again, DeviceId, SpaceId, Way};
 use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48};
 use azlin_teamlog::{note_hash, Op, Role};
 use azlin_wire::values::{List, SealedNote, Setting};
-use azlin_wire::verbs::{Adding, EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
+use azlin_wire::verbs::{EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
 
-use super::due::settle_due;
+use super::due::Contradicts;
 use super::keys::KeyRefused;
 use super::refused::{Apart, RuleSays};
 use super::state::TeamStates;
-use super::{NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
+use super::{takes_out_only, AddsAs, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::apply::refusal_defects;
 use crate::canon::{from_slice, to_vec};
 use crate::check::AccountSays;
 use crate::digest::registry_digest;
-use crate::dispatch::tests::support::TODAY;
 use crate::dispatch::Command;
 use crate::entries::{EntryKey, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{AccountState, DeviceState, Holds, MemberState};
-use crate::store::{Change, PageLimit, RegistryRead};
+use crate::store::{Change, RegistryRead};
 use crate::team_rows::{TeamKeyOf, TeamRowKey};
 use crate::testkit::{filler_keys, FaultyRead};
 
@@ -143,13 +144,13 @@ fn one_wrong_entry_takes_the_right_ones_with_it() {
     };
     let change = bed.change(orders(Some(nobody)), Vec::new(), 5);
     assert_eq!(
-        bed.refused(Adding::Member, change, 5),
+        bed.refused(AddsAs::Member, change, 5),
         NotAdded::Rules(RuleSays::NobodyThere)
     );
     assert_eq!(digest(&bed), before);
 
     let change = bed.change(orders(None), Vec::new(), 6);
-    bed.must(Adding::Member, change, 6);
+    bed.must(AddsAs::Member, change, 6);
     assert_eq!([1, 2, 3].map(|number| has_group(&bed, number)), [true; 3]);
 }
 
@@ -166,7 +167,7 @@ fn a_server_without_a_memory_writes_the_same_tables() {
             (A_DAY + 40, says(ALICES_LAPTOP, new_group(2))),
         ] {
             let change = bed.change(vec![says], Vec::new(), now);
-            bed.must(Adding::Member, change, now);
+            bed.must(AddsAs::Member, change, now);
         }
         assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
         digest(&bed)
@@ -207,7 +208,7 @@ fn a_change_that_is_sent_again_stands_there_once() {
     assert_eq!(digest(&bed), before);
 
     let goes_on = bed.change(vec![says(ALICES_LAPTOP, new_group(1))], Vec::new(), 70);
-    bed.must(Adding::Member, goes_on, 70);
+    bed.must(AddsAs::Member, goes_on, 70);
     assert_eq!(bed.send(bed.first(), again.clone(), 80), expected);
 
     let account = bed.account;
@@ -222,10 +223,10 @@ fn of_two_entries_for_one_place_the_second_hears_the_newest() {
     let mut bed = Bed::open();
     let of_the_laptop = bed.change(vec![says(ALICES_LAPTOP, new_group(1))], Vec::new(), 5);
     let of_the_phone = bed.change(vec![says(ALICES_LAPTOP, new_group(2))], Vec::new(), 5);
-    bed.must(Adding::Member, of_the_laptop, 5);
+    bed.must(AddsAs::Member, of_the_laptop, 5);
     let (seq, hash) = bed.end.expect("a log with an entry");
     assert_eq!(
-        bed.refused(Adding::Member, of_the_phone, 6),
+        bed.refused(AddsAs::Member, of_the_phone, 6),
         NotAdded::NotNewest { seq, hash }
     );
     assert!(!has_group(&bed, 2));
@@ -238,7 +239,7 @@ fn of_two_entries_for_one_place_the_second_hears_the_newest() {
         7,
     );
     assert_eq!(
-        bed.refused(Adding::Member, other_way, 7),
+        bed.refused(AddsAs::Member, other_way, 7),
         NotAdded::NotNewest { seq, hash }
     );
 }
@@ -252,7 +253,7 @@ fn a_log_begins_with_its_first_entry() {
         Vec::new(),
         0,
     );
-    assert_eq!(bed.refused(Adding::Member, second, 0), NotAdded::NotBegun);
+    assert_eq!(bed.refused(AddsAs::Member, second, 0), NotAdded::NotBegun);
     let change = bed.first_change(0);
     bed.account = AccountId::from_bytes([0x77; 16]);
     let adding = bed.first();
@@ -269,11 +270,11 @@ fn an_entry_of_a_clock_that_runs_ahead_is_refused() {
     };
     let ahead = entry(&bed, 5 + 601);
     assert_eq!(
-        bed.refused(Adding::Member, ahead, 5),
+        bed.refused(AddsAs::Member, ahead, 5),
         NotAdded::Rules(RuleSays::SignedAhead)
     );
     let ten_minutes = entry(&bed, 5 + 600);
-    bed.must(Adding::Member, ten_minutes, 5);
+    bed.must(AddsAs::Member, ten_minutes, 5);
 }
 
 // ---- the message and its entries ----
@@ -284,7 +285,7 @@ fn an_entry_of_a_clock_that_runs_ahead_is_refused() {
 fn a_change_is_what_its_message_says() {
     let mut bed = Bed::open();
     let group = bed.change(vec![says(ALICES_LAPTOP, new_group(1))], Vec::new(), 5);
-    for adding in [bed.first(), bed.invited(), Adding::Recovering] {
+    for adding in [bed.first(), bed.invited(), AddsAs::Recovering] {
         assert_eq!(
             bed.refused(adding, group.clone(), 5),
             NotAdded::NotWhatItSays,
@@ -292,13 +293,12 @@ fn a_change_is_what_its_message_says() {
         );
     }
     let invites = bed.change(vec![says(ALICES_LAPTOP, invitation())], Vec::new(), 6);
-    bed.must(Adding::Member, invites, 6);
+    bed.must(AddsAs::Member, invites, 6);
     let join = bed.join(7);
-    let for_another = Adding::Invited {
-        account: bed.account,
+    let for_another = AddsAs::Invited {
         member: member(MALLORY),
     };
-    for adding in [bed.first(), for_another, Adding::Member, Adding::Recovering] {
+    for adding in [bed.first(), for_another, AddsAs::Member, AddsAs::Recovering] {
         assert_eq!(
             bed.refused(adding, join.clone(), 7),
             NotAdded::NotWhatItSays,
@@ -315,6 +315,43 @@ fn a_change_is_what_its_message_says() {
     assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Active)));
 }
 
+/// A device that may only take other devices out sends `device_remove`. A server that lets it in has to be sure that nothing else is in it.
+#[test]
+fn the_message_for_a_removal_takes_devices_out_and_does_nothing_else() {
+    let mut bed = Bed::open();
+    let phone = bed.phone_comes(10);
+    let as_removal = bed.removal(AddsAs::Member, phone.clone());
+    let not_that = TeamLogReply::Refused(NotAdded::NotWhatItSays);
+    assert_eq!(bed.give(&as_removal, 10), not_that);
+    bed.must(AddsAs::Member, phone, 10);
+
+    let goes = bed.laptop_goes(20);
+    let from_outside = bed.removal(AddsAs::Recovering, goes.clone());
+    assert_eq!(bed.give(&from_outside, 20), not_that);
+    let removal = bed.removal(AddsAs::Member, goes);
+    assert!(matches!(bed.give(&removal, 20), TeamLogReply::Added(_)));
+    assert_eq!(
+        device_state(&bed, ALICES_LAPTOP),
+        Some(DeviceState::Revoked)
+    );
+
+    let ops = |says: Vec<Says>| says.into_iter().map(|says| says.op).collect::<Vec<Op>>();
+    let both = ops(bed.one_goes(ALICES_LAPTOP, ALICES_PHONE));
+    let [out, next_key] = both.as_slice() else {
+        panic!("two orders");
+    };
+    let lets_in = bed.phone_order().op;
+    assert!(takes_out_only(&[out]));
+    assert!(takes_out_only(&[out, next_key]));
+    assert!(!takes_out_only(&[]));
+    assert!(!takes_out_only(&[next_key]));
+    // The key would be there before the device is out.
+    assert!(!takes_out_only(&[next_key, out]));
+    assert!(!takes_out_only(&[out, &lets_in]));
+    assert!(!takes_out_only(&[out, next_key, &lets_in]));
+    assert!(!takes_out_only(&[out, out]));
+}
+
 /// An entry of another log, sent to this one.
 #[test]
 fn an_entry_of_another_account_is_refused() {
@@ -328,7 +365,7 @@ fn an_entry_of_another_account_is_refused() {
         note: Setting::Unset,
     };
     assert_eq!(
-        bed.refused(Adding::Member, change, 5),
+        bed.refused(AddsAs::Member, change, 5),
         NotAdded::OtherAccount
     );
 }
@@ -338,7 +375,7 @@ fn an_entry_of_another_account_is_refused() {
 fn a_device_of_another_account_is_not_taken_over() {
     let mut bed = Bed::open();
     let invites = bed.change(vec![says(ALICES_LAPTOP, invitation())], Vec::new(), 5);
-    bed.must(Adding::Member, invites, 5);
+    bed.must(AddsAs::Member, invites, 5);
     let elsewhere = AccountId::from_bytes([0x77; 16]);
     let other = bed.fx.account_row(elsewhere, AccountKind::Personal);
     let taken = bed.fx.device_row(
@@ -378,7 +415,7 @@ fn a_device_of_another_account_is_not_taken_over() {
 fn a_device_and_a_person_go_out_when_nothing_else_may_be_written() {
     let mut bed = Bed::with_bob();
     let phone = bed.phone_comes(20);
-    bed.must(Adding::Member, phone, 20);
+    bed.must(AddsAs::Member, phone, 20);
     let account = bed.account;
     bed.fx.set_account(account, |row| {
         row.state = AccountState::ReadOnly;
@@ -388,12 +425,12 @@ fn a_device_and_a_person_go_out_when_nothing_else_may_be_written() {
     });
     let grows = bed.change(vec![says(ALICES_PHONE, new_group(1))], Vec::new(), 30);
     assert_eq!(
-        bed.refused(Adding::Member, grows, 30),
+        bed.refused(AddsAs::Member, grows, 30),
         NotAdded::Account(AccountSays::ReadOnly(ReadOnlyWhy::Unpaid))
     );
 
     let laptop = bed.laptop_goes(31);
-    bed.must(Adding::Member, laptop, 31);
+    bed.must(AddsAs::Member, laptop, 31);
     assert_eq!(
         device_state(&bed, ALICES_LAPTOP),
         Some(DeviceState::Revoked)
@@ -402,7 +439,7 @@ fn a_device_and_a_person_go_out_when_nothing_else_may_be_written() {
         member: member(BOB),
     };
     let bob = bed.change(vec![says(ALICES_PHONE, out)], Vec::new(), 32);
-    bed.must(Adding::Member, bob, 32);
+    bed.must(AddsAs::Member, bob, 32);
     assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Removed)));
     assert_eq!(device_state(&bed, BOBS_LAPTOP), Some(DeviceState::Revoked));
     assert!(!has_way(&bed, BOB));
@@ -410,11 +447,10 @@ fn a_device_and_a_person_go_out_when_nothing_else_may_be_written() {
 
 // ---- orders that wait ----
 
-fn settles(bed: &mut Bed, teams: &dyn TeamStates, now: u64) -> usize {
-    let ctx = bed.fx.ctx(2, TODAY + now);
-    let applied = settle_due(&bed.fx.reg, &ctx, teams, PageLimit::MAX).expect("the store answers");
+fn settles(bed: &mut Bed, now: u64) -> usize {
+    let applied = bed.due(now);
     bed.fx.commit(&applied).expect("the store takes it");
-    assert_eq!(applied.reply.contradictions, 0);
+    assert_eq!(applied.reply.contradictions, Vec::new());
     applied.reply.settled
 }
 
@@ -424,72 +460,141 @@ fn settles(bed: &mut Bed, teams: &dyn TeamStates, now: u64) -> usize {
 fn an_order_that_waits_counts_when_its_time_has_come() {
     let mut bed = Bed::with_bob();
     let change = bed.change(vec![says(ALICES_LAPTOP, bob_is_admin())], Vec::new(), 20);
-    bed.must(Adding::Member, change, 20);
+    bed.must(AddsAs::Member, change, 20);
     assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Active)));
     assert_eq!(mark(&bed).due, Some(at(20 + A_DAY)));
 
-    let teams = RecentTeams::new(8);
-    assert_eq!(settles(&mut bed, &teams, 19 + A_DAY), 0);
+    assert_eq!(settles(&mut bed, 19 + A_DAY), 0);
     assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Active)));
-    assert_eq!(settles(&mut bed, &teams, 20 + A_DAY), 1);
+    assert_eq!(settles(&mut bed, 20 + A_DAY), 1);
     assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
     assert_eq!(mark(&bed).due, None);
-    assert_eq!(settles(&mut bed, &teams, 21 + A_DAY), 0);
+    assert_eq!(settles(&mut bed, 21 + A_DAY), 0);
 }
 
-/// A row that somebody has damaged. The run says so and goes on, and this account is not the first one of every run from then on. As soon
-/// as the row is right again, the order counts.
+/// A row that somebody has damaged. The run names the account and goes on, and this account is not the first one of every run from then on.
+/// As soon as the row is right again, the order counts.
 #[test]
 fn a_damaged_log_does_not_stop_the_run() {
     let mut bed = Bed::with_bob();
     let change = bed.change(vec![says(ALICES_LAPTOP, bob_is_admin())], Vec::new(), 20);
-    bed.must(Adding::Member, change, 20);
+    bed.must(AddsAs::Member, change, 20);
     let right = mark(&bed);
     bed.fx.reg.seed(&[Change::PutLogMark(LogMark {
         run: Hash48::from_bytes([9; 48]),
         ..right.clone()
     })]);
 
-    let ctx = bed.fx.ctx(2, TODAY + 20 + A_DAY);
-    let teams = RecentTeams::new(8);
-    let applied = settle_due(&bed.fx.reg, &ctx, &teams, PageLimit::MAX).expect("the store answers");
-    assert_eq!(
-        (applied.reply.settled, applied.reply.contradictions),
-        (0, 1)
-    );
+    let applied = bed.due(20 + A_DAY);
     bed.fx.commit(&applied).expect("the store takes it");
+    assert_eq!(applied.reply.settled, 0);
+    let found = applied.reply.contradictions.as_slice();
+    let [Contradicts { account, log, .. }] = found else {
+        panic!("one damaged log, and the run says: {found:?}");
+    };
+    assert_eq!((*account, *log), (bed.account, LogOf::Team));
     assert_eq!(mark(&bed).due, Some(at(20 + A_DAY + 3_600)));
     assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Active)));
 
     bed.fx.reg.seed(&[Change::PutLogMark(right)]);
-    assert_eq!(settles(&mut bed, &teams, 21 + A_DAY), 1);
+    assert_eq!(settles(&mut bed, 21 + A_DAY), 1);
     assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
 }
 
 // ---- the wrapped keys ----
 
-/// Alice's laptop is stolen. The phone makes a new key, and with it the wraps go that the laptop could still open. The way from the new
-/// key to the old one stays, or nobody could read her old files.
+/// Alice's laptop is stolen. The phone makes a new key, and with it the wrap goes that the laptop could still open. The phone and the paper
+/// keep theirs: when the link from the new key to the old one opens nothing, they are the only way to her old files.
 #[test]
-fn the_wraps_of_an_old_key_go_when_everybody_has_the_new_one() {
+fn the_wraps_for_a_device_that_is_out_go_when_the_others_have_the_new_key() {
     let mut bed = Bed::open();
     let phone = bed.phone_comes(10);
-    bed.must(Adding::Member, phone, 10);
+    bed.must(AddsAs::Member, phone, 10);
     assert!(has_wrap(&bed, ALICE, WrapKind::MemberKey, 1, ALICES_PHONE));
 
     let laptop = bed.laptop_goes(20);
-    bed.must(Adding::Member, laptop, 20);
-    let old = [
-        (WrapKind::MemberKey, ALICES_LAPTOP),
-        (WrapKind::MemberKey, ALICES_PHONE),
-        (WrapKind::Recovery, ALICES_PAPER),
-    ];
-    for (kind, to) in old {
-        assert!(!has_wrap(&bed, ALICE, kind, 1, to), "{kind:?} for {to}");
-    }
+    bed.must(AddsAs::Member, laptop, 20);
+    assert!(!has_wrap(
+        &bed,
+        ALICE,
+        WrapKind::MemberKey,
+        1,
+        ALICES_LAPTOP
+    ));
+    assert!(has_wrap(&bed, ALICE, WrapKind::MemberKey, 1, ALICES_PHONE));
+    assert!(has_wrap(&bed, ALICE, WrapKind::Recovery, 1, ALICES_PAPER));
     assert!(has_wrap(&bed, ALICE, WrapKind::Older, 1, ALICES_NEXT_KEY));
     assert!(has_wrap(&bed, ALICE, WrapKind::MemberKey, 2, ALICES_PHONE));
     assert!(has_wrap(&bed, ALICE, WrapKind::Recovery, 2, ALICES_PAPER));
+}
+
+/// Whoever has Alice's laptop makes a new paper with it. That waits for 30 days, and until then the wrap for it lies there, because one of
+/// these days it may count. Alice takes the laptop out with her phone: the paper of the thief never counts, and its wrap goes. Her own paper
+/// has the new key.
+#[test]
+fn the_wrap_for_a_way_back_that_never_counts_goes() {
+    let mut bed = Bed::open();
+    let phone = bed.phone_comes(10);
+    bed.must(AddsAs::Member, phone, 10);
+    let other_paper = bed.ways_numbered(2, ALICE, ALICES_NEW_PAPER);
+    let change = bed.change(
+        vec![says(ALICES_LAPTOP, other_paper)],
+        vec![bed.wrap(ALICE, WrapKind::Recovery, 1, ALICES_NEW_PAPER)],
+        20,
+    );
+    bed.must(AddsAs::Member, change, 20);
+    assert_eq!(mark(&bed).due, Some(at(20 + 30 * A_DAY)));
+    let for_the_thief = |bed: &Bed| has_wrap(bed, ALICE, WrapKind::Recovery, 1, ALICES_NEW_PAPER);
+    assert!(for_the_thief(&bed));
+
+    let laptop = bed.laptop_goes(30);
+    bed.must(AddsAs::Member, laptop, 30);
+    assert!(!for_the_thief(&bed));
+    assert!(has_wrap(&bed, ALICE, WrapKind::Recovery, 2, ALICES_PAPER));
+    assert_eq!(mark(&bed).due, None);
+}
+
+/// Bob has agreed that the company may open his files on the day on which he leaves. His app makes a new key and forgets the wrap for the
+/// company. Nobody would hear of it before he is gone, so the change is refused.
+#[test]
+fn a_new_key_of_somebody_who_is_managed_comes_with_a_wrap_for_the_company() {
+    let mut bed = Bed::with_bob();
+    let escrow = Op::EscrowSet {
+        escrow_pub: bed.seal_public(COMPANY),
+        holders: BTreeSet::from([member(ALICE)]),
+    };
+    let change = bed.change(vec![says(ALICES_LAPTOP, escrow)], Vec::new(), 20);
+    bed.must(AddsAs::Member, change, 20);
+    let now = 21 + A_DAY;
+    let managed = Op::MemberManaged {
+        member: member(BOB),
+        managed: true,
+    };
+    let agrees = Says {
+        along: vec![BOBS_LAPTOP],
+        ..says(ALICES_LAPTOP, managed)
+    };
+    let change = bed.change(vec![agrees], Vec::new(), now);
+    bed.must(AddsAs::Member, change, now);
+
+    let next_key = |bed: &Bed, escrow: Option<WrappedKey>| {
+        let mut wraps = vec![
+            bed.wrap(BOB, WrapKind::MemberKey, 2, BOBS_LAPTOP),
+            bed.wrap(BOB, WrapKind::Recovery, 2, BOBS_PAPER),
+            bed.wrap(BOB, WrapKind::Older, 1, BOBS_NEXT_KEY),
+        ];
+        wraps.extend(escrow);
+        let order = says(BOBS_LAPTOP, bed.next_key(BOB, BOBS_NEXT_KEY));
+        bed.change(vec![order], wraps, now + 1)
+    };
+    let forgets = next_key(&bed, None);
+    assert_eq!(
+        bed.refused(AddsAs::Member, forgets, now + 1),
+        NotAdded::Key(KeyRefused::LeftOut)
+    );
+    let has_it = next_key(&bed, Some(bed.wrap(BOB, WrapKind::Escrow, 2, COMPANY)));
+    bed.must(AddsAs::Member, has_it, now + 1);
+    assert!(has_wrap(&bed, BOB, WrapKind::Escrow, 2, COMPANY));
 }
 
 /// The registry cannot open a wrap, and a wrong one would shut somebody out for good. So it looks at everything that it can see.
@@ -497,7 +602,7 @@ fn the_wraps_of_an_old_key_go_when_everybody_has_the_new_one() {
 fn a_wrap_that_belongs_to_nothing_in_the_change_is_refused() {
     let mut bed = Bed::open();
     let phone = bed.phone_comes(10);
-    bed.must(Adding::Member, phone, 10);
+    bed.must(AddsAs::Member, phone, 10);
     let right = bed.laptop_goes(20);
     let all = right.keys.as_slice().to_vec();
     let without = |kind: WrapKind| -> Vec<WrappedKey> {
@@ -554,10 +659,10 @@ fn a_wrap_that_belongs_to_nothing_in_the_change_is_refused() {
             keys: List::new(keys).expect("a few wraps"),
             ..right.clone()
         };
-        assert_eq!(bed.refused(Adding::Member, change, 20), NotAdded::Key(why));
+        assert_eq!(bed.refused(AddsAs::Member, change, 20), NotAdded::Key(why));
     }
     assert_eq!(digest(&bed), before);
-    bed.must(Adding::Member, right, 20);
+    bed.must(AddsAs::Member, right, 20);
 }
 
 /// Anybody can seal something to the public key of a new phone. So the entry that lets the phone in has the hash of the note.
@@ -583,10 +688,10 @@ fn a_note_is_taken_only_with_its_hash_in_the_entry() {
         (Some(hash), Setting::Is(note(2)), KeyRefused::OtherNote),
     ] {
         let change = phone(&bed, hash, sent);
-        assert_eq!(bed.refused(Adding::Member, change, 10), NotAdded::Key(why));
+        assert_eq!(bed.refused(AddsAs::Member, change, 10), NotAdded::Key(why));
     }
     let change = phone(&bed, Some(hash), Setting::Is(note(1)));
-    bed.must(Adding::Member, change, 10);
+    bed.must(AddsAs::Member, change, 10);
     let lies_there = |bed: &Bed| {
         let key = TeamRowKey::Note(device(ALICES_PHONE));
         let row = bed.fx.reg.team_row(&bed.account, &key);
@@ -596,7 +701,7 @@ fn a_note_is_taken_only_with_its_hash_in_the_entry() {
 
     // the phone goes out before it has read it
     let out = bed.phone_goes(20);
-    bed.must(Adding::Member, out, 20);
+    bed.must(AddsAs::Member, out, 20);
     assert!(!lies_there(&bed));
 }
 

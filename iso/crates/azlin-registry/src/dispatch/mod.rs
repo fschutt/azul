@@ -55,6 +55,7 @@ use azlin_teamlog::PasskeyParty;
 pub use command::{Answer, Command, Refresh};
 pub use kinds::{Kind, Sender};
 
+use self::spaces::SpaceStates;
 use self::team_log::TeamStates;
 
 use crate::account::{
@@ -99,6 +100,9 @@ pub struct Checks<'a> {
     /// The teams that this server has in its memory. One that is not there is read again from its
     /// log, with the same result.
     pub teams: &'a dyn TeamStates,
+    /// The member lists that this server has in its memory. One that is not there is read again from
+    /// its log, with the same result.
+    pub spaces: &'a dyn SpaceStates,
 }
 
 impl core::fmt::Debug for Checks<'_> {

@@ -36,7 +36,6 @@ use azlin_proto::placement::map::{
 };
 use azlin_proto::placement::mark::MapMark;
 use azlin_proto::placement::names::{BoxId, LinkId, MapHash};
-use azlin_proto::placement::rows;
 use azlin_proto::placement::sign::{self, Dispute, Issuer, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
@@ -54,6 +53,7 @@ pub mod changes;
 pub mod keys;
 pub mod root;
 pub mod rotate;
+pub mod rows;
 pub mod settle;
 pub mod unread;
 
@@ -63,6 +63,7 @@ pub use keys::{
 };
 pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};
+pub use rows::drop_rows;
 pub use settle::{settle, Answers};
 pub use unread::{unread, UnreadMap};
 
@@ -1026,14 +1027,20 @@ pub enum Published {
     },
 }
 
+/// So many of the newest maps are read when only the newest one is asked for. Those below it show what it was built on.
+const LOOKED_AT: usize = 4;
+
 /// Looks at the published map of `cluster`. "There is none" and "it cannot be read" are two answers: the
 /// first is [`Published::NoMap`], the second is the error. A step that took the second for the first
 /// moved a bucket between two names of one cluster and deleted the only copy.
 ///
 /// This computer remembers the newest map ([`super::seen::Seen::map`]) and keeps a copy of it.
 ///
+/// A row above the newest map that no map key has signed is named and passed over ([`rows`]). The number of the next map is taken by it
+/// then, so [`apply`] stops and names the command that takes it away.
+///
 /// # Errors
-/// The database or the keychain does not answer; the newest map does not count: its signature, its
+/// The database or the keychain does not answer; no row can be a map; the newest map does not count: its
 /// form, or what it changes against the one this computer has seen; or two signed maps have one number.
 pub async fn look(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Published> {
     look_by(ctl, env, cluster, None).await
@@ -1046,10 +1053,10 @@ async fn look_by(
     cluster: &str,
     issuer: Option<Issuer>,
 ) -> anyhow::Result<Published> {
-    let rows = newest_rows(ctl, cluster, 4).await?;
+    let page = rows::newest(ctl, cluster).await?;
     let held = ctl.seen.read(|seen| seen.maps().remove(cluster))?;
     let seen = held.as_ref().map_or(0, |h| h.epoch);
-    let Some(newest) = rows.first() else {
+    if page.is_empty() {
         return match held {
             Some(MapMemory {
                 dispute: Some(dispute),
@@ -1058,12 +1065,20 @@ async fn look_by(
             Some(_) => Ok(Published::Lost { have: 0, seen }),
             None => Ok(Published::NoMap),
         };
-    };
-    let have = newest.epoch;
+    }
     let trust = match issuer {
         Some(issuer) => keys::trust_from(ctl, &issuer).await?,
         None => own_trust(ctl, env).await?,
     };
+    let may_be = |row: &MapRow| sign::may_be_newest(&trust, held.as_ref(), row, now());
+    let listed = rows::down(ctl, cluster, page, LOOKED_AT, may_be).await?;
+    let Some(newest) = listed.from_newest().first() else {
+        return Err(listed.none_counts(cluster));
+    };
+    if let Some(warning) = listed.warning(cluster) {
+        say!("{warning}");
+    }
+    let have = newest.epoch;
     let held_map = held
         .as_ref()
         .and_then(|held| kept_record(env, cluster, held.epoch))
@@ -1074,7 +1089,7 @@ async fn look_by(
         held.as_ref(),
         held_map.as_ref(),
         cluster,
-        &rows,
+        listed.from_newest(),
         now(),
     );
     if let Some(dispute) = &outcome.dispute {
@@ -1111,18 +1126,6 @@ async fn look_by(
         }
     }
     Ok(Published::Map(Box::new((newest.clone(), map))))
-}
-
-/// The `count` newest rows of `cluster`, unchecked, the newest one first.
-async fn newest_rows(ctl: &Ctl, cluster: &str, count: i64) -> anyhow::Result<Vec<MapRow>> {
-    let r = ctl
-        .client
-        .query(
-            "select cluster, epoch, body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit ?",
-            args![cluster, count],
-        )
-        .await?;
-    Ok(r.iter().map(rows::map_row).collect())
 }
 
 /// What a step answers that builds on the map, while two signed maps have one number.
@@ -1343,8 +1346,9 @@ fn refused_publish(row: &MapRow, e: &azlin_proto::hrana::HranaError) -> anyhow::
     out::err(
         out::REFUSED,
         format!(
-            "cluster_maps: {e} (did someone publish epoch {} meanwhile? `azctl map show`)",
-            row.epoch
+            "epoch {} was not published ({e}). When the number is the reason: {}",
+            row.epoch,
+            rows::taken(&row.cluster, row.epoch)
         ),
     )
 }
@@ -1550,8 +1554,8 @@ pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settl
     };
     let epochs: Vec<u64> = ctl
         .rows(
-            "select epoch from cluster_maps where cluster = ? order by epoch desc limit 16",
-            args![published.cluster.as_str()],
+            "select epoch from cluster_maps where cluster = ? and epoch <= ? order by epoch desc limit 16",
+            args![published.cluster.as_str(), published.epoch],
         )
         .await?
         .iter()
@@ -1814,6 +1818,14 @@ fn newest_held(held: &[HeldEpoch]) -> Option<HeldEpoch> {
 /// The epoch that each live server among `servers` reports holding, as in [`servers_epoch`]. A server that is silent or names none is
 /// not in the answer.
 async fn servers_epochs(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Vec<HeldEpoch>> {
+    servers_epochs_of(ctl, |server| servers.contains(&server)).await
+}
+
+/// [`servers_epochs`] of the servers that `asked` says yes to.
+async fn servers_epochs_of(
+    ctl: &Ctl,
+    asked: impl Fn(i64) -> bool,
+) -> anyhow::Result<Vec<HeldEpoch>> {
     let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     Ok(rows
         .iter()
@@ -1821,7 +1833,7 @@ async fn servers_epochs(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Vec<HeldEp
         .filter_map(|r| {
             let server = r.get("node_id")?.parse::<i64>().ok()?;
             let epoch = r.get("map_epoch")?.parse::<u64>().ok()?;
-            servers.contains(&server).then_some(HeldEpoch {
+            asked(server).then_some(HeldEpoch {
                 epoch,
                 hash: said_hash(r),
                 by: Holder::Server(server),
@@ -1921,12 +1933,12 @@ async fn other_map_below(
     let map = next.parse()?;
     // one that settled a dispute may leave numbers out below it
     let settled = MapMemory::of(next, &map).settles;
-    let rows = newest_rows(ctl, cluster, 4).await?;
-    let Some(row) = rows.iter().find(|row| row.epoch == have && !settled) else {
+    let row = rows::at(ctl, cluster, have).await?;
+    let Some(row) = row.filter(|_| !settled) else {
         return Ok(None);
     };
     let hash = row.hash_of_body();
-    if hash == map.prev || sign::verify_taken(trust, row).is_err() {
+    if hash == map.prev || sign::verify_taken(trust, &row).is_err() {
         return Ok(None);
     }
     Ok(Some(Dispute {
@@ -2055,6 +2067,7 @@ pub async fn apply(
             ),
         ));
     }
+    rows::number_is_free(ctl, cluster, d.map.epoch).await?;
     let from_elsewhere = match &published {
         Some(map) => unread(ctl, env, map)?.map(|unread| unread.lines()),
         None => None,

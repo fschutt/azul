@@ -1,17 +1,16 @@
 //! The regular work of the registry: what is due because time went by.
 //!
 //! The leader sends it, and the time is that of the entry, so every voter ends the same holds and
-//! takes the same families away. Each part sees what the ones before it did. A part that finds a
+//! forgets the same revocations. Each part sees what the ones before it did. A part that finds a
 //! contradiction in the registry says so and changes nothing; the others go on. Example: one
 //! damaged account must not keep an old key of the group alive.
 
-use crate::account::{sweep_accounts, AccountSweep};
+use crate::account::{sweep_accounts, sweep_invitations, AccountSweep, InvitationSweep};
 use crate::apply::Applied;
 use crate::devices::{self, sweep_holds, sweep_revocations};
 use crate::error::{ApplyError, StoreError};
 use crate::events::{DerivedEvent, Effect};
 use crate::keys::{sweep_keys, KeySweep};
-use crate::session::{self, sweep_families};
 use crate::store::{Overlay, PageLimit, RegistryRead};
 
 use super::team_log::due::{settle_due, TeamsSettled};
@@ -34,10 +33,10 @@ pub struct Ticked {
     pub teams: Part<TeamsSettled>,
     /// New devices whose waiting time is over, and those that nobody confirmed.
     pub holds: Part<devices::SweepReport>,
-    /// Token families that nobody used.
-    pub families: Part<session::SweepReport>,
     /// Revocations that nobody can ask for any more.
     pub revocations: Part<devices::SweepReport>,
+    /// Paid plans that nobody can fetch any more.
+    pub invitations: Part<InvitationSweep>,
     /// Accounts whose next step was due, and those whose data goes now.
     pub accounts: Part<AccountSweep>,
     /// Keys of the group whose time is over.
@@ -83,14 +82,14 @@ pub fn tick(
         effects: Vec::new(),
     };
     // First the logs: they say which new devices count now, and the holds after them see it.
-    let part = settle_due(&work.seen, ctx, entry.checks.teams, cmd.limit);
+    let part = settle_due(&work.seen, entry, cmd.limit);
     let teams = work.take(part)?;
     let part = sweep_holds(&work.seen, ctx, cmd.limit);
     let holds = work.take(part)?;
-    let part = sweep_families(&work.seen, ctx, cmd.limit);
-    let families = work.take(part)?;
     let part = sweep_revocations(&work.seen, ctx, cmd.limit);
     let revocations = work.take(part)?;
+    let part = sweep_invitations(&work.seen, ctx, cmd.limit);
+    let invitations = work.take(part)?;
     let part = sweep_accounts(&work.seen, ctx, cmd.limit);
     let accounts = work.take(part)?;
     let part = sweep_keys(&work.seen, ctx);
@@ -102,8 +101,8 @@ pub fn tick(
         reply: Ticked {
             teams,
             holds,
-            families,
             revocations,
+            invitations,
             accounts,
             keys,
         },

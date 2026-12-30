@@ -42,7 +42,7 @@ pub struct KeyTree {
 pub enum WhyRefused {
     /// The log names no key of this group with this number.
     NotNamed,
-    /// The envelope is for another key of a group, or for another receiver.
+    /// The envelope says that another key is inside than the one that the log names, or it is for another receiver.
     OtherPlace,
     /// There is one at this place already.
     Twice,
@@ -96,15 +96,14 @@ impl KeyTree {
         let mut refused = Vec::new();
         for wrap in stored {
             let slot = wrap.slot();
-            let why = if !tree.named.contains_key(&(wrap.group, wrap.epoch)) {
-                WhyRefused::NotNamed
-            } else if !wrap.fits_its_place() {
-                WhyRefused::OtherPlace
-            } else if tree.wraps.contains_key(&slot) {
-                WhyRefused::Twice
-            } else {
-                tree.wraps.insert(slot, wrap);
-                continue;
+            let why = match tree.named.get(&(wrap.group, wrap.epoch)) {
+                None => WhyRefused::NotNamed,
+                Some(named) if !wrap.fits_its_place(named) => WhyRefused::OtherPlace,
+                Some(_) if tree.wraps.contains_key(&slot) => WhyRefused::Twice,
+                Some(_) => {
+                    tree.wraps.insert(slot, wrap);
+                    continue;
+                }
             };
             refused.push(Refused { slot, why });
         }
