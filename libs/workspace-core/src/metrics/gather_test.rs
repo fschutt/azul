@@ -5,17 +5,19 @@ use super::{
     source::Part,
     source_domains::NoExpiry,
     source_other::{NoPages, NoRunners, NoStorage, NoWatch},
-    testkit::{FakeSsh, Ports, NOW},
+    testkit::{Ports, Server, NOW},
 };
 use crate::{
     admin_model::{self, Workspace},
     dns::StaticDns,
+    server_orders::watch::Asks,
     ssh_keys::KeyRef,
 };
 
-fn env() -> Env {
+fn env(workspace: &Workspace) -> Env {
+    let asks: Arc<dyn Asks> = Arc::new(Server::down());
     Env {
-        ssh: Arc::new(FakeSsh::says("")),
+        servers: gather::reachable(workspace, Path::new("/h")).into_iter().map(|(id, _)| (id, asks.clone())).collect(),
         reach: Arc::new(Ports(vec![25])),
         dns: Arc::new(StaticDns::new()),
         expiry: Arc::new(NoExpiry),
@@ -23,12 +25,11 @@ fn env() -> Env {
         runners: Arc::new(NoRunners),
         watch: Arc::new(NoWatch),
         storage: Arc::new(NoStorage),
-        known_hosts: Path::new("/h").to_path_buf(),
     }
 }
 
 fn ids(workspace: &Workspace) -> Vec<String> {
-    gather::sources(workspace, &env()).iter().map(|s| s.id()).collect()
+    gather::sources(workspace, &env(workspace)).iter().map(|s| s.id()).collect()
 }
 
 fn with_key(mut workspace: Workspace) -> Workspace {
@@ -86,7 +87,7 @@ fn the_mail_of_a_server_is_for_the_domain_of_the_setup_or_else_the_first_one_tha
 
 #[test]
 fn a_source_is_due_when_its_cadence_is_over_and_the_slow_parts_wait_five_minutes() {
-    let sources = gather::sources(&admin_model::sample(), &env());
+    let sources = gather::sources(&admin_model::sample(), &env(&admin_model::sample()));
     let mut last: BTreeMap<String, u64> = BTreeMap::new();
     assert_eq!(gather::due(sources.clone(), &last, NOW, 60).len(), sources.len(), "never looked at: all are due");
     for source in &sources {

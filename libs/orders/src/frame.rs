@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Attached, Digest, Keys, Line, NoKeys, Number, OrderSet, Release, Role, Signer};
+use crate::{Attached, Digest, Does, Keys, Line, NoKeys, Number, OrderSet, Release, Role, Signer};
 
 /// The largest program that is taken: 64 MiB.
 pub const PROGRAM_MOST: u64 = 64 << 20;
@@ -160,6 +160,13 @@ impl OrderSet for Order {
             Order::NewProgram { .. } => Role::Owner,
             // an admin could otherwise let a second key in and still give orders after their own is gone
             Order::SetKeys { .. } => Role::Owner,
+        }
+    }
+
+    fn does(&self) -> Does {
+        match self {
+            Order::Look => Does::Looks,
+            Order::Keep { .. } | Order::NewProgram { .. } | Order::SetKeys { .. } => Does::Changes,
         }
     }
 

@@ -33,7 +33,7 @@ use crate::{
     answer_line,
     claim::{Claim, ClaimEnded, ClaimNo, Claimed},
     frame::{self, CameTo, Facts, Last, LastOrder, Looked, Undo, PROGRAM_MOST},
-    Act, Attached, Digest, Ended, Keys, Left, Line, NotRead, Number, OrderSet, Refusal, Role, Sealed, Signer, StatePart,
+    Act, Attached, Digest, Does, Ended, Keys, Left, Line, NotRead, Number, OrderSet, Refusal, Role, Sealed, Signer, StatePart,
 };
 
 /// How long the other side may take to send an order, and an attached file.
@@ -190,10 +190,10 @@ fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut d
         return Err(Refusal::TooFar { last: record.number });
     }
     let last_before = record.last.clone();
-    let is_look = matches!(act, Act::Frame(frame::Order::Look));
+    let does = act.does();
     let mut last = Last { number: head.number, order: act.word().to_string(), by: by.clone(), came_to: CameTo::Begun };
     record.number = head.number;
-    if !is_look {
+    if does == Does::Changes {
         record.last = LastOrder::Was(last.clone());
     }
     home.set_record(&record)?;
@@ -215,7 +215,7 @@ fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut d
             }
         },
     };
-    if !is_look {
+    if does == Does::Changes {
         last.came_to = came_to;
         record.last = LastOrder::Was(last);
         // drop: the order has ended and its answer goes out. The record then says "begun", which the app shows as not known

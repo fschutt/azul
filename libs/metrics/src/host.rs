@@ -1,15 +1,14 @@
-//! What a Linux machine says about itself: one shell script ([`script`]) prints the plain text of
-//! /proc, `df`, `systemctl` and `ss` between markers, and [`parse`] turns that text into samples.
+//! What a Linux machine says about itself. [`look`] reads a few files of `/proc` and asks `df`, `systemctl`, `ss` and `journalctl`, and makes
+//! samples of the answers.
 //!
-//! The same script runs in two places: on the server from the timer of `azdrive monitor sample`,
-//! and from the desktop app over SSH when the app looks at a server itself. So the numbers of both
-//! are the same numbers. The script changes nothing and needs no privilege. It looks twice at the
-//! CPU counters one second apart, so the CPU load needs no memory between two runs.
+//! It runs in two places on the server: in `azdrive monitor sample`, once a minute, and in `azlin-root` when the desktop app looks at the server
+//! itself. Both give it a [`Machine`], which says how a file is read and how a program is started, so the numbers of both are the same numbers.
+//! A look changes nothing. It reads the counters of the processor twice, one second apart, so it needs no memory between two looks.
 //!
-//! Every parser is a pure function of text and is tested with the text of real machines. A part
-//! that is missing or that does not read gives no sample for it; the others still count.
-
-use std::collections::BTreeMap;
+//! The programs are started with fixed arguments and without a shell. The only word that comes from outside is the name of a unit ([`UnitName`]).
+//!
+//! Every parser is a pure function of text and is tested with the text of real machines. A part that is missing or that does not read gives no
+//! sample for it; the others still count.
 
 use crate::{
     limits::Limits,
@@ -19,85 +18,147 @@ use crate::{
 /// The mail ports the Workspace looks at.
 pub static MAIL_PORTS: [u16; 4] = [25, 465, 993, 443];
 
+/// The services of a mail server: the mail server itself, and the two that bring its mail into the drive.
+pub static MAIL_UNITS: [&str; 3] = ["stalwart.service", "azlin-deliver.service", "azlin-sync.service"];
+
 /// The most mount points and interfaces one look keeps.
 pub const MOUNTS_MAX: usize = 8;
 
-/// The names of the systemd units in `units`, those that are plain names (letters, digits, `@`,
-/// `.`, `_`, `-`) and at most 64 bytes. Anything else is left out: the names go into a script.
-#[must_use]
-pub fn plain_units(units: &[&str]) -> Vec<String> {
-    units
-        .iter()
-        .filter(|u| !u.is_empty() && u.len() <= 64 && !u.starts_with('-') && u.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'-')))
-        .map(|u| (*u).to_string())
-        .collect()
-}
+/// The most services that one look reads.
+pub const UNITS_MAX: usize = 16;
 
-/// The script. `units` are the services whose state is read (see [`plain_units`]).
-#[must_use]
-pub fn script(units: &[&str]) -> String {
-    let list = plain_units(units).join(" ");
-    format!(
-        "set -u\n\
-         export LC_ALL=C\n\
-         p() {{ echo \"AZ-BEGIN $1\"; }}\n\
-         q() {{ echo \"AZ-END $1\"; }}\n\
-         p stat1; head -n 1 /proc/stat 2>/dev/null; q stat1\n\
-         sleep 1\n\
-         p stat2; head -n 1 /proc/stat 2>/dev/null; q stat2\n\
-         p loadavg; cat /proc/loadavg 2>/dev/null; q loadavg\n\
-         p meminfo; grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null; q meminfo\n\
-         p uptime; cat /proc/uptime 2>/dev/null; q uptime\n\
-         p netdev; cat /proc/net/dev 2>/dev/null; q netdev\n\
-         p df; df -P -k -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null; q df\n\
-         p dfi; df -P -i -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null; q dfi\n\
-         p reboot; if [ -e /var/run/reboot-required ]; then echo 1; else echo 0; fi; q reboot\n\
-         p failed; systemctl list-units --state=failed --no-legend --plain 2>/dev/null | wc -l; q failed\n\
-         p units; for u in {list}; do if [ \"$(systemctl show -p LoadState --value \"$u\" 2>/dev/null)\" = loaded ] && [ \"$(systemctl show -p ConditionResult --value \"$u\" 2>/dev/null)\" != no ]; then printf '%s %s\\n' \"$u\" \"$(systemctl is-active \"$u\" 2>/dev/null || true)\"; else printf '%s unknown\\n' \"$u\"; fi; done; q units\n\
-         p ss; ss -H -ltn 2>/dev/null; q ss\n\
-         p journal; journalctl -p err --since '-1 min' -q --no-pager 2>/dev/null | wc -l; q journal\n"
-    )
-}
+/// The name of a systemd unit, for example `stalwart.service`: letters, digits, `@`, `.`, `_` and `-`, at most 64, and not a `-` at the start,
+/// where `systemctl` would read an option.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnitName(String);
 
-/// The position of the marker line `marker` in `text`: the marker is followed by a line end or by
-/// the end of the text (so `AZ-END df` is not found inside `AZ-END dfi`).
-fn find_marker(text: &str, marker: &str) -> Option<usize> {
-    text.match_indices(marker).map(|(at, _)| at).find(|at| matches!(text[at + marker.len()..].chars().next(), None | Some('\n' | '\r')))
-}
+/// A text that is no name of a unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoUnitName;
 
-/// The most bytes of an output that are read.
-pub const OUTPUT_MAX: usize = 1024 * 1024;
-
-/// The most parts of an output that are looked for. The script has fourteen; a text with more
-/// markers than this is noise, and looking for the end of each marker would take the time of
-/// the square of its length.
-pub const SECTIONS_MAX: usize = 64;
-
-/// The parts of the script's output, by name.
-#[must_use]
-pub fn sections(output: &str) -> BTreeMap<&str, &str> {
-    let mut out = BTreeMap::new();
-    let output = &output[..output.floor_char_boundary(OUTPUT_MAX)];
-    let mut rest = output;
-    let mut tries = 0;
-    while let Some(start) = rest.find("AZ-BEGIN ") {
-        tries += 1;
-        if tries > SECTIONS_MAX {
-            break;
+impl UnitName {
+    /// # Errors
+    ///
+    /// The text is empty, too long, or holds another character.
+    pub fn new(text: &str) -> Result<UnitName, NoUnitName> {
+        let plain = text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'-'));
+        if plain && !text.is_empty() && text.len() <= 64 && !text.starts_with('-') {
+            Ok(UnitName(text.to_string()))
+        } else {
+            Err(NoUnitName)
         }
-        let after = &rest[start + "AZ-BEGIN ".len()..];
-        let Some(line_end) = after.find('\n') else { break };
-        let name = after[..line_end].trim();
-        let body_start = &after[line_end + 1..];
-        let marker = format!("AZ-END {name}");
-        let Some(end) = find_marker(body_start, &marker) else {
-            rest = body_start;
-            continue;
-        };
-        out.insert(name, &body_start[..end]);
-        rest = &body_start[end + marker.len()..];
     }
-    out
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A file of the system that a look reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Paper {
+    Stat,
+    LoadAverage,
+    Memory,
+    Uptime,
+    Network,
+    /// Debian and Ubuntu write it when an update needs a restart.
+    RestartNeeded,
+}
+
+impl Paper {
+    #[must_use]
+    pub const fn path(self) -> &'static str {
+        match self {
+            Paper::Stat => "/proc/stat",
+            Paper::LoadAverage => "/proc/loadavg",
+            Paper::Memory => "/proc/meminfo",
+            Paper::Uptime => "/proc/uptime",
+            Paper::Network => "/proc/net/dev",
+            Paper::RestartNeeded => "/var/run/reboot-required",
+        }
+    }
+}
+
+/// A question that a program of the system answers.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Question {
+    Disks,
+    Inodes,
+    FailedUnits,
+    Unit(UnitName),
+    Listening,
+    /// The errors that came into the journal in the last minute.
+    JournalErrors,
+}
+
+/// The file systems that are no disk.
+static NO_DISKS: [&str; 5] = ["tmpfs", "devtmpfs", "squashfs", "overlay", "efivarfs"];
+
+impl Question {
+    /// The program and its arguments. Its answer is read in English, so it is started with `LC_ALL=C`.
+    #[must_use]
+    pub fn command(&self) -> (&'static str, Vec<&str>) {
+        let df = |what| {
+            let mut args = vec!["-P", what];
+            args.extend(NO_DISKS.iter().flat_map(|kind| ["-x", *kind]));
+            ("df", args)
+        };
+        match self {
+            Question::Disks => df("-k"),
+            Question::Inodes => df("-i"),
+            Question::FailedUnits => ("systemctl", vec!["list-units", "--state=failed", "--no-legend", "--plain"]),
+            Question::Unit(name) => ("systemctl", vec!["show", "-p", "LoadState,ConditionResult,ActiveState", name.as_str()]),
+            Question::Listening => ("ss", vec!["-H", "-ltn"]),
+            Question::JournalErrors => ("journalctl", vec!["-p", "err", "--since", "-1 min", "-q", "--no-pager"]),
+        }
+    }
+}
+
+/// How a program ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Well,
+    WithError,
+}
+
+/// What a machine answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Got {
+    Text(String),
+    /// There is no such file, or no such program.
+    NotThere,
+    /// It is there and could not be read.
+    NotKnown,
+}
+
+impl Got {
+    /// What a program printed. `df` ends with an error when it cannot read one of the disks, and still prints the others: that text counts.
+    #[must_use]
+    pub fn printed(text: String, ended: Ended) -> Got {
+        match ended {
+            Ended::Well => Got::Text(text),
+            Ended::WithError if text.trim().is_empty() => Got::NotKnown,
+            Ended::WithError => Got::Text(text),
+        }
+    }
+
+    fn text(self) -> Option<String> {
+        match self {
+            Got::Text(text) => Some(text),
+            Got::NotThere | Got::NotKnown => None,
+        }
+    }
+}
+
+/// The machine that is looked at.
+pub trait Machine {
+    fn read(&mut self, paper: Paper) -> Got;
+    /// Starts the program of [`Question::command`].
+    fn ask(&mut self, question: &Question) -> Got;
+    /// Waits a second.
+    fn wait(&mut self);
 }
 
 fn number(text: &str) -> Option<f64> {
@@ -273,17 +334,32 @@ pub fn df_inodes(text: &str) -> Vec<(String, f64)> {
     out
 }
 
-/// The lines `name state` of the units part.
+/// How a service stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitState {
+    Runs,
+    /// On its way up or down: look at it, it is not broken yet.
+    Changes,
+    /// It should run and does not.
+    Stopped,
+    /// The server has no such service, or its condition is not met (the drive is not linked): it is not meant to run.
+    NotMeant,
+    /// The answer does not say it.
+    NotKnown,
+}
+
+/// The state in the answer to [`Question::Unit`], three lines like `LoadState=loaded`.
 #[must_use]
-pub fn unit_states(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let name = parts.next()?.to_string();
-            let state = parts.next().unwrap_or("unknown").to_string();
-            Some((name, state))
-        })
-        .collect()
+pub fn unit_state(text: &str) -> UnitState {
+    let value = |key: &str| text.lines().find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='));
+    match (value("LoadState"), value("ConditionResult"), value("ActiveState")) {
+        (Some("loaded"), Some("no"), _) => UnitState::NotMeant,
+        (Some("loaded"), _, Some("active")) => UnitState::Runs,
+        (Some("loaded"), _, Some("activating" | "reloading")) => UnitState::Changes,
+        (Some("loaded"), _, Some(_)) => UnitState::Stopped,
+        (Some("loaded"), _, None) | (None, _, _) => UnitState::NotKnown,
+        (Some(_), _, _) => UnitState::NotMeant,
+    }
 }
 
 /// The ports `ss -H -ltn` lists as listening on an address from outside (not the loopback).
@@ -308,10 +384,12 @@ pub fn listening_ports(text: &str) -> Vec<u16> {
 }
 
 /// What to look at on a machine.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Options {
-    /// The machine is a mail server: its mail ports are looked at.
-    pub mail: bool,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    /// Its mail ports are looked at.
+    Mail,
+    #[default]
+    Other,
 }
 
 fn put(out: &mut Vec<Sample>, limits: &Limits, name: &str, labels: &[(&str, &str)], kind: Kind, value: f64) {
@@ -320,21 +398,23 @@ fn put(out: &mut Vec<Sample>, limits: &Limits, name: &str, labels: &[(&str, &str
     }
 }
 
-/// The samples of one run of the script. A part that is missing gives no sample.
+/// Looks at the machine once. It takes a second and as long as the programs need. A part that gives no answer gives no sample. Of `units` the first
+/// [`UNITS_MAX`] are read.
 #[must_use]
-pub fn parse(output: &str, options: &Options, limits: &Limits) -> Vec<Sample> {
-    let parts = sections(output);
+pub fn look(machine: &mut dyn Machine, role: Role, units: &[UnitName], limits: &Limits) -> Vec<Sample> {
     let mut out = Vec::new();
-    let part = |name: &str| parts.get(name).copied().unwrap_or("");
-    if let Some(cpu) = cpu_percent(part("stat1"), part("stat2")) {
+    let first = machine.read(Paper::Stat).text();
+    machine.wait();
+    let second = machine.read(Paper::Stat).text();
+    if let Some(cpu) = first.zip(second).and_then(|(first, second)| cpu_percent(&first, &second)) {
         put(&mut out, limits, "server.cpu.pct", &[], Kind::Gauge, cpu);
     }
-    if let Some((one, five, fifteen)) = load_average(part("loadavg")) {
+    if let Some((one, five, fifteen)) = machine.read(Paper::LoadAverage).text().and_then(|text| load_average(&text)) {
         put(&mut out, limits, "server.load.1m", &[], Kind::Gauge, one);
         put(&mut out, limits, "server.load.5m", &[], Kind::Gauge, five);
         put(&mut out, limits, "server.load.15m", &[], Kind::Gauge, fifteen);
     }
-    if let Some(m) = meminfo(part("meminfo")) {
+    if let Some(m) = machine.read(Paper::Memory).text().and_then(|text| meminfo(&text)) {
         let used = m.total.saturating_sub(m.available);
         put(&mut out, limits, "server.mem.used.pct", &[], Kind::Gauge, used as f64 / m.total as f64 * 100.0);
         put(&mut out, limits, "server.mem.avail.bytes", &[], Kind::Gauge, m.available as f64);
@@ -343,50 +423,52 @@ pub fn parse(output: &str, options: &Options, limits: &Limits) -> Vec<Sample> {
             put(&mut out, limits, "server.swap.used.pct", &[], Kind::Gauge, swap_used as f64 / m.swap_total as f64 * 100.0);
         }
     }
-    if let Some(seconds) = uptime(part("uptime")) {
+    if let Some(seconds) = machine.read(Paper::Uptime).text().and_then(|text| uptime(&text)) {
         put(&mut out, limits, "server.uptime.seconds", &[], Kind::Gauge, seconds);
     }
-    for iface in net_dev(part("netdev")) {
+    for iface in machine.read(Paper::Network).text().map(|text| net_dev(&text)).unwrap_or_default() {
         put(&mut out, limits, "server.net.rx.bytes", &[("iface", &iface.name)], Kind::Counter, iface.rx as f64);
         put(&mut out, limits, "server.net.tx.bytes", &[("iface", &iface.name)], Kind::Counter, iface.tx as f64);
     }
-    for disk in df(part("df")) {
+    for disk in machine.ask(&Question::Disks).text().map(|text| df(&text)).unwrap_or_default() {
         if let Some(pct) = disk.used_percent() {
             put(&mut out, limits, "server.disk.used.pct", &[("mount", &disk.mount)], Kind::Gauge, pct);
         }
     }
-    for (mount, pct) in df_inodes(part("dfi")) {
+    for (mount, pct) in machine.ask(&Question::Inodes).text().map(|text| df_inodes(&text)).unwrap_or_default() {
         put(&mut out, limits, "server.disk.inodes.pct", &[("mount", &mount)], Kind::Gauge, pct);
     }
-    if let Some(flag) = parts.get("reboot") {
-        put(&mut out, limits, "server.reboot.needed", &[], Kind::State, if flag.trim() == "1" { 1.0 } else { 0.0 });
+    match machine.read(Paper::RestartNeeded) {
+        Got::Text(_) => put(&mut out, limits, "server.reboot.needed", &[], Kind::State, 1.0),
+        Got::NotThere => put(&mut out, limits, "server.reboot.needed", &[], Kind::State, 0.0),
+        Got::NotKnown => {}
     }
-    if let Some(count) = parts.get("failed").and_then(|t| number(t)) {
-        put(&mut out, limits, "server.units.failed", &[], Kind::Gauge, count);
+    if let Some(text) = machine.ask(&Question::FailedUnits).text() {
+        put(&mut out, limits, "server.units.failed", &[], Kind::Gauge, text.lines().count() as f64);
     }
-    for (unit, state) in unit_states(part("units")) {
-        // an unknown unit is not looked at: a server without the unit has no such service, and a
-        // unit whose condition is not met (the drive is not linked) is not meant to run
-        if state == "unknown" {
-            continue;
-        }
-        let problem = match state.as_str() {
-            "active" => 0.0,
-            // on its way up or down: look at it, it is not broken yet
-            "activating" | "reloading" => 1.0,
-            _ => 2.0,
+    for unit in units.iter().take(UNITS_MAX) {
+        let problem = match machine.ask(&Question::Unit(unit.clone())).text().map_or(UnitState::NotKnown, |text| unit_state(&text)) {
+            UnitState::Runs => 0.0,
+            UnitState::Changes => 1.0,
+            UnitState::Stopped => 2.0,
+            UnitState::NotMeant | UnitState::NotKnown => continue,
         };
-        put(&mut out, limits, "server.unit.failed", &[("unit", &unit)], Kind::State, problem);
+        put(&mut out, limits, "server.unit.failed", &[("unit", unit.as_str())], Kind::State, problem);
     }
-    if options.mail && parts.contains_key("ss") {
-        let listening = listening_ports(part("ss"));
-        for port in MAIL_PORTS {
-            let closed = if listening.contains(&port) { 0.0 } else { 1.0 };
-            put(&mut out, limits, "mail.port.closed", &[("port", &port.to_string()), ("from", "server")], Kind::State, closed);
+    match role {
+        Role::Mail => {
+            if let Some(text) = machine.ask(&Question::Listening).text() {
+                let listening = listening_ports(&text);
+                for port in MAIL_PORTS {
+                    let closed = if listening.contains(&port) { 0.0 } else { 1.0 };
+                    put(&mut out, limits, "mail.port.closed", &[("port", &port.to_string()), ("from", "server")], Kind::State, closed);
+                }
+            }
         }
+        Role::Other => {}
     }
-    if let Some(count) = parts.get("journal").and_then(|t| number(t)) {
-        put(&mut out, limits, "server.journal.errors", &[], Kind::Gauge, count);
+    if let Some(text) = machine.ask(&Question::JournalErrors).text() {
+        put(&mut out, limits, "server.journal.errors", &[], Kind::Gauge, text.lines().count() as f64);
     }
     out
 }

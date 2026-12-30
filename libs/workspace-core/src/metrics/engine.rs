@@ -17,7 +17,7 @@ use crate::{
         source::{Collected, Gap},
         source_server::{self, Backfill, Fetched, Sampler},
     },
-    ssh::{SshTransport, Target},
+    server_orders::watch::Asks,
     words::Outcome,
 };
 
@@ -168,9 +168,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// The server could not be reached.
-    pub fn backfill(&mut self, ssh: &dyn SshTransport, target: &Target, server: &str, now: Time) -> Outcome<Backfill> {
-        let fetched = source_server::fetch(ssh, target, server, self.since(server), now)?;
+    /// The server could not be reached, or did not take the order.
+    pub fn backfill(&mut self, asks: &dyn Asks, server: &str, now: Time) -> Outcome<Backfill> {
+        let fetched = source_server::fetch(asks, server, self.since(server), now)?;
         Ok(self.absorb(server, &fetched, now))
     }
 
@@ -215,9 +215,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// The server could not be reached.
-    pub fn check_sampler(&mut self, ssh: &dyn SshTransport, target: &Target, server: &str, now: Time) -> Outcome<Sampler> {
-        let state = source_server::check(ssh, target, now)?;
+    /// The server could not be reached, or did not take the order.
+    pub fn check_sampler(&mut self, asks: &dyn Asks, server: &str, now: Time) -> Outcome<Sampler> {
+        let state = source_server::check(asks, now)?;
         self.set_sampler(server, state);
         Ok(state)
     }

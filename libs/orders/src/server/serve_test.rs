@@ -57,6 +57,22 @@ fn an_order_of_somebody_else_or_for_another_machine_is_refused() {
     assert_eq!(owned.own(name("a")), Ended::Refused(Refusal::NotRoot));
 }
 
+/// The app looks once a minute, and the owner wants to know who changed something last.
+#[test]
+fn an_order_that_only_looks_uses_its_number_and_leaves_the_record_of_the_last_change() {
+    let owned = owned("serve-look");
+    assert_eq!(owned.own(name("first")), Ended::Done(ToyDone::Named("first".into())));
+    let last = owned.look().last;
+    let before = owned.bed.home.record().unwrap().number;
+    let bytes = owned.bytes(&Act::Own(Toy::Look));
+    assert_eq!(read::<_, Own>(&owned.take(&bytes)), Ended::Done(ToyDone::Named("looked".into())));
+    assert!(owned.bed.home.record().unwrap().number > before);
+    // nobody can send the same look a second time
+    assert_eq!(read::<_, Own>(&owned.take(&bytes)), Ended::Refused(Refusal::Used { last: owned.now() }));
+    assert_eq!(owned.look().last, last);
+    assert!(matches!(last, LastOrder::Was(last) if last.order == "name"));
+}
+
 /// Otherwise anybody who can start the program could use up all numbers and lock the owner out.
 #[test]
 fn only_an_order_of_the_owner_uses_up_a_number() {

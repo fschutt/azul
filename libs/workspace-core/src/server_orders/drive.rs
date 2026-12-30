@@ -204,7 +204,8 @@ impl OwnedServer<'_> {
             | azlin_root::Done::PortClosed
             | azlin_root::Done::UpdatesOn
             | azlin_root::Done::Mail(_)
-            | azlin_root::Done::Accounts(_) => Err(self.no_answer()),
+            | azlin_root::Done::Accounts(_)
+            | azlin_root::Done::Watch(_) => Err(self.no_answer()),
         }
     }
 

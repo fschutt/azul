@@ -340,6 +340,17 @@ impl<'a> Administered<'a> {
     }
 }
 
+/// How many messages wait until they can leave the mail server.
+pub(super) fn waiting(server: &dyn MailServer, place: &Place) -> Result<u64, No> {
+    #[derive(Deserialize)]
+    struct Count {
+        total: u64,
+    }
+    // `limit`: only the count is wanted, and not the ids
+    let mut answers = Administered::new(server, place)?.ask(&json!([["x:QueuedMessage/query", { "calculateTotal": true, "limit": 1 }, "q"]]))?;
+    answers.take::<Count>("x:QueuedMessage/query", "q").map(|found| found.total)
+}
+
 fn random<const N: usize>(rng: &mut dyn Rng) -> Result<Zeroizing<[u8; N]>, No> {
     let mut random = Zeroizing::new([0_u8; N]);
     rng.fill(&mut *random).map_err(|_| No::NoRandom)?;

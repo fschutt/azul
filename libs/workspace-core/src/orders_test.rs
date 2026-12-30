@@ -2,7 +2,7 @@
 
 use std::{fs, os::unix::fs::PermissionsExt as _};
 
-use azlin_orders::{answer_line, Act, Ended, Number, OrderSet, Release, Role, Sealed, ServerId, Unsure, Zeroizing};
+use azlin_orders::{answer_line, Act, Does, Ended, Number, OrderSet, Release, Role, Sealed, ServerId, Unsure, Zeroizing};
 use azul_crypto::{
     rng::OsRng,
     sig::{default_suite, sig_keygen, SigningKeys},
@@ -31,6 +31,10 @@ impl OrderSet for Orders {
 
     fn least(&self) -> Role {
         Role::Admin
+    }
+
+    fn does(&self) -> Does {
+        Does::Changes
     }
 }
 

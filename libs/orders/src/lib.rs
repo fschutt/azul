@@ -43,7 +43,7 @@ pub use claim::{Claim, ClaimEnded, ClaimNo, Claimed};
 pub use ids::{Digest, HexBytes, Number, Release, ServerId};
 pub use keys::{check_proof, prove, Entry, Keys, Line, NoKey, NoKeys, NoProof, Proof, PublicKey, Role, Signer, KEYS_MOST};
 pub(crate) use order::{copied_path, home_path};
-pub use order::{program_path, Act, Attached, Head, OrderSet, SetName};
+pub use order::{program_path, Act, Attached, Does, Head, OrderSet, SetName};
 pub use sealed::{seal, Checked, NotRead, NotSealed, NotSigned, Sealed, ACT_MOST};
 pub use secret::SecretText;
 pub use shown::Shown;

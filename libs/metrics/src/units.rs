@@ -1,6 +1,5 @@
-//! The text of the systemd unit and the timer of the sampler. `azdrive monitor print-unit` and
-//! `azdrive monitor print-timer` print them, and the Workspace app writes exactly this text, so
-//! its check can compare the files with it.
+//! The text of the systemd unit and the timer of the sampler. `azlin-root` writes them on a server when the app tells it to (`watch-set-timer`), and
+//! `azdrive monitor print-unit` and `azdrive monitor print-timer` print them for somebody who sets a server up by hand.
 //!
 //! The sampler runs once a minute, as its own user, and ends. It reads what the machine says about
 //! itself (/proc, `df`, `systemctl`, `ss`, the journal) and the names of the files in the spool

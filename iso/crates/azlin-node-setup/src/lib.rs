@@ -33,7 +33,7 @@ pub mod server;
 
 use std::{collections::BTreeSet, net::IpAddr};
 
-use azlin_orders::{Attached, Digest, OrderSet, Release, Role};
+use azlin_orders::{Attached, Digest, Does, OrderSet, Release, Role};
 pub use azlin_orders::{Seen, Shown};
 pub use azlin_proto::node_json::{Address, Mac, NodeJson};
 use serde::{Deserialize, Serialize};
@@ -743,6 +743,16 @@ impl OrderSet for Order {
             Order::FirstSettings { .. } => Role::Owner,
             // the server becomes that node, and the program here is gone with the rescue system
             Order::Restart { .. } => Role::Owner,
+        }
+    }
+
+    fn does(&self) -> Does {
+        match self {
+            Order::LookAtServer { .. } | Order::ListDisks => Does::Looks,
+            Order::ClearDisk { .. }
+            | Order::WriteImage { .. }
+            | Order::FirstSettings { .. }
+            | Order::Restart { .. } => Does::Changes,
         }
     }
 

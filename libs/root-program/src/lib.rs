@@ -29,10 +29,11 @@ pub mod mail;
 pub mod names;
 #[cfg(unix)]
 pub mod server;
+pub mod watch;
 
 use std::collections::BTreeSet;
 
-use azlin_orders::{Attached, OrderSet, Release, Role};
+use azlin_orders::{Attached, Does, OrderSet, Release, Role};
 pub use azlin_orders::{Seen, Shown};
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +60,8 @@ pub enum Order {
     Drive(drive::Order),
     /// Something about the accounts of the server and the keys that sign in to them.
     Accounts(accounts::Order),
+    /// A look at the server for the graphs of the app.
+    Watch(watch::Order),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -75,7 +78,7 @@ pub struct Port {
     pub number: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Done {
     Around(Around),
@@ -93,6 +96,7 @@ pub enum Done {
     Mail(mail::Done),
     Drive(drive::Done),
     Accounts(accounts::Done),
+    Watch(watch::Done),
 }
 
 /// How the server stands. Each part says for itself when it could not be read.
@@ -189,6 +193,7 @@ pub enum No {
     Mail(mail::No),
     Drive(drive::No),
     Accounts(accounts::No),
+    Watch(watch::No),
 }
 
 /// What is wrong with the settings for signing in.
@@ -272,6 +277,7 @@ impl OrderSet for Order {
             Order::Mail(order) => order.word(),
             Order::Drive(order) => order.word(),
             Order::Accounts(order) => order.word(),
+            Order::Watch(order) => order.word(),
         }
     }
 
@@ -286,6 +292,18 @@ impl OrderSet for Order {
             Order::Mail(order) => order.least(),
             Order::Drive(order) => order.least(),
             Order::Accounts(order) => order.least(),
+            Order::Watch(order) => order.least(),
+        }
+    }
+
+    fn does(&self) -> Does {
+        match self {
+            Order::LookAround => Does::Looks,
+            Order::LockDown { .. } | Order::OpenPort { .. } | Order::ClosePort { .. } | Order::SecurityUpdates => Does::Changes,
+            Order::Mail(order) => order.does(),
+            Order::Drive(order) => order.does(),
+            Order::Accounts(order) => order.does(),
+            Order::Watch(order) => order.does(),
         }
     }
 
@@ -298,7 +316,8 @@ impl OrderSet for Order {
             | Order::ClosePort { .. }
             | Order::SecurityUpdates
             | Order::Mail(_)
-            | Order::Accounts(_) => Attached::Nothing,
+            | Order::Accounts(_)
+            | Order::Watch(_) => Attached::Nothing,
         }
     }
 }

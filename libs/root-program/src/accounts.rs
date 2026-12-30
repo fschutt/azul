@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use azlin_orders::Role;
+use azlin_orders::{Does, Role};
 use serde::{Deserialize, Serialize};
 
 use crate::{Seen, Shown, SignIn, SshdNo};
@@ -44,6 +44,15 @@ impl Order {
             Order::TakeKeys { .. } => "accounts-take-keys",
             Order::End { .. } => "accounts-end",
             Order::BringBack { .. } => "accounts-bring-back",
+        }
+    }
+
+    /// Whether it changes the server.
+    #[must_use]
+    pub fn does(&self) -> Does {
+        match self {
+            Order::Look => Does::Looks,
+            Order::TakeKeys { .. } | Order::End { .. } | Order::BringBack { .. } => Does::Changes,
         }
     }
 

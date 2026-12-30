@@ -5,6 +5,11 @@ use std::{path::PathBuf, sync::Mutex, time::Duration};
 use azlin_metrics::{Key, Kind, Limits, Store};
 
 use crate::{
+    server_orders::{
+        drive::{Looked, Runs, Service, Services},
+        watch::{Asks, Done, Order},
+        Seen,
+    },
     ssh::{HostKey, Output, SshTransport, Target},
     stalwart_ssh::Reach,
     words::{Outcome, Words},
@@ -47,6 +52,61 @@ impl SshTransport for FakeSsh {
         }
         (self.answer)(script)
     }
+}
+
+/// How a [`Server`] answers an order.
+type Watched = Box<dyn Fn(&Order) -> Outcome<Done> + Send + Sync>;
+
+/// A server that is asked for the graphs. It keeps what it was asked.
+pub struct Server {
+    watched: Watched,
+    drive: Outcome<Looked>,
+    orders: Mutex<Vec<Order>>,
+}
+
+impl Server {
+    pub fn new(watched: impl Fn(&Order) -> Outcome<Done> + Send + Sync + 'static) -> Server {
+        Server { watched: Box::new(watched), drive: Err(silent()), orders: Mutex::new(Vec::new()) }
+    }
+
+    /// It answers this to every order.
+    pub fn says(done: Done) -> Server {
+        Server::new(move |_| Ok(done.clone()))
+    }
+
+    /// No connection comes about.
+    pub fn down() -> Server {
+        Server::new(|_| Err(silent()))
+    }
+
+    pub fn with_drive(self, drive: Looked) -> Server {
+        Server { drive: Ok(drive), ..self }
+    }
+
+    pub fn orders(&self) -> Vec<Order> {
+        self.orders.lock().unwrap().clone()
+    }
+}
+
+fn silent() -> Words {
+    Words::new("azworkspace-ssh-timeout")
+}
+
+impl Asks for Server {
+    fn watch(&self, order: Order) -> Outcome<Done> {
+        self.orders.lock().unwrap().push(order.clone());
+        (self.watched)(&order)
+    }
+
+    fn look_drive(&self) -> Outcome<Looked> {
+        self.drive.clone()
+    }
+}
+
+/// The two services of the copy, with what each writes about itself.
+pub fn services(sends: &str, reads: &str) -> Looked {
+    let service = |status: &str| Service { runs: Seen::Known(Runs::Yes), status: Seen::Known(status.to_string()) };
+    Looked::There(Box::new(Services { reads: service(reads), sends: service(sends), record: Seen::NotKnown, now: Seen::Known(NOW) }))
 }
 
 pub fn ok(stdout: &str) -> Output {

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use azlin_orders::{Attached, Digest, Role, SecretText};
+use azlin_orders::{Attached, Digest, Does, Role, SecretText};
 use serde::{Deserialize, Serialize};
 
 use crate::{mail::Address, Seen};
@@ -280,6 +280,21 @@ impl Order {
             Order::GiveKey { .. } | Order::TakeKey => Role::Admin,
             // the file is mail, and becomes nothing else. Everybody can send mail to a mailbox
             Order::BringBack { .. } => Role::Admin,
+        }
+    }
+
+    /// Whether it changes anything on the server.
+    #[must_use]
+    pub fn does(&self) -> Does {
+        match self {
+            Order::Look => Does::Looks,
+            Order::SetDrive { .. }
+            | Order::SetRules { .. }
+            | Order::GiveKey { .. }
+            | Order::TakeKey
+            | Order::StopDeleting { .. }
+            | Order::GoOnDeleting { .. }
+            | Order::BringBack { .. } => Does::Changes,
         }
     }
 }

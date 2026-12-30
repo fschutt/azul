@@ -35,7 +35,7 @@ use crate::{
     Seen,
 };
 
-const PROGRAM: &str = "/usr/local/bin/azdrive";
+pub(super) const PROGRAM: &str = "/usr/local/bin/azdrive";
 const FOLDER: &str = "/etc/azlin";
 
 pub const RULES: &str = "/etc/azlin/rules.json";
@@ -69,12 +69,12 @@ const TO_ANSWER: Duration = Duration::from_secs(30);
 const TO_TRY: Duration = Duration::from_secs(90);
 const TO_BRING_BACK: Duration = Duration::from_secs(15 * 60);
 
-/// One of the two services.
-struct Side {
-    service: &'static str,
-    account: &'static str,
+/// One of the services of `azdrive`: the two of this file, and the look once a minute.
+pub(super) struct Side {
+    pub(super) service: &'static str,
+    pub(super) account: &'static str,
     /// The first word for `azdrive`.
-    word: &'static str,
+    pub(super) word: &'static str,
 }
 
 static READS: Side = Side { service: "azlin-deliver.service", account: "azlin-deliver", word: "deliver" };
@@ -82,7 +82,7 @@ static SENDS: Side = Side { service: "azlin-sync.service", account: "azlin-sync"
 
 impl Side {
     /// Runs `azdrive` as a service with the account of this side. It can write in its own folders and nowhere else.
-    fn azdrive(&self, system: &dyn System, more: &[&str], words: &[&str], input: Input, time: Duration) -> Said {
+    pub(super) fn azdrive(&self, system: &dyn System, more: &[&str], words: &[&str], input: Input, time: Duration) -> Said {
         let (user, group, limit) = (format!("--property=User={}", self.account), format!("--property=Group={}", self.account), format!("--property=RuntimeMaxSec={}", time.as_secs()));
         let as_service = [
             "--wait",
@@ -113,7 +113,7 @@ impl Side {
         }
     }
 
-    fn runs(&self, system: &dyn System) -> Seen<Runs> {
+    pub(super) fn runs(&self, system: &dyn System) -> Seen<Runs> {
         match system.ask("systemctl", &["is-active", "--quiet", self.service]) {
             Answered::Well(_) => Seen::Known(Runs::Yes),
             Answered::Badly => Seen::Known(Runs::No),
@@ -155,7 +155,7 @@ fn start(system: &dyn System) -> Result<(), No> {
 }
 
 /// `azdrive` is on this server, as far as this program can see. systemd says it for certain when it starts it.
-fn program_is_there(place: &Place) -> Result<(), No> {
+pub(super) fn program_is_there(place: &Place) -> Result<(), No> {
     match place.open(Path::new(PROGRAM)) {
         // on an older Debian the group `staff` may write in the folder, so the file is there and does not count as one of root
         Read::Known(_) | Read::NotKnown(_) => Ok(()),

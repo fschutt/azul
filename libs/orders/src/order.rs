@@ -7,7 +7,7 @@ use crate::{frame, Digest, Number, Release, Role, ServerId};
 /// The list of orders of one program: an enum with a variant for each order. The program and the app use the same type.
 ///
 /// ```
-/// use azlin_orders::{OrderSet, Release, Role};
+/// use azlin_orders::{Does, OrderSet, Release, Role};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Serialize, Deserialize)]
@@ -44,6 +44,12 @@ use crate::{frame, Digest, Number, Release, Role, ServerId};
 ///             Orders::OpenPort { .. } => Role::Admin,
 ///         }
 ///     }
+///
+///     fn does(&self) -> Does {
+///         match self {
+///             Orders::OpenPort { .. } => Does::Changes,
+///         }
+///     }
 /// }
 /// ```
 pub trait OrderSet: Serialize + DeserializeOwned {
@@ -68,10 +74,22 @@ pub trait OrderSet: Serialize + DeserializeOwned {
     /// systemd, a rule of `sudo` or a file of root there whose content the order chooses.
     fn least(&self) -> Role;
 
+    /// Whether the order changes anything. There is no default here either.
+    fn does(&self) -> Does;
+
     /// The file that comes after the order, for example a package.
     fn attached(&self) -> Attached {
         Attached::Nothing
     }
+}
+
+/// What an order does on the machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    /// It only reads. The record of the last order stays as it is: an app that looks once a minute would otherwise push the last change out of it, and
+    /// the owner could not see any more who made it.
+    Looks,
+    Changes,
 }
 
 /// What follows an order on the same connection.
@@ -128,6 +146,14 @@ impl<S: OrderSet> Act<S> {
         match self {
             Act::Frame(order) => order.least(),
             Act::Own(order) => order.least(),
+        }
+    }
+
+    #[must_use]
+    pub fn does(&self) -> Does {
+        match self {
+            Act::Frame(order) => order.does(),
+            Act::Own(order) => order.does(),
         }
     }
 

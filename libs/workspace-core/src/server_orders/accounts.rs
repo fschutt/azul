@@ -202,7 +202,8 @@ impl OwnedServer<'_> {
             | azlin_root::Done::PortClosed
             | azlin_root::Done::UpdatesOn
             | azlin_root::Done::Mail(_)
-            | azlin_root::Done::Drive(_) => Err(Off::unreachable(self.no_answer())),
+            | azlin_root::Done::Drive(_)
+            | azlin_root::Done::Watch(_) => Err(Off::unreachable(self.no_answer())),
         }
     }
 

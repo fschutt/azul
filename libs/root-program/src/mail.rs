@@ -5,7 +5,7 @@ pub mod ways;
 
 use std::collections::BTreeSet;
 
-use azlin_orders::{Role, SecretText};
+use azlin_orders::{Does, Role, SecretText};
 use serde::{Deserialize, Serialize};
 
 use self::{
@@ -149,6 +149,21 @@ impl Order {
             Order::NewAdministrator => "mail-new-administrator",
             Order::SetRelays { .. } => "mail-set-relays",
             Order::SetUploads { .. } => "mail-set-uploads",
+        }
+    }
+
+    /// Whether it changes the server.
+    #[must_use]
+    pub fn does(&self) -> Does {
+        match self {
+            Order::ListMailboxes { .. } | Order::ListServer => Does::Looks,
+            Order::AddMailbox { .. }
+            | Order::NewPassword { .. }
+            | Order::LockMailbox { .. }
+            | Order::EndWays { .. }
+            | Order::NewAdministrator
+            | Order::SetRelays { .. }
+            | Order::SetUploads { .. } => Does::Changes,
         }
     }
 

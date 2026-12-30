@@ -10,6 +10,7 @@ mod packages;
 mod sshd;
 pub mod system;
 mod updates;
+mod watch;
 
 use std::{
     collections::BTreeSet,
@@ -246,6 +247,7 @@ impl Work for Root {
             Order::Mail(order) => mail::rights(order),
             Order::Drive(order) => drive::rights(order),
             Order::Accounts(order) => accounts::rights(order),
+            Order::Watch(order) => watch::rights(order),
         }
     }
 
@@ -277,6 +279,12 @@ impl Work for Root {
                 Carried::Done(done) => Carried::Done(Done::Accounts(done)),
                 Carried::No(no) => Carried::No(No::Accounts(no)),
                 Carried::Stopped { why, left } => Carried::Stopped { why: No::Accounts(why), left },
+                Carried::NotSeen => Carried::NotSeen,
+            },
+            Order::Watch(order) => match watch::carry_out(&order, &*self.mail, &*self.system, desk.place()) {
+                Carried::Done(done) => Carried::Done(Done::Watch(done)),
+                Carried::No(no) => Carried::No(No::Watch(no)),
+                Carried::Stopped { why, left } => Carried::Stopped { why: No::Watch(why), left },
                 Carried::NotSeen => Carried::NotSeen,
             },
         }

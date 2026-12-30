@@ -59,7 +59,7 @@ azdrive sync status             [--state D] [--json]
 azdrive sync print-unit
 
 azdrive monitor sample          [--state D] [--spool D] [--mail] [--unit NAME]...  one look at this server into the ring file (the timer runs it once a minute)
-azdrive monitor dump            [--state D] [--since SECONDS]                      the points since a time, one JSON line each (the app reads them over SSH)
+azdrive monitor dump            [--state D] [--since SECONDS] [--bytes N]          the points since a time, one JSON line each (azlin-root reads them for the app)
 azdrive monitor check           [--state D]                                        STATE=ok, stale or none; exit 2 when the timer is not alive
 azdrive monitor print-unit | print-timer
 

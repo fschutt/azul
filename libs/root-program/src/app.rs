@@ -16,7 +16,7 @@ static PAUSES: [Duration; 5] = [Duration::ZERO, Duration::from_secs(2), Duration
 
 /// What came of a lock down.
 #[must_use]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LockedDown<E> {
     /// The app got in under the new rules and said yes, so they stay.
     Holds { open: BTreeSet<Port>, shut_out: Vec<Listener> },

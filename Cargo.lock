@@ -2493,6 +2493,7 @@ version = "0.2.0"
 dependencies = [
  "azlin-crypto",
  "azlin-known",
+ "azlin-metrics",
  "azlin-orders",
  "azlin-run-program",
  "azlin-testroom",
