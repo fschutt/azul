@@ -78,6 +78,8 @@ pub struct LabeledDisk {
     pub dev: String,
     /// The XFS label it carries.
     pub label: String,
+    /// The number of that file system. s3d may not read the device, and tells a disk without a serial number by it.
+    pub id: super::inventory::FsId,
     pub state: LabelState,
 }
 

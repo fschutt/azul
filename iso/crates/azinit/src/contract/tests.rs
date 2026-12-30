@@ -263,7 +263,7 @@ async fn exit_classes_pair() {
 #[cfg(target_os = "linux")]
 #[test]
 fn health_dir_pair() {
-    use crate::init::census::{Census, Probed, Seen};
+    use crate::init::census::{Census, Probed, Seen, Xfs};
     use crate::s3d::health::{
         format_answer_path_in, labels_in_use, next_data_label, FormatAnswer, HealthFiles,
         HealthRequest, LabelState,
@@ -277,7 +277,7 @@ fn health_dir_pair() {
         seen,
     };
     let data = |label: &str| Seen::Read {
-        xfs: Some(label.into()),
+        xfs: Some(Xfs::labelled(label)),
         fat: None,
         blank: Some(false),
     };
