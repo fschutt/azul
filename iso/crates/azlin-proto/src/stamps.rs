@@ -494,6 +494,7 @@ pub const STAMPS: &[Stamp] = &[
     s("cluster_maps", "created_at", Stamper::Operator, &[], None),
     s("map_keys", "activated_at", Stamper::Operator, &[], None),
     s("map_keys", "created_at", Stamper::Operator, &[], None),
+    s("database_lists", "made_at", Stamper::Operator, &[], None),
     s("node_inventory", "reported_at", Stamper::Node, &[], None),
     s("burnin_records", "started_at", Stamper::Node, &[], None),
     s("burnin_records", "finished_at", Stamper::Node, &[], None),
@@ -548,6 +549,8 @@ pub const STAMPS: &[Stamp] = &[
     s("credit_refunds", "busy_until", Stamper::Worker, &[], None),
     s("credit_storage", "day", Stamper::Calendar, &[], None),
     s("credit_topups", "day", Stamper::Calendar, &[], None),
+    // days since 1970, not seconds
+    s("paid_accounts", "period_until", Stamper::Calendar, &[], None),
 ];
 
 /// Whether a column's name is that of a point in time (`at`, `created_at`, `until`,
