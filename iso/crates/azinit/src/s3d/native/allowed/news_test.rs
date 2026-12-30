@@ -5,12 +5,12 @@ use azlin_registry::space_rows::{SpaceFact, SpaceRowOf, Took};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::{Change, MemRegistry};
 use azlin_seams::ChainSeq;
+use azlin_wire::refuse::WhatRevoked;
 use azlin_wire::values::{Amount, List};
 use azlin_wire::verbs::{News, Watch};
 
 use super::*;
 use crate::s3d::feed::test_source::{device, may_all};
-use crate::s3d::native::session::Who;
 use crate::s3d::native::test_bed::{Bed, Desk, ALICE, BOB, HERS, HIS, HOUR};
 
 type Watcher = Allowed<Arc<Desk>, may::Own>;
@@ -67,14 +67,19 @@ async fn whoever_may_not_watch_any_more_gets_an_answer_and_no_silence() {
     let (who, allowed) = watcher(&bed, 1).await;
     let news = item(Whom::Listeners, Sees::Watchers);
     let of_space = item(Whom::Listeners, Sees::Readers(HERS));
-    for (right, refused) in [
-        (May::Ended, Refused::Ended),
-        (May::Smaller, Refused::OutOfScope),
-    ] {
-        bed.desk.around().rights.insert(who.member, right);
-        assert_eq!(allowed.hears(&news).await, Err(refused.clone()));
-        assert_eq!(allowed.hears(&of_space).await, Err(refused));
+    for what in [WhatRevoked::Device, WhatRevoked::Member] {
+        let out = May::Revoked(what);
+        bed.desk.around().rights.insert(who.member, out);
+        for news in [&news, &of_space] {
+            let refused = allowed.hears(news).await;
+            assert!(matches!(refused, Err(Refused::Revoked(it, _)) if it == what));
+        }
+        // not even "you may not read there"
+        let in_space = allowed.in_space(HERS, Right::Read).await;
+        assert!(matches!(in_space, Err(Refused::Revoked(_, _))));
     }
+    bed.desk.around().rights.insert(who.member, May::Smaller);
+    assert_eq!(allowed.hears(&news).await, Err(Refused::OutOfScope));
     let behind = bed.desk.around().rights.insert(who.member, May::Behind);
     assert_eq!(behind, Some(May::Smaller));
     let refused = allowed.hears(&news).await;
@@ -108,6 +113,11 @@ async fn news_for_certain_people_goes_to_them_and_to_nobody_else() {
         let whom = Whom::Devices(audience);
         let said = hears(&allowed, whom, Sees::Watchers).await;
         assert_eq!(said, expected, "{audience:?}");
+        // what is thrown away unasked is never something that he would have heard
+        assert!(
+            said == Hears::No || !is_for_others(whom, &who),
+            "{audience:?}"
+        );
     }
 }
 

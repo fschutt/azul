@@ -19,6 +19,9 @@
 
 pub mod forms;
 
+#[cfg(test)]
+pub mod example;
+
 use std::ops::Bound;
 
 use azlin_content::PackName;

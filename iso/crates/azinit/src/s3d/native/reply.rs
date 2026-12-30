@@ -154,7 +154,7 @@ pub async fn tell<S: Store>(
 ) -> Result<Status, Gone> {
     let Reply { start, rest } = match said {
         Ok(reply) => reply,
-        Err(refused) => match refused.told() {
+        Err(refused) => match with_its_body(refused.told()) {
             Told::Nothing => return Err(Gone::Left),
             Told::Refusal(refusal, body) => {
                 let start = Start::refusal(refusal).map_err(|why| {
@@ -176,6 +176,23 @@ pub async fn tell<S: Store>(
     }
     out.end()?;
     Ok(status)
+}
+
+/// The refusal as it goes out. The header says whether a body follows, and a client takes an answer without it for a
+/// broken one. So a refusal without the body that belongs to it is not sent: the client hears "another server can tell
+/// you".
+fn with_its_body(told: Told) -> Told {
+    let (status, fits) = match &told {
+        Told::Nothing => return Told::Nothing,
+        Told::Refusal(refusal, body) => (refusal.status(), refusal.body().fits(body.len() as u64)),
+    };
+    match fits {
+        Ok(()) => told,
+        Err(why) => {
+            log::error!(target: "azlin::native", "azlin/1: a refusal ({status:?}) has another body than its header says: {why}");
+            Refused::NotReadable.told()
+        }
+    }
 }
 
 async fn pieces(mut bytes: Bytes, out: &mut impl Out) -> Result<(), Gone> {

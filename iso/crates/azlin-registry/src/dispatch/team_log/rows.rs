@@ -20,7 +20,8 @@ use azlin_wire::values::SealedNote;
 use crate::account::{apply_delete, AccountOutcome, AccountRefusal, DeleteFacts};
 use crate::apply::{Applied, ApplyCtx};
 use crate::devices::{
-    device_event, device_revoked_events, log_change, revoke_device, revoke_member, DeviceOutcome,
+    device_event, device_revoked_events, log_change, revoke_device, revoke_member, Cut,
+    DeviceOutcome,
 };
 use crate::entries::{EntryRow, LogMark};
 use crate::error::{ApplyError, Invariant, StoreError};
@@ -490,6 +491,8 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                 p2p_id: None,
                 wipe_requested_at: None,
                 last_seen: self.today(),
+                last_given: None,
+                twice_on: None,
                 added_seq: device.log_seq.get(),
                 removed_seq: None,
             },
@@ -515,17 +518,17 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         };
         let mut changes = Vec::new();
         let cut = revoke_device(
-            &self.seen,
             row,
             self.today(),
             reason,
             Some(device.log_seq.get()),
             &mut changes,
-        )?;
+        );
         self.seen.push(&changes);
         self.drop(TeamRowKey::Note(device.id))?;
-        if !cut.device {
-            return Ok(());
+        match cut {
+            Cut::Now => {}
+            Cut::Before => return Ok(()),
         }
         if person_goes {
             // The admins hear one thing, that the person is out. Each of the devices hears it for itself.
@@ -595,13 +598,12 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         }
         let mut changes = Vec::new();
         revoke_device(
-            &self.seen,
             &row,
             self.today(),
             RevokeReason::Cancelled,
             Some(refused.log_seq.get()),
             &mut changes,
-        )?;
+        );
         self.seen.push(&changes);
         self.events.extend(device_revoked_events(&self.ctx, &row));
         Ok(())

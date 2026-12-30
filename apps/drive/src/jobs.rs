@@ -643,6 +643,16 @@ pub(crate) enum Job {
         serial: u64,
         work: crate::operators::OperatorWork,
     },
+    /// The work of the page "Other storage" of the Add drive dialog `serial`.
+    #[cfg(feature = "encryption")]
+    Storage {
+        serial: u64,
+        work: crate::storage_page::StorageWork,
+        talk: crate::storage_page::Talk,
+    },
+    /// "Computers of the account".
+    #[cfg(feature = "encryption")]
+    Devices(crate::account_devices::DeviceJob),
 }
 
 impl Job {
@@ -686,6 +696,10 @@ impl Job {
             | Job::PickUp { .. }
             | Job::Join { .. } => true,
             Job::Operators { work, .. } => work.cuts_data(),
+            #[cfg(feature = "encryption")]
+            Job::Storage { work, .. } => work.cuts_data(),
+            #[cfg(feature = "encryption")]
+            Job::Devices(job) => job.cuts_data(),
             Job::Scan { .. }
             | Job::Stat { .. }
             | Job::Count { .. }
@@ -764,6 +778,12 @@ impl Job {
             Job::PlanAction { .. } => KeyringUse::Person("ask about a monthly plan"),
             Job::Join { .. } => KeyringUse::Person("join with a code"),
             Job::Operators { .. } => KeyringUse::Person("look at the storage operators"),
+            #[cfg(feature = "encryption")]
+            Job::Storage { work, .. } if work.asks_keyring() => KeyringUse::Person("an account on this computer"),
+            #[cfg(feature = "encryption")]
+            Job::Storage { .. } => KeyringUse::None,
+            #[cfg(feature = "encryption")]
+            Job::Devices(_) => KeyringUse::Person("the computers of an account"),
             // A storage operator's card is read with the keyring; Azlin's token server needs nothing of it.
             Job::Tiers { token_url, .. } | Job::Options { token_url, .. } | Job::Surface { token_url, .. } => {
                 match crate::way::operator_of(token_url) {
@@ -1196,6 +1216,14 @@ pub(crate) enum Outcome {
         serial: u64,
         done: crate::operators::OperatorDone,
     },
+    /// What a [`Job::Storage`] came to.
+    #[cfg(feature = "encryption")]
+    Storage {
+        serial: u64,
+        done: crate::storage_page::StorageDone,
+    },
+    #[cfg(feature = "encryption")]
+    Devices(crate::account_devices::DeviceOutcome),
 }
 
 /// A thread's start data: the job, taken out once, and the claim a job that a close must wait
@@ -4985,6 +5013,13 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             result: join(&keyring, keyrings.operators(), &token_url, &code),
             code,
         },
+        #[cfg(feature = "encryption")]
+        Job::Storage { serial, work, talk } => Outcome::Storage {
+            serial,
+            done: work.run(&talk, keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User)),
+        },
+        #[cfg(feature = "encryption")]
+        Job::Devices(job) => Outcome::Devices(job.run(keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User))),
         Job::Operators { serial, work } => Outcome::Operators {
             serial,
             done: work.run(&keyrings.user().operators(), keyrings.operators(), &|operator| {

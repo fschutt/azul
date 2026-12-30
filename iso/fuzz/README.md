@@ -32,6 +32,13 @@ The shard store's formats: `needle` decodes both needle headers (block pieces an
 block table; `shard_rpc` the framed shard RPC bodies between servers, receipts, and the mapping of a
 chunk range to its data shards.
 
+The storage protocol azlin/1 (`libs/wire`):
+
+| target | what |
+|---|---|
+| `wire_question` | the first bytes of a stream as a node reads them, the header of every verb, and the bodies that are written like a header: an error, or the same bytes when it is written again |
+| `wire_answer` | every answer and every refusal as a client reads it from a node that may be taken over: the same |
+
 AzDrive's client-side compression (azul's `libs/compress` and `libs/preflate`, by path from the azul checkout next to this one):
 
 | target | what |

@@ -12,7 +12,7 @@ use azlin_links::resolve::{
 use azlin_links::{Counters, DeviceToken, LinkRecord, PublicLinkId};
 use azlin_regbase::{AccountId, AccountRole, LeaderTime, MemberId, RequestId, SpaceId};
 use azlin_seams::ByteCount;
-use azlin_wire::values::{Seconds, Setting};
+use azlin_wire::values::Seconds;
 use azlin_wire::verbs::{AskedLink, LinkExpiry, LinkOpened};
 
 use crate::check::{may, rows, About, Asker, Known, May, NoRow, Whether};
@@ -366,7 +366,7 @@ impl Door {
     pub fn opens(&self, visit: &Visit<'_>, now: LeaderTime) -> Result<Resolved, Closed> {
         let question = self.question(visit, now, Opens::NotYet);
         // first for whom the link is: a stranger hears "not for you", and not that the person who made it is gone
-        let resolved = resolve(&self.record, &question).map_err(closed)?;
+        let resolved = resolve(&self.record, &question).map_err(|why| self.closed(why))?;
         self.maker_allows()?;
         Ok(resolved)
     }
@@ -382,7 +382,7 @@ impl Door {
         now: LeaderTime,
     ) -> Result<CredentialSpec, Closed> {
         let question = self.question(visit, now, Opens::NotYet);
-        let credential = renew(&self.record, before, &question).map_err(closed)?;
+        let credential = renew(&self.record, before, &question).map_err(|why| self.closed(why))?;
         self.maker_allows()?;
         Ok(credential)
     }
@@ -390,6 +390,44 @@ impl Door {
     /// Who opens it.
     pub const fn visitor(&self) -> &Caller {
         &self.visitor
+    }
+
+    /// What a visitor hears for a refusal of libs/links.
+    pub fn closed(&self, why: ResolveRefusal) -> Closed {
+        use ResolveRefusal as Why;
+        Closed::Says(match why {
+            Why::NotFound => return Closed::NotThere,
+            Why::SignInRequired => LinkOpened::SignIn,
+            Why::NotAllowed => LinkOpened::NotForYou,
+            // with the key of the request, to which he seals what he writes
+            Why::NeedsApproval { request: _ } => LinkOpened::AskFirst {
+                request: self.now.what.header().request.clone(),
+            },
+            Why::LoginNeeded => LinkOpened::Password,
+            Why::Revoked => LinkOpened::Ended,
+            Why::OneTimeUsed => LinkOpened::Used,
+            Why::Blocked => LinkOpened::Blocked,
+            Why::Paused => LinkOpened::Paused,
+            Why::PublicLinksOff => LinkOpened::NoPublicLinks,
+            Why::NotYetOpen { opens_at } => LinkOpened::NotYet { opens: opens_at },
+            Why::Expired { by } => LinkOpened::Expired {
+                by: match by {
+                    ExpiredBy::Date => LinkExpiry::Date,
+                    ExpiredBy::AfterOpen => LinkExpiry::AfterOpen,
+                    ExpiredBy::Idle => LinkExpiry::Idle,
+                },
+            },
+            Why::DownloadsExhausted => LinkOpened::NoDownloadsLeft,
+            Why::BytesCapExhausted => LinkOpened::NoBytesLeft,
+            Why::DeviceTokenNeeded => LinkOpened::WhichDevice,
+            Why::DeviceLimit => LinkOpened::TooManyDevices,
+            // it is a day at the most
+            Why::DailyCapReached { retry_after } => match Seconds::new(retry_after.as_secs()) {
+                Some(wait) => LinkOpened::EnoughForToday { wait },
+                None => LinkOpened::Paused,
+            },
+            Why::StaleCredential => LinkOpened::OldCredential,
+        })
     }
 }
 
@@ -400,44 +438,4 @@ pub enum Opens {
     NotYet,
     /// He has pressed it.
     ByAPerson,
-}
-
-/// What a visitor hears for a refusal of libs/links.
-pub fn closed(why: ResolveRefusal) -> Closed {
-    use ResolveRefusal as Why;
-    Closed::Says(match why {
-        Why::NotFound => return Closed::NotThere,
-        Why::SignInRequired => LinkOpened::SignIn,
-        Why::NotAllowed => LinkOpened::NotForYou,
-        Why::NeedsApproval { request } => LinkOpened::AskFirst {
-            request: match request {
-                Some(id) => Setting::Is(RequestId::from_bytes(*id.as_bytes())),
-                None => Setting::Unset,
-            },
-        },
-        Why::LoginNeeded => LinkOpened::Password,
-        Why::Revoked => LinkOpened::Ended,
-        Why::OneTimeUsed => LinkOpened::Used,
-        Why::Blocked => LinkOpened::Blocked,
-        Why::Paused => LinkOpened::Paused,
-        Why::PublicLinksOff => LinkOpened::NoPublicLinks,
-        Why::NotYetOpen { opens_at } => LinkOpened::NotYet { opens: opens_at },
-        Why::Expired { by } => LinkOpened::Expired {
-            by: match by {
-                ExpiredBy::Date => LinkExpiry::Date,
-                ExpiredBy::AfterOpen => LinkExpiry::AfterOpen,
-                ExpiredBy::Idle => LinkExpiry::Idle,
-            },
-        },
-        Why::DownloadsExhausted => LinkOpened::NoDownloadsLeft,
-        Why::BytesCapExhausted => LinkOpened::NoBytesLeft,
-        Why::DeviceTokenNeeded => LinkOpened::WhichDevice,
-        Why::DeviceLimit => LinkOpened::TooManyDevices,
-        // it is a day at the most
-        Why::DailyCapReached { retry_after } => match Seconds::new(retry_after.as_secs()) {
-            Some(wait) => LinkOpened::EnoughForToday { wait },
-            None => LinkOpened::Paused,
-        },
-        Why::StaleCredential => LinkOpened::OldCredential,
-    })
 }

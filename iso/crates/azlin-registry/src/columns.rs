@@ -30,7 +30,7 @@ pub enum TimeKind {
 /// What a column holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColumnKind {
-    /// An id (account, member, device, family, group, subject).
+    /// An id (account, member, device, group, credential, subject).
     Id,
     /// A public key.
     Key,

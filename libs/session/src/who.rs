@@ -19,7 +19,7 @@ pub struct Me {
 /// The one who asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Who {
-    /// A device with a key.
+    /// A device, a browser too.
     Device {
         /// Which device.
         device: DeviceId,
@@ -33,11 +33,6 @@ pub enum Who {
         /// The name of its key.
         key: SignerId,
     },
-    /// A device without a key. It has a token.
-    WithoutKey {
-        /// Which device.
-        device: DeviceId,
-    },
     /// Somebody who has lost all devices and has the code from his paper, or the help of two contacts.
     /// His credential is good for ten minutes, so the program keeps it in the memory only.
     Recovering {
@@ -50,24 +45,8 @@ pub enum Who {
     },
 }
 
-/// How the one who asks proves that he is the one. Most of this crate hangs on it: a question with a key
-/// can be asked as often as one likes, and one with a token must not be on its way twice.
-#[derive(Clone, Copy)]
-pub(crate) enum Proves {
-    WithKey,
-    WithToken,
-}
-
-impl Who {
-    pub(crate) fn proves(&self) -> Proves {
-        match self {
-            Who::Device { .. } | Who::App { .. } | Who::Recovering { .. } => Proves::WithKey,
-            Who::WithoutKey { .. } => Proves::WithToken,
-        }
-    }
-}
-
-/// What a program signs with.
+/// What a program signs with, when it has its key in the memory. A program in a browser has not: see
+/// [`outside`](crate::outside).
 #[derive(Clone, Copy)]
 pub enum Signs<'k> {
     /// Its key.
@@ -75,8 +54,6 @@ pub enum Signs<'k> {
     /// Its key, and a second one that never leaves the chip of the device. The credential names both, and
     /// one signature without the other is refused.
     KeyAndChip(&'k DocumentKey, &'k dyn Chip),
-    /// No key. Only [`Who::WithoutKey`] needs none.
-    Nothing,
 }
 
 /// The key in the chip of a device.
@@ -98,9 +75,6 @@ pub struct NoSignature;
 /// There is no proof. Nothing was sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotSigned {
-    /// It needs a key, and the program gave none.
-    #[error("a key is needed")]
-    NoKey,
     /// The key that the program gave is another one than the credential names. A server would refuse it, and
     /// the person would be told to sign in again for no reason.
     #[error("this is not the key of this device")]
@@ -119,45 +93,38 @@ impl Me {
     ///
     /// # Errors
     ///
-    /// [`NotSigned`]; [`NotSigned::NoKey`] always for [`Who::WithoutKey`].
+    /// [`NotSigned`].
     pub fn hello(
         &self,
         exporter: &Exporter,
         signs: Signs<'_>,
         random: &mut dyn Entropy,
     ) -> Result<HelloProof, NotSigned> {
-        let (from, named) = match self.who {
-            Who::Device { device, key } => (HelloFrom::Device(device), key),
-            Who::App { member, key } => (HelloFrom::App(member), key),
-            Who::Recovering { member, key, .. } => (HelloFrom::Recovery(member), key),
-            Who::WithoutKey { .. } => return Err(NotSigned::NoKey),
-        };
+        let (from, named) = (self.who.greets(), self.who.key());
         let proof = sign_hello_proof(
             &from,
             &self.account,
             exporter,
-            signs.key_named(&named)?,
+            signs.key_named(named)?,
             random,
         )?;
         Ok(match signs {
             Signs::KeyAndChip(_, chip) => {
                 proof.with_hardware(chip.sign(&hello_message(&from, &self.account, exporter))?)
             }
-            Signs::Key(_) | Signs::Nothing => proof,
+            Signs::Key(_) => proof,
         })
     }
 
     /// The proof for a question for a new credential.
     pub(crate) fn asks(
         &self,
-        purpose: ProofPurpose,
-        subject: &[u8; 16],
-        named: &SignerId,
         exporter: &Exporter,
         signs: Signs<'_>,
         random: &mut dyn Entropy,
     ) -> Result<KeyProof, NotSigned> {
-        let key = signs.key_named(named)?;
+        let (purpose, subject) = self.who.asks_as();
+        let key = signs.key_named(self.who.key())?;
         let proof = sign_key_proof(purpose, &self.account, subject, exporter, key, random)?;
         Ok(match signs {
             Signs::KeyAndChip(_, chip) => proof.with_hardware(chip.sign(&proof_message(
@@ -166,17 +133,41 @@ impl Me {
                 subject,
                 exporter,
             ))?),
-            Signs::Key(_) | Signs::Nothing => proof,
+            Signs::Key(_) => proof,
         })
+    }
+}
+
+impl Who {
+    /// The name of the key.
+    pub(crate) fn key(&self) -> &SignerId {
+        match self {
+            Who::Device { key, .. } | Who::App { key, .. } | Who::Recovering { key, .. } => key,
+        }
+    }
+
+    /// Who says `hello`.
+    pub(crate) fn greets(&self) -> HelloFrom {
+        match *self {
+            Who::Device { device, .. } => HelloFrom::Device(device),
+            Who::App { member, .. } => HelloFrom::App(member),
+            Who::Recovering { member, .. } => HelloFrom::Recovery(member),
+        }
+    }
+
+    /// What the signature on a question for a new credential is for, and the id in it.
+    pub(crate) fn asks_as(&self) -> (ProofPurpose, &[u8; 16]) {
+        match self {
+            Who::Device { device, .. } => (ProofPurpose::Refresh, device.as_bytes()),
+            Who::App { member, .. } => (ProofPurpose::AppRefresh, member.as_bytes()),
+            Who::Recovering { member, .. } => (ProofPurpose::Recovery, member.as_bytes()),
+        }
     }
 }
 
 impl<'k> Signs<'k> {
     fn key_named(self, named: &SignerId) -> Result<&'k DocumentKey, NotSigned> {
-        let key = match self {
-            Signs::Key(key) | Signs::KeyAndChip(key, _) => key,
-            Signs::Nothing => return Err(NotSigned::NoKey),
-        };
+        let (Signs::Key(key) | Signs::KeyAndChip(key, _)) = self;
         if key.public().id() == *named {
             Ok(key)
         } else {
