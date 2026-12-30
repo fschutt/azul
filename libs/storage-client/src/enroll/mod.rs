@@ -54,7 +54,7 @@ mod take_out;
 mod way_back;
 
 #[cfg(test)]
-mod company_test;
+pub(crate) mod company_test;
 
 pub use anew::NotAnew;
 pub use answer::{Answer, NoAnswer, Welcome};

@@ -14,7 +14,7 @@
 //! |---|---|
 //! | the program comes into the account | [`join`], or [`Coming`] in a window that shows the code and gets the line later |
 //! | the mailbox at each start | [`Mailbox::open`] |
-//! | the program was taken out, and its keys go | [`leave`] |
+//! | the program goes out of the account, or was taken out, and its keys go | [`leave`] |
 //!
 //! When a colleague lets the program in, and not the person herself, it counts a day later, so that she can say no. It keeps its keys then, and
 //! goes on by itself at the next [`Mailbox::open`] ([`Came::Waits`]).
@@ -23,7 +23,8 @@ use std::{fmt, path::PathBuf, sync::Arc};
 
 use azcloud_kit::{
     devices::{
-        connect, here, sign_out, AccountAddress, AccountFolder, AzlinText, Fault, Here, Joining, Shown, SignedOut, StillOnTheWay, ThisDevice, Way,
+        connect, here, sign_out, AccountAddress, AccountFolder, AzlinText, Fault, Here, IfClosed, Joining, Shown, SignedOut, StillOnTheWay, ThisDevice,
+        Way,
     },
     StateDir,
 };
@@ -351,9 +352,9 @@ pub fn join(
     match here(&folder)? {
         Here::LetIn(_) => return Ok(has_come(opens())?),
         Here::In(_) => match opens() {
-            Err(Fault::SignedOut(_)) => match leave(state, keys, program)? {
+            Err(Fault::SignedOut(_)) => match leave(state, keys, program, IfClosed::Ask)? {
                 Left::Nothing => {}
-                Left::StillSends { .. } => return Err(Fault::HasAccount.into()),
+                Left::StillSends { .. } | Left::AccountClosed => return Err(Fault::HasAccount.into()),
             },
             Err(why) => return Err(why.into()),
             Ok(device) => {
@@ -376,23 +377,27 @@ pub enum Left {
     Nothing,
     /// The servers still take the program, and so many of its files have not reached them. Everything is as before.
     StillSends { uploads: usize },
+    /// A server says that the account is closed, and it has no proof to show. Everything is as before, so that the person can be asked
+    /// ([`IfClosed::Ask`]).
+    AccountClosed,
 }
 
-/// Takes the program out of its account, and deletes its keys. For one that hears [`Fault::SignedOut`]: the keys go only when the signed log of the
-/// account shows that the program is out. The word of a server is not enough, for one that was broken into could say it about anybody.
+/// Takes the program out of its account, and deletes its keys. One that hears [`Fault::SignedOut`] is out already. The keys go only when the signed
+/// log of the account shows that the program is out. The word of a server is not enough, for one that was broken into could say it about anybody.
 ///
 /// The [`Mailbox`] of the program has to be dropped before.
 ///
 /// # Errors
 ///
 /// No server shows the signed entry, or none answers. Then the keys are still here, and the same can be done again.
-pub fn leave(state: &StateDir, keys: &Arc<dyn KeyringStore>, program: Program) -> Result<Left, Fault> {
+pub fn leave(state: &StateDir, keys: &Arc<dyn KeyringStore>, program: Program, if_closed: IfClosed) -> Result<Left, Fault> {
     let starts = move |folder: PathBuf, way: Way| program.starts(folder, way);
-    match sign_out(&program.folder(state, keys), &starts, StillOnTheWay::Wait) {
-        Ok(SignedOut::Done(_) | SignedOut::StillWaited) => Ok(Left::Nothing),
+    match sign_out(&program.folder(state, keys), &starts, StillOnTheWay::Wait, if_closed) {
+        Ok(SignedOut::Done(_) | SignedOut::StillWaited | SignedOut::LeftClosed) => Ok(Left::Nothing),
         // Somebody said no while it waited. That was signed, and the folder is free since then.
         Err(Fault::NoAccount) => Ok(Left::Nothing),
         Ok(SignedOut::StillSends { uploads }) => Ok(Left::StillSends { uploads }),
+        Ok(SignedOut::AccountClosed) => Ok(Left::AccountClosed),
         Err(why) => Err(why),
     }
 }
