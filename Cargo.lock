@@ -1800,6 +1800,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-chain",
  "azlin-policy",
+ "azlin-regbase",
  "azlin-seams",
  "azlin-teamlog",
 ]
@@ -2934,9 +2935,11 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-merkle",
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-webauthn",
  "thiserror 2.0.21",
  "zeroize",
 ]
