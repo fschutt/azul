@@ -94,7 +94,7 @@ enum Kind {
 }
 
 /// Opens the name in an open folder. No program that azci starts gets the handle.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub(crate) fn open_in(folder: &std::fs::File, name: &std::ffi::CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<std::fs::File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     // SAFETY: an open folder and a C string that lives through the call.
@@ -820,7 +820,7 @@ pub fn write_first(to: &Path, text: &str) -> Result<(), String> {
 
 /// The rights of a new file in a folder of the person, by the umask that azci was started with.
 pub fn mode_of_the_person() -> u32 {
-    0o666 & !crate::private::user_umask(std::env::var(crate::private::UMASK_VARIABLE).ok().as_deref(), 0o077)
+    0o666 & !crate::private::umask_of_the_user(0o077)
 }
 
 #[cfg(test)]

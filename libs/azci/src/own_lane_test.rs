@@ -268,7 +268,7 @@ fn the_program_that_waits() {
 #[cfg(unix)]
 #[test]
 fn a_cancel_leaves_a_program_alone_that_only_has_the_number() {
-    use std::os::unix::process::CommandExt;
+    use std::{os::unix::process::CommandExt, process::Stdio};
     let base = folder("number");
     let job = HeldJob::new(Store { root: base.to_path_buf() }.create(&Spec::default()).unwrap(), Scratch::new(base.join("none")));
     let mut other = Command::new(std::env::current_exe().unwrap())
@@ -660,7 +660,7 @@ fn a_place_that_a_job_locked_or_filled_with_odd_names_serves_the_next_one() {
 }
 
 /// Deeper than a program may have files open, and with a path that is longer than any call takes.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_folder_of_any_depth_goes_and_a_link_in_it_is_not_followed() {
     use std::os::unix::fs::PermissionsExt;
@@ -684,11 +684,15 @@ fn a_folder_of_any_depth_goes_and_a_link_in_it_is_not_followed() {
     remove_closed(&top).unwrap();
     assert!(!top.exists());
     assert_eq!(fs::read_to_string(base.join("kept/file")).unwrap(), "x");
-    // a link in the place of the folder is no folder
-    std::os::unix::fs::symlink(base.join("kept"), &top).unwrap();
-    assert!(remove_closed(&top).is_err());
-    remove_tree(&top).unwrap();
-    assert!(base.join("kept/file").exists() && fs::symlink_metadata(&top).is_err());
+    // of a link in the place of the folder the link goes, and what it leads to stays as it is
+    fs::set_permissions(base.join("kept"), fs::Permissions::from_mode(0o500)).unwrap();
+    for remove in [|path: &Path| remove_closed(path).unwrap(), |path: &Path| remove_tree(path).unwrap()] {
+        std::os::unix::fs::symlink(base.join("kept"), &top).unwrap();
+        remove(&top);
+        assert!(base.join("kept/file").exists() && fs::symlink_metadata(&top).is_err());
+    }
+    assert_eq!(fs::metadata(base.join("kept")).unwrap().permissions().mode() & 0o777, 0o500);
+    fs::set_permissions(base.join("kept"), fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]

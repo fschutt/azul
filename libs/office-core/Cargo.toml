@@ -60,6 +60,10 @@ pptx = ["dep:pptx-parser", "dep:pptx-model"]
 name = "azoffice"
 path = "src/lib.rs"
 
+[[example]]
+name = "hostile_office"
+required-features = ["docx"]
+
 [dev-dependencies]
 # Every part the writer makes must be well-formed XML (already in the lock file through the viewer's parsers).
 roxmltree = "0.21"

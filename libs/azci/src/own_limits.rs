@@ -35,8 +35,9 @@ pub struct Limits {
     pub minutes: u64,
 }
 
-/// What stays free beside the most that a box may take, and below which a running one ends, in MB.
-pub const FLOOR_MB: u64 = 5 * 1024;
+/// What stays free beside the most that a box may take, and below which a running one ends, in MB. A Mac keeps less: its disks are small, and what a job
+/// needs is known there before it starts (`mac_room.rs`).
+pub const FLOOR_MB: u64 = if cfg!(target_os = "macos") { 2 * 1024 } else { 5 * 1024 };
 /// The hundredths of the files that a disk can have which are free before a box starts.
 pub const FILES_FREE: u64 = 10;
 /// The slice that all boxes stand in.
@@ -103,6 +104,9 @@ impl Limits {
 
 /// The memory of this machine in MB.
 pub fn memory_mb() -> Option<u64> {
+    if cfg!(target_os = "macos") {
+        return crate::system::memory_bytes().map(|bytes| bytes >> 20);
+    }
     let text = fs::read_to_string("/proc/meminfo").ok()?;
     text.lines().find_map(|line| line.strip_prefix("MemTotal:"))?.split_whitespace().next()?.parse::<u64>().ok().map(|kilobytes| kilobytes / 1024)
 }

@@ -478,6 +478,66 @@ fn the_unit_of_the_watch_comes_with_the_program_and_goes_back_with_it() {
     assert_eq!((server.version("bin/azproxy").as_str(), server.unit("wunit").as_str()), ("azproxy 0.4.0-NOWATCH", "watch of 0.2.0"));
 }
 
+/// The update brought a new unit of the watch, and then somebody switched the watch off. Its unit stays away, and all the others go back: the runner and its
+/// engine come behind it in the list.
+#[test]
+fn a_way_back_with_the_watch_off_brings_every_other_program_back() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    fs::write(server.at("wunit"), "watch of 0.2.0\n").unwrap();
+    server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0"), server.send(Part::Engine, "7.6.0")]).unwrap();
+    // `alert off` of an azproxy that left the kept unit there
+    fs::remove_file(server.at("wunit")).unwrap();
+    assert_eq!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(site(200, 200)));
+    let programs = ["bin/azproxy", "bin/azrun", "bin/wasmer"].map(|name| server.version(name));
+    assert_eq!(programs, ["azproxy 0.2.0", "azrun 0.1.0", "wasmer 7.0.0"]);
+    assert_eq!((server.unit("unit").as_str(), server.unit("runit").as_str()), ("unit of 0.2.0", "unit of 0.1.0"));
+    assert!(!server.at("wunit").exists() && !server.at("wunit.prev").exists());
+}
+
+/// Nobody says that a server went back when one file of it did not: the kept ones are still there for the next try.
+#[test]
+fn a_way_back_that_cannot_keep_what_runs_changes_nothing() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0")]).unwrap();
+    let before = server.files();
+    // neither a second name nor a copy of the runner can be made
+    for tool in ["ln", "cp"] {
+        write(&server.at("path").join(tool), &format!("#!/bin/sh\ncase \"$*\" in *azrun.other) exit 1 ;; esac\nexec /bin/{tool} \"$@\"\n"));
+    }
+    assert_eq!(server.run(Task::Back, &[]).unwrap_err().code, "disk");
+    assert_eq!(server.files(), before);
+    for tool in ["ln", "cp"] {
+        fs::remove_file(server.at("path").join(tool)).unwrap();
+    }
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    assert_eq!((server.version("bin/azproxy").as_str(), server.version("bin/azrun").as_str()), ("azproxy 0.2.0", "azrun 0.1.0"));
+}
+
+/// The programs change places one after the other. When one of them cannot, the ones before it go back, and only then it is said that nothing was changed.
+#[test]
+fn an_update_that_cannot_put_one_program_in_place_changes_nothing() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    let before = server.files();
+    write(&server.at("path/mv"), "#!/bin/sh\ncase \"$*\" in *azrun.new*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n");
+    let sent = [server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0")];
+    assert_eq!(server.run(Task::Upgrade, &sent).unwrap_err().code, "disk");
+    assert_eq!(server.files(), before);
+}
+
+/// A file that changes places only half leaves two releases in the server. That is said, and no kept file is thrown away.
+#[test]
+fn a_way_back_that_stops_in_the_middle_is_not_called_done() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0")]).unwrap();
+    write(&server.at("path/mv"), "#!/bin/sh\ncase \"$*\" in *azrun.prev*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n");
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Broken { why: Why::Other(_) }));
+    assert_eq!((server.version("bin/azproxy.prev").as_str(), server.version("bin/azrun.prev").as_str()), ("azproxy 0.3.0", "azrun 0.1.0"));
+}
+
 /// Finding 7: the server knows the serial it was updated to, whatever computer offers the older one.
 #[test]
 fn a_server_refuses_a_release_that_is_older_than_the_one_it_had() {

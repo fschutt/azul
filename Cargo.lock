@@ -1046,6 +1046,7 @@ version = "0.2.1"
 dependencies = [
  "aegis",
  "azlin-agent-kit",
+ "azlin-beneath",
  "azlin-build-marker",
  "azlin-compress",
  "azlin-contract",
@@ -1147,6 +1148,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "azlin-contain",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-service-parent",
  "azlin-storage",
@@ -2733,6 +2735,9 @@ dependencies = [
 [[package]]
 name = "azlin-srcgate"
 version = "0.1.0"
+dependencies = [
+ "azlin-testroom",
+]
 
 [[package]]
 name = "azlin-start-mode"

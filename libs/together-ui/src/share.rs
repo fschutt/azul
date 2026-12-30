@@ -160,6 +160,7 @@ pub const fn state_key(says: Says) -> Option<&'static str> {
         Says::Over => Some("azshare-state-over"),
         Says::NotKept => Some("azshare-state-not-kept"),
         Says::NotTaken => Some("azshare-state-not-taken"),
+        Says::NeedsUpdate => Some("azshare-state-needs-update"),
         Says::ReadOnly => Some("azshare-state-read-only"),
         Says::Live => None,
     }
@@ -184,7 +185,7 @@ fn copy_words(says: Says, source: &Source) -> Option<String> {
         Says::Opening => None,
         // This device reads nothing of it any more.
         Says::Over => Some(t_args("azshare-text-was-copy", &[name])),
-        Says::Offline | Says::NotKept | Says::NotTaken | Says::ReadOnly | Says::Live => {
+        Says::Offline | Says::NotKept | Says::NotTaken | Says::NeedsUpdate | Says::ReadOnly | Says::Live => {
             Some(t_args("azshare-text-is-copy", &[name, ("percent", Arg::from(u32::from(*percent)))]))
         }
     }

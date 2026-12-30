@@ -147,7 +147,13 @@ impl Child {
     fn run(args: &[&str]) -> Result<String, String> {
         let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
         let env = Env::WholeOfThePerson { because: "it is azci again, for the same person" };
-        let ran = Run::new(Program::File(me), args, env, Time::AtMost(START_WITHIN)).variable("AZCI_AGENT", "off").run().map_err(|e| format!("starting azci: {e}"))?;
+        Child::answer(Run::new(Program::File(me), args, env, Time::AtMost(START_WITHIN)).variable("AZCI_AGENT", "off"))
+    }
+
+    /// Runs it and reads what it prints. The job or the watch that it started goes on after this answer. On Windows both are in one job object with
+    /// `azci run`, so they would end together with it.
+    fn answer(run: Run) -> Result<String, String> {
+        let ran = run.what_it_leaves_may_stay().run().map_err(|e| format!("starting azci: {e}"))?;
         if !ran.went_well() {
             let why: String = ran.err.text().trim().chars().take(400).collect();
             return Err(if why.is_empty() { format!("azci {}", ran.end) } else { why });

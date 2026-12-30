@@ -542,6 +542,7 @@ fn while_the_folders_of_a_preview_are_copied_everybody_else_is_served_and_the_pr
     let error = runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap_err();
     assert!(error.status == 500 && error.text.contains("stops here"), "{error:?}");
     assert!(locked(&runner.sites)["blog.test"].copying.is_empty());
+    assert!(!rig.ctx.home.join("previews/blog.test/v2").exists(), "what was copied until then takes room on a disk that may be full");
     runner.shutdown();
 }
 

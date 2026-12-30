@@ -261,6 +261,11 @@ pub fn without_what_stays_out(workflow: &Workflow, report: &mut check::Report, l
 
 /// What becomes of one job: left out, blocked, or run.
 pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
+    fate_on(Os::Linux, workflow, job, verdict, listing)
+}
+
+/// The same for a machine with the system `here`.
+pub fn fate_on(here: Os, workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
     if matches!(job.condition, Tri::False) {
         return Fate::Skip(NOT_FOR_THE_EVENT.to_string());
     }
@@ -287,7 +292,7 @@ pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, lis
     if let Err(why) = job_run::plan_with(workflow, job, Unknown::Skip, listing) {
         return Fate::Block(why);
     }
-    if job.platform.os != Os::Linux {
+    if job.platform.os != here {
         return Fate::Block(format!("it runs on {}: that needs a node of that system", os_word(job)));
     }
     match verdict {

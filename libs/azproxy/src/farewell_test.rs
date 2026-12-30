@@ -81,6 +81,7 @@ impl Machine {
         ] {
             machine.write(path, text);
         }
+        machine.write("etc/systemd/system/alert-azproxy.service.prev", "u");
         machine.write("etc/systemd/system/alert-azproxy.service", &crate::alert::unit_text("/var/lib/azproxy", &Instance::default()));
         let at = machine.root();
         machine.program("usr/local/bin/azproxy", &KEEPER.replace('@', &at));

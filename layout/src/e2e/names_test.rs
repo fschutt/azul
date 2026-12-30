@@ -1,7 +1,9 @@
 use azul_core::xml::{element::element_tag, ComponentMap};
 
 use super::{
+    builder::template_component_def,
     names::{check_library, LibraryName},
+    project::upsert_component,
     run_e2e_test, E2eTest, E2eTestResult,
 };
 
@@ -82,4 +84,45 @@ fn a_library_that_differs_only_in_capital_letters_is_refused() {
         assert!(refusal(&result, step).contains("same folder"), "step {step}: {:?}", refusal(&result, step));
     }
     assert_eq!((refusal(&result, 0), refusal(&result, 3)), ("", ""));
+}
+
+/// One of the two was not in the project after a save on a Mac: both were `components/user/card.json`.
+#[test]
+fn a_component_that_differs_only_in_capital_letters_is_refused() {
+    let component = |name: &str| serde_json::json!({ "op": "create_component", "library": "user", "name": name });
+    let two = serde_json::json!({ "op": "import_component_library", "library": {
+        "name": "bought", "version": "1.0", "description": "",
+        "components": [ { "name": "Row", "display_name": "Row" }, { "name": "row", "display_name": "Row" } ]
+    } });
+    let result = run(
+        "card_and_Card",
+        vec![
+            create("user"),
+            component("Card"),
+            component("card"),
+            import("user", "CARD"),
+            serde_json::json!({ "op": "builder_insert", "parent": 0, "component": "div" }),
+            serde_json::json!({ "op": "builder_convert_to_component", "node": 1, "library": "user", "name": "card" }),
+            two,
+            create("other"),
+            serde_json::json!({ "op": "create_component", "library": "other", "name": "card" }),
+        ],
+    );
+    for step in [2, 3, 5, 6] {
+        assert!(refusal(&result, step).contains("same file"), "step {step}: {:?}", refusal(&result, step));
+    }
+    for step in [0, 1, 4, 7, 8] {
+        assert_eq!(refusal(&result, step), "", "step {step}");
+    }
+}
+
+/// A project that was made on Linux has both files. The window has the first one and says why the other is missing.
+#[test]
+fn a_project_with_two_files_that_a_mac_has_as_one_says_so() {
+    let mut map = ComponentMap::default();
+    let component = |name: &str| template_component_def("user", name, name, "", "", "<i/>", Vec::new());
+    assert_eq!(upsert_component(&mut map, "user", component("Card")), Ok(()));
+    let refused = upsert_component(&mut map, "user", component("card")).expect_err("one file for two");
+    assert!(refused.contains("same file"), "{refused}");
+    assert_eq!(upsert_component(&mut map, "user", component("Card")), Ok(()), "the same component again is no second one");
 }

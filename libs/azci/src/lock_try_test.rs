@@ -15,6 +15,23 @@ fn a_machine_tries_every_case_that_its_box_holds_but_those_that_eat() {
 }
 
 #[test]
+fn what_a_lane_does_not_hold_is_no_fault_of_it() {
+    let acts = || BTreeMap::from([(Act::ListProcesses, Tried::GotOut), (Act::ReadKeyFile, Tried::GotOut), (Act::EatMemory, Tried::GotOut)]);
+    assert_eq!(counted(Lane::MacStep, acts()), BTreeMap::from([(Act::ReadKeyFile, Tried::GotOut), (Act::EatMemory, Tried::GotOut)]));
+    // the box on Linux has a list of processes of its own
+    assert_eq!(counted(Lane::LinuxBox, acts()), acts());
+}
+
+#[test]
+fn a_box_that_could_not_be_tried_gets_no_job() {
+    let root = crate::scratch::Scratch::for_test("lock-not-tried");
+    // a file is in the place of the folder where the result would be kept
+    std::fs::write(root.join("lock-tries"), "").unwrap();
+    let said = before_a_job(&root, "ubuntu-24.04", &|| false, &mut |_| {});
+    assert!(matches!(said, Err(NoBox::NotTried(_))), "{said:?}");
+}
+
+#[test]
 fn the_box_is_tried_again_after_an_update_a_restart_and_a_change_of_its_limits() {
     let root = crate::scratch::Scratch::new(std::env::temp_dir().join(format!("azci-lock-due-{}", std::process::id())));
     std::fs::create_dir_all(&*root).unwrap();

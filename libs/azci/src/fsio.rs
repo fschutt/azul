@@ -114,6 +114,14 @@ pub fn same_bytes(one: &Path, other: &Path) -> std::io::Result<bool> {
 #[derive(Debug)]
 pub struct Lock(fs::File);
 
+impl Lock {
+    /// A second handle on the locked file, for a program that keeps the lock when this process ends without dropping it. Example: the guard of a job on a
+    /// Mac ends the programs of the job after azci was killed, and the next job waits for that. When this is dropped the lock is free for both.
+    pub fn handle(&self) -> std::io::Result<fs::File> {
+        self.0.try_clone()
+    }
+}
+
 impl Drop for Lock {
     /// Unlocks the file, and does not leave that to its closing: a program that another thread starts at this moment has a copy of every open file from
     /// the fork until its exec, and a lock stays with the last copy. Whoever asks for the lock again at once would hear that another holder has it.

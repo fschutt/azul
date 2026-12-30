@@ -1,6 +1,6 @@
 //! `azci native setup --print`: the lines that make a node a place for native steps, and what this node holds now.
 //!
-//! A native step runs as the user of azci. The lines make that user a user of its own: a home that only it enters, the group kvm, and a
+//! The box of a native step belongs to the user of azci. The lines make that user a user of its own: a home that only it enters, the group kvm, and a
 //! unit that delegates its cgroup. The key that signs the entries of the cache gets another user, whose signer answers over a socket: azci and
 //! what breaks out of a job can ask it for a signature and cannot take the key away. `node.key` stays with the user of azci, because the listener
 //! and the jobs are one user; the lock of the engine and the box of a native job keep it from them. Below the lines the command looks at this node and tells what it found: the mode of the list file, the
@@ -198,7 +198,7 @@ pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<
         "systemctl daemon-reload".to_string(),
         format!("systemctl enable --now {SIGNER}.service azci.service"),
         format!("# as {user}: the list of the programs is the file {} with mode 600, and azci writes it so", native_linux::list_path(root).display()),
-        "azci native allow linux PROGRAM".to_string(),
+        native_linux::allow_line("PROGRAM"),
         "# what this node holds now".to_string(),
     ];
     lines.push(match list {
@@ -220,7 +220,7 @@ pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<
         lines.push("credentials: 0 found in the home and the variables of this user".to_string());
     } else {
         lines.push(format!(
-            "warning: this user holds credentials that a native step can read: {}. Run azci as a user of its own: the useradd line above",
+            "warning: this user holds credentials, and the native steps of an approved repository run as this user: {}. Run azci as a user of its own: the useradd line above",
             found.join(", ")
         ));
     }
@@ -277,6 +277,11 @@ pub fn command(store: &Store, args: &[&str]) -> Result<(), String> {
     }
     if !printing {
         return Err("the lines are for you to run: `azci native setup --print` shows them".to_string());
+    }
+    if cfg!(target_os = "macos") {
+        // the Mac needs a user for the jobs, and azci stays with the person
+        crate::say(&crate::mac_user::setup_here()?);
+        return Ok(());
     }
     crate::say(&here(store, &user));
     Ok(())

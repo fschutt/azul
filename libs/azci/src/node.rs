@@ -559,7 +559,7 @@ pub fn fetch_outputs(node: &Node, job: &str, worker: Worker, to: &Path, back: &B
         .map_err(|e| format!("ssh: {e}"))?;
     let mut stream = ssh.stdout.take().ok_or("ssh gives the files on a pipe that is missing")?;
     // the files land in the folder of the user: they come out with the umask of the user
-    let mask = crate::private::user_umask(std::env::var(crate::private::UMASK_VARIABLE).ok().as_deref(), 0o077);
+    let mask = crate::private::umask_of_the_user(0o077);
     let unpacked = file_worker::handle(&stream).and_then(|stream| worker.unpack(stream, to, mask, safe_tar::Limits::default(), safe_tar::Rule::Results));
     // what the packer wrote after the last entry is read, so that ssh ends its own way
     let _ = std::io::copy(&mut std::io::Read::take(&mut stream, 16 << 20), &mut std::io::sink());

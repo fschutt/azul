@@ -76,11 +76,36 @@ pub(super) fn check_library(map: &ComponentMap, name: &str) -> Result<(), String
 /// That `library` can have a component `name`: one that `map` has, or a new one.
 ///
 /// # Errors
-/// The name is new and cannot stand in a document.
+/// The name is new and cannot stand in a document, or its file is the one of another component.
 pub(super) fn check_component(map: &ComponentMap, library: &str, name: &str) -> Result<(), String> {
-    if is_component_name(name) || map.get(library, name).is_some() {
-        Ok(())
-    } else {
-        Err(format!("{name:?} is not a valid component name (letters, digits, '-' and '_')"))
+    if map.get(library, name).is_some() {
+        return Ok(());
     }
+    if !is_component_name(name) {
+        return Err(format!("{name:?} is not a valid component name (letters, digits, '-' and '_')"));
+    }
+    let same_library = map.libraries.as_ref().iter().filter(|there| there.name.as_str() == library);
+    let mut names = same_library.flat_map(|there| there.components.as_ref().iter()).map(|def| def.id.name.as_str());
+    names.find(|there| there.eq_ignore_ascii_case(name)).map_or(Ok(()), |there| Err(one_file(there, name)))
+}
+
+/// [`check_component`] for the components `new` of a file, which can also be in the way of each other.
+///
+/// # Errors
+/// The first name that cannot be taken.
+pub(super) fn check_components<'a>(map: &ComponentMap, library: &str, new: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let mut before: Vec<&str> = Vec::new();
+    for name in new {
+        check_component(map, library, name)?;
+        if let Some(there) = before.iter().find(|there| there.eq_ignore_ascii_case(name)) {
+            return Err(one_file(there, name));
+        }
+        before.push(name);
+    }
+    Ok(())
+}
+
+/// `Card` and `card` are both `components/<library>/card.json` where the disk does not tell capital letters apart: one of them was lost.
+fn one_file(there: &str, name: &str) -> String {
+    format!("The components {there:?} and {name:?} would be the same file on a Mac and on Windows: give one of them another name")
 }

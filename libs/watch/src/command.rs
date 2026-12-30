@@ -260,6 +260,28 @@ pub fn expect_way_back(program: &dyn Program, name: &str, bins: &[&str]) -> Resu
     announce(program, name, &bins.iter().map(|bin| (*bin, Comes::Before)).collect::<Vec<_>>())
 }
 
+/// Tells the server what an install makes there, so that it is no alarm. Unlike the programs of [`expect_programs`], these items are not in the list of the
+/// server yet, so each one comes with its full name.
+///
+/// Example: the install of an app runner makes `/usr/local/bin/azrun` and the account `azrun`.
+///
+/// # Errors
+///
+/// Why the server refused the announcement. The install can still go on.
+pub fn expect_new(program: &dyn Program, name: &str, items: Vec<(Item, Comes)>) -> Result<usize, String> {
+    let server = server_of(program.desk(), name)?;
+    let (keys, count) = (program.owner()?, items.len());
+    give_expected(program, &server, &keys, UPDATE_MS, items)?;
+    Ok(count)
+}
+
+/// Signs what these items of the server become in the next `ahead` milliseconds, and gives it to the server.
+fn give_expected(program: &dyn Program, server: &str, keys: &SigningKeys, ahead: u64, items: Vec<(Item, Comes)>) -> Result<(), String> {
+    let now = now_ms();
+    let expected = Expected { server: server.to_string(), network: program.desk().network().to_string(), number: now, from_ms: now, until_ms: now + ahead, items };
+    give(program, server, &Question::Expected { signed: Signed::sign(&expected, keys).map_err(|why| why.to_string())? })
+}
+
 /// Signs what the programs with these names become, wherever the server has them.
 fn announce(program: &dyn Program, name: &str, coming: &[(&str, Comes)]) -> Result<usize, String> {
     let server = server_of(program.desk(), name)?;
@@ -273,13 +295,17 @@ fn announce(program: &dyn Program, name: &str, coming: &[(&str, Comes)]) -> Resu
     if items.is_empty() {
         return Ok(0);
     }
-    let (now, count) = (now_ms(), items.len());
-    let expected = Expected { server: server.clone(), network: program.desk().network().to_string(), number: now, from_ms: now, until_ms: now + UPDATE_MS, items };
-    give(program, &server, &Question::Expected { signed: Signed::sign(&expected, &keys).map_err(|why| why.to_string())? })?;
+    let count = items.len();
+    give_expected(program, &server, &keys, UPDATE_MS, items)?;
     Ok(count)
 }
 
-fn program_digest(file: &Path) -> Result<String, String> {
+/// The digest of a program as the watch counts it.
+///
+/// # Errors
+///
+/// The file cannot be read.
+pub fn program_digest(file: &Path) -> Result<String, String> {
     files::mark_of(file, Kind::Program).and_then(|mark| mark.digest().map(str::to_string)).ok_or_else(|| format!("{} cannot be read", plain(&file.display().to_string(), 300)))
 }
 
@@ -343,11 +369,8 @@ fn expect(program: &dyn Program, name: &str, words: &[&str]) -> Result<Vec<Strin
     let desk = program.desk();
     let server = server_of(desk, name)?;
     let digest = program_digest(Path::new(file))?;
-    let now = now_ms();
-    let expected = Expected { server: server.clone(), network: desk.network().to_string(), number: now, from_ms: now, until_ms: now + ahead, items: vec![(Item::new(Kind::Program, path), Comes::As { digest: digest.clone() })] };
-    let owner = program.owner()?;
-    let signed = Signed::sign(&expected, &owner).map_err(|why| why.to_string())?;
-    give(program, &server, &Question::Expected { signed })?;
+    let keys = program.owner()?;
+    give_expected(program, &server, &keys, ahead, vec![(Item::new(Kind::Program, path), Comes::As { digest: digest.clone() })])?;
     Ok(vec![format!("{} may become sha384 {} on {} for {minutes} min", plain(path, 300), cut(&digest, 16), plain(name, 80))])
 }
 

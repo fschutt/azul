@@ -1276,6 +1276,7 @@ impl BuilderSession {
                  starting with a letter)"
             ));
         }
+        names::check_component(map, library, name)?;
         if node == ROOT_UID {
             return Err("the document root cannot become a component".to_string());
         }

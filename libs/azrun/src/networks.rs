@@ -72,7 +72,7 @@ impl Networks {
     ///
     /// # Errors
     ///
-    /// 429 for one network more than [`MOST`], 503 while the program ends, 500 when its folder cannot be made.
+    /// 429 for one network more than [`MOST`], 503 while the program ends or when the system has no thread left, 500 when its folder cannot be made.
     pub fn of(&self, network: &Network) -> Result<Arc<Runner>, ApiError> {
         let mut table = locked(&self.table);
         if let Some(runner) = table.runners.get(network) {
@@ -86,7 +86,7 @@ impl Networks {
         }
         let home = self.home_of(network);
         mounts::make_private_dir(&home).map_err(|error| ApiError::new(500, format!("{}: {error}", home.display())))?;
-        let runner = Runner::start(Arc::new(self.ctx.in_the_home(home)), self.sdt_mode);
+        let runner = Runner::start(Arc::new(self.ctx.in_the_home(home)), self.sdt_mode)?;
         table.runners.insert(network.clone(), Arc::clone(&runner));
         Ok(runner)
     }
