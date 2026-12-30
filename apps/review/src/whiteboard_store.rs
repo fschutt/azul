@@ -110,6 +110,8 @@ pub enum StoreError {
     /// Its manifest is longer than any manifest may be, or the file says it unpacks to more than a board may be
     /// ([`check_unpacked`]).
     TooLarge { bytes: usize },
+    /// It is there and the disk did not give it (the system's reason; another program holds it, say): the board in it may be whole.
+    NotRead(String),
 }
 
 impl StoreError {
@@ -122,6 +124,7 @@ impl StoreError {
                 "This whiteboard was saved by a newer AzReview (its format is {found}); it is left as it is."
             ),
             Self::TooLarge { bytes } => format!("This whiteboard's file is far larger than a whiteboard is ({bytes} bytes)."),
+            Self::NotRead(why) => format!("This whiteboard's file is there and could not be read now: {why}. It is left as it is."),
         }
     }
 
@@ -132,6 +135,7 @@ impl StoreError {
             Self::NotABoard(_) => "azreview-whiteboard-store-not-a-board",
             Self::TooNew { .. } => "azreview-whiteboard-store-too-new",
             Self::TooLarge { .. } => "azreview-whiteboard-store-too-large",
+            Self::NotRead(_) => "azreview-whiteboard-store-not-read",
         }
     }
 
@@ -139,8 +143,8 @@ impl StoreError {
     #[must_use]
     pub fn why(&self) -> Option<&str> {
         match self {
-            Self::NotABoard(why) => Some(why),
-            _ => None,
+            Self::NotABoard(why) | Self::NotRead(why) => Some(why),
+            Self::TooNew { .. } | Self::TooLarge { .. } => None,
         }
     }
 
@@ -148,7 +152,7 @@ impl StoreError {
     #[must_use]
     pub fn args(&self) -> Vec<(&'static str, u64)> {
         match self {
-            Self::NotABoard(_) => Vec::new(),
+            Self::NotABoard(_) | Self::NotRead(_) => Vec::new(),
             Self::TooNew { found } => vec![("found", u64::from(*found))],
             Self::TooLarge { bytes } => vec![("bytes", *bytes as u64)],
         }
