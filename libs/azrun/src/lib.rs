@@ -118,6 +118,8 @@ pub mod watchdog;
 pub mod ways;
 #[cfg(feature = "runner")]
 pub mod workers;
+#[cfg(feature = "runner")]
+pub mod works;
 pub mod words;
 #[cfg(all(test, feature = "runner"))]
 #[path = "testkit_test.rs"]
