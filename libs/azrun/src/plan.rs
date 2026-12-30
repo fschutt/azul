@@ -235,6 +235,9 @@ pub struct Plan {
     pub apart: bool,
 }
 
+/// Why a program with `server = false` is not run. The proxy says it before it takes the file.
+pub static NO_PORT: &str = "[run] server = false starts a program that listens on no port, and the app runner starts none of these: take the key out and let the program listen on ${PORT}";
+
 impl Plan {
     /// Reads the `sdt.toml` of the version folder and makes the plan.
     ///
@@ -275,7 +278,7 @@ impl Plan {
         }
         let run = meta.run.clone().ok_or("sdt.toml has no [run] table")?;
         if !run.server {
-            return Err("[run] server = false (a program that builds files and has no port) is not run by this version of azrun".to_string());
+            return Err(NO_PORT.to_string());
         }
         let host = meta.site.hosts.first().cloned().ok_or("sdt.toml names no host")?;
         if !meta.site.hosts.iter().any(|name| *name == announce.site) {

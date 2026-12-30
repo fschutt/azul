@@ -344,6 +344,9 @@ impl Adopter<'_> {
             return self.refuse(seen, format!("the file is not the one that the ticket names: version {} (deploy-other-file)", signed.ticket.version));
         }
         if file.meta.site.kind == SiteKind::Wasix {
+            if file.meta.run.as_ref().is_some_and(|run| !run.server) {
+                return self.refuse(seen, format!("{} (sdt-run-no-port)", azrun::plan::NO_PORT));
+            }
             if let Some(sentence) = self.foreign_host(&file.meta.site.hosts, &file.sig.publisher)? {
                 return self.refuse(seen, sentence);
             }
