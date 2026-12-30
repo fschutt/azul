@@ -145,7 +145,8 @@ fn what_the_server_could_not_read_is_never_a_good_answer() {
 fn a_person_who_leaves_goes_with_the_key_and_the_account() {
     let items = [key(CLARA), everything("clara")];
     let crontab = Runs::Job("/var/spool/cron/crontabs/clara".into());
-    let answers = vec![done(Done::Accounts(all())), ended(&[], &[crontab]), took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
+    let ends = || ended(&[], &[crontab.clone()]);
+    let answers = vec![done(Done::Accounts(all())), ends(), took(vec![], Read::Known(vec![])), ends(), done(Done::Accounts(without_clara()))];
     let taken = take(&items, answers).unwrap();
     assert_eq!((taken.gone, taken.left, taken.open, taken.back), (items.to_vec(), vec![], None, vec![]));
     let programs = Names::Of(vec!["/var/spool/cron/crontabs/clara".into()]);
@@ -166,7 +167,7 @@ fn a_person_who_leaves_goes_with_the_key_and_the_account() {
 fn what_stays_keeps_the_step_open() {
     let items = [key(CLARA), everything("clara")];
     let after = |ending: Answer| {
-        let answers = vec![done(Done::Accounts(all())), ending, took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
+        let answers = vec![done(Done::Accounts(all())), ended(&[], &[]), took(vec![], Read::Known(vec![])), ending, done(Done::Accounts(without_clara()))];
         let taken = take(&items, answers).unwrap();
         assert_eq!((&taken.gone[..], &taken.left[..]), (&items[..1], &[][..]), "the account does not count as ended");
         taken
@@ -179,6 +180,20 @@ fn what_stays_keeps_the_step_open() {
     assert_eq!(taken.kept, [Aside { account: "clara".into(), programs: Names::NotKnown }]);
     assert_eq!(open(&after(no(No::Runs))), ("azworkspace-access-open-remains-unread", Some("clara")));
     assert_eq!(open(&after(no(No::NotRecorded))), ("azworkspace-access-open-remains", Some("clara")));
+}
+
+/// Her editor connected again between the two orders and started a program. Until the key was gone it could.
+#[test]
+fn a_program_that_starts_before_the_key_is_gone_is_ended_too() {
+    let items = [key(CLARA), everything("clara")];
+    let site = || ended(&[], &[Runs::Unit("site.service".into())]);
+    let after = |second: Answer| take(&items, vec![done(Done::Accounts(all())), site(), took(vec![], Read::Known(vec![])), second, done(Done::Accounts(without_clara()))]).unwrap();
+    let taken = after(ended(&[Runs::Program("node".into())], &[Runs::Unit("site.service".into())]));
+    assert_eq!((&taken.gone[..], open(&taken)), (&items[..1], ("azworkspace-access-open-remains", Some("clara: node"))));
+    // the server could not look a second time: what it stopped at first can still be brought back
+    let kept = [Aside { account: "clara".into(), programs: Names::Of(vec!["site.service".into()]) }];
+    assert_eq!(taken.kept, kept);
+    assert_eq!(after(no(No::Runs)).kept, kept);
 }
 
 #[test]

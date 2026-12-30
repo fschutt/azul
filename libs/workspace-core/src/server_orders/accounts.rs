@@ -302,8 +302,16 @@ impl OwnedServer<'_> {
             return Err(self.of_accounts_no(No::Ours));
         }
 
-        let ended = self.end_accounts(known, logins, rng)?;
+        // The programs go first, so that nothing of the account writes its key back. Until the key is gone it still opens the server, and a program that
+        // starts then would go on. So the accounts are ended once more, and this answer says what is left.
+        let mut ended = self.end_accounts(known, logins.clone(), rng)?;
         let took = self.take_keys(known, keys.clone(), keep, rng)?;
+        if !keys.is_empty() {
+            let first = std::mem::replace(&mut ended, self.end_accounts(known, logins, rng)?);
+            // the second answer names also what the first order stopped, except where the server could not look a second time
+            let missing: Vec<Aside> = first.asides.into_iter().filter(|aside| ended.asides.iter().all(|later| later.account != aside.account)).collect();
+            ended.asides.extend(missing);
+        }
         let after = self.all_accounts(known, rng)?;
         let unread = unread(&after);
         if !unread.is_empty() {
