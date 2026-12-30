@@ -226,6 +226,21 @@ already, --yes puts this in its place.",
         examples: &["azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt"],
     },
     CommandSpec {
+        name: "cloud sign-out",
+        summary: "sign out on this computer and delete its keys",
+        usage: "cloud sign-out --yes [--leave-uploads]",
+        details: "For a computer that you sell or give away, in an account on storage servers. It takes itself \
+out of the account and deletes its keys and what it has seen of the storage. The files in your folders \
+stay. When some files have not reached the storage yet, nothing is done and it says how many. Another \
+device of yours, your paper or your cards let you in again. For a computer that is gone, use azdrive cloud \
+lockdown on another one.",
+        flags: &[
+            switch("yes", "do it"),
+            switch("leave-uploads", "also when some files have not reached the storage; your other devices never get them"),
+        ],
+        examples: &["azdrive cloud sign-out --yes"],
+    },
+    CommandSpec {
         name: "cloud rotate",
         summary: "lock the drive down and make a new drive key",
         usage: "cloud rotate --yes [--out FILE]",

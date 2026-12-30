@@ -232,7 +232,7 @@ fn of_person(
         WrapKind::MemberKey | WrapKind::Recovery | WrapKind::Escrow | WrapKind::Older => {
             return Err(WrapAdded::NotNewest);
         }
-        WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names | WrapKind::RequestAddress => {
+        WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => {
             return Err(WrapAdded::NoClaim);
         }
     };

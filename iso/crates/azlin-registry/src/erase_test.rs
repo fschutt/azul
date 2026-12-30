@@ -247,6 +247,7 @@ fn space(account: AccountId, space: SpaceId, files: u8) -> Vec<Change> {
         let key = KeyRow {
             to,
             newest: Epoch::FIRST,
+            called: crate::damaged::Called::Never,
             key: wrapped(KeyOf::Space { space }, kind, 9),
         };
         changes.push(space_row(account, SpaceFact::Key(space, key)));

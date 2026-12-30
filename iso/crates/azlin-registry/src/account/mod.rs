@@ -73,5 +73,6 @@ pub use lifecycle::{
 pub use notices::{notices, Notice, NoticeKind, ENDS_SOON};
 pub use operator::{
     apply_operator, OperatorAction, OperatorError, OperatorFacts, OperatorRowCmd, OperatorVerifier,
+    ORDER_AHEAD_MOST,
 };
 pub use refusal::{AccountOutcome, AccountRefusal, AccountReply, AccountWrite};

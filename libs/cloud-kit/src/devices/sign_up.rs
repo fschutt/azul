@@ -5,6 +5,7 @@ use std::{sync::Arc, time::SystemTime};
 use azlin_client::{
     enroll::{paper_text, NewAccount, OwnDevice},
     first::{AccountAddress, StorageAddress},
+    new_keys::names::EntryNames,
     signed_in::{NewSpace, TeamLog},
     Client, ClientVersion,
 };
@@ -45,7 +46,10 @@ impl std::fmt::Debug for SignUp {
 
 impl SignUp {
     /// Draws the keys and writes them down, or takes those that an earlier try has left. `kind` picks the rules with which the account
-    /// begins.
+    /// begins. `who` are the names of the person and of this computer ([`EntryNames::Person`]): the people whom she lets in later read them
+    /// in the list of the account, and no server does.
+    ///
+    /// The names of an earlier try stay as they are, because its first entry can be with the servers already.
     ///
     /// # Errors
     ///
@@ -54,8 +58,9 @@ impl SignUp {
         folder: &AccountFolder,
         storage: &StorageAddress,
         kind: AccountKind,
+        who: &EntryNames,
     ) -> Result<SignUp, Fault> {
-        let draw = || Ok(NewAccount::draw(kind, wall_clock(), &mut OsEntropy)?);
+        let draw = || Ok(NewAccount::draw(kind, who, wall_clock(), &mut OsEntropy)?);
         let (address, new) = folder.begin(storage, draw)?;
         Ok(SignUp {
             folder: folder.clone(),
@@ -106,8 +111,9 @@ impl SignUp {
         }
         // What the log says counts, and not the word of one server.
         let team = device.team()?;
-        device.member(&team.at(device.now()?))?;
-        self.folder.is_in(self.address, device.own(), Vec::new())?;
+        let member = device.member(&team.at(device.now()?))?;
+        self.folder
+            .is_in(self.address, (device.own(), member), Vec::new())?;
         device.first_space()?;
         Ok(device)
     }
