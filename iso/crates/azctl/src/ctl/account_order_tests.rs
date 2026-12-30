@@ -213,6 +213,8 @@ fn an_order_counts_under_the_next_map_key_too() {
         assert!(again.signed[0].contains("azctl account close"), "{again:?}");
         assert!(again.left.is_empty(), "{again:?}");
         assert_eq!(counting(&trust, texts().await), [1, 3]);
+        let closed = AccountOrder::parse(&texts().await[0]).expect("an order");
+        assert_eq!(closed.claims().day, day_of(NOON).unwrap(), "the day stays");
         let twice = sign_again(&ctl, &trust, &next).await;
         assert_eq!(twice.expect("a second run"), OrdersAgain::default());
 

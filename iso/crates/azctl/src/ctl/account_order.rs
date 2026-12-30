@@ -385,9 +385,15 @@ impl Earlier {
 /// # Errors
 /// As [`give`]; a day that is none, or one that the storage would refuse.
 pub async fn order(ctl: &Ctl, env: &str, cmd: &OrderCmd, yes: bool) -> anyhow::Result<Action> {
-    let does = cmd.does(now())?;
+    let does = cmd.does(time(ctl).await?)?;
     let About { account, dry_run } = cmd.about();
     give(ctl, env, *account, does, yes, *dry_run).await
+}
+
+/// The time of the database, and not of this computer. The storage refuses an order that is a day ahead of its own time, and an order
+/// about an account must not depend on whether somebody has set the clock of his laptop.
+async fn time(ctl: &Ctl) -> anyhow::Result<i64> {
+    Ok(ctl.db_now().await?.get())
 }
 
 /// Signs the order `does` about `account` and writes it down. The plan (`dry_run`) changes nothing and unlocks no key.
@@ -408,7 +414,7 @@ pub async fn give(
     let rows = ctl.client.query(BEFORE, args![about.as_str()]).await?;
     let texts: Vec<String> = rows.iter().map(|row| row.str("text")).collect();
     let texts = texts.iter().map(String::as_str);
-    let earlier = Earlier::of(texts, account, &trust, now());
+    let earlier = Earlier::of(texts, account, &trust, time(ctl).await?);
 
     let Meaning {
         command,
@@ -447,12 +453,12 @@ pub async fn give(
     }
 
     let by = signing_key(ctl, env).await?;
-    let at = now();
+    let at = time(ctl).await?;
     let said = Said {
         account,
         number: earlier.next(at)?,
         day: day_of(at)
-            .ok_or_else(|| refused("the clock of this computer is before 1970".to_string()))?,
+            .ok_or_else(|| refused("the time of the database is before 1970".to_string()))?,
         does,
     };
     // read again: `signing_key` may just have put the row of the key back
@@ -556,7 +562,8 @@ pub struct OrdersAgain {
     pub left: Vec<String>,
 }
 
-/// Signs every order about an account again with `by`, the map key that takes the place of the one before. The number stays.
+/// Signs every order about an account again with `by`, the map key that takes the place of the one before. The number and the day stay:
+/// with another day the storage would judge a ban anew, and would refuse it when its last day is over.
 ///
 /// The storage has carried them out, and it hears them again only after a restore: a registry that comes back from an older copy does not
 /// know the ban of last week. It takes the order from the table once more, and the map key that signed it may have ended by then.
