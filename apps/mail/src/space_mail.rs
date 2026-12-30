@@ -4,7 +4,7 @@
 //! folder can be open only once. So there is one place for the open mailboxes ([`Mailboxes`]), and every thread of AzMail takes them from there.
 //!
 //! The way in: the wizard or Account Settings shows a code and six words ([`begin`]), another computer of the account answers with a line, and
-//! this one goes on with it ([`hears`]).
+//! this one goes on with it ([`hears`]). A device that was taken out of its account gets a code again when the account has signed that.
 
 use std::{
     collections::BTreeMap,
@@ -12,13 +12,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use azcloud_kit::{
-    devices::{here, AccountFolder, Fault, Here},
-    StateDir,
-};
+use azcloud_kit::{devices::Fault, StateDir};
 use azmail_core::{
     mail_in::{Stays, TakenIn},
-    space_account::{Mailbox, NotIn, NotOpened, Program},
+    space_account::{leave, Came, LeaderTime, Left, Mailbox, NotIn, NotOpened, Program},
 };
 use azul_storage::{keyring::KeyringStore, restore::RestoreNotice, Drive, DriveError};
 
@@ -27,6 +24,7 @@ use crate::{
     azlin_sync::{self, drive_error, AzlinOptions},
     store::{DriveFolder, MailStore},
     sync::{Progress, SyncError, SyncReport, Waits},
+    ui_space::{Counts, NotBegun, NotConnected},
 };
 
 pub(crate) use azmail_core::space_account::Coming;
@@ -58,19 +56,12 @@ impl Place {
         }
     }
 
-    fn folder(&self) -> Result<AccountFolder, NotOpened> {
-        let state = StateDir::open(&self.folder).map_err(Fault::from)?;
-        Ok(AccountFolder::of(&state).with_keys(Arc::clone(&self.keyring)))
-    }
-
-    /// The device was taken out of its account, so everything in its folder is a copy or a note about what it has seen.
-    fn forget(&self) -> Result<(), NotOpened> {
-        std::fs::remove_dir_all(&self.folder).map_err(|why| Fault::Computer(format!("{}: {why}", self.folder.display())))?;
-        Ok(())
+    fn state(&self) -> Result<StateDir, NotOpened> {
+        Ok(StateDir::open(&self.folder).map_err(Fault::from)?)
     }
 }
 
-/// One place for the mailbox of one account. Whoever opens it holds the lock, and the others wait for him.
+/// One place for the mailbox of one account. Whoever opens it or changes whose folder it is holds the lock, and the others wait for him.
 type Seat = Arc<Mutex<Option<Arc<Mailbox>>>>;
 
 /// The open mailboxes, by the id of the mail account. A clone is the same.
@@ -91,19 +82,7 @@ impl Mailboxes {
     fn of(&self, place: &Place) -> Result<Arc<Mailbox>, NotOpened> {
         let seat = self.seat(&place.account_id);
         let mut held = locked(&seat);
-        if let Some(open) = held.as_ref() {
-            return Ok(Arc::clone(open));
-        }
-        let open = Mailbox::open(place.folder()?, PROGRAM)?.ok_or(Fault::NoAccount)?;
-        let open = Arc::new(open);
-        *held = Some(Arc::clone(&open));
-        Ok(open)
-    }
-
-    /// Lets the mailbox go. The servers hear a goodbye when the last thread that uses it is done.
-    fn close(&self, account_id: &str) {
-        let seat = self.seat(account_id);
-        *locked(&seat) = None;
+        opened(&mut held, place)?.ok_or(NotOpened::Fault(Fault::NoAccount))
     }
 
     /// The folders with the mails, for an action of the person.
@@ -112,6 +91,14 @@ impl Mailboxes {
         let files = Arc::clone(mailbox.files()?);
         Ok(files)
     }
+}
+
+/// The mailbox of a seat, opened when it is not open. `None`: this device is in no account.
+fn opened(held: &mut Option<Arc<Mailbox>>, place: &Place) -> Result<Option<Arc<Mailbox>>, NotOpened> {
+    if held.is_none() {
+        *held = Mailbox::open(&place.state()?, &place.keyring, PROGRAM)?.map(Arc::new);
+    }
+    Ok(held.clone())
 }
 
 /// Send / Receive: the new mails go into the folders of the drive, and then the folders of this computer are brought to the same state.
@@ -162,7 +149,8 @@ fn waiting(stay: impl Iterator<Item = Stays>) -> BTreeMap<Waits, u64> {
 const fn said_as(why: Stays) -> Option<Waits> {
     match why {
         // The mail server is still sending it, or the mail is in its folder.
-        Stays::NotComplete { .. } | Stays::NoFirst | Stays::Kept => None,
+        Stays::OnItsWay | Stays::Kept => None,
+        Stays::NotComplete { .. } | Stays::NoFirst => Some(Waits::Pieces),
         Stays::FalseKey => Some(Waits::FalseKey),
         Stays::ByHand(_) | Stays::NoSender => Some(Waits::Manager),
         Stays::NotOpened => Some(Waits::NoKey),
@@ -174,66 +162,69 @@ const fn said_as(why: Stays) -> Option<Waits> {
 /// What came of the wish to come into an account.
 #[derive(Clone)]
 pub(crate) enum Begun {
-    /// This device is in it already.
-    In,
+    /// Another computer has let this device in already.
+    In(Counts),
     /// The code and the words are ready.
     Shown(Arc<Coming>),
 }
 
-/// Whether the servers do not take this device any more. Then it may come in anew.
-const fn is_out(why: &NotOpened) -> bool {
-    matches!(why, NotOpened::Fault(Fault::SignedOut(_)))
+fn counts_from(until: Option<LeaderTime>) -> Counts {
+    Counts::From(until.map(|until| until.as_secs()))
 }
 
 /// Draws a code for this device. When it is in an account already and the servers still take it, there is nothing to do.
 ///
+/// A device that the servers do not take any more comes in anew. Its old keys go when the account shows the signed entry about that; until then
+/// there is no code.
+///
 /// # Errors
 ///
 /// Why there is no code: the folder cannot be read, or nobody can say whether the device that is here still counts.
-pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place) -> Result<Begun, String> {
-    let begun = || -> Result<Begun, NotOpened> {
-        // The folder is asked first, for `Mailboxes::of` opens an account that is there.
-        let folder = place.folder()?;
-        match here(&folder)? {
-            Here::Nobody => {}
-            // AzMail begins no account, so no servers know these keys.
-            Here::Opening(_) | Here::Coming(_) | Here::Back(_) => place.forget()?,
-            Here::In(_) => match mailboxes.of(place) {
-                Ok(open) => match open.files() {
-                    Ok(_) => return Ok(Begun::In),
-                    Err(why) => return Err(NotOpened::Drive(why)),
-                },
-                Err(why) if is_out(&why) => place.forget()?,
-                Err(why) => return Err(why),
-            },
-        }
-        Ok(Begun::Shown(Arc::new(Coming::begin(place.folder()?, PROGRAM)?)))
-    };
-    let done = begun();
-    if done.is_err() {
-        // An open mailbox of a device that was taken out in the meantime: the next try opens it anew and hears why.
-        mailboxes.close(&place.account_id);
+pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place) -> Result<Begun, NotBegun> {
+    // Held until the end, so that no Send / Receive opens the folder while its account goes.
+    let seat = mailboxes.seat(&place.account_id);
+    let mut held = locked(&seat);
+    // An open mailbox can belong to a device that was taken out in the meantime. When it is opened anew, that is said.
+    if held.as_ref().is_some_and(|open| open.files().is_err()) {
+        *held = None;
     }
-    done.map_err(|why| why.to_string())
+    match opened(&mut held, place) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Ok(Begun::In(Counts::Now)),
+        Err(NotOpened::Fault(Fault::Waits { until })) => return Ok(Begun::In(counts_from(until))),
+        Err(NotOpened::Fault(Fault::SignedOut(_))) => match leave(&place.state()?, &place.keyring, PROGRAM)? {
+            Left::Nothing => {}
+            Left::StillSends { uploads } => return Err(NotBegun::StillSends(uploads)),
+        },
+        Err(why) => return Err(why.into()),
+    }
+    let coming = Coming::begin(&place.state()?, &place.keyring, PROGRAM)?;
+    Ok(Begun::Shown(Arc::new(coming)))
 }
 
-/// Why the line did not bring this device into the account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum NotConnected {
-    /// It is not the line of the other computer.
-    NotTheLine,
-    /// The other computer has not let this one in.
-    NotLetIn,
-    Other(String),
+impl From<NotOpened> for NotBegun {
+    fn from(why: NotOpened) -> NotBegun {
+        NotBegun::Other(why.to_string())
+    }
+}
+
+impl From<Fault> for NotBegun {
+    fn from(why: Fault) -> NotBegun {
+        NotBegun::Other(why.to_string())
+    }
 }
 
 /// Goes on with the line of the other computer.
-pub(crate) fn hears(coming: &Coming, line: &str) -> Result<(), NotConnected> {
+pub(crate) fn hears(mailboxes: &Mailboxes, account_id: &str, coming: &Coming, line: &str) -> Result<Counts, NotConnected> {
+    // The others wait until the folder belongs to the account, or to nobody again.
+    let seat = mailboxes.seat(account_id);
+    let _held = locked(&seat);
     match coming.hears(line) {
-        Ok(joined) => {
+        Ok(Came::In(joined)) => {
             println!("AZMAIL_AZLIN_JOINED {}", joined.account);
-            Ok(())
+            Ok(Counts::Now)
         }
+        Ok(Came::Waits { until }) => Ok(counts_from(until)),
         Err(NotIn::NoLine(_) | NotIn::BadLine(_) | NotIn::ForAPerson | NotIn::NoAccountInIt) => Err(NotConnected::NotTheLine),
         Err(NotIn::Fault(Fault::SignedOut(_))) => Err(NotConnected::NotLetIn),
         Err(NotIn::Fault(why)) => Err(NotConnected::Other(why.to_string())),

@@ -558,6 +558,17 @@ impl<'a> TokenServer<'a> {
     /// azlin-pay to read and narrow; `None` from a token server without them (a 404: an older one,
     /// whose checkout is claim contract v1's - a payment page in the browser).
     pub fn checkout_options(&self, query: &OptionsQuery<'_>) -> Result<Option<String>, TokenError> {
+        match self.unchecked_options(query) {
+            Ok(value) => Ok(Some(self.signed_options(value, query)?.to_string())),
+            // A route the server does not have: an older token server, whose checkout is the
+            // v1 one. A failure of the call is no such answer (X-AR5b-19): the caller says so.
+            Err(e) if e.is_route_missing() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The payment options for `query` as they came: nobody has compared their prices with the signed ones yet.
+    pub(super) fn unchecked_options(&self, query: &OptionsQuery<'_>) -> Result<Value, TokenError> {
         let path = format!(
             "/v1/checkout/options?tier={}&months={}&country={}&currency={}&surfaces={}",
             uri_encode(query.tier.trim(), true),
@@ -566,13 +577,7 @@ impl<'a> TokenServer<'a> {
             uri_encode(query.currency.trim(), true),
             uri_encode(&query.surfaces.join(","), true),
         );
-        match self.call(Method::Get, &path, None, None) {
-            Ok(value) => Ok(Some(self.signed_options(value, query)?.to_string())),
-            // A route the server does not have: an older token server, whose checkout is the
-            // v1 one. A failure of the call is no such answer (X-AR5b-19): the caller says so.
-            Err(e) if e.is_route_missing() => Ok(None),
-            Err(e) => Err(e),
-        }
+        self.call(Method::Get, &path, None, None)
     }
 
     /// A checkout of what the buyer was shown in `quote`, paid through `via` (claim contract v1,

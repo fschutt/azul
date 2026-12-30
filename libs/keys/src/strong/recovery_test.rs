@@ -400,6 +400,10 @@ fn a_share_is_39_bytes_and_a_bad_one_is_an_error() {
     let mut over_count = bytes.to_vec();
     over_count[1] = 4;
     assert_eq!(ContactShare::from_bytes(&over_count).err(), Some(StrongError::Code(RecoveryError::BadShare)));
+    // Share 4 of 3.
+    let mut index_over_count = bytes.to_vec();
+    index_over_count[0] = 4;
+    assert_eq!(ContactShare::from_bytes(&index_over_count).err(), Some(StrongError::Code(RecoveryError::BadShare)));
     // The debug form names the index and the split and no byte of the value.
     let shown = format!("{:?}", shares[0]);
     assert!(shown.starts_with("ContactShare(x = 1, 2 of 3, split "));
@@ -432,6 +436,7 @@ fn a_card_reads_back_and_a_changed_one_is_found() {
         (format!("azlin-card:1:256:2:3:{id}:{value}"), RecoveryError::TextDigit),
         (format!("azlin-card:1:0:2:3:{id}:{value}"), RecoveryError::ShareIndex),
         (format!("azlin-card:1:2:1:3:{id}:{value}"), RecoveryError::BadShare),
+        (format!("azlin-card:1:4:2:3:{id}:{value}"), RecoveryError::BadShare),
         ("azlin-card:1:2:2:3".to_string(), RecoveryError::TextLength),
         (format!("azlin-card:1:2:2:3:{}:{value}", id.replace(|c: char| c.is_ascii_hexdigit(), "g")), RecoveryError::TextDigit),
         ("a".repeat(1000), RecoveryError::TextTooLong),

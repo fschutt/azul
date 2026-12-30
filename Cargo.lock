@@ -1481,7 +1481,6 @@ name = "azlin-companion"
 version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
- "azlin-appkit",
  "azlin-fonts-calmet",
  "azlin-qr-read",
  "azlin-review-link",
@@ -2056,7 +2055,6 @@ version = "0.1.0"
 name = "azlin-keys"
 version = "0.1.0"
 dependencies = [
- "azlin-cbor",
  "azlin-crypto",
  "ed25519-dalek 2.2.0",
  "getrandom 0.2.17",

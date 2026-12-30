@@ -19,7 +19,6 @@ pub mod net;
 pub mod offline;
 pub mod pad;
 pub mod padscene;
-pub mod scan;
 pub mod sim;
 pub mod ui;
 

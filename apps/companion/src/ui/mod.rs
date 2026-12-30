@@ -5,6 +5,7 @@
 
 use std::time::Instant;
 
+use azlin_qr_read::frame::{Reader, Scan};
 use azul_review_link::frame::{is_safe_relative_path, AgentFinished, ButtonSet, Focus, Haptic, Phase, QuickButton, Rect, ReplyStatus};
 use azul_review_link::limits::Capped;
 use azul_review_link::link::Millis;
@@ -16,7 +17,6 @@ use azul_review_link::viewport::{apply_gesture_in, resolve_focus, PanDirection, 
 use crate::env::{Env, Lang};
 use crate::l10n::Strings;
 use crate::pad::{PadOut, PadScale, PadState};
-use crate::scan::{Reader, Scan};
 
 pub mod chrome;
 pub mod editor;

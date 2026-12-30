@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: a server forgets the entries of its log that do not count yet, and refuses the message that says that they count
+# killers: azinit:s3d::raft::members_test::an_entry_that_is_in_the_log_and_does_not_count_yet_lets_the_next_one_in, azinit:s3d::raft::members_test::after_a_restart_an_entry_of_the_own_log_is_no_news, azinit:s3d::raft::members_test::a_new_leader_that_begins_far_back_can_send_the_rest
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-ONLY-WHAT-WAS-APPLIED.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -2027,7 +2027,7 @@
+         let own: Vec<Timed> = own.iter().map(Timed::of).collect();
+         match sent.meets(committed, &own) {
+             Meets::Nowhere => return Ok(()),
+-            Meets::UpTo(time) if entry.time <= time => return Ok(()),
++            Meets::UpTo(time) if false && entry.time <= time => return Ok(()),
+             Meets::UpTo(_) => {}
+         }
+         let index = entry.id.index;

@@ -74,6 +74,7 @@ use crate::erase;
 use crate::erase_rows::standing_of;
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::events::from_changes::from_changes;
+use crate::events::keys::of_the_team;
 use crate::events::{DerivedEvent, Effect};
 use crate::keys::apply_key;
 use crate::rows::{KeyKind, KeyState};
@@ -310,8 +311,8 @@ fn still_takes(view: &impl RegistryRead, command: &Command) -> Result<bool, Stor
     };
     Ok(match standing_of(view, account)? {
         Standing::NotErased => true,
-        // A space with a hold on it stays until somebody ends the hold.
-        Standing::Erasing => command.kind() == Kind::HoldSet,
+        // A space with a hold on it stays until somebody ends the hold. After a restore its files come back too.
+        Standing::Erasing => matches!(command.kind(), Kind::HoldSet | Kind::FilesBack),
         // The registry was restored from a backup that is older than the deletion. The account is closed until
         // the operator has said it again, and that order names no account here.
         Standing::SetAside | Standing::Gone => false,
@@ -322,7 +323,7 @@ fn still_takes(view: &impl RegistryRead, command: &Command) -> Result<bool, Stor
 fn goes_by_time(kind: Kind) -> bool {
     match kind.sender() {
         Sender::Cluster(Job::Tick) => true,
-        Sender::Cluster(Job::Keys | Job::LinkCounts | Job::Map)
+        Sender::Cluster(Job::Keys | Job::LinkCounts | Job::Map | Job::Restore)
         | Sender::People(..)
         | Sender::Service(_) => false,
     }
@@ -438,7 +439,7 @@ pub fn apply_batch(
 /// then.
 ///
 /// Some events follow from the rows, whichever order writes them: a space has a new head, somebody
-/// was let in. They are made here, so no order can forget them.
+/// was let in, the key of a group has come for somebody. They are made here, so no order can forget them.
 fn given(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
@@ -450,6 +451,15 @@ fn given(
     by.may_write(command, &applied.changes)?;
     let follows = from_changes(view, &applied.changes, entry.ctx.index)?;
     applied.events.extend(follows);
+    let ctx = &entry.ctx;
+    let keys = of_the_team(
+        view,
+        entry.checks.teams,
+        &applied.changes,
+        ctx.now,
+        ctx.index,
+    )?;
+    applied.events.extend(keys);
     Ok(applied)
 }
 

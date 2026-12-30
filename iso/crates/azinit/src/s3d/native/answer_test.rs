@@ -63,7 +63,8 @@ fn every_refusal_can_be_written() {
             Refused::Ended(Read::NotKnown(Why::NoAnswer)),
             Status::RetryAfter,
         ),
-        (Refused::Ended(Read::NotThere), Status::RetryAfter),
+        // nobody signed that, or it is too long to show: no question later gets another answer
+        (Refused::Ended(Read::NotThere), Status::Forbidden),
         (
             Refused::Revoked(WhatRevoked::Device, Read::Known(ended())),
             Status::Revoked,

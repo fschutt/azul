@@ -8,6 +8,7 @@ use azul_storage::{keyring::KeyringStore, Drive, DriveError};
 use crate::{
     store::{DriveFolder, MailStore},
     sync::{Progress, SyncError, SyncReport},
+    ui_space::{Counts, NotBegun, NotConnected},
 };
 
 const NO_ENCRYPTION: &str = "this build of AzMail has no encryption, so it opens no account on Azlin servers";
@@ -48,24 +49,16 @@ pub(crate) enum Coming {}
 #[derive(Clone)]
 pub(crate) enum Begun {
     #[allow(dead_code, reason = "a build without the encryption is in no account")]
-    In,
+    In(Counts),
     #[allow(dead_code, reason = "a build without the encryption shows no code")]
     Shown(Arc<Coming>),
 }
 
-pub(crate) fn begin(_mailboxes: &Mailboxes, _place: &Place) -> Result<Begun, String> {
-    Err(String::from(NO_ENCRYPTION))
+pub(crate) fn begin(_mailboxes: &Mailboxes, _place: &Place) -> Result<Begun, NotBegun> {
+    Err(NotBegun::Other(String::from(NO_ENCRYPTION)))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "no line is read in a build without the encryption")]
-pub(crate) enum NotConnected {
-    NotTheLine,
-    NotLetIn,
-    Other(String),
-}
-
-pub(crate) fn hears(coming: &Coming, _line: &str) -> Result<(), NotConnected> {
+pub(crate) fn hears(_mailboxes: &Mailboxes, _account_id: &str, coming: &Coming, _line: &str) -> Result<Counts, NotConnected> {
     match *coming {}
 }
 

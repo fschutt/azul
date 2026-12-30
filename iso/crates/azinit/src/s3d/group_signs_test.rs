@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 
 use azlin_chain::{LogRecordEnd, SpaceLog};
 use azlin_regbase::{LogName, Place, RecordNumber, RecordPlace};
+use azlin_registry::rows::{KeyEpochRow, KeyKind};
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use tempfile::TempDir;
 use tokio::sync::Notify;
@@ -134,19 +135,60 @@ async fn a_head_from_the_future_is_not_given_out() {
     }
 }
 
-/// RED when the memory keeps tables of any length: 2,000 of the longest would be more than three gigabytes.
+/// A guest asks for the table of a space with thousands of logs again and again. RED in two directions: when each question gets a
+/// signature of its own, because the owner then gets none after some minutes, and when the memory keeps tables of any length, because
+/// 2,000 of the longest have more than three gigabytes.
 #[tokio::test]
-async fn a_long_table_is_signed_and_not_kept() {
-    let (signs, _folder) = signs().await;
-    let most = u8::try_from(ENDS_KEPT).unwrap();
-    for (logs, kept) in [(most, 1), (most + 1, 1)] {
-        let long = table(logs, NOW);
-        let signed = got(signs.log_ends(long.clone()).await);
-        assert_eq!(*signed.told(), long);
-        assert_eq!(held(&signs.ends.0).len(), kept, "{logs} logs");
-        let there = signs.ends.find(&long).is_some();
-        assert_eq!(there, logs == most, "{logs} logs");
+async fn long_tables_are_kept_as_far_as_there_is_room() {
+    let (mut signs, _folder) = signs().await;
+    signs.ends = Kept::new(300);
+    let of_space = |number: u8, logs: u8| SignedEnds {
+        space: SpaceId::from_bytes([number; 16]),
+        ..table(logs, NOW)
+    };
+    let first = of_space(1, 200);
+    let second = of_space(2, 100);
+    let signed = [
+        got(signs.log_ends(first.clone()).await),
+        got(signs.log_ends(second.clone()).await),
+    ];
+    for (table, signed) in [&first, &second].into_iter().zip(signed) {
+        let again = SignedEnds {
+            at: at(NOW + 1),
+            ..table.clone()
+        };
+        assert_eq!(got(signs.log_ends(again).await), signed);
     }
+    let _third = got(signs.log_ends(of_space(3, 1)).await);
+    let logs = |signs: &GroupSigns| -> usize {
+        let kept = held(&signs.ends.heads);
+        kept.values().map(|(says, _)| says.weight()).sum()
+    };
+    assert!(logs(&signs) <= 300, "{} logs", logs(&signs));
+    assert_eq!(got(signs.log_ends(first.clone()).await).told(), &first);
+    assert!(logs(&signs) <= 300, "{} logs", logs(&signs));
+}
+
+/// A key of the group was stolen, and the operator takes it back. RED when this server goes on giving out for three minutes what the
+/// key has signed: a device that has read the newest map takes none of it.
+#[tokio::test]
+async fn nothing_that_a_key_signed_is_given_out_after_it_was_taken_back() {
+    let mut bed = Bed::founded().await;
+    let signs = GroupSigns::new(bed.keys.clone());
+    bed.time.store(NOW, Ordering::SeqCst);
+    let _signed = got(signs.space_head(space(3, NOW)).await);
+    let _signed = got(signs.team_head(team(3, NOW)).await);
+    let _signed = got(signs.log_ends(table(2, NOW)).await);
+
+    let of_credentials = |row: &KeyEpochRow| row.kind == KeyKind::Credential;
+    let key = bed.key_rows().into_iter().find(of_credentials).unwrap();
+    bed.revoke(key.epoch, at(NOW));
+    let head = signs.space_head(space(3, NOW)).await;
+    assert!(matches!(head, Read::NotKnown(_)), "{head:?}");
+    let head = signs.team_head(team(3, NOW)).await;
+    assert!(matches!(head, Read::NotKnown(_)), "{head:?}");
+    let table = signs.log_ends(table(2, NOW)).await;
+    assert!(matches!(table, Read::NotKnown(_)), "{table:?}");
 }
 
 fn question(number: u8) -> TimeQuestion {

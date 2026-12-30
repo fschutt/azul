@@ -1,6 +1,6 @@
 //! What a change of the team log writes, and when nothing of it is written.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_cluster_map::map::{FreeAccount, SignUp};
 use azlin_contract::ReadOnlyWhy;
@@ -769,6 +769,50 @@ fn an_order_that_waits_counts_when_its_time_has_come() {
     assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
     assert_eq!(mark(&bed).due, None);
     assert_eq!(settles(&mut bed, 21 + A_DAY), 0);
+}
+
+/// Alice has suspended the wrong person and brings him back. His laptop is in as before, without a new invitation. A program on her laptop has to
+/// wait for a day with this, so somebody who was stopped is not in again a second later.
+#[test]
+fn a_suspended_person_comes_back_with_his_devices() {
+    let mut bed = Bed::with_bob();
+    bed.alice_gets_a_passkey(20);
+    let bob = member(BOB);
+    // Something that his laptop may sign alone and that counts at once: he has no passkey.
+    let signs = |bed: &Bed, now| {
+        let order = Op::PasskeysSet {
+            member: bob,
+            passkeys: BTreeMap::new(),
+        };
+        bed.change(vec![says(BOBS_LAPTOP, order)], Vec::new(), now)
+    };
+    let now = 20 + A_DAY;
+    let out = says(ALICES_LAPTOP, Op::MemberSuspend { member: bob });
+    let out = bed.change(vec![out], Vec::new(), now);
+    bed.must(AddsAs::Member, out, now);
+    let suspended = Some((Role::Member, MemberState::Suspended));
+    assert_eq!(role(&bed, BOB), suspended);
+    let stopped = signs(&bed, now);
+    assert_eq!(
+        bed.refused(AddsAs::Member, stopped, now),
+        NotAdded::Rules(RuleSays::SignerNotActive)
+    );
+
+    let program = says(ALICES_LAPTOP, Op::MemberResume { member: bob });
+    let program = bed.change(vec![program], Vec::new(), now + 10);
+    bed.must(AddsAs::Member, program, now + 10);
+    assert_eq!(role(&bed, BOB), suspended);
+    assert_eq!(mark(&bed).due, Some(at(now + 10 + A_DAY)));
+
+    let back = alice_says(Op::MemberResume { member: bob });
+    let back = bed.change(vec![back], Vec::new(), now + 20);
+    bed.must(AddsAs::Member, back, now + 20);
+    assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Active)));
+    assert_eq!(device_state(&bed, BOBS_LAPTOP), Some(DeviceState::Active));
+    let signed = signs(&bed, now + 20);
+    bed.must(AddsAs::Member, signed, now + 20);
+    // The order of the program has ended, else it would end the next suspension.
+    assert_eq!(mark(&bed).due, None);
 }
 
 /// Alice deletes the account with her finger on the passkey, and it counts after two weeks. Until then nothing new comes in. A week later she

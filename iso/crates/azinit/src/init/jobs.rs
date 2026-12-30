@@ -28,6 +28,8 @@ pub enum Reply {
     Rollback(Option<Power>),
     /// The node.toml changes s3d asked for were answered.
     Changes,
+    /// An order of the operator to the machine was looked at, or a change that waits for his yes.
+    Orders(super::orders::Looked),
     /// s3d's requests for mounts, unmounts and formats were acted on.
     Requests,
     /// A format ended and its disk was mounted (or not).
@@ -180,6 +182,13 @@ impl Jobs {
         self.submit("node.toml changes", move || {
             super::config::answer_node_toml_changes(source);
             Reply::Changes
+        })
+    }
+
+    /// The next order of the operator to the machine, or a change that waits for his yes ([`super::orders`]).
+    pub fn orders(&mut self, source: Option<super::config::Source>) -> bool {
+        self.submit("the operator's orders", move || {
+            Reply::Orders(super::orders::look_after(source))
         })
     }
 

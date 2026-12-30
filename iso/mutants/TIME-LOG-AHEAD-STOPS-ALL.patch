@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: a server refuses each entry of the future, also while entries of that time count already: until that time comes nobody can save a file
+# killers: azinit:s3d::raft::members_test::while_the_log_is_ahead_files_are_still_saved
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-LOG-AHEAD-STOPS-ALL.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -2009,7 +2009,7 @@
+         let Some((entry, by)) = sent.furthest(|time| self.time.is_ahead(time)) else {
+             return Ok(());
+         };
+-        if entry.time <= sent.counted() {
++        if false && entry.time <= sent.counted() {
+             return Ok(());
+         }
+         let applied = self.sm.read(|db| db.leader_time()).await;

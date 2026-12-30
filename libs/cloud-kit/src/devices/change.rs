@@ -20,7 +20,7 @@ use azlin_contract::native::Status;
 use azlin_keys::strong::KeyBundle;
 use azlin_regbase::{DayStart, Place};
 use azlin_seams::{DeviceId, Hash48, OsEntropy, Stamp};
-use azlin_teamlog::{entry_hash, Wipe};
+use azlin_teamlog::{entry_hash, Actor, Op, TeamState, Wipe};
 use azlin_wire::verbs::{Adding, EntryAdded, KeyOf, TeamChange, TeamLogAppend};
 use azul_storage::runtime::block_on;
 
@@ -62,6 +62,19 @@ pub struct TakenOut {
     /// The devices that are out now.
     pub devices: Vec<DeviceId>,
     pub key: NewKey,
+    pub files: FilesThere,
+}
+
+/// What the devices that are out do with the files that lie on them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesThere {
+    /// They stay there.
+    Stay,
+    /// Each device deletes them as soon as it reaches a server and reads the signed order.
+    Go,
+    /// The same, from this time on. Until then every device of the person that is still in, and everybody who stands above her, can stop it. The
+    /// devices are out all the same.
+    GoFrom(Stamp),
 }
 
 /// Whether the person has a new key that the devices which are out do not know.
@@ -134,17 +147,24 @@ impl ThisDevice {
 
     /// Takes devices of the person out, and gives her a new key that they do not get. The answer names the ones that are out now.
     ///
-    /// Nothing is deleted on them. The servers answer them with a refusal from this moment on.
+    /// The servers answer them with a refusal from this moment on. `wipe` says what they do with the files that lie on them. With [`Wipe::Erase`]
+    /// they delete them a day later ([`FilesThere::GoFrom`]), because a thief with her phone could give the same order for her laptop.
     ///
     /// When the servers do not know the time, nobody can seal a new key. Then the devices go alone, and the key comes later ([`NewKey::Later`]).
+    /// Their files stay, also with [`Wipe::Erase`]: no day can begin without a time, and a device that is out cannot be taken out once more. The
+    /// lock comes first, and the answer says that the files stay.
     ///
     /// # Errors
     ///
-    /// The change was not made, or it cannot be found in the log ([`Fault::NotConfirmed`]).
-    pub fn take_out(&self, whom: Whom) -> Result<TakenOut, Fault> {
+    /// The change was not made, or it cannot be found in the log ([`Fault::NotConfirmed`]). A computer that was let in by a colleague and never
+    /// got the key of the person cannot make the next one from it: [`Fault::NoPersonKey`].
+    pub fn take_out(&self, whom: Whom, wipe: Wipe) -> Result<TakenOut, Fault> {
         let before = self.devices()?;
+        let waited: Vec<Place> = erases_of(&self.team_as_read().at(self.now()?), self.id())
+            .map(|(place, _)| place)
+            .collect();
         let with_new_key = self.changes(Sends::Away, |inside, _team| {
-            Ok(TakeOut::make(inside, whom, Wipe::Keep, &mut OsEntropy)?
+            Ok(TakeOut::make(inside, whom, wipe, &mut OsEntropy)?
                 .change()
                 .clone())
         });
@@ -163,9 +183,12 @@ impl ThisDevice {
         let after: BTreeSet<DeviceId> =
             self.devices()?.iter().map(|listed| listed.device).collect();
         let gone = before.iter().map(|listed| listed.device);
+        let log = self.team_as_read().at(self.now()?);
+        let files = files_there(wipe, key, &waited, &log, self.id());
         Ok(TakenOut {
             devices: gone.filter(|device| !after.contains(device)).collect(),
             key,
+            files,
         })
     }
 
@@ -368,6 +391,45 @@ impl Sends {
     }
 }
 
+/// What the devices that went do with their files. `waited` are the orders of this device that waited before.
+pub(super) fn files_there(
+    wipe: Wipe,
+    key: NewKey,
+    waited: &[Place],
+    log: &TeamState,
+    me: DeviceId,
+) -> FilesThere {
+    match (wipe, key) {
+        (Wipe::Keep, NewKey::Made | NewKey::Later) | (Wipe::Erase, NewKey::Later) => {
+            FilesThere::Stay
+        }
+        (Wipe::Erase, NewKey::Made) => erases_of(log, me)
+            .find(|(place, _)| !waited.contains(place))
+            .map_or(FilesThere::Go, |(_, from)| FilesThere::GoFrom(from)),
+    }
+}
+
+/// The orders of this device to delete files on others that do not count yet, and from when on each does.
+pub(super) fn erases_of(
+    log: &TeamState,
+    me: DeviceId,
+) -> impl Iterator<Item = (Place, Stamp)> + '_ {
+    log.waiting().filter_map(move |waiting| {
+        let is_mine = match waiting.by {
+            Actor::Device { device, .. } => device == me,
+            Actor::Recovery { .. } | Actor::Delegate(_) | Actor::Payments => false,
+        };
+        let erases = matches!(
+            waiting.order,
+            Op::DeviceRemove {
+                wipe: Wipe::Erase,
+                ..
+            }
+        );
+        (is_mine && erases).then_some((waiting.place, waiting.counts_from))
+    })
+}
+
 /// Of several entries in one change the servers name the last one.
 fn last_of(change: &TeamChange) -> Option<Hash48> {
     let last = change.entries.as_slice().last()?;
@@ -391,3 +453,7 @@ pub(super) fn may_be_there(why: &NotDone) -> bool {
         | NotDone::Disk(_) => false,
     }
 }
+
+#[cfg(test)]
+#[path = "change_test.rs"]
+mod change_test;

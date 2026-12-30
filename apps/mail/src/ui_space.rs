@@ -20,8 +20,9 @@ use azul_appkit::{
 
 use crate::{
     account::{self, DriveAt},
+    compose::header_date_in,
     ids,
-    space_mail::{shown, Begun, Coming, NotConnected, Place},
+    space_mail::{shown, Begun, Coming, Place},
     ui_account::{label, note, AccountEditor},
     with_app, IoJob, MailApp,
 };
@@ -32,6 +33,35 @@ const WAYS: [(DriveAt, &str); 2] = [(DriveAt::Bucket, "azmail-space-way-token"),
 /// A module of the code's squares, in px.
 const MODULE_PX: usize = 3;
 
+/// From when on this device counts in the account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "encryption"), allow(dead_code, reason = "a build without the encryption is in no account"))]
+pub(crate) enum Counts {
+    Now,
+    /// A colleague has let it in, and the person can say no until this time, in seconds since 1970. `None`: the servers do not say until when.
+    From(Option<u64>),
+}
+
+/// Why there is no code for this device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "encryption"), allow(dead_code, reason = "a build without the encryption is in no account"))]
+pub(crate) enum NotBegun {
+    /// The device that is here still counts, and so many of its files have not reached the servers.
+    StillSends(usize),
+    Other(String),
+}
+
+/// Why the line did not bring this device into the account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "encryption"), allow(dead_code, reason = "a build without the encryption reads no line"))]
+pub(crate) enum NotConnected {
+    /// It is not the line of the other computer.
+    NotTheLine,
+    /// The other computer has not let this one in.
+    NotLetIn,
+    Other(String),
+}
+
 /// How far this device has come.
 #[derive(Clone, Default)]
 enum Way {
@@ -39,7 +69,7 @@ enum Way {
     Out,
     /// The code is on the page.
     Shown(Arc<Coming>),
-    In,
+    In(Counts),
 }
 
 /// The page's state.
@@ -59,21 +89,29 @@ impl Page {
     pub(crate) fn of_saved(account_id: &str) -> Page {
         Page {
             account_id: account_id.to_string(),
-            way: Way::In,
+            way: Way::In(Counts::Now),
             ..Page::default()
         }
     }
 
-    /// Whether the device of this mail account is in its account.
+    /// Whether the device of this mail account has done its part. One that still has to wait goes on by itself with Send / Receive.
     pub(crate) fn is_in(&self, account_id: &str) -> bool {
-        self.account_id == account_id && matches!(self.way, Way::In)
+        self.counts(account_id).is_some()
+    }
+
+    /// From when on the device of this mail account counts. `None`: it is not in the account.
+    fn counts(&self, account_id: &str) -> Option<Counts> {
+        match self.way {
+            Way::In(counts) if self.account_id == account_id => Some(counts),
+            Way::In(_) | Way::Shown(_) | Way::Out => None,
+        }
     }
 
     /// The code that is on the page now, when it is this account's.
     fn coming(&self, account_id: &str) -> Option<&Arc<Coming>> {
         match &self.way {
             Way::Shown(coming) if self.account_id == account_id => Some(coming),
-            Way::Shown(_) | Way::Out | Way::In => None,
+            Way::Shown(_) | Way::Out | Way::In(_) => None,
         }
     }
 
@@ -86,25 +124,26 @@ impl Page {
         true
     }
 
-    fn begun(&mut self, account_id: &str, begun: Result<Begun, String>) -> Result<(), String> {
+    fn begun(&mut self, account_id: &str, begun: Result<Begun, NotBegun>) -> Result<(), String> {
         if !self.answered(account_id) {
             return Ok(());
         }
         self.way = match begun {
-            Ok(Begun::In) => Way::In,
+            Ok(Begun::In(counts)) => Way::In(counts),
             Ok(Begun::Shown(coming)) => Way::Shown(coming),
-            Err(why) => return Err(t_args("azmail-space-not-connected", &[("why", Arg::from(why))])),
+            Err(NotBegun::StillSends(files)) => return Err(t_args("azmail-space-still-sends", &[("count", Arg::from(files))])),
+            Err(NotBegun::Other(why)) => return Err(t_args("azmail-space-not-connected", &[("why", Arg::from(why))])),
         };
         Ok(())
     }
 
-    fn heard(&mut self, account_id: &str, heard: Result<(), NotConnected>) -> Result<(), String> {
+    fn heard(&mut self, account_id: &str, heard: Result<Counts, NotConnected>) -> Result<(), String> {
         if !self.answered(account_id) {
             return Ok(());
         }
         match heard {
-            Ok(()) => {
-                self.way = Way::In;
+            Ok(counts) => {
+                self.way = Way::In(counts);
                 self.line.clear();
                 Ok(())
             }
@@ -147,6 +186,18 @@ fn row(children: Vec<Dom>) -> Dom {
 /// The id that the address in the form gives. It is empty while there is no address.
 fn account_id_of(editor: &AccountEditor) -> String {
     account::account_id(&editor.form.email).unwrap_or_default()
+}
+
+/// What the page says about a device that was let in.
+fn stand(counts: Counts) -> String {
+    let when = match counts {
+        Counts::Now => return t("azmail-space-connected"),
+        Counts::From(None) => return t("azmail-space-counts-later"),
+        Counts::From(Some(when)) => when,
+    };
+    let when = i64::try_from(when).ok().and_then(|when| chrono::DateTime::from_timestamp(when, 0));
+    let when = when.map(|when| header_date_in(&when.to_rfc3339(), &chrono::Local)).unwrap_or_default();
+    t_args("azmail-space-counts-from", &[("when", Arg::from(when))])
 }
 
 /// The choice between a drive token and an account, above the fields of each.
@@ -195,11 +246,12 @@ pub(crate) fn fields(editor: &AccountEditor, app: &RefAny) -> Dom {
             row(vec![button(app, "azmail-space-continue", ButtonType::Primary, Does::Continue, page.busy).with_id(ids::SPACE_CONTINUE)]),
         ]);
     } else {
-        let key = if page.is_in(&id) {
-            lines.push(note("azmail-space-connected"));
-            "azmail-space-connect-again"
-        } else {
-            "azmail-space-connect"
+        let key = match page.counts(&id) {
+            Some(counts) => {
+                lines.push(note(&stand(counts)));
+                "azmail-space-connect-again"
+            }
+            None => "azmail-space-connect",
         };
         lines.push(row(vec![button(app, key, ButtonType::Default, Does::Connect, page.busy).with_id(ids::SPACE_CONNECT)]));
     }
@@ -279,6 +331,7 @@ fn job_of(s: &mut MailApp, does: Does) -> Option<IoJob> {
             }
         }
         Does::Continue => IoJob::SpaceHears {
+            mailboxes: s.mailboxes.clone(),
             coming: Arc::clone(editor.space.coming(&id)?),
             line: editor.space.line.clone(),
             account_id: id,
@@ -290,7 +343,7 @@ fn job_of(s: &mut MailApp, does: Does) -> Option<IoJob> {
 }
 
 /// The thread has drawn a code, or this device is in the account already.
-pub(crate) fn begun(s: &mut MailApp, account_id: &str, begun: Result<Begun, String>) {
+pub(crate) fn begun(s: &mut MailApp, account_id: &str, begun: Result<Begun, NotBegun>) {
     if let Some(editor) = s.editor.as_mut() {
         if let Err(why) = editor.space.begun(account_id, begun) {
             editor.error = why;
@@ -299,7 +352,7 @@ pub(crate) fn begun(s: &mut MailApp, account_id: &str, begun: Result<Begun, Stri
 }
 
 /// The thread has gone on with the line of the other computer.
-pub(crate) fn heard(s: &mut MailApp, account_id: &str, heard: Result<(), NotConnected>) {
+pub(crate) fn heard(s: &mut MailApp, account_id: &str, heard: Result<Counts, NotConnected>) {
     if let Some(editor) = s.editor.as_mut() {
         if let Err(why) = editor.space.heard(account_id, heard) {
             editor.error = why;

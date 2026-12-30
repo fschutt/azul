@@ -4,11 +4,11 @@
 diff --git a/iso/crates/azlin-registry/src/check/rights/shares.rs b/iso/crates/azlin-registry/src/check/rights/shares.rs
 --- a/iso/crates/azlin-registry/src/check/rights/shares.rs
 +++ b/iso/crates/azlin-registry/src/check/rights/shares.rs
-@@ -196,7 +196,6 @@
-         if over(&record, self.now) == Some(LinkEnded::Expired) {
-             return Err(No::Is(May::Ended));
+@@ -191,7 +191,6 @@
+         if !self.grants_name(caller, &link, &record, object, part) {
+             return Err(No::Is(May::Smaller));
          }
 -        self.goes_on(&link, &record)?;
-         Ok(caller.about(&self.its_space(&link)?))
-     }
- 
+         // A link can show ten thousand files, so its limit is asked for each of them. Its maker can
+         // raise it.
+         let served = record.counters().bytes_served;

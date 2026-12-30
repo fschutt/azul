@@ -13,8 +13,9 @@ use azlin_client::{
         delete_account, make_private, missing_wraps, new_ways, person_key, refuse, remove_member,
         set_role, stop, suspend_member, take_out_for, AdminOrder, DeviceNote, Foreknown, GivenRole,
         Inside, InvitedAs, Needs, NewAccount, NewDevice, NewInvitation, NewPerson, NewWays,
-        NoEntry, NoHelp, NoPersonKey, NoStop, NotAnew, NotLetIn, OldDevices, OwnDevice, Renewed,
-        SeenAnswer, SeenCode, Sooner, Standing, Theirs, Vouched, WayBack, WayStanding, WithKey,
+        NoEntry, NoHelp, NoPersonKey, NoStop, NotAnew, NotLetIn, NotWelcome, OldDevices, OwnDevice,
+        Renewed, SeenAnswer, SeenCode, Sooner, Standing, Theirs, Vouched, WayBack, WayStanding,
+        WithKey,
     },
     new_keys::{
         names::{EntryNames, Name},
@@ -110,7 +111,7 @@ impl Account {
     /// Takes a change that the rules allow.
     fn takes(&mut self, change: &TeamChange, time: Stamp) {
         for entry in change.entries.as_slice() {
-            let seq = ChainSeq::new(self.team.len() as u64 + 1);
+            let seq = ChainSeq::new(self.team.len() as u64);
             let entry = entry.clone();
             self.team.push(TeamRow { seq, time, entry });
         }
@@ -646,8 +647,79 @@ fn after_that_her_files_open_again() {
     assert_eq!(opened(&account, DIARY), Err(not_given));
     // The old paper does not open the new key.
     let team = account.team(now);
-    let old = old_paper(&anna).person_key(&team, &account.wraps, now);
-    assert!(old.is_err());
+    let paper = old_paper(&anna);
+    assert!(paper.person_key(&team, &account.wraps, now).is_err());
+
+    // It opens the one that she had when it was made. With that key her diary opens too.
+    let old = paper.person_keys(&account.log(now), &account.wraps, now);
+    let [old] = old.unwrap().try_into().unwrap();
+    assert_eq!(old.public(), anna.person().public());
+    let both = OpensWith::new(member, [person, &old]).unwrap();
+    let list = account.list(DIARY, now);
+    let diary = SpaceKeys::open(list.state(), &both, &account.wraps, now).unwrap();
+    assert!(diary.newest().is_ok());
+}
+
+/// Anna has lost her phone. Her paper brings a tablet in, which waits for two days, and Bob lets a laptop in, which waits for one. The
+/// laptop makes no key of its own on the second day, because the tablet will open the one that she has.
+#[test]
+fn no_new_key_while_her_paper_brings_a_device_in() {
+    let (anna, bob, mut account) = two_owners();
+    let (member, bobs, start) = (anna.member(), bob.first_device(), at(LATER));
+    let (tablet, laptop) = (device(110), device(111));
+    account.does(bobs, start, |inside, ent| {
+        take_out_for(Theirs::All(member), Wipe::Keep, inside, ent)
+    });
+    let (team, stay) = (account.team(start), OldDevices::Stay);
+    let change = old_paper(&anna).bring_in(&team, tablet.own(), stay, start, &mut drawn(112));
+    account.takes(&change.unwrap(), start);
+    account.does(bobs, start, |inside, ent| {
+        vouched(&laptop).let_in_for(&member, inside, ent)
+    });
+
+    let anew = |others| {
+        account.inside(laptop.own(), day_after(LATER), |inside| {
+            Renewed::anew(inside, others, NewWays::AsBefore, &mut drawn(113)).err()
+        })
+    };
+    let until = at(LATER + 2 * A_DAY);
+    assert_eq!(anew(stay), Some(NotAnew::AnotherComes { until }));
+    // Somebody else has her paper, and the tablet is not hers. She says so, and gets her key.
+    assert_eq!(anew(OldDevices::Out { wipe: Wipe::Keep }), None);
+}
+
+/// Bob lets a laptop and a phone of hers in on one day. Neither of them has her key, and the log does not say so. She takes one of them
+/// out on the other.
+#[test]
+fn of_two_new_devices_one_makes_the_key() {
+    let (anna, bob, mut account) = two_owners();
+    let (member, bobs) = (anna.member(), bob.first_device());
+    let new = [device(120), device(121)];
+    account.does(bobs, at(LATER), |inside, ent| {
+        take_out_for(Theirs::All(member), Wipe::Keep, inside, ent)
+    });
+    for one in &new {
+        account.does(bobs, at(LATER), |inside, ent| {
+            vouched(one).let_in_for(&member, inside, ent)
+        });
+    }
+    let now = day_after(LATER);
+    let anew = |account: &Account, on: &NewDevice, others| {
+        account.inside(on.own(), now, |inside| {
+            Renewed::anew(inside, others, NewWays::AsBefore, &mut drawn(122))
+        })
+    };
+    for one in &new {
+        let refused = anew(&account, one, OldDevices::Stay).err();
+        assert_eq!(refused, Some(NotAnew::AnotherCounts));
+    }
+    let [laptop, phone] = &new;
+    let renewed = anew(&account, laptop, OldDevices::Out { wipe: Wipe::Keep }).unwrap();
+    account.takes(renewed.change(), now);
+    let team = account.team(now);
+    assert!(!team.device_is_active_at(&phone.own().id(), now));
+    let key = person_key(&team, laptop.own(), &account.wraps, now).unwrap();
+    assert_eq!(key.public(), renewed.person().public());
 }
 
 /// Her phone is only at home. Then it gives her key to the new laptop, and nothing is lost.
@@ -666,7 +738,7 @@ fn no_new_key_as_long_as_another_device_has_the_old_one() {
             Renewed::anew(inside, others, NewWays::These(&ways), &mut drawn(82))
         })
     };
-    assert_eq!(anew(OldDevices::Stay).err(), Some(NotAnew::AnotherHasIt));
+    assert_eq!(anew(OldDevices::Stay).err(), Some(NotAnew::AnotherCounts));
 
     let missing = [MissingWrap {
         kind: WrapKind::MemberKey,
@@ -887,4 +959,25 @@ fn an_invitation_is_not() {
     };
     assert_eq!(invites(at(600)), None);
     assert_eq!(invites(at(601)), Some(NoEntry::LogOld));
+}
+
+/// The same for whoever answers an invitation. Anna signs beside his first entry, and no rule is asked at that moment.
+#[test]
+fn nobody_is_welcomed_behind_an_old_end() {
+    let (anna, mut account) = Account::of_anna(AccountKind::Family);
+    let (phone, ent) = (anna.first_device(), &mut drawn(5));
+    let new = NewInvitation::draw(InvitedAs::Member, BTreeSet::new(), ent).unwrap();
+    let change = account.inside(phone, at(0), |inside| new.change(inside, ent).unwrap());
+    account.takes(&change, at(0));
+    let bob = NewPerson::draw(new.invitation(&account.team(at(0))).unwrap(), ent).unwrap();
+    let answer = bob.answer().unwrap().squares().unwrap().join("\n");
+    let compared = SeenAnswer::from_text(&answer).unwrap().same_words();
+    let log = account.log(at(0));
+    let welcomed = |now| {
+        let inside = Inside::of(&log, phone, now).unwrap();
+        compared.welcome(&inside, &mut drawn(6)).err()
+    };
+    assert_eq!(welcomed(at(600)), None);
+    let why = NotWelcome::Entry(NoEntry::LogOld);
+    assert_eq!(welcomed(at(601)), Some(why));
 }

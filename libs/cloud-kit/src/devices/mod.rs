@@ -16,6 +16,7 @@
 //! | `sign_up.rs` | a new account, and its first space |
 //! | `join.rs` | this computer comes into an account |
 //! | `way_back.rs` | somebody comes back with the paper or two cards, because no device of hers is left |
+//! | `anew.rs` | the key of a person whom a colleague has let in again |
 //! | `names.rs` | the names of people, devices and groups |
 //! | `new_ways.rs` | a new paper, and cards for three people |
 //! | `own_spaces.rs` | which spaces the person has, for a computer that has not heard of all |
@@ -23,6 +24,8 @@
 //! | `people.rs` | inviting another person, and sharing a space with her |
 //! | `coming.rs` | somebody comes in who was invited |
 //! | `keep.rs` | new keys after somebody has gone, and the keys for whoever has come |
+//! | `paying.rs` | paying for a new account, for the next months and for more storage |
+//! | `months.rs` | where the orders and the months of an account are kept |
 //! | `sign_out.rs` | this computer goes, and deletes its keys |
 //! | `reads.rs` | the signed lists and the keys of a space, for its drive |
 //! | `requests.rs` | what came into the file requests of a space |
@@ -41,6 +44,7 @@
 //! Without a server a drive does not open, for the lists and the keys of its space are read anew at each start. A space of another account
 //! that somebody shares with this person has no drive here. The records of a restored storage are not read here.
 
+mod anew;
 mod change;
 mod coming;
 mod fault;
@@ -53,9 +57,11 @@ mod links;
 #[cfg(any(test, feature = "testing"))]
 pub mod links_memory;
 mod mail_server;
+mod months;
 mod names;
 mod new_ways;
 mod own_spaces;
+mod paying;
 mod people;
 mod reads;
 mod requests;
@@ -70,7 +76,7 @@ mod words;
 
 pub use azlin_client::enroll::{
     Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs, NoCards, NoPaper,
-    Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
+    OldDevices, Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
 };
 pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
@@ -79,7 +85,8 @@ pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
 pub use azlin_seams::AccountKind;
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
-pub use change::{Listed, NewKey, TakenOut};
+pub use anew::{FoundKey, HerPaper, MadeKey, WhoHasHerKey};
+pub use change::{FilesThere, Listed, NewKey, TakenOut};
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
@@ -91,10 +98,14 @@ pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
 pub use mail_server::{MailServer, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
+pub use paying::{
+    kind_of, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands, PaidUntil,
+    Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, With,
+};
 pub use people::{AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, NameIs};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
-pub use sign_out::{sign_out, SignedOut, StillOnTheWay};
+pub use sign_out::{sign_out, IfClosed, SignedOut, StillOnTheWay};
 pub use sign_up::SignUp;
 pub use space_change::NotChanged;
 pub use this_device::{HowNew, SpaceSeen, ThisDevice};

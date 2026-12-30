@@ -1,0 +1,15 @@
+# row: C1
+# why: the clock of a new leader is ten minutes slow, and a right that has ended is there again
+# killers: azinit:s3d::meta::registry::row::tests::a_slow_clock_gives_no_right_back
+# replay: iso/scripts/mutants.sh --patch iso/mutants/row-by-the-clock-alone.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/meta/registry/row.rs
++++ b/iso/crates/azinit/src/s3d/meta/registry/row.rs
+@@ -96,7 +96,7 @@
+ ) -> Result<RowSays, MetaError> {
+     let latest = u64::try_from(db.leader_time()?)
+         .map_err(|_| MetaError::Encoding("an entry with a time before 1970".into()))?;
+-    let now = now.max(LeaderTime::from_secs(latest));
++    let _ = latest;
+     let yes = match in_one_state(db, |rows| may(rows, db.checker.teams(), whether, now))? {
+         May::Yes(yes) => yes,
+         May::Never | May::Smaller | May::Ended | May::Behind | May::Expired | May::Revoked(_) => {

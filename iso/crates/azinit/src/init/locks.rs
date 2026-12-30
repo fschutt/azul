@@ -68,6 +68,8 @@ impl Locked for StoreSettings {
             writes(files::DISK_REQUESTS),
             writes(files::CONFIG_DIR),
             writes(files::FIREWALL_DIR),
+            // the orders of the operator to the machine, which init checks
+            writes(crate::contract::orders::passed_on::FOLDER),
             // the answers of init
             reads(files::HEALTH_DIR),
             // resolv.conf, which init replaces at a new lease: the folder, so that the new file counts

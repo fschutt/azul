@@ -19,7 +19,7 @@ use azlin_regbase::Beside;
 use azlin_seams::{ChainSeq, GroupId, MemberId, SignatureVerifier, Stamp};
 use azlin_spaces::{InGroup, Moment, OtherTeam};
 use azlin_teamlog::rows::{self, DeviceRow, MemberRow, NoRow, Row, RowId, RowWay};
-use azlin_teamlog::{DeviceState, MemberState};
+use azlin_teamlog::{Away, DeviceState, LogMoment, MemberState};
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::{MemberProof, Neighbours, ProvenRow, WhoIs};
 
@@ -252,7 +252,7 @@ impl Account {
                 let person = person.ok_or(NoProof::NobodyBroughtInMember(row.id))?;
                 let is_right = match row.state {
                     MemberState::Invited | MemberState::Pending => {
-                        is_there(row.out_from, row.out_at)
+                        is_there(row.out_from, row.out_at) && row.away.is_empty()
                     }
                     MemberState::Active => {
                         if person.joined.is_none() {
@@ -264,12 +264,14 @@ impl Account {
                         is_out(row.out_from, row.out_at)
                     }
                 };
+                let is_over =
+                    |over: &Away| can_be_out(Some(over.to.place)) && over.to.at <= head.signed;
+                let is_right = is_right && row.away.iter().all(is_over) && in_order(&row);
                 if !is_right || person.kind != row.kind || !can_be_out(row.out_from) {
                     return Err(NoProof::AnotherMember(row.id));
                 }
                 let came = seen(row, head);
-                let out = |row: &MemberRow| row.out_from.zip(row.out_at);
-                person.row = Some(newer_of(person.row, came, out)?);
+                person.row = Some(newer_of(person.row.take(), came, absences)?);
             }
             Row::Device(row) => {
                 let machine = self.devices.get_mut(&row.id);
@@ -285,8 +287,13 @@ impl Account {
                     return Err(NoProof::AnotherDevice(row.id));
                 }
                 let came = seen(row, head);
-                let out = |row: &DeviceRow| row.out_from.zip(row.taken_out);
-                machine.row = Some(newer_of(machine.row, came, out)?);
+                let out = |row: &DeviceRow| {
+                    let from = row.out_from.zip(row.taken_out);
+                    let from = from.map(|(place, at)| LogMoment { place, at });
+                    let end = End::Never;
+                    from.map(|from| Absence { from, end }).into_iter().collect()
+                };
+                machine.row = Some(newer_of(machine.row.take(), came, out)?);
             }
             Row::Group(row) => {
                 let held = GroupHeld {
@@ -375,7 +382,7 @@ impl Account {
             time: hand.at,
             now: head.signed,
         };
-        match self.both(device, &at) {
+        match self.both_right_at(device, &at) {
             Was::There => Ok(()),
             Was::Out { .. } => Err(NoProof::SignerWasOut { place }),
             Was::Waits { .. } => Err(NoProof::NoRight { place }),
@@ -387,8 +394,9 @@ impl Account {
         let place = head.place.seq;
         let is_nobody = |id: RowId| self.nobody.get(&id).is_some_and(|seen| seen.head == place);
         let member = |member| {
-            let person = self.members.get(member).and_then(|person| person.row);
-            person.is_some_and(|row| row.head == place)
+            let person = self.members.get(member);
+            let row = person.and_then(|person| person.row.as_ref());
+            row.is_some_and(|row| row.head == place)
         };
         let is_answered = match who {
             WhoIs::Device { device } => match self.devices.get(device) {
@@ -425,7 +433,7 @@ fn open_rows(head: &TeamHead, proof: &MemberProof) -> Result<Vec<Row>, NoRow> {
 
 fn of_a_member(row: &Row) -> Option<(MemberId, MemberRow)> {
     match row {
-        Row::Member(row) => Some((row.id, *row)),
+        Row::Member(row) => Some((row.id, row.clone())),
         Row::State(_) | Row::Device(_) | Row::Group(_) | Row::InGroup(_) => None,
     }
 }
@@ -438,13 +446,73 @@ fn seen<T>(row: T, head: &TeamHead) -> Seen<T> {
     }
 }
 
+/// How a time ends in which somebody is out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// He was removed. For a device there is no other way.
+    Never,
+    /// He is suspended, and that can be taken back.
+    Open,
+    /// He came back.
+    Over(LogMoment),
+}
+
+/// A time in which somebody was out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Absence {
+    from: LogMoment,
+    end: End,
+}
+
+/// Every time in which a member was out, the oldest first.
+fn absences(row: &MemberRow) -> Vec<Absence> {
+    let over = row.away.iter().map(|away| Absence {
+        from: away.from,
+        end: End::Over(away.to),
+    });
+    let now = row.out_from.zip(row.out_at).map(|(place, at)| Absence {
+        from: LogMoment { place, at },
+        end: match row.state {
+            MemberState::Suspended => End::Open,
+            MemberState::Invited
+            | MemberState::Pending
+            | MemberState::Active
+            | MemberState::Removed => End::Never,
+        },
+    });
+    over.chain(now).collect()
+}
+
+/// Whether he went after he had come back the last time. The order of the earlier times is checked when the row is read.
+fn in_order(row: &MemberRow) -> bool {
+    let (Some(last), Some(place), Some(at)) = (row.away.last(), row.out_from, row.out_at) else {
+        return true;
+    };
+    last.to.place <= place && last.to.at <= at
+}
+
+/// Whether the newer one of two rows can say this about the same time. `head` is the newest place that the older one knew.
+fn goes_on(old: &Absence, new: &Absence, head: ChainSeq) -> bool {
+    old.from == new.from
+        && match (old.end, new.end) {
+            (End::Open, End::Open | End::Never) => true,
+            // The older row says that he was still out then.
+            (End::Open, End::Over(to)) => to.place > head,
+            (End::Never | End::Over(_), _) => old.end == new.end,
+        }
+}
+
 /// Of two rows of one person or device the one that says more, when both can be true.
 ///
 /// Two answers can cross each other on their way, so the one that comes second can be the older one.
-fn newer_of<T: Copy>(
+///
+/// Example: Bob was suspended with entry 40 and came back with entry 45. A row of entry 42 says that he is out, and one of
+/// entry 50 says that he is there and was out from 40 to 45. Both are right. A row of entry 50 without these two numbers
+/// hides that he was out, and what somebody signed then with his laptop would count.
+fn newer_of<T>(
     known: Option<Seen<T>>,
     came: Seen<T>,
-    out: impl Fn(&T) -> Option<(ChainSeq, Stamp)>,
+    absences: impl Fn(&T) -> Vec<Absence>,
 ) -> Result<Seen<T>, NoProof> {
     let Some(known) = known else {
         return Ok(came);
@@ -455,11 +523,17 @@ fn newer_of<T: Copy>(
     } else {
         (known, came)
     };
-    match (out(&old.row), out(&new.row)) {
-        (None, None) => Ok(new),
-        (Some(before), Some(now)) if before == now => Ok(new),
-        (None, Some((out, _))) if out > old.head => Ok(new),
-        (Some(_), Some(_) | None) | (None, Some(_)) => Err(NoProof::CameBack),
+    let (before, now) = (absences(&old.row), absences(&new.row));
+    let Some((same, later)) = now.split_at_checked(before.len()) else {
+        return Err(NoProof::CameBack);
+    };
+    let mut both = before.iter().zip(same);
+    if both.all(|(before, now)| goes_on(before, now, old.head))
+        && later.iter().all(|absence| absence.from.place > old.head)
+    {
+        Ok(new)
+    } else {
+        Err(NoProof::CameBack)
     }
 }
 
