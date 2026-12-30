@@ -10,12 +10,12 @@ use azcloud_kit::{
     devices::{HowNew as Newer, SpaceSeen, ThisDevice},
     space::SpaceDrive,
 };
-use azlin_chain::{Home as ChainHome, Position};
+use azlin_chain::{Home as ChainHome, Position, Restores};
 use azlin_client::signed_in::{NoSpaceKey, Who};
 use azlin_content::pack::SealKey;
 use azlin_known::{Read, Why};
-use azlin_regbase::{DocumentKey, Fits, LogName, Place, ReadList, RecordPlace};
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId, Stamp};
+use azlin_regbase::{DocumentKey, EndOfList, FirstHad, Fits, LogName, Place, RecordPlace};
+use azlin_seams::{Epoch, SpaceId, Stamp};
 use azlin_space_log::{Author, Members, Position as At};
 use azlin_spaces::{SpaceRole, TableName};
 use azlin_sync_node::DeviceAuthor;
@@ -24,7 +24,7 @@ use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
 use azul_storage::DriveError;
 
 use super::{
-    known::{end_at, table_for, worse, Home, HowNew, Knows, Tables},
+    known::{end_at, fits_in_time, table_for, worse, Home, HowNew, Knows, Tables},
     log::AzlinLog,
     way::{OverClient, Way},
 };
@@ -240,6 +240,15 @@ impl Home for OnThisDevice {
         }
     }
 
+    /// No device reads the signed records of the restores yet. Until then a log that was set back says so ([`super::Trouble::RestoreNotRead`]), and keeps its lines.
+    fn restores(&self) -> Arc<Restores> {
+        Arc::new(Restores::new())
+    }
+
+    fn time(&self) -> FirstHad {
+        self.device.now().map_or(FirstHad::NotKnown, FirstHad::At)
+    }
+
     fn way(&self) -> &dyn Way {
         &self.way
     }
@@ -263,8 +272,15 @@ impl Knows for Now {
         &self.who
     }
 
-    fn fits(&self, at: &Position) -> Fits {
-        worse(at.space_chain.fits(&self.seen.list), at.team_log.fits(&self.seen.team))
+    fn fits(&self, at: &Position, first_had: FirstHad) -> Fits {
+        let (list, team) = (&self.seen.list, &self.seen.team);
+        let end = |last: Option<Place>, signed_at: Option<Stamp>| Some(EndOfList { last: last?, signed_at: signed_at? });
+        let list_ends = end(list.place(), list.signed());
+        let team_ends = end(team.place(), team.signed());
+        worse(
+            fits_in_time(&at.space_chain, list, list_ends.as_ref(), first_had),
+            fits_in_time(&at.team_log, team, team_ends.as_ref(), first_had),
+        )
     }
 
     fn end(&self, epoch: Epoch, log: &LogName) -> Read<RecordPlace> {
@@ -296,6 +312,7 @@ impl Knows for Now {
             device,
             signer: self.device.signer().public().id(),
             position: Position { space_chain, team_log },
+            key_epoch: self.seen.keys.newest().map_or(Epoch::FIRST, |key| key.epoch),
         })
     }
 
@@ -305,9 +322,5 @@ impl Knows for Now {
 
     fn now(&self) -> Stamp {
         self.now
-    }
-
-    fn restores(&self) -> RestoreEpoch {
-        self.seen.list.restores()
     }
 }

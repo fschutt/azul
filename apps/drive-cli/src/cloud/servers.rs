@@ -232,7 +232,7 @@ fn account_keys(device: &ThisDevice) -> Option<String> {
 
 fn space_keys(device: &ThisDevice, space: SpaceId, drive: &SpaceDrive) -> Option<String> {
     let says = match device.keep_keys_of(space, drive) {
-        Ok(SpaceKeyNow::Good) => return None,
+        Ok(SpaceKeyNow::Good | SpaceKeyNow::OfAnotherAccount) => return None,
         Ok(SpaceKeyNow::NoSignedTime) => NO_TIME,
         Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::AManager)) => {
             "somebody who is out still has the key of these files; it changes when a computer of a manager is on"

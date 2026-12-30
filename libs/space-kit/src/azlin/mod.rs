@@ -8,8 +8,8 @@
 //! | file | what |
 //! |---|---|
 //! | `place.rs` | the space: its lists and keys on this device, its drive, the names of its logs |
-//! | `log.rs` | a log: reads on, sends, follows a signed restore, says what is wrong |
-//! | `fetch.rs` | reads on through the pages and the packs |
+//! | `log.rs` | a log: reads on, asks another server when one shows something wrong, sends, follows a signed restore, says what is wrong |
+//! | `fetch.rs` | reads on through the pages and the packs of one server |
 //! | `lines.rs` | what each place says |
 //! | `judge.rs` | whether a record counts |
 //! | `text.rs` | the words of a message and the seal around them |
@@ -21,7 +21,8 @@
 //! # What does not work yet
 //!
 //! Nobody writes the packs with older records: a device reads them, and the record that names one has to come from another program. A guest from another
-//! account has no lists here. A program that has no network when it starts shows no lines until the lists of the space were read.
+//! account has no lists here. A program that has no network when it starts shows no lines until the lists of the space were read. No device reads the signed
+//! records of the restores: after a restore a log keeps its lines, says so ([`Trouble::RestoreNotRead`]), and sends nothing.
 
 mod became;
 mod fetch;

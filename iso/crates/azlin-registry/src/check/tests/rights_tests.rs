@@ -657,11 +657,14 @@ fn whoever_was_invited_sends_his_first_entry() {
     bed.fx.reg.seed(&[Change::PutMember(row)]);
     assert_eq!(joins(&bed, nobody), May::Never);
 
-    // taken back before he came: first the row says so, then the log
+    // Taken back before he came: first the row says so, then the log. He hears the same as `nobody`. RED when he hears that
+    // the right ended: a stranger with a list of numbers finds out who was in the account once.
     bed.member_is(EMIL, MemberState::Removed);
-    assert_eq!(joins(&bed, member(EMIL)), May::Ended);
+    assert_eq!(joins(&bed, member(EMIL)), May::Never);
+    bed.member_is(BOB, MemberState::Suspended);
+    assert_eq!(joins(&bed, member(BOB)), May::Never);
     bed.leaves(CARL);
-    assert_eq!(joins(&bed, member(CARL)), May::Ended);
+    assert_eq!(joins(&bed, member(CARL)), May::Never);
 }
 
 #[test]

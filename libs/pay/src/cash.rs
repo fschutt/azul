@@ -39,7 +39,7 @@ const CASH_OFFER: &str =
 /// alone; `None` where its pill would not show (a subscription, an app that prints nothing).
 #[must_use]
 pub fn choice(ctx: &PillContext) -> Option<Choice> {
-    let offer = Offer::parse(CASH_OFFER, &OfferContext { fakes: false }).ok()?;
+    let offer = Offer::parse(CASH_OFFER, &OfferContext::of_this_app()).ok()?;
     let pill = pills::pills(&offer, ctx)
         .into_iter()
         .find(|p| p.method == Method::Cash)?;
