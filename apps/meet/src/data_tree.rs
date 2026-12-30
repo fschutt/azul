@@ -388,11 +388,10 @@ pub(crate) fn batch_landed(s: &mut MeetState, batch: store::Batch) -> bool {
     for (write, why) in &batch.result.failed {
         eprintln!("[azmeet] not saved: {}: {why}", write.key());
     }
-    let notes = s.notes.landed(&batch.result);
-    match s.files.finish(batch) {
-        store::Landed::Changed => true,
-        store::Landed::Same => notes,
-    }
+    let failed = s.notes.not_landed(&batch.result);
+    let files = s.files.finish(batch);
+    let saved = s.notes.landed();
+    files == store::Landed::Changed || failed || saved
 }
 
 extern "C" fn on_saved(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {

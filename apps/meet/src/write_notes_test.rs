@@ -341,11 +341,11 @@ fn notes_are_saved_when_their_file_is_on_the_disk() {
     std::fs::write(&full, "x").unwrap();
     let mut s = MeetState::new("Ada", make_kit());
     let done = finished("room-1", Ok(output("# Title\n")), true);
-    let (key, bytes) = done.file.expect("a file to write");
+    let file = done.file.expect("a file to write");
     s.notes.begin("room-1");
     s.notes.end("room-1", done.status, done.excerpt);
-    s.notes.writes(&key);
-    s.files.put(vec![(key, bytes).into()]);
+    let file = s.notes.writes(file);
+    s.files.put(vec![file]);
     let batch = s.files.take().expect("a batch");
     assert!(data_tree::batch_landed(&mut s, store::write(&full, batch)));
     assert!(view(&s, "room-1").status.starts_with("The notes could not be written: "), "{}", view(&s, "room-1").status);
@@ -356,4 +356,28 @@ fn notes_are_saved_when_their_file_is_on_the_disk() {
     assert!(data_tree::batch_landed(&mut s, store::write(dir.path(), batch)));
     assert_eq!(view(&s, "room-1").status, "Notes saved: meet/room-1/notes.md");
     assert_eq!(data_tree::notice_shown(&s), "", "the line goes when the file is there");
+}
+
+/// "Write notes" twice, with a disk that is still at the first ones: "Notes saved" was said for the second ones, which were not there yet.
+#[test]
+fn notes_that_are_written_twice_are_saved_when_the_second_ones_are_on_the_disk() {
+    let _words = crate::l10n::in_english();
+    let dir = azul_storage::testing::TempDir::new("meet-notes-twice");
+    let mut s = MeetState::new("Ada", make_kit());
+    let write_notes = |s: &mut MeetState, words: &str| {
+        let done = finished("room-1", Ok(output(words)), true);
+        s.notes.begin("room-1");
+        s.notes.end("room-1", done.status, done.excerpt);
+        let file = s.notes.writes(done.file.expect("a file to write"));
+        s.files.put(vec![file]);
+    };
+    write_notes(&mut s, "# First\n");
+    let first = s.files.take().expect("a batch");
+    write_notes(&mut s, "# Second\n");
+    data_tree::batch_landed(&mut s, store::write(dir.path(), first));
+    let not_yet = view(&s, "room-1").status;
+    assert!(!not_yet.starts_with("Notes saved"), "{not_yet}");
+    let second = s.files.take().expect("the second ones");
+    assert!(data_tree::batch_landed(&mut s, store::write(dir.path(), second)));
+    assert_eq!(view(&s, "room-1").status, "Notes saved: meet/room-1/notes.md");
 }

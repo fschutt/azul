@@ -17,7 +17,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
 };
@@ -129,6 +129,9 @@ pub(crate) struct Notes {
     stop: Option<Arc<AtomicBool>>,
     status: Text,
     file: NotesFile,
+    /// The newest write of notes that is on the disk (the files say it, `store::Told`), and how many there were.
+    on_disk: Arc<AtomicU64>,
+    writes: u64,
     excerpt: Vec<String>,
     /// "Sent to <provider>", when a request left this device.
     sent: Option<Text>,
@@ -142,26 +145,36 @@ enum NotesFile {
     /// None is to be written, or it is on the disk.
     #[default]
     Settled,
-    /// It is being written, or could not be yet.
-    Open { key: String },
+    /// It is being written, or could not be yet. An earlier write of the same notes can land before this one, `write`.
+    Open { key: String, write: u64 },
 }
 
 impl Notes {
-    /// The notes are done and `key` is being written: "Notes saved" is said when it is on the disk ([`Notes::landed`]).
-    pub(crate) fn writes(&mut self, key: &str) {
-        self.file = NotesFile::Open { key: key.to_string() };
+    /// The notes are done: the file to write. "Notes saved" is said when it is on the disk ([`Notes::landed`]).
+    pub(crate) fn writes(&mut self, (key, bytes): (String, Vec<u8>)) -> store::File {
+        self.writes += 1;
+        self.file = NotesFile::Open { key: key.clone(), write: self.writes };
+        store::File { key, bytes, written: Some((self.on_disk.clone(), self.writes)) }
     }
 
-    /// Files were written, or not. Answers whether the status says something else now.
-    pub(crate) fn landed(&mut self, result: &BatchResult) -> bool {
-        let NotesFile::Open { key } = &self.file else {
+    /// Files were written. Answers whether the status says something else now.
+    pub(crate) fn landed(&mut self) -> bool {
+        let NotesFile::Open { key, write } = &self.file else {
             return false;
         };
-        if result.done.contains(key) {
-            self.status = data_tree::say("azmeet-notes-written", &[("file", Arg::from(key.clone()))]);
-            self.file = NotesFile::Settled;
-            return true;
+        if self.on_disk.load(Ordering::Acquire) < *write {
+            return false;
         }
+        self.status = data_tree::say("azmeet-notes-written", &[("file", Arg::from(key.clone()))]);
+        self.file = NotesFile::Settled;
+        true
+    }
+
+    /// Files could not be written. Answers whether the status says something else now.
+    pub(crate) fn not_landed(&mut self, result: &BatchResult) -> bool {
+        let NotesFile::Open { key, .. } = &self.file else {
+            return false;
+        };
         let failed = result.failed.iter().find(|(write, _)| write.key() == key);
         if let Some((_, why)) = failed {
             self.status = data_tree::say("azmeet-notes-failed", &[("why", Arg::from(why.clone()))]);
@@ -627,8 +640,8 @@ fn finish(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny, done: Done) 
     s.notes.end(&meeting, done.status, done.excerpt);
     s.notes.provider(done.sent, problem);
     if let Some(file) = done.file {
-        s.notes.writes(&file.0);
-        data_tree::keep(s, info, app, vec![file.into()]);
+        let file = s.notes.writes(file);
+        data_tree::keep(s, info, app, vec![file]);
     }
 }
 
