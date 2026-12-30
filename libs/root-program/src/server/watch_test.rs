@@ -63,6 +63,12 @@ impl Computer {
                 well("")
             }
             ["groupadd" | "install", ..] => well(""),
+            ["/usr/local/bin/azlin-root", "outside"] => {
+                assert!(properties.contains(&"--property=DynamicUser=yes"));
+                let question = if text_of(input).starts_with(r#"{"knock""#) { "knock" } else { "addresses" };
+                let (code, printed) = self.says.borrow().get(question).cloned().unwrap_or((1, String::new()));
+                Said::Code { code, printed }
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -190,6 +196,62 @@ fn a_look_at_the_mail_server_reads_the_queue_and_the_certificate() {
     assert_eq!(look(json!(["x:QueuedMessage/query", { "ids": [] }, "q"])), (Seen::NotKnown, ends));
     computer.fails.borrow_mut().insert("openssl s_client");
     assert_eq!(look(json!(["x:QueuedMessage/query", { "ids": [], "total": 0 }, "q"])), (Seen::Known(0), Seen::NotKnown));
+}
+
+/// A mail server that keeps one report.
+struct Reported;
+
+impl MailServer for Reported {
+    fn post(&self, _user: u32, _login: &str, body: &[u8]) -> Posted {
+        let request: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(request["methodCalls"][1][1]["#ids"]["resultOf"], request["methodCalls"][0][2]);
+        let records = json!({ "0": { "sourceIp": "192.0.2.9", "count": 3, "evaluatedDkim": "pass", "evaluatedSpf": "fail" } });
+        let report = json!({ "report": { "orgName": "r.example", "reportId": "1", "policyDomain": "example.org", "records": records } });
+        let answers = json!([["x:DmarcExternalReport/query", { "ids": ["a"] }, "q"], ["x:DmarcExternalReport/get", { "list": [report] }, "r"]]);
+        Posted::Answer(Zeroizing::new(json!({ "methodResponses": answers }).to_string().into_bytes()))
+    }
+}
+
+#[test]
+fn what_others_make_of_the_mail_is_known_part_by_part() {
+    let (bed, computer) = bed("watch-reputation");
+    bed.owned.bed.home.place().make_folder(Path::new("/etc/stalwart"), 0o750).unwrap();
+    bed.owned.bed.put("/etc/stalwart/cli.env", "STALWART_USER=admin\nSTALWART_PASSWORD=0123\n");
+    bed.owned.work.borrow_mut().mail = Box::new(Reported);
+    let domain = DnsName::try_from("example.org".to_string()).unwrap();
+    let look = |names: Vec<DnsName>| match own(&bed, Order::LookReputation { names, domain: domain.clone() }) {
+        Ended::Done(crate::Done::Watch(Done::Reputation(found))) => found,
+        other => panic!("{other:?}"),
+    };
+    computer.say("addresses", 0, r#"{"addresses":[{"known":["127.0.0.4"]},{"known":[]}]}"#);
+    let found = look(vec![mail_host(), mail_host()]);
+    assert_eq!(found.names, [Seen::Known(vec![std::net::Ipv4Addr::new(127, 0, 0, 4)]), Seen::Known(Vec::new())]);
+    let Seen::Known(reports) = &found.reports else { panic!("{found:?}") };
+    assert_eq!((reports.reports, reports.messages, reports.passed), (1, 3, 3));
+    // this server has no log of a mail server, which is not the same as no mail
+    assert_eq!(found.deliveries, Seen::NotKnown);
+
+    // the other process fails, and the rest is there
+    computer.say("addresses", 1, "");
+    let found = look(vec![mail_host()]);
+    assert!(found.names == [Seen::NotKnown] && found.reports != Seen::NotKnown);
+    // without a name nobody is asked
+    let before = computer.called("/usr/local/bin/azlin-root");
+    assert!(look(Vec::new()).names.is_empty());
+    assert_eq!(computer.called("/usr/local/bin/azlin-root"), before);
+}
+
+#[test]
+fn one_order_calls_a_few_and_not_the_whole_internet() {
+    let (bed, computer) = bed("watch-knock");
+    computer.say("knock", 0, r#"{"knocked":[{"greeted":{"code":220}}]}"#);
+    assert_eq!(own(&bed, Order::Knock { hosts: vec![mail_host()] }), done(Done::Knocked(vec![crate::watch::reputation::Knock::Greeted { code: 220 }])));
+    // an answer for one host is none for two
+    assert_eq!(own(&bed, Order::Knock { hosts: vec![mail_host(); 2] }), no(No::NoAnswer));
+    let before = computer.calls.borrow().len();
+    assert_eq!(own(&bed, Order::Knock { hosts: vec![mail_host(); HOSTS_MOST + 1] }), no(No::TooMany));
+    assert_eq!(own(&bed, Order::LookReputation { names: vec![mail_host(); NAMES_MOST + 1], domain: mail_host() }), no(No::TooMany));
+    assert_eq!(computer.calls.borrow().len(), before);
 }
 
 #[test]

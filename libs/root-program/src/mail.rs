@@ -38,6 +38,12 @@ pub enum Order {
     SetRelays { relays: Relays },
     /// How much mail a program may put into a mailbox in an hour. The mail server starts again with it.
     SetUploads { uploads: Uploads },
+    /// Sends a message to the mailbox, looks for it there with this password, and deletes it.
+    TryMailbox {
+        address: Address,
+        #[serde(with = "azlin_orders::secret")]
+        password: SecretText,
+    },
 }
 
 /// The limit for mail that is put into a mailbox and did not come over the network.
@@ -149,6 +155,7 @@ impl Order {
             Order::NewAdministrator => "mail-new-administrator",
             Order::SetRelays { .. } => "mail-set-relays",
             Order::SetUploads { .. } => "mail-set-uploads",
+            Order::TryMailbox { .. } => "mail-try-mailbox",
         }
     }
 
@@ -163,7 +170,9 @@ impl Order {
             | Order::EndWays { .. }
             | Order::NewAdministrator
             | Order::SetRelays { .. }
-            | Order::SetUploads { .. } => Does::Changes,
+            | Order::SetUploads { .. }
+            // a message comes and goes
+            | Order::TryMailbox { .. } => Does::Changes,
         }
     }
 
@@ -184,6 +193,8 @@ impl Order {
             Order::SetRelays { .. } => Role::Admin,
             // one of two limits, for people who can sign in
             Order::SetUploads { .. } => Role::Admin,
+            // whoever gives it has the password already
+            Order::TryMailbox { .. } => Role::Admin,
         }
     }
 }
@@ -200,6 +211,20 @@ pub enum Done {
     NewAdministrator,
     Relays(OldRelays),
     Uploads(Uploads),
+    Tried(Tried),
+}
+
+/// What became of the message to a mailbox. The time is the one from the moment when the mail server took it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tried {
+    /// The mailbox has another password. Nothing was sent.
+    NotLetIn,
+    /// The mail server did not take the message.
+    NotTaken,
+    /// It took the message, which was not in the mailbox after this time.
+    Late { seconds: u64 },
+    Arrived { seconds: u64 },
 }
 
 /// What a lock did. The old password is out in any case, also when another part could not be done.

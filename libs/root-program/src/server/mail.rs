@@ -14,6 +14,7 @@ mod administrator;
 mod deliveries;
 #[cfg(test)]
 mod fake;
+mod hand_in;
 mod link;
 #[cfg(test)]
 mod live_test;
@@ -22,6 +23,7 @@ mod password;
 mod relays;
 mod reports;
 mod sending;
+mod trial;
 mod uploads;
 mod ways;
 
@@ -41,7 +43,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-pub use self::link::Posted;
+pub use self::{hand_in::HandedIn, link::Posted};
 pub(super) use self::{deliveries::deliveries, reports::reports};
 use self::link::{administration, ask_the_kernel, Link, PATIENCE};
 use super::system::System;
@@ -68,6 +70,11 @@ pub trait MailServer {
     /// Sends one request to its administration, signed in with `login` (`Basic ...`). `user` is the account that has to be at the other end.
     fn post(&self, user: u32, login: &str, body: &[u8]) -> Posted;
 
+    /// Gives it a message for one of its mailboxes, as another mail server does.
+    fn hand_in(&self, _user: u32, _to: &Address, _message: &str) -> HandedIn {
+        HandedIn::No(No::NotUp)
+    }
+
     /// A moment until it is asked again, while it starts.
     fn wait(&self) {
         std::thread::sleep(Duration::from_secs(1));
@@ -83,6 +90,10 @@ pub struct Real {
 impl MailServer for Real {
     fn post(&self, user: u32, login: &str, body: &[u8]) -> Posted {
         Link { to: administration(), user, other_end: &ask_the_kernel(&self.proc), patience: PATIENCE }.post("/jmap", login, body)
+    }
+
+    fn hand_in(&self, user: u32, to: &Address, message: &str) -> HandedIn {
+        hand_in::hand_in(&Link { to: hand_in::door(), user, other_end: &ask_the_kernel(&self.proc), patience: PATIENCE }, to, message)
     }
 }
 
@@ -457,7 +468,8 @@ pub fn rights(order: &Order) -> &'static [Right] {
         | Order::EndWays { .. }
         | Order::NewAdministrator
         | Order::SetRelays { .. }
-        | Order::SetUploads { .. } => &[Right::Files],
+        | Order::SetUploads { .. }
+        | Order::TryMailbox { .. } => &[Right::Files],
     }
 }
 
@@ -473,6 +485,7 @@ pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, pla
         Order::NewAdministrator => administrator::renew(server, system, place, rng),
         Order::SetRelays { relays } => relays::set(server, place, &relays, rng),
         Order::SetUploads { uploads } => uploads::set(server, system, place, uploads),
+        Order::TryMailbox { address, password } => trial::try_mailbox(server, place, &address, &password, rng),
     }
 }
 

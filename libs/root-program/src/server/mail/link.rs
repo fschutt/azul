@@ -1,4 +1,4 @@
-//! One request to the mail server on this machine, over HTTP.
+//! The connection to the mail server on this machine, and one request over HTTP.
 //!
 //! The mail server is administered on `127.0.0.1:8080`. While it is stopped, any account of the machine can listen there and would get the password of
 //! the administrator. So the connection comes first, then the kernel says which user has its other end, and only then the first byte is sent. A program
@@ -49,9 +49,9 @@ pub struct Link<'a> {
 }
 
 /// Reads until a point in time. The limit of a socket alone is one for each read, so an answer that comes byte by byte would never end.
-struct Until<'a> {
-    stream: &'a TcpStream,
-    end: Instant,
+pub(super) struct Until<'a> {
+    pub(super) stream: &'a TcpStream,
+    pub(super) end: Instant,
 }
 
 impl io::Read for Until<'_> {
@@ -73,7 +73,7 @@ pub fn ask_the_kernel(proc: &Path) -> impl Fn(SocketAddr, SocketAddr) -> Read<Ot
 
 impl Link<'_> {
     /// Opens the connection, and waits until a process has its other end.
-    fn open(&self) -> Result<TcpStream, No> {
+    pub(super) fn open(&self) -> Result<TcpStream, No> {
         let stream = TcpStream::connect_timeout(&self.to, TO_TAKE).map_err(|error| match error.kind() {
             io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut => No::NotUp,
             _ => No::ListenerNotKnown,

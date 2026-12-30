@@ -88,7 +88,7 @@ fn plain(word: &str) -> bool {
 }
 
 impl Administered<'_> {
-    fn mailbox(&self, address: &Address) -> Result<Named, No> {
+    pub(super) fn mailbox(&self, address: &Address) -> Result<Named, No> {
         match self.find(address)? {
             (_, Holder::Nobody) => Err(No::NoMailbox),
             (_, Holder::Has(found)) if found.kind != "User" => Err(No::NotAMailbox),
