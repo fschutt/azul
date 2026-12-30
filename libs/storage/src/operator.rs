@@ -1,5 +1,5 @@
 //! A storage operator other than Azlin, as the network of this device sees it: the hosts its drives and its token
-//! server run on, and the keys its prices are signed with.
+//! server run on, and who signs its prices.
 //!
 //! An [`OperatorTrust`] is made from an operator's card after the card's signature was checked (`operators.rs` of
 //! azlin-appkit-config, the only caller: `token_server_gate` counts it). A transport made for one is of the class
@@ -11,42 +11,12 @@
 
 use std::fmt;
 
-use azul_crypto::{registry::SUITE_STRONG_1024, sig::VerifyKeys};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-
 use crate::trust::{host_of_url, https_only, is_azlin_host, is_https};
 
 /// The most host rules of one card.
 pub const MAX_OPERATOR_HOSTS: usize = 16;
-/// The most price keys of one card: the current one, the next, and the one before. One is 2,624 bytes long.
-pub const MAX_PRICE_KEYS: usize = 3;
 /// The hex digits of an operator's id.
 pub const OPERATOR_ID_HEX: usize = 64;
-
-/// A public key an operator signs its price ladder with: of suite 3, Ed25519 and ML-DSA-87, and a ladder counts only when both
-/// signed it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PriceKey {
-    /// The key's generation: a signed ladder names it.
-    pub generation: u32,
-    pub key: VerifyKeys,
-}
-
-impl PriceKey {
-    /// The key of `generation` with the public half `text`, base64.
-    ///
-    /// # Errors
-    ///
-    /// The text is no public key of suite 3.
-    pub fn read(generation: u32, text: &str) -> Result<PriceKey, String> {
-        let bytes = STANDARD
-            .decode(text.trim())
-            .map_err(|_| format!("the price key {generation} is no base64"))?;
-        let key = VerifyKeys::from_bytes(SUITE_STRONG_1024, &bytes)
-            .map_err(|_| format!("the price key {generation} has the wrong length"))?;
-        Ok(PriceKey { generation, key })
-    }
-}
 
 /// Where the requests of one operator's drives may go, and whose prices are its own.
 #[derive(Clone, PartialEq, Eq)]
@@ -56,7 +26,7 @@ pub struct OperatorTrust {
     token_server: String,
     hosts: Vec<String>,
     test: bool,
-    price_keys: Vec<PriceKey>,
+    prices: Option<String>,
 }
 
 impl fmt::Debug for OperatorTrust {
@@ -123,7 +93,8 @@ pub fn check_host_rule(rule: &str) -> Result<(), String> {
 impl OperatorTrust {
     /// The operator `id` (64 hex digits: the hash of its public keys) called `name`, whose token server is at
     /// `token_server` and whose storage is at `hosts` ([`check_host_rule`]; the token server's own host is always one of
-    /// them). `test`: the test cluster of this computer; its card names no hosts.
+    /// them). `test`: the test cluster of this computer; its card names no hosts. `prices`: who signs its prices, as
+    /// [`OperatorTrust::prices`] gives it.
     ///
     /// # Errors
     ///
@@ -135,7 +106,7 @@ impl OperatorTrust {
         token_server: &str,
         hosts: &[String],
         test: bool,
-        price_keys: Vec<PriceKey>,
+        prices: Option<String>,
     ) -> Result<OperatorTrust, String> {
         let id_ok = id.len() == OPERATOR_ID_HEX
             && id
@@ -144,10 +115,8 @@ impl OperatorTrust {
         if !id_ok {
             return Err(String::from("the operator has no id"));
         }
-        if hosts.len() > MAX_OPERATOR_HOSTS || price_keys.len() > MAX_PRICE_KEYS {
-            return Err(format!(
-                "a card names at most {MAX_OPERATOR_HOSTS} hosts and {MAX_PRICE_KEYS} price keys"
-            ));
+        if hosts.len() > MAX_OPERATOR_HOSTS {
+            return Err(format!("a card names at most {MAX_OPERATOR_HOSTS} hosts"));
         }
         let token_server = token_server.trim();
         let (scheme, authority) = token_server
@@ -186,7 +155,7 @@ impl OperatorTrust {
             token_server: token_server.to_string(),
             hosts: rules,
             test,
-            price_keys,
+            prices,
         })
     }
 
@@ -220,10 +189,12 @@ impl OperatorTrust {
         self.test
     }
 
-    /// The keys its prices are signed with.
+    /// Who signs its prices, as its card says it: `azlin_cluster_map::prices::PriceAnchor` written out, `g1:<name of the root
+    /// key>:<name of the cluster>`. This crate only carries it: whoever checks a price reads it, and shows none when he cannot.
+    /// `None`: the card names nobody, so no price of this operator is shown.
     #[must_use]
-    pub fn price_keys(&self) -> &[PriceKey] {
-        &self.price_keys
+    pub fn prices(&self) -> Option<&str> {
+        self.prices.as_deref()
     }
 
     /// Whether an address from a node list may stand in for `host` when its name does not answer: for a host of the card

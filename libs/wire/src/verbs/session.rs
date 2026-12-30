@@ -319,7 +319,7 @@ choice! {
     PriceTable {
         /// The operator has not signed one. This is not "it costs nothing".
         1 None,
-        /// The body is the list, signed by the operator, and the word of the root key for each key that signed it.
+        /// The body is an `azlin_cluster_map::prices::SignedPrices`: the lists, and the word of the root key for each key that signed one.
         2 Signed { number: PricesNumber },
     }
 }

@@ -1,5 +1,6 @@
 //! The two signed logs, the team log of an account and the chain of each space: `team_log_append`, `team_log_get`, `space_create`, `space_key_rotate`,
-//! `space_history_set`, `space_chain_get`, `grant_set`, `grant_revoke`, and the wrapped keys that go with their entries, `space_key_get`.
+//! `space_history_set`, `space_chain_get`, `grant_set`, `grant_revoke`, the wrapped keys that go with their entries, `space_key_get`, and
+//! those that come later, `keys_add`.
 //!
 //! What an entry says stands in its signed bytes, and `azlin_teamlog` and `azlin_spaces` read them. Nothing of it is said a second time in a
 //! header, because then the two could differ.
@@ -23,7 +24,7 @@ use crate::{
         EntryCount, Envelope, List, Rows, SealedNames, SealedNote, Setting, Signatures,
         SpaceEntryBytes, TeamEntryBytes,
     },
-    verbs::data::Rest,
+    verbs::data::{paired, Rest},
 };
 
 // ---- entries ----
@@ -277,7 +278,7 @@ header! {
 impl Body for SpaceChange {
     fn check(&self) -> Result<(), Bad> {
         if let Setting::Is(ends) = &self.ends {
-            ends.check()?;
+            Body::check(ends)?;
         }
         match &self.guests {
             Setting::Is(guests)
@@ -456,6 +457,10 @@ choice! {
         /// The note for a new device, a [`SealedNote`]. It is no key: the body of the answer is the note alone, and `not_found` says that nobody
         /// left one.
         4 Note,
+        /// Who should have this key and has no wrap of it yet, for somebody who may have the key himself. The body is a [`MissingWraps`]. `from` names the
+        /// key, and when a newer one is there the answer is `conflict`. Example: a group has a new key, and nobody has wrapped it to Anna's new
+        /// phone yet. It is the word of the server, so the device wraps only for people whom its own lists name.
+        5 Missing { of: KeyOf },
     }
 }
 
@@ -482,7 +487,7 @@ header! {
 }
 
 header! {
-    /// The body is a [`WrappedKeys`], and for [`KeysOf::Note`] a [`SealedNote`].
+    /// The body is a [`WrappedKeys`], for [`KeysOf::Note`] a [`SealedNote`], and for [`KeysOf::Missing`] a [`MissingWraps`].
     SpaceKeyGetAnswer {
         /// Whether there are more. The next question names the last wrap of this part.
         1 must rest: Rest,
@@ -511,6 +516,35 @@ impl SpaceKeyGetAnswer {
         Ok(match self.rest {
             Rest::End => None,
             Rest::More => body.keys.as_slice().last().map(WrappedKey::place),
+        })
+    }
+
+    /// The same for the list of those who have no wrap.
+    ///
+    /// # Errors
+    ///
+    /// As for [`SpaceKeyGetAnswer::next`].
+    pub fn next_missing(
+        &self,
+        asked: &SpaceKeyGet,
+        body: &MissingWraps,
+    ) -> Result<Option<WrapPlace>, Bad> {
+        body.check()?;
+        let wraps = body.wraps.as_slice();
+        self.rest.check_count(wraps.len())?;
+        let place = |wrap: &MissingWrap| WrapPlace {
+            epoch: asked.from,
+            kind: wrap.kind,
+            recipient: wrap.recipient,
+        };
+        if let (Setting::Is(after), Some(first)) = (asked.after, wraps.first()) {
+            if place(first) <= after {
+                return Err(Bad::NotAllowed { field: "wraps" });
+            }
+        }
+        Ok(match self.rest {
+            Rest::End => None,
+            Rest::More => wraps.last().map(place),
         })
     }
 }
@@ -545,6 +579,33 @@ impl Body for WrappedKeys {
     }
 }
 
+header! {
+    /// Somebody who should have a key and has no wrap of it.
+    #[derive(Copy, PartialOrd, Ord)]
+    MissingWrap {
+        1 must kind: WrapKind,
+        2 must recipient: KeyId,
+    }
+}
+
+header! {
+    /// The body of the answer for [`KeysOf::Missing`], in the order of the kinds and the recipients.
+    MissingWraps {
+        1 must wraps: List<MissingWrap, 0, ENVELOPES_MOST>,
+    }
+}
+
+const _: () = assert!(
+    MissingWraps::MOST <= WrappedKeys::MOST,
+    "the answer to `space_key_get` has the limit of the longer one of its bodies"
+);
+
+impl Body for MissingWraps {
+    fn check(&self) -> Result<(), Bad> {
+        self.wraps.rises("wraps")
+    }
+}
+
 impl Ask for SpaceKeyGet {
     const VERB: Verb = Verb::SpaceKeyGet;
     type Answer = SpaceKeyGetAnswer;
@@ -552,10 +613,114 @@ impl Ask for SpaceKeyGet {
     fn right(&self) -> Right {
         Right::Own
     }
+
+    fn check(&self) -> Result<(), Bad> {
+        if let (KeysOf::Missing { .. }, Setting::Is(after)) = (self.of, self.after) {
+            // The list is about one key.
+            if after.epoch != self.from {
+                return Err(Bad::NotAllowed { field: "after" });
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Answer for SpaceKeyGetAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(WrappedKeys::MOST)
+    }
+}
+
+// ---- keys_add ----
+
+header! {
+    /// Leaves wraps of keys that are there already, without an entry. The body is a [`NewWraps`].
+    ///
+    /// Example: Anna's laptop is stolen, and the group "sales" gets a new key while Anna's own key is due, so nobody can wrap it to her. An hour later
+    /// her phone makes her new key, and from then on every member of the group can leave her a wrap with this message. It gives nobody a right:
+    /// the node takes a wrap only for somebody who should have the key now, and from somebody who may have it himself.
+    KeysAdd {}
+}
+
+header! {
+    /// The body of `keys_add`. The wraps may belong to several groups and spaces.
+    NewWraps {
+        1 must keys: List<WrappedKey, 1, ENVELOPES_MOST>,
+    }
+}
+
+words! {
+    /// What is wrong with a wrap. The node finds it without a secret.
+    WhyUnsound {
+        1 Suite,
+        /// It is sealed to another key than the one that it names.
+        2 Recipient,
+        /// It belongs to another account, space, group or number of a key.
+        3 Context,
+        /// It names a device that is not the sender's.
+        4 Signer,
+        5 Signature,
+    }
+}
+
+choice! {
+    /// What became of one wrap.
+    #[derive(Copy)]
+    WrapAdded {
+        1 Stored,
+        /// There is a wrap of this key to this recipient, and it stays. A thief with a device could otherwise replace the only good one.
+        2 AlreadyThere,
+        /// No signed entry names this key, or there is a newer one.
+        3 NotNewest,
+        /// The recipient should not have this key, or the sender may not have it.
+        4 NoClaim,
+        /// The recipient lost a device and has not made a new key yet. A wrap to the old one could be opened with the lost device.
+        5 KeyDue,
+        6 Unsound { why: WhyUnsound },
+    }
+}
+
+header! {
+    /// The body is a [`WrapsAdded`].
+    KeysAddAnswer {}
+}
+
+header! {
+    /// The body of the answer to `keys_add`: what became of each wrap, in the order in which they were sent.
+    WrapsAdded {
+        1 must outcomes: List<WrapAdded, 1, ENVELOPES_MOST>,
+    }
+}
+
+impl WrapsAdded {
+    /// Each wrap with what became of it.
+    ///
+    /// # Errors
+    ///
+    /// The answer has another count than the question.
+    pub fn pairs<'a>(
+        &'a self,
+        asked: &'a NewWraps,
+    ) -> Result<Vec<(&'a WrappedKey, &'a WrapAdded)>, Bad> {
+        paired(asked.keys.as_slice(), self.outcomes.as_slice())
+    }
+}
+
+impl Ask for KeysAdd {
+    const VERB: Verb = Verb::KeysAdd;
+    type Answer = KeysAddAnswer;
+
+    fn right(&self) -> Right {
+        Right::Own
+    }
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(NewWraps::MOST)
+    }
+}
+
+impl Answer for KeysAddAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(WrapsAdded::MOST)
     }
 }

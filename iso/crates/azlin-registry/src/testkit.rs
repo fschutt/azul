@@ -34,7 +34,7 @@ use azlin_regbase::{
 use azlin_seams::{hash48, ByteCount};
 
 use crate::apply::{Applied, ApplyCtx};
-use crate::entries::{EntryKey, EntryRow, LogOf};
+use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::StoreError;
 use crate::events::DerivedEvent;
 use crate::family;
@@ -1119,6 +1119,7 @@ impl Fixture {
             entitlement_version: 0,
             period_until: None,
             quota: ByteCount::gib(10),
+            held: None,
             seats: 1,
             retention: Span::days(30),
             regions_allowed: RegionSet::empty(),
@@ -1362,6 +1363,7 @@ pub fn golden_changes() -> Vec<Change> {
         entitlement_version: 3,
         period_until: Some(day(30)),
         quota: ByteCount::gib(100),
+        held: Some(ByteCount::gib(120)),
         seats: 25,
         retention: Span::days(90),
         regions_allowed: RegionSet::new(vec![RegionId::new(2), RegionId::new(1)])

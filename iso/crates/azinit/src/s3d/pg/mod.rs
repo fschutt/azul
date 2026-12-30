@@ -62,6 +62,7 @@ use futures::future::MaybeDone;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use self::budget::{Budgets, LINK_BYTES_PER_SEC};
 use self::heal::{heal_pg, Ctx, Healed};
@@ -230,6 +231,13 @@ pub struct Short {
     pub long_away: u64,
     /// Those of which nobody can say it yet, because a disk that is there did not answer ([`Healed::not_asked`]).
     pub not_asked: u64,
+    /// The same, after [`UNANSWERED_PASSES`] passes without the answer.
+    pub silent: u64,
+    /// Those of which nobody can say it, because a disk may have the rest that is quiet for a short time
+    /// ([`Healed::maybe`]).
+    pub maybe: u64,
+    /// The same with a disk that is quiet for long ([`Healed::long_maybe`]).
+    pub long_maybe: u64,
     /// Those of which nobody can say whether a saved file has them ([`Healed::behind`]).
     pub behind: u64,
 }
@@ -239,12 +247,11 @@ pub struct Short {
 enum Patience {
     /// The next pass asks again.
     Waits,
-    /// It asked [`UNANSWERED_PASSES`] times. What nobody could be asked about counts as lost now.
+    /// It asked [`UNANSWERED_PASSES`] times. Somebody has to look at the disk now.
     Over,
 }
 
-/// So many passes in a row a disk may leave a question about a short chunk without an answer. After that the chunk
-/// counts as lost.
+/// So many passes in a row a disk may leave a question about a short chunk without an answer. After that it rings.
 const UNANSWERED_PASSES: u32 = 5;
 
 /// How loudly the operator hears of the short chunks.
@@ -263,23 +270,46 @@ impl Short {
         self.away = self.away.saturating_add(healed.away);
         self.long_away = self.long_away.saturating_add(healed.long_away);
         self.behind = self.behind.saturating_add(healed.behind);
-        match patience {
-            Patience::Waits => self.not_asked = self.not_asked.saturating_add(healed.not_asked),
-            Patience::Over => {}
-        }
+        self.maybe = self.maybe.saturating_add(healed.maybe);
+        self.long_maybe = self.long_maybe.saturating_add(healed.long_maybe);
+        let unanswered = match patience {
+            Patience::Waits => &mut self.not_asked,
+            Patience::Over => &mut self.silent,
+        };
+        *unanswered = unanswered.saturating_add(healed.not_asked);
     }
 
-    /// Those that nobody has any more.
+    /// Those that nobody has any more: every server that is up has said so, and none is away that may have them.
     fn lost(self) -> u64 {
-        let others = [self.away, self.long_away, self.not_asked, self.behind];
-        let others = others.into_iter().fold(0, u64::saturating_add);
-        self.all.saturating_sub(others)
+        self.all.saturating_sub(self.may_come_back())
+    }
+
+    /// The others: they come back with a server, or nobody knows yet.
+    fn may_come_back(self) -> u64 {
+        [
+            self.away,
+            self.long_away,
+            self.not_asked,
+            self.silent,
+            self.maybe,
+            self.long_maybe,
+            self.behind,
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
+    }
+
+    /// Those that stay away until somebody does something.
+    fn stuck(self) -> u64 {
+        self.long_away
+            .saturating_add(self.silent)
+            .saturating_add(self.long_maybe)
     }
 
     /// The worse of two looks at the same groups. One example: the first finds 10 that are all only away, the second
     /// finds 3 that nobody has. The second one counts.
     fn worse(self, other: Short) -> Short {
-        let weight = |short: Short| (short.lost(), short.long_away, short.all);
+        let weight = |short: Short| (short.lost(), short.stuck(), short.all);
         if weight(self) >= weight(other) {
             self
         } else {
@@ -288,7 +318,7 @@ impl Short {
     }
 
     fn ring(self) -> Ring {
-        if self.lost() > 0 || self.long_away > 0 {
+        if self.lost() > 0 || self.stuck() > 0 {
             Ring::Alarm
         } else {
             Ring::Warning
@@ -318,6 +348,25 @@ impl Short {
             self.away,
             "come back with disks that do not answer now: bring their server back with its disks"
                 .into(),
+        );
+        let minutes = azlin_proto::placement::liveness::SERVER_OUT_SECS.to_i64() / 60;
+        part(
+            self.long_maybe,
+            format!(
+                "are not known: every disk that answers has none of their other shards, and disks that do not answer for \
+                 more than {minutes} minutes may have them: bring their server back with its disks"
+            ),
+        );
+        part(
+            self.maybe,
+            "are not known yet: a server that does not answer now may have their other shards"
+                .into(),
+        );
+        part(
+            self.silent,
+            format!(
+                "are not known: a disk did not say what it has in {UNANSWERED_PASSES} looks, look after its server"
+            ),
         );
         part(
             self.not_asked,
@@ -354,6 +403,14 @@ struct Counted {
     lost_chunks: Vec<(u32, [u8; 16])>,
 }
 
+/// What the last pass found, and when it began ([`PgEngine::last_look`]).
+#[derive(Debug, Clone)]
+pub struct LastLook {
+    pub health: PgHealth,
+    /// None before the first pass since the start.
+    pub began: Option<Instant>,
+}
+
 pub struct PgEngine {
     /// This server's view of its own disks' liveness and its own maintenance flag; the
     /// compaction and the upgrade gate set maintenance here. Read through [`PgEngine::own_liveness`].
@@ -388,8 +445,9 @@ pub struct PgEngine {
     rate: Volatile<Mutex<(i64, u64, u64)>>,
     /// The disks that came back, and what the passes do about it.
     returns: Volatile<Returns>,
-    /// What was seen before the last pass took its view.
-    looked: Volatile<Mutex<Seen>>,
+    /// What was seen before the last pass took its view, and when it began. Written and read while `health` is held, so
+    /// both are always of the same pass.
+    looked: Volatile<Mutex<(Seen, Option<Instant>)>>,
     /// The groups with a short chunk about which a disk did not answer, and in how many passes in a row.
     unanswered: Volatile<Mutex<BTreeMap<u32, u32>>>,
     /// Set while a pass runs when the view changed under it; the pass stops early.
@@ -469,7 +527,7 @@ impl PgEngine {
             repairing: AtomicBool::new(false),
             rate: Volatile(Mutex::new((0, 0, 0))),
             returns: Volatile(Returns::default()),
-            looked: Volatile(Mutex::new(Seen::default())),
+            looked: Volatile(Mutex::new((Seen::default(), None))),
             unanswered: Volatile(Mutex::new(BTreeMap::new())),
             stop: Volatile(AtomicBool::new(false)),
             maps_file,
@@ -547,6 +605,14 @@ impl PgEngine {
     /// flag, and the upgrade gate proposes one at once.
     pub fn set_server_maintenance(&self, until: i64) {
         self.overlay.set_server_maintenance(until);
+    }
+
+    /// The group's table as last handed in.
+    fn cluster_view(&self) -> ClusterView {
+        self.cluster
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// The liveness a view is built from: [`ClusterView::with_own`] of the committed table and
@@ -727,18 +793,23 @@ impl PgEngine {
     /// What the last pass found; the settled epoch as kept, also before the first pass after a
     /// restart (K4-4).
     pub fn health(&self) -> PgHealth {
-        let mut h = self
-            .health
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        h.settled_epoch = self.kept.with(|k| k.settled_epoch);
+        self.last_look().health
+    }
+
+    /// [`PgEngine::health`], and when that pass began.
+    pub fn last_look(&self) -> LastLook {
+        let (mut health, (seen, began)) = {
+            let health = self.health.lock().unwrap_or_else(|p| p.into_inner());
+            let looked = self.looked.lock().unwrap_or_else(|p| p.into_inner());
+            (health.clone(), *looked)
+        };
+        health.settled_epoch = self.kept.with(|k| k.settled_epoch);
         // a pass from before the last change of who is away says nothing about now: the chunks written meanwhile may
         // lie on two servers only
-        if *self.looked.lock().unwrap_or_else(|p| p.into_inner()) != self.seen() {
-            h.settled = false;
+        if seen != self.seen() {
+            health.settled = false;
         }
-        h
+        LastLook { health, began }
     }
 
     /// Whether the short chunks of group `pg` still wait for an answer that a disk owes.
@@ -1032,6 +1103,7 @@ impl PgEngine {
         now: i64,
         seen: Seen,
     ) -> PassReport {
+        let began = Instant::now();
         self.returns.begins(seen);
         let stopped = self.stop.swap(false, Ordering::Relaxed);
         if stopped && self.returns.seen() != seen {
@@ -1045,7 +1117,8 @@ impl PgEngine {
             &members.store,
             azlin_proto::units::UnixSecs::new(now),
         );
-        let overlay = self.liveness_with(&entries);
+        let table = self.cluster_view();
+        let overlay = table.with_own(&entries);
         let earlier = self.maps_for(map.clone());
         let view = view_of(map, me, overlay, now, earlier, self.drain_advised()).await;
         // before anything is looked up, so that "no file has it" means every commit from before this pass
@@ -1384,13 +1457,14 @@ impl PgEngine {
         let disks = self.disk_lines(members, &view, &entries, &groups);
         let bytes_left = missing_shards.saturating_mul(SHARD_BYTES);
         let rate = self.rate();
-        *self.health.lock().unwrap_or_else(|p| p.into_inner()) = PgHealth {
+        let found = PgHealth {
             at: now,
             epoch: Some(view.epoch()),
             acting_pgs: u32::try_from(acting.len()).unwrap_or(u32::MAX),
             histogram,
             at_risk_since,
             lost_chunks: lost,
+            may_come_back: short.may_come_back(),
             backlog,
             bytes_left,
             rate,
@@ -1405,8 +1479,13 @@ impl PgEngine {
             unsaved: counted.unsaved.max(unsaved_chunks),
             settled_epoch: self.kept.with(|k| k.settled_epoch),
             repair_order,
+            away: table.mark(),
         };
-        *self.looked.lock().unwrap_or_else(|p| p.into_inner()) = seen;
+        {
+            let mut health = self.health.lock().unwrap_or_else(|p| p.into_inner());
+            *health = found;
+            *self.looked.lock().unwrap_or_else(|p| p.into_inner()) = (seen, Some(began));
+        }
         if !self.stop.load(Ordering::Relaxed) {
             self.returns.pass_ended();
         }

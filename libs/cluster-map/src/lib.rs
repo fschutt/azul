@@ -9,6 +9,7 @@
 //! - [`dispute`]: two valid maps with one number, and how the root key settles it.
 //! - [`address`]: the `azlin://` text and the DNS records by which a new device finds the cluster.
 //! - [`open`]: the same question for a program that holds nothing but bytes: an app that asked a server for the map.
+//! - [`prices`]: which map keys may sign the prices that an app shows, and which one it has seen before.
 //!
 //! **What a reader can rely on.** A map counts only when a map key signed it for which the root key vouches, and the reader knows the
 //! name of the root key from somewhere else: `node.toml` on a server, the `azlin://` text in an app. Both signatures of suite 3
@@ -49,6 +50,7 @@ pub mod map;
 pub mod mark;
 pub mod names;
 pub mod open;
+pub mod prices;
 pub mod seeds;
 pub mod sign;
 

@@ -5,8 +5,11 @@
 
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::{ClusterMap, Dc, Rule, Server};
+use azlin_proto::placement::prices::{PriceAnchor, SignedPrices, Signers};
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::prices::{self, Ladder, TierPrice};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::drives::pending_tests::body_of;
@@ -235,26 +238,20 @@ fn an_unsigned_ladder_row_sells_nothing() {
 #[test]
 fn an_older_map_is_refused_after_a_restart() {
     let root = fixture::root().id();
+    let mark = format!("map_epoch:{root}:eu1");
     let started = |highest: Option<u64>| {
         let mut answers = priced_answers(&[(decided(1, 0), true)]);
-        answers.extend(highest.map(|epoch| marked(&format!("map_epoch:{root}:eu1"), epoch)));
+        answers.extend(highest.map(|epoch| marked(&mark, epoch)));
         let (svc, sent) = priced(answers);
         let view = ready(tiers::view(&svc, T0));
         let sent = sent.lock().unwrap().clone();
-        let kept = sent.into_iter().find(|s| {
-            s["sql"]
-                .as_str()
-                .is_some_and(|q| q.contains("into credit_marks"))
-        });
-        (view, kept)
+        (view, kept_mark(&sent, &mark))
     };
     let epoch = one_server().epoch;
 
     let (view, kept) = started(None);
     assert_eq!(view.capacity().map(|c| c.epoch), Some(epoch));
-    let kept = kept.expect("the first map's epoch is kept");
-    let mark = format!("map_epoch:{root}:eu1");
-    assert!(kept["args"].to_string().contains(&mark), "{kept}");
+    assert!(kept.is_some(), "the first map's epoch is kept");
 
     // the same map after a restart: it counts, and there is nothing to write
     let (view, kept) = started(Some(epoch));
@@ -270,6 +267,15 @@ fn an_older_map_is_refused_after_a_restart() {
         "{said}"
     );
     assert!(view.trusted, "the key is good: {:?}", view.problems);
+}
+
+/// The statement among `sent` that keeps the mark `name`.
+fn kept_mark(sent: &[Value], name: &str) -> Option<Value> {
+    let keeps = |s: &&Value| {
+        let sql = s["sql"].as_str().unwrap_or("");
+        sql.contains("into credit_marks") && s["args"].to_string().contains(name)
+    };
+    sent.iter().find(keeps).cloned()
 }
 
 /// A mark that the server wrote before it was started again.
@@ -297,11 +303,7 @@ fn a_replaced_map_key_does_not_count_again_after_a_restart() {
         let (svc, sent) = priced(answers);
         let view = ready(tiers::view(&svc, now));
         let sent = sent.lock().unwrap().clone();
-        let kept = sent.into_iter().any(|s| {
-            let sql = s["sql"].as_str().unwrap_or("");
-            sql.contains("into credit_marks") && s["args"].to_string().contains(&mark)
-        });
-        (view, kept)
+        (view, kept_mark(&sent, &mark).is_some())
     };
     let next = || key_row_of(&fixture::map_key(1), T0);
 
@@ -322,6 +324,46 @@ fn a_replaced_map_key_does_not_count_again_after_a_restart() {
     // a week later the row alone is enough to end it
     let (view, _) = started(vec![key_row(), next()], Some(1), T0 + 7 * DAY);
     assert!(view.map.is_none() && view.book.newest().is_none());
+}
+
+/// The operator raised his prices with list 2. Then the control database was restored from a backup that ends with list 1, and the token
+/// server was started again. It knows from the other database that there was a list 2, so it sells nothing by list 1 and says what to do.
+/// The mark counts for the map key that signed list 2: one by another key, and one of another cluster, stop nothing.
+#[test]
+fn an_older_price_list_does_not_count_after_a_restore_and_a_restart() {
+    let root = fixture::root().id();
+    let mark = format!("price_list:{root}:eu1:0");
+    let started = |versions: std::ops::RangeInclusive<u64>, known: Option<(&str, u64)>| {
+        let lists: Vec<_> = versions.map(|v| (decided(v, 0), true)).collect();
+        let mut answers = priced_answers(&lists);
+        answers.extend(known.map(|(name, version)| marked(name, version)));
+        let (svc, sent) = priced(answers);
+        let view = ready(tiers::view(&svc, T0));
+        let sold = view.active(T0).map(|ladder| ladder.version);
+        let kept = kept_mark(&sent.lock().unwrap().clone(), &mark);
+        (sold, kept, view.problems.join(" "))
+    };
+
+    let (sold, kept, said) = started(1..=2, None);
+    assert_eq!(sold, Some(2), "{said}");
+    let kept = kept.expect("list 2 is kept");
+    assert!(kept["args"].to_string().contains("\"2\""), "{kept}");
+    let (sold, kept, said) = started(1..=2, Some((mark.as_str(), 2)));
+    assert_eq!((sold, kept), (Some(2), None), "{said}");
+
+    let (sold, kept, said) = started(1..=1, Some((mark.as_str(), 2)));
+    assert_eq!((sold, kept.is_some()), (None, false), "{said}");
+    assert!(said.contains("version 2 was taken before"), "{said}");
+    assert!(said.contains("azctl prices apply"), "{said}");
+
+    for other in [
+        format!("price_list:{root}:eu1:7"),
+        format!("price_list:{root}:us1:0"),
+        format!("price_list:{}:eu1:0", fixture::root_of(2).id()),
+    ] {
+        let (sold, _, said) = started(1..=1, Some((other.as_str(), 2)));
+        assert_eq!(sold, Some(1), "{other}: {said}");
+    }
 }
 
 /// The hostile act: map key 0 was stolen, and the thief signs price list 3 with it. The operator replaces the key: lists 1 and 2 have the
@@ -433,6 +475,21 @@ fn the_signed_ladder_is_what_the_tiers_and_a_checkout_show() {
     );
     assert_eq!(body["tiers"][3]["price_cents_month"], 599, "{body}");
     assert_eq!(body["ladder"]["version"], 1, "{body}");
+    // an app that knows the root key alone checks the prices with what came along
+    let signed = STANDARD
+        .decode(body["signed"].as_str().expect("signed prices"))
+        .expect("base64");
+    let signed = SignedPrices::from_bytes(&signed).expect("signed prices");
+    let anchor = PriceAnchor {
+        issuer: fixture::issuer(),
+        lowest: 0,
+    };
+    let mut signers = Signers::new(&anchor, None, &signed.keys);
+    let list = signed.lists.first().expect("the list on sale");
+    let read: azlin_contract::PriceLadder = serde_json::from_str(&list.body).expect("a ladder");
+    assert_eq!(read.version, 1);
+    let checked = signers.check(list.key_gen, &read.canonical(), &list.sig, T0);
+    assert_eq!(checked, Ok(()));
     let r = ready(svc.handle(checkout("1TB", 12, None), T0));
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");

@@ -3873,8 +3873,13 @@ azworkspace-node-back-body = { $server } in { $storage }
 azworkspace-node-none = Kein Speicherserver antwortet diesem Computer.
 azworkspace-node-none-title = Speicher antwortet nicht
 azworkspace-node-none-body = Kein Server von { $storage } antwortet diesem Computer.
+azworkspace-node-nobody-proves = Kein Speicherserver weist sich aus. Vielleicht fehlt ein Update von AzWorkspace.
+azworkspace-node-nobody-proves-title = Kein Speicherserver weist sich aus
+azworkspace-node-nobody-proves-body = { $storage }: Vielleicht fehlt ein Update von AzWorkspace.
 azworkspace-node-again-title = Speicher antwortet wieder
 azworkspace-node-again-body = { $storage }
+azworkspace-node-weak = Speicherserver { $server } ({ $address }) meldet, dass eine Festplatte oder sein Platz in der Metadaten-Gruppe fehlt.
+azworkspace-node-leaving = Speicherserver { $server } ({ $address }) wird geleert.
 azworkspace-mesh-requests-title = { $count ->
     [one] 1 Runner möchte beitreten
    *[other] { $count } Runner möchten beitreten

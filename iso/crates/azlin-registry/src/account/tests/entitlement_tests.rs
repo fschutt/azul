@@ -74,6 +74,7 @@ fn s9d_01_a_valid_entitlement_creates_and_updates_the_account() {
         entitlement_version: 1,
         period_until: Some(day(100)),
         quota: ByteCount::gib(100),
+        held: None,
         seats: 5,
         retention: Span::days(60),
         regions_allowed: first.regions_allowed.clone(),

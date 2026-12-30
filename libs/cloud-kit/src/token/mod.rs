@@ -74,6 +74,7 @@ use crate::{
     outbox::Outbox,
     period::{IssuerKey, PeriodToken},
     policy::{Policy, Repeat, Sleep},
+    prices::SeenSigners,
 };
 
 // One file per group of routes, so changes to one group do not meet changes to another.
@@ -387,6 +388,8 @@ pub struct TokenServer<'a> {
     operator: Option<OperatorTrust>,
     /// The language of the texts a buyer agrees to ([`TokenServer::in_language`]); empty: the server's.
     language: String,
+    /// Which map key signed the last prices ([`TokenServer::with_signers`]); `None`: signed prices are not shown.
+    signers: Option<SeenSigners>,
 }
 
 impl<'a> TokenServer<'a> {
@@ -419,6 +422,7 @@ impl<'a> TokenServer<'a> {
             outbox: None,
             operator,
             language: String::new(),
+            signers: None,
         })
     }
 
@@ -508,6 +512,14 @@ impl<'a> TokenServer<'a> {
     #[must_use]
     pub fn with_outbox(mut self, outbox: Outbox) -> Self {
         self.outbox = Some(outbox);
+        self
+    }
+
+    /// For a program that shows prices: where this computer keeps which map key signed the last ones ([`crate::prices`]). Without it
+    /// every other call works, and signed prices are refused.
+    #[must_use]
+    pub fn with_signers(mut self, signers: SeenSigners) -> Self {
+        self.signers = Some(signers);
         self
     }
 

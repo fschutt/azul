@@ -8,8 +8,9 @@
 //! | the laptop makes an account from the line of the storage | it is signed in, and a recovery code is in a file |
 //! | the laptop syncs a folder | the bytes went to the node over `azlin/1` |
 //! | the phone shows its code, the laptop lets it in, and it syncs | it has the folder, byte for byte |
+//! | a stranger shows its code, and the person types other words than the stranger shows | the laptop signs nothing |
 //! | the phone writes, changes and deletes | the laptop has the same |
-//! | a stranger, whom nobody has let in, comes with the answer that was for the phone | a node refuses it |
+//! | the stranger comes with the line that was for the phone | a node refuses it |
 //! | the laptop takes out every other device, then writes a new file | |
 //! | the phone asks, reads, syncs and tries to come in again | refused each time, and its folder stays as it was |
 //! | a tablet is let in | it has everything, and nothing that the phone wrote after it was taken out |
@@ -27,6 +28,7 @@ use azlin_proto::outcome::Evidence;
 use azlin_proto::units::{ByteSize, Millis};
 
 use super::computers::{Came, Computer, OldDoor, Why};
+use super::joining::{Begins, Shown, Waiting};
 use super::nodes::Nodes;
 use super::relay::{Passed, Relay};
 use super::report::Event;
@@ -160,30 +162,36 @@ impl<'a, 'b> Household<'a, 'b> {
         Ok(computer)
     }
 
-    /// One more computer, which has made its keys and written down the code that it shows. It does not know yet
-    /// where the storage is: the line that `invite` writes says so. The answer has the file with the code.
+    /// One more computer, which has made its keys and shows its code. It does not know yet where the storage is:
+    /// the line that `invite` writes says so.
     ///
     /// # Errors
     /// It gives no code.
-    pub async fn shows_its_code(&self, name: &str) -> Result<(Computer, String), String> {
+    pub async fn shows_its_code(&self, name: &str) -> Result<Waiting, String> {
         let computer = self.computer(name).await?;
-        let code = computer.beside("code.txt").display().to_string();
-        computer.does("join", &["--out", &code]).await?;
-        Ok((computer, code))
+        match computer.begins_to_join("shown.json").await? {
+            Begins::Shows(waiting) => Ok(*waiting),
+            Begins::Ended(came) => Err(format!("{name} join: it ended without a code: {came:?}")),
+        }
     }
 
-    /// One more computer of the same person: `who` reads its code and lets it in. The second answer is the file
+    /// One more computer of the same person: `who` reads its code and lets it in. The second answer is the line
     /// that `who` gave it, with which it came in.
     ///
     /// # Errors
     /// It is not let in.
     pub async fn joins(&self, who: &Computer, name: &str) -> Result<(Computer, String), String> {
-        let (computer, code) = self.shows_its_code(name).await?;
-        let answer = computer.beside("answer.txt").display().to_string();
-        let words = ["--code-file", &code, "--out", &answer, "--yes"];
-        who.does("invite", &words).await?;
-        computer.does("join", &["--code-file", &answer]).await?;
-        Ok((computer, answer))
+        let waiting = self.shows_its_code(name).await?;
+        let words = waiting.shown.words.clone();
+        let line = match invites(who, name, &waiting.shown, &words).await? {
+            Invited::Line(line) => line,
+            Invited::Not(came) => return Err(format!("{} invite: {came:?}", who.name())),
+        };
+        let computer = waiting.computer.clone();
+        match waiting.hears(&line).await? {
+            Came::Done(_) => Ok((computer, line)),
+            other => Err(format!("{name} join: {other:?}")),
+        }
     }
 
     /// Writes down what came of a command, and what it moved.
@@ -302,6 +310,43 @@ pub fn since(before: Counted, now: Counted) -> Counted {
     }
 }
 
+/// What came of an invitation.
+#[derive(Debug)]
+enum Invited {
+    /// The line for the new computer.
+    Line(String),
+    Not(Came),
+}
+
+/// `who` reads the code of the computer `name`, and the person says that this computer shows `words`.
+///
+/// # Errors
+/// The disk, or `invite` gave no answer that can be read, or a line although it did not do its work.
+async fn invites(
+    who: &Computer,
+    name: &str,
+    shown: &Shown,
+    words: &str,
+) -> Result<Invited, String> {
+    let (code, line) = (format!("{name}-code.txt"), format!("{name}-line.txt"));
+    let (code, line) = (who.beside(&code), who.beside(&line));
+    let fault = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    std::fs::write(&code, &shown.code).map_err(|e| fault(&code, e))?;
+    let (read, into) = (code.display().to_string(), line.display().to_string());
+    let more = ["--code-file", &read, "--words", words, "--out", &into];
+    match who.asks("invite", &more).await? {
+        Came::Done(_) => {
+            let text = std::fs::read_to_string(&line).map_err(|e| fault(&line, e))?;
+            Ok(Invited::Line(text.trim().to_string()))
+        }
+        came if look::present(&line).map_err(|e| format!("{e:#}"))? => Err(format!(
+            "{} invite: {came:?}, and there is a line for the new computer",
+            who.name()
+        )),
+        came => Ok(Invited::Not(came)),
+    }
+}
+
 /// # Errors
 /// Fewer bytes than the files have went over `azlin/1`, so they took another way.
 pub fn went_over(what: &str, moved: u64, tree: &Tree) -> Result<(), String> {
@@ -329,7 +374,7 @@ pub async fn round(bench: &mut Bench<'_>, program: &Path, round: u32) -> Result<
     let up = house.syncs_until_done(&laptop, &lines).await?;
     went_over("the first sync", up.up, &whole)?;
 
-    let (phone, answer) = house.joins(&laptop, "phone").await?;
+    let (phone, line) = house.joins(&laptop, "phone").await?;
     let down = house.syncs_until_done(&phone, &lines).await?;
     house.are_the_same(&laptop, &phone)?;
     went_over("the first sync of the phone", down.down, &whole)?;
@@ -348,14 +393,14 @@ pub async fn round(bench: &mut Bench<'_>, program: &Path, round: u32) -> Result<
         return Err("the changes of the phone are not in its own folder".to_string());
     }
 
-    not_let_in(&house, &lines, &answer).await?;
+    not_let_in(&house, &laptop, &lines, &line).await?;
 
     laptop.does("lockdown", &["--yes"]).await?;
     let before = Tree::of(&phone.folder())?;
     tree::write(&laptop.folder(), "after.bin", SECRET, &text)?;
     house.versions.note(&Tree::of(&laptop.folder())?);
     house.syncs_until_done(&laptop, &lines).await?;
-    let asked = gets_nothing(&house, &phone, &lines, &before, &answer).await?;
+    let asked = gets_nothing(&house, &phone, &lines, &before, &line).await?;
 
     let (tablet, _) = house.joins(&laptop, "tablet").await?;
     let last = house.same_on_both(&laptop, &tablet, &lines).await?;
@@ -373,26 +418,40 @@ pub async fn round(bench: &mut Bench<'_>, program: &Path, round: u32) -> Result<
     Evidence::looked(last.files(), "files", detail)
 }
 
-/// A computer whose code nobody has read comes with the answer that was for another one: it knows the numbers of
-/// the account and of the person.
+/// A stranger shows his code. The laptop reads it, and the person types other words than the stranger's screen
+/// has. Then he comes with the line that was for the phone: he knows where the storage is, and the account.
 ///
 /// # Errors
-/// It is in, or it was refused without a node.
-async fn not_let_in(house: &Household<'_, '_>, lines: &Lines, answer: &str) -> Result<(), String> {
-    let (stranger, _) = house.shows_its_code("stranger").await?;
-    let questions: [(&str, &[&str]); 2] = [("join", &["--code-file", answer]), ("ls", &[])];
-    for (verb, more) in questions {
-        let (started, at) = (Instant::now(), lines.counted());
-        let came = stranger.asks(verb, more).await?;
-        let moved = since(at, lines.counted());
-        house.say(&stranger, verb, &came, moved, started.elapsed())?;
-        let what = format!("{verb} of a computer that nobody has let in");
-        refused(&what, &came, &[Why::SignedOut, Why::Other])?;
-        if verb == "join" && moved.up == 0 {
-            return Err(format!("{what} was refused, and no node was asked"));
+/// The laptop let him in, he is in, or he was refused without a node.
+async fn not_let_in(
+    house: &Household<'_, '_>,
+    laptop: &Computer,
+    lines: &Lines,
+    line: &str,
+) -> Result<(), String> {
+    let waiting = house.shows_its_code("stranger").await?;
+    let other = waiting.shown.other_words()?;
+    match invites(laptop, "stranger", &waiting.shown, &other).await? {
+        Invited::Not(came) => refused("invite with other words", &came, &[Why::Other])?,
+        Invited::Line(_) => {
+            return Err(
+                "the laptop let a computer in whose words are not those that the person typed"
+                    .to_string(),
+            );
         }
     }
-    Ok(())
+    let stranger = waiting.computer.clone();
+    let (started, at) = (Instant::now(), lines.counted());
+    let came = waiting.hears(line).await?;
+    let moved = since(at, lines.counted());
+    house.say(&stranger, "join", &came, moved, started.elapsed())?;
+    let reasons = [Why::SignedOut, Why::Other];
+    refused("join of a computer that nobody has let in", &came, &reasons)?;
+    if moved.up == 0 {
+        return Err("a stranger was refused, and no node was asked".to_string());
+    }
+    let came = stranger.asks("ls", &[]).await?;
+    refused("ls of a computer that nobody has let in", &came, &reasons)
 }
 
 /// What the removed device writes, which nobody may ever see.
@@ -407,48 +466,70 @@ async fn gets_nothing(
     phone: &Computer,
     lines: &Lines,
     before: &Tree,
-    answer: &str,
+    line: &str,
 ) -> Result<usize, String> {
     tree::write(&phone.folder(), LATE, ByteSize::kb(400), "late")?;
     let stolen = phone.beside("stolen.bin");
     let into = stolen.display().to_string();
     let folder = phone.folder().display().to_string();
-    let questions: [(&str, &[&str]); 6] = [
+    let questions: [(&str, &[&str]); 5] = [
         ("ls", &[]),
         ("down", &["after.bin", &into]),
         // an old file, too: it was the phone's own once, and is no longer
         ("down", &["film.bin", &into]),
         ("sync", &[&folder]),
         ("refresh", &[]),
-        ("join", &["--code-file", answer]),
     ];
     for (verb, more) in questions {
         let (started, at) = (Instant::now(), lines.counted());
         let came = phone.asks(verb, more).await?;
         let moved = since(at, lines.counted());
         house.say(phone, verb, &came, moved, started.elapsed())?;
-        // coming in again is no question of a computer that is signed in, so its refusal has no name of its own
-        let reasons: &[Why] = match verb {
-            "join" => &[Why::SignedOut, Why::Other],
-            _ => &[Why::SignedOut],
-        };
-        let what = format!("{verb} of a computer that was taken out");
-        refused(&what, &came, reasons)?;
-        if moved.down >= SECRET.get() {
-            return Err(format!(
-                "{verb}: it was refused, and {} bytes went to it",
-                moved.down
-            ));
-        }
-        if look::present(&stolen).map_err(|e| format!("{e:#}"))? {
-            return Err(format!("{verb}: it was refused, and {into} is there"));
-        }
+        got_nothing(verb, &came, &[Why::SignedOut], moved, &stolen)?;
     }
+    // It comes again as a new computer, with the line that let it in the first time. That is no question of a
+    // computer that is signed in, so its refusal has no name of its own.
+    let (started, at) = (Instant::now(), lines.counted());
+    let came = match phone.begins_to_join("shown-again.json").await? {
+        Begins::Shows(waiting) => waiting.hears(line).await?,
+        Begins::Ended(came) => came,
+    };
+    let moved = since(at, lines.counted());
+    house.say(phone, "join", &came, moved, started.elapsed())?;
+    got_nothing("join", &came, &[Why::SignedOut, Why::Other], moved, &stolen)?;
     remove(phone, LATE)?;
     before
         .same_as(&Tree::of(&phone.folder())?)
         .map_err(|why| format!("the folder of a computer that was taken out changed: {why}"))?;
-    Ok(questions.len())
+    Ok(questions.len() + 1)
+}
+
+/// # Errors
+/// A computer that was taken out did what it asked for, heard another reason, or the bytes went to it all the
+/// same.
+fn got_nothing(
+    verb: &str,
+    came: &Came,
+    reasons: &[Why],
+    moved: Counted,
+    stolen: &Path,
+) -> Result<(), String> {
+    refused(
+        &format!("{verb} of a computer that was taken out"),
+        came,
+        reasons,
+    )?;
+    if moved.down >= SECRET.get() {
+        return Err(format!(
+            "{verb}: it was refused, and {} bytes went to it",
+            moved.down
+        ));
+    }
+    if look::present(stolen).map_err(|e| format!("{e:#}"))? {
+        let stolen = stolen.display();
+        return Err(format!("{verb}: it was refused, and {stolen} is there"));
+    }
+    Ok(())
 }
 
 /// # Errors

@@ -13,7 +13,6 @@
         ["0x0004", "price_list", "0x00 session", "4"],
         ["0x0005", "session_refresh", "0x00 session", "5"],
         ["0x0006", "watch", "0x00 session", "6"],
-        ["0x0007", "account_lockdown", "0x00 session", "7"],
         ["0x0008", "device_enroll_begin", "0x00 session", "8"],
         ["0x0009", "device_enroll_finish", "0x00 session", "9"],
         ["0x000a", "device_remove", "0x00 session", "10"],
@@ -28,6 +27,7 @@
         ["0x0107", "object_delete", "0x01 data", "7"],
         ["0x0108", "pack_cancel", "0x01 data", "8"],
         ["0x0109", "object_list", "0x01 data", "9"],
+        ["0x010a", "object_restore", "0x01 data", "10"],
         ["0x0201", "head_get", "0x02 space", "1"],
         ["0x0202", "head_set", "0x02 space", "2"],
         ["0x0203", "head_list", "0x02 space", "3"],
@@ -40,6 +40,7 @@
         ["0x020a", "retention_set", "0x02 space", "10"],
         ["0x020b", "space_chain_get", "0x02 space", "11"],
         ["0x020c", "space_history_set", "0x02 space", "12"],
+        ["0x020d", "keys_add", "0x02 space", "13"],
         ["0x0301", "link_create", "0x03 sharing", "1"],
         ["0x0302", "link_update", "0x03 sharing", "2"],
         ["0x0303", "link_revoke", "0x03 sharing", "3"],
@@ -55,7 +56,6 @@
         ["0x0401", "team_log_append", "0x04 team", "1"],
         ["0x0402", "team_log_get", "0x04 team", "2"],
         ["0x0403", "entitlement_put", "0x04 team", "3"],
-        ["0x0404", "audit_get", "0x04 team", "4"],
         ["0x0405", "member_get", "0x04 team", "5"],
         ["0x0501", "object_verify", "0x05 durability", "1"],
         ["0x0502", "lock_set", "0x05 durability", "2"],
@@ -109,7 +109,6 @@
       "name": "flags",
       "header": ["bit", "name"],
       "rows": [
-        ["0x0001", "idempotent"],
         ["0x0002", "zero_rtt"]
       ]
     },
@@ -149,14 +148,14 @@
       "hex": "0001000000000001a0"
     },
     {
-      "name": "pack_put_idempotent",
+      "name": "pack_put",
       "direction": "request",
-      "hex": "0101000100000004a10261786162"
+      "hex": "0101000000000004a10261786162"
     },
     {
       "name": "shard_put_zero_rtt",
       "direction": "request",
-      "hex": "0102000300000001a078"
+      "hex": "0102000200000001a078"
     },
     {
       "name": "ok_empty",
@@ -190,9 +189,23 @@
       "answer": "unsupported_verb"
     },
     {
+      "name": "number_of_a_verb_that_went",
+      "direction": "request",
+      "hex": "0007000000000001a0",
+      "error": "unknown_verb",
+      "answer": "unsupported_verb"
+    },
+    {
       "name": "reserved_flag_bit",
       "direction": "request",
       "hex": "0001000400000001a0",
+      "error": "reserved_flags",
+      "answer": "bad_request"
+    },
+    {
+      "name": "the_flag_that_every_question_has",
+      "direction": "request",
+      "hex": "0101000100000001a0",
       "error": "reserved_flags",
       "answer": "bad_request"
     },
