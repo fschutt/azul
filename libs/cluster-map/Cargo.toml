@@ -21,6 +21,8 @@ default = []
 fixtures = []
 
 [dependencies]
+# How somebody gets an account of the cluster, and how large a free one is (`sign_up`).
+azlin-seams = { path = "../seams" }
 # The databases of an operator, as the signed list of their addresses names them (`endpoints`).
 azlin-contract = { path = "../contract" }
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }

@@ -255,6 +255,8 @@ fn every_kind_of_run_is_a_lease_of_the_command_table() {
         ("block rekey", "block-rekey"),
         ("backup restore", "restore"),
         ("offsite restore", "restore"),
+        ("meta skip", "restore"),
+        ("meta retry", "restore"),
     ] {
         let row = COMMANDS
             .iter()

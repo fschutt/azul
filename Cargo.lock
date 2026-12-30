@@ -1433,6 +1433,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-crypto",
+ "azlin-seams",
  "base64 0.22.1",
  "serde",
  "serde_json",
@@ -2256,6 +2257,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-cluster-map",
  "azlin-localai",
  "azlin-lookalike",
  "azlin-pim",

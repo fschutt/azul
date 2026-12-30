@@ -390,6 +390,16 @@ pub(super) const LEASED: &[Leased] = &[
         lease: "restore:server:n1",
     },
     Leased {
+        row: "meta skip",
+        argv: &["meta", "skip", "50", "--yes"],
+        lease: "restore:log:eu1",
+    },
+    Leased {
+        row: "meta retry",
+        argv: &["meta", "retry", "50", "--yes"],
+        lease: "restore:log:eu1",
+    },
+    Leased {
         row: "rollout start",
         argv: &["rollout", "start", "v2", "--yes"],
         lease: "rollout",
