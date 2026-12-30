@@ -4,18 +4,31 @@
 //! bytes. The number of the account is a hash over the key of the device and these bytes, so nobody else can send the
 //! first entry of this account.
 
-use std::fmt;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use azlin_keys::{
     member::KeyBundle,
-    strong::recovery::{StrongCode, CODE_BYTES},
+    strong::{
+        person::{make_missing, Older, Person, PersonDevice, PersonKey},
+        recovery::{
+            SetNumber, StandingWays, StrongCode, WayForm, WayKeys, WayOwner, WayPublic, WaySet,
+            CODE_BYTES,
+        },
+        Signer as SealedBy,
+    },
 };
-use azlin_seams::{
-    hash48, AccountId, ChainSeq, Entropy, Hash48, MemberId, RestoreEpoch, Secret, Stamp,
-};
-use azlin_teamlog::{account_number, AccountRandom, DecodedEntry, Op, PublicKeys, Signer};
+use azlin_seams::{hash48, AccountId, ChainSeq, Entropy, Epoch, MemberId, Secret, Stamp};
+use azlin_teamlog::{account_number, AccountRandom, Op, PublicKeys};
+use azul_crypto::policy::Policy;
 
-use super::own_keys::{public_of, read_seeds, take, Kept, NoKeys, OwnDevice, SEEDS};
+use super::{
+    entry::{sign_all, NoEntry, Parts, Spot},
+    own_keys::{public_of, read_seeds, take, Kept, NoKeys, OwnDevice, SEEDS},
+    person::{strong_of, way_for_log},
+};
 
 /// The form of the bytes that are kept.
 const FORM: u8 = 1;
@@ -120,23 +133,82 @@ impl NewAccount {
         StrongCode::from_secret(self.paper.duplicate())
     }
 
-    /// The first entry of the team log. It is the same one each time.
-    #[must_use]
-    pub fn genesis(&self) -> DecodedEntry {
-        DecodedEntry {
+    /// Everything that the first change of the log has: the first entry, the first set of ways back, and the key of the
+    /// person, sealed to this device and to the paper. The account has a way back from its first moment.
+    ///
+    /// The bytes that are signed are the same each time, and so are their hashes: a server that has taken the change
+    /// and is asked again answers "already". It takes about a second and 512 MB, because the keys of the paper are
+    /// made slowly on purpose.
+    ///
+    /// # Errors
+    ///
+    /// No random numbers, or too little memory.
+    pub fn first_change(&self, form: WayForm, ent: &mut dyn Entropy) -> Result<Parts, NoEntry> {
+        let policy = Policy::strongest().at(self.at.as_secs());
+        let owner = WayOwner {
             account: self.account,
-            seq: ChainSeq::MIN,
-            prev: Hash48::ZERO,
-            at: self.at,
-            epoch: RestoreEpoch::ZERO,
-            signer: Signer::Device(self.first.id()),
-            op: Op::Genesis {
-                owner: self.member,
-                device: self.first.id(),
-                member_keys: self.person_public.clone(),
-                device_keys: self.first.public().clone(),
-                random: self.random,
+            member: self.member,
+        };
+        let paper = WayKeys::of_code(&policy, &self.paper(), &owner, form).map_err(NoKeys::from)?;
+        let paper = paper.public().map_err(NoKeys::from)?;
+        let recovery = Op::RecoverySet {
+            member: self.member,
+            number: Epoch::FIRST,
+            ways: BTreeMap::from([way_for_log(&paper)?]),
+        };
+        let entries = sign_all(
+            Spot::first(self.account),
+            &self.first,
+            self.at,
+            vec![self.genesis(), recovery],
+            ent,
+        )?;
+        let person = self.as_person(paper)?;
+        let device = self.first.id();
+        let keys = self.first.strong()?;
+        let signer = SealedBy {
+            device: &device,
+            keys: &keys,
+        };
+        let envelopes = make_missing(
+            &policy,
+            &person,
+            &self.person,
+            Older::First,
+            &BTreeSet::new(),
+            &signer,
+            ent,
+        )
+        .map_err(NoKeys::from)?;
+        Ok(Parts { entries, envelopes })
+    }
+
+    /// The person as the log has her after the first change.
+    fn as_person(&self, paper: WayPublic) -> Result<Person, NoKeys> {
+        let first = WaySet::new(SetNumber(Epoch::FIRST.get()), vec![paper])?;
+        Ok(Person {
+            member: self.member,
+            key: PersonKey {
+                epoch: Epoch::FIRST,
+                keys: strong_of(&self.person_public)?,
+                since: ChainSeq::MIN,
             },
+            devices: vec![PersonDevice {
+                device: self.first.id(),
+                kem: strong_of(self.first.public())?.kem,
+            }],
+            ways: StandingWays::new(first, Vec::new())?,
+        })
+    }
+
+    /// The order of the first entry.
+    fn genesis(&self) -> Op {
+        Op::Genesis {
+            owner: self.member,
+            device: self.first.id(),
+            member_keys: self.person_public.clone(),
+            device_keys: self.first.public().clone(),
+            random: self.random,
         }
     }
 

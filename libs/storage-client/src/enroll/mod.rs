@@ -16,10 +16,11 @@ mod entry;
 mod join;
 mod new_account;
 mod own_keys;
+mod person;
 mod take_out;
 
-pub use entry::{arrived, shown, Arrived, NoEntry, Shown, IN_TIME};
+pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Parts, Shown, IN_TIME};
 pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
 pub use new_account::{NewAccount, KEPT_ACCOUNT};
 pub use own_keys::{NoKeys, OwnDevice};
-pub use take_out::{NoLock, TakeOut, Whom};
+pub use take_out::{MayForget, NoLock, SignOut, TakeOut, Whom};

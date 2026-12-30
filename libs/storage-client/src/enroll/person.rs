@@ -1,0 +1,136 @@
+//! A person as the team log has her, in the form in which `azlin_keys` seals her key.
+
+use azlin_keys::{
+    member::KeyBundle,
+    strong::{
+        person::{make_missing, Older, Person, PersonDevice, PersonKey, PersonWrap},
+        recovery::{SetNumber, StandingWays, Way, WayPublic, WaySet},
+        Signer, StrongPublic,
+    },
+};
+use azlin_regbase::{SealPublic, SignerPublic, Way as WayInLog};
+use azlin_seams::{Entropy, Epoch, MemberId, Stamp};
+use azlin_teamlog::{Op, PublicKeys, TeamState, WayKeys};
+use azul_crypto::policy::Policy;
+
+use super::{
+    entry::{Inside, NoEntry},
+    own_keys::NoKeys,
+};
+
+/// The keys of an entry, for sealing and checking.
+pub(super) fn strong_of(keys: &PublicKeys) -> Result<StrongPublic, NoKeys> {
+    Ok(StrongPublic::from_bytes(&keys.columns().to_bytes())?)
+}
+
+/// A way back as `recovery_set` names it.
+pub(super) fn way_for_log(way: &WayPublic) -> Result<(WayInLog, WayKeys), NoKeys> {
+    let name = match way.way {
+        Way::Code => WayInLog::Code,
+        Way::Contacts => WayInLog::Contacts,
+    };
+    let suite = way.seal.suite;
+    let keys = WayKeys {
+        sign: SignerPublic::new(suite, &way.sign.to_bytes())?,
+        seal: SealPublic::new(suite, way.seal.bytes.clone())?,
+    };
+    Ok((name, keys))
+}
+
+fn way_from_log(name: WayInLog, keys: &WayKeys) -> Result<WayPublic, NoKeys> {
+    let suite = keys.seal.suite().0.to_be_bytes();
+    let bytes = [suite.as_slice(), keys.seal.keys(), keys.sign.keys()].concat();
+    let public = StrongPublic::from_bytes(&bytes)?;
+    Ok(WayPublic {
+        way: match name {
+            WayInLog::Code => Way::Code,
+            WayInLog::Contacts => Way::Contacts,
+        },
+        sign: public.verify,
+        seal: public.kem,
+    })
+}
+
+fn set_from_log<'a>(
+    number: Epoch,
+    ways: impl IntoIterator<Item = (&'a WayInLog, &'a WayKeys)>,
+) -> Result<WaySet, NoKeys> {
+    let ways = ways
+        .into_iter()
+        .map(|(name, keys)| way_from_log(*name, keys))
+        .collect::<Result<Vec<WayPublic>, NoKeys>>()?;
+    Ok(WaySet::new(SetNumber(number.get()), ways)?)
+}
+
+/// The sets of ways back: the one that counts, and those that wait. A key of the person is sealed to all of them. If
+/// the waiting ones were left out, the new paper would open nothing on the day on which it begins to count.
+fn ways_in(log: &TeamState, member: &MemberId) -> Result<StandingWays, NoEntry> {
+    let counts = log
+        .member(member)
+        .and_then(|found| found.recovery.as_ref())
+        .ok_or(NoEntry::NoWayBack)?;
+    let counts = set_from_log(counts.number, &counts.ways)?;
+    let waiting = log
+        .waiting()
+        .filter_map(|waiting| match &waiting.order {
+            Op::RecoverySet {
+                member: whose,
+                number,
+                ways,
+            } if whose == member => Some(set_from_log(*number, ways)),
+            _ => None,
+        })
+        .collect::<Result<Vec<WaySet>, NoKeys>>()?;
+    Ok(StandingWays::new(counts, waiting).map_err(NoKeys::from)?)
+}
+
+/// The key of this person that counts now.
+fn key_in(log: &TeamState, member: &MemberId) -> Result<PersonKey, NoEntry> {
+    let found = log.member(member).ok_or(NoEntry::NotIn)?;
+    let keys = found.keys.as_ref().ok_or(NoEntry::NotIn)?;
+    Ok(PersonKey {
+        epoch: found.key_epoch,
+        keys: strong_of(keys)?,
+        // Sealing does not look at it. Whoever opens an envelope takes the place of the entry that brought it.
+        since: found.log_seq,
+    })
+}
+
+/// The person with her newest key, all her devices that count now, and all her ways back.
+pub(super) fn person_in(log: &TeamState, member: &MemberId, now: Stamp) -> Result<Person, NoEntry> {
+    let devices = log
+        .devices_of(member)
+        .filter(|device| device.state.is_active_at(now))
+        .map(|device| {
+            Ok(PersonDevice {
+                device: device.id,
+                kem: strong_of(&device.keys)?.kem,
+            })
+        })
+        .collect::<Result<Vec<PersonDevice>, NoKeys>>()?;
+    Ok(Person {
+        member: *member,
+        key: key_in(log, member)?,
+        devices,
+        ways: ways_in(log, member)?,
+    })
+}
+
+/// The envelopes that are missing for `person`, sealed and signed by the device that is inside.
+pub(super) fn seal(
+    inside: &Inside<'_>,
+    person: &Person,
+    key: &KeyBundle,
+    older: Older<'_>,
+    ent: &mut dyn Entropy,
+) -> Result<Vec<PersonWrap>, NoEntry> {
+    let policy = Policy::strongest().at(inside.now.as_secs());
+    let device = inside.me.id();
+    let keys = inside.me.strong()?;
+    let signer = Signer {
+        device: &device,
+        keys: &keys,
+    };
+    let made = make_missing(&policy, person, key, older, inside.stored, &signer, ent);
+    Ok(made.map_err(NoKeys::from)?)
+}

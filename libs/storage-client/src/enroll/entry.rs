@@ -1,11 +1,22 @@
-//! The next entry of a team log, and what the log says about it afterwards.
+//! The next entries of a team log, and what the log says about them afterwards.
 
+use std::collections::BTreeSet;
+
+use azlin_keys::{
+    member::KeyBundle,
+    strong::person::{PersonWrap, WrapName},
+};
 use azlin_regbase::{Fits, Place, ReadList};
-use azlin_seams::{Hash48, Span, Stamp};
-use azlin_teamlog::{DecodedEntry, Op, Signer, TeamState};
+use azlin_seams::{AccountId, ChainSeq, Entropy, Hash48, RestoreEpoch, Span, Stamp};
+use azlin_teamlog::{
+    canonical_of, entry_bytes, entry_hash, DecodedEntry, Device, Op, SentEntry, Signer, TeamState,
+    TooLong, TEAM_LOG_DOMAIN,
+};
+
+use super::own_keys::{NoKeys, OwnDevice};
 
 /// Why there is no next entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoEntry {
     /// The log has no first entry. Only the device that opens the account writes that one.
     #[error("the account has no log yet")]
@@ -16,25 +27,119 @@ pub enum NoEntry {
     /// This device is not in the log, or it was taken out.
     #[error("this device is not in the account any more")]
     NotIn,
+    /// The log names no way back for this person. Each person has one from the first day.
+    #[error("the log names no way back for this person")]
+    NoWayBack,
+    #[error(transparent)]
+    TooLong(#[from] TooLong),
+    #[error(transparent)]
+    Keys(#[from] NoKeys),
 }
 
-/// The entry that comes after everything that was read.
-pub(super) fn next_entry(
-    log: &TeamState,
-    signer: Signer,
+/// What goes into one change of the team log. The servers take all of it or none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parts {
+    /// The signed entries, in their order.
+    pub entries: Vec<SentEntry>,
+    /// The key of the person, sealed to each of her devices and ways back that has no envelope yet.
+    pub envelopes: Vec<PersonWrap>,
+}
+
+/// A device of the account, with what it has read.
+#[derive(Clone, Copy)]
+pub struct Inside<'a> {
+    pub log: &'a TeamState,
+    pub me: &'a OwnDevice,
+    /// The newest keys of the person.
+    pub person: &'a KeyBundle,
+    /// The envelopes that the servers have for her. Empty when this device does not know: then all are made again.
+    pub stored: &'a BTreeSet<WrapName>,
+    pub now: Stamp,
+}
+
+impl<'a> Inside<'a> {
+    /// The row of this device in the log.
+    pub(super) fn own(&self) -> Result<&'a Device, NoEntry> {
+        self.log
+            .device(&self.me.id())
+            .filter(|device| device.state.is_active_at(self.now))
+            .ok_or(NoEntry::NotIn)
+    }
+
+    /// Signs the orders, one entry after the other, behind everything that was read.
+    pub(super) fn sign(
+        &self,
+        orders: Vec<Op>,
+        ent: &mut dyn Entropy,
+    ) -> Result<Vec<SentEntry>, NoEntry> {
+        sign_all(Spot::after(self.log)?, self.me, self.now, orders, ent)
+    }
+}
+
+/// The place of the next entry.
+pub(super) struct Spot {
+    account: AccountId,
+    seq: ChainSeq,
+    prev: Hash48,
+    epoch: RestoreEpoch,
+}
+
+impl Spot {
+    /// The first place of a new log.
+    pub(super) const fn first(account: AccountId) -> Spot {
+        Spot {
+            account,
+            seq: ChainSeq::MIN,
+            prev: Hash48::ZERO,
+            epoch: RestoreEpoch::ZERO,
+        }
+    }
+
+    fn after(log: &TeamState) -> Result<Spot, NoEntry> {
+        Ok(Spot {
+            account: log.account(),
+            seq: log.tip().next_seq().ok_or(NoEntry::Full)?,
+            prev: log.head().ok_or(NoEntry::Empty)?.hash,
+            epoch: log.tip().epoch(),
+        })
+    }
+}
+
+/// Signs the orders with the key of `me`. Each entry names the hash of the one before it.
+pub(super) fn sign_all(
+    mut spot: Spot,
+    me: &OwnDevice,
     at: Stamp,
-    op: Op,
-) -> Result<DecodedEntry, NoEntry> {
-    let head = log.head().ok_or(NoEntry::Empty)?;
-    Ok(DecodedEntry {
-        account: log.account(),
-        seq: log.tip().next_seq().ok_or(NoEntry::Full)?,
-        prev: head.hash,
-        at,
-        epoch: log.tip().epoch(),
-        signer,
-        op,
-    })
+    orders: Vec<Op>,
+    ent: &mut dyn Entropy,
+) -> Result<Vec<SentEntry>, NoEntry> {
+    let key = me.signing_key()?;
+    let mut signed = Vec::with_capacity(orders.len());
+    for op in orders {
+        let entry = entry_bytes(&DecodedEntry {
+            account: spot.account,
+            seq: spot.seq,
+            prev: spot.prev,
+            at,
+            epoch: spot.epoch,
+            signer: Signer::Device(me.id()),
+            op,
+        })?;
+        let text = canonical_of(&entry).ok_or(TooLong)?;
+        let signatures = key
+            .sign(&TEAM_LOG_DOMAIN, text, ent)
+            .map_err(NoKeys::from)?;
+        spot.seq = spot.seq.next().ok_or(NoEntry::Full)?;
+        spot.prev = entry_hash(&entry);
+        signed.push(SentEntry {
+            entry,
+            signatures: signatures.as_bytes().to_vec(),
+            cosigners: Vec::new(),
+            passkeys: Vec::new(),
+            names: None,
+        });
+    }
+    Ok(signed)
 }
 
 /// Whether an entry that this device sent is in the log.

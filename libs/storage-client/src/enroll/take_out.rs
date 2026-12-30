@@ -1,12 +1,20 @@
-//! Taking a device out, or all but this one.
+//! Taking a device out, all but this one, or this one itself.
 
-use azlin_keys::member::KeyBundle;
-use azlin_seams::{DeviceId, Entropy, Stamp};
-use azlin_teamlog::{NextMemberKeys, Op, TeamState, Which, Wipe};
+use azlin_keys::{
+    member::KeyBundle,
+    strong::person::{Older, PersonKey},
+};
+use azlin_regbase::{Place, ReadList};
+use azlin_seams::{DeviceId, Entropy, Hash48};
+use azlin_teamlog::{entry_hash, NextMemberKeys, Op, SentEntry, Which, Wipe};
 
-use super::own_keys::{public_of, NoKeys};
+use super::{
+    entry::{shown, Inside, NoEntry, Parts, Shown},
+    own_keys::{public_of, NoKeys},
+    person::{person_in, seal, strong_of},
+};
 
-/// Which devices of one's own go.
+/// Which other devices of one's own go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Whom {
     /// This one. Example: the old tablet that Anna gives to her brother.
@@ -19,85 +27,161 @@ pub enum Whom {
 /// Why nothing was made.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoLock {
-    /// This device is not in the log, or it was taken out itself.
-    #[error("this device is not in the account any more")]
-    NotIn,
-    /// It named itself. It would draw the next keys of the person and know them, so it would be out in name only.
-    #[error("a device cannot take itself out; another device of yours does it")]
+    #[error(transparent)]
+    Entry(#[from] NoEntry),
+    /// It named itself. That is [`SignOut`], with other steps: this device would draw the next keys of the person and
+    /// know them, so it would be out in name only.
+    #[error("to take out this device, sign out on it")]
     Itself,
     /// The device belongs to somebody else, or there is none with this id.
     #[error("this is no device of yours")]
     NotYours,
-    /// Every number of a key is used.
-    #[error("there are no more numbers for keys")]
-    Full,
-    #[error(transparent)]
-    Keys(#[from] NoKeys),
 }
 
-/// The two orders of one change: the devices go, and the person gets her next keys. The servers take both or none.
-/// With the first one alone the phone would be out of the list and could still open everything new, because it has the
-/// keys of the person.
+impl From<NoKeys> for NoLock {
+    fn from(why: NoKeys) -> NoLock {
+        NoLock::Entry(NoEntry::Keys(why))
+    }
+}
+
+/// One change in which other devices go and the person gets her next keys. With the first of the two entries alone the
+/// phone would be out of the list and could still open everything new, because it has the keys of the person.
 #[derive(Debug)]
 pub struct TakeOut {
-    orders: [Op; 2],
+    parts: Parts,
     person: KeyBundle,
 }
 
 impl TakeOut {
-    /// Makes both orders, for the device `me` of the person whose devices go.
+    /// Makes the change.
     ///
     /// # Errors
     ///
     /// See [`NoLock`].
-    pub fn draw(
-        log: &TeamState,
-        me: &DeviceId,
+    pub fn make(
+        inside: &Inside<'_>,
         whom: Whom,
         wipe: Wipe,
-        now: Stamp,
         ent: &mut dyn Entropy,
     ) -> Result<TakeOut, NoLock> {
-        let own = log
-            .device(me)
-            .filter(|device| device.state.is_active_at(now))
-            .ok_or(NoLock::NotIn)?;
+        let me = inside.me.id();
+        let member = inside.own()?.member;
         let which = match whom {
-            Whom::One(device) if device == *me => return Err(NoLock::Itself),
-            Whom::One(device) => match log.device(&device) {
-                Some(other) if other.member == own.member => Which::One { device },
+            Whom::One(device) if device == me => return Err(NoLock::Itself),
+            Whom::One(device) => match inside.log.device(&device) {
+                Some(other) if other.member == member => Which::One { device },
                 Some(_) | None => return Err(NoLock::NotYours),
             },
-            Whom::AllOthers => Which::AllBut {
-                member: own.member,
-                device: *me,
-            },
+            Whom::AllOthers => Which::AllBut { member, device: me },
         };
-        let member = log.member(&own.member).ok_or(NoLock::NotIn)?;
-        let epoch = member.key_epoch.next().ok_or(NoLock::Full)?;
-        let person = KeyBundle::generate(ent).map_err(NoKeys::from)?;
-        let keys = public_of(&person)?;
+        let mut person = person_in(inside.log, &member, inside.now)?;
+        let gone = inside.log.devices_hit_by(&which);
+        person
+            .devices
+            .retain(|device| !gone.contains(&device.device));
+
+        let next = KeyBundle::generate(ent).map_err(NoKeys::from)?;
+        let keys = public_of(&next)?;
+        let epoch = person.key.epoch.next().ok_or(NoEntry::Full)?;
+        let newest = PersonKey {
+            epoch,
+            keys: strong_of(&keys)?,
+            since: person.key.since,
+        };
+        let before = std::mem::replace(&mut person.key, newest);
+        let older = Older::Held {
+            key: inside.person,
+            named: &before,
+        };
+        let envelopes = seal(inside, &person, &next, older, ent)?;
+        let orders = vec![
+            Op::DeviceRemove { which, wipe },
+            Op::MemberRekey {
+                member,
+                keys: NextMemberKeys { epoch, keys },
+            },
+        ];
+        let entries = inside.sign(orders, ent)?;
         Ok(TakeOut {
-            orders: [
-                Op::DeviceRemove { which, wipe },
-                Op::MemberRekey {
-                    member: own.member,
-                    keys: NextMemberKeys { epoch, keys },
-                },
-            ],
-            person,
+            parts: Parts { entries, envelopes },
+            person: next,
         })
     }
 
-    /// The orders, in the order in which they stand in the log.
     #[must_use]
-    pub const fn orders(&self) -> &[Op; 2] {
-        &self.orders
+    pub const fn parts(&self) -> &Parts {
+        &self.parts
     }
 
-    /// The next keys of the person. They are sealed to every device that stays and to every way back in.
+    /// The next keys of the person. This device keeps them, beside the ones before, until it has read its entries in
+    /// the log. Then the ones before are needed no longer: the link in the envelopes opens them.
     #[must_use]
     pub const fn person(&self) -> &KeyBundle {
         &self.person
+    }
+}
+
+/// "Sign out on this computer": a device takes out itself.
+///
+/// The steps, in this order:
+///
+/// 1. The entry goes out alone. No next key of the person goes with it, because this device would know that key. Her
+///    next device makes one.
+/// 2. The servers refuse it when nobody could come back in: no other device of hers counts, and no way back does.
+/// 3. The device reads its entry in the log ([`SignOut::done`]) and gets [`MayForget`]. Only then it deletes its keys.
+///    If it deleted them before, a server that kept the entry back would leave a device in the list that somebody with a
+///    copy of its disk can still use, and that nobody knows of.
+#[derive(Debug)]
+pub struct SignOut {
+    entry: SentEntry,
+}
+
+/// This device is out, and its keys may go.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MayForget(());
+
+impl SignOut {
+    /// Signs the entry.
+    ///
+    /// # Errors
+    ///
+    /// This device is not in the account.
+    pub fn make(
+        inside: &Inside<'_>,
+        wipe: Wipe,
+        ent: &mut dyn Entropy,
+    ) -> Result<SignOut, NoEntry> {
+        inside.own()?;
+        let which = Which::One {
+            device: inside.me.id(),
+        };
+        let mut entries = inside.sign(vec![Op::DeviceRemove { which, wipe }], ent)?;
+        let entry = entries.pop().ok_or(NoEntry::Full)?;
+        Ok(SignOut { entry })
+    }
+
+    #[must_use]
+    pub fn parts(&self) -> Parts {
+        Parts {
+            entries: vec![self.entry.clone()],
+            envelopes: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn hash(&self) -> Hash48 {
+        entry_hash(&self.entry.entry)
+    }
+
+    /// Looks for the entry in what was read, at the place that the server named.
+    ///
+    /// # Errors
+    ///
+    /// It is not there, or not yet.
+    pub fn done(&self, said: &Place, read: &impl ReadList) -> Result<MayForget, Shown> {
+        match shown(&self.hash(), said, read) {
+            Shown::InTheLog => Ok(MayForget(())),
+            other => Err(other),
+        }
     }
 }

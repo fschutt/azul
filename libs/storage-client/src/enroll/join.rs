@@ -6,13 +6,15 @@ use azlin_enroll::{
     join_code::{JoinCode, NoJoinCode},
     OWN_DEVICE_LIFE,
 };
+use azlin_keys::strong::person::{Older, PersonDevice};
 use azlin_regbase::HardwareKey;
-use azlin_seams::{AccountId, DeviceId, Entropy, Hash48, MemberId, Stamp};
-use azlin_teamlog::{DecodedEntry, DeviceState, Op, PublicKeys, Signer, TeamState};
+use azlin_seams::{AccountId, Entropy, Epoch, Hash48, MemberId, Stamp};
+use azlin_teamlog::{DeviceState, Op, PublicKeys, TeamState};
 
 use super::{
-    entry::{next_entry, NoEntry},
+    entry::{Inside, NoEntry, Parts},
     own_keys::{NoKeys, OwnDevice},
+    person::{person_in, seal, strong_of},
 };
 
 /// How long a new device shows its code. Then it makes new keys and a new code.
@@ -177,30 +179,43 @@ impl Vouched {
         &self.0
     }
 
-    /// The entry that lets the new device in, as a device of the same person as `me`. `note` is the hash of the
-    /// sealed note that goes with it: what the new device has to know to notice when it is shown an older state.
+    /// What lets the new device in, made by another device of the same person: the signed entry, and her key sealed to
+    /// the new device. `note` is the hash of the sealed note that goes with it: what the new device has to know to
+    /// notice when it is shown an older state.
     ///
     /// # Errors
     ///
     /// This device is not in the account, or the keys in the code are none.
     pub fn let_in(
         &self,
-        log: &TeamState,
-        me: &DeviceId,
+        inside: &Inside<'_>,
         note: Hash48,
-        now: Stamp,
-    ) -> Result<DecodedEntry, NotLetIn> {
-        let own = log
-            .device(me)
-            .filter(|device| device.state.is_active_at(now))
-            .ok_or(NoEntry::NotIn)?;
+        ent: &mut dyn Entropy,
+    ) -> Result<Parts, NotLetIn> {
+        let member = inside.own()?.member;
         let keys = PublicKeys::from_columns(self.0.keys.clone()).map_err(|_| NotLetIn::Keys)?;
-        let op = Op::DeviceAdd {
-            member: own.member,
+        let kem = strong_of(&keys).map_err(|_| NotLetIn::Keys)?.kem;
+        let mut person = person_in(inside.log, &member, inside.now)?;
+        person.devices.push(PersonDevice {
             device: self.0.device,
-            keys,
-            note: Some(note),
+            kem,
+        });
+        // The link to an older key exists already, or this device never had that key.
+        let older = if person.key.epoch == Epoch::FIRST {
+            Older::First
+        } else {
+            Older::NotHeld
         };
-        Ok(next_entry(log, Signer::Device(*me), now, op)?)
+        let envelopes = seal(inside, &person, inside.person, older, ent)?;
+        let entries = inside.sign(
+            vec![Op::DeviceAdd {
+                member,
+                device: self.0.device,
+                keys,
+                note: Some(note),
+            }],
+            ent,
+        )?;
+        Ok(Parts { entries, envelopes })
     }
 }
