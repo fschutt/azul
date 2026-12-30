@@ -20,6 +20,7 @@
 //! | `people`, `chain` | the signed logs that say who is a member and who has which role |
 //! | `places` | what the two have in common: numbered files, what is passed over, how a damaged log is fixed |
 //! | `uploads` | files from members that do not read, and from visitors of a link |
+//! | `azlin` | the logs of a space on an Azlin storage, whose members and keys the metadata group keeps (feature `azlin`) |
 //!
 //! # Who can read what
 //!
@@ -119,6 +120,8 @@
     )
 )]
 
+#[cfg(feature = "azlin")]
+pub mod azlin;
 mod chain;
 pub mod codes;
 pub mod desk;

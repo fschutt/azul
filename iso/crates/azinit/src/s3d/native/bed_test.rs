@@ -61,11 +61,14 @@ use super::allowed::{About, Asker, By, May, Reach, Right, Said, Seen, Whether, Y
 use super::answer::Ended;
 use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
 use super::credential::Judge;
+use super::limits::pace::Rates;
+use super::limits::{Fair, Sizes};
 use super::listed::{self, Row as ListedRow};
 use super::names::{where_lies, Bucket, Place, Shelf};
 use super::pay::Prices;
 use super::room::Used;
 use super::session::Guest;
+use super::settings;
 use super::store::{Moves, Standing, Store, TooFast, Way};
 use super::verbs::{Rules, Verbs};
 use crate::s3d::control::Looked;
@@ -204,6 +207,8 @@ pub(crate) struct Desk {
     pub(crate) group: Arc<MemMeta>,
     around: Mutex<World>,
     pub(crate) feed: Arc<Feed>,
+    /// The shares of a server with 8 GiB.
+    pub(crate) fair: Fair,
     /// The teams and the member lists that this node has in its memory, read from [`World::registry`].
     checker: Checker,
     /// What signs the heads and the time.
@@ -235,6 +240,11 @@ impl Desk {
         Desk {
             stage: stage0(),
             feed: Feed::new(Arc::new(Memory(Arc::clone(&group))), Room::STANDARD),
+            fair: {
+                let memory = ByteSize::gib(8);
+                let door = settings::Limits::for_memory(memory);
+                Fair::new(Sizes::of(memory, &door), Rates::STANDARD)
+            },
             checker: Checker::new(),
             signs: Servers::default(),
             group,
@@ -696,6 +706,10 @@ impl Store for Arc<Desk> {
         &self.feed
     }
 
+    fn fair(&self) -> &Fair {
+        &self.fair
+    }
+
     fn map(&self) -> Read<Arc<Signed>> {
         self.signed(b"the signed map")
     }
@@ -710,7 +724,7 @@ impl Store for Arc<Desk> {
 
     fn charge(&self, _bucket: &Bucket, _bytes: ByteSize) {}
 
-    async fn turn(&self, _bucket: &Bucket, _way: Way) -> Option<Turn> {
+    async fn turn(&self, _bucket: &Bucket, _way: Way, _size: ByteSize) -> Option<Turn> {
         let mut around = Desk::around(self);
         around.turns = around.turns.checked_sub(1)?;
         Some(Turn(Arc::clone(self)))

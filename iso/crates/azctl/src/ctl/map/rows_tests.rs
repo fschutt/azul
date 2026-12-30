@@ -1,13 +1,14 @@
 //! Somebody writes rows into `cluster_maps` that are no maps. The commands go on with the newest map, and `azctl map drop-rows` takes the
 //! rows away without ever taking a map away.
 
-use azlin_proto::args;
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::rows::POLL_ROWS;
 use azlin_proto::placement::sign::MapRow;
+use azlin_proto::server_word::HeldMap;
 
 use super::super::super::control::Ctl;
 use super::super::super::map_tests::with_a_published_epoch;
+use super::super::super::words::tests::says;
 use super::super::{self as map, map_key, Draft, Published};
 use super::drop_rows;
 
@@ -141,14 +142,8 @@ fn a_damaged_row_of_a_map_that_a_server_holds_is_dropped_only_with_a_good_copy()
             ..row.clone()
         };
         map::publish(&ctl, &damaged).await.unwrap();
-        let now = azlin_proto::control::DB_NOW_SQL;
-        ctl.client
-            .execute(
-                &format!("insert into node_status (node_id, received_at, reported_at, map_epoch, map_hash) values (7, {now}, {now}, 2, ?)"),
-                args![row.hash.as_str()],
-            )
-            .await
-            .unwrap();
+        let holds = HeldMap::Map(row.mark().unwrap());
+        says(&ctl, 7, |facts| facts.map = holds).await;
         let why = drop_rows(&ctl, "trial", "eu1", true, false).await;
         let why = format!("{:#}", why.expect_err("server 7 holds this map"));
         assert!(why.contains("server 7"), "{why}");
