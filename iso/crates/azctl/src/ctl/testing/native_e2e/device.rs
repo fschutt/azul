@@ -279,6 +279,7 @@ impl Process {
                 other @ (HeadStep::Restored { .. }
                 | HeadStep::OnAnotherHistory { .. }
                 | HeadStep::OursFell { .. }
+                | HeadStep::NotShown { .. }
                 | HeadStep::Refused(_)),
                 _,
             ) => return Try::Never(ours(format!("the head: {other:?}"))),
@@ -382,6 +383,7 @@ impl Process {
             other @ (HeadStep::Restored { .. }
             | HeadStep::OnAnotherHistory { .. }
             | HeadStep::OursFell { .. }
+            | HeadStep::NotShown { .. }
             | HeadStep::Refused(_)) => {
                 return Try::Never(ours(format!("the head: {other:?}")));
             }
