@@ -429,6 +429,7 @@ impl Asks {
             since: LeaderTime::from_secs(0),
             // Its time never ends. What says no has to be something else.
             until: LeaderTime::from_secs(u64::MAX),
+            signed_in: None,
         })
     }
 }
@@ -1033,12 +1034,16 @@ impl Group {
     }
 
     fn may(&self, server: &Server, known: Known, right: Right) -> Result<May, Fault> {
+        let now = server.wall(self.truth).whole_secs();
         let whether = Whether {
-            asker: Asker::Known(Box::new(known)),
+            // given out a moment ago
+            asker: Asker::Known(Box::new(Known {
+                since: now,
+                ..known
+            })),
             right,
             about: About::Account,
         };
-        let now = server.wall(self.truth).whole_secs();
         may(&server.rows, &server.teams, &whether, now).map_err(Fault::at("asking for a right"))
     }
 
@@ -1092,6 +1097,7 @@ impl Group {
                 reach: reach.clone(),
                 since: LeaderTime::from_secs(0),
                 until: LeaderTime::from_secs(u64::MAX),
+                signed_in: None,
             };
             self.may(server, known, right)
         };
