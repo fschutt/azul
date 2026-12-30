@@ -493,6 +493,7 @@ dependencies = [
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-teamlog",
+ "azlin-timeguard",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
