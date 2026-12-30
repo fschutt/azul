@@ -246,7 +246,8 @@ impl Store for Front {
     }
 
     async fn stand(&self, _account: &AccountId) -> Read<ListPlace> {
-        Read::NotKnown(Why::NoAnswer)
+        // the accounts here have no team log, and a device may know that
+        Read::NotThere
     }
 
     async fn time(&self, _question: TimeQuestion) -> Read<TimeAnswer> {
