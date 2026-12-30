@@ -107,6 +107,14 @@ fn valid_pair_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// Writes the public key and the secret key, each with its path, into `dir` for the user `me`.
+pub(crate) fn write_pair(dir: &Path, me: u32, public: (&Path, &str), secret: (&Path, &str), force: bool) -> Result<(), Failure> {
+    // Before either of them is written: a new public key without its secret one would seal backups that nobody can open.
+    perm::make_private_dir_of(dir, me)?;
+    perm::write_file(public.0, public.1.as_bytes(), 0o644, force)?;
+    perm::write_file(secret.0, secret.1.as_bytes(), 0o600, force)
+}
+
 /// `azdrive keygen <name> [--dir DIR] [--force]`
 ///
 /// # Errors
@@ -139,10 +147,7 @@ pub fn keygen(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         .map_err(|e| exit::from_drop(&e, "keygen"))?;
     let secret_text = secretfile::to_json(&secret).map_err(|e| exit::from_drop(&e, "keygen"))?;
     let public_text = public_file_text(&public)?;
-    // Before either of them is written: a new public key without its secret one would seal backups that nobody can open.
-    perm::make_private_dir(&dir)?;
-    perm::write_file(&public_path, public_text.as_bytes(), 0o644, force)?;
-    perm::write_file(&secret_path, secret_text.as_bytes(), 0o600, force)?;
+    write_pair(&dir, perm::me(), (public_path.as_path(), public_text.as_str()), (secret_path.as_path(), secret_text.as_str()), force)?;
     let key_id = public.key_id_hex();
     if cx.settings.json {
         return cx.print_json(&json!({

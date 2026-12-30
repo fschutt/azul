@@ -132,6 +132,41 @@ fn what_belongs_to_another_user_is_no_place_for_a_secret() {
     assert_eq!((refused.exit, refused.code.as_str()), (78, "other-owner"), "{}", refused.message);
 }
 
+/// A file and a folder of the user who runs the tests, looked at by another one. (Root gives them to somebody else first, because root may use every
+/// place, and everybody may use one of root.)
+#[cfg(unix)]
+#[test]
+fn a_file_and_a_folder_of_another_user_are_refused_and_no_key_is_left_there() {
+    use crate::tools::{
+        keys::write_pair,
+        perm::{check_file, make_private_dir_of, Others},
+    };
+    use std::os::unix::fs::{chown, MetadataExt};
+    let dir = TempDir::new("perm-owner");
+    let (folder, file) = (dir.path().join("keys"), dir.path().join("config"));
+    fs::create_dir(&folder).unwrap();
+    fs::write(&file, b"x").unwrap();
+    set_mode_of(&folder, 0o700);
+    set_mode_of(&file, 0o600);
+    if fs::metadata(&file).unwrap().uid() == 0 {
+        for path in [&folder, &file] {
+            chown(path, Some(1001), None).unwrap();
+        }
+    }
+    let owner = fs::metadata(&file).unwrap().uid();
+    for others in [Others::Read, Others::Write] {
+        assert!(check_file(&file, owner, others, |_| String::new()).is_ok());
+        assert_eq!(check_file(&file, owner + 1, others, |_| String::new()).unwrap_err().code, "other-owner");
+    }
+    assert!(make_private_dir_of(&folder, owner).is_ok());
+    assert_eq!(make_private_dir_of(&folder, owner + 1).unwrap_err().code, "other-owner");
+    // A public key that was written before this answer has no secret one, and backups that it seals can never be opened.
+    let (public, secret) = (folder.join("k.pub"), folder.join("k.key"));
+    let refused = write_pair(&folder, owner + 1, (public.as_path(), "public"), (secret.as_path(), "secret"), false).unwrap_err();
+    assert_eq!(refused.code, "other-owner");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "neither of the two keys");
+}
+
 /// A folder above the file lets nobody look: the mode of the file is not known, and that was taken for a good one.
 #[cfg(unix)]
 #[test]

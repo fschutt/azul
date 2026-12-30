@@ -54,24 +54,36 @@ pub fn read_open_capped(file: &fs::File, path: &Path, max: u64) -> Result<Vec<u8
     Ok(bytes)
 }
 
+/// The number of the user that this program runs as.
+#[cfg(unix)]
+pub(super) fn me() -> u32 {
+    azul_storage::scratch::user_number()
+}
+
+/// Windows has no such number, and no check here asks for it there.
+#[cfg(not(unix))]
+pub(super) fn me() -> u32 {
+    0
+}
+
 /// Which other users can get at a file, beside its owner.
 #[derive(Clone, Copy)]
-enum Others {
+pub(crate) enum Others {
     Read = 0o077,
     Write = 0o022,
 }
 
-/// Refuses a file that `others` can get at, and one that belongs to somebody else: its owner can change it, and its mode, at any time.
+/// Refuses a file that `others` can get at, and one that belongs to somebody else than `me`: its owner can change it, and its mode, at any time.
 /// A file that is not there is not refused here: who reads it next says so.
 #[cfg(unix)]
-fn check_file(path: &Path, others: Others, refused: impl Fn(u32) -> String) -> Result<(), Failure> {
+pub(crate) fn check_file(path: &Path, me: u32, others: Others, refused: impl Fn(u32) -> String) -> Result<(), Failure> {
     use std::os::unix::fs::MetadataExt;
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
     };
-    check_owner(path, meta.uid(), azul_storage::scratch::user_number())?;
+    check_owner(path, meta.uid(), me)?;
     let mode = meta.mode() & 0o777;
     if mode & others as u32 != 0 {
         return Err(Failure::config("file-too-open", refused(mode)));
@@ -81,14 +93,14 @@ fn check_file(path: &Path, others: Others, refused: impl Fn(u32) -> String) -> R
 
 /// Windows has no such mode. What is made there gets an access list ([`open_new`]).
 #[cfg(not(unix))]
-fn check_file(_path: &Path, _others: Others, _refused: impl Fn(u32) -> String) -> Result<(), Failure> {
+fn check_file(_path: &Path, _me: u32, _others: Others, _refused: impl Fn(u32) -> String) -> Result<(), Failure> {
     Ok(())
 }
 
 /// Refuses what belongs to neither this user (`me`) nor root. Root itself takes what the person at the command line names; the jobs that root runs
 /// by itself have a stricter check, of every folder above too (`only_root`).
 #[cfg(unix)]
-pub(super) fn check_owner(path: &Path, owner: u32, me: u32) -> Result<(), Failure> {
+pub(crate) fn check_owner(path: &Path, owner: u32, me: u32) -> Result<(), Failure> {
     if me == 0 || owner == 0 || owner == me {
         return Ok(());
     }
@@ -104,7 +116,7 @@ pub(super) fn check_owner(path: &Path, owner: u32, me: u32) -> Result<(), Failur
 ///
 /// A failure (78, `file-too-open` or `other-owner`) that says what to run, and (74) for a file whose mode cannot be read.
 pub fn check_private(path: &Path, what: &str) -> Result<(), Failure> {
-    check_file(path, Others::Read, |mode| format!("{} is readable by others (mode {mode:03o}): {what}. Change its mode with chmod 600", path.display()))
+    check_file(path, me(), Others::Read, |mode| format!("{} is readable by others (mode {mode:03o}): {what}. Change its mode with chmod 600", path.display()))
 }
 
 /// A file that holds no secret must be of this user or of root, and not writable by group or others.
@@ -113,7 +125,7 @@ pub fn check_private(path: &Path, what: &str) -> Result<(), Failure> {
 ///
 /// As [`check_private`].
 pub fn check_not_writable(path: &Path, what: &str) -> Result<(), Failure> {
-    check_file(path, Others::Write, |mode| format!("{} can be changed by others (mode {mode:03o}): {what}. Change its mode with chmod go-w", path.display()))
+    check_file(path, me(), Others::Write, |mode| format!("{} can be changed by others (mode {mode:03o}): {what}. Change its mode with chmod go-w", path.display()))
 }
 
 /// Makes the folder (and its parents) with mode 0700 where it is new. A folder that is there is checked and not changed: it must not
@@ -124,8 +136,13 @@ pub fn check_not_writable(path: &Path, what: &str) -> Result<(), Failure> {
 ///
 /// A failure (74), and a failure (78, `dir-too-open` or `other-owner`) for a folder that somebody else can change.
 pub fn make_private_dir(dir: &Path) -> Result<(), Failure> {
+    make_private_dir_of(dir, me())
+}
+
+/// [`make_private_dir`] for the user `me`.
+pub(crate) fn make_private_dir_of(dir: &Path, me: u32) -> Result<(), Failure> {
     if dir.is_dir() {
-        return check_folder(dir, 0o700);
+        return check_folder(dir, me, 0o700);
     }
     create_dir_with_mode(dir, 0o700)
 }
@@ -160,11 +177,11 @@ fn create_dir_with_mode(dir: &Path, mode: u32) -> Result<(), Failure> {
 /// A folder for a file of this mode must not be one that every user can write to (without the sticky bit). One for a secret must also be of this user or
 /// of root. The folder with the numbers for the node exporter may be of the exporter's user.
 #[cfg(unix)]
-fn check_folder(dir: &Path, for_mode: u32) -> Result<(), Failure> {
+fn check_folder(dir: &Path, me: u32, for_mode: u32) -> Result<(), Failure> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(dir).map_err(|e| Failure::io(&dir.display().to_string(), &e))?;
     if is_private(for_mode) {
-        check_owner(dir, meta.uid(), azul_storage::scratch::user_number())?;
+        check_owner(dir, meta.uid(), me)?;
     }
     let mode = meta.mode();
     if mode & 0o002 != 0 && mode & 0o1000 == 0 {
@@ -177,7 +194,7 @@ fn check_folder(dir: &Path, for_mode: u32) -> Result<(), Failure> {
 }
 
 #[cfg(not(unix))]
-fn check_folder(_dir: &Path, _for_mode: u32) -> Result<(), Failure> {
+fn check_folder(_dir: &Path, _me: u32, _for_mode: u32) -> Result<(), Failure> {
     Ok(())
 }
 
@@ -225,7 +242,7 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32, replace: bool) -> Result
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         if parent.is_dir() {
-            check_folder(parent, mode)?;
+            check_folder(parent, me(), mode)?;
         } else {
             create_dir_with_mode(parent, 0o700)?;
         }
