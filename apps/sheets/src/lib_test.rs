@@ -186,12 +186,18 @@ fn a_save_whose_engine_stopped_is_a_failed_one_and_no_longer_on_its_way() {
     assert_eq!((s.in_flight, s.saving, s.doc.dirty), (0, 0, true), "what is not written is still not written");
 }
 
-/// What `close_book` asks for a workbook with changes that nothing can write.
-fn close(s: &mut AppState, id: &str) -> CloseUnsaved {
-    let told = s.still_told(id);
+/// What `close_book` asks at `now` for a workbook with changes that nothing can write.
+fn close_at(s: &mut AppState, id: &str, now: Instant) -> CloseUnsaved {
+    let told = s.still_told(id, now);
     // the write that is tried says that there is no engine
     s.message = t("azsheets-engine-not-running");
-    s.close_unsaved(id, told)
+    s.close_unsaved(id, told, now)
+}
+
+/// The same, long after everything before it.
+fn close(s: &mut AppState, id: &str) -> CloseUnsaved {
+    let last = s.told_unsaved.as_ref().map_or_else(Instant::now, |told| told.since);
+    close_at(s, id, last + READ_IN * 5)
 }
 
 /// The message says to close the workbook, and the workbook stayed however often the person did.
@@ -227,6 +233,21 @@ fn a_second_close_counts_only_while_the_sentence_is_on_screen() {
     assert_eq!(close(&mut s, &id), CloseUnsaved::Stays);
     assert_eq!(close(&mut s, "another one"), CloseUnsaved::Stays);
     assert_eq!(close(&mut s, &id), CloseUnsaved::Stays, "the last close was for another workbook");
+}
+
+/// A double click on Close, and Enter held on it: the second one came before anybody could read the sentence, and the work was gone.
+#[test]
+fn a_close_that_comes_at_once_is_no_answer_and_a_held_key_never_gets_through() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    let id = s.doc.id.clone();
+    (s.doc.dirty, s.last_change) = (true, 5);
+    let mut now = Instant::now();
+    for _ in 0..100 {
+        assert_eq!(close_at(&mut s, &id, now), CloseUnsaved::Stays);
+        now += READ_IN / 10;
+    }
+    assert_eq!(close_at(&mut s, &id, now + READ_IN), CloseUnsaved::Goes);
 }
 
 /// It was written by itself, and only the file it was opened from is behind: the sentence about lost changes was not true.

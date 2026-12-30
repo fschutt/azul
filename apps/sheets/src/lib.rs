@@ -84,6 +84,7 @@ use std::{
         mpsc::{Receiver, Sender},
         Arc, Mutex, PoisonError,
     },
+    time::Instant,
 };
 
 use azul::{
@@ -547,14 +548,16 @@ impl AppState {
         self.message = t_args("azsheets-engine-stopped", &[("title", Arg::from(self.doc.title.as_str()))]);
     }
 
-    /// What the person was told about closing the workbook `id`, when the sentence is still on screen.
-    fn still_told(&mut self, id: &str) -> Option<ToldUnsaved> {
-        self.told_unsaved.take().filter(|told| told.book == id && told.sentence == self.message)
+    /// What the person was told about closing the workbook `id`, when the sentence is on screen `now` and stood there long enough to be read.
+    fn still_told(&mut self, id: &str, now: Instant) -> Option<ToldUnsaved> {
+        let told = self.told_unsaved.take()?;
+        let read = now.saturating_duration_since(told.since) >= READ_IN;
+        (read && told.book == id && told.sentence == self.message).then_some(told)
     }
 
     /// What closing the workbook `id` does when it has changes that its file does not have, and no write of them is on its way. `told`: what
-    /// was on screen when the person closed it.
-    fn close_unsaved(&mut self, id: &str, told: Option<ToldUnsaved>) -> CloseUnsaved {
+    /// was on screen when the person closed it, at `now`.
+    fn close_unsaved(&mut self, id: &str, told: Option<ToldUnsaved>, now: Instant) -> CloseUnsaved {
         let stopped = self.with_book(id, |s| s.engine.is_none().then(|| (s.doc.title.clone(), s.kept, s.last_change))).flatten();
         let Some((title, kept, last_change)) = stopped else {
             return CloseUnsaved::Stays;
@@ -564,7 +567,7 @@ impl AppState {
             return CloseUnsaved::Goes;
         }
         self.message = t_args("azsheets-close-unsaved", &[("title", Arg::from(title.as_str()))]);
-        self.told_unsaved = Some(ToldUnsaved { book: id.to_string(), sentence: self.message.clone() });
+        self.told_unsaved = Some(ToldUnsaved { book: id.to_string(), sentence: self.message.clone(), since: now });
         CloseUnsaved::Stays
     }
 
@@ -2396,7 +2399,8 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
     s.sheet_book = None;
     s.sheet_menu = None;
     // before the write below says something of its own
-    let told = s.still_told(id);
+    let now = Instant::now();
+    let told = s.still_told(id, now);
     if !s.is_open(id) {
         return;
     }
@@ -2415,19 +2419,25 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
     }
     if s.with_book(id, |s| s.doc.dirty).unwrap_or(false) {
         // nothing could be sent: what is on screen is the last there is of it
-        match s.close_unsaved(id, told) {
+        match s.close_unsaved(id, told, now) {
             CloseUnsaved::Stays => return,
-            CloseUnsaved::Goes => {}
+            // the write that was tried said to close this workbook, and the sentence would stand over the next one
+            CloseUnsaved::Goes => s.message.clear(),
         }
     }
     let_go(info, app, s, id);
 }
+
+/// How long the sentence of [`ToldUnsaved`] stands before a close counts as an answer to it. A double click, and a key that is held down on the
+/// Close button, come sooner.
+const READ_IN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The sentence that said that the workbook `book` can only close without its last changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToldUnsaved {
     book: String,
     sentence: String,
+    since: Instant,
 }
 
 /// Whether a workbook whose changes cannot be written closes.
@@ -2435,8 +2445,8 @@ pub struct ToldUnsaved {
 enum CloseUnsaved {
     /// The message says why.
     Stays,
-    /// Its engine has stopped, so nothing can save the changes any more, and the person closed it again while the sentence about it was on
-    /// screen. Or the data folder has all of them.
+    /// Its engine has stopped, so nothing can save the changes any more, and the person closed it again when they had time to read the
+    /// sentence about it. Or the data folder has all of them.
     Goes,
 }
 
