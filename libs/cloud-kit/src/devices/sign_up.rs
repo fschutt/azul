@@ -106,8 +106,9 @@ impl SignUp {
         }
         // What the log says counts, and not the word of one server.
         let team = device.team()?;
-        device.member(&team.at(device.now()?))?;
-        self.folder.is_in(self.address, device.own(), Vec::new())?;
+        let member = device.member(&team.at(device.now()?))?;
+        self.folder
+            .is_in(self.address, (device.own(), member), Vec::new())?;
         device.first_space()?;
         Ok(device)
     }
