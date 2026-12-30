@@ -31,7 +31,8 @@ mod renew;
 mod take_out;
 mod way_back;
 
-pub use app::NewApp;
+pub use app::{take_app_out, NewApp};
+pub(crate) use entry::Signed;
 pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, IN_TIME};
 pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
 pub use new_account::NewAccount;

@@ -51,8 +51,10 @@ commands:
                                  next week, after 90 days. --keep keeps everything for 90 days
                                  more, --go-on takes that back, --clean deletes what is past its
                                  time now (an idle AzDrive does it every day)
-  mail-key                       the public key that your own mail server seals the incoming mail
-                                 to (suite 5, ML-KEM-1024), as AzWorkspace takes it
+  mail-server <file | -> --out F lets your own mail server put a copy of each mail into the drive of
+                                 an account on storage servers. The file has the line of `azdrive
+                                 deliver key` on the server; F gets the line for AzWorkspace, a
+                                 secret that only you can read. Once more: a new key, same mailbox
   git-remote <remote> <url>      git's remote helper over the drive index (git-remote-azlin
                                  runs it for `git clone azlin::drive://<drive id>`)
                                  (encryption .. git-remote: builds with the feature `encryption`)

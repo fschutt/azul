@@ -344,6 +344,22 @@ impl ReadLog {
         }
     }
 
+    /// For a device that keeps the records too: it takes them again from its own disk, and then says how far it had come.
+    /// The records do not say that the log was set back after the last of them.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSetBack::NotRead`], when the records end at another place than `kept`, or after a later restore. Then
+    /// everything is as before.
+    pub fn resume(&mut self, kept: ReadUpTo) -> Result<(), NotSetBack> {
+        if self.before() != kept.place || self.restore > kept.restore {
+            return Err(NotSetBack::NotRead);
+        }
+        self.restore = kept.restore;
+        self.since = kept.since;
+        Ok(())
+    }
+
     /// Takes the next record. The server says the number, and the running hash is computed here. Whether the author
     /// may write, and whether he signed, is to be asked before.
     ///

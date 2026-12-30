@@ -205,6 +205,12 @@ impl KeyRing {
         self.keys.is_empty()
     }
 
+    /// The secrets. Whoever opens the key of a space tries each of them, because the space can be shared with
+    /// any of the groups.
+    pub fn secrets(&self) -> impl Iterator<Item = &KemSecret> {
+        self.keys.values()
+    }
+
     /// The group and the number of every key in the ring, in order.
     pub fn held(&self) -> impl Iterator<Item = (GroupId, Epoch)> + '_ {
         self.keys.keys().copied()

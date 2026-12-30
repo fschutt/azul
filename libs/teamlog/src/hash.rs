@@ -165,6 +165,7 @@ fn member(enc: &mut Enc, value: &Member) {
         added_at,
         removed_at,
         out_from,
+        out_at,
         log_seq,
     } = value;
     enc.raw(id.as_bytes());
@@ -225,6 +226,7 @@ fn member(enc: &mut Enc, value: &Member) {
     enc.opt(*removed_at, |enc, at| enc.u64(at.as_secs()));
     enc.opt(*passkey_missed_until, |enc, at| enc.u64(at.as_secs()));
     enc.opt(*out_from, |enc, place| enc.u64(place.get()));
+    enc.opt(*out_at, |enc, at| enc.u64(at.as_secs()));
     enc.u64(log_seq.get());
 }
 

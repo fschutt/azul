@@ -485,14 +485,19 @@ fn the_paper_alone_brings_no_key() -> Result<(), Fault> {
                     "the paper counts, and it is refused: {why:?}"
                 )))
             }
+            RefreshOutcome::NotTheNewest { attempt } => {
+                return Err(Fault(format!(
+                    "only a device counts its questions, and this is number {attempt}"
+                )))
+            }
         }
     }
 
     let reach = Scopes::new(vec![Scope::Recovering]).map_err(Fault::at("one scope"))?;
     let reach = Reach::Only(reach);
     for right in Right::ALL {
-        // What anybody may ask, and what this credential is for.
-        if matches!(right, Right::Anybody | Right::Recovering) {
+        // What anybody may ask, a paper of a service that proves itself, and what this credential is for.
+        if matches!(right, Right::Anybody | Right::Service | Right::Recovering) {
             continue;
         }
         for may in story.group.answers_without_a_device(anna, &reach, *right)? {
@@ -511,7 +516,7 @@ fn the_paper_alone_brings_no_key() -> Result<(), Fault> {
         "and the message that asks for a wrapped key needs one of those rights",
         !matches!(
             wants_her_key.right(),
-            Right::Anybody | Right::Recovering | Right::Joining
+            Right::Anybody | Right::Service | Right::Recovering | Right::Joining
         ),
     )?;
     story.stays_shut("the paper was shown, and the laptop still waits")?;

@@ -7,15 +7,18 @@ use azlin_space_log::UpTo;
 use azlin_spaces::{GrantRole, HistoryMode};
 use azlin_teamlog::TeamState;
 use azlin_wire::head::Header;
-use azlin_wire::verbs::SignedRestore;
+use azlin_wire::verbs::{KeyOf, SignedRestore};
 
 use super::{kept_since, Floors};
-use crate::dispatch::spaces::bed::{account, person, point, revoke, Bed, ALICE, BOB, CAROL, SPACE};
-use crate::dispatch::spaces::Refused;
+use crate::dispatch::spaces::bed::{
+    account, change, create, person, point, revoke, Bed, ALICE, BOB, CAROL, OTHER_SPACE, SPACE,
+};
+use crate::dispatch::spaces::{Refused, Sent, SpacesCmd};
 use crate::dispatch::team_log::RecentTeams;
 use crate::error::StoreError;
 use crate::restore::bed::{after_a_restore, at, number, signs, DAY};
 use crate::restore::newest_of_storage;
+use crate::restore::plan::sync_of;
 use crate::store::{Change, RegistryStore};
 use crate::sync_rows::{SignedRow, SyncFact, SyncRow, SyncRowKey, CLUSTER};
 
@@ -211,4 +214,37 @@ fn a_place_from_before_the_restore_fits_when_its_entry_is_still_there() {
         ..old
     };
     assert_eq!(later.fits(&Log(&bed)), Fits::LostWithRestore);
+}
+
+/// The logs of a space count with the number of the restore that the space came through. One that was made after it came through none, and with
+/// the next restore it gets that number like the others.
+#[test]
+fn a_space_that_is_made_after_a_restore_came_through_none() {
+    static ONE: RecentTeams = RecentTeams::new(100);
+    static TWO: RecentTeams = RecentTeams::new(100);
+    let (mut bed, first) = after_a_restore(&on_thursday(), FRIDAY, &ONE);
+    let mut key = bed.key_for(&person(ALICE), 1);
+    key.of = KeyOf::Space { space: OTHER_SPACE };
+    let entry = bed.entry_in(
+        OTHER_SPACE,
+        ALICE,
+        create(HistoryMode::Full),
+        bed.team_place(),
+    );
+    let made = bed.gives(&SpacesCmd::Create(Sent {
+        account: account(),
+        space: OTHER_SPACE,
+        change: change(entry, vec![key]),
+    }));
+    assert!(made.is_ok(), "{made:?}");
+
+    let came_through = |bed: &Bed, space| {
+        let sync = sync_of(&bed.reg, &account(), &space).expect("a registry that answers");
+        u64::from(sync.copies)
+    };
+    assert_eq!(came_through(&bed, SPACE), first.get());
+    assert_eq!(came_through(&bed, OTHER_SPACE), 0);
+    let (bed, second) = after_a_restore(&bed, FRIDAY + DAY, &TWO);
+    assert_eq!(came_through(&bed, SPACE), second.get());
+    assert_eq!(came_through(&bed, OTHER_SPACE), second.get());
 }
