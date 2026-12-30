@@ -4,7 +4,7 @@
 
 use azlin_cbor::{encode, IntMapBuilder, Value};
 use azlin_creds::{
-    verify_assertion, AssertError, Assertion, AssertionClaims, Canonical, ShownTo,
+    verify_assertion, AssertError, Assertion, AssertionClaims, Canonical, End, ShownTo,
     MEMBER_ASSERT_V2, SHOWN_V1,
 };
 use azlin_regbase::{
@@ -69,10 +69,17 @@ fn small(text: &str) -> SmallText {
     SmallText::new(text).expect("a short text")
 }
 
-fn connection(byte: u8) -> ShownTo {
+/// The holder is `by` on the connection whose exporter consists of this byte.
+fn connection_as(byte: u8, by: End) -> ShownTo {
     ShownTo::Connection {
         exporter: Exporter::from_bytes([byte; 64]),
+        by,
     }
+}
+
+/// The holder opened this connection.
+fn connection(byte: u8) -> ShownTo {
+    connection_as(byte, End::Caller)
 }
 
 fn room(name: &str, key: &[u8]) -> ShownTo {
@@ -100,6 +107,29 @@ fn a_paper_shown_on_another_connection_is_refused() {
         "the control"
     );
     assert_eq!(passed_on(&paper, connection(1), connection(2)), BAD);
+}
+
+/// Anna's computer calls Bob's and shows its paper. Bob's sends the paper and the signature back to hers, on
+/// the same connection, and would be a computer of Anna there. Hers asks for the paper of the end that
+/// answered, and this one is of the end that called. The same the other way round, when Bob's computer called.
+#[test]
+fn a_paper_sent_back_to_the_one_who_showed_it_is_refused() {
+    let paper = paper_of(claims());
+    for own in [End::Caller, End::Answerer] {
+        let shown = connection_as(1, own);
+        assert_eq!(
+            passed_on(&paper, shown.clone(), shown.clone()),
+            Ok(()),
+            "the other end reads the paper of the {own:?}"
+        );
+        assert_eq!(
+            passed_on(&paper, shown, connection_as(1, own.other())),
+            BAD,
+            "the {own:?} gets its own paper back"
+        );
+        assert_ne!(own, own.other());
+        assert_eq!(own, own.other().other());
+    }
 }
 
 /// Carl is in a room with Anna and has seen her paper. He takes it into the next room; and he shows it in
@@ -212,7 +242,11 @@ fn the_text_of_the_holder_is_written_here_by_hand() {
     let key = Hash48::from_bytes([0xC3; 48]);
     let begin = format!("a2015830{}02", to_hex(hash.as_bytes()));
     for (to, end) in [
-        (connection(0xE7), format!("82015840{}", "e7".repeat(64))),
+        (connection(0xE7), format!("83015840{}01", "e7".repeat(64))),
+        (
+            connection_as(0xE7, End::Answerer),
+            format!("83015840{}02", "e7".repeat(64)),
+        ),
         (
             ShownTo::Room {
                 room: small("monday"),

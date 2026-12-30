@@ -71,9 +71,10 @@ pub(super) fn drive(
                     account: acct(account),
                     tier: tier(plan_tier),
                     days: Days::new(rng.between(1, 60)),
+                    rest: Rest::DayForDay,
                     source: Source {
                         id: chain,
-                        kind: SourceKind::Token,
+                        kind: SourceKind::Operator,
                     },
                 }),
             10 if !done.is_empty() => {

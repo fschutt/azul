@@ -7,7 +7,7 @@
 #   Two neighbours of this guard are `mutant!` ids inside the code (the revocation compared at the moment of the check, and `>` in place of `>=`); tests/creds/entitlement_tests.rs notices them.
 --- a/libs/creds/src/entitlement.rs
 +++ b/libs/creds/src/entitlement.rs
-@@ -646,9 +646,7 @@
+@@ -802,9 +802,7 @@
      }
      // After the signature: an alarm is a fact about an authentic signature, never about a forgery that
      // merely names a revoked key.
@@ -15,6 +15,6 @@
 -        return Err(EntitlementError::Revoked);
 -    }
 +    let _ = revoked;
-     Ok(VerifiedEntitlement::new(claims, e.key))
+     Ok(GenuineEntitlement { claims, key: e.key })
  }
  

@@ -7,13 +7,13 @@
 //! that moment into a tree and signs the time together with the root. The device finds its own bytes in the
 //! tree, so the answer was made after its question.
 
-use azlin_cbor::Value;
+use azlin_cbor::{Limits, Value};
 use azlin_merkle::{
     verify_inclusion, Hash, InclusionProof, LeafIndex, MemStore, Tree, TreeAlg, TreeError, TreeSize,
 };
 use azlin_regbase::written::{fields, group};
 use azlin_regbase::{MetaGroupId, NotRead, Written};
-use azlin_seams::{Domain, Hash48, Stamp, VerifyError};
+use azlin_seams::{mutant, Domain, Hash48, Span, Stamp, VerifyError};
 
 use crate::signed::{Document, DocumentVerifier, NoDocument, Signed, TIME_V1};
 use crate::text;
@@ -92,32 +92,81 @@ pub struct TimeAnswer {
     pub path: Vec<Hash48>,
 }
 
+/// The time by the clock of a metadata group, as a device knows it while its program runs. Only
+/// [`TimeAnswer::check`] makes one, so the clock on the wall of the computer cannot be taken for it.
+///
+/// It has no bytes, and nobody writes it to the disk. Each answer is made after its question, so an old answer is
+/// noticed without it. And an answer from the year 2100, by a group whose clock was wrong for an hour, would lock the
+/// device out for good if the disk kept it.
+///
+/// Implements planning/architecture.md section 2.4 (time is the leader's stamp) and section 5.9 (at most 10
+/// minutes before).
+///
+/// Caller: `Proven::fresh`; the client keeps the latest one of each group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GroupTime {
+    group: MetaGroupId,
+    time: Stamp,
+}
+
+impl GroupTime {
+    /// The group whose clock it is.
+    #[must_use]
+    pub fn group(&self) -> MetaGroupId {
+        self.group
+    }
+
+    /// The time.
+    #[must_use]
+    pub fn time(&self) -> Stamp {
+        self.time
+    }
+
+    /// The time a while later. `by` comes from a clock that only runs forward, such as the time since the start of
+    /// the computer.
+    #[must_use]
+    pub fn later(self, by: Span) -> GroupTime {
+        let secs = self.time.as_secs().saturating_add(by.as_secs());
+        GroupTime {
+            time: Stamp::from_secs(secs),
+            ..self
+        }
+    }
+}
+
 impl Document for SignedTime {
     const DOMAIN: Domain = TIME_V1;
+    const LIMITS: Limits = text::SMALL;
 
-    fn text(&self) -> Result<Vec<u8>, NoDocument> {
-        let value = group([
+    fn signed_at(&self) -> Stamp {
+        self.time
+    }
+
+    fn obeys(&self) -> Result<(), NoDocument> {
+        match self.rows.0 {
+            0 => Err(NoDocument::NotAllowed),
+            1..=TIME_QUESTIONS_MOST => text::something(&self.root),
+            _ => Err(NoDocument::TooLong),
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        group([
             Value::Uint(u64::from(self.group.get())),
             Value::Uint(self.time.as_secs()),
             Value::Uint(self.rows.0),
             self.root.to_value(),
-        ]);
-        text::write(&value, &text::SMALL)
+        ])
     }
 
-    fn read(text: &[u8]) -> Result<SignedTime, NoDocument> {
-        let value = text::read(text, &text::SMALL)?;
-        let [from, time, rows, root] = fields(&value)?;
+    fn from_value(value: &Value) -> Result<SignedTime, NoDocument> {
+        let [from, time, rows, root] = fields(value)?;
         let from = u16::try_from(text::number(from)?).map_err(|_| NotRead::OverLimit)?;
-        let rows = text::counted(rows)?.get();
-        if rows > TIME_QUESTIONS_MOST {
-            return Err(NoDocument::TooLong);
-        }
         Ok(SignedTime {
             group: MetaGroupId::new(from),
             time: Stamp::from_secs(text::number(time)?),
-            rows: TreeSize(rows),
-            root: text::hash(root)?,
+            rows: TreeSize(text::number(rows)?),
+            root: Hash48::from_value(root)?,
         })
     }
 }
@@ -132,6 +181,15 @@ pub enum TimeRefusal {
     /// The way to the root is longer than [`TIME_PATH_MOST`].
     #[error("the way to the root is longer than {} hashes", TIME_PATH_MOST)]
     PathTooLong,
+    /// Another metadata group signed it than the one that was asked. Each group speaks for its own accounts, so
+    /// the clock of one that was broken into moves nobody else's time.
+    #[error("the group {asked:?} was asked for the time, and the group {says:?} answers")]
+    OtherGroup {
+        /// The group that was asked.
+        asked: MetaGroupId,
+        /// The group in the answer.
+        says: MetaGroupId,
+    },
     /// The metadata group did not sign it, or it cannot be checked.
     #[error("the signature of the time does not verify: {0}")]
     BadSignature(VerifyError),
@@ -139,10 +197,13 @@ pub enum TimeRefusal {
     /// device.
     #[error("the time was signed for another question")]
     OtherQuestion,
-    /// This device has seen a later signed time already. It keeps that one.
-    #[error("a later time was signed before: {known:?}, and this one says {says:?}")]
+    /// This group has signed a later time before: the clocks of its servers differ. The device says so and asks
+    /// another server. Nobody is locked out by it, because the later time is gone with the program.
+    #[error(
+        "the clocks of the servers differ: one said {known:?} before, and this one says {says:?}"
+    )]
     Earlier {
-        /// The time that the device keeps.
+        /// The later time that was heard before.
         known: Stamp,
         /// The time in the answer.
         says: Stamp,
@@ -150,8 +211,9 @@ pub enum TimeRefusal {
 }
 
 impl TimeAnswer {
-    /// The time, when a metadata group signed it after this device drew `question`. `known` is the latest signed
-    /// time that the device has, `None` when it has none.
+    /// The time, when the metadata group `group` signed it after this device drew `question`. It is the group
+    /// that the device asked. `known` is the latest time of this group since the program was started, `None` when
+    /// there is none.
     ///
     /// # Errors
     ///
@@ -159,15 +221,22 @@ impl TimeAnswer {
     pub fn check(
         &self,
         question: &TimeQuestion,
-        known: Option<Stamp>,
+        group: MetaGroupId,
+        known: Option<GroupTime>,
         by: &dyn DocumentVerifier,
-    ) -> Result<Stamp, TimeRefusal> {
+    ) -> Result<GroupTime, TimeRefusal> {
         if self.path.len() > TIME_PATH_MOST {
             return Err(TimeRefusal::PathTooLong);
         }
+        let says = self.time.told();
+        if says.group != group && !mutant!("chain_time_of_another_group_accepted") {
+            return Err(TimeRefusal::OtherGroup {
+                asked: group,
+                says: says.group,
+            });
+        }
         by.verify_time(&self.time)
             .map_err(TimeRefusal::BadSignature)?;
-        let says = &self.time.says;
         let proof = InclusionProof {
             index: self.place,
             size: says.rows,
@@ -177,11 +246,16 @@ impl TimeAnswer {
         verify_inclusion(&leaf, &proof, &in_tree(&says.root)?)
             .map_err(|_| TimeRefusal::OtherQuestion)?;
         match known {
-            Some(known) if says.time < known => Err(TimeRefusal::Earlier {
-                known,
-                says: says.time,
+            Some(known) if known.group == group && says.time < known.time => {
+                Err(TimeRefusal::Earlier {
+                    known: known.time,
+                    says: says.time,
+                })
+            }
+            Some(_) | None => Ok(GroupTime {
+                group,
+                time: says.time,
             }),
-            Some(_) | None => Ok(says.time),
         }
     }
 }
@@ -274,7 +348,7 @@ impl TimeQuestions {
         place: LeafIndex,
         time: &Signed<SignedTime>,
     ) -> Result<TimeAnswer, NoTime> {
-        if time.says.root != self.root || time.says.rows != self.tree.size() {
+        if time.told().root != self.root || time.told().rows != self.tree.size() {
             return Err(NoTime::OtherQuestions);
         }
         let proof = self.tree.inclusion_proof(place, self.tree.size())?;

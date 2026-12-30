@@ -6,10 +6,10 @@ use azlin_keys::strong::person::PersonKey;
 use azlin_regbase::{
     document_verifier, Beside, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
 };
-use azlin_seams::{AccountId, ChainSeq, Hash48, MemberId, RestoreEpoch, Stamp};
+use azlin_seams::{AccountId, ChainSeq, DeviceId, Hash48, MemberId, RestoreEpoch, Stamp};
 use azlin_spaces::PersonSays;
 use azlin_teamlog::{
-    apply_stored, read_entry, replay, settle, EntryCodec, NotAnEntry, RawEntry, SentEntry,
+    apply_stored, read_entry, replay, settle, EntryCodec, NotAnEntry, Op, RawEntry, SentEntry,
     TeamState, TrustedKeys,
 };
 use azlin_webauthn::{says_yes, Assertion, Party};
@@ -90,6 +90,30 @@ impl TeamLog {
         self.line(at).map(|line| line.time)
     }
 
+    /// The hash of the note that came beside the entry which let this device in. `None`: no such entry was read, or it
+    /// names no note.
+    #[must_use]
+    pub fn note_for(&self, new: &DeviceId) -> Option<Hash48> {
+        let let_in = self
+            .lines
+            .iter()
+            .rev()
+            .find_map(|line| match &line.entry.op {
+                Op::DeviceAdd { device, note, .. } if device == new => Some(*note),
+                _other_order => None,
+            });
+        let_in.flatten()
+    }
+
+    /// Whether the entry with this hash was read. A device asks that about an entry of its own whose answer got lost.
+    #[must_use]
+    pub fn has(&self, entry: &Hash48) -> bool {
+        self.lines
+            .iter()
+            .rev()
+            .any(|line| line.entry.hash == *entry)
+    }
+
     fn line(&self, at: ChainSeq) -> Option<&Line> {
         let found = self
             .lines
@@ -98,12 +122,13 @@ impl TeamLog {
         self.lines.get(found).map(Arc::as_ref)
     }
 
-    /// Checks the entries that a server has sent, and adds them. They follow the last one that was read.
+    /// Checks the entries that a server has sent, and adds them. They follow the last one that was read. `now` is the
+    /// time that the metadata group has signed: an entry that is said to come from next week is an alarm.
     ///
     /// # Errors
     ///
     /// One of them does not count. Then none of them is added.
-    pub fn take(&mut self, rows: &[TeamRow]) -> Result<(), BadList> {
+    pub fn take(&mut self, rows: &[TeamRow], now: Stamp) -> Result<(), BadList> {
         let mut entries = Vec::with_capacity(rows.len());
         let mut times = Vec::with_capacity(rows.len());
         for row in rows {
@@ -123,6 +148,7 @@ impl TeamLog {
             &self.trusted,
             &EntryCodec,
             &times,
+            now,
         );
         self.state = state.map_err(|(index, why)| BadList::Entry {
             // `replay` names one of the entries that it got.

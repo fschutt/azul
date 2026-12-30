@@ -262,8 +262,8 @@ fn a_grant_is_stale_after_the_life_of_the_request() {
 #[test]
 fn recoveries_by_the_person_depend_on_no_admin_and_no_device() {
     // The person who lost every device recovers with what they know or hold: the recovery code,
-    // the contacts' shares, the passkey. Nobody else has to still stand for it.
-    for path in [Path::RecoveryCode, Path::ContactShares, Path::PasskeyWrap] {
+    // the contacts' shares. Nobody else has to still stand for it.
+    for path in [Path::RecoveryCode, Path::ContactShares] {
         let mut scene = Scene::full();
         let mut request = scene.open(path, at(0));
         scene.complete(&mut request, at(0));

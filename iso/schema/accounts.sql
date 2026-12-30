@@ -228,3 +228,14 @@ create table if not exists credit_checks (     -- how far the nightly check adde
   balance_micros integer not null, held_micros integer not null, owed_micros integer not null,
   hash text not null,                   -- of the row it stopped at
   mac text not null);                   -- a token master's MAC of the row
+-- What an account of a storage has paid for (azlin_token::paid): only the number of the account, nothing of who paid (D37).
+create table if not exists paid_accounts (
+  account text primary key,             -- 32 hex digits
+  rev integer not null,                 -- goes up by one with each change: a change is written over the revision that was read
+  tier text, period_until integer,      -- the plan, and the day (days since 1970) its period ends
+  version integer not null,             -- of the newest entitlement
+  last_issued integer,                  -- the day of that one
+  handed_over integer not null,         -- the version the storage has: `azctl pay deliver` brings the rows where it is lower
+  seen text not null, pending text not null,  -- the payments that were counted, and the refunds that came before their payment
+  mac text not null);                   -- a token master's MAC of the row
+create index if not exists paid_accounts_owed on paid_accounts(account) where version > handed_over;

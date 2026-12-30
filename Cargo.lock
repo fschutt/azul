@@ -1430,6 +1430,7 @@ dependencies = [
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
@@ -1699,7 +1700,9 @@ dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
  "azlin-bridge",
+ "azlin-client",
  "azlin-cloud-kit",
+ "azlin-contract",
  "azlin-foreign-folder",
  "azlin-forge",
  "azlin-forge-ui",
@@ -1731,23 +1734,34 @@ dependencies = [
  "anyhow",
  "azlin-appkit-config",
  "azlin-build-marker",
+ "azlin-client",
  "azlin-cloud-kit",
+ "azlin-cluster-map",
+ "azlin-content",
  "azlin-contract",
+ "azlin-creds",
  "azlin-crypto",
  "azlin-deliver",
  "azlin-drop",
  "azlin-foreign-folder",
+ "azlin-keys",
  "azlin-metrics",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-session",
  "azlin-storage",
  "azlin-testroom",
  "azlin-tls",
  "azlin-trust",
+ "azlin-wire",
  "azul-core",
+ "bytes",
  "dirs 6.0.0",
  "libc",
  "rusqlite",
  "serde",
  "serde_json",
+ "tokio",
  "ureq",
  "zeroize",
 ]
@@ -1870,13 +1884,17 @@ dependencies = [
 name = "azlin-escalate-e56"
 version = "0.1.0"
 dependencies = [
+ "azlin-beneath",
+ "azlin-content",
+ "azlin-crypto",
  "azlin-enroll",
- "azlin-idtoken",
+ "azlin-escalate-e2",
  "azlin-linkkit",
  "azlin-linkpass",
- "azlin-links",
+ "azlin-regbase",
  "azlin-requests",
  "azlin-seams",
+ "azlin-spaces",
  "azlin-webauthn",
 ]
 
@@ -1952,6 +1970,25 @@ version = "0.1.0"
 dependencies = [
  "azlin-crypto",
  "azlin-keys",
+]
+
+[[package]]
+name = "azlin-guest-proof"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-crypto",
+ "azlin-guest-proof",
+ "azlin-known",
+ "azlin-merkle",
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-space-log",
+ "azlin-spaces",
+ "azlin-teamlog",
+ "azlin-wire",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3179,7 +3216,9 @@ dependencies = [
  "azlin-appkit",
  "azlin-azci",
  "azlin-azproxy",
+ "azlin-client",
  "azlin-cloud-kit",
+ "azlin-contract",
  "azlin-crypto",
  "azlin-deliver",
  "azlin-mail-core",

@@ -225,12 +225,29 @@ pub fn env_name(id: &str) -> String {
         .collect()
 }
 
+/// Which part of the payments a program does. The parts are programs of their own where that is possible, so that the one
+/// that shows prices to everybody has no key that somebody could steal from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// It sends orders to the providers and hears of the payments.
+    Whole,
+    /// It sends orders. Another program hears of the payments, so this one has no webhook secret and refuses to have one.
+    Orders,
+    /// It says what somebody can pay with and never talks to a provider: it has no key at all and refuses to have one.
+    Offers,
+}
+
+/// [`keys_of`] for a program that does it all.
+pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets>, String> {
+    keys_of(Part::Whole, get)
+}
+
 /// The providers of `PROVIDERS` (`stripe:test,gocardless:test`) with their
 /// `PROVIDER_<ID>_SECRET_KEY`, `_WEBHOOK_SECRET` (comma-separated, two during a roll), `_PUBLIC`,
 /// `_API`, `_FIELDS_PAGE` and `_TEST_CLOCKS`, read through `get` (the Worker's variables, or the
 /// native server's switches). No `PROVIDERS`: none. A provider without its secret key or webhook
 /// secret is an error: it could take money and never hear of it.
-pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets>, String> {
+pub fn keys_of(part: Part, get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets>, String> {
     let set = |name: &str| {
         get(name)
             .map(|v| v.trim().to_string())
@@ -252,9 +269,14 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             )
         })?;
         let name = |what: &str| format!("PROVIDER_{}_{what}", env_name(&id));
-        let secret_key: Secret<String> = set(&name("SECRET_KEY"))
-            .ok_or_else(|| format!("{} is not set", name("SECRET_KEY")))?
-            .into();
+        let secret_key: Secret<String> = match (part, set(&name("SECRET_KEY"))) {
+            (Part::Whole | Part::Orders, Some(key)) => key.into(),
+            (Part::Whole | Part::Orders, None) => {
+                return Err(format!("{} is not set", name("SECRET_KEY")))
+            }
+            (Part::Offers, None) => String::new().into(),
+            (Part::Offers, Some(_)) => return Err(too_much(&name("SECRET_KEY"))),
+        };
         let webhook_secrets: Vec<Secret<String>> = set(&name("WEBHOOK_SECRET"))
             .map(|v| {
                 v.split(',')
@@ -264,8 +286,14 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
                     .collect()
             })
             .unwrap_or_default();
-        if webhook_secrets.is_empty() {
-            return Err(format!("{} is not set", name("WEBHOOK_SECRET")));
+        match part {
+            Part::Whole if webhook_secrets.is_empty() => {
+                return Err(format!("{} is not set", name("WEBHOOK_SECRET")))
+            }
+            Part::Orders | Part::Offers if !webhook_secrets.is_empty() => {
+                return Err(too_much(&name("WEBHOOK_SECRET")))
+            }
+            Part::Whole | Part::Orders | Part::Offers => {}
         }
         let public = set(&name("PUBLIC"));
         let api_base = set(&name("API"));
@@ -425,6 +453,16 @@ fn key_in_mode(kind: Kind, mode: Mode, key: &str) -> bool {
 /// [`crate::dev_allowed`]), a local stand-in (`fake-*`) or a moved API address anywhere else, a
 /// provider without its webhook secret, Stripe without its publishable key, one provider twice.
 pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
+    check_keys_of(Part::Whole, keys, dev)
+}
+
+/// Why a program that does only a part of the payments does not start with the setting `name`.
+fn too_much(name: &str) -> String {
+    format!("{name} is set, and this program does not need it: take it out of its settings")
+}
+
+/// [`check_keys`] for a program that does `part` of the payments.
+fn check_keys_of(part: Part, keys: &[Secrets], dev: bool) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for k in keys {
         let id = k.id.as_str();
@@ -455,13 +493,16 @@ pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
         if k.mode == Mode::Live && dev {
             return Err(format!("{id}: a live key on a dev server"));
         }
-        if k.secret_key.is_empty() || !key_in_mode(kind, k.mode, k.secret_key.expose()) {
+        let sends = part != Part::Offers;
+        if sends && (k.secret_key.is_empty() || !key_in_mode(kind, k.mode, k.secret_key.expose())) {
             return Err(format!(
                 "{id}: the secret key is not a {} key",
                 k.mode.name()
             ));
         }
-        if k.webhook_secrets.is_empty() || k.webhook_secrets.iter().any(|s| s.is_empty()) {
+        let hears = part == Part::Whole;
+        if (hears && k.webhook_secrets.is_empty()) || k.webhook_secrets.iter().any(|s| s.is_empty())
+        {
             return Err(format!(
                 "{id}: no webhook secret: every event of it would be refused"
             ));
@@ -1712,7 +1753,21 @@ impl std::fmt::Debug for Providers {
 impl Providers {
     /// The adapters for `keys`, after [`check_keys`]; `dev`: the server is at a loopback address.
     pub fn build(keys: Vec<Secrets>, dev: bool, pay_base: &str) -> Result<Providers, String> {
-        check_keys(&keys, dev)?;
+        Providers::build_part(Part::Whole, keys, dev, pay_base)
+    }
+
+    /// [`Providers::build`] for a program that does `part` of the payments.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the first key that does not check out.
+    pub fn build_part(
+        part: Part,
+        keys: Vec<Secrets>,
+        dev: bool,
+        pay_base: &str,
+    ) -> Result<Providers, String> {
+        check_keys_of(part, &keys, dev)?;
         let registry = Registry::builtin().map_err(|e| e.to_string())?;
         let pay_base = pay_base.trim().trim_end_matches('/').to_string();
         let mut list = Vec::new();

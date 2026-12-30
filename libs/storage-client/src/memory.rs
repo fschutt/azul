@@ -254,6 +254,17 @@ impl Memory {
         self.last().map(|(number, _)| number)
     }
 
+    /// The newest head that is known here, for the note to another device of the person. With it goes the number of the newest restore that
+    /// this device has accepted.
+    pub(crate) fn newest_known(&self) -> Option<Served> {
+        let (version, value_hash) = self.last()?;
+        Some(Served {
+            version,
+            value_hash,
+            restore_epoch: self.epoch,
+        })
+    }
+
     /// The number and the hash of the newest head, by this device or by the note of another one.
     fn last(&self) -> Option<(Version, Hash48)> {
         let own = self.newest.as_ref().map(|head| (head.number, head.value));

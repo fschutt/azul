@@ -6,8 +6,8 @@ use std::fmt::{Debug, Display};
 use std::str::FromStr;
 
 use azlin_policy::{
-    AudienceClass, AuditLevel, DeviceApproval, ExternalSharing, ManagedDefault, PaddingPolicy,
-    QuorumClass, UpdatePolicy,
+    AudienceClass, AuditLevel, DeviceApproval, ExternalSharing, LinkMakers, ManagedDefault,
+    PaddingPolicy, QuorumClass, UpdatePolicy,
 };
 use azlin_seams::UnknownWord;
 
@@ -130,6 +130,17 @@ fn link_audience_words() {
         |v| v.as_str(),
         &["anyone", "signed_in", "members", "people", "approval"],
         "link audience",
+    );
+}
+
+#[test]
+fn link_makers_words() {
+    // 5.10: readers for personal and family, editors for team and business.
+    check(
+        LinkMakers::ALL,
+        |v| v.as_str(),
+        &["readers", "editors", "managers"],
+        "link makers",
     );
 }
 

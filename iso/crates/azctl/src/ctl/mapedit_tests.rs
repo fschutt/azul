@@ -551,6 +551,7 @@ fn a_new_server_is_one_line_with_its_datacenter_disks_and_size() {
                 bytes: 192_000_000_000_000,
                 key: "key2".into(),
                 link: d.map.servers[1].link.to_string()[..16].into(),
+                seal: d.map.servers[1].seal.to_string()[..16].into(),
                 address: "10.0.0.2:9100".into(),
                 apps: d.map.servers[1].udp[0].to_string(),
             }

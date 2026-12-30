@@ -482,12 +482,23 @@ fn end_wait(
     let Some(waiting) = forget_wait(state, asked, how, mark, registry) else {
         return;
     };
+    take_back(state, &waiting, mark, registry);
+}
+
+/// Takes back what an order showed while it waited, because it will never count: the laptop that waited is out, and
+/// the row of an escrow opening is gone.
+pub(crate) fn take_back(
+    state: &mut TeamState,
+    waiting: &Waiting,
+    mark: Mark,
+    registry: &mut Vec<RegistryDelta>,
+) {
     if let Op::DeviceAdd { device, .. } = &waiting.order {
         take_device_out(state, device, Wipe::Keep, mark, registry);
     }
     if let Op::EscrowOpen { .. } = &waiting.order {
-        state.pending_opens.remove(&asked);
-        registry.push(RegistryDelta::EscrowOpenStopped(asked));
+        state.pending_opens.remove(&waiting.place.seq);
+        registry.push(RegistryDelta::EscrowOpenStopped(waiting.place.seq));
     }
 }
 
@@ -758,6 +769,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 key_stands: KeyStands::InUse,
                 in_role: InRole::Since(stamp),
                 admin_since: InRole::Since(stamp),
+                role_from: mark.place,
                 passkeys: BTreeMap::new(),
                 passkey_missed_until: None,
                 recovery: None,
@@ -841,6 +853,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             }
             if found.role != *role {
                 found.in_role = InRole::Since(stamp);
+                found.role_from = mark.place;
                 if !(is_admin_class(found.role) && is_admin_class(*role)) {
                     found.admin_since = InRole::Since(stamp);
                 }

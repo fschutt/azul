@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use azlin_client::{testkit::Cluster, Named};
 use azlin_content::{pack::pack_name, PackName};
 use azlin_regbase::{new_key_suite, verify_sender, DropId, RequestId, SealPublic, Sent, SignatureSet, SignerPublic};
-use azlin_requests::{open, Joined, Joining, Mail, Opened, What};
+use azlin_requests::{open, FileState, Head, Joining, Mail, Opened, What};
 use azlin_seams::SpaceId;
 use azlin_wire::{head::Header, values::Setting, verbs::RequestUpload};
 use azul_crypto::{
@@ -84,7 +84,6 @@ impl Storage {
 
     /// The mail that the piece `name` belongs to, as a device of the space opens it: its pieces are among `names`.
     pub fn read_mail(&self, spool: &Spool, names: &[String], name: &str) -> (Mail, Vec<u8>) {
-        use azlin_requests::Head;
         let first_of = |ask: &RequestUpload| match ask.first {
             Setting::Unset => ask.drop,
             Setting::Is(first) => first,
@@ -104,15 +103,16 @@ impl Storage {
         let mut pieces = pieces.into_values();
         let start = pieces.next().unwrap();
         let mut message = start.contents().to_vec();
-        let (what, mut joined) = Joining::first(first, start.head.clone(), start.contents()).unwrap();
+        let Head::First { what, .. } = start.head.clone() else {
+            panic!("the first piece is not there");
+        };
+        let mut joining = Joining::begin(first, &start.head, start.contents()).unwrap();
         for piece in pieces {
-            let Joined::More(joining) = joined else {
-                panic!("a piece after the last one");
-            };
+            let at = joining.piece(&piece.head, piece.contents()).unwrap();
+            assert_eq!(at, message.len() as u64, "a piece at another place");
             message.extend_from_slice(piece.contents());
-            joined = joining.piece(&piece.head, piece.contents()).unwrap();
         }
-        assert!(matches!(joined, Joined::Whole), "a piece is missing");
+        assert_eq!(joining.state(), FileState::Whole, "a piece is missing");
         let What::Mail(mail) = what else {
             panic!("no mail: {what:?}");
         };

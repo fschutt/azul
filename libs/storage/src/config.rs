@@ -179,6 +179,17 @@ pub enum DriveLocation {
         #[serde(default, skip_serializing_if = "is_false")]
         keyring: bool,
     },
+    /// The files of a space on an Azlin storage. This names the place and nothing more: the servers, the key that vouches for them
+    /// and the keys of the person are in the folder of the account on this computer. So a program that changes this file can at most
+    /// make the app show another space of the same person.
+    ///
+    /// Example: `{"kind": "space", "account": "6f0c...", "space": "81ab..."}`
+    Space {
+        /// The number of the account, as the program writes it.
+        account: String,
+        /// The number of the space.
+        space: String,
+    },
 }
 
 /// The reserved setting of a data source's keyring text that BINDS its secrets to where they go:
@@ -359,6 +370,7 @@ impl DriveEntry {
             DriveLocation::Opendal { .. } | DriveLocation::Database { .. } => {
                 self.open_with_secret(None, transport)
             }
+            DriveLocation::Space { .. } => Err(self.needs_an_account()),
             DriveLocation::S3 { auth, .. } => match auth {
                 DriveAuth::Keyring | DriveAuth::Azlin { .. } => {
                     let credentials = credentials.ok_or_else(|| DriveError::Denied {
@@ -406,6 +418,7 @@ impl DriveEntry {
     ) -> Result<Box<dyn Drive>, DriveError> {
         match &self.location {
             DriveLocation::Local { .. } => self.open(None, transport),
+            DriveLocation::Space { .. } => Err(self.needs_an_account()),
             DriveLocation::S3 { .. } => {
                 let credentials = secret.map(Credentials::from_keyring_secret).transpose()?;
                 self.open(credentials, transport)
@@ -463,6 +476,14 @@ impl DriveEntry {
         }
     }
 
+    /// The refusal for a drive that only a program with an account can open (azlin-cloud-kit, `space::open`).
+    fn needs_an_account(&self) -> DriveError {
+        DriveError::Unsupported(format!(
+            "\"{}\" lies in a space of an Azlin account, and this program opens it only when it is signed in there",
+            self.name
+        ))
+    }
+
     /// Where this drive's secrets are sent, as one text: the scheme, the address (scheme, host and
     /// port - not the path, not a login) and the token endpoint it was signed in at, for a data
     /// source; the engine, the host and the port for a database. `None` for a drive whose secrets
@@ -495,7 +516,7 @@ impl DriveEntry {
                     text("port")
                 ))
             }
-            DriveLocation::Local { .. } | DriveLocation::S3 { .. } => None,
+            DriveLocation::Local { .. } | DriveLocation::S3 { .. } | DriveLocation::Space { .. } => None,
         }
     }
 
@@ -559,15 +580,17 @@ impl DriveEntry {
             }),
             DriveLocation::Local { .. }
             | DriveLocation::Opendal { .. }
-            | DriveLocation::Database { .. } => None,
+            | DriveLocation::Database { .. }
+            | DriveLocation::Space { .. } => None,
         }
     }
 
     /// Whether opening it needs its keyring entry: an S3 drive's keys, an Azlin drive's
-    /// session, a data source's secret settings (when it has any).
+    /// session, a data source's secret settings (when it has any). For a space it is the keys of this device in the account.
     #[must_use]
     pub fn needs_keyring(&self) -> bool {
         match &self.location {
+            DriveLocation::Space { .. } => true,
             DriveLocation::S3 { auth, .. } => {
                 matches!(auth, DriveAuth::Keyring | DriveAuth::Azlin { .. })
             }
@@ -614,6 +637,18 @@ impl DriveEntry {
                 id: drive_id.as_str(),
             }),
             _ => None,
+        }
+    }
+
+    /// The account and the space, for a drive that lies in a space.
+    #[must_use]
+    pub fn space(&self) -> Option<(&str, &str)> {
+        match &self.location {
+            DriveLocation::Space { account, space } => Some((account, space)),
+            DriveLocation::Local { .. }
+            | DriveLocation::S3 { .. }
+            | DriveLocation::Opendal { .. }
+            | DriveLocation::Database { .. } => None,
         }
     }
 

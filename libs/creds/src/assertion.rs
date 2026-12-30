@@ -30,7 +30,9 @@ use azlin_regbase::{
 };
 use azlin_seams::SignatureVerifier;
 
-use crate::canon::{build, bytes_of, preimage_of, read_set, write, Canonical, OUTER_LIMITS};
+use crate::canon::{
+    build, bytes_of, finish_closed, preimage_of, read_set, write, Canonical, OUTER_LIMITS,
+};
 use crate::cert::Certificate;
 use crate::claims::AssertionClaims;
 use crate::error::{AssertError, CanonicalError, WireError};
@@ -138,7 +140,7 @@ impl Assertion {
         let payload = map.req_bytes(K_CLAIMS)?;
         let cert = Certificate::from_value(map.req_value(K_CERT)?)?;
         let sig = read_set(&mut map, K_SIG)?;
-        map.finish()?;
+        finish_closed(map)?;
         let claims = AssertionClaims::decode_payload(payload)?;
         Ok(Assertion {
             claims,

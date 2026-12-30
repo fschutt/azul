@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use azlin_client::{
     first::{begin, AzlinText, Begun, StorageAddress, Way},
-    Client, ClientSettings, ClientVersion, Limits, NoStart, Platform, Share,
+    Client, ClientSettings, Limits, NoStart, Share,
 };
 use azlin_contract::silent::{Heard, Pace};
 use tokio::runtime::{Builder, Runtime};
@@ -17,6 +17,7 @@ use super::{
     storage_check::{self, Asks, SystemPauses},
     Ctx,
 };
+use crate::this_program::{platform, version};
 
 /// The command.
 ///
@@ -115,26 +116,6 @@ async fn that_knows_them(mut settings: ClientSettings) -> Result<Client, NoStart
     // The list is not kept: nobody was asked whether this is the right storage.
     stranger.stop().await;
     Client::start(settings).await
-}
-
-fn version() -> ClientVersion {
-    // Cargo writes these three, and each is a number.
-    let number = |text: &str| text.parse().unwrap_or(0);
-    ClientVersion::new(
-        number(env!("CARGO_PKG_VERSION_MAJOR")),
-        number(env!("CARGO_PKG_VERSION_MINOR")),
-        number(env!("CARGO_PKG_VERSION_PATCH")),
-    )
-}
-
-const fn platform() -> Platform {
-    if cfg!(windows) {
-        Platform::Windows
-    } else if cfg!(target_os = "macos") {
-        Platform::Mac
-    } else {
-        Platform::Linux
-    }
 }
 
 impl Asks for Servers {
