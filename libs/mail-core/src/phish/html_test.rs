@@ -69,7 +69,7 @@ fn broken_and_huge_documents_come_to_an_end() {
     ] {
         let _ = read(html);
     }
-    let start = std::time::Instant::now();
+    let start = azul_storage::testing::Worked::new();
     let _ = read(&"<style>".repeat(200_000));
     let _ = read(&"<a href=x>".repeat(200_000));
     let _ = read(&"<a b='".repeat(200_000));
@@ -183,7 +183,7 @@ fn a_reference_is_read_as_the_page_reads_it() {
 
 #[test]
 fn a_page_of_nothing_but_comments_does_not_take_long() {
-    let start = std::time::Instant::now();
+    let start = azul_storage::testing::Worked::new();
     for part in [
         "<!-- -->",
         "<!-- --!>",
@@ -267,7 +267,7 @@ fn what_is_not_read_of_a_long_page_is_said() {
 
 #[test]
 fn many_names_and_open_style_sheets_take_no_time() {
-    let start = std::time::Instant::now();
+    let start = azul_storage::testing::Worked::new();
     let _ = read(&"<style ".repeat(200_000));
     let _ = read(&"<style>@media all{".repeat(50_000));
     let names: String = (0..5_000).map(|n| format!(".n{n}{{display:none}}")).collect();

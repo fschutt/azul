@@ -747,7 +747,7 @@ fn a_mail_arrived_when_the_server_says_so() {
 
 #[test]
 fn a_mail_made_to_take_long_does_not() {
-    let start = std::time::Instant::now();
+    let start = azul_storage::testing::Worked::new();
     let around = person();
     for text in [
         "code an uns ".repeat(60_000) + " anyone",

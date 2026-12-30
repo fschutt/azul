@@ -523,7 +523,7 @@ fn thousands_of_tasks_are_read_once_and_a_change_reads_one_file() {
     }
     x.tasks.clear();
     x.save();
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     x.look();
     assert_eq!(x.tasks.len(), 5000);
     assert!(x.queue.is_idle());
