@@ -147,9 +147,17 @@ impl Doors for Names {
     }
 }
 
+/// Opens the tokens of a list with the key of server `me`.
+fn opens(me: ServerId) -> impl Fn(&DatabaseList, Vec<KeyRow>, First) -> Result<Change, String> {
+    move |list, keys, first| {
+        let opened = Change::open(me, list, keys, first, unseal_of(me));
+        opened.map_err(|why| why.to_string())
+    }
+}
+
 fn entered(here: &Here, doors: &Names) -> Entered {
-    let unseal = unseal_of(here.papers.me);
-    futures::executor::block_on(enter(&here.papers, &here.map, unseal, doors))
+    let open = opens(here.papers.me);
+    futures::executor::block_on(enter(&here.papers, &here.map, open, doors))
 }
 
 /// One of the new databases does not let the server in. It goes on with the old ones, says which one it is, and changes over as soon
@@ -213,7 +221,7 @@ fn a_list_that_this_server_cannot_open_sends_no_token_anywhere() {
         vec![databases(1, 1, "a.example.net", &key)],
     ));
     let doors = Names::shut("");
-    let told = futures::executor::block_on(enter(&here.papers, &here.map, unseal_of(2), &doors));
+    let told = futures::executor::block_on(enter(&here.papers, &here.map, opens(2), &doors));
     assert!(matches!(told, Entered::NotTried(_)), "{told:?}");
     assert_eq!(*doors.asked.lock().unwrap(), 0);
     assert_eq!(here.papers.used().map(|l| l.number()), None);
@@ -236,7 +244,7 @@ fn after_a_restart_the_list_in_use_is_in_use_again() {
     let here = Here::start(1, dir.path());
     // also when a database is away at that moment
     let doors = Names::shut("ctl");
-    let again = enter_again(&here.papers, &here.map, unseal_of(1), &doors);
+    let again = enter_again(&here.papers, &here.map, opens(1), &doors);
     let told = futures::executor::block_on(again);
     assert_eq!(told, Entered::With { number: 1 });
     let used = doors.used();

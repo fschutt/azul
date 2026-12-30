@@ -17,6 +17,7 @@ use azlin_seams::{ChainSeq, Stamp};
 
 use crate::admit::still_allowed;
 use crate::apply::{apply_op, effects_of, note_losses, take_back, Admitted, Mark, Out};
+use crate::carry::{about_the_ended, about_waiting};
 use crate::devices::DeviceState;
 use crate::effects::{subject_of, Effects, RegistryDelta, RevocationReason, RevocationSubject};
 use crate::members::InRole;
@@ -237,6 +238,8 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
         // The entries up to the head came before this time.
         place: state.tip.next_seq().unwrap_or(asked),
     };
+    let mut whom = about_waiting(state, waiting);
+    let waited = state.waiting.clone();
     let done = match still_allowed(state, waiting) {
         Ok(cosigners) => {
             let order = Admitted::that_waited(waiting, state.account, cosigners);
@@ -260,6 +263,11 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
     };
     let over = RegistryDelta::WaitingOver { seq: asked, how };
     out.registry.insert(0, over);
+    // Other orders can end with this one, for example those of somebody who is out now.
+    whom.extend(about_the_ended(state, &waited));
+    state
+        .last_day
+        .note_wait_over(waiting.place, mark.stamp, whom);
     state.past.note_changes(
         mark.place,
         mark.stamp,

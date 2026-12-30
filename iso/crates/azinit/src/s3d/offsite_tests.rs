@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
+use azlin_proto::admin_doc::RestoreProgress;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
 use azlin_proto::units::{deadline_for, Throughput};
 use bytes::Bytes;
@@ -16,6 +17,7 @@ use hyper::{Request, Response, StatusCode};
 
 use super::*;
 use crate::s3d::meta::db::MetaDb;
+use crate::s3d::meta::registry::SqlRegistry;
 
 /// An in-memory WebDAV server as RFC 4918 has it: OPTIONS with its classes, PUT and MKCOL
 /// answered 409 while the parent collection is missing, MKCOL 405 on one that exists, GET with a
@@ -45,7 +47,7 @@ pub(in crate::s3d) struct Dav {
     propfinds: Vec<String>,
     /// A GET of this path is answered with this status (a target that fails now and then) while
     /// the count lasts: path -> (status, answers left; `u32::MAX` for good).
-    fail_get: BTreeMap<String, (u16, u32)>,
+    pub(super) fail_get: BTreeMap<String, (u16, u32)>,
     /// A GET of this path waits this many milliseconds first (a target that is slow for one file).
     slow_get: BTreeMap<String, u64>,
     /// A PUT of a body larger than this is answered 413 (a provider's file-size cap).
@@ -376,7 +378,7 @@ pub(in crate::s3d) async fn has_snapshot(
     put.await.unwrap();
 }
 
-fn client(url: &str) -> DavClient {
+pub(super) fn client(url: &str) -> DavClient {
     // reqwest's TLS stack needs the process's crypto provider, even for plain http
     crate::util::install_crypto_provider();
     let cfg = azlin_proto::node_toml::OffsiteToml {
@@ -481,11 +483,15 @@ fn the_lag_is_the_age_of_the_oldest_version_not_yet_copied() {
 }
 
 /// A copier source over an in-memory meta.db and the objects' bytes by version.
-struct Mem {
-    db: Mutex<MetaDb>,
-    bytes: Mutex<BTreeMap<u64, Vec<u8>>>,
+pub(super) struct Mem {
+    pub(super) db: Mutex<MetaDb>,
+    pub(super) bytes: Mutex<BTreeMap<u64, Vec<u8>>>,
     snapshot: Mutex<Option<crate::s3d::meta::sm::VerifiedSnapshot>>,
     index: Mutex<u64>,
+    /// How many more writes this server leads the group, as a target of a restore.
+    pub(super) leads_for: Mutex<usize>,
+    /// The keys that a restore has written, in their order.
+    pub(super) wrote: Mutex<Vec<String>>,
     /// Versions whose bytes cannot be read now (a lost chunk): their stream breaks off.
     broken: Mutex<std::collections::BTreeSet<u64>>,
     /// The metadata group's id ([`Source::group_id`]); absent for a group from before the ids.
@@ -498,7 +504,7 @@ struct Mem {
     during_download: Mutex<Option<String>>,
     /// A group with a node that does not read protocol 6 yet: the restore commits without
     /// PutIfAbsent.
-    before_protocol_6: Mutex<bool>,
+    pub(super) before_protocol_6: Mutex<bool>,
     /// The bytes of each key's body written and not committed yet.
     pending: Mutex<BTreeMap<String, Vec<u8>>>,
     /// The bodies given up ([`RestoreTarget::abort`]).
@@ -526,12 +532,14 @@ struct Mem {
 }
 
 impl Mem {
-    fn new() -> Mem {
+    pub(super) fn new() -> Mem {
         Mem {
             db: Mutex::new(MetaDb::open_memory().unwrap()),
             bytes: Mutex::new(BTreeMap::new()),
             snapshot: Mutex::new(None),
             index: Mutex::new(0),
+            leads_for: Mutex::new(usize::MAX),
+            wrote: Mutex::new(Vec::new()),
             broken: Mutex::new(Default::default()),
             group: Mutex::new(Read::Absent),
             before_commit: Mutex::new(None),
@@ -569,7 +577,7 @@ impl Mem {
         });
     }
 
-    fn apply(&self, req: RaftRequest) -> RaftResponse {
+    pub(super) fn apply(&self, req: RaftRequest) -> RaftResponse {
         let mut i = self.index.lock().unwrap();
         *i += 1;
         let mut db = self.db.lock().unwrap();
@@ -1449,6 +1457,19 @@ impl RestoreTarget for Mem {
         self.propose(restore_commit(put, absent_only)).await
     }
 
+    async fn leads(&self) -> bool {
+        self.wrote.lock().unwrap().len() < *self.leads_for.lock().unwrap()
+    }
+
+    async fn look<R: Send + 'static>(
+        &self,
+        rows: impl FnOnce(&dyn RegistryRead) -> Result<R, StoreError> + Send + 'static,
+    ) -> Result<R, String> {
+        let db = self.db.lock().unwrap();
+        let registry = SqlRegistry::new(&db.conn);
+        rows(&registry).map_err(|why| registry.why(why).to_string())
+    }
+
     async fn abort(&self, _written: &BodyWritten) {
         *self.aborts.lock().unwrap() += 1;
         self.pending.lock().unwrap().clear();
@@ -1459,11 +1480,15 @@ impl RestoreTarget for Mem {
         if let Some(key) = late {
             self.client_put_delete(&key, 1);
         }
+        if matches!(req, RaftRequest::Registry { .. }) {
+            return Ok(self.apply(req));
+        }
         let key = entry_key(&req);
         let r = self.apply(req);
         let body = self.pending.lock().unwrap().remove(&key);
         if let (RaftResponse::Written { version, .. }, Some(body)) = (&r, body) {
             self.bytes.lock().unwrap().insert(*version, body);
+            self.wrote.lock().unwrap().push(key);
         }
         Ok(r)
     }
@@ -1489,7 +1514,7 @@ fn entry_key(req: &RaftRequest) -> String {
 }
 
 /// `len` bytes no other seed gives.
-fn payload(seed: &str, len: usize) -> Vec<u8> {
+pub(super) fn payload(seed: &str, len: usize) -> Vec<u8> {
     let mut out = vec![0u8; len];
     blake3::Hasher::new()
         .update(seed.as_bytes())
@@ -2014,6 +2039,7 @@ async fn b4_2_no_snapshot_that_checks_is_unverified() {
         None,
         RestoreOptions {
             accept_unverified_deletions: true,
+            ..RestoreOptions::default()
         },
         dir.path(),
         &|_| {},
@@ -3277,6 +3303,7 @@ async fn x_delta_node_data_4_a_restore_of_a_young_copy_stops_without_its_snapsho
         None,
         RestoreOptions {
             accept_unverified_deletions: true,
+            ..RestoreOptions::default()
         },
         dir.path(),
         &|_| {},
@@ -5917,74 +5944,6 @@ async fn k5_a_listing_answer_without_a_single_href_is_an_error_not_an_empty_dire
     );
 }
 
-/// CHAOSSTORE28 r44-offsite-restore-many-objects: the restore held a bucket's every sidecar at
-/// once (50 000 small objects: 39 -> 390 MiB). It now picks each key's newest version from the
-/// sidecars' names into a scratch file and reads a page of keys at a time: the names it writes
-/// parse back, the newer generation and then the higher version win, and the pages give every
-/// key exactly once.
-#[tokio::test]
-async fn chaosstore28_a_restore_picks_the_newest_from_the_names_a_page_at_a_time() {
-    let path = object_path("b", "k", 123_456);
-    let name = sidecar_path(&path).rsplit('/').next().unwrap().to_string();
-    let k = u64::from_str_radix(&key_hash("b", "k"), 16).unwrap();
-    assert_eq!(sidecar_name(&name), Some((123_456, k)));
-    assert_eq!(sidecar_name("9.json"), None);
-    assert_eq!(sidecar_name("00000000000000000001-xyz.json"), None);
-    let dir = tempfile::tempdir().unwrap();
-    let index = NewestIndex::create(dir.path().join("newest.db")).unwrap();
-    // key 1: generation 0 at a high version, generation 1 at a low one: the newer generation
-    // wins; key 2: two versions of one generation, offered newest first
-    index
-        .offer(vec![
-            (1, 0, 900, 0, "g0/900".into()),
-            (2, 0, 7, 0, "g0/7".into()),
-            (2, 0, 5, 0, "g0/5".into()),
-        ])
-        .await
-        .unwrap();
-    index
-        .offer(vec![
-            (1, 1, 3, 1, "g1/3".into()),
-            (u64::MAX, 0, 1, 0, "g0/max".into()),
-        ])
-        .await
-        .unwrap();
-    for k in 10..2_510u64 {
-        index
-            .offer(vec![(k, 0, k, 0, format!("g0/{k}"))])
-            .await
-            .unwrap();
-    }
-    let (mut seen, mut after) = (Vec::new(), None);
-    loop {
-        let page = index.page(after, 1000).await.unwrap();
-        let Some(last) = page.last() else { break };
-        assert!(page.len() <= 1000);
-        after = Some(last.0);
-        seen.extend(page);
-    }
-    assert_eq!(seen.len(), 2 + 1 + 2_500, "every key once");
-    let path_of = |k: u64| {
-        seen.iter()
-            .find(|(h, _, _)| *h == i64::from_ne_bytes(k.to_ne_bytes()))
-            .map(|(_, g, p)| (*g, p.clone()))
-    };
-    assert_eq!(
-        path_of(1),
-        Some((1, "g1/3".to_string())),
-        "the newer generation"
-    );
-    assert_eq!(
-        path_of(2),
-        Some((0, "g0/7".to_string())),
-        "the higher version"
-    );
-    assert_eq!(path_of(u64::MAX), Some((0, "g0/max".to_string())));
-    let file = dir.path().join("newest.db");
-    drop(index);
-    assert!(!file.exists(), "the scratch file stays behind");
-}
-
 // ---- REVIEW28 B4-3 and B4-4: what the copy lacks, said by the copier and by the restore ----------------
 
 /// A version set aside is passed by the cursor: the lag stays 0 and the audit skips it, so nothing
@@ -6223,7 +6182,13 @@ impl Mem {
 
 /// The copy's snapshot of `src` as it stands (a vacuumed copy of its meta.db), uploaded as taken at
 /// `at`; its index.
-async fn snapshot_of(src: &Mem, c: &DavClient, dir: &std::path::Path, name: &str, at: i64) -> u64 {
+pub(super) async fn snapshot_of(
+    src: &Mem,
+    c: &DavClient,
+    dir: &std::path::Path,
+    name: &str,
+    at: i64,
+) -> u64 {
     let snap = dir.join(name);
     src.db.lock().unwrap().vacuum_into(&snap).unwrap();
     let index = *src.index.lock().unwrap();

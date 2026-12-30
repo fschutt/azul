@@ -7,7 +7,7 @@
 //! |---|---|
 //! | the wrap is still given out | a false word takes nothing away from anybody |
 //! | Anna is among those who miss the key | so another device seals it for her |
-//! | the new wrap takes the place | when another device has sealed it than the one that called the old one damaged |
+//! | the new wrap takes the place | when neither the device that called the old one damaged has sealed it, nor, for a day, whoever sealed the old one |
 //!
 //! **Why another device.** A thief has Anna's phone for an hour and calls every wrap of hers damaged. He cannot replace one of them, because the phone
 //! that said it may not. The next honest device leaves a good one.
@@ -16,15 +16,24 @@
 //! that the wrap is damaged, her laptop would seal rubbish, and the good one would be gone for the whole group. So the new one has to come from
 //! somebody who may change the key itself: a manager of the space, or an administrator for the key of a group.
 //!
+//! **Whoever sealed the damaged one waits for a day.** Mallory's laptop sealed the rubbish. If it could bring the next one as well, it would be the
+//! first one each time, and after three times Anna would have to wait until tomorrow. So on this day and on the next one the new wrap comes from
+//! somebody else ([`Before`]). After that Mallory may bring one again, and this is on purpose: perhaps a fault in a program made the bad one, and
+//! nobody but Mallory has that old key.
+//!
 //! The wraps of the spaces ([`crate::space_rows`]) and those of persons, groups and names ([`crate::team_rows`]) follow this one rule.
 
 use azlin_regbase::{DayStart, DeviceId, LeaderTime};
+use azlin_seams::Span;
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
 
 /// So many times in one day a place can be called damaged. Each time costs a new wrap.
 pub const DAMAGED_IN_A_DAY: u8 = 3;
+
+/// So long after the day of the word whoever sealed the damaged wrap brings no other one.
+const SEALER_WAITS: Span = Span::days(1);
 
 /// How often a place was called damaged on the last day on which somebody said so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +83,24 @@ pub enum Brings {
     HasTheKey,
 }
 
+/// What whoever brings the new wrap has to do with the one that lies there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Before {
+    /// They sealed it. For a wrap that other people open, every device of the person who sealed it counts as the one that did.
+    TheySealedIt,
+    /// Somebody else did, or nobody can tell.
+    SomebodyElse,
+}
+
+/// A new wrap for a place in which one lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Next {
+    /// The device that has sealed it.
+    pub by: DeviceId,
+    pub whose: Whose,
+    pub before: Before,
+}
+
 /// Whether a new wrap can take the place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Room {
@@ -81,6 +108,14 @@ pub enum Room {
     Open(Called),
     /// What lies there stays.
     Taken,
+}
+
+impl OnDay {
+    /// Whether it is the day of the word or the one after it.
+    fn is_fresh(&self, now: LeaderTime) -> bool {
+        let last = self.day.plus_days(SEALER_WAITS);
+        last.is_none_or(|last| DayStart::of(now) <= last)
+    }
 }
 
 impl Called {
@@ -109,23 +144,35 @@ impl Called {
         Word::Noted(Called::Damaged { by, said })
     }
 
-    /// Whether a wrap that the device `sealer` has made can take the place of this one. That it may bring it at all was looked at before.
+    /// Whether this new wrap can take the place of the one that lies there. That its sender may bring it at all was looked at before.
     #[must_use]
-    pub fn room_for(&self, sealer: DeviceId, whose: Whose) -> Room {
+    pub fn takes(&self, next: &Next, now: LeaderTime) -> Room {
         let (by, said) = match *self {
             Called::Damaged { by, said } => (by, said),
             Called::Never | Called::Renewed { .. } => return Room::Taken,
         };
-        match whose {
-            Whose::OfAGroup(Brings::HasTheKey) => Room::Taken,
-            Whose::OfAPerson | Whose::OfAGroup(Brings::MayChangeTheKey) => {
-                if sealer == by {
-                    Room::Taken
-                } else {
-                    Room::Open(Called::Renewed { said })
-                }
-            }
+        let may_change_it = match next.whose {
+            Whose::OfAPerson | Whose::OfAGroup(Brings::MayChangeTheKey) => true,
+            Whose::OfAGroup(Brings::HasTheKey) => false,
+        };
+        let has_to_wait = match next.before {
+            Before::TheySealedIt => said.is_fresh(now),
+            Before::SomebodyElse => false,
+        };
+        if !may_change_it || has_to_wait || next.by == by {
+            Room::Taken
+        } else {
+            Room::Open(Called::Renewed { said })
         }
+    }
+
+    /// The short form for tests: somebody else has sealed the wrap that lies there.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn room_for(&self, by: DeviceId, whose: Whose) -> Room {
+        let before = Before::SomebodyElse;
+        let next = Next { by, whose, before };
+        self.takes(&next, LeaderTime::from_secs(0))
     }
 }
 

@@ -36,7 +36,7 @@
 //! | op | who |
 //! |---|---|
 //! | `space_create` | the creation rules: an owner for `root` (only while the account has none), an admin for `system_audit` (only when `audit_level` is not `none`), a member for its own `private_member` space (that the account is a family says the node), an admin or (where the account's policy lets members) a member for every other kind; never an app, a guest or an external member |
-//! | `space_grant` | a manager (directly, through a group, or as an external manager); an account owner or admin who is not a manager only to add a MANAGER to an ORPHANED space, with the admin quorum |
+//! | `space_grant` | a manager (directly, through a group, or as an external manager); an account owner or admin who is not a manager only to add a MANAGER to an ORPHANED space (nobody of this account manages it), with the admin quorum |
 //! | `space_revoke` | a manager; the grantee itself (leaving); an account owner or admin |
 //! | `space_rekey` | a manager (an app principal included: the key agent, section 7.6); nobody else, an admin included |
 //! | `space_history`, `keep_set`, `request_set`, `request_end`, `log_end_add` | a manager |
@@ -757,11 +757,25 @@ impl Ctx<'_> {
         })
     }
 
-    /// Whether the space has no manager that is really there: an account owner or admin may then add a
-    /// manager, with the admin quorum.
+    /// Whether nobody of the space's own account manages it: an account owner or admin may then add a
+    /// manager, with the admin quorum. The space belongs to this account, so a guest does not stand in the
+    /// way of that, and he stays a manager beside the new one.
+    ///
+    /// Example: Anna leaves the company, and only Carol of another company manages "Plans" now. In summer
+    /// Carol's company lets her go. The servers of this account learn that, and a device of Bob's does not. By
+    /// this rule nobody has to know it: an administrator could name Bob as a manager since the day on which
+    /// Anna left.
     fn orphaned(&self) -> bool {
         !self.state.grants.iter().any(|(grantee, grant)| {
-            grant.is_active() && grant.role.word() == SpaceRole::Manager && self.viable(grantee)
+            let is_ours = match grantee {
+                Grantee::Member(_) | Grantee::Group(_) => true,
+                Grantee::External { .. } => mutant!("spaces_override_stopped_by_a_guest"),
+                Grantee::Capability(_) => false,
+            };
+            is_ours
+                && grant.is_active()
+                && grant.role.word() == SpaceRole::Manager
+                && self.viable(grantee)
         })
     }
 

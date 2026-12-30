@@ -10,9 +10,10 @@ use crate::time::{Deadline, DeadlineKind, Rfc3339};
 
 /// After its period ends a drive stays writable this long, then it turns read-only.
 pub const WRITABLE_GRACE_SECS: i64 = 14 * 86_400;
-/// A read-only drive is kept this long for its files to be copied. Then it is locked: nothing
-/// is read or written, its files are moved to one offline copy, and paying again brings them
-/// back after some days ([`crate::ArchiveWire`], [`crate::unpaid_promise`]).
+/// The token server of the first AzDrive keeps a read-only drive this long for its files to be
+/// copied. Then it is locked: nothing is read or written, its files are moved to one offline copy,
+/// and paying again brings them back after some days ([`crate::ArchiveWire`],
+/// [`crate::unpaid_promise`]). An account in the registry stays read-only until somebody pays.
 pub const READ_ONLY_SECS: i64 = 90 * 86_400;
 /// The reminders before each deadline of [`expiry`], in days.
 pub const REMIND_BEFORE_DAYS: [i64; 3] = [30, 7, 1];
@@ -41,9 +42,9 @@ pub fn token_years_over(token_year: u32, issuer_year: u32) -> bool {
 /// smaller tier only when the node's count fits. The app's own figure decides nothing.
 pub const USAGE_PROOF_HEADER: &str = "x-azlin-usage-proof";
 
-/// What happens to a drive paid until `period_until` (seconds since 1970) when no month is
-/// bought: the period ends, the drive turns read-only, then it is locked and moved to offline
-/// storage.
+/// What happens to a drive of the first AzDrive paid until `period_until` (seconds since 1970)
+/// when no month is bought: the period ends, the drive turns read-only, then it is locked and moved
+/// to offline storage. For an account in the registry only the first two are true.
 #[must_use]
 pub fn expiry(period_until: i64) -> [Deadline; 3] {
     let read_only = period_until + WRITABLE_GRACE_SECS;

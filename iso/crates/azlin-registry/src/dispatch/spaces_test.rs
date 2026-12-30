@@ -14,8 +14,9 @@ use super::heads::{key_of_head, KeyOfHead};
 use super::keys::KeyRefused;
 use super::*;
 use crate::apply::{refusal_defects, Code};
-use crate::check::AccountSays;
+use crate::check::{AccountSays, Places};
 use crate::digest::registry_digest;
+use crate::dispatch::sync::shares::{SpacesFull, SPACES_OF_ALL, SPACES_OF_ONE};
 use crate::dispatch::Answer;
 use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
@@ -23,7 +24,8 @@ use crate::events::from_changes::from_changes;
 use crate::events::{Audience, EventKind, EventSubject};
 use crate::rows::{AccountState, Holds};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf};
-use crate::store::Change;
+use crate::store::{Change, RegistryRead as _};
+use crate::sync_rows::{AccountUses, Person, PersonRow, SyncFact, SyncRow, SyncRowKey};
 use crate::testkit::{FaultyRead, Fixture};
 
 /// Changes that Alice makes one after the other, each with the keys that it needs.
@@ -250,6 +252,54 @@ fn a_private_space_needs_a_family() {
             }
         }
     }
+}
+
+/// A program on Bob's laptop makes one space after the other, and each one leaves its rows for good. After 10,000 the servers take no more from him, and
+/// Alice still makes hers. When the people of the account have made 100,000 together, nobody makes one more.
+#[test]
+fn nobody_makes_spaces_without_end() {
+    let mut bed = Bed::before();
+    let number = |n: u8| SpaceId::from_bytes([n; 16]);
+    let first = bed.begins_a_space(BOB, number(0xb1));
+    assert!(first.is_ok(), "{first:?}");
+    let bob = Person::Member {
+        account: account(),
+        member: member(BOB),
+    };
+    let made = |bed: &Bed, key| match bed.reg.sync_row(&account(), &key) {
+        Ok(Some(row)) => row.fact,
+        other => panic!("no such row: {other:?}"),
+    };
+    let one = PersonRow {
+        spaces: 1,
+        ..PersonRow::new(bob)
+    };
+    assert_eq!(made(&bed, SyncRowKey::Person(bob)), SyncFact::Person(one));
+    let all = AccountUses {
+        spaces: 1,
+        ..AccountUses::NOTHING
+    };
+    assert_eq!(made(&bed, SyncRowKey::Account), SyncFact::Account(all));
+
+    let has_made = |bed: &mut Bed, fact| {
+        let account = account();
+        bed.commits(&[Change::PutSyncRow(SyncRow { account, fact })]);
+    };
+    let spaces = SPACES_OF_ONE - 1;
+    has_made(&mut bed, SyncFact::Person(PersonRow { spaces, ..one }));
+    let last = bed.begins_a_space(BOB, number(0xb2));
+    assert!(last.is_ok(), "{last:?}");
+    let before = registry_digest(&bed.reg);
+    let one_more = bed.begins_a_space(BOB, number(0xb3));
+    assert_eq!(one_more, Err(Refused::SpacesFull(SpacesFull::OfOne)));
+    assert_eq!(registry_digest(&bed.reg), before);
+    let hers = bed.begins_a_space(ALICE, number(0xa1));
+    assert!(hers.is_ok(), "{hers:?}");
+
+    let spaces = SPACES_OF_ALL;
+    has_made(&mut bed, SyncFact::Account(AccountUses { spaces, ..all }));
+    let no_more = bed.begins_a_space(ALICE, number(0xa2));
+    assert_eq!(no_more, Err(Refused::SpacesFull(SpacesFull::OfAll)));
 }
 
 /// An account has one root space, and the row that says which one it is comes with it.

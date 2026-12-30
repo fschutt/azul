@@ -7,7 +7,7 @@ use std::{
 };
 
 use azlin_chain::{
-    verify_record, ChainId, Head, LogRecordEnd, Position, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreTrust, Restores, Signed, SignedEnds,
+    verify_record, ChainId, Head, LogRecordEnd, Position, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreTrust, Restores, SignedEnds,
 };
 use azlin_content::{
     pack::{pack_name, SealKey},
@@ -20,6 +20,7 @@ use azlin_space_log::{
     testkit::{at, People, Person},
     KeyChange, Members, UpTo,
 };
+use azlin_spaces::TableName;
 use azlin_sync_node::{write_pack, BeforeRecord, DeviceAuthor, LoggedRecord, ReadUpTo, RecordAuthor, RecordText, SignedRecord, TidyUp, What, WhichLog, LOG_RECORD_V2};
 use azlin_wire::verbs::Rest;
 use azul_storage::DriveError;
@@ -53,7 +54,6 @@ pub(super) enum Next {
 }
 
 /// What the servers have. They have the same, besides those that lie.
-#[derive(Default)]
 struct Server {
     rows: Vec<Shown>,
     /// What the server with this number shows instead. A device asks server 0 first, and the next one when it doubts that.
@@ -71,6 +71,23 @@ struct Server {
     read_from_the_beginning: usize,
     /// So many records were sent.
     sent: usize,
+}
+
+impl Server {
+    /// A new storage: no record, no pack, and nobody has put a copy back.
+    const fn new() -> Server {
+        Server {
+            rows: Vec::new(),
+            lies: BTreeMap::new(),
+            restore: RestoreEpoch::ZERO,
+            in_packs: None,
+            packs: BTreeMap::new(),
+            next: VecDeque::new(),
+            hidden: Vec::new(),
+            read_from_the_beginning: 0,
+            sent: 0,
+        }
+    }
 }
 
 struct Lists {
@@ -161,7 +178,7 @@ impl Room {
     /// The persons with these numbers may write from the beginning on.
     pub(super) fn with(people: &[u8]) -> Arc<Room> {
         Arc::new(Room {
-            server: Mutex::new(Server::default()),
+            server: Mutex::new(Server::new()),
             lists: Mutex::new(Lists {
                 persons: people.iter().map(|number| (*number, None)).collect(),
                 changes: Vec::new(),
@@ -485,7 +502,7 @@ impl Way for NoRoom<'_> {
         Ok(end.map(|end| SignedEnds { account: AccountId::from_bytes([9; 16]), space, at, ends: vec![LogRecordEnd { log: LOG, end }] }))
     }
 
-    fn ends(&self, _space: SpaceId, _epoch: Epoch) -> std::result::Result<Option<Signed<SignedEnds>>, NoAnswer> {
+    fn ends(&self, _space: SpaceId, _epoch: Epoch, _named: &TableName) -> std::result::Result<Option<SignedEnds>, NoAnswer> {
         Ok(None)
     }
 
@@ -526,8 +543,8 @@ impl Way for Here {
         NoRoom(&self.0).ends_now(space)
     }
 
-    fn ends(&self, space: SpaceId, epoch: Epoch) -> std::result::Result<Option<Signed<SignedEnds>>, NoAnswer> {
-        NoRoom(&self.0).ends(space, epoch)
+    fn ends(&self, space: SpaceId, epoch: Epoch, named: &TableName) -> std::result::Result<Option<SignedEnds>, NoAnswer> {
+        NoRoom(&self.0).ends(space, epoch, named)
     }
 
     fn pack(&self, space: SpaceId, pack: PackName) -> std::result::Result<Option<Vec<u8>>, NoAnswer> {

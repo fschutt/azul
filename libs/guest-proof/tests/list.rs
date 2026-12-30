@@ -708,27 +708,28 @@ fn whoever_left_and_was_taken_out_has_no_older_right() {
     assert!(!may(&lists.writer(&carol, &after), &carol));
 }
 
-/// A device draws its number itself. The first device of Carol's company has the same number as Anna's laptop, and Eve,
-/// whose device it is, is a guest too.
+/// A device draws its number itself. Eve is a guest from Carol's company, and her phone has the same number as Anna's second
+/// laptop.
 #[test]
 fn the_key_decides_when_two_devices_have_one_number() {
     let servers = Servers::default();
     let mut ours = Company::new(1);
+    ours.gets_a_device(1, 7);
     let mut theirs = Company::new(2);
-    theirs.lets_in(1, 3, Role::Member, &[]);
     let mut list = List::of(&ours, 1);
-    for n in [1, 3] {
+    for n in [3, 7] {
+        theirs.lets_in(1, n, Role::Member, &[]);
         let editor = to_guest(&theirs, n, GrantRole::Editor);
-        list.adds(&ours, 1, Passkey::Beside, editor);
+        list.adds(&ours, 7, Passkey::Beside, editor);
     }
     let mut carol = Guest::of(&servers, &ours);
     carol.own = Some(theirs.state());
     assert_eq!(carol.reads(&list, &ours), Ok(()));
-    let eve = as_guest(&theirs, 1);
+    let eve = as_guest(&theirs, 7);
     assert_eq!(carol.role(eve), Some(GrantRole::Editor));
 
-    let text = list.text(1, ours.place(), SpaceOp::Revoke { grantee: eve });
-    let entry = signed(&theirs, 1, text, Passkey::None);
+    let text = list.text(7, ours.place(), SpaceOp::Revoke { grantee: eve });
+    let entry = signed(&theirs, 7, text, Passkey::None);
     list.entries.push((entry, ours.now().max(theirs.now())));
     assert_eq!(carol.reads(&list, &ours), Ok(()));
     assert_eq!(carol.role(eve), None);
@@ -736,7 +737,7 @@ fn the_key_decides_when_two_devices_have_one_number() {
     // An order that waits is looked up in the company of the folder alone.
     let manager = to_guest(&theirs, 3, GrantRole::Manager);
     ours.waits(HOUR);
-    list.adds(&ours, 1, Passkey::None, manager);
+    list.adds(&ours, 7, Passkey::None, manager);
     ours.waits(25 * HOUR);
     assert_eq!(carol.reads(&list, &ours), Ok(()));
     assert_eq!(carol.settles(&ours), Ok(()));
@@ -744,37 +745,37 @@ fn the_key_decides_when_two_devices_have_one_number() {
     assert_eq!(of_carol, Some(GrantRole::Manager));
 }
 
-/// Eve gave her laptop the number of Anna's on purpose. Carol is a guest from another company and has asked nobody about
+/// Eve gave her laptop the number of Anna's second one on purpose. Carol is a guest from another company and has asked nobody about
 /// Eve's yet. When Eve leaves the folder, Carol asks, and goes on reading.
 #[test]
 fn nobody_is_shut_out_by_a_device_with_the_number_of_another_one() {
     let servers = Servers::default();
-    let ours = Company::new(1);
-    let of_eve = Company::new(2);
+    let mut ours = Company::new(1);
+    ours.gets_a_device(1, 7);
+    let mut of_eve = Company::new(2);
+    of_eve.lets_in(1, 7, Role::Member, &[]);
     let mut list = List::of(&ours, 1);
-    let viewer = to_guest(&of_eve, 1, GrantRole::Viewer);
+    let viewer = to_guest(&of_eve, 7, GrantRole::Viewer);
     list.adds(&ours, 1, Passkey::Beside, viewer);
-    let eve = as_guest(&of_eve, 1);
-    let text = list.text(1, ours.place(), SpaceOp::Revoke { grantee: eve });
-    let entry = signed(&of_eve, 1, text, Passkey::None);
+    let eve = as_guest(&of_eve, 7);
+    let text = list.text(7, ours.place(), SpaceOp::Revoke { grantee: eve });
+    let entry = signed(&of_eve, 7, text, Passkey::None);
     list.entries.push((entry, ours.now().max(of_eve.now())));
 
     let mut carol = Guest::of(&servers, &ours);
     carol.third = Some((&of_eve, Phone::of(&servers, &of_eve)));
     assert_eq!(carol.reads(&list, &ours), Ok(()));
     assert_eq!(carol.role(eve), None);
-    let laptop = |company: &Company| ToAsk::Device {
+    let laptop = |company: &Company, n| ToAsk::Device {
         account: company.account(),
-        device: device(1),
+        device: device(n),
     };
-    assert_eq!(
-        carol.asked,
-        BTreeSet::from([laptop(&ours), laptop(&of_eve)])
-    );
+    let asked = [laptop(&ours, 1), laptop(&ours, 7), laptop(&of_eve, 7)];
+    assert_eq!(carol.asked, BTreeSet::from(asked));
 
     // An entry that neither of the two has signed is refused once both have answered.
-    let text = list.text(1, ours.place(), to_member(1, GrantRole::Viewer));
-    let entry = signed(&Company::new(3), 1, text, Passkey::None);
+    let text = list.text(7, ours.place(), to_member(1, GrantRole::Viewer));
+    let entry = signed(&Company::new(3), 7, text, Passkey::None);
     list.entries.push((entry, ours.now()));
     let refused = carol.reads(&list, &ours);
     assert_eq!(refused, Err(NotTaken::Refused(SpaceRefusal::BadSignature)));

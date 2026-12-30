@@ -426,7 +426,7 @@ impl<'a> Writers<'a> {
     ///
     /// Implements planning/architecture.md section 5.6 ("What a new key says").
     ///
-    /// Caller: whoever makes a new key, for `azlin_space_log::to_name`.
+    /// Caller: `Writers::still_at`, `Writers::with_a_new_key`.
     pub fn still(&self, author: &Author) -> Read<MayWrite> {
         let account = match author.home {
             Home::Here => self.space.account,
@@ -442,32 +442,141 @@ impl<'a> Writers<'a> {
         if !its_device.is_some_and(|device| device.member == *member) {
             return Read::NotThere;
         }
-        let could = |time: UnixTime| {
-            self.team_on(team, time).is_some_and(|then| {
-                let device = then.device(&author.device);
-                let caps = self.caps((account, member), &then, When::On(time));
-                device.is_some_and(|device| device.state != DeviceState::Revoked)
-                    && caps.can_make_entries()
-            })
-        };
-        // His right can only have changed at one of these times.
-        let entries = self.space.chain.entries().iter().map(|entry| entry.at);
-        let waited = self.roles.values().flatten().map(|role| role.counts_from);
-        let mut times: BTreeSet<UnixTime> = entries.chain(team.stamps()).chain(waited).collect();
-        let newest = times.last().copied().into_iter();
-        let latest = newest.fold(self.now, UnixTime::max);
-        if could(latest) {
+        let (times, latest) = self.changes(team, member);
+        if self.could(team, author, latest) {
             return Read::Known(MayWrite::Still);
         }
-        times.extend(team.ends_of(member));
         let mut since = latest;
-        for time in times.range(..=latest).rev() {
-            if could(*time) {
+        for time in times.iter().rev() {
+            if self.could(team, author, *time) {
                 break;
             }
             since = *time;
         }
         Read::Known(MayWrite::NoMore { since })
+    }
+
+    /// The same for an entry of this author that names the place `at`. Somebody can have been out since the newest key
+    /// and be back. An entry of his that names a place from before he came back can be from the time in between: then
+    /// the answer is [`MayWrite::WasOut`], and the managers get to see the entry.
+    ///
+    /// Example: Bob was suspended on Monday, because his laptop was gone, and resumed on Wednesday. An entry that
+    /// names a place from Friday comes on Thursday. Bob may have made it in the train, or the thief on Tuesday. An
+    /// entry that names a place from Wednesday or later was made after he was back.
+    ///
+    /// When whoever made the newest key knew already that he was out, the key looks after that: with it an entry that
+    /// names an older place is refused. Of a guest whose team's log is not at hand the proofs say only how he stands
+    /// now.
+    ///
+    /// Implements planning/architecture.md section 5.6 ("What a new key says").
+    ///
+    /// Caller: whoever makes a new key, for `azlin_space_log::to_name`.
+    pub fn still_at(&self, author: &Author, at: &Position) -> Read<MayWrite> {
+        let account = match author.home {
+            Home::Here => self.space.account,
+            Home::Elsewhere { account, .. } => account,
+        };
+        self.still(author).and_then(|still| match still {
+            MayWrite::NoMore { .. } | MayWrite::WasOut { .. } => Read::Known(still),
+            MayWrite::Still => match self.team(account) {
+                Some(team) if !mutant!("spaces_was_out_unseen") => {
+                    self.was_out(team, author, at).map(|out| match out {
+                        Some(since) => MayWrite::WasOut { since },
+                        None => MayWrite::Still,
+                    })
+                }
+                Some(_) | None => Read::Known(still),
+            },
+        })
+    }
+
+    /// Since when this author, who may write now, was out for a while after the newest key, when `at` is a place
+    /// from before he came back.
+    fn was_out(
+        &self,
+        team: &'a TeamState,
+        author: &Author,
+        at: &Position,
+    ) -> Read<Option<UnixTime>> {
+        let newest_key = self.space.key_changes().last();
+        let place = newest_key.map_or(ChainSeq::MIN, |change| change.at.space_chain.seq);
+        let named = self.stamp_of(team, author, at);
+        let key = self.entry_at(place);
+        named.and_then(|named| {
+            key.map(|key| {
+                // Whoever made the key had read the log of the team up to there, and knew of nobody who left later.
+                let read_to = self
+                    .key_read_to
+                    .filter(|_| team.account() == self.space.account);
+                let read_to = read_to.map(|read_to| team.at_place(read_to));
+                let from = match read_to {
+                    Some(Ok(then)) => then.stamp().min(key.at),
+                    Some(Err(NotReadSoFar { .. })) | None => key.at,
+                };
+                let (times, latest) = self.changes(team, &author.member);
+                // From this time on he could write without a break.
+                let mut back = latest;
+                let mut out = None;
+                for time in times.into_iter().rev() {
+                    match (self.could(team, author, time), out) {
+                        (false, _) => out = Some(time),
+                        (true, None) if time <= from => return None,
+                        (true, None) => back = time,
+                        // He could before it as well, so he was out in between.
+                        (true, Some(since)) => {
+                            return (since > from && named < back).then_some(since);
+                        }
+                    }
+                }
+                // He had no right before the one that he has now.
+                None
+            })
+        })
+    }
+
+    /// The earliest time at which an entry of this author can have been made that names the place `at`: the later one
+    /// of the stamps in both lists, and for a guest the one in the log of his own team.
+    fn stamp_of(&self, team: &'a TeamState, author: &Author, at: &Position) -> Read<UnixTime> {
+        let in_the_team = match author.home {
+            Home::Here => at.team_log,
+            Home::Elsewhere { log, .. } => log,
+        };
+        let in_the_team = self
+            .today(team.account(), &in_the_team)
+            .and_then(|place| match team.at_place(place) {
+                Ok(then) => Read::Known(then.stamp()),
+                Err(_not_read_so_far) => Read::NotKnown(Why::NoAnswer),
+            });
+        in_the_team.and_then(|in_the_team| {
+            let entry = self.entry_at(at.space_chain.seq);
+            entry.map(|entry| entry.at.max(in_the_team))
+        })
+    }
+
+    /// Whether this author could write at this time.
+    fn could(&self, team: &'a TeamState, author: &Author, time: UnixTime) -> bool {
+        self.team_on(team, time).is_some_and(|then| {
+            let who = (team.account(), &author.member);
+            let device = then.device(&author.device);
+            device.is_some_and(|device| device.state != DeviceState::Revoked)
+                && self.caps(who, &then, When::On(time)).can_make_entries()
+        })
+    }
+
+    /// The times at which the right of this member can have changed, and the newest one that anything here is from, which
+    /// is now or later.
+    fn changes(&self, team: &'a TeamState, member: &MemberId) -> (BTreeSet<UnixTime>, UnixTime) {
+        let entries = self.space.chain.entries().iter().map(|entry| entry.at);
+        let waited = self.roles.values().flatten().map(|role| role.counts_from);
+        let mut times: BTreeSet<UnixTime> = entries.chain(team.stamps()).chain(waited).collect();
+        let newest = times.last().copied().into_iter();
+        let latest = newest.fold(self.now, UnixTime::max);
+        // The others lie before it.
+        let mut more = team.ends_of(member);
+        let away = team.member(member).map(|member| &member.away);
+        more.extend(away.into_iter().flatten().map(|away| away.to.at));
+        times.extend(more.range(..=latest));
+        (times, latest)
     }
 
     /// Whether an entry of this author counts with a new key that does not name it. `team` is the place of the
@@ -490,8 +599,10 @@ impl<'a> Writers<'a> {
         now.and_then(|now| match (now, author.home) {
             (MayWrite::NoMore { .. }, _) => Read::Known(WithTheKey::Falls),
             // The key names no place in the log of a guest's own account.
-            (MayWrite::Still, Home::Elsewhere { .. }) => Read::Known(WithTheKey::Counts),
-            (MayWrite::Still, Home::Here) => {
+            (MayWrite::Still | MayWrite::WasOut { .. }, Home::Elsewhere { .. }) => {
+                Read::Known(WithTheKey::Counts)
+            }
+            (MayWrite::Still | MayWrite::WasOut { .. }, Home::Here) => {
                 let account = self.space.account;
                 let newest = self.space.chain.entries().last();
                 let place = newest.map_or(ChainSeq::MIN, |entry| entry.seq);

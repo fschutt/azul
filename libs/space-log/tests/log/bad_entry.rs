@@ -453,7 +453,7 @@ fn a_new_key_can_be_made_with_a_bad_entry_on_the_way() {
     world.people.take_out(&world.bob, 7);
     let bob = world.bob.author();
     let since = UnixTime::from_secs(1_800_000_100);
-    let still = |author: &Author| {
+    let still = |author: &Author, _: &Position| {
         Read::Known(if *author == bob {
             MayWrite::NoMore { since }
         } else {

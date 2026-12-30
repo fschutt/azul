@@ -1,5 +1,6 @@
 //! One key of a space: what is drawn, what is made from it, and what is refused.
 
+use super::space::{next_key_without_older, NamedSpaceKey};
 use super::space_key::{DedupChoice, SpaceKey};
 use super::*;
 use crate::ids::{Epoch, SpaceId};
@@ -202,6 +203,23 @@ fn a_key_in_the_wrong_order_is_refused_before_anything_is_drawn() {
     assert_eq!(refused(1, DedupChoice::Fresh, Some(&one)), Some(KeyError::NotNextEpoch));
     assert_eq!(refused(1, DedupChoice::Fresh, Some(&last)), Some(KeyError::NotNextEpoch));
     assert_eq!(ent.drawn(), 0);
+}
+
+/// Bob makes key 8 of "Plans" without key 7, so he has no seed of the pieces that could go over.
+#[test]
+fn a_key_without_the_one_before_it_is_all_new() {
+    let seven = key(&PLANS, 7, 1, 2, 1);
+    let fresh = next_key_without_older(&NamedSpaceKey::of(&seven), &mut Counting(0xa0)).expect("a key");
+    let asked_for = SpaceKey::generate(&PLANS, epoch(8), DedupChoice::Fresh, Some(&seven), &mut Counting(0xa0)).expect("a key");
+    assert_eq!((fresh.epoch, fresh.dedup_epoch(), fresh.key_id()), (epoch(8), epoch(8), asked_for.key_id()));
+    assert!(!fresh.k_chunk().ct_eq(&seven.k_chunk()));
+
+    let last = NamedSpaceKey::of(&key(&PLANS, u32::MAX, 5, 6, 1));
+    let mut ent = SeededEntropy::from_u64(1);
+    assert_eq!(next_key_without_older(&last, &mut ent).err(), Some(StrongError::Key(KeyError::NotNextEpoch)));
+    assert_eq!(ent.drawn(), 0);
+    let failed = next_key_without_older(&NamedSpaceKey::of(&seven), &mut FailingEntropy::after(63)).err();
+    assert_eq!(failed, Some(StrongError::Key(KeyError::Entropy(EntropyError::Exhausted))));
 }
 
 #[test]

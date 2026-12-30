@@ -6,10 +6,10 @@ use azlin_chain::{NotFresh, PinVerdict, TeamHead};
 use azlin_guest_proof::testkit::{answer, device, invitation, member, Company, Servers, A_WEEK};
 use azlin_guest_proof::{compare, NoProof, OwnRoot, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_seams::{ChainSeq, Stamp};
+use azlin_seams::{ChainSeq, Epoch, Stamp};
 use azlin_space_log::Writer;
 use azlin_spaces::{Belongs, DueReason, OtherTeam, Stood};
-use azlin_teamlog::rows::{Row, RowId, TeamRows};
+use azlin_teamlog::rows::{seal_id, KeyIs, MemberKeyRow, Row, RowId, TeamRows};
 use azlin_teamlog::{Away, DecodedEntry, DeviceState, LogMoment, MemberState, Op, Role, Signer};
 use azlin_wire::verbs::TeamEntry;
 
@@ -484,6 +484,11 @@ fn brings_in(company: &Company, by: u8, n: u8) -> (ChainSeq, Forged) {
             out_from: None,
             out_at: None,
             away: Vec::new(),
+            key: Some(MemberKeyRow {
+                from: second,
+                id: seal_id(&company.member_keys(n, Epoch::FIRST)),
+                state: KeyIs::Good,
+            }),
         }),
         Row::Device(azlin_teamlog::rows::DeviceRow {
             id: device(n),

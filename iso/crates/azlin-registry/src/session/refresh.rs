@@ -21,9 +21,10 @@
 //!    version of the program. In the 14 days before an account is erased its people still read. After them it is
 //!    closed, except for the spaces of it that have to stay for a while. When the operator has closed an account
 //!    because the wrong person may be in it, only a recovery way still gets a credential for it. When he has marked
-//!    it as archived, or the days of a ban are over, its owners and admins still get one: with it they delete the
-//!    account or stop its deletion, and do nothing else ([`crate::check`]). A banned account is not deleted, the
-//!    operator holds it ([`crate::account::delete`]);
+//!    it as archived, or the days of a ban are over, its owners and admins still get one: with it they read the team
+//!    log, delete the account, and stop an order that waits, for example this deletion ([`crate::check`]). Whoever
+//!    comes with his paper reads and stops, because only a device signs that an account is deleted. A banned account
+//!    is not deleted, the operator holds it ([`crate::account::delete`]);
 //! 4. for a device, the sign-in at the company.
 //!
 //! The version of the program, the sign-in at the company and the life of a credential come from the strictest
@@ -436,7 +437,7 @@ fn by_recovery_way(
     // the same word for a way that is not there and for a wrong signature: nobody learns who has a paper
     let public = match row.ok_or(RefreshRefusal::Unauthorized)?.fact {
         TeamFact::Way(row) => row.keys.sign,
-        TeamFact::Key(_) | TeamFact::Note(..) => {
+        TeamFact::Key(_) | TeamFact::Note(..) | TeamFact::Newest(_) | TeamFact::Gone(_) => {
             return Err(Invariant::new("way_key_with_another_row").into())
         }
     };

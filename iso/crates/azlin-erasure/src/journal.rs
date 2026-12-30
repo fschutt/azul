@@ -26,6 +26,11 @@
 //! better, which sleeps until Monday. The line from one o'clock keeps the phone out until then. It changes nothing in the team log: only the
 //! people of the account can sign there.
 //!
+//! Two more lines are of the same kind. One is about a key that signed for the account without a person ([`Who::Delegate`]), for example the one
+//! of a program that brings new employees in. The other one is about the ways back of a person ([`Ways`]): Anna has lost her printed code and
+//! makes a new one at one o'clock. In the copy of noon the lost code still opens her account. The line says that only the set of one o'clock and
+//! later ones do.
+//!
 //! An account that is erased needs no such lines any more, so they go with its own line.
 //!
 //! # The file
@@ -37,14 +42,16 @@
 //!   kind 1, erased account       who: zeros. number: the version of its last paper
 //!   kind 2, device taken out     who: the device. number: its entry in the team log, or 0 without one
 //!   kind 3, person taken out     who: the person. number: the same
+//!   kind 4, ways back            who: the person. number: which set of ways counts ([`SetOfWays`])
+//!   kind 5, key taken out        who: the first half of the name of the key. number: as for a device
 //! hash over all of this        48 bytes
 //! ```
 
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
-use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime, MemberId};
-use azlin_seams::hash48;
+use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime, MemberId, SignerId};
+use azlin_seams::{hash48, Epoch, RestoreEpoch};
 use azlin_teamlog::EntitlementVersion;
 
 use crate::steps::Erasing;
@@ -59,6 +66,8 @@ const HASH_LEN: usize = 48;
 const ERASED: u8 = 1;
 const DEVICE: u8 = 2;
 const MEMBER: u8 = 3;
+const WAYS: u8 = 4;
+const DELEGATE: u8 = 5;
 
 /// The line of one erased account.
 ///
@@ -93,6 +102,37 @@ pub enum Who {
     Device(DeviceId),
     /// A person or an app, with all devices.
     Member(MemberId),
+    /// A key that signed for the account without a person. It stays out, also when somebody had let it in once more before the servers burnt:
+    /// whoever needs it makes a new key.
+    Delegate(KeyHalf),
+}
+
+/// The first half of the name of a key ([`SignerId`]). A line has no place for more, and nobody finds a second key with the same half.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyHalf([u8; 16]);
+
+impl KeyHalf {
+    /// The half that these bytes are.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 16]) -> KeyHalf {
+        KeyHalf(bytes)
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl From<&SignerId> for KeyHalf {
+    fn from(key: &SignerId) -> KeyHalf {
+        let mut half = [0; 16];
+        for (place, byte) in half.iter_mut().zip(key.as_bytes()) {
+            *place = *byte;
+        }
+        KeyHalf(half)
+    }
 }
 
 /// The line of a device or a person that was taken out.
@@ -121,12 +161,60 @@ impl Out {
     }
 }
 
+/// Which set of ways back. A later one is greater.
+///
+/// The team log numbers the sets of a person 1, 2, 3. After a restore it goes on from the copy, so it can give the number 3 a second time. The
+/// restore stands in front of the number for that reason: a set of today is greater than each one from before the fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SetOfWays(u64);
+
+impl SetOfWays {
+    /// The set with this number, out of an entry that names this restore. A restore is a second since 1970, so it fits into the upper half
+    /// until the year 2106.
+    #[must_use]
+    pub fn new(restore: RestoreEpoch, number: Epoch) -> SetOfWays {
+        let restore = restore.get().min(u64::from(u32::MAX));
+        SetOfWays((restore << 32) | u64::from(number.get()))
+    }
+
+    /// As one number: the restore in the upper half, the number of the set in the lower one.
+    #[must_use]
+    pub const fn number(self) -> u64 {
+        self.0
+    }
+
+    /// The set that such a number names. The first set of a person has the number 1, so there is none when the lower half is zero.
+    #[must_use]
+    pub const fn from_number(number: u64) -> Option<SetOfWays> {
+        if number & 0xffff_ffff == 0 {
+            None
+        } else {
+            Some(SetOfWays(number))
+        }
+    }
+}
+
+/// The line of the ways back of a person: a printed code or two contacts sign for her only when they stand in this set or in a later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ways {
+    /// The account.
+    pub account: AccountId,
+    /// The person.
+    pub member: MemberId,
+    /// The newest set that counted.
+    pub set: SetOfWays,
+    /// The day on which it began to count.
+    pub day: DayStart,
+}
+
 /// All lines, for the file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Journal {
     erased: BTreeMap<AccountId, Erased>,
     /// None of them is of an erased account.
     out: BTreeMap<(AccountId, Who), Out>,
+    /// The same.
+    ways: BTreeMap<(AccountId, MemberId), Ways>,
 }
 
 /// Why a file is no journal.
@@ -156,6 +244,7 @@ pub enum JournalFault {
 enum Line {
     Erased(Erased),
     Out(Out),
+    Ways(Ways),
 }
 
 impl Journal {
@@ -165,6 +254,7 @@ impl Journal {
             Entry::Vacant(place) => {
                 place.insert(line);
                 self.out.retain(|(account, _), _| *account != line.account);
+                self.ways.retain(|(account, _), _| *account != line.account);
             }
             Entry::Occupied(mut place) => {
                 let both = place.get().with(line);
@@ -189,6 +279,18 @@ impl Journal {
         }
     }
 
+    /// Puts the line of the ways back of a person in. Of two sets the later one counts. An erased account has none.
+    pub fn add_ways(&mut self, line: Ways) {
+        if self.erased.contains_key(&line.account) {
+            return;
+        }
+        let held = self.ways.entry((line.account, line.member)).or_insert(line);
+        // The same set twice: the first day.
+        if line.set > held.set || (line.set == held.set && line.day < held.day) {
+            *held = line;
+        }
+    }
+
     /// Puts all lines of another journal in. The order in which journals are put together makes no difference.
     pub fn add(&mut self, other: &Journal) {
         for line in other.lines() {
@@ -196,6 +298,9 @@ impl Journal {
         }
         for line in other.outs() {
             self.add_out(*line);
+        }
+        for line in other.ways() {
+            self.add_ways(*line);
         }
     }
 
@@ -215,12 +320,19 @@ impl Journal {
         self.out.values()
     }
 
+    /// The lines of the ways back, account by account.
+    pub fn ways(&self) -> impl Iterator<Item = &Ways> {
+        self.ways.values()
+    }
+
     /// The bytes of the file. Equal journals have equal bytes.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut lines: Vec<[u8; LINE_LEN]> = Vec::with_capacity(self.erased.len() + self.out.len());
+        let count = self.erased.len() + self.out.len() + self.ways.len();
+        let mut lines: Vec<[u8; LINE_LEN]> = Vec::with_capacity(count);
         lines.extend(self.erased.values().map(erased_line));
         lines.extend(self.out.values().map(out_line));
+        lines.extend(self.ways.values().map(ways_line));
         lines.sort_unstable();
         let mut out = Vec::with_capacity(HEAD.len() + 8 + lines.len() * LINE_LEN + HASH_LEN);
         out.extend_from_slice(HEAD);
@@ -267,6 +379,7 @@ impl Journal {
             match read_line(line, number)? {
                 Line::Erased(line) => all.add_line(line),
                 Line::Out(line) => all.add_out(line),
+                Line::Ways(line) => all.add_ways(line),
             }
         }
         Ok(all)
@@ -302,8 +415,14 @@ fn out_line(line: &Out) -> [u8; LINE_LEN] {
     let (kind, who) = match &line.who {
         Who::Device(device) => (DEVICE, device.as_bytes()),
         Who::Member(member) => (MEMBER, member.as_bytes()),
+        Who::Delegate(key) => (DELEGATE, key.as_bytes()),
     };
     line_of(kind, &line.account, who, line.entry.unwrap_or(0), line.day)
+}
+
+fn ways_line(line: &Ways) -> [u8; LINE_LEN] {
+    let who = line.member.as_bytes();
+    line_of(WAYS, &line.account, who, line.set.number(), line.day)
 }
 
 fn read_line(line: &[u8], number: u64) -> Result<Line, JournalFault> {
@@ -326,6 +445,15 @@ fn read_line(line: &[u8], number: u64) -> Result<Line, JournalFault> {
         }
         DEVICE => Who::Device(DeviceId::from_bytes(*who)),
         MEMBER => Who::Member(MemberId::from_bytes(*who)),
+        DELEGATE => Who::Delegate(KeyHalf::from_bytes(*who)),
+        WAYS => {
+            return Ok(Line::Ways(Ways {
+                account,
+                member: MemberId::from_bytes(*who),
+                set: SetOfWays::from_number(count).ok_or(JournalFault::Kind(number))?,
+                day,
+            }))
+        }
         _ => return Err(JournalFault::Kind(number)),
     };
     Ok(Line::Out(Out {

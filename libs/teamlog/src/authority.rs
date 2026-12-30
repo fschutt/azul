@@ -601,13 +601,24 @@ const MEMBER_RESUME: Row = Row {
     person: PersonRule::Always(Person::PersonOrDay),
 };
 
+/// `order_carry`: no role stands here. One of those who signed the order in it signs it with his device, and for that order
+/// its own row holds.
+const ORDER_CARRY: Row = Row {
+    op: OpName::OrderCarry,
+    signers: NOBODY,
+    own_member: false,
+    delegable: false,
+    quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
+};
+
 /// The authority table: one row for each op, in the order of `OpName::ALL`.
 ///
 /// Implements planning/architecture.md section 5.9 (the table "Who may sign"), section 7.2, section 7.3
 /// and section 7.5.
 ///
 /// Caller: the tests (`the_table_has_one_row_for_each_op`), which hold it against `row` and `OpName::ALL`.
-pub const TABLE: [Row; 32] = [
+pub const TABLE: [Row; 33] = [
     GENESIS,
     DEVICE_ADD,
     DEVICE_REMOVE,
@@ -640,6 +651,7 @@ pub const TABLE: [Row; 32] = [
     STOP,
     ACCOUNT_DELETE,
     MEMBER_RESUME,
+    ORDER_CARRY,
 ];
 
 /// The row of an op. Total: every `OpName` has one (the `match` names them all).
@@ -681,6 +693,7 @@ pub fn row(op: OpName) -> &'static Row {
         OpName::Stop => &STOP,
         OpName::AccountDelete => &ACCOUNT_DELETE,
         OpName::MemberResume => &MEMBER_RESUME,
+        OpName::OrderCarry => &ORDER_CARRY,
     }
 }
 

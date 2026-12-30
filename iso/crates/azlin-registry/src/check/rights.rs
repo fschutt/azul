@@ -34,7 +34,8 @@
 //!
 //! What the state of the account allows is another question ([`takes`](super::takes)): an unpaid
 //! account changes nobody's right. In a closed one only its owners and admins have rights: they read its
-//! team log, and sign that the account is deleted or that it stays.
+//! team log and who is in the account, they sign that the account is deleted, and they stop an order that
+//! waits, for example this deletion.
 
 pub mod shares;
 
@@ -877,11 +878,12 @@ impl Look<'_> {
         let row = rows::member(&self.view, account, member)?;
         let team = self.team(account)?.ok_or(No::Is(May::Never))?;
         let in_the_log = team.member(member).ok_or(No::Is(May::Never))?;
-        // the stricter one counts, as with everybody else
+        // The stricter one counts, as with everybody else. Whoever asks has shown nothing yet, so he hears of somebody who
+        // was taken out what he hears of a number that nobody has.
         for state in [in_the_row(in_the_log.state), row.state] {
             match state {
                 MemberState::Invited | MemberState::Pending | MemberState::Active => {}
-                MemberState::Suspended | MemberState::Removed => return Err(No::Is(May::Ended)),
+                MemberState::Suspended | MemberState::Removed => return Err(No::Is(May::Never)),
             }
         }
         Ok(Yes {

@@ -63,6 +63,9 @@ pub const DEVICE_ALONE: Span = Span::days(30);
 pub const IN_THE_ROLE: Span = Span::days(7);
 /// How long somebody has to say no before he is an owner no more.
 pub const OWNER_SAYS_NO: Span = Span::hours(48);
+/// How long the paper or the contacts sign nothing but a stop, after somebody who stands higher has stopped what they
+/// had begun.
+pub const BARRED: Span = Span::days(30);
 
 /// When a new device counts that this row brings in.
 #[must_use]

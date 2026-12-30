@@ -125,9 +125,10 @@ pub use azlin_regbase::ClientVersion;
 pub use azlin_sync_node::Served;
 pub use azlin_wire::{
     claimed::Claimed,
-    ids::Named,
+    ids::{DeskSalt, Named},
+    limits::NODE_ORDER_FILE_MOST,
     verbs::{
-        EntitlementTaken, Health, MayLose, Others, OwnSpace, Pieces, Platform, SpaceIs,
+        EntitlementTaken, Health, MayLose, OrderDesk, Others, OwnSpace, Pieces, Platform, SpaceIs,
         UnmanagedSpace, WhyNever,
     },
 };
