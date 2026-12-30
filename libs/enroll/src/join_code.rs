@@ -13,7 +13,7 @@
 use azlin_regbase::{HardwareChip, HardwareKey, HardwareKind, StrongColumns};
 use azlin_seams::DeviceId;
 
-use super::squares::{cut, NoSquare, Reader, Taken, TooLong, What};
+use crate::squares::{cut, NoSquare, Reader, Taken, TooLong, What};
 
 /// The form of the bytes.
 const FORM: u8 = 1;

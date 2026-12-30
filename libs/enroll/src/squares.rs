@@ -59,7 +59,7 @@ const LINE_MOST: usize = PART + 64;
 /// Caller: `cut`, `Reader::new`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum What {
-    /// The public keys of a new device, see [`super::JoinCode`].
+    /// The public keys of a new device, see [`crate::join_code::JoinCode`].
     Device,
 }
 

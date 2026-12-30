@@ -1,9 +1,9 @@
 //! The code of a new device and the squares that it is shown in (planning/architecture.md section 7.4): what goes
 //! in comes out, in any order, and what somebody makes up is refused.
 
-use azlin_enroll::wire::{
-    cut, JoinCode, NoJoinCode, NoSquare, Reader, Taken, TooLong, What, MOST_BYTES, MOST_SQUARES,
-    PART,
+use azlin_enroll::join_code::{JoinCode, NoJoinCode};
+use azlin_enroll::squares::{
+    cut, NoSquare, Reader, Taken, TooLong, What, MOST_BYTES, MOST_SQUARES, PART,
 };
 use azlin_regbase::{bundle_lens, HardwareChip, HardwareKey, HardwareKind, StrongColumns, SuiteId};
 use azlin_seams::sim::Rng;
