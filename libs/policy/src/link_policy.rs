@@ -160,10 +160,37 @@ impl fmt::Debug for AudienceSet {
     }
 }
 
+/// Who may make a link to something in a space: `makers` of the `link_policy`. A guest of another account
+/// may never make one, whatever this says. *Example:* with `Editors` a trainee who may only read the price
+/// list cannot make a link "for anybody" to it.
+///
+/// Implements planning/architecture.md section 5.10 (`link_policy`: `makers`).
+///
+/// Caller: `LinkPolicy`; `azlin-links` answers "may this person make this link" with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LinkMakers {
+    /// Whoever can read it.
+    Readers,
+    /// Whoever can write in the space.
+    Editors,
+    /// Whoever manages the space.
+    Managers,
+}
+
+words!(
+    LinkMakers,
+    "link makers",
+    [
+        Readers => "readers",
+        Editors => "editors",
+        Managers => "managers",
+    ]
+);
+
 /// The `link_policy` row of planning/architecture.md section 5.10: "the audiences allowed, the
 /// maximum expiry, a password required for `anyone`, forced `preview_only`, forced watermark,
-/// `app_only` forced, whether uploads, edit, comments, open logs and slugs are allowed (5.12)".
-/// One field for each item. The `force_*` fields and `password_for_anyone` are restrictions (`true`
+/// `app_only` forced, whether uploads, edit, comments, open logs and slugs are allowed (5.12)", and
+/// `makers`, who may make a link. One field for each item. The `force_*` fields and `password_for_anyone` are restrictions (`true`
 /// is the tighter value); the five allow-flags are permissions (`false` is the tighter value).
 ///
 /// Implements planning/architecture.md section 5.10 (row `link_policy`) and section 5.12 ("Admin
@@ -174,6 +201,8 @@ impl fmt::Debug for AudienceSet {
 /// bounds of a link).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkPolicy {
+    /// Who may make a link.
+    pub makers: LinkMakers,
     /// The audiences a link may have. Without `anyone`, the account has no public links.
     pub audiences: AudienceSet,
     /// The longest time a link may live (from its creation to `expires_at`); `None`: no bound.
@@ -199,15 +228,16 @@ pub struct LinkPolicy {
 }
 
 impl LinkPolicy {
-    /// The policy that bounds nothing: every audience, no longest expiry, no forced option and every
-    /// allow-flag on. Planning/architecture.md section 5.10 gives no `link_policy` value for any
-    /// kind, so this is the default of every kind (drift register of lane W1-S17b).
+    /// The policy that bounds nothing: whoever can read may make a link, every audience, no longest
+    /// expiry, no forced option and every allow-flag on. The start value of a personal and a family
+    /// account; in a team and a business only `makers` differs (`Policy::defaults`).
     ///
     /// Implements planning/architecture.md section 5.10 (row `link_policy`).
     ///
     /// Caller: `Policy::defaults`.
     pub const fn allow_all() -> LinkPolicy {
         LinkPolicy {
+            makers: LinkMakers::Readers,
             audiences: AudienceSet::ALL,
             max_expiry: None,
             password_for_anyone: false,

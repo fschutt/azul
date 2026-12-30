@@ -214,11 +214,9 @@ pub async fn minted_subjects(cfg: &CtlConfig, env: &str) -> Vec<Subject> {
 /// refuses a statement of another database, so a file that named one would stop here.
 ///
 /// # Errors
-/// The database does not take the schema, or the handle's database has no schema file.
+/// The database does not take the schema.
 pub async fn apply<H: HttpPost>(h: &Handle<H>) -> anyhow::Result<usize> {
-    let sql = azlin_proto::schema::sql(h.db())
-        .ok_or_else(|| anyhow::anyhow!("{} has no schema file yet (4b and 4c)", h.db().name()))?;
-    let n = h.apply_schema(sql).await?;
+    let n = h.apply_schema(azlin_proto::schema::alone(h.db())).await?;
     h.execute_many(&[super::schema::record_version(azinit::util::now())])
         .await?;
     Ok(n)

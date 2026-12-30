@@ -1,10 +1,12 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use azlin_chain::{HeadAge, HEAD_AGE_MOST};
+use azlin_regbase::MetaGroupId;
 use azlin_seams::{Span, Stamp};
 
 use super::{Clock, ComputerClock, Reading, LASTS, SLEPT};
 
+const GROUP: MetaGroupId = MetaGroupId::new(0);
 const HOUR: Duration = Duration::from_secs(3_600);
 const DAY: Duration = Duration::from_secs(86_400);
 
@@ -64,10 +66,10 @@ fn a_wrong_clock_of_the_computer_decides_nothing() {
     ];
     for (shows, told) in rows {
         let computer = Computer::that_shows(shows);
-        let clock = Clock::new(None);
+        let clock = Clock::new();
         assert_eq!(clock.at(computer.after(HOUR)), None, "nobody has asked yet");
         assert_eq!(clock.of_the_computer(), None);
-        clock.set(THURSDAY, computer.after(Duration::ZERO));
+        clock.set(GROUP, THURSDAY, computer.after(Duration::ZERO));
         let now = clock.at(computer.after(HOUR));
         assert_eq!(now, later(HOUR), "{told:?}");
         assert_eq!(clock.of_the_computer(), Some(told));
@@ -85,8 +87,8 @@ fn a_wrong_clock_of_the_computer_decides_nothing() {
 #[test]
 fn after_a_sleep_the_time_is_not_known() {
     let computer = Computer::that_shows(THURSDAY);
-    let clock = Clock::new(None);
-    clock.set(THURSDAY, computer.after(Duration::ZERO));
+    let clock = Clock::new();
+    clock.set(GROUP, THURSDAY, computer.after(Duration::ZERO));
     let minute = Duration::from_secs(60);
     assert_eq!(clock.at(computer.slept(minute, DAY)), None);
     // On the others it ran on.
@@ -103,26 +105,28 @@ fn after_a_sleep_the_time_is_not_known() {
 #[test]
 fn a_time_lasts_twelve_hours() {
     let computer = Computer::that_shows(THURSDAY);
-    let clock = Clock::new(None);
-    clock.set(THURSDAY, computer.after(Duration::ZERO));
+    let clock = Clock::new();
+    clock.set(GROUP, THURSDAY, computer.after(Duration::ZERO));
     assert_eq!(clock.at(computer.after(LASTS)), later(LASTS));
     let over = computer.after(LASTS + Duration::from_millis(1));
     assert_eq!(clock.at(over), None);
 }
 
-/// The whole group goes back, or an answer was held up. The device keeps the later time, also after a restart.
+/// The clock of the group goes back, or an answer was held up. The device keeps the later time.
 #[test]
 fn an_earlier_time_does_not_count_after_a_later_one() {
     let computer = Computer::that_shows(THURSDAY);
-    let clock = Clock::new(None);
-    clock.set(THURSDAY, computer.after(HOUR));
+    let clock = Clock::new();
+    clock.set(GROUP, THURSDAY, computer.after(HOUR));
     let earlier = THURSDAY.checked_sub(Span::hours(5)).unwrap();
-    clock.set(earlier, computer.after(HOUR));
+    clock.set(GROUP, earlier, computer.after(HOUR));
     assert_eq!(clock.at(computer.after(HOUR)), Some(THURSDAY));
-    assert_eq!(clock.latest(), Some(THURSDAY));
+    assert_eq!(clock.latest(GROUP), Some(THURSDAY));
 
-    let clock = Clock::new(Some(THURSDAY));
-    clock.set(earlier, computer.after(HOUR));
-    assert_eq!(clock.at(computer.after(HOUR)), None);
-    assert_eq!(clock.latest(), Some(THURSDAY));
+    // Another group has a clock of its own, and what it says is no step back.
+    let other = MetaGroupId::new(1);
+    assert_eq!(clock.latest(other), None);
+    clock.set(other, earlier, computer.after(HOUR));
+    assert_eq!(clock.latest(other), Some(earlier));
+    assert_eq!(clock.latest(GROUP), Some(THURSDAY));
 }

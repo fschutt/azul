@@ -19,12 +19,17 @@
 //!    comes before the signer: whoever has not read as far as the author cannot say who he is;
 //! 4. the signer: the facts are about the signing device, the device is active, its member is active
 //!    (`FactsOfAnotherDevice`, `SignerNotActive`, `MemberNotActive`);
-//! 5. the op, in this order: the app gate (`AppMayOnlyRekey`), the authority (`NotAManager`,
+//! 5. the entries that wait and whose time has come: they count now, or they never will (`waits.rs`). All that
+//!    follows is asked of the state after them;
+//! 6. the op, in this order: the app gate (`AppMayOnlyRekey`), the authority (`NotAManager`,
 //!    `QuorumShort`, the creation rules), the arguments (the grantee, the cap, the payer, the limits) and
-//!    the conditions of the state (`NoSuchGrant`, `LastManager`, `EpochNotNext`, `KeyIdReused`,
-//!    `EntryBeforeTheLastKey`);
-//! 6. when the entry gives a right: nobody who gets one was taken out after the place that it names
-//!    (`TakenOutAfterThePlace`, `TeamLogLost`; see `places.rs`).
+//!    the conditions of the state (`NoSuchGrant`, `LastManager`, `ManagesTooShortly`, `EpochNotNext`,
+//!    `KeyIdReused`, `EntryBeforeTheLastKey`, `RequestHasEnded`, `DoesNotWait` ...);
+//! 7. when the entry gives a right: nobody who gets one was taken out after the place that it names
+//!    (`TakenOutAfterThePlace`, `TeamLogLost`), and the place that a grant names in the log of a guest's
+//!    account is there (`GuestLogNotRead`; see `places.rs`);
+//! 8. whether a person has to say yes, and whether the entry has to wait (`NeedsAPasskey`,
+//!    `PasskeysNotKnown`; the table is in `authority.rs`).
 //!
 //! WHO MAY SIGN WHAT (the v0 table of the brief, its drift item 1; drift row X-DELTA-W1S16B-1):
 //!
@@ -34,7 +39,12 @@
 //! | `space_grant` | a manager (directly, through a group, or as an external manager); an account owner or admin who is not a manager only to add a MANAGER to an ORPHANED space, with the admin quorum |
 //! | `space_revoke` | a manager; the grantee itself (leaving); an account owner or admin |
 //! | `space_rekey` | a manager (an app principal included: the key agent, section 7.6); nobody else, an admin included |
-//! | `space_history` | a manager |
+//! | `space_history`, `keep_set`, `request_set`, `request_end`, `log_end_add` | a manager |
+//! | `stop` | a manager; whoever signed the waiting entry, with any device; an account owner or admin |
+//!
+//! **A new manager takes the role from nobody who had it before him**, for seven days (`ManagesTooShortly`).
+//! Example: a program on Anna's computer makes Mallory a manager, and a second later Mallory takes Anna out.
+//! That does not work, so Anna can still take Mallory out.
 //!
 //! Nobody removes the last manager. An app principal signs a rekey and its own leaving, nothing else. A
 //! suspended or removed member, and a device that is not active, sign nothing.
@@ -42,7 +52,7 @@
 use azlin_chain::{ChainRefusal, Placement};
 use azlin_known::Read;
 use azlin_policy::{quorum_met, AuditLevel, ExternalSharing, Policy, QuorumClass, Signatory};
-use azlin_regbase::{Fits, PasskeyProof, Place};
+use azlin_regbase::{Fits, LogName, PasskeyProof, Place, RecordPlace, RequestId};
 use azlin_seams::{
     mutant, AccountId, AccountRole, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, KeyId,
     MemberId, MemberKind, Stamp,
@@ -51,14 +61,20 @@ use azlin_space_log::UpTo;
 use azlin_teamlog::{Loss, LostBy};
 
 use crate::apply::Admitted;
+use crate::authority::{counts_from, person_for, NEW_MANAGER};
 use crate::grant::{Grantee, Payer};
 use crate::keep::HistoryDays;
 use crate::kind::SpaceKind;
 use crate::ops::{GrantTo, SpaceOp, SpaceOpName};
 use crate::places;
 use crate::proposal::{SpaceEntry, SpaceProposal};
+use crate::request::FileRequest;
 use crate::role::{role_caps, union, Caps, GrantRole, SpaceRole};
-use crate::state::{Actor, Authority, EntryRecord, SpaceState, MAX_CAPABILITIES, MAX_GRANTS};
+use crate::state::{
+    Actor, Authority, EntryRecord, SpaceState, MAX_CAPABILITIES, MAX_GRANTS, MAX_LOG_ENDS,
+    MAX_REQUESTS,
+};
+use crate::waits;
 
 /// What is known about the device that signed an entry, built by the glue from the team log of the
 /// signer's account. The facts are about ONE device and its member, and say which account the member
@@ -116,7 +132,9 @@ impl TakenOut {
     /// says it.
     pub fn new(loss: &Loss, of: AccountId, here: AccountId) -> TakenOut {
         let member = match loss.by {
-            LostBy::Member(member) | LostBy::Device { member, .. } => Some(member),
+            LostBy::Member(member) | LostBy::Device { member, .. } | LostBy::Ways(member) => {
+                Some(member)
+            }
             LostBy::InGroups(_) | LostBy::Below(_) => None,
         };
         let had = if of == here {
@@ -145,6 +163,21 @@ pub struct GuestSays {
     pub first_entry: Hash48,
     /// Whether he belongs to that account now.
     pub standing: Standing,
+}
+
+/// Whoever signed an entry, as the log of the space's account has him at the end of its wait.
+///
+/// Implements planning/architecture.md section 7.5 (at the end of a hold the rules are asked again).
+///
+/// Caller: `AccountView::signer_at`, `settle`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignerThen {
+    /// The device and its member.
+    pub facts: SignerFacts,
+    /// Every group that he was in, those above them included.
+    pub groups: Vec<GroupId>,
+    /// What the policy that held for him said about people of other accounts.
+    pub external_sharing: ExternalSharing,
 }
 
 /// Whether a member may act for his account.
@@ -249,6 +282,22 @@ pub trait AccountView {
     ///
     /// The log of another account that is not at hand is [`Fits::NotReadYet`].
     fn fits(&self, of: AccountId, place: &Place) -> Fits;
+
+    /// When a restore took away the place that somebody names: the last entry of what he had read that the log
+    /// still has. It is asked only for a place that is [`Fits::LostWithRestore`]. [`Read::NotThere`]: no entry
+    /// of it is left.
+    fn last_common(&self, of: AccountId, place: &Place) -> Read<ChainSeq>;
+
+    /// Everybody of the space's account who lost something after this place of its log and before this time, by
+    /// `azlin_teamlog::Loss::since`. An order that waited is among them as soon as it counts, also when no entry
+    /// came after it.
+    fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>>;
+
+    /// This device of the space's account as it stood right before `time`, for an entry whose wait is over then:
+    /// at the last place that the leader stamped before it (`azlin_teamlog::TeamState::last_place_before`), and
+    /// with the orders that waited until then. [`Read::NotThere`]: the log did not have it. The time lies before
+    /// the entry that is checked, or it is now, so the log is at hand that far.
+    fn signer_at(&self, device: DeviceId, time: Stamp) -> Read<SignerThen>;
 
     /// Everybody who was taken out after this place of the log of a team: `azlin_teamlog::Then::taken_out_after`
     /// knows them. It is asked only for a place that fits.
@@ -490,11 +539,16 @@ pub enum SpaceRefusal {
     /// The id belongs to a file request that has ended. A new request gets a new id.
     #[error("a file request with this id has ended")]
     RequestHasEnded,
+    /// The order gives a file request that is open another key. Files that are on their way are sealed to the
+    /// old one. A new key needs a new request.
+    #[error("an open file request keeps its key")]
+    AnotherRequestKey,
     /// The space holds as many file requests as it may.
     #[error("the space holds the most file requests it may")]
     TooManyRequests,
-    /// The entry names a key that the space never had, or the newest one, which has no end yet.
-    #[error("key {epoch} of the space has not ended")]
+    /// The entry names the end of a log at a key that did not end any log: the space never had this key, or it
+    /// is the first one.
+    #[error("no log of the space ended with key {epoch}")]
     KeyHasNotEnded {
         /// The key that the entry names.
         epoch: Epoch,
@@ -512,15 +566,10 @@ pub enum SpaceRefusal {
     /// The entry to stop is not in the list, or it does not wait any more.
     #[error("the entry to stop does not wait")]
     DoesNotWait,
-    /// Only a manager and the devices of the one who signed the waiting entry stop it.
+    /// Only a manager, the devices of the one who signed the waiting entry, and an owner or administrator of
+    /// the account stop it.
     #[error("the signer may not stop this entry")]
     MayNotStop,
-    /// This version of the list does not take this order yet.
-    #[error("{op} is not taken yet")]
-    NotYet {
-        /// The op.
-        op: SpaceOpName,
-    },
 }
 
 impl From<ChainRefusal> for SpaceRefusal {
@@ -530,7 +579,7 @@ impl From<ChainRefusal> for SpaceRefusal {
 }
 
 /// The link rules of the chain (`azlin_chain::Chain::check`) and the rule of the first entry.
-fn check_chain(state: &SpaceState, record: &EntryRecord) -> Result<(), SpaceRefusal> {
+pub(crate) fn check_chain(state: &SpaceState, record: &EntryRecord) -> Result<(), SpaceRefusal> {
     match state.chain.check(record) {
         Ok(Placement::Next) => {}
         // An entry the chain already holds does not extend it: it is a gap, as the team log reads it.
@@ -599,33 +648,21 @@ fn add_caps(state: &SpaceState, grantee: &Grantee, caps: &mut Caps) {
     }
 }
 
-/// What the signer's grants give it in this space now: its direct grant and the grants of its groups
-/// (an internal member), or its external grant (a member of another account).
-fn standing(
-    state: &SpaceState,
-    who: &SignerFacts,
-    account: &dyn AccountView,
-    internal: bool,
-) -> Caps {
+/// What the grants give somebody in this space now: his direct grant and the grants of `groups`, the groups that
+/// he is in (an internal member), or his external grant (a member of another account, who has no groups here).
+pub(crate) fn caps_of(state: &SpaceState, who: &Actor, groups: &[GroupId]) -> Caps {
     let mut caps = Caps::NONE;
-    if internal {
-        add_caps(state, &Grantee::Member(who.member), &mut caps);
-        if !mutant!("spaces_standing_ignores_groups") {
-            for group in account.groups_of(who.member) {
-                add_caps(state, &Grantee::Group(group), &mut caps);
-            }
-        }
-    } else {
-        add_caps(
-            state,
-            &Grantee::External {
-                account: who.account,
-                member: who.member,
-            },
-            &mut caps,
-        );
+    let grantee = who.grantee(state.account);
+    add_caps(state, &grantee, &mut caps);
+    if matches!(grantee, Grantee::External { .. }) {
         if mutant!("spaces_external_confused_with_member") {
             add_caps(state, &Grantee::Member(who.member), &mut caps);
+        }
+        return caps;
+    }
+    if !mutant!("spaces_standing_ignores_groups") {
+        for group in groups {
+            add_caps(state, &Grantee::Group(*group), &mut caps);
         }
     }
     caps
@@ -638,8 +675,11 @@ struct Ctx<'a> {
     account: &'a dyn AccountView,
     /// Whether the signer is a member of the space's own account.
     internal: bool,
+    /// The groups of the signer, those above them included. A guest has none here.
+    groups: Vec<GroupId>,
     /// What the signer's grants give it now.
     caps: Caps,
+    now: Stamp,
 }
 
 /// Whether a new key that names `next` goes on from one that names `last`: the same entry, or one with a
@@ -846,7 +886,54 @@ impl Ctx<'_> {
                 });
             };
         self.check_grant(to, role.word(), cap_bytes, payer)?;
+        if role.word() != SpaceRole::Manager {
+            self.may_end_the_role_of(&to.grantee())?;
+        }
         Ok((authority, cosigners))
+    }
+
+    /// Whether the signer may take the role of a manager from this grantee, if it has one. Somebody who manages
+    /// the space since less than seven days takes it from nobody who had it before him. He can give up his own.
+    fn may_end_the_role_of(&self, grantee: &Grantee) -> Result<(), SpaceRefusal> {
+        match self.account.stamps_by() {
+            StampsBy::Leader => {}
+            StampsBy::Signer => return Ok(()),
+        }
+        let Some(before) = self.state.managers_since.get(grantee) else {
+            return Ok(());
+        };
+        if self.is_own(grantee) || mutant!("spaces_new_manager_takes_out_an_old_one") {
+            return Ok(());
+        }
+        let is_long_enough = |since: Stamp| {
+            let managed = self.now.elapsed_since(since);
+            since <= *before || managed.is_some_and(|managed| managed >= NEW_MANAGER)
+        };
+        let signer = Actor {
+            account: self.who.account,
+            member: self.who.member,
+        };
+        let since = |grantee: &Grantee| self.state.managers_since.get(grantee).copied();
+        if since(&signer.grantee(self.state.account)).is_some_and(is_long_enough) {
+            return Ok(());
+        }
+        // Through a group he is a manager since both are true: the group has the role, and he is in it.
+        let mut is_known = true;
+        for group in &self.groups {
+            if !since(&Grantee::Group(*group)).is_some_and(is_long_enough) {
+                continue;
+            }
+            match self.account.in_group_since(self.who.member, *group) {
+                Read::Known(since) if is_long_enough(since) => return Ok(()),
+                Read::Known(_) | Read::NotThere => {}
+                Read::NotKnown(_) => is_known = false,
+            }
+        }
+        if is_known {
+            Err(SpaceRefusal::ManagesTooShortly)
+        } else {
+            Err(SpaceRefusal::TeamLogUnreadable)
+        }
     }
 
     /// Whether an account owner or admin who is not a manager may sign a grant of `role` (to be decided
@@ -937,7 +1024,13 @@ impl Ctx<'_> {
         }
         let existing = self.state.grants.get(grantee);
         if existing.is_none() && !mutant!("spaces_grants_limit_unchecked") {
-            if self.state.grants.len() >= MAX_GRANTS {
+            // Each entry that waits can become one more row.
+            let rows = self
+                .state
+                .grants
+                .len()
+                .saturating_add(self.state.waiting.len());
+            if rows >= MAX_GRANTS {
                 return Err(SpaceRefusal::TooManyGrants);
             }
             if matches!(grantee, Grantee::Capability(_)) {
@@ -998,6 +1091,16 @@ impl Ctx<'_> {
         {
             return Err(SpaceRefusal::LastManager);
         }
+        if authority == Authority::Manager {
+            match self.may_end_the_role_of(&grantee) {
+                Ok(()) => {}
+                // An owner or admin of the account does not need the role for this.
+                Err(_) if self.internal && self.is_admin() => {
+                    return Ok((Authority::AdminRevoke, Vec::new()));
+                }
+                Err(why) => return Err(why),
+            }
+        }
         Ok((authority, Vec::new()))
     }
 
@@ -1044,15 +1147,103 @@ impl Ctx<'_> {
         Ok((Authority::Manager, Vec::new()))
     }
 
-    /// `space_history`: a manager.
-    fn history(&self) -> Result<Decision, SpaceRefusal> {
-        self.app_gate(SpaceOpName::History, false)?;
+    /// An order that a manager signs, and nobody else: `space_history`, `keep_set`, and those about file
+    /// requests and the ends of logs.
+    fn by_a_manager(&self, op: SpaceOpName) -> Result<Decision, SpaceRefusal> {
+        self.app_gate(op, false)?;
         if !self.caps.can_manage() && !mutant!("spaces_history_needs_no_manage") {
-            return Err(SpaceRefusal::NotAManager {
-                op: SpaceOpName::History,
-            });
+            return Err(SpaceRefusal::NotAManager { op });
         }
         Ok((Authority::Manager, Vec::new()))
+    }
+
+    /// `request_set`: the policy of the account allows it, and an id is used once.
+    fn request_set(&self, request: &FileRequest) -> Result<Decision, SpaceRefusal> {
+        let decision = self.by_a_manager(SpaceOpName::RequestSet)?;
+        let there = self.state.requests.get(&request.request);
+        match there {
+            Some(row) if row.ended_at.is_some() && !mutant!("spaces_ended_request_reopened") => {
+                return Err(SpaceRefusal::RequestHasEnded);
+            }
+            Some(row) if row.request.key != request.key => {
+                return Err(SpaceRefusal::AnotherRequestKey);
+            }
+            Some(_) => {}
+            None if self.state.requests.len() >= MAX_REQUESTS => {
+                return Err(SpaceRefusal::TooManyRequests);
+            }
+            None => {}
+        }
+        let policy = &self.account.policy().request_policy;
+        let since = there.map_or(self.now, |row| row.made_at);
+        let in_time = match (policy.max_expiry, request.expires) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(most), Some(until)) => {
+                since.checked_add(most).is_none_or(|latest| until <= latest)
+            }
+        };
+        let is_allowed = policy.allowed
+            && in_time
+            && request.most_files.get() <= policy.max_files
+            && request.most_bytes <= policy.max_bytes;
+        if !is_allowed && !mutant!("spaces_request_over_the_policy") {
+            return Err(SpaceRefusal::RequestOverThePolicy);
+        }
+        Ok(decision)
+    }
+
+    /// `request_end`: the request is open.
+    fn request_end(&self, request: &RequestId) -> Result<Decision, SpaceRefusal> {
+        let decision = self.by_a_manager(SpaceOpName::RequestEnd)?;
+        match self.state.requests.get(request) {
+            None => Err(SpaceRefusal::NoSuchRequest),
+            Some(row) if row.ended_at.is_some() => Err(SpaceRefusal::RequestHasEnded),
+            Some(_) => Ok(decision),
+        }
+    }
+
+    /// `log_end_add`: the key is a new key of this space, and no other entry names another end. Whether the
+    /// table of that key has the log already asks the node, which has the table.
+    fn log_end_add(
+        &self,
+        epoch: Epoch,
+        log: LogName,
+        end: &RecordPlace,
+    ) -> Result<Decision, SpaceRefusal> {
+        let decision = self.by_a_manager(SpaceOpName::LogEndAdd)?;
+        let is_a_new_key = epoch != Epoch::FIRST && self.state.epochs.contains_key(&epoch);
+        if !is_a_new_key {
+            return Err(SpaceRefusal::KeyHasNotEnded { epoch });
+        }
+        match self.state.log_ends.get(&(epoch, log)) {
+            Some(there) if there != end && !mutant!("spaces_log_end_changed") => {
+                Err(SpaceRefusal::AnotherEnd)
+            }
+            Some(_) => Ok(decision),
+            None if self.state.log_ends.len() >= MAX_LOG_ENDS => Err(SpaceRefusal::TooManyEnds),
+            None => Ok(decision),
+        }
+    }
+
+    /// `stop`: a manager, whoever signed the waiting entry, or an account owner or admin.
+    fn stop(&self, entry: &Place) -> Result<Decision, SpaceRefusal> {
+        self.app_gate(SpaceOpName::Stop, false)?;
+        let Some(waiting) = self.state.waiting_at(entry) else {
+            return Err(SpaceRefusal::DoesNotWait);
+        };
+        let is_the_signer =
+            waiting.by.account == self.who.account && waiting.by.member == self.who.member;
+        let authority = if self.caps.can_manage() || mutant!("spaces_stop_by_anybody") {
+            Authority::Manager
+        } else if is_the_signer {
+            Authority::OwnOrder
+        } else if self.internal && self.is_admin() {
+            Authority::AdminRevoke
+        } else {
+            return Err(SpaceRefusal::MayNotStop);
+        };
+        Ok((authority, Vec::new()))
     }
 }
 
@@ -1085,32 +1276,33 @@ pub fn admit(
     if state.archived.is_some() && !mutant!("spaces_archived_unchecked") {
         return Err(SpaceRefusal::Archived);
     }
-    let mut record = EntryRecord {
-        space: e.text.space,
-        seq: e.text.seq,
-        prev: e.text.prev,
-        hash: e.hash,
-        at: now,
-        epoch: e.text.epoch,
-        signer: e.text.signer,
-        team: e.text.team,
-        actor: Actor {
-            account: who.account,
-            member: who.member,
-        },
-        op: e.text.op.clone(),
-        authority: Authority::Manager,
+    let actor = Actor {
+        account: who.account,
+        member: who.member,
     };
+    let mut record = EntryRecord::of(e, actor, Authority::Manager, now);
     check_chain(state, &record)?;
     let named = places::look_up(account, state.account, &e.text.team)?;
     check_signer(who, e, account)?;
+    let (settled, ends) = match waits::settled(state, account, now)? {
+        Some(settled) => (Some(settled.state), settled.ends),
+        None => (None, Vec::new()),
+    };
+    let state = settled.as_ref().unwrap_or(state);
     let internal = account.same_account(who.account);
+    let groups = if internal {
+        account.groups_of(who.member)
+    } else {
+        Vec::new()
+    };
     let ctx = Ctx {
         state,
         who,
         account,
         internal,
-        caps: standing(state, who, account, internal),
+        caps: caps_of(state, &actor, &groups),
+        groups,
+        now,
     };
     let (authority, cosigners) = match &e.text.op {
         SpaceOp::Create {
@@ -1133,16 +1325,11 @@ pub fn admit(
             ends: _,
             guests: _,
         } => ctx.rekey(*epoch, *key_id, *after)?,
-        SpaceOp::History { .. } => ctx.history()?,
-        SpaceOp::Keep(_)
-        | SpaceOp::RequestSet(_)
-        | SpaceOp::RequestEnd { .. }
-        | SpaceOp::LogEndAdd { .. }
-        | SpaceOp::Stop { .. } => {
-            let op = e.text.op.name();
-            ctx.app_gate(op, false)?;
-            return Err(SpaceRefusal::NotYet { op });
-        }
+        SpaceOp::History { .. } | SpaceOp::Keep(_) => ctx.by_a_manager(e.text.op.name())?,
+        SpaceOp::RequestSet(request) => ctx.request_set(request)?,
+        SpaceOp::RequestEnd { request } => ctx.request_end(request)?,
+        SpaceOp::LogEndAdd { epoch, log, end } => ctx.log_end_add(*epoch, *log, end)?,
+        SpaceOp::Stop { entry } => ctx.stop(entry)?,
     };
     places::check_gains(
         state,
@@ -1151,6 +1338,8 @@ pub fn admit(
         (&e.text.team, named),
         e.text.epoch,
     )?;
+    let person = person_for(state, account, &e.text.op)?;
+    let counts_from = counts_from(person, account, (&actor, e), now)?;
     record.authority = authority;
-    Ok(Admitted::new(record, cosigners))
+    Ok(Admitted::new(record, cosigners, counts_from, ends))
 }

@@ -173,15 +173,17 @@ ordering. Steps 3-12 need units S4, S8 and S12.
    join code (its hash goes into `ctl`), and writes `node.json`, the `AZLINESP` image and `boot.txt` into
    `<config>/trial/servers/s1/`.
 4. **The settings**: the T640 has no metadata service, so `node.json` goes into the ISO for this one server, which AzCtl
-   makes out of the released one. No second volume is needed. Servers at a provider with a metadata service (an EC2-style or OpenStack cloud) take `node.json` as user-data instead. A server
-   booted over the network has no source of its own yet: init reads `node.toml` from fw_cfg, the `AZLINESP` volumes and
-   the EC2-style metadata path only, and the kernel line's `azlin.metadata_url=` is not read by this release
-   (`HARDCODED.md` lists it open), so give such a server the `AZLINESP` volume.
+   makes out of the released one. No second volume is needed. Servers at a provider with a metadata service (an
+   EC2-style or OpenStack cloud) take `node.json` as user-data instead. A server booted over the network has no source of
+   its own yet: init reads `node.toml` from fw_cfg, the `AZLINESP` volumes and the EC2-style metadata path only, and the
+   kernel line's `azlin.metadata_url=` is not read by this release (`HARDCODED.md` lists it open), so give such a server
+   the `AZLINESP` volume.
 5. **Boot it** as `boot.txt` says: the ISO for this server as virtual media, boot once from the virtual CD. The server
    is no node yet. Its screen says `ready to be set up`, and AzCtl lists its disks. Pick the one to write. AzCtl names it
    and what is on it, and writes only after your yes. Then the server starts from this disk. Take the ISO out: with the
-   ISO in the drive the server still starts the release on its disk, and the log says `iso-in-drive`. Within minutes the
-   console (iDRAC's virtual console, or serial-over-LAN on COM2) shows the status line:
+   ISO in the drive the server still starts the release on its disk, and AzCtl names the server on the Overview page
+   (`Live figures`; also `azctl status <block>`). Within minutes the console (iDRAC's virtual console, or
+   serial-over-LAN on COM2) shows the status line:
 
    ```text
    2026-11-07T09:10:02Z azlin eu1 node 8b20d417 dc ams1 pending, join code ok burn-in 0% | databases after approval | disks 12/12 | connect azlin://<ip>:12611/pk-...?map=h-...

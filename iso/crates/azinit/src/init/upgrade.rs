@@ -16,6 +16,7 @@ use rustix::mount::MountFlags;
 
 use super::config::{ESP_FLAGS, ESP_MOUNT};
 use super::sys;
+use azlin_proto::admin_doc::StartedBy;
 use azlin_proto::outcome::Read;
 use azlin_proto::release::HandoverFloor;
 use azlin_proto::units::{NodeClock, Secs, UnixSecs};
@@ -1061,7 +1062,7 @@ fn remove_esp_leftovers(esp: &Path, also: &[PathBuf], rw: &EspRw) -> Vec<PathBuf
 /// an unreadable file is not "nothing pending" (X-DELTA-NODE3-5), the loop asks again and the node
 /// counts as pending meanwhile.
 pub fn after_boot() -> Bookkeeping {
-    if iso_is_in_the_drive(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default()) {
+    if started_by() == StartedBy::Iso {
         initwarn!("iso-in-drive: this server started from the ISO in its drive, which then started the release on its disk: take the ISO out, so that the next start needs only the disk");
     }
     let esp = Path::new(ESP_MOUNT).join("azlin");
@@ -1155,11 +1156,21 @@ pub fn after_boot() -> Bookkeeping {
     Bookkeeping::Found(watched)
 }
 
-/// Whether this release was started by way of the ISO (`installer/disk.rs`). `line` is the command line of
-/// the kernel.
-fn iso_is_in_the_drive(line: &str) -> bool {
-    line.split_whitespace()
+/// What this server was switched on from.
+pub(super) fn started_by() -> StartedBy {
+    started_by_line(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default())
+}
+
+/// The same from `line`, the command line of the kernel: the ISO adds a word to it when it starts the
+/// release on the disk (`installer/disk.rs`).
+pub(super) fn started_by_line(line: &str) -> StartedBy {
+    match line
+        .split_whitespace()
         .any(|word| word == azlin_proto::iso_start::STILL_THERE)
+    {
+        true => StartedBy::Iso,
+        false => StartedBy::Disk,
+    }
 }
 
 /// What the ESP's `pending` file says (X-DELTA-NODE3-5): its text, that there is no such file, or why

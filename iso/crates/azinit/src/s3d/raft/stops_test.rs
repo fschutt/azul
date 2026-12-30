@@ -60,7 +60,7 @@ fn applies(db: &MetaDb, entry: &Entry) -> Result<RaftResponse, MetaError> {
         panic!("a request");
     };
     let tx = db.conn.unchecked_transaction()?;
-    let answer = MetaDb::apply_logged(&tx, entry.log_id.index, None, request)?;
+    let answer = MetaDb::apply_logged(&tx, entry.log_id.index, None, request, &db.checker)?;
     tx.execute(
         "insert or replace into sm_meta(key, value) values('last_applied', ?1)",
         [postcard::to_allocvec(&Some(entry.log_id)).unwrap()],

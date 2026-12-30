@@ -1,0 +1,4 @@
+-- 013: a file for each of the eight databases, and a server signs what it says about itself, schema version 13: nothing for this step to run beyond the schema
+-- files' additive apply. The tables of rel.sql, fleet.sql, tele.sql and bulk.sql are the ones that control.sql had; in a database that holds the whole set each of
+-- them stays where it is, and `azctl db move` gives a database an address of its own. node_status.facts and .sig come from `MIGRATIONS` and from the additive apply
+-- over tele.sql. A row from before has no signature, so it says no word about its server until the next heartbeat.

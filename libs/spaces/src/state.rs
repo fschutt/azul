@@ -11,7 +11,8 @@
 //! holds.
 //!
 //! LIMITS (planning/architecture.md section 1.4 rule 4, every one an estimate): [`MAX_ENTRIES`] entries
-//! of a chain, [`MAX_GRANTS`] grant rows, [`MAX_CAPABILITIES`] capability grants.
+//! of a chain, [`MAX_GRANTS`] grant rows, [`MAX_CAPABILITIES`] capability grants, [`MAX_REQUESTS`] file
+//! requests, [`MAX_LOG_ENDS`] ends of logs.
 
 use std::collections::BTreeMap;
 
@@ -24,11 +25,13 @@ use azlin_seams::{
 };
 use azlin_space_log::{KeyChange, UpTo};
 
+use crate::apply::WaitEnd;
 use crate::epochs::EpochRecord;
 use crate::grant::{Grant, Grantee, Source};
 use crate::keep::{HistoryDays, LockRule};
 use crate::kind::{HistoryMode, SpaceKind};
 use crate::ops::{RekeyReason, SpaceOp, TableName};
+use crate::proposal::SpaceEntry;
 use crate::request::RequestRow;
 use crate::role::GrantRole;
 
@@ -58,6 +61,21 @@ pub const MAX_GRANTS: usize = 20_000;
 ///
 /// Caller: `admit` (a capability grant beyond the bound is refused).
 pub const MAX_CAPABILITIES: usize = 1_000;
+
+/// The most file requests a space holds, ended ones included (est.).
+///
+/// Implements planning/architecture.md section 1.4 rule 4 and section 5.12 (Requests).
+///
+/// Caller: `admit` (one more request is refused at the bound).
+pub const MAX_REQUESTS: usize = 5_000;
+
+/// The most ends of logs that entries of the list name one by one (est.). The table of a new key names the
+/// others.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 and section 5.13 (the logs of a space).
+///
+/// Caller: `admit` (one more end is refused at the bound).
+pub const MAX_LOG_ENDS: usize = 20_000;
 
 /// The hash domain of [`SpaceState::state_hash`]. It signs nothing: it separates this hash from every
 /// other hash of the engine (drift row X-DELTA-W1S16B-13).
@@ -97,7 +115,8 @@ impl Actor {
 }
 
 /// Which rule let a signer sign an entry: the creation rules, the signer's manager grant, a grantee's
-/// leaving, an account admin's revoke, or an account admin's override with the admin quorum.
+/// leaving, an account admin's revoke or stop, an account admin's override with the admin quorum, or that the
+/// order it stops is its own.
 ///
 /// Implements planning/architecture.md section 5.9 ("signed by its managers") and the drift answer of
 /// the brief (its drift item 1: only managers sign grants; an account admin may revoke, and may add a
@@ -112,11 +131,26 @@ pub enum Authority {
     Manager,
     /// The signer revoked its own grant: it left.
     SelfLeave,
-    /// An account owner or admin revoked a grant without being a manager.
+    /// An account owner or admin revoked a grant, or stopped an entry that waited, without being a manager.
     AdminRevoke,
     /// An account owner or admin, with the admin quorum, added a manager to an orphaned space.
     AdminOverride,
+    /// The signer stopped a waiting entry that one of its own devices had signed.
+    OwnOrder,
 }
+
+words!(
+    Authority,
+    "authority",
+    [
+        Creator => "creator",
+        Manager => "manager",
+        SelfLeave => "self_leave",
+        AdminRevoke => "admin_revoke",
+        AdminOverride => "admin_override",
+        OwnOrder => "own_order",
+    ]
+);
 
 impl Authority {
     /// The byte of the authority in the state hash.
@@ -127,6 +161,7 @@ impl Authority {
             Authority::SelfLeave => 2,
             Authority::AdminRevoke => 3,
             Authority::AdminOverride => 4,
+            Authority::OwnOrder => 5,
         }
     }
 }
@@ -159,6 +194,29 @@ pub struct EntryRecord {
 }
 
 impl EntryRecord {
+    /// The record of an entry that the leader stamped with `at`. `by` signed it, and `authority` let him.
+    pub(crate) fn of(
+        entry: &SpaceEntry,
+        by: Actor,
+        authority: Authority,
+        at: Stamp,
+    ) -> EntryRecord {
+        let text = &entry.text;
+        EntryRecord {
+            space: text.space,
+            seq: text.seq,
+            prev: text.prev,
+            hash: entry.hash,
+            at,
+            epoch: text.epoch,
+            signer: text.signer,
+            actor: by,
+            team: text.team,
+            op: text.op.clone(),
+            authority,
+        }
+    }
+
     /// The position of the entry.
     pub fn seq(&self) -> ChainSeq {
         self.seq
@@ -318,6 +376,14 @@ pub struct Waiting {
     pub counts_from: Stamp,
 }
 
+/// What became of an entry that had to wait.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WaitOver {
+    /// From when on it counts, if it does.
+    pub(crate) counts_from: Stamp,
+    pub(crate) how: WaitEnd,
+}
+
 /// An entry of the member list that makes a new key due.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Raised {
@@ -357,6 +423,13 @@ pub struct SpaceState {
     pub(crate) log_ends: BTreeMap<(Epoch, LogName), RecordPlace>,
     /// The entries that do not count yet, by their number.
     pub(crate) waiting: BTreeMap<ChainSeq, Waiting>,
+    /// The entries that had to wait and do no more.
+    pub(crate) waits_over: BTreeMap<ChainSeq, WaitOver>,
+    /// Since when each manager is one: a member, a guest or a group whose grant says so now.
+    pub(crate) managers_since: BTreeMap<Grantee, Stamp>,
+    /// How the wait of an entry ended, by the row that the node kept of it. Only while the state is worked out
+    /// again from its entries and has not come to that end.
+    pub(crate) stored_ends: BTreeMap<ChainSeq, WaitEnd>,
 }
 
 impl SpaceState {
@@ -378,6 +451,9 @@ impl SpaceState {
             requests: BTreeMap::new(),
             log_ends: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            waits_over: BTreeMap::new(),
+            managers_since: BTreeMap::new(),
+            stored_ends: BTreeMap::new(),
         }
     }
 
@@ -458,6 +534,13 @@ impl SpaceState {
     /// The entries that do not count yet, the oldest first.
     pub fn waiting(&self) -> impl Iterator<Item = &Waiting> + '_ {
         self.waiting.values()
+    }
+
+    /// The entry at this place, if it waits. The number of the restores is not compared: an entry that a
+    /// restore left in the list is named with a higher one afterwards.
+    pub(crate) fn waiting_at(&self, place: &Place) -> Option<&Waiting> {
+        let waiting = self.waiting.get(&place.seq)?;
+        (waiting.place.hash == place.hash).then_some(waiting)
     }
 
     /// The membership chain: every admitted entry, from the `space_create`.
@@ -637,6 +720,17 @@ impl SpaceState {
             d.bytes(waiting.by.member.as_bytes());
             d.stamp(waiting.asked_at);
             d.stamp(waiting.counts_from);
+        }
+        d.count(self.waits_over.len());
+        for (seq, over) in &self.waits_over {
+            d.n64(seq.get());
+            d.stamp(over.counts_from);
+            d.word(over.how.as_str());
+        }
+        d.count(self.managers_since.len());
+        for (grantee, since) in &self.managers_since {
+            d.grantee(grantee);
+            d.stamp(*since);
         }
         match self.rekey_due() {
             Some(reason) => {

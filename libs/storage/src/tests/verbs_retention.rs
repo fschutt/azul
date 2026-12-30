@@ -7,7 +7,7 @@ use crate::{
     verbs::{
         retention::{
             is_ours, list_backups, object_key, parse_name, parse_record, plan_prune, prune, record_key,
-            record_key_of, summary, Candidate, Check, Decision, KeepPolicy, Own, PruneReport, Whose, MAGIC,
+            record_key_of, summary, Candidate, Check, Decision, KeepPolicy, Own, PruneReport, Whose, DAMAGED, MAGIC,
         },
         Control, OpsErrorKind,
     },
@@ -24,6 +24,7 @@ fn cand(set: &str, created: u64) -> Candidate {
         created,
         by: None,
         disputed: false,
+        damaged: false,
         arrived: Some(created),
         size: 0,
         whole: true,
@@ -342,6 +343,23 @@ fn a_backup_that_several_servers_claim_is_never_removed() {
         let undisputed_and_old = index % 3 == 2 && index < 6;
         assert_eq!(drive.head(key).is_ok(), !undisputed_and_old, "{key}");
     }
+}
+
+/// A second record beside the copy of a damaged database took the mark away, and a restore took the copy for a good one.
+#[test]
+fn a_second_record_does_not_make_a_damaged_backup_a_good_one() {
+    let root = TempDir::new("retention-damaged");
+    let drive = LocalDrive::new(root.path().to_path_buf());
+    let set = "backups/shop";
+    let key = put_backup(&drive, set, at(2026, 12, 1, 3));
+    let read = || {
+        let found = list_backups(&drive, set).unwrap();
+        (found[0].damaged, found[0].disputed, found[0].by.clone())
+    };
+    drive.put(&record_key(&key, DAMAGED).unwrap(), b"{}").unwrap();
+    assert_eq!(read(), (true, false, Some(DAMAGED.to_string())));
+    drive.put(&record_key(&key, ONE).unwrap(), b"{}").unwrap();
+    assert_eq!(read(), (true, true, None));
 }
 
 /// Somebody took over a server whose key only adds backups. He adds tiny ones that are named for the next

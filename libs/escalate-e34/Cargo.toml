@@ -15,10 +15,10 @@ publish = false
 
 [dependencies]
 azlin-seams = { path = "../seams" }
-azlin-idtoken = { path = "../idtoken" }
-azlin-escrow = { path = "../escrow" }
 azlin-chain = { path = "../chain" }
-azlin-sync-node = { path = "../sync-node" }
+azlin-cluster-map = { path = "../cluster-map" }
+azlin-idtoken = { path = "../idtoken" }
+azlin-escalate-e2 = { path = "../escalate-e2" }
 azlin-crypto = { path = "../crypto", default-features = false }
 serde_json = "1"
 base64 = "0.22"
