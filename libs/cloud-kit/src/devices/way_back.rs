@@ -200,7 +200,8 @@ impl ComingBack {
                 Ok(CameBack::In(self.is_back(device, print)?))
             }
             Ok(Stands::NotThere) => Err(Fault::TooManyTries),
-            Err(no @ Fault::Paper(NotByPaper::SaidNo)) => {
+            // This computer is not in the log and does not come in with these keys, so the folder is free for the next try and for another account.
+            Err(no @ Fault::Paper(NotByPaper::SaidNo | NotByPaper::Barred { .. })) => {
                 self.folder.forgets_back(&self.address)?;
                 Err(no)
             }
