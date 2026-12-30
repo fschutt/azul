@@ -17,7 +17,7 @@ use crate::error::StoreError;
 use crate::restore::bed::{after_a_restore, at, number, signs, DAY};
 use crate::restore::newest_of_storage;
 use crate::store::{Change, RegistryStore};
-use crate::sync_rows::{SignedRow, SyncFact, SyncRow, SyncRowKey, CLUSTER};
+use crate::sync_rows::{NewestRestores, SignedRow, SyncFact, SyncRow, SyncRowKey, CLUSTER};
 
 const FRIDAY: u64 = 1_900_000_000;
 
@@ -140,7 +140,10 @@ fn a_restore_of_one_space_does_not_touch_the_team_log() {
     };
     let changes = [
         put(SyncFact::Signed(row)),
-        put(SyncFact::Restores(number(FRIDAY))),
+        put(SyncFact::Restores(NewestRestores {
+            any: number(FRIDAY),
+            of_storage: RestoreEpoch::ZERO,
+        })),
     ];
     bed.reg.commit(&changes).expect("rows that fit");
     assert_eq!(newest_of_storage(&bed.reg), Ok(RestoreEpoch::ZERO));
