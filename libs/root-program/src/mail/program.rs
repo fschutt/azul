@@ -39,7 +39,8 @@ pub enum Order {
     /// Puts this version beside the one that runs. The archive follows the order as a file. Nothing starts it.
     Bring { version: Version, sha384: Digest, bytes: u64 },
     /// Makes everything that is missing, and leaves alone what is as it should be. It needs the firewall of this program: from the first moment on nobody
-    /// reaches the mail server who was not let in.
+    /// reaches the mail server who was not let in. The mail of an older version is copied first ([`Stand::old_data`]), because this version changes it.
+    /// With much mail that takes long.
     SetUp { version: Version, domain: DnsName, host: DnsName },
     /// Begins to put this version in the place of the one that runs. The rest is done by a service on the server, whatever becomes of the connection, and
     /// [`Stand::upgrade`] says how far it is. The new version works on the data only after there is a copy of them, and nobody else reaches it until it was
@@ -344,6 +345,8 @@ pub enum No {
     NoRoom,
     /// It could not be written.
     NotWritten,
+    /// The owner of the server closed `/opt` for all accounts but root, so the mail server could not start its program there.
+    FolderClosed,
     /// This version was not brought to the server.
     NotBrought,
     /// Another version runs here. [`Order::Upgrade`] replaces it by a newer one.

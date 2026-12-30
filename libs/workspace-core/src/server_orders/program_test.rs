@@ -33,6 +33,7 @@ fn every_no_about_the_program_has_a_sentence() {
         (No::OtherVersion, "azworkspace-mail-program-no-start"),
         (No::DoesNotStart, "azworkspace-mail-program-no-start"),
         (No::NoRoom, "azworkspace-orders-no-room"),
+        (No::FolderClosed, "azworkspace-mail-program-opt-closed"),
         (No::OtherRuns(NEW), "azworkspace-mail-program-other"),
         (No::OtherService, "azworkspace-mail-program-not-ours"),
         (No::PortTaken(25), "azworkspace-mail-program-port"),

@@ -198,8 +198,11 @@ fn bring(here: Here<'_>, version: Version, file: &FileOf) -> Result<(), ProgramN
     let FileOf::Here(archive) = file else { return Err(ProgramNo::Archive) };
     let archive = archive.from_the_start().map_err(|_| ProgramNo::Archive)?;
     let program = files::program_of(version);
-    for folder in [Some(Path::new("/opt")), Some(Path::new(files::PROGRAMS)), program.parent()].into_iter().flatten() {
-        // the mail server runs it with an account of its own, so the folders are open to all
+    // the mail server runs it with an account of its own, so that one has to come in
+    if place.find_or_make_folder(Path::new("/opt"), 0o755).map_err(|_| ProgramNo::NotWritten)? & 0o001 == 0 {
+        return Err(ProgramNo::FolderClosed);
+    }
+    for folder in [Some(Path::new(files::PROGRAMS)), program.parent()].into_iter().flatten() {
         place.make_folder(folder, 0o755).map_err(|_| ProgramNo::NotWritten)?;
     }
     let coming = Coming { to: &program, asked: "--version", version };
@@ -212,20 +215,30 @@ fn bring(here: Here<'_>, version: Version, file: &FileOf) -> Result<(), ProgramN
     })
 }
 
+/// What a mail server that is set up starts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartsOn {
+    /// No mail yet, or mail of the same version.
+    ItsOwn,
+    /// The mail of an older version, which was taken away. It changes that mail at its first start, and the older one cannot read it afterwards.
+    MailOf(Version),
+}
+
 /// Everything that can refuse, before anything is changed.
-fn may_set_up(here: Here<'_>, version: Version) -> Result<(), ProgramNo> {
-    match files::program(here.place) {
+fn may_set_up(here: Here<'_>, version: Version) -> Result<StartsOn, ProgramNo> {
+    let on = match files::program(here.place) {
         // the mail of one that was taken away is still there
         Program::None => match data::version(here.place) {
-            Read::NotThere => {}
-            Read::Known(of) if of <= version => {}
+            Read::NotThere => StartsOn::ItsOwn,
+            Read::Known(of) if of < version => StartsOn::MailOf(of),
+            Read::Known(of) if of == version => StartsOn::ItsOwn,
             Read::Known(of) => return Err(ProgramNo::OlderThanData(of)),
             Read::NotKnown(_) => return Err(ProgramNo::DataNotKnown),
         },
-        Program::Is(runs) if runs == version => {}
+        Program::Is(runs) if runs == version => StartsOn::ItsOwn,
         Program::Is(runs) => return Err(ProgramNo::OtherRuns(runs)),
         Program::Other | Program::NotKnown => return Err(ProgramNo::OtherService),
-    }
+    };
     match here.place.open(&files::program_of(version)) {
         Read::Known(_) => {}
         Read::NotThere | Read::NotKnown(_) => return Err(ProgramNo::NotBrought),
@@ -234,15 +247,16 @@ fn may_set_up(here: Here<'_>, version: Version) -> Result<(), ProgramNo> {
         Firewall::On { .. } | Firewall::Differs { .. } => {}
         Firewall::None | Firewall::Off { .. } | Firewall::NotKnown => return Err(ProgramNo::NotLockedDown),
     }
-    let user = match account(here.place, MAIL_USER) {
-        Read::Known(Account { user, .. }) => Some(user),
-        Read::NotThere => None,
-        Read::NotKnown(_) => return Err(ProgramNo::NoAccount),
+    let user = match (account(here.place, MAIL_USER), on) {
+        // nothing may change the mail while it is copied, also no mail server that runs without its service
+        (Read::Known(_), StartsOn::MailOf(_)) | (Read::NotThere, _) => None,
+        (Read::Known(Account { user, .. }), StartsOn::ItsOwn) => Some(user),
+        (Read::NotKnown(_), _) => return Err(ProgramNo::NoAccount),
     };
     let listens = at_our_ports(here.proc).ok_or(ProgramNo::PortsNotKnown)?;
     match listens.iter().find(|socket| Some(socket.user) != user) {
         Some(socket) => Err(ProgramNo::PortTaken(socket.port)),
-        None => Ok(()),
+        None => Ok(on),
     }
 }
 
@@ -309,8 +323,12 @@ fn in_recovery(here: Here<'_>, version: Version, work: impl FnOnce() -> Result<(
 
 fn set_up(here: Here<'_>, version: Version, domain: &DnsName, host: &DnsName, rng: &mut dyn Rng) -> Carried<Done, No> {
     let Here { server, system, place, .. } = here;
-    if let Err(no) = may_set_up(here, version) {
-        return Carried::No(No::Program(no));
+    let ready = may_set_up(here, version).map_err(No::Program).and_then(|on| match on {
+        StartsOn::ItsOwn => Ok(()),
+        StartsOn::MailOf(of) => upgrade::copy_before(here, of),
+    });
+    if let Err(no) = ready {
+        return Carried::No(no);
     }
     // before it starts, so that no data are there without a version
     if data::ran(place, version).is_err() {

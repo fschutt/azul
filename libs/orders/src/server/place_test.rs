@@ -40,6 +40,19 @@ fn a_folder_that_was_left_closed_is_opened_the_next_time() {
 }
 
 #[test]
+fn a_folder_of_the_owner_keeps_its_mode() {
+    let (_room, place) = place("place-folder-of-the-owner");
+    let folder = Path::new("/etc/opt");
+    let mode = || fs::metadata(place.at(folder)).unwrap().mode() & 0o7777;
+    assert_eq!((place.find_or_make_folder(folder, 0o755), mode()), (Ok(0o755), 0o755));
+    fs::set_permissions(place.at(folder), Permissions::from_mode(0o750)).unwrap();
+    assert_eq!((place.find_or_make_folder(folder, 0o755), mode()), (Ok(0o750), 0o750));
+    // one that others can write in is refused all the same
+    fs::set_permissions(place.at(folder), Permissions::from_mode(0o777)).unwrap();
+    assert_eq!((place.find_or_make_folder(folder, 0o755), mode()), (Err(Why::Refused), 0o777));
+}
+
+#[test]
 fn a_file_is_replaced_whole_with_its_mode() {
     let (room, place) = place("place-put");
     let file = Path::new(FILE);

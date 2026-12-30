@@ -293,16 +293,7 @@ fn ready(here: Here<'_>, to: Version) -> Result<(Version, Was), No> {
         Firewall::On { .. } | Firewall::Differs { .. } => {}
         Firewall::None | Firewall::Off { .. } | Firewall::NotKnown => return Err(No::Program(ProgramNo::NotLockedDown)),
     }
-    place.make_folder(Path::new(FOLDER), 0o700).map_err(|_| No::NotWritten)?;
-    if !can_change_places(place) {
-        return Err(No::Program(ProgramNo::DataElsewhere));
-    }
-    match (size(system, files::DATA), disk(system)) {
-        // the copy, and the new version may need as much again while it changes the data
-        (Some(size), Some((free, _))) if free >= size.saturating_mul(2).saturating_add(SPARE) => {}
-        (Some(_), Some(_)) => return Err(No::Program(ProgramNo::NoRoom)),
-        (None, _) | (_, None) => return Err(No::Program(ProgramNo::RoomNotKnown)),
-    }
+    may_copy(system, place)?;
     let domains = settings::read(server, place)?.domains();
     match its_ports(here) {
         Seen::Known(ports) => Ok((from, Was { ports, domains })),
@@ -310,11 +301,46 @@ fn ready(here: Here<'_>, to: Version) -> Result<(Version, Was), No> {
     }
 }
 
+/// Whether there is room for a copy of the data that can take their place.
+fn may_copy(system: &dyn System, place: &Place) -> Result<(), No> {
+    place.make_folder(Path::new(FOLDER), 0o700).map_err(|_| No::NotWritten)?;
+    if !can_change_places(place) {
+        return Err(No::Program(ProgramNo::DataElsewhere));
+    }
+    match (size(system, files::DATA), disk(system)) {
+        // the copy, and the new version may need as much again while it changes the data
+        (Some(size), Some((free, _))) if free >= size.saturating_mul(2).saturating_add(SPARE) => Ok(()),
+        (Some(_), Some(_)) => Err(No::Program(ProgramNo::NoRoom)),
+        (None, _) | (_, None) => Err(No::Program(ProgramNo::RoomNotKnown)),
+    }
+}
+
+/// Seconds since 1970.
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+/// Copies the mail of the version `of`, which was taken away, before a newer one is set up on it. The copy has the name that an upgrade gives, so it is
+/// shown as old data and [`delete_old_data`] deletes it.
+///
+/// There is no way back by itself as after [`begin`]: no mail server runs here that the new one could be compared with.
+pub(super) fn copy_before(here: Here<'_>, of: Version) -> Result<(), No> {
+    let Here { system, place, .. } = here;
+    match is_there(place, &Path::new(files::DATA).join("data")) {
+        Ok(true) => {}
+        // that version never started, so there is no mail
+        Ok(false) => return Ok(()),
+        Err(_) => return Err(No::Program(ProgramNo::DataNotKnown)),
+    }
+    may_copy(system, place)?;
+    copy_to(system, place, &copy_of(of, now())).map_err(|_| No::NotWritten)
+}
+
 /// Looks whether the upgrade can be done, and starts the service that does it.
 pub(super) fn begin(here: Here<'_>, to: Version) -> Result<(), No> {
     let Here { system, place, .. } = here;
     let (from, was) = ready(here, to)?;
-    let began = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let began = now();
     let plan = Plan { from, to, began, was, stage: Stage::Begun, trouble: BTreeSet::new() };
     let started = || -> Result<(), ProgramNo> {
         place.put(Path::new(WORKER_UNIT), &content(worker(), 0o644)).map_err(|_| ProgramNo::NotWritten)?;
@@ -359,9 +385,14 @@ pub fn main() -> ExitCode {
     }
 }
 
+/// Where a copy of the data of this version is, for example `1.3.0-1790000000`.
+fn copy_of(version: Version, began: u64) -> PathBuf {
+    Path::new(FOLDER).join(format!("{version}-{began}"))
+}
+
 impl Plan {
     fn copy(&self) -> PathBuf {
-        Path::new(FOLDER).join(format!("{}-{}", self.from, self.began))
+        copy_of(self.from, self.began)
     }
 
     /// Where the data of a new version go that was worse.
@@ -468,6 +499,11 @@ fn copy(here: Here<'_>, plan: &Plan) -> Result<(), Trouble> {
         // the server went off right after it. The mail server was off since then, so the data are still the same
         return Ok(());
     }
+    copy_to(system, place, &whole)
+}
+
+/// Copies the data into the folder `whole`, which is there only when the copy is.
+fn copy_to(system: &dyn System, place: &Place, whole: &Path) -> Result<(), Trouble> {
     // the beginning of a copy, from a try that was cut off
     match fs::remove_dir_all(place.at(Path::new(COPYING))) {
         Ok(()) => {}
@@ -482,7 +518,7 @@ fn copy(here: Here<'_>, plan: &Plan) -> Result<(), Trouble> {
             Answered::Badly | Answered::NotThere | Answered::NoAnswer => return Err(Trouble::NoCopy),
         }
     }
-    place.rename(Path::new(COPYING), &whole).map_err(|_| Trouble::NoCopy)
+    place.rename(Path::new(COPYING), whole).map_err(|_| Trouble::NoCopy)
 }
 
 /// The words for `nft` about the rule that keeps others away. They take it away, also when it is not there.
@@ -520,7 +556,8 @@ fn new_version(here: Here<'_>, plan: &Plan) -> Result<(), Trouble> {
     keep_away(system, place)?;
     let test = Path::new(FOR_THE_TEST);
     for folder in test.ancestors().skip(1).take(3).collect::<Vec<_>>().into_iter().rev() {
-        place.make_folder(folder, 0o755).map_err(|_| Trouble::NotWritten)?;
+        // the first two belong to systemd
+        place.find_or_make_folder(folder, 0o755).map_err(|_| Trouble::NotWritten)?;
     }
     // A role that is there keeps the rights that it had in the old version. With this, it gets the ones that are new, except those that somebody took away
     // from it. The mail server looks at this at its start.

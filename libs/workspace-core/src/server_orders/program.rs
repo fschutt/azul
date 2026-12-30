@@ -14,7 +14,7 @@ use azlin_root::mail::{program::No, Order as MailOrder};
 use super::{Known, OwnedServer, Rng};
 use crate::words::{Outcome, Words};
 
-/// How long a program may take on its way. At 200 kbit a second it is there in time.
+/// How long a program may take on its way, or a mail server that first copies the mail of an older version. At 200 kbit a second a program is there in time.
 pub(super) const FILE_TIME: Duration = Duration::from_secs(3600);
 
 impl OwnedServer<'_> {
@@ -24,7 +24,18 @@ impl OwnedServer<'_> {
     ///
     /// The words of the connection, `azworkspace-orders-<reason>`, or why the server did not do it.
     pub fn mail_program(&self, known: &mut Known, order: Order, file: &[u8], rng: &mut dyn Rng) -> Outcome<Done> {
-        let limit = if file.is_empty() { self.limit } else { self.limit.max(FILE_TIME) };
+        let limit = match &order {
+            // the mail of an older version is copied first, and the server goes on with it when nobody waits any more
+            Order::SetUp { .. } | Order::Bring { .. } => self.limit.max(FILE_TIME),
+            Order::LookAtMachine
+            | Order::Look { .. }
+            | Order::Upgrade { .. }
+            | Order::GetCertificate { .. }
+            | Order::Restart
+            | Order::DeleteOldData
+            | Order::ShowAdministrator
+            | Order::TakeAway => self.limit,
+        };
         let domain = match &order {
             Order::Look { domain, .. } | Order::SetUp { domain, .. } | Order::GetCertificate { domain, .. } => domain.to_string(),
             Order::LookAtMachine | Order::Bring { .. } | Order::Upgrade { .. } | Order::Restart | Order::DeleteOldData | Order::ShowAdministrator | Order::TakeAway => String::new(),
@@ -40,6 +51,7 @@ impl OwnedServer<'_> {
             No::Archive => Words::new("azworkspace-install-archive"),
             No::OtherVersion | No::DoesNotStart => self.words("azworkspace-mail-program-no-start"),
             No::NoRoom => self.words("azworkspace-orders-no-room"),
+            No::FolderClosed => self.words("azworkspace-mail-program-opt-closed"),
             No::OtherRuns(version) => self.words("azworkspace-mail-program-other").arg("version", version),
             No::OtherService => self.words("azworkspace-mail-program-not-ours"),
             No::PortTaken(port) => self.words("azworkspace-mail-program-port").arg("port", port),

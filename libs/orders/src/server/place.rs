@@ -155,12 +155,28 @@ impl Place {
                 if is == wanted { Ok(()) } else { fs::set_permissions(&at, Permissions::from_mode(wanted)).map_err(|error| why(&error)) }
             }
             Read::NotKnown(why) => Err(why),
-            Read::NotThere => {
-                self.parent(path)?;
-                let at = self.at(path);
-                DirBuilder::new().mode(0o700).create(&at).and_then(|()| fs::set_permissions(&at, Permissions::from_mode(mode))).map_err(|error| why(&error))
-            }
+            Read::NotThere => self.new_folder(path, mode),
         }
+    }
+
+    /// As [`Place::make_folder`], for a folder that belongs to the owner of the machine and not to this program, for example `/opt`. One that is there keeps
+    /// its mode: `0750` can be somebody's wish. The answer is the mode that it has.
+    ///
+    /// # Errors
+    ///
+    /// Something else is there, or the disk refused.
+    pub fn find_or_make_folder(&self, path: &Path, mode: u32) -> Result<u32, Why> {
+        match self.folder(path) {
+            Read::Known(()) => fs::symlink_metadata(self.at(path)).map(|about| about.mode() & 0o7777).map_err(|error| why(&error)),
+            Read::NotKnown(why) => Err(why),
+            Read::NotThere => self.new_folder(path, mode).map(|()| mode),
+        }
+    }
+
+    fn new_folder(&self, path: &Path, mode: u32) -> Result<(), Why> {
+        self.parent(path)?;
+        let at = self.at(path);
+        DirBuilder::new().mode(0o700).create(&at).and_then(|()| fs::set_permissions(&at, Permissions::from_mode(mode))).map_err(|error| why(&error))
     }
 
     /// Opens a file for reading. Without waiting, because a named pipe could stand there.

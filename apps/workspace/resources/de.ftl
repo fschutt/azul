@@ -418,6 +418,7 @@ azworkspace-mail-admin-nobody = Der Mailserver antwortet nicht auf Port 8080 des
 azworkspace-install-archive = Die heruntergeladene Datei enthielt den Mailserver nicht.
 azworkspace-mail-program-no-start = Der übertragene Mailserver startet auf { $host } nicht.
 azworkspace-drive-program-no-start = Das übertragene Programm azdrive startet auf { $host } nicht.
+azworkspace-mail-program-opt-closed = Den Ordner /opt auf { $host } darf nur root öffnen, deshalb kann der Mailserver sein Programm dort nicht starten. Führen Sie auf dem Server chmod o+x /opt aus und versuchen Sie es erneut.
 azworkspace-mail-program-other = Auf { $host } läuft bereits Version { $version } des Mailservers.
 azworkspace-mail-program-not-ours = Auf { $host } gibt es einen Mailserver, den AzWorkspace nicht eingerichtet hat.
 azworkspace-mail-program-port = Ein anderes Programm nutzt Port { $port } auf { $host }. Der Mailserver braucht ihn.

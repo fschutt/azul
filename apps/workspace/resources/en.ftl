@@ -418,6 +418,7 @@ azworkspace-mail-admin-nobody = The mail server does not answer on port 8080 of 
 azworkspace-install-archive = The downloaded file did not hold the mail server.
 azworkspace-mail-program-no-start = The mail server that was sent does not start on { $host }.
 azworkspace-drive-program-no-start = The program azdrive that was sent does not start on { $host }.
+azworkspace-mail-program-opt-closed = Only root may open the folder /opt on { $host }, so the mail server cannot start its program there. Run chmod o+x /opt on the server and try again.
 azworkspace-mail-program-other = { $host } already runs version { $version } of the mail server.
 azworkspace-mail-program-not-ours = { $host } has a mail server that AzWorkspace did not set up.
 azworkspace-mail-program-port = Another program uses port { $port } on { $host }. The mail server needs it.
