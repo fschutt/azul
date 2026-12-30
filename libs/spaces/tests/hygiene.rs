@@ -786,6 +786,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "spaces_visible_uses_current_mode",
         "history_switch_applies_to_later_joiners_only",
     ),
+    (
+        "spaces_writer_at_his_own_place",
+        "who_left_the_group_before_it_got_the_role_does_not_write_with_it",
+    ),
 ];
 
 /// The text of every test source of the crate: `tests/*.rs` and `tests/common/mod.rs`.

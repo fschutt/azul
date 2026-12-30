@@ -9,6 +9,25 @@
 //! member list. He leaves the group with entry 41 of the team log. An entry of his that names "place 5 and
 //! place 40" counts, and one that names "place 5 and place 41" does not.
 //!
+//! ## At which place of the team log somebody is looked up
+//!
+//! At the later one of two: the one that he names himself, and the highest one that any entry of the member
+//! list names, up to the entry that he names.
+//!
+//! Example: Bob was in "sales" until entry 41 of the team log. Today, at entry 60, "sales" becomes editor of a
+//! folder that he can read. He names that entry of the member list and place 40 of the team log: there "sales"
+//! is an editor, and here he is in "sales". The entry that made it an editor names place 60, so he is looked
+//! up at 60. He may be an editor in his own name, and his device had not read on; then his work counts at 60
+//! as well. So nobody is refused for an old place.
+//!
+//! It is the highest one and not the one of that single entry. Example: after that a manager whose phone was
+//! off takes somebody else out, and his entry honestly names place 30.
+//!
+//! A place that was lost when a server was set back to a copy is forgotten. The log has another entry there
+//! now, or none.
+//!
+//! The same for a guest and the log of his own account, whose place stands in his grant.
+//!
 //! ## What counts
 //!
 //! - The member had joined and was neither suspended nor removed.
@@ -42,16 +61,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use azlin_chain::{ChainId, Common, Restores};
 use azlin_known::{Read, Why};
 use azlin_regbase::Place;
-use azlin_seams::{AccountId, ChainSeq, DeviceId, MemberId, UnixTime};
+use azlin_seams::{mutant, AccountId, ChainSeq, DeviceId, MemberId, UnixTime};
 use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, WithTheKey, Writer};
 use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, TeamState, Then};
 
 use crate::grant::Grantee;
-use crate::ops::{RekeyReason, SpaceOp};
+use crate::ops::{GrantTo, RekeyReason, SpaceOp};
 use crate::role::{role_caps, union, Caps, SpaceRole};
 use crate::state::{EntryRecord, SpaceState};
+
+/// For each entry of the member list that named a later place of a team log than all before it: that entry, and
+/// the place.
+type Highest = Vec<(ChainSeq, Place)>;
 
 /// The checked member list of a space together with the checked team logs that it speaks of.
 ///
@@ -67,14 +91,23 @@ pub struct Writers<'a> {
     /// For each grantee the places of the member list at which its role changed, and what it was from
     /// there on.
     roles: BTreeMap<Grantee, Vec<(ChainSeq, Option<SpaceRole>)>>,
+    /// How far the authors of the entries had read the log of a team: that of the own account, and those of the
+    /// guests. An account is missing when the record of one of its restores was not read.
+    named: BTreeMap<AccountId, Highest>,
 }
 
 impl<'a> Writers<'a> {
     /// `teams` are the logs of the account of the space and of the accounts of its guests, as far as they
-    /// are at hand, in any order. `now` is the time by the clock of this device or node. It decides whether
-    /// the hold of a new device is over, so it is no stamp that came with a list: a hacked server could end
-    /// the hold with one.
-    pub fn new(space: &'a SpaceState, teams: &'a [&'a TeamState], now: UnixTime) -> Writers<'a> {
+    /// are at hand, in any order. `restores` are the signed restores that were read.
+    ///
+    /// `now` is the time by the clock of this device or node. It decides whether the hold of a new device is
+    /// over, so it is no stamp that came with a list: a hacked server could end the hold with one.
+    pub fn new(
+        space: &'a SpaceState,
+        teams: &'a [&'a TeamState],
+        restores: &Restores,
+        now: UnixTime,
+    ) -> Writers<'a> {
         let mut roles: BTreeMap<Grantee, Vec<(ChainSeq, Option<SpaceRole>)>> = BTreeMap::new();
         for record in space.chain.entries() {
             let (grantee, role) = match &record.op {
@@ -93,12 +126,31 @@ impl<'a> Writers<'a> {
             };
             roles.entry(grantee).or_default().push((record.seq, role));
         }
+        let of_a_team = |team: &&TeamState| {
+            let highest = highest_places(space, team, restores)?;
+            Some((team.account(), highest))
+        };
         Writers {
             space,
             teams,
             now,
             roles,
+            named: teams.iter().filter_map(of_a_team).collect(),
         }
+    }
+
+    /// The place of a team log at which somebody is looked up who names `own` himself, and `place` of the
+    /// member list. See the module documentation.
+    fn looked_up_at(&self, account: AccountId, own: ChainSeq, place: ChainSeq) -> Read<ChainSeq> {
+        if mutant!("spaces_writer_at_his_own_place") {
+            return Read::Known(own);
+        }
+        let Some(highest) = self.named.get(&account) else {
+            return Read::NotKnown(Why::NoAnswer);
+        };
+        let until = highest.partition_point(|(entry, _)| *entry <= place);
+        let named = highest.iter().take(until).next_back();
+        Read::Known(named.map_or(own, |(_, named)| named.seq.max(own)))
     }
 
     /// What the grantee's own grant allowed after the entry at `place` of the member list.
@@ -255,7 +307,9 @@ impl<'a> Writers<'a> {
                 let account = self.space.account;
                 let newest = self.space.chain.entries().last();
                 let place = newest.map_or(ChainSeq::MIN, |entry| entry.seq);
-                self.team_at(account, team.seq).map(|(_, then)| {
+                let looked_up = self.looked_up_at(account, team.seq, place);
+                let then = looked_up.and_then(|looked_up| self.team_at(account, looked_up));
+                then.map(|(_, then)| {
                     let caps = self.caps((account, &author.member), &then, place, self.now);
                     let device = then.device(&author.device);
                     let is_there = device.is_some_and(|it| it.state != DeviceState::Revoked);
@@ -456,6 +510,63 @@ fn lost_a_right(before: Caps, after: Caps) -> bool {
     lost(Caps::can_read) || lost(Caps::can_make_entries)
 }
 
+/// The places of this team log that the entries of the member list name, each one that is later than all
+/// before it. `None` when the record of a restore is missing: then nobody can say which places were lost.
+fn highest_places(space: &SpaceState, team: &TeamState, restores: &Restores) -> Option<Highest> {
+    let account = team.account();
+    let list = ChainId::team_log(account);
+    let mut highest = Highest::new();
+    for record in space.chain.entries() {
+        let named = if account == space.account {
+            record.team
+        } else {
+            match guest_place(&record.op, account) {
+                Some(place) => place,
+                None => continue,
+            }
+        };
+        let is_there = match restores.common_chain(&list, named.restores, team.tip().epoch()) {
+            Common::Whole => true,
+            Common::UpTo(last) => named.seq <= last.seq,
+            Common::NotRead(_) | Common::NotShown(_) => return None,
+        };
+        let is_later = highest
+            .last()
+            .is_none_or(|(_, before)| before.seq < named.seq);
+        if is_there && is_later {
+            highest.push((record.seq, named));
+        }
+    }
+    Some(highest)
+}
+
+/// The place in the log of this other account that an entry names, when it gives a guest of there a role.
+fn guest_place(op: &SpaceOp, of: AccountId) -> Option<Place> {
+    match op {
+        SpaceOp::Grant {
+            to: GrantTo::Guest { account, log, .. },
+            ..
+        } => (*account == of).then_some(*log),
+        SpaceOp::Grant {
+            to:
+                GrantTo::Member(_)
+                | GrantTo::ClearingApp(_)
+                | GrantTo::Group(_)
+                | GrantTo::Capability(_),
+            ..
+        }
+        | SpaceOp::Create { .. }
+        | SpaceOp::Revoke { .. }
+        | SpaceOp::Rekey { .. }
+        | SpaceOp::History { .. }
+        | SpaceOp::Keep(_)
+        | SpaceOp::RequestSet(_)
+        | SpaceOp::RequestEnd { .. }
+        | SpaceOp::LogEndAdd { .. }
+        | SpaceOp::Stop { .. } => None,
+    }
+}
+
 /// The place before this one; `None` before the first entry.
 fn place_before(place: ChainSeq) -> Option<ChainSeq> {
     place.get().checked_sub(1).map(ChainSeq::new)
@@ -486,7 +597,9 @@ impl Members for Writers<'_> {
         team_here
             .and_then(|_| self.entry_at(at.space_chain))
             .and_then(|entry| {
-                self.team_at(account, place).and_then(|(team, then)| {
+                let looked_up = self.looked_up_at(account, place, at.space_chain);
+                let then = looked_up.and_then(|looked_up| self.team_at(account, looked_up));
+                then.and_then(|(team, then)| {
                     let Some(device) = then.device(&author.device) else {
                         return match team.device(&author.device) {
                             Some(_came_later) => Read::Known(Writer::MayNot),
