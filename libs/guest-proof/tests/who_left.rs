@@ -466,17 +466,18 @@ fn a_device_that_was_taken_out_in_its_hold_never_counts() {
     let came = theirs.place().seq;
     let mut anna = Phone::of(&servers, &theirs);
     anna.asks(&theirs, &whose(33)).expect("a right answer");
+    let time = theirs.now();
     let stood = |phone: &Phone, now| {
         let at = azlin_spaces::Moment {
             place: came,
-            time: theirs.now(),
+            time,
             now,
         };
         phone.knows.device(&device(33), &member(3), &at)
     };
     let hold = theirs.settled().device(&device(33)).expect("a device").hold;
     let until = hold.expect("without a passkey it waits");
-    let waits = stood(&anna, theirs.now());
+    let waits = stood(&anna, time);
     assert_eq!(waits, Read::Known(Stood::NotYet { until }));
 
     let mut company = theirs.clone();
@@ -486,7 +487,12 @@ fn a_device_that_was_taken_out_in_its_hold_never_counts() {
     let long_after = Stamp::from_secs(until.as_secs() + A_WEEK);
     let gone = stood(&bob, long_after);
     assert!(matches!(gone, Read::Known(Stood::Out { .. })), "{gone:?}");
-    // And one that nobody took out counts from the end of its hold on.
+    // Anna's phone was told on the first day that it waits. A week later that says no more whether somebody took it out.
+    let old = stood(&anna, long_after);
+    assert!(matches!(old, Read::NotKnown(_)), "{old:?}");
+    // One that nobody took out counts from the end of its hold on, once the servers have said so.
+    theirs.waits(A_WEEK);
+    anna.asks(&theirs, &whose(33)).expect("a right answer");
     let there = stood(&anna, long_after);
     assert!(matches!(there, Read::Known(Stood::Is(_))), "{there:?}");
 }
