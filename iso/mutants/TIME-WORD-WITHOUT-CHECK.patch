@@ -1,0 +1,17 @@
+# row: time-of-the-group
+# why: a server says what its clock shows, although the signed time says that it is wrong
+# killers: azinit:s3d::raft::members_test::a_majority_with_a_wrong_clock_deletes_nothing_either
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-WORD-WITHOUT-CHECK.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/clock/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/clock/mod.rs
+@@ -464,7 +464,9 @@
+         let moment = self.clocks.moment();
+         self.look(moment);
+         let health = self.health(&self.known(), moment);
+-        ClockWord::from(VoterSays::of(moment.wall, health))
++        ClockWord::from(match health {
++            _ => VoterSays::Clock(moment.wall),
++        })
+     }
+ 
+     /// Whether `time`, which stands in an entry of the leader, has not come yet by the clock of this server. A server that does not know
