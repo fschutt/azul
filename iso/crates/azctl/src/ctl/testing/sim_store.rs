@@ -2743,7 +2743,12 @@ mod tests {
     /// signs without a change, counts as one that the store withstood, or when a real change does not count.
     #[test]
     fn a_fault_that_changed_nothing_is_counted_apart() {
-        let mut sim = Sim::new(1, &quick(0));
+        // the last fault here comes after two hours, and none fires once the time for faults is over
+        let three_hours = StoreSimOpts {
+            hours: 3,
+            ..quick(0)
+        };
+        let mut sim = Sim::new(1, &three_hours);
         let mut fire = |now: Ms, fault: Fault| {
             sim.now = now;
             sim.step(Event::Fault(fault));
