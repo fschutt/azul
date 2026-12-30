@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use azlin_keys::{member::KeyBundle, strong::person::WrapName};
+use azlin_keys::strong::{person::WrapName, KeyBundle};
 use azlin_regbase::{document_verifier, DocumentKey, Fits, Place, ReadList};
 use azlin_seams::{AccountId, ChainSeq, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{

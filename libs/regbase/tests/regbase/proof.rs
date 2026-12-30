@@ -5,8 +5,7 @@ use std::collections::BTreeSet;
 
 use azlin_keys::sign::{ENVELOPE_V2, LOG_RECORD_V1, POINTER_V2};
 use azlin_regbase::sign::{
-    APP_HELLO_V1, APP_REFRESH_V2, ENROLL_FINISH_V2, HELLO_V1, PROOF_DOMAINS, RECOVERY_V1,
-    REFRESH_V2,
+    APP_HELLO_V1, APP_REFRESH_V2, HELLO_V1, PROOF_DOMAINS, RECOVERY_V1, REFRESH_V2,
 };
 use azlin_regbase::{
     hello_message, proof_message, sign_hello_proof, sign_key_proof, signing_input,
@@ -164,7 +163,6 @@ fn s9a_27_a_changed_signature_is_refused() {
 #[test]
 fn s9a_27_the_domains_are_distinct_and_listed_literally() {
     assert_eq!(ProofPurpose::Refresh.domain(), REFRESH_V2);
-    assert_eq!(ProofPurpose::EnrollFinish.domain(), ENROLL_FINISH_V2);
     assert_eq!(ProofPurpose::AppRefresh.domain(), APP_REFRESH_V2);
     assert_eq!(ProofPurpose::Recovery.domain(), RECOVERY_V1);
     let listed: Vec<&str> = PROOF_DOMAINS.iter().map(Domain::as_str).collect();
@@ -172,7 +170,6 @@ fn s9a_27_the_domains_are_distinct_and_listed_literally() {
         listed,
         [
             "azlin-refresh-v2",
-            "azlin-enroll-finish-v2",
             "azlin-app-refresh-v2",
             "azlin-recovery-v1",
             "azlin-hello-v1",
@@ -365,10 +362,10 @@ fn s9a_28_the_signing_input_is_pinned() {
     let input = signing_input(&REFRESH_V2, &[0, 1, 2, 3]);
     assert_eq!(hex(&input), "617a6c696e2d726566726573682d76320000010203");
     // a second pin: another domain, another message
-    let input = signing_input(&ENROLL_FINISH_V2, b"abc");
+    let input = signing_input(&APP_REFRESH_V2, b"abc");
     assert_eq!(
         hex(&input),
-        "617a6c696e2d656e726f6c6c2d66696e6973682d763200616263",
+        "617a6c696e2d6170702d726566726573682d763200616263",
     );
     // and the shape in words: domain, one NUL, bytes
     assert_eq!(
@@ -414,7 +411,6 @@ fn s9a_28_a_bad_domain_is_refused() {
 fn s9a_28_two_domains_never_give_the_same_input() {
     let domains = [
         REFRESH_V2,
-        ENROLL_FINISH_V2,
         APP_REFRESH_V2,
         HELLO_V1,
         APP_HELLO_V1,

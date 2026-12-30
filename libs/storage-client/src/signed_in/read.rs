@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use azlin_cbor::{decode, encode, Limits};
-use azlin_keys::member::KeyBundle;
+use azlin_keys::strong::KeyBundle;
 use azlin_known::{Read, Why};
 use azlin_regbase::{Place, Written};
 use azlin_seams::{AccountId, ChainSeq, Epoch, SpaceId, Stamp};
@@ -17,13 +17,13 @@ use crate::{
     client::Client,
     clock::NoTime,
     disk::{Name, Trouble},
-    enroll::{person_key, DeviceNote, NoPersonKey, OwnDevice},
+    enroll::{person_key, DeviceNote, NoEntry, NoPersonKey, OwnDevice},
     fault::NotDone,
 };
 
 use super::{
     bad::{BadList, List},
-    keys::{older_keys, OpensWith, SpaceKeys},
+    keys::{keys_of_person, OpensWith, SpaceKeys},
     space::{MemberList, Who},
     team::TeamLog,
 };
@@ -276,7 +276,7 @@ async fn space_once(
 }
 
 /// Asks for the keys of the person of this device, and opens them, the newest first. The log says which ones they have to
-/// be. The earlier ones open what nobody has sealed to the newest yet.
+/// be. The earlier ones open what nobody has sealed to the newest yet. An earlier one that is not here is left out.
 ///
 /// # Errors
 ///
@@ -289,13 +289,14 @@ pub async fn read_person(
 ) -> Result<Vec<KeyBundle>, NotRead> {
     let wraps = client.wrapped_keys(KeysOf::Owner, Epoch::FIRST).await?;
     let team = log.at(now);
-    let newest = person_key(&team, me, &wraps, now)?;
-    let member = team.device(&me.id()).map(|device| device.member);
-    let older = member.map(|member| older_keys(log, &member, &newest, &wraps, now));
-    Ok([newest]
-        .into_iter()
-        .chain(older.into_iter().flatten())
-        .collect())
+    // The newest has to be here. When it is not, this says why.
+    person_key(&team, me, &wraps, now)?;
+    let member = team.device(&me.id()).ok_or(NoEntry::NotIn);
+    let member = member.map_err(NoPersonKey::from)?.member;
+    let mine = me.strong().map_err(NoEntry::from);
+    let mine = mine.map_err(NoPersonKey::from)?;
+    let opened = keys_of_person(log, &member, &mine, &wraps, now);
+    Ok(opened.map_err(NoPersonKey::NotYours)?)
 }
 
 /// Asks for the keys of a space, and opens those that are for this person. Whether one is missing says
@@ -312,5 +313,6 @@ pub async fn read_keys(
     let list = who.list().state();
     let of = KeysOf::Space { space: list.id() };
     let wraps = client.wrapped_keys(of, Epoch::FIRST).await?;
-    Ok(SpaceKeys::open(list, person, &wraps, who.now()))
+    let opened = SpaceKeys::open(list, person, &wraps, who.now());
+    Ok(opened.map_err(NoPersonKey::NotYours)?)
 }

@@ -131,7 +131,7 @@ pub enum WipeBy {
 }
 
 /// Who revokes one credential by its nonce (planning/architecture.md section 5.3 `reg_revocation`:
-/// "subject (family, device, member, credential nonce)"). The brief names the type without
+/// "subject (device, member, credential nonce)"). The brief names the type without
 /// defining it: DRIFT X-DELTA-W1S9C-9.
 ///
 /// Caller: `DeviceCmd::RevokeCredential`; the dispatcher builds it (the operator's row is verified

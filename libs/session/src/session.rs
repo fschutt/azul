@@ -7,18 +7,14 @@ use std::{
 
 use azlin_creds::{RefreshAnswerWire, RefreshFrom, RefreshRequest};
 use azlin_keys::{Entropy, Span, UnixTime};
-use azlin_regbase::{Beside, ClientVersion, Exporter, Place, ProofPurpose};
+use azlin_regbase::{Beside, ClientVersion, CredentialNonce, Exporter, KeyProof, Place};
 
 use crate::{
     answer::{Answered, NotTaken, Refused, Said, Saved},
     keep::{Keep, KeepFault, NotAlone, Stored},
-    record::{copy_of, Asked, Grant, Next, Record},
-    who::{Me, NotSigned, Proves, Signs, Who},
+    record::Grant,
+    who::{Me, NotSigned, Signs, Who},
 };
-
-/// How long after a question with a token was lost no server can still be working on it. A server gives
-/// a question 20 seconds, and the clocks of two machines do not run alike, so this is three times that.
-pub const GONE: Span = Span::secs(60);
 
 /// A moment by the clock of this device. That clock may be wrong by hours, so it is never compared
 /// with a time that a server wrote: only two moments of this device are compared with each other.
@@ -42,10 +38,6 @@ impl LocalTime {
         self.0
             .elapsed_since(earlier.0)
             .map_or(Passed::ClockWentBack, Passed::Time)
-    }
-
-    fn and(self, more: Span) -> LocalTime {
-        LocalTime::from_secs(self.as_secs().saturating_add(more.as_secs()))
     }
 }
 
@@ -89,18 +81,6 @@ enum Asks {
     One,
 }
 
-enum Found {
-    Nothing,
-    Record(Record),
-}
-
-/// Whether the place for the record belongs to this program now.
-enum Room<A> {
-    Alone(A),
-    /// It does not work. Only somebody with a key goes on then, and what he gets is not written down.
-    Broken(KeepFault),
-}
-
 /// What a device shows on a new connection.
 #[derive(Clone, PartialEq, Eq)]
 #[must_use]
@@ -124,74 +104,30 @@ impl fmt::Debug for Show {
     }
 }
 
-/// No question goes out now.
+/// No question goes out now, and none is needed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotNow {
-    /// It is not needed any more: another program of this device got a new credential meanwhile. Look
-    /// at [`Session::show`] again.
+    /// Another program of this device got a new credential meanwhile. Look at [`Session::show`] again.
     #[error("another program of this device has renewed the sign-in")]
     Renewed,
-    /// Another part of this program, or another program of this device, asks now.
+    /// Another program of this device, or another part of this one, asks now. Its answer is for
+    /// everybody.
     #[error("a question for a new sign-in is on its way")]
     OnItsWay,
-    /// The answer to the last question was lost, and a server may still be working on it. Ask at this
-    /// moment.
-    #[error("the last question may still be on its way")]
-    Until(LocalTime),
-    /// There is no token, so only a person helps, by signing in.
-    #[error("this device is not signed in")]
-    SignInFirst,
-    /// The place for the record does not work. Only somebody with a token hears this.
-    #[error(transparent)]
-    Keep(#[from] KeepFault),
-}
-
-/// When the same question may go out once more after its answer was lost.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum AskAgain {
-    /// At once. A device with a key signs it for the new connection.
-    Now,
-    /// At this moment.
-    At(LocalTime),
 }
 
 impl<K: Keep> Session<K> {
-    /// The session as the last program of this device left it.
+    /// The session as the last program of this device left it. When there is no record, or none that can be
+    /// read, the device has no credential yet and asks for one.
     ///
-    /// # Errors
-    ///
-    /// Only for a device with a token. [`KeepFault::NotRead`]: the place does not answer.
-    /// [`KeepFault::Damaged`]: its record cannot be read. A device with a key has no credential then,
-    /// and asks for one.
-    pub fn open(me: Me, keep: K) -> Result<Session<K>, KeepFault> {
-        let has = match find(&me, &keep)? {
-            Found::Nothing => Has::Nothing,
-            Found::Record(record) => Has::Grant(record.grant),
-        };
-        Ok(Session(Arc::new(Inner::new(me, keep, has))))
-    }
-
-    /// The session of a device that has just been let in, and what the first answer of the server means.
-    ///
-    /// # Errors
-    ///
-    /// As [`Sent::answered`].
-    pub fn first(
-        me: Me,
-        keep: K,
-        answer: RefreshAnswerWire,
-        now: LocalTime,
-    ) -> Result<(Session<K>, Answered), NotTaken> {
-        let inner = Inner::new(me, keep, Has::Nothing);
-        let room = match inner.keep.alone() {
-            Ok(alone) => Room::Alone(alone),
-            Err(NotAlone::Taken) => Room::Broken(KeepFault::NotWritten),
-            Err(NotAlone::Fault(fault)) => Room::Broken(fault),
-        };
-        let answered = inner.take(&room, answer, now)?;
-        drop(room);
-        Ok((Session(Arc::new(inner)), answered))
+    /// A device that has just been let in begins here too.
+    pub fn open(me: Me, keep: K) -> Session<K> {
+        let has = find(&me, &keep);
+        let held = Mutex::new(Held {
+            has,
+            asks: Asks::Nobody,
+        });
+        Session(Arc::new(Inner { me, keep, held }))
     }
 
     /// Who asks.
@@ -222,165 +158,111 @@ impl<K: Keep> Session<K> {
     /// that has not read as far is not good for this device: see [`reach`](crate::reach()).
     #[must_use]
     pub fn place(&self) -> Said<Place> {
-        self.0.place()
-    }
-
-    /// Begins to ask for a new credential. Call it when [`Session::show`] says so, or when a server does
-    /// not take the credential any more. As long as the [`Turn`] is there, or the [`Sent`] that comes out of
-    /// it, nobody else on this device asks.
-    ///
-    /// # Errors
-    ///
-    /// [`NotNow`]: nothing may be sent.
-    pub fn begin(&self, now: LocalTime) -> Result<Turn<K>, NotNow> {
-        let inner = &self.0;
-        let asking = Asking::of(inner)?;
-        let proves = inner.me.who.proves();
-        let room = match (inner.keep.alone(), proves) {
-            (Ok(alone), _) => Room::Alone(alone),
-            (Err(NotAlone::Taken), _) => return Err(NotNow::OnItsWay),
-            (Err(NotAlone::Fault(fault)), Proves::WithKey) => Room::Broken(fault),
-            (Err(NotAlone::Fault(fault)), Proves::WithToken) => return Err(fault.into()),
-        };
-        // Another program may have asked since this one looked.
-        let asked = inner.catch_up(find(&inner.me, &inner.keep)?)?;
-        match proves {
-            Proves::WithKey => {}
-            Proves::WithToken => inner.may_show_token(&room, asked, now)?,
-        }
-        Ok(Turn { room, asking })
-    }
-}
-
-impl<K: Keep> Inner<K> {
-    fn new(me: Me, keep: K, has: Has) -> Inner<K> {
-        let held = Mutex::new(Held {
-            has,
-            asks: Asks::Nobody,
-        });
-        Inner { me, keep, held }
-    }
-
-    fn held(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn place(&self) -> Said<Place> {
-        match &self.held().has {
+        match &self.0.held().has {
             Has::Grant(grant) => Said::This(grant.place),
             Has::Nothing => Said::Nothing,
         }
     }
 
-    /// Whether the token can go out now without being taken for one that a thief shows.
-    fn may_show_token(
-        &self,
-        room: &Room<K::Alone>,
-        asked: Asked,
-        now: LocalTime,
-    ) -> Result<(), NotNow> {
-        match &self.held().has {
-            Has::Grant(_) => {}
-            Has::Nothing => return Err(NotNow::SignInFirst),
-        }
-        let at = match asked {
-            Asked::No => return Ok(()),
-            Asked::At(at) => at,
-        };
-        match now.since(at) {
-            Passed::Time(age) if age >= GONE => Ok(()),
-            Passed::Time(_) => Err(NotNow::Until(at.and(GONE))),
-            // Nobody knows how long ago it was, so the wait begins anew.
-            Passed::ClockWentBack => {
-                self.write(room, Asked::At(now))?;
-                Err(NotNow::Until(now.and(GONE)))
-            }
-        }
-    }
-
-    /// Takes over what another program of this device has written, when it is newer than what this one
-    /// has. Otherwise it returns whether a question is on its way.
+    /// Begins to ask for a new credential. Call it when [`Session::show`] says so, or when a server does
+    /// not take the credential any more. As long as the [`Turn`] is there, no other program of this device
+    /// asks, and no other part of this one.
     ///
-    /// An older one stays where it is. It can come from a backup, and its token is spent.
-    fn catch_up(&self, found: Found) -> Result<Asked, NotNow> {
-        let Found::Record(record) = found else {
-            return Ok(Asked::No);
+    /// When the place for the record does not work, the device asks all the same. It is not alone then for
+    /// certain, and the worst that follows is a line about a copied key that nobody has copied.
+    ///
+    /// # Errors
+    ///
+    /// [`NotNow`]: look at [`Session::show`] again, now or a little later.
+    pub fn begin(&self) -> Result<Turn<K>, NotNow> {
+        let inner = &self.0;
+        let asking = Asking::of(inner)?;
+        let alone = match inner.keep.alone() {
+            Ok(alone) => Alone::Yes(alone),
+            Err(NotAlone::Taken) => return Err(NotNow::OnItsWay),
+            Err(NotAlone::Fault(fault)) => Alone::NotSure(fault),
         };
-        let mut held = self.held();
-        let is_same = match &held.has {
-            Has::Nothing => false,
-            Has::Grant(mine) if record.grant.issued < mine.issued => return Ok(Asked::No),
-            Has::Grant(mine) => record.grant.credential == mine.credential,
-        };
-        if is_same {
-            return Ok(record.asked);
-        }
-        held.has = Has::Grant(record.grant);
-        Err(NotNow::Renewed)
-    }
-
-    /// Writes down what this program has, and whether a question is on its way.
-    fn write(&self, room: &Room<K::Alone>, asked: Asked) -> Result<(), KeepFault> {
-        let record = match &self.held().has {
-            Has::Grant(grant) => grant.to_bytes(asked)?,
-            Has::Nothing => return Ok(()),
-        };
-        self.put(room, &record)
-    }
-
-    fn put(&self, room: &Room<K::Alone>, record: &[u8]) -> Result<(), KeepFault> {
-        match room {
-            Room::Alone(alone) => self.keep.write(alone, record),
-            Room::Broken(fault) => Err(*fault),
-        }
-    }
-
-    /// Takes the answer of a server. A new credential is written down before anybody can use it.
-    fn take(
-        &self,
-        room: &Room<K::Alone>,
-        answer: RefreshAnswerWire,
-        now: LocalTime,
-    ) -> Result<Answered, NotTaken> {
-        if let Some(word) = answer.reason {
-            let refused = Refused::of(word, answer.hold_until, answer.min_client);
-            return Ok(Answered::Refused(refused));
-        }
-        let (grant, notices) = Grant::of(answer, now, &self.me)?;
-        if let Said::This(known) = self.place() {
-            match grant.place.beside(&known) {
-                Beside::OtherHash => return Err(NotTaken::OtherHistory),
-                Beside::Same
-                | Beside::After
-                | Beside::LaterRestore
-                | Beside::Before
-                | Beside::EarlierRestore => {}
-            }
-        }
-        let written = grant
-            .to_bytes(Asked::No)
-            .and_then(|record| self.put(room, &record));
-        let saved = match (written, &grant.next) {
-            (Ok(()), _) => Saved::Yes,
-            (Err(fault), Next::Key) => Saved::No(fault),
-            (Err(fault), Next::Token { .. }) => return Err(NotTaken::NotKept(fault)),
-        };
-        self.held().has = Has::Grant(grant);
-        Ok(Answered::Renewed { notices, saved })
+        // Another program may have asked since this one looked.
+        inner.catch_up(find(&inner.me, &inner.keep))?;
+        Ok(Turn { alone, asking })
     }
 }
 
-/// The record in the place. Somebody with a key does without it when it cannot be read.
-fn find<K: Keep>(me: &Me, keep: &K) -> Result<Found, KeepFault> {
-    let read = match keep.read() {
-        Ok(Stored::Nothing) => return Ok(Found::Nothing),
-        Ok(Stored::Record(bytes)) => Record::read(&bytes, me),
-        Err(fault) => Err(fault),
-    };
-    match (read, me.who.proves()) {
-        (Ok(record), _) => Ok(Found::Record(record)),
-        (Err(_), Proves::WithKey) => Ok(Found::Nothing),
-        (Err(fault), Proves::WithToken) => Err(fault),
+impl<K: Keep> Inner<K> {
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes over what another program of this device has written, when it is newer than what this one
+    /// has. An older one stays where it is, for example when it comes from a backup.
+    fn catch_up(&self, found: Has) -> Result<(), NotNow> {
+        let Has::Grant(theirs) = found else {
+            return Ok(());
+        };
+        let mut held = self.held();
+        if let Has::Grant(mine) = &held.has {
+            if theirs.issued < mine.issued || theirs.credential == mine.credential {
+                return Ok(());
+            }
+        }
+        held.has = Has::Grant(theirs);
+        Err(NotNow::Renewed)
+    }
+
+    /// Takes the answer of a server.
+    fn take(
+        &self,
+        alone: &Alone<K::Alone>,
+        answer: RefreshAnswerWire,
+        now: LocalTime,
+    ) -> Result<Answered, NotTaken> {
+        let credential = match (answer.reason, answer.credential) {
+            (Some(word), _) => {
+                let refused = Refused::of(word, answer.hold_until, answer.min_client);
+                return Ok(Answered::Refused(refused));
+            }
+            (None, Some(credential)) => credential,
+            (None, None) => return Err(NotTaken::Unreadable),
+        };
+        let grant = Grant::of(credential, now, &self.me)?;
+        let record = grant.to_record();
+        {
+            let mut held = self.held();
+            if let Has::Grant(mine) = &held.has {
+                match grant.place.beside(&mine.place) {
+                    Beside::OtherHash => return Err(NotTaken::OtherHistory),
+                    Beside::Same
+                    | Beside::After
+                    | Beside::LaterRestore
+                    | Beside::Before
+                    | Beside::EarlierRestore => {}
+                }
+            }
+            held.has = Has::Grant(grant);
+        }
+        let saved = match alone {
+            Alone::Yes(alone) => self
+                .keep
+                .write(alone, &record)
+                .map_or_else(Saved::No, |()| Saved::Yes),
+            Alone::NotSure(fault) => Saved::No(*fault),
+        };
+        Ok(Answered::Renewed {
+            notices: answer.notices,
+            own: answer.own,
+            saved,
+        })
+    }
+}
+
+/// The credential in the place. A place that does not answer, and a record that cannot be read, count as
+/// none: the device has its key and asks for a new one.
+fn find<K: Keep>(me: &Me, keep: &K) -> Has {
+    match keep.read() {
+        Ok(Stored::Record(bytes)) => {
+            Grant::from_record(&bytes, me).map_or(Has::Nothing, Has::Grant)
+        }
+        Ok(Stored::Nothing) | Err(_) => Has::Nothing,
     }
 }
 
@@ -406,11 +288,19 @@ impl<K: Keep> Drop for Asking<K> {
     }
 }
 
-/// This program may ask, and no question is on its way. Dropping it is no loss.
+/// Whether no other program of this device asks now.
+enum Alone<G> {
+    /// Sure, as long as this is held.
+    Yes(G),
+    /// The place for the record does not say it.
+    NotSure(KeepFault),
+}
+
+/// This part of the program asks for a new credential. It may ask as many servers as it likes, and the same
+/// one again, until one of them has answered. Dropping it is no loss.
 #[must_use = "as long as this is there, nobody else on this device can ask"]
 pub struct Turn<K: Keep> {
-    // The order counts: the place is free for other programs before this program begins a new turn.
-    room: Room<K::Alone>,
+    alone: Alone<K::Alone>,
     asking: Asking<K>,
 }
 
@@ -418,127 +308,74 @@ impl<K: Keep> Turn<K> {
     /// The question, for the connection that has this exporter. Take the exporter from the connection
     /// itself, never from something that the server said.
     ///
-    /// With a token the record says from here on that a question is on its way. A program that is
-    /// started again after a crash reads that and waits, as this one would have.
+    /// Make a new one for each connection. When no answer comes, or the server says that it is behind or
+    /// too busy, close that connection and ask the next one at once. The answer to a question that was given
+    /// up is never used, also when it comes after all.
     ///
     /// # Errors
     ///
-    /// [`NoQuestion`]: nothing may be sent.
+    /// [`NotSigned`]: there is no question, and nothing was sent.
     pub fn question(
-        self,
+        &self,
         exporter: &Exporter,
         client: ClientVersion,
         signs: Signs<'_>,
         random: &mut dyn Entropy,
-        now: LocalTime,
-    ) -> Result<(RefreshRequest, Sent<K>), NoQuestion> {
-        let inner = &self.asking.0;
-        let me = &inner.me;
-        let from = match me.who {
-            Who::Device { device, key } => {
-                let to = ProofPurpose::Refresh;
-                let proof = me.asks(to, device.as_bytes(), &key, exporter, signs, random)?;
-                RefreshFrom::Device { device, proof }
-            }
-            Who::App { member, key } => {
-                let to = ProofPurpose::AppRefresh;
-                let proof = me.asks(to, member.as_bytes(), &key, exporter, signs, random)?;
-                RefreshFrom::App { member, proof }
-            }
-            Who::Recovering { member, way, key } => {
-                let to = ProofPurpose::Recovery;
-                let proof = me.asks(to, member.as_bytes(), &key, exporter, signs, random)?;
-                RefreshFrom::Recovering {
-                    member,
-                    way,
-                    signatures: proof.signature,
-                }
-            }
-            Who::WithoutKey { device } => {
-                let token = match &inner.held().has {
-                    Has::Grant(Grant {
-                        next: Next::Token { token, .. },
-                        ..
-                    }) => copy_of(token),
-                    Has::Grant(_) | Has::Nothing => return Err(NoQuestion::NoToken),
-                };
-                inner.write(&self.room, Asked::At(now))?;
-                RefreshFrom::WithoutKey { device, token }
-            }
-        };
-        let request = RefreshRequest {
-            account: me.account,
-            from,
-            client,
-        };
-        Ok((request, Sent(self)))
+    ) -> Result<RefreshRequest, NotSigned> {
+        let proof = self.me().asks(exporter, signs, random)?;
+        Ok(request(self.me(), self.last(), client, proof))
     }
-}
 
-/// There is no question. Nothing was sent, and the next one can be made at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum NoQuestion {
-    /// There is no signature.
-    #[error(transparent)]
-    NotSigned(#[from] NotSigned),
-    /// There is no token.
-    #[error("this device is not signed in")]
-    NoToken,
-    /// It could not be written down that the token is on its way.
-    #[error(transparent)]
-    Keep(#[from] KeepFault),
-}
+    pub(crate) fn me(&self) -> &Me {
+        &self.asking.0.me
+    }
 
-/// One question that goes to one server. It ends with one of its three functions, by what came of it. To
-/// drop it is the same as [`Sent::lost`] at the moment of the question.
-#[must_use = "say what came of the question"]
-pub struct Sent<K: Keep>(Turn<K>);
+    /// The credential that this device got last.
+    pub(crate) fn last(&self) -> Option<CredentialNonce> {
+        match &self.asking.0.held().has {
+            Has::Grant(grant) => Some(grant.nonce),
+            Has::Nothing => None,
+        }
+    }
 
-impl<K: Keep> Sent<K> {
-    /// The server has answered. A new credential is written down before anybody can use it.
+    /// The server has answered. A new credential counts from now on for every part of this program, and
+    /// for the other programs of this device as soon as it is written down.
+    ///
+    /// Give it the answer to the last question and to no earlier one. The servers count the credential of an
+    /// earlier one as lost, and when it comes back to them, they say that somebody has copied the key.
     ///
     /// # Errors
     ///
-    /// [`NotTaken`]: the device goes on with what it had. With a token the next question has to wait,
-    /// as after a lost answer.
+    /// [`NotTaken`]: the device goes on with what it had. Begin again, with another server.
     pub fn answered(self, answer: RefreshAnswerWire, now: LocalTime) -> Result<Answered, NotTaken> {
-        let answered = self.0.asking.0.take(&self.0.room, answer, now)?;
-        match &answered {
-            Answered::Renewed { .. } => {}
-            Answered::Refused(_) => drop(self.nothing_done()),
-        }
-        Ok(answered)
+        self.asking.0.take(&self.alone, answer, now)
     }
+}
 
-    /// The question did not go out, or the server says that it has done nothing: it is behind, too
-    /// busy, or no leader is there. The turn goes on, so the next server can be asked at once.
-    pub fn nothing_done(self) -> Turn<K> {
-        // drop: a mark that stays costs the next question a minute
-        drop(self.mark(Asked::No));
-        self.0
-    }
-
-    /// The question went out, and nobody knows what became of it. `now` is the moment at which the program
-    /// gave up: a laptop that was closed with a question on its way can send it an hour later, when it
-    /// is opened again.
-    pub fn lost(self, now: LocalTime) -> AskAgain {
-        match self.0.asking.0.me.who.proves() {
-            Proves::WithKey => AskAgain::Now,
-            Proves::WithToken => {
-                // drop: the mark from the moment of the question is still there
-                drop(self.mark(Asked::At(now)));
-                AskAgain::At(now.and(GONE))
-            }
-        }
-    }
-
-    /// Writes down whether the token is on its way. With a key nobody needs to know that.
-    fn mark(&self, asked: Asked) -> Result<(), KeepFault> {
-        let inner = &self.0.asking.0;
-        match inner.me.who.proves() {
-            Proves::WithKey => Ok(()),
-            Proves::WithToken => inner.write(&self.0.room, asked),
-        }
+/// The question of `me` with this proof.
+pub(crate) fn request(
+    me: &Me,
+    last: Option<CredentialNonce>,
+    client: ClientVersion,
+    proof: KeyProof,
+) -> RefreshRequest {
+    let from = match me.who {
+        Who::Device { device, .. } => RefreshFrom::Device {
+            device,
+            proof,
+            last,
+        },
+        Who::App { member, .. } => RefreshFrom::App { member, proof },
+        Who::Recovering { member, way, .. } => RefreshFrom::Recovering {
+            member,
+            way,
+            signatures: proof.signature,
+        },
+    };
+    RefreshRequest {
+        account: me.account,
+        from,
+        client,
     }
 }
 
