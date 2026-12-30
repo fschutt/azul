@@ -2,7 +2,7 @@
 //! commits objects with their shards' receipts.
 //!
 //! - [`meta_paths`]: where the metadata group keeps its files (the SSD, a mirror of the Raft log).
-//! - [`map_voters`]: the metadata group's voters are as many servers as the map says, of those that may vote.
+//! - [`map_group`]: the metadata group is every server of the map, and as many of them vote as it says, of those that may.
 //! - [`MapCache`]: the newest verified map, prepared for placing and checking receipts; the shard
 //!   RPCs check puts against it.
 //! - [`try_open`]: once the map names this server's disks, their shard store opens and the node
@@ -152,16 +152,18 @@ fn first_holding<'a>(
     Ok(None)
 }
 
-/// The metadata group's voters as the map gives them, at their servers' cluster addresses: as many as it says, of the servers that may
-/// vote, one of each datacenter first ([`ClusterMap::voting`]). So a server added after the first map waits for the group's leader to
-/// add it, and never forms a group of its own from its one-node block. None when the map lists no server: the block's rows decide then.
-pub fn map_voters(map: &ClusterMap) -> Option<BTreeMap<u64, BasicNode>> {
-    let mut out = BTreeMap::new();
-    for id in map.voting() {
-        let addr = map.server(id)?.cluster_addr.clone();
-        out.insert(u64::from(id), BasicNode { addr });
-    }
-    (!out.is_empty()).then_some(out)
+/// The metadata group as the map gives it: every server that it lists and did not remove, at its cluster address, and as many voters
+/// as it says, of the servers that may vote, one of each datacenter first ([`ClusterMap::voting`]). A server without a vote has shards
+/// too, and only a copy of the metadata tells it which of them a saved file has. A server added after the first map waits for the
+/// group's leader to add it, and never forms a group of its own from its one-node block. None when the map lists no server: the block's
+/// rows decide then.
+pub fn map_group(map: &ClusterMap) -> Option<super::raft::Group> {
+    let servers = map.members().map(|s| {
+        let addr = s.cluster_addr.clone();
+        (u64::from(s.id), BasicNode { addr })
+    });
+    let voters = map.voting().into_iter().map(u64::from).collect();
+    super::raft::Group::new(voters, servers.collect())
 }
 
 /// Where to dial a server the block's node rows do not know (another block's, or one the map
@@ -1828,16 +1830,42 @@ const CATCH_UP_WAIT: Duration = Duration::from_secs(1);
 
 impl MetaCatalog {
     pub fn new(node: &Node) -> MetaCatalog {
+        MetaCatalog::of(
+            node.node_id,
+            node.sm.clone(),
+            node.raft.clone(),
+            node.cluster.clone(),
+        )
+    }
+
+    pub(crate) fn of(
+        me: u64,
+        sm: super::meta::StateMachine,
+        raft: Arc<super::raft::RaftNode>,
+        cluster: Arc<super::cluster::Client>,
+    ) -> MetaCatalog {
         MetaCatalog {
-            sm: node.sm.clone(),
-            raft: node.raft.clone(),
-            cluster: node.cluster.clone(),
-            me: node.node_id,
+            sm,
+            raft,
+            cluster,
+            me,
+        }
+    }
+
+    /// What was `read` from this server's copy. "Not there" counts only while the copy moves with the group: a server that
+    /// was taken out of it does not know what was saved since.
+    fn checked<T>(&self, read: Read<T>) -> Read<T> {
+        use super::raft::OwnCopy;
+        match (read, self.raft.own_copy()) {
+            (Read::Absent, OwnCopy::Behind | OwnCopy::NotKnown) => {
+                Read::Failed("this server's copy of the metadata is not up to date".into())
+            }
+            (read, OwnCopy::UpToDate | OwnCopy::Behind | OwnCopy::NotKnown) => read,
         }
     }
 
     /// Whether every file that was saved before this question is in this server's copy. The leader applies a commit
-    /// before it says "saved", and it is one of the members, so this server asks each of them how far it is and waits
+    /// before it says "saved", and it is one of the voters, so this server asks each of them how far it is and waits
     /// until it is there itself ([`newest`](super::pg::unsaved::newest), [`has_all`](super::pg::unsaved::has_all)). It
     /// also waits for the end of its own log: after a power cut of all servers that may be further than what they applied.
     async fn how_fresh(&self) -> Freshness {
@@ -1845,13 +1873,14 @@ impl MetaCatalog {
         if m.running_state.is_err() {
             return Freshness::MayBeBehind;
         }
-        let members: Vec<u64> = m.membership_config.nodes().map(|(id, _)| *id).collect();
-        let known = |id: &u64| members.contains(id);
-        if !known(&self.me) || !m.current_leader.as_ref().is_some_and(known) {
+        // a server without a vote never led, so nobody asks it, and it may be away
+        let voters: BTreeSet<u64> = m.membership_config.voter_ids().collect();
+        let member = m.membership_config.nodes().any(|(id, _)| *id == self.me);
+        if !member || !m.current_leader.is_some_and(|id| voters.contains(&id)) {
             return Freshness::MayBeBehind;
         }
         let term = m.current_term;
-        let others = members.into_iter().filter(|id| *id != self.me);
+        let others = voters.into_iter().filter(|id| *id != self.me);
         let asked = others.map(|id| async move {
             let said = self.cluster.ping(id).await;
             said.ok().and_then(|ping| super::raft::PeerRaft::of(&ping))
@@ -1884,18 +1913,19 @@ impl super::pg::check::Catalog for MetaCatalog {
     fn chunk(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
         let chunk = *chunk;
         Box::pin(async move {
-            match self.sm.read(move |db| db.chunk(&chunk)).await {
+            let read = match self.sm.read(move |db| db.chunk(&chunk)).await {
                 Read::Found(c) if c.is_placed() => Read::Found((c.len, c.blake3)),
                 // a row of the block store is no commit of a placement group
                 Read::Found(_) | Read::Absent => Read::Absent,
                 Read::Failed(e) => Read::Failed(e),
-            }
+            };
+            self.checked(read)
         })
     }
 
     fn receipts(&self, chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<Vec<Receipt>>> {
         let chunk = *chunk;
-        Box::pin(self.sm.read(move |db| {
+        let read = self.sm.read(move |db| {
             db.chunk(&chunk).and_then(|c| {
                 db.chunk_shards(&chunk).map(|shards| {
                     shards
@@ -1913,7 +1943,8 @@ impl super::pg::check::Catalog for MetaCatalog {
                         .collect()
                 })
             })
-        }))
+        });
+        Box::pin(async move { self.checked(read.await) })
     }
 }
 

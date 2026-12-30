@@ -2140,7 +2140,7 @@ impl PgEngine {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod outcome_tests;
