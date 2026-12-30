@@ -22,6 +22,7 @@ use super::writes::{self, next_due, next_end};
 use super::{lists, message_of, Added, Message, Sent, SpacesReply};
 use crate::apply::{settles_to, Applied};
 use crate::check::Places;
+use crate::dispatch::sync::shares::one_more_space;
 use crate::dispatch::team_log::{policy_of, team_now, NoTeam};
 use crate::dispatch::{account_takes, Entry, Halt, Stopped};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
@@ -213,6 +214,10 @@ pub(super) fn take(
         again: Again::Now,
     };
     let mut changes = writes::follows(view, &state, &effects)?;
+    if let SpaceOp::Create { .. } = &signed.text.op {
+        let counted = one_more_space(view, account, who.member).map_err(failed)?;
+        changes.extend(counted.map_err(Refused::from)?);
+    }
     let put = |fact| Change::PutSpaceRow(SpaceRowOf { account, fact });
     if let SpaceOp::Create {
         kind: SpaceKind::Root,
