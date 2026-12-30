@@ -590,6 +590,11 @@ fn append(
         account_takes(view, &account, needs_of(&one.raw.op), clock)?;
     }
 
+    if let Some(row) = view.account(&account)? {
+        let first = sent.iter().map(|one| &one.raw.op);
+        new_account::has_the_rules_of(row.kind, first)?;
+    }
+
     let mut mark = view.log_mark(&account, &LogOf::Team)?;
     let mut state = begin(view, entry, &account, mark.as_ref(), end.as_ref())?;
     let mut rows = Rows::new(view, entry.ctx, account);
@@ -615,6 +620,7 @@ fn append(
             verify_signatures(&state, &raw, entry.checks.signatures, &trusted, &EntryCodec)?;
         let admitted = admit(&state, &proposal, now)?;
         let before = waits(&state);
+        let roles = state::since_when_above(&state);
         let effects = apply(&mut state, admitted);
         if !effects.applied {
             return Err(broken("admitted_entry_not_applied").into());
@@ -624,7 +630,7 @@ fn append(
             by: raw.signer,
         };
         let waits = state.waiting().any(|waiting| waiting.place.seq == raw.seq);
-        if waits {
+        if waits || !state::since_when_above(&state).is_subset(&roles) {
             entry.ctx.waits_begin().map_err(NotAdded::from)?;
         }
         rows.take(&effects, &before, &state, cause)?;

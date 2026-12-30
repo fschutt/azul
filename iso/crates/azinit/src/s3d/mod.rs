@@ -2701,8 +2701,10 @@ async fn start_beside(
         {
             let (control, kind) = (control.clone(), a.kind);
             move || {
-                let newest = control.map().and_then(|map| map.current());
-                raft::clock::servers::listed(newest.as_ref().map(|new| &new.map.time_servers), kind)
+                control.map().map_or_else(
+                    || raft::clock::servers::listed(None, kind),
+                    |map| raft::clock::servers::by_the_map(&map.held(), kind),
+                )
             }
         },
         dns.clone(),

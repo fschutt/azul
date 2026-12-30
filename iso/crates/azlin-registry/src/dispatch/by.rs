@@ -128,7 +128,7 @@ impl By<'_> {
 /// Whose row a change writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Belongs {
-    /// `None`: the change does not name an account, for example the end of one credential.
+    /// `None`: the change does not name an account, for example a new key of the group.
     account: Option<AccountId>,
     /// `None`: it is no row of a space, or it does not name one, for example the counts of a link.
     space: Option<SpaceId>,

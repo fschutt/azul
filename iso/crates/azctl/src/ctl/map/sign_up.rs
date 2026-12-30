@@ -78,11 +78,15 @@ impl SignUpArgs {
 /// Sets it in the draft.
 ///
 /// # Errors
-/// A free account without room or without a person.
+/// A free account without room or without a person, or `paid` before the draft says where ([`super::pay_at`]).
 pub fn set_sign_up(map: &mut ClusterMap, sign_up: SignUp) -> anyhow::Result<()> {
     sign_up
         .check()
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    map.pay_at.fits(sign_up).map_err(|why| {
+        let help = "name the site first, e.g. `azctl map pay-at pay.example.com`";
+        out::err(out::REFUSED, format!("{why}: {help}"))
+    })?;
     map.sign_up = sign_up;
     Ok(())
 }

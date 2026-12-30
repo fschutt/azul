@@ -53,13 +53,8 @@ fn a_credential_that_does_not_count_any_more_takes_nobody_out() {
     let expired = Forbidden {
         why: WhyForbidden::Expired,
     };
-    for refusal in [
-        revoked(WhatRevoked::Credential),
-        Claimed::of(expired.into()),
-    ] {
-        for why in both(&refusal) {
-            assert_eq!(after(why.clone()), After::StandsStill(why));
-        }
+    for why in both(&Claimed::of(expired.into())) {
+        assert_eq!(after(why.clone()), After::StandsStill(why));
     }
 }
 

@@ -262,6 +262,7 @@ impl House {
             reach: Reach::AllOfThePerson,
             since: at(self.bed.now),
             until: at(self.bed.now + 3_600),
+            signed_in: None,
         }
     }
 

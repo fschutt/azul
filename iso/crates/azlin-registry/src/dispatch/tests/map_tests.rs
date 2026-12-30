@@ -2,8 +2,8 @@
 //! fixed seeds.
 
 use azlin_cluster_map::fixture::{
-    disk, even, first, grid, issuer, issuer_for, map_key, map_key_for, map_key_of, root, root_of,
-    vouched, vouched_by, vouched_for, CLUSTER,
+    disk, even, first, grid, issuer, issuer_for, map_key, map_key_for, map_key_of, pay_at, root,
+    root_of, vouched, vouched_by, vouched_for, CLUSTER,
 };
 use azlin_cluster_map::keys::{KeyRow, MapKey, PublicKeys, Uses};
 use azlin_cluster_map::map::{
@@ -611,7 +611,10 @@ fn the_registry_knows_from_the_map_who_gets_an_account() {
     let mut map = one;
     let mut seen = vec![registry_digest(&group.reg)];
     for sign_up in [free, SignUp::Paid] {
-        map = after(&map, |map| map.sign_up = sign_up);
+        map = after(&map, |map| {
+            map.sign_up = sign_up;
+            map.pay_at = pay_at();
+        });
         assert_eq!(group.next(&map), MapReply::Taken);
         assert_eq!(group.taken().sign_up, sign_up);
         assert_eq!(from_slice(&to_vec(&group.taken())), Ok(group.taken()));

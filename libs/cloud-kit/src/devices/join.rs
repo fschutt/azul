@@ -130,7 +130,9 @@ fn comes_in(folder: &AccountFolder, device: &ThisDevice) -> Result<(), Fault> {
     let account = device.account();
     let team = device.team()?;
     let now = device.now()?;
-    match device.own().standing(&team.at(now), &account, now) {
+    // No wait ends after the time at which the servers signed the log: since then somebody can have said no.
+    let known = team.signed().map_or(now, |signed| signed.min(now));
+    match device.own().standing(&team.at(now), &account, known) {
         Ok(Standing::In { .. }) => {}
         Ok(Standing::Waits { until, .. }) => return Err(Fault::Waits { until: Some(until) }),
         Ok(Standing::Out) => {
