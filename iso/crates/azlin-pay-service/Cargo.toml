@@ -33,4 +33,3 @@ serde_json = { workspace = true }
 # The reader of azproxy.json, which says whether azproxy takes the file.
 azlin-sdt = { path = "../../../libs/sdt" }
 azlin-seams = { workspace = true }
-azul-crypto = { workspace = true }

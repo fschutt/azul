@@ -47,21 +47,20 @@ fn the_places_are_those_of_the_plan() {
         place.key(),
         format!("s/{s}/.azlin/drop/{request}/{dropped}")
     );
-    let place = Place::head(&account, &space);
-    assert_eq!(place.bucket().as_str(), a);
-    assert_eq!(place.key(), format!("s/{s}/.azlin/head"));
 }
 
-/// Nobody can name the head, or an object of another space, as an object. RED when the head lies under
-/// `meta/`: then `pack_commit` with the name `head` replaces it, and nobody compares anything.
+/// A client says the name of a part of the repository itself. RED when such a name leads to another shelf or into another
+/// space: then `pack_commit` puts something there that nobody asked for.
 #[test]
 fn no_name_leads_out_of_its_shelf() {
     let (account, space) = (account(1), space(2));
-    let head = Place::head(&account, &space);
+    let shelf = Shelf::of(&account, &space, ObjectClass::Repository);
+    let mut names = 0;
     for text in [
         "head",
-        "../head",
-        "x/../../head",
+        "p/b7",
+        "../drop",
+        "x/../../drop",
         "/head",
         ".azlin/head",
         "a//head",
@@ -71,11 +70,15 @@ fn no_name_leads_out_of_its_shelf() {
         let Ok(name) = RepositoryName::parse(text) else {
             continue;
         };
+        names += 1;
         let place = Place::object(&account, &space, &ObjectName::Repository { name });
-        assert_ne!(place, head, "`{text}` leads to the head");
-        let shelf = Shelf::of(&account, &space, ObjectClass::Repository);
-        assert!(place.key().starts_with(shelf.prefix()), "`{text}`");
+        assert_eq!(place.key(), format!("{}{text}", shelf.prefix()));
+        assert!(!place.key().contains(".."), "`{text}`");
     }
+    assert!(
+        names >= 1,
+        "none of them was a name, so nothing was looked at"
+    );
 }
 
 /// From a key back to the name, and only when the key is the one that this name has.
@@ -84,6 +87,8 @@ fn a_key_leads_back_to_its_name() {
     let (account, space) = (account(1), space(2));
     for (class, name) in [
         (ObjectClass::Pack, pack(0xB7)),
+        // a pack with records lies among the other packs
+        (ObjectClass::Records, pack(0xB7)),
         (ObjectClass::Repository, repository("log/1-a")),
         (ObjectClass::Repository, repository("checkpoint.3")),
         (ObjectClass::Drop, drop(0xD1, 0xD2)),
@@ -113,38 +118,40 @@ fn a_key_leads_back_to_its_name() {
     }
 }
 
-/// The leader of the metadata group has only the bucket and the key, and gives the entries and heads of an account
-/// more room than its files. RED when it takes something for an entry that is none: then it is a file with that room.
+/// The leader of the metadata group has only the bucket and the key, and asks the registry with what he finds here: whether an
+/// object is locked, for example. RED when a key leads to another object, or to an object where this protocol has none.
 #[test]
 fn a_key_says_what_lies_there() {
     let (account, space) = (account(0xAC), space(0x5A));
     let bucket = account.to_string();
-    let head = Place::head(&account, &space);
-    let lies = what_lies_at(&bucket, head.key()).unwrap();
-    assert_eq!((lies.writes(), lies), (Writes::Index, Lies::Head));
-    for (name, writes) in [
-        (pack(0xB7), Writes::Files),
-        (repository("log/00a7-3f9c"), Writes::Index),
-        (repository("head"), Writes::Index),
-        (drop(0xD1, 0xD2), Writes::Files),
+    for name in [
+        pack(0xB7),
+        repository("log/00a7-3f9c"),
+        repository("head"),
+        drop(0xD1, 0xD2),
     ] {
         let place = Place::object(&account, &space, &name);
-        let lies = what_lies_at(&bucket, place.key()).unwrap();
-        assert_eq!(lies.writes(), writes, "{name:?}");
-        assert_eq!(lies, Lies::Object(name));
+        let lies = Lies {
+            account,
+            space,
+            name: name.clone(),
+        };
+        assert_eq!(where_lies(&bucket, place.key()), Some(lies));
+        assert_eq!(what_lies_at(&bucket, place.key()), Some(name));
     }
     let s = "5a".repeat(16);
+    let meta = format!("s/{s}/.azlin/meta/log/1");
+    assert!(what_lies_at(&bucket, &meta).is_some());
     for foreign in [
-        format!("s/{s}/.azlin/head/"),
-        format!("s/{s}/.azlin/heads"),
+        format!("s/{s}/.azlin/head"),
         format!("s/{s}/.azlin/meta/"),
         format!("s/{s}/.azlin/meta/../head"),
-        format!("s/{}/.azlin/head", s.to_uppercase()),
-        format!("s/{s}0/.azlin/head"),
-        format!("/s/{s}/.azlin/head"),
-        format!("x/s/{s}/.azlin/head"),
+        format!("s/{}/.azlin/meta/log/1", s.to_uppercase()),
+        format!("s/{s}0/.azlin/meta/log/1"),
+        format!("/{meta}"),
+        format!("x/{meta}"),
         format!("s/{s}/p/00/{}", "b7".repeat(16)),
-        "s/.azlin/head".to_string(),
+        "s/.azlin/meta/log/1".to_string(),
         ".azlin/meta/log/1".to_string(),
         "s/".to_string(),
         String::new(),
@@ -152,7 +159,7 @@ fn a_key_says_what_lies_there() {
         assert_eq!(what_lies_at(&bucket, &foreign), None, "{foreign}");
     }
     for other in ["", "d-a", &bucket.to_uppercase(), &bucket[1..]] {
-        assert_eq!(what_lies_at(other, head.key()), None, "{other}");
+        assert_eq!(what_lies_at(other, &meta), None, "{other}");
         assert_eq!(Bucket::parse(other), None, "{other}");
     }
     assert_eq!(Bucket::parse(&bucket), Some(Bucket::of(&account)));

@@ -1343,6 +1343,7 @@ dependencies = [
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-session",
  "azlin-space-log",
  "azlin-spaces",
  "azlin-srcgate",

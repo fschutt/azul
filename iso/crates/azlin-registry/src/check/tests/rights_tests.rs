@@ -2,12 +2,14 @@
 
 use azlin_contract::native::Right;
 use azlin_creds::{AppPerms, AppScope, Scope, Scopes};
+use azlin_erasure::{Erased, Erasing, Kept, OncePart, Stage};
 use azlin_regbase::{
     AccountId, AccountRole, CredentialNonce, DayStart, DeviceId, MemberId, MemberKind, PolicyEpoch,
     SignedBytes, SpaceId,
 };
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use azlin_spaces::{GrantRole, GrantState};
+use azlin_teamlog::EntitlementVersion;
 use azlin_wire::refuse::WhatRevoked;
 
 use super::bed::{
@@ -15,9 +17,10 @@ use super::bed::{
     EMIL, GUEST, NOW, PHOTOS,
 };
 use crate::check::{About, Asker, Known, May, Places, Reach, Yes};
+use crate::erase_rows::EraseRow;
 use crate::rows::{
-    AccountState, AppFacts, AppScopes, DeviceState, InvitationRow, MemberRow, MemberState,
-    RevocationRow, RevocationSubject, RevokeReason,
+    AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, InvitationRow, LastGiven,
+    LostCredential, MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason,
 };
 use crate::store::{Change, MemRegistry, RegistryRead};
 use crate::testkit::{CountingRead, FaultyRead};
@@ -558,6 +561,65 @@ fn an_invitation_opens_one_account() {
     assert_eq!(opens(&bed, emils, Some(hash)), May::Never, "it is over");
 }
 
+/// Anna has deleted her account, and the 14 days are over.
+fn is_being_erased(bed: &mut Bed) {
+    bed.fx.reg.seed(&[
+        Change::PutEraseRow(EraseRow::Line(Erased {
+            account: account(),
+            paper: EntitlementVersion(7),
+            day: DayStart::of(at(NOW)),
+        })),
+        Change::PutEraseRow(EraseRow::Under(Erasing {
+            account: account(),
+            stage: Stage::Once(OncePart::Links),
+        })),
+    ]);
+}
+
+#[test]
+fn an_account_that_is_erased_is_closed_for_everybody() {
+    let mut bed = Bed::new();
+    is_being_erased(&mut bed);
+    let photos = About::Space(PHOTOS);
+    // the answer to his next refresh says that the account is gone
+    assert_eq!(bed.hears(BOB, Right::Read, photos.clone()), May::Expired);
+    assert_eq!(bed.hears(ANNA, Right::Own, About::Account), May::Expired);
+    // the guest has an account of his own, and that one goes on
+    assert_eq!(bed.hears(GUEST, Right::Read, photos), May::Never);
+    assert!(is_yes(&bed.hears(GUEST, Right::Own, About::Account)));
+    // nobody comes in either, although the row of the account is still there
+    let new = About::NewAccount {
+        account: account(),
+        voucher: None,
+    };
+    let invited = About::Invitation {
+        account: account(),
+        member: member(CARL),
+    };
+    for about in [new, invited] {
+        let heard = bed.may_as(Asker::Stranger, Right::Joining, about.clone());
+        assert_eq!(heard, May::Never, "{about:?}");
+    }
+}
+
+#[test]
+fn a_space_that_has_to_stay_is_still_read() {
+    let mut bed = Bed::new();
+    is_being_erased(&mut bed);
+    // a court wants to see the photos
+    let kept = Kept::by_hold(PHOTOS, at(NOW));
+    bed.fx
+        .reg
+        .seed(&[Change::PutEraseRow(EraseRow::Kept(account(), kept))]);
+    for n in [ANNA, BOB, CARL, GUEST] {
+        let heard = bed.hears(n, Right::Read, About::Space(PHOTOS));
+        assert!(is_yes(&heard), "{n}: {heard:?}");
+    }
+    // Carl was the manager of the diary.
+    let diary = About::Space(DIARY);
+    assert_eq!(bed.hears(CARL, Right::Read, diary), May::Never);
+}
+
 /// The regular work writes the rows a little behind the log. Until then the stricter of the two counts.
 #[test]
 fn a_device_counts_when_the_log_and_the_row_say_so() {
@@ -584,6 +646,38 @@ fn a_device_counts_when_the_log_and_the_row_say_so() {
     assert_eq!(carl(&bed, unknown), May::Never);
 }
 
+/// Carl's laptop asked for a new credential, and the answer was lost on its way. It asked again and got
+/// another one. Then somebody comes with the first one.
+#[test]
+fn a_copy_that_asked_once_has_to_ask_again() {
+    let mut bed = Bed::new();
+    let lost = CredentialNonce::from_bytes([0x1a; 16]);
+    let got = CredentialNonce::from_bytes([0x1b; 16]);
+    let laptop = bed.fx.reg.device(&device(CARL)).expect("a good disk");
+    bed.fx.reg.seed(&[Change::PutDevice(DeviceRow {
+        last_given: Some(LastGiven {
+            named: None,
+            attempt: 2,
+            gave: got,
+            restores: RestoreEpoch::ZERO,
+            lost: vec![LostCredential {
+                credential: lost,
+                on: DayStart::of(at(NOW)),
+            }],
+        }),
+        ..laptop.expect("his laptop has a row")
+    })]);
+    let reads_with = |nonce| {
+        let known = Known {
+            nonce,
+            ..bed.known(CARL)
+        };
+        bed.with(known, Right::Read, About::Space(PHOTOS))
+    };
+    assert_eq!(reads_with(lost), May::Expired);
+    assert!(is_yes(&reads_with(got)));
+}
+
 #[test]
 fn a_row_that_cannot_be_read_is_never_an_answer() {
     let bed = Bed::new();
@@ -608,7 +702,7 @@ fn a_right_costs_a_few_reads() {
     let heard = bed.answer(&counting, bob, Right::Change, About::Space(PHOTOS));
     assert!(heard.is_ok_and(|may| is_yes(&may)));
     let counts = counting.counts();
-    assert!(counting.total() <= 10, "{counts:?}");
+    assert!(counting.total() <= 13, "{counts:?}");
     assert!(
         !counts.keys().any(|method| method.ends_with("_page")),
         "no list is read: {counts:?}"

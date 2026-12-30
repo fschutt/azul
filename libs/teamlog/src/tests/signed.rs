@@ -218,11 +218,17 @@ impl SignedKit {
         kit
     }
 
+    /// The next entry of the same change, signed by device `device_n`: it has the stamp of the entry before.
+    pub(crate) fn in_the_same_change(&mut self, device_n: u8, op: Op) -> Effects {
+        self.now -= 10;
+        let entry = self.entry_by(device_n, &[], op);
+        self.must_push(entry)
+    }
+
     /// The first list of the passkeys of member `n`, who came with the entry before, signed by his device `n` in
     /// the same change.
     fn first_passkey(&mut self, n: u8) {
-        self.now -= 10;
-        self.must(n, passkeys_op(n, &[n]));
+        self.in_the_same_change(n, passkeys_op(n, &[n]));
     }
 
     /// The leader's stamp of the next entry.

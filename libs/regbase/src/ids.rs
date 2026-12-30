@@ -12,7 +12,7 @@
 //! | [`DropId`] | one file in a file request ([`RequestId`], of azlin-keys) | 16 bytes |
 //! | [`LogName`] | a log inside a space | 16 bytes |
 //! | [`PeerId`] | where a device can be reached directly | 32 bytes |
-//! | [`RecordNumber`] | the place of a record in its log, from 1 | `u64` |
+//! | [`RecordNumber`] | the restore after which a record was written, and its place in the log, from 1 | `u64` |
 //! | [`VoterId`] | the Raft node id of a voter | `u64` |
 //! | [`MetaGroupId`] | which METADATA group (group 0 is the first); not a user group | `u16` |
 //! | [`MetaGroupEpoch`] | raised by an account move or a restore (the cursor of section 5.13) | `u64` |
@@ -41,6 +41,7 @@ use core::num::NonZeroU64;
 use core::str::FromStr;
 
 use azlin_keys::{Entropy, EntropyError};
+use azlin_seams::RestoreEpoch;
 
 pub use azlin_keys::{AccountId, DeviceId, GroupId, MemberId, RequestId, SpaceId};
 
@@ -237,30 +238,66 @@ byte_id! {
     PeerId, 32
 }
 
-/// The place of a record in its log. The first one is 1. "Nothing yet" is a case of an enum and never
-/// the number 0.
+/// The number of a record in its log: the number of a restore times 2^32, plus the place of the record.
+///
+/// The places count 1, 2, 3 without a gap, also over a restore. The restore is the newest one of the whole storage that
+/// the space came through, and 0 without one.
+///
+/// Example: a log has the records 1 to 100. On Friday the storage comes back from a copy in which it ends with 90, by the
+/// restore F. The next record is F times 2^32 plus 91. On Saturday the same copy is brought back once more, by the
+/// restore S, and the next record is S times 2^32 plus 91. So the three records at the place 91 have three numbers, and
+/// the later one has the higher number.
+///
+/// "Nothing yet" is a case of an enum and never the number 0.
 ///
 /// Caller: [`crate::place::RecordPlace`], azlin-chain, azlin-sync-node, azlin-wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordNumber(NonZeroU64);
 
 impl RecordNumber {
-    /// The first record.
+    /// The first record of a log that came through no restore.
     pub const FIRST: RecordNumber = RecordNumber(NonZeroU64::MIN);
 
-    /// The record with this number; `None` for 0.
+    /// The record with this number; `None` when its place is 0.
     #[must_use]
     pub const fn new(number: u64) -> Option<RecordNumber> {
         match NonZeroU64::new(number) {
-            Some(number) => Some(RecordNumber(number)),
+            Some(number) => RecordNumber::of(number),
             None => None,
         }
     }
 
-    /// The record with this number.
+    /// The record with this number; `None` when its place is 0.
     #[must_use]
-    pub const fn of(number: NonZeroU64) -> RecordNumber {
-        RecordNumber(number)
+    pub const fn of(number: NonZeroU64) -> Option<RecordNumber> {
+        let number = RecordNumber(number);
+        match number.place() {
+            0 => None,
+            _ => Some(number),
+        }
+    }
+
+    /// The record at this place, written after this restore. `None` for the place 0, and for a restore with a number of
+    /// 2^32 or more. Restores are numbered with the seconds since 1970, which come that far in the year 2106.
+    #[must_use]
+    pub const fn at(restore: RestoreEpoch, place: u32) -> Option<RecordNumber> {
+        match restore.get().checked_mul(1 << u32::BITS) {
+            Some(restore) => RecordNumber::new(restore | place as u64),
+            None => None,
+        }
+    }
+
+    /// The newest restore of the whole storage that the space had come through when the record was written; 0 without one.
+    #[must_use]
+    pub const fn restore(self) -> RestoreEpoch {
+        RestoreEpoch::new(self.0.get() >> u32::BITS)
+    }
+
+    /// The place in the log. The first one is 1.
+    #[must_use]
+    pub const fn place(self) -> u32 {
+        // The lower half of the number is a `u32`.
+        (self.0.get() & (u32::MAX as u64)) as u32
     }
 
     /// The number.
@@ -275,11 +312,12 @@ impl RecordNumber {
         self.0
     }
 
-    /// The record after this one. After the last number there is none: a counter does not begin again.
+    /// The record after this one, when there was no restore between them. After the last place there is none: a counter does
+    /// not begin again.
     #[must_use]
     pub const fn next(self) -> Option<RecordNumber> {
-        match self.0.checked_add(1) {
-            Some(number) => Some(RecordNumber(number)),
+        match self.place().checked_add(1) {
+            Some(place) => RecordNumber::at(self.restore(), place),
             None => None,
         }
     }
