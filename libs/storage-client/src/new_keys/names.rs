@@ -438,8 +438,9 @@ pub(super) fn open_key(
     opened
 }
 
-/// Seals the key of the names to a person. It goes along with the first change of an account, for the person who opens it,
-/// and with the change that lets somebody in. No guest gets it.
+/// Seals the key of the names to a person. It goes along with the first change of an account, for the person who opens it.
+/// Whoever comes in later gets it in the next round ([`keep_names`]) of any device that has it, and sees numbers until then.
+/// No guest gets it.
 ///
 /// # Errors
 ///

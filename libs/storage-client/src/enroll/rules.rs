@@ -8,17 +8,22 @@
 //! wants visitors to be let in with a browser again.
 //!
 //! 1. Her laptop makes the order ([`set_rules`]), and [`AdminOrder::needs`] says "1 of 2 people have signed".
-//! 2. She sends it to Bob ([`AdminOrder::for_another`]). It is no secret: every server reads such an order.
-//! 3. Bob's computer reads it ([`AdminOrder::read`]) and shows him what it would change ([`AdminOrder::order`]). He signs
-//!    beside her ([`AdminOrder::sign_beside`]).
+//! 2. She sends it to Bob over a chat, as a text ([`AdminOrder::squares`]). It is no secret: every server reads such an order.
+//! 3. Bob pastes the text ([`AdminOrder::from_text`]). His program first shows him in plain words what it would change
+//!    ([`AdminOrder::order`]), and who has asked for it ([`AdminOrder::asked_by`]). Then he signs beside her
+//!    ([`AdminOrder::sign_beside`]) and sends the text back.
 //! 4. Now it says "counts from tomorrow, 14:00, on; at once with your passkeys". When Anna and Bob have both put a finger
 //!    on theirs ([`AdminOrder::confirmed_by`]), it says "counts at once".
-//! 5. One of the two sends it ([`AdminOrder::change`]).
+//! 5. One of the two sends it to the servers ([`AdminOrder::change`]).
+//!
+//! When more people have to sign, Anna sends the same text to each of them, and puts what comes back together
+//! ([`AdminOrder::together_with`]).
 //!
 //! The order names the entry before it. When somebody else changes the account in between, it is made and signed again.
 
 use std::collections::BTreeSet;
 
+use azlin_enroll::squares::{cut, read_text, NoRow, What};
 use azlin_policy::{min_client_fits, AdminQuorum, MinClientAbove, OutsideEnds, PolicyPatch};
 use azlin_regbase::{ClientVersion, CosignedBy, Cosigner, PasskeyProof, SealPublic, SignerPublic};
 use azlin_seams::{Entropy, Hash48, MemberId, Stamp};
@@ -28,6 +33,7 @@ use azlin_teamlog::{
     A_DAY,
 };
 use azlin_wire::{
+    body::Body,
     values::{List, SealedNote, Setting},
     verbs::{TeamChange, TeamEntry},
 };
@@ -108,6 +114,12 @@ pub enum NotOrdered {
     /// What came from somebody else is no single order of an admin.
     #[error("this is no order that could be signed here")]
     NotAnOrder,
+    /// The text is no order, or lines of it are missing.
+    #[error(transparent)]
+    Text(#[from] NoRow),
+    /// Two copies are put together, and they are not copies of the same order.
+    #[error("these are two different orders")]
+    OtherOrder,
     /// The entry names a sealed note that is not beside it, or the note beside it is another one.
     #[error("the note beside the order is missing or is another one")]
     OtherNote,
@@ -203,6 +215,29 @@ impl AdminOrder {
         Ok(read)
     }
 
+    /// The order as rows of text, one for each square that a camera reads ([`squares`](azlin_enroll::squares)). Joined with line
+    /// breaks they are the text that goes to the next admin.
+    ///
+    /// # Errors
+    ///
+    /// The order is too long for a row of squares. It has room for the signatures of two people.
+    pub fn squares(&self) -> Result<Vec<String>, NotOrdered> {
+        let sent = self.for_another()?.write().map_err(|_| TooLong)?;
+        cut(What::Order, &sent).map_err(|_| TooLong.into())
+    }
+
+    /// Reads the text of [`AdminOrder::squares`], and checks it like [`AdminOrder::read`]. Whoever pastes it has not said yes to
+    /// anything yet: the program shows him the order first.
+    ///
+    /// # Errors
+    ///
+    /// It is another text, or as for [`AdminOrder::read`].
+    pub fn from_text(inside: &Inside<'_>, text: &str) -> Result<AdminOrder, NotOrdered> {
+        let sent = read_text(What::Order, text)?;
+        let sent = TeamChange::read(&sent).map_err(|_| NotOrdered::NotAnOrder)?;
+        AdminOrder::read(inside, &sent)
+    }
+
     /// What it orders. The program shows this before anybody signs, and has words for every kind of order.
     #[must_use]
     pub const fn order(&self) -> &Op {
@@ -285,6 +320,46 @@ impl AdminOrder {
                 Ok(signed)
             }
         }
+    }
+
+    /// The order with the signatures and passkeys of another copy as well.
+    ///
+    /// *Example.* Three people have to sign. Anna has sent her text to Bob and to Carl, and each of them sends back a copy with
+    /// his own signature. She puts both into hers.
+    ///
+    /// # Errors
+    ///
+    /// `other` is a copy of another order.
+    pub fn together_with(
+        &self,
+        inside: &Inside<'_>,
+        other: &AdminOrder,
+    ) -> Result<AdminOrder, NotOrdered> {
+        if self.entry.entry != other.entry.entry {
+            return Err(NotOrdered::OtherOrder);
+        }
+        let mut cosigners = self.entry.cosigners.as_slice().to_vec();
+        for cosigner in other.entry.cosigners.as_slice() {
+            if cosigners.iter().all(|there| there.by != cosigner.by) {
+                cosigners.push(cosigner.clone());
+            }
+        }
+        let mut passkeys = self.entry.passkeys.as_slice().to_vec();
+        for answer in other.entry.passkeys.as_slice() {
+            if passkeys.iter().all(|there| there.passkey != answer.passkey) {
+                passkeys.push(answer.clone());
+            }
+        }
+        let both = AdminOrder {
+            entry: TeamEntry {
+                cosigners: List::new(cosigners).ok_or(TooLong)?,
+                passkeys: List::new(passkeys).ok_or(TooLong)?,
+                ..self.entry.clone()
+            },
+            ..self.clone()
+        };
+        both.needs(inside)?;
+        Ok(both)
     }
 
     /// The order with the answer of a passkey. The browser or the phone asked it about [`AdminOrder::hash`], and the person

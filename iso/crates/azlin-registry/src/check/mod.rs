@@ -9,16 +9,19 @@
 //! |---|---|
 //! | [`may`] | the one place that says whether somebody may do something |
 //! | [`asked`] | the question and its answers, and their bytes in the log |
+//! | [`key`] | whether the group uses the key that signed a credential |
 //! | [`access`], [`takes`] | what an account lets its people do: unpaid, banned, closed |
 //! | [`rows`] | reading a row that decides about a right; [`NoRow`] is a refusal and never "yes" |
 
 pub mod account;
 pub mod asked;
+pub mod key;
 pub mod rights;
 pub mod rows;
 
 pub use account::{access, takes, AccountSays};
 pub use asked::{About, Asker, Known, May, Part, Places, Reach, Whether, Who, Yes};
+pub use key::{identity_keys_now, SignedWith};
 pub use rights::may;
 pub use rights::shares::{link_of, link_ref};
 pub use rows::{NoRow, Which};
