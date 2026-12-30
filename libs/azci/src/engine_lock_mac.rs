@@ -8,6 +8,8 @@ use std::{
     process::Command,
 };
 
+use azlin_syscalls::profile_mac::{SOCKETS, START};
+
 use super::{By, Lock, Net, Reach, Refusal};
 
 static PROGRAM: &str = "/usr/bin/sandbox-exec";
@@ -16,34 +18,25 @@ pub fn lock() -> Result<Lock, Refusal> {
     if Path::new(PROGRAM).is_file() { Ok(Lock::Mac) } else { Err(Refusal::NoSandboxExec) }
 }
 
-/// The first part of the profile. `system.sb` is a profile of Apple with what every program of a Mac needs to start: the system libraries, facts about the
-/// machine, a few devices. It also opens things that an engine has no use for, for example the socket of the system log. In a profile the last rule that
-/// fits counts, so the lines after the import close those again.
-/// The libraries of Homebrew are open because an engine that a developer built on this Mac may be linked to them.
-static START: &str = r#"(version 1)
-(deny default)
-(import "system.sb")
-(deny mach-lookup)
-(deny mach-register)
-(deny network-outbound (literal "/private/var/run/syslog"))
-(deny file-write* (prefix "/cores/"))
-(deny file-read* (literal "/private/etc/master.passwd") (literal "/private/etc/passwd"))
-(deny sysctl-read (sysctl-name-prefix "kern.proc"))
-(allow process-info* (target self))
-(allow signal (target self))
-(allow file-read-metadata)
-(allow file-read* (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (subpath "/private/etc/ssl"))
-(allow file-read* file-map-executable (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/lib"))
+/// What an engine gets after the beginning that all profiles share. Of Homebrew the libraries: an engine that somebody built for himself is linked to
+/// them, and ends before its first line without.
+static ENGINE: &str = r#"
+(allow file-read* file-test-existence (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (subpath "/private/etc/ssl"))
+(allow file-read* file-test-existence file-map-executable (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/lib"))
+; that the folders above these are there. What else lies in them is not told
+(allow file-read-metadata file-test-existence (path-ancestors "/private/etc/ssl") (path-ancestors "/opt/homebrew/opt"))
+; V8 and Cranelift write code and run it; a program that splits in two shares its memory by a name
+(allow dynamic-code-generation)
+(allow ipc-posix-shm* (ipc-posix-name-prefix "/wsm") (ipc-posix-name-prefix "wsm"))
 "#;
 
 /// The profile, and the paths that its parameters stand for.
 fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBuf)>), String> {
     let real = |path: &Path| path.canonicalize().map_err(|e| format!("the lock of the engine: {}", crate::fsio::io_error(path, &e)));
-    let mut text = START.to_string();
+    let mut text = format!("{START}{ENGINE}{SOCKETS}");
     let mut named = vec![("PROGRAM".to_string(), real(program)?)];
-    text.push_str("(allow process-exec* file-read* file-map-executable (literal (param \"PROGRAM\")))\n");
-    // V8 and Cranelift write code and run it; a program that splits in two shares its memory by a name
-    text.push_str("(allow dynamic-code-generation)\n(allow ipc-posix-shm* (ipc-posix-name-prefix \"/wsm\") (ipc-posix-name-prefix \"wsm\"))\n");
+    text.push_str("(allow process-exec* file-read* file-test-existence file-map-executable (literal (param \"PROGRAM\")))\n");
+    text.push_str("(allow file-read-metadata file-test-existence (path-ancestors (param \"PROGRAM\")))\n");
     let bounds = reach.bounds()?;
     // The path that is compared with the kept places is the one that the rule names, links followed. macOS compares the rule with where a file really
     // lies when the engine opens it, so a link that somebody puts at the path afterwards leads out of the rule.
@@ -52,17 +45,18 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
         let real = real(path)?;
         bounds.judge(path, &real, by, &real)?;
         text.push_str(&format!("(allow {rights} (subpath (param \"{name}\")))\n"));
+        text.push_str(&format!("(allow file-read-metadata file-test-existence (path-ancestors (param \"{name}\")))\n"));
         named.push((name, real));
         Ok(())
     };
     for path in &reach.read {
-        place(path, "file-read*", By::Azci)?;
+        place(path, "file-read* file-test-existence", By::Azci)?;
     }
     for path in &reach.named {
-        place(path, "file-read*", By::TheJob)?;
+        place(path, "file-read* file-test-existence", By::TheJob)?;
     }
     for path in reach.write.iter().chain(&reach.cache).chain(&reach.loopback) {
-        place(path, "file-read* file-write*", By::Azci)?;
+        place(path, "file-read* file-write* file-test-existence file-lock file-link file-clone", By::Azci)?;
     }
     if let Some(folder) = &reach.loopback {
         // the sockets of the job, by where they really lie
@@ -83,7 +77,7 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
             text.push_str("(allow network-outbound (remote udp \"*:53\") (literal \"/private/var/run/mDNSResponder\"))\n");
         }
     }
-    text.push_str("(deny process-fork)\n(deny file-write-setugid)\n");
+    text.push_str("(deny file-write-setugid)\n");
     Ok((text, named))
 }
 

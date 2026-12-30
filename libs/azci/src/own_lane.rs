@@ -38,10 +38,11 @@ use crate::{
     git,
     job::{Job, Printed, Spec, State, Status, Store},
     job_run::{self, StepReport},
+    job_walls::{JobWalls, Steps},
     native_linux, nodejs,
     own_box::{self, By, Leaves},
     own_commit::{self, Copied, History},
-    own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
+    own_end::{BoxEnd, Has, Left, Limit, NoBox, NotStarted, Refused},
     own_leave::Leave,
     own_limits,
     own_size::Size,
@@ -260,7 +261,7 @@ pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
 /// What becomes of a job in this lane: as in the WASM lane where its own condition, a step that publishes or another system decide, and else it
 /// runs. What only GitHub has stays with GitHub.
 pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
-    match crate::ci_run::fate_of(workflow, job, None, listing) {
+    match crate::ci_run::fate_on(this_system(), workflow, job, None, listing) {
         Fate::Run => match (unmet(job).or_else(|| other_processor(job)).or_else(|| job_run::plan_with(workflow, job, Unknown::Skip, listing).map_or_else(Some, |plan| node_of(&plan).err())), verdict.map(|verdict| verdict.of_cell(&job.id))) {
             (Some(why), _) => Fate::Block(why),
             (None, Some(v)) if v.lane == Lane::GitHubOnly => Fate::LeaveOut(Cause::OnlyOnGitHub, format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
@@ -276,6 +277,24 @@ pub fn own_versions(program: Program) -> Vec<Ours> {
     match program {
         Program::Node => nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default().into_iter().map(|pin| Ours::Known(pin.version)).collect(),
         Program::Python | Program::Ruby | Program::Go => Vec::new(),
+    }
+}
+
+/// Why a job whose `runs-on` names another system than this machine has is not started here.
+pub fn other_system(job: &workflow::Job) -> Option<String> {
+    let (asked, here) = (job.platform.os, this_system());
+    let name = |system: workflow::Os| system.runner_name().unwrap_or("a system that azci does not know");
+    // on Linux the label of a machine of one's own is taken, as ever
+    let differs = asked != here && (asked != workflow::Os::Unknown || here != workflow::Os::Linux);
+    differs.then(|| format!("it runs on {}, and this machine is {}", name(asked), name(here)))
+}
+
+/// The system of this machine, as a workflow names it.
+pub fn this_system() -> workflow::Os {
+    match std::env::consts::OS {
+        "macos" => workflow::Os::Mac,
+        "windows" => workflow::Os::Windows,
+        _ => workflow::Os::Linux,
     }
 }
 
@@ -1065,7 +1084,9 @@ impl Short {
 
     /// `disk`: its kilobytes, all and the free ones. `files`: how many it can have, and how many more. A disk that does not say it is short of nothing.
     fn of(disk: Option<(u64, u64)>, files: Option<(u64, u64)>) -> Short {
-        let starts = (own_limits::Limits::small().disk + own_limits::FLOOR_MB) * 1024;
+        // a job on a Mac says what it needs before it starts (`mac_room.rs`)
+        let job = if this_system() == workflow::Os::Mac { 0 } else { own_limits::Limits::small().disk };
+        let starts = (job + own_limits::FLOOR_MB) * 1024;
         Short {
             bytes: disk.map_or(0, |(_, free)| starts.saturating_sub(free).saturating_mul(1024)),
             files: files.map_or(0, |(all, free)| all.saturating_mul(own_limits::FILES_FREE).div_ceil(100).saturating_sub(free)),
@@ -1424,8 +1445,9 @@ pub fn cache_variables(root: &Path, log: &Path) -> Vec<(String, String)> {
 
 /// Runs a step of a job in its box and says how it ended. Its process group is noted while it runs, so that a cancelled run ends it. What ended it, when
 /// that was not the step itself, stands in the log of the job. A step whose `leave` is gone is ended like one of a cancelled job.
-pub fn run_noted(job: &Job, sealed: &own_box::Sealed, step: own_box::Step, limit: Duration, leave: &Leave) -> BoxEnd {
-    let end = leave.end(noted(job, |started| sealed.run(step, limit, started, &|| job.cancel_requested() || leave.is_gone())));
+pub fn run_noted(job: &Job, walls: &dyn Steps, step: own_box::Step, limit: Duration, leave: &Leave) -> BoxEnd {
+    let end = leave.end(noted(job, |started| walls.run(step, limit, started, &|| job.cancel_requested() || leave.is_gone())));
+    walls.take_told().iter().for_each(|line| crate::ci_log::line(job, line));
     if let Some(why) = end.stopped() {
         crate::ci_log::line(job, &why);
     }
@@ -1562,7 +1584,7 @@ pub fn merged(mut variables: Vec<(String, String)>, more: &[(String, String)], p
 /// The fields go in this order: the box is gone before the place is free, else its programs would still write there while the next job prepares it.
 pub struct Own {
     /// The box that every step runs in.
-    pub sealed: own_box::Sealed,
+    pub sealed: JobWalls,
     pub record: Record,
     pub place: Place,
     pub variables: Vec<(String, String)>,
@@ -1612,13 +1634,33 @@ fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan, emulation: proc
     let scripts = plan.steps.iter().filter_map(|step| step.act.script()).map(|(script, _)| script);
     // a job that is started by itself was not looked at before
     let pin = node_of(plan)?;
-    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: pin.as_ref().map(|pin| node(store, pin)).transpose()?, emulation })
+    let of_rust = |step: &job_run::Planned| match &step.act {
+        job_run::Act::Toolchain { .. } => true,
+        act => act.script().is_some_and(|(script, _)| ["cargo", "rustc", "rustup"].iter().any(|word| script.contains(word))),
+    };
+    let rust = if plan.steps.iter().any(of_rust) { own_box::Rust::Asked } else { own_box::Rust::NotAsked };
+    // the pinned Node is a program for Linux
+    let node = pin.as_ref().filter(|_| this_system() == workflow::Os::Linux).map(|pin| node(store, pin)).transpose()?;
+    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node, emulation, rust })
+}
+
+/// The compile cache lies in a folder that the box on Linux has too, and a job on a Mac sees no cache.
+fn with_the_cache(variables: Vec<(String, String)>, root: &Path, walls: &JobWalls) -> Vec<(String, String)> {
+    match walls {
+        JobWalls::Linux(sealed) => variables.into_iter().chain(cache_variables(root, &sealed.seen().join(CACHE_LOG))).collect(),
+        JobWalls::Mac(_) => variables,
+    }
 }
 
 /// The size of the box, out of the rules of a run: the line `native` as far as it is approved, as the main branch still has it, and as the commit of the run
 /// has it. Without one the lane is shut for this commit, whatever was approved before.
 pub fn in_its_box(repo: &str, rules: &Rules) -> Result<own_limits::Limits, Refused> {
     rules.limits().ok_or_else(|| Refused::NotApproved { repo: repo.to_string(), why: NotNative::Gone })
+}
+
+/// The room on the disk that a line `native` names, when that is another than every job has.
+pub fn disk_of(line: own_limits::Limits) -> Option<u64> {
+    (line.disk != own_limits::Limits::small().disk).then_some(line.disk)
 }
 
 /// The branch that origin names as its own, else master or main, whichever is there.
@@ -1663,11 +1705,11 @@ impl Own {
             place.note_box(&own_box::name_of(&job.dir))?;
             let emulation = emulation_of(plan, &place.dir)?;
             note_handlers(&job, &emulation);
-            let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan, emulation.clone())?, door, &mut |text| crate::ci_log::line(&job, text))?;
+            let sealed = JobWalls::start(&outside, &needs(&store.root, of, plan, emulation.clone())?, &of.id, disk_of(line), door, &mut |text| crate::ci_log::line(&job, text))?;
             Ok((place, temporary, sealed, emulation))
         })();
         match entered {
-            Ok((place, temporary, sealed, emulation)) => Ok(Own { emulation, variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &sealed.seen().join(CACHE_LOG))).collect(), programs: Vec::new(), sealed, record, place }),
+            Ok((place, temporary, sealed, emulation)) => Ok(Own { emulation, variables: with_the_cache(job_variables(&place.dir, &temporary), &store.root, &sealed), programs: Vec::new(), sealed, record, place }),
             Err(why) => {
                 let why = why.to_string();
                 crate::ci_log::line(&job, &why);
@@ -1765,7 +1807,7 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
     };
     let log = sealed.seen().join(CACHE_LOG);
     let mut more = cache_variables(&store.root, &log);
-    let pass = keeper.let_native_in(sealed.seen(), 1, "the command")?;
+    let pass = keeper.let_native_in(sealed.seen(), Path::new(own_box::SEEN), 1, "the command")?;
     more.extend(pass.iter().flat_map(|(variables, _)| variables.clone()));
     match outside.by {
         By::Person { .. } => {}
@@ -1790,6 +1832,9 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
 
 fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
     let ran = (|| -> Result<BoxEnd, NotStarted> {
+        if this_system() == workflow::Os::Mac {
+            return Err(NoBox::MacCommand.into());
+        }
         let folder = PathBuf::from(crate::fsio::read_text_capped(&job.dir.join(FOLDER_FILE), MOST_CONTROL_BYTES)?);
         // asked again: a repository whose approval was taken back runs no command more
         let let_in = admitted_with(&store.root, &folder, "origin", &|repo| native_lane(repo, find))?;
@@ -1833,7 +1878,7 @@ fn told(job: &Job, ran: Result<BoxEnd, NotStarted>) -> native_linux::Done {
         BoxEnd::Passed => done(Status::Passed, end.exit(), None, None),
         BoxEnd::Limit(Limit::Memory { megabytes }) => done(Status::Failed, None, None, Some(Full::Memory(*megabytes))),
         BoxEnd::Limit(Limit::MachineFull { .. }) => done(Status::Failed, None, None, Some(Full::Disk)),
-        BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::NotCounted(_)) | BoxEnd::Code(_) | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => {
+        BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::SharedObjects { .. } | Limit::NotCounted(_)) | BoxEnd::Code(_) | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => {
             done(Status::Failed, end.exit(), None, None)
         }
         BoxEnd::Signal(signal) => done(Status::Failed, None, Some(*signal), None),

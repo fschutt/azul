@@ -57,11 +57,10 @@
 //! services by name (Mach look-ups). There is no filter for single system calls. Apple calls `sandbox-exec` deprecated and still ships it; on a Mac
 //! without it WASM jobs are refused, as on Linux without Landlock.
 //!
-//! Known gaps:
-//!
-//! - macOS tells every process the command line and the environment of the other processes of the same user, also through the profile. An engine that was
-//!   broken out of could read a token that the person has set in a terminal, so a Mac that runs jobs of strangers needs a user for azci alone.
-//! - The engine can read the system settings below `/System` and `/usr/share`, and the name, size and date of every file.
+//! The engine is a program of the same user, so the profile alone keeps it from the files and the other programs of that user. It reads the libraries of
+//! macOS and of Homebrew, and the names and certificates that a connection needs (`/etc/hosts`, `/etc/resolv.conf`, `/etc/ssl`). Of other folders it
+//! learns only that those above its own are there. The profile keeps the environment of the other programs from it; a Mac that runs jobs of strangers
+//! gives azci a user of its own besides.
 //!
 //! # Windows
 //!

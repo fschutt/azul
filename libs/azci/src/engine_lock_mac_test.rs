@@ -1,5 +1,6 @@
 use super::*;
 use crate::{engine_lock::Start, scratch::Scratch};
+use azlin_syscalls::profile_mac::{checked, open_as_a_whole};
 
 fn place_of(name: &str) -> Scratch {
     let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-engine-lock-mac-{name}-{}", std::process::id())));
@@ -26,13 +27,13 @@ fn no_path_stands_in_the_text_of_the_profile() {
 }
 
 #[test]
-fn what_the_base_of_apple_opens_is_closed_after_it() {
+fn an_engine_asks_no_service_and_starts_no_program() {
     let (text, _) = profile(Path::new("/bin/cat"), &Reach::nothing(Lock::Mac)).unwrap();
-    let base = text.find("(import \"system.sb\")").unwrap();
-    for rule in ["(deny mach-lookup)", "(deny mach-register)", "(deny network-outbound (literal \"/private/var/run/syslog\"))", "(deny process-fork)", "(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))"] {
-        assert!(text.rfind(rule).unwrap_or(0) > base, "{rule}: {text}");
+    assert_eq!(checked(&text), Ok(()));
+    assert_eq!(open_as_a_whole(&text), ["mach-bootstrap", "dynamic-code-generation"]);
+    for word in ["mach-lookup", "mach-register", "process-fork", "network-", "kern.proc", "/private/var/run/syslog"] {
+        assert!(!text.contains(word), "{word}: {text}");
     }
-    assert!(!text.contains("(allow mach") && !text.contains("(allow sysctl"), "{text}");
 }
 
 /// Plain programs of the system in the place of the engine.

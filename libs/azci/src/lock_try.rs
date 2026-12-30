@@ -45,9 +45,24 @@ pub fn key() -> Result<Key, String> {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub fn key() -> Result<Key, String> {
+    crate::mac_try::key()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn key() -> Result<Key, String> {
     Err("this machine cannot make the box of a native job".to_string())
+}
+
+/// The lane of the native jobs on this system.
+pub fn lane_here() -> Lane {
+    if cfg!(target_os = "macos") { Lane::MacStep } else { Lane::LinuxBox }
+}
+
+/// The acts that the box of this machine has to refuse.
+pub fn wanted_here() -> Vec<Act> {
+    wanted(lane_here())
 }
 
 /// Tests the box with the Ubuntu image for `label`. `Err`: the box could not be made, so its locks stay untested.
@@ -56,7 +71,12 @@ fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut dyn F
     linux::native_box(root, label, stop, say)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn native_box(root: &Path, _label: &str, _stop: &dyn Fn() -> bool, _say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
+    crate::mac_try::tries(root, crate::mac_try::Eats::No)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn native_box(_root: &Path, _label: &str, _stop: &dyn Fn() -> bool, _say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
     Err("this machine cannot make the box of a native job".to_string())
 }

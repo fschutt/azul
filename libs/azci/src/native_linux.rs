@@ -163,6 +163,17 @@ impl Entry {
 pub struct List {
     pub macos: Option<Allowed>,
     pub linux: Vec<Entry>,
+    /// The repositories whose `@macos` steps run as the person when this Mac has no user for jobs (`azci native allow macos --run-as-me`).
+    pub run_as_me: BTreeSet<String>,
+}
+
+static RUN_AS_ME: &str = "macos-run-as-me ";
+
+/// `owner/name` in small letters, when it is a name of a repository.
+pub fn repo_name(text: &str) -> Option<String> {
+    let is_part = |part: &str| !part.is_empty() && part.len() <= 100 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    let (owner, name) = text.split_once('/')?;
+    (is_part(owner) && is_part(name)).then(|| text.to_ascii_lowercase())
 }
 
 impl List {
@@ -172,7 +183,7 @@ impl List {
             linux.retain(|known| known.name != entry.name);
             linux.push(entry);
         }
-        List { macos: Allowed::parse(text), linux }
+        List { macos: Allowed::parse(text), linux, run_as_me: text.lines().filter_map(|line| repo_name(line.strip_prefix(RUN_AS_ME)?)).collect() }
     }
 
     pub fn to_text(&self) -> String {
@@ -180,6 +191,9 @@ impl List {
         for entry in &self.linux {
             text.push_str(&entry.to_line());
             text.push('\n');
+        }
+        for repo in &self.run_as_me {
+            text.push_str(&format!("{RUN_AS_ME}{repo}\n"));
         }
         text
     }
@@ -967,6 +981,9 @@ pub fn list_text(list: &List, why: Option<&str>) -> String {
         lines.push(format!("the list of this node counts as empty: {why}"));
     }
     lines.push(format!("@macos steps: {}", if list.macos.is_some() { "on" } else { "off (azci native allow macos, on a Mac)" }));
+    if list.macos.is_some() && cfg!(target_os = "macos") {
+        lines.extend(crate::native::lines_of_lane(list));
+    }
     lines.push(format!("@linux programs on the list: {} ({})", list.linux.len(), allow_line("PROGRAM")));
     for entry in &list.linux {
         lines.push(format!("{} is {} ({} bytes)", entry.name, entry.path.display(), entry.size));
