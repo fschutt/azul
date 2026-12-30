@@ -10,6 +10,7 @@
 //! server, one firewall per block, its limits) is its type's adapter's
 //! ([`super::providers::Adapter::firewall_plan`]).
 
+use azinit::contract::orders::{Filter, NetChange};
 use azlin_proto::admin_doc::FirewallState;
 use serde::Serialize;
 use serde_json::json;
@@ -22,6 +23,7 @@ use super::env::Env;
 use super::out::{self, Action};
 use super::providers::adapter::FirewallNode;
 use super::providers::{self, Api};
+use super::server_orders::Orders;
 use super::target::{Target, TargetKind, Targets};
 
 /// What a node's firewall is made of.
@@ -486,20 +488,14 @@ pub struct SetOpts {
     pub block: Option<String>,
     /// node.toml `[firewall] enabled` after the change (needed).
     pub enabled: Option<bool>,
-    /// The new `admin_from`; none: each node keeps its own.
-    pub admin_from: Option<Vec<String>>,
-    /// Apply an `admin_from` that holds no range with this machine's address: the node refuses
-    /// such a list otherwise, for the admin port would close to the one who sets it (REVIEW28 C2-7).
-    pub lock_out: bool,
     /// Only the plan.
     pub dry_run: bool,
     /// The answer to the question before the run (`--yes`).
     pub yes: bool,
 }
 
-/// `o` checked: on or off, and the `admin_from` ranges as the nodes write them (none: each node
-/// keeps its own). A usage error names what is missing or wrong.
-pub fn set_usage(env: &str, o: &SetOpts) -> anyhow::Result<(bool, Option<Vec<String>>)> {
+/// What `o` asks for. A usage error names what is missing.
+pub fn set_usage(o: &SetOpts) -> anyhow::Result<Filter> {
     match (&o.node, &o.block) {
         (Some(_), Some(_)) => {
             return Err(out::err(out::USAGE, "--node <n> or --block <b>, not both"));
@@ -510,150 +506,69 @@ pub fn set_usage(env: &str, o: &SetOpts) -> anyhow::Result<(bool, Option<Vec<Str
         }
         _ => {}
     }
-    let enabled = o
-        .enabled
-        .ok_or_else(|| out::err(out::USAGE, "--enabled true (on) or --enabled false (off)"))?;
-    // by the rule of the build the environment's nodes run: a release node refuses an empty list
-    // and one of half the internet or more, so it is refused here, not after the request (B2-4)
-    let admin_from = match &o.admin_from {
-        Some(list) => Some(
-            Env::of(env)
-                .admin_from(list)
-                .map(|from| from.to_strings())
-                .map_err(|e| out::err(out::USAGE, format!("--admin-from: {e}")))?,
-        ),
-        None => None,
-    };
-    Ok((enabled, admin_from))
+    match o.enabled {
+        Some(true) => Ok(Filter::On),
+        Some(false) => Ok(Filter::Off),
+        None => Err(out::err(
+            out::USAGE,
+            "--enabled true (on) or --enabled false (off)",
+        )),
+    }
 }
 
-/// The plan of `firewall set`: per node (with azctl's copy of its `[firewall]`, none without a
-/// copy) the change through its admin port, then the wait for the node's own word, one node
-/// after the other; the warnings say what the change opens or takes away.
-pub fn set_plan(
-    nodes: &[(String, Option<azlin_proto::node_toml::Firewall>)],
-    enabled: bool,
-    admin_from: Option<&[String]>,
-    lock_out: bool,
-) -> anyhow::Result<Action> {
+const fn filter_name(filter: Filter) -> &'static str {
+    match filter {
+        Filter::On => "on",
+        Filter::Off => "off",
+    }
+}
+
+/// The plan of `firewall set`: one node after the other gets a signed order and then a yes. `nodes` has the name of each and, when this computer has
+/// a copy of its node.toml, how its firewall was.
+pub fn set_plan(nodes: &[(String, Option<bool>)], filter: Filter) -> anyhow::Result<Action> {
     if nodes.is_empty() {
         return Err(out::err(out::NOT_FOUND, "no node to change"));
     }
     let names: Vec<&str> = nodes.iter().map(|(n, _)| n.as_str()).collect();
-    let state = if enabled { "on" } else { "off" };
+    let state = filter_name(filter);
     let summary = format!("turn the node firewall {state}: {}", names.join(", "));
     // off takes a protection away: the confirm wears the danger face and names the nodes
-    let unprotected =
-        (!enabled)
-            .then(|| {
-                Targets::of(nodes.iter().map(|(name, _)| {
-                    Target::own(TargetKind::Node, format!("the firewall of {name}"))
-                }))
-            })
-            .flatten();
-    let mut a = Action::destroying("firewall set", true, summary, unprotected);
-    let ranges = |list: &[String]| match list.is_empty() {
-        true => "anyone (the token guards it)".to_string(),
-        false => list.join(", "),
-    };
-    let mut per_node = Vec::new();
-    for (name, copy) in nodes {
-        // where the admin port answers from afterwards: the new list, else the node's own
-        let after: Option<Vec<String>> = admin_from
-            .map(|l| l.to_vec())
-            .or_else(|| copy.as_ref().map(|c| c.admin_from.clone()));
-        let from = match (admin_from, &after) {
-            (Some(list), _) => format!("the admin port from {}", ranges(list)),
-            (None, Some(list)) => format!(
-                "the admin port from {} (its own, from azctl's copy)",
-                ranges(list)
-            ),
-            (None, None) => "the admin port from its own admin_from".to_string(),
-        };
-        a.steps.push(format!(
-            "{name}: POST /admin/firewall with its admin token: node.toml [firewall] enabled = \
-             {enabled}, {from}; init applies it within seconds"
-        ));
-        a.steps.push(format!(
-            "{name}: wait until its /admin/status says the node firewall is {state} (60 s), \
-             then the next node"
-        ));
-        // a list that covers half the internet or more is cleared by a release node (REVIEW28
-        // B2-4): nobody then reaches its admin port. A warning, not a refusal: azctl does not know
-        // the node's build.
-        if let Some(list) = after.as_ref().filter(|_| enabled) {
-            let nets: Vec<_> = list
+    let unprotected = match filter {
+        Filter::On => None,
+        Filter::Off => Targets::of(
+            nodes
                 .iter()
-                .filter_map(|c| azlin_proto::netops::parse_cidr4(c))
-                .collect();
-            if azlin_proto::netops::covers_half(&nets) {
-                a.warnings.push(format!(
-                    "{name}: {} covers half the internet or more: a release node opens its admin \
-                     port to none of it (name your own ranges, or only the rescue system reaches \
-                     the node's settings again)",
-                    list.join(", ")
-                ));
-            }
-        }
-        if enabled {
-            a.warnings.push(match &after {
-                Some(list) if list.is_empty() => format!(
-                    "{name}'s admin port stays open to anyone: only its token guards it \
-                     (--admin-from <your range> closes it to the rest)"
-                ),
-                Some(list) => format!(
-                    "once it is on, {name}'s admin port answers only from {}: run azctl from \
-                     there, or only the rescue system (node.toml on the ESP) reaches the node's \
-                     settings again",
-                    list.join(", ")
-                ),
-                None => format!(
-                    "{name} keeps its own admin_from, and there is no copy of its node.toml here \
-                     to say which: if this machine is not in it, the admin port closes to azctl \
-                     (give --admin-from)"
-                ),
-            });
-        }
-        let was = copy.as_ref().map(|c| c.enabled);
-        per_node.push(json!({ "node": name, "was": was, "admin_from": after }));
-    }
-    // a new list is held to the one who sets it: the node refuses one with no range that holds
-    // the address it sees the request from (REVIEW28 C2-7)
-    if let Some(list) = admin_from.filter(|l| !l.is_empty()) {
-        a.warnings.push(if lock_out {
-            format!(
-                "--lock-out: the nodes take {} even if this machine is not in it, and the admin port then closes to azctl",
-                list.join(", ")
-            )
-        } else {
-            format!(
-                "a node refuses {} unless it holds the address the node sees this machine at (behind a router that is the router's); --lock-out applies it anyway",
-                list.join(", ")
-            )
-        });
-    }
-    if enabled {
-        a.warnings.push(
-            "the cluster port then answers only the block's other nodes (s3d keeps the list \
-             current from Turso)"
-                .to_string(),
-        );
-    } else {
-        a.warnings.push(format!(
-            "{} without the node firewall: unless the provider's firewall stands in front (azctl \
-             firewall status), only mutual TLS on the cluster port and the token on the admin \
-             port protect them",
-            names.join(", ")
+                .map(|(name, _)| Target::own(TargetKind::Node, format!("the firewall of {name}"))),
+        ),
+    };
+    let mut a = Action::destroying("firewall set", true, summary, unprotected);
+    let mut per_node = Vec::new();
+    for (name, was) in nodes {
+        a.steps.push(format!(
+            "{name}: a signed order turns its firewall {state} (node.toml [firewall])"
         ));
+        a.steps.push(format!(
+            "{name}: azctl gets in again over a new connection and says yes, then the next node. Without the yes the server has its old settings back after ten minutes"
+        ));
+        per_node.push(json!({ "node": name, "was": was }));
     }
-    a.details = json!({ "enabled": enabled, "admin_from": admin_from, "nodes": per_node });
+    a.warnings.push(match filter {
+        Filter::On => {
+            "the cluster port then answers only the block's other nodes (s3d keeps the list current from Turso)"
+                .to_string()
+        }
+        Filter::Off => format!(
+            "{} without the node firewall: unless the provider's firewall stands in front (azctl firewall status), only mutual TLS on the cluster port and the token on the admin port protect them",
+            names.join(", ")
+        ),
+    });
+    a.details = json!({ "enabled": filter == Filter::On, "nodes": per_node });
     Ok(a)
 }
 
-/// `azctl firewall set`: the plan (`--dry-run`), else node by node the change and the wait,
-/// stopping at the first node whose firewall does not say it is on (or off).
+/// `azctl firewall set`: the plan (`--dry-run`), else one node after the other. It stops at the first one that does not keep the change.
 pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
-    let (enabled, admin_from) = set_usage(&ops.env, o)?;
+    let filter = set_usage(o)?;
     let nodes = match &o.node {
         Some(which) => {
             let all = ops.ctl.nodes(None).await?;
@@ -664,11 +579,11 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
         }
         None => super::netops::block_nodes(ops, o.block.as_deref()).await?,
     };
-    let copies: Vec<(String, Option<azlin_proto::node_toml::Firewall>)> = nodes
+    let was: Vec<(String, Option<bool>)> = nodes
         .iter()
-        .map(|n| (n.name.clone(), copied(&n.name)))
+        .map(|n| (n.name.clone(), configured(&n.name)))
         .collect();
-    let mut a = set_plan(&copies, enabled, admin_from.as_deref(), o.lock_out)?;
+    let mut a = set_plan(&was, filter)?;
     a.dry_run = o.dry_run;
     if o.dry_run {
         return Ok(a);
@@ -676,48 +591,24 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
     if !super::config::confirm(&format!("{}?", a.summary), o.yes)? {
         anyhow::bail!("not changed");
     }
-    let want = if enabled {
-        FirewallState::On
-    } else {
-        FirewallState::Off
-    };
-    let want_name = firewall_state_name(want);
-    let mut body = json!({ "enabled": enabled });
-    if let Some(list) = &admin_from {
-        body["admin_from"] = json!(list);
-    }
-    // only when asked: the GUI never asks
-    if o.lock_out {
-        body["lock_out"] = json!(true);
-    }
-    let mut done: Vec<String> = Vec::new();
+    let orders = Orders::open(&ops.ctl, &ops.env, super::map::DEFAULT_CLUSTER).await?;
+    let mut done = out::Progress::new();
     let mut states = Vec::new();
     for n in &nodes {
-        super::sites::admin_post(ops, n, "/admin/firewall", body.clone())
-            .await
-            .map_err(|e| anyhow::anyhow!("{}: {e} (done so far: {done:?})", n.name))?;
-        copy_firewall(&n.name, enabled, admin_from.as_deref())?;
-        done.push(format!("{}: node.toml", n.name));
-        let net = super::netops::wait_net_state(ops, n, super::netops::NetWant::Firewall(want))
-            .await
-            .map_err(|e| {
-                // on: an admin port that stops answering may be the firewall keeping azctl out
-                let hint = match enabled {
-                    true => " (if this machine is not in its admin_from, the firewall keeps azctl out now)",
-                    false => "",
-                };
-                anyhow::anyhow!("{}: the node firewall is not {want_name}: {e}{hint} (done so far: {done:?})", n.name)
-            })?;
-        done.push(format!("{}: {want_name}", n.name));
-        let fw = net.firewall;
+        let changed = orders.change_net(n.id, &NetChange::Firewall(filter)).await;
+        let changed = done.check(changed)?;
+        done.did(format!("{}: {}", n.name, filter_name(filter)));
+        done.check(copy_firewall(&n.name, filter))?;
+        let fw = changed.net().map(|net| &net.firewall);
         states.push(json!({
             "node": n.name,
-            "state": fw.state,
-            "admin_from": fw.admin_from,
-            "peers": fw.peers,
-            "error": fw.error,
+            "state": filter_name(filter),
+            "admin_from": fw.map(|fw| &fw.admin_from),
+            "peers": fw.map(|fw| fw.peers),
+            "error": fw.and_then(|fw| fw.error.as_ref()),
         }));
     }
+    orders.stop().await;
     // the nodes changed already: a log row that fails is a warning, not the command's error
     let summary = a.summary.clone();
     if let Some(w) = ops
@@ -727,20 +618,19 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
     {
         a.warnings.push(w);
     }
-    a.finish(json!({ "done": done, "nodes": states }));
+    let done = nodes
+        .iter()
+        .map(|n| format!("{}: {}", n.name, filter_name(filter)));
+    a.finish(json!({ "done": done.collect::<Vec<_>>(), "nodes": states }));
     Ok(a)
 }
 
-/// azctl's copy of node `name`'s node.toml with the change: `enabled`, and `admin_from` when
-/// given; its boot peers stay (no copy: nothing to do).
-fn copy_firewall(name: &str, enabled: bool, admin_from: Option<&[String]>) -> anyhow::Result<()> {
+/// azctl's copy of node `name`'s node.toml with the change; everything else in it stays (no copy: nothing to do).
+fn copy_firewall(name: &str, filter: Filter) -> anyhow::Result<()> {
     let Some(mut fw) = copied(name) else {
         return Ok(());
     };
-    fw.enabled = enabled;
-    if let Some(list) = admin_from {
-        fw.admin_from = list.to_vec();
-    }
+    fw.enabled = filter == Filter::On;
     let value = toml::Value::try_from(&fw).map_err(|e| anyhow::anyhow!(e.to_string()))?;
     super::netops::copy_key(name, "firewall", Some(value))
 }
@@ -795,42 +685,25 @@ pub fn status_text(d: &StatusDoc) -> String {
 mod tests {
     use super::*;
 
-    fn set_opts(
-        node: Option<&str>,
-        block: Option<&str>,
-        enabled: Option<bool>,
-        from: Option<&[&str]>,
-    ) -> SetOpts {
-        SetOpts {
-            node: node.map(String::from),
-            block: block.map(String::from),
-            enabled,
-            admin_from: from.map(|f| f.iter().map(|s| s.to_string()).collect()),
-            lock_out: false,
-            dry_run: true,
-            yes: false,
-        }
-    }
-
     #[test]
-    fn firewall_set_names_one_node_or_one_block_on_or_off_and_takes_only_ipv4_ranges() {
-        let one = set_opts(Some("n3"), None, Some(true), Some(&["198.51.100.7"]));
-        let (on, from) = set_usage("trial", &one).unwrap();
-        assert!(on);
-        assert_eq!(from, Some(vec!["198.51.100.7/32".to_string()]));
-        let block = set_opts(None, Some("b1"), Some(false), None);
-        assert_eq!(set_usage("trial", &block).unwrap(), (false, None));
-        let both =
-            set_usage("trial", &set_opts(Some("n3"), Some("b1"), Some(true), None)).unwrap_err();
+    fn firewall_set_names_one_node_or_one_block_on_or_off() {
+        let ask = |node: Option<&str>, block: Option<&str>, enabled| {
+            set_usage(&SetOpts {
+                node: node.map(String::from),
+                block: block.map(String::from),
+                enabled,
+                dry_run: true,
+                yes: false,
+            })
+        };
+        assert_eq!(ask(Some("n3"), None, Some(true)).unwrap(), Filter::On);
+        assert_eq!(ask(None, Some("b1"), Some(false)).unwrap(), Filter::Off);
+        let both = ask(Some("n3"), Some("b1"), Some(true)).unwrap_err();
         assert!(both.to_string().contains("--node"), "{both}");
         assert_eq!(out::kind_of(&both), out::USAGE);
-        let neither = set_usage("trial", &set_opts(None, None, Some(true), None));
-        assert!(neither.is_err(), "which nodes?");
-        let unsaid = set_usage("trial", &set_opts(Some("n3"), None, None, None)).unwrap_err();
+        assert!(ask(None, None, Some(true)).is_err(), "which nodes?");
+        let unsaid = ask(Some("n3"), None, None).unwrap_err();
         assert!(unsaid.to_string().contains("--enabled"), "{unsaid}");
-        let named = set_opts(Some("n3"), None, Some(true), Some(&["office"]));
-        let bad = set_usage("trial", &named).unwrap_err().to_string();
-        assert!(bad.contains("office"), "{bad}");
     }
 
     /// REVIEW28 C2-6: `firewall sync --admin-from 2001:db8:1::5` became `2001:db8:1::5/32` and a
@@ -1004,24 +877,6 @@ mod tests {
         });
     }
 
-    /// And `firewall set --admin-from`: a release environment refuses the empty list ("anyone")
-    /// and half the internet, before the request; the local stack takes both.
-    #[test]
-    fn x_delta_node_data_19_firewall_set_holds_its_list_to_the_rule_of_the_environments_build() {
-        let wide = set_opts(Some("n3"), None, Some(true), Some(&["0.0.0.0/0"]));
-        let anyone = set_opts(Some("n3"), None, Some(true), Some(&[]));
-        for (what, o) in [("half the internet", &wide), ("anyone", &anyone)] {
-            let e = set_usage("trial", o).expect_err(what);
-            assert_eq!(out::kind_of(&e), out::USAGE, "{what}");
-            assert!(format!("{e:#}").contains("--admin-from"), "{what}: {e:#}");
-            assert!(set_usage("live", o).is_err(), "{what}: live is a release");
-            assert!(set_usage("dev", o).is_ok(), "{what}: a dev build takes it");
-        }
-        // no --admin-from keeps each node's own
-        let keep = set_opts(Some("n3"), None, Some(true), None);
-        assert_eq!(set_usage("trial", &keep).unwrap(), (true, None));
-    }
-
     /// The class: no site of azctl applies the dev rule by hand. `netops::admin_from()` is the
     /// dev rule for callers that hold no `AdminFrom` yet; azctl's callers read a list for the
     /// environment's build ([`Env::admin_from`]).
@@ -1044,103 +899,46 @@ mod tests {
         .run();
     }
 
-    /// REVIEW28 C2-7: a new list is held to the one who sets it. The plan says the node refuses a
-    /// list without this machine's address, and what `--lock-out` changes; the flag goes into the
-    /// request body, and a plan without a list says nothing of it.
     #[test]
-    fn c2_7_the_plan_says_the_node_refuses_a_list_without_this_machine_and_what_lock_out_changes() {
-        let nodes = vec![("n1".to_string(), None)];
-        let list = ["198.51.100.0/24".to_string()];
-        let plain = set_plan(&nodes, true, Some(&list), false).unwrap();
-        let w = plain.warnings.join("\n");
-        assert!(w.contains("refuses") && w.contains("--lock-out"), "{w}");
-        let forced = set_plan(&nodes, true, Some(&list), true).unwrap();
-        let w = forced.warnings.join("\n");
-        assert!(w.contains("--lock-out: the nodes take"), "{w}");
-        let kept = set_plan(&nodes, true, None, false).unwrap();
-        assert!(!kept.warnings.join("\n").contains("--lock-out"));
-        let anyone = set_plan(&nodes, true, Some(&[]), false).unwrap();
-        assert!(!anyone.warnings.join("\n").contains("--lock-out"));
-        assert!(!SetOpts::default().lock_out);
-    }
-
-    #[test]
-    fn the_firewall_set_plan_goes_node_by_node_and_warns_what_it_opens_or_takes_away() {
-        let fw = |enabled: bool, from: &[&str]| azlin_proto::node_toml::Firewall {
-            enabled,
-            admin_from: from.iter().map(|s| s.to_string()).collect(),
-            peers: vec![],
-        };
-        let nodes = vec![
-            ("n1".to_string(), Some(fw(false, &["198.51.100.7/32"]))),
-            ("n2".to_string(), None),
-        ];
-        let on = set_plan(&nodes, true, None, false).unwrap();
+    fn the_firewall_set_plan_goes_node_by_node_and_warns_what_it_takes_away() {
+        let nodes = [("n1".to_string(), Some(false)), ("n2".to_string(), None)];
+        let on = set_plan(&nodes, Filter::On).unwrap();
         assert_eq!(on.action, "firewall set");
-        assert!(on.dry_run && !on.done);
+        assert!(on.dry_run && !on.done && !on.is_destructive());
         let said = &on.summary;
         assert!(said.contains(" on") && said.contains("n1, n2"), "{said}");
-        let steps = &on.steps;
-        assert_eq!(steps.len(), 4, "{steps:?}");
-        let post = "POST /admin/firewall";
-        assert!(steps[0].starts_with(&format!("n1: {post}")), "{steps:?}");
-        assert!(steps[1].starts_with("n1: wait"), "{steps:?}");
-        assert!(steps[2].starts_with(&format!("n2: {post}")), "{steps:?}");
-        let range = "198.51.100.7/32";
-        assert!(steps[0].contains(range), "n1 keeps its own: {steps:?}");
-        let w = on.warnings.join("\n");
-        assert!(w.contains("n1") && w.contains(range), "only there: {w}");
-        assert!(w.contains("n2") && w.contains("no copy"), "unknown: {w}");
-        assert!(!on.is_destructive());
-        let anyone = set_plan(&nodes, true, Some(&[]), false).unwrap();
-        let w = anyone.warnings.join("\n");
-        assert!(w.contains("anyone"), "{w}");
-        let off = set_plan(&nodes, false, None, false).unwrap();
+        let whose: Vec<_> = on
+            .steps
+            .iter()
+            .filter_map(|s| s.split(':').next())
+            .collect();
+        assert_eq!(
+            whose,
+            ["n1", "n1", "n2", "n2"],
+            "the next one after the yes"
+        );
+        assert!(on.steps[1].contains("says yes"), "{:?}", on.steps);
+        let off = set_plan(&nodes, Filter::Off).unwrap();
         assert!(off.summary.contains(" off"), "{}", off.summary);
         assert!(off.is_destructive(), "it takes a protection away");
         let w = off.warnings.join("\n");
         assert!(w.contains("mutual TLS"), "{w}");
         assert_eq!(off.details["enabled"], false);
-        assert!(set_plan(&[], true, None, false).is_err(), "no node");
-        // REVIEW28 B2-4: a range that covers half the internet is warned about, a narrow one is not
-        let wide = ["0.0.0.0/0".to_string()];
-        let w = set_plan(&nodes, true, Some(&wide), false)
-            .unwrap()
-            .warnings
-            .join("\n");
-        assert!(w.contains("covers half the internet"), "{w}");
-        let narrow = ["198.51.100.0/24".to_string()];
-        let w = set_plan(&nodes, true, Some(&narrow), false)
-            .unwrap()
-            .warnings
-            .join("\n");
-        assert!(!w.contains("half the internet"), "{w}");
+        assert!(set_plan(&[], Filter::On).is_err(), "no node");
     }
 
     #[test]
     fn firewall_set_reads_its_switches_from_the_command_line() {
         use clap::Parser;
-        let argv = [
-            "azctl",
-            "firewall",
-            "set",
-            "--node",
-            "n3",
-            "--enabled",
-            "false",
-            "--admin-from",
-            "198.51.100.7/32,192.0.2.0/24",
-            "--dry-run",
-        ];
-        let cli = super::super::Cli::try_parse_from(argv).unwrap();
+        let set = ["azctl", "firewall", "set", "--node", "n3"];
+        let read = |rest: &[&str]| super::super::Cli::try_parse_from(set.iter().chain(rest));
+        let cli = read(&["--enabled", "false", "--dry-run"]).unwrap();
         let super::super::Cmd::Firewall {
             cmd:
                 super::super::FirewallCmd::Set {
                     node,
                     block,
                     enabled,
-                    admin_from,
-                    lock_out,
                     dry_run,
                 },
         } = cli.cmd
@@ -1149,30 +947,8 @@ mod tests {
         };
         assert_eq!(node.as_deref(), Some("n3"));
         assert_eq!((block, enabled, dry_run), (None, Some(false), true));
-        let ranges = vec!["198.51.100.7/32".to_string(), "192.0.2.0/24".to_string()];
-        assert_eq!(admin_from, Some(ranges));
-        assert!(!lock_out, "asked for only on request");
-        // REVIEW28 C2-7: the flag that applies a list without this machine in it
-        let forced = [
-            "azctl",
-            "firewall",
-            "set",
-            "--node",
-            "n3",
-            "--enabled",
-            "true",
-            "--admin-from",
-            "198.51.100.0/24",
-            "--lock-out",
-        ];
-        let cli = super::super::Cli::try_parse_from(forced).unwrap();
-        let super::super::Cmd::Firewall {
-            cmd: super::super::FirewallCmd::Set { lock_out, .. },
-        } = cli.cmd
-        else {
-            panic!("firewall set --lock-out");
-        };
-        assert!(lock_out);
+        // who reaches a server is no setting of it any more: the order is signed
+        assert!(read(&["--enabled", "true", "--admin-from", "198.51.100.0/24"]).is_err());
     }
 
     /// Whether `ip` is inside `cidr` (IPv4).

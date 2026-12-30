@@ -426,8 +426,8 @@ fn not_changed(space: SpaceId, why: NoOrder) -> NotChanged {
         NoOrder::Lists(NoNewKey::NotMine(why)) => NotChanged::NoKey(why),
         NoOrder::Lists(NoNewKey::Refused(why)) => NotChanged::by_list(space, why),
         NoOrder::Lists(why) => NotChanged::Fault(Fault::NoNewKey(why)),
-        // No order here has a passkey.
-        why @ (NoOrder::AnotherPasskey | NoOrder::ListMoved) => {
+        // No order here has a passkey or names a manager for a space without one.
+        why @ (NoOrder::AnotherPasskey | NoOrder::ListMoved | NoOrder::ManagesItself) => {
             NotChanged::Fault(Fault::Computer(why.to_string()))
         }
     }

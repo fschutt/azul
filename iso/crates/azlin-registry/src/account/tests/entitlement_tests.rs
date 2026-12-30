@@ -709,8 +709,8 @@ fn s9d_05_the_order_of_the_kinds() {
     }
 }
 
-/// S9D-07 `payment_lifts_the_lapse_and_only_the_lapse` [M], the plain cases: a payment lifts a
-/// read-only lapse and a locked one; each step and each lift is a log line.
+/// S9D-07 `payment_lifts_the_lapse_and_only_the_lapse` [M], the plain cases: a payment lifts the
+/// lapse, a day after it began and half a year after; each step and each lift is a log line.
 #[test]
 fn s9d_07_a_payment_lifts_the_lapse() {
     let account = account_id(1);
@@ -744,11 +744,11 @@ fn s9d_07_a_payment_lifts_the_lapse() {
         ]
     );
 
-    // locked by the lapse, then paid
+    // nobody has paid for half a year, and then somebody does
     let mut world = World::new();
     world.put("v1", facts(account, 1), at(0, 0));
     assert_eq!(world.sweep(at(300, 0), 20).stepped, 1);
-    assert_eq!(world.account(&account).state, AccountState::Locked);
+    assert_eq!(world.account(&account).state, AccountState::ReadOnly);
     let mut paid = facts(account, 2);
     paid.period_until = Some(day(500));
     world.put("v2", paid, at(301, 0));
@@ -760,8 +760,8 @@ fn s9d_07_a_payment_lifts_the_lapse() {
     assert_eq!(
         world.lines(&account),
         vec![
-            (LogAction::Locked, "unpaid".to_string()),
-            (LogAction::Unlocked, "paid".to_string())
+            (LogAction::ReadOnly, "unpaid".to_string()),
+            (LogAction::Unlocked, "paid".to_string()),
         ]
     );
 }
@@ -812,6 +812,14 @@ fn s9d_07_and_only_the_lapse() {
     assert_eq!(
         (row.state, row.holds),
         (AccountState::Archived, holds_of(&[ReadOnlyWhy::Archived]))
+    );
+    // and nobody reads in the log that the payment has opened it
+    assert_eq!(
+        world.lines(&account),
+        [
+            (LogAction::ReadOnly, "unpaid".to_string()),
+            (LogAction::Archived, "marked".to_string())
+        ]
     );
 
     // a deletion stays
@@ -878,14 +886,14 @@ fn s9d_07_an_account_made_lapsed() {
         done(
             account,
             AccountWrite::Created,
-            AccountState::Locked,
-            holds_of(&[ReadOnlyWhy::Archived])
+            AccountState::ReadOnly,
+            holds_of(&[ReadOnlyWhy::Unpaid])
         )
     );
     assert_eq!(world.account(&account).step_due, None);
     assert_eq!(
         world.lines(&account),
-        vec![(LogAction::Locked, "unpaid".to_string())]
+        vec![(LogAction::ReadOnly, "unpaid".to_string())]
     );
 }
 
