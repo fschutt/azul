@@ -120,7 +120,7 @@ fn a_process_that_looks_at_a_job_reads_its_files_and_does_nothing_else() {
     fs::write(job.join("own"), "of the job").unwrap();
     let names = ["own".to_string()];
     let mut worked = Vec::new();
-    let order = Order::Look { digest: Digest::OfSource };
+    let order = Order::Look { digest: Digest::OfSource, most: 100 };
     Worker::locked().run(order, &[Place::whole(&job, May::Read)], &names, None, None, ON_A_DISK, &mut |tell| {
         if let Tell::Missing(name) = tell {
             worked.push(name);
@@ -128,7 +128,7 @@ fn a_process_that_looks_at_a_job_reads_its_files_and_does_nothing_else() {
     }).unwrap();
     assert_eq!(worked, ["may: read the job"]);
     // what it says of another file is not taken
-    assert!(Worker::locked().look(&job, &names, Digest::OfSource).is_err());
+    assert!(Worker::locked().look(&job, &names, Digest::OfSource, 100).is_err());
 }
 
 #[test]

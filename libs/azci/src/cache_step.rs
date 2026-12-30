@@ -64,7 +64,7 @@ const MOST_FRAME_BYTES: usize = 2 * CHUNK;
 const ZSTD_LEVEL: i32 = 3;
 /// What one entry holds as stored, unless `--max-mb` lowers it: the limit of a blob of the cache.
 pub const DEFAULT_MAX_BYTES: u64 = 1 << 30;
-/// The most plain bytes one entry may hold, before it is packed.
+/// The most plain bytes one entry may hold, before it is packed. The files that a step reads have no more either.
 const MOST_PLAIN_BYTES: u64 = 16 << 30;
 /// The newest entries of one step (repository, name, scope) that stay on a machine.
 const KEPT_PER_STEP: usize = 3;
@@ -679,7 +679,7 @@ pub fn dep_hashes(worker: &Result<Worker, String>, root: &Path, patterns: &[Stri
     let worker = worker.clone()?;
     let all = list_files(worker, root)?;
     let chosen: Vec<String> = select(worker, root, &all, patterns, outputs)?.into_iter().collect();
-    let found = worker.look(root, &chosen, Digest::OfSource)?;
+    let found = worker.look(root, &chosen, Digest::OfSource, MOST_PLAIN_BYTES)?;
     chosen.into_iter().zip(found).map(|(path, what)| match what {
         What::File { digest, .. } | What::Link { digest, .. } => Ok((path, digest)),
         What::Folder | What::Nothing => Err(format!("{path}: no file is there any more")),
@@ -1656,7 +1656,7 @@ fn refused(name: &str, key: &str, why: &str) -> SaveReport {
 /// The files under the output paths, with their hashes. Errors name the file.
 fn collect_outputs(worker: Worker, root: &Path, outputs: &[String]) -> Result<Vec<FileInfo>, String> {
     let mut files: BTreeMap<String, FileInfo> = BTreeMap::new();
-    for Found { path, what } in worker.walk(root, outputs, Digest::OfContent, MOST_FILES)? {
+    for Found { path, what } in worker.walk(root, outputs, Digest::OfContent, MOST_FILES, MOST_PLAIN_BYTES)? {
         match what {
             What::Nothing => return Err(format!("the output {path} is missing after the job")),
             What::Link { .. } => return Err(format!("{path} is a link: an output holds files")),

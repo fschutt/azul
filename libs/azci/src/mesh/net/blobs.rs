@@ -362,7 +362,7 @@ pub fn build_manifest(worker: Worker, top: &Path, names: &[String]) -> Result<(M
     let mut manifest = Manifest::default();
     let mut paths = HashMap::new();
     let mut total = 0u64;
-    for (name, found) in names.iter().zip(worker.look(top, names, Hashed::Sha384)?) {
+    for (name, found) in names.iter().zip(worker.look(top, names, Hashed::Sha384, MAX_TREE_BYTES)?) {
         let entry = match found {
             Found::File { bytes, mode, digest } => {
                 total = total.saturating_add(bytes);

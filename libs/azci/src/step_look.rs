@@ -63,10 +63,29 @@ pub(crate) struct Found {
     pub what: What,
 }
 
-fn what(stands: Stands, digest: Digest) -> Result<What, String> {
+/// How many bytes the files of one order may still have. It is asked before a file is read: a job can leave a file of 1 TB that takes no room on the disk, and
+/// its digest would keep the machine busy for an hour.
+struct Room {
+    most: u64,
+    left: u64,
+}
+
+impl Room {
+    fn of(most: u64) -> Room {
+        Room { most, left: most }
+    }
+
+    fn take(&mut self, bytes: u64) -> Result<(), String> {
+        self.left = self.left.checked_sub(bytes).ok_or_else(|| format!("with it the files hold more than {}", crate::textfmt::size(self.most)))?;
+        Ok(())
+    }
+}
+
+fn what(stands: Stands, digest: Digest, room: &mut Room) -> Result<What, String> {
     Ok(match stands {
         Stands::File(open) => {
             let (bytes, mode) = (open.size, open.mode);
+            room.take(bytes)?;
             let digest = match digest {
                 Digest::OfSource => open.id()?,
                 Digest::OfContent => cache::id_of_reader(HashRole::Content, open.bytes()).map_err(|e| e.to_string())?,
@@ -84,18 +103,21 @@ fn what(stands: Stands, digest: Digest) -> Result<What, String> {
     })
 }
 
-/// Tells what stands at each of `names`, in their order. A link on the way to one ends it with an error.
-pub(crate) fn look(root: &Path, names: &[String], digest: Digest, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+/// Tells what stands at each of `names`, in their order. A link on the way to one ends it with an error, and so do files of more than `most` bytes together.
+pub(crate) fn look(root: &Path, names: &[String], digest: Digest, most: u64, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+    let mut room = Room::of(most);
     for path in names {
         tell(Tell::Entry);
-        let what = step_read::below(root, path).and_then(|stands| what(stands, digest)).map_err(|why| format!("{path}: {why}"))?;
+        let what = step_read::below(root, path).and_then(|stands| what(stands, digest, &mut room)).map_err(|why| format!("{path}: {why}"))?;
         tell(Tell::Found(Found { path: path.clone(), what }));
     }
     Ok(())
 }
 
-/// Tells of everything at and below `starts` that is no folder, and of a start that is not there. At most `most` entries.
-pub(crate) fn walk(root: &Path, starts: &[String], digest: Digest, most: usize, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+/// Tells of everything at and below `starts` that is no folder, and of a start that is not there. At most `most` entries, and at most `bytes` in
+/// all files together.
+pub(crate) fn walk(root: &Path, starts: &[String], digest: Digest, most: usize, bytes: u64, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+    let mut room = Room::of(bytes);
     let mut stack = starts.to_vec();
     let mut told = 0;
     while let Some(path) = stack.pop() {
@@ -109,7 +131,7 @@ pub(crate) fn walk(root: &Path, starts: &[String], digest: Digest, most: usize, 
                 }
             }
             stands => {
-                let what = what(stands, digest).map_err(failed)?;
+                let what = what(stands, digest, &mut room).map_err(failed)?;
                 tell(Tell::Found(Found { path, what }));
                 told += 1;
             }

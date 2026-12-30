@@ -23,10 +23,10 @@ fn words(list: &[&str]) -> Vec<String> {
 fn each_name_gets_an_answer_in_its_place() {
     let bed = bed("each");
     let names = words(&["out/b.txt", "out", "gone", "a.txt"]);
-    let found = Worker::locked().look(&bed.join("work"), &names, Digest::Sha384).unwrap();
+    let found = Worker::locked().look(&bed.join("work"), &names, Digest::Sha384, 3).unwrap();
     let digest = crate::replicate::sha384_of(&bed.join("work/a.txt")).unwrap();
     assert!(matches!(found[..], [What::File { bytes: 2, .. }, What::Folder, What::Nothing, What::File { bytes: 1, digest: ref of_a, .. }] if *of_a == digest), "{found:?}");
-    assert_eq!(Worker::locked().look(&bed.join("work"), &[], Digest::Sha384), Ok(Vec::new()));
+    assert_eq!(Worker::locked().look(&bed.join("work"), &[], Digest::Sha384, 0), Ok(Vec::new()));
 }
 
 /// Example: a job makes `out/home -> ../../home`. Neither the key of a cache nor the list for another machine says what is in the home.
@@ -36,9 +36,9 @@ fn a_link_is_told_and_never_followed() {
     let bed = bed("link");
     let work = bed.join("work");
     std::os::unix::fs::symlink("../../home", work.join("out/home")).unwrap();
-    let why = Worker::locked().look(&work, &words(&["out/home/key"]), Digest::OfSource).unwrap_err();
+    let why = Worker::locked().look(&work, &words(&["out/home/key"]), Digest::OfSource, 100).unwrap_err();
     assert!(why.contains("is a link"), "{why}");
-    let mut found = Worker::locked().walk(&work, &words(&["out"]), Digest::OfContent, 10).unwrap();
+    let mut found = Worker::locked().walk(&work, &words(&["out"]), Digest::OfContent, 10, 100).unwrap();
     found.sort_by(|one, other| one.path.cmp(&other.path));
     let paths: Vec<&str> = found.iter().map(|one| one.path.as_str()).collect();
     assert_eq!(paths, ["out/b.txt", "out/deep/c.txt", "out/home"]);
@@ -49,9 +49,23 @@ fn a_link_is_told_and_never_followed() {
 #[test]
 fn a_walk_has_an_end() {
     let bed = bed("end");
-    let walk = |most: usize| Worker::locked().walk(&bed.join("work"), &words(&["a.txt", "out"]), Digest::OfContent, most);
-    assert_eq!(walk(3).unwrap().len(), 3);
-    assert!(walk(2).unwrap_err().contains("more than 2 files"));
+    let walk = |most: usize, bytes: u64| Worker::locked().walk(&bed.join("work"), &words(&["a.txt", "out"]), Digest::OfContent, most, bytes);
+    assert_eq!(walk(3, 6).unwrap().len(), 3);
+    assert!(walk(2, 6).unwrap_err().contains("more than 2 files"));
+    assert!(walk(3, 5).unwrap_err().contains("more than 5 B"));
+}
+
+/// Example: a job leaves a file of 1 TB that takes no room on the disk. The answer comes before one byte of it is read, or this test would run for an hour.
+#[test]
+fn a_file_over_the_limit_is_not_read() {
+    let bed = bed("sparse");
+    let work = bed.join("work");
+    fs::File::create(work.join("out/huge")).unwrap().set_len(1 << 40).unwrap();
+    let why = Worker::locked().look(&work, &words(&["a.txt", "out/huge"]), Digest::Sha384, 1 << 30).unwrap_err();
+    assert!(why.contains("out/huge") && why.contains("more than 1.0 GiB"), "{why}");
+    assert!(Worker::locked().walk(&work, &words(&["out"]), Digest::OfContent, 10, 1 << 30).unwrap_err().contains("out/huge"));
+    // the limit is for all files together
+    assert!(Worker::locked().look(&work, &words(&["a.txt", "out/b.txt"]), Digest::Sha384, 2).unwrap_err().contains("out/b.txt"));
 }
 
 #[test]

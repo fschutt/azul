@@ -1103,7 +1103,7 @@ fn an_output_or_a_manifest_behind_a_link_is_not_read() {
     let why = manifests_of(Worker::locked(), &work, &["x/s/Cargo.toml".to_string()]).unwrap_err();
     assert!(why.contains("through a link") && !why.contains("hush-hush"), "{why}");
     // a key that is made of a file of the person says what is in it
-    let hash = |path: &str| Worker::locked().look(&work, &[path.to_string()], Digest::OfSource);
+    let hash = |path: &str| Worker::locked().look(&work, &[path.to_string()], Digest::OfSource, 1 << 20);
     assert!(hash("x/s/Cargo.toml").unwrap_err().contains("is a link"));
     // the link itself is a dependency: it is what it names
     assert!(matches!(hash("x/s").unwrap()[..], [What::Link { .. }]));

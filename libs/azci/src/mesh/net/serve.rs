@@ -1821,7 +1821,7 @@ fn list_outputs(worker: Worker, finished: &Finished) -> Result<Listed, String> {
     }
     let (mut manifest, mut paths, mut total) = (Manifest::default(), Vec::new(), 0u64);
     // a job can leave a link to a file of this machine in the place of its file, of a folder above it and of its whole folder
-    for (name, what) in finished.outputs.iter().zip(worker.look(&finished.work, &finished.outputs, Digest::Sha384)?) {
+    for (name, what) in finished.outputs.iter().zip(worker.look(&finished.work, &finished.outputs, Digest::Sha384, MAX_OUTPUT_BYTES)?) {
         let (size, exec, id) = match what {
             What::File { bytes, mode, digest } => (bytes, mode & 0o111 != 0, digest),
             What::Link { .. } => return Err(format!("{name} is a link")),

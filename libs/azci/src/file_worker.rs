@@ -150,10 +150,10 @@ enum Order {
     Archive,
     Unarchive,
     Tree,
-    /// What stands at each name.
-    Look { digest: Digest },
-    /// Everything below the names, at most so many files.
-    Walk { digest: Digest, most: usize },
+    /// What stands at each name. The files have at most so many bytes together.
+    Look { digest: Digest, most: u64 },
+    /// Everything below the names, at most so many files, and so many bytes in all of them.
+    Walk { digest: Digest, most: usize, bytes: u64 },
     /// Whether one of the first `files` names is a file with one of the texts that follow them.
     Holds { files: usize },
     Names,
@@ -209,8 +209,8 @@ fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>
         (Order::Archive, [root], [files], _, Some(out)) => copied(serde_json::from_str::<Vec<FileInfo>>(files).map_err(|e| e.to_string()).and_then(|files| cache_step::write_archive(root, &files, &out, tell))),
         (Order::Unarchive, [archive, into], [entry], _, _) => copied(StepEntry::parse(entry).and_then(|entry| cache_step::unpack(archive, into, &entry, tell))),
         (Order::Tree, [to], _, Some(stream), _) => copied(tree_stream::receive(BufReader::with_capacity(1 << 16, stream), to, tell)),
-        (Order::Look { digest }, [root], _, _, _) => copied(step_look::look(root, names, digest, tell)),
-        (Order::Walk { digest, most }, [root], _, _, _) => copied(step_look::walk(root, names, digest, most, tell)),
+        (Order::Look { digest, most }, [root], _, _, _) => copied(step_look::look(root, names, digest, most, tell)),
+        (Order::Walk { digest, most, bytes }, [root], _, _, _) => copied(step_look::walk(root, names, digest, most, bytes, tell)),
         (Order::Holds { files }, [root], _, _, _) if files <= names.len() => {
             let (files, values) = names.split_at(files);
             step_look::holds(root, files, values, tell).map(Made::Holds).map_err(NotPacked::File)
@@ -459,9 +459,10 @@ impl Worker {
     }
 
     /// What stands at each of `names` below `root`, in their order. A link on the way to one of them is an error, and one in its place is told.
-    pub(crate) fn look(self, root: &Path, names: &[String], digest: Digest) -> Result<Vec<What>, String> {
+    /// The files have at most `most` bytes together: the first one over that is an error, and it is not read.
+    pub(crate) fn look(self, root: &Path, names: &[String], digest: Digest, most: u64) -> Result<Vec<What>, String> {
         let mut found = Vec::with_capacity(names.len());
-        self.finds(Order::Look { digest }, Place::whole(root, May::Read), names, &mut |one| {
+        self.finds(Order::Look { digest, most }, Place::whole(root, May::Read), names, &mut |one| {
             let asked = names.get(found.len()) == Some(&one.path);
             found.push(one.what);
             asked
@@ -469,10 +470,10 @@ impl Worker {
         if found.len() == names.len() { Ok(found) } else { Err(file(not_whole())) }
     }
 
-    /// Everything at and below `starts` that is no folder, at most `most` entries. Only these are open in `root`.
-    pub(crate) fn walk(self, root: &Path, starts: &[String], digest: Digest, most: usize) -> Result<Vec<Found>, String> {
+    /// Everything at and below `starts` that is no folder, at most `most` entries with `bytes` in all of them. Only these are open in `root`.
+    pub(crate) fn walk(self, root: &Path, starts: &[String], digest: Digest, most: usize, bytes: u64) -> Result<Vec<Found>, String> {
         let mut found = Vec::new();
-        self.finds(Order::Walk { digest, most }, Place::entries(root, May::Read, starts.to_vec()), starts, &mut |one| {
+        self.finds(Order::Walk { digest, most, bytes }, Place::entries(root, May::Read, starts.to_vec()), starts, &mut |one| {
             let asked = found.len() < most && cache_step::under_outputs(&one.path, starts);
             found.push(one);
             asked

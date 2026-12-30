@@ -278,4 +278,7 @@ fn no_link_brings_a_file_of_the_machine_back_as_an_output() {
     for (work, name) in [(&work, "file"), (&work, "above/node.key"), (&base.join("moved"), "node.key")] {
         assert!(listed(work, name).is_err(), "{}/{name} came back", work.display());
     }
+    // a file that is larger than all that comes back, and takes no room on this disk
+    std::fs::File::create(work.join("huge")).unwrap().set_len(1 << 40).unwrap();
+    assert!(listed(&work, "huge").unwrap_err().contains("more than 4.0 GiB"));
 }
