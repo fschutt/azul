@@ -491,6 +491,10 @@ pub enum RestoreRefusal {
     /// followed such numbers from record to record would go round in a circle.
     #[error("the row for {0} stands in the history of a restore that is not before this one")]
     NotBefore(RowName),
+    /// The signed tree has two rows with this name, and they say two things. The operator's program made a wrong
+    /// tree. Nobody can say which of the two rows holds.
+    #[error("the restore has two different rows for {0}")]
+    TwoRows(RowName),
     /// Two signed restores do not fit together: a copy that was made in the history of `earlier` ends
     /// before the entry with which that history began.
     #[error("{list} ends earlier in the restore {later} than in the restore {earlier}, from whose history its copy is")]
@@ -524,6 +528,7 @@ impl RestoreRefusal {
             | RestoreRefusal::WeakTree
             | RestoreRefusal::NotInOrder(_)
             | RestoreRefusal::NotBefore(_)
+            | RestoreRefusal::TwoRows(_)
             | RestoreRefusal::EndsBelow { .. }
             | RestoreRefusal::TooManyRows => RefusalClass::Refuse,
         }

@@ -2,21 +2,18 @@
 //! the plan, ids, and the seeded generators of random policies and patches (the property tests).
 //!
 //! Implements planning/architecture.md section 1.4 rule 2 (a failing seed replays: the generators
-//! draw from `azlin_seams::sim::Rng`) and the plan path rule R7 of COMMON-W1R.
+//! draw from `azlin_seams::sim::Rng`).
 
 #![allow(dead_code)]
 
-#[path = "../../../../scripts/ci/leave_out.rs"]
-mod leave_out;
-
-use leave_out::{leave_out, Needs};
 use std::fs;
 use std::path::PathBuf;
 
 use azlin_policy::{
-    AccountKind, AdminQuorum, AudienceClass, AudienceSet, AuditLevel, DeviceApproval,
-    ExternalSharing, LinkPolicy, LinkPolicyPatch, ManagedDefault, PaddingPolicy, Policy,
-    PolicyPatch, RequestPolicy, RequestPolicyPatch, UpdatePolicy,
+    AccountKind, AdminQuorum, AudienceClass, AudienceSet, AuditLevel, ClientVersion,
+    DeviceApproval, ExternalSharing, LinkMakers, LinkPolicy, LinkPolicyPatch, ManagedDefault,
+    PaddingPolicy, Policy, PolicyPatch, RequestPolicy, RequestPolicyPatch, UpdatePolicy,
+    ANY_CLIENT,
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{ByteCount, MemberId, Span};
@@ -35,28 +32,23 @@ pub const KINDS: [AccountKind; 4] = [
     AccountKind::Business,
 ];
 
-/// The plan, by the rule R7: `AZLIN_PLAN_MD`; else (an azul crate)
-/// `CARGO_MANIFEST_DIR/../../../azul-apps/planning/architecture.md`. `None` (and a printed
-/// `SKIPPED: plan not present`) when the file is absent and `AZLIN_PLAN_MD` is unset; a failure when
-/// it is set and the file cannot be read.
-pub fn plan_text() -> Option<String> {
-    let from_env = std::env::var_os("AZLIN_PLAN_MD");
-    let path = match &from_env {
-        Some(path) => PathBuf::from(path),
-        None => root().join("../../../azul-apps/planning/architecture.md"),
-    };
+/// A page of the plan of this repository.
+fn page(name: &str) -> String {
+    let path = root().join("../../planning").join(name);
     match fs::read_to_string(&path) {
-        Ok(text) => Some(text),
-        Err(error) => {
-            assert!(
-                from_env.is_none(),
-                "AZLIN_PLAN_MD is set but {} cannot be read: {error}",
-                path.display()
-            );
-            leave_out(Needs::Plan, "azul-apps is not beside this checkout");
-            None
-        }
+        Ok(text) => text,
+        Err(error) => panic!("{} cannot be read: {error}", path.display()),
     }
+}
+
+/// The plan, planning/architecture.md.
+pub fn plan_text() -> String {
+    page("architecture.md")
+}
+
+/// The tables of the plan, planning/tables.md.
+pub fn tables_text() -> String {
+    page("tables.md")
 }
 
 /// The cells of one row of a markdown table: the text between the pipes, trimmed.
@@ -209,6 +201,22 @@ fn padding(rng: &mut Rng) -> PaddingPolicy {
     pick(rng, PaddingPolicy::ALL)
 }
 
+fn makers(rng: &mut Rng) -> LinkMakers {
+    pick(rng, LinkMakers::ALL)
+}
+
+fn client(rng: &mut Rng) -> ClientVersion {
+    pick(
+        rng,
+        &[
+            ANY_CLIENT,
+            ClientVersion::new(1, 0, 0),
+            ClientVersion::new(1, 0, 7),
+            ClientVersion::new(2, 0, 0),
+        ],
+    )
+}
+
 fn devices(rng: &mut Rng) -> u8 {
     pick(rng, &[1, 3, 5, 10, 20])
 }
@@ -222,12 +230,11 @@ pub fn random_policy(rng: &mut Rng) -> Policy {
         managed_default: managed(rng),
         sso_required: flag(rng),
         sso_max_age: limit(rng),
-        enroll_hold: span(rng),
-        passkey_recovery: flag(rng),
         escrow_open_wait: span(rng),
         audit_level: audit(rng),
         admin_quorum: quorum(rng),
         link_policy: LinkPolicy {
+            makers: makers(rng),
             audiences: audiences(rng),
             max_expiry: limit(rng),
             password_for_anyone: flag(rng),
@@ -250,6 +257,7 @@ pub fn random_policy(rng: &mut Rng) -> Policy {
         external_sharing: sharing(rng),
         updates: updates(rng),
         padding: padding(rng),
+        min_client: client(rng),
     }
 }
 
@@ -271,12 +279,11 @@ pub fn random_patch(rng: &mut Rng) -> PolicyPatch {
         managed_default: maybe(rng, managed),
         sso_required: maybe(rng, flag),
         sso_max_age: maybe(rng, limit),
-        enroll_hold: maybe(rng, span),
-        passkey_recovery: maybe(rng, flag),
         escrow_open_wait: maybe(rng, span),
         audit_level: maybe(rng, audit),
         admin_quorum: maybe(rng, quorum),
         link_policy: LinkPolicyPatch {
+            makers: maybe(rng, makers),
             audiences: maybe(rng, audiences),
             max_expiry: maybe(rng, limit),
             password_for_anyone: maybe(rng, flag),
@@ -299,5 +306,6 @@ pub fn random_patch(rng: &mut Rng) -> PolicyPatch {
         external_sharing: maybe(rng, sharing),
         updates: maybe(rng, updates),
         padding: maybe(rng, padding),
+        min_client: maybe(rng, client),
     }
 }

@@ -5,20 +5,17 @@
 //!  key     s/<space>/p/<2 digits>/<32 digits>      a pack
 //!          s/<space>/.azlin/meta/<name>            a part of the repository
 //!          s/<space>/.azlin/drop/<request>/<drop>  a file that came in through a file request
-//!          s/<space>/.azlin/head                   the head
 //! ```
 //!
 //! A key is made here and nowhere else, and only out of ids and names that were checked when they were read.
-//! No text of a client reaches the store in another way. The head lies beside `meta/` and not in it: no name
-//! that a client can write leads there, so nobody replaces a head without saying which one he expects.
+//! No text of a client reaches the store in another way. The head of a space is no object: it is a row of the
+//! registry, beside the list of what it needs.
 
 use azlin_content::pack::storage_key;
 use azlin_content::PackId;
 use azlin_regbase::{AccountId, SpaceId};
 use azlin_wire::ids::{DropId, ObjectName, RepositoryName, RequestId};
 use azlin_wire::verbs::ObjectClass;
-
-use super::account::Writes;
 
 /// The bucket of an account.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -65,19 +62,6 @@ impl Place {
     }
 
     #[must_use]
-    pub fn head(account: &AccountId, space: &SpaceId) -> Place {
-        Place::head_in(&Bucket::of(account), space)
-    }
-
-    #[must_use]
-    pub fn head_in(bucket: &Bucket, space: &SpaceId) -> Place {
-        Place {
-            bucket: bucket.clone(),
-            key: format!("s/{space}/.azlin/head"),
-        }
-    }
-
-    #[must_use]
     pub const fn bucket(&self) -> &Bucket {
         &self.bucket
     }
@@ -103,7 +87,8 @@ fn key_of(space: &SpaceId, name: &ObjectName) -> String {
 /// What the keys of all objects of one kind in a space begin with.
 fn before(space: &SpaceId, class: ObjectClass) -> String {
     match class {
-        ObjectClass::Pack => format!("s/{space}/p/"),
+        // a pack with the records of a conversation has the name of a pack; its mark says that it is one
+        ObjectClass::Pack | ObjectClass::Records => format!("s/{space}/p/"),
         ObjectClass::Repository => format!("s/{space}/.azlin/meta/"),
         ObjectClass::Drop => format!("s/{space}/.azlin/drop/"),
     }
@@ -156,7 +141,7 @@ impl Shelf {
     pub fn name(&self, key: &str) -> Option<ObjectName> {
         let rest = key.strip_prefix(self.prefix.as_str())?;
         let name = match self.class {
-            ObjectClass::Pack => {
+            ObjectClass::Pack | ObjectClass::Records => {
                 let (_, id) = rest.split_once('/')?;
                 let id: PackId = id.parse().ok()?;
                 ObjectName::Pack { id }
@@ -178,43 +163,22 @@ impl Shelf {
     }
 }
 
-/// What lies at a place of the store.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Lies {
-    Head,
-    Object(ObjectName),
-}
-
-impl Lies {
-    #[must_use]
-    pub const fn writes(&self) -> Writes {
-        match self {
-            Lies::Head => Writes::Index,
-            Lies::Object(name) => Writes::of(name.class()),
-        }
-    }
-}
-
 /// What lies under a key of a bucket, for whoever has only these two, as the leader of the metadata group.
 /// `None`: this protocol puts nothing there. The old door could still have something there: in its buckets the
 /// entries begin with `.azlin/meta/`, without a space before it.
 #[must_use]
-pub fn what_lies_at(bucket: &str, key: &str) -> Option<Lies> {
+pub fn what_lies_at(bucket: &str, key: &str) -> Option<ObjectName> {
     let account: AccountId = bucket.parse().ok()?;
     let (space, _) = key.strip_prefix("s/")?.split_once('/')?;
     let space: SpaceId = space.parse().ok()?;
-    if Place::head(&account, &space).key() == key {
-        return Some(Lies::Head);
-    }
     let classes = [
         ObjectClass::Pack,
         ObjectClass::Repository,
         ObjectClass::Drop,
     ];
-    let name = classes
+    classes
         .into_iter()
-        .find_map(|class| Shelf::of(&account, &space, class).name(key));
-    name.map(Lies::Object)
+        .find_map(|class| Shelf::of(&account, &space, class).name(key))
 }
 
 fn sixteen(digits: &str) -> Option<[u8; 16]> {
