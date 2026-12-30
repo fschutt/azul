@@ -68,6 +68,10 @@ azlin-sync-node = { workspace = true }
 azlin-known = { workspace = true }
 # the signed time and the heads of the logs
 azlin-chain = { workspace = true }
+# what time it is, by signed time servers and the clocks of the voters
+azlin-timeguard = { workspace = true }
+# the steps in which an account goes that its owner has deleted
+azlin-erasure = { workspace = true }
 # A server that was started from the ISO takes the same signed orders as a provider's rescue system, with the same code.
 azlin-node-setup = { workspace = true }
 azlin-orders = { workspace = true }
@@ -130,7 +134,6 @@ time = { workspace = true }
 azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
-azlin-erasure = { workspace = true }
 azlin-guest-proof = { workspace = true, features = ["testkit"] }
 # the rows of a space in a test
 azlin-spaces = { workspace = true }

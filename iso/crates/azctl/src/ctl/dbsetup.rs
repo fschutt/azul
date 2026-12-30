@@ -18,7 +18,7 @@ use super::config::{secret_name, CtlConfig};
 use super::providers::configured;
 use super::turso::Platform;
 
-/// The databases of the set that do not exist yet in a fresh environment.
+/// The databases of the set that do not exist yet in a fresh environment. The other four lie beside `ctl`, and `azctl db move` takes them out.
 pub const NEW: [Db; 3] = [Db::Ops, Db::Accounts, Db::Biz];
 
 /// How long a token of a new database lives (renewed by the token server for the token server's own, by `azctl` for AzCtl's).
@@ -232,6 +232,15 @@ pub fn handle(db: Db, url: &str, token: &str) -> Handle<azinit::util::http::Reqw
     )
 }
 
+/// A handle of `db` at an address of its own, which takes the tables of `db` alone.
+#[must_use]
+pub fn handle_apart(db: Db, url: &str, token: &str) -> Handle<azinit::util::http::Reqwest> {
+    Handle::apart(
+        db,
+        azinit::util::http::control_client(url, Some(token.to_string())),
+    )
+}
+
 /// What "Make and check the databases" did, for the page and the CLI.
 pub struct Outcome {
     /// What was made and applied, a line each (and what could not be: the page says so in words).
@@ -343,4 +352,4 @@ pub async fn run(cfg: &mut CtlConfig, env: &str) -> anyhow::Result<Outcome> {
 
 #[cfg(test)]
 #[path = "dbsetup_tests.rs"]
-mod tests;
+pub(crate) mod tests;

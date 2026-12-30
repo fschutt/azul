@@ -217,7 +217,7 @@ impl Look<'_> {
         };
         let scopes = vec![LinkScope::Read(link.now.link())];
         let claims = CredentialClaims::new(caller.known.since, caller.known.until, scopes);
-        let record = record_of(self.view, &link.account, &link.now)?;
+        let record = record_of(self.view, self.teams, &link.account, &link.now, self.now)?;
         Ok(may_read(&record, &claims, self.now, &object, range))
     }
 
@@ -234,7 +234,7 @@ impl Look<'_> {
         if link.now.space() != *space {
             return Err(No::Is(May::Never));
         }
-        let record = record_of(self.view, &link.account, &link.now)?;
+        let record = record_of(self.view, self.teams, &link.account, &link.now, self.now)?;
         let on = record.options().comment
             && record.comment_log() == Some(&LogId::from_bytes(*log.as_bytes()));
         if !(on && writes_into(caller, log)) {

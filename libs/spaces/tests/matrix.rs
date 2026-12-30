@@ -379,6 +379,8 @@ fn admin_override_needs_the_admin_quorum() {
         SpaceRefusal::QuorumShort { have: 1, need: 2 }
     );
     let mut w = orphaned_business();
+    w.account
+        .add_person(21, AccountRole::Admin, MemberKind::Person);
     w.account.suspend(1);
     assert_eq!(
         refusal_of(w.try_admit_as(device(2), manager_for_8.clone(), &[device(1)])),
@@ -417,6 +419,43 @@ fn admin_override_needs_the_admin_quorum() {
         .expect("a team's quorum is one person");
     assert_eq!(admitted.authority(), Authority::AdminOverride);
     assert!(admitted.cosigners().is_empty());
+}
+
+#[test]
+fn the_admin_quorum_is_never_larger_than_the_number_of_admins() {
+    let manager_for_8 = grant_op(m(8), SpaceRole::Manager);
+
+    // The rule of a business says two. There are an owner and an admin, so it takes both.
+    let w = orphaned_business();
+    assert_eq!(
+        refusal_of(w.try_admit_as(device(1), manager_for_8.clone(), &[])),
+        SpaceRefusal::QuorumShort { have: 1, need: 2 }
+    );
+    w.try_admit_as(device(1), manager_for_8.clone(), &[device(2)])
+        .expect("the owner and the admin");
+
+    // The admin leaves, and the owner is the only one who could sign.
+    let mut w = orphaned_business();
+    w.account.suspend(2);
+    let admitted = w
+        .try_admit_as(device(1), manager_for_8.clone(), &[])
+        .expect("the owner alone");
+    assert_eq!(admitted.authority(), Authority::AdminOverride);
+    assert!(admitted.cosigners().is_empty());
+
+    // An app with the role of an admin signs no second time for him, so it is not counted among those who could.
+    w.account
+        .add_person(20, AccountRole::Admin, MemberKind::App);
+    w.try_admit_as(device(1), manager_for_8.clone(), &[])
+        .expect("the owner alone, beside an app");
+
+    // A second person does count, also when nobody asked him to sign.
+    w.account
+        .add_person(21, AccountRole::Admin, MemberKind::Person);
+    assert_eq!(
+        refusal_of(w.try_admit_as(device(1), manager_for_8, &[])),
+        SpaceRefusal::QuorumShort { have: 1, need: 2 }
+    );
 }
 
 #[test]

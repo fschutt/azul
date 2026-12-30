@@ -1,8 +1,6 @@
 //! The leader of a group of two servers: who gets a copy of the keys, and what happens when the second server is away, shows a key that is not
 //! its own, or is taken out.
 
-use std::collections::BTreeMap;
-
 use azlin_proto::keys::Seed;
 use azlin_proto::placement::map::ServerState;
 use azlin_regbase::{KeyEpoch, VoterId};
@@ -10,23 +8,12 @@ use azlin_registry::keys::SealLabel;
 use azlin_registry::rows::{KeyEpochRow, KeyKind, VoterSet};
 use azlin_registry::Change;
 
-use super::super::bed::{at, Bed, GROUP, T0};
+use super::super::bed::{at, Bed, Says, GROUP, T0};
 use super::*;
-
-/// What each other server says when it is asked for its box key. One that is not in the list is away.
-struct Says(BTreeMap<ServerId, String>);
-
-impl Voters for Says {
-    async fn box_key(&self, server: ServerId) -> Result<String, String> {
-        self.0.get(&server).cloned().ok_or("away".to_string())
-    }
-}
 
 /// The leader asks the others, which say `says`, and does what the plan says. Gives the reasons of everything that did not go.
 async fn led(bed: &mut Bed, says: &[(ServerId, &Seed)]) -> Vec<String> {
-    let says = says.iter();
-    let says = says.map(|(id, seed)| (*id, seed.box_key().public_b64()));
-    let mut failed = the_others(&Says(says.collect()), &bed.keys).await;
+    let mut failed = the_others(&Says::of(says), &bed.keys).await;
     failed.extend(bed.lead(at(60)).await);
     failed
 }

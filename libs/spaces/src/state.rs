@@ -864,6 +864,9 @@ impl StateWriter {
         self.n32(request.most_files.get());
         self.n64(request.most_bytes.get());
         self.stamp(row.made_at);
+        self.bytes(row.by.account.as_bytes());
+        self.bytes(row.by.member.as_bytes());
+        self.stamp(row.set_at);
         self.opt_stamp(row.ended_at);
     }
 
