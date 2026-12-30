@@ -114,14 +114,18 @@ fn file_of(folder: &Path, asset: &Asset, platform: &str) -> Result<ReleaseFile, 
 ///
 /// A halted release takes its fix along: when nothing else on offer closes the hole, `safe-from` becomes `not-yet` by itself.
 ///
+/// `others` are the lists of all channels that are online ([`newest_lists`]): a hole that one of them names is known in this list too.
+///
 /// # Errors
 ///
-/// A file that is missing or that a client would refuse, an app without a folder, a version that is not above the one before.
+/// A file that is missing or that a client would refuse, an app without a folder, a version that is not above the one before, a known hole that this
+/// list would forget.
 pub fn list_of(
     folder: &Path,
     assets: &[Asset],
     plan: &Plan,
     before: Option<&List>,
+    others: &[List],
 ) -> Result<List, Refusal> {
     let bad = |why: String| Refusal::new(Why::Unreadable, why);
     let mut apps: BTreeMap<String, AppRelease> = BTreeMap::new();
@@ -180,11 +184,24 @@ pub fn list_of(
         if before.channel != plan.channel || before.issued >= plan.issued {
             return Err(bad(format!("the list before is of the channel {} and of {}: a new one has to be of the same channel and later", before.channel, before.issued)));
         }
+        let online = others.iter().find(|l| l.channel == plan.channel);
+        if let Some(online) = online.filter(|online| online.issued > before.issued) {
+            return refuse(
+                Why::Older,
+                format!(
+                    "the {} list that is online is of {}, and the one that was signed here last is of {}: a later one was signed somewhere else",
+                    plan.channel,
+                    date(online.issued),
+                    date(before.issued)
+                ),
+            );
+        }
     }
-    name_holes(&mut releases, plan, before)?;
+    let fresh: Vec<String> = releases.iter().map(|r| r.app.clone()).collect();
     if let Some(before) = before {
         keep_from(before, plan, &mut releases)?;
     }
+    name_holes(&mut releases, &fresh, plan, before, others)?;
     reopen_holes(&mut releases);
     releases.sort_by(|a, b| {
         a.app
@@ -201,42 +218,143 @@ pub fn list_of(
     List::parse(&list.text())
 }
 
-/// Gives each release of the plan its `safe-from`: the one that the plan names, or the one of the list before. An app whose hole this release closes gets
-/// it for everyone at once, unless the release is halted.
+/// Of several lists the newest one of each channel. Within a channel no hole is forgotten, so the newest list names all that are known there.
+#[must_use]
+pub fn newest_lists(lists: Vec<List>) -> Vec<List> {
+    let mut newest: BTreeMap<String, List> = BTreeMap::new();
+    for list in lists {
+        let is_older = newest
+            .get(&list.channel)
+            .is_some_and(|have| have.issued >= list.issued);
+        if !is_older {
+            newest.insert(list.channel.clone(), list);
+        }
+    }
+    newest.into_values().collect()
+}
+
+/// A hole of an app that a list names: the value of its newest version there, and that version.
+struct Mark<'a> {
+    channel: &'a str,
+    safe_from: &'a SafeFrom,
+    beside: &'a str,
+}
+
+impl Mark<'_> {
+    /// Whether a list that offers `version` is behind this mark. The fix 0.4.0-beta.2 says nothing of the version 0.3.2 of the stable channel, which
+    /// may have the same fix.
+    fn is_ahead_of(&self, version: &str) -> bool {
+        match self.safe_from {
+            SafeFrom::NoHoleKnown => false,
+            SafeFrom::Version(safe) => version::newer(safe, version),
+            SafeFrom::NotYet => version::newer(self.beside, version),
+        }
+    }
+}
+
+/// The holes of `app` that `lists` name.
+fn marks_of<'a>(lists: impl Iterator<Item = &'a List>, app: &str) -> Vec<Mark<'a>> {
+    lists
+        .filter_map(|list| {
+            list.newest(app).map(|r| Mark {
+                channel: &list.channel,
+                safe_from: &r.safe_from,
+                beside: &r.version,
+            })
+        })
+        .filter(|mark| *mark.safe_from != SafeFrom::NoHoleKnown)
+        .collect()
+}
+
+/// The highest of `marks`: `not-yet`, else the highest version, else `none`.
+fn highest(marks: &[&Mark<'_>]) -> SafeFrom {
+    let mut high = &SafeFrom::NoHoleKnown;
+    for mark in marks {
+        let is_higher = match (high, mark.safe_from) {
+            (SafeFrom::NotYet, _) | (_, SafeFrom::NoHoleKnown) => false,
+            (_, SafeFrom::NotYet) | (SafeFrom::NoHoleKnown, SafeFrom::Version(_)) => true,
+            (SafeFrom::Version(have), SafeFrom::Version(new)) => version::newer(new, have),
+        };
+        if is_higher {
+            high = mark.safe_from;
+        }
+    }
+    high.clone()
+}
+
+/// Gives the newest version of each app its `safe-from`: the one that the plan names, or the highest one that the list before and the lists of all
+/// channels name. An app of the release (`fresh`) whose hole it closes goes to everyone at once, unless the release is halted.
+///
+/// A mark of another channel can be ahead of everything that this list offers. It cannot be taken over then, and `none` would forget it: the plan has to
+/// name a value for this channel.
 ///
 /// # Errors
 ///
-/// An app that is not in the release, a version above the release ([`Why::Unreadable`]), or a value below the one before ([`Why::Older`]).
+/// [`Why::Unreadable`]: an app that is not in the list, or a version above the one on offer. [`Why::Older`]: a known hole would be forgotten.
 fn name_holes(
     releases: &mut [AppRelease],
+    fresh: &[String],
     plan: &Plan,
     before: Option<&List>,
+    others: &[List],
 ) -> Result<(), Refusal> {
     let unknown = |app: &&String| *app != "*" && !releases.iter().any(|r| r.app == **app);
     if let Some(app) = plan.safe_from.keys().find(unknown) {
         return refuse(
             Why::Unreadable,
-            format!("the plan names the safe version of {app}, which is not in this release"),
+            format!("the plan names the safe version of {app}, which is not in this list"),
         );
     }
-    for release in releases {
-        let online = before.and_then(|b| b.newest(&release.app));
-        let (was, offered) = online.map_or((&SafeFrom::NoHoleKnown, "none"), |r| {
-            (&r.safe_from, r.version.as_str())
-        });
-        let named = plan
+    let mut newest: BTreeMap<String, String> = BTreeMap::new();
+    for r in releases.iter() {
+        let have = newest.entry(r.app.clone()).or_default();
+        if version::newer(&r.version, have) {
+            have.clone_from(&r.version);
+        }
+    }
+    for release in releases
+        .iter_mut()
+        .filter(|r| newest.get(&r.app) == Some(&r.version))
+    {
+        let own = marks_of(before.into_iter(), &release.app);
+        let theirs = marks_of(others.iter(), &release.app);
+        let (ahead, within): (Vec<&Mark<'_>>, Vec<&Mark<'_>>) = theirs
+            .iter()
+            .partition(|mark| mark.is_ahead_of(&release.version));
+        let known: Vec<&Mark<'_>> = own.iter().chain(within).collect();
+        let for_all = plan
             .safe_from
-            .get(&release.app)
-            .or_else(|| plan.safe_from.get("*"));
-        let safe_from = named.unwrap_or(was).clone();
-        if safe_from.forgets(was, offered) {
+            .get("*")
+            .filter(|_| fresh.contains(&release.app));
+        let named = plan.safe_from.get(&release.app).or(for_all);
+        let safe_from = named.cloned().unwrap_or_else(|| highest(&known));
+        if let Some(mark) = known
+            .iter()
+            .find(|mark| safe_from.forgets(mark.safe_from, mark.beside))
+        {
             return refuse(
                 Why::Older,
                 format!(
-                    "{} {offered} has safe-from {} in the list before, this one says {}: a known hole is never forgotten",
+                    "{} {} has safe-from {} in the {} list, this one says {}: a known hole is never forgotten",
                     release.app,
-                    was.text(),
+                    mark.beside,
+                    mark.safe_from.text(),
+                    mark.channel,
                     safe_from.text()
+                ),
+            );
+        }
+        if let (SafeFrom::NoHoleKnown, Some(mark)) = (&safe_from, ahead.first()) {
+            return refuse(
+                Why::Older,
+                format!(
+                    "{} {} has safe-from {} in the {} list, and this list has only {}: name the lowest version without the hole on this channel (--safe-from {}=VERSION), or not-yet",
+                    release.app,
+                    mark.beside,
+                    mark.safe_from.text(),
+                    mark.channel,
+                    release.version,
+                    release.app
                 ),
             );
         }
@@ -244,7 +362,7 @@ fn name_holes(
             return refuse(
                 Why::Unreadable,
                 format!(
-                    "{} is safe from {} on, and this release is only {}",
+                    "{} is safe from {} on, and this list has only {}",
                     release.app,
                     safe_from.text(),
                     release.version
@@ -329,9 +447,9 @@ fn keep_from(before: &List, plan: &Plan, releases: &mut Vec<AppRelease>) -> Resu
     Ok(())
 }
 
-/// The preview: one line for each app and version with its systems and sizes, and what changes against the list before.
+/// The preview: one line for each app and version with its systems and sizes, and what changes against the list before. `others` as in [`list_of`].
 #[must_use]
-pub fn preview(list: &List, before: Option<&List>) -> String {
+pub fn preview(list: &List, before: Option<&List>, others: &[List]) -> String {
     let mut out = format!(
         "channel {}, made {}, ends {}\n",
         list.channel,
@@ -340,7 +458,14 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
     );
     for r in &list.releases {
         // A release that is taken over as it was: whoever signs sees that it is an old one, and which files it has.
-        let kept = before.is_some_and(|b| b.releases.contains(r));
+        // (What it says of holes may be new all the same.)
+        let is_same = |old: &AppRelease| {
+            *r == AppRelease {
+                safe_from: r.safe_from.clone(),
+                ..old.clone()
+            }
+        };
+        let kept = before.is_some_and(|b| b.of(&r.app).any(is_same));
         let was = before
             .and_then(|b| b.newest(&r.app))
             .map_or("new", |old| old.version.as_str());
@@ -377,6 +502,11 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
         if let Some(hole) = hole {
             out.push_str(&format!("  {:<20} {hole}\n", ""));
         }
+        if is_newest {
+            for line in channel_lines(list, r, before, others) {
+                out.push_str(&format!("  {:<20} {line}\n", ""));
+            }
+        }
         if r.rollout.is_halted() && !kept {
             for line in halted_lines(list, r, before) {
                 out.push_str(&format!("  {:<20} {line}\n", ""));
@@ -408,6 +538,40 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
         out.push_str(&format!("  {app:<20} is no longer in the list\n"));
     }
     out
+}
+
+/// What the lists of the other channels say of the holes of `r`, where it differs from this one.
+fn channel_lines(
+    list: &List,
+    r: &AppRelease,
+    before: Option<&List>,
+    others: &[List],
+) -> Vec<String> {
+    let was = before.map_or(&SafeFrom::NoHoleKnown, |b| b.safe_from(&r.app));
+    let mut lines = Vec::new();
+    for other in others.iter().filter(|other| other.channel != list.channel) {
+        let Some(theirs) = other.newest(&r.app) else {
+            continue;
+        };
+        let (channel, said) = (&other.channel, theirs.safe_from.text());
+        if theirs.safe_from.forgets(&r.safe_from, &r.version) {
+            lines.push(format!(
+                "the {channel} list says safe-from {said} and does not know this hole: sign it again too"
+            ));
+        }
+        if r.safe_from == theirs.safe_from && r.safe_from != *was {
+            lines.push(format!(
+                "safe-from {said} comes from the {channel} list: {} has to have that fix too, or say not-yet",
+                r.version
+            ));
+        } else if r.safe_from.forgets(&theirs.safe_from, &theirs.version) {
+            lines.push(format!(
+                "the {channel} list says safe-from {said} beside {}: is that hole closed here too?",
+                theirs.version
+            ));
+        }
+    }
+    lines
 }
 
 /// What it means that `r` is halted: what people get instead, and that the hole it closed is open again.

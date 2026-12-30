@@ -107,7 +107,7 @@ fn publish(web: &Path, version: &str, issued: u64, key: &Keys) {
         app: "AzWriter".into(),
         column: column.into(),
     };
-    let list = list_of(&files, &[asset], &plan, None).unwrap();
+    let list = list_of(&files, &[asset], &plan, None, &[]).unwrap();
     let bundle = Bundle::new(
         Vec::new(),
         root().signed(statement(1, &root(), &release_key()).text()),

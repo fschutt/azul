@@ -19,6 +19,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+import urllib.error
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -109,8 +110,36 @@ class Parts(Folder):
         self.assertEqual(found(entry("azworkspace", "0.3.1", "none"), entry("azwriter", "0.3.1", "not-yet")), ["azwriter"])
         # the fix is there, and the version before it stays in the list as it was
         self.assertEqual(found(entry("azwriter", "0.3.2", "0.3.2"), entry("azwriter", "0.3.1", "not-yet")), [])
-        # an app of another release was asked about when it was signed
-        self.assertEqual(found(entry("azmail", "0.3.1", "not-yet")), [])
+        # an app that only stays in the list was asked about when it began to say so
+        kept = entry("azmail", "0.3.1", "not-yet")
+        self.assertEqual(sign_apps.without_fix(kept, self.assets, kept), [])
+        self.assertEqual(sign_apps.without_fix(kept, self.assets, entry("azmail", "0.3.1", "none")), ["azmail"])
+
+    def test_a_list_that_cannot_be_fetched_stops_the_signing(self):
+        web = {}
+
+        def fetch(url):
+            if isinstance(web.get(url), Exception):
+                raise web[url]
+            return web.get(url)
+
+        def lists():
+            with unittest.mock.patch.object(sign_apps, "fetch", fetch):
+                return [(channel, path.read_bytes()) for channel, path in sign_apps.online_lists(self.root, ["one/{channel}", "two/{channel}"])]
+        self.assertEqual(lists(), [], "no channel has a list yet")
+        web["one/stable"], web["two/stable"] = b"a", b"b"
+        self.assertEqual(lists(), [("stable", b"a"), ("stable", b"b")])
+        web["two/stable"] = OSError("away")
+        self.assertEqual(lists(), [("stable", b"a")], "one of the two addresses is enough")
+        # the beta list may be there: one address does not answer, the other one says that there is none
+        web["one/beta"] = urllib.error.HTTPError("one/beta", 503, "busy", None, None)
+        with self.assertRaisesRegex(sign_apps.Refused, "the beta list could not be fetched"):
+            lists()
+
+    def test_the_addresses_of_the_lists_are_the_ones_of_the_apps(self):
+        addresses = sign_apps.list_addresses()
+        self.assertEqual(addresses[0], "https://azlin.io/dl/updates/{channel}.json")
+        self.assertEqual(len(addresses), 2)
 
     def test_the_compiled_root_keys_are_read(self):
         path = self.root / "anchors.rs"
@@ -141,6 +170,11 @@ class Signing(Folder):
         text.write_text(release_root.key_statement(1, int(time.time()), 400, root[1], self.key[1]))
         subprocess.run([f"{BIN}/azlin_sign", "sign", root[0], text, f"{text}.sig"], check=True, stdout=subprocess.DEVNULL)
         self.root_key, self.pins = root, release_root.pin(1, root[1])
+        # what is online: the address and its bytes, or an error. No test asks the network.
+        self.web = {}
+        patch = unittest.mock.patch.object(sign_apps, "fetch", self.fetch)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.programs(b"")
 
     def programs(self, version, apps=("AzWriter", "AzWorkspace")):
@@ -148,6 +182,14 @@ class Signing(Folder):
         for app in apps:
             key = release_keys.release_key().encode() if app == "AzWorkspace" else b""
             self.add(app, app.encode() + version + key + self.pins.encode())
+
+    def fetch(self, url):
+        if isinstance(self.web.get(url), Exception):
+            raise self.web[url]
+        return self.web.get(url)
+
+    def upload(self, name, channel):
+        self.web[sign_apps.list_addresses()[0].replace("{channel}", channel)] = (self.root / name).read_bytes()
 
     def new_folder(self, name):
         self.release = self.root / name
@@ -250,6 +292,13 @@ class Signing(Folder):
         self.assertEqual(code, 0, said)
         self.assertEqual(self.listed("after.json"), ["azworkspace 0.4.0", "azwriter 0.4.0"])
         self.assertEqual(self.safe("after.json"), ["none", "0.3.0"])
+        # The stable list that is online is still the one of the stolen key. Nothing of it is believed, and that is said.
+        self.web[sign_apps.list_addresses()[0].replace("{channel}", "stable")] = (self.root / "stolen.json").read_bytes()
+        (self.statements / "signed-stable.json").unlink()
+        time.sleep(1.1)
+        code, said = self.sign("0.5.0-beta.1", "beta.json", "--channel", "beta", secret=new[0])
+        self.assertEqual((code, (self.root / "beta.json").exists()), (1, False), said)
+        self.assertIn("is of a release key that was replaced", said)
 
     def test_a_closed_hole_goes_to_everyone_at_once_and_is_not_forgotten(self):
         self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)
@@ -269,6 +318,35 @@ class Signing(Folder):
         code, said = self.sign("0.3.3", "back.json", "--safe-from", "azwriter=none")
         self.assertEqual((code, (self.root / "back.json").exists()), (1, False), said)
         self.assertIn("a known hole is never forgotten", said)
+
+    def test_a_hole_that_stable_names_is_known_in_the_first_beta_list(self):
+        self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        self.assertEqual(self.sign("0.3.1", "fix.json", "--closes-hole", "azwriter")[0], 0)
+        time.sleep(1.1)
+        # signed here and not online yet: the copy in the folder of the statements knows it
+        code, said = self.sign("0.4.0-beta.1", "copy.json", "--channel", "beta")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.safe("copy.json"), ["none", "0.3.1"])
+        self.assertIn("safe-from 0.3.1 comes from the stable list", said)
+        # signed on another computer: only what is online knows it
+        for channel in sign_apps.CHANNELS:
+            (self.statements / f"signed-{channel}.json").unlink()
+        self.upload("fix.json", "stable")
+        code, said = self.sign("0.4.0-beta.1", "online.json", "--channel", "beta")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.safe("online.json"), ["none", "0.3.1"])
+        time.sleep(1.1)
+        code, said = self.sign("0.4.0-beta.2", "none.json", "--channel", "beta", "--safe-from", "azwriter=none")
+        self.assertEqual((code, (self.root / "none.json").exists()), (1, False), said)
+        self.assertIn("a known hole is never forgotten", said)
+        # the server is away, or it sends the list of another channel
+        address = sign_apps.list_addresses()[0].replace("{channel}", "stable")
+        for wrong, why in ((OSError("away"), "the stable list could not be fetched"), ((self.root / "online.json").read_bytes(), "the stable list")):
+            self.web[address] = wrong
+            code, said = self.sign("0.4.0-beta.2", "away.json", "--channel", "beta")
+            self.assertEqual((code, (self.root / "away.json").exists()), (1, False), said)
+            self.assertIn(why, said)
 
     def test_a_halted_fix_opens_the_hole_again_and_asks_for_a_yes(self):
         self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)

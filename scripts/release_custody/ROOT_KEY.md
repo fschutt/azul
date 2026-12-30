@@ -64,5 +64,7 @@ systems, asks for the version, signs once for all of them and checks the result 
 - Never take the newest version of an app out of the list: apps refuse to go back. A bad release is halted (the same call with `--rollout halted`) or replaced by a higher version. Halted: nobody is offered it, new people get the version before it. That holds for AzWorkspace and the apps. The download page, Homebrew, winget and the other package managers know nothing of the list: put the version before it back there by hand.
 - The release closes a security hole: `--closes-hole azmail,azdrive`, or `all`. These apps go to everyone at once, and whoever has an older version is told that
   it has a hole, also after later releases.
+- The signing reads the lists of all channels online, for the known holes only: what stable names is known in the next beta list, and the other way round. Without them nothing
+  is signed. After a release that closes a hole, sign the list of the other channel again too.
 - A list counts for 400 days. Sign it again before, also without a new release.
 - `RELEASE_FLOORS` (anchors.rs) is raised when a release is retired because of a hole: a first install then takes nothing older.

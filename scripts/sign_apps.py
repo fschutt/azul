@@ -17,12 +17,17 @@ key. The clients read it at https://azlin.io/dl/updates/<channel>.json (libs/app
    unpacked.
 
 The list before is the one that was signed here last: a copy stays as signed-<channel>.json in the folder of the statements, which is in the repository.
-What is online is never read: what stays from the list before is signed again, so it has to be the owner's own. After the release key was replaced the
-old list does not count any more: --before none, with every app in the folder.
+What stays from it is signed again, so it has to be the owner's own, never a download. After the release key was replaced the old list does not count any
+more: --before none, with every app in the folder.
+
+One thing is read online: the lists of all channels, for the holes that they name. A hole that stable knows is known in the next beta list too, and the
+other way round. A list that cannot be fetched stops the signing; an address that answers "not found" means that the channel has no list yet. The list of
+another channel that was signed here and is not online yet counts too.
 
 --closes-hole azmail,azdrive: this release closes a security hole in these apps. Everyone gets them at once, whatever --rollout says (but halted), and
 the apps tell everybody with an older version. Every app has its own copy of the toolkit in it, so a hole there is one of `all`. The lists after this one
-remember it by themselves. --safe-from azmail=not-yet: it has a known hole and there is no fix; only a newer version can end that. After --before none a
+remember it by themselves. --safe-from azmail=not-yet: it has a known hole and there is no fix; only a newer version can end that. --safe-from also
+takes an app that only stays in the list. After --before none a
 list cannot remember: then --safe-from names for every app the lowest version without a known hole, none or not-yet.
 
 --rollout halted, with the version that is out: it was broken. Nobody is offered it any more, new people get the version before it, and the apps tell
@@ -35,6 +40,7 @@ highest number is taken, and every step from root to root. --notes is {"en": [".
 """
 import argparse
 import fnmatch
+import http.client
 import json
 import os
 import pathlib
@@ -44,6 +50,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
+import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -55,6 +63,8 @@ import release_keys  # noqa: E402
 STATEMENTS = HERE / "release_custody" / "root"
 ANCHORS = ROOT / "libs" / "appkit-config" / "src" / "anchors.rs"
 SOURCES = ROOT / "doc" / "workers" / "downloads" / "sources.json"
+CHANNELS = ("stable", "beta")
+LIST_MAX = 1 << 20  # as in libs/app-release/src/bundle.rs
 COLUMNS = ("linux", "linux-arm64", "macos-arm64", "macos-intel", "windows", "windows-arm64")
 
 
@@ -68,6 +78,51 @@ def compiled_pins(path=ANCHORS):
     if not found:
         raise Refused(f"{path} has no UPDATE_ROOT_KEYS")
     return ",".join(re.findall(r'"([^"]+)"', found.group(1)))
+
+
+def list_addresses(path=ANCHORS):
+    """Where the apps look for the list of a channel (UPDATE_SOURCES), with {channel} in it."""
+    found = re.findall(r'\blist: "(https://[^"]*\{channel\}[^"]*)"', path.read_text(encoding="utf-8"))
+    if not found:
+        raise Refused(f"{path} has no UPDATE_SOURCES")
+    return found
+
+
+def fetch(url):
+    """The bytes at `url`; None when the server says that there is no such file."""
+    request = urllib.request.Request(url, headers={"User-Agent": "azlin-release", "Cache-Control": "no-cache"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            data = reply.read(LIST_MAX + 1)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    if len(data) > LIST_MAX:
+        raise OSError(f"{url} sends more than {LIST_MAX} bytes")
+    return data
+
+
+def online_lists(folder, addresses=None):
+    """The lists of all channels that are online, written into `folder`: [(channel, path)]. The tool checks their signatures."""
+    out = []
+    for channel in CHANNELS:
+        found, failed = [], []
+        for number, address in enumerate(addresses or list_addresses()):
+            url = address.replace("{channel}", channel)
+            try:
+                data = fetch(url)
+            except (OSError, http.client.HTTPException) as e:  # URLError, HTTPError and a time-out are an OSError
+                failed.append(f"{url}: {e}")
+                continue
+            if data is not None:
+                path = pathlib.Path(folder) / f"online-{channel}-{number}.json"
+                path.write_bytes(data)
+                found.append((channel, path))
+        if failed and not found:
+            raise Refused(f"nothing was signed: the {channel} list could not be fetched, so nobody knows which holes it names ({'; '.join(failed)})")
+        out += found
+    return out
 
 
 def folders_of(assets, sources=SOURCES):
@@ -141,7 +196,8 @@ def safe_from_of(args, assets, forgets):
         if not value or app in out:
             raise Refused(f"--safe-from {entry}: it is APP=VERSION, APP=none or APP=not-yet, and each app is named once, here or in --closes-hole")
         out[app] = value
-    unknown = sorted(set(out) - apps - {"*"})
+    # An app that only stays in the list may be named with --safe-from: the tool knows the list and refuses any other name.
+    unknown = sorted(app for app in filter(None, (args.closes_hole or "").split(",")) if app != "all" and app not in apps)
     if unknown:
         raise Refused(f"{', '.join(unknown)}: no such app in this release")
     missing = sorted(apps - set(out))
@@ -189,8 +245,8 @@ def ask(version):
         return False
 
 
-def without_fix(text, assets):
-    """The apps of this release whose newest version says `safe-from not-yet` in the list `text`. The newest one of an app stands first."""
+def newest_safe_from(text):
+    """{app: what its newest version says of holes} in the text of a list. The newest one of an app stands first."""
     app, newest = "", {}
     for line in text.splitlines():
         word, _, value = line.partition(" ")
@@ -198,7 +254,13 @@ def without_fix(text, assets):
             app = value.split(" ")[0]
         elif word == "safe-from":
             newest.setdefault(app, value)
-    return sorted(app for app in {a["app"].lower() for a in assets} if newest.get(app) == "not-yet")
+    return newest
+
+
+def without_fix(text, assets, before=""):
+    """The apps that say `safe-from not-yet` in the list `text`: those of this release, and those that did not say so in the list `before`."""
+    released, was = {a["app"].lower() for a in assets}, newest_safe_from(before)
+    return sorted(app for app, value in newest_safe_from(text).items() if value == "not-yet" and (app in released or was.get(app) != "not-yet"))
 
 
 def ask_open_hole(apps):
@@ -230,10 +292,17 @@ def sign(args, say=print, agree=ask, agree_hole=ask_open_hole):
             "channel": args.channel, "version": args.version, "tag": args.tag or args.version, "rollout": args.rollout,
             "safe_from": safe_from, "notes": notes_of(args.notes), "folders": folders_of(desktop),
         }), encoding="utf-8")
-        say(run(tool, "list-text", folder, plan, text, *([] if str(before) == "none" else [before, pins, key[0]])))
+        lists = [f"{channel}={path}" for channel, path in online_lists(work)]
+        # signed here and perhaps not online yet
+        copies = [(channel, pathlib.Path(args.statements) / f"signed-{channel}.json") for channel in CHANNELS if channel != args.channel]
+        lists += [f"{channel}={path}" for channel, path in copies if path.is_file()]
+        if str(before) != "none":
+            lists.append(f"before={before}")
+        say(run(tool, "list-text", folder, plan, text, pins, key[0], *lists))
         if not args.yes and not agree(args.version):
             raise Refused("nothing was signed")
-        open_holes = without_fix(text.read_text(encoding="utf-8"), desktop)
+        text_before = "" if str(before) == "none" else json.loads(pathlib.Path(before).read_text(encoding="utf-8"))["list"]["text"]
+        open_holes = without_fix(text.read_text(encoding="utf-8"), desktop, text_before)
         if open_holes and not agree_hole(open_holes):
             raise Refused(f"nothing was signed: a hole without a fix in {', '.join(open_holes)} needs a yes of its own")
         run(shlex.split(args.signer), text, signature)
@@ -252,7 +321,7 @@ def main(argv):
     ap.add_argument("--version", required=True)
     ap.add_argument("--signer", required=True, help="the command that signs: COMMAND FILE SIGNATURE_FILE")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--channel", default="stable", choices=("stable", "beta"))
+    ap.add_argument("--channel", default="stable", choices=CHANNELS)
     ap.add_argument("--tag")
     ap.add_argument("--rollout", default="four-days", choices=("four-days", "everyone", "halted"),
                     help="halted: this version is taken back, new people get the one before it, and whoever has it is told")

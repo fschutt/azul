@@ -92,7 +92,7 @@ fn publish(web: &Path, root: &Pair, named: &Pair, key: &Pair, version: &str) {
         notes: BTreeMap::new(),
         folders: BTreeMap::from([("azwriter".to_string(), "docs".to_string())]),
     };
-    let list = list_of(web, &[Asset { name, app: "AzWriter".into(), column: column.into() }], &plan, None).unwrap();
+    let list = list_of(web, &[Asset { name, app: "AzWriter".into(), column: column.into() }], &plan, None, &[]).unwrap();
     let statement = KeyStatement { number: 1, issued: now, until: now + 86_400, root: root.0.clone(), key: named.0.clone() };
     let bundle = Bundle::new(Vec::new(), signed(root, statement.text()), signed(key, list.text()));
     std::fs::write(web.join("stable.json"), bundle.to_bytes()).unwrap();

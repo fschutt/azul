@@ -145,7 +145,7 @@ impl Web {
             )]),
             folders: folders.collect(),
         };
-        let list = list_of(&self.folder, &assets, &plan, None).unwrap();
+        let list = list_of(&self.folder, &assets, &plan, None, &[]).unwrap();
         let statement = KeyStatement {
             number: 1,
             issued: NOW - 30 * DAY,

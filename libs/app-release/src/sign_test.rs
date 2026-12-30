@@ -86,7 +86,7 @@ fn a_release_folder_becomes_a_list_that_a_client_reads() {
         app: "AzWriter".into(),
         column: "android-arm64".into(),
     });
-    let list = list_of(dir.path(), &assets, &plan("0.3.0"), None).unwrap();
+    let list = list_of(dir.path(), &assets, &plan("0.3.0"), None, &[]).unwrap();
     assert_eq!(list.releases.len(), 1);
     let release = &list.releases[0];
     assert_eq!(
@@ -113,7 +113,7 @@ fn a_release_folder_becomes_a_list_that_a_client_reads() {
     );
     assert_eq!(release.notes_in("en"), "Faster start.");
     assert_eq!(list.until, NOW + 400 * DAY);
-    let shown = preview(&list, None);
+    let shown = preview(&list, None, &[]);
     assert!(
         shown.contains("azwriter")
             && shown.contains("(was new)")
@@ -127,7 +127,7 @@ fn a_file_that_a_client_would_refuse_is_not_signed() {
     let dir = TempDir::new("sign-bad");
     let check = |files: &[crate::testkit::Packed<'_>], app: &str| {
         let asset = asset(dir.path(), "a.tar.gz", app, "linux", files);
-        list_of(dir.path(), &[asset], &plan("0.3.0"), None)
+        list_of(dir.path(), &[asset], &plan("0.3.0"), None, &[])
             .unwrap_err()
             .why
     };
@@ -166,14 +166,14 @@ fn a_file_that_a_client_would_refuse_is_not_signed() {
         app: "AzWriter".into(),
         column: "linux".into(),
     };
-    assert!(list_of(dir.path(), &[missing], &plan("0.3.0"), None).is_err());
+    assert!(list_of(dir.path(), &[missing], &plan("0.3.0"), None, &[]).is_err());
     assert!(
-        list_of(dir.path(), &[], &plan("0.3.0"), None).is_err(),
+        list_of(dir.path(), &[], &plan("0.3.0"), None, &[]).is_err(),
         "a folder without apps"
     );
     let two = [writer(dir.path()).remove(0), writer(dir.path()).remove(0)];
     assert!(
-        list_of(dir.path(), &two, &plan("0.3.0"), None).is_err(),
+        list_of(dir.path(), &two, &plan("0.3.0"), None, &[]).is_err(),
         "one system twice"
     );
 }
@@ -198,6 +198,7 @@ fn the_list_before_goes_on_where_it_has_to() {
             ..plan("0.3.0")
         },
         None,
+        &[],
     )
     .unwrap();
 
@@ -212,25 +213,25 @@ fn the_list_before_goes_on_where_it_has_to() {
         rollout: Rollout::four_days(NOW),
         ..plan("0.3.1")
     };
-    let after = list_of(dir.path(), &assets, &slow, Some(&before)).unwrap();
+    let after = list_of(dir.path(), &assets, &slow, Some(&before), &[]).unwrap();
     assert_eq!(
         versions(&after),
         ["azsheets 0.3.0", "azwriter 0.3.1", "azwriter 0.3.0"]
     );
-    let shown = preview(&after, Some(&before));
+    let shown = preview(&after, Some(&before), &[]);
     assert!(
         shown.contains("(was 0.3.0)") && shown.contains("0 % now"),
         "{shown}"
     );
     // for everyone at once: 0.3.0 stays as well, for the day when 0.3.1 has to be taken back
-    let after = list_of(dir.path(), &assets, &plan("0.3.1"), Some(&before)).unwrap();
+    let after = list_of(dir.path(), &assets, &plan("0.3.1"), Some(&before), &[]).unwrap();
     assert_eq!(
         versions(&after),
         ["azsheets 0.3.0", "azwriter 0.3.1", "azwriter 0.3.0"]
     );
     // a version that clients would refuse, another channel, a clock that is behind
     assert_eq!(
-        list_of(dir.path(), &assets, &plan("0.2.9"), Some(&before))
+        list_of(dir.path(), &assets, &plan("0.2.9"), Some(&before), &[])
             .unwrap_err()
             .why,
         Why::Older
@@ -242,7 +243,8 @@ fn the_list_before_goes_on_where_it_has_to() {
             channel: "beta".into(),
             ..plan("0.4.0")
         },
-        Some(&before)
+        Some(&before),
+        &[]
     )
     .is_err());
     assert!(list_of(
@@ -252,7 +254,8 @@ fn the_list_before_goes_on_where_it_has_to() {
             issued: NOW - 11 * DAY,
             ..plan("0.4.0")
         },
-        Some(&before)
+        Some(&before),
+        &[]
     )
     .is_err());
     // the same version again, to change its rollout
@@ -265,6 +268,7 @@ fn the_list_before_goes_on_where_it_has_to() {
             ..plan("0.3.1")
         },
         Some(&after),
+        &[],
     )
     .unwrap();
     assert_eq!(versions(&again), versions(&after));
@@ -274,14 +278,14 @@ fn the_list_before_goes_on_where_it_has_to() {
         rollout: Rollout::Steps(vec![(10, NOW), (90, NOW + DAY)]),
         ..plan("0.3.1")
     };
-    let refusal = list_of(dir.path(), &assets, &short, Some(&after)).unwrap_err();
+    let refusal = list_of(dir.path(), &assets, &short, Some(&after), &[]).unwrap_err();
     assert!(refusal.detail.contains("below 100 percent"), "{refusal:?}");
     // Only the version right before stays.
     let third = Plan {
         issued: NOW + DAY,
         ..plan("0.3.2")
     };
-    let third = list_of(dir.path(), &assets, &third, Some(&after)).unwrap();
+    let third = list_of(dir.path(), &assets, &third, Some(&after), &[]).unwrap();
     assert_eq!(
         versions(&third),
         ["azsheets 0.3.0", "azwriter 0.3.2", "azwriter 0.3.1"]
@@ -299,7 +303,7 @@ fn a_halted_version_leaves_the_one_before_it_on_offer() {
             rollout,
             ..plan(version)
         };
-        list_of(dir.path(), &assets, &plan, before).unwrap()
+        list_of(dir.path(), &assets, &plan, before, &[]).unwrap()
     };
     let first_install = |list: &List, day: u64| {
         let found = list.offer(
@@ -317,7 +321,7 @@ fn a_halted_version_leaves_the_one_before_it_on_offer() {
 
     let stopped = made("0.3.1", 2, Rollout::Halted, Some(&second));
     assert_eq!(first_install(&stopped, 2).as_deref(), Some("0.3.0"));
-    let shown = preview(&stopped, Some(&second));
+    let shown = preview(&stopped, Some(&second), &[]);
     assert!(
         shown.contains("halted") && shown.contains("new people get 0.3.0"),
         "{shown}"
@@ -337,7 +341,7 @@ fn a_halted_version_leaves_the_one_before_it_on_offer() {
     // The very first version is halted: there is nothing to fall back to, and the preview says so.
     let alone = made("0.3.0", 1, Rollout::Halted, Some(&first));
     assert_eq!(first_install(&alone, 1), None);
-    assert!(preview(&alone, Some(&first)).contains("nobody can install the app"));
+    assert!(preview(&alone, Some(&first), &[]).contains("nobody can install the app"));
 }
 
 /// Two apps in one release: the hole of one of them is closed at once, the other one goes out step by step.
@@ -365,7 +369,7 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
             safe_from: safe.iter().map(named).collect(),
             ..plan(version)
         };
-        list_of(dir.path(), &assets, &plan, before)
+        list_of(dir.path(), &assets, &plan, before, &[])
     };
     let slow = |day: u64| Rollout::four_days(NOW + day * DAY);
     let first = made("0.3.0", 0, Rollout::Everyone, &[], None).unwrap();
@@ -379,7 +383,7 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
     );
     assert_eq!(fix.newest("azwriter").unwrap().rollout, Rollout::Everyone);
     assert_eq!(fix.newest("azsheets").unwrap().rollout, slow(1));
-    assert!(preview(&fix, Some(&first)).contains("closes a hole"));
+    assert!(preview(&fix, Some(&first), &[]).contains("closes a hole"));
 
     // The next release says nothing of it: the hole of 0.3.0 stays known, and 0.3.1 stays in the list for the ones who wait for 0.3.2.
     let next = made("0.3.2", 2, slow(2), &[], Some(&fix)).unwrap();
@@ -394,7 +398,7 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
         (stopped.safe_from("azwriter"), stopped.safe_from("azsheets")),
         (&SafeFrom::NotYet, &SafeFrom::NoHoleKnown)
     );
-    let shown = preview(&stopped, Some(&fix));
+    let shown = preview(&stopped, Some(&fix), &[]);
     assert!(
         shown.contains(
             "safe-from goes from 0.3.1 to not-yet: the version on offer, 0.3.0, has the hole again"
@@ -415,7 +419,7 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
     // 0.3.2 closes no hole and is halted: 0.3.1 is on offer again and is the fix, so the hole stays closed.
     let stopped = made("0.3.2", 7, Rollout::Halted, &[], Some(&next)).unwrap();
     assert_eq!(stopped.safe_from("azwriter"), &safe);
-    assert!(!preview(&stopped, Some(&next)).contains("not-yet"));
+    assert!(!preview(&stopped, Some(&next), &[]).contains("not-yet"));
 
     // One value for all apps of the release.
     let all = made("0.3.3", 3, slow(3), &[("*", "0.3.3")], Some(&next)).unwrap();
@@ -436,7 +440,7 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
         Some(&all),
     )
     .unwrap();
-    assert!(preview(&open, Some(&all)).contains("no fix"));
+    assert!(preview(&open, Some(&all), &[]).contains("no fix"));
     let still = made("0.3.4", 5, slow(5), &[], Some(&open)).unwrap();
     assert_eq!(still.safe_from("azwriter"), &SafeFrom::NotYet);
     assert_eq!(
@@ -483,6 +487,149 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
         Why::Unreadable,
         "an app that is not in the release"
     );
+}
+
+/// The stable list names a hole. A new beta list knows it, without anybody saying so.
+#[test]
+fn a_hole_that_one_channel_names_is_known_in_the_others() {
+    let dir = TempDir::new("sign-channels");
+    let assets = writer(dir.path());
+    let made = |channel: &str,
+                version: &str,
+                day: u64,
+                safe: &str,
+                before: Option<&List>,
+                others: &[&List]| {
+        let safe = SafeFrom::parse(safe).map(|safe| ("azwriter".to_string(), safe));
+        let plan = Plan {
+            channel: channel.into(),
+            issued: NOW + day * DAY,
+            rollout: Rollout::four_days(NOW + day * DAY),
+            safe_from: safe.into_iter().collect(),
+            ..plan(version)
+        };
+        let others = newest_lists(others.iter().map(|l| (*l).clone()).collect());
+        list_of(dir.path(), &assets, &plan, before, &others)
+    };
+    let said = |list: &List| list.safe_from("azwriter").text().to_string();
+    let first = made("stable", "0.3.0", 0, "", None, &[]).unwrap();
+    let fix = made("stable", "0.3.1", 1, "0.3.1", Some(&first), &[&first]).unwrap();
+
+    // the first beta list of all, and a later one after the hole was found
+    let beta = made("beta", "0.4.0-beta.1", 2, "", None, &[&first, &fix]).unwrap();
+    assert_eq!(said(&beta), "0.3.1");
+    assert!(
+        preview(&beta, None, &[fix.clone()]).contains("safe-from 0.3.1 comes from the stable list")
+    );
+    let early = made("beta", "0.4.0-beta.1", 0, "", None, &[&first]).unwrap();
+    assert_eq!(said(&early), "none");
+    let later = made("beta", "0.4.0-beta.2", 2, "", Some(&early), &[&fix, &early]).unwrap();
+    assert_eq!(said(&later), "0.3.1");
+    let refused = |result: Result<List, Refusal>| result.unwrap_err();
+    let forgot = refused(made("beta", "0.4.0-beta.1", 2, "none", None, &[&fix]));
+    assert_eq!(forgot.why, Why::Older);
+    assert!(forgot.detail.contains("in the stable list"), "{forgot:?}");
+    assert!(made("beta", "0.4.0-beta.1", 2, "0.3.0", None, &[&fix]).is_err());
+
+    // no fix on stable: the beta has the hole too, until somebody says that a newer version closes it
+    let open = made("stable", "0.3.1", 3, "not-yet", Some(&first), &[]).unwrap();
+    let beta = made("beta", "0.4.0-beta.2", 4, "", Some(&early), &[&open]).unwrap();
+    assert_eq!(said(&beta), "not-yet");
+    let fixed = made(
+        "beta",
+        "0.4.0-beta.2",
+        4,
+        "0.4.0-beta.2",
+        Some(&early),
+        &[&open],
+    )
+    .unwrap();
+    assert_eq!(said(&fixed), "0.4.0-beta.2");
+    assert_eq!(fixed.newest("azwriter").unwrap().rollout, Rollout::Everyone);
+
+    // The other way round: the fix came to the beta first, and its version is above everything on stable.
+    let asked = refused(made("stable", "0.3.2", 5, "", Some(&first), &[&fixed]));
+    assert_eq!(asked.why, Why::Older);
+    assert!(asked.detail.contains("--safe-from azwriter="), "{asked:?}");
+    assert!(made("stable", "0.3.2", 5, "none", Some(&first), &[&fixed]).is_err());
+    let closed = made("stable", "0.3.2", 5, "0.3.2", Some(&first), &[&fixed]).unwrap();
+    assert_eq!(said(&closed), "0.3.2");
+    // From then on stable has its own answer. The preview still asks, because the beta may have closed another hole since.
+    let next = made("stable", "0.3.3", 6, "", Some(&closed), &[&fixed, &closed]).unwrap();
+    assert_eq!(said(&next), "0.3.2");
+    assert!(preview(&next, Some(&closed), &[fixed]).contains("is that hole closed here too?"));
+
+    // Whoever closes a hole on one channel hears that the other one does not know it.
+    assert!(preview(&fix, Some(&first), &[early]).contains("the beta list says safe-from none"));
+}
+
+/// AzSheets is not in the new beta release, and stays in the list with what the stable list knows by now.
+#[test]
+fn an_app_that_only_stays_in_the_list_hears_of_the_hole_too() {
+    let dir = TempDir::new("sign-channels-kept");
+    let assets = writer(dir.path());
+    let mut both = assets.clone();
+    both.push(asset(
+        dir.path(),
+        "AzSheets-linux.tar.gz",
+        "AzSheets",
+        "linux",
+        &[("AzSheets-linux", 0o755, b"elf")],
+    ));
+    let plan = |channel: &str, version: &str, day: u64, safe: Option<&str>| Plan {
+        channel: channel.into(),
+        issued: NOW + day * DAY,
+        safe_from: safe
+            .map(|safe| ("azsheets".to_string(), SafeFrom::parse(safe).unwrap()))
+            .into_iter()
+            .collect(),
+        ..plan(version)
+    };
+    let early = list_of(
+        dir.path(),
+        &both,
+        &plan("beta", "0.4.0-beta.1", 0, None),
+        None,
+        &[],
+    );
+    let early = early.unwrap();
+    let fix = plan("stable", "0.3.1", 1, Some("0.3.1"));
+    let fix = list_of(dir.path(), &both, &fix, None, &[]).unwrap();
+    let next = |safe| {
+        let plan = plan("beta", "0.4.0-beta.2", 2, safe);
+        list_of(dir.path(), &assets, &plan, Some(&early), &[fix.clone()]).unwrap()
+    };
+    let list = next(None);
+    assert_eq!(list.safe_from("azsheets").text(), "0.3.1");
+    assert_eq!(list.safe_from("azwriter").text(), "none");
+    let shown = preview(&list, Some(&early), &[fix.clone()]);
+    assert!(
+        shown.contains("comes from the stable list")
+            && shown.contains("stays from the list before"),
+        "{shown}"
+    );
+    // The beta was made before the fix, and nothing in the numbers says so: whoever signs can.
+    assert_eq!(
+        next(Some("not-yet")).safe_from("azsheets").text(),
+        "not-yet"
+    );
+}
+
+/// The copy of the owner has to be the last one that was signed.
+#[test]
+fn a_list_that_was_signed_somewhere_else_is_not_written_over() {
+    let dir = TempDir::new("sign-elsewhere");
+    let assets = writer(dir.path());
+    let of_day = |version: &str, day: u64| Plan {
+        issued: NOW + day * DAY,
+        ..plan(version)
+    };
+    let mine = list_of(dir.path(), &assets, &of_day("0.3.0", 0), None, &[]).unwrap();
+    let online = list_of(dir.path(), &assets, &of_day("0.3.1", 1), Some(&mine), &[]).unwrap();
+    let next = of_day("0.3.2", 2);
+    let refusal = list_of(dir.path(), &assets, &next, Some(&mine), &[online.clone()]);
+    assert_eq!(refusal.unwrap_err().why, Why::Older);
+    list_of(dir.path(), &assets, &next, Some(&online), &[mine]).unwrap();
 }
 
 #[test]

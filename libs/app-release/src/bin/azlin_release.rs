@@ -5,13 +5,15 @@
 //! azlin-release pin NUMBER PUBLIC_HEX                                     the line for UPDATE_ROOT_KEYS
 //! azlin-release root-text NUMBER BEFORE_PUBLIC_HEX ROOT_PUBLIC_HEX OUT     the statement about the next root (both roots sign it)
 //! azlin-release key-text NUMBER DAYS ROOT_PUBLIC_HEX KEY_PUBLIC_HEX OUT    the statement about the release key (the root signs it)
-//! azlin-release list-text FOLDER PLAN_JSON OUT [BEFORE PINS KEY_TEXT]      the list of a release folder, with a preview
+//! azlin-release list-text FOLDER PLAN_JSON OUT [PINS KEY_TEXT [before=FILE] [CHANNEL=FILE]...]
+//!                                                                         the list of a release folder, with a preview
 //! azlin-release bundle OUT KEY_TEXT KEY_SIG LIST_TEXT LIST_SIG [ROOT_TEXT SIG_BEFORE SIG_ROOT]...
 //! azlin-release check BUNDLE PINS CHANNEL [FOLDER TAG]                     as a client checks it; the files of the release TAG are unpacked
 //! ```
 //!
-//! `PINS` is a pin or several with commas. `BEFORE` is the owner's own copy of the file that was signed last, never a download: what stays
-//! from it is signed again. `KEY_TEXT` is the statement about the key that signs now, and a list of a key before that one is refused.
+//! `PINS` is a pin or several with commas. `before=FILE` is the owner's own copy of the file that was signed last, never a download: what stays
+//! from it is signed again. `beta=FILE` is a list of that channel as it is online, or the owner's copy of it: only the known holes are read from it.
+//! `KEY_TEXT` is the statement about the key that signs now, and a list of a key before that one is refused.
 //! Exit status: 0 good, 1 refused, 2 a bad argument.
 
 use std::{
@@ -24,13 +26,13 @@ use std::{
 use azul_app_release::{
     bundle::{Bundle, Signed, SignedRoot},
     keys::{KeyStatement, RootStatement},
-    list::{List, Rollout},
+    list::{AppRelease, List, Rollout},
     marks::Marks,
     package,
     pins::{RootPin, Trust},
     safe_from::SafeFrom,
-    sign::{list_of, preview, Asset, Plan},
-    text,
+    sign::{list_of, newest_lists, preview, Asset, Plan},
+    text, Refusal, Why,
 };
 use azul_crypto::{registry::SUITE_STRONG_1024, sig::VerifyKeys};
 use azul_storage::scratch::Scratch;
@@ -140,9 +142,10 @@ fn run(args: &[&str]) -> Result<String, Failure> {
             Ok(format!("{out}: release key {n} (key id {}) until {}", statement.key.bundle_id().to_hex(), azul_app_release::sign::date(until)))
         }
         ["list-text", folder, plan, out] => list_text(folder, plan, out, None),
-        ["list-text", folder, plan, out, before, pins, key] => {
+        ["list-text", folder, plan, out, pins, key, lists @ ..] => {
             let key = KeyStatement::parse(&read_text(key)?)?.number;
-            list_text(folder, plan, out, Some((before, pins, key)))
+            let trust = Trust::parse(pins, key).map_err(Failure::Usage)?;
+            list_text(folder, plan, out, Some((&trust, lists)))
         }
         ["bundle", out, key_text, key_sig, list_text, list_sig, roots @ ..] if roots.len() % 3 == 0 => {
             let signature = |path: &str| read(path).map(|bytes| text::hex(&bytes));
@@ -187,22 +190,65 @@ const fn a_year_and_a_month() -> u64 {
     400
 }
 
-/// The list that was signed last. Its signatures have to be good, by the release key `key` or a later one, but it may have run out. A list of
+/// A list that was signed before. Its signatures have to be good, by the release key of `trust` or a later one, but it may have run out. A list of
 /// a key that was replaced may come from whoever stole that key, and what stays from it would be vouched for by the new one.
-fn list_before(path: &str, pins: &str, channel: &str, key: u64) -> Result<List, Failure> {
-    let trust = Trust::parse(pins, key).map_err(Failure::Usage)?;
-    let bundle = Bundle::from_bytes(&read(path)?)?;
+fn signed_list(bytes: &[u8], trust: &Trust, channel: &str) -> Result<List, Refusal> {
+    let bundle = Bundle::from_bytes(bytes)?;
     let made = List::parse(&bundle.list.text)?;
     Ok(bundle
-        .open(&trust, &Marks::default(), channel, made.issued)?
+        .open(trust, &Marks::default(), channel, made.issued)?
         .list)
+}
+
+/// The lists that a new one is made from.
+struct Known {
+    before: Option<List>,
+    /// The newest list of each channel.
+    others: Vec<List>,
+    /// The channels whose list is of a release key that was replaced. Nothing of it is believed, so nobody knows which holes it named.
+    retired: Vec<String>,
+}
+
+/// Reads `before=FILE` and `CHANNEL=FILE`.
+fn known_lists(lists: &[&str], trust: &Trust, channel: &str) -> Result<Known, Failure> {
+    let mut known = Known {
+        before: None,
+        others: Vec::new(),
+        retired: Vec::new(),
+    };
+    for entry in lists {
+        let Some((what, path)) = entry.split_once('=') else {
+            return usage(format!(
+                "a list is before=FILE or CHANNEL=FILE, not {entry:?}"
+            ));
+        };
+        let bytes = read(path)?;
+        if what == "before" {
+            known.before = Some(signed_list(&bytes, trust, channel)?);
+            continue;
+        }
+        match signed_list(&bytes, trust, what) {
+            Ok(list) => known.others.push(list),
+            Err(refusal) if refusal.why == Why::RetiredKey => known.retired.push(what.to_string()),
+            Err(refusal) => {
+                return Err(Failure::Refused(format!(
+                    "the {what} list {path}: {refusal}"
+                )))
+            }
+        }
+    }
+    known.others = newest_lists(known.others);
+    // A newer list of the same channel, of the key that counts, took its place.
+    let is_there = |channel: &String| known.others.iter().any(|l| l.channel == *channel);
+    known.retired.retain(|channel| !is_there(channel));
+    Ok(known)
 }
 
 fn list_text(
     folder: &str,
     plan: &str,
     out: &str,
-    before: Option<(&str, &str, u64)>,
+    lists: Option<(&Trust, &[&str])>,
 ) -> Result<String, Failure> {
     let file: PlanFile =
         serde_json::from_slice(&read(plan)?).map_err(|e| Failure::Usage(format!("{plan}: {e}")))?;
@@ -230,9 +276,14 @@ fn list_text(
     let assets_path = Path::new(folder).join("release-assets.json");
     let assets: Vec<Asset> = serde_json::from_slice(&read(&assets_path.to_string_lossy())?)
         .map_err(|e| Failure::Usage(format!("{}: {e}", assets_path.display())))?;
-    let before = before
-        .map(|(path, pins, key)| list_before(path, pins, &file.channel, key))
-        .transpose()?;
+    let known = match lists {
+        Some((trust, lists)) => known_lists(lists, trust, &file.channel)?,
+        None => Known {
+            before: None,
+            others: Vec::new(),
+            retired: Vec::new(),
+        },
+    };
     let plan = Plan {
         channel: file.channel,
         version: file.version,
@@ -244,11 +295,31 @@ fn list_text(
         notes: file.notes,
         folders: file.folders,
     };
-    let list = list_of(Path::new(folder), &assets, &plan, before.as_ref())?;
+    let list = list_of(
+        Path::new(folder),
+        &assets,
+        &plan,
+        known.before.as_ref(),
+        &known.others,
+    )?;
+    // `*` names the apps of this release only.
+    let is_named = |r: &AppRelease| {
+        plan.safe_from.contains_key(&r.app)
+            || (r.version == plan.version && plan.safe_from.contains_key("*"))
+    };
+    if let (Some(channel), Some(release)) = (
+        known.retired.first(),
+        list.releases.iter().find(|r| !is_named(r)),
+    ) {
+        return Err(Failure::Refused(format!(
+            "the {channel} list is of a release key that was replaced, so the holes that it names are not believed: name them for every app with --safe-from, {} is missing, and sign the {channel} list again too",
+            release.app
+        )));
+    }
     write_new(out, list.text().as_bytes())?;
     Ok(format!(
         "{}{out}: {} releases, not signed yet",
-        preview(&list, before.as_ref()),
+        preview(&list, known.before.as_ref(), &known.others),
         list.releases.len()
     ))
 }
