@@ -2,6 +2,7 @@
 //! disks, and the part of all of it that one account may use at a time. [`NodeStore`] is the node. The tests
 //! have a second one, whose metadata group and disks they can take away.
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -31,7 +32,7 @@ use tokio::sync::mpsc;
 use super::account::{Account, Around, Home, Move};
 use super::allowed::{By, May, Said, Seen, Whether};
 use super::answer::Ended;
-use super::limits::Fair;
+use super::limits::{Fair, Share};
 use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
 use super::operator::Desks;
@@ -102,7 +103,7 @@ pub struct TooFast {
 /// is the word of the group and not of a server that lags behind. For a list, and for rows of the registry, a handler asks
 /// for [`Store::catch_up`] first.
 pub trait Store: Send + Sync + 'static {
-    /// One question of an account. It counts until this is dropped.
+    /// One question. It counts for whom [`Store::enter`] is told until this is dropped.
     type Seat: Send + Sync + 'static;
     /// One body that moves. Its place is free again when this is dropped.
     type Turn: Send + Sync + 'static;
@@ -232,20 +233,20 @@ pub trait Store: Send + Sync + 'static {
     /// The signed list of the servers that somebody without a credential can ask.
     fn seeds(&self) -> Read<Arc<Signed>>;
 
-    /// Counts one more question of an account.
+    /// Counts one more question.
     ///
     /// # Errors
-    /// It has too many at the same time, or asked too many in the last seconds.
-    fn enter(&self, bucket: &Bucket, moves: Moves) -> Result<Self::Seat, TooFast>;
+    /// Whoever it counts for has too many at the same time, or asked too many in the last seconds.
+    fn enter(&self, who: &Share, moves: Moves) -> Result<Self::Seat, TooFast>;
 
-    /// Counts bytes that came in or went out for an account.
-    fn charge(&self, bucket: &Bucket, bytes: ByteSize);
+    /// Counts bytes that came in or went out for somebody.
+    fn charge(&self, who: &Share, bytes: ByteSize);
 
     /// Waits for a place among the bodies that move at the same time. `None`: there is none now, or the body of
     /// `size` is large and the node cannot read how much memory it has.
     fn turn(
         &self,
-        bucket: &Bucket,
+        who: &Share,
         way: Way,
         size: ByteSize,
     ) -> impl Future<Output = Option<Self::Turn>> + Send;
@@ -315,6 +316,18 @@ pub struct Shares {
     pub reads: &'static WriteSlots,
     pub questions: &'static KeyLimits,
     pub rates: &'static BucketRates,
+}
+
+/// Under which name the counters of [`Shares`] know somebody. No bucket has a space in its name, so nobody is taken for a customer.
+fn counted_as(who: &Share) -> Cow<'_, str> {
+    match who {
+        Share::Of(bucket) => Cow::Borrowed(bucket.as_str()),
+        Share::VisitorsOf(bucket) => Cow::Owned(format!("visitors of {}", bucket.as_str())),
+        Share::Network(from) => {
+            let network = u128::from_be_bytes(from.to_bytes());
+            Cow::Owned(format!("from {network:032x}"))
+        }
+    }
 }
 
 /// The node itself.
@@ -588,9 +601,9 @@ impl Store for NodeStore {
         }
     }
 
-    fn enter(&self, bucket: &Bucket, moves: Moves) -> Result<KeySlot, TooFast> {
-        let name = bucket.as_str();
-        let seat = self.shares.questions.try_enter(name);
+    fn enter(&self, who: &Share, moves: Moves) -> Result<KeySlot, TooFast> {
+        let name = counted_as(who);
+        let seat = self.shares.questions.try_enter(&name);
         let seat = seat.ok_or(TooFast { seconds: 1 })?;
         let state = self.node.control.get();
         let rates = Rates::parse(
@@ -598,22 +611,23 @@ impl Store for NodeStore {
             state.config("bucket_bytes_per_sec"),
         );
         let bytes = matches!(moves, Moves::Bytes);
-        match self.shares.rates.admit(name, rates, mono_now(), bytes) {
+        match self.shares.rates.admit(&name, rates, mono_now(), bytes) {
             Ok(()) => Ok(seat),
             Err(seconds) => Err(TooFast { seconds }),
         }
     }
 
-    fn charge(&self, bucket: &Bucket, bytes: ByteSize) {
-        self.shares.rates.charge(bucket.as_str(), bytes.get());
+    fn charge(&self, who: &Share, bytes: ByteSize) {
+        self.shares.rates.charge(&counted_as(who), bytes.get());
     }
 
-    async fn turn(&self, bucket: &Bucket, way: Way, size: ByteSize) -> Option<WriteSlot> {
+    async fn turn(&self, who: &Share, way: Way, size: ByteSize) -> Option<WriteSlot> {
         let places = match way {
             Way::In => self.shares.writes,
             Way::Out => self.shares.reads,
         };
-        let place = tokio::time::timeout(TURN, places.acquire(bucket.as_str()));
+        let name = counted_as(who);
+        let place = tokio::time::timeout(TURN, places.acquire(&name));
         // policy: no place within the time is "none now", and the client is sent to another node
         let place = place.await.ok().flatten();
         match self.node.pressure.begin(Body::Of(size)) {

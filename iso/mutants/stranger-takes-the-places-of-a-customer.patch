@@ -1,0 +1,15 @@
+# row: C1
+# why: 256 slow bodies of strangers take every place of the customer whose account they name
+# killers: azinit:s3d::native::allowed::tests::a_stranger_takes_no_place_of_the_account_that_he_names, azinit:s3d::native::allowed::tests::the_share_of_an_account_is_for_its_credentials
+# replay: iso/scripts/mutants.sh --patch iso/mutants/stranger-takes-the-places-of-a-customer.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/allowed.rs
++++ b/iso/crates/azinit/src/s3d/native/allowed.rs
+@@ -584,7 +584,7 @@
+             CameWith::AnAccount => Share::Of,
+         }),
+         (Asker::Known(_), HangsOn::SomethingElse) | (Asker::Stranger, _) => {
+-            Some(Share::Network(from))
++            Some(owner.map_or(Share::Network(from), Share::Of))
+         }
+     }
+ }
