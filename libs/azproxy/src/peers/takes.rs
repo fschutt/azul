@@ -390,8 +390,9 @@ impl Takes<'_> {
         }
         let folder = site.incoming_dir();
         match fs::create_dir(&folder) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(format!("{}: {error}", folder.display())),
-            Ok(()) | Err(_) => {}
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("{}: {error}", folder.display())),
         }
         let to = folder.join(format!("shared-{}.sdt", hex(&id[..16])));
         peer.fetch(&id, &to, most, deadline).map_err(|why| why.to_string())?;
