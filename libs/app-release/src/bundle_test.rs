@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    list::Form,
+    list::{Form, Rollout},
     testkit::{
         bundle, file, list, release, release_key, root, statement, step, trust, trust_in, Keys,
         DAY, NOW,
@@ -493,6 +493,57 @@ fn nothing_older_than_what_this_computer_has_had_is_installed() {
     );
     check_age(&opened, &seen(0, "0.3.1"), "azmail")
         .expect("an app that is not in the list has nothing to go back to");
+}
+
+/// 0.3.1 was installed here and is taken back. Only the list that says so, and no older one, lets 0.3.0 be installed.
+#[test]
+fn a_version_that_was_taken_back_lets_the_one_before_it_in() {
+    let listed = |issued: u64, rollout: Rollout| {
+        let mut newest = release("azwriter", "0.3.1");
+        newest.rollout = rollout;
+        let mut made = list(vec![newest, release("azwriter", "0.3.0")]);
+        made.issued = issued;
+        bundle(&made)
+    };
+    let halted = || Rollout::Steps(vec![(1, NOW + 9_999 * DAY)]);
+    let ask = |version| Ask {
+        app: "azwriter",
+        version,
+        channel: "stable",
+    };
+    let marks = Marks {
+        issued: NOW - DAY,
+        version: "0.3.1".into(),
+        ..Marks::default()
+    };
+    let install = |bundle: &Bundle, marks: &Marks, version| {
+        bundle.release(&trust(), marks, &ask(version), NOW)
+    };
+    let (taken, after) = install(&listed(NOW - DAY, halted()), &marks, "0.3.0").unwrap();
+    assert_eq!(taken.version, "0.3.0");
+    let after = marks.clone().raised(&after);
+    assert_eq!(after.version, "0.3.1", "the mark does not go down");
+
+    let refused = |bundle: &Bundle, marks: &Marks| install(bundle, marks, "0.3.0").unwrap_err().why;
+    assert_eq!(
+        refused(&listed(NOW - DAY, Rollout::Everyone), &marks),
+        Why::Older,
+        "0.3.1 is good"
+    );
+    assert_eq!(
+        refused(&listed(NOW - 2 * DAY, halted()), &marks),
+        Why::Older,
+        "a newer list was seen here"
+    );
+    let newer = Marks {
+        version: "0.3.2".into(),
+        ..marks
+    };
+    assert_eq!(
+        refused(&listed(NOW - DAY, halted()), &newer),
+        Why::Older,
+        "0.3.2 was not taken back"
+    );
 }
 
 #[test]
