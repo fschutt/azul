@@ -732,6 +732,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "an_invented_place_is_refused_with_a_removal_too",
     ),
     (
+        "spaces_quorum_of_people_who_are_not_there",
+        "the_admin_quorum_is_never_larger_than_the_number_of_admins",
+    ),
+    (
         "spaces_rekey_admin_override",
         "an_admin_who_is_not_a_manager_cannot_rekey",
     ),
@@ -946,6 +950,7 @@ fn every_named_check_of_the_brief_is_a_test() {
         "grant_by_editor_viewer_uploader_refused",
         "grant_by_an_account_admin_who_is_not_a_manager_refused_without_override",
         "admin_override_needs_the_admin_quorum",
+        "the_admin_quorum_is_never_larger_than_the_number_of_admins",
         "revoke_by_the_grantee_is_leave_and_allowed",
         "last_manager_cannot_be_revoked",
         "suspended_or_removed_member_signs_nothing",

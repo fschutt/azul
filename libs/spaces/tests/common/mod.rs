@@ -607,6 +607,18 @@ impl AccountView for FakeAccount {
         Read::Known(after.cloned().collect())
     }
 
+    fn admins(&self) -> Read<usize> {
+        if self.log_is_damaged {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        let counts = |person: &&Person| {
+            person.active
+                && person.kind == MemberKind::Person
+                && matches!(person.role, AccountRole::Owner | AccountRole::Admin)
+        };
+        Read::Known(self.people.values().filter(counts).count())
+    }
+
     fn member_kind(&self, member_id: MemberId) -> Read<MemberKind> {
         match self.people.get(&member_id) {
             Some(person) => Read::Known(person.kind),
