@@ -376,8 +376,24 @@ pub static RENAMES: &[Rename] = &[
     to(Azctl, "pair forget", "pair remove"),
     alone(Azctl, "map draft", "map draft show"),
     to(Azctl, "map key init", "map key create"),
-    // a key is ended for good with `revoke`, and the noun stands before the verb
-    to(Azctl, "map end-key", "map key revoke"),
+    // `map key` is the operator's own key; the payments service and the metadata group have keys of their own
+    to(
+        Azctl,
+        "map end-key",
+        "map payments-key revoke | map group-key revoke",
+    ),
+    Rename {
+        program: Azctl,
+        old: "map payments-key",
+        follows: Follows::NoneOf(&["set", "revoke"]),
+        new: "map payments-key set",
+    },
+    Rename {
+        program: Azctl,
+        old: "map group-key",
+        follows: Follows::NoneOf(&["set", "revoke"]),
+        new: "map group-key set",
+    },
     to(Azctl, "voucher issue", "voucher create"),
     to(Azctl, "overflow up", "overflow start"),
     to(Azctl, "dev up", "dev start"),
