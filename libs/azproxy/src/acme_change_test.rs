@@ -255,27 +255,3 @@ fn a_removal_is_noted_until_the_accounts_are_changed_or_the_server_stays() {
     bed.begin(&["web1", "web3"]);
     assert_eq!(leaving(&bed.home).unwrap(), []);
 }
-
-/// RED when a note that cannot be read counts as one that names nobody: a server that knows the account would be passed over.
-#[test]
-fn the_servers_that_know_an_account_are_noted_until_it_is_changed() {
-    let bed = bed();
-    let servers = |names: &[&str]| -> BTreeSet<String> { names.iter().map(ToString::to_string).collect() };
-    let noted = |stand: Stand, names: &[&str]| vec![Knowers { scope: SCOPE.to_string(), network: "main".to_string(), stand, servers: servers(names) }];
-    know(&bed.home, SCOPE, "main", servers(&["web1", "web2"])).unwrap();
-    know(&bed.home, SCOPE, "main", servers(&["web1", "web3"])).unwrap();
-    assert_eq!(knowers(&bed.home).unwrap(), noted(Stand::Here, &["web1", "web2", "web3"]), "web2 went away and knows it still");
-    bed.begin(&["web1", "web3"]);
-    assert_eq!(knowers(&bed.home).unwrap(), noted(Stand::Here, &["web1", "web3"]));
-    // A network of the same name that was founded later is another one.
-    let later = "c".repeat(32);
-    know(&bed.home, &later, "main", servers(&[])).unwrap();
-    let all = knowers(&bed.home).unwrap();
-    assert_eq!((all.len(), all[0].stand, all[1].stand, all[1].servers.len()), (2, Stand::Deleted, Stand::Here, 0));
-    network_goes(&bed.home, "main", &["web9".to_string()]).unwrap();
-    assert_eq!(knowers(&bed.home).unwrap().iter().map(|one| one.stand).collect::<Vec<_>>(), [Stand::Deleted, Stand::Forgotten]);
-    for damaged in ["", "here\n", "there main\nweb1\n", "here main\nweb1", "here main\n../web1\n"] {
-        std::fs::write(knows_dir(&bed.home).join(SCOPE), damaged).unwrap();
-        assert_eq!(knowers(&bed.home).unwrap_err().code, "acme-knows", "{damaged:?}");
-    }
-}

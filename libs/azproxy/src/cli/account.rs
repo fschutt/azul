@@ -30,7 +30,7 @@ pub(super) fn on_server(parsed: &Parsed, env: &Env, words: &[&str], out: &mut dy
 }
 
 #[cfg(feature = "install")]
-pub(super) use over_ssh::{after_removal, before_removal, command, go_on, is_open, open_lines, renew};
+pub(super) use over_ssh::{after_removal, before_removal, command, go_on, open_lines, renew};
 
 #[cfg(feature = "install")]
 mod over_ssh {
@@ -42,7 +42,7 @@ mod over_ssh {
 
     use crate::{
         acme::{AccountName, Holder},
-        acme_change::{self, Changed, Had, Knowers, Leaving, Left, OldAccount, Stand, Ways, Whose},
+        acme_change::{self, Changed, Had, Leaving, Left, OldAccount, Ways, Whose},
         args::Parsed,
         cli::{acme_connect, home_of, network_holder, say, CliSsh, Env},
         home::Home,
@@ -51,64 +51,42 @@ mod over_ssh {
         serverlist::{self, Saved},
     };
 
-    /// Who knows the accounts of the networks. The lists that are here are looked at first, so a note that a stop cut off is made up for.
-    fn knowers(home: &Home) -> Result<Vec<Knowers>, Failure> {
-        for network in home.network_names() {
-            serverlist::note_who_knows(home, &network)?;
-        }
-        acme_change::knowers(home)
-    }
-
-    /// Who knows the accounts of `scope`, the id of a network.
-    fn known(home: &Home, scope: &str) -> Result<Knowers, Failure> {
-        knowers(home)?.into_iter().find(|known| known.scope == scope).ok_or_else(|| Failure::config("acme-knows", format!("nobody noted which servers know the ACME account of the network with the id {scope}")))
-    }
-
     /// The network or the proxy that an account is of. Its name has the id of a network, or the name of the proxy.
     fn whose(home: &Home, account: &AccountName) -> Whose {
-        if let Some(scope) = account.network_id() {
-            let known = known(home, scope);
-            let name = match &known {
-                Ok(Knowers { network, stand: Stand::Here, .. }) => format!("the network {network}"),
-                Ok(Knowers { network, stand: Stand::Deleted | Stand::Forgotten, .. }) => format!("the network {network}, which this computer does not have any more"),
-                Err(_) => format!("a network that this computer does not know ({})", account.as_str()),
-            };
-            return Whose { name, servers: known.and_then(|known| keepers(home, &known)).map_err(|failure| failure.message) };
+        let mut unread = None;
+        for network in home.network_names() {
+            match serverlist::saved(home, &network) {
+                Ok(Saved::List(list)) if account.as_str().starts_with(&format!("account-{}-", Holder::network(&network, &list.origin).scope)) => {
+                    return Whose { servers: keepers(home, &network).map_err(|failure| failure.message), name: format!("the network {network}") };
+                }
+                // A network without a list never asked for a certificate.
+                Ok(Saved::List(_) | Saved::Nothing) => {}
+                Ok(Saved::Damaged(why)) => unread = Some(why),
+                Err(failure) => unread = Some(failure.message),
+            }
         }
         // The longest name that fits: `web` and `web-1` may both be names.
-        match home.names().into_iter().filter(|name| account.as_str().starts_with(&format!("account-{name}-"))).max_by_key(String::len) {
-            Some(name) => Whose { name: format!("the server {name}"), servers: Ok(vec![name]) },
-            None => Whose { name: format!("a server that is not here any more ({})", account.as_str()), servers: Ok(Vec::new()) },
+        let proxy = home.names().into_iter().filter(|name| account.as_str().starts_with(&format!("account-{name}-"))).max_by_key(String::len);
+        match (proxy, unread) {
+            (Some(name), _) => Whose { name: format!("the server {name}"), servers: Ok(vec![name]) },
+            (None, Some(why)) => Whose { name: format!("a network whose server list cannot be read, or that is not here any more ({})", account.as_str()), servers: Err(why) },
+            (None, None) => Whose { name: format!("a network or a server that is not here any more ({})", account.as_str()), servers: Ok(Vec::new()) },
         }
     }
 
-    /// The servers that keep the accounts of a network: its own, and the ones that the owner moved from it to another network. Those still show the sites of before
-    /// and renew their certificates. A server that is being taken out keeps none, and one that is in no network of this computer any more neither: another computer
-    /// may have taken it out. Of a network that this computer let go of nobody here knows more than who was in it.
-    fn keepers(home: &Home, known: &Knowers) -> Result<Vec<String>, Failure> {
+    /// The servers that keep the account of `network`: its own, and the ones that the owner moved from it to another network. Those still show the sites of
+    /// before and renew their certificates. A server that is being taken out keeps none.
+    fn keepers(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
+        let mut servers = networks::all_servers(home, network)?;
+        let out = serverlist::taken_out(home, network)?;
         let going: Vec<String> = acme_change::leaving(home)?.into_iter().flat_map(|leaving| leaving.servers).collect();
-        let mut servers = match known.stand {
-            Stand::Here => networks::all_servers(home, &known.network)?,
-            Stand::Deleted | Stand::Forgotten => Vec::new(),
-        };
-        for name in &known.servers {
-            let keeps = match known.stand {
-                Stand::Here | Stand::Deleted => !machines::networks_of(home, name)?.is_empty(),
-                Stand::Forgotten => true,
-            };
-            if keeps && !servers.contains(name) {
-                servers.push(name.clone());
+        for name in home.names() {
+            if !servers.contains(&name) && home.record(&name).is_ok_and(|record| out.contains(&record.link)) && !machines::networks_of(home, &name)?.is_empty() {
+                servers.push(name);
             }
         }
         servers.retain(|name| !going.contains(name));
         Ok(servers)
-    }
-
-    /// Whether a change of the account of `network` is begun and not at its end: the later commands go on with it, also when the network is not here any more.
-    pub(in crate::cli) fn is_open(home: &Home, network: &str) -> Result<bool, Failure> {
-        let rests = acme_change::open(home)?;
-        let is_of = |known: &Knowers| known.network == network && known.stand == Stand::Here && rests.iter().any(|rest| rest.account.network_id() == Some(known.scope.as_str()));
-        Ok(knowers(home)?.iter().any(is_of))
     }
 
     fn give(ssh: &dyn SshTransport, home: &Home, server: &str, account: &AccountName, pem: &str) -> Result<Had, Failure> {
@@ -147,18 +125,15 @@ mod over_ssh {
     /// Writes down whose accounts `server` knows, before it goes out of `networks`: the ones of these, and of each network that it was in before, whose sites it may
     /// still show. Whatever stops the removal after its first step, [`after_removal`] finds the note, now or in a later command.
     pub(in crate::cli) fn before_removal(home: &Home, server: &str, networks: &[String], err: &mut dyn Write) -> Result<(), Failure> {
-        let known = knowers(home)?;
-        for one in &known {
-            if one.servers.contains(server) || (one.stand == Stand::Here && networks.contains(&one.network)) {
-                acme_change::will_leave(home, &one.scope, Some(&one.network), server)?;
-            }
-        }
+        let link = home.record(server).ok().map(|record| record.link);
         for network in home.network_names() {
-            if known.iter().any(|one| one.stand == Stand::Here && one.network == network) {
+            let was_in = link.is_some_and(|link| serverlist::taken_out(home, &network).is_ok_and(|out| out.contains(&link)));
+            if !was_in && !networks.contains(&network) {
                 continue;
             }
             match serverlist::saved(home, &network) {
-                Ok(Saved::List(_) | Saved::Nothing) => {}
+                Ok(Saved::List(list)) => acme_change::will_leave(home, &Holder::network(&network, &list.origin).scope, Some(&network), server)?,
+                Ok(Saved::Nothing) => {}
                 // A list that cannot be read does not keep a server in.
                 Ok(Saved::Damaged(why)) | Err(Failure { message: why, .. }) => {
                     // drop: a reader that went away ends no command that is under way
@@ -171,7 +146,7 @@ mod over_ssh {
 
     /// Where the removal behind a note is.
     enum Removal {
-        /// A server that it names is still in the network on this computer: the removal did not get that far.
+        /// A server that it names is still in the network, or in the list of this computer: the removal did not get that far.
         NotYet,
         /// These servers stay and get the new key.
         Done(Vec<String>),
@@ -181,11 +156,20 @@ mod over_ssh {
         let Some(network) = &leaving.network else {
             return Ok(if leaving.servers.iter().any(|name| home.record(name).is_ok()) { Removal::NotYet } else { Removal::Done(Vec::new()) });
         };
-        let known = known(home, &leaving.scope)?;
-        if known.stand == Stand::Here && home.network(network)?.members.iter().any(|member| leaving.servers.contains(member)) {
+        if !home.network_names().contains(network) {
+            return Ok(Removal::Done(Vec::new()));
+        }
+        match serverlist::saved(home, network)? {
+            Saved::Damaged(why) => return Err(Failure::config("list-damaged", why)),
+            // Another network has the name now.
+            Saved::List(list) if Holder::network(network, &list.origin).scope != leaving.scope => return Ok(Removal::Done(Vec::new())),
+            Saved::Nothing => return Ok(Removal::Done(Vec::new())),
+            Saved::List(_) => {}
+        }
+        if home.network(network)?.members.iter().any(|member| leaving.servers.contains(member)) {
             return Ok(Removal::NotYet);
         }
-        keepers(home, &known).map(Removal::Done)
+        keepers(home, network).map(Removal::Done)
     }
 
     /// Says which old accounts cannot be ended from here.
@@ -273,17 +257,10 @@ mod over_ssh {
         leaving.network.as_ref().map_or_else(|| format!("the server {}", leaving.scope), |network| format!("the network {network}"))
     }
 
-    /// The holder of the account of `network`, and the servers that get the new key.
-    fn of_network(home: &Home, network: &str) -> Result<(Holder, Vec<String>), Failure> {
-        let holder = network_holder(home, network)?;
-        let servers = keepers(home, &known(home, &holder.scope)?)?;
-        Ok((holder, servers))
-    }
-
     /// The scope of a command: the account's holder and the servers that get the new key.
     fn holder_of(home: &Home, parsed: &Parsed) -> Result<(Holder, Vec<String>), Failure> {
         match (parsed.value("network"), parsed.value("proxy")) {
-            (Some(network), None) => of_network(home, network),
+            (Some(network), None) => Ok((network_holder(home, network)?, keepers(home, network)?)),
             (None, Some(name)) => Ok((Holder::proxy(home.record(name).map(|_| name)?), vec![name.to_string()])),
             (None, None) | (Some(_), Some(_)) => Err(Failure::usage("acme new-account: say whose account: --network NAME or --proxy NAME")),
         }
@@ -317,7 +294,7 @@ mod over_ssh {
     /// `cert HOST --acme --new-account`: a new account on every server before the certificate is ordered with it. Without an account yet, the order makes the first.
     pub(in crate::cli) fn renew(env: &Env, ssh: &dyn SshTransport, home: &Home, scope: &crate::acme_owner::Scope<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
         let (holder, servers) = match scope {
-            crate::acme_owner::Scope::Network(network) => of_network(home, network)?,
+            crate::acme_owner::Scope::Network(network) => (network_holder(home, network)?, keepers(home, network)?),
             crate::acme_owner::Scope::Proxy(name) => (Holder::proxy(name), vec![(*name).to_string()]),
         };
         let changed = acme_change::begin(home, &holder.scope, &servers, &mut OsRng)?;

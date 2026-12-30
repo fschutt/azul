@@ -333,58 +333,72 @@ fn two_networks_share_the_places_of_the_machine() {
     second.announce(set("blog.test", 1, second.dir.path()));
     second.until_ready("shop.test", 1, 1);
     second.until_ready("blog.test", 1, 1);
-    assert_eq!(together.lock().of.len(), 1);
+    assert_eq!(together.lock().alive.len(), 1);
 }
 
-/// A call of another network waits, and that network has no sandbox. RED when a network that has one takes the free place too, call after call: the other one never
-/// gets any.
+/// Two calls of another network wait: one came before the call of this one, one after it. RED when a network takes a free place that is for a call that came first.
 #[test]
-fn a_free_place_is_for_the_network_with_the_fewest_sandboxes() {
+fn a_free_place_is_for_the_call_that_came_first() {
     let together: Arc<Together> = Arc::default();
-    let rig = Rig::beside(PoolLimits { sandboxes: 2, ahead: 1, ..patient() }, &together);
-    rig.announce(set("shop.test", 1, rig.dir.path()));
-    rig.until_ready("shop.test", 1, 1);
+    let rig = Rig::beside(PoolLimits { sandboxes: 1, ahead: 1, ..patient() }, &together);
     let echo = |wait: u64| rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_millis(wait));
-    // It joined later, so with as many sandboxes it comes after this one.
-    together.lock().of.insert(99, Share { alive: 0, waits: true });
-    assert!(echo(60_000).is_ok(), "this network has none that runs, and was there first");
+    // Other pools that never look: their calls wait as long as the test wants. The first one stands there before a sandbox could be started ahead.
+    let other = ("other.test".to_string(), 1);
+    let first = together.queue(u64::MAX, &other);
+    rig.announce(set("shop.test", 1, rig.dir.path()));
+    assert!(matches!(echo(1500), Err(Failure::Busy { .. })), "the place is for the call that waits already");
     thread::scope(|scope| {
-        let slow = scope.spawn(|| rig.call(&json!({ "do": "slow", "ms": 4000 })));
+        let waits = scope.spawn(|| echo(60_000));
         let until = Instant::now() + Duration::from_secs(60);
-        while rig.pools.view(None)["sites"]["shop.test"]["running"] != 1 {
-            assert!(Instant::now() < until, "{}", rig.pools.view(None));
+        while together.lock().queue.len() < 2 {
+            assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(5));
         }
-        assert!(matches!(echo(1000), Err(Failure::Busy { .. })), "the second place is for the other network");
-        assert!(slow.join().unwrap().is_ok());
+        let _later = together.queue(u64::MAX, &other);
+        drop(first);
+        assert!(waits.join().unwrap().is_ok(), "nobody is before it any more");
     });
-    // The other one has its place.
-    together.lock().of.insert(99, Share { alive: 1, waits: false });
-    assert!(echo(60_000).is_ok());
+    assert!(together.lock().queue.is_empty());
 }
 
-/// RED when a network whose calls come without a pause keeps every place that gets free.
+/// RED when a network whose calls come without a pause keeps the only place, or when the one that was there first gets it each time.
 #[test]
-fn calls_without_a_pause_in_one_network_leave_a_place_for_the_other_one() {
+fn three_networks_with_calls_without_a_pause_share_one_place() {
     let together = Arc::default();
-    let limits = PoolLimits { sandboxes: 2, ahead: 1, ..patient() };
-    let (busy, quiet) = (Rig::beside(limits.clone(), &together), Rig::beside(limits, &together));
-    busy.announce(set("busy.test", 1, busy.dir.path()));
-    quiet.announce(set("quiet.test", 1, quiet.dir.path()));
-    let ends = AtomicUsize::new(0);
+    let limits = PoolLimits { sandboxes: 1, ahead: 1, ..patient() };
+    let rigs = [(); 3].map(|()| Rig::beside(limits.clone(), &together));
+    for rig in &rigs {
+        rig.announce(set("shop.test", 1, rig.dir.path()));
+    }
+    let answered = [(); 3].map(|()| AtomicUsize::new(0));
     thread::scope(|scope| {
-        for _ in 0..6 {
-            scope.spawn(|| {
-                while ends.load(Ordering::SeqCst) == 0 {
-                    let _answer = busy.call_of("busy.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60));
-                }
-            });
+        let until = Instant::now() + Duration::from_secs(60);
+        let all_have = || answered.iter().all(|count| count.load(Ordering::SeqCst) >= 3);
+        for (rig, count) in rigs.iter().zip(&answered) {
+            for _ in 0..2 {
+                scope.spawn(move || {
+                    while !all_have() && Instant::now() < until {
+                        if rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok() {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
         }
-        thread::sleep(Duration::from_millis(500));
-        let answers: Vec<bool> = (0..3).map(|_| quiet.call_of("quiet.test", 1, &json!({ "do": "echo" }), Duration::from_secs(20)).is_ok()).collect();
-        ends.store(1, Ordering::SeqCst);
-        assert_eq!(answers, [true; 3]);
     });
+    assert!(answered.iter().all(|count| count.load(Ordering::SeqCst) >= 3), "{answered:?}");
+}
+
+/// RED when a call that comes while others wait takes the sandbox that was started for the first of them.
+#[test]
+fn a_new_call_does_not_go_before_the_ones_that_wait() {
+    let together: Arc<Together> = Arc::default();
+    let key = ("shop.test".to_string(), 1);
+    let (first, second) = (together.queue(1, &key), together.queue(1, &key));
+    let _elsewhere = together.queue(2, &key);
+    assert_eq!([Some(&first), Some(&second), None].map(|ticket| together.before(1, &key, ticket)), [0, 1, 2]);
+    drop(first);
+    assert_eq!([Some(&second), None].map(|ticket| together.before(1, &key, ticket)), [0, 1]);
 }
 
 #[test]

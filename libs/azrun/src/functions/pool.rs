@@ -9,9 +9,9 @@
 //! - One thread (the keeper) starts sandboxes for the calls that wait and then ahead of the ones to come: at least one for the live version
 //!   of a site, more when calls come often. It never goes over the cap of the machine: a call that waits takes the place of a sandbox that
 //!   stands by for a site that was not called for the longest time.
-//! - Each network of the server has pools of its own, and [`Together`] holds them to the one cap of the machine. When a call of one network
-//!   waits and finds no place, the others start none ahead and end one that stands by at each look. When calls of several networks wait, the
-//!   next free place is for the network that has the fewest sandboxes, so one with calls without a pause does not take them all.
+//! - Each network of the server has pools of its own, and [`Together`] holds them to the one cap of the machine. The calls of all networks that
+//!   wait for a sandbox stand in one queue there, in the order they came: the next free place is for the first of them. As long as a call of
+//!   one network waits for a place, the others start none ahead and end one that stands by at each look.
 //! - A call is given to a program once. When the program ends without an answer nobody knows how far it came, so the call fails and is not
 //!   tried again: a payment is not started twice.
 
@@ -268,22 +268,39 @@ impl State {
     }
 }
 
-/// What the pools of all networks of a runner have, for the cap of the machine.
+/// What the pools of all networks of a runner have, for the cap of the machine, and the one queue of the calls that wait for a sandbox.
 #[derive(Debug, Default)]
 pub struct Together(Mutex<Shares>);
 
 #[derive(Debug, Default)]
 struct Shares {
     next: u64,
-    of: BTreeMap<u64, Share>,
+    /// How many sandboxes the pools of each network had at their last look.
+    alive: BTreeMap<u64, usize>,
+    /// The calls that wait, by the number of their ticket: the lowest one came first.
+    queue: BTreeMap<u64, Waiting>,
 }
 
-/// What the pools of one network said at their last look.
-#[derive(Clone, Copy, Debug, Default)]
-struct Share {
-    alive: usize,
-    /// A call waits, and there was no place for a sandbox.
-    waits: bool,
+/// A call that waits for a sandbox.
+#[derive(Clone, Debug)]
+struct Waiting {
+    /// The number of its pools.
+    pools: u64,
+    key: Key,
+    /// No sandbox starts for it yet, so it needs a place on the machine. Its own pools write this at each look.
+    needs_place: bool,
+}
+
+/// The place of a call in the queue. It is left when this is dropped, however the call ends.
+struct Ticket<'a> {
+    together: &'a Together,
+    number: u64,
+}
+
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        self.together.lock().queue.remove(&self.number);
+    }
 }
 
 impl Together {
@@ -296,30 +313,55 @@ impl Together {
         let mut shares = self.lock();
         shares.next += 1;
         let number = shares.next;
-        shares.of.insert(number, Share::default());
+        shares.alive.insert(number, 0);
         number
     }
-}
 
-/// The pools of the other networks, for the ones that plan now.
-struct Others {
-    alive: usize,
-    /// The ones where a call waits for a place: how many sandboxes they have, and their number.
-    waiting: Vec<(usize, u64)>,
-}
+    /// The end of the queue, for a call of `key` in the pools `pools`.
+    fn queue(&self, pools: u64, key: &Key) -> Ticket<'_> {
+        let mut shares = self.lock();
+        shares.next += 1;
+        let number = shares.next;
+        shares.queue.insert(number, Waiting { pools, key: key.clone(), needs_place: true });
+        Ticket { together: self, number }
+    }
 
-impl Others {
-    /// How many of them get a free place before the pools `number` that have `alive` sandboxes: the ones that have fewer, and of two that have the same number the one
-    /// that was there first.
-    fn first(&self, alive: usize, number: u64) -> usize {
-        self.waiting.iter().filter(|other| **other < (alive, number)).count()
+    /// How many calls of `key` in the pools `pools` came before the one with `ticket`, or before a new one. A sandbox that is ready is for them first.
+    fn before(&self, pools: u64, key: &Key, ticket: Option<&Ticket<'_>>) -> usize {
+        let end = ticket.map_or(u64::MAX, |ticket| ticket.number);
+        self.lock().queue.range(..end).filter(|(_, waiting)| waiting.pools == pools && waiting.key == *key).count()
     }
 }
 
 impl Shares {
-    fn others(&self, own: u64) -> Others {
-        let others = || self.of.iter().filter(|(number, _)| **number != own);
-        Others { alive: others().map(|(_, share)| share.alive).sum(), waiting: others().filter(|(_, share)| share.waits).map(|(number, share)| (share.alive, *number)).collect() }
+    /// The sandboxes of the other pools.
+    fn others(&self, own: u64) -> usize {
+        self.alive.iter().filter(|(number, _)| **number != own).map(|(_, alive)| alive).sum()
+    }
+
+    /// Whether a call of other pools needs a place.
+    fn others_wait(&self, own: u64) -> bool {
+        self.queue.values().any(|waiting| waiting.pools != own && waiting.needs_place)
+    }
+
+    /// The calls of the pools `own` that need a place, the first one first, each with the number of calls of other pools that came before it and need one too.
+    /// `covered` says how many calls of a version have a sandbox that is ready or starts, and `None` for a version that starts none now.
+    fn need(&mut self, own: u64, covered: &dyn Fn(&Key) -> Option<usize>) -> Vec<(Key, usize)> {
+        let mut seen: BTreeMap<Key, usize> = BTreeMap::new();
+        let (mut before, mut found) = (0, Vec::new());
+        for waiting in self.queue.values_mut() {
+            if waiting.pools == own {
+                let seen = seen.entry(waiting.key.clone()).or_default();
+                waiting.needs_place = covered(&waiting.key).is_some_and(|covered| *seen >= covered);
+                *seen += 1;
+                if waiting.needs_place {
+                    found.push((waiting.key.clone(), before));
+                }
+            } else if waiting.needs_place {
+                before += 1;
+            }
+        }
+        found
     }
 }
 
@@ -468,7 +510,10 @@ impl Pools {
         let (sets, ending) = {
             let mut state = self.lock();
             state.stopped = true;
-            self.together.lock().of.remove(&self.number);
+            let mut shares = self.together.lock();
+            shares.alive.remove(&self.number);
+            shares.queue.retain(|_, waiting| waiting.pools != self.number);
+            drop(shares);
             (std::mem::take(&mut state.sets), std::mem::take(&mut state.ending))
         };
         self.changed.notify_all();
@@ -557,7 +602,7 @@ impl Pools {
     /// A sandbox that is ready, or the one that is ready next.
     fn take(&self, key: &Key, until: Instant) -> Result<Taken, Failure> {
         let mut state = self.lock();
-        let mut waits = false;
+        let mut ticket: Option<Ticket<'_>> = None;
         loop {
             let now = Instant::now();
             if state.stopped {
@@ -566,7 +611,8 @@ impl Pools {
             // A version whose entry went while this call waited took the count of the ones that wait with it.
             let Some(entry) = state.sets.get_mut(key) else { return Err(Failure::Gone) };
             let mut found = None;
-            while let Some(mut spare) = entry.ready.pop_front() {
+            while entry.ready.len() > self.together.before(self.number, key, ticket.as_ref()) {
+                let Some(mut spare) = entry.ready.pop_front() else { break };
                 // One that ended while it stood by has not seen a call: the next one is taken.
                 match spare.cell.ended() {
                     None => {
@@ -577,10 +623,12 @@ impl Pools {
                 }
             }
             if let Some(cell) = found {
-                if waits {
+                if ticket.is_some() {
                     entry.wanted = entry.wanted.saturating_sub(1);
                 }
-                let taken = (cell, Arc::clone(&entry.set), Arc::clone(&entry.logs), waits);
+                let taken = (cell, Arc::clone(&entry.set), Arc::clone(&entry.logs), ticket.is_some());
+                // Before the others are woken: the next one looks who is before it.
+                drop(ticket);
                 *state.running.entry(key.0.clone()).or_default() += 1;
                 self.tell(state);
                 return Ok(taken);
@@ -588,16 +636,19 @@ impl Pools {
             let trouble = if entry.starting.is_empty() { entry.troubled(now).map(str::to_string) } else { None };
             let left = until.saturating_duration_since(now);
             if trouble.is_some() || left.is_zero() {
-                if waits {
+                if ticket.is_some() {
                     entry.wanted = entry.wanted.saturating_sub(1);
                 }
-                return Err(match trouble {
+                let failure = match trouble {
                     Some(why) => Failure::Failed(format!("no sandbox can be started: {why}")),
                     None => Failure::Busy { retry_after_s: entry.start_ms.div_ceil(1000).max(1) },
-                });
+                };
+                drop(ticket);
+                self.tell(state);
+                return Err(failure);
             }
-            if !waits {
-                waits = true;
+            if ticket.is_none() {
+                ticket = Some(self.together.queue(self.number, key));
                 entry.wanted += 1;
                 state.dirty = true;
                 self.changed.notify_all();
@@ -639,7 +690,9 @@ impl Pools {
             if state.dirty {
                 continue;
             }
-            let soon = if state.ending.is_empty() { Duration::from_millis(500) } else { Duration::from_millis(20) };
+            // The place that a waiting call gets may become free in the pools of another network, which do not wake this keeper.
+            let is_waited_for = state.sets.values().any(|entry| entry.wanted > 0);
+            let soon = if state.ending.is_empty() && !is_waited_for { Duration::from_millis(500) } else { Duration::from_millis(20) };
             let _ = self.changed.wait_timeout(state, soon).unwrap_or_else(PoisonError::into_inner);
         }
     }
@@ -678,62 +731,67 @@ impl Pools {
     fn plan(&self, state: &mut State, now: Instant, starts: &mut Vec<Planned>, gone: &mut Vec<Box<dyn Cell>>) {
         // Held until the starts are counted, so that two networks do not both take the last place. Nobody who has this lock takes the one of a state.
         let mut shares = self.together.lock();
-        let others = shares.others(self.number);
-        let waits = self.plan_beside(&others, state, now, starts, gone);
-        shares.of.insert(self.number, Share { alive: state.alive(), waits });
+        self.plan_beside(&mut shares, state, now, starts, gone);
+        // Who has a sandbox that starts now needs no place any more, and the others read it here.
+        let _still = shares.need(self.number, &|key| covered(state, key, now));
+        shares.alive.insert(self.number, state.alive());
     }
 
-    /// First for the calls that wait, then ahead for the versions that were called last. Returns whether a call waits that finds no place on the machine, or none that is
-    /// not for another network first.
-    fn plan_beside(&self, others: &Others, state: &mut State, now: Instant, starts: &mut Vec<Planned>, gone: &mut Vec<Box<dyn Cell>>) -> bool {
+    /// First for the calls that wait, in the order they came, then ahead for the versions that were called last.
+    fn plan_beside(&self, shares: &mut Shares, state: &mut State, now: Instant, starts: &mut Vec<Planned>, gone: &mut Vec<Box<dyn Cell>>) {
+        let (others, others_wait) = (shares.others(self.number), shares.others_wait(self.number));
         let mut starting = state.sets.values().flat_map(|entry| &entry.starting).filter(|began| now.duration_since(**began) < BUSY_START).count();
-        let mut alive = state.alive() + others.alive;
+        let mut alive = state.alive() + others;
         let mut order: Vec<(Option<Instant>, Key)> = state.sets.iter().map(|(key, entry)| (entry.last_call, key.clone())).collect();
         order.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        let room = memory_is_free() && others.waiting.is_empty();
-        if !others.waiting.is_empty() && alive >= self.limits.sandboxes {
+        if others_wait && alive >= self.limits.sandboxes {
             // It still counts here: the place is for the other network.
             let _made = make_room(state, &order, gone);
         }
-        for ahead in [false, true] {
-            if ahead && !room {
-                break;
+        let mut start = |state: &mut State, key: &Key| {
+            if let Some(entry) = state.sets.get_mut(key) {
+                entry.starting.push(now);
+                starts.push((key.clone(), Arc::clone(&entry.set), Arc::clone(&entry.logs), now));
             }
-            // One for each version in turn, so that a site with many calls does not take every start.
-            loop {
-                let mut any = false;
-                for (_, key) in &order {
-                    if starting >= self.limits.starts_at_once {
-                        return false;
-                    }
-                    let Some(entry) = state.sets.get(key) else { continue };
-                    let want = entry.wanted + if ahead { entry.ahead(now, self.limits.ahead) } else { 0 };
-                    if entry.ready.len() + entry.starting.len() >= want || entry.troubled(now).is_some() {
-                        continue;
-                    }
-                    // The pass ahead runs only when no other network waits.
-                    while alive + others.first(alive - others.alive, self.number) >= self.limits.sandboxes {
-                        if ahead {
-                            return false;
-                        }
-                        if !make_room(state, &order, gone) {
-                            return true;
-                        }
-                        alive -= 1;
-                    }
-                    let Some(entry) = state.sets.get_mut(key) else { continue };
-                    entry.starting.push(now);
+        };
+        let need = shares.need(self.number, &|key| covered(state, key, now));
+        for (key, before) in &need {
+            if starting >= self.limits.starts_at_once {
+                return;
+            }
+            // The free places are for the calls of other networks that came before this one.
+            while alive + before >= self.limits.sandboxes {
+                if !make_room(state, &order, gone) {
+                    return;
+                }
+                alive -= 1;
+            }
+            start(state, key);
+            starting += 1;
+            alive += 1;
+        }
+        if others_wait || !memory_is_free() {
+            return;
+        }
+        // One for each version in turn, so that none takes every start.
+        loop {
+            let mut any = false;
+            for (_, key) in &order {
+                if starting >= self.limits.starts_at_once || alive >= self.limits.sandboxes {
+                    return;
+                }
+                let is_short = state.sets.get(key).is_some_and(|entry| entry.ready.len() + entry.starting.len() < entry.wanted + entry.ahead(now, self.limits.ahead) && entry.troubled(now).is_none());
+                if is_short {
+                    start(state, key);
                     starting += 1;
                     alive += 1;
                     any = true;
-                    starts.push((key.clone(), Arc::clone(&entry.set), Arc::clone(&entry.logs), now));
-                }
-                if !any {
-                    break;
                 }
             }
+            if !any {
+                return;
+            }
         }
-        false
     }
 
     /// Starts one sandbox and puts it where the calls find it.
@@ -815,6 +873,11 @@ impl Drop for Running<'_> {
         }
         self.pools.tell(state);
     }
+}
+
+/// How many calls of a version have a sandbox that is ready or starts. `None` for a version that is not there, or whose code did not load a moment ago: it starts none.
+fn covered(state: &State, key: &Key, now: Instant) -> Option<usize> {
+    state.sets.get(key).filter(|entry| entry.troubled(now).is_none()).map(|entry| entry.ready.len() + entry.starting.len())
 }
 
 /// Ends one sandbox that stands by for a version nobody waits for: of the one that was called the longest time ago.

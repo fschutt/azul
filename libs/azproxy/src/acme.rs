@@ -1163,13 +1163,6 @@ impl AccountName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// The id of the network whose account it is; `None` for the account of one proxy.
-    #[must_use]
-    pub fn network_id(&self) -> Option<&str> {
-        let (id, rest) = self.0.strip_prefix(AccountName::PREFIX)?.split_at_checked(32)?;
-        (rest.starts_with('-') && id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))).then_some(id)
-    }
 }
 
 /// The file of the account key for a scope ([`Holder::scope`]) and an authority:

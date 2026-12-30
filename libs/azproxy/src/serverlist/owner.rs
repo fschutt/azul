@@ -146,16 +146,16 @@ pub fn list_of(home: &Home, network: &str) -> Result<ServerList, Failure> {
     }
 }
 
-/// Notes the servers of `network`: they know its account at the certificate authority ([`crate::acme_change::Knowers`]). Whoever takes a server out, or takes over a
-/// list of another computer, calls this with the list of before, and again with the new one.
+/// The link keys of the servers that were taken out of `network`, whether they are in another one now or in none. None without a list that can be read.
 ///
 /// # Errors
 ///
-/// The failure of a file that cannot be read or written.
-pub fn note_who_knows(home: &Home, network: &str) -> Result<(), Failure> {
-    // drop: a list that is damaged or missing names nobody
-    let Saved::List(list) = saved(home, network)? else { return Ok(()) };
-    crate::acme_change::know(home, &azlin_sdt::text::hex(&list.origin), network, names(&list).cloned().collect())
+/// The failure of a file that cannot be read.
+pub fn taken_out(home: &Home, network: &str) -> Result<Vec<azlin_mesh::Id>, Failure> {
+    Ok(match mine(home, network)? {
+        Mine::List(known) => known.list().removed.iter().map(|removed| removed.id).collect(),
+        Mine::Nothing | Mine::Damaged(_) => Vec::new(),
+    })
 }
 
 /// The id of the network `network`.
@@ -697,7 +697,6 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
     if let About::Servers(names) = about {
         caught.leaves.retain(|server| !names.contains(&server.as_str()));
     }
-    note_who_knows(home, name)?;
     let Ok(keys) = home.control_keys(false) else {
         save_leaving(home, name, caught.leaves.clone())?;
         return Ok(caught);
@@ -856,7 +855,6 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
         if let Stored::Not(why) = offered.stored {
             return Err(unread(&file(home, name), &why));
         }
-        note_who_knows(home, name)?;
     }
     if !caught.regained.is_empty() {
         let which = caught.regained.iter().map(|member| member.name.as_str()).collect::<Vec<_>>().join(", ");
@@ -1090,7 +1088,6 @@ fn publish(ssh: &dyn SshTransport, home: &Home, network: &Network, caught: Caugh
         Some(known) => known,
         None => sign(home, &network.name, &last, &keys.keys, servers, now, rng)?,
     };
-    note_who_knows(home, &network.name)?;
     let (list, text) = (ServerList::of(known.list()).map_err(|why| Failure::new(exit::REFUSED, "list-malformed", why))?, known.text());
     let (mut given, mut failed) = (Vec::new(), Vec::new());
     for name in &network.members {
