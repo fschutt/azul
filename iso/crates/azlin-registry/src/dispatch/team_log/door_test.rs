@@ -3,11 +3,12 @@
 use azlin_keys::Epoch;
 use azlin_policy::PolicyPatch;
 use azlin_regbase::{Again, ClientVersion};
-use azlin_teamlog::{Op, PolicyScope};
+use azlin_teamlog::{InviteSecret, Op, PolicyScope};
 use azlin_wire::values::List;
 use azlin_wire::verbs::{EntryAdded, TeamChange, WhyUnsound, WrapKind, WrappedKey};
 
 use super::super::bed::*;
+use super::super::refused::RuleSays;
 use super::super::{AddsAs, NotAdded};
 use super::{Stays, Unsound};
 
@@ -157,4 +158,46 @@ fn a_change_that_is_sent_again_is_answered_here() {
         bed.at_the_door(bed.first(), another, 9),
         Err(Stays::Refused(NotAdded::NotNewest { seq, hash }))
     );
+}
+
+/// Bob has the link of Alice. While he compares his key with her on the telephone, another entry comes in. His laptop hears where the log ends
+/// now, and Alice signs along once more. Somebody who only knows the numbers of the account and of Bob hears nothing about the log, and neither
+/// does somebody who names the account as if he opened it.
+#[test]
+fn only_who_belongs_to_the_account_hears_where_its_log_ends() {
+    let mut bed = Bed::open();
+    let invites = bed.change(vec![says(ALICES_LAPTOP, invitation())], Vec::new(), 10);
+    bed.must(AddsAs::Member, invites, 10);
+    let of_bob = bed.join(11);
+    let guessed = {
+        let mut orders = bed.join_orders();
+        let Op::MemberJoin { secret, .. } = &mut orders[0].op else {
+            panic!("the first order of Bob is his join");
+        };
+        *secret = InviteSecret([MALLORY; 32]);
+        bed.change(orders, Vec::new(), 11)
+    };
+    let of_mallory = Bed::empty().first_change_of(MALLORY, 11);
+    let another = bed.change(vec![says(ALICES_LAPTOP, new_group(1))], Vec::new(), 12);
+    bed.must(AddsAs::Member, another, 12);
+
+    let (seq, hash) = bed.end.expect("a log with entries");
+    let cases = [
+        (bed.invited(), of_bob, NotAdded::NotNewest { seq, hash }),
+        (
+            bed.invited(),
+            guessed,
+            NotAdded::Rules(RuleSays::Invitation),
+        ),
+        (
+            bed.first(),
+            of_mallory,
+            NotAdded::Rules(RuleSays::NotItsNumber),
+        ),
+    ];
+    for (by, change, says) in cases {
+        let door = bed.at_the_door(by, change.clone(), 13);
+        assert_eq!(door, Err(Stays::Refused(says)));
+        assert_eq!(bed.refused(by, change, 13), says);
+    }
 }

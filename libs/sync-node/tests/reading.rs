@@ -723,6 +723,66 @@ fn a_lost_record_does_not_come_back_after_a_restart() {
     assert_eq!(from_the_disk.resume(kept), Err(NotSetBack::NotRead));
 }
 
+/// Anna makes a space after the fire of Friday. Its messages name the restore of Friday, although the space did not exist
+/// then and has no row in its record. On Saturday the storage is set back once more, and nothing of the space is lost.
+#[test]
+fn a_space_made_after_a_restore_goes_on_after_the_next_one() {
+    let mut friday = Restores::new();
+    friday
+        .add(verified(7, 1_007, &[2]))
+        .expect("the first one, with the row of another space");
+    let mut log = Log::new(log_id(1, 1));
+    log.comes_back_with(&[], 7);
+    log.says(1, b"hello");
+    log.says(2, b"hello Anna");
+    assert_eq!(log.rows[0].seq, after_restore(7, 1));
+    let mut bob = reader();
+    read_on(&mut bob, &log.rows, &friday);
+
+    // The row of the space in the record of Saturday names the restore of Friday.
+    let copy = log.rows.clone();
+    log.comes_back_with(&copy, 9);
+    log.says(1, b"still here");
+    let mut both = storage_restores(&[(9, 7)]);
+    both.add(verified(7, 1_007, &[2]))
+        .expect("they fit together");
+    read_on(&mut bob, &log.rows[2..], &both);
+    assert_eq!(bob.end(), log.end());
+    read_on(&mut reader(), &log.rows, &both);
+}
+
+/// A server leaves out what was written between two restores, and Bob's laptop took that. Then the true log is an alarm
+/// for it on every server, also after a restart. It reads the log of another server from the begin, and sees who lied.
+#[test]
+fn after_a_lie_of_one_server_the_log_can_be_read_from_another_one() {
+    let both = storage_restores(&[(7, 0), (9, 7)]);
+    let mut log = conversation(&["one", "two"]);
+    let before = log.rows.clone();
+    log.comes_back_with(&before, 7);
+    log.says(1, b"between the two");
+    let between = log.rows.clone();
+    log.comes_back_with(&between, 9);
+    log.says(2, b"after the second one");
+
+    // The hacked server says that the copy of the second restore ended with message 2.
+    let mut hacked = log.clone();
+    hacked.comes_back_with(&before, 9);
+    hacked.says(2, b"after the second one");
+    let mut bob = reader();
+    read_on(&mut bob, &hacked.rows, &both);
+    let next = &log.rows[2];
+    let alarm = Err(NotInThisLog::OtherHistory { number: next.seq });
+    assert_eq!(bob.take(next.seq, &next.record, &both), alarm);
+    let mut next_morning = ReadLog::after(log_id(1, 1), bob.up_to());
+    assert_eq!(next_morning.take(next.seq, &next.record, &both), alarm);
+
+    let mut anew = reader();
+    read_on(&mut anew, &log.rows, &both);
+    assert_eq!(anew.end(), log.end());
+    assert_eq!(anew.fits(bob.before()), BeforeFits::NotShownHere);
+    assert_eq!(bob.fits(anew.before()), BeforeFits::NotShownHere);
+}
+
 /// Bob's old phone says "read up to message 5". His new phone reads the log only after the restore, and has never seen the
 /// lost messages. Nobody has shown him another log.
 #[test]
@@ -739,6 +799,17 @@ fn a_mark_from_before_the_restore_is_no_accusation_on_a_new_phone() {
     assert_eq!(phone.fits(mark(&before[3])), BeforeFits::LostWithRestore);
     assert_eq!(phone.fits(mark(&before[4])), BeforeFits::LostWithRestore);
     assert_eq!(phone.fits(mark(&before[2])), BeforeFits::Same);
+    // The first message after the restore names such a place itself.
+    let mut another = log.clone();
+    another.comes_back_with(&before[..3], 7);
+    let first = signed(text(log.id, 2, mark(&before[4]), message(b"hello?")));
+    let place = another.take(first.clone(), 8);
+    let mut second_phone = reader();
+    read_on(&mut second_phone, &before[..3], &one);
+    let taken = second_phone
+        .take(place.number, &first, &one)
+        .expect("in order");
+    assert_eq!(taken.before, BeforeFits::LostWithRestore);
     // A phone that begins at the end of the log knows it by the number too.
     let late = reader_from(log.rows[3].place());
     assert_eq!(late.fits(mark(&before[4])), BeforeFits::LostWithRestore);

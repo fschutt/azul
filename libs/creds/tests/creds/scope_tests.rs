@@ -19,7 +19,7 @@ fn space(i: usize) -> SpaceId {
 
 /// A random scope from a small universe, so that two random lists overlap often.
 fn random_scope(rng: &mut SplitMix64) -> Scope {
-    match rng.below(5) {
+    match rng.below(6) {
         0 => Scope::LinkRead {
             link: LinkRef::from_bytes([rng.below(3) as u8; 16]),
         },
@@ -30,6 +30,7 @@ fn random_scope(rng: &mut SplitMix64) -> Scope {
             log: LogRef::from_bytes([rng.below(3) as u8; 16]),
         },
         3 => Scope::Recovering,
+        4 => Scope::AppItself,
         _ => Scope::App(AppScope {
             space: space(rng.below(3) as usize),
             perms: AppPerms::new(1 + rng.below(7) as u8).expect("1 to 7"),
@@ -44,7 +45,11 @@ fn random_scopes(rng: &mut SplitMix64) -> Scopes {
 
 /// Every operation of the universe: what a scope list can be asked.
 fn all_ops() -> Vec<ScopedOp> {
-    let mut ops = vec![ScopedOp::Unscoped, ScopedOp::Recovering];
+    let mut ops = vec![
+        ScopedOp::Unscoped,
+        ScopedOp::Recovering,
+        ScopedOp::AppItself,
+    ];
     for i in 0..3u8 {
         ops.push(ScopedOp::LinkRead {
             link: LinkRef::from_bytes([i; 16]),
@@ -209,6 +214,7 @@ fn s9e_06_an_unknown_scope_is_refused_never_read_as_allow_all() {
     let id = Value::Bytes(vec![1; 16]);
     let known = Value::Array(vec![Value::Uint(1), id.clone()]);
     let unknown_kind = Value::Array(vec![Value::Uint(99), id.clone()]);
+    let next_kind = Value::Array(vec![Value::Uint(7)]);
     let unknown_bit = Value::Array(vec![Value::Uint(4), id.clone(), Value::Uint(8)]);
     let zero_bits = Value::Array(vec![Value::Uint(4), id.clone(), Value::Uint(0)]);
     let wide_bits = Value::Array(vec![Value::Uint(4), id.clone(), Value::Uint(256)]);
@@ -216,6 +222,11 @@ fn s9e_06_an_unknown_scope_is_refused_never_read_as_allow_all() {
         (
             "a kind this build does not know",
             unknown_kind,
+            WireError::UnknownScope,
+        ),
+        (
+            "the first number that no kind has",
+            next_kind,
             WireError::UnknownScope,
         ),
         (

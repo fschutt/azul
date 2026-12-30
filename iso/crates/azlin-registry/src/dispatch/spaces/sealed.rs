@@ -15,12 +15,17 @@ use azlin_keys::strong::check::Expected;
 use azlin_keys::strong::request::request_ctx;
 use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope, StrongError, StrongPublic};
-use azlin_regbase::RequestId;
+use azlin_regbase::{AccountId, LeaderTime, RequestId};
 use azlin_seams::{DeviceId, Epoch, KeyId};
 use azlin_spaces::SpaceState;
 use azlin_teamlog::{PublicKeys, TeamState};
 use azlin_wire::verbs::{WhyUnsound, WrapKind, WrapPlace, WrappedKey};
 use azul_crypto::policy::Policy;
+
+use crate::dispatch::team_log::{team_now, NoTeam};
+use crate::dispatch::Checks;
+use crate::error::StoreError;
+use crate::store::RegistryRead;
 
 /// Which key has to be in an envelope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +137,7 @@ pub struct Unsound {
 }
 
 /// The device that brings sealed keys, and its public keys.
+#[derive(Clone, Debug)]
 pub struct Sealer {
     device: DeviceId,
     keys: Option<StrongPublic>,
@@ -143,6 +149,28 @@ impl Sealer {
     pub fn of(team: &TeamState, device: DeviceId) -> Sealer {
         let keys = team.device(&device).and_then(|row| public(&row.keys));
         Sealer { device, keys }
+    }
+
+    /// The same, from the log of an account as this server has it. `None`: the log does not name this device here. Another server may have read on, so
+    /// whoever asks reads on once before he says so to somebody.
+    ///
+    /// # Errors
+    ///
+    /// The log cannot be read.
+    ///
+    /// Caller: every message with sealed keys, before it goes to the group.
+    pub fn in_the_log(
+        rows: &(impl RegistryRead + ?Sized),
+        checks: &Checks<'_>,
+        account: &AccountId,
+        device: DeviceId,
+        now: LeaderTime,
+    ) -> Result<Option<Sealer>, StoreError> {
+        match team_now(rows, checks.teams, account, now) {
+            Ok(team) if team.device(&device).is_some() => Ok(Some(Sealer::of(&team, device))),
+            Ok(_) | Err(NoTeam::NotBegun) => Ok(None),
+            Err(NoTeam::Unreadable(why)) => Err(why),
+        }
     }
 
     /// A device whose keys come with the change. Example: the first device of an account stands in no log before its own entry.

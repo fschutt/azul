@@ -128,10 +128,6 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             view.key_epochs_page(None, limit).map(drop),
         ),
         (
-            "devices_hold_due",
-            view.devices_hold_due(at(1_900_000_000), limit).map(drop),
-        ),
-        (
             "devices_unapproved_before",
             view.devices_unapproved_before(day(5), limit).map(drop),
         ),
@@ -259,17 +255,17 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names.len(), 47);
+    assert_eq!(names.len(), 46);
     let counted = counting.counts();
     assert_eq!(
         counted.len(),
-        47,
+        46,
         "every method of the trait is a distinct counted read"
     );
     for name in &names {
         assert_eq!(counted.get(*name), Some(&1), "{name}");
     }
-    for fail_at in 1..=47 {
+    for fail_at in 1..=46 {
         let faulty = FaultyRead::new(&reg, fail_at);
         for (index, (name, result)) in call_each(&faulty, &keys).into_iter().enumerate() {
             if index + 1 == fail_at {
@@ -474,11 +470,6 @@ fn assert_same_views(label: &str, a: &impl RegistryRead, b: &impl RegistryRead) 
             );
         }
         for now in [at(1_700_000_000), at(1_800_050_000), at(1_900_000_000)] {
-            assert_eq!(
-                a.devices_hold_due(now, l),
-                b.devices_hold_due(now, l),
-                "{label}: hold due"
-            );
             assert_eq!(
                 a.accounts_step_due(now, l),
                 b.accounts_step_due(now, l),
@@ -1152,6 +1143,11 @@ fn s9a_07_pages_are_bounded_and_stable() {
         .is_empty());
     // the work lists are bounded by their limit too
     let two = PageLimit::new(2).unwrap();
-    assert!(reg.devices_hold_due(at(u64::MAX), two).unwrap().len() <= 2);
+    assert!(
+        reg.devices_unapproved_before(day(10_000), two)
+            .unwrap()
+            .len()
+            <= 2
+    );
     assert!(reg.families_idle_before(day(10_000), two).unwrap().len() <= 2);
 }

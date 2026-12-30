@@ -179,6 +179,8 @@ pub(crate) struct World {
     pub(crate) turns: usize,
     /// What this node knows about the rights of a person, instead of what his credential says.
     pub(crate) rights: HashMap<MemberId, May>,
+    /// What the registry says to somebody without a credential who wants to come into an account. `None`: he may not.
+    pub(crate) strangers: Option<May>,
     /// Spaces that somebody may do no more in, whatever `rights` says about him.
     pub(crate) out_of: HashSet<(MemberId, SpaceId)>,
     /// What the registry has besides the rights.
@@ -264,6 +266,7 @@ impl Desk {
                 fault: None,
                 turns: 8,
                 rights: HashMap::new(),
+                strangers: None,
                 out_of: HashSet::new(),
                 registry: MemRegistry::new(),
                 rights_of_the_leader: HashMap::new(),
@@ -519,13 +522,25 @@ impl Desk {
     }
 }
 
-/// What a list of rights says about somebody. One that does not have him leaves it to his credential.
-fn may_by(rights: &HashMap<MemberId, May>, whether: &Whether) -> May {
-    let known = match &whether.asker {
-        Asker::Known(known) => rights.get(&known.who.member),
-        Asker::Stranger | Asker::OtherNode => None,
-    };
-    known.cloned().unwrap_or_else(|| by_the_credential(whether))
+impl World {
+    /// What this node says about somebody.
+    fn may(&self, whether: &Whether) -> May {
+        self.may_by(&self.rights, whether)
+    }
+
+    fn leader_may(&self, whether: &Whether) -> May {
+        self.may_by(&self.rights_of_the_leader, whether)
+    }
+
+    /// What a list of rights says about somebody. One that does not have him leaves it to his credential.
+    fn may_by(&self, rights: &HashMap<MemberId, May>, whether: &Whether) -> May {
+        let known = match (&whether.asker, whether.right) {
+            (Asker::Known(known), _) => rights.get(&known.who.member),
+            (Asker::Stranger, Right::Joining) => self.strangers.as_ref(),
+            (Asker::Stranger | Asker::OtherNode, _) => None,
+        };
+        known.cloned().unwrap_or_else(|| by_the_credential(whether))
+    }
 }
 
 /// What an app may, by its credential alone. That is all that the node of the tests knows about somebody of whom a test has
@@ -636,7 +651,7 @@ impl Store for Arc<Desk> {
                 return Read::Known(May::Ended);
             }
         }
-        Read::Known(may_by(&around.rights, whether))
+        Read::Known(around.may(whether))
     }
 
     async fn look_with<T: Send + 'static>(
@@ -644,7 +659,7 @@ impl Store for Arc<Desk> {
         whether: &Whether,
         rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        match may_by(&Desk::around(self).rights, whether) {
+        match Desk::around(self).may(whether) {
             May::Yes(_) => {}
             may_not => return Read::Known(Seen::MayNot(may_not)),
         }
@@ -818,7 +833,7 @@ impl Store for Arc<Desk> {
     async fn propose(&self, by: By, request: RaftRequest) -> Result<Said, NodeError> {
         self.silence(kind_of(&request)).await;
         match &by {
-            By::Asker(whether) => match may_by(&Desk::around(self).rights_of_the_leader, whether) {
+            By::Asker(whether) => match Desk::around(self).leader_may(whether) {
                 May::Yes(_) => {}
                 May::Never
                 | May::Smaller
