@@ -154,10 +154,8 @@ pub trait Store: Send + Sync + 'static {
     ) -> impl Future<Output = Read<SignedPaper<SpaceHead>>> + Send;
 
     /// The same for the team log of an account.
-    fn team_head(
-        &self,
-        head: TeamHead,
-    ) -> impl Future<Output = Read<SignedPaper<TeamHead>>> + Send;
+    fn team_head(&self, head: TeamHead)
+        -> impl Future<Output = Read<SignedPaper<TeamHead>>> + Send;
 
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
@@ -510,7 +508,8 @@ impl Store for NodeStore {
             .node
             .sm
             .read(move |db| listed::page(db, &shelf, which, after.as_deref()));
-        page.await.map_err(|why| NodeError::Internal(why.to_string()))
+        page.await
+            .map_err(|why| NodeError::Internal(why.to_string()))
     }
 
     async fn write<B>(

@@ -202,9 +202,13 @@ impl GroupSigns {
                 // whoever came until this moment is in the tree, and whoever comes later begins the next one
                 let all = std::mem::take(&mut *held(&self.waiting));
                 self.sign_time(all, now().await).await;
-                hears.try_recv().map_or(Read::NotKnown(Why::NoAnswer), Read::Known)
+                hears
+                    .try_recv()
+                    .map_or(Read::NotKnown(Why::NoAnswer), Read::Known)
             }
-            First::No => hears.await.map_or(Read::NotKnown(Why::NoAnswer), Read::Known),
+            First::No => hears
+                .await
+                .map_or(Read::NotKnown(Why::NoAnswer), Read::Known),
         }
     }
 
