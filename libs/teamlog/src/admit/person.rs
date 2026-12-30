@@ -1,0 +1,379 @@
+//! When an order counts: the column `person` of the table (`authority.rs`), and the order of section 7.5 for a
+//! device and a set of ways back in (planning/architecture.md section 5.9 and section 7.5).
+//!
+//! Example: an owner makes Carl an admin. With his passkey Carl is one at once. Without it the entry waits for 24
+//! hours, because a program on the owner's computer could have sent it, and everybody who sees the notice in time
+//! can stop it.
+
+use super::*;
+use crate::change::MOST_ENTRIES_OF_A_CHANGE;
+use crate::devices::EnrolledBy;
+use crate::order::{wait_of, who_wins, Standing, Wins, A_DAY, ONE_DEVICE_ALONE};
+
+/// The most orders of one person that may wait at the same time.
+const MOST_WAITING: usize = 64;
+
+/// Whether the signer used a passkey.
+pub(super) fn seen(c: &Ctx<'_>) -> Seen {
+    match c.signer_member() {
+        Some(signer) if c.has_person(&signer.id) => Seen::ByThePerson,
+        Some(_) | None => Seen::ByNobody,
+    }
+}
+
+/// Whether everybody used a passkey whose signature the order needs. `counted` are the members whose signatures
+/// it needed beside the signer's.
+pub(super) fn everybody_was_seen(c: &Ctx<'_>, counted: &[MemberId]) -> Seen {
+    if counted.is_empty() {
+        return seen(c);
+    }
+    let mut people: BTreeSet<MemberId> = counted.iter().copied().collect();
+    people.extend(c.signer_member().map(|signer| signer.id));
+    enough_were_seen(c, &people)
+}
+
+fn enough_were_seen(c: &Ctx<'_>, people: &BTreeSet<MemberId>) -> Seen {
+    let seen = people.iter().filter(|id| c.has_person(id)).count();
+    if seen >= usize::from(needed(c).get()) {
+        Seen::ByThePerson
+    } else {
+        Seen::ByNobody
+    }
+}
+
+/// Everybody whose signature beside the signer's counted: the devices of the `counted` members, and for a set of
+/// ways the ways that the person has now.
+pub(super) fn helpers(c: &Ctx<'_>, counted: &[MemberId]) -> Vec<CosignedBy> {
+    let is_a_set = matches!(c.op, Op::RecoverySet { .. });
+    let counts = |by: &&CosignedBy| match by {
+        CosignedBy::Device { device } => c.state.device(device).is_some_and(|device| {
+            counted.contains(&device.member) && device.state.is_active_at(c.now)
+        }),
+        CosignedBy::Recovery { member, .. } => is_a_set && is_about(c, member),
+    };
+    c.cosigners.iter().filter(counts).copied().collect()
+}
+
+fn is_about(c: &Ctx<'_>, member: &MemberId) -> bool {
+    whom_it_is_about(c.state, c.op) == Some(*member)
+}
+
+/// The members above the person who signed a set of ways along, when they are enough together to let somebody in;
+/// otherwise none. The signer is the person himself, and he does not count.
+pub(super) fn enough_above(c: &Ctx<'_>) -> Vec<MemberId> {
+    match c.state.policy().device_approval {
+        azlin_policy::DeviceApproval::SelfOrQuorum => {}
+        azlin_policy::DeviceApproval::SelfOnly => return Vec::new(),
+    }
+    let above = counted_cosigners(c);
+    let signers: Vec<Signatory> = above
+        .iter()
+        .map(|(device, member)| signatory(member, device))
+        .collect();
+    match enough(c, QuorumClass::QuorumEnrollment, &signers) {
+        Ok(()) => {
+            let members: BTreeSet<MemberId> = above.iter().map(|(_, member)| member.id).collect();
+            members.into_iter().collect()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The ways of the person that signed a set of ways along.
+fn ways_beside(c: &Ctx<'_>) -> Vec<Way> {
+    let ways = c.cosigners.iter().filter_map(|by| match by {
+        CosignedBy::Recovery { member, way } if is_about(c, member) => Some(*way),
+        CosignedBy::Recovery { .. } | CosignedBy::Device { .. } => None,
+    });
+    ways.collect()
+}
+
+/// Where those stand together who sign a set of ways.
+pub(super) fn standing_of_the_set(c: &Ctx<'_>, counted: &[MemberId]) -> Standing {
+    let of_ways = ways_beside(c).into_iter().map(Standing::of_way).max();
+    let of_people = if counted.is_empty() {
+        None
+    } else {
+        Some(match above_were_seen(c, counted) {
+            Seen::ByThePerson => Standing::Above,
+            Seen::ByNobody => Standing::NobodySeen,
+        })
+    };
+    of_ways.max(of_people).unwrap_or(Standing::OneDevice)
+}
+
+/// Whether enough of those above used a passkey. The person himself does not count among them.
+fn above_were_seen(c: &Ctx<'_>, counted: &[MemberId]) -> Seen {
+    enough_were_seen(c, &counted.iter().copied().collect())
+}
+
+/// When the order counts. `counted` are the members whose signatures beside the signer's it needed.
+pub(super) fn when(c: &Ctx<'_>, counted: &[MemberId]) -> Result<When, Refusal> {
+    let person = row(c.name()).person.of(facts(c));
+    let when = match person {
+        Person::Never => When::AtOnce,
+        Person::PersonIfAny => if_any(c)?,
+        Person::PersonOrDay => match everybody_was_seen(c, counted) {
+            Seen::ByThePerson => When::AtOnce,
+            Seen::ByNobody => after(c, A_DAY)?,
+        },
+        Person::PersonAndWait(wait) => {
+            asks_for_everybody(c, counted)?;
+            after(c, wait)?
+        }
+        Person::PersonAndWaitOfThePolicy => {
+            asks_for_everybody(c, counted)?;
+            until_it_may_be_opened(c)?
+        }
+        Person::ByTheOrder => by_the_order(c, counted)?,
+    };
+    if when != When::AtOnce {
+        let by = c.actor();
+        let his = c.state.waiting().filter(|waiting| match by.member() {
+            Some(member) => waiting.by.member() == Some(member),
+            None => waiting.by == by,
+        });
+        if his.count() >= MOST_WAITING {
+            return Err(limit("orders of one person that wait"));
+        }
+    }
+    Ok(when)
+}
+
+fn after(c: &Ctx<'_>, wait: Span) -> Result<When, Refusal> {
+    c.now
+        .checked_add(wait)
+        .map(When::From)
+        .ok_or(limit("the end of a wait"))
+}
+
+fn asks_for_everybody(c: &Ctx<'_>, counted: &[MemberId]) -> Result<(), Refusal> {
+    match everybody_was_seen(c, counted) {
+        Seen::ByThePerson => Ok(()),
+        Seen::ByNobody => Err(Refusal::AssertionMissing),
+    }
+}
+
+/// With a passkey when the signer has one in his list, at once in both cases.
+///
+/// In the first 24 hours after one was taken out without a passkey, a signer without one waits. Otherwise a
+/// program would take out Anna's passkeys and let its own device in a second later.
+fn if_any(c: &Ctx<'_>) -> Result<When, Refusal> {
+    let Some(signer) = c.signer_member() else {
+        // The first device of an account or of a member: nobody has a list yet.
+        return Ok(When::AtOnce);
+    };
+    if c.has_person(&signer.id) {
+        return Ok(When::AtOnce);
+    }
+    if !signer.passkeys.is_empty() {
+        return Err(Refusal::AssertionMissing);
+    }
+    match signer.passkey_missed_until {
+        Some(until) if c.now < until => after(c, A_DAY),
+        Some(_) | None => Ok(When::AtOnce),
+    }
+}
+
+/// `escrow_open`: after the wait of the policy, during which the person and every admin can object. Nobody waits
+/// for somebody who is removed already.
+fn until_it_may_be_opened(c: &Ctx<'_>) -> Result<When, Refusal> {
+    let about = whom_it_is_about(c.state, c.op).and_then(|id| c.state.member(&id));
+    match about.map(|member| member.state) {
+        Some(MemberState::Removed) => Ok(When::AtOnce),
+        Some(
+            MemberState::Invited
+            | MemberState::Pending
+            | MemberState::Active
+            | MemberState::Suspended,
+        )
+        | None => after(c, c.state.policy().escrow_open_wait),
+    }
+}
+
+/// A device or a set of ways: who signs decides how long it waits.
+fn by_the_order(c: &Ctx<'_>, counted: &[MemberId]) -> Result<When, Refusal> {
+    match c.op {
+        Op::DeviceAdd { member, device, .. } => {
+            let when = of_a_device(c, member, counted)?;
+            waits_less_than_before(c, device, when, counted)?;
+            Ok(when)
+        }
+        Op::RecoverySet { member, .. } => of_a_set(c, member, counted),
+        _ => Err(Refusal::Invalid(Invalid::StateDamaged(
+            "the table asks for the order of section 7.5 where there is none",
+        ))),
+    }
+}
+
+fn of_a_device(c: &Ctx<'_>, member: &MemberId, counted: &[MemberId]) -> Result<When, Refusal> {
+    match &c.who {
+        Who::Recovery { way, .. } => after(c, wait_of(*way)),
+        Who::Member { member: signer, .. } if signer.id == *member => if_any(c),
+        Who::Member { .. } => match everybody_was_seen(c, counted) {
+            Seen::ByThePerson => Ok(When::AtOnce),
+            Seen::ByNobody => after(c, A_DAY),
+        },
+        Who::NewDevice { .. } | Who::Delegate(_) | Who::Payments => Err(c.no_role()),
+    }
+}
+
+/// A device that waits already gets a second yes only when it is in at once with it, or sooner and by somebody
+/// who stands higher.
+///
+/// Example: Anna's paper brings in her laptop, in 48 hours. An admin without a passkey says yes too, and that
+/// would be 24 hours. But every device of Anna can stop an order without a passkey, also the phone that the thief
+/// has. So the paper's order stays, and the admin uses his passkey.
+fn waits_less_than_before(
+    c: &Ctx<'_>,
+    device: &DeviceId,
+    when: When,
+    counted: &[MemberId],
+) -> Result<(), Refusal> {
+    let Some(there) = c.state.device(device) else {
+        return Ok(());
+    };
+    let sooner = match (when, there.hold) {
+        (When::AtOnce, _) => return Ok(()),
+        (When::From(new), Some(old)) => new < old,
+        (When::From(_), None) => false,
+    };
+    let mine = match &c.who {
+        Who::Recovery { way, .. } => Standing::of_way(*way),
+        Who::Member { .. } | Who::NewDevice { .. } | Who::Delegate(_) | Who::Payments => {
+            match everybody_was_seen(c, counted) {
+                Seen::ByThePerson => Standing::Above,
+                Seen::ByNobody => Standing::NobodySeen,
+            }
+        }
+    };
+    if sooner && who_wins(mine, there.enrolled_by.standing()) == Wins::First {
+        Ok(())
+    } else {
+        Err(Refusal::AnotherOneWaits)
+    }
+}
+
+/// When a set of ways counts: the shortest wait of those who signed it.
+fn of_a_set(c: &Ctx<'_>, member: &MemberId, counted: &[MemberId]) -> Result<When, Refusal> {
+    let subject = c.subject(member)?;
+    if is_the_first_set(c, subject) || is_the_first_change_of_a_new_device(c, subject) {
+        return Ok(When::AtOnce);
+    }
+    let mut wait = ONE_DEVICE_ALONE;
+    for way in ways_beside(c) {
+        wait = wait.min(wait_of(way));
+    }
+    if !counted.is_empty() {
+        match above_were_seen(c, counted) {
+            Seen::ByThePerson => return Ok(When::AtOnce),
+            Seen::ByNobody => wait = wait.min(A_DAY),
+        }
+    }
+    after(c, wait)
+}
+
+/// Whether the device came in the same change as this entry.
+fn came_with_this_change(c: &Ctx<'_>, device: &Device) -> bool {
+    let places = c.seq.get().saturating_sub(device.log_seq.get());
+    let of_one_change = usize::try_from(places).is_ok_and(|places| places < MOST_ENTRIES_OF_A_CHANGE);
+    device.added_at == c.now && of_one_change
+}
+
+/// The first set of a person comes with `genesis` or `member_join`.
+fn is_the_first_set(c: &Ctx<'_>, subject: &Member) -> bool {
+    subject.recovery.is_none() && is_of_a_newcomer(c)
+}
+
+/// Whether the signer is the first device of somebody who came to the account with this change.
+fn is_of_a_newcomer(c: &Ctx<'_>) -> bool {
+    let Who::Member { device, .. } = &c.who else {
+        return false;
+    };
+    let is_first = match device.enrolled_by {
+        EnrolledBy::Genesis | EnrolledBy::Invite => true,
+        EnrolledBy::OwnDevice | EnrolledBy::Quorum | EnrolledBy::Recovery(_) => false,
+    };
+    is_first && came_with_this_change(c, device)
+}
+
+/// A device that a way back in or somebody above the person brought has had its wait, and the first change that it
+/// signs brings a new set of ways and the next key of the person. Both count at once. The set comes first in that
+/// change, because after the key the device has made its first change.
+fn is_the_first_change_of_a_new_device(c: &Ctx<'_>, subject: &Member) -> bool {
+    let Who::Member { device, .. } = &c.who else {
+        return false;
+    };
+    let was_helped_in = match device.enrolled_by {
+        EnrolledBy::Recovery(_) | EnrolledBy::Quorum => true,
+        EnrolledBy::Genesis | EnrolledBy::Invite | EnrolledBy::OwnDevice => false,
+    };
+    let is_newer_than_the_set = subject
+        .recovery
+        .as_ref()
+        .is_none_or(|set| set.log_seq < device.log_seq);
+    was_helped_in && is_newer_than_the_set && subject.key_seq < device.log_seq
+}
+
+/// What the case says about the column `person`.
+fn facts(c: &Ctx<'_>) -> PersonFacts {
+    let role_of = |id: &MemberId| c.state.member(id).map(|member| member.role);
+    let (had, gets) = match c.op {
+        Op::MemberRole { member, role, .. } => (role_of(member), Some(*role)),
+        Op::MemberSuspend { member } | Op::MemberRemove { member } => (role_of(member), None),
+        _ => (None, None),
+    };
+    PersonFacts {
+        had,
+        gets,
+        gives: gives(c),
+    }
+}
+
+/// Whether the order gives or loosens something. The table asks it only of the five orders that can do both.
+fn gives(c: &Ctx<'_>) -> Gives {
+    let takes = match c.op {
+        Op::DeviceRemove { wipe, .. } => match wipe {
+            Wipe::Keep => true,
+            Wipe::Erase => false,
+        },
+        Op::GroupMove { group, new_parent } => {
+            matches!(move_loosens(c, group, new_parent), Ok(None))
+        }
+        Op::PolicySet { scope, patch } => only_tightens(c, scope, patch),
+        Op::Delegate { ops, .. } => ops.is_empty(),
+        Op::PasskeysSet { member, passkeys } => {
+            let listed = c.state.member(member).map(|found| &found.passkeys);
+            let brings_none = passkeys
+                .iter()
+                .all(|(id, key)| listed.is_some_and(|listed| listed.get(id) == Some(key)));
+            // The first list of a newcomer comes with him.
+            brings_none || is_of_a_newcomer(c)
+        }
+        _ => false,
+    };
+    if takes {
+        Gives::Takes
+    } else {
+        Gives::Gives
+    }
+}
+
+/// Whether a change of the rules makes every one of them as strict as before or stricter.
+fn only_tightens(c: &Ctx<'_>, scope: &PolicyScope, patch: &PolicyPatch) -> bool {
+    let (before, after) = match scope {
+        PolicyScope::Account => {
+            let before = c.state.policy().clone();
+            let after = apply_patch(&before, patch);
+            (Some(before), Some(after))
+        }
+        PolicyScope::Group(group) => (
+            c.state.effective_policy_of(group),
+            c.state.effective_with_patch(group, patch),
+        ),
+    };
+    match (before, after) {
+        (Some(before), Some(after)) => check_tightens(&before, &after).is_ok(),
+        (Some(_) | None, _) => false,
+    }
+}

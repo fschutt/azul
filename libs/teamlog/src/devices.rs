@@ -5,12 +5,14 @@
 //! `device_add`) and revokes (`device_remove`, `member_remove`). Its `state` is `pending (in its
 //! hold)`, `active` or `revoked`: a device added without the person's own device starts `Pending` and
 //! its hold ends at `hold_until`, a time the metadata group computes from the leader's stamp and the
-//! policy's `enroll_hold` ([`DeviceState::Pending`]). Nothing writes the end of a hold into the log, so
+//! way in which it came (`order.rs`, [`DeviceState::Pending`]). No entry says that a hold is over, so
 //! whether a device may sign is a function of its state AND of the leader's stamp:
 //! [`DeviceState::is_active_at`].
 
 use azlin_regbase::{BoundError, SignerId, SignerPublic, StrongColumns, Way};
 use azlin_seams::{ChainSeq, DeviceId, MemberId, Stamp};
+
+use crate::order::Standing;
 
 /// The public keys of a member or a device: the bundle that things are sealed to and the bundle that
 /// checks its signatures, both of suite 3. An entry is signed with both algorithms of the suite, and one
@@ -53,6 +55,11 @@ impl PublicKeys {
     /// The name of the key that signs.
     pub fn signer_id(&self) -> SignerId {
         self.signer.id()
+    }
+
+    /// Whether something that is sealed to one of the two can be opened with the other.
+    pub(crate) fn has_the_same_seal_key(&self, other: &PublicKeys) -> bool {
+        self.columns.kem_pub() == other.columns.kem_pub()
     }
 }
 
@@ -119,7 +126,7 @@ pub enum EnrolledBy {
     Genesis,
     /// The first device of a member who joined by an invitation (`member_join`).
     Invite,
-    /// Another device of the same member approved it: no hold.
+    /// Another device of the same member let it in.
     OwnDevice,
     /// Somebody who stands above the member let it in: a second owner, or as many admins as the rule
     /// asks for.
@@ -129,6 +136,21 @@ pub enum EnrolledBy {
 }
 
 impl EnrolledBy {
+    /// Where those stand who let the device in. It matters while the device waits.
+    ///
+    /// Implements planning/architecture.md section 7.5.
+    ///
+    /// Caller: `TeamState::devices_hit_by`.
+    pub const fn standing(self) -> Standing {
+        match self {
+            // These never wait.
+            EnrolledBy::Genesis | EnrolledBy::Invite => Standing::OneDevice,
+            // With a passkey it would not wait.
+            EnrolledBy::OwnDevice | EnrolledBy::Quorum => Standing::NobodySeen,
+            EnrolledBy::Recovery(way) => Standing::of_way(way),
+        }
+    }
+
     /// The word of the path.
     ///
     /// Implements planning/architecture.md section 5.3 (`reg_device.enrolled_by`).
@@ -173,6 +195,12 @@ pub struct Device {
     pub added_at: Stamp,
     /// The leader's stamp of the entry that revoked the device.
     pub revoked_at: Option<Stamp>,
+    /// When the wait of the device ended or ends; `None` for one that had none. It stays when the device is
+    /// taken out: what a device signed that was taken out before that time never counts.
+    pub hold: Option<Stamp>,
+    /// The first place of the log at which the device is out: the place of the entry, or for an order that
+    /// waited the place after the newest entry of that moment.
+    pub out_from: Option<ChainSeq>,
     /// The position of the newest entry that touched the device.
     pub log_seq: ChainSeq,
 }
