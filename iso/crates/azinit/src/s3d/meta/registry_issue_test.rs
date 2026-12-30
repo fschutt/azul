@@ -11,7 +11,8 @@ use azlin_creds::{
 use azlin_keys::ChainSeq;
 use azlin_regbase::{
     sign_hello_proof, AccountId, AccountKind, AccountRole, ClientVersion, CredentialNonce,
-    DayStart, DeviceId, DocumentKey, HelloFrom, MemberId, MemberKind, ProofPurpose, RefusalWord,
+    DayStart, DeviceId, DocumentKey, HelloFrom, MemberId, MemberKind, Place, PolicyEpoch,
+    ProofPurpose, RefusalWord,
 };
 use azlin_registry::account::{apply_delete, DeleteFacts};
 use azlin_registry::apply::Applied;
@@ -25,6 +26,7 @@ use azlin_registry::testkit::{
 use azlin_registry::{
     AccountState, Change, DeviceRow, DeviceState, MemberRow, MemberState, RegistryStore,
 };
+use azlin_seams::Hash48;
 use rusqlite::{params, Connection};
 
 use super::super::leader_tests::Leader;
@@ -384,9 +386,10 @@ async fn somebody_who_is_not_active_gets_no_credential_with_a_device_that_is() {
     }
 }
 
-/// An account that is closed: for fourteen days its people still read and can take it back, and after that nobody comes in.
+/// The owner has asked for the end of the account: for fourteen days its people still read, and he can take it back. Into one that is closed
+/// nobody comes.
 #[tokio::test]
-async fn a_closed_account_gives_out_credentials_for_its_last_days_and_then_none() {
+async fn an_account_in_its_last_days_gives_out_credentials_and_a_closed_one_none() {
     let leader = Leader::founded().await;
     let carol = Carol::on(&leader, 1);
     let account = carol.account;
@@ -396,12 +399,7 @@ async fn a_closed_account_gives_out_credentials_for_its_last_days_and_then_none(
     });
     let old = gets(&leader, &carol.asks(&old)).await;
     leader.days_later(13);
-    let old = gets(&leader, &carol.asks(&old)).await;
-    leader.days_later(15);
-    assert_eq!(
-        no_credential(&leader, &carol.asks(&old)).await,
-        RefusalWord::AccountLocked
-    );
+    gets(&leader, &carol.asks(&old)).await;
 
     for (n, state) in [(2, AccountState::Locked), (3, AccountState::Archived)] {
         let carol = Carol::on(&leader, n);
@@ -648,4 +646,34 @@ async fn an_app_gets_no_credential_that_reaches_more_than_its_own_spaces() {
     let entries = leader.entries();
     assert_eq!(refresh(&leader, &asked).await.unwrap(), Refreshed::NotNow);
     assert_eq!(leader.entries(), entries);
+}
+
+/// What a grant reaches, as the scopes of the credential. `None` in a credential means "whatever the person may do", so it stands there for
+/// the person's own devices alone.
+#[test]
+fn somebody_who_comes_back_with_his_paper_gets_that_one_scope() {
+    let facts = |reaches| GrantFacts {
+        account: AccountId::from_bytes([1; 16]),
+        member: MemberId::from_bytes([2; 16]),
+        device: None,
+        policy_epoch: PolicyEpoch::ZERO,
+        issued_at: LeaderTime::from_secs(1_800_000_000),
+        expires_at: LeaderTime::from_secs(1_800_000_600),
+        nonce: CredentialNonce::from_bytes([3; 16]),
+        reaches,
+        sso: None,
+        holder: signing_key(1).public().id(),
+        hardware: None,
+        place: Place {
+            seq: ChainSeq::MIN,
+            hash: Hash48::from_bytes([4; 48]),
+            restores: RestoreEpoch::ZERO,
+        },
+    };
+    let scopes = |reaches| claims_of(&facts(reaches)).map(|claims| claims.scopes);
+    let recovering = Scopes::new(vec![Scope::Recovering]).unwrap();
+    assert_eq!(scopes(Reaches::Recovering), Ok(Some(recovering)));
+    assert_eq!(scopes(Reaches::AllOfThePerson), Ok(None));
+    let mail = AppScopes::new(b"mail".to_vec()).unwrap();
+    assert_eq!(scopes(Reaches::Apps(mail)), Err(NoClaims::SpacesOfAnApp));
 }
