@@ -1,12 +1,13 @@
 //! The step after `secrets init` made a new age identity: its private key, shown once in a
-//! window of its own to copy or save, until the person says it is stored safely - plain Rust, no
-//! azul types.
+//! window of its own to copy or save, until the person says it is stored safely - plain Rust; of azul
+//! only the answer of the clipboard.
 //!
 //! The key never reaches the progress panel, the outcome or a log: the typed call answers it as
 //! data ([`azctl::api::SecretsInit::recovery`]), and a CLI document (what the E2E's fake prints)
 //! gives it up here before the page reads the document ([`RecoveryStep::take_from`]).
 
 use azctl::api::RecoveryKey;
+use azul::dom::CopyAnswer;
 use serde_json::Value;
 
 use crate::model::{Body, Parsed};
@@ -24,6 +25,8 @@ pub struct RecoveryStep {
     pub public_key: String,
     /// The person ticked "I stored it somewhere safe": Close acts only then.
     pub stored: bool,
+    /// What the clipboard answered to the last copy of the key; `None`: not copied, or no answer yet.
+    pub copied: Option<CopyAnswer>,
 }
 
 impl RecoveryStep {
@@ -36,6 +39,7 @@ impl RecoveryStep {
                 key,
                 public_key: d.public_key.clone(),
                 stored: false,
+                copied: None,
             }),
             _ => None,
         }
@@ -60,6 +64,7 @@ impl RecoveryStep {
             key: RecoveryKey::new(key),
             public_key,
             stored: false,
+            copied: None,
         })
     }
 

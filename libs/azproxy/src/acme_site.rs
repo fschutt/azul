@@ -36,7 +36,12 @@
 //! [`RETRY_DAYS`] days before its end. The server that orders renews at its place in the window as before, and the command puts the new
 //! certificate on the others.
 
-use std::path::PathBuf;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use azdrive_cli::tools::{exit::{self, Failure}, perm};
 use azlin_sdt::text::{hex, unhex};
@@ -409,7 +414,7 @@ pub fn renew_point(limits: &Limits, held: &Held) -> u64 {
 }
 
 /// A number from 0 to `span` (not included) that the same `seed` always gives: the place of a server in the window.
-fn spread(seed: &[u8], span: u64) -> u64 {
+pub(crate) fn spread(seed: &[u8], span: u64) -> u64 {
     if span == 0 {
         return 0;
     }
@@ -736,7 +741,7 @@ pub fn accounts(proxy: &Store) -> Result<Vec<AccountName>, Failure> {
         .filter_map(|entry| {
             let name = entry.file_name();
             let name = name.to_str()?;
-            AccountName::parse(name.strip_suffix(".key").or_else(|| name.strip_suffix(".thumbprint"))?).ok()
+            AccountName::parse(name.strip_suffix(crate::acme::KEY_ENDING).or_else(|| name.strip_suffix(".thumbprint"))?).ok()
         })
         .collect();
     found.sort_by(|one, other| one.as_str().cmp(other.as_str()));
@@ -775,6 +780,8 @@ pub enum Why {
     Open,
     /// The certificate has come to its renewal point.
     Renewal,
+    /// A server that was taken out of the network has its key ([`crate::cert_out`]).
+    KeyIsOut,
 }
 
 impl Why {
@@ -786,6 +793,7 @@ impl Why {
             Why::Asked => "it was asked for",
             Why::Open => "it was asked for and is not there yet",
             Why::Renewal => "the certificate has come to its renewal point",
+            Why::KeyIsOut => "a server that was taken out of the network has the key of the certificate",
         }
     }
 }
@@ -946,10 +954,22 @@ pub fn challenge(path: &str) -> Challenge<'_> {
 }
 
 /// What a server answers to an authority.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Responder {
     proxy: Store,
+    named: Mutex<Named>,
 }
+
+/// The further names in the settings of all sites, with the site of each.
+#[derive(Debug, Default)]
+struct Named {
+    read: Option<Instant>,
+    sites: BTreeMap<String, String>,
+}
+
+/// The settings of all sites are read for a further name once in this time. The path of a challenge is public, so anybody can ask for such a name a
+/// thousand times a second. The authority itself asks seconds after the settings were written.
+const NAMED_EVERY: Duration = Duration::from_secs(1);
 
 /// The longest thumbprint file that is read, and the length of a thumbprint (SHA-256 in base64url).
 const THUMBPRINT_FILE_MAX: u64 = 128;
@@ -960,7 +980,7 @@ const NAMED_SITES_MAX: usize = 512;
 impl Responder {
     #[must_use]
     pub fn new(proxy: &Store) -> Responder {
-        Responder { proxy: proxy.clone() }
+        Responder { proxy: proxy.clone(), named: Mutex::default() }
     }
 
     /// The site whose settings stand for `host`: the one of that name, or another one that has it as a further name of its certificate (the
@@ -972,10 +992,23 @@ impl Responder {
         if own.acme_file().is_file() {
             return Some(own);
         }
-        let entries = std::fs::read_dir(proxy.sites_dir()).into_iter().flatten().flatten().take(NAMED_SITES_MAX);
-        entries
-            .filter_map(|entry| proxy.site(entry.file_name().to_str()?).ok())
-            .find(|site| Settings::load(site).is_ok_and(|settings| settings.way == Way::Http && settings.names.iter().any(|name| name == host)))
+        let mut named = self.named.lock().unwrap_or_else(PoisonError::into_inner);
+        if named.read.is_none_or(|read| read.elapsed() >= NAMED_EVERY) {
+            *named = Named { read: Some(Instant::now()), sites: self.further_names() };
+        }
+        proxy.site(named.sites.get(host)?).ok()
+    }
+
+    fn further_names(&self) -> BTreeMap<String, String> {
+        let mut sites = BTreeMap::new();
+        for entry in std::fs::read_dir(self.proxy.sites_dir()).into_iter().flatten().flatten().take(NAMED_SITES_MAX) {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            let Some(settings) = self.proxy.site(&name).ok().and_then(|site| Settings::load(&site).ok()).filter(|settings| settings.way == Way::Http) else { continue };
+            for further in settings.names {
+                sites.entry(further).or_insert_with(|| name.clone());
+            }
+        }
+        sites
     }
 
     /// `TOKEN.THUMBPRINT` for a host that is a site of this proxy with an `acme.txt`, or a name in the one of another site; `None` for any
@@ -1007,6 +1040,12 @@ pub fn seed_of(proxy: &Store, host: &str) -> Vec<u8> {
 #[must_use]
 pub fn held_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Option<Held> {
     loaded_of_site(site, host, limits, now).map(|loaded| Held::of(&loaded.facts))
+}
+
+/// The SHA-256 of the certificate that [`held_of_site`] reads.
+#[must_use]
+pub fn leaf_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Option<[u8; 32]> {
+    loaded_of_site(site, host, limits, now).map(|loaded| loaded.leaf_sha256)
 }
 
 fn loaded_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Option<tls::Loaded> {
@@ -1066,8 +1105,9 @@ pub fn short(now: u64, held: Option<&Held>, state: &State) -> (String, bool) {
 #[must_use]
 pub fn note_of_site(site: &Store, limits: &Limits, now: u64, held: Option<&Held>) -> Option<String> {
     let host = site.site_name()?;
+    let is_out = held.and_then(|_| crate::cert_out::words(site, &host));
     if !site.acme_file().is_file() {
-        let (provider, _) = provider_of(site, limits)?;
+        let Some((provider, _)) = provider_of(site, limits) else { return is_out };
         let held = held.filter(|held| now < held.not_after)?;
         return Some(format!("{} left, serving. It is the certificate of {provider}, which names this host too and is renewed there.", days(held.not_after.saturating_sub(now) / DAY)));
     }
@@ -1077,7 +1117,8 @@ pub fn note_of_site(site: &Store, limits: &Limits, now: u64, held: Option<&Held>
     let note = note_with(&seed_of(site, &host), now, held, &state, &settings, limits, orderer_of_site(site).as_deref());
     // The note of a try that failed says when the next one is; without one the open request is said here.
     let open = held.is_some() && Request::is_open(site) && !matches!(state.outcome, Outcome::Failed | Outcome::Limit);
-    Some(format!("{note}{}", if open { " Another one was asked for and is not there yet." } else { "" }))
+    let is_out = is_out.map_or_else(String::new, |words| format!(" {words}"));
+    Some(format!("{note}{}{is_out}", if open { " Another one was asked for and is not there yet." } else { "" }))
 }
 
 #[cfg(test)]

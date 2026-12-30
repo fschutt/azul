@@ -18,7 +18,7 @@
 #   A2  node a builds that commit: the entry c pushed is there
 # Prints SSH lines: seconds, hits (by where they came from), misses, bytes in the stores.
 set -u
-test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
+test -n "${CI:-}" || { echo "for CI runners only: it installs azci and its settings in the home of the user"; exit 1; }
 OUT="$PWD/target/out"
 W="${RUNNER_TEMP:-$HOME}/azci-cachessh"
 mkdir -p "$OUT" "$W"
@@ -34,7 +34,7 @@ AZCI="$HERE/target/e2e-dll/azci"
 [ -x "$AZCI" ] || { echo "no $AZCI"; exit 1; }
 
 export AZCI_HOME="$W/home"
-mkdir -p "$W/nomaster" ~/.ssh
+mkdir -p "$W/nomaster"
 echo '{"format":1,"tools":[],"tables":{}}' > "$W/nomaster/index.json"
 export AZCI_MASTER_URL="$W/nomaster"
 # both ends take each other's entries without a pool list: this end reads $AZCI_HOME, a session of sshd the folder of the user
@@ -42,19 +42,15 @@ for folder in "$AZCI_HOME" "$HOME/.local/share/azci"; do
   mkdir -p "$folder"
   printf '[cache]\npeer_trust = "owner"\n' > "$folder/ci.toml"
 done
-ssh-keygen -q -t ed25519 -N '' -f "$W/key"
-cat "$W/key.pub" >> ~/.ssh/authorized_keys
-chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
-sudo systemctl start ssh
 CA="$W/cache-a"; CB="$W/cache-b"; CC="$W/cache-c"; CL="$W/cache-l0"
 mkdir -p "$CA" "$CB" "$CC" "$CL"
-sudo /usr/sbin/sshd -p 2201 -o "SetEnv AZCI_CACHE_DIR=$CA"
-sudo /usr/sbin/sshd -p 2202 -o "SetEnv AZCI_CACHE_DIR=$CB"
+. "$HERE/libs/azci/analysis/own_sshd.sh"
+own_sshd "$W/ssh" 2201 "AZCI_CACHE_DIR=$CA" && own_sshd "$W/ssh" 2202 "AZCI_CACHE_DIR=$CB" || { echo "SSH refuses: no ssh server for the nodes"; exit 1; }
 # a copy of the program gets the record of the test key; the nodes take the copy
 cp "$AZCI" "$W/azci-node"
 bash libs/azci/release-record.sh sign --key "$W/release-key" "$W/azci-node" || { echo "SSH refuses: the record of the node program failed"; exit 1; }
-"$AZCI" node add "$(id -un)@127.0.0.1:2201" --key "$W/key" --name a --binary "$W/azci-node" > "$W/node-a.log" 2>&1
-"$AZCI" node add "$(id -un)@127.0.0.1:2202" --key "$W/key" --name b --binary "$W/azci-node" > "$W/node-b.log" 2>&1
+"$AZCI" node add "$(id -un)@127.0.0.1:2201" --key "$W/ssh/key" --name a --binary "$W/azci-node" > "$W/node-a.log" 2>&1
+"$AZCI" node add "$(id -un)@127.0.0.1:2202" --key "$W/ssh/key" --name b --binary "$W/azci-node" > "$W/node-b.log" 2>&1
 tail -n 2 "$W/node-a.log" "$W/node-b.log" | sed 's/^/SSH node: /'
 # the proof that the two ends are two stores: a request to a does not show what b holds
 "$AZCI" cache stats --dir "$CA" 2>&1 | head -3 | sed 's/^/SSH stats a: /'

@@ -280,42 +280,6 @@ fn is_ada_shadow(name: &str) -> bool {
     )
 }
 
-/// Convert a snake_case or camelCase name to a Pascal_Snake style
-/// suitable for Ada (e.g. `add_child` / `addChild` -> `Add_Child`).
-#[allow(dead_code)]
-pub fn to_ada_method_name(name: &str) -> String {
-    // Pre-step: split camelCase boundaries by inserting underscores.
-    let mut split = String::with_capacity(name.len() + 4);
-    let mut chars = name.chars().peekable();
-    while let Some(c) = chars.next() {
-        split.push(c);
-        if c.is_ascii_lowercase()
-            && chars
-                .peek()
-                .map(|n| n.is_ascii_uppercase())
-                .unwrap_or(false)
-        {
-            split.push('_');
-        }
-    }
-
-    // Now PascalSnake_Case-ify.
-    let mut out = String::with_capacity(split.len());
-    let mut upper_next = true;
-    for c in split.chars() {
-        if c == '_' {
-            out.push('_');
-            upper_next = true;
-        } else if upper_next {
-            out.extend(c.to_uppercase());
-            upper_next = false;
-        } else {
-            out.push_str(&c.to_ascii_lowercase().to_string());
-        }
-    }
-    sanitize_identifier(&out)
-}
-
 fn is_ada_reserved(s: &str) -> bool {
     matches!(
         s,

@@ -246,7 +246,7 @@ if [ -n "$RUNIT" ]; then
   $SUDO rm -f -- "$RUNIT" "$RUNIT.prev" "$UNIT.d/azrun.conf" "{share}"
   $SUDO rmdir -- "$UNIT.d" >/dev/null 2>&1
 fi
-$SUDO rm -f -- "$WUNIT"
+$SUDO rm -f -- "$WUNIT" "$WUNIT.prev"
 ctl daemon-reload >/dev/null 2>&1
 for S in $SERVICE $RUNNER $WATCH; do ctl reset-failed "$S" >/dev/null 2>&1; done
 if [ -z "$(others azproxy "$UNIT")" ]; then $SUDO rm -f -- "$BIN" "$BIN.prev" "$BIN.serial" "$BIN.new"; fi

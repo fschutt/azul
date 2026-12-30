@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+use azlin_contract::Cents;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "encryption")]
@@ -399,6 +400,72 @@ impl fmt::Debug for RenewalLock {
     }
 }
 
+/// An order that was placed and is not settled: somebody can still pay it, or has paid it and its months are not here yet. It is written
+/// down before the page to pay is shown, so no money goes to an order that nobody knows of. `Debug` shows no secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenOrder {
+    pub checkout_id: String,
+    /// Opens what the payment brings ([`crate::claim::ClaimKey::to_base64`]).
+    pub claim: String,
+    pub tier: String,
+    pub months: u32,
+    /// What it costs, as the site said when it took the order.
+    pub charge: Cents,
+    /// When it was placed (seconds since 1970).
+    pub placed_at: u64,
+    /// It was placed to move the account to its tier.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub change_tier: bool,
+    /// The earlier order whose price it keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renews: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ladder_version: Option<u64>,
+    /// For an order that is paid with cash: the answer of the site with the code and the address, so the letter can be printed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<String>,
+}
+
+impl fmt::Debug for OpenOrder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenOrder")
+            .field("checkout_id", &self.checkout_id)
+            .field("claim", &"<hidden>")
+            .field("tier", &self.tier)
+            .field("months", &self.months)
+            .field("charge", &self.charge)
+            .field("placed_at", &self.placed_at)
+            .field("change_tier", &self.change_tier)
+            .field("renews", &self.renews)
+            .field("ladder_version", &self.ladder_version)
+            .field("letter", &self.letter.is_some())
+            .finish()
+    }
+}
+
+impl OpenOrder {
+    /// How [`VaultState::done`] names an order that is settled.
+    fn settled(checkout_id: &str) -> String {
+        format!("order:{checkout_id}")
+    }
+}
+
+/// A month that an account got. The person shows its number to the operator when she wants her money back: he cannot know which months of an
+/// order were given to an account, and counts those whose number he does not get as used.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct GivenMonth {
+    /// 64 hex digits.
+    pub nonce: String,
+    /// The plan it was bought for.
+    pub tier: String,
+    /// When it was given (seconds since 1970).
+    pub at: u64,
+    /// Until when the account was paid after it (seconds since 1970).
+    pub until: u64,
+    /// The plan that the account had after it.
+    pub own_tier: String,
+}
+
 /// What a drive's vault holds. It only grows: [`VaultState::join`] is a union, and a spent
 /// nonce or a done request stays spent or done whichever copy is joined in later.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -424,6 +491,12 @@ pub struct VaultState {
     /// The drive's paid checkouts as price locks for its renewals.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locks: Vec<RenewalLock>,
+    /// The orders of an account that are not settled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orders: Vec<OpenOrder>,
+    /// The months that an account got.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<GivenMonth>,
 }
 
 impl fmt::Debug for VaultState {
@@ -435,6 +508,8 @@ impl fmt::Debug for VaultState {
             .field("issues", &self.issues)
             .field("done", &self.done.len())
             .field("locks", &self.locks)
+            .field("orders", &self.orders)
+            .field("given", &self.given.len())
             .finish()
     }
 }
@@ -465,6 +540,30 @@ impl VaultState {
             grants: vec![grant],
             ..VaultState::default()
         }
+    }
+
+    /// A change that writes down an order that was placed.
+    #[must_use]
+    pub fn with_order(order: OpenOrder) -> VaultState {
+        VaultState {
+            orders: vec![order],
+            ..VaultState::default()
+        }
+    }
+
+    /// A change that settles the order `checkout_id`: nobody can pay it any more, or its months are here.
+    #[must_use]
+    pub fn with_settled(checkout_id: &str) -> VaultState {
+        VaultState {
+            done: vec![OpenOrder::settled(checkout_id)],
+            ..VaultState::default()
+        }
+    }
+
+    /// The month that the account got last.
+    #[must_use]
+    pub fn last_given(&self) -> Option<&GivenMonth> {
+        self.given.iter().max_by_key(|month| (month.at, month.until))
     }
 
     /// `other` joined in, then what it spent or finished taken out.
@@ -509,10 +608,25 @@ impl VaultState {
                 None => self.locks.push(lock.clone()),
             }
         }
+        for order in &other.orders {
+            if !self.orders.iter().any(|o| o.checkout_id == order.checkout_id) {
+                self.orders.push(order.clone());
+            }
+        }
+        for month in &other.given {
+            match self.given.iter_mut().find(|m| m.nonce == month.nonce) {
+                // Two devices gave the same month, and the site took it once: every copy keeps the same one of the two notes.
+                Some(kept) if month < kept => *kept = month.clone(),
+                Some(_) => {}
+                None => self.given.push(month.clone()),
+            }
+        }
         let spent = &self.spent;
         self.tokens.retain(|t| !spent.contains(&t.nonce));
         let done = &self.done;
         self.issues.retain(|r| !done.contains(&r.id()));
+        self.orders
+            .retain(|o| !done.contains(&OpenOrder::settled(&o.checkout_id)));
     }
 
     /// Whether joining `other` in would change nothing.

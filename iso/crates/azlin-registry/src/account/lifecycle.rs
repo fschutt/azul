@@ -3,17 +3,19 @@
 //! period ends unpaid, a downgrade"); section 5.17 deleting; section 6.10 V7; build unit S9, lane
 //! W1-S9d).
 //!
-//! # The unpaid timeline (the contract's, which the apps show)
+//! # The unpaid timeline
 //!
 //! For an account paid until the day `P` (`period_until`):
 //!
 //! | the leader's stamp `now` | state | why it takes no writes |
 //! |---|---|---|
 //! | `now <= P + 14 days` | writable | |
-//! | `P + 14 days < now <= P + 104 days` | read-only | `Unpaid` |
-//! | `now > P + 104 days` | locked | `Archived` |
+//! | `now > P + 14 days` | read-only | `Unpaid` |
 //!
-//! The boundaries are exact to the second: `P + 14 days` itself is still writable, one second later
+//! No date closes an account. Example: Emil has not paid for three years. He still reads his files, takes
+//! them somewhere else, deletes some of them or the whole account, and writes again as soon as he pays.
+//!
+//! The boundary is exact to the second: `P + 14 days` itself is still writable, one second later
 //! it is read-only (the old `read_only_due` was `now > P + grace`). An account with no period never
 //! lapses. A sum that overflows is a boundary that is never reached.
 //!
@@ -27,8 +29,8 @@
 //!   ban_until` locks the account with the operator's hold);
 //! - the stored `holds` that are FACTS this module does not derive and keeps: `Operator` (set by an
 //!   operator's `Lock`; a finished ban adds it too, DRIFT X-DELTA-W1S9D-10), `LockdownPending` and
-//!   `Moving` (other units'); `Unpaid` and the lapse's `Archived` are DERIVED and never kept, so a
-//!   payment lifts exactly the lapse;
+//!   `Moving` (other units'); `Unpaid` is DERIVED and never kept, so a payment lifts exactly the
+//!   lapse; `Archived` stands and goes with the operator's mark;
 //! - the stored `state` where it is a fact: `Archived` (an operator's archive mark: the live copy
 //!   may be gone, so nothing but an operator's release leaves it) and `Deleting` (the cool-off of
 //!   section 5.17: only a cancel, a ban's end or the purge leaves it). A deletion that carries an
@@ -36,17 +38,17 @@
 //!   reads the hold; DRIFT X-DELTA-W1S9D-14).
 //!
 //! The rows it returns satisfy, for every row and every stamp (S9D-16): `Writable` has no hold;
-//! `ReadOnly` has a hold; `Locked` has the `Archived` or the `Operator` hold; `derive_state` of a
-//! row whose state and holds are its own derivation is the same derivation. A finished ban beats a
-//! deletion (DRIFT X-DELTA-W1S9D-8): the account is locked, and the owner asks again after an
-//! unban.
+//! `ReadOnly` has a hold; `Locked` has the `Operator` hold, because only a finished ban locks;
+//! `derive_state` of a row whose state and holds are its own derivation is the same derivation. A
+//! finished ban beats a deletion (DRIFT X-DELTA-W1S9D-8): the account is locked, and the owner asks
+//! again after an unban.
 //!
 //! # The tick
 //!
 //! The stored state is what the credential checks of S9b and S9g read, so it must not lag: every
 //! write of an account row runs [`settle`] on it, and the tick ([`sweep_accounts`]) settles the
 //! accounts whose next step is due. `reg_account.step_due` is the day start on which an account's
-//! stored state first can be out of date: the first day on which a lapse boundary, or the end of a
+//! stored state first can be out of date: the first day on which the end of the grace, or the end of a
 //! ban, falls (DRIFT X-DELTA-W1S9D-12); the store lists the accounts with `step_due <= now`, oldest
 //! first (`RegistryRead::accounts_step_due`). At the first second of a boundary day the derived
 //! state can still equal the stored one (the lapse begins one second after `P + 14 days`): such an
@@ -67,25 +69,13 @@ use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogActor, LogLine}
 use crate::store::{Change, PageLimit, RegistryRead};
 
 /// After its period ends an account stays writable this long: 14 days (the contract's
-/// `WRITABLE_GRACE_SECS`).
+/// `WRITABLE_GRACE_SECS`). From then on it is read, until somebody pays.
 ///
 /// Implements planning/architecture.md section 6.10 V7 and the contract's unpaid timeline.
 ///
 /// Caller: `derive_state`, `notices`, the S9D-06 table (which also compares it with the contract's
 /// constant).
 pub const WRITABLE_GRACE: Span = Span::days(14);
-
-/// A read-only account is kept this long for its files to be copied: 90 days (the contract's
-/// `READ_ONLY_SECS`).
-///
-/// Caller: the S9D-06 table (which checks `WRITABLE_GRACE + READ_ONLY_SPAN == LOCK_AFTER`).
-pub const READ_ONLY_SPAN: Span = Span::days(90);
-
-/// An unpaid account is locked this long after its period ends: 104 days (the contract's
-/// `LOCK_AFTER_SECS`: the grace and the read-only time).
-///
-/// Caller: `derive_state`, `notices`.
-pub const LOCK_AFTER: Span = Span::days(104);
 
 /// The most accounts one pass of the tick reports as due for purge. A deletion whose cool-off is
 /// over stays listed until S46 purges it; a pass reads up to this many more due accounts than it may
@@ -107,7 +97,7 @@ pub const PURGE_DUE_MAX: usize = 100;
 pub enum Detail {
     /// No detail (the empty text).
     Plain,
-    /// The paid period ran out (a read-only or locked step).
+    /// The paid period ran out.
     Unpaid,
     /// A payment lifted the lapse.
     Paid,
@@ -217,15 +207,13 @@ pub struct Derived {
     pub holds: Holds,
 }
 
-/// How far an account has lapsed: current, read-only, or locked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Whether an account is paid for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lapse {
     /// Not past the grace.
     Current,
-    /// Past the grace, within the read-only time.
+    /// Past the grace. It stays like this until somebody pays.
     ReadOnly,
-    /// Past the read-only time.
-    Locked,
 }
 
 /// The lapse of a period at `now` (the table of the module documentation).
@@ -233,11 +221,6 @@ fn lapse_at(period: Option<DayStart>, now: LeaderTime) -> Lapse {
     let Some(period) = period else {
         return Lapse::Current;
     };
-    if let Some(locked_from) = period.plus_days(LOCK_AFTER) {
-        if now > locked_from.start() {
-            return Lapse::Locked;
-        }
-    }
     if let Some(read_only_from) = period.plus_days(WRITABLE_GRACE) {
         if now > read_only_from.start() {
             return Lapse::ReadOnly;
@@ -309,13 +292,11 @@ pub fn derive_state(a: &AccountRow, now: LeaderTime) -> Derived {
             holds,
         };
     }
-    let lapse = lapse_at(a.period_until, now);
-    match lapse {
+    match lapse_at(a.period_until, now) {
         Lapse::Current => {}
         Lapse::ReadOnly => holds = plus(holds, ReadOnlyWhy::Unpaid),
-        Lapse::Locked => holds = plus(holds, ReadOnlyWhy::Archived),
     }
-    let state = if ban_over || lapse == Lapse::Locked {
+    let state = if ban_over {
         AccountState::Locked
     } else if holds.is_empty() {
         AccountState::Writable
@@ -326,7 +307,7 @@ pub fn derive_state(a: &AccountRow, now: LeaderTime) -> Derived {
 }
 
 /// The day start on which the stored state of `row` can first be out of date, or `None` when no
-/// time-driven step is ahead: the next lapse boundary (not for an archive mark, which the lapse does
+/// time-driven step is ahead: the end of the grace (not for an archive mark, which the lapse does
 /// not move) or the end of a ban.
 fn next_step_due(row: &AccountRow, now: LeaderTime) -> Option<DayStart> {
     let lapse = if row.state == AccountState::Archived {
@@ -342,19 +323,11 @@ fn next_step_due(row: &AccountRow, now: LeaderTime) -> Option<DayStart> {
     }
 }
 
-/// The day start of the next lapse boundary after `now`: the day of the first second a read-only
-/// account's state differs (the grace's end), then the locked one's.
+/// The day on which the grace of a paid period ends. `None`: it is over, and no later day changes
+/// anything about an unpaid account.
 fn next_lapse_step(period: Option<DayStart>, now: LeaderTime) -> Option<DayStart> {
-    let period = period?;
-    let read_only_from = period.plus_days(WRITABLE_GRACE)?;
-    if now <= read_only_from.start() {
-        return Some(read_only_from);
-    }
-    let locked_from = period.plus_days(LOCK_AFTER)?;
-    if now <= locked_from.start() {
-        return Some(locked_from);
-    }
-    None
+    let read_only_from = period?.plus_days(WRITABLE_GRACE)?;
+    (now <= read_only_from.start()).then_some(read_only_from)
 }
 
 /// The row with its state and holds brought up to `now` ([`derive_state`]) and its next step set:
@@ -379,21 +352,22 @@ pub fn settle(a: &AccountRow, now: LeaderTime) -> AccountRow {
 
 // ---- the log lines of a step ------------------------------------------------------------------
 
-/// A row's lapse, as its holds show it: the `Archived` hold is a lock (the lapse's and an archive
-/// mark's alike, carried through a deletion too), the `Unpaid` hold is read-only.
-fn lapse_of_row(row: &AccountRow) -> Lapse {
-    if row.holds.contains(ReadOnlyWhy::Archived) {
-        Lapse::Locked
+/// A row's lapse, as its holds show it. The row of an account with an archive mark does not say
+/// whether somebody pays for it: `None`.
+fn lapse_of_row(row: &AccountRow) -> Option<Lapse> {
+    if marked(row) {
+        None
     } else if row.holds.contains(ReadOnlyWhy::Unpaid) {
-        Lapse::ReadOnly
+        Some(Lapse::ReadOnly)
     } else {
-        Lapse::Current
+        Some(Lapse::Current)
     }
 }
 
 /// The lines the step of a stored row from `before` to `after` earns (both settled at `now`): a
-/// `read_only` or `locked` line when the lapse deepened, an `unlocked` line when it was lifted (a
-/// payment), a `ban_locked` line when a ban's end locked the account.
+/// `read_only` line when the grace is over, an `unlocked` line when somebody has paid, a `ban_locked`
+/// line when a ban's end locked the account. The archive mark has lines of its own, so when it comes
+/// or goes nobody reads there that somebody has paid.
 ///
 /// DRIFT X-DELTA-W1S9D-19: an account that was held by an operator's lock when its ban ended gets
 /// the `ban_locked` line only when the state moved to locked.
@@ -406,29 +380,18 @@ pub(crate) fn step_lines(
     by: LogActor,
 ) -> Result<Vec<LogLine>, ApplyError> {
     let mut lines = Vec::new();
-    let was = lapse_of_row(before);
-    let is = lapse_of_row(after);
-    if is > was {
-        let action = if is == Lapse::Locked {
-            LogAction::Locked
-        } else {
-            LogAction::ReadOnly
-        };
-        lines.push(log_line(
-            after.account,
-            now,
-            action,
-            Some(by),
-            Detail::Unpaid,
-        )?);
-    } else if is < was {
-        lines.push(log_line(
-            after.account,
-            now,
-            LogAction::Unlocked,
-            Some(by),
-            Detail::Paid,
-        )?);
+    let lapse = match (lapse_of_row(before), lapse_of_row(after)) {
+        (Some(Lapse::Current), Some(Lapse::ReadOnly)) => {
+            Some((LogAction::ReadOnly, Detail::Unpaid))
+        }
+        (Some(Lapse::ReadOnly), Some(Lapse::Current)) => Some((LogAction::Unlocked, Detail::Paid)),
+        (Some(Lapse::Current), Some(Lapse::Current))
+        | (Some(Lapse::ReadOnly), Some(Lapse::ReadOnly))
+        | (None, _)
+        | (_, None) => None,
+    };
+    if let Some((action, detail)) = lapse {
+        lines.push(log_line(after.account, now, action, Some(by), detail)?);
     }
     let newly_held = !before.holds.contains(ReadOnlyWhy::Operator);
     let newly_locked = before.state != AccountState::Locked && after.state == AccountState::Locked;

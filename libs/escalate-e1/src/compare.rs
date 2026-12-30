@@ -91,6 +91,8 @@ pub fn class_of(r: &Refusal) -> Class {
         Refusal::SignerUnknown => Class::SignerNotActive,
         Refusal::SignerNotActive { .. } => Class::SignerNotActive,
         Refusal::MemberNotActive { .. } => Class::SignerNotActive,
+        // somebody who stands higher has stopped this way back in, and it signs nothing but a stop for a while
+        Refusal::WayIsBarred { .. } => Class::SignerNotActive,
         Refusal::RoleMaySignNo { .. } => Class::RoleOrScope,
         Refusal::OutOfScope { .. } => Class::RoleOrScope,
         Refusal::QuorumShort { .. } => Class::QuorumShort,

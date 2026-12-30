@@ -33,6 +33,11 @@ impl Fetch for Pages {
     }
 }
 
+/// A round of a server where nobody has to look at anything yet.
+fn round(list: &Programs, memory: &mut Memory, fetch: &dyn Fetch, now_ms: u64) -> Vec<Said> {
+    super::round(list, memory, fetch, now_ms, Room::Hole.places())
+}
+
 const MAIL: &str = "https://api.github.com/repos/some/mail/security-advisories?per_page=100";
 const TOUCHED: &str = r#"[{"ghsa_id":"GHSA-a","vulnerabilities":[{"vulnerable_version_range":"<= 1.3.2","patched_versions":"1.4.0"}]}]"#;
 
@@ -150,8 +155,58 @@ fn an_entry_that_cannot_be_read_is_told_after_an_hour_and_hides_none_behind_it()
     let mut told = |at: u64| round(&list, &mut memory, &pages, at).into_iter().map(|(what, _)| what).collect::<Vec<_>>();
     let holes = |all: Vec<What>| all.iter().filter(|what| matches!(what, What::Hole { .. })).count();
     assert_eq!((holes(told(NOW)), holes(told(NOW + EVERY_MS)), told(NOW + 2 * EVERY_MS)), (MOST_ENTRIES - 1, 12 + 10 - MOST_ENTRIES, vec![]));
-    assert!(matches!(&told(NOW + LATE_MS)[..], [What::NotLooked { source, .. }] if source == DATABASE));
+    assert!(matches!(&told(NOW + LATE_MS)[..], [What::NotLooked { source, .. }] if source == ENTRIES));
     assert_eq!(told(NOW + LATE_MS + EVERY_MS), vec![]);
+}
+
+#[test]
+fn an_entry_that_can_never_be_read_does_not_hide_that_the_whole_database_is_silent() {
+    let ((list, mut pages), mut memory) = (two_questions(), Memory::default());
+    pages.pages.remove(&format!("{DATABASE}vulns/H-11"));
+    let silent = |said: Vec<Said>| said.into_iter().filter_map(|(what, _)| if let What::NotLooked { source, since_ms } = what { Some((source, since_ms)) } else { None }).collect::<Vec<_>>();
+    let rounds = LATE_MS / EVERY_MS;
+    let told: Vec<_> = (0..=rounds).flat_map(|at| silent(round(&list, &mut memory, &pages, NOW + at * EVERY_MS))).collect();
+    assert_eq!(told, [(ENTRIES.to_string(), NOW)]);
+    // and now nothing answers any more
+    let last = NOW + LATE_MS;
+    pages.database = None;
+    let told: Vec<_> = (1..=rounds).flat_map(|at| silent(round(&list, &mut memory, &pages, last + at * EVERY_MS))).collect();
+    assert_eq!(told, [(DATABASE.to_string(), last)]);
+}
+
+#[test]
+fn entries_that_were_withdrawn_take_no_place_from_the_others() {
+    let ((list, mut pages), mut memory) = (two_questions(), Memory::default());
+    for number in 0..11 {
+        pages.pages.insert(format!("{DATABASE}vulns/H-{number}"), format!(r#"{{"id":"H-{number}","withdrawn":"2026-12-01T00:00:00Z"}}"#));
+    }
+    // only the last one of the first question is a hole
+    let count = |memory: &mut Memory, at: u64| (round(&list, memory, &pages, at).len(), pages.asked.borrow_mut().drain(..).count());
+    assert_eq!(count(&mut memory, NOW), (1, 12));
+    assert_eq!(count(&mut memory, NOW + EVERY_MS), (0, 0), "read once");
+    assert_eq!(count(&mut memory, NOW + WITHDRAWN_MS), (0, 11), "it may be back a day later");
+}
+
+#[test]
+fn a_hole_that_finds_no_place_is_told_when_a_person_has_looked_at_the_others() {
+    let ((mut list, mut pages), mut memory) = (two_questions(), Memory::default());
+    list.programs = mail("1.3.2").programs;
+    pages.pages.insert(MAIL.into(), TOUCHED.into());
+    pages.own.push(Own { program: "azci".into(), version: "0.2.0".into(), manifest: "hole AZ-1 high - 0.2.1 words".into() });
+    let mut told = |at: u64, room: usize| super::round(&list, &mut memory, &pages, at, room).len();
+    assert_eq!(told(NOW, 0), 0);
+    assert_eq!(told(NOW + EVERY_MS, 3), 3, "three of the database");
+    // ours, the one of the mail server, and as many of the database as one round reads
+    assert_eq!(told(NOW + 2 * EVERY_MS, Room::Hole.places()), 1 + 1 + MOST_ENTRIES);
+    assert_eq!(told(NOW + 3 * EVERY_MS, Room::Hole.places()), 12 + 10 - MOST_ENTRIES - 3);
+}
+
+#[test]
+fn an_alert_has_no_more_holes_than_lines() {
+    let hole = |number: usize| (What::Hole { program: "mail".into(), version: "1".into(), id: format!("H-{number}"), is_sure: true, fixed: None }, vec!["words".to_string()]);
+    let said = together((0..2 * MOST_LINES + 1).map(hole).collect());
+    let lines: Vec<(String, usize)> = said.into_iter().map(|(what, words)| (if let What::Hole { id, .. } = what { id } else { String::new() }, words.len())).collect();
+    assert_eq!(lines, [("H-0 and 199 more".to_string(), MOST_LINES), ("H-200 and 199 more".to_string(), MOST_LINES), ("H-400".to_string(), 1)]);
 }
 
 #[test]

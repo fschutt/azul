@@ -144,8 +144,8 @@ fn offer_box(offer: &crate::companion_plug::Offer, app: &RefAny) -> Dom {
         .with_child(button(ids::COMPANION_COPY, &label("azreview-companion-copy"), true, app, on_copy))
         .with_child(button(ids::COMPANION_CLOSE, &label("azreview-companion-close"), false, app, on_close_offer));
     side.add_child(keys);
-    if offer.copied {
-        side.add_child(Dom::create_span_with_text(label("azreview-companion-copied")).with_css("font-size: 11px; color: system:secondary-text;"));
+    if let Some(says) = offer.copy_says {
+        side.add_child(Dom::create_span_with_text(label(says)).with_css("font-size: 11px; color: system:secondary-text;"));
     }
     row.add_child(side);
     Dom::create_div()
@@ -398,11 +398,21 @@ extern "C" fn on_pair(data: RefAny, _info: CallbackInfo) -> Update {
 
 /// "Copy pairing code": the code goes to the clipboard as a secret and leaves it after a minute.
 extern "C" fn on_copy(data: RefAny, mut info: CallbackInfo) -> Update {
-    let text = with_companion(&data, |g, _| g.mark_copied()).flatten();
+    let text = with_companion(&data, |g, _| g.copy_offer()).flatten();
     if let Some(text) = text {
         secret_clipboard::clipboard_secret(&mut info, &text, CLEARED);
     }
     Update::RefreshDom
+}
+
+/// The clipboard has answered the last copy.
+pub(crate) extern "C" fn on_copy_answer(data: RefAny, mut info: CallbackInfo) -> Update {
+    let heard = with_companion(&data, |g, _| g.copy_answered(|copying| copying.heard(&mut info)));
+    if heard.unwrap_or(false) {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
 }
 
 /// "Close": the window closes, the code no longer works (and is taken off the clipboard if it is still there).

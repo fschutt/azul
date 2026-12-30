@@ -102,15 +102,15 @@ fn the_names_of_machines_are_cleaned_in_the_list() {
 #[test]
 fn the_lines_for_a_terminal_name_the_request_and_never_the_code() {
     let r = request("studio-laptop", "studio-laptop", "481 927", 500);
-    assert_eq!(r.accept_command(), "azci accept studio-laptop");
-    assert_eq!(r.refuse_command(), "azci refuse studio-laptop");
-    assert_eq!(r.ask_command(), "azci node ask studio-laptop", "passing on has no top-level word yet");
-    assert_eq!(requests_command(), "azci requests");
+    assert_eq!(r.accept_command(), "azci node accept studio-laptop CODE");
+    assert_eq!(r.refuse_command(), "azci node refuse studio-laptop");
+    assert_eq!(r.ask_command(), "azci node ask studio-laptop CODE");
+    assert_eq!(requests_command(), "azci node requests");
     for line in [r.accept_command(), r.refuse_command(), r.ask_command()] {
         assert!(!line.contains("481") && !line.contains("7f3a"), "{line}");
     }
     let odd = request("a;rm -rf /", "x", "1", 500);
-    assert_eq!(odd.accept_command(), "azci accept 'a;rm -rf /'");
+    assert_eq!(odd.accept_command(), "azci node accept 'a;rm -rf /' CODE");
 }
 
 #[test]

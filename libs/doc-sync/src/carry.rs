@@ -8,6 +8,9 @@
 //!
 //! An edit beats a deletion here too: a row, a slide or a table that is gone and that the person wrote in
 //! is put in again as they had it.
+//!
+//! A step that cannot be done again stops none of those behind it. Its words go into the list of kept texts, and when the document is so full that it takes
+//! no item any more, to the end of its text.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -43,9 +46,15 @@ struct Carry<'a, 'b, 'c> {
     cells: BTreeMap<Place, BTreeSet<(Id, Id)>>,
     /// The cells there are now, by row and by column.
     crossing: BTreeMap<Id, BTreeSet<Owner>>,
+    /// The words that found no place, each with the name of the field or the text it was in.
+    left: Vec<(Name, String)>,
 }
 
 /// Does on `to` what the session `me` did on `mine` and what is not in the log.
+///
+/// # Errors
+///
+/// Only when the person of `to` may not write. What else is refused takes its words to [`keep`], and the steps behind it are done.
 pub(crate) fn carry(to: &mut Edit<'_>, base: &State, mine: &State, me: Actor) -> Result<(), Refused> {
     let mut crossing: BTreeMap<Id, BTreeSet<Owner>> = BTreeMap::new();
     for (row, col) in cells_by_rows(to.state).into_values().flatten() {
@@ -53,10 +62,35 @@ pub(crate) fn carry(to: &mut Edit<'_>, base: &State, mine: &State, me: Actor) ->
         crossing.entry(col).or_default().insert(Owner::Cell(row, col));
     }
     let cells = cells_by_rows(mine);
-    Carry { to, base, mine, me, ids: BTreeMap::new(), whole: BTreeSet::new(), cells, crossing }.owner(Owner::Root, false)
+    let mut carry = Carry { to, base, mine, me, ids: BTreeMap::new(), whole: BTreeSet::new(), cells, crossing, left: Vec::new() };
+    carry.owner(Owner::Root, false)?;
+    let left = std::mem::take(&mut carry.left);
+    keep(to, left)
 }
 
-/// Puts texts into the list of kept ones.
+/// What a step gave; `None`: the document cannot take it, and the next steps go on. An error is one about the person, and then none is done.
+fn if_it_fits<T>(done: Result<T, Refused>) -> Result<Option<T>, Refused> {
+    match done {
+        Ok(done) => Ok(Some(done)),
+        Err(Refused::NotThere | Refused::TooBig) => Ok(None),
+        Err(why @ (Refused::NotAllowed | Refused::Stopped)) => Err(why),
+    }
+}
+
+/// The value as words, for a value whose field is gone.
+pub(crate) fn words(value: &Value) -> Option<String> {
+    match value {
+        Value::Text(text) => Some(text.to_string()),
+        // Its rows and columns are not known here; its words are.
+        Value::Formula(parts) => Some(parts.iter().map(|p| if let Part::Text(t) = p { &**t } else { "?" }).collect()),
+        Value::Num(bits) => Some(f64::from_bits(*bits).to_string()),
+        Value::Int(n) => Some(n.to_string()),
+        Value::Bytes(bytes) => Some(format!("({} bytes)", bytes.len())),
+        _ => None,
+    }
+}
+
+/// Puts texts into the list of kept ones. A document that takes no item any more has them at the end of its text.
 pub(crate) fn keep(to: &mut Edit<'_>, texts: Vec<(Name, String)>) -> Result<(), Refused> {
     let place = Place::new(Owner::Root, Kind::List, KEPT);
     for (was, text) in texts {
@@ -64,7 +98,15 @@ pub(crate) fn keep(to: &mut Edit<'_>, texts: Vec<(Name, String)>) -> Result<(), 
         let mut rest = text.as_str();
         while !rest.is_empty() {
             let (head, tail) = rest.split_at(byte_at(rest, 8_000));
-            let id = to.items(&place, to.count(&place), 1)?;
+            let Some(id) = if_it_fits(to.items(&place, to.count(&place), 1))? else {
+                // Text needs no item. A document without any text gets one that is called like the field.
+                let there = to.state.places_of(Owner::Root).map(|(p, _)| p).find(|p| p.kind == Kind::Text).cloned();
+                let place = there.unwrap_or_else(|| Place { owner: Owner::Root, kind: Kind::Text, name: was.clone() });
+                let end = to.count(&place);
+                let gap = if end == 0 { "" } else { " " };
+                to.text(&place, end, &format!("{gap}{rest}"), &Attrs::default())?;
+                break;
+            };
             to.set(Owner::Item(id), TEXT, Value::text(head))?;
             to.set(Owner::Item(id), WAS, Value::Text(was.clone()))?;
             rest = tail;
@@ -250,6 +292,79 @@ impl<'c> Carry<'_, '_, 'c> {
         fields && places() && cells()
     }
 
+    /// Notes the words of the person in `owner`, which the document cannot take. `whole`: all words in it.
+    fn leave(&mut self, owner: Owner, whole: bool) {
+        let mine = self.mine;
+        // Of a kept text its words, and not where it once was.
+        let is_kept = matches!(owner, Owner::Item(id) if mine.home_of(id).is_some_and(|place| &*place.name == KEPT));
+        let first = (owner, Arc::from(""));
+        for ((_, name), writes) in mine.regs.range(first..).take_while(|((o, _), _)| *o == owner) {
+            if name.starts_with('@') || (is_kept && &**name == WAS) {
+                continue;
+            }
+            let (shown, beside) = mine.pick(writes);
+            for w in shown.into_iter().chain(beside).filter_map(|ix| writes.get(ix)) {
+                // (How a thing looks is no text.)
+                if !w.light && (whole || self.own(w.id)) {
+                    self.left.extend(words(&w.value).map(|text| (name.clone(), text)));
+                }
+            }
+        }
+        let places: Vec<&'c Place> = mine.places_of(owner).map(|(p, _)| p).collect();
+        for place in places {
+            if place.kind == Kind::Axis {
+                for (row, col) in self.cells.get(place).cloned().unwrap_or_default() {
+                    if mine.shows(row) && mine.shows(col) {
+                        self.leave(Owner::Cell(row, col), whole);
+                    }
+                }
+                continue;
+            }
+            // One text for each paragraph.
+            let mut line = String::new();
+            for seg in mine.segments(place) {
+                let mut at = 0;
+                while at < seg.len {
+                    let (id, item) = (seg.id.plus(at), seg.item.plus(at));
+                    if let Some(text) = seg.text {
+                        let n = mine.same_change(id).min(seg.len - at);
+                        if whole || self.own(id) {
+                            let rest = text.get(byte_at(text, at)..).unwrap_or_default();
+                            line.push_str(rest.get(..byte_at(rest, n)).unwrap_or_default());
+                        }
+                        at += n;
+                        continue;
+                    }
+                    self.left.push((place.name.clone(), std::mem::take(&mut line)));
+                    if self.again(item, whole) {
+                        self.leave(Owner::Item(item), whole || !self.own(item));
+                    }
+                    at += 1;
+                }
+            }
+            self.left.push((place.name.clone(), line));
+        }
+    }
+
+    /// Types `text` again. Its last character; `None`: there is no place for it.
+    fn text(&mut self, to: &Place, at: u64, text: &str, attrs: &Attrs) -> Result<Option<Id>, Refused> {
+        if let Some(last) = if_it_fits(self.to.text(to, at, text, attrs))? {
+            return Ok(last);
+        }
+        // Text is typed with few attributes. It can have got more by formats, and gets them by formats again.
+        let Some(last) = if_it_fits(self.to.text(to, at, text, &Attrs::default()))? else {
+            self.left.push((to.name.clone(), text.to_string()));
+            return Ok(None);
+        };
+        let first = last.and_then(|l| Some(Id { n: (l.n + 1).checked_sub(text.chars().count() as u64)?, ..l }));
+        if let (Some(from), Some(last)) = (first, last) {
+            for (key, value) in attrs.iter() {
+                self.to.push(Op::Format { place: to.clone(), from, to: last, key: key.clone(), value: value.clone() });
+            }
+        }
+        Ok(last)
+    }
+
     /// How a piece of the person's screen goes on: for how many ids nothing changes.
     fn piece(&self, to: &Place, id: Id, most: u64) -> (Option<bool>, u64) {
         let (now, len) = self.to.state.places.get(to).map_or((None, u64::MAX), |s| s.reach(id));
@@ -294,13 +409,17 @@ impl<'c> Carry<'_, '_, 'c> {
                         Some(now) => {
                             if mine.slot_of(item).is_some_and(|slot| self.own(slot)) {
                                 let next = before.and_then(|b| self.to.index_of_item(&to, b)).map_or(0, |b| b + 1);
-                                self.to.move_item(&to, item, if now < next { next - 1 } else { next })?;
+                                // (An item that cannot go there stays where it is, with all that is in it.)
+                                let _done = if_it_fits(self.to.move_item(&to, item, if now < next { next - 1 } else { next }))?;
                             }
                             before = Some(item);
                         }
                         None if self.again(item, whole) => {
                             let next = self.behind(&to, before, first);
-                            let new = self.to.items(&to, next, 1)?;
+                            let Some(new) = if_it_fits(self.to.items(&to, next, 1))? else {
+                                self.leave(Owner::Item(item), whole || !self.own(item));
+                                continue;
+                            };
                             self.put(item, 1, new);
                             before = Some(new);
                         }
@@ -326,7 +445,8 @@ impl<'c> Carry<'_, '_, 'c> {
                     if whole || back || self.own(id) {
                         let rest = text.get(byte_at(text, at)..).unwrap_or_default();
                         let attrs: &Attrs = &seg.attrs;
-                        let last = self.to.text(&to, next, rest.get(..byte_at(rest, n)).unwrap_or_default(), attrs)?;
+                        // drop: byte_at is always the beginning of a character or the end of the text, so there is such a part
+                        let last = self.text(&to, next, rest.get(..byte_at(rest, n)).unwrap_or_default(), attrs)?;
                         if let Some(first) = last.and_then(|l| Some(Id { n: l.n.checked_sub(n - 1)?, ..l })) {
                             self.ids.insert(id, (n, first));
                         }
@@ -348,7 +468,14 @@ impl<'c> Carry<'_, '_, 'c> {
                             }
                         }
                     }
-                    let new = self.to.items(&to, next, n)?;
+                    let Some(new) = if_it_fits(self.to.items(&to, next, n))? else {
+                        // The text behind a mark goes on without it, in the paragraph before.
+                        for item in (0..n).map(|k| id.plus(k)) {
+                            self.leave(Owner::Item(item), whole || !self.own(item));
+                        }
+                        at += n;
+                        continue;
+                    };
                     self.put(id, n, new);
                     before = Some(new.plus(n - 1));
                     if place.kind == Kind::Text {

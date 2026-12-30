@@ -32,7 +32,8 @@ pub fn next_tag(xml: &str, from: usize) -> Option<Tag<'_>> {
         at += xml.get(at..)?.find('<')?;
         let rest = xml.get(at..)?;
         if rest.starts_with("<!--") {
-            at += rest.find("-->").map_or(rest.len(), |i| i + 3);
+            // the two dashes that begin a comment do not end it: `<!-->` is still open
+            at += rest[4..].find("-->").map_or(rest.len(), |i| 4 + i + 3);
             continue;
         }
         if rest.starts_with("<![CDATA[") {
@@ -112,27 +113,24 @@ fn tag_end(rest: &str) -> Option<usize> {
     None
 }
 
+/// The attributes of a tag's text in their order, name and value, the values still escaped. It ends at the first thing that is no attribute.
+pub fn attrs(tag: &str) -> impl Iterator<Item = (&str, &str)> {
+    let start = tag.find(|c: char| c.is_ascii_whitespace()).unwrap_or(tag.len());
+    let mut rest = &tag[start..];
+    std::iter::from_fn(move || {
+        let (name, after) = rest.split_once('=')?;
+        let value = after.trim_start();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, behind) = value[1..].split_once(quote)?;
+        rest = behind;
+        Some((name.trim(), value))
+    })
+}
+
 /// The value of the attribute `name` of a tag's text (`attr(r#"<c r="A1" s="2">"#, "r")` is `A1`), still escaped.
 #[must_use]
 pub fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let mut from = 0;
-    while let Some(i) = tag[from..].find(name) {
-        let at = from + i;
-        let before_ok = at > 0 && tag.as_bytes()[at - 1].is_ascii_whitespace();
-        let after = &tag[at + name.len()..];
-        let after = after.trim_start();
-        if before_ok && after.starts_with('=') {
-            let value = after[1..].trim_start();
-            let quote = value.chars().next()?;
-            if quote == '"' || quote == '\'' {
-                let inner = &value[1..];
-                let end = inner.find(quote)?;
-                return Some(&inner[..end]);
-            }
-        }
-        from = at + name.len();
-    }
-    None
+    attrs(tag).find(|(of, _)| *of == name).map(|(_, value)| value)
 }
 
 /// The attribute `name` decoded, `None` when the tag has none.

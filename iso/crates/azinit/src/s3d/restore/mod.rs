@@ -10,7 +10,7 @@
 //!  server 1   fetches the same snapshot and list, works the same table out, and prepares its database         start.rs
 //!             ends, starts again, and puts the prepared database in the place of its empty one                 begin.rs
 //!             leads a group of one server. The signed map brings the others in, and they get everything from it
-//!             writes the files back, one by one                                                                offsite::restore
+//!             writes the files back, one by one                                                                offsite::restore, file.rs
 //! ```
 //!
 //! The rows of the accounts are there before the first client gets in, and with them the signed record of the restore. So a laptop that has seen
@@ -20,6 +20,7 @@
 
 pub mod alone;
 pub mod begin;
+pub mod file;
 pub mod start;
 
 use std::future::Future;
@@ -308,6 +309,9 @@ async fn fetch(
     Ok(beside)
 }
 
+#[cfg(test)]
+#[path = "bed_test.rs"]
+pub(in crate::s3d) mod bed;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

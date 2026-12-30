@@ -231,6 +231,12 @@ impl MockLink {
     }
 }
 
+/// The endpoint a ticket names, and the number of the address it had when the ticket was made.
+fn in_ticket(ticket: &str) -> Option<(String, u32)> {
+    let (id, epoch) = ticket.strip_prefix("mt-")?.rsplit_once('-')?;
+    Some((id.to_string(), epoch.parse().ok()?))
+}
+
 impl Link for MockLink {
     fn local_id(&self) -> String {
         self.id.clone()
@@ -241,8 +247,13 @@ impl Link for MockLink {
         net.endpoints.get(&self.id).map_or_else(String::new, |e| format!("mt-{}-{}", self.id, e.epoch))
     }
 
+    fn id_in_ticket(&self, ticket: &str) -> String {
+        // (a bare key names itself)
+        in_ticket(ticket).map_or_else(|| ticket.to_string(), |(id, _)| id)
+    }
+
     fn connect(&mut self, now: Millis, ticket: &str) -> Result<(), String> {
-        let parsed = ticket.strip_prefix("mt-").and_then(|rest| rest.rsplit_once('-')).and_then(|(id, epoch)| Some((id.to_string(), epoch.parse::<u32>().ok()?)));
+        let parsed = in_ticket(ticket);
         // a bare key: found on the local network, at the address the endpoint has now
         let by_key = || {
             let net = lock(&self.net.inner);
@@ -265,7 +276,7 @@ impl Link for MockLink {
             if let Some(e) = net.endpoints.get_mut(&self.id) {
                 let order = e.next_order;
                 e.next_order += 1;
-                e.inbox.push((giving_up, order, LinkEvent::Failed { text: format!("could not connect to {}: no answer", &target[..8]) }));
+                e.inbox.push((giving_up, order, LinkEvent::DialFailed { ticket: ticket.to_string(), text: format!("could not connect to {}: no answer", &target[..8]) }));
             }
             return Ok(());
         }

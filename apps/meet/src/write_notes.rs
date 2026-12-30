@@ -1,4 +1,4 @@
-//! "Write notes" in a room's view: `meet/<meeting>/transcript.jsonl` and `chat.jsonl` are read on a thread, the key sentences are
+//! "Write notes" in a room's view and on the page of the direct calls (`meet/_direct-calls/`): `meet/<meeting>/transcript.jsonl` and `chat.jsonl` are read on a thread, the key sentences are
 //! picked there (`notes::write` with [`Writer::KeySentences`]: cue words, no model, nothing invented), and `notes.md` is written on
 //! the save thread. The window only shows how it went and the notes' first lines.
 //!
@@ -17,7 +17,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
 };
@@ -129,6 +129,9 @@ pub(crate) struct Notes {
     stop: Option<Arc<AtomicBool>>,
     status: Text,
     file: NotesFile,
+    /// The newest write of notes that is on the disk (the files say it, `store::Told`), and how many there were.
+    on_disk: Arc<AtomicU64>,
+    writes: u64,
     excerpt: Vec<String>,
     /// "Sent to <provider>", when a request left this device.
     sent: Option<Text>,
@@ -142,26 +145,36 @@ enum NotesFile {
     /// None is to be written, or it is on the disk.
     #[default]
     Settled,
-    /// It is being written, or could not be yet.
-    Open { key: String },
+    /// It is being written, or could not be yet. An earlier write of the same notes can land before this one, `write`.
+    Open { key: String, write: u64 },
 }
 
 impl Notes {
-    /// The notes are done and `key` is being written: "Notes saved" is said when it is on the disk ([`Notes::landed`]).
-    pub(crate) fn writes(&mut self, key: &str) {
-        self.file = NotesFile::Open { key: key.to_string() };
+    /// The notes are done: the file to write. "Notes saved" is said when it is on the disk ([`Notes::landed`]).
+    pub(crate) fn writes(&mut self, (key, bytes): (String, Vec<u8>)) -> store::File {
+        self.writes += 1;
+        self.file = NotesFile::Open { key: key.clone(), write: self.writes };
+        store::File { key, bytes, written: Some((self.on_disk.clone(), self.writes)) }
     }
 
-    /// Files were written, or not. Answers whether the status says something else now.
-    pub(crate) fn landed(&mut self, result: &BatchResult) -> bool {
-        let NotesFile::Open { key } = &self.file else {
+    /// Files were written. Answers whether the status says something else now.
+    pub(crate) fn landed(&mut self) -> bool {
+        let NotesFile::Open { key, write } = &self.file else {
             return false;
         };
-        if result.done.contains(key) {
-            self.status = data_tree::say("azmeet-notes-written", &[("file", Arg::from(key.clone()))]);
-            self.file = NotesFile::Settled;
-            return true;
+        if self.on_disk.load(Ordering::Acquire) < *write {
+            return false;
         }
+        self.status = data_tree::say("azmeet-notes-written", &[("file", Arg::from(key.clone()))]);
+        self.file = NotesFile::Settled;
+        true
+    }
+
+    /// Files could not be written. Answers whether the status says something else now.
+    pub(crate) fn not_landed(&mut self, result: &BatchResult) -> bool {
+        let NotesFile::Open { key, .. } = &self.file else {
+            return false;
+        };
         let failed = result.failed.iter().find(|(write, _)| write.key() == key);
         if let Some((_, why)) = failed {
             self.status = data_tree::say("azmeet-notes-failed", &[("why", Arg::from(why.clone()))]);
@@ -504,14 +517,14 @@ fn answer(sender: &mut ThreadSender, done: Done) {
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_done, RefAny::new(done))));
 }
 
-/// The button: the notes of the room on screen are written. Nothing while another run goes on or a call is live.
+/// The button: the notes of the room on screen, or of the direct calls, are written. Nothing while another run goes on or a call is live.
 pub(crate) extern "C" fn on_write(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
     let s = &mut *guard;
-    let Some(room) = s.open_room.clone() else {
+    let Some(room) = data_tree::shown_folder(s) else {
         return Update::DoNothing;
     };
     let inputs = data_tree::files_root().map(|root| Inputs::Files { root: root.to_path_buf(), waiting: s.files.waiting_of(&room) });
@@ -536,7 +549,11 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
         s.notes.end(room, Text::key("azmeet-notes-no-folder"), Vec::new());
         return;
     };
-    let title = s.chats.get(room).map_or_else(|| room.to_string(), |chat| room_title(chat.kind, &chat.code));
+    let title = match s.chats.get(room) {
+        Some(chat) => room_title(chat.kind, &chat.code),
+        None if room == store::DIRECT_CALLS_ROOM => t("azmeet-direct-title"),
+        None => room.to_string(),
+    };
     s.notes.begin(room);
     let stop = Arc::new(AtomicBool::new(false));
     s.notes.hold(stop.clone());
@@ -627,8 +644,8 @@ fn finish(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny, done: Done) 
     s.notes.end(&meeting, done.status, done.excerpt);
     s.notes.provider(done.sent, problem);
     if let Some(file) = done.file {
-        s.notes.writes(&file.0);
-        data_tree::keep(s, info, app, vec![file.into()]);
+        let file = s.notes.writes(file);
+        data_tree::keep(s, info, app, vec![file]);
     }
 }
 

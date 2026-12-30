@@ -6,6 +6,7 @@ use azlin_client::{
     enroll::{new_ways, NewAccount, NewCards, SignOut},
     new_keys::names::{EntryNames, Name},
 };
+use azlin_keys::strong::recovery::StrongCode;
 use azlin_seams::AccountKind;
 use azlin_wire::verbs::{TeamRow, WrappedKey};
 use azul_storage::footprint::Allow;

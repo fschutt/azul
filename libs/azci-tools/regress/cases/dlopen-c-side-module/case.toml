@@ -11,8 +11,8 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-setup = 'wasixcc -shared -fPIC "{case}/side.c" -o libside.so && wasixcc -sMODULE_KIND=dynamic-main "{case}/main.c" -o main.wasm'
-command = '"{wasmer}" run main.wasm --volume "{work}:/app" -- /app/libside.so'
+setup = 'wasixcc -shared -fPIC "$AZCI_CASE/side.c" -o libside.so && wasixcc -sMODULE_KIND=dynamic-main "$AZCI_CASE/main.c" -o main.wasm'
+command = '"$AZCI_WASMER" run main.wasm --volume "$AZCI_WORK:/app" -- /app/libside.so'
 timeout = 180
 
 [pass]

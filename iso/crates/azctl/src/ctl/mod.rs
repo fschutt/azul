@@ -119,6 +119,7 @@ pub mod schema;
 pub mod sealed_to;
 pub mod secrets;
 pub mod seen;
+pub(crate) mod server_orders;
 pub mod servers;
 pub mod settlement;
 pub mod setup;
@@ -1048,8 +1049,8 @@ pub enum FirewallCmd {
         block: Option<String>,
     },
     /// The node firewall (node.toml `[firewall]`) on or off on running nodes, one after the
-    /// other: each node's admin port takes the change, init applies it within seconds, and the
-    /// next node waits until the node says it is on (or off).
+    /// other. Each gets a signed order, azctl gets in again and says yes. Without that yes the
+    /// node has its settings from before back after ten minutes.
     Set {
         /// This node (`n3` or `3`).
         #[arg(long)]
@@ -1060,16 +1061,6 @@ pub enum FirewallCmd {
         /// `true` or `false`.
         #[arg(long)]
         enabled: Option<bool>,
-        /// Where the admin port answers from while the firewall is on (IPv4 ranges, comma
-        /// separated; "" opens it to anyone, the token still guards it). Without it each node
-        /// keeps its own.
-        #[arg(long, value_delimiter = ',')]
-        admin_from: Option<Vec<String>>,
-        /// Apply an --admin-from that holds no range with this machine's address (as the node
-        /// sees it). A node refuses such a list otherwise: the admin port would close to you and
-        /// only the rescue system would reach the node's settings again.
-        #[arg(long)]
-        lock_out: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -3310,6 +3301,9 @@ pub enum ServerCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// One server gets the new lists of the databases by hand, and the others ask it for them:
+    /// after `db token rotate --stolen ctl` no server can read them in the control database.
+    Papers(server_orders::papers::PapersArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -4092,7 +4086,7 @@ pub enum TestCmd {
         /// How often in each round a server or the program is killed in the middle of the sync of a folder.
         #[arg(long, default_value_t = 12, value_parser = clap::value_parser!(u32).range(1..))]
         sync_kills: u32,
-        /// The program azdrive, built with the feature `test-hooks`. The two tests of signed-in devices need it.
+        /// The program azdrive, built with the feature `test-hooks`. The four tests of signed-in devices need it.
         #[arg(long)]
         azdrive: Option<std::path::PathBuf>,
         /// The number from which the plan of the kills is made. Each round takes the next one.
@@ -6901,8 +6895,6 @@ async fn run(
                     node,
                     block,
                     enabled,
-                    admin_from,
-                    lock_out,
                     dry_run,
                 },
         } => {
@@ -6913,8 +6905,6 @@ async fn run(
                 node,
                 block,
                 enabled,
-                admin_from,
-                lock_out,
                 dry_run,
                 yes,
             };
@@ -9069,6 +9059,10 @@ async fn run(
                             v["name"].as_str().unwrap_or("?")
                         )
                     })?;
+                }
+                ServerCmd::Papers(args) => {
+                    let d = server_orders::papers::give(&ctl, &e, &args).await?;
+                    out::emit(&d, server_orders::papers::text)?;
                 }
                 ServerCmd::List { cluster } => {
                     let v = servers::list(&ctl, &e, &cluster).await?;

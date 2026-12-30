@@ -17,7 +17,7 @@ fn a_link_in_the_work_folder_is_named_in_the_log_and_its_target_stays_out_of_the
     fs::write(job.work().join("result.txt"), "the output").unwrap();
     std::os::unix::fs::symlink(&secret, job.work().join("door")).unwrap();
     let out = scratch("remote-copy-out");
-    copy_out(&job, &out, &["result.txt".to_string(), "door".to_string()]);
+    copy_out(&Ok(Worker::locked()), &job, &out, &["result.txt".to_string(), "door".to_string()]);
     assert_eq!(fs::read_to_string(out.join("result.txt")).unwrap(), "the output");
     assert!(fs::symlink_metadata(out.join("door")).is_err(), "the link and the bytes behind it stay out of the out folder");
     let log = fs::read_to_string(job.log_path()).unwrap();
@@ -31,7 +31,7 @@ fn a_file_that_is_gone_from_the_work_folder_is_named() {
     let job = store.create(&Spec::default()).unwrap();
     let out = scratch("remote-gone-out");
     // the caller writes the lines into the log, with the files that did not come
-    let missing = copy_out(&job, &out, &["missing.txt".to_string()]);
+    let missing = copy_out(&Ok(Worker::locked()), &job, &out, &["missing.txt".to_string()]);
     assert!(matches!(missing.as_slice(), [line] if line.starts_with("missing.txt:")), "{missing:?}");
     assert!(!out.join("missing.txt").exists());
 }
@@ -93,7 +93,7 @@ fn a_file_of_a_job_elsewhere_goes_neither_through_a_link_in_the_out_folder_nor_t
         fs::write(job.work().join(folder).join("new.plist"), "of the job").unwrap();
     }
     std::os::unix::fs::symlink(&*outside, job.work().join("inner")).unwrap();
-    let missing = copy_out(&job, &out, &["agents/new.plist", "inner/theirs.txt", "plain/new.plist"].map(str::to_string));
+    let missing = copy_out(&Ok(Worker::locked()), &job, &out, &["agents/new.plist", "inner/theirs.txt", "plain/new.plist"].map(str::to_string));
     assert!(!outside.join("new.plist").exists(), "the file went through the link");
     assert!(!out.join("inner").exists(), "a file of this machine came into the out folder");
     assert!(matches!(missing.as_slice(), [line] if line.starts_with("agents/new.plist:") && line.contains("link")), "{missing:?}");
@@ -120,7 +120,7 @@ fn the_git_folder_of_a_job_elsewhere_stays_out_of_the_out_folder() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "of the job").unwrap();
     }
-    let missing = copy_out(&job, &out, &names);
+    let missing = copy_out(&Ok(Worker::locked()), &job, &out, &names);
     for settings in [".git/config", "sub/.git/config"] {
         assert_eq!(fs::read_to_string(out.join(settings)).unwrap(), "of the person", "{settings}");
     }

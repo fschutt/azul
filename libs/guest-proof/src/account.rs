@@ -86,10 +86,42 @@ impl Person {
         *scope
     }
 
+    /// How he was at a place that he names. The time is the earliest one that it can have been.
+    ///
+    /// Example: Bob was suspended with entry 40 on Monday, and entry 45 took that back on Thursday. A file names entry 45
+    /// or a later one: he was there. Or it names entry 41, and the member list beside it is the one of Tuesday: he may have
+    /// signed it on Tuesday, when somebody else had his laptop, or on Friday, before the laptop had read on. Nobody can
+    /// say which.
     fn was(&self, at: &Moment) -> Was {
+        let mut away = self.row.iter().flat_map(|seen| &seen.row.away);
+        // Whoever names a later place has read the log after he came back.
+        if away.any(|away| away.covers(at.place, at.time) && at.place < away.to.place) {
+            return Was::NotKnown;
+        }
+        self.was_but_for(at)
+    }
+
+    /// How he was when he signed the entry at this place of the log of his own account.
+    fn was_right_at(&self, at: &Moment) -> Was {
+        let away = self.row.iter().flat_map(|seen| &seen.row.away);
+        let mut out = away.filter(|away| away.from.place <= at.place && at.place < away.to.place);
+        match out.next() {
+            Some(away) => Was::Out {
+                since: away.from.at,
+            },
+            None => self.was_but_for(at),
+        }
+    }
+
+    /// The same without the times in which he was suspended and which are over.
+    fn was_but_for(&self, at: &Moment) -> Was {
         let Some(Seen { row, head, signed }) = &self.row else {
             return Was::NotKnown;
         };
+        // Somebody who was suspended can have come back after the head of this row. Whoever was removed never does.
+        if row.state == MemberState::Suspended && at.place > *head {
+            return Was::NotKnown;
+        }
         if row.out_from.is_some_and(|out| at.place >= out) {
             return Was::Out {
                 since: row.out_at.unwrap_or(*signed),
@@ -111,7 +143,15 @@ impl Person {
         let Some(Seen { row, signed, .. }) = &self.row else {
             return Was::NotKnown;
         };
+        let mut away = row.away.iter();
+        if let Some(away) = away.find(|away| away.from.at < time && time <= away.to.at) {
+            return Was::Out {
+                since: away.from.at,
+            };
+        }
         match (row.out_at, row.ends) {
+            // He can have come back between this row and that time.
+            (Some(_), _) if row.state == MemberState::Suspended && *signed < time => Was::NotKnown,
             (Some(out), _) if out < time => Was::Out { since: out },
             (None, _) if *signed < time => Was::NotKnown,
             (_, Some(ends)) if ends <= time => Was::Out { since: ends },
@@ -343,12 +383,20 @@ impl Account {
         }
     }
 
-    /// How a device and its member were at that moment.
-    pub(crate) fn both(&self, device: &Machine, at: &Moment) -> Was {
+    /// How a device and its member were at a place that something signed names.
+    fn both(&self, device: &Machine, at: &Moment) -> Was {
         let Some(person) = self.members.get(&device.member) else {
             return Was::NotKnown;
         };
         of_both(device.was(at), person.was(at))
+    }
+
+    /// The same for an entry of the log of this account, at its own place.
+    pub(crate) fn both_right_at(&self, device: &Machine, at: &Moment) -> Was {
+        let Some(person) = self.members.get(&device.member) else {
+            return Was::NotKnown;
+        };
+        of_both(device.was(at), person.was_right_at(at))
     }
 
     /// Whether the row came with the newest head, or with one of the same place that is at most as much older as a head
@@ -507,8 +555,8 @@ impl OtherTeam for Account {
         }
     }
 
-    /// Whoever is out stays out, so that can be from any head. That he is still there, or that nobody has his
-    /// number, is an answer only when it came with the newest head.
+    /// Whoever was removed stays out, so that can be from any head. That he is still there, that he is suspended, or that
+    /// nobody has his number, is an answer only when it came with the newest head.
     ///
     /// Example: Carol's row came with the head of entry 30, and she leaves with entry 35. Then an answer about Dora
     /// brings the head of entry 40. Nobody has said since whether Carol is there, so somebody has to ask.
@@ -527,6 +575,7 @@ impl OtherTeam for Account {
         };
         let Seen { row, head, signed } = seen;
         match (row.out_from, row.state) {
+            (Some(_), MemberState::Suspended) if !self.is_of_now(seen) => not_known,
             (Some(from), _) => Read::Known(Belongs::NoMore {
                 from,
                 since: row.out_at.unwrap_or(*signed),

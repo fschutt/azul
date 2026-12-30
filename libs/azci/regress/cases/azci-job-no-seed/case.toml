@@ -15,7 +15,7 @@ cd repo
 git init -q
 git config user.email regress@example.invalid
 git config user.name regress
-cp {case}/*.yml . 2>/dev/null || true
+cp "$AZCI_CASE"/*.yml . 2>/dev/null || true
 echo seed > seed.txt
 git add -A
 git commit -q -m seed

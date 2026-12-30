@@ -9,7 +9,7 @@ use azlin_regbase::{DropId, LeaderTime, LogName, MemberId, ObjectName, RequestId
 use azlin_requests::Counted;
 use azlin_seams::ByteCount;
 use azlin_spaces::{Actor, FileRequest, GrantRole, GrantState, RequestRow};
-use azlin_wire::values::{List, ReadBytes, ReadLength, SealedLinkKey, Setting, Switch};
+use azlin_wire::values::{BytesLimit, List, ReadBytes, ReadLength, SealedLinkKey, Setting, Switch};
 use azlin_wire::verbs::{
     Audience, LinkCreate, LinkGrant, LinkKind, LinkOptions, LinkParts, Notify, PartOfObject, Rights,
 };
@@ -318,25 +318,35 @@ fn a_link_that_is_shut_since_shows_no_more_and_takes_no_comment() {
     assert_eq!(both(&out), [May::Ended, May::Ended]);
 }
 
-/// A link for one download is over when somebody has used it. He still reads the rest of what he has opened.
+/// The servers have counted what went out. A limit of the link holds for whoever has opened it before, too.
 #[test]
-fn a_link_for_one_download_is_read_to_the_end() {
-    let mut bed = Bed::new();
-    let mut now = link(member(ANNA));
-    let mut what = now.what.header().clone();
-    what.options.one_time = Switch::On;
-    now.what = Said::new(what).expect("a short question");
-    bed.share(ShareFact::Link(now));
-    let used = Counters {
-        downloads: 1,
-        ..Counters::zero()
+fn whoever_has_opened_a_link_stops_at_its_limits() {
+    let opens = |change: &dyn Fn(&mut LinkOptions), downloads, bytes_served| {
+        let mut bed = Bed::new();
+        let mut now = link(member(ANNA));
+        let mut what = now.what.header().clone();
+        change(&mut what.options);
+        now.what = Said::new(what).expect("a short question");
+        bed.share(ShareFact::Link(now));
+        let used = Counters {
+            downloads,
+            bytes_served: ByteCount::new(bytes_served),
+            ..Counters::zero()
+        };
+        bed.share(ShareFact::Used(id(LINK), used));
+        let about = About::Object(PHOTOS, object(1));
+        bed.with(visitor(&bed), Right::Open, about)
     };
-    bed.share(ShareFact::Used(id(LINK), used));
-    let hears = |right, about| bed.with(visitor(&bed), right, about);
-    let reads = hears(Right::Open, About::Object(PHOTOS, object(1)));
-    assert!(is_yes(&reads), "{reads:?}");
-    let comments = hears(Right::Append, About::Log(PHOTOS, COMMENTS));
-    assert_eq!(comments, May::Ended);
+    let once = |options: &mut LinkOptions| options.one_time = Switch::On;
+    assert!(is_yes(&opens(&once, 0, 0)));
+    assert_eq!(opens(&once, 1, 0), May::Ended);
+
+    let some_bytes = |options: &mut LinkOptions| {
+        options.most_bytes = Setting::Is(BytesLimit::new(60).expect("a limit"));
+    };
+    assert!(is_yes(&opens(&some_bytes, 0, 59)));
+    assert_eq!(opens(&some_bytes, 0, 60), May::Smaller);
+    assert!(is_yes(&opens(&|_| {}, 7, 60)), "without a limit");
 }
 
 /// A link still opens when its space is archived, so somebody has to be able to end it.

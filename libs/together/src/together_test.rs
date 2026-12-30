@@ -625,3 +625,31 @@ fn words_whose_line_was_exchanged_on_the_drive_are_written_once_more() {
     let c = w.add(on_drive(&ben), "c");
     w.all_have("one ", &[a, b, c]);
 }
+
+/// Ben's proof is still looked at when this window gets a new endpoint, which counts its connections from 1 again. The answer about Ben names nobody else.
+#[test]
+fn an_answer_about_a_connection_that_is_gone_is_not_taken_for_the_next_one_with_its_number() {
+    let mut w = World::new();
+    let (anna, _ben) = members(&w, SpaceRole::Editor);
+    let a = w.add(on_drive(&anna), "a");
+    w.until("the document is open", |w| w.it(a).document().is_some() && w.it(a).is_read());
+    let (news, from_worker) = channel();
+    let it = w.it(a);
+    let (by, person) = (it.me.unwrap(), it.person.unwrap().0);
+    // (From here on the test says what the thread of the folder answers.)
+    it.news = from_worker;
+    let checked = |visit| News::Checked { visit, who: Some((by, person, Right::Edit)) };
+    let now = wall_ms();
+    it.connected(1, [7; 32], now);
+    let first = it.peers[0].visit;
+    it.all_disconnected();
+    it.connected(1, [8; 32], now);
+    let second = it.peers[0].visit;
+    news.send(checked(first)).unwrap();
+    news.send(News::Answer { visit: first, id: 5, answer: Answer::Nothing }).unwrap();
+    it.hear_worker(now);
+    assert!(it.connected_to().is_empty() && it.take_out().is_empty());
+    news.send(checked(second)).unwrap();
+    it.hear_worker(now);
+    assert_eq!(it.connected_to().len(), 1);
+}

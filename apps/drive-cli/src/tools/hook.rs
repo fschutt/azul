@@ -597,9 +597,9 @@ fn run_program(cx: &Ctx<'_, '_>, spec: &ProcSpec) -> Result<(), Failure> {
         exit::TOOL_FAILED,
         "step-failed",
         format!(
-            "{} ended with {}{}. What was written before stays. Run the same command again once that is fixed",
+            "{} {}{}. What was written before stays. Run the same command again once that is fixed",
             argv(spec).join(" "),
-            captured.exit.describe(),
+            captured.exit.how(),
             if tail.is_empty() { String::new() } else { format!(": {tail}") }
         ),
     ))
@@ -627,7 +627,7 @@ fn read_crontab(cx: &Ctx<'_, '_>) -> Result<String, Failure> {
     Err(Failure::new(
         exit::TOOL_FAILED,
         "step-failed",
-        format!("crontab -l ended with {}: {}", captured.exit.describe(), captured.exit.stderr_tail.trim()),
+        format!("crontab -l {}: {}", captured.exit.how(), captured.exit.stderr_tail.trim()),
     ))
 }
 

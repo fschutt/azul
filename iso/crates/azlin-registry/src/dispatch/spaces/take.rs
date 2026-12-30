@@ -166,6 +166,8 @@ pub(super) fn take(
         team: &team,
         places,
         now,
+        group: entry.ctx.group,
+        signatures: checks.signatures,
     };
     let table = ends::check(view, &by, &signed.text.op, &sent.change)?;
     let team_keys = team

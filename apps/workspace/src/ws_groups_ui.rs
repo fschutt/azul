@@ -17,10 +17,11 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::Ws,
+    ws::{Field, Ws},
     ws_actions::Act,
     ws_groups::{self, group_name, person_name, GroupSheet, PeopleAct},
-    ws_look::{self, button, button_text, card, controls, heading, idle_button, muted, pressable, primary_text},
+    ws_groups_file::FileAct,
+    ws_look::{self, button, button_text, card, controls, heading, idle_button, muted, pressable, primary, primary_text},
     Manager,
 };
 
@@ -464,34 +465,35 @@ fn guests_card(ws: &Ws, app: &RefAny) -> Dom {
 
 // ---- the groups file ----
 
-/// The card of the groups file: write the groups into the folder of the drive, or read the file
-/// that is there and see what it holds before anything is replaced. Everybody sees it; an admin or
-/// an owner of the workspace may press the buttons, and the others are told so.
+/// The card of the groups file: write the groups into the shared folder, or read the file that is there and see what it holds before
+/// anything is replaced. Without a folder it asks for one. Everybody sees the card; only an admin or an owner may press its buttons, and the
+/// others are told so.
 fn file_card(ws: &Ws, app: &RefAny) -> Dom {
     let may = crate::ws_groups_file::may(ws);
-    let folder = ws.publish_folder();
-    let mut rows = vec![ws_look::heading_help(&t("azworkspace-groups-file-title"), &t("azworkspace-groups-file-info")).with_id("workspace-groups-file-title")];
-    match &folder {
-        Some(folder) => rows.push(muted(&t_args("azworkspace-publish-folder", &[("folder", Arg::from(folder.display().to_string().as_str()))])).with_id("workspace-groups-file-folder")),
-        None => rows.push(muted(&t("azworkspace-publish-no-folder")).with_id("workspace-groups-file-no-folder")),
-    }
-    let reason = if ws.running > 0 {
-        "azworkspace-busy"
-    } else if !may {
-        "azworkspace-groups-not-allowed"
-    } else {
-        "azworkspace-publish-needs-folder"
-    };
-    let on = ws.running == 0 && may && folder.is_some();
     let file_act = crate::ws_groups_file::act;
-    let mut buttons = vec![
-        gbutton(app, "azworkspace-groups-file-write", "workspace-groups-file-write", file_act(crate::ws_groups_file::FileAct::Write), on, reason),
-        gbutton(app, "azworkspace-groups-file-read", "workspace-groups-file-read", file_act(crate::ws_groups_file::FileAct::Read), on, reason),
-    ];
-    if folder.is_none() {
-        buttons.push(gbutton(app, "azworkspace-publish-give-folder", "workspace-groups-file-give-folder", file_act(crate::ws_groups_file::FileAct::Folder), ws.may_change_drive(), "azworkspace-drive-not-allowed"));
+    let mut rows = vec![ws_look::heading_help(&t("azworkspace-groups-file-title"), &t("azworkspace-groups-file-info")).with_id("workspace-groups-file-title")];
+    match ws.publish_folder() {
+        Some(folder) if !ws.groups_ui.folder_open => {
+            rows.push(muted(&t_args("azworkspace-publish-folder", &[("folder", Arg::from(folder.display().to_string().as_str()))])).with_id("workspace-groups-file-folder"));
+            let reason = if ws.running > 0 { "azworkspace-busy" } else { "azworkspace-groups-not-allowed" };
+            let on = ws.running == 0 && may;
+            rows.push(controls(vec![
+                gbutton(app, "azworkspace-groups-file-write", "workspace-groups-file-write", file_act(FileAct::Write), on, reason),
+                gbutton(app, "azworkspace-groups-file-read", "workspace-groups-file-read", file_act(FileAct::Read), on, reason),
+                gbutton(app, "azworkspace-publish-other-folder", "workspace-groups-file-other-folder", file_act(FileAct::Folder), may, "azworkspace-groups-not-allowed"),
+            ]));
+        }
+        _ if may => {
+            rows.extend(crate::ws_folder::question(app, &crate::ws_folder::known(ws), Field::SharedFolder, &ws.drafts.shared_folder, "workspace-groups-file-folder-field"));
+            let mut buttons = vec![primary(app, "azworkspace-publish-give-folder", "workspace-groups-file-give-folder", file_act(FileAct::Keep))];
+            // without a folder there is no other state to go back to
+            if ws.publish_folder().is_some() {
+                buttons.insert(0, button(app, "azworkspace-cancel", "workspace-groups-file-folder-cancel", file_act(FileAct::OldFolder)));
+            }
+            rows.push(controls(buttons));
+        }
+        _ => {}
     }
-    rows.push(controls(buttons));
     if !may {
         rows.push(muted(&t("azworkspace-groups-not-allowed")).with_id("workspace-groups-file-not-allowed"));
     }

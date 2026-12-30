@@ -70,12 +70,22 @@ fn alone(now: Stamp) -> SetCounts {
 
 /// The set comes back to Carol's phone, which sends it with her key.
 fn sent(company: &Company, set: &NewSet, now: Stamp) -> TeamChange {
+    comes_back(company, set, set, now).unwrap()
+}
+
+/// `set` comes back to Carol's phone, and the paper of `printed` lies in her drawer.
+fn comes_back(
+    company: &Company,
+    set: &NewSet,
+    printed: &NewSet,
+    now: Stamp,
+) -> Result<TeamChange, NoNewSet> {
     let message = set.for_another().unwrap();
     let (log, none) = (company.servers.log(now), BTreeSet::new());
     let person = company.carol.person();
     let inside = WithKey::of(&log, company.carols(), person, &none, now).unwrap();
     let read = NewSet::read(&message, &inside).unwrap();
-    read.change(&inside, &mut drawn(43)).unwrap()
+    read.change(&printed.hash(), &inside, &mut drawn(43))
 }
 
 #[test]
@@ -107,11 +117,11 @@ fn a_new_paper_counts_at_once_with_an_owner_and_his_passkey() {
     assert_eq!(new.standing(&team), WayStanding::Counts);
     assert_eq!(old.standing(&team), WayStanding::NotKnown);
     // The new paper opens her key. The old one is no way of hers any more.
-    let key = company.carol.person().public();
+    let key = company.carol.person().signer().verify_key();
     let opened = new.person_key(&team, &company.servers.wraps, now).unwrap();
-    assert_eq!(opened.public(), key);
+    assert_eq!(opened.signer().verify_key(), key);
     let on_her_phone = person_key(&team, company.carols(), &company.servers.wraps, now);
-    assert_eq!(on_her_phone.unwrap().public(), key);
+    assert_eq!(on_her_phone.unwrap().signer().verify_key(), key);
 }
 
 /// Nobody has a passkey with him. The set waits for a day, and the servers and the devices say the same time.
@@ -168,8 +178,21 @@ fn nobody_signs_twice_or_for_himself_and_only_her_device_sends_it() {
     let (log, none) = (company.servers.log(now), BTreeSet::new());
     let person = company.anna.person();
     let inside = WithKey::of(&log, company.phone(), person, &none, now).unwrap();
-    let not_hers = signed.change(&inside, &mut drawn(58)).err();
+    let not_hers = signed.change(&signed.hash(), &inside, &mut drawn(58)).err();
     assert_eq!(not_hers, Some(NoNewSet::OtherDevice));
+}
+
+/// The printer jams, and Carol prints a second paper. Bob signs beside the first set.
+#[test]
+fn the_set_of_a_paper_that_was_thrown_away_is_not_sent() {
+    let company = Company::of(AccountKind::Family);
+    let (now, bin, drawer) = (at(LATER), new_paper(&company, 61), new_paper(&company, 62));
+    let (first, second) = (made(&company, &bin, now), made(&company, &drawer, now));
+    let signed = beside(&company, &first, company.phone(), now);
+    let refused = comes_back(&company, &signed, &second, now);
+    assert_eq!(refused.err(), Some(NoNewSet::OtherSet));
+    let signed = beside(&company, &second, company.phone(), now);
+    assert!(comes_back(&company, &signed, &second, now).is_ok());
 }
 
 /// What another device sends is looked at before somebody is asked for his signature.

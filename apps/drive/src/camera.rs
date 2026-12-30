@@ -102,6 +102,9 @@ pub(crate) struct Camera {
     waits_for: For,
     squares: Squares,
     says: Says,
+    /// The clock of `scan` begins here. It never goes back, or no frame would be read until it is where it was.
+    opened: Instant,
+    /// It has had no picture since then. The time in which the system asks the person does not count.
     began: Instant,
     /// A picture has come.
     works: bool,
@@ -167,11 +170,13 @@ impl Lens {
 
 impl Camera {
     pub(crate) fn new(waits_for: For) -> Camera {
+        let now = Instant::now();
         Camera {
             waits_for,
             squares: Squares::new(What::Device),
             says: Says::PointIt,
-            began: Instant::now(),
+            opened: now,
+            began: now,
             works: false,
             scan: Scan::default(),
             reader: Reader::default(),
@@ -182,11 +187,16 @@ impl Camera {
         self.says
     }
 
+    /// The time on the clock of `scan`, ms.
+    fn clock(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.opened).as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// Takes a frame. A few times in a second one of them is read, on a thread of its own, and a later frame brings what stood in it.
     fn frame(&mut self, frame: &VideoFrame) -> Saw {
         self.works = true;
         let texts = self.reader.take();
-        let now = u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now = self.clock(Instant::now());
         if !self.reader.is_busy() && self.scan.looks_at(now) {
             if let Some(picture) = Luma::of_video(frame) {
                 self.reader.start(picture);

@@ -10,7 +10,7 @@ tools = ["git"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_GIT\" --entrypoint git -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_GIT\" --entrypoint git -- --version"
 timeout = 180
 
 [pass]

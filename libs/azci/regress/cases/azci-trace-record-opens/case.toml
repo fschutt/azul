@@ -15,13 +15,13 @@ cd repo
 git init -q
 git config user.email regress@example.invalid
 git config user.name regress
-cp {case}/*.yml . 2>/dev/null || true
+cp "$AZCI_CASE"/*.yml . 2>/dev/null || true
 echo seed > seed.txt
 git add -A
 git commit -q -m seed
 '''
 command = '''
-cd repo && "$AZCI_BIN" trace record {case}/steps.txt --out ../rec 2>&1
+cd repo && "$AZCI_BIN" trace record "$AZCI_CASE"/steps.txt --out ../rec 2>&1
 '''
 timeout = 600
 env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs" }

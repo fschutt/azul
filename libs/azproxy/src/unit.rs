@@ -218,6 +218,13 @@ impl Instance {
         }
     }
 
+    /// The unit file of the watch, beside the one of the proxy.
+    #[must_use]
+    pub fn watch_unit_path(&self) -> String {
+        // the name of the service stands once in the path, at its end
+        self.unit_path().replace(&format!("/{}", self.service()), &format!("/{}", self.watch_service()))
+    }
+
     /// What a script runs `systemctl` as: `$SUDO systemctl` for a service of the system, `systemctl --user` for one of the user.
     #[must_use]
     pub fn systemctl(&self) -> &'static str {

@@ -392,7 +392,8 @@ impl ThisDevice {
         self.opens_with(team, &self.person(team, now)?, now)
     }
 
-    fn opens_with(
+    /// The same with these keys of the person, the newest first.
+    pub(super) fn opens_with(
         &self,
         team: &TeamLog,
         person: &[KeyBundle],

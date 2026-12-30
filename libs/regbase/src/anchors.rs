@@ -118,9 +118,10 @@ impl AnchorsFrom {
     }
 }
 
-/// The keys the voters of one metadata group verify with: the payments key (entitlements), the
-/// operator key (operator rows) and the identity key of each metadata group (certificates of
-/// credential keys), each with its window, plus the map they came from.
+/// The keys the voters of one metadata group verify with: the payments key (entitlements) and the
+/// identity key of each metadata group (certificates of credential keys), each with its window, plus
+/// the map they came from. The operator has no key here: he signs his orders with a map key, and which
+/// map keys count is in the rows of the map keys.
 ///
 /// Implements planning/architecture.md section 2.4 and section 2.11; DRIFT D-5.
 ///
@@ -130,8 +131,6 @@ impl AnchorsFrom {
 pub struct AnchorSet {
     /// The payments key's windows (it signs entitlements).
     pub payments: Vec<KeyWindow>,
-    /// The operator key's windows (it signs operator rows).
-    pub operator: Vec<KeyWindow>,
     /// The identity keys' windows, per metadata group.
     pub identity: Vec<(MetaGroupId, KeyWindow)>,
     /// The cluster map these anchors were taken from.
@@ -146,7 +145,7 @@ impl AnchorSet {
 
     /// Whether no list holds a window.
     pub fn is_empty(&self) -> bool {
-        self.payments.is_empty() && self.operator.is_empty() && self.identity.is_empty()
+        self.payments.is_empty() && self.identity.is_empty()
     }
 
     /// The identity-key windows of metadata group `g` that are valid at `t`, in list order.
@@ -166,14 +165,6 @@ impl AnchorSet {
             .collect()
     }
 
-    /// The operator-key windows valid at `t`, in list order.
-    pub fn operator_at(&self, t: LeaderTime) -> Vec<&KeyWindow> {
-        self.operator
-            .iter()
-            .filter(|window| window.contains(t))
-            .collect()
-    }
-
     /// Whether every list is within [`ANCHOR_WINDOWS_MAX`] (refused, never truncated), and whether the keys have
     /// the map that names them. Keys come out of a signed map and from no other place, so keys of no map are a
     /// fault: a server that kept them would take every map for a newer one.
@@ -184,7 +175,6 @@ impl AnchorSet {
     pub fn check(&self) -> Result<(), BoundError> {
         for (what, count) in [
             ("AnchorSet.payments", self.payments.len()),
-            ("AnchorSet.operator", self.operator.len()),
             ("AnchorSet.identity", self.identity.len()),
         ] {
             if count > ANCHOR_WINDOWS_MAX {

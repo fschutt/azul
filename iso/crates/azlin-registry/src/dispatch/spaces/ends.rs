@@ -9,9 +9,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_chain::{Home, Signed, SignedEnds};
-use azlin_regbase::{AccountId, LeaderTime, LogName, MemberId, RecordPlace, SpaceId};
-use azlin_seams::Epoch;
+use azlin_chain::{
+    CredentialKey, DocumentRefusal, DocumentVerifier, GroupsOfMap, Home, NotByTheGroup, Signed,
+    SignedEnds, HEAD_AGE_MOST,
+};
+use azlin_regbase::{AccountId, LeaderTime, LogName, MemberId, MetaGroupId, RecordPlace, SpaceId};
+use azlin_seams::{Epoch, SignatureVerifier};
 use azlin_spaces::{check_tables, union, Caps, Grantee, SpaceOp, SpaceState};
 use azlin_sync_node::{DeviceAuthor, RecordAuthor, WhichLog};
 use azlin_teamlog::{TeamState, Then};
@@ -23,9 +26,11 @@ use azlin_wire::verbs::SpaceChange;
 
 use super::refused::{by_the_rules, ListSays, Refused};
 use super::take::{broken, failed, Stop};
+use crate::apply::TimeNotAgreed;
 use crate::check::Places;
 use crate::dispatch::sync::read;
 use crate::error::StoreError;
+use crate::rows::{KeyEpochRow, KeyKind, KeyState};
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{SyncFact, SyncPart, SyncRowKey};
 
@@ -36,6 +41,9 @@ pub(super) struct Now<'a> {
     pub team: &'a TeamState,
     pub places: Places,
     pub now: LeaderTime,
+    /// The metadata group that takes the entry.
+    pub group: MetaGroupId,
+    pub signatures: &'a dyn SignatureVerifier,
 }
 
 /// The tables that come with a change are the ones that its entry names, and they are right. Returns the row that keeps the table of the ends.
@@ -48,7 +56,7 @@ pub(super) fn check(
     let (table, bytes) = match &change.ends {
         Setting::Is(table) => {
             let bytes = Body::write(table).map_err(|_| no_entry())?;
-            (Some(table.told()), Some(bytes))
+            (Some(table), Some(bytes))
         }
         Setting::Unset => (None, None),
     };
@@ -99,20 +107,123 @@ fn first_of(wrong: BTreeSet<LogName>) -> Result<LogNames, Stop> {
     Ok(LogNames { logs })
 }
 
-/// The logs that this table does not have as they are.
+/// Whether a table can be compared with the rows at all.
+enum Comes {
+    /// The metadata group has signed it a moment ago.
+    Good,
+    /// The device asks for a new one.
+    Again,
+}
+
+/// The device that brings the entry has the table from a server, and it could have written it itself. The entry stands for ever, and every device looks
+/// for the signature of the group later. Without it the devices know for none of the logs where it ended, and `log_end_add` adds no end where a table
+/// has one. So a table that the group has not signed does not get in.
+fn comes(
+    view: &impl RegistryRead,
+    by: &Now<'_>,
+    table: &Signed<SignedEnds>,
+) -> Result<Comes, Stop> {
+    let at = table.told().at;
+    // Whoever reads the entry a year later has to know that nobody held a table back until it suited him, and the rows do not tell him.
+    if by
+        .now
+        .elapsed_since(at)
+        .is_some_and(|age| age > HEAD_AGE_MOST)
+    {
+        return Ok(Comes::Again);
+    }
+    // The server that signed it and the one that takes the entry have a clock each, so a table from two seconds later is good. One from an hour later:
+    // the servers do not know the time, and a wait of this list ends at noon. The entry would get the time 11:59:59. The device tries again when there
+    // is a time.
+    let ahead = at.elapsed_since(by.now);
+    if ahead.is_some_and(|by| by > HEAD_AGE_MOST) {
+        return Err(Refused::TimeNotAgreed(TimeNotAgreed).into());
+    }
+    let keys = OwnKeys::read(view, by.group).map_err(failed)?;
+    let group = DocumentVerifier {
+        groups: &keys,
+        signatures: by.signatures,
+    };
+    match table.check(by.list.account(), by.list.id(), group) {
+        Ok(_) => Ok(Comes::Good),
+        // The key was taken back since then, because somebody else may have it.
+        Err(DocumentRefusal::NotSigned(NotByTheGroup::KeyNotKnown)) => Ok(Comes::Again),
+        // A server signed it for another space, or a device has changed it.
+        Err(
+            DocumentRefusal::OtherList | DocumentRefusal::NotSigned(NotByTheGroup::BadSignature(_)),
+        ) => Err(no_entry()),
+    }
+}
+
+/// The keys with which the metadata group that takes the entry signs its documents. It has the account, so no other group signs for it.
+struct OwnKeys {
+    group: MetaGroupId,
+    keys: Vec<CredentialKey>,
+}
+
+impl OwnKeys {
+    fn read(view: &impl RegistryRead, group: MetaGroupId) -> Result<OwnKeys, StoreError> {
+        let rows = view.key_epochs(group)?.into_iter();
+        let keys = rows.filter(|row| signs(row)).map(|row| CredentialKey {
+            public: row.public,
+            from: row.not_before,
+            until: row.not_after,
+        });
+        Ok(OwnKeys {
+            group,
+            keys: keys.collect(),
+        })
+    }
+}
+
+/// Whether the signatures of this key count, each in its time.
+fn signs(row: &KeyEpochRow) -> bool {
+    match row.kind {
+        KeyKind::Identity => false,
+        KeyKind::Credential => match row.state {
+            KeyState::Staged
+            | KeyState::Probed
+            | KeyState::Active
+            | KeyState::Previous
+            | KeyState::Retired => true,
+            KeyState::Revoked => false,
+        },
+    }
+}
+
+impl GroupsOfMap for OwnKeys {
+    fn group_of(&self, _account: &AccountId) -> Option<MetaGroupId> {
+        Some(self.group)
+    }
+
+    fn keys_of(&self, group: MetaGroupId) -> &[CredentialKey] {
+        if group == self.group {
+            &self.keys
+        } else {
+            &[]
+        }
+    }
+}
+
+/// The logs that this table does not have as they are. When the device has to ask for a new one anyway, these are all of its logs.
 fn not_right(
     view: &impl RegistryRead,
     by: &Now<'_>,
-    table: &SignedEnds,
+    signed: &Signed<SignedEnds>,
 ) -> Result<BTreeSet<LogName>, Stop> {
-    let (account, space) = (by.list.account(), by.list.id());
-    // A server signed it for another space, or a device has changed it.
-    if table.account != account || table.space != space || table.at > by.now {
-        return Err(no_entry());
+    let table = signed.told();
+    let named = table.ends.iter().map(|row| row.log);
+    match comes(view, by, signed)? {
+        Comes::Good => {}
+        // The answer names at least one log, and here there is none.
+        Comes::Again if table.ends.is_empty() => {
+            return Err(Refused::ReadOn(by.places).into());
+        }
+        Comes::Again => return Ok(named.collect()),
     }
+    let (account, space) = (by.list.account(), by.list.id());
     let there = read::ends(view, &account, &space).map_err(failed)?;
     let there: BTreeSet<LogName> = there.iter().map(|row| row.log).collect();
-    let named = table.ends.iter().map(|row| row.log);
     let mut wrong: BTreeSet<LogName> = named.filter(|log| !there.contains(log)).collect();
     let writers = Writers::of(by)?;
     let loses = |author: &RecordAuthor| match author {

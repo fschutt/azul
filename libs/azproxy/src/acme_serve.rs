@@ -10,6 +10,8 @@
 //! next look, as it takes a file that a person put there. A try that fails is written to `state/acme.txt` with the authority's words and
 //! the time of the next try; `azproxy status` shows it. The old certificate keeps serving whatever happens here.
 //!
+//! When a server was taken out of the network, the certificates whose keys it has are exchanged and taken back at the authority ([`crate::cert_out`]).
+//!
 //! A certificate with further names goes to the other sites of this proxy that it names ([`Renewer::share`]): to a site that has no
 //! certificate that serves, and from then on, with every renewal, to that site again. A site that is kept by ACME itself, or that a
 //! person gave a certificate, keeps its own.
@@ -36,9 +38,10 @@ use crate::{
     acme::{self, Client, Proof},
     acme_dns,
     acme_site::{self, Decision, Held, Origin, Request, Settings, State, Way},
-    certs,
+    cert_out, certs,
     clock::Clock,
     limits::Limits,
+    serverlist::{self, ServerList},
     store::Store,
     tls::{self, Policy},
 };
@@ -104,8 +107,22 @@ pub fn held_back(site: &Store, now: u64) -> bool {
 pub struct Memory {
     states: BTreeMap<String, State>,
     unsaved: BTreeSet<String>,
+    /// The network as the list says that was read last, with the stamp of its file.
+    network: Option<(Stamp, Network)>,
+    /// The certificate of each site and the removals of the network when they were last compared ([`cert_out::look`]).
+    noted: BTreeMap<String, (Stamp, cert_out::Removals)>,
     /// For a site that a certificate of another one names: the two files as they were when they were last compared, and the day.
     compared: BTreeMap<String, (Stamp, Stamp, u64)>,
+}
+
+/// The network of this server.
+#[derive(Clone, Debug)]
+struct Network {
+    list: ServerList,
+    /// How many servers were ever taken out of it.
+    removals: cert_out::Removals,
+    /// The name of this server in it.
+    own: String,
 }
 
 /// The date and the length of a file; `None` for one that is not there.
@@ -148,12 +165,70 @@ impl Renewer<'_> {
     /// order over DNS waits for minutes, and a hold or a request that came in that time is not one of the future.
     pub fn pass_with(&self, clock: &dyn Fn() -> u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
         acme_dns::forget_removed(self.proxy, false).iter().for_each(|line| log(line));
-        for host in self.proxy.site_names() {
-            let Ok(site) = self.proxy.site(&host) else { continue };
-            if site.acme_file().is_file() {
-                self.site(&host, &site, clock(), rng, memory, log);
-                self.share(&host, &site, clock(), memory, log);
+        let hosts = self.proxy.site_names();
+        let network = self.network(memory, log);
+        for host in &hosts {
+            let Ok(site) = self.proxy.site(host) else { continue };
+            let is_shared = network.as_ref().filter(|network| matches!(crate::netsite::held_in(self.proxy, &network.list, host), Ok(Some(text)) if !text.gone));
+            if let Some(network) = is_shared {
+                self.keys(host, &site, network, clock(), memory, log);
             }
+            if site.acme_file().is_file() {
+                let out = is_shared.and_then(|network| {
+                    // Each read of a certificate proves its key, which takes time. So it is read only when the note has one that is out.
+                    cert_out::shown_out(&site)?;
+                    let in_use = acme_site::leaf_of_site(&site, host, self.limits, clock())?;
+                    cert_out::order_due(&site, host, &network.list, &network.own, hosts.len(), &in_use)
+                });
+                self.site(host, &site, out, clock(), rng, memory, log);
+                self.share(host, &site, clock(), memory, log);
+            }
+        }
+    }
+
+    /// The network of this server. Its list is read again when the file is another one, because the signature takes time.
+    fn network(&self, memory: &mut Memory, log: &mut dyn FnMut(&str)) -> Option<Network> {
+        // drop: a folder that cannot be read, or two lists in it, is said by the part that talks with the other servers
+        let stamp = serverlist::file_of_mine(self.proxy).ok()?.as_deref().map(stamp_of)?;
+        if let Some((_, network)) = memory.network.as_ref().filter(|(seen, _)| *seen == stamp) {
+            return Some(network.clone());
+        }
+        let read = serverlist::mine_with_removals(self.proxy).and_then(|mine| {
+            let Some((list, count)) = mine else { return Ok(None) };
+            let removals = cert_out::Removals { origin: list.origin, count };
+            let id = crate::control::proxy_fingerprint(self.proxy)?;
+            Ok(list.member(&id).map(|member| member.name.clone()).map(|own| Network { list, removals, own }))
+        });
+        match read {
+            Ok(network) => {
+                memory.network = network.clone().map(|network| (stamp, network));
+                network
+            }
+            Err(failure) => {
+                // What was read last still holds, and without any nothing is known to be out.
+                if memory.network.is_none() && memory.unsaved.insert("the server list".to_string()) {
+                    log(&format!("whether a server was taken out of the network is not known: {}", failure.message));
+                }
+                memory.network.as_ref().map(|(_, network)| network.clone())
+            }
+        }
+    }
+
+    /// Notes the certificate of `host`, and has the ones taken back whose keys a server has that went.
+    fn keys(&self, host: &str, site: &Store, network: &Network, now: u64, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
+        let seen = (stamp_of(&site.bundle_file()), network.removals);
+        if memory.noted.get(host) != Some(&seen) || cert_out::has_work(site, now) {
+            match cert_out::look(site, host, network.removals, self.limits, now) {
+                Ok(lines) => {
+                    lines.iter().for_each(|line| log(line));
+                    memory.noted.insert(host.to_string(), seen);
+                }
+                Err(failure) => log(&format!("{host}: whose keys are out is not written down: {}", failure.message)),
+            }
+        }
+        match cert_out::revoke_due(site, host, self.limits, self.connect, self.sleep, now) {
+            Ok(lines) => lines.iter().for_each(|line| log(line)),
+            Err(failure) => log(&format!("{host}: which certificates were taken back is not written down: {}", failure.message)),
         }
     }
 
@@ -206,7 +281,8 @@ impl Renewer<'_> {
 
     /// The state of the site as the file and the memory give it, one pass over it, and the state kept again: written to the file (the
     /// refusal of the disk is said once for the host, not at each pass) and held in `memory` for the next pass.
-    fn site(&self, host: &str, site: &Store, now: u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
+    #[allow(clippy::too_many_arguments)]
+    fn site(&self, host: &str, site: &Store, out: Option<u64>, now: u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
         if held_back(site, now) {
             return;
         }
@@ -225,7 +301,7 @@ impl Renewer<'_> {
             _ => on_disk.clone(),
         };
         let damaged = file.is_err();
-        self.step(host, site, &mut state, now, rng, log);
+        self.step(host, site, &mut state, out, now, rng, log);
         // The site was removed, or taken off ACME, while this pass waited for the authority: nothing is written that would bring it back.
         if !site.acme_file().is_file() {
             memory.states.remove(host);
@@ -247,7 +323,9 @@ impl Renewer<'_> {
         memory.states.insert(host.to_string(), state);
     }
 
-    fn step(&self, host: &str, site: &Store, state: &mut State, now: u64, rng: &mut dyn Rng, log: &mut dyn FnMut(&str)) {
+    /// `out`: when this server orders because the key of the certificate is out ([`cert_out::order_due`]).
+    #[allow(clippy::too_many_arguments)]
+    fn step(&self, host: &str, site: &Store, state: &mut State, out: Option<u64>, now: u64, rng: &mut dyn Rng, log: &mut dyn FnMut(&str)) {
         // Before the settings are read: when they change from here on, the order is not for the new ones.
         let made_for = Request::settings(site);
         let asked = site.acme_now_file().is_file();
@@ -273,6 +351,11 @@ impl Renewer<'_> {
                 self.window(host, site, held, state, now, log);
                 decision = acme_site::decide_taking(&seed, now, Some(held), state, self.limits, asked, takes);
             }
+        }
+        // After a try that failed the waits count here too, and a server without the key of the account cannot order.
+        let waits = matches!(state.outcome, acme_site::Outcome::Failed | acme_site::Outcome::Limit) && state.next > now;
+        if matches!(decision, Decision::Wait(_)) && out.is_some_and(|due| due <= now) && !waits && acme_site::account_key_of_site(site).is_ok() {
+            decision = Decision::Order(acme_site::Why::KeyIsOut);
         }
         let Decision::Order(why) = decision else { return };
         if asked || open {

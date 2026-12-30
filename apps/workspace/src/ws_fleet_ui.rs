@@ -196,7 +196,7 @@ pub(crate) fn page(st: &FleetUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>
     let outdated = groups.iter().map(|id| tally(st, model, id).outdated).sum::<usize>() + outdated_machines(&mesh.machines).len();
     let off = why_off(st, model, f);
     let nothing = if outdated == 0 { Some("azworkspace-nothing-to-update") } else { None };
-    let mut buttons = vec![change(app, "azworkspace-check", "workspace-fleet-look", act(FleetAct::Look), (f.running > 0).then_some("azworkspace-busy"))];
+    let mut buttons = Vec::new();
     if off.or(nothing).is_none() {
         buttons.push(primary(app, "azworkspace-fleet-update-all", "workspace-fleet-update-all", act(FleetAct::Update(None))));
     } else {

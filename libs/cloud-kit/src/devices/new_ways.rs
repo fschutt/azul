@@ -6,11 +6,12 @@
 
 use std::fmt;
 
-use azlin_client::enroll::{
-    new_ways, paper_text, ways_with, NewCards, NoKeys, WayBack, WayStanding,
+use azlin_client::{
+    enroll::{new_ways, paper_text, ways_with, NewCards, NoKeys, WayBack, WayStanding},
+    first::AccountAddress,
 };
 use azlin_keys::strong::recovery::{StrongCode, WayForm, WayOwner};
-use azlin_seams::{OsEntropy, Stamp};
+use azlin_seams::{AccountId, MemberId, OsEntropy, Stamp};
 use azlin_teamlog::WaysStand;
 use zeroize::Zeroizing;
 
@@ -66,6 +67,23 @@ impl fmt::Debug for WayTexts {
         };
         write!(f, "WayTexts({paper}, {} cards)", self.cards.len())
     }
+}
+
+/// Draws a new paper. `print` gets its text, and has written it down when it returns. The paper brings nobody back before its way stands in the log.
+pub(super) fn printed_paper(
+    address: &AccountAddress,
+    member: MemberId,
+    now: Stamp,
+    print: impl FnOnce(&str) -> Result<(), Fault>,
+) -> Result<WayBack, Fault> {
+    let code = StrongCode::generate(&mut OsEntropy).map_err(NoKeys::from)?;
+    let owner = WayOwner {
+        account: AccountId::from_bytes(*address.account.bytes()),
+        member,
+    };
+    let way = WayBack::by_code(&owner, &code, WayForm::One, now)?;
+    print(&paper_text(address, &member, &code))?;
+    Ok(way)
 }
 
 impl ThisDevice {

@@ -10,6 +10,12 @@ use azul_css::{
     AzString,
 };
 
+use crate::{
+    dom::DomNodeId,
+    events::{EventData, EventProvider, EventSource, EventType, SyntheticEvent},
+    task::Instant,
+};
+
 /// Identity descriptor for a connected HID device using USB/HID descriptor identifiers.
 ///
 /// - `usage_page` and `usage` classify the device role (for example page `0x01`: usage `0x04` = joystick, `0x05` = gamepad, `0x08` = multi-axis controller), while `vendor_id` and `product_id` identify the specific hardware model.
@@ -135,6 +141,8 @@ pub struct HidManager {
     devices: Vec<HidDevice>,
     pending: Vec<HidReport>,
     has_listeners: bool,
+    /// A report came that no event has told of yet.
+    pending_event: bool,
 }
 
 impl HidManager {
@@ -170,6 +178,13 @@ impl HidManager {
     /// Queue an input report.
     pub fn push_report(&mut self, report: HidReport) {
         self.pending.push(report);
+        self.pending_event = true;
+    }
+
+    /// The pass has made its `HidReport` event: a second run of the same pass (a callback rebuilt the page) makes no
+    /// other one. The reports stay readable.
+    pub const fn clear_pending_event(&mut self) {
+        self.pending_event = false;
     }
 
     /// Read queued reports without consuming them (used during event dispatch).
@@ -181,6 +196,24 @@ impl HidManager {
     /// Drain the queue.
     pub fn take_reports(&mut self) -> Vec<HidReport> {
         core::mem::take(&mut self.pending)
+    }
+}
+
+impl EventProvider for HidManager {
+    /// One `HidReport` for the window however many reports came since the last pass. The callback reads all of them
+    /// with `CallbackInfo::get_hid_reports`.
+    fn get_pending_events(&self, timestamp: Instant) -> Vec<SyntheticEvent> {
+        if self.pending_event {
+            alloc::vec![SyntheticEvent::new(
+                EventType::HidReport,
+                EventSource::User,
+                DomNodeId::ROOT,
+                timestamp,
+                EventData::None,
+            )]
+        } else {
+            Vec::new()
+        }
     }
 }
 

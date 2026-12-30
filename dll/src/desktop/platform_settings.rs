@@ -52,6 +52,8 @@ pub struct PlatformEnv {
     pub dbus_session_bus_address: Option<String>,
     /// `FLATPAK_ID`: the app's Flatpak id inside a Flatpak sandbox.
     pub flatpak_id: Option<String>,
+    /// `SNAP`: the folder of the snap that the program runs in (`/snap/azwriter/1`).
+    pub snap: Option<OsString>,
 
     // ---- the language ----
     /// `LANGUAGE`: the colon-separated list of languages, most wanted first.
@@ -114,6 +116,7 @@ impl PlatformEnv {
             i3sock: text("I3SOCK"),
             dbus_session_bus_address: text("DBUS_SESSION_BUS_ADDRESS"),
             flatpak_id: text("FLATPAK_ID"),
+            snap: path("SNAP"),
             language: text("LANGUAGE"),
             lang: text("LANG"),
             lc_all: text("LC_ALL"),
@@ -231,6 +234,7 @@ impl EnvSource for PlatformEnv {
             "I3SOCK" => own(&self.i3sock),
             "DBUS_SESSION_BUS_ADDRESS" => own(&self.dbus_session_bus_address),
             "FLATPAK_ID" => own(&self.flatpak_id),
+            "SNAP" => os(&self.snap),
             "LANGUAGE" => own(&self.language),
             "LANG" => own(&self.lang),
             "LC_ALL" => own(&self.lc_all),
@@ -253,6 +257,7 @@ impl EnvSource for PlatformEnv {
 
     fn var_os(&self, name: &str) -> Option<OsString> {
         match name {
+            "SNAP" => self.snap.clone(),
             "HOME" => self.home.clone(),
             "XDG_CACHE_HOME" => self.xdg_cache_home.clone(),
             "XDG_DATA_HOME" => self.xdg_data_home.clone(),

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     admin_model::{Action, Added, Id, Server, ServerRole, Workspace},
     checks::{Check, Level},
+    dns_records::Expected,
     dns_writer::Wanted,
     limits::{cap_text, Limits},
     networks::{heal_page_networks, NetworkKind},
@@ -62,6 +63,14 @@ impl PageMode {
             PageMode::Proxy => "azworkspace-pages-mode-proxy",
         })
     }
+}
+
+/// What a DNS record is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsedFor {
+    Mail,
+    /// The website with this id.
+    Website(Id),
 }
 
 /// One version of a page that has come in.
@@ -442,6 +451,24 @@ impl Workspace {
             .map(|d| d.name.to_ascii_lowercase())
             .filter(|d| address == *d || address.ends_with(&format!(".{d}")))
             .max_by_key(String::len)
+    }
+
+    /// The websites whose address is at `domain`: the domain itself, or a name under it.
+    #[must_use]
+    pub fn websites_at(&self, domain: &str) -> Vec<&Page> {
+        self.pages.list.iter().filter(|page| self.page_zone(&page.address).is_some_and(|zone| zone.eq_ignore_ascii_case(domain))).collect()
+    }
+
+    /// Every DNS record that `domain` has to have, and what each one is for: first those of the mail, then those of each website.
+    #[must_use]
+    pub fn records_to_have(&self, domain: &str) -> Vec<(UsedFor, Expected)> {
+        let mail = self.lines_to_have(domain).into_iter().map(|record| (UsedFor::Mail, record));
+        let websites = self.websites_at(domain).into_iter().flat_map(|page| {
+            // a website without a server has no address to point at yet
+            let records = self.page_wanted(&page.id).map(|wanted| wanted.records).unwrap_or_default();
+            records.into_iter().map(|record| (UsedFor::Website(page.id.clone()), record))
+        });
+        mail.chain(websites).collect()
     }
 
     /// The DNS lines of a Proxy page: one address line per Pages VM whose address is known. The zone

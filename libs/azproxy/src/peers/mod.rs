@@ -24,6 +24,8 @@
 //!
 //! A request goes over a link once: the server that takes it runs it or refuses it, and never passes it on, so there is no loop to break.
 
+#[cfg(feature = "server")]
+use azdrive_cli::tools::exit::Failure;
 use azdrive_cli::tools::perm;
 use serde_json::Value;
 
@@ -67,6 +69,20 @@ pub mod tables;
 pub mod takes;
 #[cfg(feature = "server")]
 pub mod told;
+
+/// The network of the list `kept`, with the key that this server has for its links. `rule` says who may have which file.
+///
+/// The provider of the TLS is not asked which certificate authorities a person has blocked: a link has no certificate, and the signed list of the owner says who
+/// may be at the other end.
+///
+/// # Errors
+///
+/// A failure (78, `link-key`) for a key that is not there or that this list does not name.
+#[cfg(feature = "server")]
+pub(crate) fn net_of(store: &Store, kept: std::sync::Arc<azlin_mesh::kept::Kept>, rule: azlin_mesh::files::Rule) -> Result<azlin_mesh::net::Net, Failure> {
+    let provider = std::sync::Arc::new(azlin_tls::strict_provider());
+    azlin_mesh::net::Net::new(store.link_key()?, provider, kept, rule).map_err(|why| Failure::config("link-key", why.to_string()))
+}
 
 /// Whether the server of `store` is in a network with others: they run the apps it has no runner for. A list that cannot be read names nobody.
 #[must_use]

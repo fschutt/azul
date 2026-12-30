@@ -986,7 +986,7 @@ azlin-tlog = "azul's own crate (workspace member): the transparency log: signed 
 azlin-reports = "azul's own crate (workspace member): content reports, the count that pauses a link, and the statements of reasons."
 azlin-sim = "azul's own crate (workspace member): test-support: the seeded simulation harness that composes the engine's crates."
 
-# === ML-KEM for azlin-keys' optional feature pq (A1, approved 2026-11-14; the owner enables it after a review) ===
+# === ML-KEM for azlin-crypto (A1, approved 2026-11-14) ===
 ml-kem = "ML-KEM-768 and ML-KEM-1024 (pure Rust, RustCrypto; not independently audited): the KEM of azlin-crypto suites 2 to 5, the hybrid TLS groups of rustls-rustcrypto-azul, and the mlkem768x25519 key exchange of russh."
 kem = "Key-encapsulation traits (0.3.0, stable) under ml-kem."
 sha3 = "SHA-3 and SHAKE under ml-kem's sampling and hashing."

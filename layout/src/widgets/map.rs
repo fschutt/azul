@@ -3870,12 +3870,12 @@ fn rerender_marked_view(marker: Option<AzString>, info: &mut CallbackInfo) {
 /// `AZ_VIDEO_FRAMELOG`): a callback that has the window reads them from it; the render callback
 /// and the workers, which have none, read the copy the map took on mount
 /// ([`MapTileCache::debug`], [`TileFetchInit::debug`]).
-const fn widget_settings(info: &CallbackInfo) -> crate::settings::widgets::WidgetSettings {
+fn widget_settings(info: &CallbackInfo) -> crate::settings::widgets::WidgetSettings {
     info.get_layout_window().settings.widgets
 }
 
-/// The `AZ_MAP_TILES` line of the map's counters (`AZ_MAP_STATS=1`, which `AzMaps` sets for its
-/// `--stats` switch; `WidgetSettings::map_stats`, read once at the app's start). The counters are
+/// The `AZ_MAP_TILES` line of the map's counters (`AZ_DEV=map-stats`, in a library for developers;
+/// `WidgetSettings::map_stats`, read once at the app's start). The counters are
 /// three lines on stdout:
 ///
 /// - `AZ_MAP_TILES <ready> <pending> <fetching> <failed> <drawn>` after every

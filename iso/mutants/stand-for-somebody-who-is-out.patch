@@ -1,0 +1,15 @@
+# row: C1
+# why: somebody who was taken out still sees at each hello whether the team has changed since
+# killers: azinit:s3d::native::session::tests::a_device_hears_how_far_this_server_has_read
+# replay: iso/scripts/mutants.sh --patch iso/mutants/stand-for-somebody-who-is-out.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/allowed.rs
++++ b/iso/crates/azinit/src/s3d/native/allowed.rs
+@@ -380,7 +380,7 @@
+             Read::Known(May::Yes(_) | May::Behind) => stand,
+             Read::Known(
+                 May::Never | May::Smaller | May::Ended | May::Expired | May::Revoked(_),
+-            ) => Read::NotThere,
++            ) => stand,
+             Read::NotThere => Read::NotKnown(Why::NoAnswer),
+             Read::NotKnown(why) => Read::NotKnown(why),
+         }

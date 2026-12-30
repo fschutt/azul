@@ -3342,6 +3342,7 @@ pub(crate) enum IoJob {
     /// The line that the other computer of the account showed.
     SpaceHears {
         account_id: String,
+        mailboxes: space_mail::Mailboxes,
         coming: std::sync::Arc<space_mail::Coming>,
         line: String,
     },
@@ -3435,12 +3436,12 @@ pub(crate) enum IoDone {
     /// The code of this device for an account on Azlin servers, or why there is none.
     SpaceBegun {
         account_id: String,
-        result: Result<space_mail::Begun, String>,
+        result: Result<space_mail::Begun, ui_space::NotBegun>,
     },
     /// Whether the line brought this device into the account.
     SpaceHeard {
         account_id: String,
-        result: Result<(), space_mail::NotConnected>,
+        result: Result<ui_space::Counts, ui_space::NotConnected>,
     },
     /// What discovery found for an address, if anything.
     Discovered {
@@ -3614,8 +3615,8 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
             let result = space_mail::begin(&mailboxes, &place);
             IoDone::SpaceBegun { account_id, result }
         }
-        IoJob::SpaceHears { account_id, coming, line } => {
-            let result = space_mail::hears(&coming, &line);
+        IoJob::SpaceHears { account_id, mailboxes, coming, line } => {
+            let result = space_mail::hears(&mailboxes, &account_id, &coming, &line);
             IoDone::SpaceHeard { account_id, result }
         }
         IoJob::Discover { email, isp_database } => {
@@ -4014,6 +4015,9 @@ pub fn start() {
         &args::APP_CATEGORIES,
         args.kit.clone(),
     );
+    for (what, license) in azlin_lookalike::CREDITS {
+        kit::add_data_credit(&kit_ref, what, license);
+    }
     let endpoints = resolve_endpoints(&kit_ref, &args.endpoints);
     if let Some(url) = &endpoints.token_url {
         eprintln!("[azmail] the Azlin token server of this run: {url}");

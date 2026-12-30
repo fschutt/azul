@@ -42,6 +42,9 @@ pub mod keyring;
 pub mod map;
 pub mod media_keys;
 pub mod natural_scroll;
+/// Which window waits for which answer of a Java helper.
+#[cfg(any(target_os = "android", test))]
+mod open_requests;
 /// What the system asks the app to open (a file shared to it, "Open with", a link of a declared scheme): the pump of the app's
 /// handler and the platform entry points. See `open_files/mod.rs`.
 pub mod open_files;
@@ -60,6 +63,8 @@ pub mod screencap;
 pub mod share;
 /// Device sensors and state probes (`sensors::ensure_started` for motion events, plus cached `power`, `battery`, and `network` queries).
 pub mod sensors;
+/// One engine behind all copies of a handle.
+pub(crate) mod shared_handle;
 /// Polled desktop state (`DesktopState::query`): foreground app, cursor position, lock state, and display sleep.
 pub mod desktop_state;
 /// The user's session: the screen locked or unlocked, the machine about to

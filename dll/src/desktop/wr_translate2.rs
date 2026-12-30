@@ -52,7 +52,10 @@ pub use webrender::{
 };
 
 use crate::{
-    desktop::shell2::common::{debug_server::LogCategory, window_target::WindowTarget},
+    desktop::{
+        shell2::common::{debug_server::LogCategory, window_target::WindowTarget},
+        webrender_settings::WebRenderSettings,
+    },
     log_debug, log_info,
 };
 
@@ -266,20 +269,8 @@ pub fn device_rects_to_present_rects(
 /// (default 16) because eviction at small atlas thirds would otherwise drop off-viewport tiles;
 /// `0` restores WebRender's default eviction rule.
 fn azul_texture_cache_config() -> webrender::TextureCacheConfig {
-    let big = std::env::var("AZ_WR_ATLAS_SIZE")
-        .ok()
-        .and_then(|s| s.parse::<i32>().ok())
-        .map(|v| v.clamp(512, 4096))
-        .unwrap_or(1024);
-    let megabytes = |name: &str, default: usize| -> usize {
-        std::env::var(name)
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(default)
-            .min(1024)
-            * 1024
-            * 1024
-    };
+    let asked = WebRenderSettings::of_the_process();
+    let big = asked.atlas_size;
     webrender::TextureCacheConfig {
         color8_linear_texture_size: big,
         color8_nearest_texture_size: 512,
@@ -287,8 +278,8 @@ fn azul_texture_cache_config() -> webrender::TextureCacheConfig {
         alpha8_texture_size: 512,
         alpha8_glyph_texture_size: big,
         alpha16_texture_size: 512,
-        image_budget_bytes: megabytes("AZ_WR_IMAGE_BUDGET_MB", 256),
-        glyph_budget_bytes: megabytes("AZ_WR_GLYPH_BUDGET_MB", 16),
+        image_budget_bytes: asked.image_budget_mb * 1024 * 1024,
+        glyph_budget_bytes: asked.glyph_budget_mb * 1024 * 1024,
     }
 }
 
@@ -406,10 +397,9 @@ impl webrender::api::ExternalImageHandler for Compositor {
     }
 }
 
-/// OR process-wide `AZ_OVERLAY` flags into `state` (read once per process; only adds flags).
+/// OR process-wide `AZ_OVERLAY` flags into `state` (only adds flags).
 fn merge_overlay_env(mut state: DebugState) -> DebugState {
-    static ENV: std::sync::OnceLock<DebugState> = std::sync::OnceLock::new();
-    let env = ENV.get_or_init(|| DebugState::from_lookup(&crate::env::ProcessEnv::new()));
+    let env = &WebRenderSettings::of_the_process().overlay;
 
     macro_rules! or_in {
         ($($f:ident),* $(,)?) => { $( state.$f = state.$f || env.$f; )* };
@@ -2669,10 +2659,9 @@ pub fn scroll_all_nodes(layout_window: &mut LayoutWindow, txn: &mut WrTransactio
 }
 
 /// `AZ_WALK_GPU_VALUES=1`: diagnostic flag forcing [`synchronize_gpu_values`] to walk and hash
-/// bound GPU values every frame even when `value_generation` is unchanged (read once per process).
+/// bound GPU values every frame even when `value_generation` is unchanged.
 fn walk_gpu_values_every_frame() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AZ_WALK_GPU_VALUES").is_ok_and(|v| !v.is_empty() && v != "0"))
+    WebRenderSettings::of_the_process().walk_gpu_values
 }
 
 /// Sync GPU-animated transforms, opacities, and colors to `txn`. Returns `true` only if the

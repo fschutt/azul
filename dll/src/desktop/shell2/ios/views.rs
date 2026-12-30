@@ -13,7 +13,7 @@
 //! half is UIKit's.
 
 use azul_core::callbacks::RelayoutReason;
-use azul_layout::window_state::WindowCreateOptions;
+use azul_layout::{managers::open_prompts::OpenPrompts, window_state::WindowCreateOptions};
 
 use super::{make_common, make_layout_window, IOSWindow};
 use crate::{
@@ -141,23 +141,23 @@ impl IOSWindow {
         self.snapshot_window_state_baseline("ios.view.pop");
         let theme_moved = self.common.take_over_surface_of(&closed);
         let poll_was_needed = PlatformWindow::thread_poll_needed(self);
-        let (inherited, keyring_ops) = closed.layout_window.as_mut().map_or_else(
-            || (Vec::new(), 0),
+        let (inherited, prompts) = closed.layout_window.as_mut().map_or_else(
+            <(Vec<_>, OpenPrompts)>::default,
             |lw| {
                 (
                     lw.take_threads_for_heir(),
-                    core::mem::take(&mut lw.keyring_manager.in_flight),
+                    lw.take_prompts_for_heir(),
                 )
             },
         );
-        let adopted = self.common.layout_window.as_mut().is_some_and(|lw| {
-            lw.keyring_manager.mark_requests_dispatched(keyring_ops);
-            lw.adopt_handed_over_threads(inherited)
-        });
-        if adopted {
+        let (threads_run, prompts_open) = self.common.layout_window.as_mut().map_or(
+            (false, false),
+            |lw| (lw.adopt_handed_over_threads(inherited), lw.adopt_prompts(prompts)),
+        );
+        if threads_run {
             PlatformWindow::sync_thread_poll_timer(self, poll_was_needed);
         }
-        if keyring_ops > 0 {
+        if prompts_open {
             PlatformWindow::sync_capability_pump_timer(self);
         }
         closed.deinit_renderer();

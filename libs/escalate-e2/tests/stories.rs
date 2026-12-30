@@ -283,11 +283,13 @@ fn the_phone_of_one_owner_locks_the_other_one_for_two_days_and_no_longer() -> Re
 
 /// Somebody has a copy of the paper, and Anna has the paper too. Both stand on the same step, and neither ends
 /// what the other one began, with a `stop` or by throwing it out. The plan says it openly: who begins first is
-/// in first. A second owner stands above both.
+/// in first. A second owner stands above both. When he says stop, the paper brings nobody in for a month, in no
+/// hand, so he lets Anna in himself.
 #[test]
 fn two_papers_with_one_code_do_not_stop_each_other() -> Result<(), Fault> {
     let (mut account, people) = team(AnnaIs::OneOfTwoOwners, Has::OnlyALaptop, 3009)?;
     let anna = &people.anna;
+    let bob = people.other(0)?;
     let (hers, copy) = (anna.paper.typed()?, anna.paper.typed()?);
     let his_laptop = Device::draw(anna.id, account.dice())?;
     let her_laptop = Device::draw(anna.id, account.dice())?;
@@ -295,17 +297,37 @@ fn two_papers_with_one_code_do_not_stop_each_other() -> Result<(), Fault> {
     account.passes(Span::hours(2))?;
     let her = account.takes("the paper", Draft::new(&hers, add(&her_laptop)))?;
 
-    for (what, sent, laptop) in [("his", &his, &his_laptop), ("hers", &her, &her_laptop)] {
+    let both = [("his", &his, &his_laptop), ("hers", &her, &her_laptop)];
+    for (what, sent, laptop) in both {
         account.refuses(what, Draft::new(&hers, sent.stop()))?;
         for order in [remove_one(laptop.id), remove_all(anna.id)] {
             let _ = account.send(what, Draft::new(&hers, order))?;
             check(what, account.waits(sent) && !account.is_out(laptop))?;
         }
     }
-    let bob = &people.other(0)?.device;
-    account.takes("Bob knows her voice", Draft::new(bob, his.stop()))?;
-    account.passes(Span::hours(48))?;
+
+    // The log cannot tell the two papers apart, so both laptops go.
+    account.takes("Bob says stop", Draft::new(&bob.device, his.stop()))?;
+    for (what, sent, laptop) in both {
+        check(what, !account.waits(sent) && account.is_out(laptop))?;
+    }
+    let again = Device::draw(anna.id, account.dice())?;
+    account.refuses("the copy tries again", Draft::new(&copy, add(&again)))?;
+
+    let new = Device::draw(anna.id, account.dice())?;
+    let draft = Draft::new(&bob.device, add(&new)).seen_by(&bob.passkey);
+    account.takes("Bob knows her voice", draft)?;
+    check("she is in", account.works(&new)?)?;
+    let set = makes_a_new_paper(&mut account, &new)?;
+    check(
+        "her new paper is not barred",
+        account.way_counts(&set.paper.typed()?, &new)?,
+    )?;
+    account.passes(Span::days(60))?;
     check("he is out", !account.works(&his_laptop)?)?;
-    check("she is in", account.works(&her_laptop)?)?;
+    check(
+        "the copy is worth nothing",
+        !account.way_counts(&copy, &new)?,
+    )?;
     account.a_sleeper_reads_the_same()
 }

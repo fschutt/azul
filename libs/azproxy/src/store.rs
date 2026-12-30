@@ -39,6 +39,9 @@ use azul_crypto::{
 
 use crate::{acme::AccountName, limits::Limits, place::Place, records, strict::Lines};
 
+/// The name of the file with the key of the server. A folder that has it is the folder of a server, and not the one of a person's computer.
+pub(crate) static BRIDGE_KEY: &str = "bridge.key";
+
 /// The first line of `state/current`.
 pub const CURRENT_HEADER: &str = "azproxy-current 1";
 /// The first line of `link.key`.
@@ -252,7 +255,7 @@ impl Store {
 
     #[must_use]
     pub fn bridge_key_file(&self) -> PathBuf {
-        self.base.join("bridge.key")
+        self.base.join(BRIDGE_KEY)
     }
 
     #[must_use]
@@ -397,7 +400,7 @@ impl Store {
     /// The key of an account (an ES256 key as PKCS#8 PEM, mode 0600) that the owner's computer wrote to every server of a network.
     #[must_use]
     pub fn acme_account_file(&self, account: &AccountName) -> PathBuf {
-        self.acme_dir().join(format!("{}.key", account.as_str()))
+        crate::acme::key_in(&self.acme_dir(), account.as_str())
     }
 
     /// The thumbprint of the key of an account (public text, one line): what the answer to a challenge is built with.
@@ -612,6 +615,16 @@ impl Store {
             perm::make_private_dir(&dir)?;
         }
         Ok(())
+    }
+
+    /// Whether the file or folder is there. `Path::exists` says no also when the disk does not answer: then a site whose approval file cannot be looked at
+    /// would take versions without an approval.
+    ///
+    /// # Errors
+    ///
+    /// A failure of the disk (74).
+    pub fn is_there(path: &Path) -> Result<bool, Failure> {
+        path.try_exists().map_err(|error| Failure::io(&path.display().to_string(), &error))
     }
 
     /// Reads a small text file of the store.

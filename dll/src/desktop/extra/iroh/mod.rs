@@ -646,6 +646,16 @@ impl IrohEndpoint {
     }
 }
 
+/// Asks for the networks of the phone once, before a file of somebody else is read.
+///
+/// The first time `netdev` is asked on Android, it takes the panic hook away for a moment. After a decoder stopped on a damaged file nobody
+/// may do that any more: `std` holds the lock of the hook from then on (`azlin_contain`), and the whole network code would wait for ever.
+#[cfg(all(az_iroh_engine, target_os = "android"))]
+pub(crate) fn ask_for_the_networks_once() {
+    // the answer is not needed: from now on it knows whether Java can be asked
+    drop(netdev::get_interfaces());
+}
+
 // netdev and n0-dns-resolver call SCNetworkInterface*/SCDynamicStore* without declaring the framework.
 #[cfg(all(az_iroh_engine, target_os = "macos"))]
 #[link(name = "SystemConfiguration", kind = "framework")]

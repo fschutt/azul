@@ -12,7 +12,6 @@
 1 dll/Cargo.toml#fern_logger | for people who build the crate themselves; the library that ships does not have it
 1 dll/Cargo.toml#ff | for people who build the crate themselves; the library that ships does not have it
 1 dll/Cargo.toml#http-cookies | for people who build the crate themselves; the library that ships does not have it
-1 dll/Cargo.toml#icu_chrono | for people who build the crate themselves; the library that ships does not have it
 1 dll/Cargo.toml#png-zlib-rs | for people who build the crate themselves; the library that ships does not have it
 1 dll/Cargo.toml#real-machine-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 dll/Cargo.toml#web-transpiler-static | part of the lifter of the web build, which stays as it is
@@ -26,7 +25,6 @@
 1 layout/Cargo.toml#font_parsing
 1 layout/Cargo.toml#http-cookies | for people who build the crate themselves; the library that ships does not have it
 1 layout/Cargo.toml#png-zlib-rs | for people who build the crate themselves; the library that ships does not have it
-1 layout/Cargo.toml#store_app | for people who build the crate themselves; the library that ships does not have it
 1 layout/Cargo.toml#text3-suite-wip
 1 layout/Cargo.toml#zip-deflate64 | for people who build the crate themselves; the library that ships does not have it
 1 libs/azci/Cargo.toml#real-gh-tests | tests that a person starts: they need a machine, an account or a program that no job has
@@ -57,6 +55,7 @@
 1 libs/syscalls/Cargo.toml#tests-by-hand | a measurement that a person starts on a quiet machine
 1 libs/workspace-core/Cargo.toml#tests-by-hand | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/workspace-testbeds/Cargo.toml#mailcopy
+1 libs/workspace-testbeds/Cargo.toml#real-sshd-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 webrender/api/Cargo.toml#deserialize
 1 webrender/api/Cargo.toml#display_list_stats
 1 webrender/api/Cargo.toml#serialize

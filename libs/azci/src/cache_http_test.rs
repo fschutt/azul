@@ -553,7 +553,10 @@ fn the_remote_and_the_timeout_come_from_the_environment_inside_their_limits() {
     assert_eq!(remote_from(&named, false), Some(Remote { url: "http://127.0.0.1:9".to_string(), seconds: 2 }));
     let plain = |name: &str| (name == "AZCI_CACHE_REMOTE").then(|| "http://example.com".to_string());
     assert!(remote_from(&plain, true).is_none(), "a plain http address on the internet is refused");
-    assert_eq!((seconds_from(None), seconds_from(Some("0")), seconds_from(Some("500")), seconds_from(Some("soon")), seconds_from(Some("9"))), (4, 1, 30, 4, 9));
+    let waits = |asker| [None, Some(" "), Some("0"), Some("500"), Some("soon"), Some("9")].map(|named| seconds_from(named, asker));
+    assert_eq!(waits(Asker::Compile), [4, 4, 1, 30, 4, 9]);
+    assert_eq!(waits(Asker::Pull), [30, 30, 1, 30, 30, 9], "a pull waits longer, unless a person names the time");
+    assert_eq!(remote_for(Asker::Pull, &none, true).unwrap().seconds, 30);
     assert_eq!(host_of("https://cache.azlin.io/x"), "cache.azlin.io");
 }
 

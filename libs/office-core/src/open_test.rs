@@ -228,6 +228,28 @@ fn a_description_of_the_protection_larger_than_any_real_one_is_refused_before_it
     assert_eq!(refusal(&big), Refusal::Unreadable("the description of its protection is too large".to_string()));
 }
 
+#[cfg(all(feature = "crypto", feature = "legacy"))]
+#[test]
+fn a_protected_document_with_a_key_longer_than_any_is_a_refusal_and_not_the_end_of_the_program() {
+    // Word 97 with RC4 CryptoAPI: the document says it is protected, with 104 bytes about it in the stream 1Table
+    let protected = |bits: u32| {
+        let mut document = vec![0u8; 4096];
+        document[..2].copy_from_slice(&0xA5ECu16.to_le_bytes());
+        document[2..4].copy_from_slice(&0x00C1u16.to_le_bytes());
+        // protected, and the table is 1Table
+        document[10..12].copy_from_slice(&0x0300u16.to_le_bytes());
+        document[14..18].copy_from_slice(&104u32.to_le_bytes());
+        let mut table = vec![0u8; 4096];
+        table[..4].copy_from_slice(&[2, 0, 2, 0]);
+        table[8..12].copy_from_slice(&32u32.to_le_bytes());
+        table[12 + 16..12 + 20].copy_from_slice(&bits.to_le_bytes());
+        crate::cfb_map::cfb_map_test::compound(9, &[("1Table", &table), ("WordDocument", &document)])
+    };
+    // the key is a piece of a hash of 160 bits
+    assert_eq!(refusal(&protected(128)), Refusal::Encrypted);
+    assert_eq!(refusal(&protected(168)), Refusal::Unreadable(crate::foreign::STOPPED.to_string()));
+}
+
 /// An OpenDocument spreadsheet of one table with one cell; `closed` says whether the table's end tag is there.
 #[cfg(feature = "calamine")]
 fn ods_of(closed: bool) -> Vec<u8> {

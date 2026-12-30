@@ -72,6 +72,7 @@ fn waits(job: &WsJob) -> Waits {
         | WsJob::Available { .. }
         | WsJob::Wait { .. }
         | WsJob::CfCheck { .. }
+        | WsJob::CfKeep { .. }
         | WsJob::CfWrite { .. }
         | WsJob::Look { .. }
         | WsJob::ApplyLink { .. }

@@ -121,8 +121,6 @@ pub enum List {
     Ports,
     Setuid,
     Processes,
-    /// The connections that the account of the watch made to other servers.
-    Connections,
     /// The entries of a folder, or the lines of a file.
     Entries { path: String },
     /// The changes that are told one by one. `weight` is the one of the heaviest that was left out.
@@ -139,8 +137,6 @@ pub enum List {
 pub enum Group {
     /// Programs that this service never starts.
     Child { service: String },
-    /// Servers that this service never connects to.
-    Connected { service: String },
     /// Accounts that signed in: the ones for people, or the others.
     SignIn { has_shell: bool },
     /// Decoy files.
@@ -166,13 +162,11 @@ impl LeftOut {
             List::Ports => format!("{whose} has more open ports than are looked at: {count} are left out"),
             List::Setuid => format!("{whose} has more setuid programs than are looked at: {count} are left out"),
             List::Processes => format!("{whose} has more processes than are looked at: {count} are left out"),
-            List::Connections => format!("{whose} has more connections to other servers than are looked at: {count} are left out"),
             List::Entries { path } => format!("{path} has more entries than are looked at: {count} or more are left out"),
             List::Changes { .. } => format!("{whose} changed more ports or programs than are told one by one: {count} more"),
             List::Names { of, .. } => {
                 let names = match of {
                     Group::Child { service } => format!("{service} started programs it never starts, more"),
-                    Group::Connected { service } => format!("{service} connected to servers it never connects to, more"),
                     Group::SignIn { .. } => "accounts signed in, more".to_string(),
                     Group::Touched => "files were opened that only look like a key, more".to_string(),
                     Group::NotKnown => "there is more".to_string(),
@@ -202,8 +196,6 @@ pub enum What {
     Refused { wall: Wall, count: u64 },
     /// Somebody opened a decoy key file ([`crate::canary`]).
     Touched { canary: String },
-    /// A service that should only talk to this server is connected to another one, for example `azrun` to 203.0.113.5:443.
-    Connected { service: String, address: String, port: u16 },
     /// An advisory affects a third-party program that is used here. `is_sure` is false when its version range could not be read.
     Hole { program: String, version: String, id: String, is_sure: bool, fixed: Option<String> },
     /// A list of advisories has been unreachable since then, so new advisories would be missed.
@@ -253,11 +245,11 @@ impl What {
             What::Added { item, cause, .. } => explained(cause).unwrap_or(if is_loopback(item) { Weight::Note } else { Weight::Critical }),
             What::Changed { cause, .. } => explained(cause).unwrap_or(Weight::Critical),
             What::Removed { item, cause, .. } => explained(cause).unwrap_or(if item.kind == Kind::Port { Weight::Note } else { Weight::Warning }),
-            What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::SignInNotRead { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
+            What::Touched { .. } | What::SignIn { has_shell: false, .. } | What::SignInNotRead { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
             What::NotAll { left } => match (&left.list, left.whose) {
                 (List::Changes { weight } | List::Names { weight, .. }, _) => *weight,
-                (List::Ports | List::Setuid | List::Processes | List::Connections | List::Entries { .. } | List::NotKnown, whose) => match whose {
+                (List::Ports | List::Setuid | List::Processes | List::Entries { .. } | List::NotKnown, whose) => match whose {
                     // only root can hide something there, and root can do more than that
                     Whose::Root => Weight::Warning,
                     Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown => Weight::Critical,
@@ -273,7 +265,7 @@ impl What {
     #[must_use]
     pub fn maker(&self) -> String {
         match self {
-            What::Child { service, .. } | What::Connected { service, .. } => service.clone(),
+            What::Child { service, .. } => service.clone(),
             What::Added { item, is: mark, .. } | What::Changed { item, is: mark, .. } | What::Removed { item, was: mark, .. } => item.whose(mark).word(),
             What::PortsOfJob { name } => job(name),
             What::SignIn { user, from, .. } | What::SignInNotRead { user, from, .. } => format!("{user} {}", from.words()),
@@ -314,7 +306,6 @@ impl What {
             What::LeftNoMore { .. } => "left-no-more",
             What::LeftNotRead { .. } => "left-not-read",
             What::Touched { .. } => "touched",
-            What::Connected { .. } => "connected",
             What::SignIn { .. } => "sign-in",
             What::SignInNotRead { .. } => "sign-in-not-read",
             What::BeganAgain { .. } => "began-again",
@@ -352,7 +343,6 @@ impl What {
             What::LeftNoMore { left } => format!("{} {} is open again, or a person decided", left.kind.word(), left.part),
             What::LeftNotRead { files } => format!("an update left {files} files that cannot be read: a part may be closed"),
             What::Touched { canary } => format!("somebody opened a file that only looks like a key: {canary}"),
-            What::Connected { service, address, port } => format!("{service} never connects to other servers, and is connected to {address}:{port}"),
             What::SignIn { user, has_shell: true, from } => format!("sign-in: {user} {}", from.words()),
             What::SignIn { user, has_shell: false, from } => format!("sign-in of an account that is not for people: {user} {}", from.words()),
             What::SignInNotRead { user, from, by, .. } if is_ssh(by) => format!("{user} is signed in {} through {by}, and no process of ssh said so: other sign-ins may be missed", from.words()),
@@ -393,7 +383,6 @@ impl What {
             | What::LeftNoMore { .. }
             | What::LeftNotRead { .. }
             | What::Touched { .. }
-            | What::Connected { .. }
             | What::SignIn { .. }
             | What::SignInNotRead { .. }
             | What::BeganAgain { .. }
@@ -429,7 +418,7 @@ fn of(cause: &Cause) -> String {
 }
 
 /// Whether the item is a port that only this server reaches.
-fn is_loopback(item: &Item) -> bool {
+pub(crate) fn is_loopback(item: &Item) -> bool {
     item.kind == Kind::Port && item.name.split_once(' ').is_some_and(|(_, address)| address.starts_with("127.") || address.starts_with("[::1]"))
 }
 
@@ -470,7 +459,6 @@ impl Alert {
             | What::Child { .. }
             | What::Refused { .. }
             | What::Touched { .. }
-            | What::Connected { .. }
             | What::Hole { .. }
             | What::NotLooked { .. }
             | What::Weak { .. }

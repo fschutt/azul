@@ -7,7 +7,7 @@
 The fake `minisign` writes recognisable key and signature files and logs every call, so a test can
 say WHICH key signed WHAT without a real signing tool. The real chain is checked by the `y3_*`
 tests of layout/src/updater.rs and by the script's own self-check, which these tests replace with
-a recording stand-in (SIGN_RELEASE_VERIFY).
+a recording stand-in for cargo.
 
 Register rows: AZ-Y12 (keys are minted on purpose, encrypted, outside git; the root key signs
 statements only) and AZ-Y3 (the release is signed as a release statement, by the signing key).
@@ -75,8 +75,11 @@ with open(os.environ["FAKE_MINISIGN_LOG"], "a") as log:
 FAKE_VERIFY = r'''#!/usr/bin/env python3
 import json, os, sys
 
+cargo, argv = sys.argv[1:sys.argv.index("--")], sys.argv[sys.argv.index("--") + 1:]
+if cargo[0] != "run" or "--locked" not in cargo or cargo[-2:] != ["--example", "verify_update_manifest"]:
+    sys.exit("fake cargo: unknown words: " + " ".join(cargo))
 with open(os.environ["FAKE_VERIFY_LOG"], "w") as f:
-    json.dump({"argv": sys.argv[1:], "manifest": open(sys.argv[1]).read()}, f)
+    json.dump({"argv": argv, "manifest": open(argv[0]).read()}, f)
 sys.exit(int(os.environ.get("FAKE_VERIFY_EXIT", "0")))
 '''
 
@@ -104,7 +107,7 @@ class Sandbox:
         self.log_path = os.path.join(self.root, "calls.jsonl")
         self.verify_log = os.path.join(self.root, "verify.json")
         self._install("minisign", FAKE_MINISIGN)
-        self._install("verify", FAKE_VERIFY)
+        self._install("cargo", FAKE_VERIFY)
         os.symlink(sys.executable, os.path.join(self.bin, "python3"))
         self.git = shutil.which("git")
         if self.git:
@@ -116,7 +119,6 @@ class Sandbox:
             "FAKE_MINISIGN_LOG": self.log_path,
             "FAKE_VERIFY_LOG": self.verify_log,
             "SIGN_RELEASE_SIGNER": "minisign",
-            "SIGN_RELEASE_VERIFY": os.path.join(self.bin, "verify"),
         }
 
     def _install(self, name, text):

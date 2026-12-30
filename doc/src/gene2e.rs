@@ -97,11 +97,11 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::Mutex,
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
+use azlin_run_program::{Cap, Env, Input, Output, Program, Run, Time, Zeroizing};
 use azul_layout::e2e::{
     closed_param_values, load_e2e_tests, mounted_nodes_with, parse_debug_event, render_report,
     DebugEvent, E2eTest, E2eTestResult, MountedKind, MountedNode, CLOSED_STRING_PARAMS,
@@ -3508,13 +3508,22 @@ fn generate_one(g: &Generator<'_>, w: &Work) -> Result<CallMetrics> {
         ClaudeBackend::Cli => {
             let line = with_callback_api_docs(g.schema, &w.line);
             let prompt = build_prompt(g.schema_txt, g.example, &line);
-            invoke_claude(&g.backend, None, &prompt, &g.opts.model, &g.opts.effort, Some(g.tracker))?
+            invoke_claude(
+                &g.backend,
+                AgentTools::None,
+                None,
+                &prompt,
+                &g.opts.model,
+                &g.opts.effort,
+                Some(g.tracker),
+            )?
         }
         ClaudeBackend::Api { .. } => {
             let line = with_callback_api_docs(g.schema, &w.line);
             let (sys, user) = build_prompt_cached_parts(g.schema_txt, g.example, &line);
             invoke_claude(
                 &g.backend,
+                AgentTools::None,
                 Some(&sys),
                 &user,
                 &g.opts.model,
@@ -4449,6 +4458,7 @@ fn review_batch(g: &Generator<'_>, work: &[Work], outcomes: &[Option<String>]) -
     // section is "You've reached your usage limit" must not read as a review.
     let agent = match invoke_claude(
         &g.backend,
+        AgentTools::RunsScenarios,
         None,
         &prompt,
         &opts.review_model,
@@ -4838,6 +4848,7 @@ fn extract_anthropic_usage(
 
 fn invoke_claude(
     backend: &ClaudeBackend<'_>,
+    tools: AgentTools,
     cached_system: Option<&str>,
     prompt: &str,
     model: &str,
@@ -4847,7 +4858,7 @@ fn invoke_claude(
     let t0 = std::time::Instant::now();
     match backend {
         ClaudeBackend::Cli => {
-            let text = claude(prompt, model, effort)?;
+            let text = claude(tools, prompt, model, effort)?;
             let reply = ClaudeReply {
                 text,
                 metrics: CallMetrics {
@@ -4946,41 +4957,72 @@ fn claude_http(
     unreachable!("retry loop always returns or bails")
 }
 
+/// What an agent may do on this computer beside answering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentTools {
+    /// Only the answer counts, as for the generators, which reply with the JSON of a scenario.
+    None,
+    /// The reviewer copies scenarios into `TRIAGE_DIR`, runs the copies and looks at the pictures.
+    RunsScenarios,
+}
+
+impl AgentTools {
+    /// The arguments that say so. A tool that is not named is refused, because nobody is there to be asked.
+    fn arguments(self) -> &'static [&'static str] {
+        match self {
+            Self::None => &["--strict-mcp-config", "--tools", ""],
+            Self::RunsScenarios => &[
+                "--strict-mcp-config",
+                "--permission-mode",
+                "acceptEdits",
+                "--tools",
+                "Bash,Read,Write,Edit,Glob,Grep",
+                "--allowedTools",
+                "Bash(./target/release/azul-doc e2e *)",
+            ],
+        }
+    }
+}
+
 /// The one place `claude -p` is spawned. Both the generator fleet and the single
 /// reviewer go through it, so the flags (and the rate-limit hazard) cannot drift
 /// apart.
-fn claude(prompt: &str, model: &str, effort: &str) -> Result<String> {
-    let out = Command::new("claude")
-        .arg("-p")
-        .arg(prompt)
-        .arg("--model")
-        .arg(model)
-        .arg("--effort")
-        .arg(effort)
-        .arg("--permission-mode")
-        .arg("bypassPermissions")
-        .arg("--output-format")
-        .arg("text")
-        .stdin(Stdio::null())
-        .output()
-        .context("failed to spawn `claude`")?;
+fn claude(tools: AgentTools, prompt: &str, model: &str, effort: &str) -> Result<String> {
+    let words = ["-p", "--model", model, "--effort", effort, "--output-format", "text"];
+    let ran = Run::new(
+        Program::on_path("claude"),
+        words.into_iter().chain(tools.arguments().iter().copied()),
+        Env::WholeOfThePerson {
+            because: "the agent works with the login of the person",
+        },
+        Time::AtMost(std::time::Duration::from_secs(3600)),
+    )
+    // on the input, because a program's arguments are shown to every account of the computer
+    .input(Input::Bytes(Zeroizing::new(prompt.as_bytes().to_vec())))
+    .out(Output::Kept(Cap::first(16 * 1024 * 1024)))
+    .err(Output::Kept(Cap::last(64 * 1024)))
+    .run()
+    .map_err(|e| anyhow!("{e}"))?;
 
-    if !out.status.success() {
-        bail!("claude exited with {}", out.status);
+    if !ran.went_well() {
+        bail!("claude {}: {}", ran.end, ran.err.text().trim());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(ran.out.text().into_owned())
 }
 
 fn which_claude() -> Result<()> {
-    let ok = Command::new("claude")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
-        bail!("gen-e2e: the `claude` CLI is not on PATH");
+    let ran = Run::new(
+        Program::on_path("claude"),
+        ["--version"],
+        Env::WholeOfThePerson {
+            because: "the program is asked in the same way as it is started later",
+        },
+        Time::AtMost(std::time::Duration::from_secs(60)),
+    )
+    .run()
+    .map_err(|e| anyhow!("gen-e2e: {e}"))?;
+    if !ran.went_well() {
+        bail!("gen-e2e: `claude --version`: {}", ran.end);
     }
     Ok(())
 }
@@ -4994,6 +5036,10 @@ fn resolve(project_root: &Path, p: &Path) -> PathBuf {
         project_root.join(p)
     }
 }
+
+#[cfg(test)]
+#[path = "gene2e_agent_test.rs"]
+mod agent_test;
 
 #[cfg(test)]
 mod tests {

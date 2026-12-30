@@ -1,5 +1,5 @@
-//! The pages of the first setup: 13 pages in plain words, a rail of seven chapters at the left on
-//! a desktop, "Step 4 of 13" on a phone, Back and Next at the foot and "Stop for now" that keeps
+//! The pages of the first setup: ten pages in plain words, a rail of five chapters at the left on
+//! a desktop, "Step 4 of 10" on a phone, Back and Next at the foot and "Stop for now" that keeps
 //! every answer. Coming back, "Welcome back" offers to continue where the user stopped, or to
 //! start again.
 //!
@@ -12,17 +12,15 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
-    admin_model::{Chapter, Goal, Page},
+    admin_model::{Chapter, Page},
     checks::Level,
 };
 
 use crate::{
-    storage,
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
     ws_certificate, ws_dns,
-    ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, pressable, primary, primary_text},
-    ws_nav::Section,
+    ws_look::{self, button, code, controls, dot, field, heading, idle_button, muted, plain, pressable, primary, primary_text},
     ws_onboard::{self, Beside, Quick},
     ws_people::Whose,
     ws_servers, ws_sheet, Manager,
@@ -69,7 +67,7 @@ fn rail(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
         .iter()
         .map(|chapter| {
             let reached = Page::ALL.iter().any(|p| p.chapter() == *chapter && *p <= onboarding.furthest);
-            let first = Page::ALL.iter().copied().find(|p| p.chapter() == *chapter).unwrap_or(Page::Welcome);
+            let first = Page::ALL.iter().copied().find(|p| p.chapter() == *chapter).unwrap_or(Page::WebAddress);
             let style = if *chapter == here {
                 "font-weight: bold; color: system:accent; @theme(flora) { border-radius: 3px; background: system:selection-background-inactive; }"
             } else {
@@ -126,42 +124,6 @@ pub(crate) fn quick_line(m: &Manager) -> Option<Dom> {
     }
 }
 
-/// The one question at the foot of a page: two answers to press, and one kind line once one is
-/// pressed. The page goes on whatever the answer is.
-fn question_card(ws: &Ws, app: &RefAny, page: Page) -> Dom {
-    let Some(question) = ws_onboard::question_of(page) else { return pieces::column("", Vec::new()) };
-    let answer = |which: usize| {
-        let on = ws.onboard.picked == Some(which);
-        let ring = if on { "2px solid system:accent" } else { "2px solid system:separator" };
-        let dot_css = format!("width: 16px; height: 16px; border-radius: 8px; border: {ring}; padding: 3px; flex-shrink: 0;");
-        let inner = if on { "width: 10px; height: 10px; border-radius: 5px; background: system:accent;" } else { "width: 10px; height: 10px;" };
-        let text = t(question.answers[which]);
-        let row = pieces::flex_row(
-            "gap: 10px; align-items: center; padding: 4px 0px;",
-            vec![pieces::block(&dot_css, pieces::column(inner, Vec::new())), plain(&text)],
-        );
-        pressable(app, row, &text, Act::PickAnswer(which)).with_id(format!("workspace-ob-answer-{which}").as_str())
-    };
-    let mut rows = vec![
-        pieces::block(
-            "font-size: 12px; font-weight: bold; color: system:accent; @theme(flora) { font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; color: system:secondary-text; }",
-            pieces::text(t("azworkspace-ob-question-label")),
-        ),
-        pieces::block("font-weight: bold;", pieces::text(t(question.question))),
-        answer(0),
-        answer(1),
-    ];
-    if let Some(which) = ws.onboard.picked {
-        let mark = if which == 0 { dot(Level::Ok) } else { grey_dot() };
-        rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![mark, plain(&t(question.lines[which]))]).with_id("workspace-ob-answer-line"));
-    }
-    pieces::column(
-        "gap: 4px; padding: 12px 16px; border-radius: 8px; border: 1px solid system:separator; background: system:under-page-background; flex-shrink: 0; @theme(flora) { border-radius: 3px; border-left: 3px solid system:accent; background: system:window-background; }",
-        rows,
-    )
-    .with_id("workspace-ob-question")
-}
-
 /// The page with its title, its sentence, what it holds and the buttons under it.
 fn page_of(m: &Manager, app: &RefAny, page: Page) -> Dom {
     let ws = &m.ws;
@@ -172,7 +134,6 @@ fn page_of(m: &Manager, app: &RefAny, page: Page) -> Dom {
     match ws_onboard::beside(page) {
         Beside::Nothing => children.push(title),
         Beside::Shown(key) => children.extend([title, plain(&t(key))]),
-        Beside::Help(key) => children.push(azul_appkit::help::with_help(title, &t(key))),
     }
     children.extend(content(m, app, page));
     if let Some(line) = notice_line(ws) {
@@ -194,37 +155,7 @@ fn notice_line(ws: &Ws) -> Option<Dom> {
 fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
     let ws = &m.ws;
     match page {
-        Page::Welcome => Vec::new(),
-        Page::Goal => {
-            let chosen = ws.workspace.onboarding.goal;
-            let option = |goal: Goal, title: &str, id: &str| {
-                let on = chosen == Some(goal);
-                let inside = pieces::column(
-                    &format!(
-                        "gap: 4px; padding: 12px 14px; border-radius: 8px; background: system:control-background; border: {}; @theme(flora) {{ border-radius: 3px; background: system:window-background; }}",
-                        if on { "2px solid system:accent" } else { "1px solid system:separator" }
-                    ),
-                    vec![pieces::block("font-weight: bold;", pieces::text(t(title)))],
-                );
-                pressable(app, inside, &t(title), Act::Choose(goal)).with_id(id)
-            };
-            vec![
-                option(Goal::Mail, "azworkspace-ob-goal-mail", "workspace-ob-goal-mail"),
-                option(Goal::Look, "azworkspace-ob-goal-look", "workspace-ob-goal-look"),
-            ]
-        }
-        Page::Storage => {
-            // the same margin as the fields above it
-            let question = pieces::column("padding: 0px 16px 12px 16px; flex-shrink: 0;", vec![question_card(ws, app, page)]);
-            vec![storage::section_with(m, app, false), question]
-        }
-        Page::WebAddress => {
-            let mut rows = crate::ws_picker::content(m, app);
-            if ws.onboard.picker.mode == crate::ws_picker::Mode::List {
-                rows.push(question_card(ws, app, page));
-            }
-            rows
-        }
+        Page::WebAddress => crate::ws_picker::content(m, app),
         Page::Server => vec![
             field(app, Field::ServerName, &ws.drafts.server_name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"),
             field(app, Field::ServerHost, &ws.drafts.server_host, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"),
@@ -234,12 +165,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
             ]),
             controls(vec![button(app, "azworkspace-server-rent-button", "workspace-ob-get-server", Act::AddServerSheet)]),
         ],
-        Page::Key => {
-            let mut rows = vec![ws_servers::key_part(ws, app)];
-            rows.extend(quick_line(m));
-            rows.push(question_card(ws, app, page));
-            rows
-        }
+        Page::Key => vec![ws_servers::key_part(ws, app)],
         Page::Fingerprint => match &ws.sheet {
             Sheet::HostKey { host, key, changed, .. } => vec![ws_servers::host_key(app, host, &key.fingerprint, *changed)],
             _ if ws.running > 0 => vec![muted(&t("azworkspace-ob-fingerprint-wait"))],
@@ -320,6 +246,11 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
             let mut rows = vec![plain(&t_args("azworkspace-ob-done-text", &[("domain", Arg::from(domain))]))];
             rows.extend(crate::ws_domains::move_card(ws, app, domain));
             rows.extend(sign_in(ws, domain));
+            // the mail stands on this one server until there is a storage
+            if !crate::ws_sync::linked(ws) {
+                rows.push(plain(&t("azworkspace-sync-none-lead")));
+                rows.push(controls(vec![button(app, "azworkspace-sync-add-storage", "workspace-ob-add-storage", Act::Sync(crate::ws_sync::SyncAct::AddStorage))]));
+            }
             rows
         }
     }
@@ -352,25 +283,20 @@ fn sign_in(ws: &Ws, domain: &str) -> Vec<Dom> {
 /// Back, Next and Stop for now under a page.
 fn nav(ws: &Ws, app: &RefAny, page: Page) -> Dom {
     let mut row = Vec::new();
-    if page > Page::Welcome {
+    if page > Page::WebAddress {
         row.push(button(app, "azworkspace-ob-back", "workspace-ob-back", Act::Back));
     }
     let last = page == Page::Done;
-    let next_label = if last { "azworkspace-ob-finish" } else if page == Page::Welcome { "azworkspace-ob-begin" } else { "azworkspace-ob-next" };
-    if page == Page::Storage {
-        row.push(button(app, "azworkspace-ob-skip-storage", "workspace-ob-skip-storage", Act::SkipStorage));
-    }
+    let next_label = if last { "azworkspace-ob-finish" } else { "azworkspace-ob-next" };
     let blocked = blocked(ws, page);
-    // a company chosen on page 4 is named on the button
+    // a company chosen on page 1 is named on the button
     let named = if page == Page::WebAddress { crate::ws_picker::next_label(ws) } else { None };
     row.push(match (blocked, named) {
         (Some(reason), _) => idle_button(app, next_label, "workspace-ob-next", Act::Next, reason),
         (None, Some(text)) => primary_text(app, &text, "workspace-ob-next", Act::Next),
         (None, None) => primary(app, next_label, "workspace-ob-next", Act::Next),
     });
-    if page == Page::Welcome {
-        row.push(button(app, "azworkspace-ob-finish", "workspace-ob-back-overview", Act::Open(Section::Overview)));
-    } else if !last {
+    if !last {
         row.push(button(app, "azworkspace-ob-stop", "workspace-ob-stop", Act::Stop));
     }
     controls(row).with_id("workspace-ob-nav")
@@ -379,7 +305,6 @@ fn nav(ws: &Ws, app: &RefAny, page: Page) -> Dom {
 /// Why Next waits on a page, as a key (`None`: it does not).
 fn blocked(ws: &Ws, page: Page) -> Option<&'static str> {
     match page {
-        Page::Goal if ws.workspace.onboarding.goal.is_none() => Some("azworkspace-ob-goal-needed"),
         Page::WebAddress => crate::ws_picker::blocked(ws),
         Page::Waiting => {
             let domain = ws.workspace.onboarding.domain.as_str();

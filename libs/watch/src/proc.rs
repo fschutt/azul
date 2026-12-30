@@ -1,7 +1,7 @@
 //! The processes and the listening ports of a Linux server, as every account can read them below `/proc`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -14,10 +14,9 @@ use crate::{
     share::{Found, Shared, Shares, Whose},
 };
 
-/// What is kept of the processes, of the ports, and of the connections of the one account that is asked for.
+/// What is kept of the processes and of the ports.
 static PROCESSES: Shares = Shares { root: 32_768, account: 16_384, accounts: 65_536 };
 static PORTS: Shares = Shares { root: 4_096, account: 512, accounts: 8_192 };
-static CONNECTIONS: Shares = Shares { root: 16_384, account: 16_384, accounts: 16_384 };
 /// The most bytes read of the words of a process.
 const MOST_WORDS: u64 = 1_024;
 
@@ -149,6 +148,13 @@ impl Proc {
         Some(Process { id, parent, account: account_of(&folder)?, name, words })
     }
 
+    /// When a process was started, counted by the kernel since the start of the server. A number of a process is given again, and this one tells the two apart.
+    #[must_use]
+    pub fn began(&self, id: u32) -> Option<u64> {
+        let text = read(&self.0.join(id.to_string()).join("stat"), 4_096)?;
+        text.get(text.rfind(')')? + 1..)?.split_whitespace().nth(19)?.parse().ok()
+    }
+
     /// The service of systemd that a process was started in, as the folder of its control group: `/system.slice/azproxy.service`. A process stays in it
     /// when the one that started it has ended, and only root can take it out; from a service of a user, that user can. `None` for what a person started
     /// in a sign-in.
@@ -204,29 +210,6 @@ impl Proc {
         });
     }
 
-    /// The TCP connections to other servers that `account` made from here, by socket: not those to this server itself, and not those that came in at one of
-    /// the ports `listening`. The table has the rows of all accounts, and those of the others take no place.
-    pub fn connections(&self, account: u32, listening: &BTreeSet<u16>) -> Found<BTreeMap<u64, Connection>> {
-        let mut out = Shared::new(CONNECTIONS);
-        for file in ["tcp", "tcp6"] {
-            rows(&self.0.join("net").join(file), &mut |line| {
-                if let Some(row) = parse_connection(line, account).filter(|row| !listening.contains(&row.from)) {
-                    out.put(Whose::of(account), row.socket, || Some(row));
-                }
-                Go::On
-            });
-        }
-        out.end()
-    }
-
-    /// The sockets that a process holds. None for a process of another account.
-    #[must_use]
-    pub fn sockets_of(&self, id: u32) -> BTreeSet<u64> {
-        let handles = fs::read_dir(self.0.join(id.to_string()).join("fd")).into_iter().flatten().flatten();
-        let links = handles.take(65_536).filter_map(|handle| fs::read_link(handle.path()).ok());
-        links.filter_map(|to| to.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()).collect()
-    }
-
     /// The process that holds the socket. Only processes of the same account can be asked.
     #[must_use]
     pub fn holder(&self, socket: u64, processes: &BTreeMap<u32, Process>, account: u32) -> Option<u32> {
@@ -266,16 +249,6 @@ impl Port {
     }
 }
 
-/// A connection to another server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Connection {
-    /// The port of this end.
-    from: u16,
-    pub address: String,
-    pub port: u16,
-    pub socket: u64,
-}
-
 enum Row {
     Open(Port),
     /// A connection, not a listening port.
@@ -296,19 +269,6 @@ fn parse_socket(line: &str, protocol: Protocol) -> Row {
         Some(Port { protocol, address: parse_address(address)?, port: u16::from_str_radix(port, 16).ok()?, account: account.parse().ok()?, socket: socket.parse().ok()? })
     };
     read().map_or(Row::NotRead, Row::Open)
-}
-
-/// The same row for a connection of `account` that is there (01) or is being made (02).
-fn parse_connection(line: &str, account: u32) -> Option<Connection> {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if !matches!(*parts.get(3)?, "01" | "02") || parts.get(7)?.parse() != Ok(account) {
-        return None;
-    }
-    let (address, port) = parts.get(2)?.split_once(':')?;
-    let address = parse_address(address)?;
-    let number = |text: &str| u16::from_str_radix(text, 16).ok();
-    let from = number(parts.get(1)?.split_once(':')?.1)?;
-    (!is_here(&address)).then_some(Connection { from, address, port: number(port)?, socket: parts.get(9)?.parse().ok()? })
 }
 
 /// Whether only this server reaches the address.
@@ -337,39 +297,63 @@ pub enum Door {
     Other,
 }
 
+/// What stands behind the name of the ssh service in the words of a process: `felix@pts/0`, `felix [priv]`, `/usr/sbin/sshd -D [listener] 0 of 10-100 startups`.
+fn after_ssh(words: &str) -> Option<&str> {
+    words.strip_prefix("sshd-session: ").or_else(|| words.strip_prefix("sshd: "))
+}
+
+/// Whether these words say that somebody is in. `[accepted]`, `NAME [priv]` and `NAME [net]`: somebody is only asking. With ` [listener] ` it is the service
+/// that waits for connections, or for a moment the process that it has just started for one. Its settings can hold any words, also an `@`.
+fn is_name(rest: &str) -> bool {
+    !rest.is_empty() && !rest.ends_with(']') && !rest.contains(" [listener] ")
+}
+
+/// What the control group of a process below process 1 says about ssh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Started {
+    /// Systemd started it for one connection.
+    ForOne,
+    /// It is in a session of root, and systemd has not written down yet who opened that.
+    NotYet,
+    No,
+}
+
 impl Proc {
     /// What a process of the ssh service says. Any program can write such words, so the parent counts: it is the ssh service of root, or systemd, which
-    /// starts one for each connection on some servers ([`Proc::is_of_systemd`]).
+    /// starts one for each connection on some servers ([`Proc::by_systemd`]).
     ///
     /// For each connection there is a process of root, `sshd-session: NAME [priv]`, already before the password or the key was checked. Behind the sign-in
     /// it starts one with the rights of the account: `sshd-session: NAME`, and `sshd-session: NAME@pts/0` as soon as there is a terminal or a command. With
     /// `ssh -N`, which only forwards ports, it stays `NAME`. The second process tells the sign-in, never the first one.
     ///
-    /// Up to OpenSSH 9.7 there is no second process for root: the first one gets the name `sshd: root` itself. The words `NAME` of a process of root count
-    /// only when systemd has a session of root for it: for a moment, a process that somebody only asks can have other words without brackets.
+    /// Up to OpenSSH 9.7 there is no second process for root: the first one gets the name `sshd: root` itself. Then it starts the shell of root, and until
+    /// that runs its own program it has the same words. That is the same sign-in, so a process of root below one that says who is in is asked again.
     #[must_use]
     pub fn door(&self, root: &Path, process: &Process, parent: Option<&Process>) -> Door {
-        let rest = process.words.strip_prefix("sshd-session: ").or_else(|| process.words.strip_prefix("sshd: "));
-        let is_of_service = || parent.is_some_and(|parent| parent.account == 0 && parent.name.starts_with("sshd"));
-        let Some(rest) = rest.filter(|_| is_of_service() || self.is_of_systemd(process)) else { return Door::Other };
+        let Some(rest) = after_ssh(&process.words) else { return Door::Other };
+        let of_service = parent.filter(|parent| parent.account == 0 && parent.name.starts_with("sshd"));
+        if of_service.is_none() {
+            match self.by_systemd(root, process) {
+                Started::ForOne => {}
+                Started::NotYet => return Door::NotYet,
+                Started::No => return Door::Other,
+            }
+        }
         // the process of root opened the session, and the one of the account is in it too
         let session = || self.session(root, process.id).filter(|session| [process.id, process.parent].contains(&session.leader));
-        let of = |user: &str, from: Origin| if user.is_empty() { Door::NotYet } else { Door::In { user: user.to_string(), from } };
-        let is_in = |user: &str| of(user, session().map_or(Origin::NotKnown, |session| session.from));
         if process.account == 0 && rest.ends_with(" [priv]") {
             return match session().filter(|session| session.leader == process.id) {
                 Some(session) if session.account != 0 => Door::Other,
                 Some(_) | None => Door::NotYet,
             };
         }
-        // `[accepted]`, `NAME [net]`: somebody is only asking
-        if rest.ends_with(']') {
+        let is_told_above = || process.account == 0 && of_service.and_then(|parent| after_ssh(&parent.words)).is_some_and(is_name);
+        if !is_name(rest) || is_told_above() {
             return Door::NotYet;
         }
-        match rest.rsplit_once('@') {
-            Some((user, _)) => is_in(user),
-            None if process.account != 0 || session().is_some_and(|session| session.account == 0) => is_in(rest),
-            None => Door::NotYet,
+        match rest.rsplit_once('@').map_or(rest, |(user, _)| user) {
+            "" => Door::NotYet,
+            user => Door::In { user: user.to_string(), from: session().map_or(Origin::NotKnown, |session| session.from) },
         }
     }
 
@@ -379,12 +363,26 @@ impl Proc {
     ///
     /// That it belongs to root is not enough: whoever starts `passwd` or `su` chooses the words, and the process is one of root. So the control group counts
     /// too. Only root puts a service below `/system.slice`, but what the service starts stays in it, for example in `postgresql@17-main.service`: the name
-    /// has to say ssh. A sign-in through a service with another name is told by [`crate::sessions`].
-    fn is_of_systemd(&self, process: &Process) -> bool {
+    /// has to say ssh. In the same way a program that root started in another account, for example with `su postgres`, stays in the session of root: there
+    /// only the process counts that opened the session. A sign-in through a service with another name is told by [`crate::sessions`].
+    fn by_systemd(&self, root: &Path, process: &Process) -> Started {
+        if process.parent != 1 || process.account != 0 {
+            return Started::No;
+        }
+        let Some(groups) = read(&self.0.join(process.id.to_string()).join("cgroup"), 4_096) else { return Started::No };
+        let paths = || groups.lines().filter_map(|line| line.splitn(3, ':').nth(2));
         let is_for_one = |unit: String| unit.starts_with("/system.slice/") && unit.rsplit('/').next().is_some_and(|name| name.contains("ssh") && name.contains('@'));
-        let is_there = |path: &str| path.starts_with("/user.slice/user-0.slice/session-") || unit_of(path).is_some_and(is_for_one);
-        let groups = || read(&self.0.join(process.id.to_string()).join("cgroup"), 4_096);
-        process.parent == 1 && process.account == 0 && groups().is_some_and(|groups| groups.lines().filter_map(|line| line.splitn(3, ':').nth(2)).any(is_there))
+        if paths().filter_map(unit_of).any(is_for_one) {
+            return Started::ForOne;
+        }
+        if !paths().any(|path| path.starts_with("/user.slice/user-0.slice/session-")) {
+            return Started::No;
+        }
+        match self.session(root, process.id) {
+            None => Started::NotYet,
+            Some(session) if session.leader == process.id => Started::ForOne,
+            Some(_) => Started::No,
+        }
     }
 
     /// The number of the session that a process is in.

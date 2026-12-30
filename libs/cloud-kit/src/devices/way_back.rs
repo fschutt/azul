@@ -18,15 +18,15 @@ use std::{fmt, sync::Arc};
 
 use azlin_client::{
     enroll::{
-        paper_text, ways_with, Cards, NewWays, NoEntry, NoKeys, NoPersonKey, OldDevices, OwnDevice,
-        Paper, Renewed, WayBack, WayStanding, WithKey,
+        ways_with, Cards, NewWays, NoEntry, NoKeys, NoPersonKey, OldDevices, OwnDevice, Paper,
+        Renewed, WayBack, WayStanding, WithKey,
     },
     first::AccountAddress,
     signed_in::{read_team, TeamLog},
     Client, ClientVersion,
 };
 use azlin_keys::strong::{
-    recovery::{StrongCode, WayForm, WayOwner, WayPublic},
+    recovery::{WayForm, WayOwner, WayPublic},
     KeyBundle,
 };
 use azlin_seams::{Epoch, OsEntropy, Stamp};
@@ -38,7 +38,7 @@ use super::{
     change::{may_be_there, Sends, LOOKS, LOOK_AGAIN, TRIES},
     fault::{Fault, NotByPaper},
     folder::{here, AccountFolder, Here},
-    new_ways::Counts,
+    new_ways::{printed_paper, Counts},
     sign_up::wall_clock,
     this_device::ThisDevice,
     voice::{renew, Voice},
@@ -63,7 +63,7 @@ impl StillHas<'_> {
         }
     }
 
-    const fn owner(&self) -> WayOwner {
+    pub(super) const fn owner(&self) -> WayOwner {
         match self {
             StillHas::Paper(paper) => paper.owner(),
             StillHas::Cards(cards) => cards.owner(),
@@ -71,7 +71,7 @@ impl StillHas<'_> {
     }
 
     /// The keys. That takes a second and half a gigabyte of memory: whoever guesses codes pays it for each guess.
-    fn way(&self, now: Stamp) -> Result<WayBack, NoKeys> {
+    pub(super) fn way(&self, now: Stamp) -> Result<WayBack, NoKeys> {
         let (owner, form) = (self.owner(), WayForm::One);
         match self {
             StillHas::Paper(paper) => WayBack::by_code(&owner, &paper.code, form, now),
@@ -200,7 +200,8 @@ impl ComingBack {
                 Ok(CameBack::In(self.is_back(device, print)?))
             }
             Ok(Stands::NotThere) => Err(Fault::TooManyTries),
-            Err(no @ Fault::Paper(NotByPaper::SaidNo)) => {
+            // This computer is not in the log and does not come in with these keys, so the folder is free for the next try and for another account.
+            Err(no @ Fault::Paper(NotByPaper::SaidNo | NotByPaper::Barred { .. })) => {
                 self.folder.forgets_back(&self.address)?;
                 Err(no)
             }
@@ -237,7 +238,12 @@ impl ComingBack {
         let own = self.folder.begin_back(&self.address, draw)?;
         for _ in 0..TRIES {
             match stands(&log, now, &own)? {
-                Stands::NotThere => {}
+                // Asked here and not before: somebody whose computer was stopped hears that first, and forgets its keys.
+                Stands::NotThere => {
+                    if let Some(until) = self.way.barred_until(&log.at(now), now) {
+                        return Err(Fault::Paper(NotByPaper::Barred { until }));
+                    }
+                }
                 there @ (Stands::Waits { .. } | Stands::Counts) => return Ok(there),
             }
             let ask = TeamLogAppend {
@@ -331,10 +337,8 @@ impl ComingBack {
         device: &ThisDevice,
         print: impl FnOnce(&str) -> Result<(), Fault>,
     ) -> Result<PaperNow, Fault> {
-        let code = StrongCode::generate(&mut OsEntropy).map_err(NoKeys::from)?;
-        let way = WayBack::by_code(&self.owner, &code, WayForm::One, device.now()?)?;
+        let way = printed_paper(&self.address, self.owner.member, device.now()?, print)?;
         let public = way.public()?;
-        print(&paper_text(&self.address, &self.owner.member, &code))?;
         device.changes_with(
             Sends::New,
             |team, now| self.person(device, team, now),

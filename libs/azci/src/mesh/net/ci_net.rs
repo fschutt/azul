@@ -14,6 +14,7 @@ use std::{
 use serde_json::Value;
 
 use crate::{
+    file_worker::Worker,
     ci_ask,
     ci_remote::{Facts, Member, Parts},
     fsio,
@@ -39,8 +40,8 @@ const FIRST_ANSWERS: Duration = Duration::from_secs(6);
 const MOST_INDEX_BYTES: usize = 128 << 20;
 
 /// Writes the list of the files `names` below `src`, with the digest of each.
-pub fn write_index(src: &Path, names: &[String], to: &Path) -> Result<(), String> {
-    let (manifest, _) = blobs::build_manifest(src, names)?;
+pub fn write_index(worker: Worker, src: &Path, names: &[String], to: &Path) -> Result<(), String> {
+    let (manifest, _) = blobs::build_manifest(worker, src, names)?;
     fsio::write_whole(to, manifest.to_bytes())
 }
 

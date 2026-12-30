@@ -23,12 +23,11 @@ use azul_crypto::policy::Policy;
 
 pub use super::ctx::{KeyWrap, WrapName};
 pub use super::ring::{Opened, WrapFailed};
-pub use crate::space::{DedupChoice, SpaceKey};
+pub use super::space_key::{DedupChoice, SpaceKey};
 
 use super::ring::{open_all, Named};
-use super::{kem_of, unseal, wrap, Ctx, Holds, Signer, StrongError, Target};
+use super::{unseal, wrap, Ctx, Holds, KeyError, Signer, StrongError, Target};
 use crate::ids::{Epoch, KeyId, SpaceId};
-use crate::member::KeyError;
 use crate::seam::Entropy;
 
 /// The longest envelope with one wrapped key that azlin/1 carries, in bytes. A key of a space makes about
@@ -159,7 +158,7 @@ pub fn make_missing(
             if older.space() != key.space() {
                 return Err(StrongError::Key(KeyError::WrongSpace));
             }
-            let (to, _) = kem_of(&key.chain_secret())?;
+            let (to, _) = key.link_key()?;
             let name = WrapName::Older { epoch: older.epoch, to: KeyId::of_kem(&to) };
             if !stored.contains(&name) {
                 let ctx = NamedSpaceKey::of(older).ctx(&name);
@@ -202,8 +201,7 @@ impl Named for NamedSpaceKey {
     }
 
     fn opens_links(key: &SpaceKey) -> Result<KemSecret, StrongError> {
-        let (_, secret) = kem_of(&key.chain_secret())?;
-        Ok(secret)
+        key.link_key().map(|(_, secret)| secret)
     }
 }
 
