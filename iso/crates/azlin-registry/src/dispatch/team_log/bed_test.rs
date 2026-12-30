@@ -8,6 +8,7 @@ use std::sync::Arc;
 use azlin_cluster_map::fixture::{even, grid, map_key};
 use azlin_cluster_map::map::{Rule, SignUp};
 use azlin_keys::strong::hierarchy::group_ctx;
+use azlin_keys::strong::names::NamesKey;
 use azlin_keys::strong::person::{PersonKey, WrapName};
 use azlin_keys::strong::{sign_of, Ctx, KeyBundle, StrongKeys, Target, STRONG_SUITE};
 use azlin_keys::{strong, Epoch, KeyId, Span, UnixTime};
@@ -360,8 +361,24 @@ impl Bed {
             member_keys: self.public(ALICE),
             device_keys: self.public(first),
             random: RANDOM,
+            names_key: self.names_key().id(),
             policy: Policy::defaults(AccountKind::Team),
         }
+    }
+
+    /// The key of the names in the log of this account. Each call gives the same one.
+    pub fn names_key(&self) -> NamesKey {
+        self.a_names_key(0x6e61_6d65)
+    }
+
+    /// A key of the names that the log does not know. Somebody has drawn it for himself.
+    pub fn wrong_names_key(&self) -> NamesKey {
+        self.a_names_key(0x6261_6465)
+    }
+
+    fn a_names_key(&self, seed: u64) -> NamesKey {
+        let mut numbers = SeededEntropy::new(seed);
+        NamesKey::generate(&self.account, &mut numbers).expect("random numbers of the tests")
     }
 
     /// The first change of this account, signed by this device.
@@ -374,6 +391,7 @@ impl Bed {
             vec![
                 self.wrap(first, ALICE, WrapKind::MemberKey, 1, first),
                 self.wrap(first, ALICE, WrapKind::Recovery, 1, ALICES_PAPER),
+                self.wrap_of_names(first, &self.names_key(), ALICE),
             ],
             now,
         )
@@ -478,6 +496,17 @@ impl Bed {
             recipient: self.id_of(to),
             of: KeyOf::Group { group: of },
             envelope: self.sealed(by, by, &context, inside.expose(), to),
+        }
+    }
+
+    /// A key of the names in the log, sealed by the device `by` to a person.
+    pub fn wrap_of_names(&self, by: u8, key: &NamesKey, to: u8) -> WrappedKey {
+        WrappedKey {
+            kind: WrapKind::Names,
+            epoch: Epoch::FIRST,
+            recipient: self.id_of(to),
+            of: KeyOf::Names,
+            envelope: self.sealed(by, by, &key.ctx(), key.secret().expose(), to),
         }
     }
 
