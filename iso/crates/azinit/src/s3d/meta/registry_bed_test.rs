@@ -129,6 +129,7 @@ pub(crate) fn opened_by(owner: MemberId) -> Opened {
         reach: Reach::AllOfThePerson,
         since: LeaderTime::from_secs(NOW),
         until: LeaderTime::from_secs(NOW + TEN_MINUTES),
+        signed_in: None,
     };
     Opened {
         rows,
