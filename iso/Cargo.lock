@@ -600,6 +600,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-enroll",
+ "azlin-groupkeys",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -814,6 +815,14 @@ dependencies = [
  "azlin-run-program",
  "rustix",
  "unicode-normalization",
+]
+
+[[package]]
+name = "azlin-groupkeys"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
 ]
 
 [[package]]
