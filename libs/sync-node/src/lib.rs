@@ -107,7 +107,7 @@ pub use head::{
 pub use history::{HistoryPage, Pruned, HISTORY_PAGE_BYTES, HISTORY_PAGE_MAX};
 pub use log::{number_after, LogId, LoggedRecord, LOG_CAP, RECORD_OVERHEAD};
 pub use lost_reply::{resolve_lost_cas, LostCas};
-pub use pack::{write_pack, NoRecordPack, RECORD_PACK_MAX};
+pub use pack::{begins_like_a_record_pack, write_pack, NoRecordPack, RECORD_PACK_MAX};
 pub use read_log::{
     BeforeFits, Lost, NotInThisLog, NotSetBack, PackNotTaken, PackedRecord, ReadLog, ReadRecord,
     ReadUpTo, SetBack, Stands,

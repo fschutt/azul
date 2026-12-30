@@ -26,7 +26,7 @@ fn setting(rows: &[(&str, &str)]) -> String {
 
 /// Why a list was refused.
 fn refused(setting: &str) -> String {
-    match listed(Some(setting)) {
+    match listed(Some(setting), BuildKind::Release) {
         Listed::Nobody(NoServers::NotReadable(why)) => why,
         other => panic!("{setting}: {other:?}"),
     }
@@ -36,11 +36,11 @@ fn refused(setting: &str) -> String {
 fn three_operators_are_a_list() {
     let text = setting(&[
         ("One", "time.one.example:5319"),
-        ("two", "203.0.113.7:2002"),
+        ("two", "203.0.113.7:5319"),
         ("three", "[2001:db8::7]:5319"),
     ]);
-    let Listed::Servers(servers) = listed(Some(&text)) else {
-        panic!("{:?}", listed(Some(&text)));
+    let Listed::Servers(servers) = listed(Some(&text), BuildKind::Release) else {
+        panic!("{:?}", listed(Some(&text), BuildKind::Release));
     };
     assert_eq!(servers.list().operators(), 3);
     let place = |number| servers.place(SourceId::new(number)).cloned();
@@ -52,7 +52,7 @@ fn three_operators_are_a_list() {
         })
     };
     assert_eq!(place(0), at("one", "time.one.example", 5319));
-    assert_eq!(place(1), at("two", "203.0.113.7", 2002));
+    assert_eq!(place(1), at("two", "203.0.113.7", 5319));
     assert_eq!(place(2), at("three", "2001:db8::7", 5319));
     assert_eq!(place(3), None);
 }
@@ -109,10 +109,46 @@ fn a_list_with_a_fault_is_refused_as_a_whole() {
     }
 }
 
+/// A cluster whose settings say nothing about time servers asks those of the program. RED when a key of that list has a typing error, when
+/// two of them belong to one operator, or when a server at a customer trusts the clock of its own machine.
 #[test]
-fn no_setting_is_no_list() {
-    for none in [None, Some(""), Some("  ")] {
-        assert_eq!(listed(none), Listed::Nobody(NoServers::NotNamed));
+fn without_a_setting_a_release_asks_three_operators() {
+    let Listed::Servers(servers) = listed(None, BuildKind::Release) else {
+        panic!("{:?}", listed(None, BuildKind::Release));
+    };
+    assert_eq!(servers.list().operators(), 3);
+    assert_eq!(listed(None, BuildKind::Dev), Listed::OwnMachine);
+}
+
+/// An operator who writes a list with a fault, or an empty one, does not get another list in its place. RED when a developer's build takes
+/// the clock of the machine then.
+#[test]
+fn a_setting_without_servers_is_nobody() {
+    for kind in [BuildKind::Dev, BuildKind::Release] {
+        for none in ["", "  "] {
+            assert_eq!(
+                listed(Some(none), kind),
+                Listed::Nobody(NoServers::NotNamed)
+            );
+        }
+        assert!(matches!(
+            listed(Some("[{}]"), kind),
+            Listed::Nobody(NoServers::NotReadable(_))
+        ));
     }
     assert_eq!(refused("[]"), "0 operators of time servers are too few");
+}
+
+/// RED when a list with another port is taken: the firewall lets no question out to it, and the operator reads "no answer came".
+#[test]
+fn time_servers_are_asked_at_the_port_of_roughtime_only() {
+    let why = refused(&setting(&[
+        ("one", "a.example.com:5319"),
+        ("two", "b.example.com:2002"),
+        ("three", "c.example.com:5319"),
+    ]));
+    assert_eq!(
+        why,
+        "b.example.com is at port 2002, and time servers are asked at port 5319 only"
+    );
 }

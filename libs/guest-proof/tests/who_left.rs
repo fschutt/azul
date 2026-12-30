@@ -186,6 +186,7 @@ fn nobody_comes_back_under_the_same_number() {
         Row::Member(mut row) if row.id == member(3) => {
             row.state = MemberState::Active;
             row.out_from = None;
+            row.out_at = None;
             Row::Member(row)
         }
         Row::Device(mut row) if row.id == device(3) => {
@@ -309,6 +310,7 @@ fn brings_in(company: &Company, by: u8, n: u8) -> (ChainSeq, Forged) {
             state: MemberState::Active,
             ends: None,
             out_from: None,
+            out_at: None,
         }),
         Row::Device(azlin_teamlog::rows::DeviceRow {
             id: device(n),
