@@ -42,6 +42,9 @@ use super::Node;
 use crate::util::now;
 use azlin_proto::units::{ByteSize, Millis, NodeClock, Secs, UnixSecs};
 
+// what this server says about itself, signed
+mod word;
+
 /// Status events: what a long operation does (membership changes, the slot audit, repair,
 /// rebalances, upgrade gates), for `node_events` at level `info`. The heartbeat ships them next
 /// to the warnings and errors. Bounded: past [`STATUS_EVENTS_MAX`] the oldest go, and the next
@@ -2466,6 +2469,7 @@ async fn fill_stmts(
 /// The names of the secondary statements of a heartbeat, as `/admin/status` and the
 /// `heartbeat_signal` event give them: the column or table each writes.
 const SIGNAL_RECEIVED_AT: &str = "received_at";
+const SIGNAL_WORD: &str = "facts";
 const SIGNAL_TOKEN_UNTIL: &str = "token_until";
 const SIGNAL_CONDITIONS: &str = "conditions";
 const SIGNAL_RAFT_PROTOCOL: &str = "raft_protocol";
@@ -3266,7 +3270,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 node.started_at,
                 ready,
                 t,
-                failed
+                failed.join(",")
             ],
         ),
         );
@@ -3376,6 +3380,25 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             // two stamps are a round trip apart
             let received = [received_stmt(node.node_id as i64, now())];
             send_signal(client, SIGNAL_RECEIVED_AT, &received, &mut sent).await;
+            // the same facts under the signature of this server: azctl decides with these alone
+            let counted = word::Counted {
+                ready,
+                role: role_of(&m),
+                missing,
+                bytes_left,
+                rate,
+                used,
+                total,
+                failed: &failed,
+                placed: pg.as_ref(),
+            };
+            let facts = word::facts(&node, &m, &counted, now());
+            match azlin_proto::server_word::SignedFacts::sign(&facts, &node.cfg.seed) {
+                Ok(word) => {
+                    send_signal(client, SIGNAL_WORD, &[word.stmt()], &mut sent).await;
+                }
+                Err(e) => fail_signal(SIGNAL_WORD, Failure::Rejected, false, &e, &mut sent),
+            }
             if let Some(until) = super::node_token::ends(client).await {
                 let set = Stmt::new(
                     "update node_status set token_until = ?1 where node_id = ?2",
@@ -4048,7 +4071,10 @@ fn iroh_id(node: &Node) -> Option<String> {
 
 /// The heartbeat's `failed_disks`: the labels of the data disks the block store or the shard
 /// store (`(label, failed)` pairs) marked failed, each once, in label order.
-fn failed_labels(block: Vec<String>, shard: impl IntoIterator<Item = (String, bool)>) -> String {
+fn failed_labels(
+    block: Vec<String>,
+    shard: impl IntoIterator<Item = (String, bool)>,
+) -> Vec<String> {
     let mut all: std::collections::BTreeSet<String> = block.into_iter().collect();
     all.extend(
         shard
@@ -4056,7 +4082,7 @@ fn failed_labels(block: Vec<String>, shard: impl IntoIterator<Item = (String, bo
             .filter(|(_, failed)| *failed)
             .map(|(l, _)| l),
     );
-    all.into_iter().collect::<Vec<_>>().join(",")
+    all.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -4395,9 +4421,9 @@ mod tests {
         ];
         assert_eq!(
             failed_labels(vec!["azlin-data3".to_string()], shard),
-            "azlin-data11,azlin-data3"
+            ["azlin-data11", "azlin-data3"]
         );
-        assert_eq!(failed_labels(Vec::new(), []), "");
+        assert!(failed_labels(Vec::new(), []).is_empty());
     }
 
     #[test]
