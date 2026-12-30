@@ -18,7 +18,7 @@ use azlin_seams::{ChainSeq, Stamp};
 use crate::admit::still_allowed;
 use crate::apply::{apply_op, effects_of, note_losses, take_back, Admitted, Mark, Out};
 use crate::devices::DeviceState;
-use crate::effects::{Effects, RegistryDelta, RevocationReason, RevocationSubject};
+use crate::effects::{subject_of, Effects, RegistryDelta, RevocationReason, RevocationSubject};
 use crate::members::InRole;
 use crate::ops::{Op, Wipe};
 use crate::order::NEW_IN_THE_ROLE;
@@ -267,7 +267,7 @@ fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
         &out.registry,
         &state.groups,
     );
-    effects_of(&waiting.order, out)
+    effects_of(&waiting.order, subject_of(&waiting.order).1, out)
 }
 
 /// What is still to be done of an order: a part of three of them was done with the entry.

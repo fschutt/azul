@@ -163,6 +163,7 @@ fn text_of_every_op() -> Vec<String> {
         "84 18 1d id:02 01 82 a3 01 01 02 sign:07 03 seal:07 a3 01 02 02 sign:08 03 seal:08",
         "82 18 1e a3 01 0c 02 hash:0c 03 00",
         "81 18 1f",
+        "82 18 20 id:02",
     ];
     rows.extend(texts.map(|text| text.replace("NO_RULE", NO_RULE)));
     rows

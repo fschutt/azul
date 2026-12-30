@@ -720,6 +720,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "admin_override_adds_managers_only_and_only_to_an_orphaned_space",
     ),
     (
+        "spaces_override_brings_the_key",
+        "an_admin_names_a_manager_without_the_key",
+    ),
+    (
         "spaces_override_for_external",
         "an_external_member_never_gets_the_admin_override",
     ),
