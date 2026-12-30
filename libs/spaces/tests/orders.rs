@@ -10,7 +10,7 @@ use azlin_regbase::{LogName, RecordNumber, RecordPlace, SealPublic};
 use azlin_seams::{AccountKind, AccountRole, MemberKind, Span, Stamp};
 use azlin_spaces::{
     check_tables, Actor, FileRequest, Grantee, HistoryMode, LogEndRow, RekeyReason, RequestRow,
-    RequestWrapNeed, SpaceDelta, SpaceKind, SpaceOp, SpaceOpName, SpaceRefusal, SpaceRole,
+    SpaceDelta, SpaceKind, SpaceOp, SpaceOpName, SpaceRefusal, SpaceRole,
     TableName, UpTo,
 };
 use azul_crypto::registry::SUITE_STRONG_1024;
@@ -227,28 +227,19 @@ fn only_a_manager_gives_these_orders() {
     }
 }
 
-/// Whoever may send files needs the address of the request, and he gets it once.
+/// Whoever may only send files gets no key with his grant. The key of the request stands in the list, signed by a manager,
+/// and he seals his files to that one.
 #[test]
-fn an_uploader_gets_the_address_of_his_request() {
+fn an_uploader_needs_no_key_with_his_grant() {
     let mut w = created();
     w.do_by(1, sets(inbox(1, None)));
     let effects = w.do_by(1, grant_op(m(8), SpaceRole::Uploader));
-    let need = RequestWrapNeed {
-        to: m(8),
-        request: request(1),
-    };
-    assert_eq!(effects.request_wraps, [need]);
-    assert_eq!(effects.wraps, [], "he reads nothing");
-    let effects = w.do_by(
-        1,
-        grant_full(
-            m(8),
-            SpaceRole::Uploader,
-            Some(10),
-            azlin_spaces::Payer::Owner,
-        ),
-    );
-    assert_eq!(effects.request_wraps, []);
+    assert_eq!(effects.wraps, []);
+    assert_eq!(effects.later.wraps, []);
+    // The next key of the space is not for him either.
+    let effects = w.do_by(1, rekey_op(2, 2));
+    let to: Vec<Grantee> = effects.wraps.iter().map(|need| need.to).collect();
+    assert_eq!(to, [m(1)]);
 }
 
 /// Bob (8) sends files, and leaves the team with entry 61 of its log. A phone that was off since entry 60 makes
