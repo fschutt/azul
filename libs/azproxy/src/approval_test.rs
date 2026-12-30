@@ -386,7 +386,8 @@ fn an_approval_that_cannot_be_looked_at_is_a_failure_and_not_a_site_without_one(
     let setup = setup();
     assert_eq!(load(&setup.proxy, HOST).unwrap().map(|_| ()), None);
     // where the folder of the approvals should be lies a file
-    let _ = std::fs::remove_dir(super::dir(&setup.proxy));
+    std::fs::create_dir_all(super::dir(&setup.proxy)).unwrap();
+    std::fs::remove_dir(super::dir(&setup.proxy)).unwrap();
     std::fs::write(super::dir(&setup.proxy), b"").unwrap();
     assert_eq!(load(&setup.proxy, HOST).map(|_| ()).unwrap_err().exit, 74);
 }
