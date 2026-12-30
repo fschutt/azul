@@ -61,6 +61,11 @@ pub struct Pushed {
 }
 
 impl Pushed {
+    /// Every shard on the disk lay where it belongs when the pass looked.
+    pub(super) fn found_nothing(&self) -> bool {
+        self.copied == 0 && self.deleted == 0 && self.left == 0 && self.errors.is_empty()
+    }
+
     pub(super) fn add(&mut self, o: Pushed) {
         self.copied = self.copied.saturating_add(o.copied);
         self.bytes = self.bytes.saturating_add(o.bytes);

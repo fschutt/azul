@@ -1312,14 +1312,16 @@ impl PgEngine {
                 .find(|(p, _)| *p == pg)
                 .is_some_and(|(_, h)| h.in_place())
         };
-        let settled = (tasks.is_empty() && surveyed_all)
-            || (!paused
-                && surveyed_all
-                && !self.stop.load(Ordering::Relaxed)
-                && tasks.iter().all(|t| in_place(t.pg))
-                && report.pushed.iter().all(|(_, p)| {
-                    p.copied == 0 && p.deleted == 0 && p.left == 0 && p.errors.is_empty()
-                }));
+        // A shard on one of this server's disks that belongs elsewhere holds it too, also when no
+        // group of this server needs work: its group may be another server's, or no list of that
+        // group names this disk. One example: a chunk lies 3 + 3 on two servers, because the third
+        // was away. This server says "settled" and goes down for its update, and 3 are left. A
+        // paused repair does not look at the disks, so it cannot say it either.
+        let settled = !paused
+            && surveyed_all
+            && !self.stop.load(Ordering::Relaxed)
+            && tasks.iter().all(|t| in_place(t.pg))
+            && report.pushed.iter().all(|(_, p)| p.found_nothing());
         if settled {
             self.settled();
             self.keep(|k| k.settled_epoch = Some(view.epoch()));
@@ -2112,6 +2114,9 @@ mod short_test;
 
 #[cfg(test)]
 mod dispute_test;
+
+#[cfg(test)]
+mod settled_test;
 
 #[cfg(test)]
 #[path = "../review27/pg.rs"]
