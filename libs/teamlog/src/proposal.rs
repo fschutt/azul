@@ -228,9 +228,8 @@ pub(crate) enum VerifiedSigner {
 
 /// An entry whose signatures hold: the witness `admit` takes. Only `verify_signatures` makes one.
 ///
-/// It records which signature verified (the signer's, and the cosignatures that did: a cosignature
-/// that does not verify, or of an unknown device, is left out and counts for nothing), for which members a
-/// passkey of the signed list said yes, and it keeps the entry.
+/// It records who signed and who signed along, and for which members a passkey of the signed list said yes, and
+/// it keeps the entry.
 ///
 /// Implements planning/architecture.md section 5.9 ("every entry is signed by a device whose role
 /// allows it") and the brief's `Proposal` witness.
@@ -271,23 +270,14 @@ impl Proposal {
         &self.signer
     }
 
-    /// Whose signatures beside the signer's verified over this entry's preimage, in the order of the
-    /// entry, each once.
+    /// Whose signatures the entry has beside the signer's, in the order of the entry, each once.
     pub(crate) fn cosigners(&self) -> &[CosignedBy] {
         &self.cosigners
     }
 
-    /// The devices among the cosigners.
-    pub(crate) fn cosigning_devices(&self) -> impl Iterator<Item = &DeviceId> {
-        self.cosigners.iter().filter_map(|by| match by {
-            CosignedBy::Device { device } => Some(device),
-            CosignedBy::Recovery { .. } => None,
-        })
-    }
-
-    /// Whether this member said yes to the entry with a passkey of the signed list. The member signed the
-    /// entry too, as the signer or as a cosigner.
-    pub(crate) fn has_person(&self, member: &MemberId) -> bool {
-        self.persons.contains(member)
+    /// The members who said yes to the entry with a passkey of the signed list. Each of them signed the entry
+    /// too, as the signer or as a cosigner.
+    pub(crate) fn persons(&self) -> &BTreeSet<MemberId> {
+        &self.persons
     }
 }

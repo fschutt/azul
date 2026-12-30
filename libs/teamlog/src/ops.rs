@@ -17,9 +17,11 @@
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_policy::{AdminQuorum, PolicyPatch};
+use azlin_policy::{AdminQuorum, Policy, PolicyPatch};
 use azlin_regbase::{PasskeyId, Place, SealPublic, SignerId, SignerPublic, Way};
-use azlin_seams::{ByteCount, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind, Stamp};
+use azlin_seams::{
+    hash48, ByteCount, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind, Stamp,
+};
 
 use crate::account::AccountRandom;
 use crate::devices::PublicKeys;
@@ -595,6 +597,20 @@ pub const MOST_PASSKEYS: usize = 16;
 /// Caller: `codec.rs`, `admit.rs`.
 pub const MOST_WAYS: usize = 2;
 
+/// The domain of [`note_hash`].
+///
+/// Implements planning/architecture.md section 2.5.
+pub const NOTE_DOMAIN: &str = "azlin-device-note-v1";
+
+/// The hash that a `device_add` entry has for the sealed note that travels beside it.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: the device that lets another one in, the new device, the node.
+pub fn note_hash(sealed: &[u8]) -> Hash48 {
+    hash48(NOTE_DOMAIN, &[sealed])
+}
+
 /// One op of the team log with its arguments (planning/architecture.md section 5.9, the table of
 /// ops). Which signer may make which op, and under what conditions, is `authority.rs` and
 /// `admit.rs`; what an op does to the state is `apply.rs`.
@@ -605,8 +621,7 @@ pub const MOST_WAYS: usize = 2;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
     /// `genesis`: the account's first entry. It makes the first owner (`owner`) and the owner's first
-    /// device, and pins the genesis hash. The account's kind comes from the registry's account row
-    /// (`TeamState::empty`).
+    /// device, and pins the genesis hash.
     Genesis {
         /// The first owner's member id.
         owner: MemberId,
@@ -619,6 +634,9 @@ pub enum Op {
         /// 16 random bytes. The number of the account is the hash over them and over the key of the device
         /// ([`crate::account::account_number`]), so nobody else can send the first entry of this account.
         random: AccountRandom,
+        /// All rules of the account, by value. The table of the usual values is part of the program and
+        /// changes with it, so two servers that read one log at different times could not agree about it.
+        policy: Policy,
     },
     /// `device_add`: a new device for `member`. The member's own device approves at once; admins
     /// approve by quorum and the device starts in its hold.
@@ -629,8 +647,8 @@ pub enum Op {
         device: DeviceId,
         /// The new device's keys.
         keys: PublicKeys,
-        /// The hash of the note that travels beside the entry: what the new device has to know to notice an
-        /// older state of the storage.
+        /// The hash of the note that travels beside the entry ([`note_hash`]): what the new device has to
+        /// know to notice an older state of the storage.
         note: Option<Hash48>,
     },
     /// `device_remove`: takes out one or several devices of one person. It counts at once.
