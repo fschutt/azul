@@ -363,6 +363,26 @@ fn a_switch_that_is_asked_for_twice_happens_once_and_leaves_the_version_up() {
     runner.shutdown();
 }
 
+/// RED when a site goes to another network between the jobs of a switch and the switch: the tables would be those of the new version, and the old one would be live.
+#[test]
+fn a_site_does_not_leave_its_network_in_the_middle_of_a_switch() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let dir = rig.scratch.path().join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    runner.add(plan_with_a_long_job(&rig, Mode::Live, &dir)).unwrap();
+    wait_until("the job to run", || dir.join("hold.started").exists());
+    assert_eq!(runner.leaves("blog.test", Duration::from_secs(20)), Left::RunsThrough("the switch to v2".to_string()));
+    wait_until("the version to be live", || site_of(&runner)["live"] == 2);
+    assert!(dir.join("hold.ended").exists());
+    wait_until("the site to leave", || runner.leaves("blog.test", Duration::from_secs(20)) == Left::Ended);
+    assert_eq!(runner.add(plan_with_a_long_job(&rig, Mode::Live, &dir)).unwrap_err().status, 409);
+    runner.stays("blog.test");
+    live_version(&runner, &rig, 3, "");
+    runner.shutdown();
+}
+
 /// The same for a preview that goes live, announced by a proxy that looks again and again.
 #[test]
 fn a_preview_that_goes_live_stays_up_however_often_the_proxy_asks() {

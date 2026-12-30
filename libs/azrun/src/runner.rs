@@ -44,6 +44,7 @@ use crate::{
     setup::Order,
     stands::Stands,
     words::Kept,
+    works,
 };
 
 /// A call that could not be done: the status and the sentence of the answer.
@@ -92,6 +93,18 @@ impl Drop for Switching<'_> {
             site.switching.remove(&self.version);
         }
     }
+}
+
+/// Whether something still works on the folders of a site ([`Runner::leaves`]).
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// All versions, jobs and setup steps have ended.
+    Ended,
+    /// One of them did not end in time.
+    NotInTime,
+    /// This one must not be cut in the middle, so nothing was stopped, and the site goes on.
+    RunsThrough(String),
 }
 
 type Sites = BTreeMap<String, Site>;
@@ -508,6 +521,10 @@ impl Runner {
             break found;
         };
         let _switching = Switching { runner: self, site: site_name, version };
+        // Over all of its jobs: nobody takes the site to another network between two of them, or before the version is live.
+        let Some(_work) = shared.works.begin(&format!("the switch to v{version}"), works::Kind::RunsThrough) else {
+            return Err(ApiError::new(409, format!("the files of {site_name} are being copied to another network, so version {version} does not go live here")));
+        };
         let kill_after = Duration::from_secs(self.ctx.limits.kill_after_seconds);
         let results = jobs::run_all(&instance, &When::BeforeSwitch, kill_after, &|| false);
         if let Some(bad) = results.iter().find(|result| !result.ok()) {
@@ -570,40 +587,57 @@ impl Runner {
         self.book(site).line("runner", text);
     }
 
-    /// Ends every version of a site and lets none start any more, until [`Runner::stays`]. Returns whether all have ended after `wait`.
-    pub(crate) fn leaves(&self, site_name: &str, wait: Duration) -> bool {
-        let ending: Vec<Arc<Instance>> = {
+    /// Ends every version of a site with its jobs and lets none start any more, until [`Runner::stays`]. It waits for the end of each, for `wait` at most.
+    pub(crate) fn leaves(&self, site_name: &str, wait: Duration) -> Left {
+        let (ending, works): (Vec<Arc<Instance>>, Arc<works::Works>) = {
             let mut sites = locked(&self.sites);
+            let Some(site) = sites.get_mut(site_name) else {
+                locked(&self.leaving).insert(site_name.to_string());
+                return Left::Ended;
+            };
+            if let Err(name) = site.shared.works.close() {
+                return Left::RunsThrough(name);
+            }
             locked(&self.leaving).insert(site_name.to_string());
-            let Some(site) = sites.get_mut(site_name) else { return true };
             if let Some((_, schedule)) = site.schedule.take() {
                 schedule.stop();
             }
             site.live = None;
             site.wanted_live = None;
             site.anew.clear();
-            site.versions.values().map(Arc::clone).collect()
+            (site.versions.values().map(Arc::clone).collect(), Arc::clone(&site.shared.works))
         };
         for instance in &ending {
             instance.stop();
         }
-        ending.iter().all(|instance| instance.wait_ended(wait))
+        // The jobs last: one of a version that nobody knows any more can still run.
+        if ending.iter().all(|instance| instance.wait_ended(wait)) && works.wait_ended(wait) {
+            Left::Ended
+        } else {
+            Left::NotInTime
+        }
     }
 
     /// Lets no version of a site start until [`Runner::stays`]. False, and nothing is changed, when one runs, ends just now, or is a preview that the
-    /// folders of the site are copied for.
+    /// folders of the site are copied for, or when a job of the site runs.
     pub(crate) fn keeps_out(&self, site_name: &str) -> bool {
         let sites = locked(&self.sites);
-        let is_empty = sites.get(site_name).is_none_or(|site| site.copying.is_empty() && site.versions.values().all(|version| version.wait_ended(Duration::ZERO)));
+        let has_ended = |site: &Site| site.copying.is_empty() && site.versions.values().all(|version| version.wait_ended(Duration::ZERO));
+        // The last question changes something: no job begins from here on.
+        let is_empty = sites.get(site_name).is_none_or(|site| has_ended(site) && site.shared.works.close_at_rest());
         if is_empty {
             locked(&self.leaving).insert(site_name.to_string());
         }
         is_empty
     }
 
-    /// The versions of the site may start here again.
+    /// The versions of the site may start here again, and their jobs run.
     pub(crate) fn stays(&self, site_name: &str) {
+        let sites = locked(&self.sites);
         locked(&self.leaving).remove(site_name);
+        if let Some(site) = sites.get(site_name) {
+            site.shared.works.open();
+        }
     }
 
     /// Takes an order of the owner for the setup of a version ([`crate::setup`]). The state of the version says how it went.

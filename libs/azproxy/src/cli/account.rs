@@ -308,22 +308,32 @@ mod over_ssh {
 
     /// What is open about an account of another computer of the owner, in sentences. This one can neither end the account nor replace it. A leaving is settled only when
     /// every server that stays shows a key, and none of the keys that were there when the server went. A server that is silent or has no key shows nothing, and with
-    /// no server left nobody does.
+    /// no server left nobody does. When a server was silent at the removal, the first time that all of them show a key says which ones count ([`Shown::compared`]).
     fn elsewhere(ssh: &dyn SshTransport, home: &Home, leaving: &Leaving) -> Result<Vec<String>, Failure> {
         let out = out_elsewhere(home, leaving)?;
         let (Some(network), false) = (&leaving.network, out.is_empty()) else { return Ok(Vec::new()) };
         let is_known = |shown: &Shown| match shown {
-            Shown::Keys(_) => true,
+            Shown::Keys(_) | Shown::Partly(_) | Shown::Since(_) => true,
             Shown::NotKnown => false,
         };
         let now = if out.iter().any(|(_, shown)| is_known(shown)) { keys_of_all(ssh, home, &keepers(home, network)?, &leaving.scope) } else { None };
-        let is_over = |shown: &Shown| match (shown, &now) {
-            (Shown::Keys(before), Some(now)) => !before.iter().any(|key| now.contains(key)),
-            (Shown::NotKnown, _) | (Shown::Keys(_), None) => false,
-        };
-        let (over, open): (Vec<_>, Vec<_>) = out.into_iter().partition(|(_, shown)| is_over(shown));
+        let (mut over, mut open, mut learnt) = (Vec::new(), Vec::new(), Vec::new());
+        for (server, before) in out {
+            match now.as_ref().map_or_else(|| Some(before.clone()), |now| before.compared(now)) {
+                None => over.push(server),
+                Some(known) => {
+                    if known != before {
+                        learnt.push((server.clone(), known.clone()));
+                    }
+                    open.push((server, known));
+                }
+            }
+        }
+        if !learnt.is_empty() {
+            acme_change::known_since(home, &leaving.scope, &learnt)?;
+        }
         if !over.is_empty() {
-            acme_change::settled_elsewhere(home, &leaving.scope, &over.into_iter().map(|(server, _)| server).collect::<Vec<_>>())?;
+            acme_change::settled_elsewhere(home, &leaving.scope, &over)?;
         }
         Ok(open.iter().map(|(server, shown)| line_elsewhere(network, server, shown)).collect())
     }
@@ -341,6 +351,7 @@ mod over_ssh {
         let name = &server.name;
         match shown {
             Shown::Keys(_) => format!("the network {network} has an ACME account that another computer of yours made, and {name} still knows its key. On that computer: azproxy acme new-account --network {network}"),
+            Shown::Partly(_) | Shown::Since(_) => format!("the network {network} has an ACME account that another computer of yours made, and {name} may still know its key: not every server answered when {name} went out. On that computer: azproxy acme new-account --network {network}. When you did that after {name} went out: azproxy acme done --network {network}"),
             Shown::NotKnown => format!("whether the network {network} has an ACME account of another computer of yours is not known: not every server answered when {name} went out. If there is one, {name} still knows its key. On that computer: azproxy acme new-account --network {network}. When it is done, or when there is none: azproxy acme done --network {network}"),
         }
     }
