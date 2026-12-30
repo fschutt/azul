@@ -3,8 +3,11 @@
 use std::sync::Mutex;
 
 use azlin_creds::Signer;
+use azlin_keycert::Role;
 use azlin_keys::Secret;
+use azlin_proto::placement::fixture;
 use azlin_proto::placement::sign::PublicKeys;
+use azlin_proto::units::UnixSecs;
 
 use super::super::payments_key::tests::{first_map, T0};
 use super::*;
@@ -65,6 +68,14 @@ fn invited() -> EntitlementClaims {
     }
 }
 
+/// The same plan, made out to Anna's account.
+fn hers() -> EntitlementClaims {
+    EntitlementClaims {
+        whom: EntitlementFor::Account(ANNA),
+        ..invited()
+    }
+}
+
 fn signed(key: &SeedSigner, claims: EntitlementClaims) -> Vec<u8> {
     let paper = sign_entitlement(key, claims, &mut OsEntropy).expect("a paper");
     paper.encode().expect("bytes")
@@ -82,7 +93,7 @@ struct Servers {
 impl Servers {
     fn with(map: &ClusterMap, now: i64, has: Option<Vec<u8>>) -> Servers {
         Servers {
-            anchors: payments_key::anchors_of(map),
+            anchors: payments_key::anchors_of(map, &[]),
             now,
             has: Mutex::new(has),
             others: Mutex::default(),
@@ -161,7 +172,7 @@ async fn set(
         operator.asked.lock().unwrap().push(question.to_string());
         Ok(operator.says)
     };
-    set_with(map, args, key, servers, &asks, servers.now).await
+    set_with(map, &[], args, key, servers, &asks, servers.now).await
 }
 
 /// RED when the operator cannot go on with an account whose last day has come. In a cluster of one's own nobody pays, so nobody but
@@ -172,7 +183,7 @@ async fn an_account_of_ones_own_cluster_goes_on_after_its_first_end() {
     // a hundred and three days later: the plan of the invitation is over since two
     let now = T0 + 103 * DAY;
     let servers = Servers::with(&map, now, Some(signed(&key, invited())));
-    let operator = Operator::who_says(false);
+    let operator = Operator::who_says(true);
     let next_end = SetArgs {
         until: Some(Until::Day(day(400))),
         ..nothing_named()
@@ -181,7 +192,6 @@ async fn an_account_of_ones_own_cluster_goes_on_after_its_first_end() {
     let Done::Changed { before, now: gets } = done.expect("it goes on") else {
         panic!("nothing was changed");
     };
-    assert_eq!(operator.questions(), 0, "the account loses nothing");
     let before = before.expect("the plan of the invitation");
     assert_eq!(before.last_day, Some(day(100)));
     assert_eq!(gets.last_day, Some(day(400)));
@@ -208,14 +218,36 @@ async fn an_account_of_ones_own_cluster_goes_on_after_its_first_end() {
     let done = done.expect("it has no end");
     assert!(text(&done, now).contains("no end"));
     assert_eq!(servers.claims().period_until, None);
-    assert_eq!(operator.questions(), 0);
+    // He was asked once, for the invitation. The next plan is made out to Anna and takes nothing away.
+    assert_eq!(operator.questions(), 1);
+}
+
+/// RED when a server shows the invitation of somebody else, with 10 TB, and the operator gives that to Anna without having seen it.
+#[tokio::test]
+async fn an_invitation_is_shown_because_it_does_not_say_whose_it_is() {
+    let (key, map) = cluster();
+    let of_somebody = EntitlementClaims {
+        quota: ByteCount::new(10_000_000_000_000),
+        ..invited()
+    };
+    let servers = Servers::with(&map, T0, Some(signed(&key, of_somebody.clone())));
+    let operator = Operator::who_says(false);
+    let never = SetArgs {
+        until: Some(Until::Never),
+        ..nothing_named()
+    };
+    let done = set(&map, &never, &key, &servers, &operator).await;
+    assert_eq!(done.expect("a no is no error"), Done::Left);
+    assert_eq!(servers.claims(), of_somebody);
+    let asked = operator.asked.lock().unwrap().join("\n");
+    assert!(asked.contains("10.0 TB"), "{asked}");
 }
 
 /// *Example:* `--space 4TB` for a team of five until the end of the year: the five and the last day stay.
 #[tokio::test]
 async fn only_what_is_named_changes() {
     let (key, map) = cluster();
-    let servers = Servers::with(&map, T0, Some(signed(&key, invited())));
+    let servers = Servers::with(&map, T0, Some(signed(&key, hers())));
     let operator = Operator::who_says(false);
     let more = SetArgs {
         space: space("4TB"),
@@ -264,11 +296,11 @@ async fn an_account_loses_nothing_without_a_yes() {
         ),
     ];
     for (args, what) in less {
-        let servers = Servers::with(&map, T0, Some(signed(&key, invited())));
+        let servers = Servers::with(&map, T0, Some(signed(&key, hers())));
         let operator = Operator::who_says(false);
         let done = set(&map, &args, &key, &servers, &operator).await;
         assert_eq!(done.expect("a no is no error"), Done::Left);
-        assert_eq!(servers.claims(), invited(), "{what}");
+        assert_eq!(servers.claims(), hers(), "{what}");
         let asked = operator.asked.lock().unwrap().join("\n");
         assert!(asked.contains(what), "{asked}");
         assert!(
@@ -283,12 +315,11 @@ async fn an_account_loses_nothing_without_a_yes() {
     }
     // an end where there was none is one that comes earlier
     let endless = EntitlementClaims {
-        whom: EntitlementFor::Account(ANNA),
         period_until: None,
-        ..invited()
+        ..hers()
     };
-    assert_eq!(gets_less(&endless, &invited()).len(), 1);
-    assert!(gets_less(&invited(), &endless).is_empty());
+    assert_eq!(gets_less(&endless, &hers()).len(), 1);
+    assert!(gets_less(&hers(), &endless).is_empty());
 }
 
 /// RED when a run takes away what somebody else has just given. The number that is too low is the sign, and a higher one is no answer.
@@ -300,13 +331,12 @@ async fn whoever_was_slower_looks_and_asks_again() {
         ..nothing_named()
     };
     let ten_seats = || EntitlementClaims {
-        whom: EntitlementFor::Account(ANNA),
         seats: 10,
         version: 2,
-        ..invited()
+        ..hers()
     };
     let raced = || {
-        let servers = Servers::with(&map, T0, Some(signed(&key, invited())));
+        let servers = Servers::with(&map, T0, Some(signed(&key, hers())));
         *servers.others.lock().unwrap() = vec![signed(&key, ten_seats())];
         servers
     };
@@ -424,6 +454,41 @@ async fn a_plan_of_a_stolen_key_is_no_beginning() {
     let held = servers.claims();
     assert_eq!(held.quota, ByteCount::new(2_000_000_000_000));
     assert_eq!(held.version, 1);
+}
+
+/// RED when the operator goes on with a plan of 10 TB that a thief has signed. The map names the stolen key until its day, and the word of
+/// the operator stands beside the map.
+#[tokio::test]
+async fn a_key_that_was_ended_counts_only_for_what_it_signed_before() {
+    let (old, mut map) = cluster();
+    let now = T0 + 3 * DAY;
+    let new = SeedSigner::generate(&mut OsEntropy).expect("a key");
+    let public = PublicKeys::from_signer(&new.public().to_bytes()).expect("a key of a map");
+    map::name_payments_key(&mut map, &public, now).expect("the next one");
+    let big = EntitlementClaims {
+        quota: ByteCount::new(10_000_000_000_000),
+        issued_at: DayStart::of(at(T0 + DAY)),
+        version: 900,
+        ..hers()
+    };
+    let never = SetArgs {
+        until: Some(Until::Never),
+        ..nothing_named()
+    };
+    for (stolen, counts) in [(T0 + DAY, false), (T0 + 2 * DAY, true)] {
+        let by = fixture::map_key(1);
+        let stolen = UnixSecs::new(stolen);
+        let word = SignerRevocation::issue(Role::Payments, old.public().id(), stolen, &by);
+        let ended = [word.expect("a word")];
+        let servers = Servers {
+            anchors: payments_key::anchors_of(&map, &ended),
+            ..Servers::with(&map, now, Some(signed(&old, big.clone())))
+        };
+        let asks = |_: &str| -> anyhow::Result<bool> { Ok(true) };
+        let done = set_with(&map, &ended, &never, &new, &servers, &asks, now).await;
+        assert_eq!(done.is_ok(), counts);
+        assert_eq!(servers.claims().version, if counts { 901 } else { 900 });
+    }
 }
 
 #[test]
