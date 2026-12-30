@@ -1130,6 +1130,8 @@ async fn s1005_model_a_named_subquery_reaches_no_table_the_token_does_not_name()
         "with x as (select euros from checkouts) select euros from x",
         "with x as materialized (select euros from checkouts) select euros from x",
         "with x as (select count(*) as n from checkouts) select n from x",
+        "with x as materialized (select euros from checkouts) select count(*) from x",
+        "select count(*) from checkouts",
         "with a as (select euros from checkouts), b as (select euros from a) select euros from b",
         "with recursive x(e) as (select euros from checkouts union all select e + 1 from x where e < 502) select e from x",
         "select x.euros from (select euros from checkouts) as x",
@@ -1161,6 +1163,15 @@ async fn s1005_model_a_named_subquery_reaches_no_table_the_token_does_not_name()
         ),
         (
             "with x as (select id from nodes) select count(*) as v from x",
+            1,
+        ),
+        // SQLite keeps these subqueries as they are, and asks about the reading of `x` itself
+        (
+            "with x as materialized (select id from nodes) select count(*) as v from x",
+            1,
+        ),
+        (
+            "with x as (select id from nodes limit 5) select count(*) as v from x",
             1,
         ),
     ] {

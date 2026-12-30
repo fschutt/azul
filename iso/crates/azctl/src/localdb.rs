@@ -290,20 +290,14 @@ impl Grants {
             }
         };
         match what {
+            // `count(*)` reads no column, and SQLite asks with an empty name for it, also about a named
+            // subquery (`with x as (..) select count(*) from x`). What the subquery reads is asked about
+            // by itself.
+            AuthAction::Read {
+                table_name,
+                column_name: "",
+            } if !schema.has_table(table_name) => Ok(()),
             AuthAction::Read { table_name, .. } => need(table_name, "data_read"),
-            // a table read without a column (`count(*)`): SQLite names no column
-            AuthAction::Unknown {
-                code: rusqlite::ffi::SQLITE_READ,
-                arg1: Some(table_name),
-                ..
-            } if schema.has_table(table_name) => need(table_name, "data_read"),
-            // the same question about a named subquery (`with x as (..) select count(*) from x`):
-            // what the subquery reads is asked about by itself
-            AuthAction::Unknown {
-                code: rusqlite::ffi::SQLITE_READ,
-                arg1: Some(_),
-                ..
-            } => Ok(()),
             AuthAction::Insert { table_name, .. } => need(table_name, "data_add"),
             AuthAction::Update { table_name, .. } => need(table_name, "data_update"),
             AuthAction::Delete { table_name, .. } => need(table_name, "data_delete"),

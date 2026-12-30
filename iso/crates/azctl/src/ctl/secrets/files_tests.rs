@@ -195,8 +195,8 @@ fn a_commit_holds_a_link_itself_and_not_the_file_behind_it() {
     assert!(secrets::commit(&desk.repo, "a link").unwrap());
     let changes = git::last_changes(&desk.repo, &["live/old.yaml.age".to_string()]).unwrap();
     assert_eq!(changes.len(), 1);
-    let held = gix::open(&desk.repo)
-        .unwrap()
+    let repo = gix::open(&desk.repo).unwrap();
+    let held = repo
         .head_tree()
         .unwrap()
         .lookup_entry_by_path("live/old.yaml.age")

@@ -580,7 +580,13 @@ pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
 }
 
 /// Who a variable is for, as far as the children of a run are concerned.
-#[cfg_attr(not(feature = "host"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "host"),
+    allow(
+        dead_code,
+        reason = "without the host commands no run has a secret of its own to keep from its children"
+    )
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reader {
     /// Any program may see it (`PATH`, `AZLIN_TOKEN_URL`).

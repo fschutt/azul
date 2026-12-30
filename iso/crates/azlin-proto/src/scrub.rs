@@ -391,8 +391,11 @@ fn address_users(s: &str) -> String {
         let Some(user) = s.get(start..end).and_then(|a| a.rfind('@')) else {
             continue;
         };
-        let before = s.get(..scheme_end).unwrap_or("").to_ascii_lowercase();
-        let web = before.ends_with("http") || before.ends_with("https");
+        let web = [&b"http"[..], b"https"].iter().any(|scheme| {
+            let begin = scheme_end.checked_sub(scheme.len());
+            let word = begin.and_then(|begin| b.get(begin..scheme_end));
+            word.is_some_and(|word| word.eq_ignore_ascii_case(scheme))
+        });
         let password = s.get(start..start + user).and_then(|u| u.find(':'));
         let secret = match password {
             _ if web => start,
