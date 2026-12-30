@@ -60,6 +60,8 @@ pub mod screencap;
 pub mod share;
 /// Device sensors and state probes (`sensors::ensure_started` for motion events, plus cached `power`, `battery`, and `network` queries).
 pub mod sensors;
+/// One engine behind all copies of a handle.
+pub(crate) mod shared_handle;
 /// Polled desktop state (`DesktopState::query`): foreground app, cursor position, lock state, and display sleep.
 pub mod desktop_state;
 /// The user's session: the screen locked or unlocked, the machine about to

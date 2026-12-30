@@ -12,6 +12,8 @@ use core::ffi::c_void;
 use azul_core::audio::{AudioFrame, OptionAudioFrame};
 use azul_css::{AzString, F32Vec, OptionString, U8Vec};
 
+use crate::desktop::extra::shared_handle;
+
 pub use azul_core::audio::{AudioFileInfo, OptionAudioFileInfo};
 
 /// One open audio file, decoding: what the [`AudioFileDecoder`] handle and the player share.
@@ -589,11 +591,11 @@ pub struct AudioFileDecoder {
 
 impl Clone for AudioFileDecoder {
     fn clone(&self) -> Self {
-        // Non-owning shallow copy (the FFI handle convention): only the original frees.
         AudioFileDecoder {
-            ptr: self.ptr,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<DecoderInner>(self.ptr) },
             error: self.error.clone(),
-            run_destructor: false,
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -663,7 +665,7 @@ impl AudioFileDecoder {
     fn from_result(source: Result<FileSource, String>) -> AudioFileDecoder {
         match source {
             Ok(source) => AudioFileDecoder {
-                ptr: Box::into_raw(Box::new(DecoderInner { source })) as *mut c_void,
+                ptr: shared_handle::owned(DecoderInner { source }),
                 error: OptionString::None,
                 run_destructor: true,
             },
@@ -787,9 +789,8 @@ impl AudioFileDecoder {
 
     fn drop_inner(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut DecoderInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<DecoderInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;
