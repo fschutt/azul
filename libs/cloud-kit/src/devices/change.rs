@@ -245,7 +245,7 @@ impl ThisDevice {
         Err(last)
     }
 
-    fn send(&self, sends: Sends, change: &TeamChange) -> Result<EntryAdded, Fault> {
+    pub(super) fn send(&self, sends: Sends, change: &TeamChange) -> Result<EntryAdded, Fault> {
         let mut again = 1;
         loop {
             let sent = self.asked(|| Ok(block_on(sends.send(self.client(), change))??));

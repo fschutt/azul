@@ -40,10 +40,12 @@
 use azlin_cluster_map::keys::{key_trust, MapTrust};
 use azlin_contract::ReadOnlyWhy;
 use azlin_erasure::NotAgain;
+use azlin_keys::Span;
 use azlin_links::PublicLinkId;
 use azlin_regbase::{AccountId, DayStart, LeaderTime, SignedBytes};
 
 use super::ban;
+use super::entitlement::issued_too_late;
 use super::held::noted;
 use super::lifecycle::{derive_state, log_line, plus, settle, step_lines, Detail};
 use super::refusal::{refused, stale, AccountOutcome, AccountRefusal, AccountReply, AccountWrite};
@@ -58,6 +60,13 @@ use crate::store::{Change, RegistryRead};
 /// How many new keys of a link the operator's order follows. Each new key gives the link a new id, and the maker can have changed it after
 /// somebody has reported it. Behind so many the order is refused, and the operator turns all links of the account off.
 const NEW_KEYS_MOST: usize = 10_000;
+
+/// So far the number and the day of an order may lie ahead of the time of its entry. An order that is further ahead is refused, and its number is
+/// not used up.
+///
+/// Example: somebody has the operator's map key for an hour and signs an order about Emil's account with the highest number that there is. If it
+/// counted, every later order would be an old one, and nobody could unlock the account again.
+pub const ORDER_AHEAD_MOST: Span = Span::days(1);
 
 /// What the operator does to an account (COMMANDS2 section 12: `lock`, `unlock`, `ban`, `unban`,
 /// `archive`; and the public links the reports of five devices paused, section 3.9).
@@ -114,10 +123,10 @@ pub struct OperatorFacts {
     /// What the operator does.
     pub action: OperatorAction,
     /// The account's sequence number of the row: it must be higher than the account's
-    /// `operator_seq` to apply, so numbers start at 1.
+    /// `operator_seq` to apply, so numbers start at 1. The operator's program takes the second in which it signs, or one more than the
+    /// highest number that it knows. See [`ORDER_AHEAD_MOST`].
     pub seq: u64,
-    /// The day the operator signed the row (carried for the glue and azctl; DRIFT X-DELTA-W1S9D-15:
-    /// no rule here reads it).
+    /// The day the operator signed the row. A ban is judged by it, and a day more than a day ahead is refused.
     pub signed_at: DayStart,
 }
 
@@ -260,9 +269,10 @@ fn door(row: &AccountRow, door: AccountDoor) -> Option<Edit> {
 fn ban_edit(
     row: &AccountRow,
     until: DayStart,
+    signed: DayStart,
     now: LeaderTime,
 ) -> Result<Option<Edit>, AccountRefusal> {
-    let Some(edited) = ban::banned(row, until, now)? else {
+    let Some(edited) = ban::banned(row, until, signed, now)? else {
         return Ok(None);
     };
     let mut lines = vec![(LogAction::Ban, Detail::Plain)];
@@ -433,6 +443,12 @@ fn link_block(
     })
 }
 
+/// Whether an order lies further ahead than [`ORDER_AHEAD_MOST`], by its number or by its day.
+fn is_ahead(facts: &OperatorFacts, now: LeaderTime) -> bool {
+    let last = now.as_secs().saturating_add(ORDER_AHEAD_MOST.as_secs());
+    facts.seq > last || issued_too_late(facts.signed_at, now)
+}
+
 /// What a signed row leaves that changes nothing or is refused: its number.
 ///
 /// *Example:* row 7 archives an account, and is refused because the account is not locked. A year later
@@ -455,7 +471,8 @@ fn only_heard(row: &AccountRow, seq: u64, reply: AccountOutcome) -> Applied<Acco
 ///
 /// A row that does not verify is `Forbidden(bad_operator_row)` and changes nothing; a row for an
 /// account that does not exist is `NotFound`; a row whose sequence number is not higher than the
-/// account's `operator_seq` is `Stale { current }` and changes nothing (a replay); a row whose action
+/// account's `operator_seq` is `Stale { current }` and changes nothing (a replay); a row of the day after tomorrow is refused and
+/// changes nothing either ([`ORDER_AHEAD_MOST`]); a row whose action
 /// would change nothing or is refused leaves its number (`only_heard`); otherwise the account's row is written with
 /// the new sequence number, settled, together with the lines of the action and of the steps it
 /// caused. It emits no event and no effect. `EraseAgain` and `Link` go their own way (`erase_again`, `link_block`).
@@ -483,10 +500,13 @@ where
     if facts.seq <= row.operator_seq {
         return Ok(stale(row.operator_seq));
     }
+    if is_ahead(&facts, ctx.now) {
+        return Ok(refused(AccountRefusal::IssuedInTheFuture));
+    }
     let edit = match facts.action {
         OperatorAction::Lock => Ok(lock(&row)),
         OperatorAction::Unlock => Ok(unlock(&row, ctx.now)),
-        OperatorAction::Ban { until } => ban_edit(&row, until, ctx.now),
+        OperatorAction::Ban { until } => ban_edit(&row, until, facts.signed_at, ctx.now),
         OperatorAction::Unban => Ok(unban(&row, ctx.now)),
         OperatorAction::Door(to) => Ok(door(&row, to)),
         OperatorAction::LinksDisabled(disabled) => Ok(links(&row, disabled)),

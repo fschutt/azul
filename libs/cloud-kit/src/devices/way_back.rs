@@ -302,7 +302,8 @@ impl ComingBack {
             // `ThisDevice::first_space` asks again.
             Err(_the_storage_is_silent) => Vec::new(),
         };
-        self.folder.is_in(self.address, device.own(), spaces)?;
+        let own = (device.own(), self.owner.member);
+        self.folder.is_in(self.address, own, spaces)?;
         Ok(Returned { device, paper })
     }
 
