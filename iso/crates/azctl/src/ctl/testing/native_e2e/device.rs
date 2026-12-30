@@ -668,14 +668,14 @@ fn tried<T>(why: &NotDone) -> Try<T> {
         }
         // the node says no with an answer and then ends the connection with the same status
         NotDone::NoNode(NoLink::Refused(refusal)) if why.is_final() => {
-            let status = refusal.status().name().to_string();
+            let status = refusal.to_ask_next().status().name().to_string();
             Try::Never(failure(FailureKind::TurnedAway(status)))
         }
         NotDone::NoNode(NoLink::TurnedAway(status)) if why.is_final() => {
             Try::Never(failure(FailureKind::TurnedAway(status.name().to_string())))
         }
         NotDone::Refused(refusal) => {
-            let status = refusal.status().name().to_string();
+            let status = refusal.to_ask_next().status().name().to_string();
             Try::Never(failure(FailureKind::Refused(status)))
         }
         NotDone::NoRightAnyMore => Try::Never(failure(FailureKind::NoRightAnyMore)),
