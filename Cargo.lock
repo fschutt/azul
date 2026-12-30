@@ -1190,6 +1190,7 @@ dependencies = [
  "azlin-contacts-core",
  "azlin-mail-core",
  "azlin-pim",
+ "azlin-regbase",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
@@ -2196,6 +2197,7 @@ name = "azlin-mail-core"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit",
+ "azlin-client",
  "azlin-cloud-kit",
  "azlin-content",
  "azlin-crypto",
