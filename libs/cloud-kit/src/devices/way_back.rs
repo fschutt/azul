@@ -18,8 +18,8 @@ use std::{fmt, sync::Arc};
 
 use azlin_client::{
     enroll::{
-        paper_text, ways_with, Cards, Inside, NewWays, NoEntry, NoKeys, NoPersonKey, OldDevices,
-        OwnDevice, Paper, Renewed, WayBack, WayStanding,
+        paper_text, ways_with, Cards, NewWays, NoEntry, NoKeys, NoPersonKey, OldDevices, OwnDevice,
+        Paper, Renewed, WayBack, WayStanding, WithKey,
     },
     first::AccountAddress,
     signed_in::{read_team, TeamLog},
@@ -345,7 +345,7 @@ impl ComingBack {
 }
 
 /// The next key of the person, with a new paper. The cards of the people whom she trusts stay good.
-fn next_key(inside: &Inside<'_>, paper: &WayPublic) -> Result<TeamChange, NoEntry> {
+fn next_key(inside: &WithKey<'_>, paper: &WayPublic) -> Result<TeamChange, NoEntry> {
     let ways = ways_with(inside, std::slice::from_ref(paper))?;
     let next = Renewed::make(inside, NewWays::These(&ways), &mut OsEntropy)?;
     Ok(next.change().clone())
