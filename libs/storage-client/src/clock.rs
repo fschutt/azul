@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use azlin_chain::{TimeAnswer, TimeQuestion, TimeRefusal};
+use azlin_chain::{GroupTime, TimeAnswer, TimeQuestion, TimeRefusal};
 use azlin_regbase::MetaGroupId;
 use azlin_seams::{Span, Stamp};
 use azlin_wire::values::Told;
@@ -66,7 +66,7 @@ pub enum ComputerClock {
 #[derive(Clone, Copy, Debug)]
 struct Set {
     /// The time that was signed.
-    time: Stamp,
+    time: GroupTime,
     /// When the answer was here. It was signed before that, so what is counted from here on is at most as late as the answer was.
     at: Reading,
 }
@@ -78,7 +78,7 @@ struct Known {
     ///
     /// It never goes to the disk. An old answer does not fit to a new question anyway, so this only notices a group whose clock went
     /// back. And one answer from the year 2100, written down, would lock this device out for good.
-    latest: BTreeMap<MetaGroupId, Stamp>,
+    latest: BTreeMap<MetaGroupId, GroupTime>,
 }
 
 /// The time of the storage on this device.
@@ -94,34 +94,36 @@ impl Clock {
     }
 
     /// The latest time that this group has signed, for the check of the next answer.
-    pub(crate) fn latest(&self, group: MetaGroupId) -> Option<Stamp> {
+    pub(crate) fn latest(&self, group: MetaGroupId) -> Option<GroupTime> {
         held(&self.0).latest.get(&group).copied()
     }
 
     /// Takes a time that was checked ([`azlin_chain::TimeAnswer::check`]).
-    pub(crate) fn set(&self, group: MetaGroupId, time: Stamp, at: Reading) {
+    pub(crate) fn set(&self, time: GroupTime, at: Reading) {
         let mut known = held(&self.0);
         // Two answers can come in the other order than they were signed.
-        if known
-            .latest
-            .get(&group)
-            .is_some_and(|latest| *latest > time)
-        {
+        let latest = known.latest.get(&time.group());
+        if latest.is_some_and(|latest| latest.time() > time.time()) {
             return;
         }
-        known.latest.insert(group, time);
+        known.latest.insert(time.group(), time);
         known.set = Some(Set { time, at });
     }
 
+    /// The client speaks for another account from now on, and that one can belong to another group.
+    pub(crate) fn ask_again(&self) {
+        held(&self.0).set = None;
+    }
+
     /// The time at this reading. `None`: it is not known, and somebody has to ask.
-    pub(crate) fn at(&self, now: Reading) -> Option<Stamp> {
+    pub(crate) fn at(&self, now: Reading) -> Option<GroupTime> {
         let set = held(&self.0).set?;
         let passed = now.forward.checked_duration_since(set.at.forward)?;
         let on_the_wall = now.wall.duration_since(set.at.wall).ok()?;
         if passed > LASTS || on_the_wall.abs_diff(passed) > SLEPT {
             return None;
         }
-        set.time.checked_add(Span::secs(passed.as_secs()))
+        Some(set.time.later(Span::secs(passed.as_secs())))
     }
 
     /// How the clock on the wall stands to the signed time.
@@ -130,8 +132,9 @@ impl Clock {
         // A clock before 1970 has never been set.
         let since = set.at.wall.duration_since(UNIX_EPOCH);
         let wall = Stamp::from_secs(since.map_or(0, |since| since.as_secs()));
-        let behind = set.time.elapsed_since(wall).unwrap_or(Span::ZERO);
-        let ahead = wall.elapsed_since(set.time).unwrap_or(Span::ZERO);
+        let signed = set.time.time();
+        let behind = signed.elapsed_since(wall).unwrap_or(Span::ZERO);
+        let ahead = wall.elapsed_since(signed).unwrap_or(Span::ZERO);
         Some(if behind > OFF_FROM {
             ComputerClock::Behind(behind)
         } else if ahead > OFF_FROM {
@@ -162,9 +165,9 @@ pub enum NoTime {
 
 impl Client {
     /// The time by a signature of the metadata group. `None`: nobody has asked for it in the last twelve hours, or the computer slept
-    /// since then.
+    /// since then. Whoever gives a key to somebody by a signed head compares the two with [`azlin_chain::Proven::fresh`].
     #[must_use]
-    pub fn known_time(&self) -> Option<Stamp> {
+    pub fn known_time(&self) -> Option<GroupTime> {
         self.clock.at(Reading::now())
     }
 
@@ -185,7 +188,7 @@ impl Client {
             let credential = credential.ok_or(NoGroupKey::NoCredential)?;
             let credential = azlin_creds::Credential::decode(credential.as_bytes());
             let credential = credential.map_err(|_| NoGroupKey::NoCredential)?;
-            groups.certified(credential.certificate())
+            groups.of_credential(&credential)
         }
     }
 
@@ -194,7 +197,7 @@ impl Client {
     /// # Errors
     ///
     /// The storage could not be asked. That its answer has no time that counts is no error of the question, and stands inside.
-    pub async fn time(&self) -> Result<Result<Stamp, NoTime>, NotDone> {
+    pub async fn time(&self) -> Result<Result<GroupTime, NoTime>, NotDone> {
         self.until_stopped(Box::pin(async {
             match self.known_time() {
                 Some(time) => Ok(Ok(time)),
@@ -205,7 +208,7 @@ impl Client {
     }
 
     /// Asks for the time.
-    pub(crate) async fn asked_time(&self) -> Result<Result<Stamp, NoTime>, NotDone> {
+    pub(crate) async fn asked_time(&self) -> Result<Result<GroupTime, NoTime>, NotDone> {
         let ping = ping()?;
         let make = |_| Ok(ping.clone());
         let mut whom = Whom::Anybody;
@@ -244,21 +247,22 @@ impl Client {
         question: TimeQuestion,
         answer: TimeAnswer,
         at: Reading,
-    ) -> Result<Result<Stamp, NoTime>, NotDone> {
-        let group = answer.time.says.group;
-        let (key, latest) = (self.group_key(), self.clock.latest(group));
+    ) -> Result<Result<GroupTime, NoTime>, NotDone> {
+        let says = answer.time.told().group;
+        let (key, latest) = (self.group_key(), self.clock.latest(says));
         let checking = self.tasks.blocking(move || {
             let key = key()?;
-            if !key.is_named_by(&answer.time) {
+            // This device has asked its own group. When another one answers, `check` says so.
+            if says == key.group() && !key.is_named_by(&answer.time) {
                 return Err(NoTime::OtherKey);
             }
-            Ok(answer.check(&question, latest, &key)?)
+            Ok(answer.check(&question, key.group(), latest, &key)?)
         });
         let time = match checking.await.map_err(|_| NotDone::Stopped)? {
             Ok(time) => time,
             Err(why) => return Ok(Err(why)),
         };
-        self.clock.set(group, time, at);
+        self.clock.set(time, at);
         Ok(Ok(time))
     }
 }
