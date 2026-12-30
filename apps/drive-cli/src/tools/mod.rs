@@ -91,6 +91,7 @@ pub mod started;
 pub mod spec_cloud;
 pub mod status;
 pub mod storage_check;
+pub mod storage_servers;
 pub mod timefmt;
 pub mod units;
 
@@ -243,6 +244,7 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("hook status", hook::status),
     ("hook uninstall", hook::uninstall),
     ("hook print", hook::print),
+    ("storage check", storage_servers::check),
     ("login", login::login),
     ("logout", login::logout),
     ("whoami", login::whoami),

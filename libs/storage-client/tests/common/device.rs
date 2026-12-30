@@ -448,6 +448,7 @@ impl Device {
                 Moved::Under(theirs) => HeadStep::Forward { theirs },
                 Moved::No(step) | Moved::NotKnown(step) => step,
                 Moved::OldKey { now } => panic!("key {now} counts, and this device has another"),
+                Moved::Lacks(names) => panic!("{names:?} are not there"),
                 Moved::NotSent(why) => panic!("{why:?}"),
             };
         }

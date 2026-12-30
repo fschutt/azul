@@ -1,8 +1,8 @@
 //! Why an answer to `member_get` is not taken.
 
-use azlin_chain::{PinVerdict, Signed, TeamHead};
+use azlin_chain::{NotFresh, PinVerdict, Signed, TeamHead};
 use azlin_regbase::Place;
-use azlin_seams::{ChainSeq, DeviceId, Hash48, MemberId, Span};
+use azlin_seams::{ChainSeq, DeviceId, Hash48, MemberId};
 use azlin_teamlog::rows::NoRow;
 
 /// Two heads of one team that cannot both be right, each with the signature of the metadata group. Whoever has
@@ -36,12 +36,9 @@ pub enum NoProof {
     /// What this device remembers of the log refuses the head: it is older, or of another history.
     #[error("the head does not go on from the one that is remembered: {0:?}")]
     Head(PinVerdict),
-    /// The head was signed too long ago. An old one can hide a removal.
-    #[error("the head was signed {} seconds ago", by.as_secs())]
-    TooOld {
-        /// How long ago.
-        by: Span,
-    },
+    /// The head was signed too long ago, or in a time to come. An old one can hide a removal.
+    #[error("the head is not of now: {0}")]
+    NotFresh(NotFresh),
     /// Something that somebody signed names a later place of this log. The storage answers with an older one.
     #[error("the head is at place {}, and an entry has named place {}", shown.seq, named.seq)]
     TooEarly {
@@ -159,17 +156,20 @@ impl NoProof {
     #[must_use]
     pub fn who_is_wrong(&self) -> WhoIsWrong {
         match self {
-            NoProof::TooOld { .. }
+            NoProof::NotFresh(_)
             | NoProof::TooEarly { .. }
             | NoProof::SignerNotShown { .. }
             | NoProof::NoRight { .. }
             | NoProof::NotAsked => WhoIsWrong::AskAgain,
             NoProof::Head(verdict) => match verdict {
-                PinVerdict::Fork(_) | PinVerdict::BadSignature | PinVerdict::OtherList => {
-                    WhoIsWrong::TheStorage
-                }
+                PinVerdict::Fork(_)
+                | PinVerdict::FilesFork(_)
+                | PinVerdict::BadSignature
+                | PinVerdict::OtherList => WhoIsWrong::TheStorage,
                 // Another node can be behind, and a restore is announced with a record of its own.
                 PinVerdict::Advanced
+                | PinVerdict::FilesAdvanced
+                | PinVerdict::OlderFiles { .. }
                 | PinVerdict::Unchanged
                 | PinVerdict::RefusedOlder { .. }
                 | PinVerdict::Refused(_)

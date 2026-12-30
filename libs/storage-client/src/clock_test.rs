@@ -1,17 +1,17 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use azlin_chain::{HeadAge, HEAD_AGE_MOST};
+use azlin_chain::{NotFresh, HEAD_AGE_MOST};
 use azlin_regbase::MetaGroupId;
 use azlin_seams::{Span, Stamp};
 
 use super::{Clock, ComputerClock, Reading, LASTS, SLEPT};
+use crate::group::tests::{team_head, Group, ACCOUNT, GROUP, NOW};
 
-const GROUP: MetaGroupId = MetaGroupId::new(0);
 const HOUR: Duration = Duration::from_secs(3_600);
 const DAY: Duration = Duration::from_secs(86_400);
 
 /// What the group signed: Thursday.
-const THURSDAY: Stamp = Stamp::from_secs(1_830_000_000);
+const THURSDAY: Stamp = NOW;
 
 /// A computer whose clock on the wall shows this at the start.
 struct Computer {
@@ -40,14 +40,29 @@ impl Computer {
     }
 }
 
+/// The time that this clock tells.
+fn told(clock: &Clock, now: Reading) -> Option<Stamp> {
+    clock.at(now).map(|time| time.time())
+}
+
 fn later(by: Duration) -> Option<Stamp> {
     THURSDAY.checked_add(Span::secs(by.as_secs()))
+}
+
+/// A computer that was told the time at its start.
+fn told_at_the_start() -> (Computer, Clock) {
+    let (computer, clock) = (Computer::that_shows(THURSDAY), Clock::new());
+    let time = Group::new(GROUP, 3).says_time(THURSDAY);
+    clock.set(time, computer.after(Duration::ZERO));
+    (computer, clock)
 }
 
 /// The clocks on the wall are two days behind, two days ahead, and at the beginning of time. The signed time is the same for all three, and
 /// a head of ten minutes ago is as new as it is.
 #[test]
 fn a_wrong_clock_of_the_computer_decides_nothing() {
+    let group = Group::new(GROUP, 3);
+    let (key, time) = (group.key(), group.says_time(THURSDAY));
     let two_days = Span::days(2);
     let rows = [
         (THURSDAY, ComputerClock::Right),
@@ -64,38 +79,38 @@ fn a_wrong_clock_of_the_computer_decides_nothing() {
             ComputerClock::Behind(Span::secs(THURSDAY.as_secs())),
         ),
     ];
-    for (shows, told) in rows {
+    for (shows, stands) in rows {
         let computer = Computer::that_shows(shows);
         let clock = Clock::new();
         assert_eq!(clock.at(computer.after(HOUR)), None, "nobody has asked yet");
         assert_eq!(clock.of_the_computer(), None);
-        clock.set(GROUP, THURSDAY, computer.after(Duration::ZERO));
-        let now = clock.at(computer.after(HOUR));
-        assert_eq!(now, later(HOUR), "{told:?}");
-        assert_eq!(clock.of_the_computer(), Some(told));
+        clock.set(time, computer.after(Duration::ZERO));
+        let now = clock.at(computer.after(HOUR)).unwrap();
+        assert_eq!(Some(now.time()), later(HOUR), "{stands:?}");
+        assert_eq!(clock.of_the_computer(), Some(stands));
 
-        let signed = |before: Span| now.unwrap().checked_sub(before).unwrap();
-        let fresh = signed(HEAD_AGE_MOST);
-        assert_eq!(HeadAge::of(fresh, now.unwrap()), HeadAge::Fresh);
-        let tuesday = signed(two_days);
-        let old = HeadAge::TooOld { by: two_days };
-        assert_eq!(HeadAge::of(tuesday, now.unwrap()), old);
+        let is_fresh = |before: Span| {
+            let head = group.sign(team_head(now.time().checked_sub(before).unwrap()));
+            let head = head.check(ACCOUNT, &key).unwrap();
+            head.fresh(&now).map(|_| ())
+        };
+        assert_eq!(is_fresh(HEAD_AGE_MOST), Ok(()));
+        let old = NotFresh::TooOld { by: two_days };
+        assert_eq!(is_fresh(two_days), Err(old));
     }
 }
 
 /// The lid was closed for a day. On some systems the clock that only runs forward stood still, and a head from before would look new.
 #[test]
 fn after_a_sleep_the_time_is_not_known() {
-    let computer = Computer::that_shows(THURSDAY);
-    let clock = Clock::new();
-    clock.set(GROUP, THURSDAY, computer.after(Duration::ZERO));
+    let (computer, clock) = told_at_the_start();
     let minute = Duration::from_secs(60);
-    assert_eq!(clock.at(computer.slept(minute, DAY)), None);
+    assert_eq!(told(&clock, computer.slept(minute, DAY)), None);
     // On the others it ran on.
-    assert_eq!(clock.at(computer.after(minute + DAY)), None);
+    assert_eq!(told(&clock, computer.after(minute + DAY)), None);
     // A little is the ordinary correction of a clock over the network.
     let corrected = computer.slept(minute, SLEPT);
-    assert_eq!(clock.at(corrected), later(minute));
+    assert_eq!(told(&clock, corrected), later(minute));
     // The clock on the wall was set back.
     let mut back = computer.after(HOUR);
     back.wall -= DAY;
@@ -104,10 +119,8 @@ fn after_a_sleep_the_time_is_not_known() {
 
 #[test]
 fn a_time_lasts_twelve_hours() {
-    let computer = Computer::that_shows(THURSDAY);
-    let clock = Clock::new();
-    clock.set(GROUP, THURSDAY, computer.after(Duration::ZERO));
-    assert_eq!(clock.at(computer.after(LASTS)), later(LASTS));
+    let (computer, clock) = told_at_the_start();
+    assert_eq!(told(&clock, computer.after(LASTS)), later(LASTS));
     let over = computer.after(LASTS + Duration::from_millis(1));
     assert_eq!(clock.at(over), None);
 }
@@ -117,16 +130,29 @@ fn a_time_lasts_twelve_hours() {
 fn an_earlier_time_does_not_count_after_a_later_one() {
     let computer = Computer::that_shows(THURSDAY);
     let clock = Clock::new();
-    clock.set(GROUP, THURSDAY, computer.after(HOUR));
+    let group = Group::new(GROUP, 3);
+    let thursday = group.says_time(THURSDAY);
+    clock.set(thursday, computer.after(HOUR));
     let earlier = THURSDAY.checked_sub(Span::hours(5)).unwrap();
-    clock.set(GROUP, earlier, computer.after(HOUR));
-    assert_eq!(clock.at(computer.after(HOUR)), Some(THURSDAY));
-    assert_eq!(clock.latest(GROUP), Some(THURSDAY));
+    clock.set(group.says_time(earlier), computer.after(HOUR));
+    assert_eq!(clock.at(computer.after(HOUR)), Some(thursday));
+    assert_eq!(clock.latest(GROUP), Some(thursday));
 
     // Another group has a clock of its own, and what it says is no step back.
     let other = MetaGroupId::new(1);
     assert_eq!(clock.latest(other), None);
-    clock.set(other, earlier, computer.after(HOUR));
-    assert_eq!(clock.latest(other), Some(earlier));
-    assert_eq!(clock.latest(GROUP), Some(THURSDAY));
+    let theirs = Group::new(other, 3).says_time(earlier);
+    clock.set(theirs, computer.after(HOUR));
+    assert_eq!(clock.latest(other), Some(theirs));
+    assert_eq!(clock.latest(GROUP), Some(thursday));
+}
+
+/// The device speaks for another account from now on, whose group can be another one. It asks for the time again, and still no earlier
+/// time of the first group counts.
+#[test]
+fn another_account_asks_for_the_time_again() {
+    let (computer, clock) = told_at_the_start();
+    clock.ask_again();
+    assert_eq!(told(&clock, computer.after(HOUR)), None);
+    assert_eq!(clock.latest(GROUP).map(|time| time.time()), Some(THURSDAY));
 }

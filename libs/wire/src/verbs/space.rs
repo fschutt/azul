@@ -108,6 +108,8 @@ impl Answer for HeadGetAnswer {
     fn check(&self) -> Result<(), Bad> {
         match (&self.head, &self.signed) {
             (HeadNow::At { .. }, Setting::Is(_)) => Err(Bad::NotAllowed { field: "signed" }),
+            // `Never` beside a signed head that has an entry goes through here. It is what a server says that keeps the files for itself, and the client
+            // must be able to say so to a person: "this server is not honest" is something else than "these bytes are no answer".
             (HeadNow::At { .. }, Setting::Unset) | (HeadNow::Never { .. }, _) => Ok(()),
         }
     }
@@ -224,6 +226,32 @@ header! {
     }
 }
 
+impl HeadListAnswer {
+    /// The number that the next question names in `from`, out of the body of this answer. Nothing when this was the last part.
+    ///
+    /// # Errors
+    ///
+    /// The heads are not in order, one of them is older than the question or not among those that are kept, or more is to come after a part without any.
+    pub fn next(&self, asked: &HeadList, body: &Heads) -> Result<Option<HeadNumber>, Bad> {
+        body.check()?;
+        let numbers = || body.heads.as_slice().iter().map(|head| head.number);
+        let is_kept = |number: HeadNumber| match self.kept {
+            KeptHeads::Never => false,
+            KeptHeads::From { oldest, newest } => oldest <= number && number <= newest,
+        };
+        if !numbers().all(|number| asked.from <= number && is_kept(number)) {
+            return Err(Bad::NotAllowed { field: "heads" });
+        }
+        match self.rest.next(numbers(), None, "heads")? {
+            None => Ok(None),
+            Some(last) => last
+                .next()
+                .map(Some)
+                .ok_or(Bad::NotAllowed { field: "rest" }),
+        }
+    }
+}
+
 choice! {
     /// Who wrote a head.
     #[derive(Copy)]
@@ -257,6 +285,17 @@ header! {
     }
 }
 
+impl Body for Heads {
+    fn check(&self) -> Result<(), Bad> {
+        let heads = self.heads.as_slice();
+        if heads.is_sorted_by(|one, next| one.number < next.number) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "heads" })
+        }
+    }
+}
+
 impl Ask for HeadList {
     const VERB: Verb = Verb::HeadList;
     type Answer = HeadListAnswer;
@@ -271,6 +310,18 @@ impl Answer for HeadListAnswer {
         match self.kept {
             KeptHeads::Never => BodyLength::None,
             KeptHeads::From { .. } => BodyLength::UpTo(Heads::MOST),
+        }
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        match (self.kept, self.rest) {
+            (KeptHeads::Never, Rest::More) => Err(Bad::NotAllowed { field: "rest" }),
+            (KeptHeads::From { oldest, newest }, _) if oldest > newest => {
+                Err(Bad::NotAllowed { field: "kept" })
+            }
+            (KeptHeads::Never, Rest::End) | (KeptHeads::From { .. }, Rest::End | Rest::More) => {
+                Ok(())
+            }
         }
     }
 }

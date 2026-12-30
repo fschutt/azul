@@ -13,17 +13,17 @@ use azlin_wire::question::Question;
 use azlin_wire::verbs::Hello;
 use futures::StreamExt;
 
-use super::allowed::Free;
+use super::allowed::{Free, Who};
 use super::answer::Refused;
 use super::between::{After, Behind, Body, Link, Out};
 use super::counts::Counts;
 use super::credential::Judge;
 use super::limit::in_time;
 use super::reply::{tell, Reply};
-use super::session::{Guest, Who};
+use super::session::Guest;
 use super::store::Store;
 use super::uploads::{Keep, Uploads};
-use super::{heads, objects, packs, refresh};
+use super::{objects, packs, pay, refresh};
 use crate::s3d::placed::BodyWritten;
 
 /// The numbers that the verbs go by.
@@ -166,7 +166,7 @@ impl<S: Store> Inner<S> {
         match question {
             // it changes the connection, so it is answered before this
             Question::Hello(_) => Err(Refused::SecondCaller),
-            Question::Ping(_) => self.ping(),
+            Question::Ping(ask) => self.ping(guest, ask).await,
             Question::MapGet(ask) => self.map_get(guest, ask),
             Question::PackPut(ask) => {
                 packs::pack_put(self.enter(guest, &ask).await?, ask, body).await
@@ -177,27 +177,24 @@ impl<S: Store> Inner<S> {
             Question::ObjectGet(ask) => {
                 objects::object_get(self.enter(guest, &ask).await?, ask).await
             }
-            Question::ObjectDelete(ask) => {
-                objects::object_delete(self.enter(guest, &ask).await?, body).await
-            }
             Question::PackCancel(ask) => packs::pack_cancel(self.enter(guest, &ask).await?).await,
-            Question::ObjectList(ask) => {
-                objects::object_list(self.enter(guest, &ask).await?, ask).await
-            }
-            Question::HeadGet(ask) => heads::head_get(self.enter(guest, &ask).await?, ask).await,
-            Question::HeadSet(ask) => {
-                heads::head_set(self.enter(guest, &ask).await?, ask, body).await
-            }
             Question::SessionRefresh(ask) => {
                 let allowed = self.enter(guest, &ask).await?;
                 refresh::session_refresh(allowed, guest.exporter(), body).await
             }
+            Question::EntitlementPut(ask) => {
+                pay::entitlement_put(self.enter(guest, &ask).await?, ask, body).await
+            }
+            Question::PriceList(_) => pay::price_list(self.free.prices()),
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
-            Question::PriceList(_)
-            | Question::Watch(_)
-            | Question::AccountLockdown(_)
+            Question::Watch(_)
+            | Question::ObjectDelete(_)
+            | Question::ObjectList(_)
+            | Question::ObjectRestore(_)
+            | Question::HeadGet(_)
+            | Question::HeadSet(_)
+            | Question::KeysAdd(_)
             | Question::DeviceEnrollBegin(_)
-            | Question::DeviceEnrollFinish(_)
             | Question::DeviceRemove(_)
             | Question::MemberAssert(_)
             | Question::PushRegister(_)
@@ -228,8 +225,6 @@ impl<S: Store> Inner<S> {
             | Question::InboxList(_)
             | Question::TeamLogAppend(_)
             | Question::TeamLogGet(_)
-            | Question::EntitlementPut(_)
-            | Question::AuditGet(_)
             | Question::MemberGet(_)
             | Question::ObjectVerify(_)
             | Question::LockSet(_)

@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::live::{Files, LiveChunks};
 use crate::{
+    dedup::Trusted,
     ids::{ChunkId, PackClass, PackEntry, PackId},
-    index::{ChunkIndex, EntryAt, PackInfo, PackIs, PackState},
+    index::{ChunkIndex, ChunkLoc, EntryAt, PackInfo, PackIs, PackState},
     pack::{PackError, PackGeometry, PackHeader, Padding, MAX_CHUNKS, REPO_PAD},
     units::Percent,
 };
@@ -131,7 +132,12 @@ type Lines = BTreeMap<PackId, Vec<PackEntry>>;
 
 impl Plan {
     /// Works out what a cleaning does. `index` is the one that belongs to the entry at which `live` was read.
-    /// Packs that something else `held` are not put together with others. They would stay beside the new pack.
+    ///
+    /// The packs in `held` are needed by something else than the files. They are not put together with others,
+    /// because they would stay beside the new pack.
+    ///
+    /// `trusted` are the places that this device knows. When a chunk lies in several packs, they decide which of
+    /// them stays.
     ///
     /// # Errors
     ///
@@ -140,6 +146,7 @@ impl Plan {
         index: &ChunkIndex,
         live: &LiveChunks,
         held: &BTreeSet<PackId>,
+        trusted: &Trusted,
         rules: &Rules,
     ) -> Result<Plan, NoCleaning> {
         if index.space() != live.space() {
@@ -162,7 +169,7 @@ impl Plan {
             }
             Files::NoneSeen | Files::Some | Files::AllGone => {}
         }
-        let (kept, taken_out) = where_they_lie(index, live)?;
+        let (kept, taken_out) = where_they_lie(index, live, trusted)?;
 
         let emptied = index
             .packs()
@@ -196,30 +203,44 @@ impl Plan {
 
 /// The place of each needed chunk: in the packs in use, and those that only a pack has that was taken out.
 ///
-/// When a chunk lies in several packs, only one of them counts as needed for it. The others can be emptied
-/// by that.
-fn where_they_lie(index: &ChunkIndex, live: &LiveChunks) -> Result<(Lines, Lines), NoCleaning> {
+/// Two devices can store the same chunk at the same time. One copy is enough, and the others can go, if this device
+/// knows the one that stays. If it knows none of them, all stay: the lists of packs come from their members, and one of
+/// the copies may be something else. The next cleaning by a device that has stored or opened one of them drops the rest.
+fn where_they_lie(
+    index: &ChunkIndex,
+    live: &LiveChunks,
+    trusted: &Trusted,
+) -> Result<(Lines, Lines), NoCleaning> {
     let mut in_use = Lines::new();
     let mut taken_out = Lines::new();
     let mut missing = BTreeSet::new();
     for id in live.iter() {
-        if let Some(place) = index.place(id) {
+        let mut places: Vec<ChunkLoc> = index.places(id).collect();
+        if places.len() > 1 {
+            let known = places
+                .iter()
+                .filter_map(|place| Some((trusted.how(id, place)?, *place)));
+            if let Some((_, best)) = known.max_by_key(|(how, _)| *how) {
+                places = vec![best];
+            }
+        }
+        for place in &places {
             in_use.entry(place.pack).or_default().push(place.line(*id));
+        }
+        if !places.is_empty() {
             continue;
         }
-        // The one that was taken out last is the most likely one to be there still.
-        let last = index.copies(id).max_by_key(|(_, state)| match state {
-            PackState::Live => None,
-            PackState::Retired { at } => Some(*at),
-        });
-        match last {
-            Some((place, _)) => taken_out
+        // Only packs have it that were taken out. Some of them may be gone, so all are tried.
+        let mut found = false;
+        for (place, _) in index.copies(id) {
+            found = true;
+            taken_out
                 .entry(place.pack)
                 .or_default()
-                .push(place.line(*id)),
-            None => {
-                missing.insert(*id);
-            }
+                .push(place.line(*id));
+        }
+        if !found {
+            missing.insert(*id);
         }
     }
     if missing.is_empty() {
@@ -317,27 +338,33 @@ fn put_together(rests: impl Iterator<Item = Rest>, why: Why, rules: &Rules) -> V
     let most_lines = usize::try_from(rules.geometry.max_chunks.min(MAX_CHUNKS)).unwrap_or(1);
     let target = u64::from(rules.geometry.target.get());
     let mut jobs = Vec::new();
-    let mut open: BTreeMap<PackClass, Job> = BTreeMap::new();
+    // For each kind the job that is not full yet, and the chunks in it.
+    let mut open: BTreeMap<PackClass, (Job, BTreeSet<ChunkId>)> = BTreeMap::new();
     for rest in rests {
         let class = rest.pack.class;
-        let job = open.entry(class).or_insert_with(|| Job {
-            class,
-            from: Vec::new(),
-            why,
+        let (job, has) = open.entry(class).or_insert_with(|| {
+            let from = Vec::new();
+            (Job { class, from, why }, BTreeSet::new())
         });
         let lines = |rests: &[Rest]| rests.iter().map(|rest| rest.lines.len()).sum::<usize>();
         let bytes = |rests: &[Rest]| rests.iter().map(Rest::needed).sum::<u64>();
         let lines_then = lines(&job.from).saturating_add(rest.lines.len());
         let bytes_then = bytes(&job.from).saturating_add(rest.needed());
-        let fits = job.from.len() < MOST_PACKS
+        // A pack has a chunk only once. Two copies of one chunk go into different new packs.
+        let twice = rest.lines.iter().any(|line| has.contains(&line.id));
+        let fits = !twice
+            && job.from.len() < MOST_PACKS
             && lines_then <= most_lines
             && plain_len(bytes_then, lines_then) <= target;
         if !fits && !job.from.is_empty() {
             let from = core::mem::take(&mut job.from);
             jobs.push(Job { class, from, why });
+            has.clear();
         }
+        has.extend(rest.lines.iter().map(|line| line.id));
         job.from.push(rest);
     }
-    jobs.extend(open.into_values().filter(|job| !job.from.is_empty()));
+    let open = open.into_values().map(|(job, _)| job);
+    jobs.extend(open.filter(|job| !job.from.is_empty()));
     jobs
 }

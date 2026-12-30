@@ -18,6 +18,9 @@ pub enum Verdict {
     Counts { again: Again, time: LeaderTime },
     /// The name has other bytes.
     OtherBytes(PackName),
+    /// Somebody deleted the object, and it can still come back. It does not become a second one: whoever wants it asks
+    /// for `object_restore`.
+    Hidden,
     /// The account has no room for it.
     Full,
     /// It does not know the upload: it was ended before.
