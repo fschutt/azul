@@ -554,7 +554,8 @@ fn by_the_credential(whether: &Whether) -> May {
         })
     };
     let known = match (&whether.asker, whether.right) {
-        (_, Right::Anybody) => return yes(None),
+        // a paper that somebody signed proves itself, whoever brings it
+        (_, Right::Anybody | Right::Service) => return yes(None),
         (Asker::Known(known), _) => known,
         (Asker::Stranger | Asker::OtherNode, _) => return May::Smaller,
     };
