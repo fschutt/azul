@@ -48,7 +48,8 @@ fn a_file_that_only_the_question_for_its_list_does_not_find_is_no_yes() {
 #[test]
 fn the_message_names_a_way_that_works() {
     let said = |others| judged_file(Path::new("key"), Right::ReadOrChange, Ok(others), "x").unwrap_err().message;
-    assert!(said(these(USERS)).contains("icacls") && said(these(USERS)).contains("*S-1-5-18:F"), "a job of the system still reads it");
+    assert!(said(these(USERS)).contains("icacls") && said(these(USERS)).contains("\"*S-1-5-18:F\""), "a job of the system still reads it");
+    assert!(said(these(USERS)).contains("/reset"), "what somebody was given by hand goes too");
     assert!(!said(Others::Everybody).contains("icacls") && said(Others::Everybody).contains("Copy it"));
 }
 
@@ -60,6 +61,21 @@ fn a_folder_for_a_secret_is_open_to_nobody_and_one_for_a_public_file_not_to_ever
     assert_eq!(judged(0o600, Others::Nobody), Ok(()));
     for (mode, others) in [(0o600, these(COLLEAGUE)), (0o644, these(USERS)), (0o644, Others::Everybody)] {
         assert_eq!(judged(mode, others), Err(String::from("dir-too-open")));
+    }
+}
+
+/// Whoever can put a key of his own in the place of the public key reads every backup from then on.
+#[cfg(unix)]
+#[test]
+fn a_public_key_that_others_can_change_is_refused_before_it_is_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let room = azul_storage::testing::TempDir::new("perm-recipient");
+    let key = room.path().join("backup.pub");
+    fs::write(&key, b"no key at all").unwrap();
+    for (mode, code) in [(0o666, "file-too-open"), (0o664, "file-too-open"), (0o644, "drop-file-bad:json")] {
+        fs::set_permissions(&key, fs::Permissions::from_mode(mode)).unwrap();
+        let failure = crate::tools::keys::load_recipient(&key).map(|_| ()).unwrap_err();
+        assert_eq!((failure.exit, failure.code.as_str()), (78, code), "mode {mode:03o}");
     }
 }
 

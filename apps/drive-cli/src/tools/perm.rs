@@ -124,14 +124,15 @@ fn is_missing(path: &Path) -> bool {
 }
 
 /// What a person can do about it. `inside` is what `icacls` needs for a folder, so that the files in it get the same list. The system keeps its
-/// right: a job of the Task Scheduler may run as the system and has to read the file. A stick or a card (FAT, exFAT) keeps no access lists, so
-/// nothing can be set there.
+/// right: a job of the Task Scheduler may run as the system and has to read the file. The first command takes away what somebody was given by hand.
+/// The names stand in quotes, because PowerShell takes a bracket without them for a command. A stick or a card (FAT, exFAT) keeps no access lists,
+/// so nothing can be set there.
 #[cfg(any(windows, test))]
 fn way_out(everybody: bool, path: &str, inside: &str) -> String {
     if everybody {
         return String::from("Its disk may keep no access lists, as a USB stick does. Copy it to a folder of your own on this computer");
     }
-    format!("Leave it to yourself with icacls \"{path}\" /inheritance:r /grant:r <your user name>:{inside}F *S-1-5-18:{inside}F. When it belongs to somebody else, take it over first with icacls \"{path}\" /setowner <your user name>")
+    format!("Leave it to yourself with icacls \"{path}\" /reset and then icacls \"{path}\" /inheritance:r /grant:r \"<your user name>:{inside}F\" \"*S-1-5-18:{inside}F\". When it belongs to somebody else, take it over first with icacls \"{path}\" /setowner <your user name>")
 }
 
 /// As [`judged_file`], for a folder and the right to take away what is in it. A folder for a public file may be open to somebody whom a person has

@@ -363,6 +363,9 @@ impl Others {
     }
 }
 
+/// The SID of the system itself.
+const SYSTEM: &str = "S-1-5-18";
+
 /// Whether a SID is the group of the administrators of a domain, who are administrators of each of its computers: the number 512 at the end is
 /// theirs alone.
 fn is_domain_admins(sid: &str) -> bool {
@@ -374,7 +377,7 @@ fn is_domain_admins(sid: &str) -> bool {
 #[must_use]
 pub fn others(grants: Option<&[Grant]>, user_sid: &str, right: Right) -> Others {
     /// The system, the administrators, and the owner of the file, who stands in the list with a name of his own too.
-    const TRUSTED: [&str; 3] = ["S-1-5-18", "S-1-5-32-544", "S-1-3-4"];
+    const TRUSTED: [&str; 3] = [SYSTEM, "S-1-5-32-544", "S-1-3-4"];
     let Some(grants) = grants else {
         return Others::Everybody;
     };
@@ -390,6 +393,17 @@ pub fn others(grants: Option<&[Grant]>, user_sid: &str, right: Right) -> Others 
         Others::Nobody
     } else {
         Others::These(found)
+    }
+}
+
+/// Whose files this program relies on: the ones of the user it runs as. The system itself takes the files of the owner too, as root does on
+/// other systems. Example: Anna has a task for her backup that runs as the system, and the task reads the key file that belongs to her.
+#[must_use]
+pub fn relies_on<'a>(user_sid: &'a str, owner_sid: &'a str) -> &'a str {
+    if user_sid == SYSTEM {
+        owner_sid
+    } else {
+        user_sid
     }
 }
 
@@ -443,7 +457,7 @@ mod sys {
     };
 
     use super::{
-        file_index, is_held_open, means_no_acls, others, private_sddl, verbatim_text, Grant, Info,
+        file_index, is_held_open, means_no_acls, others, private_sddl, relies_on, verbatim_text, Grant, Info,
         Others, Private, Right,
         ATTR_REPARSE_POINT, HELD_BACKOFF_MS, LONG_PATH, WRITE_DAC,
     };
@@ -785,7 +799,7 @@ mod sys {
     }
 
     /// Who besides this user, the system and the administrators has `right` on the file or folder at `path`: read from its access list, and from
-    /// its owner, who may change that list.
+    /// its owner, who may change that list. For a program that runs as the system the owner is one of its own ([`relies_on`]).
     ///
     /// # Errors
     ///
@@ -828,8 +842,8 @@ mod sys {
             // SAFETY: as above.
             let sid = unsafe { sid_text(owner) }?;
             // the owner may write the access list, whatever stands in it
-            grants.push(Grant { sid, mask: WRITE_DAC });
-            Ok(others(Some(&grants), &user, right))
+            grants.push(Grant { sid: sid.clone(), mask: WRITE_DAC });
+            Ok(others(Some(&grants), relies_on(&user, &sid), right))
         })();
         // SAFETY: the descriptor `GetNamedSecurityInfoW` allocated, freed once.
         unsafe { LocalFree(descriptor) };

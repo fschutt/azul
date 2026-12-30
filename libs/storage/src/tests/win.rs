@@ -8,7 +8,7 @@ use crate::{
     beneath::{self, Fingerprint, Kind, Tri},
     win::{
         fat_cap, file_index, filetime_ns, is_held_open, is_held_open_code, is_sid_string,
-        is_transparent_tag, is_under, kind_of, means_no_acls, others, private_sddl, verbatim_text,
+        is_transparent_tag, is_under, kind_of, means_no_acls, others, private_sddl, relies_on, verbatim_text,
         Grant, Info, Others, Right,
         ATTR_DIRECTORY, ATTR_OFFLINE, ATTR_READONLY, ATTR_RECALL_ON_DATA_ACCESS,
         ATTR_REPARSE_POINT, FAT_FILE_MAX, HELD_BACKOFF_MS,
@@ -377,6 +377,18 @@ fn s0332_a_file_that_others_can_read_or_change_is_not_private() {
     // who may write the list, or owns the file, gives himself the rest
     let someone = "S-1-5-21-1-2-3-1002";
     assert_eq!(others(Some(&[grant(someone, 0x4_0000)]), USER, Right::ReadOrChange), these(&[someone]));
+}
+
+/// Anna's task for the backup runs as the system, and the key file belongs to her. A program that she starts herself does not take a file of
+/// Bob for its own.
+#[test]
+fn s0332_a_task_of_the_system_relies_on_the_owner_of_the_file() {
+    let (system, bob) = ("S-1-5-18", "S-1-5-21-1-2-3-1002");
+    let list = [grant(system, FULL), grant("S-1-5-32-544", FULL), grant(USER, FULL)];
+    assert_eq!(others(Some(&list), relies_on(system, USER), Right::ReadOrChange), Others::Nobody);
+    let with_bob = [grant(USER, FULL), grant(bob, READS)];
+    assert_ne!(others(Some(&with_bob), relies_on(system, USER), Right::ReadOrChange), Others::Nobody);
+    assert_eq!(relies_on(USER, bob), USER);
 }
 
 #[test]
