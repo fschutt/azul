@@ -46,5 +46,5 @@ pub use fault::Fault;
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
 pub use join::{Joining, Shown};
 pub use sign_up::SignUp;
-pub use this_device::ThisDevice;
+pub use this_device::{HowNew, SpaceSeen, ThisDevice};
 pub use words::words;

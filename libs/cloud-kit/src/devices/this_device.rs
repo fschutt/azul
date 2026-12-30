@@ -12,13 +12,14 @@ use azlin_client::{
     enroll::{NoEntry, NoKeys, NoPersonKey, OwnDevice},
     first::{AccountAddress, Way},
     signed_in::{
-        read_keys, read_person, read_space, read_team, MemberList, OpensWith, SpaceKeys, TeamLog,
-        Who,
+        read_keys, read_person, read_space, read_team, List, MemberList, OpensWith, SpaceKeys,
+        TeamLog, Who,
     },
     Client, ClientVersion, NoLink, NoTime, NotDone,
 };
 use azlin_contract::native::Status;
 use azlin_keys::strong::KeyBundle;
+use azlin_regbase::DocumentKey;
 use azlin_seams::{AccountId, DeviceId, MemberId, SpaceId, Stamp};
 use azlin_teamlog::{TeamState, TrustedKeys};
 use azlin_wire::verbs::Reading;
@@ -59,16 +60,36 @@ struct Lists {
 }
 
 /// The lists and the keys of one space, as they were read together.
-pub(super) struct SpaceSeen {
-    pub(super) team: TeamLog,
-    pub(super) list: MemberList,
-    pub(super) keys: SpaceKeys,
+#[derive(Debug)]
+pub struct SpaceSeen {
+    pub team: TeamLog,
+    pub list: MemberList,
+    pub keys: SpaceKeys,
     at: Instant,
+}
+
+impl SpaceSeen {
+    /// Who may write in the space, at `now`.
+    ///
+    /// # Errors
+    ///
+    /// The time of an order has come that waited, and the team log was not read far enough to say whether it counts.
+    pub fn who(&self, now: Stamp) -> Result<Who, Fault> {
+        who(&self.team, &self.list, now)
+    }
+}
+
+fn who(team: &TeamLog, list: &MemberList, now: Stamp) -> Result<Who, Fault> {
+    // The restores are not read yet, so an entry after one has a writer who is not known.
+    Who::new(team, list, Arc::new(Restores::new()), now).map_err(|why| Fault::BadList {
+        list: List::Space(list.space()),
+        why,
+    })
 }
 
 /// How new the lists have to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HowNew {
+pub enum HowNew {
     /// Some minutes old at most.
     Minutes,
     /// Some seconds old at most.
@@ -228,7 +249,7 @@ impl ThisDevice {
         space::open(SpaceParts {
             client: Arc::clone(&self.0.client),
             space,
-            signer: Arc::clone(self.0.voice.key()),
+            signer: Arc::clone(self.signer()),
             lists: Arc::clone(&reads) as Arc<dyn space::Lists>,
             keys: reads,
             device_name: device_name.to_string(),
@@ -250,8 +271,18 @@ impl ThisDevice {
         &self.0.folder
     }
 
+    /// The key with which this computer signs entries of a drive and of the logs in it.
+    #[must_use]
+    pub fn signer(&self) -> &Arc<DocumentKey> {
+        self.0.voice.key()
+    }
+
     /// The time of the servers, by their signature.
-    pub(super) fn now(&self) -> Result<Stamp, Fault> {
+    ///
+    /// # Errors
+    ///
+    /// No server gives one.
+    pub fn now(&self) -> Result<Stamp, Fault> {
         if let Some(now) = self.0.client.known_time() {
             return Ok(now);
         }
@@ -266,7 +297,11 @@ impl ThisDevice {
 
     /// Does something that asks the servers. When they refuse it, this computer asks for a new credential: either it was taken out, and then
     /// that is the answer, or it has a new one, and then the question goes out once more.
-    pub(super) fn asked<T>(&self, mut ask: impl FnMut() -> Result<T, Fault>) -> Result<T, Fault> {
+    ///
+    /// # Errors
+    ///
+    /// Those of `ask`, or [`Fault::SignedOut`].
+    pub fn asked<T>(&self, mut ask: impl FnMut() -> Result<T, Fault>) -> Result<T, Fault> {
         match ask() {
             Err(Fault::NoAnswer(why)) if refuses_this_device(&why) => {
                 self.renew()?;
@@ -312,7 +347,11 @@ impl ThisDevice {
     }
 
     /// The lists and the keys of a space.
-    pub(super) fn space(&self, space: SpaceId, how: HowNew) -> Result<Arc<SpaceSeen>, Fault> {
+    ///
+    /// # Errors
+    ///
+    /// They cannot be read, or this computer does not go by what a server has shown.
+    pub fn space(&self, space: SpaceId, how: HowNew) -> Result<Arc<SpaceSeen>, Fault> {
         let mut lists = self.lists();
         let known = lists.spaces.get(&space).cloned();
         if let Some(seen) = known
@@ -332,7 +371,7 @@ impl ThisDevice {
         let person = self.person(&lists.team, now)?;
         let member = self.member(&lists.team.at(now))?;
         let opens = OpensWith::new(member, &person).map_err(NoKeys::from)?;
-        let who = Who::new(&lists.team, &list, Arc::new(Restores::new()), now);
+        let who = who(&lists.team, &list, now)?;
         let keys = self.asked(|| Ok(block_on(read_keys(&self.0.client, &who, &opens))??))?;
         // drop: a phone without the key waits a little longer, and the next reading or another computer gives it one
         drop(self.give_keys(&lists.team, &person, now));

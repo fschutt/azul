@@ -46,9 +46,10 @@ pub(super) fn takes(command: &str, settings: &Settings, args: &Args) -> Result<b
     if args.value("--storage").is_some() {
         return Ok(true);
     }
-    // A join code of the older kind comes in a file. This way the computer that wants to come in shows one.
+    // A code of the older kind comes in a file or by a dash, and one among the arguments is refused there. Here the computer that wants to come
+    // in shows a code itself.
     if command == "join" {
-        return Ok(args.value("--code-file").is_none());
+        return Ok(args.value("--code-file").is_none() && args.rest().is_empty());
     }
     let state = settings.state_path()?;
     if !state.is_dir() {
