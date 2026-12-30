@@ -247,7 +247,7 @@ fn a_new_program_starts_here_and_is_the_right_one_before_it_counts() {
         let act = Act::Frame(frame::Order::NewProgram { sha384: Digest::of(file), bytes: file.len() as u64 });
         read::<_, Ended<frame::Done, frame::No>>(&owned.take(&[&owned.bytes(&act)[..], file].concat()))
     };
-    let facts = |name: &str, file: &[u8]| Facts { name: name.to_string(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(file) };
+    let facts = |name: &str, file: &[u8]| Facts { name: name.to_string(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(file), built_for: BuiltFor::THIS };
     for says in [Err(Fails::NotStarted), Ok(facts("azproxy", b"newer")), Ok(facts("toy", b"another"))] {
         *owned.bed.machine.says.borrow_mut() = says;
         assert_eq!(send(b"newer"), Ended::No(frame::No::ProgramFails));
@@ -298,7 +298,7 @@ fn an_admin_gives_no_order_of_an_owner() {
     }
     assert_eq!(owned.lines(), lines);
 
-    *owned.bed.machine.says.borrow_mut() = Ok(Facts { name: "toy".into(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(b"hers") });
+    *owned.bed.machine.says.borrow_mut() = Ok(Facts { name: "toy".into(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(b"hers"), built_for: BuiltFor::THIS });
     let program = [&owned.bytes(&Act::Frame(frame::Order::NewProgram { sha384: Digest::of(b"hers"), bytes: 4 }))[..], b"hers"].concat();
     assert_eq!(read::<_, Ended<frame::Done, frame::No>>(&owned.take(&program)), Ended::Refused(Refusal::NotAllowed { needs }));
     assert_eq!(owned.bed.text("/usr/local/bin/toy"), "the program");

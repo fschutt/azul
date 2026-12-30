@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Attached, Digest, Does, Keys, Line, NoKeys, Number, OrderSet, Release, Role, Signer};
+use crate::{send::Processor, Attached, Digest, Does, Keys, Line, NoKeys, Number, OrderSet, Release, Role, Signer};
 
 /// The largest program that is taken: 64 MiB.
 pub const PROGRAM_MOST: u64 = 64 << 20;
@@ -94,6 +94,27 @@ pub struct Facts {
     /// [`OrderSet::RELEASE`].
     pub version: Release,
     pub sha384: Digest,
+    pub built_for: BuiltFor,
+}
+
+/// What a program was built for. It says so itself, because the app brings the next one: a key that opens only orders cannot ask the machine for its
+/// processor with `uname`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BuiltFor {
+    Linux(Processor),
+    /// No machine has such a program: the app has none to bring. The tests run on other computers too.
+    Other,
+}
+
+impl BuiltFor {
+    pub const THIS: BuiltFor = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        BuiltFor::Linux(Processor::X86_64)
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        BuiltFor::Linux(Processor::Aarch64)
+    } else {
+        BuiltFor::Other
+    };
 }
 
 /// The record of an order. It names the order and holds no value of it.

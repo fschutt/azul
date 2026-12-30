@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Attached, Digest, Does, OrderSet, Release, Role, SecretText};
 #[cfg(unix)]
 pub use {
-    wire::{wire, Line, Program, Wire},
+    wire::{wire, Line, Opens, Program, Wire},
     work::{owned, ToyWork, LIMIT, RULE},
 };
 

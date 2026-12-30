@@ -32,7 +32,7 @@ use super::{
 use crate::{
     answer_line,
     claim::{Claim, ClaimEnded, ClaimNo, Claimed},
-    frame::{self, CameTo, Facts, Last, LastOrder, Looked, Undo, PROGRAM_MOST},
+    frame::{self, BuiltFor, CameTo, Facts, Last, LastOrder, Looked, Undo, PROGRAM_MOST},
     Act, Attached, Digest, Does, Ended, Keys, Left, Line, NotRead, Number, OrderSet, Refusal, Role, Sealed, Signer, StatePart,
 };
 
@@ -149,7 +149,8 @@ fn root(home: &Home, machine: &dyn Machine) -> Result<(), Refusal> {
 fn facts<W: Work>(machine: &dyn Machine) -> Result<Facts, frame::No> {
     match machine.own_file() {
         Read::Known(file) => {
-            Ok(Facts { name: W::Orders::NAME.to_string(), orders: W::Orders::VERSION, version: W::Orders::RELEASE, sha384: Digest::of(&file) })
+            let (name, sha384) = (W::Orders::NAME.to_string(), Digest::of(&file));
+            Ok(Facts { name, orders: W::Orders::VERSION, version: W::Orders::RELEASE, sha384, built_for: BuiltFor::THIS })
         }
         Read::NotThere | Read::NotKnown(_) => Err(frame::No::OwnFile),
     }
