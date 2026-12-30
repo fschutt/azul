@@ -310,7 +310,7 @@ pub async fn read_person(
     let mine = me.strong().map_err(NoEntry::from);
     let mine = mine.map_err(NoPersonKey::from)?;
     let opened = keys_of_person(log, &member, &mine, &wraps, now);
-    Ok(opened.map_err(NoPersonKey::NotYours)?)
+    Ok(opened.map_err(NoPersonKey::NotYours)?.keys)
 }
 
 /// Asks for the keys of a space, and opens those that are for this person. Whether one is missing says

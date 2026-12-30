@@ -24,6 +24,7 @@
 //! The keys of a person are made in [`enroll`](crate::enroll): there it is the device of the person herself that makes
 //! them.
 
+mod damaged;
 mod error;
 mod groups;
 mod lists;
@@ -31,10 +32,13 @@ mod round;
 mod space;
 
 #[cfg(test)]
+mod damaged_test;
+#[cfg(test)]
 mod groups_test;
 #[cfg(test)]
 mod space_test;
 
+pub use damaged::Damaged;
 pub use error::NoNewKey;
 pub use groups::{read_groups, NextGroupKeys};
 pub(crate) use lists::was_just_now;
