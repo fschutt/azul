@@ -1042,6 +1042,12 @@ pub fn held_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Opti
     loaded_of_site(site, host, limits, now).map(|loaded| Held::of(&loaded.facts))
 }
 
+/// The SHA-256 of the certificate that [`held_of_site`] reads.
+#[must_use]
+pub fn leaf_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Option<[u8; 32]> {
+    loaded_of_site(site, host, limits, now).map(|loaded| loaded.leaf_sha256)
+}
+
 fn loaded_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Option<tls::Loaded> {
     let bytes = perm::read_capped(&site.bundle_file(), certs::bundle_cap(limits) as u64 + 1).ok()?;
     certs::check(&bytes, limits, Policy::Hybrid, now, Some(host)).ok()
