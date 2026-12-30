@@ -281,11 +281,15 @@ fn a_fork_is_refused() {
     assert!(out.take.is_none());
     assert!(matches!(out.refused[0].refusal, Refusal::Fork { .. }));
     assert!(out.refused[0].refusal.alerts());
-    // and an epoch 3 built on the fork does not chain onto what the node holds
+    // and an epoch 3 built on the fork does not chain onto what the node holds: it names a second epoch 2, which nobody lists
     let on_fork = key.sign(&other.successor(T0)).expect("signs");
     let out = accept(&anchored(&key), Some(&held), "eu1", &[on_fork], T0);
     assert!(out.take.is_none());
-    assert_eq!(refused(&out), [(3, Refusal::BrokenChain { prev_epoch: 2 })]);
+    assert_eq!(
+        refused(&out)[0],
+        (3, Refusal::BrokenChain { prev_epoch: 2 })
+    );
+    assert_eq!(disputed(&out), Some(2));
     // two different maps at one epoch in one poll: neither is taken
     let out = accept(&anchored(&key), None, "eu1", &[maps[1].1.clone(), fork], T0);
     assert_eq!(taken(&out), None);
@@ -507,6 +511,84 @@ fn the_root_key_settles_a_dispute() {
     }
 }
 
+/// RED when a node goes on with its map 2 although a map 3 is built on another 2, or when it then no longer finds map 4, which settles it.
+#[test]
+fn a_map_that_names_another_one_before_it_opens_a_dispute() {
+    let sides = TwoSides::new();
+    let [ours, theirs] = [&sides.one, &sides.other].map(|side| memory(&side[1].0));
+    let hashes = Some(sides.hashes(2).into_iter().collect());
+    let (out, keeps) = sides.look(&ours, &sides.rows(&[1], &[3]));
+    assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+    assert_eq!(keeps.dispute.map(|d| d.hashes), hashes);
+    // map 2 is taken in the same look, and 3' does not follow it
+    let (out, keeps) = sides.look(&memory(&sides.one[0].0), &sides.rows(&[2], &[3]));
+    assert_eq!((taken(&out), disputed(&out)), (Some((2, 0)), Some(2)));
+    assert_eq!(keeps.dispute.map(|d| d.hashes), hashes);
+
+    let rows = [sides.rows(&[3], &[]), vec![sides.settled()]].concat();
+    let (out, keeps) = sides.look(&theirs, &rows);
+    assert_eq!((taken(&out), keeps.dispute), (Some((4, 0)), None));
+}
+
+/// The database was set back to map 1, and the operator signed a new map 2 there. RED when a node with map 3 says only that this one is
+/// old, or when it also says so about the map 2 that its own is built on.
+#[test]
+fn a_node_knows_the_map_right_below_its_own() {
+    let sides = TwoSides::new();
+    let third = &sides.one[2].0;
+    let held = memory(third);
+    let look =
+        |rows: Vec<MapRow>| accept_over(&sides.trust, Some(&held), Some(third), "eu1", &rows, T0);
+    let out = look(sides.rows(&[1], &[2]));
+    assert_eq!((taken(&out), disputed(&out)), (None, Some(2)));
+    for rows in [
+        sides.rows(&[1, 2], &[]),
+        sides.rows(&[1], &[]),
+        sides.rows(&[3], &[2]),
+    ] {
+        assert_eq!(look(rows).dispute, None);
+    }
+}
+
+/// 3 and 3' are both built on 2, and the one that counts is 2', which has no map 3. RED when nothing can end the dispute about 3 then.
+#[test]
+fn a_dispute_ends_when_the_history_left_the_other_one_below_it() {
+    let sides = TwoSides::new();
+    let mut again = sides.one[2].0.clone();
+    again.disks[5].weight_milli = 700;
+    let again = sides.key.sign(&again).expect("signs");
+    let (_, keeps) = sides.look(
+        &memory(&sides.one[1].0),
+        &[sides.rows(&[3], &[]), vec![again]].concat(),
+    );
+    assert_eq!(keeps.dispute.as_ref().map(|d| d.epoch), Some(3));
+    let word = sides.settled_by(&root(), &[(2, sides.hashes(2)[1])]);
+    let (out, after) = sides.look(&keeps, &[word]);
+    assert_eq!((taken(&out), after.dispute), (Some((4, 0)), None));
+}
+
+/// A node holds 2', and map 3 is gone from the database. Map 4 does not fit 2': a server that was removed there is a member. RED when
+/// the node stops at it and never sees map 5, with which the root key says that 2 counts.
+#[test]
+fn a_word_of_the_root_key_is_found_behind_a_map_that_does_not_fit() {
+    let key = map_key(0);
+    let trust = anchored(&key);
+    let (first, theirs, _) = with_a_removed_server(&key);
+    let held = memory(&theirs);
+    let ours = first.successor(T0 + 1);
+    let fourth = ours.successor(T0).successor(T0);
+    let fifth = key.sign(&fourth.successor(T0)).expect("signs");
+    let counts = [(2, map_hash(&ours)), (4, map_hash(&fourth))];
+    let word = root()
+        .settle(&fifth, counts.into_iter().collect(), PAUSE)
+        .expect("settles");
+    let fourth = key.sign(&fourth).expect("signs");
+    let look = |rows: &[MapRow]| accept_over(&trust, Some(&held), Some(&theirs), "eu1", rows, T0);
+    assert_eq!(taken(&look(&[fourth.clone(), fifth])), None);
+    let out = look(&[fourth, word]);
+    assert_eq!(taken(&out), Some((5, 0)), "{:?}", out.refused);
+}
+
 /// RED when a server believes a time that has not come yet: an operator whose clock is a month ahead would stop the trash for a month.
 #[test]
 fn a_dispute_was_open_until_the_look_that_ends_it_and_no_longer() {
@@ -659,6 +741,15 @@ fn a_server_with_the_map_that_lost_takes_the_one_that_counts() {
         to: DiskState::BurnIn,
     };
     assert_eq!((taken(&out), refused(&out)), (None, vec![(3, emptied)]));
+    // pieces lie on disk 1, so it has to stay in the list
+    let out = look(third(&|m| {
+        m.disks.remove(0);
+    }));
+    let dropped = Refusal::DroppedDisk {
+        disk: first.disks[0].id,
+        was: DiskState::Draining,
+    };
+    assert_eq!((taken(&out), refused(&out)), (None, vec![(3, dropped)]));
 }
 
 /// RED when a person who reads the refusal does not learn what still works.

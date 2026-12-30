@@ -21,8 +21,8 @@ pub use crate::keys::{
     Purpose, RestoreSigRefusal, RootKey, KEY_OVERLAP_SECS,
 };
 use crate::map::{
-    ClusterMap, DiskId, DiskState, GroupNumbers, LaterRelease, MapError, ServerId, ServerState,
-    FORM,
+    ClusterMap, Disk, DiskId, DiskState, GroupNumbers, LaterRelease, MapError, ServerId,
+    ServerState, FORM,
 };
 use crate::names::{LinkId, MapHash};
 use crate::seeds::SeedList;
@@ -692,16 +692,18 @@ fn against_memory(held: &MapMemory, next: &ClusterMap) -> Option<Refusal> {
         })
 }
 
-/// A disk that has been in use and is to be written from the beginning, as a new one is.
+/// A disk that has been in use and is to be written from the beginning, as a new one is, or is not listed any more: there may be
+/// pieces on it that no other disk has.
 fn emptied(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
     let fresh = |state| matches!(state, DiskState::New | DiskState::BurnIn);
-    below.disks.iter().find_map(|was| {
-        let now = next.disk(was.id)?;
-        (!fresh(was.state) && fresh(now.state)).then_some(Refusal::BadTransition {
-            disk: was.id,
-            from: was.state,
-            to: now.state,
-        })
+    let used = |was: &&Disk| !fresh(was.state);
+    below.disks.iter().filter(used).find_map(|was| {
+        let (disk, from) = (was.id, was.state);
+        match next.disk(disk).map(|now| now.state) {
+            None => Some(Refusal::DroppedDisk { disk, was: from }),
+            Some(to) if fresh(to) => Some(Refusal::BadTransition { disk, from, to }),
+            Some(_) => None,
+        }
     })
 }
 
@@ -777,8 +779,9 @@ impl Last<'_> {
                 .or_else(|| self.map.and_then(|map| emptied(map, &next.map)))
                 .or_else(|| self.retired(next));
         }
-        if adjacent && !settles && self.hash.is_some_and(|hash| hash != next.map.prev) {
-            return Some(Refusal::BrokenChain { prev_epoch: below });
+        if self.parted(next).is_some() {
+            let broken = Refusal::BrokenChain { prev_epoch: below };
+            return self.retired(next).or(Some(broken));
         }
         // no disk makes a move that the table forbids. When the epochs between are missing (TESTREVIEW27), it is over any
         // number of moves, so a gap is no way around the table
@@ -791,6 +794,14 @@ impl Last<'_> {
         moved
             .or_else(|| memory.and_then(|held| against_memory(held, &next.map)))
             .or_else(|| self.retired(next))
+    }
+
+    /// The two maps with the number of this one, when `next` is built on another: this one, and the one that `next` names.
+    fn parted(&self, next: &Good) -> Option<[MapHash; 2]> {
+        let held = self.hash?;
+        let follows = self.epoch.saturating_add(1) == next.map.epoch;
+        (follows && next.settles.is_none() && held != next.map.prev)
+            .then_some([held, next.map.prev])
     }
 
     /// The generation never goes back along the chain: no clock brings a retired key's epoch in.
@@ -814,6 +825,7 @@ impl Last<'_> {
 /// taken.
 ///
 /// **Two different good maps with one number** ([`crate::dispute`]), in these rows or one of them held, open a dispute at that number.
+/// So does a map that names another one before it than the one the node has: it is built on a second map with that number.
 /// The maps below it are taken and none from it on, in this look and in every later one that is given the memory with the
 /// dispute. Only a later map with the word of the root key about this number goes on, and it is taken on every side of the
 /// dispute. Example: a node that holds 1 and is shown 2, 2' and 3 stays at 1; one that holds 2 stays at 2.
@@ -932,11 +944,19 @@ fn take_from(
             out.refused.push(fork(h.epoch, h.hash, seen.hash));
             Dispute::note(&mut out.dispute, h.epoch, &[h.hash, seen.hash], now);
         }
-        if let Some(newest) = good.keys().next_back().filter(|n| **n < h.epoch) {
+        if let Some((newest, maps)) = good.last_key_value().filter(|(n, _)| **n < h.epoch) {
             out.refused.push(MapRefusal {
                 epoch: *newest,
                 refusal: Refusal::Older { held: h.epoch },
             });
+            // the held map names the one before it
+            let below = newest.saturating_add(1) == h.epoch;
+            if let Some(prev) = last.map.filter(|_| below).map(|map| map.prev) {
+                let others = maps.iter().filter(|g| g.hash != prev);
+                for seen in others.filter(|g| last.retired(g).is_none()) {
+                    Dispute::note(&mut out.dispute, *newest, &[prev, seen.hash], now);
+                }
+            }
         }
     }
     let open = out.dispute.as_ref().map(|d| d.epoch);
@@ -946,19 +966,17 @@ fn take_from(
     }
 
     let mut take: Option<&Good> = None;
-    // the newest map with a word of the root key that did not fit what this node holds
+    // the newest map that did not fit what this node holds. After one like that only a map with a word of the root key goes on
     let mut unfit = 0;
     loop {
         let next = match &out.dispute {
             Some(dispute) => {
-                let from = last.epoch.max(dispute.epoch).max(unfit).saturating_add(1);
-                let ends = |g: &&Good| g.settles.as_ref().is_some_and(|word| word.ends(dispute));
-                good.range(from..)
-                    .find_map(|(_, maps)| match maps.as_slice() {
-                        [one] => Some(one).filter(ends),
-                        _ => None,
-                    })
+                let from = last.epoch.max(dispute.epoch).max(unfit);
+                settling(good, from, |word| word.ends(dispute))
             }
+            None if unfit > 0 => settling(good, unfit, |word| {
+                last.hash.is_some_and(|hash| word.lost(last.epoch, &hash))
+            }),
             None => {
                 let from = last.epoch.saturating_add(1);
                 let Some((epoch, maps)) = good.range(from..).next() else {
@@ -969,7 +987,10 @@ fn take_from(
                     several => match one_of(*epoch, several, &last, now, out) {
                         One::Left(one) => Some(one),
                         One::Disputed => continue,
-                        One::Retired => None,
+                        One::Retired => {
+                            unfit = *epoch;
+                            continue;
+                        }
                     },
                 }
             }
@@ -980,14 +1001,15 @@ fn take_from(
                 epoch: next.map.epoch,
                 refusal,
             });
-            if out.dispute.is_none() {
-                break;
+            if let Some(hashes) = last.parted(next).filter(|_| last.retired(next).is_none()) {
+                Dispute::note(&mut out.dispute, last.epoch, &hashes, now);
             }
             // the operator may have signed a further one that fits
             unfit = next.map.epoch;
             continue;
         }
         out.dispute = None;
+        unfit = 0;
         out.settled
             .extend(next.settles.as_ref().map(|word| word.pause().before(now)));
         last = Last {
@@ -999,6 +1021,20 @@ fn take_from(
         take = Some(next);
     }
     out.take = take.map(|g| (g.row.clone(), g.map.clone()));
+}
+
+/// The first map above the number `from` with a word of the root key that `fits`.
+fn settling(
+    good: &BTreeMap<u64, Vec<Good>>,
+    from: u64,
+    fits: impl Fn(&Settlement) -> bool,
+) -> Option<&Good> {
+    let fits = |g: &&Good| g.settles.as_ref().is_some_and(&fits);
+    let mut above = good.range(from.saturating_add(1)..);
+    above.find_map(|(_, maps)| match maps.as_slice() {
+        [one] => Some(one).filter(fits),
+        _ => None,
+    })
 }
 
 /// What is left of several maps with one number.

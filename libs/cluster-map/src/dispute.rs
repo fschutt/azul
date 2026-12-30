@@ -5,6 +5,13 @@
 //! writes the dispute down beside the map ([`crate::sign::MapMemory`]), so a restart does not end it, and neither does a row that has
 //! gone from the database. Only maps with a good signature open one, else anybody who writes the database could stop the cluster.
 //!
+//! **How a server meets it.** It holds 2 and
+//!
+//! - the database lists 2': the row was replaced;
+//! - the database lists 3', which names 2' as the one before it, and 2' itself is not there;
+//! - it holds 3, and the newest one listed is 2': the database was set back, and somebody signed a new map there. The server knows it
+//!   only for the number right below its own, whose hash stands in its map. Further below it says no more than that the map is old.
+//!
 //! **What ends it.** A later map with a word of the root key ([`RootKey::settle`]). The word names each disputed number with the hash
 //! that counts, and it names the map it belongs to:
 //!
@@ -136,11 +143,18 @@ pub struct Settlement {
 impl Settlement {
     /// Whether it ends `dispute`: it names this number, and one of the maps that were seen for it. A word about another number or about
     /// a map that nobody has seen here says nothing about this dispute.
+    ///
+    /// Or the history that counts has no map with this number, because it left the other one below it: there are 3 and 3' on top of 2, and
+    /// 2' is the one that counts. The word names 2' and no 3, so none of the two counts.
     #[must_use]
     pub fn ends(&self, dispute: &Dispute) -> bool {
-        self.counts
-            .get(&dispute.epoch)
-            .is_some_and(|hash| dispute.hashes.contains(hash))
+        match self.counts.get(&dispute.epoch) {
+            Some(hash) => dispute.hashes.contains(hash),
+            None => self
+                .counts
+                .first_key_value()
+                .is_some_and(|(first, _)| *first < dispute.epoch),
+        }
     }
 
     /// How long the dispute was open.
