@@ -12,7 +12,7 @@
 //! | [`MemberRow`] | `reg_member` | a person or an app in an account (and an app's facts) |
 //! | [`DeviceRow`] | `reg_device` | a device: keys, state, enrollment hold, last seen, the credential it got last |
 //! | [`InvitationRow`] | `reg_invitation` | a paid plan that waits for the first who shows its secret |
-//! | [`RevocationRow`] | `reg_revocation` | a revoked device, member, credential nonce or key epoch |
+//! | [`RevocationRow`] | `reg_revocation` | a revoked device, member or key epoch |
 //! | [`LogLine`] | `reg_account_log` | one line of an account's bounded log (the old lockdown log) |
 //! | [`KeyEpochRow`] | `reg_key_epoch` | a metadata group's identity or credential key, sealed to the voters |
 //! | [`GroupRow`] | `reg_group` | a user group: kind, state, end day, sealed name, key epoch (modelled for the schema list; the team-log glue writes it) |
@@ -191,7 +191,7 @@ closed_enum! {
 }
 
 closed_enum! {
-    /// Why a device, a member, a credential nonce or a key was revoked (planning/
+    /// Why a device, a member or a key was revoked (planning/
     /// architecture.md section 5.3 `reg_revocation.reason`). A closed set:
     /// DRIFT X-DELTA-W1S9A-8 (the words are the ones the units' briefs use; an addition is a
     /// request to this lane).
@@ -202,16 +202,12 @@ closed_enum! {
         NeverApproved = 0 => "never_approved",
         /// An enrollment cancelled by an admin or the person's device.
         Cancelled = 1 => "cancelled",
-        /// A lockdown revoked every other device of the member.
-        Lockdown = 2 => "lockdown",
         /// The device was removed.
-        DeviceRemoved = 3 => "device_removed",
+        DeviceRemoved = 2 => "device_removed",
         /// The member was removed.
-        MemberRemoved = 4 => "member_removed",
-        /// The operator revoked it.
-        Operator = 5 => "operator",
+        MemberRemoved = 3 => "member_removed",
         /// A key is compromised.
-        Compromised = 6 => "compromised",
+        Compromised = 4 => "compromised",
     }
 }
 
@@ -234,28 +230,22 @@ closed_enum! {
         BanLocked = 4 => "ban_locked",
         /// The ban was lifted.
         Unban = 5 => "unban",
-        /// A device locked down every other device of its member.
-        Lockdown = 6 => "lockdown",
-        /// A recovery lockdown completed.
-        LockdownCompleted = 7 => "lockdown_completed",
         /// A device was added.
-        DeviceAdd = 8 => "device_add",
+        DeviceAdd = 6 => "device_add",
         /// A device was removed.
-        DeviceRemove = 9 => "device_remove",
+        DeviceRemove = 7 => "device_remove",
         /// A member was removed.
-        MemberRemove = 10 => "member_remove",
+        MemberRemove = 8 => "member_remove",
         /// The account's deletion was requested.
-        DeleteRequested = 11 => "delete_requested",
+        DeleteRequested = 9 => "delete_requested",
         /// The account's deletion was cancelled.
-        DeleteCancelled = 12 => "delete_cancelled",
+        DeleteCancelled = 10 => "delete_cancelled",
         /// The account was archived.
-        Archived = 13 => "archived",
+        Archived = 11 => "archived",
         /// An archived account was restored.
-        ArchiveRestored = 14 => "archive_restored",
-        /// A key was revoked.
-        KeyRevoked = 15 => "key_revoked",
+        ArchiveRestored = 12 => "archive_restored",
         /// The operator set or cleared a hold.
-        OperatorHold = 16 => "operator_hold",
+        OperatorHold = 13 => "operator_hold",
     }
 }
 
@@ -495,9 +485,11 @@ impl Canon for LogActor {
     }
 }
 
-/// What a revocation is about (planning/architecture.md section 5.3 `reg_revocation`: "subject
-/// (device, member, credential nonce)", plus a key epoch of a metadata group). Ordered by kind, then by
-/// id: the order of the digest.
+/// What a revocation is about (planning/architecture.md section 5.3 `reg_revocation`): a device, a member, or a key epoch of a
+/// metadata group. Ordered by kind, then by id: the order of the digest.
+///
+/// A single credential has no row here. It ends when its device asks for the next one, and it ends with the device, the member or the
+/// account.
 ///
 /// Caller: `RevocationRow::subject`, `RegistryRead::revocation`; S9c, S9f, S9g.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -506,8 +498,6 @@ pub enum RevocationSubject {
     Device(DeviceId),
     /// A member of an account.
     Member(AccountId, MemberId),
-    /// One credential, by its nonce.
-    CredentialNonce(CredentialNonce),
     /// A key epoch of a metadata group.
     KeyEpoch(MetaGroupId, KeyEpoch),
 }
@@ -524,12 +514,8 @@ impl Canon for RevocationSubject {
                 account.put(w);
                 member.put(w);
             }
-            RevocationSubject::CredentialNonce(nonce) => {
-                w.u8(2);
-                nonce.put(w);
-            }
             RevocationSubject::KeyEpoch(group, epoch) => {
-                w.u8(3);
+                w.u8(2);
                 group.put(w);
                 epoch.put(w);
             }
@@ -543,8 +529,7 @@ impl Canon for RevocationSubject {
                 AccountId::get(r)?,
                 MemberId::get(r)?,
             )),
-            2 => Ok(RevocationSubject::CredentialNonce(CredentialNonce::get(r)?)),
-            3 => Ok(RevocationSubject::KeyEpoch(
+            2 => Ok(RevocationSubject::KeyEpoch(
                 <MetaGroupId as Canon>::get(r)?,
                 <KeyEpoch as Canon>::get(r)?,
             )),
@@ -847,19 +832,18 @@ registry_tables! {
         pub removed_seq: Option<u64> => ["removed_seq" NotATime Count],
     }
 
-    /// A row of `reg_revocation` (planning/architecture.md section 5.3): a revoked device, member,
-    /// credential nonce or key epoch.
+    /// A row of `reg_revocation` (planning/architecture.md section 5.3): a revoked device, member or key epoch.
     ///
     /// Caller: `RegistryRead::revocation`, `Change::PutRevocation`; S9c, S9f, S9g.
     table "reg_revocation", pub struct RevocationRow {
-        /// `subject`: device, member, credential nonce (or a key epoch).
+        /// `subject`: device, member or key epoch.
         pub subject: RevocationSubject => ["subject" NotATime Id],
         /// `at`: the day it was revoked.
         pub at: DayStart => ["at" DayStart Time],
         /// `reason`.
         pub reason: RevokeReason => ["reason" NotATime Word],
-        /// ADDITION (D-3): the day from which the row may be pruned (a revoked credential nonce is
-        /// forgotten once the credential has expired); `None`: kept.
+        /// ADDITION (D-3): the day from which the row may be pruned (a revoked key is forgotten once the last credential that it
+        /// signed has expired); `None`: kept.
         pub prune_after: Option<DayStart> => ["prune_after" DayStart Time],
     }
 

@@ -852,6 +852,57 @@ fn a_damaged_log_holds_up_only_its_own_devices() {
     }
 }
 
+/// A thief has Alice's phone and its PIN. He takes out all of her devices but this one, and that counts at once. Her paper lies at home.
+/// With it she takes the phone out, at once too, and lets another laptop in, which counts after two days. So she never stands before
+/// the door with the thief inside.
+#[test]
+fn the_owner_is_never_locked_out_by_all_but_one() {
+    const HER_OTHER_LAPTOP: u8 = 7;
+    let mut bed = Bed::open();
+    let phone = bed.phone_comes(10);
+    bed.must(AddsAs::Member, phone, 10);
+    let lock = Op::DeviceRemove {
+        which: Which::AllBut {
+            member: member(ALICE),
+            device: device(ALICES_PHONE),
+        },
+        wipe: Wipe::Keep,
+    };
+    let lock = bed.change(vec![says(ALICES_PHONE, lock)], Vec::new(), 20);
+    bed.must(AddsAs::Member, lock, 20);
+    let out = Some(DeviceState::Revoked);
+    assert_eq!(device_state(&bed, ALICES_LAPTOP), out);
+
+    let laptop = Op::DeviceAdd {
+        member: member(ALICE),
+        device: device(HER_OTHER_LAPTOP),
+        keys: bed.public(HER_OTHER_LAPTOP),
+        note: None,
+    };
+    let phone_out = Op::DeviceRemove {
+        which: Which::One {
+            device: device(ALICES_PHONE),
+        },
+        wipe: Wipe::Keep,
+    };
+    let orders = vec![says(ALICES_PAPER, phone_out), says(ALICES_PAPER, laptop)];
+    let back = bed.change(orders, Vec::new(), 30);
+    bed.must(AddsAs::Recovering, back, 30);
+    assert_eq!(device_state(&bed, ALICES_PHONE), out, "he is out at once");
+    let waits = Some(DeviceState::Pending);
+    assert_eq!(device_state(&bed, HER_OTHER_LAPTOP), waits);
+
+    let its_day = 30 + 2 * A_DAY;
+    let all = PageLimit::MAX;
+    bed.tick(its_day - 1, all).teams.expect("the run goes on");
+    assert_eq!(device_state(&bed, HER_OTHER_LAPTOP), waits);
+    bed.tick(its_day, all).teams.expect("the run goes on");
+    assert_eq!(
+        device_state(&bed, HER_OTHER_LAPTOP),
+        Some(DeviceState::Active)
+    );
+}
+
 // ---- the wrapped keys ----
 
 /// Alice's laptop is stolen. The phone makes a new key, and with it the wrap goes that the laptop could still open. The phone and the paper

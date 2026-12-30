@@ -1043,9 +1043,16 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
                 RequestChange::Made(request) => RequestRow {
                     request,
                     made_at: now,
+                    by: actor,
+                    set_at: now,
                     ended_at: None,
                 },
-                RequestChange::Changed(row, request) => RequestRow { request, ..row },
+                RequestChange::Changed(row, request) => RequestRow {
+                    request,
+                    by: actor,
+                    set_at: now,
+                    ..row
+                },
                 RequestChange::Ended(row) => RequestRow {
                     ended_at: Some(now),
                     ..row

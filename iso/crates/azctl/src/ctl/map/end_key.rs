@@ -250,6 +250,43 @@ async fn word_before(
     })
 }
 
+/// The ends of the payments keys that `map` names, as the operator has signed them. A paper that such a key signed since then counts for
+/// nobody.
+///
+/// # Errors
+/// The table cannot be read, or it has a word about one of these keys that does not count. Then nobody knows here whether the key has
+/// ended, so nothing may be signed that goes by it.
+pub async fn ended_payments(
+    ctl: &Ctl,
+    env: &str,
+    map: &ClusterMap,
+) -> anyhow::Result<Vec<SignerRevocation>> {
+    let trust = own_trust(ctl, env).await?;
+    let mut ended = Vec::new();
+    for named in &map.payments {
+        let key = id(&named.key.signer_id());
+        let doubt = match word_before(ctl, &trust, &key, now()).await? {
+            Before::NoRow => continue,
+            Before::Word(word) => match word.role {
+                Role::Payments => {
+                    ended.push(word);
+                    continue;
+                }
+                Role::Group => "it ends a key of a metadata group".to_string(),
+            },
+            Before::DoesNotCount { why, .. } => why,
+        };
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "the database has a word about the payments key {} that does not count ({doubt}). If somebody else may have had this key, `azctl map payments-key revoke` ends it again. If not, somebody has written into the table key_ends: find out who, and then delete the row",
+                digits(&key)
+            ),
+        ));
+    }
+    Ok(ended)
+}
+
 /// What stops working, a sentence for each.
 fn what_stops(ends: &Ends, role: Role, from: &str) -> Vec<String> {
     let mut stops = vec![match role {

@@ -370,10 +370,13 @@ fn a_proof_says_who_is_in_a_group() {
         let expected = if n == 5 {
             Read::Known(InGroup::Yes)
         } else {
-            Read::NotKnown(Why::NoAnswer)
+            // The rows do not show that he is in no group, so this is no "no". It only says that somebody has asked.
+            Read::Known(InGroup::NotShown)
         };
         assert_eq!(says, expected, "member {n} in group {of}");
     }
+    let says = phone.knows.in_group(&member(6), &group(1), &at);
+    assert_eq!(says, Read::NotKnown(Why::NoAnswer), "nobody has asked");
     // At the first entry nobody was in a group.
     let first = Moment {
         place: ChainSeq::MIN,
