@@ -208,6 +208,21 @@ fn a_sign_in_that_no_process_of_ssh_tells_is_an_alert_of_its_own() {
 }
 
 #[test]
+fn a_sign_in_for_one_short_order_is_told_although_no_look_sees_its_processes() {
+    let server = Server::new();
+    server.process_of(0, 800, "sshd", 1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
+    let (mut watch, _) = server.begin(NOW);
+    let record = server.root.0.join("run/systemd/sessions/9");
+    server.root.write("run/systemd/sessions/9", "UID=1000\nUSER=felix\nREMOTE=1\nREMOTE_HOST=203.0.113.5\nSERVICE=sshd\nLEADER=801\n");
+    // the kernel says that there is a new record, and a moment later the sign-in is over
+    let heard = Heard::Changed(vec![watch.number_of_sessions()]);
+    assert_eq!(watch.on_notice(heard, NOW + 100), vec![]);
+    fs::remove_file(record).unwrap();
+    let told: Vec<String> = looks(&mut watch, NOW, 5).iter().map(|alert| alert.what.sentence()).collect();
+    assert_eq!(told, ["sign-in: felix from 203.0.113.5"]);
+}
+
+#[test]
 fn where_the_processes_of_others_are_hidden_the_watch_says_so_at_each_start_and_tells_the_sign_ins_of_systemd() {
     let server = Server::new();
     fs::remove_dir_all(server.proc.0.join("1")).unwrap();

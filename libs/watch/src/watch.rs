@@ -34,7 +34,7 @@ use crate::{
     packages::Packages,
     proc::{Door, Proc, Process},
     room::Room,
-    sessions::{is_ssh, Says, Session, Sessions},
+    sessions::{self, Late, Says, Session, Sessions, Why},
     setuid::{Step, Walk},
     share::{is_left_out, Left as NoPlace, Shares, Whose},
     signed::{Beat, Comes, Signed},
@@ -521,9 +521,9 @@ impl Watch {
         watch.belongs = named.iter().filter(|named| watch.proc.began(named.process) == Some(named.began)).map(|named| (named.process, Belongs::Named)).collect();
         // who is signed in already is no news
         news.extend(watch.look_at_processes(now).into_iter().filter(|news| matches!(news.what, What::Child { .. })));
-        if watch.sees_only_own() {
-            watch.sessions.begin(&watch.setup.root);
-        }
+        let mut sessions = Sessions::default();
+        sessions.begin(&watch.setup.root, now, &|number, leader| watch.says(number, leader));
+        watch.sessions = sessions;
         if !had_first {
             watch.first.items = watch.items();
             watch.keep("first.json", &watch.first);
@@ -595,12 +595,19 @@ impl Watch {
     pub fn listen(&mut self, notice: &mut Notice) {
         self.relisten.clear();
         (0..self.places.len()).for_each(|at| self.listen_to(notice, at));
+        // drop: without systemd there is no such folder, and then the processes alone tell who came
+        let _ = notice.listen(&sessions::folder(&self.setup.root), None, self.number_of_sessions());
         // their numbers come after those of the places
         for (at, canary) in self.canaries.files().to_vec().iter().enumerate() {
             if notice.listen_to_opening(canary, self.places.len() + at) == KernelTells::No {
                 self.canaries.not_heard(canary);
             }
         }
+    }
+
+    /// The number that the kernel says for the folder with the sessions of systemd: the one behind the places and the canaries.
+    fn number_of_sessions(&self) -> usize {
+        self.places.len() + self.canaries.files().len()
     }
 
     /// The folders of keys without a canary that the kernel tells of.
@@ -640,12 +647,20 @@ impl Watch {
         let mut touched: Vec<String> = Vec::new();
         match heard {
             Heard::Nothing => {}
-            Heard::Changed(heard) => {
+            Heard::Changed(mut heard) => {
+                let sessions = self.number_of_sessions();
+                if heard.contains(&sessions) {
+                    self.sessions.hear(&self.setup.root, now);
+                    heard.retain(|at| *at != sessions);
+                }
                 let (places, canaries): (Vec<usize>, Vec<usize>) = heard.into_iter().partition(|at| *at < self.places.len());
                 self.dirty.extend(places);
                 touched = canaries.into_iter().filter_map(|at| self.canaries.files().get(at - self.places.len()).map(|file| file.display().to_string())).collect();
             }
-            Heard::Everything => self.dirty.extend(0..self.places.len()),
+            Heard::Everything => {
+                self.sessions.hear(&self.setup.root, now);
+                self.dirty.extend(0..self.places.len());
+            }
         }
         touched.retain(|canary| {
             let is_new = self.opened.get(canary).is_none_or(|begun| now.saturating_sub(*begun) >= ONE_OPENING_MS);
@@ -962,32 +977,35 @@ impl Watch {
         news
     }
 
-    /// Tells who is in, as systemd has written it down, when no process of the session says it.
-    fn look_at_sessions(&mut self, now: u64) -> Vec<News> {
-        let (proc, root, processes) = (&self.proc, &self.setup.root, &self.processes);
-        let is_in = |process: &Process| match proc.door(root, process, processes.get(&process.parent)) {
+    /// What the processes say of a session.
+    fn says(&self, number: &str, leader: u32) -> Says {
+        let is_in = |process: &Process| match self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) {
             Door::In { .. } => true,
             Door::NotYet | Door::Other => false,
         };
-        let is_hidden = self.sees_only_own();
-        let says = |number: &str, leader: u32| match processes.get(&leader) {
-            None if is_hidden => Says::Hidden,
+        match self.processes.get(&leader) {
+            None if self.sees_only_own() => Says::Hidden,
             None => Says::Ended,
-            Some(_) if proc.session_number(leader).as_deref() != Some(number) => Says::Elsewhere,
+            Some(_) if self.proc.session_number(leader).as_deref() != Some(number) => Says::Elsewhere,
             // the first process itself, or the one with the rights of the account that it started
-            Some(_) if processes.values().any(|process| [process.id, process.parent].contains(&leader) && is_in(process)) => Says::Yes,
+            Some(_) if self.processes.values().any(|process| [process.id, process.parent].contains(&leader) && is_in(process)) => Says::Yes,
             Some(_) => Says::NotYet,
-        };
-        let late = self.sessions.look(root, now, &says);
+        }
+    }
+
+    /// Tells who is in, as systemd has written it down, when no process of the session says it.
+    fn look_at_sessions(&mut self, now: u64) -> Vec<News> {
+        let mut sessions = std::mem::take(&mut self.sessions);
+        let late = sessions.look(&self.setup.root, now, &|number, leader| self.says(number, leader));
+        self.sessions = sessions;
         let mut news = Vec::new();
-        for Session { leader, user, from, by, .. } in late {
+        for Late { session: Session { leader, user, from, by, .. }, why } in late {
             let has_shell = self.has_shell(&user);
-            if is_hidden && is_ssh(&by) {
-                news.extend(self.quiet.tell(Group::SignIn { has_shell }, format!("{user} {}", from.words()), What::SignIn { user, has_shell, from }, now));
-                continue;
-            }
-            let name = format!("{user} {} through {by}", from.words());
-            news.extend(self.quiet.tell(Group::SignIn { has_shell }, name, What::SignInNotRead { user, has_shell, from, by, process: leader }, now));
+            let (name, what) = match why {
+                Why::NoProcess => (format!("{user} {}", from.words()), What::SignIn { user, has_shell, from }),
+                Why::NotSaid => (format!("{user} {} through {by}", from.words()), What::SignInNotRead { user, has_shell, from, by, process: leader }),
+            };
+            news.extend(self.quiet.tell(Group::SignIn { has_shell }, name, what, now));
         }
         news
     }
