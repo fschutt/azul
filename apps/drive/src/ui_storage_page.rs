@@ -25,6 +25,8 @@ use crate::{
 
 pub(crate) const PAGE: AzString = AzString::from_const_str("__azdrive_storage_account");
 pub(crate) const NEW: AzString = AzString::from_const_str("__azdrive_storage_new");
+pub(crate) const NAME: AzString = AzString::from_const_str("__azdrive_storage_name");
+pub(crate) const NAMED: AzString = AzString::from_const_str("__azdrive_storage_named");
 pub(crate) const JOIN: AzString = AzString::from_const_str("__azdrive_storage_join");
 pub(crate) const AGAIN: AzString = AzString::from_const_str("__azdrive_storage_again");
 pub(crate) const PRINT: AzString = AzString::from_const_str("__azdrive_storage_print");
@@ -110,6 +112,19 @@ pub(crate) fn page(p: &StoragePage, app: &RefAny) -> Dom {
             }
             vec![words(p.drive_name(), "font-weight: bold; margin-top: 8px;"), foot(buttons)]
         }
+        Then::Naming { name } => vec![
+            label("azdrive-storage-name", "font-size: 12px; opacity: 0.75; margin-top: 8px; margin-bottom: 4px;"),
+            TextInput::create()
+                .with_text(AzString::from(name.as_str()))
+                .with_accessibility_name(l10n::label("azdrive-storage-name"))
+                .with_on_text_input(app.clone(), on_name as TextInputOnTextInputCallbackType)
+                .dom()
+                .with_id(NAME),
+            foot(vec![
+                button(app, "azdrive-add-back", ButtonType::Default, Does::Page(StorageEvent::Back), busy),
+                button(app, "azdrive-storage-continue", ButtonType::Primary, Does::Page(StorageEvent::Named), busy).with_id(NAMED),
+            ]),
+        ],
         Then::Paper { kept, .. } => {
             let first = busy.or((!kept).then_some("azdrive-storage-paper-first"));
             vec![
@@ -174,7 +189,7 @@ extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Does::CopyCode => {
             let code = app.downcast_ref::<DriveState>().and_then(|s| match &page_of(&s)?.then {
                 Then::Joining { shown, .. } => Some(shown.code.clone()),
-                Then::Picking | Then::Ask | Then::Paper { .. } => None,
+                Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paper { .. } => None,
             });
             // The code is public: whoever has it can let this computer into his own account, and no more.
             if let Some(code) = code {
@@ -216,7 +231,7 @@ fn keep_paper(app: &mut RefAny, info: &mut CallbackInfo, print: bool) -> Update 
                 let paper = paper(text, p.drive_name());
                 Some((paper.file_name.clone(), paper_pdf(info, &paper)))
             }
-            Then::Picking | Then::Ask | Then::Joining { .. } => None,
+            Then::Picking | Then::Ask | Then::Naming { .. } | Then::Joining { .. } => None,
         })
     };
     let Some((name, bytes)) = made else {
@@ -258,11 +273,19 @@ fn kept(app: &mut RefAny, info: &mut CallbackInfo, said: Result<Text, Text>) -> 
     }))
 }
 
-extern "C" fn on_line(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+extern "C" fn on_line(data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    typed(data, StorageEvent::Line(state.get_text().as_str().to_string()))
+}
+
+extern "C" fn on_name(data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    typed(data, StorageEvent::Name(state.get_text().as_str().to_string()))
+}
+
+fn typed(mut data: RefAny, event: StorageEvent) -> OnTextInputReturn {
     if let Some(mut s) = data.downcast_mut::<DriveState>() {
         if let Some(Popup::AddDrive(d)) = s.popup.as_mut() {
             // Typing starts no work.
-            let _none = d.storage.on(StorageEvent::Line(state.get_text().as_str().to_string()), &std::collections::BTreeMap::new());
+            let _none = d.storage.on(event, &std::collections::BTreeMap::new());
         }
     }
     OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes }

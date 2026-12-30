@@ -191,6 +191,19 @@ impl Anna {
         log
     }
 
+    /// Every byte about the team that the servers have: the entries with what goes beside them, and the envelopes.
+    pub(super) fn all_that_the_servers_have(&self) -> Vec<Vec<u8>> {
+        let mut all = Vec::new();
+        for row in &self.team {
+            all.push(row.entry.entry.as_bytes().to_vec());
+            if let Setting::Is(names) = &row.entry.names {
+                all.push(names.as_bytes().to_vec());
+            }
+        }
+        all.extend(self.wraps.iter().map(|wrap| wrap.envelope.as_bytes().to_vec()));
+        all
+    }
+
     /// The same for the member list of "Plans".
     pub(super) fn list(&self, signed: Stamp) -> MemberList {
         let log = self.log(signed);

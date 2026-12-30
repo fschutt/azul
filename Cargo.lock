@@ -1715,6 +1715,7 @@ dependencies = [
  "azlin-forge",
  "azlin-forge-ui",
  "azlin-importer",
+ "azlin-linkkit",
  "azlin-optimize",
  "azlin-page-approval",
  "azlin-pay",
