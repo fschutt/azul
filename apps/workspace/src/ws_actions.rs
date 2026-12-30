@@ -813,7 +813,7 @@ fn write_lines(ws: &mut Ws, domain: String, in_the_way: InTheWay, out: &mut Vec<
 
 /// The text of the lines of a domain for a copy button.
 fn lines_of(ws: &Ws, domain: &str) -> Vec<azworkspace_core::dns_records::Expected> {
-    ws.workspace.lines_to_have(domain)
+    ws.workspace.records_to_have(domain).into_iter().map(|(_, record)| record).collect()
 }
 
 /// Whether the app makes this repair on the server itself.

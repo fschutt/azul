@@ -1420,6 +1420,11 @@ impl Ws {
             self.open_view(Section::Pages, View::Pages);
             return true;
         }
+        if self.view() == View::Names {
+            crate::ws_cloudflare::open(self, None);
+            self.open_view(Section::Domains, View::Domains);
+            return true;
+        }
         let elsewhere = self.section != Section::Overview;
         if elsewhere {
             self.open_section(Section::Overview);

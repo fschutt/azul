@@ -73,6 +73,8 @@ pub(crate) static SCENES: &[&str] = &[
     "server-history",
     "domains",
     "names-connect",
+    "names-websites",
+    "names-website-only",
     "names-checklist",
     "names-checklist-unknown",
     "names-own-servers",
@@ -778,6 +780,24 @@ fn sync_page(ws: &mut Ws, name: &str) {
     }
 }
 
+/// The page of a domain that has a website and no mail.
+fn website_domain(ws: &mut Ws) {
+    reset(ws, azworkspace_core::pages_sample::sample_with_pages());
+    let limits = ws.limits.clone();
+    let actor = ws.workspace.people.iter().find(|person| person.role == admin_model::Role::Owner).map(|person| person.id.clone()).unwrap_or_default();
+    let today = ws.today();
+    let c = azworkspace_core::pages::PagesCtx { actor: &actor, today, limits: &limits };
+    let page = ws.workspace.pages.list.first().map(|page| page.id.clone()).unwrap_or_default();
+    let made = ws.workspace.add_domain("shop.example", &limits).map(drop).and_then(|()| ws.workspace.set_page_address(&c, &page, "www.shop.example"));
+    if let Err(words) = made {
+        ws.notice = Some(words);
+    }
+    discover_all(ws);
+    ws.open_section(Section::Domains);
+    ws.tab = 1;
+    ws.domain_open = Some("shop.example".to_string());
+}
+
 /// The names page of the sample domain, whose lines are all found, with the card of the
 /// certificate: the server was looked at (it shows a temporary certificate), then it was told to ask
 /// (`asked`: the look has not found the real one yet) or the look found it (`done`).
@@ -1145,6 +1165,14 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.tab = 1;
             ws.domain_open = Some(CASE_CONNECT.to_string());
         }
+        "names-websites" => {
+            reset(ws, azworkspace_core::pages_sample::sample_with_pages());
+            discover_all(ws);
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_CONNECT.to_string());
+        }
+        "names-website-only" => website_domain(ws),
         "names-checklist" => {
             reset(ws, admin_model::sample());
             add_case(ws, CASE_NO_TEMPLATE, 3);

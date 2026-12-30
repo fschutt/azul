@@ -628,6 +628,7 @@ azworkspace-domain-add = Add
 azworkspace-domain-at = DNS at { $provider }
 azworkspace-domain-no-provider = DNS provider unknown
 azworkspace-domain-fine = All DNS records are correct
+azworkspace-domain-uses = Used for: { $uses }
 azworkspace-domain-look = { $count ->
     [one] One DNS record is missing or wrong
    *[other] { $count } DNS records are missing or wrong
@@ -645,6 +646,7 @@ azworkspace-connect-browser = Open in browser
 azworkspace-connect-elsewhere = The page is on { $host }. Open it only if this is the site of your DNS provider.
 azworkspace-checklist-title = Add DNS records at your provider
 azworkspace-col-name = Name
+azworkspace-col-used-for = Used for
 azworkspace-col-type = Type
 azworkspace-col-should = Value
 azworkspace-col-state = Status

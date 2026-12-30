@@ -628,6 +628,7 @@ azworkspace-domain-add = Hinzufügen
 azworkspace-domain-at = DNS bei { $provider }
 azworkspace-domain-no-provider = DNS-Anbieter unbekannt
 azworkspace-domain-fine = Alle DNS-Einträge sind richtig
+azworkspace-domain-uses = Wird benutzt für: { $uses }
 azworkspace-domain-look = { $count ->
     [one] Ein DNS-Eintrag fehlt oder ist falsch
    *[other] { $count } DNS-Einträge fehlen oder sind falsch
@@ -645,6 +646,7 @@ azworkspace-connect-browser = Im Browser öffnen
 azworkspace-connect-elsewhere = Die Seite liegt auf { $host }. Öffnen Sie sie nur, wenn das die Website Ihres DNS-Anbieters ist.
 azworkspace-checklist-title = DNS-Einträge beim Anbieter hinzufügen
 azworkspace-col-name = Name
+azworkspace-col-used-for = Wofür
 azworkspace-col-type = Typ
 azworkspace-col-should = Wert
 azworkspace-col-state = Status

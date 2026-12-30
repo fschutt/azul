@@ -280,7 +280,7 @@ impl Section {
 impl View {
     /// Whether the sidebar has a row for it. A page without one is opened from another page, and the row of its section stands for it.
     pub(crate) const fn has_row(self) -> bool {
-        !matches!(self, View::Keys) && !self.is_of_a_website()
+        !matches!(self, View::Keys | View::Names) && !self.is_of_a_website()
     }
 
     /// Whether it is a page of one website: it is opened from the website, as one of its tabs.
@@ -296,7 +296,6 @@ impl View {
             View::Alerts => TECHNICAL,
             View::Servers => For::Everybody,
             View::Domains => For::Everybody,
-            View::Names => TECHNICAL,
             View::Mail => For::Everybody,
             View::Mailboxes => For::Everybody,
             View::Health => TECHNICAL,
@@ -328,6 +327,8 @@ impl View {
             View::Channel => For::Everybody,
             View::Storage => EVERYTHING,
             View::Advanced => TECHNICAL,
+            // it has no row: it is the page of a domain, opened from the list
+            View::Names => EVERYTHING,
             // it has no row: it is opened from Advanced and from a server
             View::Keys => EVERYTHING,
             // it is there from the second network of a kind on, and only then

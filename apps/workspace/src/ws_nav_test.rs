@@ -38,12 +38,14 @@ fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
     for def in &SECTIONS {
         assert!(rows.iter().any(|row| row.dom_id == def.id), "{} has a row", def.id);
     }
+    // the records are the page of a domain, opened from the list of the domains
+    assert!(rows.iter().all(|row| row.label != "names"));
     // the keys are opened from the settings and from a server
     assert!(rows.iter().all(|row| row.label != "keys"));
     assert!(rows.iter().all(|row| row.disclosure.is_none()));
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
     assert_eq!(labels[..3], ["overview", "graphs", "alerts"]);
-    for word in ["versions", "names", "mailboxes", "groups", "permissions", "secrets", "links", "apps", "general", "account", "notices", "channel", "storage", "advanced"] {
+    for word in ["mailboxes", "groups", "permissions", "secrets", "links", "apps", "general", "account", "notices", "channel", "storage", "advanced"] {
         assert!(labels.contains(&word), "{word} has a row");
     }
 }
@@ -59,7 +61,7 @@ fn a_first_view_of_another_name_has_a_row_of_its_own() {
 /// The owner's complaint: a press on "Mail" threw him to the mailboxes. The name of an area opens the page of the area.
 #[test]
 fn the_name_of_an_area_opens_its_own_page() {
-    for (section, first_below) in [(Section::Mail, "mailboxes"), (Section::Updates, "apps"), (Section::Domains, "names")] {
+    for (section, first_below) in [(Section::Mail, "mailboxes"), (Section::Updates, "apps")] {
         let rows = plan((section, 0), false);
         let at = rows.iter().position(|row| row.dom_id == section.def().id).unwrap_or(usize::MAX);
         assert!(rows[at].selected, "{}", section.name());
