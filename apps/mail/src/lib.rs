@@ -72,7 +72,8 @@
 //! (the token server gave new credentials), `AZMAIL_AZLIN_DRIVE_CREATED <drive id>`,
 //! `AZMAIL_AZLIN_DONE <action> <n>` / `AZMAIL_AZLIN_FAILED <action> <why>` (move, delete, marks,
 //! fetch), `AZMAIL_DRAFT_UPLOADED <window id> <key>` / `AZMAIL_DRAFT_UPLOAD_FAILED <window id>
-//! <why>`. The secret is never printed.
+//! <why>`; for an account on Azlin servers `AZMAIL_AZLIN_JOINED <account>` (another computer let this one in). The secret is
+//! never printed.
 
 // The mail logic without azul types lives in azlin-mail-core, so a headless process (the Azlin
 // Bridge) runs the same code; it keeps its module names here (`azmail::send`, `crate::folders`).
@@ -153,6 +154,11 @@ mod ui_held;
 mod mailto;
 mod nav;
 mod recovery;
+#[cfg(feature = "encryption")]
+mod space_mail;
+#[cfg(not(feature = "encryption"))]
+#[path = "space_mail_absent.rs"]
+mod space_mail;
 mod ui_account;
 mod ui_ask;
 mod ui_backstage;
@@ -169,6 +175,7 @@ mod ui_preview;
 mod ui_chips;
 mod ui_ai_rules;
 mod ui_rules;
+mod ui_space;
 mod ui_spam;
 mod ui_sheet;
 mod ui_share;
@@ -284,6 +291,8 @@ pub(crate) struct MailApp {
     /// account's lock before anything spends its token (never the UI thread: its write could
     /// land after the first refresh and put the spent token back).
     pub(crate) sessions_to_store: std::collections::HashSet<String>,
+    /// The open mailboxes of the accounts on Azlin servers.
+    pub(crate) mailboxes: space_mail::Mailboxes,
 
     // -- the navigation pane --
     /// Every mailbox's folders with their unread counts, by mailbox index (the accounts, then
@@ -709,6 +718,7 @@ impl MailApp {
             endpoints,
             shared_keyring,
             sessions_to_store: std::collections::HashSet::new(),
+            mailboxes: space_mail::Mailboxes::default(),
             // The accounts, then Local Folders.
             folders: vec![Vec::new(); n + 1],
             folder: None,
@@ -1551,8 +1561,12 @@ extern "C" fn on_keyring_answer(mut data: RefAny, mut answer: RefAny, mut info: 
 
 /// Whether Send / Receive of `account` has to read the keyring before it can start: the account has no
 /// secret in memory yet (typed, read before, or the headless test password). The window's own timer
-/// leaves such an account alone until the person opened the keyring.
+/// leaves such an account alone until the person opened the keyring. An account on Azlin servers has no secret here: its
+/// device reads its keys out of the keyring itself.
 pub(crate) fn needs_keyring_read(s: &MailApp, account: &Account) -> bool {
+    if account.is_on_servers() {
+        return !s.keyrings.gate().is_open();
+    }
     !s.secrets.contains_key(&account.id) && (account.is_azlin() || test_secret().is_none())
 }
 
@@ -1699,6 +1713,11 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     let Some(account) = s.accounts.iter().find(|a| a.id == account_id).cloned() else {
         return;
     };
+    // It has no secret that is read here, and the thread of the sync opens its device with the person's keyring.
+    if account.is_on_servers() {
+        s.keyrings.gate().open("open the mailbox of an account");
+        s.secrets.entry(account.id.clone()).or_insert_with(|| Secret::new(String::new()));
+    }
     // The headless test password is an IMAP account's: an Azlin account's secret is its
     // session (the rotating drive token), never a fixed one.
     let secret = s
@@ -1810,6 +1829,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         relay_key,
         endpoints: s.endpoints.clone(),
         keyring: s.shared_keyring.clone(),
+        mailboxes: s.mailboxes.clone(),
         background: s.keyrings.background(),
         store_first,
         window: s.window,
@@ -1872,6 +1892,8 @@ struct SyncInit {
     endpoints: azlin::Endpoints,
     /// The keyring and the locks an Azlin account's session is refreshed under.
     keyring: azcloud_kit::SharedKeyring,
+    /// The open mailboxes of the accounts on Azlin servers.
+    mailboxes: space_mail::Mailboxes,
     /// The keyring of what the pass does by itself (the sorting with a provider's key): it never asks.
     background: std::sync::Arc<dyn azul_storage::keyring::KeyringStore>,
     /// An Azlin account's `secret` is new (typed, a new drive's): kept in the keyring first.
@@ -2133,7 +2155,8 @@ fn renew_oauth(job: &SyncInit, sender: &mut ThreadSender) -> Result<SyncInit, Sy
 /// under the account's lock); `None` for a drive in good standing - or when it could not be
 /// asked (the drive's own refusals tell then).
 fn azlin_ban(job: &SyncInit) -> Option<azcloud_kit::Ban> {
-    let link = job.account.azlin.as_ref()?;
+    // An account on Azlin servers has no token server. Its servers refuse the calls themselves.
+    let link = job.account.azlin.as_ref().filter(|_| !job.account.is_on_servers())?;
     let url = job.endpoints.token_url_for(&link.token_url)?;
     let transport = AzulTransport::azlin(USER_AGENT);
     let server = azlin::TokenServer::new(&url, &transport).ok()?;
@@ -2409,6 +2432,13 @@ fn run_azlin_sync(
     let Some(link) = job.account.azlin.as_ref() else {
         return Err(SyncError::Protocol(String::from("not an Azlin account")));
     };
+    if job.account.is_on_servers() {
+        let place = space_mail::Place::of(&job.azmail_root, &job.account.id, job.keyring.store_arc());
+        let store = MailStore::new(job.mail_root.clone());
+        return space_mail::sync(&job.mailboxes, &place, &store, now_unix(), &mut |p| {
+            report_progress(sender, receiver, job.thread, &job.account.id, p)
+        });
+    }
     let transport = AzulTransport::azlin(USER_AGENT);
     let now = now_unix();
     let mut session = azlin::AzlinSession::from_secret(job.secret.expose(), &link.drive_id);
@@ -3009,6 +3039,9 @@ pub(crate) struct AzlinContext {
     pub(crate) store_root: DriveFolder,
     /// The person's keyring of the app, behind its gate: the drive's keys are read through it.
     pub(crate) keyring: std::sync::Arc<dyn azul_storage::keyring::KeyringStore>,
+    /// Where an account on Azlin servers has its device, and the open mailboxes.
+    pub(crate) place: space_mail::Place,
+    pub(crate) mailboxes: space_mail::Mailboxes,
 }
 
 impl AzlinContext {
@@ -3027,6 +3060,8 @@ impl AzlinContext {
             session,
             endpoints: s.endpoints.clone(),
             keyring: s.keyrings.user(),
+            place: space_mail::Place::of(&s.root, account_id, s.keyrings.user()),
+            mailboxes: s.mailboxes.clone(),
         })
     }
 
@@ -3034,6 +3069,9 @@ impl AzlinContext {
     /// drive token at once would make the token server revoke the device - so credentials that
     /// are missing or out of date are an error saying that Send/Receive signs in again.
     pub(crate) fn open_drive(&self) -> Result<std::sync::Arc<dyn Drive>, String> {
+        if self.account.is_on_servers() {
+            return self.mailboxes.files(&self.place).map_err(|e| e.to_string());
+        }
         let drive_id = self
             .account
             .azlin
@@ -3295,6 +3333,18 @@ pub(crate) enum IoJob {
     /// The account page has the new drive's recovery code: the marker says so and stays, for the
     /// next start to tell a code that was shown from one that never was (X-DELTA-APPS3-5).
     MarkCodeShown { root: DriveFolder, drive_id: String },
+    /// This device wants to come into an account on Azlin servers: a code for it.
+    SpaceBegin {
+        account_id: String,
+        mailboxes: space_mail::Mailboxes,
+        place: space_mail::Place,
+    },
+    /// The line that the other computer of the account showed.
+    SpaceHears {
+        account_id: String,
+        coming: std::sync::Arc<space_mail::Coming>,
+        line: String,
+    },
     /// The wizard asks which servers an address has (autoconfig, SRV; Mozilla's database when allowed).
     Discover { email: String, isp_database: bool },
     /// A new DKIM key for the account editor (making an RSA key takes a moment).
@@ -3382,6 +3432,16 @@ pub(crate) enum IoDone {
     PendingCodeCleared(Result<(), String>),
     /// The marker of a recovery code now says the page showed it (or why not).
     PendingCodeMarked(Result<(), String>),
+    /// The code of this device for an account on Azlin servers, or why there is none.
+    SpaceBegun {
+        account_id: String,
+        result: Result<space_mail::Begun, String>,
+    },
+    /// Whether the line brought this device into the account.
+    SpaceHeard {
+        account_id: String,
+        result: Result<(), space_mail::NotConnected>,
+    },
     /// What discovery found for an address, if anything.
     Discovered {
         email: String,
@@ -3549,6 +3609,14 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
         }
         IoJob::MarkCodeShown { root, drive_id } => {
             IoDone::PendingCodeMarked(pending_code::shown(&root.path(), &drive_id))
+        }
+        IoJob::SpaceBegin { account_id, mailboxes, place } => {
+            let result = space_mail::begin(&mailboxes, &place);
+            IoDone::SpaceBegun { account_id, result }
+        }
+        IoJob::SpaceHears { account_id, coming, line } => {
+            let result = space_mail::hears(&coming, &line);
+            IoDone::SpaceHeard { account_id, result }
         }
         IoJob::Discover { email, isp_database } => {
             let transport = AzulTransport::foreign(USER_AGENT);
@@ -3773,6 +3841,14 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
                 println!("AZMAIL_PENDING_CODE_KEPT {why}");
             }
             Update::DoNothing
+        }
+        IoDone::SpaceBegun { account_id, result } => {
+            ui_space::begun(s, &account_id, result);
+            Update::RefreshDom
+        }
+        IoDone::SpaceHeard { account_id, result } => {
+            ui_space::heard(s, &account_id, result);
+            Update::RefreshDom
         }
         IoDone::Discovered { email, found } => {
             ui_account::discovered(s, &email, found);
