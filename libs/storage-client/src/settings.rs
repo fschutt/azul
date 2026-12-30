@@ -60,6 +60,10 @@ impl fmt::Debug for ClientSettings {
 pub struct Limits {
     /// How long a node may take until the connection stands and its proof is there.
     pub connect: Duration,
+    /// How long the client waits for one node before it tries the next one as well. The first one that
+    /// proves who it is gets the question, and the other connections are dropped. So `connect` is
+    /// waited out only when no node answers at all.
+    pub next: Duration,
     /// How long a node may take for an answer, besides the time that a body needs on the way.
     pub answer: Duration,
     /// The slowest line that is still waited for, in bytes per second: a body of 4 MiB may take
@@ -84,6 +88,7 @@ impl Limits {
     /// The limits of an app.
     pub const STANDARD: Limits = Limits {
         connect: Duration::from_secs(10),
+        next: Duration::from_millis(300),
         answer: Duration::from_secs(30),
         slowest: 16 * 1024,
         attempts: RETRY_ATTEMPTS,
@@ -109,6 +114,7 @@ impl Limits {
             }
         };
         is_set("connect", self.connect)?;
+        is_set("next", self.next)?;
         is_set("answer", self.answer)?;
         is_set("wait", self.wait)?;
         is_set("idle", self.idle)?;

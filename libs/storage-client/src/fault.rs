@@ -61,6 +61,8 @@ pub enum NoLink {
     BadAddress,
 }
 
+const TOO_FEW: &str = "too few storage servers are there now; it goes on when one is back";
+
 impl fmt::Display for NoLink {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -75,6 +77,10 @@ impl fmt::Display for NoLink {
                 out.write_str("the server speaks another protocol, or another version of it")
             }
             NoLink::Ended => out.write_str("the server ended the connection at once"),
+            NoLink::Refused(Refusal::RetryAfter(RetryAfter {
+                why: WhyWait::TooFew,
+                ..
+            })) => out.write_str(TOO_FEW),
             NoLink::Refused(why) => refused(why.status(), out),
             NoLink::TurnedAway(status) => refused(*status, out),
             NoLink::NoCredential => out.write_str("this device could not say who it is"),
@@ -277,9 +283,7 @@ impl fmt::Display for NotDone {
                         ..
                     }),
                 ..
-            } => {
-                out.write_str("too few storage servers are there now; it goes on when one is back")
-            }
+            } => out.write_str(TOO_FEW),
             NotDone::Later { why, after } => write!(
                 out,
                 "the storage server asks to come back in {} s: {}",
