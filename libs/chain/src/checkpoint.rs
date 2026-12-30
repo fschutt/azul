@@ -17,10 +17,13 @@
 //!   is the answer of [`crate::verify_from_genesis`] over the whole chain whenever the entries up to
 //!   the checkpoint are sound (and the head's epoch is the epoch of its entry).
 
-use azlin_seams::{mutant, Hash48, RestoreEpoch, Span, Stamp};
+use azlin_regbase::Place;
+use azlin_seams::{mutant, AccountId, Hash48, RestoreEpoch, SpaceId, Span, Stamp};
 
 use crate::entry::{ChainEntry, Head, HeadVerifier, SignedHead};
+use crate::heads::{SpaceHead, TeamHead};
 use crate::link::{run, ChainRefusal, Tip};
+use crate::signed::{DocumentRefusal, DocumentVerifier, Signed};
 
 /// A checkpoint is due after this many entries since the last one.
 ///
@@ -130,4 +133,67 @@ pub fn verify_from_checkpoint<E: ChainEntry>(
     // later: the lost timeline of a restore that the checkpoint already stands behind is refused.
     let mut tip = Tip::resume(cp.head.head, cp.at, cp.head.epoch);
     Ok(run(&mut tip, rest)?.unwrap_or(cp.head.head))
+}
+
+/// Verifies the entries of a team log after a signed head, as [`verify_from_checkpoint`]. `at` is the time of
+/// the entry at the head. The state that the entries up to it produced is in the head itself, as the root over the
+/// rows of then: the device compares it with the rows that it was given.
+///
+/// # Errors
+///
+/// `WrongChain` for the head of another account, `Corrupt` for one that does not verify (fetch another), and
+/// what the entries are refused for.
+///
+/// Implements planning/architecture.md section 5.9 (a new device verifies from the latest checkpoint whose
+/// entries it can check, not from the account's first entry).
+///
+/// Caller: a new device, and the replay of a team log in libs/teamlog.
+pub fn verify_after_team_head<E: ChainEntry>(
+    head: &Signed<TeamHead>,
+    account: AccountId,
+    at: Stamp,
+    by: &dyn DocumentVerifier,
+    rest: &[E],
+) -> Result<Head, ChainRefusal> {
+    let says = head.check(account, by).map_err(no_start)?;
+    run_after(says.head(), &says.place, at, rest)
+}
+
+/// Verifies the entries of the member list of a space after a signed head, as [`verify_after_team_head`].
+///
+/// # Errors
+///
+/// As [`verify_after_team_head`].
+///
+/// Implements planning/architecture.md section 5.9 (a new device verifies from the latest checkpoint whose
+/// entries it can check).
+///
+/// Caller: a new device, and the replay of a member list in libs/spaces.
+pub fn verify_after_space_head<E: ChainEntry>(
+    head: &Signed<SpaceHead>,
+    account: AccountId,
+    space: SpaceId,
+    at: Stamp,
+    by: &dyn DocumentVerifier,
+    rest: &[E],
+) -> Result<Head, ChainRefusal> {
+    let says = head.check(account, space, by).map_err(no_start)?;
+    run_after(says.head(), &says.place, at, rest)
+}
+
+fn no_start(why: DocumentRefusal) -> ChainRefusal {
+    match why {
+        DocumentRefusal::OtherList => ChainRefusal::WrongChain,
+        DocumentRefusal::BadSignature(_) => ChainRefusal::Corrupt,
+    }
+}
+
+fn run_after<E: ChainEntry>(
+    head: Head,
+    place: &Place,
+    at: Stamp,
+    rest: &[E],
+) -> Result<Head, ChainRefusal> {
+    let mut tip = Tip::resume(head, at, place.restores);
+    Ok(run(&mut tip, rest)?.unwrap_or(head))
 }

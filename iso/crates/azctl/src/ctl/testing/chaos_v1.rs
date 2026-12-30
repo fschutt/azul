@@ -8254,7 +8254,7 @@ async fn published_map(r: &Run<'_>) -> Result<(MapRow, ClusterMap, MapKey), Stri
 
 /// `map` signed by a key that says it is of the cluster's root key, which never vouched for it.
 fn signed_by_a_stranger(key: &MapKey, map: &ClusterMap) -> Result<MapRow, String> {
-    let stranger = MapKey::generate(key.gen, key.root()).map_err(|e| e.to_string())?;
+    let stranger = MapKey::generate(key.gen, key.issuer()).map_err(|e| e.to_string())?;
     stranger.sign(map).map_err(|e| e.to_string())
 }
 
