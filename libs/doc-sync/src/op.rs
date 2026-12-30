@@ -379,7 +379,7 @@ pub enum Line {
     Mark { covers: u64, digest: Digest, floor: u64 },
     /// The snapshot is not what the log says; nobody opens it.
     Reject { digest: Digest },
-    /// From here on steps of this level are allowed.
+    /// From here on steps of this level are allowed. It counts when it is the level right after the document's.
     Raise { level: u16 },
 }
 

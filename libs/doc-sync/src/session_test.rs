@@ -207,8 +207,10 @@ fn an_old_app_stops_at_what_it_does_not_know_and_says_so() {
     let mut w = World::new(16, 3);
     write(&mut w, 0, 0, "hello");
     w.settle();
-    // An editor cannot stop the others.
-    sign(&w, 1, 0, &Line::Raise { level: 9 });
+    // An editor cannot stop the others, and a manager cannot with a level that no program will ever know.
+    sign(&w, 1, 0, &Line::Raise { level: 2 });
+    sign(&w, 0, 0, &Line::Raise { level: 3 });
+    sign(&w, 0, 0, &Line::Raise { level: u16::MAX });
     w.settle();
     assert_eq!(tick(&mut w.sites[2]).standing, Standing::Saved);
     write(&mut w, 2, 5, " and");

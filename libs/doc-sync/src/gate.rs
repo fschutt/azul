@@ -74,8 +74,10 @@ impl State {
             Ok(rights.role(entry.by, entry.rights).ok_or(Stop::Members(entry.rights))?)
         };
         let line = Line::decode(&entry.body);
+        // Levels go up one by one. A jump further is a line of a wrong form for everybody, for programs that know more levels, too: otherwise one line with
+        // the level 65,535 would stop the document for good, because no version of the program would ever know it.
         if let (Ok(Role::Manage), Ok(Line::Raise { level })) = (role, &line) {
-            if *level > LEVEL {
+            if *level > LEVEL && level.checked_sub(1) == Some(self.level) {
                 return Err(Stop::Newer(*level));
             }
         }
@@ -139,8 +141,10 @@ impl State {
             (Ok(role), Ok(Line::Raise { level })) => {
                 if role < Role::Manage {
                     out.why = Some(Why::NotAllowed);
+                } else if level.checked_sub(1) == Some(self.level) {
+                    self.level = level;
                 } else {
-                    self.level = self.level.max(level);
+                    out.why = Some(Why::Form);
                 }
             }
         }
