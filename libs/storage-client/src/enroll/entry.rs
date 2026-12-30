@@ -486,13 +486,14 @@ pub(super) struct Spot {
 }
 
 impl Spot {
-    /// The first place of a new log.
-    pub(super) const fn first(account: AccountId) -> Spot {
+    /// The first place of a new log. `after` is the newest restore of the storage: every entry names the one after which it was
+    /// written, and the first entry of a new account does too.
+    pub(super) const fn first(account: AccountId, after: RestoreEpoch) -> Spot {
         Spot {
             account,
             seq: ChainSeq::MIN,
             prev: Hash48::ZERO,
-            epoch: RestoreEpoch::ZERO,
+            epoch: after,
         }
     }
 

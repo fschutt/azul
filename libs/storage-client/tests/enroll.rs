@@ -521,7 +521,8 @@ fn a_clock_that_was_wrong_at_the_beginning_costs_no_account() {
         "{ahead:?}"
     );
 
-    let change = new.first_change_at(at(0), WayForm::ForTests, &mut drawn(5));
+    let never = RestoreEpoch::ZERO;
+    let change = new.first_change_at(at(0), never, WayForm::ForTests, &mut drawn(5));
     server.take(&change.unwrap(), at(0)).unwrap();
     let public = public_of(new.person());
     assert_eq!(public_of(&server.key_by_paper(&new, at(1))), public);
