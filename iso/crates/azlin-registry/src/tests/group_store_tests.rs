@@ -7,9 +7,8 @@ use azlin_regbase::{
     AccountId, AccountKind, AccountRole, DayStart, MemberId, SealPublic, SealedBlob, UserGroupId,
 };
 
-use crate::canon::{Canon, Writer};
 use crate::digest::{account_digest, registry_digest};
-use crate::dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC_GROUPS};
+use crate::dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC};
 use crate::error::{ApplyError, CanonError, DumpError, Invariant, StoreError};
 use crate::groups::{day_not_before, group_changes, GroupWrite};
 use crate::policy::PolicyRest;
@@ -587,26 +586,20 @@ fn every_field_of_every_group_table_is_in_the_digest() {
 // ---- the dump ------------------------------------------------------------------------------------
 
 #[test]
-fn an_account_with_groups_moves_whole_and_with_its_own_magic() {
+fn an_account_with_groups_moves_whole() {
     let w = populated();
     let dump = dump_account(&w.fx.reg, &w.account).unwrap();
     assert_eq!(dump.groups.len(), 3);
     assert_eq!(dump.group_members.len(), 3);
     assert_eq!(dump.group_policies.len(), 2);
-    assert_eq!(dump.digest, account_digest(&w.fx.reg, &w.account).unwrap());
-
-    let bytes = dump.to_bytes();
-    assert!(bytes
-        .windows(DUMP_MAGIC_GROUPS.len())
-        .any(|part| part == DUMP_MAGIC_GROUPS.as_bytes()));
-    let read = AccountDump::from_bytes(&bytes).unwrap();
+    let read = AccountDump::from_bytes(&dump.to_bytes()).unwrap();
     assert_eq!(read, dump);
 
     let mut target = MemRegistry::new();
     load_dump(&mut target, &read).unwrap();
     assert_eq!(
         account_digest(&target, &w.account).unwrap(),
-        dump.digest,
+        account_digest(&w.fx.reg, &w.account).unwrap(),
         "the same rows after the move"
     );
     assert_eq!(
@@ -623,47 +616,26 @@ fn an_account_with_groups_moves_whole_and_with_its_own_magic() {
     assert_eq!(load_dump(&mut target, &read), Err(DumpError::Exists));
 }
 
+/// There is one form, with groups and without. A dump that says that it has an older form is refused, whatever stands behind that word.
 #[test]
-fn a_dump_without_groups_is_the_bytes_it_always_was() {
-    let w = world();
-    let dump = dump_account(&w.fx.reg, &w.account).unwrap();
-    assert!(
-        dump.groups.is_empty() && dump.group_members.is_empty() && dump.group_policies.is_empty()
-    );
-    let bytes = dump.to_bytes();
-    assert!(!bytes
-        .windows(DUMP_MAGIC_GROUPS.len())
-        .any(|part| part == DUMP_MAGIC_GROUPS.as_bytes()));
-    assert_eq!(AccountDump::from_bytes(&bytes).unwrap(), dump);
-}
-
-#[test]
-fn the_magic_of_the_groups_with_no_group_row_is_not_a_canonical_dump() {
-    let w = world();
-    let dump = dump_account(&w.fx.reg, &w.account).unwrap();
-    // the same dump with the groups magic and three empty sections written by hand
-    let plain = dump.to_bytes();
-    let old = crate::dump::DUMP_MAGIC.as_bytes();
-    let new = DUMP_MAGIC_GROUPS.as_bytes();
-    let head = plain
-        .windows(old.len())
-        .position(|part| part == old)
-        .unwrap();
-    let mut forged = plain[..head].to_vec();
-    forged.extend_from_slice(new);
-    forged.extend_from_slice(&plain[head + old.len()..plain.len() - Hash48::LEN]);
-    // three empty sections, in the codec of an empty list
-    let mut empty = Writer::new();
-    Vec::<GroupRow>::new().put(&mut empty);
-    Vec::<GroupMemberRow>::new().put(&mut empty);
-    Vec::<GroupPolicyRow>::new().put(&mut empty);
-    forged.extend_from_slice(empty.as_bytes());
-    forged.extend_from_slice(dump.digest.as_bytes());
-    // both magics have the same length, so the rest reads as a dump: only the magic is refused
-    assert_eq!(
-        AccountDump::from_bytes(&forged),
-        Err(DumpError::Malformed(CanonError::BadValue("dump magic")))
-    );
+fn a_dump_has_one_form_with_groups_and_without() {
+    for w in [world(), populated()] {
+        let bytes = dump_account(&w.fx.reg, &w.account).unwrap().to_bytes();
+        let magic = DUMP_MAGIC.as_bytes();
+        let at = bytes
+            .windows(magic.len())
+            .position(|part| part == magic)
+            .unwrap();
+        for older in ["azlin-account-dump-v1", "azlin-account-dump-v2"] {
+            let mut forged = bytes.clone();
+            forged[at..at + magic.len()].copy_from_slice(older.as_bytes());
+            assert_eq!(
+                AccountDump::from_bytes(&forged),
+                Err(DumpError::Malformed(CanonError::BadValue("dump magic"))),
+                "{older}"
+            );
+        }
+    }
 }
 
 #[test]

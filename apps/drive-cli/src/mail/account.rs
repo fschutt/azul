@@ -23,7 +23,7 @@ use std::{
 use azlin_client::{Account, ClientVersion, HelloNeeds, Holder, Introduction, NoCredential, Renewal, Renewed};
 use azlin_creds::refresh::{RefreshAnswerWire, RefreshRequest};
 use azlin_keys::OsEntropy;
-use azlin_regbase::{AccountId, DocumentKey, Exporter, MemberId};
+use azlin_regbase::{AccountId, DocumentKey, Exporter, HelloProof, MemberId};
 use azlin_session::{
     Answered, Issuers, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, Question, QuestionNumber, Session, Show, Signs, Stored, Turn, Who,
 };
@@ -214,6 +214,13 @@ impl ServerAccount {
     }
 }
 
+impl ServerAccount {
+    /// The proof that this program has the key of the server, for a `hello` on the connection with this exporter.
+    fn proves(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential> {
+        self.session.me().hello(exporter, Signs::Key(&self.key), &mut OsEntropy).map_err(|_| NoCredential)
+    }
+}
+
 impl Account for ServerAccount {
     fn hello_needs(&self) -> HelloNeeds {
         HelloNeeds::Nothing
@@ -224,10 +231,9 @@ impl Account for ServerAccount {
             Show::This(credential) | Show::ThisAndRenew(credential) => credential,
             Show::RenewFirst => return Err(NoCredential),
         };
-        let proof = self.session.me().hello(exporter, Signs::Key(&self.key), &mut OsEntropy);
         Ok(Introduction {
             credential: CredentialBytes::new(credential.to_vec()).ok_or(NoCredential)?,
-            holder: Holder::Key(proof.map_err(|_| NoCredential)?),
+            holder: Holder::Key(self.proves(exporter)?),
         })
     }
 }
@@ -262,6 +268,10 @@ impl Renewal for Renews {
         let Question { request, number } = asked.map_err(|_| NoCredential)?;
         *held(&self.last) = Some(number);
         Ok(request)
+    }
+
+    fn proves(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential> {
+        self.account.proves(exporter)
     }
 
     fn answered(&self, answer: RefreshAnswerWire, issuers: &dyn Issuers) -> Renewed<Self::Answered> {
