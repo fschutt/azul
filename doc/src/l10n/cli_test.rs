@@ -132,3 +132,14 @@ fn the_english_files_say_what_their_sources_say() {
     }
     assert!(old.is_empty(), "run `azul-doc l10n sync-mirrors`:\n{}", old.join("\n"));
 }
+
+#[test]
+fn a_mirror_that_cannot_be_read_is_an_error_and_one_that_is_missing_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pages.ftl");
+    assert!(!holds(&file, "a = b\n").unwrap());
+    std::fs::write(&file, "a = b\n").unwrap();
+    assert!(holds(&file, "a = b\n").unwrap() && !holds(&file, "a = c\n").unwrap());
+    // a folder in its place
+    assert!(holds(dir.path(), "a = b\n").is_err());
+}

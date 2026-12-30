@@ -309,7 +309,7 @@ fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
     crate::live_templates::enable();
     for mirror in mirrors(project_root)? {
         let (area, names, dest) = (&mirror.area, mirror.names, mirror.path(&doc_dir));
-        if fs::read_to_string(&dest).unwrap_or_default() == mirror.text {
+        if holds(&dest, &mirror.text)? {
             println!("l10n sync-mirrors: {area}: {names} name(s), as it was");
         } else {
             fs::write(&dest, &mirror.text)?;
@@ -317,6 +317,16 @@ fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether the file `path` has exactly this text. A file that is not there does not; one that cannot be read is an error, and nothing is
+/// written over it.
+fn holds(path: &Path, text: &str) -> anyhow::Result<bool> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(bytes == text.as_bytes()),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(why) => Err(why).with_context(|| format!("{} cannot be read", path.display())),
+    }
 }
 
 /// `l10n docs`: the long documents of the checkout and how many are translated, per language that is released or a draft.
@@ -334,7 +344,6 @@ fn docs_cmd(project_root: &Path) -> anyhow::Result<()> {
 #[path = "cli_test.rs"]
 mod cli_test;
 
-/// `azul-doc l10n ...`.
 /// The folder of a built site as the command line names it: a relative folder is relative to the folder the tool was started in
 /// (`start`), because the tool enters `doc/` ahead of the command.
 pub(crate) fn site_folder(start: Option<&Path>, folder: &str) -> PathBuf {
@@ -344,6 +353,7 @@ pub(crate) fn site_folder(start: Option<&Path>, folder: &str) -> PathBuf {
     }
 }
 
+/// `azul-doc l10n ...`.
 pub fn run(args: &[&str], project_root: &Path, start: Option<&Path>) -> anyhow::Result<()> {
     let site = |folder: &str| site_folder(start, folder);
     match args {
