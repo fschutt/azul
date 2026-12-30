@@ -43,6 +43,7 @@
 //! | `replay` | [`replay`](mod@replay) | 5.9, 12 E1 |
 //! | the number of an account | [`account`] | 5.9 |
 //! | the passkeys of a person | [`passkeys`] | 5.9, 7.5 |
+//! | the bytes of an entry: one writer, one reader | [`codec`] | 5.9, 2.5 |
 //! | orders that do not count yet | [`waiting`] | 7.5 |
 //!
 //! Nothing here does I/O, reads a clock or draws entropy by itself: the stamp, the verifier and the
@@ -73,6 +74,7 @@
 
 pub mod account;
 pub mod apply;
+pub mod codec;
 pub mod devices;
 pub mod directory;
 pub mod effective;
@@ -104,6 +106,7 @@ pub use admit::{
     MUTANT_IDS,
 };
 pub use apply::{apply, Actor, Admitted};
+pub use codec::{entry_bytes, read_entry, EntryCodec, SentEntry, TooLong};
 pub use decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
 pub use delegate::{delegable_ops, is_delegable};
 pub use devices::{Device, DeviceState, EnrolledBy, PublicKeys};

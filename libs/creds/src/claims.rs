@@ -1,16 +1,19 @@
 //! The claims of a credential and of a member assertion (planning/architecture.md section 5.11 "Access:
 //! entitlements, credentials, assertions, attestations").
 //!
-//! - **Credential v2** (`azlin-credential-v2`): `account`, `member`, `device` (who), `policy_epoch` (a
+//! - **Credential v3** (`azlin-credential-v3`): `account`, `member`, `device` (who), `policy_epoch` (a
 //!   policy change invalidates older credentials), `scopes` (only narrows), `issued_at`, `expires_at`,
 //!   `key_epoch`, `nonce`, `sso` (identity provider and auth time); plus `family` (DRIFT D-1c, X-D-06:
 //!   the family whose token the refresh spent, so a revoked family cuts exactly its credentials; `None`
 //!   for an app principal and a link), `holder` (who may use the credential: whoever holds the named key,
 //!   or, for a link and a request, whoever has it) and `hardware` (the key inside the device's chip, when
-//!   it has one). A credential that names a key is refused without a signature of it over the connection,
+//!   it has one), and `place` (the entry of the team log at which it was given out: a server whose copy of
+//!   the log ends before that place says so, and does not decide with rights that are older than the
+//!   credential). A credential that names a key is refused without a signature of it over the connection,
 //!   see `verify_credential`.
-//! - **Member assertion** (`azlin-member-assert-v1`): account, member, device, role, groups, issued,
-//!   expiry (minutes). "This is how services learn membership without storage access."
+//! - **Member assertion** (`azlin-member-assert-v2`): account, member, device, role, groups, issued,
+//!   expiry (minutes), the key of its holder, and the place in the team log. "This is how services learn
+//!   membership without storage access." Whoever shows it signs to whom he shows it, see `crate::shown`.
 //!
 //! Each claim set is a CBOR map with unsigned-integer keys (the `K_*` constants below), written with
 //! `azlin-cbor`: an optional field is ABSENT when `None` (a `null` is refused), a set is in its one
@@ -24,19 +27,25 @@
 use core::fmt;
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Value};
+use azlin_keys::Span;
 use azlin_regbase::{
     AccountId, AccountRole, CredentialNonce, DeviceId, FamilyId, HardwareChip, HardwareKey,
-    HardwareKind, KeyEpoch, LeaderTime, MemberId, PolicyEpoch, SignerId, SmallText, UserGroupId,
+    HardwareKind, KeyEpoch, LeaderTime, MemberId, Place, PolicyEpoch, SignerId, SmallText,
+    UserGroupId, Written,
 };
 
 use crate::canon::{
-    build, bytes_of, finish_closed, id16_of, read_signer_id, read_time, read_u32, text_of, uint_of,
-    write, Canonical, Short, CREDENTIAL_V2, MEMBER_ASSERT_V1, PAYLOAD_LIMITS,
+    build, bytes_of, finish_closed, id16_of, read_place, read_signer_id, read_time, read_u32,
+    text_of, uint_of, write, Canonical, Short, CREDENTIAL_V3, MEMBER_ASSERT_V2, PAYLOAD_LIMITS,
 };
 use crate::error::{CanonicalError, CredError, WireError};
 use crate::order::SignFor;
 use crate::scopes::Scopes;
 use crate::verify::{check_lifetime, VerifyRules};
+
+/// How long the credential of a recovery way lives at most. It is enough to read the team log and to send
+/// one entry; whoever needs longer signs in with the code again.
+pub const RECOVERY_LIFETIME: Span = Span::minutes(10);
 
 /// The most user groups an assertion lists (planning/architecture.md section 1.4 rule 4): a member is in
 /// a handful, a large business in a few dozen. est.
@@ -56,6 +65,7 @@ const K_NONCE: u64 = 10;
 const K_SSO: u64 = 11;
 const K_HARDWARE: u64 = 12;
 const K_HOLDER: u64 = 13;
+const K_PLACE: u64 = 14;
 
 // The wire keys of an SSO claim.
 const K_SSO_PROVIDER: u64 = 1;
@@ -80,6 +90,8 @@ const A_ROLE: u64 = 4;
 const A_GROUPS: u64 = 5;
 const A_ISSUED: u64 = 6;
 const A_EXPIRES: u64 = 7;
+const A_HOLDER: u64 = 8;
+const A_PLACE: u64 = 9;
 
 /// The single sign-on fact of a credential: which identity provider vouched, and when the person
 /// signed in there (planning/architecture.md section 5.11: "`sso` | identity provider and auth time").
@@ -153,10 +165,13 @@ fn hardware_from(value: &Value) -> Result<HardwareKey, WireError> {
 /// that key over the connection. A link has no key: its credential is worth what the link is worth, and
 /// says so here instead of leaving a gap that a node has to interpret.
 ///
-/// Caller: `CredentialClaims`, `GrantClaims`; S9i takes the key from the device's or the app's row.
+/// Somebody who comes back with the code on his paper has a key too: the one that comes out of the code.
+///
+/// Caller: `CredentialClaims`, `GrantClaims`; S9i takes the key from the device's or the app's row, or from
+/// the recovery ways of the signed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holder {
-    /// Only who signs with this key: a device, an app principal.
+    /// Only who signs with this key: a device, an app principal, a recovery way.
     Key(SignerId),
     /// Whoever has the credential: a link, a request. Its scopes say how little that is.
     WhoeverHasIt,
@@ -188,13 +203,13 @@ impl Holder {
     }
 }
 
-/// The claims of a credential v2.
+/// The claims of a credential v3.
 ///
 /// A device credential names its device and its family and has no scopes; the credential of an app
-/// principal, a link or a request has no device and no family and always carries scopes (a credential
-/// of no device without scopes would be unrestricted by anything: it is `Malformed`).
+/// principal, a link, a request or a recovery way has no device and no family and always carries scopes
+/// (a credential of no device without scopes would be unrestricted by anything: it is `Malformed`).
 ///
-/// Implements planning/architecture.md section 5.11 ("Credential v2") and DRIFT D-1c.
+/// Implements planning/architecture.md section 5.11 ("Credential") and DRIFT D-1c.
 ///
 /// Caller: S9i (`claims_of` builds the grant's claims, the issuer stamps the key epoch), S9g (reads the
 /// verified claims), the tests.
@@ -228,6 +243,10 @@ pub struct CredentialClaims {
     /// this key signed the connection too. The claim is listed in `crit`, so a verifier that does not
     /// know it refuses the credential and never takes it for one without a hardware key.
     pub hardware: Option<HardwareKey>,
+    /// The newest entry of the account's team log that the metadata group had when it gave the credential
+    /// out. Example: Bob was taken out at entry 57 and Anna's credential says entry 58. A server that has
+    /// read up to 55 does not know about Bob yet; it says that it is behind, and Anna asks another one.
+    pub place: Place,
 }
 
 impl fmt::Debug for CredentialClaims {
@@ -249,12 +268,13 @@ impl fmt::Debug for CredentialClaims {
             .field("sso", &self.sso)
             .field("holder", &self.holder)
             .field("hardware", &self.hardware)
+            .field("place", &self.place)
             .finish()
     }
 }
 
 impl Canonical for CredentialClaims {
-    const DOMAIN: azlin_regbase::Domain = CREDENTIAL_V2;
+    const DOMAIN: azlin_regbase::Domain = CREDENTIAL_V3;
 
     fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalError> {
         write(&self.to_value()?, &PAYLOAD_LIMITS)
@@ -297,7 +317,11 @@ impl CredentialClaims {
         if let Some(key) = &self.hardware {
             b = b.put(K_HARDWARE, hardware_value(key)?).crit(&[K_HARDWARE]);
         }
-        build(b.put(K_HOLDER, self.holder.to_value()?).crit(&[K_HOLDER]))
+        build(
+            b.put(K_HOLDER, self.holder.to_value()?)
+                .crit(&[K_HOLDER])
+                .put(K_PLACE, self.place.to_value()),
+        )
     }
 
     /// The claims of the signed bytes (the payload of a credential), STRICTLY: a missing key, a wrong
@@ -331,6 +355,7 @@ impl CredentialClaims {
             None => None,
         };
         let holder = Holder::from_value(map.req_value(K_HOLDER)?)?;
+        let place = read_place(&mut map, K_PLACE)?;
         map.finish()?;
         Ok(CredentialClaims {
             account,
@@ -346,6 +371,7 @@ impl CredentialClaims {
             sso,
             holder,
             hardware,
+            place,
         })
     }
 
@@ -354,7 +380,8 @@ impl CredentialClaims {
     /// (`LifetimeTooLong`), a credential of no device carries scopes and a device credential names its
     /// family (`Malformed`), scopes that are present are not empty (`Malformed`), a device and an app
     /// principal name their key and nobody else does (`Malformed`), only a device has a hardware key
-    /// (`Malformed`).
+    /// (`Malformed`). The credential of a recovery way names the key of the way, has no other scope beside
+    /// `Recovering` (`Malformed`) and lives for ten minutes at most (`LifetimeTooLong`).
     ///
     /// Caller: `verify_credential`, `CredentialIssuer::issue`.
     pub(crate) fn check_shape(&self, rules: &VerifyRules) -> Result<(), CredError> {
@@ -375,8 +402,19 @@ impl CredentialClaims {
         if self.sso.as_ref().is_some_and(|sso| sso.provider.is_empty()) {
             return Err(CredError::Malformed);
         }
-        let has_a_key =
-            self.device.is_some() || self.scopes.as_ref().is_some_and(Scopes::names_app);
+        let recovering = self.scopes.as_ref().is_some_and(Scopes::names_recovery);
+        if recovering {
+            if self.device.is_some()
+                || self.family.is_some()
+                || self.scopes.as_ref().is_some_and(|scopes| scopes.len() != 1)
+            {
+                return Err(CredError::Malformed);
+            }
+            check_lifetime(self.issued_at, self.expires_at, RECOVERY_LIFETIME)?;
+        }
+        let has_a_key = self.device.is_some()
+            || recovering
+            || self.scopes.as_ref().is_some_and(Scopes::names_app);
         let named = match self.holder {
             Holder::Key(_) => true,
             Holder::WhoeverHasIt => false,
@@ -424,6 +462,8 @@ pub struct GrantClaims {
     pub holder: Holder,
     /// The key inside the device's chip, from the device's row: every credential of the device names it.
     pub hardware: Option<HardwareKey>,
+    /// The newest entry of the account's team log, from the same state of the registry as the rest.
+    pub place: Place,
 }
 
 impl GrantClaims {
@@ -443,6 +483,7 @@ impl GrantClaims {
             sso: self.sso,
             holder: self.holder,
             hardware: self.hardware,
+            place: self.place,
         }
     }
 }
@@ -465,6 +506,7 @@ impl fmt::Debug for GrantClaims {
             .field("sso", &self.sso)
             .field("holder", &self.holder)
             .field("hardware", &self.hardware)
+            .field("place", &self.place)
             .finish()
     }
 }
@@ -496,6 +538,11 @@ pub struct AssertionClaims {
     pub issued: LeaderTime,
     /// The first second it is no longer valid; at most ten minutes after `issued`.
     pub expires: LeaderTime,
+    /// The key of the device it was made for. Whoever shows the assertion signs with this key to whom he
+    /// shows it, so an assertion that somebody copied is worth nothing to him.
+    pub holder: SignerId,
+    /// The newest entry of the account's team log when the assertion was made.
+    pub place: Place,
 }
 
 impl fmt::Debug for AssertionClaims {
@@ -508,6 +555,8 @@ impl fmt::Debug for AssertionClaims {
             .field("groups", &self.groups.len())
             .field("issued", &self.issued)
             .field("expires", &self.expires)
+            .field("holder", &self.holder)
+            .field("place", &self.place)
             .finish()
     }
 }
@@ -521,7 +570,7 @@ pub(crate) fn groups_are_canonical(groups: &[UserGroupId]) -> bool {
 }
 
 impl Canonical for AssertionClaims {
-    const DOMAIN: azlin_regbase::Domain = MEMBER_ASSERT_V1;
+    const DOMAIN: azlin_regbase::Domain = MEMBER_ASSERT_V2;
 
     fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalError> {
         if !groups_are_canonical(&self.groups) {
@@ -540,7 +589,9 @@ impl Canonical for AssertionClaims {
                 .put(A_ROLE, text_of(self.role.as_str()))
                 .put(A_GROUPS, Value::Array(groups))
                 .put(A_ISSUED, uint_of(self.issued.as_secs()))
-                .put(A_EXPIRES, uint_of(self.expires.as_secs())),
+                .put(A_EXPIRES, uint_of(self.expires.as_secs()))
+                .put(A_HOLDER, bytes_of(self.holder.as_bytes()))
+                .put(A_PLACE, self.place.to_value()),
         )?;
         write(&value, &PAYLOAD_LIMITS)
     }
@@ -583,6 +634,8 @@ impl AssertionClaims {
         }
         let issued = read_time(&mut map, A_ISSUED)?;
         let expires = read_time(&mut map, A_EXPIRES)?;
+        let holder = read_signer_id(&mut map, A_HOLDER)?;
+        let place = read_place(&mut map, A_PLACE)?;
         map.finish()?;
         Ok(AssertionClaims {
             account,
@@ -592,6 +645,8 @@ impl AssertionClaims {
             groups,
             issued,
             expires,
+            holder,
+            place,
         })
     }
 }

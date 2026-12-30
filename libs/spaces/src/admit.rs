@@ -164,6 +164,22 @@ pub enum PersonSays {
     NotKnown,
 }
 
+/// Who said what time an entry is from.
+///
+/// Implements planning/architecture.md section 2.4 (time is the leader's stamp).
+///
+/// Caller: `AccountView::stamps_by`, `admit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StampsBy {
+    /// The leader of the metadata group. An entry can wait for a day, and somebody can be a manager for
+    /// seven days.
+    Leader,
+    /// The device that signed the entry, because the list lies in a storage without a server of ours. Such a
+    /// device can say that yesterday is tomorrow, so no rule about a time protects anybody, and no entry of
+    /// this list waits.
+    Signer,
+}
+
 /// The account, as the space chain needs to see it: its policy, its members and groups, and who may
 /// create what. Built by the glue from the team log (S17c's `TeamState`) FOR THE ACCOUNT OF THE SPACE and
 /// for the signer: `policy()` is the signer's effective policy (`azlin_policy::effective`: a group may
@@ -213,6 +229,9 @@ pub trait AccountView {
     /// The facts about a device: used for the devices that cosigned an entry (the admin quorum). `None`
     /// for a device the team log does not know.
     fn signer_facts(&self, device: DeviceId) -> Option<SignerFacts>;
+
+    /// Who said what time the entries of this list are from.
+    fn stamps_by(&self) -> StampsBy;
 
     /// How a place in the log of a team fits what this view has read of that log. `of` is the account of the
     /// space or that of a guest.
@@ -345,8 +364,8 @@ pub enum SpaceRefusal {
     /// A capability has no account of its own: the owner pays.
     #[error("a capability grant is paid by the owner")]
     CapabilityPaidByOwner,
-    /// A cap on writes needs a role that writes.
-    #[error("a cap needs a role that writes")]
+    /// A cap on writes needs a role that sends files.
+    #[error("a cap needs a role that sends files")]
     CapNeedsWriteRole,
     /// A cap of no bytes is no cap: it would be a viewer.
     #[error("a cap of no bytes is no cap")]
@@ -904,7 +923,7 @@ impl Ctx<'_> {
             }
         }
         if let Some(cap) = cap_bytes {
-            if !role_caps(role).can_write() {
+            if !role_caps(role).can_send_files() {
                 return Err(SpaceRefusal::CapNeedsWriteRole);
             }
             if cap.is_zero() {

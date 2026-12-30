@@ -333,6 +333,9 @@ mod fuzz {
                 (CtxKind::Chain, Some(e), None) => Ctx::chain(&SpaceId::from_bytes(id), e),
                 (CtxKind::Seal, Some(e), None) => Ctx::seal(&AccountId::from_bytes(id), e),
                 (CtxKind::Escrow, None, None) => Ctx::escrow(&MemberId::from_bytes(id)),
+                (CtxKind::Person, Some(e), None) => {
+                    Ctx::older_person(&MemberId::from_bytes(id), e)
+                }
                 (CtxKind::Recovery, None, Some(m)) => Ctx::recovery(&MemberId::from_bytes(id), m),
                 other => panic!("{text}: an accepted context with the parts {other:?}"),
             };
