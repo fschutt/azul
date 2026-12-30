@@ -10,7 +10,8 @@
 //!   of a site, more when calls come often. It never goes over the cap of the machine: a call that waits takes the place of a sandbox that
 //!   stands by for a site that was not called for the longest time.
 //! - Each network of the server has pools of its own, and [`Together`] holds them to the one cap of the machine. When a call of one network
-//!   waits and finds no place, the others start none ahead and end one that stands by at each look.
+//!   waits and finds no place, the others start none ahead and end one that stands by at each look. When calls of several networks wait, the
+//!   next free place is for the network that has the fewest sandboxes, so one with calls without a pause does not take them all.
 //! - A call is given to a program once. When the program ends without an answer nobody knows how far it came, so the call fails and is not
 //!   tried again: a payment is not started twice.
 
@@ -300,11 +301,25 @@ impl Together {
     }
 }
 
+/// The pools of the other networks, for the ones that plan now.
+struct Others {
+    alive: usize,
+    /// The ones where a call waits for a place: how many sandboxes they have, and their number.
+    waiting: Vec<(usize, u64)>,
+}
+
+impl Others {
+    /// How many of them get a free place before the pools `number` that have `alive` sandboxes: the ones that have fewer, and of two that have the same number the one
+    /// that was there first.
+    fn first(&self, alive: usize, number: u64) -> usize {
+        self.waiting.iter().filter(|other| **other < (alive, number)).count()
+    }
+}
+
 impl Shares {
-    /// The sandboxes of the other pools, and whether a call of one of them waits for a place.
-    fn others(&self, own: u64) -> Share {
-        let others = || self.of.iter().filter(|(number, _)| **number != own).map(|(_, share)| share);
-        Share { alive: others().map(|share| share.alive).sum(), waits: others().any(|share| share.waits) }
+    fn others(&self, own: u64) -> Others {
+        let others = || self.of.iter().filter(|(number, _)| **number != own);
+        Others { alive: others().map(|(_, share)| share.alive).sum(), waiting: others().filter(|(_, share)| share.waits).map(|(number, share)| (share.alive, *number)).collect() }
     }
 }
 
@@ -664,18 +679,19 @@ impl Pools {
         // Held until the starts are counted, so that two networks do not both take the last place. Nobody who has this lock takes the one of a state.
         let mut shares = self.together.lock();
         let others = shares.others(self.number);
-        let waits = self.plan_beside(others, state, now, starts, gone);
+        let waits = self.plan_beside(&others, state, now, starts, gone);
         shares.of.insert(self.number, Share { alive: state.alive(), waits });
     }
 
-    /// First for the calls that wait, then ahead for the versions that were called last. Returns whether a call waits that finds no place on the machine.
-    fn plan_beside(&self, others: Share, state: &mut State, now: Instant, starts: &mut Vec<Planned>, gone: &mut Vec<Box<dyn Cell>>) -> bool {
+    /// First for the calls that wait, then ahead for the versions that were called last. Returns whether a call waits that finds no place on the machine, or none that is
+    /// not for another network first.
+    fn plan_beside(&self, others: &Others, state: &mut State, now: Instant, starts: &mut Vec<Planned>, gone: &mut Vec<Box<dyn Cell>>) -> bool {
         let mut starting = state.sets.values().flat_map(|entry| &entry.starting).filter(|began| now.duration_since(**began) < BUSY_START).count();
         let mut alive = state.alive() + others.alive;
         let mut order: Vec<(Option<Instant>, Key)> = state.sets.iter().map(|(key, entry)| (entry.last_call, key.clone())).collect();
         order.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        let room = memory_is_free() && !others.waits;
-        if others.waits && alive >= self.limits.sandboxes {
+        let room = memory_is_free() && others.waiting.is_empty();
+        if !others.waiting.is_empty() && alive >= self.limits.sandboxes {
             // It still counts here: the place is for the other network.
             let _made = make_room(state, &order, gone);
         }
@@ -695,7 +711,8 @@ impl Pools {
                     if entry.ready.len() + entry.starting.len() >= want || entry.troubled(now).is_some() {
                         continue;
                     }
-                    if alive >= self.limits.sandboxes {
+                    // The pass ahead runs only when no other network waits.
+                    while alive + others.first(alive - others.alive, self.number) >= self.limits.sandboxes {
                         if ahead {
                             return false;
                         }

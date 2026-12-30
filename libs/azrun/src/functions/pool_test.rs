@@ -336,6 +336,57 @@ fn two_networks_share_the_places_of_the_machine() {
     assert_eq!(together.lock().of.len(), 1);
 }
 
+/// A call of another network waits, and that network has no sandbox. RED when a network that has one takes the free place too, call after call: the other one never
+/// gets any.
+#[test]
+fn a_free_place_is_for_the_network_with_the_fewest_sandboxes() {
+    let together: Arc<Together> = Arc::default();
+    let rig = Rig::beside(PoolLimits { sandboxes: 2, ahead: 1, ..patient() }, &together);
+    rig.announce(set("shop.test", 1, rig.dir.path()));
+    rig.until_ready("shop.test", 1, 1);
+    let echo = |wait: u64| rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_millis(wait));
+    // It joined later, so with as many sandboxes it comes after this one.
+    together.lock().of.insert(99, Share { alive: 0, waits: true });
+    assert!(echo(60_000).is_ok(), "this network has none that runs, and was there first");
+    thread::scope(|scope| {
+        let slow = scope.spawn(|| rig.call(&json!({ "do": "slow", "ms": 4000 })));
+        let until = Instant::now() + Duration::from_secs(60);
+        while rig.pools.view(None)["sites"]["shop.test"]["running"] != 1 {
+            assert!(Instant::now() < until, "{}", rig.pools.view(None));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(echo(1000), Err(Failure::Busy { .. })), "the second place is for the other network");
+        assert!(slow.join().unwrap().is_ok());
+    });
+    // The other one has its place.
+    together.lock().of.insert(99, Share { alive: 1, waits: false });
+    assert!(echo(60_000).is_ok());
+}
+
+/// RED when a network whose calls come without a pause keeps every place that gets free.
+#[test]
+fn calls_without_a_pause_in_one_network_leave_a_place_for_the_other_one() {
+    let together = Arc::default();
+    let limits = PoolLimits { sandboxes: 2, ahead: 1, ..patient() };
+    let (busy, quiet) = (Rig::beside(limits.clone(), &together), Rig::beside(limits, &together));
+    busy.announce(set("busy.test", 1, busy.dir.path()));
+    quiet.announce(set("quiet.test", 1, quiet.dir.path()));
+    let ends = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                while ends.load(Ordering::SeqCst) == 0 {
+                    let _answer = busy.call_of("busy.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60));
+                }
+            });
+        }
+        thread::sleep(Duration::from_millis(500));
+        let answers: Vec<bool> = (0..3).map(|_| quiet.call_of("quiet.test", 1, &json!({ "do": "echo" }), Duration::from_secs(20)).is_ok()).collect();
+        ends.store(1, Ordering::SeqCst);
+        assert_eq!(answers, [true; 3]);
+    });
+}
+
 #[test]
 fn a_call_for_something_that_is_not_there_is_told_so() {
     let rig = Rig::with(patient());
