@@ -197,6 +197,7 @@ from_regbase! {
     GroupId,
     Hash48,
     MemberId,
+    OwnNumber,
     PasskeyId,
     Place,
     RestoreEpoch,
@@ -500,7 +501,7 @@ impl Part for DecodedEntry {
     fn put(&self) -> Value {
         group([
             self.account.put(),
-            OwnNumber(self.seq).to_value(),
+            OwnNumber(self.seq).put(),
             self.prev.put(),
             self.at.put(),
             self.epoch.put(),
@@ -514,7 +515,7 @@ impl Part for DecodedEntry {
         let [account, seq, prev, at, epoch, signer, op, names] = fields(value)?;
         Ok(DecodedEntry {
             account: Part::take(account)?,
-            seq: OwnNumber::from_value(seq)?.0,
+            seq: OwnNumber::take(seq)?.0,
             prev: Part::take(prev)?,
             at: Part::take(at)?,
             epoch: Part::take(epoch)?,
