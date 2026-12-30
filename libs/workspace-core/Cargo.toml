@@ -82,6 +82,8 @@ tests-by-hand = []
 russh = ["dep:russh", "dep:tokio", "dep:ssh-key"]
 
 [dev-dependencies]
+# Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.
+azlin-testroom = { path = "../testroom" }
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azlin-storage = { path = "../storage", features = ["testing"] }
 # The localization check (every key the source names is in both resources).

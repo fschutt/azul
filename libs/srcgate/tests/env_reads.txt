@@ -193,10 +193,12 @@
 1 libs/storage-azul/src/azul_transport.rs
 2 libs/storage-sdk/src/seams.rs
 1 libs/storage/src/bin/git-remote-azlin.rs
+1 libs/storage/src/database.rs | sqlx takes PGHOSTADDR, PGOPTIONS and the PGSSL names from the environment by itself. A drive is not connected while one of them is set, and its value is not used. The row goes when sqlx can make a connection without the environment
 1 libs/storage/src/lock.rs
 1 libs/storage/src/security_tool.rs
 2 libs/storage/src/umask_child.rs
 2 libs/termkit/src/pane.rs
+5 libs/testroom/build.rs | cargo sets all five for a build script, RUSTC_LINKER only where a linker is configured: the two programs for tests are compiled by the same compiler, with the same flags, as the tests
 4 libs/together-ui/src/program.rs
 1 libs/trust/src/lib.rs
 1 libs/trust/src/testing.rs

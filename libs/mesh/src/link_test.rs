@@ -286,20 +286,24 @@ fn a_silent_or_slow_other_side_ends_at_the_deadline() {
     let b = me();
     for slow in [false, true] {
         let (mut one, two) = wire();
+        let (ended_too, ends) = std::sync::mpsc::channel::<()>();
         thread::scope(|threads| {
             threads.spawn(move || {
-                // The head of a TLS record that never comes whole, one byte at a time.
-                for byte in [0x16, 0x03, 0x01, 0x40, 0x00].into_iter().chain([0; 200]) {
+                // The head of a TLS record that never comes whole, one byte at a time, for two minutes at most.
+                for byte in [0x16, 0x03, 0x01, 0x40, 0x00].into_iter().chain([0; 12_000]) {
                     if slow && one.write_all(&[byte]).is_err() {
                         return;
                     }
-                    thread::sleep(Duration::from_millis(10));
+                    if ends.recv_timeout(Duration::from_millis(10)) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                        return;
+                    }
                 }
             });
             let start = Instant::now();
             let ended = answer(&b, place().until(start + Duration::from_millis(300)), two, Vec::new());
             assert!(matches!(ended, Err(Fault::Late)), "{ended:?}");
-            assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+            assert!(start.elapsed() < Duration::from_secs(60), "{:?}", start.elapsed());
+            drop(ended_too);
         });
     }
     let (mut one, _two) = linked();

@@ -339,13 +339,14 @@ impl App {
 }
 
 fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
-    for _ in 0..200 {
+    let end = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < end {
         if check() {
             return;
         }
         thread::sleep(Duration::from_millis(10));
     }
-    panic!("not within two seconds: {what}");
+    panic!("not within a minute: {what}");
 }
 
 #[test]
@@ -779,7 +780,7 @@ fn a_long_statement_is_waited_for_while_it_runs_and_while_the_app_is_there() {
         Arc::new(Target::new(dialer, false, 1, Duration::from_millis(100), Box::new(move |text| wrote.lock().unwrap().push(text.to_string()))).patient(Patience { look: Duration::from_millis(20), ask: Duration::from_millis(100), most: Duration::from_millis(most) }))
     };
     let rig = rig(1);
-    let target = patient(rig.db.port, &rig.wrote, 60_000);
+    let target = patient(rig.db.port, &rig.wrote, 600_000);
     rig.front.set_target(Ok(Arc::clone(&target)));
     let mut app = App::new(&rig.front);
     assert_eq!(app.query("WAIT 900", 1)[0][0], 0);
@@ -795,12 +796,10 @@ fn a_long_statement_is_waited_for_while_it_runs_and_while_the_app_is_there() {
     assert!(target.check().is_ok());
     assert_eq!(app.packets(1)[0][0], 0);
     // The app leaves in the middle: its place is free long before the statement ends.
-    app.send(COM_QUERY, b"WAIT 5000");
+    app.send(COM_QUERY, b"WAIT 300000");
     thread::sleep(Duration::from_millis(50));
     drop(app);
-    let started = Instant::now();
     wait_until("the place is free", || !target.places.has_any());
-    assert!(started.elapsed() < Duration::from_secs(2));
     // There is an end to it.
     rig.front.set_target(Ok(patient(rig.db.port, &rig.wrote, 300)));
     let mut app = App::new(&rig.front);

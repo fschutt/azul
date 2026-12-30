@@ -10,6 +10,7 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpStream,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
@@ -168,7 +169,7 @@ impl Mail {
 
     fn stop(&self) {
         let pid = std::fs::read_to_string(self.dir.join("stalwart.pid")).unwrap();
-        assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success());
+        assert!(azul_testroom::signal(pid.trim().parse().unwrap(), 15));
         for _ in 0..100 {
             if TcpStream::connect("127.0.0.1:3143").is_err() && TcpStream::connect("127.0.0.1:8080").is_err() {
                 // the database is closed a moment after the ports
@@ -182,8 +183,9 @@ impl Mail {
 
     fn start(&self) {
         let log = std::fs::OpenOptions::new().append(true).create(true).open(self.dir.join("stalwart.log")).unwrap();
-        let child = Command::new("setsid")
-            .arg(self.program())
+        // a group of its own, so that the server goes on when somebody ends the test with Ctrl+C
+        let child = Command::new(self.program())
+            .process_group(0)
             .arg(format!("--config={}", self.dir.join("config.json").display()))
             .env("STALWART_RECOVERY_ADMIN", "admin:admin-test-password-0001")
             .env("STALWART_PUBLIC_URL", URL)
@@ -204,7 +206,17 @@ impl Mail {
 }
 
 fn copy_folder(from: &Path, to: &Path) {
-    assert!(Command::new("cp").arg("-a").arg(from).arg(to).status().unwrap().success());
+    std::fs::create_dir(to).unwrap();
+    std::fs::set_permissions(to, std::fs::metadata(from).unwrap().permissions()).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let (kind, to) = (entry.file_type().unwrap(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy_folder(&entry.path(), &to);
+        } else {
+            assert!(kind.is_file(), "{} is no file", entry.path().display());
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
 }
 
 #[test]

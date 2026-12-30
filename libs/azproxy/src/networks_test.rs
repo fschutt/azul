@@ -61,14 +61,21 @@ fn a_network_without_servers_is_refused_where_a_server_is_needed() {
 #[test]
 fn at_once_the_servers_run_together_and_their_lines_come_in_the_order_of_the_network() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let begun = std::time::Instant::now();
+    let (ended, others) = std::sync::mpsc::channel();
+    let others = std::sync::Mutex::new(others);
     let answers = for_each_at_once(&names(&["a", "b", "c"]), &mut out, &mut err, &|name, out, _err| {
-        // a is the slowest: at once, the three take as long as a; one after the other they would take three times as long.
-        std::thread::sleep(std::time::Duration::from_millis(if name == "a" { 600 } else { 300 }));
+        // a is the first one, and it ends after the two others: one after the other they would never get there
+        if name == "a" {
+            let others = others.lock().unwrap();
+            for _ in 0..2 {
+                others.recv_timeout(std::time::Duration::from_secs(60)).expect("the other two run meanwhile");
+            }
+        } else {
+            ended.send(()).unwrap();
+        }
         let _ = writeln!(out, "{name}: done");
         if name == "b" { outcome::failed(&silent()) } else { Answer::Done(()) }
     });
-    assert!(begun.elapsed() < std::time::Duration::from_millis(1100), "{:?}", begun.elapsed());
     assert_eq!(answers.split().others, ["b"]);
     assert_eq!(String::from_utf8(out).unwrap(), "a: done\nb: done\nc: done\n");
 }

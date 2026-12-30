@@ -111,3 +111,37 @@ fn a_file_that_was_read_is_written() {
     assert_eq!(load(&folder.drive, KEY).0.get("signature"), Some("Anna"));
     assert_eq!(folder.files().len(), 1, "nothing is put beside");
 }
+
+/// A newer version wrote the file, and the person went back to this one: a change of another setting takes nothing of it away.
+#[test]
+fn what_a_newer_version_wrote_is_still_there_after_a_save() {
+    let folder = Folder::new("newer");
+    let newer = br#"{"theme": "neon", "mode": "sepia", "values": {"signature": "Anna"}, "window": {"w": 3, "at": [1, 2]}}"#;
+    std::fs::write(folder.root.path().join(KEY), newer).unwrap();
+    let on_disk = || -> Value { serde_json::from_slice(&folder.files()["settings.json"]).unwrap() };
+
+    let (settings, found) = load(&folder.drive, KEY);
+    assert_eq!((settings.theme, settings.mode), (Theme::default(), ModePref::default()));
+    folder.change(settings, &found);
+    let mut expected: Value = serde_json::from_slice(newer).unwrap();
+    expected["values"]["grouping"] = "true".into();
+    assert_eq!(on_disk(), expected);
+
+    // What the person chooses here counts, also when it is the default that stood in. The other word stays.
+    let (mut settings, found) = load(&folder.drive, KEY);
+    settings.choose(Choice::Theme(Theme::default()));
+    folder.change(settings, &found);
+    expected["theme"] = Theme::default().name().into();
+    assert_eq!(on_disk(), expected);
+}
+
+/// The settings page was opened, a theme was tried, and Cancel puts the page's settings back.
+#[test]
+fn cancel_brings_the_theme_of_a_newer_version_back() {
+    let (mut settings, _) = AppSettings::parse(r#"{"theme": "neon"}"#);
+    let before = settings.clone();
+    settings.choose(Choice::Theme(Theme::Flat));
+    assert!(!settings.to_json().contains("neon"));
+    settings = before;
+    assert!(settings.to_json().contains("neon"));
+}
