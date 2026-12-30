@@ -242,8 +242,8 @@ fn kind_move(from: AccountKind, to: AccountKind) -> KindMove {
     }
 }
 
-/// Whether the day an entitlement was issued lies more than one day ahead of the leader's day.
-fn issued_too_late(issued_at: DayStart, now: LeaderTime) -> bool {
+/// Whether the day on which an entitlement was issued, or an order was signed, lies more than one day ahead of the leader's day.
+pub(super) fn issued_too_late(issued_at: DayStart, now: LeaderTime) -> bool {
     match DayStart::of(now).plus_days(ISSUE_AHEAD) {
         Some(latest) => issued_at > latest,
         None => false,

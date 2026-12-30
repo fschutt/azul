@@ -8,7 +8,8 @@ use azlin_regbase::{AccountId, AccountKind};
 use azlin_wire::verbs::{Audience, LinkKind};
 
 use super::support::{
-    account_id, at, ctx_at, day, done, holds_of, op_facts, paid_row, signed, with_map_keys, World,
+    account_id, at, ctx_at, day, done, holds_of, op_facts, paid_row, signed, signed_on,
+    with_map_keys, World,
 };
 use crate::account::{
     apply_operator, AccountOutcome, AccountRefusal, AccountWrite, OperatorAction, OperatorError,
@@ -95,8 +96,8 @@ fn s9d_10_a_ban_with_a_grace() {
     assert!(world.sweep(at(500, 0), 20).purge_due.is_empty());
 }
 
-/// S9D-10: the end of a ban must lie after the leader's stamp and within the longest grace of the
-/// start of today; of a refused row the account keeps the sequence number and nothing else.
+/// S9D-10: the end of a ban must lie behind the day of signing and within the longest grace of that
+/// day; of a refused row the account keeps the sequence number and nothing else.
 #[test]
 fn s9d_10_a_ban_that_is_in_the_past_or_too_long_is_refused() {
     let account = account_id(1);
@@ -106,14 +107,17 @@ fn s9d_10_a_ban_that_is_in_the_past_or_too_long_is_refused() {
     assert_eq!(MAX_BAN_GRACE.as_secs(), 30 * 86_400);
     for (n, until, expected) in [
         (1, day(9), refusal(AccountRefusal::BanInThePast)),
-        // today's start is behind the stamp: the grace would be over before it began
+        // the grace would be over before it began
         (2, day(10), refusal(AccountRefusal::BanInThePast)),
         (3, day(41), refusal(AccountRefusal::GraceTooLong)),
         (4, day(1_000), refusal(AccountRefusal::GraceTooLong)),
     ] {
         let applied = world.op_applied(
             "ban",
-            op_facts(account, OperatorAction::Ban { until }, n),
+            signed_on(
+                op_facts(account, OperatorAction::Ban { until }, n),
+                day(today),
+            ),
             now,
         );
         assert_eq!(applied.reply, expected, "until {until:?}");
@@ -123,7 +127,10 @@ fn s9d_10_a_ban_that_is_in_the_past_or_too_long_is_refused() {
     for (n, until) in [(5, day(11)), (6, day(40))] {
         let outcome = world.op(
             "ban",
-            op_facts(account, OperatorAction::Ban { until }, n),
+            signed_on(
+                op_facts(account, OperatorAction::Ban { until }, n),
+                day(today),
+            ),
             now,
         );
         assert!(
@@ -132,6 +139,66 @@ fn s9d_10_a_ban_that_is_in_the_past_or_too_long_is_refused() {
         );
         assert_eq!(world.account(&account).ban_until, Some(until));
     }
+}
+
+/// Emil was banned on day 1, until day 10. On day 40 all servers burn, and the copy is from before the ban. The order comes to the registry again.
+/// RED when it is refused as a ban of the past: then he is in again, for good.
+#[test]
+fn a_ban_that_comes_after_its_last_day_locks_at_once() {
+    let account = account_id(1);
+    let mut world = world_with(account);
+    let ban = OperatorAction::Ban { until: day(10) };
+    let ban = signed_on(op_facts(account, ban, 1), day(1));
+    let outcome = world.op("ban", ban, at(40, 0));
+    let locked = holds_of(&[ReadOnlyWhy::Operator]);
+    assert_eq!(
+        outcome,
+        done(account, AccountWrite::Updated, AccountState::Locked, locked)
+    );
+    let row = world.account(&account);
+    assert_eq!((row.ban_until, row.operator_seq), (Some(day(10)), 1));
+    // the next order of the table took the ban away at that time, and it does so now
+    world.op(
+        "unban",
+        op_facts(account, OperatorAction::Unban, 2),
+        at(40, 1),
+    );
+    let row = world.account(&account);
+    assert_eq!(
+        (row.state, row.holds, row.ban_until),
+        (AccountState::Writable, Holds::empty(), None)
+    );
+}
+
+/// Somebody has a map key for an hour. He signs an order with the highest number, or with one of next year. RED when it counts: then no order of
+/// the operator comes after it.
+#[test]
+fn an_order_from_the_future_is_refused_and_uses_no_number() {
+    let account = account_id(1);
+    let mut world = world_with(account);
+    let before = world.account(&account);
+    let now = at(1, 0);
+    let last = now.as_secs() + 86_400;
+    let lock = |number| op_facts(account, OperatorAction::Lock, number);
+    for (tag, facts) in [
+        ("highest", lock(u64::MAX)),
+        ("too high", lock(last + 1)),
+        ("day after tomorrow", signed_on(lock(1), day(3))),
+    ] {
+        let applied = world.op_applied(tag, facts, now);
+        let expected = refusal(AccountRefusal::IssuedInTheFuture);
+        assert_eq!(applied.reply, expected, "{tag}");
+        assert!(applied.changes.is_empty(), "{tag}");
+    }
+    assert_eq!(world.account(&account), before);
+
+    // the operator goes on, also behind the highest number that counts
+    let outcome = world.op("lock", signed_on(lock(last), day(2)), now);
+    assert!(matches!(outcome, AccountOutcome::Done(_)), "{outcome:?}");
+    let unlock = op_facts(account, OperatorAction::Unlock, last + 1);
+    let outcome = world.op("unlock", unlock, at(1, 1));
+    assert!(matches!(outcome, AccountOutcome::Done(_)), "{outcome:?}");
+    assert_eq!(world.account(&account).state, AccountState::Writable);
 }
 
 /// A new `Ban` moves the end of a ban that is still in its grace; the same end again is a repeat; a
@@ -172,7 +239,10 @@ fn s9d_10_a_second_ban() {
     assert_eq!(world.account(&account).state, AccountState::Locked);
     let again = world.op_applied(
         "ban",
-        op_facts(account, OperatorAction::Ban { until: day(50) }, 4),
+        signed_on(
+            op_facts(account, OperatorAction::Ban { until: day(50) }, 4),
+            day(27),
+        ),
         at(27, 0),
     );
     assert!(

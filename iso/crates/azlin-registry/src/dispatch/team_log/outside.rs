@@ -45,10 +45,7 @@ pub fn context(team: &TeamState, wrap: &WrappedKey) -> Option<Ctx> {
                     WrapName::Key { epoch, to }
                 }
                 WrapKind::Older => WrapName::Older { epoch, to },
-                WrapKind::GroupKey
-                | WrapKind::SpaceKey
-                | WrapKind::Names
-                | WrapKind::RequestAddress => return None,
+                WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => return None,
             };
             let named = team
                 .keys_of(&member)

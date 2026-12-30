@@ -14,7 +14,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::authority::{home_of, Home};
 use crate::hrana::{Client, HranaError, HttpPost, Rows, Value};
+use crate::q::Db;
 use crate::units::Days;
 
 /// The export's format; a file of another format is refused.
@@ -142,20 +144,54 @@ pub fn plain_env(env: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Reads every table of our schema in the control database `db` at `now`, as made in `env`. A table
-/// that is none of ours stays out ([`strange_tables`] names it): somebody else made it, and a restore
-/// could not fill it.
+/// Reads every table of our schema at `now`, as made in `env`: those at the address of `db`, and those of
+/// each database that has moved to an address of its own. A table that is none of ours stays out
+/// ([`strange_tables`] names it): somebody else made it, and a restore could not fill it.
+///
+/// # Errors
+/// A table could not be read, or a whole database is missing. Example: `rel` was moved with another
+/// computer, and this one does not know the new address. Its export would have no release in it, and
+/// nobody would see that before the day it is needed.
 pub async fn read_export<H: HttpPost>(
     db: &Client<H>,
     env: &str,
     now: i64,
 ) -> Result<Export, HranaError> {
+    let ours = crate::schema::tables();
+    let mut tables = Vec::new();
+    for (place, at) in db.places() {
+        // while a database moves, its old rows still lie at the old address
+        let here = ours
+            .iter()
+            .filter(|name| db.moved().of_table(name) == place);
+        tables.extend(read_tables(&at, &here.cloned().collect()).await?);
+    }
+    tables.sort_by(|a, b| a.name.cmp(&b.name));
+    has_every_database(&tables)?;
     Ok(Export {
         format: FORMAT.into(),
         env: env.to_string(),
         made_at: now,
-        tables: read_tables(db, &crate::schema::tables()).await?,
+        tables,
     })
+}
+
+/// Whether `tables` has at least one table of each database. A single table may be missing: it is new
+/// in this version, and the next `schema apply` makes it. All tables of a database are never new.
+fn has_every_database(tables: &[TableDump]) -> Result<(), HranaError> {
+    let there = |db: Db| tables.iter().any(|t| home_of(&t.name) == Home::One(db));
+    let missing: Vec<&str> = Db::ALL
+        .into_iter()
+        .filter(|db| !there(*db))
+        .map(Db::name)
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(HranaError::Protocol(format!(
+        "the export is not whole: this computer finds no table of {}. When a database was moved with another computer, this one needs its new address too, as a provider of the type turso-database",
+        missing.join(", ")
+    )))
 }
 
 /// The tables of an export: those of `ours` that are in `db`, by name.
@@ -200,16 +236,17 @@ pub async fn read_tables<H: HttpPost>(
     )))
 }
 
-/// The tables of `db` that are none of ours and so stay out of an export, as text that is safe to
-/// show: whoever makes the export says so.
+/// The tables of `db`, and of the databases that have moved, that are none of ours and so stay out of
+/// an export, as text that is safe to show: whoever makes the export says so.
 pub async fn strange_tables<H: HttpPost>(db: &Client<H>) -> Result<Vec<String>, HranaError> {
     let ours = crate::schema::tables();
-    Ok(table_names(db)
-        .await?
-        .iter()
-        .filter(|n| exported(n) && !ours.contains(*n))
-        .map(|n| crate::scrub::visible(n))
-        .collect())
+    let mut strange = Vec::new();
+    for (_, at) in db.places() {
+        let names = table_names(&at).await?;
+        let theirs = names.iter().filter(|n| exported(n) && !ours.contains(*n));
+        strange.extend(theirs.map(|n| crate::scrub::visible(n)));
+    }
+    Ok(strange)
 }
 
 async fn table_names<H: HttpPost>(db: &Client<H>) -> Result<Vec<String>, HranaError> {

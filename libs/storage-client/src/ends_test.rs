@@ -41,6 +41,7 @@ fn proof(space: Option<SpaceId>) -> RightProof {
         space: List::new(Vec::new()).unwrap(),
         team_head: group.sign(team_head(NOW)),
         space_head: space.map_or(Setting::Unset, |space| Setting::Is(of_space(space))),
+        certificate: group.certificate(),
     }
 }
 
