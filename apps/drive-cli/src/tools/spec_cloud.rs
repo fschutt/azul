@@ -78,9 +78,10 @@ code is shown once: on the screen, or in the file --recovery-out names, which on
 Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the \
 test stops the command before any drive is made. With --storage the account is opened on the storage \
 servers of that azlin:// line, and --recovery-out is needed: the paper in that file brings the account \
-back when every computer of it is lost.",
+back when every computer of it is lost. A line with an invitation holds a secret, so it is read from \
+standard input: --storage -",
         flags: &[
-            valued("storage", "LINE", "open the account on these storage servers: the azlin:// line of the storage"),
+            valued("storage", "LINE", "open the account on these storage servers: the azlin:// line of the storage, or - for a line on standard input"),
             valued("tier", "SIZE", "the size of the drive; default 100GB"),
             valued("name", "NAME", "the name of the drive; default Azlin Storage"),
             valued("recovery-out", "FILE", "write the recovery code into this file"),
@@ -89,6 +90,7 @@ back when every computer of it is lost.",
         examples: &[
             "azdrive cloud signup --recovery-out ./recovery.txt",
             "azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --recovery-out ./paper.txt",
+            "azdrive cloud signup --storage - --recovery-out ./paper.txt < invitation.txt",
         ],
     },
     CommandSpec {
