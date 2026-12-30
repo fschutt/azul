@@ -467,7 +467,7 @@ pub(super) fn command_of(place: &Place, step: &Step, entry: &Entry, run: &Run) -
     use std::os::unix::process::CommandExt;
     let path: Vec<String> = place.folders.iter().map(|folder| folder.display().to_string()).collect();
     let mut command = std::process::Command::new(&entry.path);
-    command.arg0(&entry.name).args(&step.args).current_dir(run.work).env_clear();
+    command.arg0(&entry.name).args(&step.args).current_dir(run.work).env_clear().stdin(std::process::Stdio::null());
     command.env("PATH", path.join(":")).env("HOME", run.job).env("TMPDIR", run.job).env("LANG", "C.UTF-8").env("TERM", "dumb");
     command
 }

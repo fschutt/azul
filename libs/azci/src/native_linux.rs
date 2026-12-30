@@ -18,7 +18,6 @@ use std::{
     fs,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -646,14 +645,14 @@ pub enum Walls {
     /// A box of its own ([`own_box::listed`]). There is no other way on a node.
     Box,
     /// The program of a test is not azci, and no box can be made with it: the step runs beside the test, in its folders.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     OfATest,
 }
 
 /// The walls while a step runs.
 enum Around {
     Box(Box<own_box::listed::Standing>),
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     OfATest,
 }
 
@@ -661,7 +660,7 @@ impl Around {
     fn run(&self, step: own_box::Step, limit: Duration, stop: &dyn Fn() -> bool) -> BoxEnd {
         match self {
             Around::Box(standing) => standing.run(step, limit, stop),
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             Around::OfATest => tests::beside_the_test(step, limit, stop),
         }
     }
@@ -808,7 +807,7 @@ impl Place {
             Ok((there, pump(here, copy, run.hidden.to_vec(), finder.clone(), matched.clone(), cut.clone())))
         };
         let ((out, copies_out), (errors, copies_errors)) = (copied()?, copied()?);
-        start.command.stdin(Stdio::null()).stdout(out).stderr(errors);
+        start.prints(out, errors);
         let pumps = [copies_out, copies_errors];
         // the ends of the pipes on the side of the program close with the step, which goes into this call
         let ended = around.run(start, limit, &|| cancel() || matched.load(Ordering::Relaxed));
@@ -850,7 +849,7 @@ impl Place {
                 let start = standing.step(&entry.name, &step.args);
                 Ok((Around::Box(Box::new(standing)), start))
             }
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             Walls::OfATest => Ok((Around::OfATest, own_box::Step::of(Ok(tests::command_of(self, step, entry, run))))),
         }
     }

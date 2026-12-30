@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{own_end::{Answer, Emptied, Left}, own_sources::{How, Mount}};
+use crate::{own_end::{Answer, Emptied, Left}, own_sources::{How, Mount}, private};
 
 use super::{Handlers, Kvm, Lack, Plan, Request, Step, Under, Without, STEP};
 
@@ -388,7 +388,10 @@ fn inside(plan: &Plan, bound: bool, handlers: &Listed) -> Done<Never> {
     let first: Vec<CString> = plan.first.iter().map(words).collect::<Result<_, _>>()?;
     let mut pointers: Vec<*const libc::c_char> = first.iter().map(|word| word.as_ptr()).collect();
     pointers.push(std::ptr::null());
-    let environment = [c"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".as_ptr(), std::ptr::null()];
+    // the files of azci are for this user alone. The first program gives each step the umask that the user has himself
+    let umask = private::user_umask(std::env::var(private::UMASK_VARIABLE).ok().as_deref(), 0o077);
+    let umask = words(format!("{}={umask:03o}", private::UMASK_VARIABLE))?;
+    let environment = [c"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".as_ptr(), umask.as_ptr(), std::ptr::null()];
     // SAFETY: both lists end with a null and live until the program is another one.
     unsafe { libc::execve(*pointers.first().ok_or("the box has no first program")?, pointers.as_ptr(), environment.as_ptr()) };
     Err(format!("the first program of the box: {}", io::Error::last_os_error()))
@@ -611,6 +614,8 @@ fn serve_one(step: Step, handles: Vec<OwnedFd>, running: &Running, rules: &Rules
     }
     command.args(words).env_clear().envs(step.variables).current_dir(&step.folder);
     command.stdin(std::process::Stdio::null()).stdout(out).stderr(errors);
+    // a package that the step builds has files that others may read, as outside of a box
+    private::like_the_user(&mut command);
     let rules = match rules {
         Rules::Held { rules, .. } => Some(rules.as_raw_fd()),
         // `serve` takes steps then only when the owner said so
