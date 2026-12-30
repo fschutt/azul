@@ -93,7 +93,7 @@ default = ["cloud", "encryption"]
 cloud = ["dep:azlin-cloud-kit", "dep:azlin-appkit-config", "dep:anyhow", "dep:dirs"]
 # Encrypted drives, on by default ("we always encrypt and compress"): `signup` makes the drive encrypted, `up` / `down` / `ls` / `rm`
 # go through the encryption and the drive index, `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`,
-# `mail-key`, `git-remote`; `invite` seals the drive key into the join code and `join` takes it. The keys live in the state
+# `git-remote`; `invite` seals the drive key into the join code and `join` takes it. The keys live in the state
 # folder's secrets file.
 encryption = ["cloud", "azlin-cloud-kit/encryption", "azlin-cloud-kit/space", "azlin-storage/encryption"]
 # A TEST build (the E2E scripts against a local stack): `--token-url`, `--profile`, `--s3-url` and their variables
