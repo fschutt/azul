@@ -28,6 +28,7 @@
 //! | `settle`, `settle_stored`: entries that wait for their time | [`waits`] | 7.5 |
 //! | `check_tables`: the tables beside a new key | [`tables`] | 5.9 |
 //! | `Writers`: who could write at an earlier moment, for the check of the space's log | [`writers`] | 5.9, 5.13 |
+//! | `RoleThen`: what an author was at that moment, for orders with a rule of their own | [`standing`](Writers::standing) | 5.9 |
 //! | `OtherTeam`: the same for somebody of an account whose log is not at hand | [`guests`] | 5.12 |
 //! | `charge`, `Charge`: whose quota a write counts against | [`charge`](mod@charge) | 5.4, 6.10 S14 |
 //!
@@ -155,6 +156,7 @@ mod places;
 pub mod proposal;
 pub mod request;
 pub mod role;
+mod standing;
 pub mod state;
 pub mod tables;
 pub mod waits;
@@ -192,6 +194,7 @@ pub use proposal::{
 };
 pub use request::{FileRequest, RequestRow};
 pub use role::{role_caps, union, Caps, GrantRole, SpaceRole};
+pub use standing::RoleThen;
 pub use state::{
     Actor, Authority, EntryRecord, LogEndRow, SpaceRow, SpaceState, Waiting, MAX_CAPABILITIES,
     MAX_ENTRIES, MAX_GRANTS, MAX_LOG_ENDS, MAX_REQUESTS, STATE_HASH_DOMAIN,
@@ -210,7 +213,7 @@ pub use writers::{Due, DueReason, Writers};
 /// as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16b, S47a (the escalation lane attacks the same rules).
-pub const MUTANT_IDS: [&str; 87] = [
+pub const MUTANT_IDS: [&str; 88] = [
     "spaces_access_archived_writable",
     "spaces_access_external_ignores_account",
     "spaces_access_groups_ignored",
@@ -284,6 +287,7 @@ pub const MUTANT_IDS: [&str; 87] = [
     "spaces_signer_window_off_by_one",
     "spaces_signer_window_open_ended",
     "spaces_standing_ignores_groups",
+    "spaces_standing_of_who_left",
     "spaces_standing_uses_revoked",
     "spaces_stop_by_anybody",
     "spaces_table_unchecked",
