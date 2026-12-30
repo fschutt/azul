@@ -27,7 +27,7 @@ use crate::{
     server::{
         bed::{Bed, Server},
         mail::MailServer,
-        system::{Answered, Said, System},
+        system::{text_of, Answered, Said, System},
     },
     No as RootNo, Order as RootOrder,
 };
@@ -68,7 +68,40 @@ pub struct World {
     pub calls: RefCell<Vec<String>>,
     /// Every change of a setting, in order.
     pub changes: RefCell<Vec<String>>,
+    /// Whether the service starts with the machine.
+    pub enabled: Cell<bool>,
+    /// Whether a rule of the kernel keeps others away from the mail server.
+    pub alone: Cell<bool>,
+    /// What is wrong with the version 1.5.0.
+    pub newer: Cell<Newer>,
+    /// All letters that it took. A server that sent one does not send it again.
+    pub took: RefCell<Vec<String>>,
+    /// The call with this number ends with an error, counted from now on.
+    pub fails_at: Cell<Option<usize>>,
+    /// At the call with this number the power goes, before it is carried out.
+    pub off_at: Cell<Option<usize>>,
+    /// How large its data are, in kilobytes.
+    pub size: Cell<u64>,
 }
+
+/// How a newer version is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Newer {
+    Good,
+    /// It starts, and says nothing.
+    Silent,
+    /// It changes the data and forgets a domain.
+    ForgetsDomain,
+    /// It does not listen at this port.
+    WithoutPort(u16),
+}
+
+pub const NEWER: Version = Version { major: 1, minor: 5, patch: 0 };
+/// What a call says when the power goes.
+pub const POWER: &str = "the power is gone";
+const KEPT: &str = "/var/lib/stalwart/data/kept";
+/// The kind under which the letters are kept.
+const LETTERS: &str = "letters";
 
 impl World {
     pub fn called(&self, begin: &str) -> usize {
@@ -92,14 +125,75 @@ impl World {
         fs::write(self.place.at(Path::new("/proc/net/tcp")), table).unwrap();
     }
 
+    fn version(&self) -> String {
+        let unit = fs::read_to_string(self.place.at(Path::new("/etc/systemd/system/stalwart.service"))).unwrap();
+        unit.split_once("ExecStart=/opt/stalwart/").unwrap().1.split_once('/').unwrap().0.to_string()
+    }
+
+    fn is_newer(&self) -> bool {
+        self.version() == NEWER.to_string()
+    }
+
+    /// A letter arrives, when somebody can reach the mail server.
+    fn letter(&self) {
+        if self.mode.get() == Mode::Service && !self.alone.get() {
+            let mut took = self.took.borrow_mut();
+            let letter = format!("letter {}", took.len());
+            self.kept.borrow_mut().entry(LETTERS.to_string()).or_default().insert(letter.clone(), json!({}));
+            took.push(letter);
+        }
+    }
+
+    /// The letters that it has now.
+    pub fn letters(&self) -> Vec<String> {
+        self.ids(LETTERS)
+    }
+
+    /// The power went and came back: what was in memory is gone, and what starts with the machine starts.
+    pub fn starts_anew(&self) {
+        self.off_at.set(None);
+        self.alone.set(false);
+        self.run(Mode::Off);
+        if self.enabled.get() {
+            self.started();
+        }
+    }
+
     fn run(&self, mode: Mode) {
+        let data = self.place.at(Path::new(KEPT));
+        if self.mode.get() != Mode::Off {
+            fs::write(&data, serde_json::to_vec(&*self.kept.borrow()).unwrap()).unwrap();
+        }
         self.mode.set(mode);
+        if mode != Mode::Off && data.exists() {
+            *self.kept.borrow_mut() = serde_json::from_slice(&fs::read(&data).unwrap()).unwrap();
+        }
         if mode != Mode::Service {
             return self.listen(0, &[22]);
         }
+        if self.is_newer() && self.newer.get() == Newer::ForgetsDomain {
+            self.kept.borrow_mut().remove("x:Domain");
+        }
+        self.serve();
+        self.letter();
+    }
+
+    /// Opens its ports, with what it makes by itself.
+    fn serve(&self) {
         let mut kept = self.kept.borrow_mut();
-        let binds = kept.entry("x:NetworkListener".to_string()).or_default().values().map(|one| one["bind"].as_object().unwrap().keys().next().unwrap().clone());
-        let ports: Vec<u16> = binds.map(|bind| bind.rsplit(':').next().unwrap().parse().unwrap()).collect();
+        let listeners = kept.entry("x:NetworkListener".to_string()).or_default();
+        if listeners.is_empty() {
+            // a mail server that was told nothing lets everybody at its administration
+            for (name, bind) in [("smtp", "[::]:25"), ("https", "[::]:443"), ("http", "[::]:8080")] {
+                listeners.insert(name.to_string(), json!({ "name": name, "bind": { bind: true } }));
+            }
+        }
+        let binds = listeners.values().map(|one| one["bind"].as_object().unwrap().keys().next().unwrap().clone());
+        let mut ports: Vec<u16> = binds.map(|bind| bind.rsplit(':').next().unwrap().parse().unwrap()).collect();
+        match self.newer.get() {
+            Newer::WithoutPort(port) if self.is_newer() => ports.retain(|one| *one != port),
+            Newer::Good | Newer::Silent | Newer::ForgetsDomain | Newer::WithoutPort(_) => {}
+        }
         // it makes the keys of a domain by itself, when it runs as a service
         let domains: Vec<String> = kept.get("x:Domain").map(|all| all.keys().cloned().collect()).unwrap_or_default();
         for domain in domains {
@@ -135,7 +229,7 @@ impl World {
                 }
                 assert_eq!(self.mode.get(), Mode::Off, "two cannot have the data");
                 fs::create_dir_all(self.place.at(Path::new("/var/lib/stalwart/data"))).unwrap();
-                self.kept.borrow_mut().entry("x:Application".to_string()).or_default().insert("w".to_string(), json!({ "enable": true }));
+                self.kept.borrow_mut().entry("x:Application".to_string()).or_default().entry("w".to_string()).or_insert_with(|| json!({ "enable": true }));
                 self.run(Mode::Recovery);
                 well("")
             }
@@ -197,6 +291,15 @@ impl System for Rc<World> {
         let command = at.map_or_else(|| [&[program][..], words].concat(), |at| words[at + 1..].to_vec());
         let call = command.join(" ");
         self.calls.borrow_mut().push(call.clone());
+        let is_next = |at: &Cell<Option<usize>>| {
+            let next = at.get();
+            at.set(next.and_then(|left| left.checked_sub(1)));
+            next == Some(0)
+        };
+        assert!(!is_next(&self.off_at), "{POWER}");
+        if is_next(&self.fails_at) {
+            return Answered::Badly.into();
+        }
         if self.fails.borrow().iter().any(|begin| call.starts_with(begin)) {
             return Answered::Badly.into();
         }
@@ -204,10 +307,40 @@ impl System for Rc<World> {
         match (&command[..], at) {
             (command, Some(at)) => self.service(&words[..at], command),
             (["df", "-P", "-k", "--", "/var/lib"], _) => {
-                Answered::Well("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 40000 10000 30000 25% /\n".to_string()).into()
+                Answered::Well("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 4000000 1000000 3000000 25% /\n".to_string()).into()
             }
             (["df", ..], _) => Answered::Badly.into(),
-            (["systemctl", "restart", "stalwart.service"], _) => self.started(),
+            (["systemctl", "restart", "stalwart.service"], _) => {
+                self.run(Mode::Off);
+                self.started()
+            }
+            (["systemctl", "start", "stalwart.service"], _) => match self.mode.get() {
+                Mode::Service => well(),
+                Mode::Off | Mode::Recovery => self.started(),
+            },
+            (["systemctl", "enable", "--quiet", "stalwart.service"], _) => {
+                self.enabled.set(true);
+                well()
+            }
+            (["systemctl", "disable", "--quiet", "stalwart.service"], _) => {
+                self.enabled.set(false);
+                well()
+            }
+            (["systemctl", "is-enabled", "--quiet", "stalwart.service"], _) if !self.enabled.get() => Answered::Badly.into(),
+            (["du", "-s", "-k", "--", data], _) => Answered::Well(format!("{}\t{data}\n", self.size.get())).into(),
+            (["cp", "--archive", "--reflink=auto", "--no-target-directory", "--", from, to], _) => {
+                assert_eq!(self.mode.get(), Mode::Off, "a copy of data that change is none");
+                let (from, to) = (self.place.at(Path::new(from)), self.place.at(Path::new(to)));
+                fs::create_dir_all(to.join("data")).unwrap();
+                fs::copy(from.join("data/kept"), to.join("data/kept")).unwrap();
+                well()
+            }
+            (["sync", ..], _) => well(),
+            (["nft", "-f", "-"], _) if text_of(&input).contains("azlin_mail_test") => {
+                self.alone.set(text_of(&input).contains("meta skuid 998 drop"));
+                self.letter();
+                well()
+            }
             (["systemctl", "stop", "stalwart.service"], _) => {
                 self.run(Mode::Off);
                 well()
@@ -220,6 +353,7 @@ impl System for Rc<World> {
                 Mode::Off | Mode::Service => Answered::Badly.into(),
             },
             (["systemctl", "disable", "--now", "--quiet", "stalwart.service"], _) => {
+                self.enabled.set(false);
                 self.run(Mode::Off);
                 well()
             }
@@ -240,7 +374,7 @@ impl MailServer for Rc<World> {
         let answers = match self.mode.get() {
             Mode::Off => false,
             Mode::Recovery => true,
-            Mode::Service => self.named("x:NetworkListener").contains("admin"),
+            Mode::Service => self.named("x:NetworkListener").contains("admin") && !(self.is_newer() && self.newer.get() == Newer::Silent),
         };
         if !answers {
             return Posted::No(No::NotUp);
@@ -280,6 +414,13 @@ pub fn bed(name: &str) -> (Bed, Rc<World>) {
         silent: Cell::new(None),
         calls: RefCell::default(),
         changes: RefCell::default(),
+        enabled: Cell::new(false),
+        alone: Cell::new(false),
+        newer: Cell::new(Newer::Good),
+        took: RefCell::default(),
+        fails_at: Cell::new(None),
+        off_at: Cell::new(None),
+        size: Cell::new(1000),
     });
     world.listen(0, &[22]);
     let mut work = bed.owned.work.borrow_mut();

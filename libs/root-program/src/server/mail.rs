@@ -20,7 +20,7 @@ mod link;
 mod live_test;
 mod lock;
 mod password;
-mod program;
+pub mod program;
 mod relays;
 mod reports;
 mod sending;
@@ -37,7 +37,7 @@ use std::{
 use azlin_known::Read;
 use azlin_orders::{
     server::{account, Account, Carried, Content, FileOf, Place, Right},
-    Left, Rng, SecretText,
+    Does, Left, Rng, SecretText,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -489,6 +489,12 @@ pub struct Here<'a> {
 /// Carries the order out. `file` is the one that came with it.
 pub fn carry_out(order: Order, here: Here<'_>, file: &FileOf, rng: &mut dyn Rng) -> Carried<Done, No> {
     let Here { server, system, place, proc: _ } = here;
+    if order.does() == Does::Changes {
+        // the new version may go again with everything that is made in it now
+        if let Err(no) = program::upgrade::may_change(place) {
+            return Carried::No(No::Program(no));
+        }
+    }
     match order {
         Order::AddMailbox { address, password } => add_mailbox(server, place, &address, password, rng),
         Order::NewPassword { address, others } => password::renew(server, place, &address, others, rng),

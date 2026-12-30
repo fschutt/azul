@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use crate::{
-    mail::program::{Certificate, Domain, KeyKind, Listener, PublicKey},
+    mail::program::{Certificate, Domain, KeyKind, Listener, PublicKey, Upgrade},
     server::bed::Bed,
     No as RootNo, Order as RootOrder,
 };
@@ -16,13 +16,13 @@ const UNIT: &str = "/etc/systemd/system/stalwart.service";
 const CLI: &str = "/etc/stalwart/cli.env";
 const PROGRAM: &str = "/opt/stalwart/1.4.0/stalwart";
 
-type Own = Ended<crate::Done, RootNo>;
+pub type Own = Ended<crate::Done, RootNo>;
 
-fn did(done: ProgramDone) -> Own {
+pub fn did(done: ProgramDone) -> Own {
     Ended::Done(crate::Done::Mail(Done::Program(done)))
 }
 
-fn no(no: ProgramNo) -> Own {
+pub fn no(no: ProgramNo) -> Own {
     Ended::No(RootNo::Mail(No::Program(no)))
 }
 
@@ -44,7 +44,7 @@ fn stand(ended: Own) -> Stand {
     }
 }
 
-fn look(bed: &Bed) -> Stand {
+pub fn look(bed: &Bed) -> Stand {
     stand(own(bed, Order::Look { domain: name("example.org"), host: name("mail.example.org") }))
 }
 
@@ -57,7 +57,7 @@ fn ready(name: &str) -> (Bed, std::rc::Rc<World>) {
 }
 
 /// One that has a mail server too.
-fn whole(name: &str) -> (Bed, std::rc::Rc<World>) {
+pub fn whole(name: &str) -> (Bed, std::rc::Rc<World>) {
     let (bed, world) = ready(name);
     assert_eq!(stand(set_up(&bed)).differs, vec![]);
     (bed, world)
@@ -116,6 +116,7 @@ fn a_new_mail_server_gets_everything_and_the_second_order_changes_nothing() {
                 name: "example.org".into(),
                 keys: vec![PublicKey { selector: "v1-rsa".into(), kind: KeyKind::Rsa, key: "QUJD".to_string() }],
             }]),
+            upgrade: Upgrade::None,
         }
     );
     assert_eq!(world.mode.get(), Mode::Service);
@@ -123,6 +124,7 @@ fn a_new_mail_server_gets_everything_and_the_second_order_changes_nothing() {
     assert_eq!(world.kept.borrow()["x:Application"]["w"]["enable"], false);
     assert_eq!(world.kept.borrow()["x:SystemSettings"]["singleton"]["defaultHostname"], "mail.example.org");
     assert_eq!(world.kept.borrow()["x:Http"]["singleton"]["allowedEndpoints"]["else"], "404");
+    assert!(world.enabled.get());
 
     let (password, changes, starts) = (bed.owned.bed.text(CLI), world.changes.borrow().len(), world.called("systemctl restart"));
     assert_eq!(stand(set_up(&bed)), found);
@@ -142,6 +144,19 @@ fn a_part_that_is_missing_comes_back_without_the_first_start() {
     assert_eq!((found.differs, found.ports), (vec![], Seen::Known(PORTS.into_iter().collect())));
     assert_eq!(recoveries(), before, "it ran, so it was asked as it ran");
     assert_eq!(world.kept.borrow()["x:Application"]["w"]["enable"], true, "somebody switched them on");
+}
+
+/// A mail server without settings lets everybody at its administration when it starts as a service, also with the machine.
+#[test]
+fn it_does_not_run_before_it_has_settings() {
+    let (bed, world) = ready("mail-set-up-early");
+    world.refuses.set(Some("x:Domain"));
+    assert!(matches!(set_up(&bed), Ended::Stopped { .. }));
+    world.starts_anew();
+    assert_eq!((world.mode.get(), world.called("systemctl restart"), world.ids("x:NetworkListener").len()), (Mode::Off, 0, 0));
+    world.refuses.set(None);
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    assert_eq!(world.ids("x:NetworkListener").len(), 7);
 }
 
 /// The server lost its power after the files and before the first settings.
@@ -268,7 +283,7 @@ fn the_machine_says_what_it_is_made_of() {
         other => panic!("{other:?}"),
     };
     let found = machine();
-    assert_eq!((found.system, found.memory, found.free), (Seen::NotKnown, Seen::NotKnown, Seen::Known(30_000 * 1024)));
+    assert_eq!((found.system, found.memory, found.free), (Seen::NotKnown, Seen::NotKnown, Seen::Known(3_000_000 * 1024)));
     assert_eq!(found.address, Seen::Known(std::net::Ipv4Addr::new(192, 0, 2, 7)));
     fs::write(bed.owned.bed.at("/proc/meminfo"), "MemTotal:        2030412 kB\nMemFree:          100000 kB\n").unwrap();
     fs::create_dir_all(bed.owned.bed.at("/usr/lib")).unwrap();

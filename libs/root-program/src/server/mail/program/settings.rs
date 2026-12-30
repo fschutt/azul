@@ -252,13 +252,6 @@ pub enum Stop {
     NotSeen,
 }
 
-/// A mail server that starts for the first time, or one that somebody already uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Start {
-    First,
-    Later,
-}
-
 struct Told<'a> {
     mail: &'a Administered<'a>,
     did: &'a mut Did,
@@ -291,14 +284,13 @@ impl Told<'_> {
 }
 
 /// Makes the settings that are missing. `did` says also after an error whether something was changed.
-pub fn settle(server: &dyn MailServer, place: &Place, domain: &DnsName, host: &DnsName, start: Start, did: &mut Did) -> Result<(), Stop> {
+pub fn settle(server: &dyn MailServer, place: &Place, domain: &DnsName, host: &DnsName, did: &mut Did) -> Result<(), Stop> {
     let mail = Administered::new(server, place).map_err(Stop::No)?;
     let found = read(server, place).map_err(Stop::No)?;
     let mut told = Told { mail: &mail, did };
-    match start {
-        // before everything else: also when a later part does not work, the mail server starts as a service afterwards
-        Start::First => without_its_pages(&mut told)?,
-        Start::Later => {}
+    if found.listeners.is_empty() {
+        // a new one. This comes before everything else, so that it is done when the listeners are there
+        without_its_pages(&mut told)?;
     }
     let id = match found.id_of(domain) {
         Some(id) => id.to_string(),

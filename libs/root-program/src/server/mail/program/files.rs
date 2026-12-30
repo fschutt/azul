@@ -87,7 +87,8 @@ pub fn start(version: Version) -> [String; 2] {
     [program_of(version).display().to_string(), format!("--config={SETTINGS}")]
 }
 
-fn unit(version: Version) -> String {
+/// The file of the service.
+pub fn unit(version: Version) -> String {
     format!(
         "[Unit]\nDescription=Stalwart Mail Server (set up by azlin-root)\nAfter=network-online.target\nWants=network-online.target\n\n\
         [Service]\nType=simple\nUser={MAIL_USER}\nGroup={MAIL_USER}\nEnvironmentFile={ENVIRONMENT}\nExecStart={}\n{}\nRestart=on-failure\nRestartSec=3\n\n\

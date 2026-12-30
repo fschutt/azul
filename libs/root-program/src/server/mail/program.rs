@@ -9,14 +9,18 @@
 //!   -> useradd, /etc/stalwart/..., stalwart.service      each only when it is not as it should be
 //!   -> stalwart-recovery.service                         the same program with the same rights, at 127.0.0.1:8080
 //!        x:Domain/set, x:NetworkListener/set, ...
-//!   -> systemctl restart stalwart.service                from now on it listens at its ports
+//!   -> systemctl enable, restart stalwart.service        from now on it listens at its ports
 //! ```
+//!
+//! Without that detour it would make listeners of its own at its first start, one of them for its administration and for everybody. So its service does not
+//! run before it has settings.
 
 mod archive;
 mod files;
 #[cfg(test)]
 mod fake;
 mod settings;
+pub mod upgrade;
 
 use std::{
     collections::BTreeSet,
@@ -40,7 +44,7 @@ use azlin_run_program::Input;
 use self::{
     archive::NoProgram,
     files::Wanted,
-    settings::{Did, Start, Stop},
+    settings::{Did, Stop},
 };
 use super::{
     administrator::{restart, until_it_answers, SERVICE, TO_START},
@@ -171,6 +175,7 @@ fn look(here: Here<'_>, domain: &DnsName, host: &DnsName) -> Stand {
         used: seen(disk(here.system).map(|(_, used)| used)),
         certificate: Seen::NotKnown,
         domains: Seen::NotKnown,
+        upgrade: upgrade::stands(here.place),
     };
     if let Ok(settings) = settings::read(here.server, here.place) {
         stand.answers = Answers::Yes;
@@ -266,13 +271,15 @@ fn write_files(here: Here<'_>, version: Version, host: &DnsName, rng: &mut dyn R
             *did = Did::Something;
         }
     }
-    for words in [&["daemon-reload"][..], &["enable", "--quiet", SERVICE]] {
-        match system.ask("systemctl", words) {
-            Answered::Well(_) => {}
-            Answered::Badly | Answered::NotThere | Answered::NoAnswer => return Err(No::Program(ProgramNo::NotAtStart)),
-        }
+    told(system, &["daemon-reload"]).map_err(No::Program)
+}
+
+/// Tells systemd something about a service.
+fn told(system: &dyn System, words: &[&str]) -> Result<(), ProgramNo> {
+    match system.ask("systemctl", words) {
+        Answered::Well(_) => Ok(()),
+        Answered::Badly | Answered::NotThere | Answered::NoAnswer => Err(ProgramNo::NotAtStart),
     }
-    Ok(())
 }
 
 /// Runs the mail server so that it can be told its first settings, and ends that again however `work` ends.
@@ -313,27 +320,28 @@ fn set_up(here: Here<'_>, version: Version, domain: &DnsName, host: &DnsName, rn
         (Stop::No(why), Did::Something) => Carried::Stopped { why, left: Left::Changed },
         (Stop::NotSeen, _) => Carried::NotSeen,
     };
+    // it gets there only with all its settings
+    let in_use = told(system, &["is-enabled", "--quiet", SERVICE]).is_ok();
     if let Err(no) = write_files(here, version, host, rng, &mut did) {
         return stopped(Stop::No(no), did);
     }
-    // a mail server that ran before has data. When it still does not answer, an earlier order was cut off before its first settings
-    let ran_before = fs::symlink_metadata(place.at(Path::new(files::DATA)).join("data")).is_ok();
-    let answers = match did {
-        Did::Nothing => settings::read(server, place).map(|_| ()),
-        Did::Something if ran_before => restart(server, system, place),
-        Did::Something => Err(No::NotUp),
+    let as_it_runs = match did {
+        Did::Nothing => settings::read(server, place).is_ok(),
+        // it may run with the old files, and it may have no settings yet
+        Did::Something => false,
     };
-    let settled = match answers {
-        Ok(()) => settings::settle(server, place, domain, host, Start::Later, &mut did),
-        Err(_) => {
-            did = Did::Something;
-            in_recovery(here, version, || settings::settle(server, place, domain, host, Start::First, &mut Did::Nothing))
-        }
+    let settled = if as_it_runs {
+        settings::settle(server, place, domain, host, &mut did)
+    } else {
+        did = Did::Something;
+        in_recovery(here, version, || settings::settle(server, place, domain, host, &mut Did::Nothing))
     };
-    let started = match did {
-        Did::Nothing => Ok(()),
-        // also after an error: a mail server that somebody uses must not stay off for it
-        Did::Something => restart(server, system, place),
+    let started = match (&settled, did) {
+        (Ok(()), Did::Nothing) => told(system, &["enable", "--quiet", SERVICE]).map_err(No::Program),
+        (Ok(()), Did::Something) => told(system, &["enable", "--quiet", SERVICE]).map_err(No::Program).and_then(|()| restart(server, system, place)),
+        // a mail server that somebody uses must not stay off for an error, and one without its settings must not run
+        (Err(_), Did::Something) if in_use => restart(server, system, place),
+        (Err(_), Did::Something | Did::Nothing) => Ok(()),
     };
     match settled.and(started.map_err(Stop::No)) {
         Ok(()) => {}
@@ -373,7 +381,7 @@ pub(super) fn rights(order: &Order) -> &'static [Right] {
         Order::LookAtMachine | Order::Bring { .. } | Order::TakeAway => &[],
         Order::Look { .. } | Order::GetCertificate { .. } | Order::Restart | Order::ShowAdministrator => &[Right::Files],
         // to read the rules of the kernel one has to be allowed to change them. The data of the mail server are its own
-        Order::SetUp { .. } => &[Right::Files, Right::Network],
+        Order::SetUp { .. } | Order::Upgrade { .. } => &[Right::Files, Right::Network],
     }
 }
 
@@ -387,6 +395,10 @@ pub(super) fn carry_out(order: Order, here: Here<'_>, file: &FileOf, rng: &mut d
             Err(no) => Carried::No(No::Program(no)),
         },
         Order::SetUp { version, domain, host } => set_up(here, version, &domain, &host, rng),
+        Order::Upgrade { to } => match upgrade::begin(here, to) {
+            Ok(()) => done(ProgramDone::UpgradeBegun),
+            Err(no) => Carried::No(no),
+        },
         Order::GetCertificate { domain, contact } => {
             let mut did = Did::Nothing;
             match (settings::get_certificate(server, place, &domain, &contact, &mut did), did) {

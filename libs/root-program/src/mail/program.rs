@@ -6,6 +6,9 @@
 //! SetUp 1.4.0 example.org             its account, its files, its service, its first settings
 //! crate::Order::OpenPort 25, ...      only now can anybody reach it
 //! GetCertificate                      when the names of the domain lead to this server
+//!
+//! Bring 1.5.0 + the archive
+//! Upgrade 1.5.0                       goes on after the answer. Look says how far it is
 //! ```
 //!
 //! The server fetches nothing itself. The app gets the archive, compares it with the list that Azlin signed, and sends it with the order. The order names
@@ -37,6 +40,10 @@ pub enum Order {
     /// Makes everything that is missing, and leaves alone what is as it should be. It needs the firewall of this program: from the first moment on nobody
     /// reaches the mail server who was not let in.
     SetUp { version: Version, domain: DnsName, host: DnsName },
+    /// Begins to put this version in the place of the one that runs. The rest is done by a service on the server, whatever becomes of the connection, and
+    /// [`Stand::upgrade`] says how far it is. The new version works on the data only after there is a copy of them, and nobody else reaches it until it was
+    /// compared with the old one. When it is worse, the old version comes back with the copy.
+    Upgrade { to: Version },
     /// The mail server gets a certificate for the domain by itself from now on, and a new one before it ends. The authority writes to `contact` when
     /// something is wrong with it.
     GetCertificate { domain: DnsName, contact: Address },
@@ -108,6 +115,8 @@ pub enum Done {
     Brought,
     /// How the mail server stands now.
     SetUp(Stand),
+    /// It has begun, and [`Order::Look`] shows how far it is.
+    UpgradeBegun,
     /// It asks for the certificate by itself. That takes a moment, and [`Order::Look`] shows when it is there.
     CertificateAsked,
     Restarted,
@@ -149,6 +158,87 @@ pub struct Stand {
     pub used: Seen<u8>,
     pub certificate: Seen<Certificate>,
     pub domains: Seen<Vec<Domain>>,
+    pub upgrade: Upgrade,
+}
+
+/// The last upgrade of the mail server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Upgrade {
+    /// There was none.
+    None,
+    /// It goes on by itself. While it does, every order that changes the mail server is refused with [`No::Upgrading`].
+    Works {
+        from: Version,
+        to: Version,
+        step: Step,
+        /// Why the last try of this step did not work. It is tried again once a minute.
+        trouble: BTreeSet<Trouble>,
+    },
+    Done {
+        from: Version,
+        to: Version,
+        /// The folder with the data as they were before it.
+        copy: Shown,
+    },
+    /// The new version was worse, so the old one runs again.
+    WentBack {
+        from: Version,
+        to: Version,
+        why: BTreeSet<Trouble>,
+        /// What is worse than before although the old version runs.
+        now: BTreeSet<Trouble>,
+        data: Data,
+    },
+    NotKnown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Step {
+    /// The mail server is off, and its data are copied.
+    Copies,
+    /// The new version runs, and nobody else reaches it.
+    Tests,
+    /// The new version is as good as the old one, and everybody reaches it again.
+    Opens,
+    /// The old version gets its place back.
+    GoesBack,
+}
+
+/// What became of the data when the old version came back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Data {
+    /// The new version never ran.
+    Untouched,
+    /// The copy is in use again. The data of the new version lie in this folder.
+    FromTheCopy { new: Shown },
+}
+
+/// What went wrong in an upgrade, or is worse than before it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Trouble {
+    DoesNotStop,
+    /// The data could not be copied.
+    NoCopy,
+    /// The data could not be put back.
+    NotPutBack,
+    /// A file of the service could not be written.
+    NotWritten,
+    /// systemd did not take the service.
+    NotAtStart,
+    /// Others could not be kept away from the new version, or let in again.
+    Firewall,
+    DoesNotStart,
+    DoesNotAnswer,
+    /// It listened here before.
+    PortClosed(u16),
+    PortsNotKnown,
+    DomainGone(Shown),
+    /// The key with this selector.
+    KeyGone(Shown),
 }
 
 /// The program that the service starts.
@@ -286,7 +376,7 @@ pub enum No {
     NotWritten,
     /// This version was not brought to the server.
     NotBrought,
-    /// Another version runs here. Its data would not fit, so this order does not replace it.
+    /// Another version runs here. [`Order::Upgrade`] replaces it by a newer one.
     OtherRuns(Version),
     /// The server has a service with this name that this program did not write.
     OtherService,
@@ -305,6 +395,16 @@ pub enum No {
     Setting(Part),
     /// There is no certificate for a domain that it does not have.
     NoDomain,
+    /// An upgrade works on the mail server.
+    Upgrading,
+    /// The file that says whether an upgrade works cannot be read.
+    UpgradeNotKnown,
+    /// This version runs already, or a newer one.
+    NotNewer,
+    /// The data are on a disk of their own or behind a link, so they cannot be changed for a copy in one step.
+    DataElsewhere,
+    /// Nobody can say how large the data are, or how much is free.
+    RoomNotKnown,
 }
 
 impl Order {
@@ -315,6 +415,7 @@ impl Order {
             Order::Look { .. } => "mail-look",
             Order::Bring { .. } => "mail-bring",
             Order::SetUp { .. } => "mail-set-up",
+            Order::Upgrade { .. } => "mail-upgrade",
             Order::GetCertificate { .. } => "mail-get-certificate",
             Order::Restart => "mail-restart",
             Order::ShowAdministrator => "mail-show-administrator",
@@ -326,7 +427,9 @@ impl Order {
     pub fn does(&self) -> Does {
         match self {
             Order::LookAtMachine | Order::Look { .. } | Order::ShowAdministrator => Does::Looks,
-            Order::Bring { .. } | Order::SetUp { .. } | Order::GetCertificate { .. } | Order::Restart | Order::TakeAway => Does::Changes,
+            Order::Bring { .. } | Order::SetUp { .. } | Order::Upgrade { .. } | Order::GetCertificate { .. } | Order::Restart | Order::TakeAway => {
+                Does::Changes
+            }
         }
     }
 
@@ -338,7 +441,7 @@ impl Order {
             // the only order whose file is started on the server
             Order::Bring { .. } => Role::Owner,
             // the files, the service and the settings are in this program. An order fills in names and picks a version that an owner brought
-            Order::SetUp { .. } | Order::Restart | Order::TakeAway => Role::Admin,
+            Order::SetUp { .. } | Order::Upgrade { .. } | Order::Restart | Order::TakeAway => Role::Admin,
             // names of the workspace, and an authority that this program names
             Order::GetCertificate { .. } => Role::Admin,
             // whoever has it can do everything in the mail server, also without this program
@@ -353,6 +456,7 @@ impl Order {
             Order::LookAtMachine
             | Order::Look { .. }
             | Order::SetUp { .. }
+            | Order::Upgrade { .. }
             | Order::GetCertificate { .. }
             | Order::Restart
             | Order::ShowAdministrator
