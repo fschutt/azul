@@ -193,7 +193,7 @@ fn slow_strangers_do_not_take_the_places_of_the_visitors() {
     assert!(status == 503 && said.contains("Retry-After") && !said.contains("deploy"), "{said}");
     assert_eq!(running.post(OTHER, &look, b""), (status, said), "the same on every site");
     drop(mine);
-    let many: Vec<_> = (0..MOST_UNPROVEN as u8).map(|at| uploads.read(Some(IpAddr::from([203, 0, 113, at]))).unwrap()).collect();
+    let many: Vec<_> = (0..MOST_UNPROVEN).map(|at| uploads.read(Some(IpAddr::from([203, 0, 113, (at % 256) as u8]))).unwrap()).collect();
     assert_eq!(running.post(HOST, &look, b"").0, 503);
     drop(many);
     assert_eq!(running.post(HOST, &look, b"").0, 200);
