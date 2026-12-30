@@ -63,7 +63,7 @@ pub const FIRST: i64 = 1;
 /// written by the test `rf12_pin_schema_hashes` under `UPDATE_PINS=1`, never by hand. It carries on the pin that was
 /// control.sql's alone up to version 4.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "992f75019aae53ec544605776050990538dee0cc18d88d4a3f1889596f0a1518";
+pub const SCHEMA_SHA256: &str = "e7f906e7a3964f8787be02753938dd2c31ff5875163babc1ddb70ff52368e20c";
 
 /// The same for `rel`: `common.sql` and `rel.sql`.
 #[cfg_attr(not(test), allow(dead_code))]

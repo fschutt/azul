@@ -85,6 +85,7 @@ fn brought(keys: &[WrappedKey]) -> Result<(), Bad> {
     };
     let later = NewWraps {
         keys: list(keys.to_vec()),
+        damaged: list(vec![]),
     };
     let answers = [team.check(), space.check(), later.check()];
     assert_eq!(answers[0], answers[1]);
@@ -115,6 +116,32 @@ fn a_wrap_is_brought_once() {
         wrap(WrapKind::Older, anna, 6, 0xa7),
     ];
     assert_eq!(brought(&new_key), Ok(()));
+}
+
+/// Rubbish was sealed to Bob, and he calls it damaged. The good one comes from another device. A device that brings both at once is refused: with one
+/// stolen device somebody could otherwise replace the only good wrap.
+#[test]
+fn nobody_calls_a_wrap_damaged_and_replaces_it_himself() {
+    let sales = KeyOf::Group {
+        group: azlin_regbase::UserGroupId::from_bytes([1; 16]),
+    };
+    let to = |recipient| wrap(WrapKind::GroupKey, sales, 7, recipient);
+    let asked = |keys: &[WrappedKey], damaged: &[WrappedKey]| {
+        NewWraps {
+            keys: list(keys.to_vec()),
+            damaged: list(damaged.iter().map(WrappedKey::at).collect()),
+        }
+        .check()
+    };
+    let wrong = Err(Bad::NotAllowed { field: "keys" });
+    assert_eq!(asked(&[to(0xb0)], &[to(0xb1)]), Ok(()));
+    assert_eq!(asked(&[], &[to(0xb1)]), Ok(()));
+    assert_eq!(asked(&[to(0xb1)], &[to(0xb1)]), wrong);
+    assert_eq!(asked(&[], &[to(0xb1), to(0xb1)]), wrong);
+    assert_eq!(asked(&[], &[]), wrong);
+    let of_a_person = wrap(WrapKind::MemberKey, sales, 7, 0xb1);
+    let not_fitting = Err(Bad::NotAllowed { field: "of" });
+    assert_eq!(asked(&[], &[of_a_person]), not_fitting);
 }
 
 /// Nobody signs whose key it is. So a wrap whose kind says something else is refused before anybody looks for its entry.
