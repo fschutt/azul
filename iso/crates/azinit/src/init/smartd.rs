@@ -2,9 +2,10 @@
 //! every 10 minutes and when s3d asks, starts and aborts self-tests on s3d's request, and leaves
 //! one reading per disk in `s3d::health::HEALTH_DIR` for s3d.
 //!
-//! It lives in init because only init may talk to a disk's firmware (`CAP_SYS_RAWIO` and the
-//! device nodes), and in a thread of its own because a dying disk can hold a command in the
-//! kernel for minutes: the main loop (reaping, restarts, the watchdog) never waits for a disk.
+//! init knows the disks and when to ask. It does not ask itself: the commands and the reading of
+//! what a disk answers are the work of `azinit disk`, one small program for each question
+//! (`disk_program`). The thread waits for its answer, because a dying disk can hold a command in
+//! the kernel for minutes: the main loop (reaping, restarts, the watchdog) never waits for a disk.
 //! A stuck read shows in s3d as a reading that grows old.
 //!
 //! s3d's requests are files in its request directory (`s3d::health::HealthRequest`); the
@@ -27,6 +28,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::disk_program::ask;
 use crate::s3d::health::{HealthRequest, HEALTH_DIR};
 use crate::{initlog, initwarn};
 
@@ -90,7 +92,7 @@ fn run() {
                 let what = kind
                     .map(|k| format!("{k:?}"))
                     .unwrap_or_else(|| "abort".into());
-                match crate::s3d::smart::self_test(dev, *kind) {
+                match ask::self_test(dev, *kind) {
                     Ok(()) => initlog!("{label} ({dev}): self-test {what} sent"),
                     Err(e) => initwarn!("{label} ({dev}): self-test {what}: {e}"),
                 }
@@ -104,11 +106,8 @@ fn run() {
             let Some(dev) = disks.get(&label) else {
                 continue;
             };
-            let h = crate::s3d::smart::read_health(
-                &label,
-                dev,
-                azlin_proto::units::UnixSecs::new(crate::util::now()),
-            );
+            let now = azlin_proto::units::UnixSecs::new(crate::util::now());
+            let h = ask::health_of(dev, &label, now);
             let last = errors.entry(label.clone()).or_default();
             if *last != h.error {
                 match &h.error {
