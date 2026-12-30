@@ -11,9 +11,9 @@ use azlin_keys::strong::{sign_of, Ctx, KeyBundle, StrongKeys, Target, STRONG_SUI
 use azlin_keys::{strong, Epoch, KeyId, Span, UnixTime};
 use azlin_policy::Policy;
 use azlin_regbase::{
-    document_verifier, AccountId, AnchorSet, CosignedBy, Cosigner, DayStart, DeviceId, DocumentKey,
-    EntitlementState, Features, LeaderTime, MemberId, RegionSet, SealPublic, SignatureSet,
-    SignedBytes, StrongColumns, UserGroupId, Way,
+    document_verifier, AccountId, AnchorSet, ClientVersion, CosignedBy, Cosigner, DayStart,
+    DeviceId, DocumentKey, EntitlementState, Features, LeaderTime, MemberId, RegionSet, SealPublic,
+    SignatureSet, SignedBytes, StrongColumns, UserGroupId, Way,
 };
 use azlin_seams::{
     AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, RestoreEpoch, SetVerifier,
@@ -149,6 +149,9 @@ impl TeamStates for Forgets {
 
     fn keep(&self, _: &LogMark, _: Arc<TeamState>) {}
 }
+
+/// The version of the program with which everybody works.
+pub const PROGRAM: ClientVersion = ClientVersion::new(2, 1, 0);
 
 /// The secret in the link that the operator has sent to somebody.
 pub const LINK: Voucher = Voucher::from_bytes([0x4c; 32]);
@@ -665,9 +668,10 @@ impl Bed {
     pub fn at_the_door(&self, by: AddsAs, change: TeamChange, now: u64) -> Result<(), Stays> {
         let sent = self.sent(by, change);
         let looked = self.at(now, |entry| {
-            look_at(&self.fx.reg, entry.checks, &sent, entry.ctx.now)
+            look_at(&self.fx.reg, entry.checks, &sent, PROGRAM, entry.ctx.now)
         });
-        looked.expect("the store answers")?.hold(&sent)
+        let signatures = looked.expect("the store answers")?;
+        signatures.hold(&sent).map_err(Stays::Unsound)
     }
 
     /// The team as this server knows it.
