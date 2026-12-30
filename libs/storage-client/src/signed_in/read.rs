@@ -22,6 +22,7 @@ use crate::{
     enroll::{person_key, DeviceNote, NoEntry, NoPersonKey, OwnDevice},
     fault::NotDone,
     new_keys::tell_damaged,
+    teller::Teller,
 };
 
 use super::{
@@ -222,12 +223,13 @@ pub async fn read_team(
     if let Some(head) = lies {
         start.sees(head);
     }
-    let mut looks = 1;
+    let (mut looks, mut teller) = (1, Teller::default());
     let read = loop {
-        match team_once(client, &start, reading).await {
+        match team_once(client, &start, reading, &mut teller).await {
             Err(why) if why.ends_early() && looks < LOOKS => looks += 1,
             done => break done?,
         }
+        teller.doubt();
         tokio::time::sleep(LOOK_AGAIN).await;
     };
     keep(client, name, lies, read.seen()).await?;
@@ -235,7 +237,12 @@ pub async fn read_team(
     Ok(())
 }
 
-async fn team_once(client: &Client, log: &TeamLog, reading: Reading) -> Result<TeamLog, NotRead> {
+async fn team_once(
+    client: &Client,
+    log: &TeamLog,
+    reading: Reading,
+    teller: &mut Teller,
+) -> Result<TeamLog, NotRead> {
     let bad = |why| NotRead::List {
         list: List::Team,
         why,
@@ -245,7 +252,9 @@ async fn team_once(client: &Client, log: &TeamLog, reading: Reading) -> Result<T
     loop {
         // Behind the last number of all there is none. Whatever a server sends then stands at no place.
         let from = log.next().unwrap_or(ChainSeq::MIN);
-        let part = client.team_log(log.account(), from, reading).await?;
+        let part = client
+            .team_log_by(log.account(), from, reading, teller)
+            .await?;
         let signed = part.head.signed;
         is_of_now(client, signed).await?.map_err(bad)?;
         log.take(&part.rows, signed).map_err(bad)?;
@@ -255,6 +264,7 @@ async fn team_once(client: &Client, log: &TeamLog, reading: Reading) -> Result<T
             Rest::End => {
                 log.check_end(&part.head.place, known.as_ref())
                     .map_err(bad)?;
+                log.check_team(&part.signed).map_err(bad)?;
                 // Only now: every entry up to this head was held against the one from before.
                 log.sees(SeenHead::from(&part.head));
                 return Ok(log);
@@ -308,10 +318,11 @@ pub async fn read_space(
     if let Some(head) = lies {
         start.sees(head);
     }
-    let mut looks = 1;
+    let (mut looks, mut teller) = (1, Teller::default());
     let read = loop {
-        match space_once(client, &start, team).await {
+        match space_once(client, &start, team, &mut teller).await {
             Err(why) if why.ends_early() && looks < LOOKS => {
+                teller.doubt();
                 tokio::time::sleep(LOOK_AGAIN).await;
             }
             Err(NotRead::List {
@@ -331,6 +342,7 @@ async fn space_once(
     client: &Client,
     list: &MemberList,
     team: &TeamLog,
+    teller: &mut Teller,
 ) -> Result<MemberList, NotRead> {
     let space = list.space();
     let bad = |why| NotRead::List {
@@ -341,7 +353,9 @@ async fn space_once(
     let known = list.seen().map(|head| head.place);
     loop {
         let from = list.next().unwrap_or(ChainSeq::MIN);
-        let part = client.space_chain(list.account(), space, from).await?;
+        let part = client
+            .space_chain_by(list.account(), space, from, teller)
+            .await?;
         let signed = part.head.signed;
         is_of_now(client, signed).await?.map_err(bad)?;
         take_part(client, &mut list, &part.rows, team, signed).await?;
