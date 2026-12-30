@@ -25,6 +25,7 @@ use azlin_tax::rates::{self, RateChange};
 use azlin_tax::returns::{self, CountrySum, Declared, MonthSum, OssReturn, Ustva};
 use azlin_tax::tedb::Difference;
 use azlin_tax::threshold::{self, ThresholdStatus};
+use azlin_token::tax_settings::{self, Reading, Trust};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -1730,7 +1731,9 @@ pub async fn load_settings(ctl: &Ctl) -> anyhow::Result<BTreeMap<String, String>
         .await
         .map_err(|e| gap(e, "the tax settings table is missing"))?;
     let pair = |r: Row<'_>| (r.str("key"), r.str("value"));
-    Ok(rows.iter().map(pair).collect())
+    // the seal says nothing about taxes; the server asks it, and `finance settings` makes it
+    let own = |(key, _): &(String, String)| key != tax_settings::SEAL_KEY;
+    Ok(rows.iter().map(pair).filter(own).collect())
 }
 
 /// `tax_filings`, oldest first.
@@ -2168,7 +2171,8 @@ pub async fn post(ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
     if dry_run {
         return Ok(a);
     }
-    let posted = azlin_token::tax::post(&ctl.client, now()).await?;
+    let trust = Trust::Masters(ctl.token_masters()?);
+    let posted = azlin_token::tax::post(&ctl.client, &trust, now()).await?;
     let detail = format!("{posted} entries");
     ctl.log_done("ctl", "finance-post", Some(&detail)).await;
     a.finish(json!({ "posted": posted }));
@@ -2803,6 +2807,32 @@ pub fn settings_question(register_warnings: &[String]) -> String {
     }
 }
 
+/// The settings that stay beside a change. Rows that do not carry the operator's seal are nobody's word: this command
+/// signs none of them because it found them there, so they go, and the plan names each.
+async fn kept_settings(
+    ctl: &Ctl,
+    masters: Vec<azlin_proto::master::MasterKey>,
+    act: &mut Action,
+) -> anyhow::Result<tax_settings::Settings> {
+    let read = tax_settings::read(&ctl.client, &Trust::Masters(masters))
+        .await
+        .map_err(|e| gap(e, "the tax settings table is missing"))?;
+    match read {
+        Reading::Known(settings) => Ok(settings),
+        Reading::NotThere => Ok(tax_settings::Settings::default()),
+        Reading::NotOurs => {
+            let mut there = load_settings(ctl).await?;
+            there.remove(azlin_token::tiers::OPERATOR_CARD_KEY);
+            let named: Vec<String> = there.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+            act.warnings.push(format!(
+                "the settings in the database do not carry the operator's seal, so somebody else took a row away, added one or changed one. They are deleted, and only what you name now is set. There now: {}",
+                if named.is_empty() { "no row but the seal".to_string() } else { named.join("; ") }
+            ));
+            Ok(tax_settings::Settings::default())
+        }
+    }
+}
+
 /// `finance settings [--oss-since D] [--taxation ist|soll] [--sell CC] [--block CC]`.
 pub async fn set_settings(
     ctl: &Ctl,
@@ -2843,27 +2873,32 @@ pub async fn set_settings(
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     act.details = json!({ "settings": map });
+    act.steps
+        .push("seal all the settings together with the token master".into());
+    let kept = match ctl.token_masters() {
+        Ok(masters) => kept_settings(ctl, masters, &mut act).await?,
+        // the plan of a computer without the master; the run needs it
+        Err(_) if dry_run => return Ok(act),
+        Err(e) => return Err(e),
+    };
     if dry_run {
         return Ok(act);
     }
     let sure = config::confirm(&settings_question(&register_notes), yes)?;
     anyhow::ensure!(sure, "cancelled");
     azlin_token::tax::ensure_tables(&ctl.client).await?;
-    let day = Day::from_unix(now()).0;
-    let sql = "insert into tax_settings(key, value, day) values(?, ?, ?) on conflict(key) do \
-               update set value = excluded.value, day = excluded.day";
+    let mut next = kept.rows().clone();
     for (k, v) in &changes {
         // a permission withdrawn is gone: the token server sells only with one on record
         if k.starts_with(azlin_token::tax::S3_PERMISSION_PREFIX) && v.is_empty() {
-            ctl.client
-                .execute("delete from tax_settings where key = ?", args![k.clone()])
-                .await?;
-            continue;
+            next.remove(k);
+        } else {
+            next.insert(k.clone(), v.clone());
         }
-        ctl.client
-            .query(sql, args![k.clone(), v.clone(), day])
-            .await?;
     }
+    let master = ctl.token_master()?;
+    let all = tax_settings::Settings::of(next).replace(&master, Day::from_unix(now()));
+    ctl.client.commit(&all).await?;
     ctl.log_done("ctl", "finance-settings", Some(&act.steps.join("; ")))
         .await;
     act.finish(json!({ "set": changes.len() }));
@@ -3173,4 +3208,4 @@ pub fn project_text(d: &ProjectDoc) -> String {
 
 #[cfg(test)]
 #[path = "finance_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -22,17 +22,22 @@ fn created() -> World {
     World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full)
 }
 
-fn flags(caps: azlin_spaces::Caps) -> (bool, bool, bool) {
-    (caps.can_read(), caps.can_write(), caps.can_manage())
+fn flags(caps: azlin_spaces::Caps) -> (bool, bool, bool, bool) {
+    (
+        caps.can_read(),
+        caps.can_write(),
+        caps.can_send_files(),
+        caps.can_manage(),
+    )
 }
 
-/// The table of the brief, typed here as (read, write, manage).
-fn table(role: SpaceRole) -> (bool, bool, bool) {
+/// The table of the brief, typed here as (read, write, send files, manage).
+fn table(role: SpaceRole) -> (bool, bool, bool, bool) {
     match role {
-        SpaceRole::Manager => (true, true, true),
-        SpaceRole::Editor => (true, true, false),
-        SpaceRole::Viewer => (true, false, false),
-        SpaceRole::Uploader => (false, true, false),
+        SpaceRole::Manager => (true, true, true, true),
+        SpaceRole::Editor => (true, true, true, false),
+        SpaceRole::Viewer => (true, false, false, false),
+        SpaceRole::Uploader => (false, false, true, false),
     }
 }
 
@@ -104,21 +109,21 @@ fn an_archived_space_is_read_only_in_the_access_view() {
     // Before the archive time nothing changed.
     assert_eq!(
         flags(access(&w.state, &manager, at(8_999))),
-        (true, true, true)
+        (true, true, true, true)
     );
     // From it on, reading only: the manager manages nothing, the editor writes nothing, an uploader (which
-    // only writes) has nothing left.
+    // only sends files) has nothing left.
     assert_eq!(
         flags(access(&w.state, &manager, at(9_000))),
-        (true, false, false)
+        (true, false, false, false)
     );
     assert_eq!(
         flags(access(&w.state, &editor, at(9_001))),
-        (true, false, false)
+        (true, false, false, false)
     );
     assert_eq!(
         flags(access(&w.state, &uploader, at(9_001))),
-        (false, false, false)
+        (false, false, false, false)
     );
 }
 
@@ -152,8 +157,8 @@ fn principal_of(who: Who) -> Principal {
 }
 
 /// What the flat list of grants gives `who`: every grant in force that names it, capability by capability.
-fn naive_caps(rows: &[(Grantee, SpaceRole, bool)], who: Who) -> (bool, bool, bool) {
-    let mut caps = (false, false, false);
+fn naive_caps(rows: &[(Grantee, SpaceRole, bool)], who: Who) -> (bool, bool, bool, bool) {
+    let mut caps = (false, false, false, false);
     for (grantee, role, active) in rows {
         if !*active {
             continue;
@@ -174,8 +179,13 @@ fn naive_caps(rows: &[(Grantee, SpaceRole, bool)], who: Who) -> (bool, bool, boo
             _ => false,
         };
         if applies {
-            let (read, write, manage) = table(*role);
-            caps = (caps.0 || read, caps.1 || write, caps.2 || manage);
+            let (read, write, sends, manage) = table(*role);
+            caps = (
+                caps.0 || read,
+                caps.1 || write,
+                caps.2 || sends,
+                caps.3 || manage,
+            );
         }
     }
     caps

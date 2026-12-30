@@ -7,11 +7,16 @@
 //! that moment into a tree and signs the time together with the root. The device finds its own bytes in the
 //! tree, so the answer was made after its question.
 
-use azlin_merkle::{LeafIndex, TreeSize};
-use azlin_regbase::MetaGroupId;
-use azlin_seams::{Hash48, Stamp};
+use azlin_cbor::Value;
+use azlin_merkle::{
+    verify_inclusion, Hash, InclusionProof, LeafIndex, MemStore, Tree, TreeAlg, TreeError, TreeSize,
+};
+use azlin_regbase::written::{fields, group};
+use azlin_regbase::{MetaGroupId, NotRead, Written};
+use azlin_seams::{Domain, Hash48, Stamp, VerifyError};
 
-use crate::signed::Signed;
+use crate::signed::{Document, DocumentVerifier, NoDocument, Signed, TIME_V1};
+use crate::text;
 
 /// The most hashes on the way from a question to the root: a million questions in one signature.
 ///
@@ -19,6 +24,14 @@ use crate::signed::Signed;
 ///
 /// Caller: the check of a `TimeAnswer`, and its reader in libs/wire.
 pub const TIME_PATH_MOST: usize = 20;
+
+/// The most questions in one tree. With more of them the way to the root would be longer than
+/// [`TIME_PATH_MOST`].
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
+///
+/// Caller: `TimeQuestions::new`, the reader of a `SignedTime`.
+pub const TIME_QUESTIONS_MOST: u64 = 1 << TIME_PATH_MOST;
 
 /// What a device sends when it asks for the time: 32 bytes that it has just drawn.
 ///
@@ -77,4 +90,209 @@ pub struct TimeAnswer {
     pub place: LeafIndex,
     /// The hashes beside the way from the question to the root, at most [`TIME_PATH_MOST`].
     pub path: Vec<Hash48>,
+}
+
+impl Document for SignedTime {
+    const DOMAIN: Domain = TIME_V1;
+
+    fn text(&self) -> Result<Vec<u8>, NoDocument> {
+        let value = group([
+            Value::Uint(u64::from(self.group.get())),
+            Value::Uint(self.time.as_secs()),
+            Value::Uint(self.rows.0),
+            self.root.to_value(),
+        ]);
+        text::write(&value, &text::SMALL)
+    }
+
+    fn read(text: &[u8]) -> Result<SignedTime, NoDocument> {
+        let value = text::read(text, &text::SMALL)?;
+        let [from, time, rows, root] = fields(&value)?;
+        let from = u16::try_from(text::number(from)?).map_err(|_| NotRead::OverLimit)?;
+        let rows = text::counted(rows)?.get();
+        if rows > TIME_QUESTIONS_MOST {
+            return Err(NoDocument::TooLong);
+        }
+        Ok(SignedTime {
+            group: MetaGroupId::new(from),
+            time: Stamp::from_secs(text::number(time)?),
+            rows: TreeSize(rows),
+            root: text::hash(root)?,
+        })
+    }
+}
+
+/// Why an answer to a [`TimeQuestion`] says nothing about the time.
+///
+/// Implements planning/architecture.md section 2.4 (time is the leader's stamp).
+///
+/// Caller: `TimeAnswer::check`; the client then says "cannot tell yet", and never "nothing new".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TimeRefusal {
+    /// The way to the root is longer than [`TIME_PATH_MOST`].
+    #[error("the way to the root is longer than {} hashes", TIME_PATH_MOST)]
+    PathTooLong,
+    /// The metadata group did not sign it, or it cannot be checked.
+    #[error("the signature of the time does not verify: {0}")]
+    BadSignature(VerifyError),
+    /// The question of this device is not in the tree. The answer is an old one, or it was made for another
+    /// device.
+    #[error("the time was signed for another question")]
+    OtherQuestion,
+    /// This device has seen a later signed time already. It keeps that one.
+    #[error("a later time was signed before: {known:?}, and this one says {says:?}")]
+    Earlier {
+        /// The time that the device keeps.
+        known: Stamp,
+        /// The time in the answer.
+        says: Stamp,
+    },
+}
+
+impl TimeAnswer {
+    /// The time, when a metadata group signed it after this device drew `question`. `known` is the latest signed
+    /// time that the device has, `None` when it has none.
+    ///
+    /// # Errors
+    ///
+    /// [`TimeRefusal`].
+    pub fn check(
+        &self,
+        question: &TimeQuestion,
+        known: Option<Stamp>,
+        by: &dyn DocumentVerifier,
+    ) -> Result<Stamp, TimeRefusal> {
+        if self.path.len() > TIME_PATH_MOST {
+            return Err(TimeRefusal::PathTooLong);
+        }
+        by.verify_time(&self.time)
+            .map_err(TimeRefusal::BadSignature)?;
+        let says = &self.time.says;
+        let proof = InclusionProof {
+            index: self.place,
+            size: says.rows,
+            path: self.path.iter().map(in_tree).collect::<Result<_, _>>()?,
+        };
+        let leaf = TreeAlg::Sha384.leaf_hash(question.as_bytes());
+        verify_inclusion(&leaf, &proof, &in_tree(&says.root)?)
+            .map_err(|_| TimeRefusal::OtherQuestion)?;
+        match known {
+            Some(known) if says.time < known => Err(TimeRefusal::Earlier {
+                known,
+                says: says.time,
+            }),
+            Some(_) | None => Ok(says.time),
+        }
+    }
+}
+
+fn in_tree(hash: &Hash48) -> Result<Hash, TimeRefusal> {
+    // 48 bytes are always a hash of this tree.
+    Hash::new(TreeAlg::Sha384, hash.as_bytes()).map_err(|_| TimeRefusal::OtherQuestion)
+}
+
+/// Why no time can be signed for some questions.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit).
+///
+/// Caller: `TimeQuestions`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NoTime {
+    /// Nobody has asked.
+    #[error("nobody has asked for the time")]
+    NoQuestion,
+    /// More than [`TIME_QUESTIONS_MOST`] at once.
+    #[error("more than {} questions at once", TIME_QUESTIONS_MOST)]
+    TooMany,
+    /// The tree cannot be made or read.
+    #[error("no tree over the questions: {0}")]
+    Tree(TreeError),
+    /// The signed time is not the one of these questions.
+    #[error("the signed time belongs to other questions")]
+    OtherQuestions,
+}
+
+impl From<TreeError> for NoTime {
+    fn from(why: TreeError) -> NoTime {
+        NoTime::Tree(why)
+    }
+}
+
+/// The questions of one moment. The metadata group makes the tree over them, signs one time for all, and gives
+/// each device its own way to the root.
+///
+/// Implements planning/architecture.md section 2.4 (time is the leader's stamp).
+///
+/// Caller: the metadata group, for `ping`; the tests of the client.
+pub struct TimeQuestions {
+    tree: Tree<MemStore>,
+    root: Hash48,
+}
+
+impl TimeQuestions {
+    /// The tree over these questions, in the order in which they came.
+    ///
+    /// # Errors
+    ///
+    /// [`NoTime::NoQuestion`], [`NoTime::TooMany`].
+    pub fn new<'a>(
+        questions: impl IntoIterator<Item = &'a TimeQuestion>,
+    ) -> Result<TimeQuestions, NoTime> {
+        let mut tree = Tree::with_alg(TreeAlg::Sha384, MemStore::new())?;
+        for question in questions {
+            if tree.size().0 >= TIME_QUESTIONS_MOST {
+                return Err(NoTime::TooMany);
+            }
+            tree.append(question.as_bytes())?;
+        }
+        if tree.size().0 == 0 {
+            return Err(NoTime::NoQuestion);
+        }
+        let root = out_of_tree(&tree.root()?)?;
+        Ok(TimeQuestions { tree, root })
+    }
+
+    /// What the group signs.
+    #[must_use]
+    pub fn time(&self, group: MetaGroupId, time: Stamp) -> SignedTime {
+        SignedTime {
+            group,
+            time,
+            rows: self.tree.size(),
+            root: self.root,
+        }
+    }
+
+    /// The answer for the question that came at this place, counted from 0.
+    ///
+    /// # Errors
+    ///
+    /// [`NoTime::OtherQuestions`] when `time` was not made by [`TimeQuestions::time`] of this value;
+    /// [`NoTime::Tree`] when there is no question at this place.
+    pub fn answer(
+        &self,
+        place: LeafIndex,
+        time: &Signed<SignedTime>,
+    ) -> Result<TimeAnswer, NoTime> {
+        if time.says.root != self.root || time.says.rows != self.tree.size() {
+            return Err(NoTime::OtherQuestions);
+        }
+        let proof = self.tree.inclusion_proof(place, self.tree.size())?;
+        Ok(TimeAnswer {
+            time: time.clone(),
+            place,
+            path: proof
+                .path
+                .iter()
+                .map(out_of_tree)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+fn out_of_tree(hash: &Hash) -> Result<Hash48, NoTime> {
+    // The tree was made with SHA-384, so its hashes have 48 bytes.
+    <[u8; 48]>::try_from(hash.as_bytes())
+        .map(Hash48::from_bytes)
+        .map_err(|_| NoTime::OtherQuestions)
 }

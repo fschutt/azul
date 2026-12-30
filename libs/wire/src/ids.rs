@@ -2,19 +2,25 @@
 
 use std::{fmt, num::NonZeroU64};
 
-use azlin_cbor::Value;
+use azlin_cbor::{IntMapBuilder, Value};
+use azlin_chain::TimeQuestion;
+pub use azlin_cluster_map::{
+    mark::{MapEpoch, MapMark},
+    names::MapHash,
+};
 use azlin_content::{PackId, PackName};
 use azlin_links::{PublicLinkId, Slug, ID_BITS, SLUG_MAX_LEN, SLUG_MIN_LEN};
 use azlin_regbase::{
-    AccountId, Challenge, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId,
-    NotRead, ObjectClass, RegionId, SignerId, SpaceId, UserGroupId, Written,
+    AccountId, DeviceId, FamilyId, LeaderTime, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, NotRead,
+    RegionId, SignatureSet, SignerId, SpaceId, UserGroupId, Written,
 };
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, PolicyEpoch, RestoreEpoch};
 
 use crate::{
     bad::Bad,
-    head::Worth,
-    shape::{Case, Kind, Part},
+    head::{Entries, Worth},
+    limits::SIGNATURES_MOST,
+    shape::Kind,
 };
 
 pub(crate) fn number(value: &Value, field: &'static str) -> Result<u64, Bad> {
@@ -47,7 +53,6 @@ foreign_id! {
     SpaceId = 16,
     PackId = 16,
     PackName = 32,
-    Challenge = 16,
     AccountId = 16,
     MemberId = 16,
     DeviceId = 16,
@@ -56,6 +61,7 @@ foreign_id! {
     KeyId = 32,
     SignerId = 48,
     Hash48 = 48,
+    TimeQuestion = 32,
 }
 
 /// A number of another crate, made with `new`, read with `get`. All its numbers are allowed.
@@ -196,8 +202,6 @@ id! {
     Fingerprint = 32,
     /// The public key of a chip on P-256 as SEC1 writes it without compression: the byte 4 and the two coordinates.
     ChipPublic = 65,
-    /// Where a device answers other devices of the same people directly: its iroh id.
-    PeerId = 32,
     /// What a browser or an app keeps so that a link can count devices. It is random, and no address.
     DeviceToken = 16,
     /// One check of the password of a link, from its first message to its second.
@@ -271,16 +275,103 @@ macro_rules! counter {
 }
 
 counter! {
-    /// The number of a signed map.
-    MapEpoch,
-    /// The number of a version of one object.
+    /// The number of a version of one object. Only the servers use it among each other: a device knows an object by its hash.
     ObjectVersion,
     /// The number of a head. Each change raises it by one, a restore too.
     HeadNumber,
+    /// How often a link was changed. Whoever changes a link names the number that he saw, so nobody undoes the change of somebody else.
+    LinkRevision,
     /// The number of a signed list of prices.
     PricesNumber,
     /// The number of an entitlement, the signed document that says what an account has paid for.
     EntitlementNumber,
+}
+
+/// The number of a signed map.
+impl Worth for MapEpoch {
+    const KIND: Kind = Kind::Number {
+        least: 1,
+        most: u64::MAX,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Uint(self.get())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        MapEpoch::new(number(value, field)?).ok_or(Bad::OverLimit { field })
+    }
+}
+
+/// The SHA-384 hash of the text of a signed map.
+impl Worth for MapHash {
+    const KIND: Kind = Kind::Exactly(48);
+
+    fn to_value(&self) -> Value {
+        Value::Bytes(self.bytes().to_vec())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        bytes_of::<48>(value, field).map(MapHash::from_bytes)
+    }
+}
+
+/// Which map somebody means: its number and its hash, because two maps can have one number. Whoever has none says [`crate::verbs::HasMap::Never`]; the
+/// hash of no map, 48 zeros, is refused here.
+impl Worth for MapMark {
+    const KIND: Kind = group! {
+        1 number: MapEpoch,
+        2 hash: MapHash,
+    };
+
+    fn to_value(&self) -> Value {
+        let map = IntMapBuilder::new()
+            .put(1, self.number().to_value())
+            .put(2, self.hash().to_value());
+        // The two keys differ, so this cannot fail.
+        map.build().unwrap_or(Value::Null)
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let map = Entries::of(value, field)?;
+        MapMark::new(map.must(1, "number")?, map.must(2, "hash")?)
+            .map_err(|_| Bad::NotAllowed { field: "hash" })
+    }
+}
+
+/// The secret of an account that somebody has paid for and that nobody has opened yet. Whoever shows it is the first one in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Voucher([u8; 32]);
+
+impl Voucher {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Voucher {
+        Voucher(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// It is a secret, so it does not show itself.
+impl fmt::Debug for Voucher {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("Voucher(..)")
+    }
+}
+
+impl Worth for Voucher {
+    const KIND: Kind = Kind::Exactly(32);
+
+    fn to_value(&self) -> Value {
+        Value::Bytes(self.0.to_vec())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        bytes_of::<32>(value, field).map(Voucher)
+    }
 }
 
 /// Which key of a space or of a group is meant. The first is 1, and each removal of a member makes the next one.
@@ -302,10 +393,12 @@ impl Worth for Epoch {
     }
 }
 
-/// The names of the objects of a space, the ids in them and the number of a record belong to azlin-regbase, because signed things name them too. A
-/// message reads and writes them in the same form.
+/// What signed things name too belongs to azlin-regbase, and a message reads and writes it in the same form: the names of the objects, a place in a signed
+/// list, the end of a log, who signs beside the author.
 pub use azlin_regbase::{
-    DropId, LogName, NoName, ObjectName, RecordNumber, RepositoryName, RequestId,
+    Again, CosignedBy, Cosigner, DropId, LogName, Named, NoName, ObjectClass, ObjectName,
+    PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, PeerAddress, PeerId, Place,
+    RecordNumber, RecordPlace, RepositoryName, RequestId, Way,
 };
 
 fn not_read(why: NotRead, field: &'static str) -> Bad {
@@ -346,37 +439,63 @@ written! {
         least: 1,
         most: RepositoryName::MOST as u32,
     },
-    ObjectClass: Kind::Word(&[(1, "Pack"), (2, "Repository"), (3, "Drop")]),
-    ObjectName: Kind::Choice(&[
-        Case {
-            number: 1,
-            name: "Pack",
-            parts: &[Part {
-                name: "id",
-                kind: <PackId as Worth>::KIND,
-            }],
-        },
-        Case {
-            number: 2,
-            name: "Repository",
-            parts: &[Part {
-                name: "name",
-                kind: <RepositoryName as Worth>::KIND,
-            }],
-        },
-        Case {
-            number: 3,
-            name: "Drop",
-            parts: &[
-                Part {
-                    name: "request",
-                    kind: <RequestId as Worth>::KIND,
-                },
-                Part {
-                    name: "drop",
-                    kind: <DropId as Worth>::KIND,
-                },
-            ],
-        },
-    ]),
+    ObjectClass: Kind::Word(&[(1, "Pack"), (2, "Repository"), (3, "Drop"), (4, "Records")]),
+    ObjectName: cases! {
+        1 Pack { id: PackId },
+        2 Repository { name: RepositoryName },
+        3 Drop { request: RequestId, drop: DropId },
+    },
+    Named: group! {
+        1 name: ObjectName,
+        2 hash: PackName,
+    },
+    Place: group! {
+        1 seq: ChainSeq,
+        2 hash: Hash48,
+        3 restores: RestoreEpoch,
+    },
+    RecordPlace: group! {
+        1 number: RecordNumber,
+        2 running: Hash48,
+    },
+    Again: Kind::Word(&[(1, "Now"), (2, "Already")]),
+    Way: Kind::Word(&[(1, "Code"), (2, "Contacts")]),
+    PasskeyId: Kind::Bytes {
+        least: 1,
+        most: PasskeyId::MOST as u32,
+    },
+    PasskeyDocument: Kind::Bytes {
+        least: 1,
+        most: PasskeyDocument::MOST as u32,
+    },
+    PasskeySignature: Kind::Bytes {
+        least: 1,
+        most: PasskeySignature::MOST as u32,
+    },
+    PasskeyProof: group! {
+        1 passkey: PasskeyId,
+        2 client_data: PasskeyDocument,
+        3 authenticator_data: PasskeyDocument,
+        4 signature: PasskeySignature,
+    },
+    CosignedBy: cases! {
+        1 Device { device: DeviceId },
+        2 Recovery { member: MemberId, way: Way },
+    },
+    SignatureSet: Kind::Bytes {
+        least: 1,
+        most: SIGNATURES_MOST,
+    },
+    Cosigner: group! {
+        1 by: CosignedBy,
+        2 signatures: SignatureSet,
+    },
+    PeerId: Kind::Exactly(32),
+    // `until` is at most an hour ahead, and `PeerAddress::check` looks at it.
+    PeerAddress: group! {
+        1 device: DeviceId,
+        2 peer: PeerId,
+        3 until: LeaderTime,
+        4 signatures: SignatureSet,
+    },
 }

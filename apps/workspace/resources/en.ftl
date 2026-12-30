@@ -3862,6 +3862,22 @@ azworkspace-pages-done-go-on = The website is shown again.
 azworkspace-pages-silent = A server has not answered for { $minutes } minutes.
 azworkspace-pages-silent-title = Server does not answer
 azworkspace-pages-silent-body = { $name } has not answered for { $minutes } minutes.
+azworkspace-node-silent = Storage server { $server } ({ $address }) does not answer.
+azworkspace-node-silent-title = Storage server does not answer
+azworkspace-node-silent-body = { $server } in { $storage }
+azworkspace-node-no-proof = Storage server { $server } ({ $address }) does not prove who it is.
+azworkspace-node-no-proof-title = Storage server does not prove who it is
+azworkspace-node-no-proof-body = { $server } in { $storage }
+azworkspace-node-back-title = Storage server answers again
+azworkspace-node-back-body = { $server } in { $storage }
+azworkspace-node-none = No storage server answers this computer.
+azworkspace-node-none-title = Storage does not answer
+azworkspace-node-none-body = No server of { $storage } answers this computer.
+azworkspace-node-nobody-proves = No storage server proves who it is. An update of AzWorkspace may be missing.
+azworkspace-node-nobody-proves-title = No storage server proves who it is
+azworkspace-node-nobody-proves-body = { $storage }: an update of AzWorkspace may be missing.
+azworkspace-node-again-title = Storage answers again
+azworkspace-node-again-body = { $storage }
 azworkspace-mesh-requests-title = { $count ->
     [one] 1 runner wants to join
    *[other] { $count } runners want to join

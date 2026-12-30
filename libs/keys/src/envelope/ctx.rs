@@ -14,7 +14,8 @@
 //! chain/<id>/epoch/<n>     epoch n of a space, sealed under epoch n+1 (the epoch chain)
 //! seal/<id>/epoch/<n>      an account's seal key, epoch n
 //! escrow/<id>              a member key wrapped to the escrow key
-//! recovery/<id>/<method>   a member key under a recovery path: code, prf or share
+//! recovery/<id>/<method>   a member key under a recovery path: code, contacts, prf or share
+//! person/<id>/epoch/<n>    epoch n of a member key, sealed under epoch n+1
 //! ```
 //!
 //! `<id>` is 32 lowercase hex digits (the id of the space, group, member or account), `<n>` is a
@@ -63,6 +64,8 @@ pub enum CtxKind {
     Escrow,
     /// `recovery/<id>/<method>`.
     Recovery,
+    /// `person/<id>/epoch/<n>`.
+    Person,
 }
 
 impl CtxKind {
@@ -76,6 +79,7 @@ impl CtxKind {
             CtxKind::Seal => "seal",
             CtxKind::Escrow => "escrow",
             CtxKind::Recovery => "recovery",
+            CtxKind::Person => "person",
         }
     }
 }
@@ -88,6 +92,8 @@ impl CtxKind {
 pub enum RecoveryMethod {
     /// The recovery code (`recovery/<id>/code`).
     Code,
+    /// The contacts together (`recovery/<id>/contacts`).
+    Contacts,
     /// The passkey PRF (`recovery/<id>/prf`).
     Prf,
     /// A contact's Shamir share (`recovery/<id>/share`).
@@ -99,6 +105,7 @@ impl RecoveryMethod {
     pub const fn word(self) -> &'static str {
         match self {
             RecoveryMethod::Code => "code",
+            RecoveryMethod::Contacts => "contacts",
             RecoveryMethod::Prf => "prf",
             RecoveryMethod::Share => "share",
         }
@@ -108,6 +115,7 @@ impl RecoveryMethod {
     pub fn from_word(word: &str) -> Option<RecoveryMethod> {
         match word {
             "code" => Some(RecoveryMethod::Code),
+            "contacts" => Some(RecoveryMethod::Contacts),
             "prf" => Some(RecoveryMethod::Prf),
             "share" => Some(RecoveryMethod::Share),
             _ => None,
@@ -127,7 +135,7 @@ pub enum CtxError {
     BadCharacter,
     /// Two slashes in a row, or a slash at the start or the end.
     EmptySegment,
-    /// The first segment is none of the seven kinds.
+    /// The first segment is none of the eight kinds.
     UnknownKind,
     /// The kind is right and the segments are not: too many, too few, or a fixed word (`epoch`,
     /// `key`) in the wrong place.
@@ -136,7 +144,7 @@ pub enum CtxError {
     BadId,
     /// The epoch is not a plain decimal number from 1 to 4,294,967,295.
     BadEpoch,
-    /// The recovery method is none of `code`, `prf`, `share`.
+    /// The recovery method is none of `code`, `contacts`, `prf`, `share`.
     BadMethod,
 }
 
@@ -252,8 +260,20 @@ impl Ctx {
         }
     }
 
+    /// `person/<id>/epoch/<n>`: epoch `epoch` of a member's key, sealed under epoch n+1. Whoever opens
+    /// the newest key of the person reads the older ones with it.
+    pub fn older_person(member: &MemberId, epoch: Epoch) -> Ctx {
+        Ctx {
+            text: format!("person/{member}/epoch/{epoch}"),
+            kind: CtxKind::Person,
+            id: *member.as_bytes(),
+            epoch: Some(epoch),
+            method: None,
+        }
+    }
+
     /// The context of this text, or why the text is none. Strict: at most 128 bytes, only
-    /// lowercase letters, digits and `/`, no empty segment, and exactly one of the seven forms.
+    /// lowercase letters, digits and `/`, no empty segment, and exactly one of the eight forms.
     pub fn parse(text: &str) -> Result<Ctx, CtxError> {
         if text.len() > MAX_CTX_LEN {
             return Err(CtxError::TooLong);
@@ -274,6 +294,7 @@ impl Ctx {
             ["group", id, "epoch", n] => Ctx::finish(text, CtxKind::Group, id, Some(n), None),
             ["chain", id, "epoch", n] => Ctx::finish(text, CtxKind::Chain, id, Some(n), None),
             ["seal", id, "epoch", n] => Ctx::finish(text, CtxKind::Seal, id, Some(n), None),
+            ["person", id, "epoch", n] => Ctx::finish(text, CtxKind::Person, id, Some(n), None),
             ["member", id, "key"] => Ctx::finish(text, CtxKind::Member, id, None, None),
             ["escrow", id] => Ctx::finish(text, CtxKind::Escrow, id, None, None),
             ["recovery", id, method] => {
@@ -282,7 +303,7 @@ impl Ctx {
             [first, ..]
                 if !matches!(
                     first,
-                    "space" | "group" | "chain" | "seal" | "member" | "escrow" | "recovery"
+                    "space" | "group" | "chain" | "seal" | "member" | "escrow" | "recovery" | "person"
                 ) =>
             {
                 Err(CtxError::UnknownKind)

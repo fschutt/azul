@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use azlin_client::{
     Account, Base, Client, ClientSettings, Found, HeadStep, History, Holder, Introduction, Limits,
-    Moved, NoCredential, NoLink, NodeAt, NodeId, NotDone, Ours, Survivor, Unsure, Uploads,
+    Moved, NewHead, NoCredential, NoLink, NodeAt, NodeId, NotDone, Ours, Survivor, Unsure, Uploads,
 };
 use azlin_content::PackId;
 use azlin_creds::refresh::RefreshRequest;
@@ -292,13 +292,20 @@ impl Process {
                 Err(why) => return Try::Never(ours(why)),
             },
         };
-        if let Err(not_stored) = self.store_entry(work.made).await {
-            return not_stored;
-        }
+        let object = match self.store_entry(work.made).await {
+            Ok(object) => object,
+            Err(not_stored) => return not_stored,
+        };
         let head = work.made.head();
         self.voice.say(Told::HeadAsked { head });
         let log = self.log();
-        let moved = self.client.move_head(&base, &work.made.0, None, &log);
+        // the entry holds a mark of the test and names no pack, so the head needs its object and no other
+        let new = NewHead {
+            entry: work.made.0,
+            needs: vec![object],
+            freed: Vec::new(),
+        };
+        let moved = self.client.move_head(&base, &new, None, &log);
         match moved.await {
             Ok(Moved::Yes(now)) => self.head_moved(work.made, &now),
             Ok(Moved::Under(theirs)) => self.head_moved(work.made, theirs.base()),
@@ -336,8 +343,9 @@ impl Process {
         Ok(work)
     }
 
-    /// Stores an entry that this device has made. A second time it is there already, and nothing is sent.
-    async fn store_entry(&self, entry: Named) -> Result<(), Try<()>> {
+    /// Stores an entry that this device has made, and gives back its object, which the head has to name. A
+    /// second time it is there already, and nothing is sent.
+    async fn store_entry(&self, entry: Named) -> Result<azlin_client::Named, Try<()>> {
         let own = |why: String| Try::Never(ours(why));
         let bytes = match self.newest.made(entry) {
             Read::Known(bytes) => bytes,
@@ -348,7 +356,7 @@ impl Process {
         let sealed = pack::seal_entry(self.space, &entry.0, &bytes).map_err(own)?;
         let name = object_of(&entry.0).map_err(own)?;
         let stored = self.client.store_object(self.space, name, sealed).await;
-        stored.map(|_| ()).map_err(|why| tried(&why))
+        stored.map(|there| there.object).map_err(|why| tried(&why))
     }
 
     /// The storage has confirmed that a head named this entry of ours. `now` is the head that stands there.
@@ -588,7 +596,7 @@ impl Uploads for Steps {
         let pack = *pack;
         match step {
             azlin_client::Step::Begun => {}
-            azlin_client::Step::Stored => {
+            azlin_client::Step::Sent => {
                 self.voice.say(Told::Stored { pack });
                 if *pause == Pause::BeforeCommit && !self.waited.swap(true, Ordering::SeqCst) {
                     wait_for_the_word();

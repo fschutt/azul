@@ -4,8 +4,9 @@
 //! attestation"; build unit S9, lane W1-S9b).
 //!
 //! The subject of a refresh is a DEVICE (it holds a rotating token family and proves itself with
-//! the token, or with its device key when the token is lost: DRIFT X-D-07) or an APP PRINCIPAL (it
-//! holds a key pair and no family, and proves itself with its key). Everything here is the
+//! the token, or with its device key when the token is lost: DRIFT X-D-07), an APP PRINCIPAL (it
+//! holds a key pair and no family, and proves itself with its key), or a RECOVERY WAY of a member
+//! (somebody without a working device, who has the key that comes out of his code). Everything here is the
 //! COMMAND's side: plain data the leader fills in before the entry is logged (a verified
 //! attestation, a hash the leader drew) so that every voter applies the same entry to the same
 //! state. A command carries no secret: a token travels as its hash.
@@ -15,10 +16,12 @@
 //! token, and with it the family id); the family is part of the TOKEN proof here, and a key proof
 //! resolves the device's live family from the registry.
 
-use azlin_regbase::{DeviceId, FamilyId, KeyProof, LeaderTime, MemberId, SmallText, TokenHash};
+use azlin_regbase::{DeviceId, FamilyId, LeaderTime, MemberId, SmallText, TokenHash, Way};
+
+use crate::rows::ProofOnConnection;
 
 /// What a device offers to prove it may refresh: its token (the family it names and the hash of the
-/// secret) or a signature with its device key over the node's challenge.
+/// secret) or a signature with its device key over the connection.
 ///
 /// Implements planning/architecture.md section 2.4 ("device key or token") and DRIFT X-D-07.
 ///
@@ -33,18 +36,18 @@ pub enum DeviceProof {
         /// The hash of the token's secret (`token_hash`): never the secret.
         hash: TokenHash,
     },
-    /// A signature with the device key over `proof_message(Refresh, account, device, challenge)`
-    /// (azlin-regbase's `proof`). Whether the challenge is fresh is the leader's, before the entry
-    /// is logged; the registry checks the signature against the device's `sig_pub` and `hardware_key`.
-    Key(KeyProof),
+    /// A signature with the device key over `proof_message(Refresh, account, device, exporter)`
+    /// (azlin-regbase's `proof`). The registry checks it against the device's `sig_pub` and
+    /// `hardware_key`.
+    Key(ProofOnConnection),
 }
 
 /// What an app principal offers: a signature with its key over
-/// `proof_message(AppRefresh, account, member, challenge)`. An app principal NEVER presents a token
+/// `proof_message(AppRefresh, account, member, exporter)`. An app principal NEVER presents a token
 /// (concurrent instances would trip reuse detection and revoke themselves: section 5.3).
 ///
 /// Caller: `RefreshSubject::App`.
-pub type AppProof = KeyProof;
+pub type AppProof = ProofOnConnection;
 
 /// Who refreshes.
 ///
@@ -66,6 +69,15 @@ pub enum RefreshSubject {
         member: MemberId,
         /// Its key proof.
         proof: AppProof,
+    },
+    /// Somebody who comes back with one of his recovery ways.
+    Recovering {
+        /// Whose way it is.
+        member: MemberId,
+        /// Which of his ways.
+        way: Way,
+        /// The signatures of the key of the way (`ProofPurpose::Recovery`). It has no hardware key.
+        proof: ProofOnConnection,
     },
 }
 

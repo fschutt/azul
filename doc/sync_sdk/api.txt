@@ -29,6 +29,7 @@ enum StorageLinkAccess ReadOnly ReadWrite
 enum StorageLinkAudience Anyone SignedIn SpaceMembers People Approval
 enum StorageLinkNotify Never FirstOpen EveryOpen
 enum StorageSpaceRole Viewer Editor Manager Uploader
+enum StorageHeldReason SenderMayNotSend LinkHadEnded
 enum SyncMode TwoWay UploadOnly
 enum SyncFolderState Idle Syncing Paused Stopped NeedsAttention
 enum SyncResolution KeepMine TakeTheirs KeepBoth
@@ -118,6 +119,7 @@ class StorageHeldFile
   field time i64
   field member string
   field link_id string?
+  field why StorageHeldReason
 
 class StorageLogLine
   field number u64

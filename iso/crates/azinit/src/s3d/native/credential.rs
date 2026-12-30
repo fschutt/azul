@@ -17,6 +17,7 @@ use azlin_regbase::{
 use azlin_wire::verbs::{Hardware, HelloBody, Proof};
 use tokio::sync::Semaphore;
 
+use super::allowed::Free;
 use super::answer::Refused;
 use super::between::Link;
 use super::names::Bucket;
@@ -80,7 +81,7 @@ impl Judge {
     /// It does not, or this node cannot tell now.
     pub async fn check<S: Store>(
         &self,
-        store: &Arc<S>,
+        store: &Free<S>,
         link: &Link,
         shown: HelloBody,
     ) -> Result<VerifiedCredential, Refused> {
@@ -105,18 +106,18 @@ impl Judge {
 
     async fn once<S: Store>(
         &self,
-        store: &Arc<S>,
+        store: &Free<S>,
         link: &Link,
         shown: &Arc<HelloBody>,
     ) -> Result<Verdict, Refused> {
         let turn = Arc::clone(&self.turns).acquire_owned().await;
         let turn = turn.map_err(|_| Refused::Busy)?;
-        let (anchors, store) = (Arc::clone(&self.anchors), Arc::clone(store));
+        let (anchors, store) = (Arc::clone(&self.anchors), store.clone());
         let (shown, exporter) = (Arc::clone(shown), Exporter::from_bytes(link.exporter));
         // four signatures, two of them with ML-DSA-87: too long for a thread that serves connections
         let judged = tokio::task::spawn_blocking(move || {
             let _turn = turn;
-            judge(&*store, &anchors, &exporter, &shown)
+            judge(&store, &anchors, &exporter, &shown)
         });
         judged.await.map_err(|broken| {
             log::error!(target: "azlin::native", "azlin/1: the check of a credential broke off: {broken}");
@@ -134,7 +135,7 @@ enum Verdict {
 }
 
 fn judge<S: Store>(
-    store: &S,
+    store: &Free<S>,
     anchors: &AnchorSet,
     exporter: &Exporter,
     shown: &HelloBody,
@@ -209,8 +210,8 @@ enum Asked {
 }
 
 /// The accounts that this node knows. All of them are on its one metadata group.
-struct Accounts<'a, S> {
-    store: &'a S,
+struct Accounts<'a, S: Store> {
+    store: &'a Free<S>,
     /// "I could not look" must not become "there is none".
     asked: Cell<Asked>,
 }

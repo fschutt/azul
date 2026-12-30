@@ -558,13 +558,15 @@ fn random_ctx(rng: &mut SplitMix64) -> Ctx {
     let mut id = [0u8; 16];
     id.copy_from_slice(&rng.bytes(16));
     let epoch = Epoch::new(1 + rng.below(u64::from(u32::MAX)) as u32).expect("nonzero");
-    match rng.below(7) {
+    match rng.below(9) {
         0 => Ctx::space_epoch(&SpaceId::from_bytes(id), epoch),
         1 => Ctx::group_epoch(&azlin_keys::GroupId::from_bytes(id), epoch),
         2 => Ctx::member_key(&MemberId::from_bytes(id)),
         3 => Ctx::chain(&SpaceId::from_bytes(id), epoch),
         4 => Ctx::seal(&azlin_keys::AccountId::from_bytes(id), epoch),
         5 => Ctx::escrow(&MemberId::from_bytes(id)),
+        6 => Ctx::older_person(&MemberId::from_bytes(id), epoch),
+        7 => Ctx::recovery(&MemberId::from_bytes(id), RecoveryMethod::Contacts),
         _ => Ctx::recovery(&MemberId::from_bytes(id), RecoveryMethod::Share),
     }
 }

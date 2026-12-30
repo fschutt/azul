@@ -68,7 +68,8 @@ impl DeviceDirectory for StrongDirectory<'_> {
 /// The entry with a signature set of `keys` in place of its fake signature.
 fn set_signed(entry: &SpaceEntry, keys: &SigningKeys) -> Vec<u8> {
     let mut rng = SeqRng::counting(9, 1 << 16);
-    sign_set(&policy(), keys, &entry.preimage, &mut rng).expect("a signature set")
+    let preimage = entry.text.preimage().expect("a short entry");
+    sign_set(&policy(), keys, &preimage, &mut rng).expect("a signature set")
 }
 
 #[test]
@@ -148,7 +149,8 @@ fn a_classic_signature_alone_is_refused() {
     let entry = w.build(device(1), grant_op(m(7), SpaceRole::Viewer), &[]);
     // The signature itself is good: `FakeScheme` checks it as an Ed25519 signature.
     let key = w.dir.verify_key(&device(1), VerifyAt::Now).expect("known");
-    let good = FakeScheme.verify(SigAlg::Ed25519, key.as_bytes(), &entry.preimage, &entry.sig);
+    let preimage = entry.text.preimage().expect("a short entry");
+    let good = FakeScheme.verify(SigAlg::Ed25519, key.as_bytes(), &preimage, &entry.sig);
     assert_eq!(good, Ok(()));
     assert_eq!(
         verify_entry(&entry, &dir, &FakeScheme, w.now()).err(),

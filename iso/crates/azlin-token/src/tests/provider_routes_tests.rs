@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use crate::drives::pending_tests::body_of;
 use crate::price_tests::{decided, priced, priced_answers, T0};
 use crate::providers::{form_decode, gocardless, stripe, Mode, Providers, Secrets};
+use crate::tax_settings::Trust;
 use crate::tests::{post, ready, scripted, Row, Scripted};
 use crate::{Request, Service};
 use azlin_contract::{
@@ -1534,7 +1535,7 @@ fn a_currency_without_an_official_rate_is_sold_only_with_the_tax_office_s_permis
     assert_eq!(body_of(&r)["tiers"][0]["currency"], "PLN");
     // with the permission recorded (`azctl finance settings --settlement-rate ARS:...`): pesos
     let permitted = vec![(
-        "from tax_settings where key like",
+        "from tax_settings",
         vec![vec![
             ("key", json!("s3_permission:ARS")),
             (
@@ -2670,7 +2671,7 @@ fn a_refund_delivered_before_its_payment_ends_reversed_with_one_sale_and_one_rev
         "the pool's drive stays in the pool"
     );
     // the books: the sale and its refund, netting to nothing
-    let posted = ready(crate::tax::post(&svc.db, T0 + 180)).expect("posted");
+    let posted = ready(crate::tax::post(&svc.db, &Trust::Anything, T0 + 180)).expect("posted");
     assert_eq!(posted, 2);
     let kinds = db.column("select kind from tax_journal order by seq");
     assert_eq!(
@@ -3234,6 +3235,53 @@ fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_f
     assert_eq!(issue(), (409, stopped), "no token on a stopped mandate");
     let issued = db.column("select tokens_issued from checkouts where id = 'ck_c'");
     assert_eq!(issued[0].as_deref(), Some("0"), "nothing counted");
+}
+
+/// A payer charged back two plans on one mandate, and the mandate is stopped. Then somebody deletes the rows of the two
+/// chargebacks. The stop is noted in the other database too, so the payer's third plan still gets no month.
+#[test]
+fn a_stopped_mandate_stays_stopped_without_its_events() {
+    let (svc, db) = sqlite_server();
+    let plans = [
+        ("ck_a", "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa", "pi_a"),
+        ("ck_b", "pr_bbbbbbbbbbbbbbbbbbbbbbbbbb", "pi_b"),
+        ("ck_c", "pr_cccccccccccccccccccccccccc", "pi_c"),
+    ];
+    for (id, reference, pi) in plans {
+        plan_on_md1(&db, id, reference, pi);
+    }
+    let (issue_key, issue_hash) = crate::payments::new_issue_key();
+    db.exec(&format!(
+        "update checkouts set issue_key_hash = '{issue_hash}' where id = 'ck_c'"
+    ));
+    let issue = |now| {
+        let body = json!({"checkout_id": "ck_c", "issue_key": issue_key, "key_id": "1TB/2026",
+                          "blinded": [azlin_proto::b64(b"a blinded message")]});
+        let r = ready(svc.handle(post("/v1/tokens/issue", &body.to_string()), now));
+        serde_json::from_slice::<azlin_contract::IssueRefusal>(&r.body).ok()
+    };
+    let stopped = Some(azlin_contract::IssueRefusal::MandateStopped);
+    for (n, (id, pi)) in [("du_a", "pi_a"), ("du_b", "pi_b")].into_iter().enumerate() {
+        assert_ne!(issue(T0), stopped, "one chargeback stops no mandate");
+        let dispute = json!({"id": id, "object": "dispute", "amount": 599, "payment_intent": pi,
+                             "currency": "eur", "reason": "fraudulent", "status": "needs_response"});
+        let event = stripe_event(&format!("evt_{n}"), "charge.dispute.created", dispute);
+        let r = ready(svc.handle(event, T0));
+        assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    }
+    assert_eq!(issue(T0 + 60), stopped);
+    db.exec("delete from payment_events");
+    assert_eq!(
+        issue(T0 + 120),
+        stopped,
+        "the events are gone, the note is not"
+    );
+    assert_eq!(
+        db.column("select tokens_issued from checkouts where id = 'ck_c'"),
+        vec![Some("0".to_string())]
+    );
+    // the note does not say whose mandate it is
+    assert_eq!(db.tables_holding("MD1"), vec!["checkouts".to_string()]);
 }
 
 /// MONEY5-7 (the old code: `mandate_stopped` read every event that carried the stop word, a reversal
@@ -5476,8 +5524,8 @@ fn t1_8_a_business_vat_id_of_a_quarter_megabyte_is_refused_not_stored() {
 fn t2_3_a_third_country_payer_with_a_german_id_is_still_refused_when_the_operator_blocked_the_country(
 ) {
     let blocked = vec![(
-        "from tax_settings where key = ",
-        vec![vec![("value", json!("block"))]],
+        "from tax_settings",
+        vec![vec![("key", json!("policy:US")), ("value", json!("block"))]],
     )];
     let (svc, sent, _) = server_with(frozen_ladder(), blocked, vec![]);
     let req = checkout(json!({"vat_country": "US", "country": "US",
@@ -5627,7 +5675,7 @@ fn x_delta_money2_1_a_card_failure_delivered_after_the_approval_reverses_nothing
         "the drive is still handed out"
     );
     // the books: the sale, and no return taking it back
-    ready(crate::tax::post(&svc.db, T0 + 180)).expect("posted");
+    ready(crate::tax::post(&svc.db, &Trust::Anything, T0 + 180)).expect("posted");
     assert_eq!(
         db.column("select kind from tax_journal order by seq"),
         [Some("sale".to_string())],
@@ -5957,7 +6005,7 @@ fn x_delta_money2_3_the_first_poll_after_an_approval_names_the_sale_before_any_t
     assert_eq!(receipt["currency"], "EUR", "{receipt}");
     assert_eq!(receipt["checkout_id"], "ck_routes", "{receipt}");
     // the tick: the sale is booked already, once
-    let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+    let problems = ready(crate::tax::tick(&svc.db, &Trust::Anything, T0 + 300));
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(db.count("from tax_journal"), 1, "one sale, booked once");
     let after = body_of(&ready(
@@ -6195,7 +6243,7 @@ fn x_delta_money2_1_a_restored_reversal_approves_the_checkout_again_and_books_it
         "the reversal is handled: no page waits for it"
     );
     // the books: the sale, the reversal, the correction - the net is the sale
-    ready(crate::tax::post(&svc.db, T0 + 90)).expect("posted");
+    ready(crate::tax::post(&svc.db, &Trust::Anything, T0 + 90)).expect("posted");
     assert_eq!(
         db.column("select kind from tax_journal order by seq"),
         [
@@ -6353,7 +6401,7 @@ fn x_delta_money2_9_a_failed_refund_and_a_won_dispute_restore_the_checkout() {
         2,
         "once per reversal"
     );
-    ready(crate::tax::post(&svc.db, T0 + 150)).expect("posted");
+    ready(crate::tax::post(&svc.db, &Trust::Anything, T0 + 150)).expect("posted");
     assert_eq!(
         db.column("select sum(gross_cents) from tax_journal")[0].as_deref(),
         Some("5999")
@@ -6603,7 +6651,7 @@ fn x_delta_money2_3_a_tick_that_meets_the_sale_another_run_booked_is_no_stopped_
         } else {
             db.fail_once("insert into tax_journal");
         }
-        let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+        let problems = ready(crate::tax::tick(&svc.db, &Trust::Anything, T0 + 300));
         db.assert_spent();
         problems
     };
@@ -6669,7 +6717,7 @@ fn x_delta_money2_12_a_cash_refund_event_books_the_refund_and_the_reversal() {
         "the refunds reach what was paid"
     );
     // the books: the sale and its two reversals take the money back
-    ready(crate::tax::post(&svc.db, T0 + 180)).expect("posted");
+    ready(crate::tax::post(&svc.db, &Trust::Anything, T0 + 180)).expect("posted");
     assert_eq!(
         db.column("select kind from tax_journal order by seq"),
         [
@@ -6977,7 +7025,7 @@ fn x_delta_money3_4_the_receipt_after_a_partial_refund_restore_is_the_sale() {
     ));
     let refund = reversal_id(&db, "refund");
     restore_at(&svc, refund, T0 + 60);
-    ready(crate::tax::post(&svc.db, T0 + 90)).expect("posted");
+    ready(crate::tax::post(&svc.db, &Trust::Anything, T0 + 90)).expect("posted");
     assert_eq!(
         db.column("select kind from tax_journal order by seq"),
         [
@@ -7363,7 +7411,7 @@ fn x_delta_money3_3_a_card_approved_before_its_instrument_event_is_booked_in_the
     ));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     // the tick posts the sale from all the evidence
-    let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+    let problems = ready(crate::tax::tick(&svc.db, &Trust::Anything, T0 + 300));
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(
         db.column("select country from tax_journal order by seq"),
@@ -7478,7 +7526,7 @@ fn x_delta_money5_2_another_approval_does_not_post_a_card_sale_that_still_waits_
         T0 + 40,
     ));
     assert_eq!(r.status, 200, "{}", body_of(&r));
-    let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+    let problems = ready(crate::tax::tick(&svc.db, &Trust::Anything, T0 + 300));
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(
         booked(&db, "checkout_id"),
@@ -7495,7 +7543,7 @@ fn x_delta_money5_2_another_approval_does_not_post_a_card_sale_that_still_waits_
     let (svc, db) = card_waiting();
     cash_activated(&svc, &db);
     assert_eq!(db.count("from tax_journal"), 0, "still held");
-    let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+    let problems = ready(crate::tax::tick(&svc.db, &Trust::Anything, T0 + 300));
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(db.count("from tax_journal"), 2, "the tick books both");
     assert_eq!(
@@ -7682,7 +7730,11 @@ fn x_delta_integrity3_7_a_journal_that_fails_every_tick_on_a_unique_key_is_paged
     };
     for round in 0..3 {
         db.interleave("insert into tax_journal(", &blocker(round + 1));
-        let problems = ready(crate::tax::tick(&svc.db, T0 + 300 * (round + 1)));
+        let problems = ready(crate::tax::tick(
+            &svc.db,
+            &Trust::Anything,
+            T0 + 300 * (round + 1),
+        ));
         db.assert_spent();
         assert!(
             !problems.iter().any(|p| p.contains("could not post")),

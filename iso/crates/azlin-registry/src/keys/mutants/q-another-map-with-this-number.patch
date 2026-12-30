@@ -1,0 +1,18 @@
+# row: W1S9F-q-another-map-with-this-number
+# why: only the number of the map is compared, so the anchors of a second map with this number are used
+# killers: azlin-registry:the_anchors_of_another_map_with_this_number_are_not_used
+diff --git a/iso/crates/azlin-registry/src/keys/pins.rs b/iso/crates/azlin-registry/src/keys/pins.rs
+--- a/iso/crates/azlin-registry/src/keys/pins.rs
++++ b/iso/crates/azlin-registry/src/keys/pins.rs
+@@ -167,10 +167,7 @@
+                 stored: anchors.from,
+                 seen: self.map,
+             }),
+-            MapBeside::AnotherWithThisNumber => Err(AnchorsFault::OfAnotherMap {
+-                stored: anchors.from,
+-                seen: self.map,
+-            }),
++            MapBeside::AnotherWithThisNumber => Ok(()),
+         }
+     }
+ 

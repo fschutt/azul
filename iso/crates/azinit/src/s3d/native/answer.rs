@@ -9,9 +9,9 @@ use azlin_regbase::ClientVersion;
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{MapEpoch, ObjectVersion};
 use azlin_wire::refuse::{
-    BadRequest, ClientTooOld, Conflict, Forbidden, Lost, MapStale, Missing, NotFound, NotReady,
-    NotSealed, Overloaded, QuotaExceeded, QuotaLine, Refusal, RetryAfter, Revoked, UnsupportedVerb,
-    WhatRevoked, WhyBad, WhyForbidden, WhyWait,
+    BadRequest, ClientTooOld, Conflict, Forbidden, Lagging, Leader, Lost, MapStale, Missing,
+    NotFound, NotReady, NotSealed, Overloaded, QuotaExceeded, QuotaLine, Refusal, RetryAfter,
+    Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden, WhyWait,
 };
 use azlin_wire::values::{Amount, List, Wait};
 use azlin_wire::verbs::HeadNow;
@@ -49,6 +49,12 @@ pub enum Refused {
     SecondCaller,
     /// The credential does not reach this space, or it may read there and not write.
     OutOfScope,
+    /// He had a right there, and it ended.
+    Ended,
+    /// This server has not read yet what the caller has: somebody let him in a second ago, for example.
+    Behind {
+        leader: Leader,
+    },
     /// The paid period of the account is over: it is read, and its owner deletes.
     Unpaid,
     /// The account takes no writes for another reason.
@@ -129,6 +135,8 @@ impl Refused {
             Refused::NotProven => forbidden(WhyForbidden::NotProven),
             Refused::Expired => forbidden(WhyForbidden::Expired),
             Refused::OutOfScope => forbidden(WhyForbidden::Role),
+            Refused::Ended => forbidden(WhyForbidden::Ended),
+            Refused::Behind { leader } => Lagging { leader }.into(),
             Refused::Unpaid => forbidden(WhyForbidden::Unpaid),
             Refused::ReadOnly => forbidden(WhyForbidden::ReadOnly),
             Refused::Shut => Revoked {

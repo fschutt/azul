@@ -26,7 +26,7 @@
 //! | `never` | the files with these hashes, lines of a document, name a state of this chain that never was. A line that names a state from before this entry counts all the same | here: who writes in the space, an owner |
 //! | `link` | a permission link to one document (`documents`): its public key, the document, the right, the end | here: who shares in the space, for a document that was begun |
 //! | `link_end` | a link that takes files takes none any more, but those it names with their hash | here: who writes in the space. It counts when a manager or the maker of the link signed it |
-//! | `logs` | these logs begin, or were there in version 1. A line of a log is judged as of this entry at least | here: who writes in the space |
+//! | `logs` | these logs begin. A line of a log is judged as of this entry at least | here: who writes in the space |
 //! | `accept` | some lines of a log are gone for good: it goes on with those that are there | here: an owner |
 //!
 //! An entry that names more entries of the people log than there are is not judged: they could still come, and then it could hold. The chain ends before
@@ -39,12 +39,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_keys::{DirectoryError, StrongKey};
 use azlin_policy::Policy;
 use azlin_seams::{
-    signing_input, AccountId, AccountKind, AccountRole, ChainSeq, DeviceDirectory, DeviceId, Epoch, GroupId, Hash48,
+    signing_input, AccountId, AccountKind, AccountRole, ChainSeq, DeviceDirectory, DeviceId, Domain, Epoch, GroupId, Hash48,
     KeyId, MemberId, MemberKind, MixedVerifier, RestoreEpoch, SpaceId, UnixTime, VerifyAt, VerifyKey,
 };
 use azlin_spaces::{
-    admit, apply, entry_hash, role_caps, verify_entry, AccountView, Grantee, HistoryMode, Payer, RekeyReason,
-    SignerFacts, SpaceEntry, SpaceKind, SpaceOp, SpaceRole, SpaceState, TakenOut, UpTo, SPACE_CHAIN_DOMAIN,
+    admit, apply, entry_hash, role_caps, verify_entry_in_another_form, AccountView, Actor, EntryText, Fits, GrantRole, GrantTo, Grantee,
+    GuestSays, HistoryDays, HistoryMode, PasskeyProof, Payer, PersonSays, Place, Read, RekeyReason, RequestId, SignerFacts, SpaceEntry,
+    SpaceKind, SpaceOp, SpaceRole, SpaceState, StampsBy, TakenOut, UpTo, Why,
 };
 use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,9 @@ use crate::{
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
 };
+
+/// The signature domain of an entry. The lists on our servers have another one, because their entries have another text.
+const LIST_DOMAIN: Domain = Domain::new("azlin-space-chain-v1");
 
 /// An op of a chain in its stored form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +101,7 @@ pub(crate) enum ChainOp {
     /// `link`: the id of the link. `boxes` as in `Arrived`: files that were there when it ended. The end is the
     /// first such entry of its signer, a second one adds files that landed in that very moment.
     LinkEnd { link: String, boxes: BTreeMap<String, String> },
-    /// The logs in these folders begin. None: a space from version 1 has no other old ones than those that were noted.
+    /// The logs in these folders begin.
     Logs { folders: Vec<String> },
     /// The log in the folder `log` goes on with what lies there up to the place `number`, which has the running hash `hash` then. `gone`: the places
     /// where nothing lies, each from and to. Whatever comes to lie there does not count.
@@ -283,10 +287,6 @@ pub(crate) struct Chain {
     link_ends: BTreeMap<String, Vec<LinkEnd>>,
     /// The logs that were begun, by their folders, each with the state right after the entry that says so.
     logs: BTreeMap<String, AsOf>,
-    /// Whether the logs from version 1 are noted, all of them.
-    has_noted_logs: bool,
-    /// How many entries the people log had when the space was made.
-    made: u64,
     /// The logs that an owner let go on with what lies there.
     accepted: BTreeMap<String, Accepted>,
     /// How many entries there were with the newest one that took a role from somebody, or a part of it; 0 without one.
@@ -335,6 +335,8 @@ pub(crate) enum Outside {
 struct View<'a> {
     people: &'a People,
     len: u64,
+    /// The last entry of the people log that the author of the entry had read.
+    place: Place,
     policy: Policy,
 }
 
@@ -383,22 +385,47 @@ impl AccountView for View<'_> {
     fn signer_facts(&self, device: DeviceId) -> Option<SignerFacts> {
         self.facts(&device)
     }
-    fn team_log(&self) -> ChainSeq {
-        last_place(self.len)
+    /// The device that signed an entry wrote the time into it, and the storage has no clock of ours.
+    fn stamps_by(&self) -> StampsBy {
+        StampsBy::Signer
+    }
+    /// The view ends at the place that the entry names, and [`Chain::take`] has looked it up.
+    fn fits(&self, of: AccountId, place: &Place) -> Fits {
+        if of == self.people.account && *place == self.place {
+            Fits::Same
+        } else {
+            Fits::NotKnown
+        }
     }
     /// Nobody: every entry says how far its author had read the people log, and this view ends there. Who is out since then is asked in
     /// [`Chain::known_outside`].
-    fn taken_out_after(&self, _place: ChainSeq) -> Vec<TakenOut> {
-        Vec::new()
+    fn taken_out_after(&self, _of: AccountId, _place: ChainSeq) -> Read<Vec<TakenOut>> {
+        Read::Known(Vec::new())
+    }
+    fn member_kind(&self, member: MemberId) -> Read<MemberKind> {
+        if self.people.members.contains_key(&member) {
+            Read::Known(MemberKind::Person)
+        } else {
+            Read::NotThere
+        }
+    }
+    /// These accounts have no groups.
+    fn in_group_since(&self, _member: MemberId, _group: GroupId) -> Read<UnixTime> {
+        Read::NotThere
+    }
+    fn history_days(&self) -> Read<HistoryDays> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+    fn guest(&self, _account: AccountId, _member: MemberId) -> Read<GuestSays> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+    /// The people log has no passkeys.
+    fn person_says(&self, _who: &Actor, _entry: &Hash48, _passkeys: &[PasskeyProof]) -> PersonSays {
+        PersonSays::HasNone
     }
 }
 
-/// The place of the last of so many entries of the people log.
-fn last_place(entries: u64) -> ChainSeq {
-    ChainSeq::new(entries.saturating_sub(1))
-}
-
-/// The devices' signing keys, for `verify_entry`.
+/// The devices' signing keys, for `verify_entry_in_another_form`.
 struct Directory<'a>(&'a People);
 
 impl Directory<'_> {
@@ -427,9 +454,9 @@ pub(crate) fn member(id: MemberId) -> Grantee {
     Grantee::Member(id)
 }
 
-/// The entry in the words of azlin-spaces; `None` for one those rules know nothing of. `people`: how many entries the people log had for its author.
-fn to_op(key: &str, op: &ChainOp, people: u64) -> Result<Option<SpaceOp>> {
-    let member_of = |text: &str| id16(key, text).map(|id| Grantee::Member(MemberId::from_bytes(id)));
+/// The entry in the words of azlin-spaces; `None` for one those rules know nothing of.
+fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
+    let member_of = |text: &str| id16(key, text).map(MemberId::from_bytes);
     Ok(Some(match op {
         ChainOp::Create { manager, key: commitment, .. } => SpaceOp::Create {
             kind: SpaceKind::Shared,
@@ -438,19 +465,26 @@ fn to_op(key: &str, op: &ChainOp, people: u64) -> Result<Option<SpaceOp>> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
         },
         ChainOp::Grant { member, role } => SpaceOp::Grant {
-            grantee: member_of(member)?,
-            role: role.parse().map_err(|_| corrupt(key, format!("\"{role}\" is no role")))?,
+            to: GrantTo::Member(member_of(member)?),
+            role: match role.parse::<SpaceRole>().map_err(|_| corrupt(key, format!("\"{role}\" is no role")))? {
+                SpaceRole::Manager => GrantRole::Manager,
+                SpaceRole::Editor => GrantRole::Editor,
+                SpaceRole::Viewer => GrantRole::Viewer,
+                // The files of an uploader lie in his box, and the box has the number of the member.
+                SpaceRole::Uploader => GrantRole::Uploader { request: RequestId::from_bytes(id16(key, member)?) },
+            },
             cap_bytes: None,
             payer: Payer::Owner,
         },
-        ChainOp::Revoke { member } => SpaceOp::Revoke { grantee: member_of(member)? },
+        ChainOp::Revoke { member } => SpaceOp::Revoke { grantee: Grantee::Member(member_of(member)?) },
         ChainOp::Rekey { epoch, key: commitment, why, .. } => SpaceOp::Rekey {
             epoch: Epoch::new(*epoch).ok_or_else(|| corrupt(key, "epoch 0"))?,
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
             // The files of such a space have no log of signed entries. How far its index had come says `index`.
             after: UpTo::Nothing,
-            team_log: last_place(people),
+            ends: None,
+            guests: None,
         },
         ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::TakenIn { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } => return Ok(None),
     }))
@@ -495,7 +529,7 @@ fn parse_entry(key: &str, bytes: &[u8]) -> Result<(Entry, Vec<u8>, Body<serde_js
 /// The hash of the entry in these bytes.
 fn hash_in(key: &str, bytes: &[u8]) -> Option<Hash48> {
     let (_, raw, _) = parse_entry(key, bytes).ok()?;
-    Some(entry_hash(&signing_input(&SPACE_CHAIN_DOMAIN, &raw)))
+    Some(entry_hash(&signing_input(&LIST_DOMAIN, &raw)))
 }
 
 impl Places for Chain {
@@ -575,8 +609,6 @@ impl Chain {
             never: BTreeMap::new(),
             doors: BTreeMap::new(),
             logs: BTreeMap::new(),
-            has_noted_logs: false,
-            made: 0,
             accepted: BTreeMap::new(),
             lost: 0,
         }
@@ -896,7 +928,7 @@ impl Chain {
         let key = self.key(self.next);
         let Ok((entry, raw, _)) = parse_entry(&key, bytes) else { return false };
         let Ok(sig) = unb64(&key, &entry.sig) else { return false };
-        people.devices.get(device).is_some_and(|device| device.keys.verify(&key, SPACE_CHAIN_DOMAIN, &raw, &sig).is_ok())
+        people.devices.get(device).is_some_and(|device| device.keys.verify(&key, LIST_DOMAIN, &raw, &sig).is_ok())
     }
 
     /// The entry in `bytes`, when a device signed it for the place `number` that may act now, and whose member could add an entry here.
@@ -908,7 +940,7 @@ impl Chain {
         if body.v != 1 || body.seq != number || body.space != hex(self.space.as_bytes()) || self.weight(people, &member) == 0 || !self.is_signed(people, &signer, bytes) {
             return None;
         }
-        let hash = entry_hash(&signing_input(&SPACE_CHAIN_DOMAIN, &raw));
+        let hash = entry_hash(&signing_input(&LIST_DOMAIN, &raw));
         Some(Loose { by: signer, prev: Hash48::from_bytes(unhex::<48>(&key, &body.prev).ok()?), hash })
     }
 
@@ -926,14 +958,19 @@ impl Chain {
         if unhex::<48>(&key, &body.prev)? != *self.head.as_bytes() {
             return Err(corrupt(&key, "it does not follow the entry before it"));
         }
-        let preimage = signing_input(&SPACE_CHAIN_DOMAIN, &raw);
+        let preimage = signing_input(&LIST_DOMAIN, &raw);
         let hash = entry_hash(&preimage);
         let signer = DeviceId::from_bytes(id16(&key, &body.by)?);
         let sig = unb64(&key, &entry.sig)?;
-        let view = View { people, len: body.people, policy: Policy::defaults(AccountKind::Team) };
+        let place = Place {
+            seq: ChainSeq::new(body.people.saturating_sub(1)),
+            hash: people.head_as_of(body.people).ok_or_else(|| corrupt(&key, "it names no entry of the people log"))?,
+            restores: RestoreEpoch::ZERO,
+        };
+        let view = View { people, len: body.people, place, policy: Policy::defaults(AccountKind::Team) };
         let who = view.facts(&signer).filter(|who| who.device_active && who.member_active).ok_or_else(|| corrupt(&key, "a device that is not active signed it"))?;
         let device = people.devices.get(&signer).ok_or_else(|| corrupt(&key, "an unknown device signed it"))?;
-        device.keys.verify(&key, SPACE_CHAIN_DOMAIN, &raw, &sig)?;
+        device.keys.verify(&key, LIST_DOMAIN, &raw, &sig)?;
         let (seq, at) = (self.next, body.at);
         let refused = match serde_json::from_value::<ChainOp>(body.what) {
             Err(_) if seq == 0 => return Err(corrupt(&key, "a chain begins with the making of its space")),
@@ -982,13 +1019,13 @@ impl Chain {
             _ => None,
         };
         let role_before = changed.and_then(|id| self.role(&id));
-        match to_op(key, what, view.len)? {
+        match to_op(key, what)? {
             Some(op) => {
                 let (seq, prev) = self.rules;
-                let signed =
-                    SpaceEntry { space: self.space, seq: ChainSeq::new(seq), prev, hash, epoch: RestoreEpoch::ZERO, signer, op, sig, cosigs: Vec::new(), preimage };
+                let text = EntryText { space: self.space, seq: ChainSeq::new(seq), prev, epoch: RestoreEpoch::ZERO, signer, team: view.place, op };
+                let signed = SpaceEntry { text, hash, sig, cosigs: Vec::new(), passkeys: Vec::new() };
                 let at = at.max(self.rules_at);
-                self.by_the_rules(key, &signed, who, view, UnixTime::from_secs(at))?;
+                self.by_the_rules(key, (&signed, preimage.as_slice()), who, view, UnixTime::from_secs(at))?;
                 self.rules = (seq + 1, hash);
                 self.rules_at = at;
             }
@@ -1010,7 +1047,6 @@ impl Chain {
                 self.name_rule = names.clone();
                 self.first = hash;
                 self.sealed = 1;
-                self.made = view.len;
             }
             ChainOp::Rekey { index, names, .. } => {
                 self.index = *index;
@@ -1042,7 +1078,6 @@ impl Chain {
                 self.note(boxes, &Whose::Link(link.clone()), as_of, (signer, who.member));
             }
             ChainOp::Logs { folders } => {
-                self.has_noted_logs |= folders.is_empty();
                 for folder in folders {
                     self.logs.entry(folder.clone()).or_insert(AsOf { people: view.len, chain: self.next + 1 });
                 }
@@ -1067,8 +1102,9 @@ impl Chain {
     }
 
     /// Checks an entry with the rules of azlin-spaces and applies it.
-    fn by_the_rules(&mut self, key: &str, signed: &SpaceEntry, who: &SignerFacts, view: &View<'_>, at: UnixTime) -> Result<()> {
-        let proposal = verify_entry(signed, &Directory(view.people), &MixedVerifier::new(policy()), at)
+    fn by_the_rules(&mut self, key: &str, (signed, preimage): (&SpaceEntry, &[u8]), who: &SignerFacts, view: &View<'_>, at: UnixTime) -> Result<()> {
+        // `to_op` has read the entry from the bytes under the signature.
+        let proposal = verify_entry_in_another_form(signed, preimage, &Directory(view.people), &MixedVerifier::new(policy()), at)
             .map_err(|why| corrupt(key, why.to_string()))?;
         let admitted = admit(&self.state, &proposal, who, view, at).map_err(|why| denied(why.to_string()))?;
         let mut state = self.state.clone();
@@ -1084,10 +1120,6 @@ impl Chain {
         if self.next == 0 {
             return Err(corrupt(key, "a chain begins with the making of its space"));
         }
-        // As of the entry, or two readers would not agree on one from before that.
-        if matches!(what, ChainOp::Logs { .. } | ChainOp::Accept { .. }) && view.people.raised.is_none_or(|raised| raised >= view.len) {
-            return Err(denied("this account was made by an older version: an owner opens it with this version of the program first"));
-        }
         let manages = self.role(&who.member) == Some(SpaceRole::Manager);
         match what {
             ChainOp::Sealed { epoch } if *epoch != self.epoch() || *epoch <= self.sealed => {
@@ -1097,8 +1129,7 @@ impl Chain {
             ChainOp::Seen if manages || who.account_role == AccountRole::Owner => Ok(()),
             ChainOp::Logs { folders } if self.role(&who.member).is_some_and(shares) => {
                 let is_right = folders.iter().all(|folder| unhex::<16>(key, folder).is_ok() && !self.logs.contains_key(folder));
-                let is_last = manages && !self.has_noted_logs && self.is_old(view.people);
-                if !is_right || (folders.is_empty() && !is_last) || folders.len() > NOTED_MAX || self.logs.len() + folders.len() > LOGS_MAX {
+                if !is_right || folders.is_empty() || folders.len() > NOTED_MAX || self.logs.len() + folders.len() > LOGS_MAX {
                     return Err(corrupt(key, "it notes logs as nobody does"));
                 }
                 Ok(())
@@ -1304,7 +1335,7 @@ impl Chain {
                 what,
             };
             let raw = serde_json::to_vec(&body).map_err(|e| corrupt("a new entry", e.to_string()))?;
-            let sig = keys.sign_preimage(&signing_input(&SPACE_CHAIN_DOMAIN, &raw))?;
+            let sig = keys.sign_preimage(&signing_input(&LIST_DOMAIN, &raw))?;
             let bytes = serde_json::to_vec(&Entry { body: b64(&raw), sig: b64(&sig) })
                 .map_err(|e| corrupt("a new entry", e.to_string()))?;
             // Nobody could read it, and with that nobody could open the space.
@@ -1352,18 +1383,9 @@ impl Chain {
         self.state.key_epoch().map_or(1, Epoch::get)
     }
 
-    /// Whether the space was made in version 1 of the account.
-    pub(crate) fn is_old(&self, people: &People) -> bool {
-        people.raised.is_none_or(|raised| self.made <= raised)
-    }
-
     /// The state in which the log in the folder `log` began.
     pub(crate) fn log_begun(&self, log: &str) -> Option<AsOf> {
         self.logs.get(log).copied()
-    }
-
-    pub(crate) fn has_noted_logs(&self) -> bool {
-        self.has_noted_logs
     }
 
     /// The folders of the logs that were begun.
@@ -1589,7 +1611,7 @@ impl Chain {
         self.done.iter().any(|done| match &done.what {
             ChainOp::Create { manager, .. } => *manager == id,
             ChainOp::Grant { member, role } => {
-                *member == id && role.parse::<SpaceRole>().is_ok_and(|role| role_caps(role).can_write())
+                *member == id && role.parse::<SpaceRole>().is_ok_and(|role| role_caps(role).can_send_files())
             }
             _ => false,
         })
@@ -1664,7 +1686,7 @@ impl Chain {
     }
 
     pub(crate) fn role(&self, id: &MemberId) -> Option<SpaceRole> {
-        self.state.grant(&member(*id)).filter(|g| g.is_active()).map(|g| g.role)
+        self.state.grant(&member(*id)).filter(|g| g.is_active()).map(|g| g.role.word())
     }
 
     /// The members with a role in force, in the order of their ids.
@@ -1672,7 +1694,7 @@ impl Chain {
         self.state
             .active_grants()
             .filter_map(|g| match g.grantee {
-                Grantee::Member(id) => Some((id, g.role)),
+                Grantee::Member(id) => Some((id, g.role.word())),
                 _ => None,
             })
             .collect()

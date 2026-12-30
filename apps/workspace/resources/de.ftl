@@ -3862,6 +3862,22 @@ azworkspace-pages-done-go-on = Die Website wird wieder angezeigt.
 azworkspace-pages-silent = Ein Server antwortet seit { $minutes } Minuten nicht.
 azworkspace-pages-silent-title = Server antwortet nicht
 azworkspace-pages-silent-body = { $name } antwortet seit { $minutes } Minuten nicht.
+azworkspace-node-silent = Speicherserver { $server } ({ $address }) antwortet nicht.
+azworkspace-node-silent-title = Speicherserver antwortet nicht
+azworkspace-node-silent-body = { $server } in { $storage }
+azworkspace-node-no-proof = Speicherserver { $server } ({ $address }) weist sich nicht aus.
+azworkspace-node-no-proof-title = Speicherserver weist sich nicht aus
+azworkspace-node-no-proof-body = { $server } in { $storage }
+azworkspace-node-back-title = Speicherserver antwortet wieder
+azworkspace-node-back-body = { $server } in { $storage }
+azworkspace-node-none = Kein Speicherserver antwortet diesem Computer.
+azworkspace-node-none-title = Speicher antwortet nicht
+azworkspace-node-none-body = Kein Server von { $storage } antwortet diesem Computer.
+azworkspace-node-nobody-proves = Kein Speicherserver weist sich aus. Vielleicht fehlt ein Update von AzWorkspace.
+azworkspace-node-nobody-proves-title = Kein Speicherserver weist sich aus
+azworkspace-node-nobody-proves-body = { $storage }: Vielleicht fehlt ein Update von AzWorkspace.
+azworkspace-node-again-title = Speicher antwortet wieder
+azworkspace-node-again-body = { $storage }
 azworkspace-mesh-requests-title = { $count ->
     [one] 1 Runner möchte beitreten
    *[other] { $count } Runner möchten beitreten

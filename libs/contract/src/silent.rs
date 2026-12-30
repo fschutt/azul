@@ -88,6 +88,18 @@ pub enum Network {
     NotKnown,
 }
 
+impl Network {
+    /// Out of what the system says about "connected". `None`: the program has not asked, or cannot.
+    #[must_use]
+    pub const fn from_connected(connected: Option<bool>) -> Network {
+        match connected {
+            Some(true) => Network::There,
+            Some(false) => Network::Gone,
+            None => Network::NotKnown,
+        }
+    }
+}
+
 /// One round of questions: each server once.
 #[derive(Clone, Debug)]
 pub struct Round<Id> {
@@ -103,6 +115,11 @@ pub struct Round<Id> {
 pub struct Pace {
     /// From the beginning of one round to the next.
     pub every: Duration,
+    /// The longest that a round may take. A server that has not answered by then counts as [`Heard::Nothing`].
+    ///
+    /// It is shorter than `pause`. Otherwise a server that takes the connection and then says nothing would make a pause out
+    /// of each round, and nobody would ever name it.
+    pub round: Duration,
     /// More than this between two rounds was a pause: the computer slept, for example. It counts for no server.
     pub pause: Duration,
     pub limit: Duration,
@@ -114,14 +131,16 @@ impl Pace {
     /// minutes.
     pub const APP: Pace = Pace {
         every: Duration::from_secs(45),
+        round: Duration::from_secs(45),
         pause: Duration::from_secs(90),
         limit: SILENT_AFTER,
     };
 
-    /// For a person who waits for the answer: three or four rounds, so one lost packet names no server. A round takes longer
-    /// than `every` when a server does not answer.
+    /// For a person who waits for the answer. A round takes longer than `every` when a server does not answer, so a silent
+    /// server is named after two to four of them. One lost packet names none.
     pub const BY_HAND: Pace = Pace {
         every: Duration::from_secs(5),
+        round: Duration::from_secs(30),
         pause: Duration::from_secs(60),
         limit: Duration::from_secs(12),
     };
@@ -153,9 +172,15 @@ pub enum Verdict<Id> {
     NoNetwork,
     /// No server answers, and the network of this computer seems to be there. Either all of them are off, or the network
     /// lets the questions through to none.
-    NobodyAnswers,
+    ///
+    /// With [`Miss::NoProof`] somebody does answer at one of the addresses at least, and is no server of the storage as this
+    /// program knows them. It can be the login page of the network, or all servers speak a newer version than this program.
+    NobodyAnswers(Miss),
     /// These do not answer, and others do.
     Silent(Vec<(Id, Miss)>),
+    /// Each server that was asked has answered, and the questions to these did not leave this computer. Example: a server has
+    /// only an IPv6 address, and the network has only IPv4.
+    NotAllAsked(Vec<Id>),
     /// Each server has answered the last question.
     AllAnswer,
 }
@@ -166,7 +191,7 @@ pub enum News<Id> {
     Silent(Id, Miss),
     /// A server that was called silent answers again.
     Back(Id),
-    NobodyAnswers,
+    NobodyAnswers(Miss),
     /// After [`News::NobodyAnswers`]: at least one server answers.
     SomebodyAnswers,
 }
@@ -177,7 +202,7 @@ pub struct Watch<Id> {
     pace: Pace,
     last: Option<Seen<Id>>,
     quiet: BTreeMap<Id, Quiet>,
-    /// How long nobody has answered.
+    /// How long nobody has answered, without a break.
     nobody: Option<Duration>,
 }
 
@@ -191,7 +216,7 @@ struct Seen<Id> {
 #[derive(Clone, Debug)]
 enum What<Id> {
     NoNetwork,
-    Nobody,
+    Nobody(Miss),
     /// At least one answered.
     Some {
         servers: BTreeMap<Id, Heard>,
@@ -224,14 +249,22 @@ impl<Id: Ord + Clone> Watch<Id> {
         if servers.is_empty() {
             return Vec::new();
         }
-        let answers = servers.values().any(|heard| *heard == Heard::Answer);
-        let was_asked = servers.values().any(|heard| *heard != Heard::NotAsked);
+        let has = |what: Heard| servers.values().any(|heard| *heard == what);
+        let answers = has(Heard::Answer);
+        let was_asked = has(Heard::Nothing) || has(Heard::NoProof);
+        let miss = if has(Heard::NoProof) {
+            Miss::NoProof
+        } else {
+            Miss::NoAnswer
+        };
         let was_nobody = self.nobody_answers();
         let was_silent = self.silent();
         self.quiet.retain(|id, _| servers.contains_key(id));
 
         let what = if answers {
-            let time = self.time_since(at, |what| matches!(what, What::Some { .. }));
+            let time = self
+                .time_since(at, |what| matches!(what, What::Some { .. }))
+                .unwrap_or(Duration::ZERO);
             for (id, heard) in &servers {
                 self.hear(id, *heard, time);
             }
@@ -241,10 +274,17 @@ impl<Id: Ord + Clone> Watch<Id> {
             // What was counted stays as it is: this round says nothing about any server.
             What::NoNetwork
         } else {
-            let time = self.time_since(at, |what| matches!(what, What::Nobody));
+            let time = self.time_since(at, |what| matches!(what, What::Nobody(_)));
             let before = self.nobody.unwrap_or(Duration::ZERO);
-            self.nobody = Some(before.saturating_add(time));
-            What::Nobody
+            self.nobody = Some(match time {
+                Some(time) => before.saturating_add(time),
+                // The person has heard it already, so it is not said again after the break.
+                None if was_nobody => before,
+                // The count begins anew. Example: a laptop wakes up, and its Wi-Fi is not back yet. What was before the
+                // sleep would make "no server answers" out of that.
+                None => Duration::ZERO,
+            });
+            What::Nobody(miss)
         };
         self.last = Some(Seen { at, what });
 
@@ -264,7 +304,7 @@ impl<Id: Ord + Clone> Watch<Id> {
             }
         }
         match (was_nobody, self.nobody_answers()) {
-            (false, true) => news.push(News::NobodyAnswers),
+            (false, true) => news.push(News::NobodyAnswers(miss)),
             (true, false) if answers => news.push(News::SomebodyAnswers),
             (true, _) | (false, false) => {}
         }
@@ -273,18 +313,12 @@ impl<Id: Ord + Clone> Watch<Id> {
 
     /// The time since the round before this one, when that was of the same kind.
     ///
-    /// Zero after a pause ([`Pace::pause`]). Example: a laptop slept for eight hours. It asked nobody in that
+    /// `None` after a pause too ([`Pace::pause`]). Example: a laptop slept for eight hours. It asked nobody in that
     /// time, so no server was silent for eight hours.
-    fn time_since(&self, at: Duration, is_same: impl Fn(&What<Id>) -> bool) -> Duration {
-        let Some(last) = self.last.as_ref().filter(|last| is_same(&last.what)) else {
-            return Duration::ZERO;
-        };
+    fn time_since(&self, at: Duration, is_same: impl Fn(&What<Id>) -> bool) -> Option<Duration> {
+        let last = self.last.as_ref().filter(|last| is_same(&last.what))?;
         let time = at.saturating_sub(last.at);
-        if time > self.pace.pause {
-            Duration::ZERO
-        } else {
-            time
-        }
+        (time <= self.pace.pause).then_some(time)
     }
 
     fn hear(&mut self, id: &Id, heard: Heard, time: Duration) {
@@ -336,16 +370,27 @@ impl<Id: Ord + Clone> Watch<Id> {
         };
         match &last.what {
             What::NoNetwork => Verdict::NoNetwork,
-            What::Nobody if self.nobody_answers() => Verdict::NobodyAnswers,
-            What::Nobody => Verdict::NotYet,
+            What::Nobody(miss) if self.nobody_answers() => Verdict::NobodyAnswers(*miss),
+            What::Nobody(_) => Verdict::NotYet,
             What::Some { servers } => {
                 let silent = self.silent();
+                let of = |what: Heard| servers.iter().filter(move |(_, heard)| **heard == what);
                 if !silent.is_empty() {
                     Verdict::Silent(silent)
-                } else if servers.values().all(|heard| *heard == Heard::Answer) {
-                    Verdict::AllAnswer
-                } else {
+                } else if of(Heard::Nothing)
+                    .chain(of(Heard::NoProof))
+                    .next()
+                    .is_some()
+                {
                     Verdict::NotYet
+                } else {
+                    let not_asked: Vec<Id> =
+                        of(Heard::NotAsked).map(|(id, _)| id.clone()).collect();
+                    if not_asked.is_empty() {
+                        Verdict::AllAnswer
+                    } else {
+                        Verdict::NotAllAsked(not_asked)
+                    }
                 }
             }
         }

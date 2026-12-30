@@ -111,9 +111,15 @@ pub const NODE_STATE_COLUMNS: &[Column] = &[
     ),
     node(
         "reg_anchor",
-        "map_epoch",
+        "map_number",
         TimeKind::NotATime,
         ColumnKind::Count,
+    ),
+    node(
+        "reg_anchor",
+        "map_hash",
+        TimeKind::NotATime,
+        ColumnKind::Hash,
     ),
     node("reg_voter", "voter_id", TimeKind::NotATime, ColumnKind::Id),
 ];
