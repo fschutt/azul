@@ -295,7 +295,7 @@ fn the_exported_log_has_the_time_the_hash_and_the_state_and_nothing_else() {
     }
     assert!(!text.contains('@'), "no address");
     let effects = reduce(&mut ws, Act::Sync(SyncAct::Export));
-    assert!(effects.iter().any(|e| matches!(e, Effect::Copy(copied) if *copied == text)));
+    assert!(effects.iter().any(|e| matches!(e, Effect::CopySays(copied, _) if *copied == text)));
 }
 
 #[test]

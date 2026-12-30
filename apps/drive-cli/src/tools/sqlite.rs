@@ -383,7 +383,8 @@ pub fn count(path: &Path, allowance: &mut Allowance) -> Result<(u64, u64), Probl
         let names: Vec<String> = names.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
         let mut rows = 0;
         for name in &names {
-            match db.query_row(&format!("SELECT COUNT(*) FROM main.{}", quoted_name(name)), [], |row| row.get::<_, i64>(0)) {
+            // Not from an index: SQLite reads none whose collation it lacks, and the rows are there all the same.
+            match db.query_row(&format!("SELECT COUNT(*) FROM main.{} NOT INDEXED", quoted_name(name)), [], |row| row.get::<_, i64>(0)) {
                 Ok(n) => rows += u64::try_from(n).unwrap_or(0),
                 // A virtual table of an extension that this program lacks. Its rows stand in tables of their own.
                 Err(error) if words(&error).1.contains("no such module") => {}

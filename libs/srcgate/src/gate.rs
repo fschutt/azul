@@ -18,15 +18,27 @@ use crate::{
     read::{files, Code, Orphans, Root},
 };
 
-/// The workspace's root (azlin-srcgate is `libs/srcgate`).
+/// The root of the checkout that the tests are started in: `cargo test` tells the test program the folder of its package
+/// (`CARGO_MANIFEST_DIR`), and the root is the folder above it that has `libs/srcgate`. A program that is started without
+/// cargo reads the checkout it was built in.
+///
+/// Two checkouts can build into one target folder. cargo then takes the test program of the first for the second one as
+/// well, and with only the compiled-in folder the gate read the first checkout and said that the second is clean.
 ///
 /// # Panics
 ///
-/// When the checkout the crate was built in is gone.
+/// When the checkout is gone.
 #[must_use]
 pub fn workspace() -> PathBuf {
-    let r = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let started_in = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    let r = root_above(started_in.as_deref()).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
     std::fs::canonicalize(&r).unwrap_or_else(|e| panic!("{}: {e}", r.display()))
+}
+
+/// The nearest folder at or above `package` that has `libs/srcgate`.
+fn root_above(package: Option<&Path>) -> Option<PathBuf> {
+    let is_root = |folder: &&Path| folder.join("libs/srcgate/Cargo.toml").is_file();
+    package?.ancestors().find(is_root).map(Path::to_path_buf)
 }
 
 /// What a rule finds in one file's tokens: the line (from 1) of each occurrence.
@@ -374,5 +386,23 @@ mod tests {
         );
         let stale = [Allow::file("a/gone.rs", "gone")];
         assert!(Budget(&stale).judge(&[])[0].contains("nothing uses"));
+    }
+
+    /// Two checkouts, and one program that was built in another place: each start reads the checkout it is started in.
+    #[test]
+    fn a_gate_reads_the_checkout_it_is_started_in() {
+        let base = std::env::temp_dir().join(format!("azul-srcgate-root-{}", std::process::id()));
+        for checkout in ["one", "two"] {
+            for package in ["libs/srcgate", "apps/mail"] {
+                let package = base.join(checkout).join(package);
+                std::fs::create_dir_all(&package).unwrap();
+                std::fs::write(package.join("Cargo.toml"), "").unwrap();
+            }
+        }
+        let root_of = |package: &str| root_above(Some(&base.join(package)));
+        assert_eq!(root_of("one/libs/srcgate"), Some(base.join("one")));
+        assert_eq!(root_of("two/apps/mail"), Some(base.join("two")), "a crate elsewhere that asks for the root");
+        assert_eq!((root_above(None), root_of("libs")), (None, None), "started without cargo, or outside of a checkout");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

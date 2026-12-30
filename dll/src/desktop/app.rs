@@ -819,9 +819,12 @@ impl App {
             eprintln!("[azul] application error: {:?}", e);
             // Best-effort GUI dialog on desktop (only shows if a dialog backend
             // like zenity/kdialog is present; the stderr line above is the
-            // guaranteed channel).
+            // guaranteed channel). On Windows it waits for a click, so not
+            // where nobody can give one.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            crate::desktop::dialogs::msg_box(&format!("Error: {:?}", e));
+            if !settings.shell.unattended() {
+                crate::desktop::dialogs::msg_box(&format!("Error: {:?}", e));
+            }
             debug_server::log(
                 debug_server::LogLevel::Error,
                 debug_server::LogCategory::EventLoop,

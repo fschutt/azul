@@ -10,7 +10,7 @@ use std::{
 
 use super::{By, Lock, Net, Reach, Refusal};
 
-static PROGRAM: &str = "/usr/bin/sandbox-exec";
+pub(crate) static PROGRAM: &str = "/usr/bin/sandbox-exec";
 
 pub fn lock() -> Result<Lock, Refusal> {
     if Path::new(PROGRAM).is_file() { Ok(Lock::Mac) } else { Err(Refusal::NoSandboxExec) }
@@ -20,7 +20,7 @@ pub fn lock() -> Result<Lock, Refusal> {
 /// machine, a few devices. It also opens things that an engine has no use for, for example the socket of the system log. In a profile the last rule that
 /// fits counts, so the lines after the import close those again.
 /// The libraries of Homebrew are open because an engine that a developer built on this Mac may be linked to them.
-static START: &str = r#"(version 1)
+pub(crate) static START: &str = r#"(version 1)
 (deny default)
 (import "system.sb")
 (deny mach-lookup)

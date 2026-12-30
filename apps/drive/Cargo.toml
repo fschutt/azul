@@ -106,8 +106,8 @@ azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["change
 default = ["opendal", "sql", "encryption", "share"]
 opendal = ["azlin-storage/opendal"]
 sql = ["azlin-storage/sql"]
-# The test switches of the keyring (AZ_KEYRING_FILE, ...): read by a build with this feature only,
-# together with a libazul built with `--features build-dll,test-hooks`. The E2E builds and the
+# The test switches of the keyring (AZ_KEYRING_FILE, ...) and the commands of the scenarios (src/e2e):
+# in a build with this feature only, together with a libazul built with `--features build-dll,test-hooks`. The E2E builds and the
 # scripts that drive them turn both on; a release or distribution build has neither.
 test-hooks = ["azlin-cloud-kit/test-hooks"]
 # The fake payment providers of the local stacks (scripts/azlin_mock_stack.py): only for test

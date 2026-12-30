@@ -16,19 +16,9 @@ cp target/release/libazul.so target/azul-lib/
 export AZ_LINK_PATH="$PWD/target/azul-lib"
 export LD_LIBRARY_PATH="$PWD/target/azul-lib"
 step "check the app" cargo check -p azlin-companion --all-targets
-# clippy over the two crates: only what it says about their own files counts (the engine's crates are the CI clippy job's business)
-clippy_own() {
-  local out code
-  out="$(mktemp)"
-  cargo clippy "$@" > "$out" 2>&1
-  code=$?
-  grep -E -B3 -A10 -e '--> examples/azul-(companion|review-link)/' "$out" | head -300
-  if grep -q -E -e '--> examples/azul-(companion|review-link)/' "$out"; then return 1; fi
-  if [ "$code" -ne 0 ]; then tail -40 "$out"; fi
-  return "$code"
-}
-step "clippy (app)" clippy_own -p azlin-companion --all-targets
-step "clippy (link crate with the engine adapter)" clippy_own -p azlin-review-link --all-targets --features link-dynamic
+. apps/companion/scripts/clippy_own.sh
+step "clippy (app)" clippy_own apps/companion -p azlin-companion --all-targets
+step "clippy (link crate with the engine adapter)" clippy_own libs/review-link -p azlin-review-link --all-targets --features link-dynamic
 step "app tests" cargo test -p azlin-companion --lib
 step "link tests" cargo test -p azlin-review-link --lib
 step "transport tests (real iroh engine)" cargo test -p azlin-review-link --lib --features link-dynamic

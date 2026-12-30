@@ -133,6 +133,7 @@
 5 iso/crates/azctl/src/ctl/testing/gui.rs
 2 iso/crates/azctl/src/ctl/testing/purchase.rs
 1 iso/crates/azctl/src/ctl/workers.rs
+1 iso/crates/azctl/src/ctx.rs
 9 iso/crates/azctl/src/localcfg.rs
 2 iso/crates/azinit/src/s3d/mod.rs
 1 iso/crates/azinit/src/s3d/store/mod.rs
@@ -223,6 +224,7 @@
 1 libs/azci/src/tool_use.rs
 3 libs/azci/src/tools.rs
 1 libs/azci/src/update.rs
+9 libs/azci/src/weaker.rs
 2 libs/azci/src/workflows_view.rs
 1 libs/azproxy/src/deploykey/send.rs
 13 libs/azproxy/src/functions/mod.rs

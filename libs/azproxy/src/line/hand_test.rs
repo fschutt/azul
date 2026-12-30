@@ -153,7 +153,7 @@ fn what_the_file_does_not_name_is_refused_without_a_reason() {
     assert_eq!(page.error_of(id + 1)["error"], "AZ_AWAY");
     assert_eq!(running.sites.line().of_site(HOST).unwrap().numbers.refused.load(Ordering::Relaxed), u64::from(id + 1));
     // The way out judges by itself: the same entry, with the rules that are used outside of a test.
-    let running = Bed { allowed: super::super::reach::is_public, ..tcp(port) }.start();
+    let running = Bed { allowed: crate::address::is_public, ..tcp(port) }.start();
     let mut page = Page::new(&running, None);
     page.open(1, json!({ "kind": "tcp", "name": "far" }));
     assert_eq!(page.error_of(1)["error"], "AZ_DENIED");

@@ -3,6 +3,7 @@
 release-contracts | python3 scripts/preflight_contracts.py
 registry-mirrors | python3 scripts/test_registry_mirrors.py
 recipes | bash libs/azci-tools/recipe-common-test.sh && for t in env go publisher download toolchain; do python3 -I "libs/azci-tools/ingest-$t-test.py" "$(mktemp -d)" || exit 1; done
+engine-recipe | python3 -I libs/azci-tools/ingest-offline-test.py && python3 -I libs/azci-tools/engine/sysroot_test.py && python3 -I libs/azci-tools/engine-compilers-test.py && python3 -I libs/azci-tools/install/licences/make_test.py
 demo-apps | python3 scripts/app_meta_check.py && python3 scripts/demo_apps.py check && python3 scripts/test_app_meta.py && python3 scripts/test_demo_apps.py
 site-screens | python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
 dead-links | python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_check_documented_downloads.py && python3 scripts/test_check_site_links.py
@@ -21,9 +22,9 @@ offered-apps | python3 scripts/offered.py check
 desktop-packages | python3 scripts/windows_schemas.py fetch "$RUNNER_TEMP/schemas" && python3 scripts/test_desktop_packages.py --schemas "$RUNNER_TEMP/schemas"
 job-graph | python3 scripts/ci/check_job_graph.py check && python3 scripts/test_check_job_graph.py
 regress-cases | python3 -I libs/azci-tools/regress/selftest.py "$(mktemp -d)" && python3 -I libs/azci-tools/regress/gen_tool_cases.py --check
-worker-deploys | node="$(python3 -I scripts/ci/tool_for_tests.py node --into "$RUNNER_TEMP/tools")" && PATH="$node:$PATH" && python3 scripts/workers/test/cloudflare_test.py && python3 libs/azci-tools/worker/deploy-test.py && python3 libs/azci-cache/commands-test.py && node --test scripts/workers/test/*.test.mjs
+worker-deploys | python3 scripts/workers/test/cloudflare_test.py && python3 libs/azci-tools/worker/deploy-test.py && python3 libs/azci-cache/commands-test.py && node --test scripts/workers/test/*.test.mjs
 tool-for-tests | python3 -I scripts/ci/test_tool_for_tests.py
-azproxy-action | node="$(python3 -I scripts/ci/tool_for_tests.py node --into "$RUNNER_TEMP/tools")" && PATH="$node:$PATH" && node --test libs/azproxy/action/deploy.test.mjs
+azproxy-action | node --test libs/azproxy/action/deploy.test.mjs
 git-in-one-place | python3 scripts/ci/git_gate.py
 temp-names | python3 scripts/ci/temp_names_gate.py
 workflow-rights | python3 scripts/ci/workflow_rights_gate.py && bash scripts/ci/pick_manylinux_image_test.sh
@@ -39,6 +40,7 @@ tools-list | python3 -m unittest discover -s libs/azci-tools -p check_tools_list
 lock-file | cargo metadata --locked --format-version 1 > /dev/null
 test-features | python3 scripts/ci/test_features_gate.py
 test-targets | python3 scripts/test_test_targets_gate.py && python3 scripts/ci/test_targets_gate.py
+tests-run | python3 scripts/test_tests_run_gate.py && python3 scripts/ci/tests_run_gate.py
 outcomes | python3 scripts/test_outcome_gate.py && python3 scripts/ci/outcome_gate.py --since target/own-ci/outcomes-green-at.txt
 stand-ins | python3 scripts/test_debug_key.py && python3 scripts/test_azchaos.py && python3 scripts/test_azlin_contract.py && python3 scripts/test_azmeet_call_proof.py && python3 scripts/test_meet_standin.py && python3 scripts/test_meet_standin_v2.py
 ci-scripts | python3 scripts/test_rustup_components.py && python3 scripts/supply-chain/vendor_test.py && bash scripts/remote_switch_test.sh && bash scripts/ydotool_start_test.sh && bash libs/azci/analysis/own_sshd_test.sh

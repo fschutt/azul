@@ -17,6 +17,7 @@ fn an_empty_environment_asks_for_nothing_and_default_is_that() {
     assert_eq!(none.e2e_scenario, None);
     assert_eq!(none.e2e_runtime, None);
     assert!(!none.e2e_run);
+    assert!(!none.build_server);
     assert!(!none.no_color);
     assert!(!none.log_stderr_off);
     assert_eq!(none.log_file, None);
@@ -260,12 +261,12 @@ fn a_scripted_run_and_the_colour_switch_are_on_when_the_variable_is_set_at_all()
     assert_eq!(settings.e2e_script, None);
 }
 
-/// Verifies `AZ_E2E` and `AZ_BACKEND=headless` are marked unattended so fatal-panic modals do not
-/// block automation.
+/// Verifies `AZ_E2E`, `CI`, `AZ_BACKEND=headless` and a web backend are marked unattended so the message box of a panic or of a
+/// failed start does not block automation.
 #[test]
-fn a_scripted_run_and_a_headless_one_are_unattended_and_no_other_is() {
+fn a_run_that_nobody_watches_is_unattended_and_no_other_is() {
     assert!(!ShellSettings::default().unattended(), "an empty environment: a person is there");
-    for backend in ["headless", "Headless", "HEADLESS"] {
+    for backend in ["headless", "Headless", "HEADLESS", "web://127.0.0.1:8080"] {
         let settings = ShellSettings::from_lookup(&MapEnv::new().with("AZ_BACKEND", backend));
         assert!(settings.unattended(), "AZ_BACKEND={backend:?}");
     }
@@ -276,6 +277,16 @@ fn a_scripted_run_and_a_headless_one_are_unattended_and_no_other_is() {
     for value in ["", "0", "/tmp/x.json"] {
         let settings = ShellSettings::from_lookup(&MapEnv::new().with("AZ_E2E", value));
         assert!(settings.unattended(), "AZ_E2E={value:?}");
+    }
+    for (value, nobody_is_there) in [
+        ("true", true),
+        ("1", true),
+        ("", false),
+        ("false", false),
+        ("0", false),
+    ] {
+        let settings = ShellSettings::from_lookup(&MapEnv::new().with("CI", value));
+        assert_eq!(settings.unattended(), nobody_is_there, "CI={value:?}");
     }
 }
 

@@ -1,5 +1,5 @@
 id = "features-remembered"
-title = "the second start of a 20 MB module takes a fraction of the first start, because its detected features are remembered"
+title = "a start of a 20 MB module that remembers its features takes a fraction of a start that detects them again"
 guards = ["features-remembered"]
 kind = "engine"
 owner = "tools"
@@ -11,11 +11,11 @@ timeout = 300
 
 [pass]
 exit = 0
-stdout_has = ["second start", "features file found in features/v1-"]
+stdout_has = ["third start", "features file found in features/v1-"]
 
 [[pass.measure]]
-name = "second_over_first_percent"
-max = 20
+name = "second_over_third_percent"
+max = 60
 
 [stock]
 result = "fails"

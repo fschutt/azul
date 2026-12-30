@@ -4,17 +4,21 @@
 //! values and formulas it finds are written as a small `.xlsx` package, one sheet part for each sheet. Formats (colors, fonts, widths,
 //! merged cells) are not carried over: a date gets the date format of Excel, nothing else gets a style.
 
-use std::io::{Cursor, Write};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::{Cursor, Write},
+};
 
 use calamine::{Data, Reader};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 use crate::{
-    package::Refusal,
+    package::{self, Limits, Refusal, OLE_MAGIC, STANDARD},
+    sheet_room::{Room, MEMORY_PER_FILE_BYTE},
     xlsx_patch::{cell_xml, Cell, Value},
 };
 
-/// The most cells one file is converted with; a sheet that holds more is cut there.
+/// The most cells one file is converted with; a workbook that holds more is refused.
 pub const MAX_CELLS: usize = 5_000_000;
 
 /// The most sheets one file is converted with.
@@ -55,69 +59,280 @@ fn value_of(data: &Data) -> Option<(Value, Option<u32>)> {
 /// Reads the workbook at `bytes` (an `.xls`, `.xlsb` or `.ods` file).
 ///
 /// # Errors
-/// [`Refusal::Unreadable`] with the reader's words when the file cannot be read.
+/// [`Refusal::Unreadable`] with the reader's words when the file cannot be read, and the refusals of [`read_within`] under the
+/// [`STANDARD`] limits.
 pub fn read(bytes: &[u8]) -> Result<Vec<Sheet>, Refusal> {
-    // a panic of the reader is a refusal where the build unwinds; a shipped build aborts
-    std::panic::catch_unwind(|| read_unguarded(bytes)).map_err(|_| Refusal::Unreadable("the reader stopped on this file".to_string()))?
+    read_within(bytes, &STANDARD)
 }
 
-fn read_unguarded(bytes: &[u8]) -> Result<Vec<Sheet>, Refusal> {
-    let mut book = calamine::open_workbook_auto_from_rs(Cursor::new(bytes)).map_err(|e| Refusal::Unreadable(e.to_string()))?;
-    let names: Vec<String> = book.sheet_names().into_iter().take(MAX_SHEETS).collect();
-    let mut sheets = Vec::with_capacity(names.len());
-    let mut total = 0usize;
-    // the names the sheets have in the package ([`sheet_name`] changes a name Excel does not take): a formula of an `.ods` file names a sheet by its old name
-    let mut kept: Vec<String> = Vec::with_capacity(names.len());
-    for name in &names {
-        let made = sheet_name(name, &kept);
-        kept.push(made);
-    }
-    let renamed = |old: &str| names.iter().position(|n| n == old).and_then(|at| kept.get(at).cloned()).unwrap_or_else(|| old.to_string());
-    for name in names.iter().cloned() {
-        let range = book.worksheet_range(&name).map_err(|e| Refusal::Unreadable(e.to_string()))?;
-        let formulas = book.worksheet_formula(&name).ok();
-        let mut cells: Vec<(u32, u32, Cell)> = Vec::new();
-        if let Some((row0, col0)) = range.start() {
-            let mut formula_at = std::collections::HashMap::new();
-            if let Some(formulas) = &formulas {
-                if let Some((frow, fcol)) = formulas.start() {
-                    for (r, c, f) in formulas.cells() {
-                        if f.is_empty() {
-                            continue;
-                        }
-                        // an `.ods` formula is written in Excel's form; one that has none keeps the cell's value only
-                        if let Some(formula) = crate::ods_formula::to_excel(f, &renamed) {
-                            formula_at.insert((frow + u32::try_from(r).unwrap_or(0), fcol + u32::try_from(c).unwrap_or(0)), formula);
-                        }
-                    }
-                }
-            }
-            for (r, c, data) in range.cells() {
-                let (row, col) = (row0 + u32::try_from(r).unwrap_or(0), col0 + u32::try_from(c).unwrap_or(0));
-                let formula = formula_at.remove(&(row, col));
-                match value_of(data) {
-                    Some((value, style)) => cells.push((row + 1, col + 1, Cell { value, formula, style })),
-                    None => {
-                        if let Some(f) = formula {
-                            cells.push((row + 1, col + 1, Cell { value: Value::Empty, formula: Some(f), style: None }));
-                        }
-                    }
-                }
-                total += 1;
-                if total >= MAX_CELLS {
-                    break;
-                }
-            }
+/// [`read`] under `limits`. The memory the reader will take is counted before it starts, and it works behind a wall
+/// ([`crate::foreign`]): a file made to end the program is a refusal.
+///
+/// # Errors
+/// [`Refusal::FileTooLarge`], [`Refusal::SheetTooBig`], [`Refusal::TotalTooLarge`] or [`Refusal::TooManyCells`] for a workbook over the
+/// limits, [`Refusal::Unreadable`] for one that cannot be read.
+pub fn read_within(bytes: &[u8], limits: &Limits) -> Result<Vec<Sheet>, Refusal> {
+    // each kind has its own check, so each is given to its own reader and to no other
+    let sheets = match kind_of(bytes) {
+        OldKind::Xls => {
+            small_enough(bytes, limits)?;
+            let file = crate::biff_dims::checked_xls(bytes, limits)?;
+            guarded(file, |file| sheets_of(calamine::Xls::new(Cursor::new(file))))
         }
-        sheets.push(Sheet { name, cells });
-        if total >= MAX_CELLS {
-            break;
+        OldKind::Xlsb => {
+            small_enough(bytes, limits)?;
+            let room = Room::new(limits);
+            guarded(bytes.to_vec(), move |file| sheets_of_xlsb(file, room))
         }
-    }
+        OldKind::Ods => {
+            check_ods(bytes, limits)?;
+            // calamine's own words say nothing to a person
+            guarded(bytes.to_vec(), |file| sheets_of(calamine::Ods::new(Cursor::new(file)))).map_err(|refusal| match refusal {
+                Refusal::Unreadable(_) => unreadable(NO_ODS),
+                other => other,
+            })
+        }
+        OldKind::Other => Err(unreadable("it is no spreadsheet this app knows")),
+    }?;
     if sheets.is_empty() {
-        return Err(Refusal::Unreadable("the workbook has no sheet".to_string()));
+        return Err(unreadable("the workbook has no sheet"));
     }
     Ok(sheets)
+}
+
+const NO_ODS: &str = "this OpenDocument spreadsheet could not be read: it may be protected with a password or damaged";
+
+/// The kinds of workbooks read here.
+enum OldKind {
+    /// A compound file.
+    Xls,
+    /// A package with a binary workbook in it.
+    Xlsb,
+    /// A package that says it is an OpenDocument spreadsheet.
+    Ods,
+    Other,
+}
+
+fn kind_of(bytes: &[u8]) -> OldKind {
+    if bytes.starts_with(&OLE_MAGIC) {
+        OldKind::Xls
+    } else if package::read_part(bytes, "mimetype", 1 << 10).is_some_and(|m| String::from_utf8_lossy(&m).contains("opendocument.spreadsheet")) {
+        OldKind::Ods
+    } else if package::read_part(bytes, "xl/workbook.bin", 1).is_some() {
+        OldKind::Xlsb
+    } else {
+        OldKind::Other
+    }
+}
+
+/// The reader keeps every cell of an old workbook in memory: a big one is refused before it is read.
+fn small_enough(bytes: &[u8], limits: &Limits) -> Result<(), Refusal> {
+    if bytes.len() as u64 > limits.max_legacy_sheet_bytes {
+        return Err(Refusal::FileTooLarge { bytes: bytes.len() as u64, max: limits.max_legacy_sheet_bytes });
+    }
+    Ok(())
+}
+
+/// The XML parts of an OpenDocument spreadsheet, looked at before calamine reads them. Its reader loops without end on a table that is
+/// never closed, so a file whose elements do not close is refused here, with the part and the element. And it writes out every repeated
+/// row and cell, so they are counted ([`crate::ods_room`]).
+fn check_ods(bytes: &[u8], limits: &Limits) -> Result<(), Refusal> {
+    for part in ["content.xml", "styles.xml", "meta.xml"] {
+        let Some(raw) = package::read_part(bytes, part, limits.max_xml_bytes) else {
+            // the other two may be missing
+            if part == "content.xml" {
+                return Err(unreadable(NO_ODS));
+            }
+            continue;
+        };
+        let text = String::from_utf8_lossy(&raw);
+        crate::xml_lite::balance(&text).map_err(|why| Refusal::Unreadable(format!("the OpenDocument spreadsheet is damaged: {part}: {why}")))?;
+        if part == "content.xml" {
+            crate::ods_room::check(&text, &mut Room::new(limits))?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs a reader of calamine behind the wall.
+fn guarded(bytes: Vec<u8>, reader: impl FnOnce(Vec<u8>) -> Result<Vec<Sheet>, Refusal> + Send + 'static) -> Result<Vec<Sheet>, Refusal> {
+    let holds = (bytes.len() as u64).saturating_mul(MEMORY_PER_FILE_BYTE);
+    crate::foreign::read(bytes, holds, reader)?
+}
+
+/// The cells read so far, of all sheets.
+#[derive(Default)]
+struct Count(usize);
+
+impl Count {
+    /// One more cell; a workbook with more than [`MAX_CELLS`] is refused, because one that is cut would be saved without its end.
+    fn one(&mut self) -> Result<(), Refusal> {
+        self.0 += 1;
+        if self.0 > MAX_CELLS {
+            return Err(Refusal::TooManyCells { count: self.0 as u64, max: MAX_CELLS as u64 });
+        }
+        Ok(())
+    }
+}
+
+/// The names the sheets have in the file, and the ones they get in the package ([`sheet_name`] changes a name Excel does not take): a
+/// formula of an `.ods` file names a sheet by its old name.
+struct Names {
+    old: Vec<String>,
+    new: Vec<String>,
+}
+
+impl Names {
+    fn of(all: Vec<String>) -> Self {
+        let old: Vec<String> = all.into_iter().take(MAX_SHEETS).collect();
+        let mut new: Vec<String> = Vec::with_capacity(old.len());
+        for name in &old {
+            let made = sheet_name(name, &new);
+            new.push(made);
+        }
+        Self { old, new }
+    }
+
+    /// The formula as Excel writes it; `None` for one that has no such form: the cell keeps its value only.
+    fn formula(&self, raw: &str) -> Option<String> {
+        if raw.is_empty() {
+            return None;
+        }
+        let renamed = |old: &str| self.old.iter().position(|n| n == old).and_then(|at| self.new.get(at).cloned()).unwrap_or_else(|| old.to_string());
+        crate::ods_formula::to_excel(raw, &renamed)
+    }
+}
+
+fn unreadable(why: impl std::fmt::Display) -> Refusal {
+    Refusal::Unreadable(why.to_string())
+}
+
+/// The sheets of an `.xls` or an `.ods`: the reader has read all of the file and gives each sheet as a rectangle.
+fn sheets_of<B: Reader<Cursor<Vec<u8>>>>(book: Result<B, B::Error>) -> Result<Vec<Sheet>, Refusal>
+where
+    B::Error: std::fmt::Display,
+{
+    let mut book = book.map_err(unreadable)?;
+    let names = Names::of(book.sheet_names());
+    let mut sheets = Vec::with_capacity(names.old.len());
+    let mut count = Count::default();
+    for name in &names.old {
+        let range = book.worksheet_range(name).map_err(unreadable)?;
+        let mut formulas = HashMap::new();
+        // the formulas of an `.xls` and an `.ods` were read with the values; a sheet the reader has none for keeps its values
+        if let Ok(found) = book.worksheet_formula(name) {
+            if let Some((row0, column0)) = found.start() {
+                for (r, c, raw) in found.cells() {
+                    if let Some(formula) = names.formula(raw) {
+                        formulas.insert((row0 + r as u32, column0 + c as u32), formula);
+                    }
+                }
+            }
+        }
+        let mut cells = Vec::new();
+        if let Some((row0, column0)) = range.start() {
+            for (r, c, data) in range.cells() {
+                let (row, column) = (row0 + r as u32, column0 + c as u32);
+                if let Some(cell) = cell_of(value_of(data), formulas.remove(&(row, column))) {
+                    count.one()?;
+                    cells.push((row + 1, column + 1, cell));
+                }
+            }
+        }
+        sheets.push(Sheet { name: name.clone(), cells });
+    }
+    Ok(sheets)
+}
+
+/// A cell with a value, a formula or both.
+fn cell_of(value: Option<(Value, Option<u32>)>, formula: Option<String>) -> Option<Cell> {
+    match (value, formula) {
+        (Some((value, style)), formula) => Some(Cell { value, formula, style }),
+        (None, Some(formula)) => Some(Cell { value: Value::Empty, formula: Some(formula), style: None }),
+        (None, None) => None,
+    }
+}
+
+/// The last row and the last column a sheet can have, counted from zero.
+const LAST_ROW: u32 = 1_048_575;
+const LAST_COLUMN: u32 = 16_383;
+
+/// The place of a cell in its sheet; an `.xlsb` may name one that no sheet has.
+fn inside((row, column): (u32, u32)) -> Result<(u32, u32), Refusal> {
+    if row > LAST_ROW || column > LAST_COLUMN {
+        return Err(unreadable("a cell lies outside of its sheet"));
+    }
+    Ok((row, column))
+}
+
+type Xlsb = calamine::Xlsb<Cursor<Vec<u8>>>;
+
+/// The values of one sheet of an `.xlsb`, read cell by cell.
+fn values_of(book: &mut Xlsb, name: &str, room: &mut Room) -> Result<BTreeMap<(u32, u32), (Value, Option<u32>)>, Refusal> {
+    let mut values = BTreeMap::new();
+    let mut reader = book.worksheet_cells_reader(name).map_err(unreadable)?;
+    while let Some(cell) = reader.next_cell().map_err(unreadable)? {
+        let place = inside(cell.get_position())?;
+        // a shared text is one text for all cells that name it, until it is copied here
+        if let Some(value) = value_of(&Data::from(cell.get_value().clone())) {
+            room.take((std::mem::size_of::<(u32, u32, Cell)>() + text_in(&value.0)) as u64)?;
+            values.insert(place, value);
+        }
+    }
+    Ok(values)
+}
+
+/// The formulas of one sheet of an `.xlsb`.
+fn formulas_of(book: &mut Xlsb, name: &str, names: &Names, room: &mut Room) -> Result<BTreeMap<(u32, u32), String>, Refusal> {
+    let mut formulas = BTreeMap::new();
+    let mut reader = book.worksheet_cells_reader(name).map_err(unreadable)?;
+    loop {
+        match reader.next_formula() {
+            Ok(Some(cell)) => {
+                let place = inside(cell.get_position())?;
+                if let Some(formula) = names.formula(cell.get_value()) {
+                    room.take(formula.len() as u64)?;
+                    formulas.insert(place, formula);
+                }
+            }
+            Ok(None) => return Ok(formulas),
+            // drop: a formula the reader does not know leaves the sheet with its values
+            Err(_) => return Ok(BTreeMap::new()),
+        }
+    }
+}
+
+/// The sheets of an `.xlsb`. As a rectangle a sheet with two cells far apart would ask for more memory than there is, so no rectangle is
+/// made.
+fn sheets_of_xlsb(bytes: Vec<u8>, mut room: Room) -> Result<Vec<Sheet>, Refusal> {
+    let mut book: Xlsb = calamine::Xlsb::new(Cursor::new(bytes)).map_err(unreadable)?;
+    let names = Names::of(book.sheet_names());
+    let mut sheets = Vec::with_capacity(names.old.len());
+    let mut count = Count::default();
+    for name in &names.old {
+        let values = values_of(&mut book, name, &mut room)?;
+        let mut formulas = formulas_of(&mut book, name, &names, &mut room)?;
+        let mut cells = Vec::with_capacity(values.len());
+        for ((row, column), (value, style)) in values {
+            count.one()?;
+            cells.push((row + 1, column + 1, Cell { value, formula: formulas.remove(&(row, column)), style }));
+        }
+        // what is left has a formula and no value
+        for ((row, column), formula) in formulas {
+            count.one()?;
+            cells.push((row + 1, column + 1, Cell { value: Value::Empty, formula: Some(formula), style: None }));
+        }
+        sheets.push(Sheet { name: name.clone(), cells });
+    }
+    Ok(sheets)
+}
+
+/// The bytes of the text in a value.
+fn text_in(value: &Value) -> usize {
+    match value {
+        Value::Text(text) | Value::Error(text) => text.len(),
+        Value::Empty | Value::Number(_) | Value::Bool(_) => 0,
+    }
 }
 
 fn xml_escape(text: &str) -> String {
@@ -213,17 +428,17 @@ pub fn package_within(sheets: &[Sheet], max_sheet_bytes: u64) -> Result<Vec<u8>,
 /// The workbook at `bytes` (an `.xls`, `.xlsb` or `.ods` file) as an `.xlsx` package.
 ///
 /// # Errors
-/// [`Refusal::Unreadable`] when the file cannot be read or written.
+/// What [`read`] refuses, and [`Refusal::Unreadable`] when the package cannot be written.
 pub fn to_xlsx(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
     package(&read(bytes)?)
 }
 
-/// [`to_xlsx`] with the limit of [`package_within`].
+/// [`to_xlsx`] under `limits`: [`read_within`] and [`package_within`].
 ///
 /// # Errors
-/// [`Refusal::Unreadable`] when the file cannot be read or written, or a sheet is larger than the limit.
-pub fn to_xlsx_within(bytes: &[u8], max_sheet_bytes: u64) -> Result<Vec<u8>, Refusal> {
-    package_within(&read(bytes)?, max_sheet_bytes)
+/// What the two refuse.
+pub fn to_xlsx_within(bytes: &[u8], limits: &Limits) -> Result<Vec<u8>, Refusal> {
+    package_within(&read_within(bytes, limits)?, limits.max_xml_bytes)
 }
 
 #[cfg(test)]

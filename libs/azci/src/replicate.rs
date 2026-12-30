@@ -69,6 +69,28 @@ pub struct Table {
     pub rows: Vec<Row>,
 }
 
+/// What a table of a store is for, by its name. SQLite does not tell `Tools` from `tools`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holds {
+    /// The tools and their bytes, or it belongs to the database: only [`copy_tool`] writes there, which checks the bytes.
+    TheStore,
+    Artifacts,
+    /// What else the store says about its tools.
+    More,
+}
+
+impl Holds {
+    fn of(name: &str) -> Holds {
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
+            "tools" | "chunks" => Holds::TheStore,
+            ARTIFACTS => Holds::Artifacts,
+            name if ["sqlite_", "libsql_", "_"].iter().any(|own| name.starts_with(own)) => Holds::TheStore,
+            _ => Holds::More,
+        }
+    }
+}
+
 /// Where tools come from.
 pub trait ToolSource {
     /// Every tool, with all the columns the source has.
@@ -502,11 +524,7 @@ impl ToolSource for Sql<'_> {
         let names = self.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?;
         names
             .into_iter()
-            // the tools, and the databases' own tables
-            .filter(|n| n != "tools" && n != "chunks")
-            .filter(|n| {
-                !["sqlite_", "libsql_", "_"].iter().any(|own| n.starts_with(own))
-            })
+            .filter(|name| Holds::of(name) != Holds::TheStore)
             .map(|name| -> Result<Table, String> {
                 let schema = self
                     .query(&format!(
@@ -685,7 +703,8 @@ impl Shelf {
         let Some(file) = self.folder.get("index.json", &self.scratch)? else {
             return Ok(None);
         };
-        let text = fs::read(&file).map_err(|e| format!("index.json: {e}"))?;
+        // as much as is read of a web store
+        let text = crate::fsio::read_capped(&file, location::LARGEST_ANSWER as usize)?;
         parse_index(&text).map(Some)
     }
 
@@ -731,6 +750,9 @@ impl ToolSource for Shelf {
         let mut file = fs::File::open(blob).map_err(failed)?;
         // as many pieces of the file as the tool has chunks
         let piece = file.metadata().map_err(failed)?.len().div_ceil(chunks).max(1);
+        if piece > LARGEST_CHUNK {
+            return Err(format!("a chunk of {digest} is too large"));
+        }
         file.seek(SeekFrom::Start(number.saturating_mul(piece)))
             .map_err(failed)?;
         let mut data = Vec::new();
@@ -1037,18 +1059,19 @@ fn replicate_rows(
     for tool in all.iter().filter(|tool| wanted(tool)) {
         copy_tool(from, to, tool, say)?;
     }
-    for table in from.tables()? {
-        if table.name == ARTIFACTS {
-            // an artifact is for one machine and one Wasmer: it is not carried along with a
-            // tool, only with a whole store
-            if names.is_empty() {
+    // whoever asks for one tool gets that one: an artifact is for one machine and one Wasmer, and the other tables speak of all tools
+    for table in from.tables()?.into_iter().filter(|_| names.is_empty()) {
+        match Holds::of(&table.name) {
+            // the index of a folder or of a web address can name one all the same: its rows would exchange tools here whose bytes nobody checked
+            Holds::TheStore => say(format!("left out the table {:?} of the source: only the tools themselves are copied into it", table.name)),
+            Holds::Artifacts => {
+                let table = Table { name: ARTIFACTS.to_string(), ..table };
                 let before = artifact_rows(to)?;
                 copy_artifacts(from, to, &table, say)?;
                 to.add_table(&table)?;
                 release_artifacts(to, &before, say)?;
             }
-        } else {
-            to.add_table(&table)?;
+            Holds::More => to.add_table(&table)?,
         }
     }
     Ok(())

@@ -1618,8 +1618,8 @@ fn generate_chrome_layout_with_timeout(
         original_content.clone()
     };
 
-    let temp_html = temp_dir.join(format!("chrome_layout_{}.html", std::process::id()));
-    fs::write(&temp_html, &extraction_html).map_err(|e| format!("write temp html: {}", e))?;
+    let temp_html = crate::reftest::scratch_page(temp_dir, &extraction_html)
+        .map_err(|e| format!("write temp html: {}", e))?;
 
     let ran = Run::new(
         Program::named(chrome_path),
@@ -1632,7 +1632,7 @@ fn generate_chrome_layout_with_timeout(
             "--disable-gpu".to_string(),
             "--dump-dom".to_string(),
             format!("--window-size={},{}", width, height),
-            format!("file://{}", temp_html.display()),
+            format!("file://{}", temp_html.path().display()),
         ],
         cdp::variables(),
         Time::AtMost(Duration::from_secs(10)),
@@ -1640,7 +1640,7 @@ fn generate_chrome_layout_with_timeout(
     .out(Output::Kept(Cap::first(DOM_BYTES)))
     .err(Output::Dropped)
     .run();
-    let _ = fs::remove_file(&temp_html); // drop: a page that stays in the temporary folder harms nobody
+    drop(temp_html);
     let ran = ran.map_err(|e| e.to_string())?;
     if !ran.went_well() {
         return Err(format!("Chrome {}", ran.end));

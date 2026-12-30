@@ -16,7 +16,7 @@ use super::{
     site::{overlap, Overlap},
 };
 use crate::{
-    ctl::Ctl, durable::Expect, local, ops, s3::VERSIONED_GROUP, same_etag, transfer, BatchDelete,
+    ctl::Ctl, durable::Expect, local, ops, quarantine::{self, OnTheCopy}, s3::VERSIONED_GROUP, same_etag, transfer, BatchDelete,
     BatchMove, BatchPut, Drive, DriveError, ObjectInfo, Precondition,
 };
 
@@ -70,6 +70,8 @@ pub struct Report {
     pub left: Vec<String>,
     /// The folders of git repositories that came without their settings and hooks.
     pub without_settings: Vec<String>,
+    /// The files at the target, by their keys, whose disk did not take the system's mark "downloaded".
+    pub unmarked: Vec<String>,
 }
 
 /// The proof that a file is in place at the target. Made by [`run`] when a file landed, never
@@ -713,6 +715,12 @@ pub fn run(
                 // besides its bytes (tags, labels, the resource fork); what the disk of the copy
                 // would not take decides what happens to the source (X-DELTA-AZDRIVE-FILES-16).
                 let lost = lost_attributes(source, target, file);
+                if let Some(to) = target.local_path(&file.target_key) {
+                    match quarantine::carry(source.local_path(&file.source_key).as_deref(), &to) {
+                        OnTheCopy::AsItShould => {}
+                        OnTheCopy::Missing => out.unmarked.push(file.target_key.clone()),
+                    }
+                }
                 match attrs_outcome(&lost, removes_source, &file.source_key) {
                     AttrsOutcome::KeepSource(why) => {
                         out.failed

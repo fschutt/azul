@@ -151,6 +151,51 @@ fn an_earlier_transcript_of_another_meeting_or_over_lines_in_hand_is_not_taken()
     assert_eq!(empty.lines(), 0);
 }
 
+/// The file is written whole: whoever called back at once had the transcript of the call before overwritten by the first new line.
+#[test]
+fn whoever_is_back_before_the_text_is_let_go_keeps_it() {
+    let mut t = Transcription::new();
+    t.meeting = "room-1".to_string();
+    t.zero_unix_ms = 1;
+    t.take_said(&said("Ana", "first call", 1, 0, 100));
+    t.leave();
+    // the file did not have the last line yet when it was read
+    t.resume("room-1", "");
+    t.take_unsaved();
+    t.pump();
+    t.take_said(&said("Ana", "second call", 5_000, 0, 100));
+    let text = t.take_unsaved().expect("a line was added");
+    assert_eq!(lines_of(&text).iter().map(|line| line["text"].clone()).collect::<Vec<_>>(), ["first call", "second call"]);
+}
+
+/// The same loss, when the text of another call was still in hand while this one's file was read.
+#[test]
+fn the_text_of_a_call_before_does_not_cost_this_one_its_earlier_transcript() {
+    const EARLIER: &str = "{\"t0_us\":0,\"t1_us\":9000000,\"speaker\":\"Ben\",\"text\":\"last week\"}\n";
+    let left_room_1 = || {
+        let mut t = Transcription::new();
+        t.meeting = "room-1".to_string();
+        t.zero_unix_ms = 1;
+        t.take_said(&said("Ana", "hello there", 1, 0, 100));
+        t.leave();
+        t.resume("room-2", EARLIER);
+        assert_eq!((t.meeting(), t.lines()), ("room-1", 1), "the first text is not written yet");
+        t.take_unsaved();
+        t
+    };
+    let mut waited = left_room_1();
+    waited.pump();
+    let mut at_once = left_room_1();
+    at_once.start("room-2", 50);
+    at_once.stop();
+    for t in [&mut waited, &mut at_once] {
+        assert_eq!((t.meeting(), t.lines()), ("room-2", 1));
+        t.take_said(&said("Ana", "today", 50, 0, 100));
+        let text = t.take_unsaved().expect("a line was added");
+        assert!(text.starts_with(EARLIER) && text.contains("today") && !text.contains("hello there"), "{text}");
+    }
+}
+
 #[test]
 fn a_full_file_stops_the_lines_and_says_so_once() {
     let mut t = Transcription::new();
@@ -364,4 +409,76 @@ fn only_the_newest_answers_are_written_to_the_settings_file() {
     assert_eq!(back.transcribe_asked.len(), store::MAX_ASKED);
     assert_eq!(back.transcribe_asked.last().map(String::as_str), Some(format!("+r{}", store::MAX_ASKED + 4).as_str()));
     assert_eq!(back.transcribe_asked.first().map(String::as_str), Some("+r5"));
+}
+
+/// The question stood over the whole direct call, and no button answered it: such a call has no room that the answer could belong to.
+#[test]
+fn a_direct_call_takes_the_answer_for_itself_and_the_next_one_asks_again() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(RoomSession::new(String::new(), rooms::Relay::Default));
+    let begins = |s: &mut MeetState| {
+        s.room.as_mut().expect("a room").enter_direct();
+        s.direct.in_call = true;
+        s.remotes.push(Remote::new(2, String::from("node-ben")));
+        assert!(asks(s) && !lets_others(s));
+    };
+    begins(&mut s);
+    answer(&mut s, true);
+    assert!(!asks(&s) && lets_others(&s) && s.transcription.consent().me());
+    let _ = leave_meeting(&mut s);
+    begins(&mut s);
+    answer(&mut s, false);
+    assert!(!asks(&s) && !lets_others(&s) && !s.transcription.consent().me());
+    assert!(kit_prefs(&s.kit).transcribe_asked.is_empty(), "it is the answer to no room");
+}
+
+/// The button did nothing in a direct call: it has no room, so the lines had no file.
+#[test]
+fn a_direct_call_is_written_behind_the_ones_before_it_and_only_with_the_voices_that_said_yes() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(RoomSession::new(String::new(), rooms::Relay::Default));
+    s.room.as_mut().expect("a room").enter_direct();
+    s.direct.in_call = true;
+    s.remotes.push(Remote::new(2, String::from("node-ben")));
+    let ben = s.remotes[0].key;
+    toggle(&mut s);
+    assert!(!s.transcription.wants(), "the file is written whole: the lines of the calls before have to be here first");
+    s.direct.earlier_text = EarlierText::Asked;
+    let before = "{\"t0_us\":0,\"t1_us\":1000000,\"speaker\":\"Carl\",\"text\":\"the call before\"}\n";
+    earlier_read(&mut s, store::DIRECT_CALLS_ROOM, Some(before));
+
+    toggle(&mut s);
+    assert!(s.transcription.wants());
+    assert!(!s.transcription.takes(Voice::Remote(ben)) && !s.transcription.takes(Voice::Me), "nobody said yes yet");
+    on_consent(&mut s, ben, ON);
+    assert!(s.transcription.takes(Voice::Remote(ben)) && !s.transcription.takes(Voice::Me));
+    let now = data_tree::wall_ms();
+    s.transcription.take_said(&said("Ben", "hello", now, 0, 100));
+    let text = s.transcription.take_unsaved().expect("a line was added");
+    assert_eq!(lines_of(&text).iter().map(|line| line["text"].clone()).collect::<Vec<_>>(), ["the call before", "hello"]);
+    let key = crate::notes::transcript_key(s.transcription.meeting()).expect("a file");
+    assert!(key.ends_with("meet/_direct-calls/transcript.jsonl"), "{key}");
+
+    let _ = leave_meeting(&mut s);
+    assert!(!s.transcription.wants() && !s.transcription.consent().any(), "the yes was for this call");
+    assert_eq!(s.direct.earlier_text, EarlierText::NotRead, "the next call reads what this one wrote");
+}
+
+/// Whoever looked something up in the settings during a call was missing from the transcript for as long.
+#[test]
+fn the_settings_over_a_call_take_no_permission_back() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(RoomSession::new(String::new(), rooms::Relay::Default));
+    s.room.as_mut().expect("a room").enter_direct();
+    s.direct.in_call = true;
+    answer(&mut s, true);
+    kit::open_settings(&s.kit, None);
+    sync_consent(&mut s);
+    assert!(s.transcription.consent().me());
+    let _ = leave_meeting(&mut s);
+    sync_consent(&mut s);
+    assert!(!s.transcription.consent().me(), "the call is over");
 }

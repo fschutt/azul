@@ -298,6 +298,12 @@ impl ProgramCacheObserver for ShaderDiskCache {
     }
 }
 
+/// Where [`GpuTrial`](crate::desktop::shell2::common::gpu_trial::GpuTrial) keeps the mark of a
+/// start, beside the shaders: a person who empties the caches has the GPU tried again.
+pub(crate) fn gpu_trial_dir() -> Option<PathBuf> {
+    get_shader_cache_base_dir().map(|shaders| shaders.with_file_name("gpu-start"))
+}
+
 /// Get the base directory for shader cache.
 fn get_shader_cache_base_dir() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]

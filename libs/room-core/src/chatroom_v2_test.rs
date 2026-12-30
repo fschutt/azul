@@ -98,9 +98,9 @@ impl Service {
     fn handle(&mut self, me: &Identity, call: &Call) -> (u16, String) {
         let mut caller = String::new();
         if call.signed {
-            let headers = me.request_headers(call.method, &call.path, self.now, &call.body);
+            let headers = me.request_headers(&call.to_sign("http://meet.test", self.now));
             let ts: u64 = headers[1].1.parse().unwrap();
-            let input = crypto::request_input(call.method, &call.path, ts, &call.body);
+            let input = call.to_sign("http://meet.test", ts).text();
             if !crypto::verify(&headers[0].1, &headers[2].1, &input) {
                 return reply(401, json!({ "error": "bad_signature" }));
             }

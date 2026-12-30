@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::Program;
+
 /// Where to look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Places {
@@ -12,6 +14,9 @@ pub enum Places {
     Path,
     /// Then the folders that a login shell usually adds: those of Homebrew, `/usr/local/bin`, `~/.local/bin` and `~/.cargo/bin`.
     PathAndUsual,
+    /// The folders that only the administrator of the machine writes, and never `PATH`: `/usr/bin` and its like, `System32` on Windows. For a program
+    /// that gets the rights of the administrator or the person's password: with `~/bin` first in `PATH`, a file `~/bin/sudo` would get it.
+    OfTheSystem,
 }
 
 /// Why there is no path.
@@ -38,11 +43,22 @@ pub fn find(name: &str, places: Places) -> Result<PathBuf, NotFound> {
 ///
 /// It is in none of these places.
 pub fn find_in(name: &str, path: Option<&OsStr>, places: Places) -> Result<PathBuf, NotFound> {
-    let mut folders: Vec<PathBuf> = path.map(|path| std::env::split_paths(path).collect()).unwrap_or_default();
-    if places == Places::PathAndUsual {
-        folders.extend(usual());
-    }
+    let on_path = || path.map(|path| std::env::split_paths(path).collect::<Vec<PathBuf>>()).unwrap_or_default();
+    let folders = match places {
+        Places::Path => on_path(),
+        Places::PathAndUsual => [on_path(), usual()].concat(),
+        Places::OfTheSystem => of_the_system(),
+    };
     among(name, &folders, &has_developer_tools)
+}
+
+/// The program `name` that was installed together with `own`, the file of a program of ours: the one in the same folder. An older one that `PATH` names first
+/// is not taken for it. When there is none beside `own`, it is the one on `PATH`.
+#[must_use]
+pub fn installed_with(own: &Path, name: &'static str) -> Program {
+    // the second is where the file is, when `own` is a link to it
+    let folders: Vec<PathBuf> = [Some(own.to_path_buf()), own.canonicalize().ok()].into_iter().flatten().filter_map(|own| own.parent().map(Path::to_path_buf)).collect();
+    among(name, &folders, &|| true).map_or(Program::on_path(name), Program::File)
 }
 
 /// The value of `PATH` without its empty and relative parts. `None` when no other part is there.
@@ -88,6 +104,25 @@ fn is_program(file: &Path) -> bool {
     }
     #[cfg(not(unix))]
     about.is_file()
+}
+
+#[cfg(not(windows))]
+fn of_the_system() -> Vec<PathBuf> {
+    // (NixOS keeps the programs with the rights of root in a folder of their own)
+    let nixos: &[&str] = if cfg!(target_os = "linux") { &["/run/wrappers/bin", "/run/current-system/sw/bin"] } else { &[] };
+    ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].iter().chain(nixos).map(PathBuf::from).collect()
+}
+
+/// Windows says where its folder is; the variable `SystemRoot` can say anything.
+#[cfg(windows)]
+fn of_the_system() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut room = [0u16; 512];
+    // SAFETY: the room is as long as the call is told, and it writes no more.
+    let length = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(room.as_mut_ptr(), room.len() as u32) };
+    // 0 is an error, and more than the room means that nothing was written
+    let path = room.get(..length as usize).filter(|path| !path.is_empty());
+    path.map(|path| PathBuf::from(OsString::from_wide(path))).into_iter().collect()
 }
 
 fn usual() -> Vec<PathBuf> {

@@ -158,15 +158,15 @@ fn hand_over(info: &mut CallbackInfo, file: &Path, offer: &Offer, open_with: boo
     }
 }
 
+/// Writes a mail or an attachment to `path` for this account alone: also a mail that came encrypted passes here.
+fn stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    azul_storage::durable::replace_cache_private(path, bytes)
+}
+
 /// Stages the offer, hands it over and removes the staged file (the engine copied it).
 fn share_offer(s: &MailApp, info: &mut CallbackInfo, uid: u32, index: Option<usize>, offer: &Offer, open_with: bool) -> Handed {
     let path = staged_path(&s.data_root, uid, index);
-    if let Some(folder) = path.parent() {
-        if let Err(e) = std::fs::create_dir_all(folder) {
-            return Handed::Failed(e.to_string());
-        }
-    }
-    if let Err(e) = std::fs::write(&path, &offer.bytes) {
+    if let Err(e) = stage(&path, &offer.bytes) {
         return Handed::Failed(e.to_string());
     }
     let answer = hand_over(info, &path, offer, open_with);

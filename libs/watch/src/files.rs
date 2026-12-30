@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    hash::{DefaultHasher, Hash, Hasher as _},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -133,19 +134,69 @@ const FRESH_MS: u64 = 1_000;
 
 /// Whether the next change can leave the stamp as it is.
 #[must_use]
-pub fn is_fresh(stamp: &Stamp, now_ms: u64) -> bool {
-    u64::try_from(stamp.1 / 1_000_000).is_ok_and(|changed| changed.saturating_add(FRESH_MS) > now_ms)
+pub fn is_fresh(stamp: &PlaceStamp, now_ms: u64) -> bool {
+    u64::try_from(stamp.latest / 1_000_000).is_ok_and(|changed| changed.saturating_add(FRESH_MS) > now_ms)
+}
+
+/// The stamp of a place. A folder does not change when a file in it is written in its place, for example when `/etc/sudoers.d/90-admin` gets one more line,
+/// so the stamps of the files in it are here too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaceStamp {
+    own: Stamp,
+    /// The latest time of them all.
+    latest: i64,
+    /// The sum of a digest of each file below, so their order does not count.
+    below: u64,
 }
 
 /// The stamp of the file; `None` when it does not exist.
 #[must_use]
 pub fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = fs::metadata(path).ok()?;
+    fs::metadata(path).ok().map(|meta| stamp_of(&meta))
+}
+
+fn stamp_of(meta: &fs::Metadata) -> Stamp {
     #[cfg(unix)]
-    let number = std::os::unix::fs::MetadataExt::ino(&meta);
+    let number = std::os::unix::fs::MetadataExt::ino(meta);
     #[cfg(not(unix))]
     let number = 0;
-    Some((number, about(&meta).changed, meta.len()))
+    (number, about(meta).changed, meta.len())
+}
+
+/// The stamp of a place; `None` when it does not exist. This is asked with each look, so it reads no content: about 1 ms for the 450 names of a server.
+#[must_use]
+pub fn place_stamp(place: &Place) -> Option<PlaceStamp> {
+    let meta = fs::metadata(&place.path).ok()?;
+    let own = stamp_of(&meta);
+    let mut stamp = PlaceStamp { own, latest: own.1, below: 0 };
+    if meta.is_dir() {
+        // whoever can fill a folder does not make each look long: what is behind that is found by the word of the kernel, or when the place is read again
+        let mut names = MOST_NAMES;
+        stamp_below(&place.path, DEPTH, place.holds, &mut names, &mut stamp);
+    }
+    Some(stamp)
+}
+
+/// Adds the files that [`look`] reads. A link counts itself, and not what it leads to.
+fn stamp_below(path: &Path, depth: usize, holds: Holds, names: &mut usize, stamp: &mut PlaceStamp) {
+    for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+        let Some(left) = names.checked_sub(1) else { return };
+        *names = left;
+        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if !is_folder && holds == Holds::Units && !is_unit(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        // drop: a file that went away in between, which the next look sees
+        let Ok(meta) = entry.metadata() else { continue };
+        let of_file = stamp_of(&meta);
+        let mut hasher = DefaultHasher::new();
+        (entry.file_name(), of_file).hash(&mut hasher);
+        stamp.below = stamp.below.wrapping_add(hasher.finish());
+        stamp.latest = stamp.latest.max(of_file.1);
+        if is_folder && depth > 1 {
+            stamp_below(&entry.path(), depth - 1, holds, names, stamp);
+        }
+    }
 }
 
 fn closed(meta: &fs::Metadata) -> Mark {

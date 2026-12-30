@@ -2408,7 +2408,8 @@ pub fn generate_reflect_macro(standard: CppStandard) -> String {
              (uintptr_t)(fromJsonFn))\r\n\r\n",
         );
         code.push_str("#define AZ_REFLECT_FULL(structName, serializeFn, deserializeFn) \\\r\n");
-        code.push_str("    static const uint64_t structName##_type_id_storage = 0; \\\r\n");
+        // not const: see `type_id_holder` below
+        code.push_str("    static uint64_t structName##_type_id_storage = 0; \\\r\n");
         code.push_str(
             "    static uint64_t structName##_type_id() { return \
              (uint64_t)(&structName##_type_id_storage); } \\\r\n",
@@ -2493,10 +2494,12 @@ pub fn generate_template_reflection(standard: CppStandard) -> String {
     code.push_str(
         "    // static. The address is unique per T and has program-lifetime storage.\r\n",
     );
+    code.push_str("    // It is not const: a linker may give equal read-only data one address\r\n");
+    code.push_str("    // (/OPT:ICF), and then two types have one number.\r\n");
     code.push_str("    template<class T>\r\n");
-    code.push_str("    struct type_id_holder { static const uint64_t value; };\r\n");
+    code.push_str("    struct type_id_holder { static uint64_t value; };\r\n");
     code.push_str("    template<class T>\r\n");
-    code.push_str("    const uint64_t type_id_holder<T>::value = 0;\r\n\r\n");
+    code.push_str("    uint64_t type_id_holder<T>::value = 0;\r\n\r\n");
     code.push_str("    // Destroy-in-place ONLY: `ptr` points into a Rust-side allocation\r\n");
     code.push_str("    // (AzRefAny_newC memcpys the model into its own alloc and deallocates\r\n");
     code.push_str("    // that alloc itself right after invoking this destructor). A `delete`\r\n");
@@ -3534,3 +3537,7 @@ fn field_accessor_docs(standard: CppStandard) -> String {
     code.push_str("//\r\n");
     code
 }
+
+#[cfg(test)]
+#[path = "type_number_test.rs"]
+mod type_number_test;

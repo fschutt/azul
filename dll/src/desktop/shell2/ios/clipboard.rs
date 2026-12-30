@@ -13,6 +13,7 @@ use objc::{
     runtime::{Object, YES},
     sel, sel_impl,
 };
+use azul_layout::managers::clipboard::CopyReceipt;
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Platform};
 
 use super::super::common::clipboard::{ClipboardCopy, Published, Secrecy, MAX_FLAVOR_BYTES};
@@ -152,9 +153,10 @@ unsafe fn options_of_a_secret() -> *mut Object {
 /// Every flavor of the fan-out is published, which is what makes a paste land
 /// in Pages or Mail as styled text rather than flattened plain text.
 ///
-/// `setItems:` returns nothing, so what was handed over is [`Published::NotKnown`]. There is no question that answers it here:
+/// `setItems:` returns nothing, so what was handed over is [`Published::NotYet`]. There is no question that answers it here:
 /// `changeCount` goes up only at the end of the current event loop (its documentation says so), a comparison at this place would
-/// refuse every copy. And reading the items shows the person a notice, or a question, when they are those of another app.
+/// refuse every copy. [`copy_outcome`] makes it in a later pass. And reading the items shows the person a notice, or a question,
+/// when they are those of another app.
 pub fn write_copy(copy: &ClipboardCopy) -> Published {
     let payload = copy.payload();
     unsafe {
@@ -205,10 +207,11 @@ pub fn write_copy(copy: &ClipboardCopy) -> Published {
         if count == 0 {
             return Published::Refused;
         }
+        let handed_over = Published::NotYet(change_count(pb));
         match copy.secrecy() {
             Secrecy::Ordinary => {
                 let () = msg_send![pb, setItems: items];
-                Published::NotKnown
+                handed_over
             }
             Secrecy::Secret => {
                 let options = options_of_a_secret();
@@ -217,8 +220,30 @@ pub fn write_copy(copy: &ClipboardCopy) -> Published {
                     return Published::Unmarked;
                 }
                 let () = msg_send![pb, setItems: items options: options];
-                Published::NotKnown
+                handed_over
             }
+        }
+    }
+}
+
+/// How often the content of the pasteboard was replaced since the device started: the receipt of a copy is this number from
+/// before it. Asking for it reads no content, so iOS shows nothing.
+unsafe fn change_count(pb: *mut Object) -> CopyReceipt {
+    let count: isize = msg_send![pb, changeCount];
+    CopyReceipt(count as u64)
+}
+
+/// What became of the copy whose receipt is the change count from before it: iOS took it when the number is another one now.
+pub fn copy_outcome(before: CopyReceipt) -> Published {
+    unsafe {
+        let pb = general();
+        if pb.is_null() {
+            return Published::Refused;
+        }
+        if change_count(pb) == before {
+            Published::NotYet(before)
+        } else {
+            Published::Done
         }
     }
 }

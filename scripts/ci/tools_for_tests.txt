@@ -2,4 +2,3 @@
 # The owner says yes to each row before it is loaded for the first time. No product contains one of them.
 # name | version | system | address | sha256 | folder with the program | the test that needs it
 zig | 0.16.0 | x86_64-linux | https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz | 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00 | zig-x86_64-linux-0.16.0 | azul-doc: azul_zig_passes_zig_ast_check
-node | 22.24.0 | x86_64-linux | https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz | d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2 | node-v22.24.0-linux-x64/bin | own_gates.txt: worker-deploys (node:sqlite, which the Node 20 of Debian has not) and azproxy-action

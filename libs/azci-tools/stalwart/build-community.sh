@@ -20,7 +20,7 @@ case "$(uname -s)-$HOST" in Linux-x86_64 | Linux-aarch64) ;; *) die "the build h
 # What is built, by commit: a tag can be moved.
 case "$VERSION" in v1.3.2) COMMIT=afc56f6ed00d7cf58a03fff6d44afeff26f24ce4 ;; *) die "no commit is pinned for $VERSION" ;; esac
 case "$CLI" in
-  v2.0.1) TOOL_COMMIT=d499065
+  v2.0.1) TOOL_COMMIT=d499065a1e71bbfcddca0dc73a4ccda5aa0e9916
     TOOL_SHA_x86_64=c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827
     TOOL_SHA_aarch64=50ed6fb74fccd97d42d0c0c18921b9fc2b7ea87eb33f494d2a8263ac74d3d4f7 ;;
   *) die "no hashes are pinned for the CLI $CLI" ;;
@@ -61,7 +61,7 @@ fi
 fetch() { # DIR URL COMMIT TAG
   [ -d "$1/.git" ] || git init -q "$1"
   git -C "$1" fetch -q --depth 1 "$2" "refs/tags/$4" < /dev/null
-  case "$(git -C "$1" rev-parse 'FETCH_HEAD^{commit}')" in "$3"*) ;; *) die "$4 of $2 is not the pinned commit $3" ;; esac
+  case "$(git -C "$1" rev-parse 'FETCH_HEAD^{commit}')" in "$3") ;; *) die "$4 of $2 is not the pinned commit $3" ;; esac
   git -C "$1" checkout -q -f --detach 'FETCH_HEAD^{commit}' && git -C "$1" clean -q -ffdx
 }
 SRC="$WORK/stalwart-$VERSION-community" TOOL="$WORK/stalwart-cli-$CLI"

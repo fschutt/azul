@@ -386,8 +386,8 @@ pub(crate) struct Next {
     pub(crate) jobs: Vec<WsJob>,
     /// Links to open in the system browser after the window state lock is dropped.
     pub(crate) open_urls: Vec<String>,
-    /// Texts for the clipboard.
-    pub(crate) copy: Vec<String>,
+    /// Texts for the clipboard, with what is said when they are there.
+    pub(crate) copy: Vec<(String, crate::ws_copying::Copied)>,
     /// What the person wanted next when he logged in: it is done like a press.
     pub(crate) act: Option<crate::ws_actions::Act>,
     /// The dialog of the system is opened with this reason: one of the jobs waits for its answer.
@@ -916,8 +916,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                     let provider = found.provider_name();
                     view.discovery = Some(found);
                     if let Some(entry) = ws.workspace.domain_mut(&domain) {
-                        // the company the user chose on page 4 stays when the provider's page says nothing
-                        if provider.is_some() {
+                        // the company the user chose on page 4 stays when the provider's page says nothing, and when the page calls itself
+                        // something else ("IONOS (domainconnect.ionos.com)"): the field for its key goes by the name that the app knows
+                        let known = |name: &Option<String>| name.as_deref().is_some_and(|name| crate::ws_cloudflare::known(name).is_some());
+                        if provider.is_some() && (known(&provider) || !known(&entry.provider)) {
                             entry.provider = provider;
                         }
                         entry.path = match route {
@@ -1466,6 +1468,9 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     };
     let m = &mut *guard;
     let next = heard(&mut m.ws, said);
+    if let Some((_, copied)) = next.copy.last() {
+        m.copies(copied.clone());
+    }
     let _counted = m.ws.recount(&next.jobs);
     let save = if next.save { m.ws.take_save() } else { None };
     let limits = m.ws.limits.clone();
@@ -1481,7 +1486,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     for url in &next.open_urls {
         crate::ws_actions::open_url(&app, url);
     }
-    for text in &next.copy {
+    for (text, _) in &next.copy {
         crate::ws_look::copy_text(&mut info, text);
     }
     if let Some(why) = &next.ask {

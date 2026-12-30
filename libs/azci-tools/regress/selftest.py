@@ -5,10 +5,11 @@
 2. wasmcargo.build starts the package of cargo with the arguments of the caller,
 3. wasmcargo.failed_command prints the failed compiler call without the --extern and -L pairs,
 4. the relabel of regress-run.sh: a case that fails on both engines gets FAILS-ON-BOTH on both lines, nothing else changes,
-5. every case.toml loads and names a script or command that exists,
-6. a script with a placeholder is refused, and a script reads its folder from the environment, whatever the folder is called.
+5. run_case.download keeps no file whose digest is wrong,
+6. every case.toml loads and names a script or command that exists,
+7. a script with a placeholder is refused, and a script reads its folder from the environment, whatever the folder is called.
 <work folder> is where the helper makes its folders (nothing is made outside of it)."""
-import os, pathlib, re, subprocess, sys
+import hashlib, os, pathlib, re, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 if len(sys.argv) != 2:
@@ -89,7 +90,19 @@ if m:
     expect("relabel", got, ["FAILS-ON-BOTH", "FAILS-ON-BOTH", "REGRESSION", "ok", "ok", "FAIL", "FAILS-ON-BOTH", "FAILS-ON-BOTH", "REGRESSION"])
     expect("the exit code line counts FAILS-ON-BOTH", "FAILS-ON-BOTH)( |$)" in script, True)
 
-# 5. the cases
+# 5. a download whose digest is wrong leaves no file that the next start would take
+there, wanted = WORK / "package", WORK / "tool.webc"
+there.write_text("not the package")
+wanted.unlink(missing_ok=True)
+try:
+    run_case.download(there.as_uri(), wanted, "0" * 64)
+    expect("a wrong digest is refused", "taken", "refused")
+except run_case.Skip:
+    expect("a wrong digest leaves no file", wanted.exists(), False)
+run_case.download(there.as_uri(), wanted, hashlib.sha256(b"not the package").hexdigest())
+expect("the right one gets its name", wanted.read_text(), "not the package")
+
+# 6. the cases
 for d in sorted((HERE / "cases").iterdir()):
     try:
         case = run_case.load_case(d.name)
@@ -103,7 +116,7 @@ for d in sorted((HERE / "cases").iterdir()):
             failed.append("case " + d.name)
             print(f"FAIL case {d.name}: the command names {script_name}, which is not in the folder")
 
-# 6. no path goes into the text of a script
+# 7. no path goes into the text of a script
 ODD = WORK / 'odd"; touch gone-wrong; "' / "cases" / "one"
 ODD.mkdir(parents=True, exist_ok=True)
 CASE = 'id = "one"\ntitle = "t"\nguards = ["x"]\nkind = "engine"\nowner = "tools"\n[run]\ncommand = \'%s\'\n[pass]\nexit = 0\n'

@@ -419,7 +419,7 @@ fn the_files_of_a_job_go_into_the_results_and_never_through_a_link_that_is_there
     fs::create_dir_all(job.work().join(".git")).unwrap();
     fs::write(job.work().join(".git/config"), "of the job").unwrap();
     fs::write(job.dir.join("outputs"), ".git\0.git/config\0agents\0agents/new.plist\0one.txt\0").unwrap();
-    let copied = copy_outputs(&job, &results, &Back::All);
+    let copied = copy_outputs(Worker::locked(), &job, &results, &Back::All);
     assert!(!outside.join("new.plist").exists(), "the file went through the link");
     assert_eq!(fs::read_to_string(outside.join("theirs.txt")).unwrap(), "theirs");
     copied.unwrap();
@@ -435,7 +435,7 @@ fn the_files_of_a_job_go_into_the_results_and_never_through_a_link_that_is_there
     fs::write(results.join("src/notes.txt"), "theirs").unwrap();
     fs::write(job.work().join("src"), "of the job").unwrap();
     fs::write(job.dir.join("outputs"), "src\0").unwrap();
-    let why = copy_outputs(&job, &results, &Back::All).unwrap_err();
+    let why = copy_outputs(Worker::locked(), &job, &results, &Back::All).unwrap_err();
     assert!(why.starts_with("copying src: "), "{why}");
     assert_eq!(fs::read_to_string(results.join("src/notes.txt")).unwrap(), "theirs");
 }
@@ -497,7 +497,7 @@ fn a_branch_with_two_names_for_one_place_neither_reads_nor_writes_outside_of_the
         }
         fs::write(home.join("key"), "of the person").unwrap();
         laid_out(&top, tree);
-        let copied = copy_checkout(&top, &work);
+        let copied = copy_checkout(Worker::locked(), &top, &work);
         assert_eq!(fs::read_to_string(home.join("key")).unwrap(), "of the person", "tree {number}");
         assert_eq!(fs::read_dir(&home).unwrap().count(), 1, "tree {number}: a file came into the home");
         let mut files = tree.iter().filter_map(|(name, entry)| match entry {
@@ -536,7 +536,7 @@ fn a_file_behind_a_link_of_the_checkout_does_not_go_to_a_job() {
     }
     fs::write(bed.join("home/key"), "of the person").unwrap();
     std::os::unix::fs::symlink("../home", bed.join("checkout/keys")).unwrap();
-    let why = copy_files(&bed.join("checkout"), &bed.join("work"), &["keys/key".to_string()]).unwrap_err();
+    let why = copy_files(&bed.join("checkout"), &bed.join("work"), &["keys/key".to_string()], &mut file_worker::aloud).unwrap_err();
     assert!(why.contains("is a link"), "{why}");
     assert_eq!(fs::read_dir(bed.join("work")).unwrap().count(), 0);
 }
@@ -555,7 +555,7 @@ fn a_checkout_comes_to_a_job_as_it_is() {
     fs::remove_file(top.join("a/up")).unwrap();
     // the person may have a link to the checkout itself
     std::os::unix::fs::symlink("checkout", bed.join("link")).unwrap();
-    copy_checkout(&bed.join("link"), &work).unwrap();
+    copy_checkout(Worker::locked(), &bed.join("link"), &work).unwrap();
     assert_eq!(fs::read(work.join("a/b/c.txt")).unwrap(), b"one\r\ntwo\0");
     assert_eq!(fs::read(work.join("a/empty")).unwrap(), b"changed");
     assert_eq!(fs::metadata(work.join("a/run.sh")).unwrap().permissions().mode() & 0o777, 0o755);

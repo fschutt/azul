@@ -12,9 +12,9 @@ use std::collections::HashMap;
 
 /// Larger scripts are not read.
 pub const LARGEST_SCRIPT: usize = 1 << 20;
-/// More commands in one script are not listed.
+/// More commands in one script are not listed: the list ends with one of [`Kind::Dynamic`] then.
 const MOST_COMMANDS: usize = 20_000;
-/// Command substitutions nested deeper are not read.
+/// Command substitutions nested deeper are not read: one command of [`Kind::Dynamic`] stands for them.
 const DEEPEST: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub enum Kind {
     Program,
     /// Part of the shell: `cd`, `echo`, `export`, `test`.
     Builtin,
-    /// The name is made up when the script runs, or it is `eval`.
+    /// The name is made up when the script runs, or it is `eval`, or it stands for a part of a script that is not read.
     Dynamic,
 }
 
@@ -42,6 +42,21 @@ pub struct Command {
 }
 
 impl Command {
+    /// Stands for the part of a script that is not read. A list without it says that all of the script was read.
+    fn unread(why: &str) -> Command {
+        Command { program: format!("<{why}>"), kind: Kind::Dynamic, args: Vec::new(), env: Vec::new(), wrappers: Vec::new() }
+    }
+
+    /// Why the program is not known before the script runs; `None`: it is.
+    pub fn unknown(&self) -> Option<&'static str> {
+        match self.kind {
+            // a word of a script never has both of these signs with a space between them
+            Kind::Dynamic if self.program.starts_with('<') && self.program.ends_with('>') && self.program.contains(' ') => Some("this part of the script is not read"),
+            Kind::Dynamic => Some("the program is made up when the script runs"),
+            Kind::Program | Kind::Builtin => None,
+        }
+    }
+
     /// The command as one line, words separated by one space.
     pub fn text(&self) -> String {
         let mut text = self.program.clone();
@@ -281,15 +296,9 @@ pub fn unquote(word: &str) -> &str {
 /// The commands of a script, in the order they stand.
 pub fn commands(script: &str, shell: Shell) -> Vec<Command> {
     if script.len() > LARGEST_SCRIPT {
-        return vec![Command {
-            program: "<script too large>".to_string(),
-            kind: Kind::Dynamic,
-            args: Vec::new(),
-            env: Vec::new(),
-            wrappers: Vec::new(),
-        }];
+        return vec![Command::unread("script too large")];
     }
-    match shell {
+    let mut found = match shell {
         Shell::Interpreter(name) => vec![Command {
             program: name.to_string(),
             kind: Kind::Program,
@@ -313,7 +322,12 @@ pub fn commands(script: &str, shell: Shell) -> Vec<Command> {
             }
             found
         }
+    };
+    if found.len() > MOST_COMMANDS {
+        found.truncate(MOST_COMMANDS);
+        found.push(Command::unread(&format!("more than {MOST_COMMANDS} commands")));
     }
+    found
 }
 
 /// A path in the checkout by one spelling: `x//s.sh` and `./x/./s.sh` are `x/s.sh`.
@@ -436,7 +450,7 @@ impl Scanner<'_> {
         let mut words: Vec<Word> = Vec::new();
         // after `case ... in` and `;;` the words up to `)` are a pattern, not a command
         let mut cases: Vec<bool> = Vec::new();
-        while self.at < self.chars.len() && self.found.len() < MOST_COMMANDS {
+        while self.at < self.chars.len() && self.found.len() <= MOST_COMMANDS {
             let Some(c) = self.peek() else { break };
             match c {
                 ' ' | '\t' | '\r' => self.at += 1,
@@ -752,9 +766,7 @@ impl Scanner<'_> {
                 let inner: String = self.chars[start..self.at.min(self.chars.len())].iter().collect();
                 self.at = (self.at + 1).min(self.chars.len());
                 text.push('`');
-                if self.depth < DEEPEST {
-                    scan(&inner, self.found, self.depth + 1);
-                }
+                self.inside(&inner);
             }
             _ => {
                 text.push('$');
@@ -770,8 +782,15 @@ impl Scanner<'_> {
         let inner: String = self.chars[start.min(self.chars.len())..end].iter().collect();
         self.at = (end + 1).min(self.chars.len());
         text.push_str("(...)");
+        self.inside(&inner);
+    }
+
+    /// Scans the commands of a substitution.
+    fn inside(&mut self, script: &str) {
         if self.depth < DEEPEST {
-            scan(&inner, self.found, self.depth + 1);
+            scan(script, self.found, self.depth + 1);
+        } else if !script.trim().is_empty() {
+            self.found.push(Command::unread("commands nested too deep"));
         }
     }
 

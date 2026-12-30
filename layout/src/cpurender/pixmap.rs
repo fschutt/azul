@@ -995,12 +995,24 @@ impl AzulPixmap {
     /// Decode a PNG byte slice into an `AzulPixmap`.
     /// # Errors
     ///
-    /// Returns an error string if `png_bytes` is not a valid PNG.
+    /// Returns an error string if `png_bytes` is not a valid PNG, or says that it is larger than
+    /// [`ContentLimits::picture_bytes`](azul_css::limits::ContentLimits::picture_bytes).
     pub fn decode_png(png_bytes: &[u8]) -> Result<Self, String> {
-        let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+        // One byte for each colour of a pixel, whatever the file holds: the rows below are read
+        // that way. A file with 1 bit for a pixel gave a buffer an eighth of the size its width
+        // and height say.
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = decoder
             .read_info()
             .map_err(|e| format!("PNG decode error: {e}"))?;
+        // The size is a claim of the file: asked before anything is allocated for it.
+        let (width, height) = reader.info().size();
+        let most = azul_css::limits::ContentLimits::standard().picture_bytes as u64;
+        if u64::from(width) * u64::from(height) > most / 4 {
+            return Err(format!("PNG too large: {width} x {height}"));
+        }
+        let rgba_bytes = width as usize * height as usize * 4;
         let buf_size = reader
             .output_buffer_size()
             .ok_or_else(|| "PNG: unknown output buffer size".to_string())?;
@@ -1014,14 +1026,13 @@ impl AzulPixmap {
         reader
             .finish()
             .map_err(|e| format!("PNG truncated or corrupt: {e}"))?;
-        let width = info.width;
-        let height = info.height;
+        let (width, height) = (info.width, info.height);
 
         // Convert to RGBA if needed
         let data = match info.color_type {
             png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
             png::ColorType::Rgb => {
-                let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+                let mut rgba = Vec::with_capacity(rgba_bytes);
                 for chunk in buf[..info.buffer_size()].as_chunks::<3>().0 {
                     rgba.push(chunk[0]);
                     rgba.push(chunk[1]);
@@ -1031,7 +1042,7 @@ impl AzulPixmap {
                 rgba
             }
             png::ColorType::Grayscale => {
-                let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+                let mut rgba = Vec::with_capacity(rgba_bytes);
                 for &v in &buf[..info.buffer_size()] {
                     rgba.push(v);
                     rgba.push(v);
@@ -1373,7 +1384,7 @@ impl VertexSource for SvgStrokeOutline<'_> {
 /// The widest stroke drawn, in device pixels: far wider than any mask or pixmap, while
 /// a round join on it stays a few thousand points (AGG steps round joins by angle, the
 /// finer the wider the stroke).
-const MAX_STROKE_WIDTH_PX: f64 = 1_048_576.0;
+pub(super) const MAX_STROKE_WIDTH_PX: f64 = 1_048_576.0;
 
 /// How far a miter may reach from its corner, in device pixels. Stroke geometry is
 /// clamped to [`COORD_LIMIT`], so its clamped pieces run along that box's edge, millions
@@ -1387,7 +1398,7 @@ const MAX_DASHES: f64 = azul_css::limits::ContentLimits::standard().border_dashe
 
 /// The length of `path`'s polygon, its curves' control points included: never less
 /// than the length of the curves themselves.
-fn polygon_length(path: &PathStorage) -> f64 {
+pub(super) fn polygon_length(path: &PathStorage) -> f64 {
     let mut length = 0.0;
     let mut last: Option<(f64, f64)> = None;
     for i in 0..path.total_vertices() {
@@ -1632,6 +1643,46 @@ pub fn agg_fill_path_clipped(
     add_path_for_target(&mut ras, path, w, h, clip);
     let mut sl = ScanlineU8::new();
     render_scanlines_aa_solid(&mut ras, &mut sl, &mut rb, color);
+}
+
+/// [`agg_fill_path`], and how many pixels it went over: what a drawing of somebody else's is
+/// charged for (`svg_budget`).
+#[cfg(all(feature = "std", feature = "xml"))]
+pub(super) fn agg_fill_path_counted(
+    pixmap: &mut AzulPixmap,
+    path: &mut dyn VertexSource,
+    color: &Rgba8,
+    rule: FillingRule,
+) -> u64 {
+    use agg_rust::rasterizer_scanline_aa::Scanline as _;
+
+    let (w, h) = (pixmap.width, pixmap.height);
+    #[allow(clippy::cast_possible_wrap)] // a row of a pixmap that exists
+    let stride = (w * 4) as i32;
+    // SAFETY: `pixmap.data` holds `h` rows of `stride` bytes and is borrowed for the whole fill.
+    let mut ra = unsafe { RowAccessor::new_with_buf(pixmap.data.as_mut_ptr(), w, h, stride) };
+    let mut rb = RendererBase::new(PixfmtRgba32::new(&mut ra));
+    let mut ras = RasterizerScanlineAa::new();
+    ras.filling_rule(rule);
+    add_path_for_target(&mut ras, path, w, h, None);
+    if !ras.rewind_scanlines() {
+        return 0;
+    }
+    let mut painted = 0_u64;
+    let mut sl = ScanlineU8::new();
+    sl.reset(ras.min_x(), ras.max_x());
+    while ras.sweep_scanline(&mut sl) {
+        let (y, covers) = (sl.y(), sl.covers());
+        for span in sl.begin() {
+            let Ok(len) = usize::try_from(span.len) else {
+                continue;
+            };
+            let covers = &covers[span.cover_offset..span.cover_offset + len];
+            rb.blend_solid_hspan(span.x, y, span.len, color, covers);
+            painted += len as u64;
+        }
+    }
+    painted
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // <=8B Copy param kept by-ref intentionally (hot

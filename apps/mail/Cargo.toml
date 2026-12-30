@@ -112,7 +112,7 @@ azlin-mail-core = { path = "../../libs/mail-core", default-features = false, fea
 [features]
 # The test that needs the on-device AI runtime and the Kev files named in the environment (`libs/localai/bench/run.sh
 # apps-proof` sets them): `cargo test -p azlin-mail --features bench-inputs`. Without it the test is ignored, and says why.
-bench-inputs = []
+bench-inputs = ["azlin-localai/bench-inputs"]
 # The tests against a real mail server (Dovecot, aiosmtpd: scripts/ci/mail_server_job.sh), which a person with those
 # servers switches on: `cargo test --features real-server`. Without it they are ignored, and say why.
 real-server = []

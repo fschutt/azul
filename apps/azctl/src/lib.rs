@@ -80,7 +80,7 @@
 //! `AZCTL_QUIT_KEPT` (the window stays), `AZCTL_QUIT` (the person quit), `AZCTL_BUSY <name>` (the same thing runs: nothing
 //! started), `AZCTL_LINES <n>` (follow), `AZCTL_NOTICE <text>`,
 //! `AZCTL_LOCAL <state> <up>/<total>` when the status light changes, `AZCTL_COPIED <what>` (a
-//! copy button; never the value).
+//! copy button, when the clipboard has it; never the value), `AZCTL_NOT_COPIED <what>` (the clipboard refused it, or does not say).
 
 pub mod actions;
 pub mod alerts;
@@ -138,7 +138,8 @@ use azul::{
     callbacks::{CloseGuardDirtyCheckCallbackType, CloseGuardOnEventCallbackType, WriteBackCallbackType},
     dialog::{FileDialog, FileOpenResult},
     option::OptionFileTypeList,
-    dom::{ClipboardContent, VirtualKeyCode},
+    // (The kit's `share::CopyAnswer` is about a file that a phone saves.)
+    dom::{ClipboardContent, CopyAnswer as ClipboardAnswer, VirtualKeyCode},
     prelude::*,
     shells::{MediaShell, ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
@@ -608,6 +609,8 @@ pub struct AzCtl {
     /// The recovery key of a secrets identity `secrets init` just made, open in its own step
     /// until the person stored it ([`recovery`]); nothing else holds the key.
     pub recovery: Option<recovery::RecoveryStep>,
+    /// The copy that the clipboard has not answered yet.
+    pub(crate) copying: azul_appkit::copying::Copying<Copied>,
     /// The local settings (Settings > Local testing, kept in the settings file): every job's dev
     /// commands take them, the Start's presets are shaped by them.
     pub local_cfg: azctl::localcfg::LocalConfig,
@@ -2057,9 +2060,27 @@ fn form_error(s: &mut AzCtl, page: Page, why: &str) {
     s.outcome = Some(Outcome::form(page, why));
 }
 
-/// A copy button: the value on the clipboard, the notice naming what was copied (never the value:
-/// it may be a secret).
-fn copy(s: &mut AzCtl, info: &mut CallbackInfo, what: &str, value: &str) {
+/// What was copied last, until the clipboard has answered it (never the value: it may be a secret).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Copied {
+    /// The recovery key: its step says what became of it, too.
+    RecoveryKey,
+    /// A value, by its name in the notice.
+    Value(String),
+}
+
+impl Copied {
+    /// Its name: a key of the resources or words.
+    fn what(&self) -> &str {
+        match self {
+            Copied::RecoveryKey => "azctl-recovery-key",
+            Copied::Value(what) => what,
+        }
+    }
+}
+
+/// A copy button: the value goes to the clipboard. The notice says so when the clipboard has it ([`copy_answered`]).
+fn copy(s: &mut AzCtl, info: &mut CallbackInfo, copied: Copied, value: &str) {
     info.set_clipboard_content(ClipboardContent {
         plain_text: AzString::from(value),
         styled_runs: StyledTextRunVec::create(),
@@ -2070,8 +2091,49 @@ fn copy(s: &mut AzCtl, info: &mut CallbackInfo, what: &str, value: &str) {
         // a copied value may be a secret: clipboard managers and histories leave it alone
         concealed: true,
     });
-    println!("AZCTL_COPIED {what}");
-    s.say(t_args("azctl-notice-copied", &[("what", Arg::from(t_label(what)))]));
+    if let Some(step) = s.recovery.as_mut() {
+        step.copied = None;
+    }
+    s.copying.asked(copied);
+}
+
+/// The clipboard has answered: the notice says what is copied, or why it is not. The recovery key is shown once, so its step says it
+/// beside the key: a person who believes in a copy that is not there closes the step and has lost the key.
+fn copy_answered(s: &mut AzCtl, copied: &Copied, answer: ClipboardAnswer) {
+    let what = copied.what();
+    match answer {
+        ClipboardAnswer::Accepted | ClipboardAnswer::AcceptedUnmarked => println!("AZCTL_COPIED {what}"),
+        ClipboardAnswer::Refused(_) | ClipboardAnswer::NotKnown => println!("AZCTL_NOT_COPIED {what}"),
+    }
+    let words = copy_words(what, answer);
+    match copied {
+        Copied::RecoveryKey => {
+            if let Some(step) = s.recovery.as_mut() {
+                step.copied = Some(answer);
+            }
+        }
+        Copied::Value(_) => {}
+    }
+    s.say(words);
+}
+
+/// What is said of the copy of `what`.
+pub(crate) fn copy_words(what: &str, answer: ClipboardAnswer) -> String {
+    azul_appkit::copying::trouble(answer)
+        .map_or_else(|| t_args("azctl-notice-copied", &[("what", Arg::from(t_label(what)))]), t)
+}
+
+/// The callback of the window for the answer of the clipboard.
+extern "C" fn on_copy_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut guard) = data.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    let Some(heard) = s.copying.heard(&mut info) else {
+        return Update::DoNothing;
+    };
+    copy_answered(s, &heard.kept, heard.answer);
+    Update::RefreshDom
 }
 
 /// The fetch of what the local settings find (`dev settings`).
@@ -3044,10 +3106,10 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             }
         }
         Act::PlanDeleteDrive(id) => plan(app, s, info, actions::dev_drive_delete(&id)),
-        Act::Copy { what, value } => copy(s, info, &what, &value),
+        Act::Copy { what, value } => copy(s, info, Copied::Value(what), &value),
         Act::RecoveryCopy => {
             if let Some(key) = s.recovery.as_ref().map(|r| r.key.clone()) {
-                copy(s, info, "azctl-recovery-key", key.expose());
+                copy(s, info, Copied::RecoveryKey, key.expose());
             }
         }
         Act::RecoverySave => save_recovery(app, s),
@@ -3222,7 +3284,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::TableRow { table, what } => match s.table_row(table) {
             None => s.say(t("azctl-notice-pick-row")),
             Some((node, values)) => match what {
-                RowAct::Copy => copy(s, info, &t("azctl-menu-row"), &values.join(", ")),
+                RowAct::Copy => copy(s, info, Copied::Value(t("azctl-menu-row")), &values.join(", ")),
                 RowAct::NodeLog => node_log(app, s, info, &node),
                 RowAct::NodeDisks => node_disks(app, s, info, &node),
             },
@@ -3831,6 +3893,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             on_key,
         )
         .with_callback(
+            EventFilter::Window(WindowEventFilter::CopyAnswered),
+            app.clone(),
+            on_copy_answer,
+        )
+        .with_callback(
             EventFilter::Window(WindowEventFilter::WindowFocusReceived),
             app,
             on_focus,
@@ -3911,6 +3978,7 @@ pub fn start() {
         moves_view: None,
         host_mb: azctl::api::host_memory_mb(),
         recovery: None,
+        copying: azul_appkit::copying::Copying::default(),
         local_cfg: local_cfg.clone(),
         lt_problems: Vec::new(),
         golive: golive::State::default(),
@@ -3978,6 +4046,7 @@ mod tests {
             moves_view: None,
             host_mb: azctl::api::host_memory_mb(),
             recovery: None,
+            copying: azul_appkit::copying::Copying::default(),
             local_cfg,
             lt_problems: Vec::new(),
             golive: golive::State::default(),
@@ -4263,7 +4332,28 @@ mod tests {
             key: azctl::api::RecoveryKey::new("AGE-SECRET-KEY-1T"),
             public_key: "age1x".to_string(),
             stored,
+            copied: None,
         }
+    }
+
+    /// S0857: a refused copy of the recovery key is said beside the key, which stays on the screen.
+    #[test]
+    fn a_refused_copy_of_the_recovery_key_is_said_beside_the_key() {
+        use azul::dom::CopyRefusal;
+
+        let mut s = windowless();
+        s.recovery = Some(key_step(false));
+        let copied = |s: &AzCtl| s.recovery.as_ref().expect("the step is open").copied;
+        copy_answered(&mut s, &Copied::RecoveryKey, ClipboardAnswer::Refused(CopyRefusal::System));
+        assert_eq!(copied(&s), Some(ClipboardAnswer::Refused(CopyRefusal::System)));
+        let refused = s.notice.clone();
+        copy_answered(&mut s, &Copied::RecoveryKey, ClipboardAnswer::Accepted);
+        assert_eq!(copied(&s), Some(ClipboardAnswer::Accepted));
+        assert_ne!(s.notice, refused);
+        // the copy of another value says nothing beside the key
+        s.recovery = Some(key_step(false));
+        copy_answered(&mut s, &Copied::Value("azctl-menu-row".to_string()), ClipboardAnswer::Accepted);
+        assert_eq!(copied(&s), None);
     }
 
     /// A1-1: the recovery key of a new secrets identity is shown once and held by nothing else;

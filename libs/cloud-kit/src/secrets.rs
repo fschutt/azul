@@ -19,7 +19,12 @@
 //! file has another `format`, so that an earlier version stops instead of taking a sealed text for a
 //! token. Nothing here prints a secret: errors name the entry, never its value.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use azul_storage::{
     footprint::{Allow, KeyEntry, Protection},
@@ -30,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{fail, CloudError, CloudResult},
-    sealing::Sealing,
+    sealing::{Sealing, KEY_FILE},
     state::write_json,
 };
 
@@ -63,6 +68,21 @@ pub fn credentials_entry(drive_id: &str) -> String {
 pub fn drive_token_entry(drive_id: &str) -> String {
     KeyEntry::AzlinToken.name(drive_id)
 }
+
+/// Who can read the entries of a secrets file that a keyring is there for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AtRest {
+    /// Every entry is sealed, or there is none.
+    #[default]
+    Closed,
+    /// The key was made today, and the next run seals ([`crate::sealing`]).
+    ClosedSoon,
+    /// The keyring does not give or take the key. Every program of this user can read the entries.
+    Readable,
+}
+
+/// How long after the key was made a file in the clear is the usual course of a first run.
+const FIRST_RUN: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Default, Serialize, Deserialize)]
 struct SecretsFile {
@@ -163,6 +183,21 @@ impl FileSecrets {
             file.write(&self.path)?;
         }
         Ok(())
+    }
+
+    /// Who can read the entries at the time `now`.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read.
+    pub fn at_rest(&self, now: SystemTime) -> CloudResult<AtRest> {
+        let file = self.load()?;
+        if file.entries.is_empty() {
+            return Ok(AtRest::Closed);
+        }
+        let made = std::fs::metadata(self.path.with_file_name(KEY_FILE)).and_then(|meta| meta.modified());
+        let is_first_run = file.sealed.is_empty() && made.is_ok_and(|made| made.checked_add(FIRST_RUN).is_some_and(|end| now < end));
+        Ok(if is_first_run { AtRest::ClosedSoon } else { AtRest::Readable })
     }
 
     /// This file with the user's word on keeping a drive's keys in it: `--allow-plain-secrets`

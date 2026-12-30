@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    step_place::{put_open, Time, Whose},
+    step_place::{put_open, stream_below, Time, Whose},
     step_read::Stands,
 };
 
@@ -54,7 +54,7 @@ fn here(path: &Path) -> io::Result<Option<Here>> {
 }
 
 /// The folders on the way to `name`, the outer one first, and `name` itself.
-fn parts_of(name: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn parts_of(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('/').map(move |(at, _)| &name[..at]).chain([name])
 }
 
@@ -197,6 +197,13 @@ impl Fill {
         };
         self.names.check(name, comes)?;
         put_open(&self.names.folder, name, what, self.whose, time)?;
+        self.names.placed(name)
+    }
+
+    /// Writes what `input` gives to the file `name`, in a folder of azci.
+    pub fn stream(&mut self, name: &str, input: &mut dyn io::Read, mode: u32) -> Result<(), String> {
+        self.names.check(name, Kind::Single)?;
+        stream_below(&self.names.folder, name, input, mode)?;
         self.names.placed(name)
     }
 }

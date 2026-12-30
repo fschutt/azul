@@ -242,7 +242,10 @@ pub fn here(store: &Store, user: &str) -> String {
         (Ok(status), Ok(groups)) => kvm_member(&status, &groups),
         _ => None,
     };
-    text(user, &store.root, &list, &look, member, &found, &crate::engine_lock::state(crate::engine_lock::Lock::of(store)), &signer(&|name| std::env::var(name).ok()))
+    let variable = |name: &str| std::env::var(name).ok();
+    let setup = text(user, &store.root, &list, &look, member, &found, &crate::engine_lock::state(crate::engine_lock::Lock::of(store)), &signer(&variable));
+    let weaker = crate::weaker::lines(&variable, &crate::mesh::settings::load(store));
+    [setup].into_iter().chain(weaker.into_iter().map(|line| format!("warning: {line}"))).collect::<Vec<_>>().join("\n")
 }
 
 /// Who holds the key that signs the entries of the cache.

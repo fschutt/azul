@@ -1,8 +1,9 @@
 use std::{sync::Arc, time::Instant};
 
+use azlin_run_program::peer::{Owner, Unknown};
 use azul_layout::e2e::links::{Links, Secret, LINK_LIFE};
 
-use super::{Access, Caller, Guard, Opener, OPEN_AGAIN, REFUSED_ACCOUNT, REFUSED_HOST, REFUSED_KEY, REFUSED_NOT_READ, REFUSED_ORIGIN, START_AGAIN};
+use super::{Access, Guard, Opener, OPEN_AGAIN, REFUSED_ACCOUNT, REFUSED_HOST, REFUSED_KEY, REFUSED_ORIGIN, REFUSED_UNKNOWN, START_AGAIN};
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 /// The name of the folder of this run.
@@ -18,7 +19,7 @@ fn guarded() -> Guard {
 
 /// What the server does with a request that comes now.
 fn judge(guard: &Guard, method: &str, target: &str, request: &str) -> Access {
-    guard.judge(method, target, request, &|| Caller::OwnAccount, Instant::now())
+    guard.judge(method, target, request, &|| Owner::Same, Instant::now())
 }
 
 /// The answer to a link that works: the cookie, and `path` in the folder of this run.
@@ -180,7 +181,7 @@ fn a_link_that_is_a_minute_old_lets_nobody_in() {
     let guard = guarded();
     let target = link(&guard, 7);
     let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
-    assert_eq!(guard.judge("GET", &target, &text, &|| Caller::OwnAccount, Instant::now() + LINK_LIFE), Access::OpenAgain(OPEN_AGAIN));
+    assert_eq!(guard.judge("GET", &target, &text, &|| Owner::Same, Instant::now() + LINK_LIFE), Access::OpenAgain(OPEN_AGAIN));
 }
 
 /// Where a new link comes from: the next start of the app, which is AzBuilder or the program of a developer.
@@ -210,29 +211,23 @@ fn a_program_of_another_account_that_is_faster_than_the_browser_gets_nothing() {
     let guard = guarded();
     let target = link(&guard, 7);
     let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
-    let ask = |who: Caller| guard.judge("GET", &target, &text, &|| who, Instant::now());
-    assert_eq!(ask(Caller::OtherAccount), Access::Refuse(REFUSED_ACCOUNT));
-    assert_eq!(ask(Caller::OwnAccount), enter("/"), "and the link still works for the browser");
+    let ask = |who: Owner| guard.judge("GET", &target, &text, &|| who, Instant::now());
+    assert_eq!(ask(Owner::Other), Access::Refuse(REFUSED_ACCOUNT));
+    assert_eq!(ask(Owner::Same), enter("/"), "and the link still works for the browser");
 }
 
-/// The system could not be asked: nobody comes in, and the link still works when the person loads the page again.
+/// The Mac shows a person the connections of his own programs only: that of another account is not in the list. So a connection that the system
+/// does not name is refused too, and the link still works when the person loads the page again.
 #[test]
-fn a_link_waits_while_the_account_cannot_be_read() {
+fn a_link_opens_nothing_while_it_is_not_known_who_asks() {
     let guard = guarded();
     let target = link(&guard, 7);
     let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
-    let ask = |who: Caller| guard.judge("GET", &target, &text, &|| who, Instant::now());
-    assert_eq!(ask(Caller::NotRead), Access::Refuse(REFUSED_NOT_READ));
-    assert_eq!(ask(Caller::OwnAccount), enter("/"));
-}
-
-/// A system that does not say who asks: the word alone decides.
-#[test]
-fn a_link_works_where_the_system_does_not_tell_the_account() {
-    let guard = guarded();
-    let target = link(&guard, 7);
-    let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
-    assert_eq!(guard.judge("GET", &target, &text, &|| Caller::NotTold, Instant::now()), enter("/"));
+    let ask = |who: Owner| guard.judge("GET", &target, &text, &|| who, Instant::now());
+    for why in [Unknown::NotListed, Unknown::List(24), Unknown::Program(5), Unknown::Addresses, Unknown::System] {
+        assert_eq!(ask(Owner::Unknown(why)), Access::Refuse(REFUSED_UNKNOWN), "{why}");
+    }
+    assert_eq!(ask(Owner::Same), enter("/"));
 }
 
 /// A page on the internet that knows a link (a name of its own that points at this computer): refused, and the link is not spent.
@@ -299,13 +294,6 @@ fn only_the_word_is_taken_off_the_address() {
     assert_eq!(super::without_word("/?enter=abc"), "/");
     assert_eq!(super::without_word("/p?enter=abc&x=1"), "/p?x=1");
     assert_eq!(super::without_word("/p?x=1&entered=2&enter=abc"), "/p?x=1&entered=2");
-}
-
-#[test]
-fn the_host_of_an_authority_is_what_stands_before_its_port() {
-    assert_eq!(super::host_of("127.0.0.1:8765"), "127.0.0.1");
-    assert_eq!(super::host_of("localhost"), "localhost");
-    assert_eq!(super::host_of("[::1]:8765"), "::1");
 }
 
 #[test]

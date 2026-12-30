@@ -144,12 +144,9 @@ def message_input_v2(room, mid, key_id, body):
     return "azmeet/v2/msg\n%s\n%s\n%s\n%s" % (room, mid, key_id, hashlib.sha256(body.encode("utf-8")).hexdigest())
 
 
-def peer_input_v2(room, node_id, ticket):
-    return "azmeet/v2/peer\n%s\n%s\n%s" % (room, node_id, ticket)
-
-
-def request_input(method, path, ts, body):
-    return "azmeet/v1/request\n%s\n%s\n%d\n%s" % (method, path, ts, hashlib.sha256(body).hexdigest())
+def request_input(server, method, path, ts, body):
+    """What a request signs. `server`: the host of the service it is for, as the request names it."""
+    return "azmeet/v2/request\n%s\n%s\n%s\n%d\n%s" % (server, method, path, ts, hashlib.sha256(body).hexdigest())
 
 
 def member_input(room, device, dh, sealed_name, name, ts):
@@ -172,8 +169,9 @@ def message_input(room, mid, key_id, body):
     return "azmeet/v1/msg\n%s\n%s\n%s\n%s" % (room, mid, key_id, hashlib.sha256(body.encode("utf-8")).hexdigest())
 
 
-def peer_input(room, node_id, ticket):
-    return "azmeet/v1/peer\n%s\n%s\n%s" % (room, node_id, ticket)
+def peer_input(server, room, node_id, ticket):
+    """What an announcement signs. `server`: the host of the service it is for, as the request names it."""
+    return "azmeet/v3/peer\n%s\n%s\n%s\n%s" % (server, room, node_id, ticket)
 
 
 def iso(ms):
@@ -272,7 +270,7 @@ class Service:
             raise Refuse(401, "bad_signature")
         if abs(now - ts) > REQUEST_SKEW_MS:
             raise Refuse(401, "stale_request", now=now)
-        if not HEX64_RE.match(device) or not HEX128_RE.match(sig) or not verify(device, sig, request_input(method, path, ts, body)):
+        if not HEX64_RE.match(device) or not HEX128_RE.match(sig) or not verify(device, sig, request_input(headers.get("host"), method, path, ts, body)):
             raise Refuse(401, "bad_signature")
         return device
 
@@ -327,7 +325,7 @@ class Service:
             device = str(body.get("device", "")).lower()
             if device != caller:
                 raise Refuse(403, "not_your_record")
-            sig = self.announcement_sig(room, device, node, ticket, body.get("sig", ""))
+            sig = self.announcement_sig(headers.get("host"), room, device, node, ticket, body.get("sig", ""))
             name = self.alias_of(body.get("name"))
         chat_only = room.invite_key is not None and body.get("chat_only") is True
         expires = now + self.peer_ttl_ms
@@ -338,7 +336,7 @@ class Service:
     def alias_of(self, name):
         return name if isinstance(name, str) and ALIAS_RE.match(name) else "Guest"
 
-    def announcement_sig(self, room, device, node, ticket, sig):
+    def announcement_sig(self, server, room, device, node, ticket, sig):
         """The signature of an announcement as it is kept, checked: a member signs the ticket of its own endpoint."""
         member = self.member_of(room, device)
         sig = str(sig)
@@ -346,13 +344,13 @@ class Service:
             # a device of version 2 signs with its set: the Ed25519 part is checked here
             if split_sig(sig) is None:
                 raise Refuse(400, "invalid_sig")
-            if not verify_composite(device, sig, peer_input_v2(room.id, node, ticket)):
+            if not verify_composite(device, sig, peer_input(server, room.id, node, ticket)):
                 raise Refuse(401, "bad_peer_signature")
         else:
             sig = sig.lower()
             if not HEX128_RE.match(sig):
                 raise Refuse(400, "invalid_sig")
-            if not verify(device, sig, peer_input(room.id, node, ticket)):
+            if not verify(device, sig, peer_input(server, room.id, node, ticket)):
                 raise Refuse(401, "bad_peer_signature")
         existing = room.peers.get(node)
         if existing and existing.get("device") and existing["device"] != device:
@@ -705,7 +703,7 @@ class Service:
                           "members_rev": None if rev is None else count(rev), "stored": count(r.get("stored")),
                           "peers": str(r.get("peers") or ""), "announce": r.get("announce") if node else None,
                           "chat_only": r.get("chat_only") is not False, "name": self.alias_of(r.get("alias"))})
-        return {"device": device, "node": node, "rooms": items, "wait": min(count(body.get("wait")), MAX_WAIT_SECONDS),
+        return {"device": device, "node": node, "host": headers.get("host"), "rooms": items, "wait": min(count(body.get("wait")), MAX_WAIT_SECONDS),
                 "stay": min(count(body.get("stay")), MAX_STAY_SECONDS)}
 
     def watch_announce(self, ask, now):
@@ -731,7 +729,7 @@ class Service:
                             raise Refuse(409, "not_announced")
                         if not room.invite_key:
                             raise Refuse(409, "not_encrypted")
-                        sig = self.announcement_sig(room, device, node["id"], node["ticket"], announce)
+                        sig = self.announcement_sig(ask["host"], room, device, node["id"], node["ticket"], announce)
                         self.seat(room, node["id"], node["ticket"], item["name"], device, sig, item["chat_only"], now, expires)
                     except Refuse as refusal:
                         refused[room.id] = refusal.body["error"]

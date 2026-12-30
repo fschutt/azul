@@ -1091,8 +1091,7 @@ pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, 
         What::AuditExport => {
             if let Some((format, data)) = answer.export {
                 st.exported = Some((format, data.clone()));
-                cmds.push(Cmd::Copy(data));
-                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-audit-exported").arg("format", format.cli_name()))));
+                cmds.push(Cmd::CopySays(data, Words::new("azworkspace-databases-audit-exported").arg("format", format.cli_name())));
             }
         }
     }

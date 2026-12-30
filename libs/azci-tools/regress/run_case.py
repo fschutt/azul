@@ -101,9 +101,11 @@ def download(url, dest, digest=None, algo="sha256"):
     req = urllib.request.Request(url, headers={"User-Agent": "azci-ingest"})
     h = hashlib.new(algo)
     last = None
+    # the file gets its name when its digest is right: a name that is there is not looked at again
+    part = dest.with_name(dest.name + ".part")
     for _ in range(5):
         try:
-            with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as out:
+            with urllib.request.urlopen(req, timeout=120) as r, open(part, "wb") as out:
                 while True:
                     block = r.read(1 << 20)
                     if not block:
@@ -119,6 +121,7 @@ def download(url, dest, digest=None, algo="sha256"):
         raise Skip(f"download of {url} failed: {last}")
     if digest and h.hexdigest() != digest:
         raise Skip(f"download of {url}: {algo} is {h.hexdigest()}, tools.json says {digest}")
+    os.replace(part, dest)
 
 
 def platform_key():

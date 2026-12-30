@@ -147,9 +147,16 @@ impl Device {
     }
 
     pub(super) fn delete(&mut self, id: &str) {
-        let i = self.tasks.iter().position(|t| t.id == id).expect("the task");
-        let t = self.tasks.remove(i);
-        self.files.delete(&mut self.queue, &t.key());
+        self.delete_all(&[id]);
+    }
+
+    pub(super) fn delete_all(&mut self, ids: &[&str]) {
+        let mut keys = Vec::new();
+        for id in ids {
+            let i = self.tasks.iter().position(|t| t.id == *id).expect("the task");
+            keys.push(self.tasks.remove(i).key());
+        }
+        self.files.delete(&mut self.queue, &keys);
     }
 }
 
@@ -261,6 +268,24 @@ fn an_edit_beats_a_delete_whichever_comes_first() {
     assert!(y.look().gone.is_empty(), "a file may be away for a moment");
     assert_eq!(y.look().gone, ["b"]);
     agree(&mut x, &mut y);
+}
+
+/// Two tasks go in one step, and a third one stays. Each goes with all its files: the one too that a move cut short left in the old list.
+#[test]
+fn tasks_that_are_deleted_together_go_with_every_file_of_each() {
+    let (dir, mut x, _) = two();
+    x.list("work");
+    x.add("c", "home");
+    x.save();
+    let t = Task { list: "work".into(), notes: "newer".into(), ..x.task("a").clone() };
+    x.drive.put(&t.key(), task_to_json(&t).as_bytes()).expect("written");
+    let mut z = Device::on(&dir, noon());
+    z.delete_all(&["a", "b"]);
+    z.settle();
+    for (list, id) in [("home", "a"), ("work", "a"), ("home", "b")] {
+        assert!(z.drive.get(&task_key(list, id)).is_err(), "{list}/{id}");
+    }
+    assert_eq!(z.tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c"]);
 }
 
 #[test]

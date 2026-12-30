@@ -17,7 +17,7 @@
 #   autofix      api.json through azul-doc for the functions this work added (LocationBar's (?) buttons), a second round that must change
 #                nothing: upload api.json and api.diff
 #   doc_check    azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
-#   scenarios    the apps' own scenario files (examples/azul-*/e2e/*.json) through the engine's executor on the QA builds, one test per
+#   scenarios    the apps' own scenario files (apps/*/e2e/*.json) through the engine's executor on the QA builds, one test per
 #                file, the pictures of their take_screenshot steps kept in demo-out/wp-b/scenarios/<app>/
 #   audit        scripts/wp_b_audit.sh label `after`: the acceptance walk of each app on those QA builds, demo-out/wp-b/after/<app>/
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the script is 0

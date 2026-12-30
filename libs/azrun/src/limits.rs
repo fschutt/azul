@@ -195,6 +195,13 @@ impl Limits {
         crate::bodies::MostBytes { of_all_sites: self.spool_bytes.max(body), of_a_site: self.spool_bytes_of_a_site.max(body), stay_free: self.stay_free_bytes }
     }
 
+    /// The bytes that the answers of apps may have on the disk while slow visitors read them ([`crate::ahead`]): half of what the bodies may have, and
+    /// they count together. So a page that writes without an end leaves the uploads of its site the other half.
+    #[must_use]
+    pub fn answers_on_disk(&self) -> crate::bodies::MostBytes {
+        crate::bodies::MostBytes { of_all_sites: self.spool_bytes / 2, of_a_site: self.spool_bytes_of_a_site / 2, stay_free: self.stay_free_bytes }
+    }
+
     /// The seconds to wait before the restart that follows the `failures`-th failure in a row (1 for the first).
     #[must_use]
     pub fn restart_wait(&self, failures: usize) -> u64 {

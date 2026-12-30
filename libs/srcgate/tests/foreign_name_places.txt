@@ -6,32 +6,34 @@
 1 libs/azci/src/action_live.rs | makes `.azci-job/temp` in the work folder before a step has run
 5 libs/azci/src/apt_index.rs | files are named by a digest or by the name of an image that azci knows
 3 libs/azci/src/apt_library.rs | files are named by a digest or by the name of an image that azci knows
+1 libs/azci/src/artifact_files.rs | the folder of a file in a new folder with only files, after `DiskNames`, behind the lock of `file_worker`
 4 libs/azci/src/artifact_guard.rs | a kept file is named by its digest, and its place is the one that the compiler was asked for
 2 libs/azci/src/azci_derive.rs | folders of azci's own; git lays the files
 1 libs/azci/src/bench.rs | the folder of the file that the person names
 4 libs/azci/src/branches.rs | folders of azci's own; git lays the files
 6 libs/azci/src/cache_seed.rs | names are checked against the pins, and no link comes from a seed; the folder is the one of the caller
-15 libs/azci/src/cache_step.rs | an archive goes into a new folder, only files, after `safe_relative` and `DiskNames`; the others are entries of the cache, named by a digest
+16 libs/azci/src/cache_step.rs | an archive goes into a new folder, only files, after `safe_relative` and `DiskNames`, behind the lock of `file_worker`; the others are entries of the cache, named by a digest
 13 libs/azci/src/ci_box.rs | notes beside the job; `src` and `given` are new folders, and the names of the artifacts were checked when the job came
 5 libs/azci/src/ci_cache.rs | entries of the cache, named by a digest or a code of a run
-6 libs/azci/src/ci_handover.rs | a new folder without a link: each folder is made and not taken, and a link ends the copy
+4 libs/azci/src/ci_handover.rs | the new folder of the pages; the pages are laid by `file_worker`
 13 libs/azci/src/ci_outputs.rs | names of azci's own in the folder of a run; the files of an artifact are put down by `safe_tar`
 6 libs/azci/src/ci_remote.rs | names of azci's own beside the job; `art` is moved as a whole
-12 libs/azci/src/ci_watch.rs | notes of azci; the workflows of a commit go into a new folder, only files, after `check_beside`
+13 libs/azci/src/ci_watch.rs | notes of azci; the workflows and actions of a commit go into a new folder with their folders, only files, after `check_beside`
 6 libs/azci/src/compiled.rs | files are named by a digest, and the place is the one that the compiler was asked for
 8 libs/azci/src/dircache.rs | a new folder of the cache: each folder in it is made and not taken, and `check_beside` asks before each entry
 1 libs/azci/src/export.rs | the folder that the person names with `--dir`
+1 libs/azci/src/file_worker.rs | the folder of `--collect` or `--to`, which azci or the person named
 20 libs/azci/src/git.rs | files inside of `.git` with names of git's own; the copy of a repository takes files and folders and no link
 4 libs/azci/src/git_files.rs | the safe way of its own: `openat` below an open folder, and a file is made and not taken
-11 libs/azci/src/git_packages.rs | packages of git, named by a commit or a digest
+13 libs/azci/src/git_packages.rs | packages of git, named by a commit or a digest; the clean-up takes the ones away that were used longest ago
 7 libs/azci/src/git_wire.rs | packages of git, named by a digest, and a new folder beside them for what comes
 2 libs/azci/src/github_api.rs | the notes of a repository on this machine, in a folder of azci
 4 libs/azci/src/github_releases.rs | a name is one part without a folder, and `check_beside` asks before the file moves there
-9 libs/azci/src/job_run.rs | logs and folders of azci; an artifact goes to a folder with only files, after `DiskNames`
+7 libs/azci/src/job_run.rs | logs and folders of azci; the files of an artifact are laid by `file_worker`
 2 libs/azci/src/kept_places.rs | notes of azci
 8 libs/azci/src/location.rs | entries of a store of azci, named by a digest
 4 libs/azci/src/lock_try_linux.rs | the baits of azci for the trial of the locks
-6 libs/azci/src/mesh/net/blobs.rs | files are named by a digest; the files of a job are put down by `Fill`
+6 libs/azci/src/mesh/net/blobs.rs | files are named by a digest; the files of a job are laid by `file_worker`
 2 libs/azci/src/mesh/net/client.rs | the folder for the outputs; the files in it are put down by `materialize`, and one is the import of the function
 12 libs/azci/src/mesh/net/release.rs | the program of azci itself, under names of azci
 2 libs/azci/src/mesh/net/remote.rs | the log of a job
@@ -50,7 +52,7 @@
 1 libs/azci/src/repo_steps.rs | a new file for what git prints
 8 libs/azci/src/runner.rs | notes and logs beside the job; the files of the job are put down by `Fill`
 7 libs/azci/src/rustc_cache.rs | the names must be the ones that this compile writes, in the folder that the compiler was asked for
-1 libs/azci/src/safe_tar.rs | one folder, after the disk was asked what stands there
+2 libs/azci/src/safe_tar.rs | one folder, after the disk was asked what stands there, and the same folder opened for its mode, never through a link
 2 libs/azci/src/speculate.rs | the root of a copy, and the log of a job; the files are put down by `step_place`
 1 libs/azci/src/step_plan.rs | a new folder named by a step, whose name was checked
 1 libs/azci/src/trace_cmd.rs | the folder that the person names with `--out`

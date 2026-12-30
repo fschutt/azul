@@ -22,6 +22,8 @@ use azworkspace_core::{
     words::Words,
 };
 
+use azul::dom::CopyAnswer;
+
 use crate::screen::{self, Facts};
 
 /// What lies over the page.
@@ -116,6 +118,9 @@ pub(crate) enum Password {
     OnTheSheet,
     /// "Connect" would close the sheet, and the sheet says that the password goes with it.
     Asked,
+    /// It was copied, and the clipboard has not answered yet.
+    Copying,
+    /// The clipboard has it.
     Copied,
 }
 
@@ -182,6 +187,19 @@ impl NewUi {
         self.password = Password::OnTheSheet;
         self.db_password = None;
         self.silent.clear();
+    }
+
+    /// The clipboard has answered. When it did not take the password, the sheet says so, and it does not go with the next press.
+    pub(crate) fn copy_answered(&mut self, answer: CopyAnswer) {
+        match self.password {
+            Password::Copying => {
+                self.password = match answer {
+                    CopyAnswer::Accepted | CopyAnswer::AcceptedUnmarked => Password::Copied,
+                    CopyAnswer::Refused(_) | CopyAnswer::NotKnown => Password::OnTheSheet,
+                }
+            }
+            Password::OnTheSheet | Password::Asked | Password::Copied => {}
+        }
     }
 
     /// Where the files of the site come from.
@@ -469,14 +487,14 @@ pub(crate) fn update(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, sheet: Op
         NewAct::Copy => {
             if let Some(password) = st.made.as_ref().and_then(|made| made.password.as_ref()) {
                 cmds.push(Cmd::CopySecret(azworkspace_core::secret_stores::Zeroizing::new(password.expose().to_string())));
-                st.password = Password::Copied;
+                st.password = Password::Copying;
             }
         }
         NewAct::Connect(page) => match st.password {
             // nobody can read it again after the sheet closed: the next press is the answer
-            Password::OnTheSheet if st.made.as_ref().is_some_and(|made| made.password.is_some()) => st.password = Password::Asked,
+            Password::OnTheSheet | Password::Copying if st.made.as_ref().is_some_and(|made| made.password.is_some()) => st.password = Password::Asked,
             // The sheet of the password is closed first: no password outlives it.
-            Password::OnTheSheet | Password::Asked | Password::Copied => cmds.extend([Cmd::Close, Cmd::Out(Out::Connect(page))]),
+            Password::OnTheSheet | Password::Asked | Password::Copying | Password::Copied => cmds.extend([Cmd::Close, Cmd::Out(Out::Connect(page))]),
         },
         NewAct::Close => cmds.push(Cmd::Close),
     }

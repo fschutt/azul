@@ -12,12 +12,11 @@
 //! true. A deploy that was asked for and did not happen makes the run red.
 
 use std::{
-    io::Write,
     path::Path,
-    process::{Command, Stdio},
     time::Duration,
 };
 
+use azlin_run_program::{End, Env, Input, Program, Run, Time, Zeroizing, NETWORK, SYSTEM};
 use serde_json::Value;
 
 use crate::{
@@ -26,6 +25,7 @@ use crate::{
     ci_run::{art_of, Done, Entry, Final},
     end::{Cause, Left},
     expr::Tri,
+    file_worker::Worker,
     workflow::{Job, What, Workflow},
 };
 
@@ -112,22 +112,20 @@ impl Site {
     /// Packs a folder, signs it with the key and brings it to the servers of the site. `home`: a private folder for what azproxy keeps.
     pub fn deploy(&self, folder: &Path, key: &str, home: &Path) -> Result<String, String> {
         crate::private::make_folder(home).map_err(|e| crate::fsio::io_error(home, &e))?;
-        let program = program();
-        let failed = |e: std::io::Error| format!("{program}: {e}");
         let mut again = true;
         loop {
             // no key is among the words or the variables of a process
-            let mut child = Command::new(&program).args(self.arguments(folder)).env("AZPROXY_HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
-            let sent = child.stdin.take().map(|mut to| to.write_all(format!("{}\n", key.trim()).as_bytes()));
-            let out = child.wait_with_output().map_err(failed)?;
-            if out.status.code() == Some(NO_SERVER) && std::mem::take(&mut again) {
+            let key = Input::Bytes(Zeroizing::new(format!("{}\n", key.trim()).into_bytes()));
+            let ran = start(&self.arguments(folder)).variable("AZPROXY_HOME", home).input(key).run().map_err(|e| e.to_string())?;
+            if ran.end == End::Code(NO_SERVER) && std::mem::take(&mut again) {
                 std::thread::sleep(LATER);
                 continue;
             }
-            // one that ends before it has read the key says why
-            drop(sent);
-            let errors = String::from_utf8_lossy(&out.stderr);
-            return self.said(out.status.success(), &String::from_utf8_lossy(&out.stdout), &errors).map(|said| with_notes(said, &errors));
+            let errors = ran.err.text();
+            return match ran.end {
+                End::Code(code) => self.said(code == 0, &ran.out.text(), &errors).map(|said| with_notes(said, &errors)),
+                end => Err(format!("azproxy {end}")),
+            };
         }
     }
 }
@@ -177,8 +175,19 @@ pub fn check(entries: &[Entry]) -> Result<(), String> {
     if entries.iter().any(|e| e.pages.is_some()) { Ok(()) } else { Err("--pages-to: no job of this run deploys pages (actions/deploy-pages)".to_string()) }
 }
 
-fn program() -> String {
-    std::env::var("AZCI_AZPROXY").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "azproxy".to_string())
+/// The azproxy that gets the key: the one that is set, else the one in the folder of this azci, where both are installed together, else the one on `PATH`.
+fn program() -> Program {
+    let set = std::env::var("AZCI_AZPROXY").ok().filter(|p| !p.is_empty()).map(|set| Program::named(&set));
+    let beside = || std::env::current_exe().ok().map(|azci| azci.with_file_name(format!("azproxy{}", std::env::consts::EXE_SUFFIX))).filter(|file| file.is_file());
+    set.or_else(|| beside().map(Program::File)).unwrap_or(Program::on_path("azproxy"))
+}
+
+/// A deploy that takes longer than this waits for something that does not come.
+const DEPLOY_WITHIN: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// It gets no variable of a job, which can hold a token.
+fn start(arguments: &[String]) -> Run {
+    Run::new(program(), arguments, Env::ours(&[SYSTEM, NETWORK, &["AZPROXY_HOME"]]), Time::AtMost(DEPLOY_WITHIN))
 }
 
 /// What azproxy says beside a deploy that went well (`azproxy: ...` on its error output): the rules that it could not take over, the notes of a server.
@@ -205,15 +214,18 @@ fn reason(errors: &str) -> String {
 
 /// Starts azproxy with these arguments. The error is what it said.
 pub fn azproxy(arguments: &[String]) -> Result<String, String> {
-    let program = program();
-    let out = Command::new(&program).args(arguments).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
-    let errors = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() { Ok(with_notes(crate::textfmt::one_line(&String::from_utf8_lossy(&out.stdout), MOST_SAID), &errors)) } else { Err(format!("{program} deploy: {}", reason(&errors))) }
+    let ran = start(arguments).run().map_err(|e| e.to_string())?;
+    let errors = ran.err.text();
+    match ran.end {
+        End::Code(0) => Ok(with_notes(crate::textfmt::one_line(&ran.out.text(), MOST_SAID), &errors)),
+        End::Code(_) => Err(format!("azproxy deploy: {}", reason(&errors))),
+        end => Err(format!("azproxy deploy {end}")),
+    }
 }
 
 /// Deploys the pages of every job of the run whose deploy step was left out for it, and judges the job again without that step. `files`: the
 /// `azproxy.json` of the pages; `put` brings a folder to the servers.
-pub fn publish(dir: &Path, entries: &[Entry], files: &Files, done: &mut [Done], put: &dyn Fn(&Path) -> Result<String, String>) {
+pub fn publish(worker: &Result<Worker, String>, dir: &Path, entries: &[Entry], files: &Files, done: &mut [Done], put: &dyn Fn(&Path) -> Result<String, String>) {
     let deploys = |left: &Left| left.cause == Cause::DeploysPages;
     for at in 0..entries.len() {
         let Some(deploy) = &entries[at].pages else { continue };
@@ -234,7 +246,7 @@ pub fn publish(dir: &Path, entries: &[Entry], files: &Files, done: &mut [Done], 
             match folders.as_slice() {
                 [folder] => {
                     let went = match files.get(&entries[at].id) {
-                        Some(Ok(file)) => ci_handover::lay(dir, &entries[at].id, folder, file).and_then(|laid| put(laid.folder())).map(|said| match file.note() {
+                        Some(Ok(file)) => worker.clone().and_then(|worker| ci_handover::lay(worker, dir, &entries[at].id, folder, file)).and_then(|laid| put(laid.folder())).map(|said| match file.note() {
                             Some(note) => format!("{said}; {note}"),
                             None => said,
                         }),

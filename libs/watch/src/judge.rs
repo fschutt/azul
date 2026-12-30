@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    alert::{Cause, Group, LeftOut, List, Weight, What},
+    alert::{is_loopback, Cause, Group, LeftOut, List, Weight, What},
     item::{Item, Items, Mark},
     share::{Shares, Whose},
 };
@@ -14,6 +14,8 @@ use crate::{
 pub const QUIET_MS: u64 = 60_000;
 /// How many names of one group are told one by one in the quiet time. A program can give itself another name with each look.
 const NAMES: usize = 20;
+/// How many ports of a job its alert names.
+const PORTS_OF_JOB: usize = 20;
 /// How many items can stand as told at the same time: so many that weigh more than a note, and so many notes. What an account changes beyond that is told as
 /// one sum. Example: an account opens 64 ports that only this server reaches, which are notes, and then one that everybody reaches. That one has a place.
 static ONE_BY_ONE: Shares = Shares { root: 4_096, account: 64, accounts: 1_024 };
@@ -44,15 +46,15 @@ enum Stood {
 }
 
 /// How an item is told.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Way {
     /// With an alert of its own.
     Alone,
     /// Its account had no place left: it is only counted in the sum.
     InSum,
-    /// With the other ports of its job. It takes no place.
-    OfJob,
+    /// With the other ports of the job with this name. It takes no place.
+    OfJob { name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,13 +142,14 @@ impl From<Vec<(Item, Entry)>> for Told {
 }
 
 impl From<Told> for Vec<(Item, Entry)> {
-    /// What was only counted is left out: after a new start it is counted and told again.
+    /// What was only counted is left out, also the ports of a job whose next line has not come yet: after a new start they are counted and told again.
     fn from(told: Told) -> Vec<(Item, Entry)> {
-        let is_told = |way: Way| match way {
-            Way::Alone | Way::OfJob => true,
+        let is_told = |way: &Way| match way {
+            Way::Alone => true,
+            Way::OfJob { name } => told.jobs.0.get(name).is_none_or(|sum| sum.count == 0),
             Way::InSum => false,
         };
-        told.entries.into_iter().filter(|(_, entry)| is_told(entry.way)).collect()
+        told.entries.into_iter().filter(|(_, entry)| is_told(&entry.way)).collect()
     }
 }
 
@@ -162,6 +165,15 @@ impl Told {
     #[must_use]
     pub fn waits(&self) -> bool {
         self.entries.values().any(|entry| entry.waits.is_some()) || self.sums.wait() || self.jobs.wait()
+    }
+
+    /// The open ports of this job, for the evidence: first those that other servers reach.
+    #[must_use]
+    pub fn ports_of_job(&self, job: &str) -> Vec<&Item> {
+        let mut ports: Vec<&Item> = self.entries.iter().filter(|(_, entry)| matches!(&entry.way, Way::OfJob { name } if name == job)).map(|(item, _)| item).collect();
+        ports.sort_by_key(|item| is_loopback(item));
+        ports.truncate(PORTS_OF_JOB);
+        ports
     }
 
     /// What is new in `items` against `wanted`. `explain` says where a change comes from; it is asked once for each. `may_be_there` says whether an item
@@ -185,8 +197,11 @@ impl Told {
             // root comes first in the order, so what was or is a thing of root is one of root
             let whose = [was, is].into_iter().flatten().map(|mark| item.whose(mark)).min().unwrap_or(Whose::Root);
             if let Cause::Job { name } = cause {
-                self.jobs.count(name, Weight::Note);
-                self.entries.insert((*item).clone(), Entry { stood: stands, waits: None, weight: Weight::Note, at_ms: now_ms, times: 0, whose, way: Way::OfJob });
+                // any program of this account can say that it is a job, with another name for each port
+                let has_line = self.jobs.0.len() < NAMES || self.jobs.0.contains_key(&name);
+                let name = if has_line { name } else { String::new() };
+                self.jobs.count(name.clone(), Weight::Note);
+                self.entries.insert((*item).clone(), Entry { stood: stands, waits: None, weight: Weight::Note, at_ms: now_ms, times: 0, whose, way: Way::OfJob { name } });
                 continue;
             }
             let what = match (was, is) {
@@ -213,7 +228,7 @@ impl Told {
         }
         self.entries.retain(|item, entry| match entry.way {
             Way::Alone => entry.stood != Stood::AsWanted || differences.contains_key(item) || now_ms.saturating_sub(entry.at_ms) < QUIET_MS,
-            Way::InSum | Way::OfJob => differences.contains_key(item),
+            Way::InSum | Way::OfJob { .. } => differences.contains_key(item),
         });
         out.extend(self.sums.due(now_ms).into_iter().map(|((whose, _), count, weight)| not_all(List::Changes { weight }, whose, count)));
         out.extend(self.jobs.due(now_ms).into_iter().map(|(name, count, _)| News { what: What::PortsOfJob { name }, times: u32::try_from(count).unwrap_or(u32::MAX) }));
@@ -241,11 +256,11 @@ impl Told {
     /// `places` has the ones that are taken.
     fn tell(&mut self, item: &Item, stands: Stood, what: What, whose: Whose, places: &mut Places, now_ms: u64) -> Option<News> {
         let weight = what.weight();
-        let has_place = match self.entries.get(item).map(|entry| (entry.way, entry.weight)) {
+        let has_place = match self.entries.get(item).map(|entry| (&entry.way, entry.weight)) {
             Some((Way::Alone, _)) => true,
             Some((Way::InSum, held)) if weight <= held => false,
             // it weighs more now, or its job does not explain it any more
-            Some((Way::InSum | Way::OfJob, _)) | None => places.take(whose, weight),
+            Some((Way::InSum | Way::OfJob { .. }, _)) | None => places.take(whose, weight),
         };
         if !has_place {
             self.sums.count((whose, weight), weight);

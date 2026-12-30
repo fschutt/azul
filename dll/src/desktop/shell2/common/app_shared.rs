@@ -18,7 +18,14 @@ use azul_core::{
 use azul_css::accessibility::AccessibilityPreferences;
 use azul_layout::{appenv::GpuProvisionHooks, window::LayoutWindow};
 
-use crate::desktop::{app_settings::AppSettings, startup_timeline::StartupTimeline};
+use crate::desktop::{
+    app_settings::AppSettings,
+    shell2::common::{
+        compositor::AzBackend,
+        gpu_trial::{GpuTrial, Verdict},
+    },
+    startup_timeline::StartupTimeline,
+};
 
 /// Shared app-wide state (mode, locale, natural-scroll preference, config flags, and GPU
 /// provisioning hooks), cloned as `Arc<AppShared>` into each window (`CommonWindowState::app`).
@@ -38,12 +45,17 @@ pub struct AppShared {
     expose_system_media_controls: bool,
     /// The driver-provisioning entry points the CPU dialogs call, set for a running app only.
     gpu_provision: Option<GpuProvisionHooks>,
+    /// Whether the last start of the app ended while its GPU renderer was made.
+    gpu_trial: GpuTrial,
     /// What the environment asked of the app, read once at its start. An app that never read the
     /// process (a test, a tool) holds the empty environment's.
     settings: AppSettings,
     /// The marks of this app's start (`AZ_STARTUP=1`): shared with every window and worker thread
     /// of the app, off (and free) unless the settings asked.
     startup: Arc<StartupTimeline>,
+    /// The components of the app (`AppConfig::component_libraries`), for a debug server that is started while the app runs.
+    #[cfg(feature = "debug-server")]
+    component_libraries: azul_core::xml::ComponentLibraryVec,
 }
 
 /// The startup timeline an app that was not handed one makes for itself: recording when its
@@ -100,8 +112,11 @@ impl AppShared {
             synthesize_pinch_from_ctrl_wheel: config.synthesize_pinch_from_ctrl_wheel,
             expose_system_media_controls: config.expose_system_media_controls,
             gpu_provision: None,
+            gpu_trial: GpuTrial::that_remembers_nothing(),
             settings,
             startup,
+            #[cfg(feature = "debug-server")]
+            component_libraries: config.component_libraries.clone(),
         }
     }
 
@@ -127,7 +142,33 @@ impl AppShared {
             );
         }
         shared.gpu_provision = Some(gpu_provision_hooks());
+        shared.gpu_trial =
+            GpuTrial::of_this_program(crate::desktop::shader_cache::gpu_trial_dir().as_deref());
         shared
+    }
+
+    /// Asked by a window that would make a GPU renderer, before it touches the driver. A person
+    /// who set `AZ_BACKEND` to the GPU gets it.
+    pub fn may_try_the_gpu(&self) -> Verdict {
+        if AzBackend::gpu_selected_by(self.settings.shell.backend.as_deref()) {
+            return Verdict::TryTheGpu;
+        }
+        let verdict = self.gpu_trial.begin();
+        if verdict == Verdict::DrawOnTheCpu {
+            let why = "the last start of this app ended before its first picture";
+            crate::plog_warn!("[GPU] the CPU draws: {why}");
+            azul_layout::appenv::set_gpu_status(azul_layout::appenv::GpuStatus {
+                verdict: format!("not tried: {why}"),
+                ..Default::default()
+            });
+        }
+        verdict
+    }
+
+    /// A window drew a picture with the GPU, or is done without one: the driver did not end the
+    /// app.
+    pub fn gpu_did_not_end_the_app(&self) {
+        self.gpu_trial.passed();
     }
 
     /// What the environment asked of this app, read once at its start.
@@ -147,6 +188,13 @@ impl AppShared {
     #[must_use]
     pub fn startup_handle(&self) -> Arc<StartupTimeline> {
         Arc::clone(&self.startup)
+    }
+
+    /// The components the app was started with, the built-in ones and its own, as a map of its own to look up and change.
+    #[cfg(feature = "debug-server")]
+    #[must_use]
+    pub fn component_map(&self) -> azul_core::xml::ComponentMap {
+        azul_core::xml::ComponentMap::from_libraries(&self.component_libraries)
     }
 
     /// The app's mode: `None` follows the desktop.

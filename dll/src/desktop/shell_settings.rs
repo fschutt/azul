@@ -16,6 +16,8 @@ const HEADLESS_ALIAS: &str = "AZUL_HEADLESS";
 const WINDOW: &str = "AZ_WINDOW";
 /// `AZ_E2E`: the script (a file or a directory) of an end-to-end run.
 const E2E: &str = "AZ_E2E";
+/// `CI`: every build server sets it (GitHub, GitLab and others). Nobody sits at such a machine ([`ShellSettings::unattended`]).
+const CI: &str = "CI";
 /// `AZ_LOG_STDERR`: `0`, `off`, `false`, `no` or `none` switch the stderr copy of the log off.
 const LOG_STDERR: &str = "AZ_LOG_STDERR";
 /// `AZ_LOG_FILE`: the file the log is written to.
@@ -209,6 +211,8 @@ pub struct ShellSettings {
     pub e2e_script: Option<String>,
     /// True when `AZ_E2E` is set; suppresses interactive dialogs such as the fatal-panic modal.
     pub e2e_run: bool,
+    /// `CI` is set and neither empty, `0` nor `false`: the app runs on a build server.
+    pub build_server: bool,
     /// `AZ_E2E_TEST`: the scenario file of a scripted resize / tick test run; `None` when it is
     /// unset, empty or not UTF-8.
     pub e2e_scenario: Option<String>,
@@ -317,6 +321,7 @@ impl ShellSettings {
             window: env.var(WINDOW),
             e2e_script: not_empty(E2E),
             e2e_run: env.is_set(E2E),
+            build_server: not_empty(CI).is_some_and(|v| v != "0" && v != "false"),
             e2e_scenario: not_empty(E2E_TEST),
             e2e_runtime: not_empty(E2E_RUNTIME),
             exit_after_first_frame: env.var(EXIT_AFTER_FIRST_FRAME).is_some(),
@@ -367,10 +372,17 @@ impl ShellSettings {
         cfg!(debug_assertions) || self.validate
     }
 
-    /// True when running unattended (`AZ_E2E` or `AZ_BACKEND=headless`), preventing blocking dialogs such as fatal-panic modals.
+    /// True when nobody is there to close a dialog: a scripted run (`AZ_E2E`), a build server (`CI`), no window at all
+    /// (`AZ_BACKEND=headless`) or an app that a browser shows (`AZ_BACKEND=web://..`). The message box of a panic or of a failed
+    /// start would hold the job until its time is over.
     #[must_use]
     pub fn unattended(&self) -> bool {
         self.e2e_run
+            || self.build_server
+            || self
+                .backend
+                .as_deref()
+                .is_some_and(|backend| backend.trim_start().starts_with("web://"))
             || crate::desktop::shell2::common::compositor::AzBackend::headless_selected_by(
                 self.backend.as_deref(),
             )

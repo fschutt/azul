@@ -24,6 +24,8 @@ compile_error!("the app runner (feature `runner`) starts programs of a server wi
 
 pub mod address;
 #[cfg(feature = "runner")]
+pub mod ahead;
+#[cfg(feature = "runner")]
 pub mod api;
 #[cfg(feature = "runner")]
 pub mod bodies;
@@ -59,6 +61,8 @@ pub mod forward;
 pub mod functions;
 #[cfg(feature = "runner")]
 pub mod gate;
+#[cfg(feature = "runner")]
+pub mod gone;
 #[cfg(feature = "runner")]
 pub mod host_panic;
 pub mod http;
