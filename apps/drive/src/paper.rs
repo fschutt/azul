@@ -44,7 +44,22 @@ pub(crate) const ONE_ROW_MAX: usize = 44;
 /// of 256 bits is 52 symbols, 13 groups of four. A row holds as many groups as fit in
 /// [`ROW_CHARS`] characters, and a row that goes on ends with its hyphen. A text of up to
 /// [`ONE_ROW_MAX`] characters is one row. The rows put together are the text.
+///
+/// Each line of a longer secret, the paper of an account for example, begins a row of its own, and one without hyphens is cut where the
+/// row is full.
 pub(crate) fn rows_of(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return vec![String::new()];
+    }
+    text.lines().flat_map(rows_of_line).flat_map(|row| cut(&row)).collect()
+}
+
+fn cut(row: &str) -> Vec<String> {
+    let chars: Vec<char> = row.chars().collect();
+    chars.chunks(ONE_ROW_MAX).map(|part| part.iter().collect()).collect()
+}
+
+fn rows_of_line(text: &str) -> Vec<String> {
     if text.chars().count() <= ONE_ROW_MAX {
         return vec![text.to_string()];
     }
