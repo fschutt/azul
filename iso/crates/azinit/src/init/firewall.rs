@@ -9,7 +9,8 @@
 //! The input chain drops by default and accepts: loopback; established and related traffic (the
 //! replies to the node's own HTTPS, DNS and NTP); ICMP and ICMPv6 (path MTU discovery, IPv6
 //! neighbour discovery); DHCP replies (UDP 67 -> 68, before the lease there is no connection to
-//! relate to); the S3 port(s) and the iroh UDP port from anyone; the cluster port from the block's
+//! relate to); the S3 port(s), the iroh UDP port and the UDP port of the door for `azlin/1`
+//! (`[native]`, only when node.toml has the section) from anyone; the cluster port from the block's
 //! peers only (the set `peers4`, which s3d keeps current from Turso through [`PEERS_FILE`]); the
 //! admin port from `admin_from` (IPv4 ranges: an operator on IPv6 alone does not reach it).
 //! Output is not filtered. The listeners bind 0.0.0.0 behind it (OD6).
@@ -23,7 +24,7 @@
 //! In a release build s3d does not start while the first apply has not worked (REVIEW28 B7-8): the
 //! first applies are tried every [`BOOT_RETRY`], and after [`MINIMAL_AFTER`] refusals init applies
 //! the minimal table ([`minimal_batch`]: default drop, loopback, established traffic, ICMP, DHCP
-//! replies, the S3 port(s), and the same allow-lists for the cluster port - a rule per peer, no set -
+//! replies, the S3 port(s), the door for `azlin/1`, and the same allow-lists for the cluster port - a rule per peer, no set -
 //! and the admin port) and s3d starts behind it, with a `firewall-minimal` line in the log and the
 //! boot status; the full ruleset is tried again every [`RETRY_SECS`], and the minimal table follows
 //! the peers s3d names meanwhile. If the minimal table is refused too, s3d starts as it always did
@@ -62,7 +63,7 @@ pub const MINIMAL_AFTER: u32 = 5;
 /// What the status says while only the minimal table is in force: two states of a firewall that
 /// is not the full ruleset are two keys (`firewall-minimal`, `firewall-unfiltered`), because one
 /// that marked both read as one state to whoever looked for it (X-DELTA-NODE-INIT-19).
-pub const MINIMAL_WARNING: &str = "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s), the cluster port for the peers, the admin port for admin_from); the iroh port and the drop of invalid packets wait for the full ruleset";
+pub const MINIMAL_WARNING: &str = "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s), the azlin/1 port, the cluster port for the peers, the admin port for admin_from); the iroh port and the drop of invalid packets wait for the full ruleset";
 /// What the status says while neither the full ruleset nor the minimal table is in the kernel.
 pub const UNFILTERED_WARNING: &str = "firewall-unfiltered: no filter is in force (the full ruleset and the minimal table were both refused), and s3d waits until one is";
 
@@ -71,8 +72,12 @@ pub const UNFILTERED_WARNING: &str = "firewall-unfiltered: no filter is in force
 pub struct Plan {
     /// TCP ports open to everyone: S3 (and the first-boot plain port).
     pub tcp_any: Vec<u16>,
-    /// UDP ports open to everyone: iroh.
+    /// UDP ports open to everyone: iroh, and the door for `azlin/1`.
     pub udp_any: Vec<u16>,
+    /// The UDP port of the door for `azlin/1` (`[native]`): one of [`Plan::udp_any`], and the one that
+    /// the minimal table opens too, because without it no device reaches the node. None: node.toml has
+    /// no such section, or leaves the port to the system.
+    pub door: Option<u16>,
     /// The cluster port, open to [`Plan::peers`] only.
     pub cluster_port: u16,
     /// The admin port, open to [`Plan::admin_from`], or to anyone with [`Plan::admin_anyone`].
@@ -87,7 +92,7 @@ pub struct Plan {
     pub warnings: Vec<String>,
 }
 
-/// The plan from node.toml's ports, `[tls] plain_port`, `[iroh] port` and `[firewall]`, as a
+/// The plan from node.toml's ports, `[tls] plain_port`, `[iroh] port`, `[native] port` and `[firewall]`, as a
 /// dev build takes it ([`plan_for`]).
 pub fn plan(node: &NodeToml) -> Plan {
     plan_for(node, false)
@@ -117,6 +122,23 @@ pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
         ),
         p => udp_any.push(p),
     }
+    let door = match node.native.as_ref().map(|native| native.port) {
+        None => None,
+        Some(0) => {
+            warnings.push(
+                "[native] port = 0 (a port of the system's choice): the firewall cannot open it, \
+                 and no device reaches azlin/1 on this node"
+                    .to_string(),
+            );
+            None
+        }
+        Some(port) => {
+            if !udp_any.contains(&port) {
+                udp_any.push(port);
+            }
+            Some(port)
+        }
+    };
     // the admin port's ranges, by the one rule (`AdminFrom::parse`, which s3d and azctl apply to a
     // list before they write it): an entry that is no IPv4 range is left out with the rule's words,
     // so the others still open what the operator named; the list as it stands is then read for this
@@ -174,6 +196,7 @@ pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
     Plan {
         tcp_any,
         udp_any,
+        door,
         cluster_port: node.ports.cluster,
         admin_port: node.ports.admin,
         admin_anyone: policy.admin_anyone && admin_from.is_empty(),
@@ -435,22 +458,23 @@ fn rules_tcp_any(p: &Plan) -> Vec<Vec<Expr>> {
         .collect()
 }
 
+/// `udp dport <port> accept`.
+fn rule_udp_any(port: u16) -> Vec<Expr> {
+    [
+        l4(IPPROTO_UDP).to_vec(),
+        dport(port).to_vec(),
+        vec![Expr::Verdict(NF_ACCEPT)],
+    ]
+    .concat()
+}
+
 /// The input chain's rules, in order (each ends in its verdict).
 fn rules(p: &Plan) -> Vec<Vec<Expr>> {
     let accept = || Expr::Verdict(NF_ACCEPT);
     let mut out: Vec<Vec<Expr>> = vec![rule_loopback(), rule_established(), rule_invalid()];
     out.extend(rules_link());
     out.extend(rules_tcp_any(p));
-    for port in &p.udp_any {
-        out.push(
-            [
-                l4(IPPROTO_UDP).to_vec(),
-                dport(*port).to_vec(),
-                vec![accept()],
-            ]
-            .concat(),
-        );
-    }
+    out.extend(p.udp_any.iter().map(|port| rule_udp_any(*port)));
     // the cluster port: ip saddr @peers4
     out.push(
         [
@@ -519,7 +543,7 @@ fn rule_cluster_peer(port: u16, peer: Ipv4Addr) -> Vec<Expr> {
 }
 
 /// The rules of the minimal table: loopback, established traffic, the link's upkeep, the S3
-/// port(s), the cluster port for each of the peers and the admin port for `admin_from` - the full
+/// port(s), the door for `azlin/1`, the cluster port for each of the peers and the admin port for `admin_from` - the full
 /// ruleset's own allow-lists, and nothing that needs a set (the peers are a rule each, no lookup),
 /// so a kernel that refused the full ruleset for a set has the least to refuse. The optional extras
 /// stay out (the iroh UDP port, the drop of invalid packets). A table that closed the cluster and
@@ -529,6 +553,7 @@ fn rules_minimal(p: &Plan) -> Vec<Vec<Expr>> {
     let mut out = vec![rule_loopback(), rule_established()];
     out.extend(rules_link());
     out.extend(rules_tcp_any(p));
+    out.extend(p.door.map(rule_udp_any));
     out.extend(
         p.peers
             .iter()
@@ -658,8 +683,8 @@ pub fn ruleset_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
 }
 
 /// The batch that replaces the table with the MINIMAL one (REVIEW28 B7-8): default drop, loopback,
-/// established traffic, the link's upkeep, the S3 port(s) of `plan`, the cluster port for each of
-/// its peers and the admin port for its `admin_from` - the full ruleset's allow-lists without a
+/// established traffic, the link's upkeep, the S3 port(s) of `plan` and its door for `azlin/1`, the
+/// cluster port for each of its peers and the admin port for its `admin_from` - the full ruleset's allow-lists without a
 /// set. It is what a node runs behind when the kernel refused the full ruleset [`MINIMAL_AFTER`]
 /// times: a filter is better than none and better than a node that never starts, and one that
 /// kept the node's peers and its operator out would have isolated every node of the block, which
@@ -982,9 +1007,10 @@ impl Firewall {
                     None => String::new(),
                 };
                 format!(
-                    "firewall-minimal: the full ruleset was refused {} times; the minimal table is in force{after} (loopback, established traffic, ICMP, DHCP replies, tcp {:?}, the cluster port {} from {} peer(s), the admin port {} from {}); the full ruleset is tried again every {} s",
+                    "firewall-minimal: the full ruleset was refused {} times; the minimal table is in force{after} (loopback, established traffic, ICMP, DHCP replies, tcp {:?}, azlin/1 on udp {:?}, the cluster port {} from {} peer(s), the admin port {} from {}); the full ruleset is tried again every {} s",
                     self.tries,
                     p.tcp_any,
+                    p.door,
                     p.cluster_port,
                     p.peers.len(),
                     p.admin_port,
@@ -1182,6 +1208,10 @@ impl Firewall {
 }
 
 #[cfg(test)]
+#[path = "firewall_door_test.rs"]
+mod door_test;
+
+#[cfg(test)]
 mod tests {
     #[cfg(feature = "dev")]
     use super::super::nl;
@@ -1190,7 +1220,7 @@ mod tests {
     use azlin_proto::keys::Seed;
     use azlin_proto::node_toml::{Dev, Firewall as FwCfg, Iroh, Ports, Tls};
 
-    fn node(fw: FwCfg) -> NodeToml {
+    pub(super) fn node(fw: FwCfg) -> NodeToml {
         NodeToml {
             node_id: 3,
             seed: Seed::generate(),
@@ -1231,7 +1261,7 @@ mod tests {
         }
     }
 
-    fn on() -> FwCfg {
+    pub(super) fn on() -> FwCfg {
         FwCfg {
             enabled: true,
             admin_from: vec!["198.51.100.0/24".into(), "192.0.2.7".into(), "bogus".into()],
