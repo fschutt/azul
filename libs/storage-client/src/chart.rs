@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use azlin_chain::{verify_record, RestoreNotice, RestoreRefusal, StrictTrust, VerifiedRestore};
 use azlin_cluster_map::{
     keys::{KeyRow, MapTrust},
-    open::{open, Anchors, Opened, Refused, Seen},
+    open::{open, open_seeds, Anchors, Opened, Refused, Seen},
+    seeds::SeedList,
 };
 use azlin_known::Read;
 use azlin_wire::{ids::MapEpoch, verbs::HasMap};
@@ -26,10 +27,22 @@ use crate::{
 struct Known {
     anchors: Anchors,
     seen: Seen,
+    /// The map that the accepted list of the seeds was made from. It counts until the first map is here.
+    met: Seen,
     /// The key that signed the newest map, with the word of the root for it.
     key: Option<KeyRow>,
     /// The newest number that a node has named. Nobody has proved it: it is a reason to ask.
     named: Option<MapEpoch>,
+}
+
+impl Known {
+    /// The newest state of the storage that this device has seen, in a map or in a list of the seeds.
+    const fn newest(&self) -> Seen {
+        match self.seen {
+            Seen::Never => self.met,
+            seen @ Seen::At { .. } => seen,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -57,6 +70,7 @@ impl Chart {
             known: Mutex::new(Known {
                 anchors,
                 seen: Seen::Never,
+                met: Seen::Never,
                 key: None,
                 named: None,
             }),
@@ -80,9 +94,32 @@ impl Chart {
     pub(crate) fn opener(&self) -> impl FnOnce(&[u8]) -> Result<Opened, Refused> + Send + 'static {
         let (anchors, seen) = {
             let known = held(&self.known);
-            (known.anchors.clone(), known.seen)
+            (known.anchors.clone(), known.newest())
         };
         move |bytes| open(bytes, &anchors, &seen)
+    }
+
+    /// The same check for a list of the seeds, which a stranger gets in place of the map.
+    pub(crate) fn seeds_opener(
+        &self,
+    ) -> impl FnOnce(&[u8]) -> Result<SeedList, Refused> + Send + 'static {
+        let (anchors, seen) = {
+            let known = held(&self.known);
+            (known.anchors.clone(), known.newest())
+        };
+        move |bytes| open_seeds(bytes, &anchors, &seen)
+    }
+
+    /// From now on this list counts. The first map is one of the same storage, and no older one.
+    pub(crate) fn meets(&self, list: &SeedList) {
+        let mut known = held(&self.known);
+        known.anchors.cluster = Some(list.cluster.clone());
+        known.met = Seen::At {
+            epoch: list.epoch,
+            hash: list.map,
+            // The list does not say which map key signed it. The first map does.
+            key_gen: 0,
+        };
     }
 
     /// From now on this map counts. The caller has written it to the disk before.

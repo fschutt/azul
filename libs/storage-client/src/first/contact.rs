@@ -15,6 +15,7 @@ use bytes::Bytes;
 
 use super::way::node;
 use crate::{
+    claimed::Claimed,
     client::{unwritable, Client, NoStart},
     disk::{Name, Trouble},
     fault::{Lost, NoLink, NotDone},
@@ -211,7 +212,7 @@ impl Client {
         link.close();
         let (said, signed) = match answered {
             Ok((Answered::Done(said), signed)) => (said, signed),
-            Ok((Answered::Refused(why), _)) => return Err(NotDone::Refused(why)),
+            Ok((Answered::Refused(why), _)) => return Err(NotDone::Refused(Claimed::new(why))),
             Err(Broke::NotSent) => return Err(NotDone::NoNode(NoLink::Ended)),
             Err(Broke::Lost(lost)) => return Err(NotDone::NoAnswer(lost)),
         };

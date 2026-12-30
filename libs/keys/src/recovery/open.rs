@@ -53,12 +53,13 @@ pub const LOCAL_CONTEXTS: &[(&str, &str)] = &[
 ];
 
 /// The algorithm of a recovery method: the code is algorithm 3, the passkey algorithm 4, a share
-/// algorithm 5.
-pub(crate) fn alg_of(method: RecoveryMethod) -> Alg {
+/// algorithm 5. The secret of the contacts has no form here: only `strong::recovery` seals to it.
+pub(crate) fn alg_of(method: RecoveryMethod) -> Result<Alg, RecoveryError> {
     match method {
-        RecoveryMethod::Code => Alg::Argon2id,
-        RecoveryMethod::Prf => Alg::Prf,
-        RecoveryMethod::Share => Alg::Shamir,
+        RecoveryMethod::Code => Ok(Alg::Argon2id),
+        RecoveryMethod::Prf => Ok(Alg::Prf),
+        RecoveryMethod::Share => Ok(Alg::Shamir),
+        RecoveryMethod::Contacts => Err(RecoveryError::WrongCtx),
     }
 }
 
@@ -116,7 +117,7 @@ pub(crate) fn open_recovery(
     derive: impl FnOnce(&Envelope) -> Result<Secret<32>, RecoveryError>,
 ) -> Result<Zeroizing<Vec<u8>>, RecoveryError> {
     env.check_rules().map_err(malformed)?;
-    let alg = alg_of(method);
+    let alg = alg_of(method)?;
     if env.alg != alg {
         return Err(match env.alg {
             Alg::Attested | Alg::Threshold => RecoveryError::Unsupported(env.alg),

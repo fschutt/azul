@@ -286,6 +286,95 @@ impl Verb {
     }
 }
 
+/// What somebody needs before a node looks at the body of his question (2.5 "The rights"). Each question says itself which one it needs,
+/// `azlin_wire::question::Ask::right`, so a new verb does not compile before it has one. There is no "none": a question that strangers may ask
+/// says [`Right::Anybody`].
+///
+/// Two verbs with one right are not the same door: [`Right::Signed`] says that the signature in the body decides, and by which table is the
+/// matter of the verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Right {
+    /// Everybody, without a credential too.
+    Anybody = 1,
+    /// A device or an app, and only about itself, its person and its spaces. Never a link.
+    Own = 2,
+    /// A device of an active member of the account. No app and no guest of the account: neither of them sees the team log.
+    Member = 3,
+    /// Whoever reads in this space: a viewer, an editor, a manager, an app with that permission.
+    Read = 4,
+    /// [`Right::Read`], or a link whose record names exactly this object.
+    Open = 5,
+    /// Whoever reads and writes in this space: an editor, a manager, an app with both.
+    Change = 6,
+    /// [`Right::Change`], or a link for its own log of comments.
+    Append = 7,
+    /// Whoever holds the address of the file request.
+    Drop = 8,
+    /// A manager of the space, or an app with that permission.
+    Manage = 9,
+    /// Somebody known sends it, and the signature in the body decides.
+    Signed = 10,
+    /// Whoever began this upload, with the same device.
+    OwnUpload = 11,
+    /// A server of this cluster, by its key in the signed map.
+    OtherNode = 12,
+    /// The payments service or the operator, by a key that the signed map names.
+    Service = 13,
+    /// Somebody without a credential who names an open invitation, or an account that has no first entry yet. Both are looked up before the
+    /// body is read.
+    Joining = 14,
+    /// Whoever proved a way back into his account, for ten minutes: he reads the team log and sends his new device, and nothing else.
+    Recovering = 15,
+}
+
+impl Right {
+    pub const ALL: &'static [Right] = &[
+        Right::Anybody,
+        Right::Own,
+        Right::Member,
+        Right::Read,
+        Right::Open,
+        Right::Change,
+        Right::Append,
+        Right::Drop,
+        Right::Manage,
+        Right::Signed,
+        Right::OwnUpload,
+        Right::OtherNode,
+        Right::Service,
+        Right::Joining,
+        Right::Recovering,
+    ];
+
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        self as u8
+    }
+
+    /// The word that the plan writes in backticks.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Right::Anybody => "Anybody",
+            Right::Own => "Own",
+            Right::Member => "Member",
+            Right::Read => "Read",
+            Right::Open => "Open",
+            Right::Change => "Change",
+            Right::Append => "Append",
+            Right::Drop => "Drop",
+            Right::Manage => "Manage",
+            Right::Signed => "Signed",
+            Right::OwnUpload => "OwnUpload",
+            Right::OtherNode => "OtherNode",
+            Right::Service => "Service",
+            Right::Joining => "Joining",
+            Right::Recovering => "Recovering",
+        }
+    }
+}
+
 // ---- statuses -----------------------------------------------------------------------------------
 
 text_enum! {

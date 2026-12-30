@@ -73,7 +73,7 @@ impl Ask for PackPut {
             return Err(Bad::NotAllowed { field: "pack" });
         }
         match self.class {
-            ObjectClass::Pack | ObjectClass::Repository => Ok(()),
+            ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Records => Ok(()),
             // `pack_commit` refuses the name of a drop, so the whole body would be sent and written for nothing.
             ObjectClass::Drop => Err(Bad::NotAllowed { field: "class" }),
         }
