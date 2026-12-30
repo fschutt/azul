@@ -25,7 +25,7 @@
 //! | `apply`, `Admitted`, `SpaceEffects`, `replay`: the deterministic apply | [`apply`](mod@apply) | 5.9, 5.5, 5.6 |
 //! | `epoch_authorized`, `SpaceChains`, `chain_visible_to`: authorized key epochs | [`epochs`] | 5.5, 5.4 |
 //! | `access`, `Principal`: what a node checks per connection | [`access`](mod@access) | 2.4, 5.15 M6 |
-//! | `settle`: entries that wait for their time | [`waits`] | 7.5 |
+//! | `settle`, `settle_stored`: entries that wait for their time | [`waits`] | 7.5 |
 //! | `check_tables`: the tables beside a new key | [`tables`] | 5.9 |
 //! | `Writers`: who could write at an earlier moment, for the check of the space's log | [`writers`] | 5.9, 5.13 |
 //! | `OtherTeam`: the same for somebody of an account whose log is not at hand | [`guests`] | 5.12 |
@@ -197,7 +197,7 @@ pub use state::{
     MAX_ENTRIES, MAX_GRANTS, MAX_LOG_ENDS, MAX_REQUESTS, STATE_HASH_DOMAIN,
 };
 pub use tables::check_tables;
-pub use waits::settle;
+pub use waits::{settle, settle_stored};
 pub use writers::{Due, DueReason, Writers};
 
 /// The ids of the mutation guards of this crate (`azlin_seams::mutant!`), each at one decision that a
