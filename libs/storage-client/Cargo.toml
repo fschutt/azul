@@ -16,6 +16,10 @@ publish = false
 name = "azlin_client"
 path = "src/lib.rs"
 
+[features]
+# A storage made up for tests: servers that sign, maps and papers (`testkit`). No program turns it on.
+testkit = ["azlin-cluster-map/fixtures"]
+
 [dependencies]
 # The form of the small files that this device keeps: the journal of an upload and the newest state seen.
 azlin-cbor = { path = "../cbor" }
