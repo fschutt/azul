@@ -16,7 +16,7 @@ use super::*;
 use crate::{
     call_ui::About,
     record::{decode, encode, Answer, Own, Stays, Word},
-    record_tape::{add_note, finish, write, End, Tape},
+    record_tape::{add_note, finish, sound_ms, write, End, Tape},
 };
 
 /// The folder of the direct calls: no room has this name (a room's begins with a letter or a digit).
@@ -498,6 +498,27 @@ fn start(s: &mut MeetState) -> Result<(), Text> {
     Ok(())
 }
 
+/// The sound of a recording that ended by itself is `length` ms long: nobody is in it after that. What still waited for the writer then was
+/// counted already, up to 5 s.
+fn cut_at(writing: &Writing, length: u64) {
+    let mut beside = lock(&writing.about);
+    let Ok(mut about) = serde_json::from_str::<serde_json::Value>(&beside) else {
+        // (there is none yet: the recording ended before its first second)
+        return;
+    };
+    for voice in about["voices"].as_array_mut().into_iter().flatten() {
+        let Some(spans) = voice.get_mut("in").and_then(serde_json::Value::as_array_mut) else { continue };
+        spans.retain(|span| span[0].as_u64().is_some_and(|from| from < length));
+        for end in spans.iter_mut().filter_map(|span| span.get_mut(1)) {
+            if end.as_u64().is_none_or(|to| to > length) {
+                *end = length.into();
+            }
+        }
+    }
+    *lock(&writing.note) = note(&about);
+    *beside = as_text(&about);
+}
+
 /// Puts the text beside the sound when it is another than what is `there`: whole or not at all.
 fn write_beside(sound: &std::path::Path, about: &Mutex<String>, there: &mut String) -> std::io::Result<()> {
     let text = lock(about).clone();
@@ -691,6 +712,10 @@ pub(crate) fn pump(s: &mut MeetState) -> bool {
     if runs || end != End::Stopped {
         // it ended by itself: who was in it until then is put beside it from here
         if let Some(writing) = s.writing.as_ref() {
+            match sound_ms(&writing.file) {
+                Ok(length) => cut_at(writing, length),
+                Err(e) => eprintln!("[azmeet] {}: {}: how long is it: {e}", s.name, writing.file.display()),
+            }
             if let Err(e) = write_beside(&writing.file, &writing.about, &mut String::new()) {
                 eprintln!("[azmeet] {}: {}: {e}", s.name, writing.file.display());
             }
