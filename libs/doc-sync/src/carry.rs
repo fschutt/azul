@@ -445,6 +445,7 @@ impl<'c> Carry<'_, '_, 'c> {
                     if whole || back || self.own(id) {
                         let rest = text.get(byte_at(text, at)..).unwrap_or_default();
                         let attrs: &Attrs = &seg.attrs;
+                        // drop: byte_at is always the beginning of a character or the end of the text, so there is such a part
                         let last = self.text(&to, next, rest.get(..byte_at(rest, n)).unwrap_or_default(), attrs)?;
                         if let Some(first) = last.and_then(|l| Some(Id { n: l.n.checked_sub(n - 1)?, ..l })) {
                             self.ids.insert(id, (n, first));
