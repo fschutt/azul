@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use azlin_contract::native::Right;
 use azlin_creds::{LinkRef, LogRef, Scope, Scopes};
-use azlin_links::{ChangeMark, Changed, PausedBy, Pauses, PublicLinkId};
+use azlin_links::{ChangeMark, Changed, Counters, PausedBy, Pauses, PublicLinkId};
 use azlin_regbase::{DropId, LeaderTime, LogName, MemberId, ObjectName, RequestId, SpaceId};
 use azlin_requests::Counted;
 use azlin_seams::ByteCount;
@@ -263,13 +263,19 @@ fn a_link_that_ended_or_has_a_new_key_opens_nothing_more() {
     assert_eq!(opens(&bed), May::Never, "the old address names no link");
 }
 
-/// The credential of a link counts for a quarter of an hour. What ends in that time ends for a comment at once.
+/// The credential of a link counts for a quarter of an hour. What ends in that time ends at once, for a
+/// comment and for the next object.
 #[test]
-fn no_comment_comes_in_over_a_link_that_is_shut_since() {
+fn a_link_that_is_shut_since_shows_no_more_and_takes_no_comment() {
     let comments = |bed: &Bed| {
         let about = About::Log(PHOTOS, COMMENTS);
         bed.with(visitor(bed), Right::Append, about)
     };
+    let reads = |bed: &Bed| {
+        let about = About::Object(PHOTOS, object(1));
+        bed.with(visitor(bed), Right::Open, about)
+    };
+    let both = |bed: &Bed| [comments(bed), reads(bed)];
     let with = |change: &dyn Fn(&mut LinkNow)| {
         let mut bed = Bed::new();
         let mut now = link(member(CARL));
@@ -277,7 +283,7 @@ fn no_comment_comes_in_over_a_link_that_is_shut_since() {
         bed.share(ShareFact::Link(now));
         bed
     };
-    assert!(is_yes(&comments(&with(&|_| {}))));
+    assert!(both(&with(&|_| {})).iter().all(is_yes));
 
     let ends = |secs| {
         with(&|now: &mut LinkNow| {
@@ -286,27 +292,51 @@ fn no_comment_comes_in_over_a_link_that_is_shut_since() {
             now.what = Said::new(what).expect("a short question");
         })
     };
-    assert!(is_yes(&comments(&ends(NOW + 1))), "its last second");
-    assert_eq!(comments(&ends(NOW)), May::Ended);
+    let last_second = both(&ends(NOW + 1));
+    assert!(last_second.iter().all(is_yes), "{last_second:?}");
+    assert_eq!(both(&ends(NOW)), [May::Ended, May::Ended]);
     let paused = with(&|now| now.pauses = Pauses::NONE.with(PausedBy::Owner));
     assert_eq!(
-        comments(&paused),
-        May::Smaller,
+        both(&paused),
+        [May::Smaller, May::Smaller],
         "somebody can go on with it"
     );
 
+    // whoever has its address still reads what lies in an archived space
     let mut archived = with(&|_| {});
     archived.space(PHOTOS, Some(NOW));
     assert_eq!(comments(&archived), May::Smaller);
+    assert!(is_yes(&reads(&archived)));
 
     // his links wait with somebody who is suspended, and go with somebody who is out
     let mut suspended = with(&|_| {});
     suspended.member_is(CARL, MemberState::Suspended);
-    assert_eq!(comments(&suspended), May::Smaller);
+    assert_eq!(both(&suspended), [May::Smaller, May::Smaller]);
     let mut out = with(&|_| {});
     out.leaves(CARL);
     out.member_is(CARL, MemberState::Removed);
-    assert_eq!(comments(&out), May::Ended);
+    assert_eq!(both(&out), [May::Ended, May::Ended]);
+}
+
+/// A link for one download is over when somebody has used it. He still reads the rest of what he has opened.
+#[test]
+fn a_link_for_one_download_is_read_to_the_end() {
+    let mut bed = Bed::new();
+    let mut now = link(member(ANNA));
+    let mut what = now.what.header().clone();
+    what.options.one_time = Switch::On;
+    now.what = Said::new(what).expect("a short question");
+    bed.share(ShareFact::Link(now));
+    let used = Counters {
+        downloads: 1,
+        ..Counters::zero()
+    };
+    bed.share(ShareFact::Used(id(LINK), used));
+    let hears = |right, about| bed.with(visitor(&bed), right, about);
+    let reads = hears(Right::Open, About::Object(PHOTOS, object(1)));
+    assert!(is_yes(&reads), "{reads:?}");
+    let comments = hears(Right::Append, About::Log(PHOTOS, COMMENTS));
+    assert_eq!(comments, May::Ended);
 }
 
 /// A link still opens when its space is archived, so somebody has to be able to end it.
