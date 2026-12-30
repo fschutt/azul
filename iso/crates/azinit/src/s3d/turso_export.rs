@@ -237,15 +237,29 @@ pub struct Done {
     pub pruned: Vec<String>,
 }
 
-/// Reads the control database `db`, seals it and puts it into the copy `dav` at `now`. The older ones
-/// stay: [`prune_old`] deletes them. The upload goes to a name of its own first and
-/// takes the export's place once whole, so a broken one never stands as an export.
+/// Reads the control database `db`, seals it and puts it into the copy `dav` at `now`. After it the exports go that
+/// `plan` no longer keeps, and what an earlier day's upload left unfinished, as far as `trash` allows it.
 pub async fn export_to<H: HttpPost>(
     db: &Client<H>,
     dav: &DavClient,
     plan: &Plan,
     key: &SigningKey,
-    now: i64,
+    now: UnixSecs<NodeClock>,
+    trash: impl Fn() -> Trash + Send + Sync,
+) -> Result<Done, String> {
+    let mut done = put_new(db, dav, plan, key, now).await?;
+    done.pruned = prune_old(dav, plan, now, trash).await;
+    Ok(done)
+}
+
+/// Puts a new export into the copy, and the older ones stay. The upload goes to a name of its own first and
+/// takes the export's place once whole, so a broken one never stands as an export.
+async fn put_new<H: HttpPost>(
+    db: &Client<H>,
+    dav: &DavClient,
+    plan: &Plan,
+    key: &SigningKey,
+    now: UnixSecs<NodeClock>,
 ) -> Result<Done, String> {
     let strange = backup::strange_tables(db)
         .await
@@ -253,7 +267,7 @@ pub async fn export_to<H: HttpPost>(
     if !strange.is_empty() {
         log::warn!(target: "azlin::backup_export", "not in the export, since they are no tables of ours: {}", strange.join(", "));
     }
-    let e = backup::read_export(db, &plan.env, now)
+    let e = backup::read_export(db, &plan.env, now.get())
         .await
         .map_err(|e| format!("the control database: {e}"))?;
     let (tables, rows) = (e.tables.len(), e.tables.iter().map(|t| t.rows.len()).sum());
@@ -265,7 +279,7 @@ pub async fn export_to<H: HttpPost>(
     let shown = offsite::shown_url(dav.target());
     let target = |e: offsite::DavError| format!("the off-site target {shown}: {e}");
     dav.ready().await.map_err(target)?;
-    let name = backup::file_name(&plan.env, now);
+    let name = backup::file_name(&plan.env, now.get());
     let at = format!("{OFFSITE_DIR}{name}");
     let part = format!("{OFFSITE_DIR}{}", backup::part_name(&name));
     dav.put_bytes(&part, Bytes::from(sealed))
@@ -286,7 +300,7 @@ pub async fn export_to<H: HttpPost>(
 /// there counts even when the old ones could not go: the next one tries again. While two
 /// maps are in dispute they stay, since one of them can be what shows which map came first. After it they get their days again.
 /// `trash` ([`super::placed::MapCache::trash`]) is asked before each of them for both together: a dispute can end while this runs.
-pub async fn prune_old(
+pub(super) async fn prune_old(
     dav: &DavClient,
     plan: &Plan,
     now: UnixSecs<NodeClock>,
@@ -418,9 +432,9 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
     let db = export_client(node).await?;
     let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
     let dav = DavClient::new(&node.cfg.offsite, http)?;
-    let mut done = export_to(&db, &dav, &plan, &node.cfg.seed.identity(), at).await?;
-    done.pruned = prune_old(&dav, &plan, UnixSecs::new(at), || node.maps.trash()).await;
-    Ok(done)
+    let key = node.cfg.seed.identity();
+    let trash = || node.maps.trash();
+    export_to(&db, &dav, &plan, &key, UnixSecs::new(at), trash).await
 }
 
 /// The daily export of a node node_config names: it looks every ten minutes whether one is due,
