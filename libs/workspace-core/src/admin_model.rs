@@ -880,7 +880,7 @@ pub struct Workspace {
     #[serde(default, skip_serializing_if = "crate::ssh_vault::SshVault::is_empty")]
     pub ssh: crate::ssh_vault::SshVault,
     /// Another signing key for this computer, after the recovery code brought the one of the computer before. Left out while there is nothing to do.
-    #[serde(default, skip_serializing_if = "crate::signing_change::SigningChange::is_settled")]
+    #[serde(default, skip_serializing_if = "crate::signing_change::SigningChange::is_over")]
     pub signing: crate::signing_change::SigningChange,
     /// Who holds what, the access that is being taken away and what is still open. Left out while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::access::Book::is_empty")]

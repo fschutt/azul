@@ -1,8 +1,12 @@
-//! A new signing key for this computer after the recovery code: the line, the sheet and the work ([`azworkspace_core::signing_change`]).
+//! New keys for this computer after the recovery code: the line, the sheet and the work ([`azworkspace_core::signing_change`]).
 //!
 //! ```text
-//! the code brought the key of the computer before -> the sheet asks -> a new key -> each server puts it in the place of the old one
+//! the code brought the keys of the computer before -> the sheet asks -> a new signing key -> each server puts it in the place of the old one
+//!                                                                    -> a new SSH key for each one that opens a server
 //! ```
+//!
+//! The SSH keys come after the servers were asked, so that no server gets two orders with two signing keys at once. Each is replaced as with "Replace key"
+//! on its page ([`crate::ws_key_work`]). One that could not be replaced stays on the sheet, with the reason.
 //!
 //! A server that was not reached stays in the line, and any later work on it changes the key there too, also the look once a minute.
 
@@ -19,6 +23,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::{Id, Role, TakesOrders},
     checks::Level,
+    key_list::{ListedKey, Todo, UsedOn},
     server_orders::Stay,
     signing_change::{self, Noted, Step},
     words::{Outcome, Words},
@@ -28,11 +33,11 @@ use crate::{
     ws::{Sheet, Ws},
     ws_actions::{work, work_quietly, Act, Effect},
     ws_jobs::{Next, WsJob},
-    ws_key_work::{KeyAct, KeyJob, KeySheet},
+    ws_key_work::{start_replace, KeyAct, KeyJob, KeySheet, Start},
     ws_lines::{Line, Place},
     ws_look::{button, controls, danger, muted, plain, primary, say},
     ws_orders::{keep, place_of, Came, Door, Place as At, Whose},
-    ws_sshkeys::{SshAct, SshJob, SshSheet},
+    ws_sshkeys::{listed, SshAct, SshJob, SshSheet},
 };
 
 /// What the window holds of it.
@@ -43,6 +48,8 @@ pub(crate) struct NewKeyUi {
     asked: BTreeSet<Id>,
     /// Why a server still takes the old key, as the last look at it said.
     why: BTreeMap<Id, Words>,
+    /// Why an SSH key of the computer before still opens a server, by the id of the key.
+    login_why: BTreeMap<String, Words>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -101,8 +108,30 @@ fn make(ws: &mut Ws) -> WsJob {
     job_of(NewKeyJob::Make { door: ws.services.door.clone() })
 }
 
-/// Somebody signed in. After the recovery code the window asks whether this computer gets a key of its own. Without a server that takes orders there is
-/// no question: the new key changes nothing for anybody.
+/// The names of the servers that `key` opens.
+fn opens(key: &ListedKey) -> impl Iterator<Item = &str> {
+    key.used_on.iter().filter_map(|used| match used {
+        UsedOn::Server { name, .. } => Some(name.as_str()),
+        UsedOn::Host(_) | UsedOn::SameServer(_) | UsedOn::Rule(_) | UsedOn::AnyHost => None,
+    })
+}
+
+/// The keys of the keychain that open a server, by their ids. Right after the recovery code each of them is a key of the computer before.
+pub(crate) fn kept_logins(ws: &Ws) -> Vec<String> {
+    listed(ws).into_iter().filter(|key| key.is_kept() && opens(key).next().is_some()).map(|key| key.id).collect()
+}
+
+/// The SSH keys of the computer before that still open a server.
+fn old_logins(ws: &Ws) -> Vec<ListedKey> {
+    let old = &ws.workspace.signing.logins;
+    if old.is_empty() {
+        return Vec::new();
+    }
+    listed(ws).into_iter().filter(|key| old.contains(&key.id) && opens(key).next().is_some()).collect()
+}
+
+/// Somebody signed in. After the recovery code the window asks whether this computer gets keys of its own. When no server takes orders and no key of the
+/// keychain opens one, there is no question: the new key changes nothing for anybody.
 pub(crate) fn after_sign_in(ws: &mut Ws) -> Next {
     match (signing_change::noted(&ws.dir), ws.workspace.signing.step) {
         (Noted::No, _) | (Noted::CameBack, Step::Waits) => {}
@@ -112,14 +141,15 @@ pub(crate) fn after_sign_in(ws: &mut Ws) -> Next {
                 TakesOrders::NotYet => false,
             };
             let servers = ws.workspace.servers.iter().filter(takes).map(|server| server.id.clone()).collect();
-            ws.workspace.signing.came_back(servers);
+            let logins = kept_logins(ws);
+            ws.workspace.signing.came_back(servers, logins);
         }
     }
     match ws.workspace.signing.step {
         Step::Settled | Step::Changed => Next::nothing(),
         Step::Waits => {
             let mut next = Next::save();
-            if ws.workspace.signing.still.is_empty() {
+            if ws.workspace.signing.still.is_empty() && old_logins(ws).is_empty() {
                 next.jobs.push(make(ws));
             } else if ws.sheet == Sheet::None {
                 open(ws);
@@ -149,6 +179,30 @@ fn asks(ws: &mut Ws) -> Vec<WsJob> {
     jobs
 }
 
+/// The work that replaces the SSH keys of the computer before, once no server is asked about the signing key any more.
+fn replaces(ws: &mut Ws) -> Vec<WsJob> {
+    if !ws.ssh_ui.new_key.asked.is_empty() {
+        return Vec::new();
+    }
+    let mut jobs = Vec::new();
+    for key in old_logins(ws) {
+        match start_replace(ws, &key.id) {
+            Start::Job(job) => {
+                ws.ssh_ui.new_key.login_why.remove(&key.id);
+                jobs.push(*job);
+            }
+            Start::Held(words) => {
+                // the new key is there already, and only the line of the old one is left: the page of the server takes it off
+                let still_on = key.todo.iter().find_map(|todo| if let Todo::StillOn { name, .. } = todo { Some(name) } else { None });
+                let words = still_on.map_or(words, |server| Words::new("azworkspace-rotate-older-first").arg("server", server));
+                ws.ssh_ui.new_key.login_why.insert(key.id, words);
+            }
+            Start::AtWork | Start::NotHere => {}
+        }
+    }
+    jobs
+}
+
 /// A press.
 pub(crate) fn reduce(ws: &mut Ws, act: NewKeyAct, out: &mut Vec<Effect>) {
     match act {
@@ -161,7 +215,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: NewKeyAct, out: &mut Vec<Effect>) {
             }
         },
         NewKeyAct::Again => {
-            for job in asks(ws) {
+            let mut jobs = asks(ws);
+            jobs.extend(replaces(ws));
+            for job in jobs {
                 work_quietly(ws, job, out);
             }
         }
@@ -177,6 +233,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: NewKeyAnswer) -> Next {
             signing_change::forget(&ws.dir);
             ws.workspace.signing.changed();
             next.jobs = asks(ws);
+            next.jobs.extend(replaces(ws));
             next.jobs.extend(crate::ws_groups_file::again(ws));
         }
         NewKeyAnswer::Made(Err(words)) => {
@@ -192,6 +249,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: NewKeyAnswer) -> Next {
             }
             // drop: a server that went out of the list, or got another address, is in no list of old keys any more
             let _ = keep(ws, &of, came.orders, came.met);
+            next.jobs = replaces(ws);
         }
     }
     next
@@ -207,9 +265,31 @@ pub(crate) fn stays(ws: &mut Ws, server: &str, stay: Stay) {
     }
 }
 
-/// The last server put the new key in the place of the old one.
+/// The SSH key `key` was not replaced.
+pub(crate) fn login_stays(ws: &mut Ws, key: &str, why: &Words) {
+    if ws.workspace.signing.logins.iter().any(|id| id == key) {
+        ws.ssh_ui.new_key.login_why.insert(key.to_string(), why.clone());
+    }
+}
+
+/// The SSH key `key` was replaced. `said` names the servers that still let it in, when there are any.
+pub(crate) fn login_moved(ws: &mut Ws, key: &str, said: &Words) {
+    if ws.workspace.signing.logins.iter().any(|id| id == key) {
+        ws.ssh_ui.new_key.login_why.insert(key.to_string(), said.clone());
+        if ws.workspace.signing.is_settled() {
+            settled(ws);
+        }
+    }
+}
+
+/// Every server has the new signing key in the place of the old one. When no SSH key of the computer before opens a server either, it is over.
 pub(crate) fn settled(ws: &mut Ws) {
     ws.ssh_ui.new_key.why.clear();
+    if !old_logins(ws).is_empty() {
+        return;
+    }
+    ws.workspace.signing.logins.clear();
+    ws.ssh_ui.new_key.login_why.clear();
     if is_open(ws) {
         ws.sheet = Sheet::None;
     }
@@ -222,18 +302,38 @@ fn names(ws: &Ws) -> String {
     ws.workspace.signing.still.iter().filter_map(name).collect::<Vec<_>>().join(", ")
 }
 
-/// The line of the overview.
+/// The names of the servers that `keys` open, each once.
+fn servers_of(keys: &[ListedKey]) -> String {
+    let names: BTreeSet<&str> = keys.iter().flat_map(opens).collect();
+    names.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+/// The names of the servers that the computer before can still use.
+fn all_names(ws: &Ws) -> String {
+    let logins = old_logins(ws);
+    let takes = ws.workspace.signing.still.iter().filter_map(|id| ws.workspace.server(id)).map(|server| server.name.as_str());
+    let names: BTreeSet<&str> = takes.chain(logins.iter().flat_map(opens)).collect();
+    names.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+/// The lines of the overview.
 pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
+    let line = |id: &str, words| Line { id: id.to_string(), level: Level::Warn, source: String::new(), words, fix: None, place: Place::NewKey };
+    let logins = old_logins(ws);
+    let of_logins = (!logins.is_empty()).then(|| line("keys:logins", Words::new("azworkspace-new-key-logins-still").arg("servers", servers_of(&logins))));
     let words = match ws.workspace.signing.step {
-        Step::Settled => return Vec::new(),
-        Step::Waits if ws.workspace.signing.still.is_empty() => match &ws.ssh_ui.new_key.makes {
+        Step::Settled => return of_logins.into_iter().collect(),
+        Step::Waits if ws.workspace.signing.still.is_empty() && logins.is_empty() => match &ws.ssh_ui.new_key.makes {
             Makes::Nothing | Makes::AtWork => return Vec::new(),
             Makes::Not(words) => words.clone(),
         },
         Step::Waits => Words::new("azworkspace-new-key-line"),
-        Step::Changed => Words::new("azworkspace-new-key-still").arg("servers", names(ws)),
+        Step::Changed => {
+            let still = line("keys:signing", Words::new("azworkspace-new-key-still").arg("servers", names(ws)));
+            return std::iter::once(still).chain(of_logins).collect();
+        }
     };
-    vec![Line { id: "keys:signing".to_string(), level: Level::Warn, source: String::new(), words, fix: None, place: Place::NewKey }]
+    vec![line("keys:signing", words)]
 }
 
 /// The other owners: each of them can take the old key out at once.
@@ -249,15 +349,16 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
     let close = |key| button(app, key, "workspace-sheet-close", Act::CloseSheet);
     let ui = &ws.ssh_ui.new_key;
     let mut lines = Vec::new();
+    let logins = old_logins(ws);
     match (ws.workspace.signing.step, &ui.makes) {
-        (Step::Settled, _) => lines.push(controls(vec![close("azworkspace-close")])),
+        (Step::Settled, _) if logins.is_empty() => lines.push(controls(vec![close("azworkspace-close")])),
         (Step::Waits, Makes::AtWork) => {
             lines.push(plain(&t("azworkspace-busy-key")));
             lines.push(controls(vec![close("azworkspace-close")]));
         }
         (Step::Waits, makes @ (Makes::Nothing | Makes::Not(_))) => {
             lines.push(plain(&t("azworkspace-new-key-ask")));
-            lines.push(plain(&t_args("azworkspace-new-key-servers", &[("servers", Arg::from(names(ws)))])));
+            lines.push(plain(&t_args("azworkspace-new-key-servers", &[("servers", Arg::from(all_names(ws)))])));
             lines.extend(other_owner(ws));
             match makes {
                 Makes::Not(words) => lines.push(plain(&say(words)).with_id("workspace-new-key-not")),
@@ -266,8 +367,10 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
             // the computer of before gives no order any more, also when somebody still works on it
             lines.push(controls(vec![close("azworkspace-step-later"), danger(app, "azworkspace-new-key-make", "workspace-new-key-make", act(NewKeyAct::Make))]));
         }
-        (Step::Changed, _) => {
-            lines.push(plain(&t("azworkspace-new-key-open")));
+        (Step::Settled | Step::Changed, _) => {
+            if !ws.workspace.signing.still.is_empty() {
+                lines.push(plain(&t("azworkspace-new-key-open")));
+            }
             for id in &ws.workspace.signing.still {
                 let Some(server) = ws.workspace.server(id) else { continue };
                 let words = match ui.why.get(id) {
@@ -277,9 +380,21 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
                 };
                 lines.push(plain(&format!("{}: {words}", server.name)).with_id(format!("workspace-new-key-{id}")));
             }
+            if !logins.is_empty() {
+                lines.push(plain(&t("azworkspace-new-key-logins")));
+            }
+            for (number, key) in logins.iter().enumerate() {
+                let words = match ui.login_why.get(&key.id) {
+                    _ if ws.ssh_ui.replacing.contains(&key.id) => t("azworkspace-busy-rotate"),
+                    Some(words) => say(words),
+                    None => t("azworkspace-new-key-not-yet"),
+                };
+                lines.push(plain(&format!("{}: {words}", key.name)).with_id(format!("workspace-new-key-login-{number}")));
+            }
             lines.extend(other_owner(ws));
             let mut buttons = vec![close("azworkspace-close")];
-            if ws.workspace.signing.still.iter().any(|id| !ui.asked.contains(id)) {
+            let asks_more = ws.workspace.signing.still.iter().any(|id| !ui.asked.contains(id));
+            if asks_more || logins.iter().any(|key| !ws.ssh_ui.replacing.contains(&key.id)) {
                 buttons.push(primary(app, "azworkspace-try-again", "workspace-new-key-again", act(NewKeyAct::Again)));
             }
             lines.push(controls(buttons));

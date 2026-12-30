@@ -70,6 +70,7 @@ pub(crate) static SCENES: &[&str] = &[
     "ssh-rotate",
     "ssh-first-login",
     "server-lock-down",
+    "signing-new-key",
     "servers-websites",
     "server-history",
     "domains",
@@ -971,7 +972,9 @@ fn keys_scene(ws: &mut Ws, name: &str) {
         "ssh-first-login" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::FirstLogin { server })),
         "server-lock-down" => crate::ws_orders::scene(ws, server),
         "signing-new-key" => {
-            ws.workspace.signing.came_back(ws.workspace.servers.iter().map(|server| server.id.clone()).collect());
+            let servers = ws.workspace.servers.iter().map(|server| server.id.clone()).collect();
+            let logins = crate::ws_new_key::kept_logins(ws);
+            ws.workspace.signing.came_back(servers, logins);
             ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::NewKey));
         }
         _ => {}
@@ -1128,7 +1131,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let id = ws.workspace.servers[0].id.clone();
             ws.show_server(&id, ServerTab::State);
         }
-        "keys" | "keys-none" | "keys-looking" | "keys-config" | "key-detail" | "key-detail-file" | "server-keys" | "ssh-upgraded" | "ssh-remove-classical" | "ssh-new-key" | "ssh-put-key" | "ssh-delete-key" | "ssh-rotate" | "ssh-first-login" | "server-lock-down" => keys_scene(ws, name),
+        "keys" | "keys-none" | "keys-looking" | "keys-config" | "key-detail" | "key-detail-file" | "server-keys" | "ssh-upgraded" | "ssh-remove-classical" | "ssh-new-key" | "ssh-put-key" | "ssh-delete-key" | "ssh-rotate" | "ssh-first-login" | "server-lock-down" | "signing-new-key" => keys_scene(ws, name),
         "versions" => versions_page(ws, false),
         "versions-offline" => versions_page(ws, true),
         "servers-websites" => {

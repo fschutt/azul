@@ -5,6 +5,9 @@
 //! server puts it in the place of the old one when it is asked the next time (`OwnedServer::take_orders_since`). A server that was not reached yet still
 //! takes the orders of the laptop, and the window says so until it was reached ([`SigningChange::still`]).
 //!
+//! The code brings the SSH keys of the laptop too, and the laptop signs in to the servers with them. They are replaced after the signing key, and each one
+//! is remembered until no server lets it in any more ([`SigningChange::logins`]).
+//!
 //! No key is deleted: the ones of before lie in the key store under [`SIGNING_KEYS_BEFORE`] and a number.
 
 use std::{fs, io::ErrorKind, path::Path};
@@ -49,18 +52,27 @@ pub struct SigningChange {
     pub step: Step,
     /// The servers that still take the orders of the computer before.
     pub still: Vec<Id>,
+    /// The SSH keys that came with the code, by their id in the list of keys. The computer before has them too.
+    #[serde(default)]
+    pub logins: Vec<String>,
 }
 
 impl SigningChange {
-    /// By reference: serde asks so.
+    /// Whether there is anything to remember. By reference: serde asks so.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        self.is_settled() && self.logins.is_empty()
+    }
+
+    /// Whether every server takes the key of this computer. The SSH keys are not counted.
     #[must_use]
     pub fn is_settled(&self) -> bool {
         self.step == Step::Settled
     }
 
-    /// The key of another computer came with the recovery code. `servers` take its orders.
-    pub fn came_back(&mut self, servers: Vec<Id>) {
-        *self = SigningChange { step: Step::Waits, still: servers };
+    /// The key of another computer came with the recovery code, and the SSH keys `logins` with it. `servers` take its orders.
+    pub fn came_back(&mut self, servers: Vec<Id>, logins: Vec<String>) {
+        *self = SigningChange { step: Step::Waits, still: servers, logins };
     }
 
     /// This computer has its own key now.

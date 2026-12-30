@@ -62,7 +62,7 @@ fn a_full_store_or_one_that_forgets_leaves_the_key_of_today() {
 #[test]
 fn a_server_is_done_when_it_took_an_order_of_the_new_key() {
     let mut signing = SigningChange::default();
-    signing.came_back(vec!["one".into(), "two".into()]);
+    signing.came_back(vec!["one".into(), "two".into()], vec!["SHA256:a".into()]);
     // the key of today is still the one that the lost computer has too
     signing.takes("one");
     signing.takes("three");
@@ -74,6 +74,11 @@ fn a_server_is_done_when_it_took_an_order_of_the_new_key() {
     signing.takes("other");
     assert!(!signing.is_settled());
     signing.gone("two");
+    assert!(signing.is_settled() && !signing.is_over(), "the SSH key of the lost computer still opens a server");
+    let saved: SigningChange = serde_json::from_str(&serde_json::to_string(&signing).unwrap()).unwrap();
+    assert_eq!(saved, signing);
+    signing.logins.clear();
+    assert!(signing.is_over());
     assert_eq!(signing, SigningChange::default());
     // one that this computer did not know of says later that it still has the old key
     signing.takes("three");

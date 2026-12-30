@@ -13,9 +13,9 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Server,
     checks::Level,
-    key_list::{can_be_put, ListedKey, Made, NotDeleted, NotPut, NotReplaced, Place, Todo, UsedOn},
+    key_list::{can_be_put, ListedKey, Made, NotDeleted, NotPut, Place, Todo, UsedOn},
     ssh_audit::{ConfigIssue, KeyIssue},
-    ssh_rotate::{Spot, MAX_SPOTS},
+    ssh_rotate::Spot,
     ssh_vault::{id_of, Standing},
 };
 
@@ -26,7 +26,7 @@ use crate::{
     ws_group_sheets::said,
     ws_groups_ui::icon,
     ws_key_work::{KeyAct, KeySheet, SshField},
-    ws_look::{button, card, controls, danger, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary, secret_field},
+    ws_look::{button, card, controls, danger, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary, say, secret_field},
     ws_orders::LockAct,
     ws_servers::KeyWork,
     ws_sshkeys::{listed, listed_key, OpenKey, OpenedFrom, SshAct, SshSheet},
@@ -172,16 +172,7 @@ fn put_held(ws: &Ws, key: &ListedKey) -> Option<&'static str> {
 
 /// Why the key cannot be replaced from here.
 fn replace_held(ws: &Ws, key: &ListedKey) -> Option<String> {
-    match key.replaced_on() {
-        Ok(_) if key.public_line.is_none() => Some(t("azworkspace-key-no-public")),
-        Ok(_) => crate::ws_key_work::has_older(ws, key).map(|server| t_args("azworkspace-rotate-older-first", &[("server", Arg::from(server))])),
-        Err(NotReplaced::NoServer) => Some(t("azworkspace-key-replace-no-server")),
-        Err(NotReplaced::TwoPlaces) => Some(t("azworkspace-key-replace-two-places")),
-        Err(NotReplaced::NotForTerminal) => Some(t("azworkspace-keys-todo-no-terminal")),
-        Err(NotReplaced::OtherProgram) => Some(t("azworkspace-key-other-program")),
-        Err(NotReplaced::HasNewer) => Some(t("azworkspace-keys-todo-replaced")),
-        Err(NotReplaced::TooMany) => Some(t_args("azworkspace-rotate-too-many", &[("max", Arg::from(MAX_SPOTS))])),
-    }
+    crate::ws_key_work::can_replace(ws, key).err().map(|words| say(&words))
 }
 
 /// Why the key cannot be deleted from here: it names the servers that the app would be locked out of.
