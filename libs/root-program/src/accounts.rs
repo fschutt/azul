@@ -121,6 +121,8 @@ pub enum Which {
     /// Every one. For somebody who could come in without a key of the key files, for example with a password.
     Every,
     /// The ones in [`Accounts::old`]: an earlier order should have ended them. Whoever signed in since then goes on working.
+    ///
+    /// On a server where systemd has no name for a sign-in, the programs whose connection is gone end with them: nobody can say which sign-in they are from.
     Old,
 }
 
@@ -300,7 +302,7 @@ pub struct Account {
     pub keys: Vec<Key>,
     /// How many more lines its key files have. An answer has room for a certain number only.
     pub more_keys: usize,
-    /// The keys that [`Order::TakeKeys`] took out of its files since this program is here. Whoever had one could leave something in the account.
+    /// The keys that [`SessionsOf::TheirAccounts`] took out of its files since this program is here. Whoever had one could leave something in the account.
     pub taken: BTreeSet<KeyPrint>,
     /// Its key files that could not be read. One of them can hold more keys.
     pub unread: Vec<Shown>,

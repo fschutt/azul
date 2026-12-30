@@ -24,7 +24,7 @@ use super::*;
 use crate::{
     mail::{
         relays::{OldRelays, Relay, Relays, Tls},
-        ways::{Kind, Lock, Mailbox, Next, Sends, Way},
+        ways::{Kind, Lock, Mailbox, Named, Next, Sends, Way, WholeServer},
         Locked, Others, Renewed, WaysIn,
     },
     names::{DnsName, Host},

@@ -19,8 +19,9 @@ use crate::{
 
 const FILE: &str = "/home/clara/.ssh/authorized_keys";
 
+/// Out of all key files, and nobody leaves. What ends when somebody does is in `accounts/sessions_test.rs`.
 fn keys(keys: &[&str]) -> Order {
-    Order::TakeKeys { keys: keys.iter().map(|key| print(key)).collect(), keep: print(APP) }
+    Order::TakeKeys { keys: keys.iter().map(|key| print(key)).collect(), keep: print(APP), ends: SessionsOf::TheseKeys }
 }
 
 fn looked(bed: &Bed) -> Accounts {
@@ -38,7 +39,7 @@ fn took(bed: &Bed, order: Order) -> TookKeys {
 }
 
 fn of_clara() -> Connection {
-    Connection { process: 4800, login: "clara".into(), by: By::Key(print(CLARA)) }
+    Connection { process: 4800, session: "first/session-4800.scope".into(), login: "clara".into(), by: By::Key(print(CLARA)) }
 }
 
 #[test]
@@ -51,19 +52,27 @@ fn a_look_lists_the_keys_and_the_open_connections() {
     assert_eq!(
         found.accounts,
         [
-            Account { login: login("root"), whose: Whose::Ours, keys: vec![of(APP, "ssh-ed25519 azlin-workspace"), of(BEN, "ssh-ed25519 ben at  home"), unreadable], more_keys: 0, unread: vec![] },
+            Account {
+                login: login("root"),
+                whose: Whose::Ours { runs: Seen::Known(BTreeSet::new()) },
+                keys: vec![of(APP, "ssh-ed25519 azlin-workspace"), of(BEN, "ssh-ed25519 ben at  home"), unreadable],
+                more_keys: 0,
+                taken: BTreeSet::new(),
+                unread: vec![]
+            },
             Account {
                 login: login("clara"),
                 whose: Whose::Other { runs: Seen::Known(BTreeSet::new()) },
                 keys: vec![of(CLARA, "ssh-ed25519 clara@laptop")],
                 more_keys: 0,
+                taken: BTreeSet::new(),
                 unread: vec![]
             },
         ]
     );
     assert_eq!((found.sign_in, found.other_ways), (Seen::Known(SignIn::KeyOnly), Seen::Known(BTreeSet::new())));
     // the connection of the order is not in the list
-    assert_eq!(found.connections, Seen::Known(vec![of_clara()]));
+    assert_eq!((found.connections, found.old), (Seen::Known(vec![of_clara()]), Seen::Known(vec![])));
 }
 
 #[test]
@@ -140,7 +149,7 @@ fn a_new_key_opens_what_the_key_of_the_app_opens() {
         assert_eq!(bed.text(FILE), format!("ssh-ed25519 {CLARA} clara\nno-pty ssh-ed25519 {APP} azlin-workspace\nno-pty ssh-ed25519 {BEN} azlin-workspace\n"));
     }
     // then the old one goes, and the new one stays
-    let old_out = Order::TakeKeys { keys: BTreeSet::from([print(APP)]), keep: print(BEN) };
+    let old_out = Order::TakeKeys { keys: BTreeSet::from([print(APP)]), keep: print(BEN), ends: SessionsOf::TheseKeys };
     assert_eq!(took(&bed, old_out).still, []);
     assert_eq!(bed.text(ours), format!("ssh-ed25519 {BEN} azlin-workspace\n"));
 }
@@ -271,7 +280,7 @@ fn a_connection_that_nobody_can_match_to_a_key_is_named_and_stays() {
     bed.process(5000, "sshd-session", 700, 0, "sshd-session: root [priv]", "/system.slice/ssh.service");
     bed.process(5001, "sshd-session", 5000, 104, "sshd-session: root [net]", "/system.slice/ssh.service");
     bed.server.stubborn.borrow_mut().extend([4800, 4801]);
-    let ben = Connection { process: 4900, login: "ben".into(), by: By::NotKnown };
+    let ben = Connection { process: 4900, session: "first/session-4900.scope".into(), login: "ben".into(), by: By::NotKnown };
     let open = took(&bed, keys(&[CLARA])).open;
     let Seen::Known(mut open) = open else { panic!("not known") };
     open.sort_by_key(|connection| connection.process);
@@ -342,6 +351,20 @@ fn a_look_names_what_would_stop() {
     bed.server.fails.borrow_mut().insert("systemctl show");
     let clara = looked(&bed).accounts.into_iter().find(|account| account.login == login("clara")).unwrap();
     assert_eq!(clara.whose, Whose::Other { runs: Seen::NotKnown });
+}
+
+/// Root starts by itself what everybody could have put there who was signed in as root.
+#[test]
+fn a_look_names_what_was_set_up_in_the_account_of_the_app() {
+    let bed = Bed::new("accounts-runs-ours");
+    bed.claras("/var/spool/cron/crontabs/root", "@hourly /root/run\n");
+    bed.owned.bed.put("/var/lib/systemd/linger/root", "");
+    bed.process(6000, "run", 1, 0, "run", "/user.slice/user-0.slice/user@0.service/app.slice/run.service");
+    // what the server itself runs as root is not in this list
+    bed.process(6001, "cron", 1, 0, "cron", "/system.slice/cron.service");
+    let root = looked(&bed).accounts.into_iter().find(|account| account.login == login("root")).unwrap();
+    let runs = [Runs::OwnUnit("run.service".into()), Runs::Lingers, Runs::Job("/var/spool/cron/crontabs/root".into())];
+    assert_eq!(root.whose, Whose::Ours { runs: Seen::Known(BTreeSet::from(runs)) });
 }
 
 /// The person who ends an account sees before which websites go with it.
@@ -456,6 +479,8 @@ fn a_name_that_a_shell_would_run_is_an_account_that_is_not_there() {
     let bed = Bed::new("accounts-hostile");
     for name in HOSTILE.iter().filter_map(|name| Login::try_from((*name).to_string()).ok()) {
         assert_eq!(bed.no(Order::End { account: name.clone() }), No::NoAccount);
+        assert_eq!(bed.no(Order::EndSessions { account: name.clone(), which: Which::Every }), No::NoAccount);
+        assert_eq!(*bed.server.calls.borrow(), ["getent passwd"]);
         assert_eq!(bed.no(Order::BringBack { account: name }), No::NoAccount);
         assert_eq!(*bed.server.calls.borrow(), ["getent passwd"]);
     }
