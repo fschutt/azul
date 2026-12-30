@@ -250,7 +250,7 @@ fn s9a_04_sample_transitions_return_the_error_of_a_failed_read() {
         &fixture.reg,
         &family,
         &token,
-        TokenHash::from_bytes([9; 34]),
+        TokenHash::from_bytes([9; 32]),
     );
     assert_eq!(healthy.unwrap().unwrap().generation.get(), 1);
     assert_eq!(
@@ -494,7 +494,7 @@ fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
     changes.push(Change::PutVoters(
         VoterSet::new(vec![VoterId::new(7)]).unwrap(),
     ));
-    for epoch in 1..=3u34 {
+    for epoch in 1..=3u32 {
         changes.push(Change::PutKeyEpoch(key_row(
             MetaGroupId::FIRST,
             KeyKind::Credential,
@@ -521,7 +521,7 @@ fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
     (fixture.reg, accounts)
 }
 
-fn key_row(group: MetaGroupId, kind: KeyKind, epoch: u34) -> KeyEpochRow {
+fn key_row(group: MetaGroupId, kind: KeyKind, epoch: u32) -> KeyEpochRow {
     KeyEpochRow {
         group,
         kind,
@@ -957,7 +957,7 @@ fn s9a_07_pages_are_bounded_and_stable() {
         let id = DeviceId::from_bytes(fixture.rng.bytes::<16>());
         let member = member_ids[i % member_ids.len()];
         let row = fixture.device_row(account, member, id, DeviceState::Active);
-        let token = TokenHash::from_bytes(fixture.rng.bytes::<34>());
+        let token = TokenHash::from_bytes(fixture.rng.bytes::<32>());
         let family = crate::family::first(
             account,
             member,
