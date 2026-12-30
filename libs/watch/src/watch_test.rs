@@ -247,6 +247,7 @@ fn the_ports_of_a_job_are_one_alert_under_the_name_of_the_outermost_job() {
     server.listen(&[8_080, 8_081]);
     let alerts = looks(&mut watch, NOW, 1);
     assert_eq!(alerts.iter().map(|alert| (alert.what.sentence(), alert.times, alert.weight())).collect::<Vec<_>>(), [("job 7 of azci opened ports".to_string(), 2, Weight::Note)]);
+    assert_eq!(alerts[0].evidence, ["port: tcp 0.0.0.0:8080", "port: tcp 0.0.0.0:8081"]);
     // a port of a process outside of the job
     server.listen(&[8_080, 8_081, 4_444]);
     assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical added"]);

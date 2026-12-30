@@ -429,7 +429,7 @@ fn of(cause: &Cause) -> String {
 }
 
 /// Whether the item is a port that only this server reaches.
-fn is_loopback(item: &Item) -> bool {
+pub(crate) fn is_loopback(item: &Item) -> bool {
     item.kind == Kind::Port && item.name.split_once(' ').is_some_and(|(_, address)| address.starts_with("127.") || address.starts_with("[::1]"))
 }
 

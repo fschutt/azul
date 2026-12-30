@@ -1361,6 +1361,9 @@ impl Watch {
 
     fn alert_with(&mut self, news: News, mut evidence: Vec<String>, now: u64) -> Alert {
         self.number += 1;
+        if let What::PortsOfJob { name } = &news.what {
+            evidence.extend(self.told.ports_of_job(name).into_iter().map(|port| format!("port: {}", port.name)));
+        }
         if let What::Added { item, cause: Cause::NotSaid, .. } | What::Changed { item, cause: Cause::NotSaid, .. } = &news.what {
             if matches!(item.kind, Kind::Service | Kind::Timer) {
                 evidence.extend(files::unit_lines(Path::new(&item.name)).into_iter().map(|line| format!("unit: {line}")));
