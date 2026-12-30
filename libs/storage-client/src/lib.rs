@@ -106,7 +106,7 @@ pub mod signed_in;
 mod signs;
 mod stored;
 mod tasks;
-#[cfg(feature = "testkit")]
+#[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 mod tls;
 mod turns;
