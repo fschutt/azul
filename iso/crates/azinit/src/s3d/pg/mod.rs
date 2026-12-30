@@ -994,7 +994,11 @@ impl PgEngine {
         self.repaired
             .fetch_add(home.pushed.copied, Ordering::Relaxed);
         self.count_bytes(now.get(), home.pushed.bytes.get());
-        let waits = home.more || home.pushed.left > 0 || !home.pushed.errors.is_empty();
+        // the commit of a write that runs now may come in a moment, so its shards are looked at again too
+        let waits = home.more
+            || home.pushed.left > 0
+            || home.pushed.unsaved > 0
+            || !home.pushed.errors.is_empty();
         let look = match (waits, home.pushed.copied) {
             (false, _) => Look::Done,
             (true, 0) => Look::Stuck,
@@ -1312,7 +1316,7 @@ impl PgEngine {
                 .find(|(p, _)| *p == pg)
                 .is_some_and(|(_, h)| h.in_place())
         };
-        // A shard on one of this server's disks that belongs elsewhere holds it too, also when no
+        // A shard of a saved file on one of this server's disks that belongs elsewhere holds it too, also when no
         // group of this server needs work: its group may be another server's, or no list of that
         // group names this disk. One example: a chunk lies 3 + 3 on two servers, because the third
         // was away. This server says "settled" and goes down for its update, and 3 are left. A
@@ -1321,7 +1325,14 @@ impl PgEngine {
             && surveyed_all
             && !self.stop.load(Ordering::Relaxed)
             && tasks.iter().all(|t| in_place(t.pg))
-            && report.pushed.iter().all(|(_, p)| p.found_nothing());
+            && report.pushed.iter().all(|(_, p)| p.all_home());
+        let unsaved = report
+            .pushed
+            .iter()
+            .fold(0u64, |sum, (_, p)| sum.saturating_add(p.unsaved));
+        if unsaved > 0 {
+            log::debug!(target: "azlin::pg_repair", "{unsaved} shards on substitutes belong to uploads without a commit: they stay, and nothing waits for them");
+        }
         if settled {
             self.settled();
             self.keep(|k| k.settled_epoch = Some(view.epoch()));

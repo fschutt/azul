@@ -3,10 +3,14 @@
 
 use std::collections::BTreeSet;
 
+use azlin_proto::outcome::Read;
 use azlin_proto::placement::map::{Disk, DiskState, Server};
 use azlin_proto::placement::DiskId;
+use azlin_proto::receipt::Receipt;
 use azlin_proto::units::UnixSecs;
+use futures::future::BoxFuture;
 
+use super::check::Catalog;
 use super::plan::View;
 use super::tests::{chunk, put_on, write, Chunk, Stage0};
 use crate::s3d::upgrade::placed_gate;
@@ -63,23 +67,25 @@ async fn a_chunk_that_is_called_lost_by_mistake_holds_the_update_until_it_is_at_
     assert_eq!(may_go_down(&s), Ok(()));
 }
 
-/// All six lie where nobody looks, so every list of the group is empty and no group needs work. RED when that alone
-/// makes a pass "settled": this one found six shards that belong elsewhere.
-/// iso/mutants/SETTLED-STRAYS.patch brings that back.
+/// All six lie where nobody looks, so every list of the group is empty and no group needs work, and they cannot go home
+/// yet. RED when a pass counts as "settled" because its groups need no work. As soon as they are at home the update goes
+/// on, in the same pass. iso/mutants/SETTLED-STRAYS.patch brings the fault back.
 #[tokio::test]
 async fn shards_that_no_list_names_hold_the_update_until_they_are_at_home() {
     let s = Stage0::new();
     let (c, disk) = with_an_odd_disk(&s);
     write_oddly(&s, &c, &[0, 1, 2, 3, 4, 5], disk).await;
-
+    s.engine
+        .set_catalog(std::sync::Arc::new(Metadata::CannotBeRead));
     let report = s.pass(NOW).await;
     assert!(report.tasks.is_empty(), "setup: {:?}", report.tasks);
+    assert!(may_go_down(&s).is_err());
+
+    s.engine
+        .set_catalog(std::sync::Arc::new(Metadata::NamesAll));
+    let report = s.pass(NOW).await;
     let copied: u64 = report.pushed.iter().map(|(_, p)| p.copied).sum();
     assert_eq!(copied, 6);
-    assert!(may_go_down(&s).is_err());
-    assert!(report.busy, "the next pass comes soon");
-
-    s.pass(NOW).await;
     assert_eq!(may_go_down(&s), Ok(()));
 }
 
@@ -99,6 +105,62 @@ async fn a_paused_repair_holds_the_update_and_says_so() {
     s.pass(NOW).await;
     s.pass(NOW).await;
     assert_eq!(may_go_down(&s), Ok(()));
+}
+
+/// Metadata that says the same of every chunk.
+#[derive(Debug, Clone, Copy)]
+enum Metadata {
+    NamesAll,
+    /// No saved file has it.
+    NamesNone,
+    CannotBeRead,
+}
+
+impl Catalog for Metadata {
+    fn chunk(&self, _chunk: &[u8; 16]) -> BoxFuture<'_, Read<(u32, [u8; 32])>> {
+        let answer = match self {
+            Metadata::NamesAll => Read::Found((0, [0; 32])),
+            Metadata::NamesNone => Read::Absent,
+            Metadata::CannotBeRead => Read::Failed("the file is damaged".into()),
+        };
+        Box::pin(std::future::ready(answer))
+    }
+
+    fn receipts(&self, _chunk: &[u8; 16]) -> BoxFuture<'_, Read<Vec<Receipt>>> {
+        Box::pin(std::future::ready(Read::Absent))
+    }
+}
+
+/// Somebody began an upload and closed the app. Its shards lie on a substitute for up to 7 days, and no saved file has
+/// them. RED when they hold the update: one such upload a week, and the server never gets one.
+#[tokio::test]
+async fn an_upload_that_was_left_holds_no_update() {
+    let s = Stage0::new();
+    let (c, disk) = with_an_odd_disk(&s);
+    write_oddly(&s, &c, &[0, 1, 2, 3, 4, 5], disk).await;
+    s.engine
+        .set_catalog(std::sync::Arc::new(Metadata::NamesNone));
+    let report = s.pass(NOW).await;
+    let (_, pushed) = report.pushed.iter().find(|(d, _)| *d == disk).unwrap();
+    assert_eq!((pushed.unsaved, pushed.left, pushed.copied), (6, 0, 0));
+    assert_eq!(may_go_down(&s), Ok(()));
+}
+
+/// The metadata cannot be read, so nobody knows whether a saved file has the shards. RED when that counts as "no file",
+/// or when it is forgotten after a few looks.
+#[tokio::test]
+async fn shards_hold_the_update_as_long_as_the_metadata_cannot_be_read() {
+    let s = Stage0::new();
+    let (c, disk) = with_an_odd_disk(&s);
+    write_oddly(&s, &c, &[0, 1, 2, 3, 4, 5], disk).await;
+    s.engine
+        .set_catalog(std::sync::Arc::new(Metadata::CannotBeRead));
+    for _ in 0..3 {
+        let report = s.pass(NOW).await;
+        let (_, pushed) = report.pushed.iter().find(|(d, _)| *d == disk).unwrap();
+        assert_eq!((pushed.unsaved, pushed.left, pushed.copied), (0, 6, 0));
+        assert!(may_go_down(&s).is_err());
+    }
 }
 
 /// The groups are another server's, and it does not take the shards back now. RED when a server that has no group to

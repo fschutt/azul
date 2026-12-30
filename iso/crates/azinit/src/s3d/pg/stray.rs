@@ -47,6 +47,10 @@ pub struct Pushed {
     pub deleted: u64,
     /// Strays left: their home cannot be written now, or holds other bytes.
     pub left: u64,
+    /// Strays that stay because the metadata does not name their chunk: its write runs, or it ended without a commit.
+    /// One example: a server is slow, a shard goes to this disk instead, and then the app is closed. The shard stays
+    /// until the upload runs out after days. It is part of no saved file, so nobody waits for it.
+    pub unsaved: u64,
     /// Strays this disk could not read (I/O errors): the next pass rebuilds them at home. The
     /// first [`UNREADABLE_MAX`] of a pass; the rest are counted in `unreadable_more` and found
     /// again by the next pass, so a disk with millions of unreadable shards before the probe fails
@@ -61,9 +65,11 @@ pub struct Pushed {
 }
 
 impl Pushed {
-    /// Every shard on the disk lay where it belongs when the pass looked.
-    pub(super) fn found_nothing(&self) -> bool {
-        self.copied == 0 && self.deleted == 0 && self.left == 0 && self.errors.is_empty()
+    /// Every shard of a saved file that lay on the disk and belongs elsewhere is at home now. Those that went home in
+    /// this pass count: while somebody writes and one server is slow, every pass brings a few home, and an update that
+    /// waits for a pass without any would wait for good.
+    pub(super) fn all_home(&self) -> bool {
+        self.left == 0 && self.errors.is_empty()
     }
 
     pub(super) fn add(&mut self, o: Pushed) {
@@ -71,6 +77,7 @@ impl Pushed {
         self.bytes = self.bytes.saturating_add(o.bytes);
         self.deleted = self.deleted.saturating_add(o.deleted);
         self.left = self.left.saturating_add(o.left);
+        self.unsaved = self.unsaved.saturating_add(o.unsaved);
         for k in o.unreadable {
             self.note_unreadable(k);
         }
@@ -539,7 +546,7 @@ async fn copy_home(
     if let Some(cat) = catalog {
         match cat.chunk(&k.chunk).await {
             Read::Absent => {
-                out.left = out.left.saturating_add(1);
+                out.unsaved = out.unsaved.saturating_add(1);
                 return false;
             }
             Read::Found(_) => {}

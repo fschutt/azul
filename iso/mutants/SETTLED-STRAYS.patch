@@ -1,6 +1,6 @@
 # row: S1136
 # why: a server without work in its own groups says that everything is at home, whatever lies on its disks
-# killers: azinit:s3d::pg::settled_test::shards_that_no_list_names_hold_the_update_until_they_are_at_home, azinit:s3d::pg::settled_test::a_paused_repair_holds_the_update_and_says_so, azinit:s3d::pg::settled_test::shards_of_another_server_hold_the_update_as_long_as_they_do_not_go_home
+# killers: azinit:s3d::pg::settled_test::shards_that_no_list_names_hold_the_update_until_they_are_at_home, azinit:s3d::pg::settled_test::a_paused_repair_holds_the_update_and_says_so, azinit:s3d::pg::settled_test::shards_of_another_server_hold_the_update_as_long_as_they_do_not_go_home, azinit:s3d::pg::settled_test::shards_hold_the_update_as_long_as_the_metadata_cannot_be_read
 # replay: iso/scripts/mutants.sh --patch iso/mutants/SETTLED-STRAYS.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/pg/mod.rs
 +++ b/iso/crates/azinit/src/s3d/pg/mod.rs
