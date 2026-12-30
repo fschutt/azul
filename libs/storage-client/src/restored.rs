@@ -86,7 +86,7 @@ impl Client {
             let Found::Here(part) = Box::pin(read).await? else {
                 return Ok(Ok(Found::NotThere));
             };
-            let odd = NotDone::Unknown(Lost::Odd);
+            let odd = NotDone::NoAnswer(Lost::Odd);
             let document = match SignedRestore::decode(&part.bytes) {
                 Ok(document) if document.number == number => document,
                 Ok(_) | Err(_) => return Err(odd),

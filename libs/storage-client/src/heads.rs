@@ -456,7 +456,7 @@ impl Client {
         if answer.said.seen == Seen::Leader {
             self.nodes.leads(Some(answer.from));
         }
-        let shown = shown(answer.said.head, answer.body)?;
+        let shown = shown(answer.said.head, answer.body).map_err(NotDone::NoAnswer)?;
         Ok((shown, answer.said.seen, answer.from))
     }
 
@@ -510,7 +510,7 @@ impl Client {
                 }),
                 body,
             )) => {
-                let shown = shown(head, body)?;
+                let shown = shown(head, body).map_err(NotDone::Unknown)?;
                 let looked = Box::pin(self.accept(beside, &now, &shown, Some(&mine.ours)));
                 let looked = looked.await.map_err(|why| after_lost(attempts, why))?;
                 Ok(Sent::Other(looked))
@@ -1305,7 +1305,7 @@ fn after_lost(attempts: &Attempts, why: NotDone) -> NotDone {
 }
 
 /// The head of an answer. The hash that the node names has to be that of the bytes that it sent.
-fn shown(head: HeadNow, body: Vec<u8>) -> Result<Shown, NotDone> {
+fn shown(head: HeadNow, body: Vec<u8>) -> Result<Shown, Lost> {
     let (number, hash, restores) = match head {
         HeadNow::Never { restores } => return Ok(Shown::Nothing { restores }),
         HeadNow::At {
@@ -1314,13 +1314,12 @@ fn shown(head: HeadNow, body: Vec<u8>) -> Result<Shown, NotDone> {
             restores,
         } => (number, hash, restores),
     };
-    let odd = || NotDone::Unknown(Lost::Odd);
     if HeadValue::new(body.clone()).hash() != hash {
-        return Err(odd());
+        return Err(Lost::Odd);
     }
-    let of_entry = EntryNumber::new(number.get()).ok_or_else(odd)?;
+    let of_entry = EntryNumber::new(number.get()).ok_or(Lost::Odd)?;
     Ok(Shown::Head {
-        number: Version::new(number.get()).ok_or_else(odd)?,
+        number: Version::new(number.get()).ok_or(Lost::Odd)?,
         value: hash,
         restores,
         head: ShownHead::from_server(of_entry, restores, &body),

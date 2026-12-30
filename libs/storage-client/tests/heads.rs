@@ -165,6 +165,58 @@ async fn a_lost_answer_is_not_a_second_head() {
     }
 }
 
+/// Two of three servers are gone. The device hears that too few are there, for a look and for a new
+/// head. As soon as one is back the same entry becomes the head, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn too_few_servers_is_said_as_such() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    anna.add("2.txt");
+    let base = ahead(&anna).await;
+    let entry = anna.make_entry(&base).await.unwrap();
+    let log = anna.log();
+    let too_few = RetryAfter {
+        wait: Wait::new(5).unwrap(),
+        why: WhyWait::TooFew,
+    };
+    for verb in [Verb::HeadGet, Verb::HeadSet] {
+        for _ in 0..LIMITS.attempts {
+            let fate = Fate::Refused(too_few.clone().into());
+            storage.state().fate(verb, fate);
+        }
+    }
+    let looked = anna.client.look(SPACE, None, &log).await;
+    let looks = storage.state().count(Verb::HeadGet);
+    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    for why in [looked.unwrap_err(), moved.unwrap_err()] {
+        assert!(matches!(why, NotDone::Later { .. }), "{why:?}");
+        assert_eq!(
+            why.to_string(),
+            "too few storage servers are there now; it goes on when one is back"
+        );
+    }
+    let looks_after = storage.state().count(Verb::HeadGet);
+    assert_eq!(looks_after, looks, "it has looked for what was not done");
+    assert_eq!(storage.state().moves, 1);
+
+    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    assert!(matches!(moved, Ok(Moved::Yes(_))), "{moved:?}");
+    assert_eq!(storage.state().moves, 2);
+}
+
+/// No answer comes to a look. A look changes nothing, so the device does not say that something may
+/// have been done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_without_an_answer_has_done_nothing() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    for _ in 0..LIMITS.attempts {
+        storage.state().fate(Verb::HeadGet, Fate::QuestionLost);
+    }
+    let looked = anna.client.look(SPACE, None, &anna.log()).await;
+    assert_eq!(looked, Err(NotDone::NoAnswer(Lost::Cut)));
+}
+
 /// Work of a device that nobody else has, on top of what the storage has. That may be nothing.
 async fn ahead(device: &Device) -> Base {
     match device.look(None).await {
@@ -765,7 +817,7 @@ async fn a_notice_that_the_operator_did_not_sign_like_this_is_refused() {
     storage.announce(&[map_key(0)], 2, SPACE, end);
     let next = storage.state().notices[&(SPACE, RestoreEpoch::new(2))].clone();
     storage.state().notices.insert(at, next);
-    let odd = NoNotice::NotDone(NotDone::Unknown(Lost::Odd));
+    let odd = NoNotice::NotDone(NotDone::NoAnswer(Lost::Odd));
     assert_eq!(ask().await.unwrap_err(), odd);
 
     storage.state().notices.insert(at, signed);

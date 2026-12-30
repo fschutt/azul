@@ -456,7 +456,7 @@ impl Client {
                 Ok(answer) => answer,
                 Err(Stop::Unanswered(why)) => return Err(last.unwrap_or(why.into_not_done())),
                 // Nothing that a node may answer to this question.
-                Err(Stop::NewMap { .. }) => return Err(NotDone::Unknown(Lost::Odd)),
+                Err(Stop::NewMap { .. }) => return Err(NotDone::NoAnswer(Lost::Odd)),
             };
             match answer.said.body {
                 MapBody::Same | MapBody::Seeds if before.is_some() => {

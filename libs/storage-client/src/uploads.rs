@@ -323,15 +323,18 @@ impl Client {
     ) -> Result<Option<ObjectVersion>, NotDone> {
         match self.commit(parcel, node, upload).await {
             Ok(Commit::Done(version)) => Ok(Some(version)),
-            Ok(Commit::Gone) => self.find(parcel).await,
+            Ok(Commit::Gone) => self.find(parcel).await.map_err(may_have_counted),
             // The node that has the bytes does not answer. The commit may have counted before.
             Err(why @ (NotDone::NoNode(_) | NotDone::Unknown(_))) => {
-                match self.find(parcel).await {
-                    Ok(there) => Ok(there),
+                let was_sent = matches!(why, NotDone::Unknown(_));
+                let found = self.find(parcel).await;
+                found.map_err(|of_find| match of_find {
                     // With one node both fail for one reason, and the first one says more.
-                    Err(NotDone::NoNode(_)) => Err(why),
-                    Err(why) => Err(why),
-                }
+                    NotDone::NoNode(_) => why,
+                    // That nobody could look does not say that the commit was not done.
+                    NotDone::NoAnswer(_) | NotDone::Later { .. } if was_sent => why,
+                    of_find => may_have_counted(of_find),
+                })
             }
             Err(why) => Err(why),
         }
@@ -442,5 +445,14 @@ impl Client {
         Ok(self
             .on_disk(move |folder| folder.remove(Name::Upload(space, pack)))
             .await??)
+    }
+}
+
+/// What the caller hears of a commit when the look for the pack got no answer. The look only reads, and
+/// the commit may have counted, now or before a restart of the program.
+fn may_have_counted(of_find: NotDone) -> NotDone {
+    match of_find {
+        NotDone::NoAnswer(lost) => NotDone::Unknown(lost),
+        why => why,
     }
 }

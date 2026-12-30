@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::Arc;
 
-use azlin_client::{Client, ClientSettings, Found, NotDone, Resumed, Step, Stored, Uploads};
+use azlin_client::{Client, ClientSettings, Found, Lost, NotDone, Resumed, Step, Stored, Uploads};
 use azlin_content::PackId;
 use azlin_contract::native::{Status, Verb};
 use azlin_seams::SpaceId;
@@ -20,7 +20,7 @@ use common::{
     device::settings,
     seal::sealed,
     storage::{Fate, Storage},
-    OTHER_SPACE, SPACE,
+    LIMITS, OTHER_SPACE, SPACE,
 };
 
 async fn client(storage: &Storage, folder: &Room) -> Client {
@@ -84,6 +84,34 @@ async fn a_lost_answer_is_not_a_second_commit() {
             Found::Here(bytes),
             "{what}"
         );
+        client.stop().await;
+    }
+}
+
+/// The pack is committed, the answer gets lost, and the client cannot look for the pack either: no answer
+/// comes, or too few servers are there. The look has done nothing, and the commit may have.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_lost_commit_nobody_says_that_nothing_was_done() {
+    let too_few = RetryAfter {
+        wait: Wait::new(5).unwrap(),
+        why: WhyWait::TooFew,
+    };
+    for of_look in [Fate::QuestionLost, Fate::Refused(too_few.into())] {
+        let storage = Storage::start(1);
+        for _ in 0..LIMITS.attempts {
+            let mut state = storage.state();
+            state.fate(Verb::PackCommit, Fate::AnswerLost);
+            state.fate(Verb::ObjectGet, of_look.clone());
+        }
+        let folder = Room::new("client");
+        let client = client(&storage, &folder).await;
+        let pack = sealed(SPACE, b"a file");
+        let stored = client.store(SPACE, pack.clone()).await;
+        assert_eq!(stored, Err(NotDone::Unknown(Lost::Cut)), "{of_look:?}");
+
+        // Now the storage can be reached again.
+        client.store(SPACE, pack).await.unwrap();
+        assert_eq!(storage.state().commits.len(), 1);
         client.stop().await;
     }
 }

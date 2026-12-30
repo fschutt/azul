@@ -14,7 +14,10 @@ use std::{fmt, io, time::Duration};
 use azlin_cluster_map::open::Refused as NoMap;
 use azlin_contract::native::{Status, StatusClass};
 use azlin_mesh::proof::NoProof;
-use azlin_wire::{open::End, refuse::Refusal};
+use azlin_wire::{
+    open::End,
+    refuse::{Refusal, RetryAfter, WhyWait},
+};
 use noq::{ConnectError, ConnectionError};
 
 use crate::disk::Trouble;
@@ -190,8 +193,11 @@ pub enum NotDone {
     NoRightAnyMore,
     /// The storage cannot do it now. Nothing was done. `after` is the time that it asked for.
     Later { why: Refusal, after: Duration },
-    /// The question left this device and no answer came, also after every repeat that is allowed.
-    /// It may have been done. The journal and the next look at the head find out.
+    /// A question that only reads got no answer, also after every repeat that is allowed. Nothing was
+    /// done, and the same call can be made again at any time.
+    NoAnswer(Lost),
+    /// A write left this device and no answer came, also after every repeat that is allowed. It may
+    /// have been done. The journal and the next look at the head find out.
     Unknown(Lost),
     /// A node has sent a map of the storage that this device does not take.
     /// [`NoMap::NewerThanThisProgram`] is the one that a person can do something about: this program
@@ -230,6 +236,7 @@ impl NotDone {
             },
             NotDone::NoNode(_)
             | NotDone::Later { .. }
+            | NotDone::NoAnswer(_)
             | NotDone::Unknown(_)
             | NotDone::NoMapYet
             | NotDone::Stopped
@@ -252,12 +259,23 @@ impl fmt::Display for NotDone {
             NotDone::NoRightAnyMore => {
                 out.write_str("this device may not read or write in this space any more")
             }
+            NotDone::Later {
+                why:
+                    Refusal::RetryAfter(RetryAfter {
+                        why: WhyWait::TooFew,
+                        ..
+                    }),
+                ..
+            } => {
+                out.write_str("too few storage servers are there now; it goes on when one is back")
+            }
             NotDone::Later { why, after } => write!(
                 out,
                 "the storage server asks to come back in {} s: {}",
                 after.as_secs(),
                 why.status().name()
             ),
+            NotDone::NoAnswer(lost) => lost.fmt(out),
             NotDone::Unknown(lost) => write!(out, "{lost}; whether it was done is not known"),
             NotDone::Map(why) => why.fmt(out),
             NotDone::NoMapYet => out.write_str("the list of the storage servers has not come yet"),
