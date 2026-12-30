@@ -77,6 +77,8 @@ tests-by-hand = []
 russh = ["dep:russh", "dep:tokio", "dep:ssh-key"]
 
 [dev-dependencies]
+# Names that a shell would take for a command (azlin_orders::testing::HOSTILE).
+azlin-orders = { path = "../orders", features = ["testing"] }
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azlin-storage = { path = "../storage", features = ["testing"] }
 # The localization check (every key the source names is in both resources).
