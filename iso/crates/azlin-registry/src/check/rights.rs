@@ -54,6 +54,7 @@ use super::asked::{About, Asker, Known, May, Places, Reach, Whether, Yes};
 use super::{account, rows, NoRow};
 use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
 use crate::entries::{EntryKey, LogOf};
+use crate::erase_rows::Owner;
 use crate::error::StoreError;
 use crate::rows::{DeviceState, MemberState, RevocationSubject};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
@@ -533,7 +534,9 @@ impl Look<'_> {
 
     /// The space as it is now. `None`: nobody has made one with this number.
     fn space(&self, space: SpaceId) -> Result<Option<SpaceRow>, No> {
-        let Some(owner) = self.view.space_owner(&space)? else {
+        let owner = self.view.space_owner(&space)?;
+        // One of an erased account is no space any more.
+        let Some(owner) = owner.and_then(Owner::account) else {
             return Ok(None);
         };
         let key = SpaceRowKey::Of(space, SpacePart::Now);

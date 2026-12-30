@@ -53,8 +53,9 @@ pub fn install_crypto_provider() {
 
 /// The open files a node process may hold (REVIEW27 R05): the shard store keeps up to 64 volume
 /// fds and about 3 index fds per disk, and every S3 connection one; the inherited 1024 ran out at
-/// about 150 connections.
-pub const NOFILE: u64 = 65_536;
+/// about 150 connections. A client of `azlin/1` has one in the door and one in the store, and one more
+/// in each for every question that it asks at this moment.
+pub const NOFILE: u64 = 262_144;
 
 /// Raises this process's open-file limit toward `want`: as root (init, before its children start)
 /// the hard limit too, else the soft limit up to the hard one. macOS refuses a soft limit above

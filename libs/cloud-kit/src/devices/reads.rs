@@ -74,6 +74,7 @@ impl Lists for SpaceReads {
             signer: own.public().signer().id(),
         };
         Ok(ListsNow {
+            account: seen.team.account(),
             members: Arc::new(Watched {
                 who,
                 behind: Arc::clone(&self.behind),

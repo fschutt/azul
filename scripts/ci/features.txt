@@ -84,6 +84,8 @@ libs/tls-server | testing | harmless | makes throwaway certificates for tests
 iso/crates/azlin-node-setup | testing | harmless | a machine that is a folder, for tests only
 libs/cluster-map | default fixtures | harmless | adds maps and keys made up for tests, and nothing trusts them by itself
 libs/cloud-kit | space | harmless | adds the drive of a space over azlin/1
+libs/space-kit | azlin | harmless | adds the logs of a space over azlin/1
+libs/tasks-core | azlin | harmless | adds a project in a space over azlin/1
 libs/fn | https | harmless | adds a client for the hosts that a function names, encrypted inside the sandbox
 libs/guest-proof | testkit | harmless | adds teams with keys of their own, for tests only
 libs/mail-core | space | harmless | adds the mailbox of a person in a space over azlin/1

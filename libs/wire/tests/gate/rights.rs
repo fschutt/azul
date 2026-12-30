@@ -18,9 +18,10 @@ use crate::{
 static HEADING: &str = "### 2.5 table: the right of every message";
 
 /// The rights that the node asks for beside the one of the message, with what it has looked up. The header alone does not say them.
-static LOOKED_UP: [(Verb, Right); 2] = [
+static LOOKED_UP: [(Verb, Right); 3] = [
     (Verb::Watch, Right::Read),
     (Verb::PackCommit, Right::OwnUpload),
+    (Verb::LinkRevoke, Right::Manage),
 ];
 
 /// The name of a right as the table writes it: `Anybody`.
@@ -133,6 +134,8 @@ fn every_message_has_the_right_of_the_table() {
             Verb::LogAppend,
             Verb::LogGet,
             Verb::LinkUpdate,
+            Verb::LinkList,
+            Verb::InboxList,
             Verb::TeamLogAppend,
             Verb::TeamLogGet,
             Verb::MemberGet,

@@ -17,13 +17,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use azlin_known::{Read, Why as NotRead};
 use azlin_regbase::{LogName, RecordNumber, RecordPlace};
-use azlin_seams::{DeviceId, Epoch, OsEntropy, RestoreEpoch, SpaceId, Stamp};
+use azlin_seams::{hash48, DeviceId, Epoch, Hash48, OsEntropy, RestoreEpoch, SpaceId, Stamp};
 use azlin_space_log::Writer;
 use azlin_sync_node::{BeforeFits, BeforeRecord, DeviceAuthor, RecordAuthor, RecordText, SignedRecord, What, WhichLog, LOG_RECORD_V2};
 use azul_storage::DriveError;
@@ -33,7 +34,7 @@ use super::{
     fetch::{Followed, Of},
     judge::{author_of, Wait},
     known::{Home, HowNew, Knows},
-    lines::{heard, By, Line, Lines, Says},
+    lines::{heard, By, Line, Lines, NoKey, Says},
     note::{Folder, OwnNote},
     own::{Changed, Entry, Own, OwnState, Queue, Step, TakenBack},
     text::{MessageId, SealedFor, Stands, Words},
@@ -46,6 +47,8 @@ use crate::{
 /// So often a device reads the whole log once more in one run of the program because of the records of one other device. Whoever writes invented places keeps
 /// nobody busy with that.
 const READ_ANEW_MOST: usize = 3;
+/// What the marks of the lines are hashed for ([`Said::mark`]).
+const COUNTED: &str = "azlin 2026-12 the lines of a log that count v1";
 
 /// What a person has to hear about a log, besides its lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,11 +72,14 @@ pub enum Trouble {
 /// A line for a program that works the log off in its order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Said {
-    /// Its number, and the running hash over everything up to it. A program that keeps the place of its last line sees when what it had read is not the log any
-    /// more.
-    pub place: RecordPlace,
-    /// When the storage took it, as a server says.
-    pub taken: Stamp,
+    /// Its number. The numbers go up and leave some out.
+    pub number: u64,
+    /// The mark of all lines that count on this device, up to and with this one. A program that keeps the number and the mark of its last line, and reads from
+    /// that number on, sees whether what it has worked off is still the log. Example: Bob is taken out, and his line 6 counts no more. Then line 7 has another
+    /// mark, and the program works the log off from its beginning.
+    pub mark: String,
+    /// When the storage took it, as a server says, in seconds since 1970.
+    pub taken: u64,
     /// When it was written, in seconds since 1970, by the clock of the device that wrote it.
     pub at: u64,
     pub by: By,
@@ -96,7 +102,29 @@ pub enum Then {
     From(u64),
     /// Nobody can say yet what this line says or whether it counts. What is behind it may depend on it, so the part ends here. The next question begins with this
     /// number. Example: the line takes the task 7 out of a project, and the key to read it is on its way. Nobody works on with the task 7 as if it were there.
-    HeldUp { number: u64, says: Says },
+    HeldUp { number: u64, why: HeldUp },
+}
+
+/// Why a program cannot go on behind a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldUp {
+    /// The key of the line is on its way: another device of the space hands it on as soon as it is awake.
+    KeyOnItsWay { epoch: Epoch },
+    /// This device never gets the key. The space shows nobody what was written before they came in. A program for which older lines change nothing in the newer
+    /// ones goes on behind this one.
+    KeyNeverHere { epoch: Epoch },
+    /// Nobody can say yet whether the line counts.
+    NotYet(Wait),
+}
+
+impl fmt::Display for HeldUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HeldUp::KeyOnItsWay { epoch } => write!(f, "key {epoch} is on its way to this device"),
+            HeldUp::KeyNeverHere { epoch } => write!(f, "it was written before this account came into the space, and key {epoch} is not shown to it"),
+            HeldUp::NotYet(wait) => wait.fmt(f),
+        }
+    }
 }
 
 /// Whether the own messages went out.
@@ -672,19 +700,31 @@ impl AzlinLog {
 
 fn part(lines: Vec<Line>, from: u64, most: usize) -> Part {
     let mut part = Part { lines: Vec::new(), then: Then::End };
-    for Line { place, taken, by, says, .. } in lines.into_iter().filter(|line| line.place.number.get() >= from) {
+    let mut mark = Hash48::ZERO;
+    for Line { place, taken, by, says, .. } in lines {
         let number = place.number.get();
-        match says {
-            Says::Text { .. } if part.lines.len() >= most => {
-                part.then = Then::From(number);
-                break;
+        let why = match says {
+            Says::Text { at, text, .. } => {
+                mark = hash48(COUNTED, &[mark.as_bytes(), &number.to_be_bytes(), place.running.as_bytes()]);
+                if number < from {
+                    continue;
+                }
+                if part.lines.len() >= most {
+                    part.then = Then::From(number);
+                    break;
+                }
+                part.lines.push(Said { number, mark: mark.to_string(), taken: taken.as_secs(), at, by, text });
+                continue;
             }
-            Says::Text { at, text, .. } => part.lines.push(Said { place, taken, at, by, text }),
-            Says::KeyIsMissing { .. } | Says::NotYet(_) => {
-                part.then = Then::HeldUp { number, says };
-                break;
-            }
-            Says::Twice { .. } | Says::TooLate | Says::TidyUp | Says::CannotBeRead(_) | Says::DoesNotCount(_) => {}
+            Says::Twice { .. } | Says::TooLate | Says::TidyUp | Says::CannotBeRead(_) | Says::DoesNotCount(_) => continue,
+            Says::KeyIsMissing { epoch, why: NoKey::OnItsWay } => HeldUp::KeyOnItsWay { epoch },
+            Says::KeyIsMissing { epoch, why: NoKey::NeverHere } => HeldUp::KeyNeverHere { epoch },
+            Says::NotYet(wait) => HeldUp::NotYet(wait),
+        };
+        // The program has gone on behind an older one by itself.
+        if number >= from {
+            part.then = Then::HeldUp { number, why };
+            break;
         }
     }
     part

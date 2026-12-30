@@ -112,7 +112,7 @@ fn the_supervisor_counts_the_exit_it_reaps_by_its_class() {
     use crate::init::supervisor::Supervisor;
     use rustix::process::{waitpid, Pid, WaitOptions};
     for (code, counted) in [(0, 0), (1, 1), (70, 1), (75, 0), (78, 0)] {
-        let mut s = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        let mut s = Supervisor::s3d("/run/azlin/node.toml", &[], &Default::default());
         let child = Command::new("sh")
             .args(["-c", &format!("exit {code}")])
             .spawn()
@@ -263,7 +263,7 @@ async fn exit_classes_pair() {
 #[cfg(target_os = "linux")]
 #[test]
 fn health_dir_pair() {
-    use crate::init::census::{Census, Probed, Seen};
+    use crate::init::census::{Census, Probed, Seen, Xfs};
     use crate::s3d::health::{
         format_answer_path_in, labels_in_use, next_data_label, FormatAnswer, HealthFiles,
         HealthRequest, LabelState,
@@ -277,7 +277,7 @@ fn health_dir_pair() {
         seen,
     };
     let data = |label: &str| Seen::Read {
-        xfs: Some(label.into()),
+        xfs: Some(Xfs::labelled(label)),
         fat: None,
         blank: Some(false),
     };

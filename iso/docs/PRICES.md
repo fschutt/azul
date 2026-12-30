@@ -2730,8 +2730,8 @@ offers no way to buy one. So the first store build is an app that uses drives an
 How it is told apart: one feature of the build (`store-apple`, `store-play`), decided when it is compiled and never read from
 a setting, and a test that walks every screen of that build and fails at a price, a currency sign or an order button.
 
-Before a store sells: the store's own purchase through `azlin-iap` (an empty frame today: the checks of the stores'
-notifications have to be written), the products entered in both consoles, and the refund that the store makes itself. A
+Before a store sells: the store's own purchase (the checks of the stores' notifications have to be written), the
+products entered in both consoles, and the refund that the store makes itself. A
 purchase in a store gets its money back from the store, so the page of §8.1 has to say so for such an order.
 
 ## 16. Tax: summary

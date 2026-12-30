@@ -3,7 +3,10 @@
 use azlin_proto::args;
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, ServerState};
+use azlin_proto::placement::mark::{MapEpoch, MapMark};
+use azlin_proto::placement::names::MapHash;
 use azlin_proto::placement::sign::{accept_over, map_hash, Dispute, MapMemory, MapRow};
+use azlin_proto::server_word::HeldMap;
 
 use azinit::util::now;
 
@@ -11,6 +14,7 @@ use super::super::super::control::Ctl;
 use super::super::super::map_tests::with_a_published_epoch;
 use super::super::super::out::{self, Action};
 use super::super::super::seen::Seen;
+use super::super::super::words::tests::says;
 use super::super::{self as map, map_key, own_trust, Answers, Root};
 use super::{clocks_apart, short};
 
@@ -90,14 +94,11 @@ fn yes(counts: &str) -> Answers<'_> {
     }
 }
 
-async fn heartbeat(ctl: &Ctl, server: i64, epoch: u64) {
-    ctl.client
-        .execute(
-            "insert or replace into node_status (node_id, received_at, reported_at, map_epoch) values (?, ?, ?, ?)",
-            args![server, now(), now(), epoch],
-        )
-        .await
-        .unwrap();
+/// Server `server` reports that it holds a map with the number `epoch`, which nobody here has seen.
+async fn heartbeat(ctl: &Ctl, server: u64, epoch: u64) {
+    let number = MapEpoch::new(epoch).unwrap();
+    let mark = MapMark::new(number, MapHash::from_bytes([5; 48])).unwrap();
+    says(ctl, server, |facts| facts.map = HeldMap::Map(mark)).await;
 }
 
 /// Whether a server that holds `held` and knows of the dispute takes the newest row.

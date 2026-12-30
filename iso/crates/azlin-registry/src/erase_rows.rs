@@ -109,6 +109,35 @@ impl EraseDrop {
     }
 }
 
+/// Whose something is that only one account of the whole cluster can have: a space, a link, a readable name of a link, a file request.
+///
+/// It is written with the first row about the thing, and it outlives that row. Example: Anna printed `azlin.io/l/summer-party` on posters and
+/// had her account erased. The name then belongs to nobody, and Bob cannot take it: whoever still scans the poster would land at his files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// This account.
+    Account(AccountId),
+    /// The account that had it was erased. The number or the name is never given out again.
+    Nobody,
+}
+
+impl Owner {
+    /// The account, when there still is one.
+    #[must_use]
+    pub const fn account(self) -> Option<AccountId> {
+        match self {
+            Owner::Account(account) => Some(account),
+            Owner::Nobody => None,
+        }
+    }
+
+    /// Whether it is this account.
+    #[must_use]
+    pub fn is(self, account: &AccountId) -> bool {
+        self == Owner::Account(*account)
+    }
+}
+
 /// The columns of `reg_erase_row`.
 pub const ERASE_ROW_COLUMNS: &[Column] = &[
     column("key", ColumnKind::Id),
@@ -141,9 +170,9 @@ pub enum Taken {
     Device(DeviceId),
     /// A group.
     Group(UserGroupId),
-    /// A row about a space. That the number of the space is taken stays.
+    /// A row about a space. With the row that says what the space is, its owner becomes [`Owner::Nobody`].
     SpaceRow(SpaceRowKey),
-    /// A row about a link or a file request. That its number or its name is taken stays.
+    /// A row about a link or a file request. With the row that says what it is, its owner becomes [`Owner::Nobody`].
     ShareRow(ShareRowKey),
     /// The entries of the member list of a space, from the first one to this one. The team log has no such change: other accounts hold on to
     /// its end.
@@ -234,6 +263,26 @@ pub fn check_taken(
 }
 
 // ---- the bytes ----
+
+impl Canon for Owner {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            Owner::Account(account) => {
+                w.u8(1);
+                account.put(w);
+            }
+            Owner::Nobody => w.u8(2),
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Owner, CanonError> {
+        match r.u8()? {
+            1 => Ok(Owner::Account(AccountId::get(r)?)),
+            2 => Ok(Owner::Nobody),
+            _ => Err(CanonError::BadTag("Owner")),
+        }
+    }
+}
 
 /// The tags rise like the cases, so the bytes sort like the values.
 impl Canon for EraseRowKey {
