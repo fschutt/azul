@@ -498,6 +498,11 @@ fn put_sheet(ws: &Ws, app: &RefAny, key: &ListedKey) -> Dom {
 /// "Delete key": what goes, and which servers it opens no longer. A key that the app signs in with does not come this far.
 fn delete_sheet(ws: &Ws, app: &RefAny, key: &ListedKey) -> Dom {
     let mut rows = vec![plain(&t_args("azworkspace-key-delete-ask", &[("key", Arg::from(key.name.as_str()))]))];
+    // by its name alone a file that a wrong `.pub` puts on this line would go unseen
+    let files: Vec<&str> = key.files().collect();
+    if !files.is_empty() {
+        rows.push(plain(&t_args("azworkspace-key-delete-files", &[("files", Arg::from(files.join(", ")))])).with_id("workspace-key-delete-files"));
+    }
     let servers: Vec<String> = key.shown_on().filter(|used| **used != UsedOn::AnyHost).map(used_words).collect();
     if !servers.is_empty() {
         rows.push(plain(&t_args("azworkspace-key-delete-locks", &[("servers", Arg::from(servers.join(", ")))])).with_id("workspace-key-delete-locks"));

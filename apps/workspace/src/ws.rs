@@ -102,6 +102,8 @@ pub(crate) struct Services {
     pub(crate) proven: crate::ws_recovery::Proven,
     /// The home of azproxy, which notes the keys of the servers and websites that this computer has. None in a sample run.
     pub(crate) proxy_home: Option<PathBuf>,
+    /// The store of azci, with the machines that this computer reaches. None in a sample run.
+    pub(crate) azci_store: Option<PathBuf>,
     /// The way of the signed orders to the servers.
     pub(crate) door: Arc<dyn crate::ws_orders::Door>,
 }
@@ -187,6 +189,7 @@ impl Services {
             ci_keyring: None,
             proven,
             proxy_home,
+            azci_store: crate::ws_mesh_real::store_root(),
             ssh,
             copies,
             reach: Arc::new(TcpReach::default()),
@@ -300,6 +303,7 @@ impl Services {
             ci_keyring: None,
             proven: crate::ws_recovery::Proven::default(),
             proxy_home: None,
+            azci_store: None,
             door: Arc::new(ws_fakes::SampleDoor::default()),
         }
     }
@@ -1063,7 +1067,8 @@ impl Ws {
             Sheet::Rule => self.monitor.alerts.editor = None,
             // a private key, or its password, does not wait behind a closed sheet
             Sheet::Key | Sheet::Ssh(_) => {
-                self.drafts.key_text.clear();
+                secrets_flow::wipe(&mut self.drafts.key_text);
+                secrets_flow::wipe(&mut self.ssh_ui.drafts.password);
                 self.ssh_ui.drafts = crate::ws_key_work::SshDrafts::default();
             }
             // the form of a new server does not start with what was typed for another one

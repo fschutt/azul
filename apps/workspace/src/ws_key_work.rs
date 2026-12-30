@@ -38,6 +38,7 @@ use crate::{
     ws::{Services, Sheet, Ws},
     ws_actions::{work, Effect},
     ws_jobs::{target_of, Next, WsJob, WsResult},
+    ws_key_records::Records,
     ws_key_way::{ToServer, WithKey},
     ws_keystore::KeyringKeys,
     ws_new_key::{NewKeyAct, NewKeyAnswer, NewKeyJob},
@@ -230,6 +231,10 @@ impl Reach for Ways {
         }
     }
 
+    fn here(&self) -> String {
+        ssh_rotate::own_version()
+    }
+
     fn let_in(&self, spot: &Spot, with: SignIn<'_>, line: &str) -> Result<(), String> {
         self.way(spot, with)?.change(|host| host.let_in(line), |server| server.let_in(line))
     }
@@ -261,9 +266,14 @@ pub(crate) struct KeyFile {
 impl KeyFile {
     /// Whether `file` is this one, also under another name (a link, a path from another folder).
     fn is(&self, file: &str) -> bool {
-        let real = |path: &str| std::fs::canonicalize(path).ok();
-        same_file(&self.path, file) || real(&self.path).is_some_and(|own| real(file) == Some(own))
+        same_key_file(&self.path, file)
     }
+}
+
+/// Whether both paths lead to one file.
+fn same_key_file(one: &str, other: &str) -> bool {
+    let real = |path: &str| std::fs::canonicalize(path).ok();
+    same_file(one, other) || real(one).is_some_and(|one| real(other) == Some(one))
 }
 
 /// The key files of the servers of the workspace, without those of `except`.
@@ -310,7 +320,7 @@ pub(crate) enum KeyJob {
     /// `own`: the key that signs in at the server.
     Put { key: String, public_line: String, server: String, own: Box<KeyRef>, way: Box<ToServer>, services: Services },
     /// `kept`: it is in the keychain. `files`: it lies there. `needed`: the files that the app signs in with.
-    Delete { key: String, fingerprint: Option<String>, kept: Option<KeyRef>, files: Vec<String>, needed: Vec<KeyFile>, keyring: Option<Arc<dyn KeyringStore>> },
+    Delete { key: String, fingerprint: Option<String>, kept: Option<KeyRef>, files: Vec<String>, needed: Vec<KeyFile>, records: Records, keyring: Option<Arc<dyn KeyringStore>> },
     Protect { what: Closed, paths: Vec<String> },
     WriteBack { key: KeyRef, path: String, keyring: Option<Arc<dyn KeyringStore>> },
     Replace { key: String, name: String, old: Box<Old>, spots: Vec<Spot>, ways: Box<Ways> },
@@ -410,8 +420,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
                 return;
             }
             let kept = key.is_kept().then(|| kept_ref(ws, &id)).flatten();
-            let needed = key_files_of(ws, &[]);
-            work(ws, "azworkspace-busy-key-delete", job_of(KeyJob::Delete { key: id, fingerprint: key.fingerprint, kept, files, needed, keyring }), out);
+            let (needed, records) = (key_files_of(ws, &[]), Records::of(&ws.services));
+            work(ws, "azworkspace-busy-key-delete", job_of(KeyJob::Delete { key: id, fingerprint: key.fingerprint, kept, files, needed, records, keyring }), out);
         }
         KeyAct::Protect(id) => {
             if let Some(key) = listed_key(ws, &id) {
@@ -569,7 +579,9 @@ pub(crate) fn run(job: KeyJob, limits: &Limits, emit: &mut dyn FnMut(WsResult)) 
             way.tell(emit);
             KeyAnswer::Put { key, server, result }
         }
-        KeyJob::Delete { key, fingerprint, kept, files, needed, keyring } => KeyAnswer::Deleted { result: delete(fingerprint.as_deref(), kept.as_ref(), &files, &needed, keyring), key },
+        KeyJob::Delete { key, fingerprint, kept, files, needed, records, keyring } => {
+            KeyAnswer::Deleted { result: delete(fingerprint.as_deref(), kept.as_ref(), &files, &needed, &records, keyring), key }
+        }
         KeyJob::Protect { what, paths } => {
             let close = |path: &String| match what {
                 Closed::File => key_files::protect_file(Path::new(path)),
@@ -636,12 +648,30 @@ pub(crate) fn records_follow(home: Option<&Path>, old: &KeyRef, new: &KeyRef, st
     }
 }
 
+/// Whether `reference`, as azproxy and azci write it down, is this key of the keychain.
+fn is_kept_as(kept: &KeyRef, reference: &Path) -> bool {
+    kept.store_name().is_some_and(|name| azproxy::sshkey::store_name(reference) == Some(name.as_str()))
+}
+
+/// Whether azproxy or azci signs in somewhere with this key of the keychain. The account `azci` of a server has a line of its own for the key, which
+/// stays when root gets a new key.
+pub(crate) fn others_sign_in(records: &Records, kept: &KeyRef) -> bool {
+    !records.that_sign_in(&|key| is_kept_as(kept, key)).is_empty()
+}
+
 /// The key off this computer: its files first, since a file may hold another key by now, and then nothing more is deleted. A file that the
-/// app signs in with stays, whatever name it has there.
-fn delete(fingerprint: Option<&str>, kept: Option<&KeyRef>, files: &[String], needed: &[KeyFile], keyring: Option<Arc<dyn KeyringStore>>) -> Outcome<()> {
+/// app signs in with stays, whatever name it has there. So does a key that azproxy or azci signs in with.
+fn delete(fingerprint: Option<&str>, kept: Option<&KeyRef>, files: &[String], needed: &[KeyFile], records: &Records, keyring: Option<Arc<dyn KeyringStore>>) -> Outcome<()> {
     let signs_in: Vec<&str> = needed.iter().filter(|needed| files.iter().any(|file| needed.is(file))).map(|needed| needed.server.as_str()).collect();
     if !signs_in.is_empty() {
         return Err(Words::new("azworkspace-key-delete-signs-in").arg("servers", signs_in.join(", ")));
+    }
+    let of_others = records.that_sign_in(&|key| {
+        let of_file = || key.to_str().is_some_and(|path| files.iter().any(|file| same_key_file(path, file)));
+        kept.is_some_and(|kept| is_kept_as(kept, key)) || of_file()
+    });
+    if !of_others.is_empty() {
+        return Err(Words::new("azworkspace-key-delete-records").arg("names", of_others.join(", ")));
     }
     for file in files {
         key_files::delete_file(&ssh_audit::RealFs, &RealFs, Path::new(file), fingerprint)?;

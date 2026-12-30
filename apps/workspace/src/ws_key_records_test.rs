@@ -50,4 +50,9 @@ fn every_list_that_names_a_key_is_read_and_a_damaged_one_is_told() {
     let keys: Vec<&str> = named.keys.iter().map(String::as_str).collect();
     assert_eq!(keys, ["azlin-workspace-ssh-gone-1", "azlin-workspace-ssh-mail-1", "azlin-workspace-ssh-pages-1", "azlin-workspace-ssh-vm-1"]);
     assert_eq!(named.unread, ["nodes/broken: damaged"]);
+
+    let with = |name: &str| records.that_sign_in(&|key| key == sshkey::store_key(name));
+    assert_eq!((with("azlin-workspace-ssh-pages-1"), with("azlin-workspace-ssh-vm-1")), (vec!["pages".to_string()], vec!["vm".to_string()]));
+    // a website that was taken out needs its key no more, and the app itself asks for the servers
+    assert_eq!((with("azlin-workspace-ssh-gone-1"), with("azlin-workspace-ssh-mail-1")), (Vec::new(), Vec::new()));
 }

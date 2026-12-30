@@ -27,6 +27,7 @@ use crate::{
     ws::{Services, Sheet, Ws},
     ws_actions::{work, work_quietly, Act, Effect},
     ws_jobs::{Next, WsJob, WsResult},
+    ws_key_records::Records,
     ws_key_way::ToServer,
     ws_key_work::{logins_without, Login},
     ws_keystore::KeyringKeys,
@@ -189,7 +190,7 @@ pub(crate) enum SshJob {
 pub(crate) enum OldKey {
     /// Nothing else is known to use it: it goes out of the keychain.
     Deleted,
-    /// It stays: another server lets it in, it is a file, or it waits for a new server.
+    /// It stays: another server lets it in, it is a file, it waits for a new server, or azproxy or azci signs in with it.
     Stays,
 }
 
@@ -351,10 +352,11 @@ pub(crate) fn run(job: SshJob, limits: &Limits, emit: &mut dyn FnMut(WsResult)) 
             let result = crate::ws_key_work::records_follow(services.proxy_home.as_deref(), &old, &keep, &stays)
                 .and_then(|()| way.with_key(&services, &keep).take_out(old.public_line.as_deref().unwrap_or_default()))
                 .and_then(|()| match (then, old.store_name()) {
-                    (OldKey::Deleted, Some(name)) => key_store(keyring).remove(&name),
-                    (OldKey::Deleted, None) | (OldKey::Stays, _) => Ok(()),
-                })
-                .map(|()| then);
+                    // a machine of azci on the same server signs in to an account of its own, and only with this key
+                    (OldKey::Deleted, Some(_)) if crate::ws_key_work::others_sign_in(&Records::of(&services), &old) => Ok(OldKey::Stays),
+                    (OldKey::Deleted, Some(name)) => key_store(keyring).remove(&name).map(|()| then),
+                    (OldKey::Deleted, None) | (OldKey::Stays, _) => Ok(then),
+                });
             way.tell(emit);
             SshAnswer::Removed { server, result }
         }

@@ -1,6 +1,7 @@
 //! "Replace key": a new key takes the place of an old one on every server that the old one is known to open.
 //!
-//! 1. each server says its OpenSSH version, reached with the old key; the new key is of the strongest type that all of them take;
+//! 1. each server says its OpenSSH version, reached with the old key; the new key is of the strongest type that all of them take, and for a key in a
+//!    file also the `ssh` of this computer, which has to read it;
 //! 2. the new key is made: in a file beside the old one (`<file>.azlin-new`), or in the key store;
 //! 3. on each server its public line is added with the old key, then a sign-in with the new key is tried, and the server must have let in
 //!    this very key: the config of ssh may name the old one for the same host;
@@ -80,6 +81,9 @@ impl<'a> SignIn<'a> {
 pub trait Reach {
     /// The version of OpenSSH there, for example `OpenSSH_9.6p1`. Empty: not known.
     fn openssh(&self, spot: &Spot, with: SignIn<'_>) -> String;
+
+    /// The version of the `ssh` of this computer, as [`own_version`] gives it.
+    fn here(&self) -> String;
 
     /// The key of the public line `line` signs in too from now on.
     ///
@@ -215,6 +219,22 @@ fn own_ssh(host: &str, identity: &Path, sent: Sent<'_>) -> Result<Output, String
     Ok(Output { code, stdout: ran.out.text().into_owned(), stderr, let_in: let_in(&log), ..Output::default() })
 }
 
+/// How long `ssh -V` may take. It asks nobody.
+const VERSION_LIMIT: Duration = Duration::from_secs(10);
+
+/// What the `ssh` of this computer says of its version, for example `OpenSSH_9.9p2, LibreSSL 3.3.6`. Empty: there is none, or it does not say.
+#[must_use]
+pub fn own_version() -> String {
+    match Run::new(Program::on_path("ssh"), ["-V"], Env::ours(crate::ssh::SSH_OURS), Time::AtMost(VERSION_LIMIT)).run() {
+        Ok(ran) => match ran.end {
+            // an answer without a version is taken for an old one, whatever the code
+            run::End::Code(_) => ran.err.text().lines().next().unwrap_or_default().to_string(),
+            run::End::Signal(_) | run::End::OverTime(_) | run::End::Quiet(_) | run::End::TooMuch | run::End::Stopped | run::End::NotKnown(_) => String::new(),
+        },
+        Err(_none) => String::new(),
+    }
+}
+
 /// The script that names the OpenSSH version of a host.
 const VERSION_SCRIPT: &str = "echo \"OPENSSH=$( { /usr/sbin/sshd -V 2>&1; sshd -V 2>&1; ssh -V 2>&1; } | grep -m1 -o 'OpenSSH_[0-9][0-9.p]*')\"\n";
 
@@ -300,9 +320,14 @@ impl<'a> Round<'a> {
         Ok(Round { reach, spots })
     }
 
-    /// The strongest type that every server takes. One that does not say its version is taken for an old one.
+    /// The strongest type that every server takes, and the `ssh` of this computer for a file. One that does not say its version is taken for an old one.
     fn strongest(&self, old: SignIn<'_>) -> SuiteId {
-        let versions = self.spots.iter().map(|spot| self.reach.openssh(spot, old));
+        let here = match old {
+            SignIn::File { .. } => Some(self.reach.here()),
+            // the app itself signs in with a key of the key store
+            SignIn::Kept(_) => None,
+        };
+        let versions = self.spots.iter().map(|spot| self.reach.openssh(spot, old)).chain(here);
         strongest_for(&versions.min_by_key(|version| openssh_version(version).unwrap_or((0, 0))).unwrap_or_default())
     }
 

@@ -29,6 +29,8 @@ enum New {
 struct Servers {
     homes: BTreeMap<String, (PathBuf, &'static str, New)>,
     old_blob: String,
+    /// The version of the `ssh` of this computer.
+    here: &'static str,
 }
 
 fn blob(line: &str) -> String {
@@ -65,6 +67,10 @@ impl Reach for Servers {
         self.sign_in(spot, with, false).map(|(_, version, _)| version.to_string()).unwrap_or_default()
     }
 
+    fn here(&self) -> String {
+        self.here.to_string()
+    }
+
     fn let_in(&self, spot: &Spot, with: SignIn<'_>, line: &str) -> Result<(), String> {
         self.change(spot, with, &KeyChange::let_in(Account::Own, line, Like::Line(with.line())).unwrap())
     }
@@ -94,7 +100,7 @@ fn servers(dir: &Path, old_line: &str, web: (&'static str, New)) -> Servers {
         std::fs::write(home.join(".ssh/authorized_keys"), format!("{old_line}\n")).unwrap();
         homes.insert(name.to_string(), (home, version, new));
     }
-    Servers { homes, old_blob: blob(old_line) }
+    Servers { homes, old_blob: blob(old_line), here: "OpenSSH_10.6p1" }
 }
 
 fn spots() -> Vec<Spot> {
@@ -144,6 +150,22 @@ fn servers_that_all_have_10_6_get_the_hybrid() {
     let reach = servers(dir.path(), &old_line, ("OpenSSH_10.6p2", New::LetIn));
     let done = replace_file(&reach, &RealFs, &file, &old_line, &spots()).unwrap();
     assert!(matches!(done.end, End::File { public_line, .. } if public_line.starts_with("ssh-mldsa44-ed25519 ")));
+}
+
+#[test]
+fn a_file_gets_no_key_that_the_ssh_of_this_computer_cannot_read() {
+    for here in ["OpenSSH_9.9p2, LibreSSL 3.3.6", ""] {
+        let dir = TempDir::new("rotate-old-ssh-here");
+        let (file, old_line) = old_file(dir.path());
+        let reach = Servers { here, ..servers(dir.path(), &old_line, ("OpenSSH_10.6p2", New::LetIn)) };
+        let done = replace_file(&reach, &RealFs, &file, &old_line, &spots()).unwrap();
+        assert!(matches!(done.end, End::File { public_line, .. } if public_line.starts_with("ssh-ed25519 ")), "{here}");
+    }
+    // a key of the key store is read by the app itself
+    let (dir, store) = (TempDir::new("rotate-old-ssh-kept"), MemoryKeyStore::new());
+    let old = generate_in_store(&store, "web").unwrap();
+    let reach = Servers { here: "", ..servers(dir.path(), old.public_line.as_deref().unwrap(), ("OpenSSH_10.6p2", New::LetIn)) };
+    assert!(matches!(put_new_kept(&reach, &store, &old, &spots()).unwrap().end, End::Kept(new) if new.algorithm == "ssh-mldsa44-ed25519"));
 }
 
 /// Also when somebody was signed in, but with the old key: the config of ssh names it for the same host.

@@ -1010,7 +1010,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 }
                 Ok(key) => {
                     // the pasted text is let go
-                    ws.drafts.key_text.clear();
+                    azworkspace_core::secrets_flow::wipe(&mut ws.drafts.key_text);
                     ws.key_more = crate::ws_servers::KeyMore::Shut;
                     // back to the page that asked
                     if ws.sheet == Sheet::Key {
@@ -1030,7 +1030,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 }
                 Err(words) => {
                     // a pasted text is let go whatever came of it
-                    ws.drafts.key_text.clear();
+                    azworkspace_core::secrets_flow::wipe(&mut ws.drafts.key_text);
                     ws.key_work = crate::ws_servers::KeyWork::Idle;
                     ws.notice = Some(words);
                 }
