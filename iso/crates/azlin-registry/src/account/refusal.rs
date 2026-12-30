@@ -55,8 +55,8 @@ pub enum AccountRefusal {
     BanInThePast,
     /// There is no such account: `not_found`, `no_such_account`.
     NoSuchAccount,
-    /// A key revocation row names a key that is in no payments window of the stored anchors:
-    /// `not_found`, `no_such_key`.
+    /// A key revocation row names a key that is in no payments window of the stored anchors, or that this
+    /// metadata group does not have: `not_found`, `no_such_key`.
     NoSuchKey,
     /// A deletion is cancelled on an account that is not being deleted: `conflict`, `not_deleting`.
     NotDeleting,

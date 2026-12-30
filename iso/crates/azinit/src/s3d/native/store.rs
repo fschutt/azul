@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_chain::{Signed as SignedPaper, SpaceHead, TeamHead, TimeAnswer, TimeQuestion};
+use azlin_chain::{
+    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
+};
 use azlin_known::{Read, Why};
 use azlin_mesh::Id;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
@@ -157,6 +159,12 @@ pub trait Store: Send + Sync + 'static {
     /// The same for the team log of an account.
     fn team_head(&self, head: TeamHead)
         -> impl Future<Output = Read<SignedPaper<TeamHead>>> + Send;
+
+    /// The same for the ends of the logs of a space.
+    fn sign_ends(
+        &self,
+        table: SignedEnds,
+    ) -> impl Future<Output = Read<SignedPaper<SignedEnds>>> + Send;
 
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
@@ -412,6 +420,10 @@ impl Store for NodeStore {
 
     async fn team_head(&self, head: TeamHead) -> Read<SignedPaper<TeamHead>> {
         self.signs.team_head(head).await
+    }
+
+    async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        self.signs.sign_ends(table).await
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {

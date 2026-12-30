@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
-use azlin_regbase::{DocumentKey, LeaderTime, LogIndex};
+use azlin_regbase::{DocumentKey, LeaderTime, LogIndex, SignerId};
 
 use super::support::*;
 use crate::apply::{refusal_defects, ApplyCtx, Refusal};
@@ -16,9 +16,9 @@ use crate::keys::{
     open_identity, open_live, plan_rotation, reseal_command, sweep_keys, try_waiting_key, KeyCmd,
     KeyError, KeyOutcome, KeyRefusal, PlanError, KEY_ROWS_KEPT,
 };
-use crate::rows::{KeyFailure, KeyKind, KeyState, RevokeReason};
+use crate::rows::{KeyFailure, KeyKind, KeyState};
 use crate::store::{Change, MemRegistry, Overlay, RegistryRead, RegistryStore};
-use crate::testkit::{CountingRead, FaultyRead, SeededEntropy, SeededRng};
+use crate::testkit::{end_group_key, CountingRead, FaultyRead, SeededEntropy, SeededRng};
 
 // ---- S9F-15 ----------------------------------------------------------------------------------
 
@@ -27,6 +27,8 @@ enum Step {
     Command(KeyCmd),
     Tick,
     Voters(&'static [u64]),
+    /// The operator says that this key is over.
+    Over(SignerId),
 }
 
 /// The next thing: a command that fits the moment, or one that does not.
@@ -60,11 +62,7 @@ fn next_step(world: &mut World, rng: &mut SeededRng, now: LeaderTime) -> Step {
             why: KeyFailure::ProbeTimedOut,
         },
         9 => KeyCmd::Retire { epoch },
-        10 => KeyCmd::Revoke {
-            kind: KeyKind::Credential,
-            epoch,
-            reason: RevokeReason::Compromised,
-        },
+        10 => return Step::Over(world.key_id(KeyKind::Credential, epoch.get())),
         _ => {
             let last = world.pins.pin(KeyKind::Identity).given_out().get();
             let key = 1 + rng.below(4) as u8;
@@ -84,6 +82,7 @@ fn s9f_15_apply_is_deterministic_and_pure() {
     let mut rng = SeededRng::new(0x9f15_0001);
     let mut hours = 0;
     let mut seen = [0u32; 3];
+    let mut ended = 0u32;
     for number in 1..=500u64 {
         hours += rng.below(20);
         let now = at(0, hours * 3_600);
@@ -99,6 +98,14 @@ fn s9f_15_apply_is_deterministic_and_pure() {
                 let applied = sweep_keys(&Overlay::new(&second), &ctx).unwrap();
                 assert_eq!(applied.reply, retired);
                 second.commit(&applied.changes).unwrap();
+            }
+            Step::Over(key) => {
+                let applied = first.revoke_applied(key, now);
+                let ctx = ApplyCtx::new(GROUP, LogIndex::new(number), now);
+                let there = end_group_key(&Overlay::new(&second), &ctx, key).unwrap();
+                assert_eq!(there, applied, "{key:?}");
+                second.commit(&there.changes).unwrap();
+                ended += u32::from(!there.changes.is_empty());
             }
             Step::Command(cmd) => {
                 let applied = first.applied(&cmd, now);
@@ -116,6 +123,7 @@ fn s9f_15_apply_is_deterministic_and_pure() {
         }
     }
     assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
+    assert!(ended > 0, "no key was revoked");
     assert_eq!(
         registry_digest(&first.reg).unwrap(),
         registry_digest(&second).unwrap()
@@ -208,12 +216,11 @@ fn s9f_16_a_store_failure_is_an_error() {
     assert_eq!(world.apply(&activate, at(30, 0)), done);
     let retire = KeyCmd::Retire { epoch: e(1) };
     check(&world, "the end of a key", &retire, at(31, 0), done);
-    let revoke = KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: e(2),
-        reason: RevokeReason::Compromised,
-    };
-    check(&world, "a revoked key", &revoke, at(31, 0), done);
+    let key = world.key_id(KeyKind::Credential, 2);
+    let ctx = ApplyCtx::new(GROUP, LogIndex::new(99), at(31, 0));
+    every_failed_read_is_named(&world.reg, "a revoked key", apply_failed, |view| {
+        end_group_key(&view, &ctx, key)
+    });
 }
 
 /// S9F-16 for everything that is no command: the tick, the plan, the status line, the question of a node,

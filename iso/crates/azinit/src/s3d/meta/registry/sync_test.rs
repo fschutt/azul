@@ -10,10 +10,10 @@ use azlin_registry::sync_rows::{
 use azlin_registry::{Change, MemRegistry, RegistryRead, RegistryStore};
 use azlin_seams::Hash48;
 use azlin_sync_node::WhichLog;
-use azlin_wire::upload::UploadId;
 
 use super::super::super::db::{insert_object, MetaDb};
 use super::super::SCHEMA;
+use crate::s3d::native::mark::Holds;
 use super::*;
 
 const LOWEST: AccountId = AccountId::from_bytes([0; 16]);
@@ -157,9 +157,9 @@ fn every_question_about_these_rows_gets_the_answer_of_the_registry_in_memory() {
 /// A pack of 100 bytes, as its commit writes it.
 fn put_pack(db: &MetaDb, id: u8, created: i64) {
     let lies = place(&object(LOWEST, id));
-    let mark = Mark::Pack {
+    let mark = Mark {
+        holds: Holds::Files,
         hash: PackName::from_bytes([id; 32]),
-        upload: UploadId::from_bytes([1; 16]),
     };
     let object = ObjectMeta {
         version: 1,

@@ -501,6 +501,11 @@ pub struct KeyBound {
     /// The new paired request: the old one ends with the old id (S16f's `end_with_link(Rotated)`),
     /// so giving the old id back is refused (`AlreadyPaired`); `None` for a link that needs none.
     pub request: Option<RequestId>,
+    /// The title, sealed with the new key; `None`: the link has no title from now on. The old one is
+    /// sealed with the old key, and nobody with the new address could read it.
+    pub title: Option<Sealed>,
+    /// The message, in the same way.
+    pub message: Option<Sealed>,
 }
 
 /// What a rotation gives back: the node moves the link from the old id to the new one, and the old
@@ -604,6 +609,8 @@ pub fn rotate_to(
     next.options.kind = to.kind;
     next.options.subfolders = to.subfolders;
     next.options.password = to.opaque_record.is_some();
+    next.options.title = to.title;
+    next.options.message = to.message;
     next.opaque_record = to.opaque_record;
     next.manifest_object = to.manifest_object;
     next.grants = to.grants;

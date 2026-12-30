@@ -22,7 +22,7 @@ use super::step::HIDDEN_LEAST;
 use super::{OrderWay, RestoreAsOf};
 use crate::space_rows::{Moved, SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, RegistryRead};
-use crate::sync_rows::{ByHead, HeadPlace, SignedRow, SyncFact, SyncPart, SyncRow};
+use crate::sync_rows::{ByHead, HeadPlace, SignedRow, SyncFact, SyncPart, SyncRow, CLUSTER};
 use Who::{Anna, Bob};
 
 fn days(days: u32) -> Span {
@@ -388,7 +388,6 @@ fn restore(bed: &Bed, number: u64, from: HeadNumber, entry: LogPoint) -> Restore
         },
         record: record(bed, number, entry, 1),
         keys: vec![Hash48::from_bytes([1; 48])],
-        newest: RestoreEpoch::ZERO,
     }
 }
 
@@ -532,7 +531,7 @@ fn setting_back_brings_the_deleted_packs_back_or_says_how_many_are_gone() {
     assert!(bed.is_served(&two));
 }
 
-/// A registry that came out of a copy does not know the newest restores, and their numbers stand in the signed records of the operator.
+/// Both kinds of a restore count together: that of one space, and that of the whole storage.
 #[test]
 fn no_number_of_a_restore_is_given_twice() {
     let mut bed = Bed::new();
@@ -540,8 +539,12 @@ fn no_number_of_a_restore_is_given_twice() {
     bed.changes(Bob, &[], &[]);
     let entry = entry_of(&bed, first.number);
     let mut asked = restore(&bed, 1, first.number, entry);
-    asked.newest = RestoreEpoch::new(4);
+    // The whole storage came back from a copy before, and that was number 4.
     let newest = RestoreEpoch::new(4);
+    bed.commits(&[Change::PutSyncRow(SyncRow {
+        account: CLUSTER,
+        fact: SyncFact::Restores(newest),
+    })]);
     let refused = Err(NoSync::OtherRestore { newest });
     assert_eq!(bed.restores(asked.clone()), refused);
     asked.record.number = RestoreEpoch::new(5);

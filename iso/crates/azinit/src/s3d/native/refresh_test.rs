@@ -43,8 +43,8 @@ async fn a_question_whose_connection_is_gone_does_not_go_to_the_group() {
     let (guest, exporter) = bed.stranger();
     let shown = question(&bed, exporter);
 
-    let (mut body, gone) = Given::of_one_who_leaves(&shown);
-    let mut got = Got::default();
+    let mut body = Given::of(&shown, None);
+    let (mut got, gone) = Got::of_one_who_leaves();
     let leaves = async {
         bed.desk.met_silence().await;
         gone.send(()).unwrap();

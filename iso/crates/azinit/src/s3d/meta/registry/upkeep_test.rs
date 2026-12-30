@@ -1,7 +1,7 @@
 //! The leader's own work: the keys of the group, from the first one to the end of an old one, and what is due because time went by.
 
 use azlin_regbase::{KeyEpoch, LeaderTime};
-use azlin_registry::rows::{DeviceState, KeyKind, KeyState, RevokeReason};
+use azlin_registry::rows::{DeviceState, KeyKind, KeyState};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::Change;
 
@@ -82,15 +82,13 @@ async fn another_server_sends_no_other_order_this_way() {
     leader.name_a_new_identity().await;
     look_after_keys(&leader, &leader.keys).await;
     let before = leader.entries();
-    let revoke = Command::GroupKey(KeyCmd::Revoke {
-        kind: KeyKind::Credential,
+    let retire = Command::GroupKey(KeyCmd::Retire {
         epoch: KeyEpoch::new(1),
-        reason: RevokeReason::Lockdown,
     });
     let regular = Command::Tick(TickCmd {
         limit: PageLimit::MAX,
     });
-    for order in [revoke, regular] {
+    for order in [retire, regular] {
         assert!(identity_of_a_server(&leader, &to_vec(&order))
             .await
             .is_err());
