@@ -1516,7 +1516,12 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
                 millis: 0,
                 ending: why,
             });
-            let _ = terminal::log_out().write_all(&fs::read(&log).unwrap_or_default());
+            match fs::read(&log) {
+                // drop: whoever read the output is gone, and the steps go on
+                Ok(text) => drop(terminal::log_out().write_all(&text)),
+                Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+                Err(why) => say(&crate::fsio::io_error(&log, &why)),
+            }
             say(&format!("native: {}: {}", outcome.ending, short(step)));
             outcomes.push(outcome);
         }

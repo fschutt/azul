@@ -193,8 +193,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if options.plain() {
         let mut file = fs::File::open(job.log_path()).map_err(|e| crate::fsio::io_error(&job.log_path(), &e))?;
-        let _ = io::copy(&mut file, &mut crate::terminal::log_out());
-        return Ok(0);
+        return match io::copy(&mut file, &mut crate::terminal::log_out()) {
+            // whoever read it had enough: `azci logs JOB | head`
+            Err(why) if why.kind() == io::ErrorKind::BrokenPipe => Ok(0),
+            Err(why) => Err(crate::fsio::io_error(&job.log_path(), &why)),
+            Ok(_) => Ok(0),
+        };
     }
     let mut out = crate::terminal::log_out();
     match show(&job, &options, &mut out) {
