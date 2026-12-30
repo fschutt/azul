@@ -1,7 +1,6 @@
-//! Unit tests for parsing `rustc --print native-static-libs` output used by `dll/build_link.rs`.
+//! Unit tests of `dll/build_link.rs`: the list of `rustc --print native-static-libs`, and what the build says when a step fails.
 //!
-//! Run standalone:
-//! `rustc --edition 2021 --test dll/tests/build_link_native_libs.rs -o /tmp/t && /tmp/t`
+//! `cargo test -p azul-dll --test build_link_native_libs`
 
 #![allow(dead_code)]
 
@@ -95,4 +94,29 @@ fn a_windows_consumer_of_the_prebuilt_lib_links_crypt32_for_the_certificate_veri
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), WINDOWS_SYSTEM_LIBS.len(), "a library is named twice");
+}
+
+#[test]
+fn a_copy_that_fails_names_both_files_and_what_the_system_said() {
+    let room = azul_testroom::Room::new("copy-library");
+    let (from, to) = (room.join("libazul.so"), room.join("out.so"));
+    let said = copy_library(&from, &to).unwrap_err();
+    for part in [from.display().to_string(), to.display().to_string(), fs::read(&from).unwrap_err().to_string()] {
+        assert!(said.contains(&part), "{part} is not in: {said}");
+    }
+    fs::write(&from, "library").unwrap();
+    assert_eq!(copy_library(&from, &to), Ok(()));
+    assert_eq!(fs::read(&to).unwrap(), b"library");
+}
+
+#[test]
+fn an_install_name_that_was_not_set_is_said() {
+    let room = azul_testroom::Room::new("install-name");
+    let library = room.join("libazul.dylib");
+    let tool = |name: &str, words: &[&str]| azul_testroom::stand_in(&room, name, words);
+    assert_eq!(set_install_name(&tool("works", &[]), &library), Ok(()));
+    let ended = set_install_name(&tool("fails", &["err", "no room for the name", "code", "3"]), &library).unwrap_err();
+    assert!(ended.contains("no room for the name") && ended.contains(": 3:") && ended.contains("libazul.dylib"), "{ended}");
+    let missing = set_install_name(&room.join("not-there"), &library).unwrap_err();
+    assert!(missing.contains("could not be started") && missing.contains("not-there"), "{missing}");
 }

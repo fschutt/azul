@@ -18,7 +18,7 @@
 5 apps/workspace/src/model.rs
 2 core/src/opener.rs | a published crate cannot use libs/run-program, which is not on crates.io
 2 dll/build.rs
-1 dll/build_link.rs
+1 dll/build_link.rs | a build script that may not depend on libs/run-program
 2 dll/src/web_package/restart.rs | it becomes the other program (exec), which keeps the number of the process
 1 doc/src/assemble_context.rs
 7 doc/src/bundle.rs
