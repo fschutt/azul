@@ -41,6 +41,10 @@
 //! the copy would throw each other out in turns. `NumbersUsedUp` does not either. A server can tell a device
 //! that the highest number is taken, and nobody signs that. When it repeats the question that the device signs
 //! then, the row gets another credential each time, and the one that the device holds has to stay good.
+//!
+//! But `NumbersUsedUp` puts the day into the row, like `Reused`. No device gets to that number by counting: a
+//! server has lied to it, or somebody with a copy of the key has asked with that number, because the credential
+//! of the copy then stays good when the laptop asks.
 
 use azlin_keys::Span;
 use azlin_regbase::{CredentialNonce, DayStart};
@@ -91,7 +95,7 @@ pub enum Match {
         attempt: u32,
     },
     /// It names the same one as the question before it, and there is no higher number. From here on each
-    /// question counts, so that nobody is shut out.
+    /// question counts, so that nobody is shut out. The person sees the day, because something is wrong.
     NumbersUsedUp,
     /// It names any other one, or none at all: another computer has asked with this key too.
     Reused,
@@ -166,7 +170,10 @@ pub fn after(
             lost.drain(..too_many);
         }
         Match::NotTheNewest { attempt } => return After::NotTheNewest { attempt },
-        Match::NumbersUsedUp => attempt = u32::MAX,
+        Match::NumbersUsedUp => {
+            attempt = u32::MAX;
+            twice_on = Some(today);
+        }
         Match::Reused => twice_on = Some(today),
     }
     After::Gives(DeviceRow {

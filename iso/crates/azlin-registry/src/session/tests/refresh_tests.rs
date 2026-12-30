@@ -936,7 +936,8 @@ fn a_question_that_is_sent_again_ends_no_credential() {
 
 /// A server that somebody has taken over tells the laptop that the highest number there is has been used. The
 /// laptop believes it, because nobody signs that word. From then on each question gets a credential, so the
-/// laptop is not shut out. And whoever sends its question again and again does not end the one that it holds.
+/// laptop is not shut out. And whoever sends its question again and again does not end the one that it holds. The
+/// person sees a line, because no laptop counts that far by itself.
 #[test]
 fn the_highest_attempt_shuts_nobody_out_and_ends_no_credential() {
     let (mut fx, key) = with_key(SEED);
@@ -966,10 +967,10 @@ fn the_highest_attempt_shuts_nobody_out_and_ends_no_credential() {
         &question(&fx, &key, (Some(4), 1), 2, 30),
     );
     commit(&mut fx, &applied);
-    assert_eq!(grant_of(&applied).own[0].twice_on, None);
-    // with the next credential the count is as usual
+    // with the next credential the count is as usual, and the line keeps its day
     let next = ask(&mut fx, &key, Some(30), 31, NOW + 120);
-    assert_eq!(grant_of(&next).own[0].twice_on, None);
+    assert_eq!(grant_of(&next).own[0].twice_on, Some(day(2)));
+    assert_eq!(device_row(&fx, fx.device).last_given.unwrap().attempt, 1);
     let late = run(
         &fx.reg,
         &fx,
