@@ -35,7 +35,10 @@ pub enum SetupCall {
     SecretsSet,
     /// What is encrypted, each thing checked.
     Encryption,
-    /// The environment's first cluster-map key.
+    /// A recovery kit (`copy_user`: the login of the off-site copy that can only read, "" for a cluster without a copy). The secret is a
+    /// JSON object with that login's password and, for a cluster that exists, the sheet from before.
+    KitMake { cluster: String, copy_user: String },
+    /// The environment's first cluster-map key. The secret is the recovery kit, whose root key vouches for it.
     MapKeyInit { dry_run: bool },
     /// The cluster-map key's next generation; the published maps and the price lists are signed again.
     MapKeyRotate { dry_run: bool },
@@ -112,6 +115,8 @@ pub enum SetupBody {
     SecretsList(api::SecretsListDoc),
     Approvers(api::ApproversDoc),
     Pair(PairStep),
+    /// The one place where a new root key is, until the person has the sheet.
+    Kit(api::KitSheet),
 }
 
 /// The words after `setup <what>` as `--name value` pairs and lone switches; none when a word is
@@ -203,6 +208,13 @@ impl SetupCall {
             "secret-set" => SetupCall::SecretSet { key: f(&["--key"], &[])?.value("--key")?.to_string() },
             "secrets-set" if rest.is_empty() => SetupCall::SecretsSet,
             "encryption" if rest.is_empty() => SetupCall::Encryption,
+            "kit-make" => {
+                let f = f(&["--cluster", "--copy-user"], &[])?;
+                SetupCall::KitMake {
+                    cluster: f.value("--cluster")?.to_string(),
+                    copy_user: f.value("--copy-user").unwrap_or_default().to_string(),
+                }
+            }
             "map-key-init" => SetupCall::MapKeyInit { dry_run: f(&[], &PLANNED)?.dry_run()? },
             "map-key-rotate" => SetupCall::MapKeyRotate { dry_run: f(&[], &PLANNED)?.dry_run()? },
             "config-set" => {
@@ -327,6 +339,12 @@ impl SetupCall {
                 return planned(w, *dry_run);
             }
             SetupCall::SecretSet { key } => add(&mut w, "--key", key),
+            SetupCall::KitMake { cluster, copy_user } => {
+                add(&mut w, "--cluster", cluster);
+                if !copy_user.is_empty() {
+                    add(&mut w, "--copy-user", copy_user);
+                }
+            }
             SetupCall::MapKeyRotate { dry_run } => return planned(w, *dry_run),
             SetupCall::ConfigSet { key, value } => {
                 add(&mut w, "--key", key);
@@ -418,6 +436,7 @@ impl SetupCall {
             SetupCall::SecretSet { .. } => "secret-set",
             SetupCall::SecretsSet => "secrets-set",
             SetupCall::Encryption => "encryption",
+            SetupCall::KitMake { .. } => "kit-make",
             SetupCall::MapKeyInit { .. } => "map-key-init",
             SetupCall::MapKeyRotate { .. } => "map-key-rotate",
             SetupCall::ConfigSet { .. } => "config-set",
@@ -454,6 +473,7 @@ impl SetupCall {
             SetupCall::SecretSet { .. } => "setup secret-set",
             SetupCall::SecretsSet => "setup secrets-set",
             SetupCall::Encryption => "setup encryption",
+            SetupCall::KitMake { .. } => "setup kit-make",
             SetupCall::MapKeyInit { .. } => "setup map-key-init",
             SetupCall::MapKeyRotate { .. } => "setup map-key-rotate",
             SetupCall::ConfigSet { .. } => "setup config-set",
@@ -502,6 +522,9 @@ impl SetupCall {
             SetupCall::SecretSet { key } => api::setup_secret_set(io, env, key).map(Answer::Action),
             SetupCall::SecretsSet => api::setup_secrets_set(io, env).map(Answer::Action),
             SetupCall::Encryption => api::setup_encryption(io, env).map(|d| body(SetupBody::Encryption(d))),
+            SetupCall::KitMake { cluster, copy_user } => {
+                api::setup_kit_make(io, env, cluster, copy_user).map(|d| body(SetupBody::Kit(d)))
+            }
             SetupCall::MapKeyInit { dry_run } => api::setup_map_key_init(io, env, *dry_run).map(Answer::Action),
             SetupCall::MapKeyRotate { dry_run } => api::setup_map_key_rotate(io, env, *dry_run).map(Answer::Action),
             SetupCall::ConfigSet { key, value } => api::setup_config_set(io, key, value).map(Answer::Action),

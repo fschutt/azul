@@ -743,9 +743,11 @@ dependencies = [
 name = "azlin-entitle"
 version = "0.1.0"
 dependencies = [
- "azlin-keycert",
+ "azlin-creds",
  "azlin-keys",
  "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
  "thiserror 2.0.21",
 ]
 
@@ -1092,6 +1094,7 @@ name = "azlin-registry"
 version = "0.1.0"
 dependencies = [
  "azlin-chain",
+ "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-keys",
@@ -1268,10 +1271,9 @@ version = "0.1.0"
 name = "azlin-timeguard"
 version = "0.1.0"
 dependencies = [
+ "azlin-crypto",
  "azlin-proto",
  "azlin-regbase",
- "ed25519-dalek 3.0.0",
- "sha2 0.11.0",
  "thiserror 2.0.21",
 ]
 
