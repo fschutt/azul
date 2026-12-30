@@ -13,7 +13,7 @@ use super::*;
 use crate::{
     acme_serve::Renewer,
     acme_site::{use_account, Responder, Way},
-    ca::{ca, Ca, SharedCa, DIRECTORY, HOST, NOW},
+    ca::{ca, Ca, Prover, SharedCa, DIRECTORY, HOST, NOW},
     netsite::{self, NetworkSite},
     pki,
     plan::Mode,
@@ -209,14 +209,15 @@ fn the_next_server_orders_when_the_first_one_does_not() {
 fn a_list_without_a_server_gives_a_new_certificate_and_ends_the_old_one() {
     let dir = TempDir::new("azproxy-cert-out");
     let ((one, site), (two, _)) = (server(&dir, "one"), server(&dir, "two"));
-    let owner = crate::fixtures::keyset();
+    let (_, owner) = crate::records::generate_control_key(&mut OsRng).unwrap();
     let list = crate::fixtures::in_network("main", 1, &owner, &[("one", &one), ("two", &two)]);
     let account = acme::AccountName::of(&list.id(), DIRECTORY).unwrap();
     acme_site::keep_account(&one, &account, &acme::key_pem(&key(7)), &acme::thumbprint(&key(7))).unwrap();
     use_account(&site, &account).unwrap();
     let (authority, responder) = (authority(), Responder::new(&one));
+    let prover: Prover = Arc::new(move |host, token| responder.answer(host, token));
     authority.with(|state| {
-        state.http_prover = Some(Arc::new(move |host, token| responder.answer(host, token)));
+        state.http_prover = Some(prover);
         state.valid = (NOW - DAY, NOW + 89 * DAY);
     });
     let pass = |now: u64, seed: u8| {
