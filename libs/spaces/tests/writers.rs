@@ -6,8 +6,8 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_chain::{
-    verify_record, ChainRefusal, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow,
-    RestoreRows, RestoreTrust, Restores,
+    verify_record, ChainRefusal, Head, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow,
+    RestoreRows, RestoreTrust, Restores, VerifiedRestore,
 };
 use azlin_known::{Read, Why};
 use azlin_policy::Policy;
@@ -82,6 +82,18 @@ impl RestoreTrust for EveryRecord {
     fn check(&self, _record: &RestoreRecord) -> Result<(), RestoreRefusal> {
         Ok(())
     }
+}
+
+/// The record of the restore `number`, from a copy in which one list ends with `head`. The copy was made after the
+/// restore `before`.
+fn from_a_copy(number: u64, head: Head, before: RestoreEpoch) -> VerifiedRestore {
+    let rows = RestoreRows::new([RestoreRow::Chain { head, before }]).expect("one row");
+    let number = RestoreEpoch::new(number);
+    let notice = RestoreNotice {
+        record: rows.record(number, at(1_000)).expect("a later restore"),
+        rows: rows.show(|_| true).expect("one row"),
+    };
+    verify_record(&notice, &EveryRecord).expect("the row stands in the tree")
 }
 
 /// The log of a team, made of signed and checked entries.
@@ -236,17 +248,9 @@ impl Team {
     fn is_set_back_to(&mut self, last: u64) {
         let kept = last as usize + 1;
         let mut state = self.after[last as usize].clone();
-        let row = RestoreRow::Chain {
-            head: state.head().expect("a genesis"),
-            before: state.tip().epoch(),
-        };
-        let rows = RestoreRows::new([row]).expect("one row");
-        let number = RestoreEpoch::new(self.state.tip().epoch().get() + 1);
-        let notice = RestoreNotice {
-            record: rows.record(number, at(1_000)).expect("a later restore"),
-            rows: rows.show(|_| true).expect("one row"),
-        };
-        let restore = verify_record(&notice, &EveryRecord).expect("the row stands in the tree");
+        let number = self.state.tip().epoch().get() + 1;
+        let head = state.head().expect("a genesis");
+        let restore = from_a_copy(number, head, state.tip().epoch());
         state.raise_floor(&restore).expect("a later restore");
         self.restores.add(restore).expect("the only one");
         self.entries.truncate(kept);
@@ -1513,6 +1517,46 @@ fn an_entry_from_before_somebody_came_back_is_not_beyond_doubt() {
     assert_eq!(carols(before), was_out);
     assert_eq!(carols(taken_back), was_out);
     assert_eq!(carols(after), still);
+}
+
+/// Bob wrote on Friday and named places that burned with the servers. The record of the restore says with which entries the
+/// lists end now, so his entry is looked up there, and no new key waits for a place that never comes back.
+#[test]
+fn an_entry_that_names_a_lost_place_holds_up_no_new_key() {
+    let laptop = Laptop::new();
+    let bob = |w: &World, team: &Team, restores: &Restores, named: Position| {
+        let teams = [&team.state];
+        let writers = Writers::new(&w.state, &teams, restores, at(4_000));
+        writers.still_at(&author(5), &named)
+    };
+    let still = Read::Known(MayWrite::Still);
+    let was_out = Read::Known(MayWrite::WasOut { since: at(2_000) });
+    let unread = Read::NotKnown(Why::NoAnswer);
+
+    // The end of the team log is gone.
+    let (w, mut team) = a_group_until_friday(&laptop);
+    team.puts(5, 2, false, 2_000);
+    team.puts(5, 2, true, 3_000);
+    let again = team.place();
+    team.joins(9, 3_500);
+    let on_friday = places(2, team.place());
+    team.is_set_back_to(again);
+    assert_eq!(bob(&w, &team, &team.restores, on_friday), still);
+    assert_eq!(bob(&w, &team, &Restores::new(), on_friday), unread);
+
+    // The end of the member list is gone, and nobody has written an entry there since.
+    let (w, mut team) = a_group_until_friday(&laptop);
+    let before = team.place();
+    team.puts(5, 2, false, 2_000);
+    team.puts(5, 2, true, 3_000);
+    let end = w.state.chain_head().expect("a first entry");
+    let gone = |team_log| places(end.seq.get() + 3, team_log);
+    let mut restores = Restores::new();
+    assert_eq!(bob(&w, &team, &restores, gone(before)), unread);
+    let copy = from_a_copy(1, end, RestoreEpoch::ZERO);
+    restores.add(copy).expect("the only one");
+    assert_eq!(bob(&w, &team, &restores, gone(before)), was_out);
+    assert_eq!(bob(&w, &team, &restores, gone(team.place())), still);
 }
 
 /// Bob (5) leaves the group and comes back. A manager reads the team log from a server that is behind, and

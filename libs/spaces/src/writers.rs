@@ -77,7 +77,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_chain::{ChainId, Common, Restores};
+use azlin_chain::{ChainId, Common, Restores, RowName};
 use azlin_known::{Read, Why};
 use azlin_regbase::Place;
 use azlin_seams::{mutant, AccountId, ChainSeq, DeviceId, MemberId, RestoreEpoch, UnixTime};
@@ -184,7 +184,12 @@ impl<'a> Writers<'a> {
         let own = teams.iter().find(|team| team.account() == space.account);
         let key_read_to = key.zip(own).and_then(|(key, own)| {
             let known = own.tip().epoch();
-            still_there(restores, space.account, &key.team, known)
+            still_there(
+                restores,
+                &ChainId::team_log(space.account),
+                &key.team,
+                known,
+            )
         });
         Writers {
             space,
@@ -212,10 +217,24 @@ impl<'a> Writers<'a> {
             (None, Some(other)) => (other.restores(), self.restores_of_others),
             (None, None) => return Read::NotKnown(Why::NoAnswer),
         };
-        now.and_then(|now| match still_there(restores, account, place, now) {
+        let log = ChainId::team_log(account);
+        now.and_then(|now| match still_there(restores, &log, place, now) {
             Some(place) => Read::Known(place),
             None => Read::NotKnown(Why::NoAnswer),
         })
+    }
+
+    /// The same for a place of the member list. A state of the list names a restore only from the first entry after it on, so the
+    /// record says it before that.
+    fn today_in_the_list(&self, place: &Place) -> Read<ChainSeq> {
+        let list = ChainId::space(self.space.id);
+        let read = self.space.chain.epoch();
+        let newest = self.restores.newest(&RowName::Chain(list));
+        let now = newest.map_or(read, |restore| read.max(restore.epoch()));
+        match still_there(self.restores, &list, place, now) {
+            Some(place) => Read::Known(place),
+            None => Read::NotKnown(Why::NoAnswer),
+        }
     }
 
     /// The place of a team log at which somebody is looked up who names `own` himself, and `place` of the
@@ -535,20 +554,22 @@ impl<'a> Writers<'a> {
     }
 
     /// The earliest time at which an entry of this author can have been made that names the place `at`: the later one
-    /// of the stamps in both lists, and for a guest the one in the log of his own team.
+    /// of the stamps in both lists, and for a guest the one in the log of his own team. When a restore took the place
+    /// away, it is the stamp of the last entry before it that is still there. So nobody waits for a place that never
+    /// comes back.
     fn stamp_of(&self, team: &'a TeamState, author: &Author, at: &Position) -> Read<UnixTime> {
         let in_the_team = match author.home {
             Home::Here => at.team_log,
             Home::Elsewhere { log, .. } => log,
         };
-        let in_the_team = self
-            .today(team.account(), &in_the_team)
-            .and_then(|place| match team.at_place(place) {
-                Ok(then) => Read::Known(then.stamp()),
-                Err(_not_read_so_far) => Read::NotKnown(Why::NoAnswer),
-            });
+        let in_the_team = self.today(team.account(), &in_the_team);
+        let in_the_team = in_the_team.and_then(|place| match team.at_place(place) {
+            Ok(then) => Read::Known(then.stamp()),
+            Err(_not_read_so_far) => Read::NotKnown(Why::NoAnswer),
+        });
         in_the_team.and_then(|in_the_team| {
-            let entry = self.entry_at(at.space_chain.seq);
+            let place = self.today_in_the_list(&at.space_chain);
+            let entry = place.and_then(|place| self.entry_at(place));
             entry.map(|entry| entry.at.max(in_the_team))
         })
     }
@@ -936,15 +957,15 @@ fn roles_of(space: &SpaceState) -> BTreeMap<Grantee, Vec<Role>> {
     roles
 }
 
-/// How much of what somebody had read is still in the log of this account after `known` restores, when he names
-/// `named`: that place, or the last entry that the copies had. `None` when the record of a restore is missing.
+/// How much of what somebody had read is still in this list after `known` restores, when he names `named`: that
+/// place, or the last entry that the copies had. `None` when the record of a restore is missing.
 fn still_there(
     restores: &Restores,
-    account: AccountId,
+    list: &ChainId,
     named: &Place,
     known: RestoreEpoch,
 ) -> Option<ChainSeq> {
-    match restores.common_chain(&ChainId::team_log(account), named.restores, known) {
+    match restores.common_chain(list, named.restores, known) {
         Common::Whole => Some(named.seq),
         Common::UpTo(last) => Some(last.seq.min(named.seq)),
         Common::NotRead(_) | Common::NotShown(_) => None,
@@ -970,7 +991,7 @@ pub(crate) fn highest_places(
                 None => continue,
             }
         };
-        let read = still_there(restores, account, &named, known)?;
+        let read = still_there(restores, &ChainId::team_log(account), &named, known)?;
         if highest.last().is_none_or(|(_, before)| *before < read) {
             highest.push((record.seq, read));
         }
