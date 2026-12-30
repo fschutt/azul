@@ -8,6 +8,9 @@
 //! ```
 //!
 //! An empty list means "you have no space", and a program may offer to make a first one then. So whatever cannot be read here is "ask again later".
+//!
+//! A space of an account that is closed or locked stays in the list. Without it the guest's device would take itself for thrown out and let go of
+//! its copy. That the account is closed it hears when it asks for something in the space.
 
 use azlin_registry::own_spaces::{own_spaces, OwnSpaces as Found};
 use azlin_wire::values::{List, Setting};

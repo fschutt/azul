@@ -152,8 +152,8 @@ impl<S: Store> Inner<S> {
         if Holds::of(credential) == Holds::Nothing {
             return Ok(Setting::Unset);
         }
-        let account = credential.account();
-        let read = self.free.stand(&account);
+        let known = Known::of(credential);
+        let read = self.free.stand(&known);
         let read = in_time(self.rules.answer, Refused::TooFew, async { Ok(read.await) }).await?;
         match read {
             Read::Known(place) => Ok(Setting::Is(place)),
@@ -217,6 +217,9 @@ impl<S: Store> Inner<S> {
 
     /// The signed map, with all servers in it. A stranger and somebody with a link get the short list of the servers that
     /// they can ask, and nobody finds out from a link how a company has set up its storage.
+    ///
+    /// Whoever was taken out gets the map until his credential ends, an hour later at most. He has had it before, and it says nothing about a
+    /// customer.
     pub(super) fn map_get(&self, guest: &Guest, ask: MapGet) -> Result<Reply<S>, Refused> {
         let (signed, body) = match guest.session() {
             Some(session) => {
