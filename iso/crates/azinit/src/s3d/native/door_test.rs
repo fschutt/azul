@@ -84,6 +84,8 @@ enum Seen {
     Body(usize, Result<(), Broke>),
     /// How an answer ended that had no end of its own.
     Taken(Result<(), Gone>),
+    /// The connection of a question has ended.
+    Left,
 }
 
 /// Stands where the verbs of the node stand. What it does is chosen by the verb of the question.
@@ -203,6 +205,12 @@ impl Behind for Behindhand {
             Question::HeadGet(_) => {
                 let _ = out.begin(start(Status::Ok)).await;
                 let _ = out.piece(Bytes::from_static(b"half")).await;
+                After::Same
+            }
+            // works until nobody waits any more
+            Question::PriceList(_) => {
+                body.left().await;
+                self.seen.send(Seen::Left).unwrap();
                 After::Same
             }
             Question::PackCancel(_) => {
@@ -582,6 +590,24 @@ async fn questions_that_were_taken_back_still_count() {
     assert_eq!(bed.most.load(Ordering::SeqCst), 3);
     bed.gate.add_permits(100);
     assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
+}
+
+/// A client goes away while the node works on his question, and whoever answers it hears that. RED when it is said of a
+/// client who is still there: he would get no answer. RED too when it is never said: then an old question for a new
+/// credential comes to the metadata group after a newer one.
+#[tokio::test]
+async fn whoever_answers_hears_when_the_connection_has_ended() {
+    let mut bed = Bed::new(limits());
+    let client = bed.client().await;
+    let (mut send, _receive) = client.begin(&written(PriceList {}, b"")).await;
+    send.finish().unwrap();
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::PriceList));
+    // he waits, and asks something else meanwhile
+    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Ping));
+    assert!(bed.seen.try_recv().is_err());
+    client.connection.close(VarInt::from_u32(0), b"");
+    assert_eq!(bed.sees().await, Seen::Left);
 }
 
 /// A client asks for much and reads nothing. Others get their answers meanwhile, and after a time of

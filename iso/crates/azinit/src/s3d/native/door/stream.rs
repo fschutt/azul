@@ -285,6 +285,10 @@ impl Body for Rest {
             }
         }
     }
+
+    async fn left(&mut self) {
+        self.flow.windows.ended().await;
+    }
 }
 
 /// How far an answer is.
