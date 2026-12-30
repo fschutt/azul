@@ -20,7 +20,7 @@
 //! ```
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -809,6 +809,14 @@ pub(crate) fn script_ended(ws: &mut Ws, server: &str) {
     ws.ssh_ui.shells.remove(server);
 }
 
+/// The work that [`close_left_shell`] gave was dropped before it began, for example because the person signed out: the app may try it again.
+pub(crate) fn never_closed(shells: &mut BTreeMap<String, OpenShell>, job: &LockJob) {
+    match job {
+        LockJob::KeyOpens { of, opens: Opens::OnlyOrders, by: By::App, .. } if shells.get(&of.server) == Some(&OpenShell::Tried) => _ = shells.remove(&of.server),
+        LockJob::KeyOpens { .. } | LockJob::Look { .. } | LockJob::Down { .. } | LockJob::Open { .. } | LockJob::TakeOut { .. } => {}
+    }
+}
+
 /// Who looks at a server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Looks {
@@ -820,6 +828,9 @@ pub(crate) enum Looks {
 
 /// The work after a look that closes a shell which a script left open: the app ended before the script did, or the server did not answer when the shell was
 /// to be closed.
+///
+/// The app by itself closes none while other work runs: a person can have started an install a moment ago, and it needs the shell. The next look comes a
+/// minute later.
 pub(crate) fn close_left_shell(ws: &mut Ws, server: &str, looks: Looks) -> Option<WsJob> {
     match opens_noted(ws, server) {
         KeyOpens::ShellForAScript => {}
@@ -827,6 +838,7 @@ pub(crate) fn close_left_shell(ws: &mut Ws, server: &str, looks: Looks) -> Optio
     }
     let way = match (looks, ws.ssh_ui.shells.get(server)) {
         (_, Some(OpenShell::InUse)) | (Looks::App, Some(OpenShell::Tried)) => return None,
+        (Looks::App, None) if ws.running > 0 => return None,
         (Looks::Person, Some(OpenShell::Tried) | None) => Way::to(ws, server)?,
         (Looks::App, None) => Way::quiet(ws, server)?,
     };

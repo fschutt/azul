@@ -1729,6 +1729,10 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     drop(guard);
     let opens_dialog = effects.iter().any(Effect::is_system_dialog);
     let opened = std::time::SystemTime::now();
+    // what the work below counts on is on its way to the disk before it: for example that a script gets a shell (`Way::note_script`)
+    if let Some(save) = save {
+        ws_jobs::spawn(info, &handle, save, limits.clone());
+    }
     for effect in effects {
         match effect {
             Effect::Job(job) => ws_jobs::spawn(info, &handle, *job, limits.clone()),
@@ -1771,9 +1775,6 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
             Effect::AskPerson(why) => crate::ws_person::ask(info, &why),
             Effect::Say(line) => println!("{line}"),
         }
-    }
-    if let Some(save) = save {
-        ws_jobs::spawn(info, &handle, save, limits);
     }
     if opens_dialog {
         if let Some(mut m) = app.downcast_mut::<Manager>() {

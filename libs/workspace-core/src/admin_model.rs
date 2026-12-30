@@ -252,7 +252,7 @@ pub enum KeyOpens {
     #[default]
     Shell,
     OnlyOrders,
-    /// A shell for one script of this app, and only orders again after it. It is written down before the script starts. When the app ends in between, the
+    /// A shell for one script of this app, and only orders again after it. It is written down with the start of the script. When the app ends in between, the
     /// next look at the server closes the shell.
     ShellForAScript,
 }

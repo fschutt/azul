@@ -76,7 +76,10 @@ impl SshUi {
             crate::ws_key_work::KeyJob::Replace { key, .. } => self.replacing.retain(|id| id != key),
             // the servers name the old key, with the button that takes it off
             crate::ws_key_work::KeyJob::TakeOldOff { lines, .. } => self.replacing.retain(|id| *id != lines.id),
-            crate::ws_key_work::KeyJob::Lock(_) => self.lock = None,
+            crate::ws_key_work::KeyJob::Lock(job) => {
+                self.lock = None;
+                crate::ws_orders::never_closed(&mut self.shells, job);
+            }
             crate::ws_key_work::KeyJob::NewKey(_) => self.new_key = crate::ws_new_key::NewKeyUi::default(),
             crate::ws_key_work::KeyJob::Make { .. }
             | crate::ws_key_work::KeyJob::Put { .. }

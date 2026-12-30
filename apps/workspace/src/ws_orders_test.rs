@@ -258,15 +258,15 @@ fn an_answer_about_an_address_of_before_is_not_kept() {
 #[test]
 fn the_highest_number_of_a_server_stays() {
     let record = |server: u8, last: u64, lock, opens| TakesOrders::Yes { known: Known { server: ServerId([server; 32]), last: Number::new(last), changed: Number::NONE }, lock, opens };
-    let yes = |server, last, lock| record(server, last, lock, Opens::Shell);
+    let yes = |server, last, lock| record(server, last, lock, KeyOpens::Shell);
     let (down, before) = (Lock::Down { at: 1 }, yes(1, 6, Lock::Open));
     assert_eq!(newer(before, yes(1, 9, Lock::Open), yes(1, 7, down)), yes(1, 9, down));
     assert_eq!(newer(before, yes(1, 7, Lock::Open), yes(1, 9, down)), yes(1, 9, down));
     // a look that began before the lock down ends after it, with the record from before
-    let locked = record(1, 8, down, Opens::OnlyOrders);
-    assert_eq!(newer(before, locked, yes(1, 9, Lock::Open)), record(1, 9, down, Opens::OnlyOrders));
+    let locked = record(1, 8, down, KeyOpens::OnlyOrders);
+    assert_eq!(newer(before, locked, yes(1, 9, Lock::Open)), record(1, 9, down, KeyOpens::OnlyOrders));
     // a look that saw the lock and then saw it gone says something new
-    assert_eq!(newer(locked, locked, record(1, 9, Lock::Open, Opens::OnlyOrders)), record(1, 9, Lock::Open, Opens::OnlyOrders));
+    assert_eq!(newer(locked, locked, record(1, 9, Lock::Open, KeyOpens::OnlyOrders)), record(1, 9, Lock::Open, KeyOpens::OnlyOrders));
     // the server was set up anew, and counts from the start
     assert_eq!(newer(before, locked, yes(2, 1, Lock::Open)), yes(2, 1, Lock::Open));
     assert_eq!(newer(before, yes(1, 9, down), TakesOrders::NotYet), yes(1, 9, down));
@@ -336,7 +336,7 @@ fn a_shell_that_a_script_left_open_is_closed_at_the_next_look() {
     let way = Way::to(&ws, &id).unwrap();
     let mut out = Vec::new();
     way.note_script(&mut ws, &mut out);
-    assert_eq!((opens_noted(&ws, &id), out), (KeyOpens::ShellForAScript, vec![Effect::Save]), "it is written down before the script starts");
+    assert_eq!((opens_noted(&ws, &id), out), (KeyOpens::ShellForAScript, vec![Effect::Save]), "it is written down with the start of the script");
     for looks in [Looks::Person, Looks::App] {
         assert!(close_left_shell(&mut ws, &id, looks).is_none(), "nobody closes the shell under a script");
     }
@@ -344,6 +344,13 @@ fn a_shell_that_a_script_left_open_is_closed_at_the_next_look() {
     // the app starts again with what it saved
     ws.ssh_ui.shells.clear();
     let close = |ws: &mut Ws, looks| close_left_shell(ws, &id, looks).and_then(|work| job(&mut vec![Effect::Job(Box::new(work))]));
+    // a person pressed "Install" in the first minute, and the install has asked for a shell
+    ws.running = 1;
+    assert!(close(&mut ws, Looks::App).is_none(), "the app closes no shell under an install");
+    ws.running = 0;
+    // the person signs out before the work begins: it counts as not tried
+    let dropped = close(&mut ws, Looks::App).expect("the look closes it");
+    ws.ssh_ui.never_began(&KeyJob::Lock(Box::new(dropped)));
     let work = close(&mut ws, Looks::App).expect("the look closes it");
     let _next = apply(&mut ws, run(work));
     assert_eq!((opens_noted(&ws, &id), told_about_the_key(&door).last()), (KeyOpens::OnlyOrders, Some(&"opens only orders")));
