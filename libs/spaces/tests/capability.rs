@@ -26,8 +26,13 @@ fn holder(n: u8) -> Principal {
     Principal::Capability(secret(n))
 }
 
-fn flags(caps: azlin_spaces::Caps) -> (bool, bool, bool) {
-    (caps.can_read(), caps.can_write(), caps.can_manage())
+fn flags(caps: azlin_spaces::Caps) -> (bool, bool, bool, bool) {
+    (
+        caps.can_read(),
+        caps.can_write(),
+        caps.can_send_files(),
+        caps.can_manage(),
+    )
 }
 
 #[test]
@@ -68,15 +73,15 @@ fn presented_secret_gets_the_role_and_a_wrong_secret_nothing() {
     w.do_by(1, grant_op(cap(3), SpaceRole::Uploader));
     assert_eq!(
         flags(access(&w.state, &holder(1), at(5_000))),
-        (true, true, false)
+        (true, true, true, false)
     );
     assert_eq!(
         flags(access(&w.state, &holder(2), at(5_000))),
-        (true, false, false)
+        (true, false, false, false)
     );
     assert_eq!(
         flags(access(&w.state, &holder(3), at(5_000))),
-        (false, true, false)
+        (false, false, true, false)
     );
 
     // A secret that no grant names gets nothing.
@@ -169,15 +174,15 @@ fn capability_comparison_is_constant_time_in_the_hash() {
     }
     assert_eq!(
         flags(access(&w.state, &holder(1), at(5_000))),
-        (true, true, false)
+        (true, true, true, false)
     );
     assert_eq!(
         flags(access(&w.state, &holder(2), at(5_000))),
-        (false, true, false)
+        (false, false, true, false)
     );
     assert_eq!(
         flags(access(&w.state, &holder(3), at(5_000))),
-        (true, false, false)
+        (true, false, false, false)
     );
     for n in 10..60u8 {
         assert!(
@@ -193,7 +198,7 @@ fn revoking_a_capability_stops_it_at_once() {
     w.do_by(1, grant_op(cap(1), SpaceRole::Editor));
     assert_eq!(
         flags(access(&w.state, &holder(1), at(5_000))),
-        (true, true, false)
+        (true, true, true, false)
     );
     assert_eq!(
         charge(&w.state, &holder(1), bytes(1), bytes(0)),
@@ -226,7 +231,7 @@ fn revoking_a_capability_stops_it_at_once() {
     w.do_by(1, grant_op(cap(1), SpaceRole::Viewer));
     assert_eq!(
         flags(access(&w.state, &holder(1), at(5_000))),
-        (true, false, false)
+        (true, false, false, false)
     );
 }
 

@@ -4,9 +4,9 @@
 
 mod common;
 
-use azlin_seams::{AccountKind, Hash48};
+use azlin_seams::{AccountKind, Hash48, RestoreEpoch};
 use azlin_space_log::{EntryNumber, KeyChange, LogPoint, Position};
-use azlin_spaces::{HistoryMode, SpaceKind, SpaceRefusal, SpaceRole, UpTo};
+use azlin_spaces::{HistoryMode, Place, SpaceKind, SpaceRefusal, SpaceRole, UpTo};
 use common::*;
 
 fn created() -> World {
@@ -30,9 +30,9 @@ fn a_new_key_is_kept_with_the_two_places_that_it_names() {
     );
     w.do_by(1, grant_op(m(5), SpaceRole::Editor));
     w.account.leaves(5, 41);
-    w.do_by(1, rekey_after(2, 2, entry(100, 1), 41));
+    w.do_by(1, rekey_after(2, 2, entry(100, 1)));
     w.account.took_out(57, vec![m(9)]);
-    w.do_by(1, rekey_after(3, 3, entry(100, 1), 57));
+    w.do_by(1, rekey_after(3, 3, entry(100, 1)));
     let change = |n: u32, space_chain: u64, team_log: u64| KeyChange {
         epoch: epoch(n),
         at: Position {
@@ -51,27 +51,36 @@ fn a_new_key_from_before_a_removal_is_refused() {
     let mut w = created();
     w.do_by(1, grant_op(m(5), SpaceRole::Editor));
     w.account.leaves(5, 41);
-    let too_early = |named: u64, taken_out: u64| SpaceRefusal::TakenOutAfterThePlace {
-        named: seq(named),
-        taken_out: seq(taken_out),
+    let refused = |w: &mut World, place: u64, taken_out: u64| {
+        w.names(place);
+        let named = w.account.log.place(place);
+        assert_eq!(
+            w.refused_by(1, rekey_after(2, 2, UpTo::Nothing)),
+            SpaceRefusal::TakenOutAfterThePlace {
+                named,
+                taken_out: seq(taken_out),
+            }
+        );
     };
-    let key = |place: u64| rekey_after(2, 2, UpTo::Nothing, place);
-    assert_eq!(w.refused_by(1, key(40)), too_early(40, 41));
-    assert_eq!(w.refused_by(1, key(0)), too_early(0, 41));
+    refused(&mut w, 40, 41);
+    refused(&mut w, 0, 41);
 
     // Carol (7) had her right through a group, and leaves only the group.
     w.account.put_in_groups(7, &[2]);
+    w.named = None;
     w.do_by(1, grant_op(g(2), SpaceRole::Viewer));
     w.account.took_out(50, vec![g(2)]);
-    assert_eq!(w.refused_by(1, key(41)), too_early(41, 50));
+    refused(&mut w, 41, 50);
 
     // Dave (8) never had a right here, and the space has ended the right of Erin (9) itself.
+    w.named = None;
     w.do_by(1, grant_op(m(9), SpaceRole::Editor));
     w.do_by(1, revoke_op(m(9)));
     w.account.leaves(8, 60);
     w.account.leaves(9, 61);
-    assert_eq!(w.refused_by(1, key(49)), too_early(49, 50));
-    w.do_by(1, key(50));
+    refused(&mut w, 49, 50);
+    w.names(50);
+    w.do_by(1, rekey_after(2, 2, UpTo::Nothing));
 }
 
 /// A device that has read the log of the team up to 12 is shown a key that names 13. It cannot know
@@ -79,28 +88,45 @@ fn a_new_key_from_before_a_removal_is_refused() {
 #[test]
 fn a_new_key_that_names_an_unread_place_is_not_judged() {
     let mut w = created();
-    w.account.team_log = seq(12);
-    let key = rekey_after(2, 2, UpTo::Nothing, 13);
+    w.account.log.newest = seq(12);
+    w.names(13);
+    let key = rekey_after(2, 2, UpTo::Nothing);
+    let named = w.account.log.place(13);
     assert_eq!(
         w.refused_by(1, key.clone()),
-        SpaceRefusal::TeamLogNotRead {
-            named: seq(13),
-            read: seq(12),
-        }
+        SpaceRefusal::TeamLogNotRead { named }
     );
-    w.account.team_log = seq(13);
+    w.account.log.newest = seq(13);
     w.do_by(1, key);
+}
+
+/// A manager signs that he has read entry 12 with a hash that this entry never had. Either the server showed
+/// him another log, or he made the place up; in both cases nobody can say what he knew.
+#[test]
+fn a_new_key_that_names_an_entry_of_another_log_is_refused() {
+    let mut w = created();
+    w.account.log.newest = seq(12);
+    let named = Place {
+        seq: seq(12),
+        hash: hash_of_fill(0x5A),
+        restores: RestoreEpoch::ZERO,
+    };
+    w.named = Some(named);
+    assert_eq!(
+        w.refused_by(1, rekey_after(2, 2, UpTo::Nothing)),
+        SpaceRefusal::AnotherTeamLog { named }
+    );
 }
 
 #[test]
 fn a_later_key_names_no_earlier_entry() {
     let mut w = created();
     // The space may have had no entry yet, and the key after it names the first one.
-    w.do_by(1, rekey_after(2, 2, UpTo::Nothing, 0));
-    w.do_by(1, rekey_after(3, 3, entry(10, 1), 0));
+    w.do_by(1, rekey_after(2, 2, UpTo::Nothing));
+    w.do_by(1, rekey_after(3, 3, entry(10, 1)));
     for named in [entry(9, 1), entry(10, 2), UpTo::Nothing] {
         assert_eq!(
-            w.refused_by(1, rekey_after(4, 4, named, 0)),
+            w.refused_by(1, rekey_after(4, 4, named)),
             SpaceRefusal::EntryBeforeTheLastKey {
                 named,
                 last: entry(10, 1),
@@ -108,6 +134,6 @@ fn a_later_key_names_no_earlier_entry() {
         );
     }
     // Nobody wrote since: the same entry. Or somebody did.
-    w.do_by(1, rekey_after(4, 4, entry(10, 1), 0));
-    w.do_by(1, rekey_after(5, 5, entry(11, 3), 0));
+    w.do_by(1, rekey_after(4, 4, entry(10, 1)));
+    w.do_by(1, rekey_after(5, 5, entry(11, 3)));
 }

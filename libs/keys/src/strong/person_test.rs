@@ -9,7 +9,7 @@ use azul_crypto::sig::{sign, verify};
 use super::person::*;
 use super::recovery::*;
 use super::*;
-use crate::ids::{AccountId, ChainSeq, MemberId};
+use crate::ids::{AccountId, ChainSeq, KeyId, MemberId};
 use crate::seam::{FailingEntropy, SeededEntropy};
 
 /// The name of a signed text that exists only here.
@@ -120,12 +120,12 @@ impl Server {
     }
 
     fn for_way(&self, number: Epoch, keys: &WayKeys) -> Option<&StrongEnvelope> {
-        let to = keys.public().expect("public").seal.key_id();
+        let to = KeyId::of_kem(&keys.public().expect("public").seal);
         self.0.get(&WrapName::Key { epoch: number, to })
     }
 
     fn for_device(&self, number: Epoch, device: &Laptop) -> Option<&StrongEnvelope> {
-        self.0.get(&WrapName::Key { epoch: number, to: device.in_the_log().kem.key_id() })
+        self.0.get(&WrapName::Key { epoch: number, to: KeyId::of_kem(&device.in_the_log().kem) })
     }
 }
 
@@ -334,6 +334,73 @@ fn after_a_new_code_the_old_one_opens_nothing() {
     }
 }
 
+/// The log after one of two devices went out, and what the phone made of it. This server is hacked: it keeps
+/// every envelope and gives each of them to the device that is out.
+struct OneIsOut {
+    server: Server,
+    dir: MapStrongDirectory,
+    named: [PersonKey; 2],
+    out: Laptop,
+    phone: Laptop,
+}
+
+fn one_is_out() -> OneIsOut {
+    let (out, phone) = (device(1), device(2));
+    let dir = log_of(&[&out, &phone]);
+    let (key_1, named_1) = person_key(1);
+    let (key_2, named_2) = person_key(2);
+    let set = ways(1);
+    let before = person(&named_1, &[&out, &phone], standing(&set, &[]));
+    let after = person(&named_2, &[&phone], standing(&set, &[]));
+    let mut server = Server::default();
+    server.store(make_missing(&policy(), &before, &key_1, Older::First, &server.names(), &out.signer(), &mut ent(1)).expect("sealed"));
+    let older = Older::Held { key: &key_1, named: &named_1 };
+    server.store(make_missing(&policy(), &after, &key_2, older, &server.names(), &phone.signer(), &mut ent(2)).expect("sealed"));
+    OneIsOut { server, dir, named: [named_1, named_2], out, phone }
+}
+
+/// What the device that is out has, with every envelope that it can open and every link from there.
+fn has_only_the_first_key(now: &OneIsOut) {
+    let [named_1, named_2] = &now.named;
+    let mut opened = 0;
+    let mut has = None;
+    for envelope in now.server.0.values() {
+        for named in &now.named {
+            if let Ok(key) = open_on_device(&policy(), envelope, &now.out.keys, &anna(), named, &now.dir, VerifyAt::Now) {
+                assert_eq!(named.epoch, epoch(1));
+                opened += 1;
+                has = Some(key);
+            }
+        }
+    }
+    assert_eq!(opened, 1, "the envelope from before, which it had already");
+    let key_1 = has.expect("key 1");
+    assert!(opens_plans(&plans(named_1, &now.phone), &key_1, &now.dir), "what it could read before");
+    assert!(!opens_plans(&plans(named_2, &now.phone), &key_1, &now.dir), "what is written after the new key");
+    for envelope in now.server.0.values() {
+        for named in &now.named {
+            assert!(open_older(&policy(), envelope, &key_1, &anna(), named, &now.dir, VerifyAt::Now).is_err());
+        }
+    }
+}
+
+#[test]
+fn a_stolen_laptop_opens_no_later_key() {
+    has_only_the_first_key(&one_is_out());
+}
+
+#[test]
+fn a_laptop_that_signed_out_by_itself_opens_no_later_key() {
+    // It took itself out and could not make a new key any more. So the phone did it later. Between the two
+    // entries the key was due, and nobody sealed anything to it.
+    let now = one_is_out();
+    has_only_the_first_key(&now);
+    let [_, named_2] = &now.named;
+    let sealed = now.server.for_device(epoch(2), &now.phone).expect("for the phone");
+    assert!(open_on_device(&policy(), sealed, &now.phone.keys, &anna(), named_2, &now.dir, VerifyAt::Now).is_ok());
+    assert!(now.server.for_device(epoch(2), &now.out).is_none());
+}
+
 #[test]
 fn a_new_key_of_the_person_that_leaves_out_a_way_is_refused() {
     let (laptop, phone) = (device(1), device(2));
@@ -345,19 +412,19 @@ fn a_new_key_of_the_person_that_leaves_out_a_way_is_refused() {
     assert_eq!(check_nobody_left_out(&now, &names), Ok(()));
     assert_eq!(names.len(), 6, "two devices and two ways of two sets");
 
-    let without = |to: AzxKeyId| {
+    let without = |to: KeyId| {
         let mut fewer = names.clone();
         assert!(fewer.remove(&WrapName::Key { epoch: epoch(1), to }));
         check_nobody_left_out(&now, &fewer)
     };
     for ways in [&counts, &waits] {
         for way in &ways.keys {
-            let to = way.public().expect("public").seal.key_id();
+            let to = KeyId::of_kem(&way.public().expect("public").seal);
             assert_eq!(without(to), Err(LeftOut::Way { set: ways.set.number(), way: way.way() }));
         }
     }
     for device in [&laptop, &phone] {
-        assert_eq!(without(device.in_the_log().kem.key_id()), Err(LeftOut::Device(device.id)));
+        assert_eq!(without(KeyId::of_kem(&device.in_the_log().kem)), Err(LeftOut::Device(device.id)));
     }
     // The envelopes of the key before do not count for the new one.
     let (_, named_2) = person_key(2);
@@ -420,7 +487,7 @@ fn a_thief_who_seals_rubbish_to_the_paper_does_not_close_it() {
     let to = paper.public().expect("public");
     let (rubbish, _) = person_key(99);
     let envelope = seal_to_way(&policy(), &rubbish, &anna(), &to, &phone.signer(), &mut ent(3)).expect("sealed");
-    server.0.insert(WrapName::Key { epoch: epoch(2), to: to.seal.key_id() }, envelope);
+    server.0.insert(WrapName::Key { epoch: epoch(2), to: KeyId::of_kem(&to.seal) }, envelope);
     server.delete_what_may_go(&after);
 
     // The paper sees that this is not the key in the log, and the one from before is still there.

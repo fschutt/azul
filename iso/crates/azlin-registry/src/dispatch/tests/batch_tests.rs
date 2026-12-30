@@ -1,12 +1,24 @@
 //! Several orders in one entry.
 
+use azlin_regbase::{
+    AccountId, AnchorSet, DayStart, DeviceId, FamilyId, LeaderTime, MemberId, MetaGroupId,
+    UserGroupId,
+};
+
 use super::support::{credential_key, entry, refresh};
 use crate::digest::registry_digest;
 use crate::dispatch::{apply, apply_batch, Answer, Command, Stopped};
+use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::StoreError;
-use crate::rows::KeyState;
+use crate::rows::{
+    AccountRow, DeviceRow, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, KeyEpochRow,
+    KeyState, MemberRow, RevocationRow, RevocationSubject, VoterSet,
+};
 use crate::session::RefreshOutcome;
-use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
+use crate::store::{
+    Change, GroupMemberKey, KeyEpochKey, LogSeq, LoggedLine, MemRegistry, PageLimit, RegistryRead,
+    RegistryStore,
+};
 use crate::testkit::{Fixture, TestToken};
 
 /// Three refreshes of one device: a good one, one for a key that is not in use, and one with the
@@ -72,6 +84,7 @@ macro_rules! read_from_the_registry {
     };
 }
 
+// it writes out every read method here, so this file names the types of all of them
 registry_read_methods!(read_from_the_registry);
 
 impl RegistryStore for FullAfter {

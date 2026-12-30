@@ -58,7 +58,7 @@ fn a_silent_server_has_one_notice_and_a_line_until_it_is_back() {
 fn a_storage_that_answers_nowhere_is_one_line_and_not_one_for_each_server() {
     let mut boards = Boards::default();
     let missing = [(1, Miss::NoAnswer), (2, Miss::NoAnswer), (3, Miss::NoAnswer)];
-    let none = Looked { verdict: Verdict::NobodyAnswers, ..round(&missing, vec![News::NobodyAnswers]) };
+    let none = Looked { verdict: Verdict::NobodyAnswers(Miss::NoAnswer), ..round(&missing, vec![News::NobodyAnswers(Miss::NoAnswer)]) };
     boards.open("eu1").looked(none);
     boards.open("us1").looked(round(&[(1, Miss::NoAnswer), (3, Miss::NoProof)], Vec::new()));
     let shown: Vec<_> = lines(&boards).into_iter().map(|line| (line.source, line.words.key, line.level)).collect();
@@ -88,7 +88,8 @@ fn a_notice_holds_no_address() {
         News::Silent(server(1), Miss::NoAnswer),
         News::Silent(server(1), Miss::NoProof),
         News::Back(server(1)),
-        News::NobodyAnswers,
+        News::NobodyAnswers(Miss::NoAnswer),
+        News::NobodyAnswers(Miss::NoProof),
         News::SomebodyAnswers,
     ] {
         let notice = notice("eu1", &news);
