@@ -167,6 +167,42 @@ fn a_server_that_is_off_stays_on_the_list_until_it_was_done_there() {
 }
 
 #[test]
+fn the_key_for_orders_goes_with_the_person_and_again_when_an_old_copy_brings_it_back() {
+    let mut world = World::new();
+    let (key, clara) = (Ref::new(RefKind::OrderKey, "0c1a", "Clara, laptop"), world.who("clara"));
+    world.systems.door(&shell(1), key.clone(), None, "clara signs orders");
+    world.ws.access.hold(&shell(1), key.clone(), &clara);
+    let old = world.systems.copy(&shell(1));
+    world.remove("clara").unwrap();
+    world.settle();
+    assert!(!world.systems.opens(&shell(1), "clara signs orders"));
+    assert!(world.ws.access.holdings.iter().all(|held| !held.item.same(&key)));
+    world.systems.bring_back(&shell(1), old);
+    let seen = world.systems.look(&shell(1)).unwrap();
+    assert!(world.ws.access.recheck(&|_, _| false, &|_| false, &shell(1), &seen, world.now));
+    world.settle();
+    assert!(!world.systems.opens(&shell(1), "clara signs orders"));
+}
+
+/// Only an owner may change who gives orders to a server. The page says so, tries again, and nobody can say by hand that it is done.
+#[test]
+fn a_step_says_why_something_stays_and_goes_on_trying() {
+    let mut world = World::new();
+    world.remove("clara").unwrap();
+    world.systems.switch(&shell(1), false);
+    world.settle();
+    world.now = world.ws.access.due_at().unwrap();
+    let start = world.ws.next_access(TODAY, world.now).remove(0);
+    assert!(matches!(&start.what, StartWhat::Take(take) if take.place == shell(1)), "{start:?}");
+    let left = vec![Ref::new(RefKind::OrderKey, "0c1a", "Clara, laptop")];
+    let owner = Words::new("azworkspace-orders-only-owner").arg("host", "x");
+    world.ws.finish_access(&start.job, start.step, Came::Take(Ok(Taken { left, stays: Some(owner.clone()), ..Taken::default() })), world.now);
+    let step = world.ws.access.job(&start.job).unwrap().steps.iter().find(|step| step.id == start.step).unwrap();
+    assert!(matches!(&step.state, StepState::Open { why, next_at, hand: false } if *why == owner && *next_at > world.now), "{:?}", step.state);
+    assert!(world.ws.access.confirm(&start.job, start.step, false, "person-1", world.now).is_err());
+}
+
+#[test]
 fn a_server_off_for_a_week_is_tried_each_hour_and_logged_once() {
     let mut world = World::new();
     world.systems.switch(&shell(2), false);

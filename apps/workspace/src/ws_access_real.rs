@@ -321,7 +321,7 @@ impl AccessSystems for RealSystems {
     fn look(&self, place: &Place) -> Result<Seen, Off> {
         match place {
             Place::Mail { server } => self.give(server, |server, known, _| server.look_at_mail(known, &mut OsRng)),
-            Place::Shell { server } => self.give(server, |server, known, keep| server.look_at_accounts(known, keep, &mut OsRng)),
+            Place::Shell { server } => self.give(server, |server, known, keep| server.look_at_ways_in(known, keep, &mut OsRng)),
             Place::Site { host, network } => self.look_site(host, network),
             Place::Mesh => self.look_mesh(),
             Place::Pages => ws_access_pages::look(&self.dir, &self.page_networks, self.pages.as_ref()),
@@ -341,7 +341,7 @@ impl AccessSystems for RealSystems {
                 self.give(server, |server, known, _| server.new_administrator(known, &mut OsRng).map_err(Off::unreachable))?;
                 Ok(Taken { gone: vec![Ref::new(RefKind::AdminPassword, "", "")], ..Taken::default() })
             }
-            Place::Shell { server } => self.give(server, |server, known, keep| server.take_from_accounts(known, keep, &take.items, &mut OsRng)),
+            Place::Shell { server } => self.give(server, |server, known, keep| server.take_ways_in(known, keep, &take.items, &mut OsRng)),
             Place::Site { host, network } => self.take_site(host, network, take),
             Place::Previews { host, network } => self.take_previews(host, network),
             Place::Mesh => self.take_mesh(take),

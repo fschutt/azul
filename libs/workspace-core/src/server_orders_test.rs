@@ -65,14 +65,18 @@ pub(super) fn list(admins: &[&str]) -> Keys {
 
 /// Runs `work` against a server that gives these answers, and sees that it asked for all of them.
 pub(super) fn with<T>(answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> T {
+    with_key(&sig_keygen(default_suite(false), &mut OsRng).unwrap().1, answers, work)
+}
+
+/// [`with`], for a computer that signs its orders with these keys.
+pub(super) fn with_key<T>(keys: &SigningKeys, answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> T {
     let ssh = Server(Mutex::new(answers));
     let target = Target { host: "one.example.org".into(), port: 22, user: "root".into(), key_path: PathBuf::from("id"), known_hosts: PathBuf::from("known_hosts") };
-    let keys = sig_keygen(default_suite(false), &mut OsRng).unwrap().1;
     let program = |processor| match processor {
         Processor::X86_64 => Ok(b"program".to_vec()),
         Processor::Aarch64 => Err(Words::new("azworkspace-ssh-no-client")),
     };
-    let server = OwnedServer { ssh: &ssh, target: &target, keys: &keys, name: "Anna", program: &program, limit: Duration::from_secs(1) };
+    let server = OwnedServer { ssh: &ssh, target: &target, keys, name: "Anna", program: &program, limit: Duration::from_secs(1) };
     let came = work(&server, &mut Known { server: ServerId([5; 32]), last: Number::new(41), changed: Number::NONE });
     assert!(ssh.0.lock().unwrap().is_empty(), "the server was asked for less");
     came

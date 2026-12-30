@@ -799,7 +799,7 @@ impl Door for SampleDoor {
             TakesOrders::Yes { lock, .. } => lock,
             TakesOrders::NotYet => Lock::Open,
         };
-        let after = seen.without(key).map_err(|_| Words::new("azworkspace-orders-refused").arg("host", at.target.host.as_str()).arg("reason", "no owner"));
+        let after = seen.without(&[key]).map_err(|_| Words::new("azworkspace-orders-refused").arg("host", at.target.host.as_str()).arg("reason", "no owner"));
         self.came(at, lock, after).flat()
     }
 

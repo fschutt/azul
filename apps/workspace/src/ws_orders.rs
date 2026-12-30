@@ -30,6 +30,7 @@ use azproxy::{home::Home, server_program::root_program};
 use azul_crypto::{rng::OsRng, sig::SigningKeys};
 use azul_storage::{keyring::KeyringStore, transport::Transport};
 use azworkspace_core::{
+    access::{Holding, RefKind},
     admin_model::{Id, Lock, Server, TakesOrders, Went},
     installs::Program,
     mail_setup::MailOrders,
@@ -44,7 +45,7 @@ use azworkspace_core::{
         relays::{Active, OldRelays},
         signers::{Digest, Role, Signers},
         watch::{self, Asks},
-        Around, Disk, Firewall, Known, NewKey, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, ServerId, SignIn, Signs, Stay, Taken,
+        ways_in, Around, Disk, Firewall, Known, NewKey, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, ServerId, SignIn, Signs, Stay, Taken,
     },
     signed_doc::{signing_keys, stored_signing_keys},
     signing_change::{self, SigningChange},
@@ -998,9 +999,17 @@ pub(crate) fn keep(ws: &mut Ws, of: &Whose, orders: TakesOrders, met: Met) -> Op
     Some(name)
 }
 
+fn keep_signers(ws: &mut Ws, server: &str, signers: Signers) {
+    let me = ws.actor();
+    if ws.workspace.person(&me).is_some() {
+        ways_in::note_own(&mut ws.workspace.access, server, &signers, &me);
+    }
+    ws.ssh_ui.signers.insert(server.to_string(), signers);
+}
+
 fn keep_says(ws: &mut Ws, server: &str, name: &str, says: Says) {
     let Says { signers, program, disk } = says;
-    ws.ssh_ui.signers.insert(server.to_string(), signers);
+    keep_signers(ws, server, signers);
     let old = &mut ws.ssh_ui.old_programs;
     match program {
         Has::Newest => {
@@ -1043,13 +1052,15 @@ pub(crate) enum Learned {
     More,
 }
 
-/// The servers that take orders, how each is locked and what the SSH key opens there, and which of them know the key of this computer.
-fn who_takes_orders(ws: &Ws) -> (Vec<Option<(ServerId, Lock, Opens)>>, SigningChange) {
+/// The servers that take orders, how each is locked and what the SSH key opens there, which of them know the key of this computer, and whose keys may give
+/// orders.
+fn who_takes_orders(ws: &Ws) -> (Vec<Option<(ServerId, Lock, Opens)>>, SigningChange, Vec<Holding>) {
     let of = |server: &Server| match server.orders {
         TakesOrders::Yes { known, lock, opens } => Some((known.server, lock, opens)),
         TakesOrders::NotYet => None,
     };
-    (ws.workspace.servers.iter().map(of).collect(), ws.workspace.signing.clone())
+    let keys = ws.workspace.access.holdings.iter().filter(|held| held.item.kind == RefKind::OrderKey).cloned().collect();
+    (ws.workspace.servers.iter().map(of).collect(), ws.workspace.signing.clone(), keys)
 }
 
 /// Keeps what a look heard of servers.
@@ -1242,7 +1253,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
             };
             let (went, words) = match came.result {
                 Ok(signers) => {
-                    ws.ssh_ui.signers.insert(of.server.clone(), signers);
+                    keep_signers(ws, &of.server, signers);
                     (Went::Well, Words::new("azworkspace-signers-out").arg("name", key).arg("server", &name))
                 }
                 Err(words) => (Went::Wrong, words),

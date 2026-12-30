@@ -65,7 +65,8 @@ fn way_of(item: &Ref) -> Option<Way> {
         | RefKind::DriveMember
         | RefKind::PageSender
         | RefKind::DeployKey
-        | RefKind::ServerAccount => None,
+        | RefKind::ServerAccount
+        | RefKind::OrderKey => None,
     }
 }
 

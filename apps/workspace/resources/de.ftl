@@ -5350,6 +5350,7 @@ azworkspace-access-foreign-goes = Entfernen
 azworkspace-access-foreign-stays = Behalten
 azworkspace-access-item-admin = Administratorpasswort und Tokens. Apps, die ohne Passwort angemeldet sind, melden sich neu an.
 azworkspace-access-item-previews = Alle Vorschau-Links
+azworkspace-access-item-order-key = { $name }: Schlüssel für Aufträge an den Server
 azworkspace-access-item-app-password = App-Passwort
 azworkspace-access-item-api-key = API-Schlüssel
 azworkspace-access-item-mail-app = App mit Mail-Anmeldung

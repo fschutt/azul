@@ -230,7 +230,7 @@ impl Book {
         for item in items {
             // a mailbox, the administration and the previews stay where they are, locked or new. The ids of a mail
             // server are used again for new things: only the mark of a kept mailbox tells an old copy.
-            if !matches!(item.kind, RefKind::SshKey | RefKind::SiteMember | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender) {
+            if !matches!(item.kind, RefKind::SshKey | RefKind::OrderKey | RefKind::SiteMember | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender) {
                 continue;
             }
             if self.gone.iter().any(|g| g.place == *place && g.item.same(&item)) {
@@ -279,7 +279,8 @@ impl Book {
                     Some((missed_words(&taken.missed), retry, false))
                 } else if !taken.left.is_empty() {
                     let names: Vec<&str> = taken.left.iter().map(|r| if r.label.is_empty() { r.id.as_str() } else { r.label.as_str() }).take(5).collect();
-                    Some((Words::new("azworkspace-access-open-left").arg("count", taken.left.len()).arg("names", names.join(", ")), retry, false))
+                    let left = || Words::new("azworkspace-access-open-left").arg("count", taken.left.len()).arg("names", names.join(", "));
+                    Some((taken.stays.unwrap_or_else(left), retry, false))
                 } else {
                     // the things themselves are gone; what is left no try can tell apart
                     taken.open.map(|why| (why, retry, true))

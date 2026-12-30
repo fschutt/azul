@@ -427,13 +427,31 @@ fn the_reason_for_an_old_program_stays_until_there_is_another_version() {
 fn an_old_copy_of_the_disk_is_a_line_of_the_server() {
     let (mut ws, id) = window(Services::sample());
     let (of, at) = place_of(&ws, &id).unwrap();
-    let told = |disk| vec![Told { of: of.clone(), orders: at.orders, met: Met::Said(Says { disk, ..says(signers(Role::Owner, Role::Admin), Has::Newest) }) }];
+    let there = signers(Role::Owner, Role::Admin);
+    let told = |disk| vec![Told { of: of.clone(), orders: at.orders, met: Met::Said(Says { disk, ..says(there.clone(), Has::Newest) }) }];
     let _first = keep_looked(&mut ws, told(Disk::AsBefore));
     assert_eq!(keep_looked(&mut ws, told(Disk::AsBefore)), Learned::Numbers);
     assert_eq!(keep_looked(&mut ws, told(Disk::OlderCopy)), Learned::More);
     let server = ws.workspace.server(&id).unwrap();
     assert_eq!((server.history[0].words.key.as_str(), server.history[0].words.get("server")), ("azworkspace-orders-set-back", Some(server.name.as_str())));
     assert_eq!(ws.notice.as_ref().unwrap().key, "azworkspace-orders-set-back");
+}
+
+/// When Anna leaves, the app of another administrator reads in the book that the key is hers, and takes it out of the list of the server.
+#[test]
+fn a_look_notes_whose_the_key_of_this_computer_is() {
+    let (mut ws, id) = window(Services::sample());
+    let (of, at) = place_of(&ws, &id).unwrap();
+    let told = |signers: &Signers| vec![Told { of: of.clone(), orders: at.orders, met: Met::Said(says(signers.clone(), Has::Newest)) }];
+    let held = |ws: &Ws| ws.workspace.access.holdings.iter().map(|held| (held.person.clone(), held.item.clone())).collect::<Vec<_>>();
+    let (me, there) = (ws.actor(), signers(Role::Owner, Role::Admin));
+    let _first = keep_looked(&mut ws, told(&there));
+    assert_eq!(held(&ws), [(me.clone(), ways_in::item_of(there.own().unwrap()))], "the key of Clara stays with nobody until a person says whose it is");
+    assert_eq!(keep_looked(&mut ws, told(&there)), Learned::Numbers);
+    // a new key of this computer took the place of the old one, and the file of the workspace is written
+    let new = signers(Role::Owner, Role::Admin);
+    assert_eq!(keep_looked(&mut ws, told(&new)), Learned::More);
+    assert_eq!(held(&ws), [(me, ways_in::item_of(new.own().unwrap()))]);
 }
 
 #[test]

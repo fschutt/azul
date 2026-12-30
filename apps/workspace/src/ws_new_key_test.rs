@@ -176,7 +176,10 @@ fn a_server_that_was_not_reached_stays_until_any_later_look_changes_it() {
     let told = |met| vec![Told { of: of.clone(), orders: at.orders, met }];
     // this computer is no owner there, so an owner has to do it
     let stay = Stay::Refused(Words::new("azworkspace-orders-only-owner"));
-    assert_eq!(keep_looked(&mut ws, told(Met::Old { says: says(signers(May::Admin, May::Owner), Has::Newest), stay })), Learned::Numbers);
+    let old = Met::Old { says: says(signers(May::Admin, May::Owner), Has::Newest), stay };
+    // whose the key of before is, is new only once
+    assert_eq!(keep_looked(&mut ws, told(old.clone())), Learned::More);
+    assert_eq!(keep_looked(&mut ws, told(old)), Learned::Numbers);
     assert_eq!(ws.ssh_ui.new_key.why[&id].key, "azworkspace-orders-only-owner");
     // the look of the minute reached it
     assert_eq!(keep_looked(&mut ws, told(Met::Said(says(signers(May::Owner, May::Admin), Has::Newest)))), Learned::More);

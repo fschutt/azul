@@ -5350,6 +5350,7 @@ azworkspace-access-foreign-goes = Remove
 azworkspace-access-foreign-stays = Keep
 azworkspace-access-item-admin = Administrator password and tokens. Apps signed in without a password sign in again.
 azworkspace-access-item-previews = All preview links
+azworkspace-access-item-order-key = { $name }: key for orders to the server
 azworkspace-access-item-app-password = App password
 azworkspace-access-item-api-key = API key
 azworkspace-access-item-mail-app = App with mail sign-in

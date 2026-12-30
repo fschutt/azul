@@ -51,6 +51,8 @@ pub struct Taken {
     pub gone: Vec<Ref>,
     /// What is still there.
     pub left: Vec<Ref>,
+    /// Why something of `left` stays, when the place says it: only an owner may take it away. It is asked again all the same.
+    pub stays: Option<Words>,
     /// The machines that did not take it, by name: access is still open there.
     pub missed: Vec<String>,
     /// Why access may still be open although nothing of `left` is there: the step stays open with it.
