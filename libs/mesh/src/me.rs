@@ -7,7 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azul_crypto::{rng::OsRng, sig::SigningKeys, Rng};
+use azul_crypto::{
+    rng::OsRng,
+    sig::{SigningKeys, VerifyKeys},
+    CryptoError, Rng,
+};
 use rustls::{
     client::{
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -145,9 +149,66 @@ impl ServerCertVerifier for AnyKey {
     }
 }
 
+/// What a proof is for. Whoever makes one gets these values and writes the signed text himself.
+#[derive(Clone, Copy, Debug)]
+pub struct Wanted<'a> {
+    pub part: Part,
+    pub kind: NetworkKind,
+    pub network: &'a str,
+    /// The server that reads the proof.
+    pub other: &'a Id,
+    pub exporter: &'a [u8; EXPORTER_BYTES],
+}
+
+/// Why a server cannot say who it is.
+#[derive(Clone, Debug)]
+pub enum NotProved {
+    /// The keys, or the randomness of the system.
+    Crypto(CryptoError),
+    /// The program that has the keys gave no proof, and why.
+    NoAnswer(String),
+}
+
+impl fmt::Display for NotProved {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotProved::Crypto(error) => error.fmt(out),
+            NotProved::NoAnswer(why) => out.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for NotProved {}
+
+/// Whoever has the signing keys of this server. That can be another program, which gives each proof and never the keys. An example: a storage server reads what
+/// strangers send, and its keys lie in a program beside it that has no network.
+pub trait Keys: Send + Sync {
+    /// The public halves. The id of this server is made of them.
+    fn public(&self) -> VerifyKeys;
+
+    /// Makes one proof. It is called where the link is made, so it may take as long as a signature takes, and a program that does not answer has to end it itself.
+    ///
+    /// # Errors
+    ///
+    /// [`NotProved`].
+    fn prove(&self, wanted: &Wanted<'_>) -> Result<Vec<u8>, NotProved>;
+}
+
+/// The keys in this program.
+impl Keys for SigningKeys {
+    fn public(&self) -> VerifyKeys {
+        self.verify_keys()
+    }
+
+    fn prove(&self, wanted: &Wanted<'_>) -> Result<Vec<u8>, NotProved> {
+        let Wanted { part, kind, network, other, exporter } = *wanted;
+        proof::make(self, part, kind, network, other, exporter, &mut OsRng).map_err(NotProved::Crypto)
+    }
+}
+
 /// This server, ready to make links. One for the program.
 pub struct Me {
-    keys: SigningKeys,
+    keys: Box<dyn Keys>,
     id: Id,
     members: Members,
     pub(crate) calls: Arc<ClientConfig>,
@@ -161,13 +222,14 @@ impl std::fmt::Debug for Me {
 }
 
 impl Me {
-    /// `keys` are the signing keys of this server, whose id the list names; `provider` does the TLS (`azlin_tls::strict_provider`); `members` says who is in.
+    /// `keys` has the signing keys of this server, whose id the list names; `provider` does the TLS (`azlin_tls::strict_provider`); `members` says who is in.
     ///
     /// # Errors
     ///
     /// [`NoMe`].
-    pub fn new(keys: SigningKeys, provider: Arc<CryptoProvider>, members: Members) -> Result<Me, NoMe> {
-        if keys.suite() != SUITE {
+    pub fn new(keys: impl Keys + 'static, provider: Arc<CryptoProvider>, members: Members) -> Result<Me, NoMe> {
+        let named = keys.public();
+        if named.suite != SUITE {
             return Err(NoMe::OtherSuite);
         }
         if provider.kx_groups.is_empty() || provider.kx_groups.iter().any(|group| !HYBRID.contains(&u16::from(group.name()))) {
@@ -191,8 +253,8 @@ impl Me {
         answers.alpn_protocols = vec![PROTOCOL.to_vec()];
         answers.send_tls13_tickets = 0;
         answers.session_storage = Arc::new(NoServerSessionStorage {});
-        let id = Id::of(&keys.verify_keys());
-        Ok(Me { keys, id, members, calls: Arc::new(calls), answers: Arc::new(answers) })
+        let id = Id::of(&named);
+        Ok(Me { keys: Box::new(keys), id, members, calls: Arc::new(calls), answers: Arc::new(answers) })
     }
 
     #[must_use]
@@ -207,7 +269,7 @@ impl Me {
 
     /// The proof of this server to the server `other`.
     pub(crate) fn prove(&self, part: Part, network: &str, other: &Id, exporter: &[u8; EXPORTER_BYTES]) -> Result<Vec<u8>, Fault> {
-        proof::make(&self.keys, part, self.members.kind(), network, other, exporter, &mut OsRng).map_err(Fault::Own)
+        self.keys.prove(&Wanted { part, kind: self.members.kind(), network, other, exporter }).map_err(Fault::Own)
     }
 
     /// The caller's proof to the server `wanted`.
@@ -280,3 +342,7 @@ impl Proven {
         self.is_broken || self.since.elapsed() + Duration::from_secs(60) >= LIFE
     }
 }
+
+#[cfg(test)]
+#[path = "me_test.rs"]
+mod tests;

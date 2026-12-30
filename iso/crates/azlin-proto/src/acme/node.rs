@@ -15,7 +15,7 @@ use super::csr::{Csr, MAX_CSR_BYTES};
 use crate::args;
 use crate::control::valid_domain;
 use crate::hrana::Stmt;
-use crate::keys::Seed;
+use crate::keys::HasStoreKeys;
 use crate::nodesig::{NodeReport, NodeSigned, Refused};
 use crate::rowsig::Msg;
 
@@ -124,7 +124,7 @@ impl TlsRequest {
     /// The row for `csr_pem`, signed with the node's key; refused when the CSR does not carry
     /// exactly `names`.
     pub fn sign(
-        seed: &Seed,
+        by: &impl HasStoreKeys,
         node_id: i64,
         csr_pem: &str,
         names: &[String],
@@ -146,7 +146,7 @@ impl TlsRequest {
                 names: &names,
                 created_at,
             },
-            seed,
+            by,
         )
         .sig()
         .to_string();

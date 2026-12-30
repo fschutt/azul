@@ -51,7 +51,7 @@ pub mod record;
 pub mod standing;
 pub mod tell;
 
-pub use me::{Me, Member, Members};
+pub use me::{Keys, Me, Member, Members, NotProved, Wanted};
 
 /// The suite of every signature here: a classical and a post-quantum one, and both must verify.
 pub const SUITE: SuiteId = SUITE_STRONG_1024;
