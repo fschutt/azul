@@ -24,7 +24,7 @@
 //! | `OwnUpload` | somebody known; the server's list of uploads decides the rest |
 //! | `OtherNode` | whoever showed the key of a server over the connection |
 //! | `Service` | whoever brings a paper of the payments service or the operator: its signature is checked in the order |
-//! | `Joining` | whoever names an invitation into an account, one to open an account, or an account that somebody has paid for |
+//! | `Joining` | whoever names an invitation into an account, one to open an account, or an account that somebody has paid for; everybody, where the map says that accounts are free |
 //! | `Recovering` | whoever came back with a printed code or two contacts, for ten minutes |
 //!
 //! Two lists of a space are read by the owners and admins of its account too, also when they are not
@@ -40,6 +40,7 @@ pub mod shares;
 use std::cell::Cell;
 use std::sync::Arc;
 
+use azlin_cluster_map::map::SignUp;
 use azlin_contract::native::Right;
 use azlin_contract::BucketOp;
 use azlin_creds::{AppPerms, Scope, ScopedOp, Scopes};
@@ -115,12 +116,21 @@ impl From<NoRow> for No {
 enum With<'a> {
     /// The one of a device.
     Device,
-    /// The one of an app, which names what it reaches.
-    App(&'a Scopes),
+    /// The one of an app.
+    App(AppReach<'a>),
     /// The one of a link, which names the link.
     Link(&'a Scopes),
     /// The one of somebody who comes back without a device.
     ComingBack,
+}
+
+/// How far the credential of an app reaches. Its grants have to allow the thing in either case.
+#[derive(Clone, Copy)]
+enum AppReach<'a> {
+    /// As far as the grants say at this moment. A mail server that is let into one more space uses it at once.
+    Grants,
+    /// Only into the spaces that these name, and there no further than they say.
+    Named(&'a Scopes),
 }
 
 fn with(known: &Known) -> Result<With<'_>, No> {
@@ -133,15 +143,18 @@ fn with(known: &Known) -> Result<With<'_>, No> {
     if scopes.allows(&ScopedOp::Recovering) {
         return Ok(With::ComingBack);
     }
+    if scopes.allows(&ScopedOp::AppItself) {
+        return Ok(With::App(AppReach::Grants));
+    }
     let of_an_app = |scope: &Scope| match scope {
-        Scope::App(_) => true,
+        Scope::App(_) | Scope::AppItself => true,
         Scope::LinkRead { .. }
         | Scope::RequestUpload { .. }
         | Scope::LogAppend { .. }
         | Scope::Recovering => false,
     };
     if scopes.as_slice().iter().any(of_an_app) {
-        Ok(With::App(scopes))
+        Ok(With::App(AppReach::Named(scopes)))
     } else {
         Ok(With::Link(scopes))
     }
@@ -617,8 +630,9 @@ impl Look<'_> {
             return Err(No::Is(if ended { May::Ended } else { May::Never }));
         }
         let reaches = match &caller.with {
-            With::Device => true,
-            With::App(scopes) => needs.within(scopes, space.space),
+            With::App(AppReach::Named(scopes)) => needs.within(scopes, space.space),
+            // the grants were looked up above
+            With::Device | With::App(AppReach::Grants) => true,
             With::Link(_) | With::ComingBack => false,
         };
         if needs.met_by(caps) && reaches {
@@ -689,8 +703,9 @@ impl Look<'_> {
         }
         let reaches = match &caller.with {
             With::Device => true,
-            With::App(scopes) => Needs::Anything.within(scopes, space),
-            With::Link(_) | With::ComingBack => false,
+            With::App(AppReach::Named(scopes)) => Needs::Anything.within(scopes, space),
+            // a space that is not there yet has no grant, so an app that lives by its grants begins none
+            With::App(AppReach::Grants) | With::Link(_) | With::ComingBack => false,
         };
         if !reaches {
             return Err(No::Is(May::Smaller));
@@ -736,7 +751,7 @@ impl Look<'_> {
             About::NewAccount { account, voucher } => {
                 self.takes_somebody_in(account)?;
                 let paid = self.view.account(account)?.is_some();
-                if !paid && !self.invited_to_open(account, voucher.as_ref())? {
+                if !paid && !self.invited_to_open(voucher.as_ref())? && !self.is_free()? {
                     return Err(No::Is(May::Never));
                 }
                 Ok(Yes {
@@ -759,20 +774,21 @@ impl Look<'_> {
         }
     }
 
-    /// Whether the operator has invited somebody to open an account, and nobody has done it yet.
-    /// The order looks at the paper itself again: here it only has to be there.
-    fn invited_to_open(&self, account: &AccountId, voucher: Option<&Hash48>) -> Result<bool, No> {
-        let Some(hash) = voucher else {
-            return Ok(false);
-        };
-        let Some(invitation) = self.view.invitation(hash)? else {
-            return Ok(false);
-        };
-        let free = match invitation.used_by {
-            None => true,
-            Some(by) => by == *account,
-        };
-        Ok(free && DayStart::of(self.now) < invitation.over_from)
+    /// Whether everybody who asks gets an account. The map says so, with the signature of the operator.
+    fn is_free(&self) -> Result<bool, No> {
+        Ok(match self.view.taken_map()?.map(|taken| taken.sign_up) {
+            Some(SignUp::Free(_)) => true,
+            Some(SignUp::Paid | SignUp::Invited) | None => false,
+        })
+    }
+
+    /// Whether the operator has given out this secret. One that was used or is over counts here too: only whoever has the link knows
+    /// it, and the order tells him which of the two it is. It takes neither of them.
+    fn invited_to_open(&self, voucher: Option<&Hash48>) -> Result<bool, No> {
+        Ok(match voucher {
+            Some(hash) => self.view.invitation(hash)?.is_some(),
+            None => false,
+        })
     }
 
     /// An account that is erased takes nobody in, not even when somebody pays for it again.

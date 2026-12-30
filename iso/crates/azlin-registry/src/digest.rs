@@ -93,6 +93,8 @@ const CLUSTER_FOLLOWS: u8 = 8;
 const INVITATIONS_FOLLOW: u8 = 9;
 /// The digest of the rows about erased accounts follows, behind everything else (only when there is one).
 const ERASED_FOLLOW: u8 = 10;
+/// The map keys follow, behind the newest map (only when there is one).
+const MAP_KEYS_FOLLOW: u8 = 11;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -398,6 +400,11 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
         w.u8(CLUSTER_FOLLOWS);
         issuer.put(&mut w);
         r.taken_map()?.put(&mut w);
+    }
+    let map_keys = r.map_keys()?;
+    if !map_keys.is_empty() {
+        w.u8(MAP_KEYS_FOLLOW);
+        map_keys.put(&mut w);
     }
     sink.put(w.as_bytes());
     let keys = collect_pages(

@@ -1,7 +1,7 @@
 //! Lists that come in parts: no part repeats or leaves out a row, and none leads to the same question again.
 
 use azlin_content::PackId;
-use azlin_regbase::{SpaceId, UserGroupId};
+use azlin_regbase::{AccountId, SpaceId, UserGroupId};
 use azlin_seams::{Epoch, KeyId, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
@@ -164,6 +164,40 @@ fn the_list_of_those_without_a_wrap_goes_on_after_the_last_one() {
     assert_eq!(
         Ask::check(&asked(of, Setting::Is(place(8, 2)))),
         Err(Bad::NotAllowed { field: "after" })
+    );
+}
+
+/// A space that is left out between two parts would look like one that somebody was taken out of.
+#[test]
+fn the_list_of_spaces_goes_on_after_the_last_one() {
+    let space = |number| SpaceId::from_bytes([number; 16]);
+    let own = |number| OwnSpace {
+        space: space(number),
+        account: AccountId::from_bytes([0x17; 16]),
+        state: SpaceIs::InUse,
+    };
+    let body = |numbers: &[u8]| OwnSpaces {
+        spaces: list(numbers.iter().copied().map(own).collect()),
+    };
+    let more = SpaceListAnswer { rest: Rest::More };
+    let end = SpaceListAnswer { rest: Rest::End };
+    let first = SpaceList {
+        after: Setting::Unset,
+    };
+    assert_eq!(more.next(&first, &body(&[1, 2])), Ok(Some(space(2))));
+    assert_eq!(end.next(&first, &body(&[])), Ok(None), "he has no space");
+
+    let second = SpaceList {
+        after: Setting::Is(space(2)),
+    };
+    assert_eq!(end.next(&second, &body(&[3])), Ok(None));
+    let wrong = Err(Bad::NotAllowed { field: "spaces" });
+    assert_eq!(end.next(&second, &body(&[2, 3])), wrong, "a space again");
+    assert_eq!(end.next(&first, &body(&[2, 1])), wrong);
+    assert_eq!(end.next(&first, &body(&[1, 1])), wrong);
+    assert_eq!(
+        more.next(&second, &body(&[])),
+        Err(Bad::NotAllowed { field: "rest" })
     );
 }
 

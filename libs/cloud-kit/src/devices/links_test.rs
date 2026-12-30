@@ -197,12 +197,20 @@ impl LinkStorage for Memory {
 
     /// Two links on a page.
     fn page(&self, of: LinksOf, after: AfterLink) -> Result<LinkPage, Fault> {
-        assert_eq!(of, LinksOf::Space { space: SPACE });
         let inside = self.inside.lock().unwrap();
-        let behind = inside.links.values().filter(|link| match after {
-            AfterLink::Start => true,
-            AfterLink::Link { link: before } => before < link.link,
-        });
+        let asked = |link: &&Link| match of {
+            LinksOf::Everything => panic!("only the links of this space are shown"),
+            LinksOf::Space { space } => link.space == space,
+            LinksOf::One { link: one } => link.link == one,
+        };
+        let behind = inside
+            .links
+            .values()
+            .filter(asked)
+            .filter(|link| match after {
+                AfterLink::Start => true,
+                AfterLink::Link { link: before } => before < link.link,
+            });
         let mut links: Vec<Link> = behind.take(3).cloned().collect();
         let more = links.len() == 3;
         links.truncate(2);
@@ -462,6 +470,46 @@ fn a_new_address_shows_the_same_files_and_the_old_one_opens_nothing() {
         .unwrap()
         .open_list(&sealed, &SPACE)
         .is_err());
+}
+
+/// Carl was a manager and is taken out. He could copy all links of the space.
+#[test]
+fn all_links_of_a_space_get_new_addresses() {
+    let world = World::new();
+    let make = |password| {
+        let share = Share {
+            password,
+            ..offer().0
+        };
+        world.links.make(share).unwrap().link
+    };
+    let (open, locked, over) = (make(None), make(Some("apple tree")), make(None));
+    world.inside().links.get_mut(&over).unwrap().state = LinkState::Ended { time: NOON };
+
+    world.inside().due = Some(RekeyReason::Removal);
+    let not_yet = world.links.renew_all().unwrap_err();
+    assert_eq!(not_yet, LinkFault::KeyDue);
+    assert!(world.links.one(open).unwrap().is_some(), "none was changed");
+
+    world.inside().due = None;
+    let renewed = world.links.renew_all().unwrap();
+    let [new] = &renewed.done[..] else {
+        panic!("{renewed:?}")
+    };
+    assert!(world.links.one(open).unwrap().is_none());
+    assert_eq!(
+        world.links.one(new.link).unwrap().unwrap().row.link,
+        new.link
+    );
+    let [asks] = &renewed.need_password[..] else {
+        panic!("{renewed:?}")
+    };
+    assert_eq!((asks.row.link, renewed.failed.len()), (locked, 0));
+
+    // With the password it gets one too.
+    let new = world.links.renew(asks, Some("apple tree")).unwrap();
+    assert_ne!(new.link, locked);
+    assert!(world.links.one(locked).unwrap().is_none());
 }
 
 #[test]

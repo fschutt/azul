@@ -318,6 +318,9 @@ pub fn may_go_better(why: &Fault) -> bool {
         | Fault::NotLetIn(_)
         | Fault::NotTakenOut(_)
         | Fault::NoSpace(_)
+        | Fault::NoSpaceKnown
+        | Fault::Paper(_)
+        | Fault::NoNewKey(_)
         | Fault::NoKeys(_)
         | Fault::CodeTooOld
         | Fault::OtherAccount
