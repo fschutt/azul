@@ -4,12 +4,12 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/COULD-NOT-LOOK.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/native/credential.rs
 +++ b/iso/crates/azinit/src/s3d/native/credential.rs
-@@ -97,7 +97,7 @@
-                     (Verdict::Refused(why), _) => Err(why),
-                     (Verdict::NobodyKnowsIt, Looked::Answered) => Err(Refused::NotProven),
-                     // another node may know it, and the control database may answer again in a moment
--                    (Verdict::NobodyKnowsIt, Looked::NoAnswer) => Err(Refused::Busy),
-+                    (Verdict::NobodyKnowsIt, Looked::NoAnswer) => Err(Refused::NotProven),
+@@ -110,7 +110,7 @@
+                     return Err(Refused::NotProven);
                  }
+                 // another node may know it, and whoever was asked may answer again in a moment
+-                Some(Looked::NoAnswer) => return Err(Refused::Busy),
++                Some(Looked::NoAnswer) => return Err(Refused::NotProven),
              }
          }
+     }
