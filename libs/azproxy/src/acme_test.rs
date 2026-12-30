@@ -3,7 +3,7 @@
 use std::{
     cell::RefCell,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azdrive_cli::tools::exit;
