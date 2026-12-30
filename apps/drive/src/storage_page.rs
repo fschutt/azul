@@ -47,7 +47,10 @@ use azul_storage::{
 };
 use azcloud_kit::Zeroizing;
 
-use crate::accounts::{version, Accounts, NewFolder, NotOpen};
+use crate::{
+    accounts::{version, Accounts, NewFolder, NotOpen},
+    camera::{For, Lens},
+};
 
 /// The storages that this computer has used: the short form of the root key, and the name of the one who runs it.
 pub(crate) type KnownStorages = BTreeMap<String, String>;
@@ -94,6 +97,8 @@ pub(crate) enum StorageEvent {
     /// "Open the account", after the paper.
     Open,
     Line(String),
+    /// The camera for that line on, or off.
+    Camera,
     /// "Continue", after the other computer has let this one in.
     Continue,
     Back,
@@ -181,6 +186,8 @@ pub(crate) enum StorageDone {
 pub(crate) struct StoragePage {
     pub picker: Picker,
     pub then: Then,
+    /// The camera for the line of the other computer.
+    pub lens: Lens,
     pub error: Text,
     /// What became of the paper.
     pub note: Text,
@@ -256,6 +263,12 @@ impl StoragePage {
                 let invitation = self.picker.invitation();
                 StorageWork::Open(invitation.map(|invited| Voucher::from_bytes(*invited.secret.bytes())))
             }),
+            StorageEvent::Camera => {
+                if let Then::Joining { .. } = self.then {
+                    self.lens.turn(For::Line);
+                }
+                None
+            }
             StorageEvent::Continue => self.hears(),
             StorageEvent::Back => {
                 // A paper that was drawn stays good: the next "New account" at this storage shows the same one.
@@ -265,6 +278,10 @@ impl StoragePage {
                 None
             }
         };
+        match self.then {
+            Then::Joining { .. } => {}
+            Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paper { .. } => self.lens.close(),
+        }
         self.busy = work.is_some();
         work
     }

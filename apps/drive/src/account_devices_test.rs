@@ -11,6 +11,7 @@ fn dialog() -> Dialog {
         drive_id: String::from("space-81ab"),
         account: String::from("6f0c"),
         shows: Shows::List(None),
+        lens: Lens::default(),
         busy: false,
         error: Text::default(),
     }
@@ -117,4 +118,32 @@ fn the_line_is_for_the_screen_of_the_new_computer() {
     let mut d = dialog();
     d.done(DeviceDone::In(String::from("azlin://...&account=...")));
     assert!(matches!(&d.shows, Shows::Line(line) if line.contains("account")));
+}
+
+/// A code that the camera has read goes the same way as one that was pasted. When it is the code of a stranger, his computer has other words than the
+/// one beside her, and nobody is in before she has said that they are the same.
+#[test]
+fn the_camera_is_on_while_the_code_is_asked_for_and_lets_nobody_in() {
+    let mut d = dialog();
+    d.done(DeviceDone::Listed(vec![listed(1, true)]));
+    assert!(d.on(DeviceEvent::Camera).is_none());
+    assert!(matches!(d.lens, Lens::Off), "the list needs no camera");
+    d.on(DeviceEvent::Add);
+    d.on(DeviceEvent::Camera);
+    assert!(matches!(d.lens, Lens::On(_)));
+    d.on(DeviceEvent::Back);
+    assert!(matches!(d.lens, Lens::Off));
+
+    d.done(DeviceDone::Listed(vec![listed(1, true)]));
+    d.on(DeviceEvent::Add);
+    d.on(DeviceEvent::Camera);
+    let (code, words_of_the_stranger) = code_and_words();
+    d.on(DeviceEvent::Typed(code));
+    assert!(d.on(DeviceEvent::Compare).is_none(), "what the camera has read sends nothing");
+    assert!(matches!(d.lens, Lens::Off));
+    let Shows::Words(seen) = &d.shows else {
+        panic!("the words are shown: {:?}", d.error);
+    };
+    assert_eq!(words(seen.code()), words_of_the_stranger);
+    assert_ne!(words_of_the_stranger, code_and_words().1);
 }

@@ -24,9 +24,11 @@ use azul_storage::keyring::KeyringStore;
 use crate::{
     accounts::{Accounts, NotOpen},
     browse::format_modified,
+    camera::{self, For, Lens},
+    code_squares,
     jobs::Job,
     spawn,
-    ui_storage_page::{copy_text, foot, six_words, squares, words as line_of},
+    ui_storage_page::{copy_text, foot, six_words, words as line_of},
     with_state, DriveState, Popup,
 };
 
@@ -77,6 +79,8 @@ pub(crate) struct Dialog {
     drive_id: String,
     account: String,
     pub shows: Shows,
+    /// The camera for the code of the new computer.
+    pub lens: Lens,
     busy: bool,
     pub error: Text,
 }
@@ -87,6 +91,8 @@ pub(crate) enum DeviceEvent {
     /// "Add a computer".
     Add,
     Typed(String),
+    /// The camera on, or off.
+    Camera,
     /// The code is there: compare the words.
     Compare,
     /// The words are the same.
@@ -142,6 +148,12 @@ impl Dialog {
                 self.shows = Shows::Code(String::new());
                 None
             }
+            DeviceEvent::Camera => {
+                if let Shows::Code(_) = self.shows {
+                    self.lens.turn(For::NewComputer);
+                }
+                None
+            }
             DeviceEvent::Compare => {
                 if let Shows::Code(text) = &self.shows {
                     match SeenCode::from_text(text.trim()) {
@@ -169,6 +181,10 @@ impl Dialog {
                 Some(DeviceWork::List)
             }
         };
+        match self.shows {
+            Shows::Code(_) => {}
+            Shows::List(_) | Shows::Words(_) | Shows::Line(_) | Shows::Leaving(_) => self.lens.close(),
+        }
         self.busy = work.is_some();
         work
     }
@@ -195,13 +211,14 @@ pub(crate) fn open(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, dr
         drive_id: drive_id.to_string(),
         account,
         shows: Shows::List(None),
+        lens: Lens::default(),
         busy: false,
         error: Text::default(),
     })));
     press(info, app, s, DeviceEvent::Back);
 }
 
-fn press(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: DeviceEvent) {
+pub(crate) fn press(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: DeviceEvent) {
     let Some(Popup::Devices(d)) = s.popup.as_mut() else {
         return;
     };
@@ -382,9 +399,8 @@ pub(crate) fn dialog_parts(d: &Dialog, app: &RefAny) -> (String, Dom) {
     let back = || button(app, "azdrive-add-back", ButtonType::Default, event(DeviceEvent::Back), busy);
     let (title, mut lines) = match &d.shows {
         Shows::List(devices) => ("azdrive-devices-title", list(devices.as_deref(), app, busy)),
-        Shows::Code(code) => (
-            "azdrive-devices-add",
-            vec![
+        Shows::Code(code) => {
+            let mut lines = vec![
                 Dom::create_span_with_text(l10n::label("azdrive-devices-code-how")),
                 TextInput::create()
                     .with_text(AzString::from(code.as_str()))
@@ -393,12 +409,16 @@ pub(crate) fn dialog_parts(d: &Dialog, app: &RefAny) -> (String, Dom) {
                     .dom()
                     .with_css("margin-top: 8px;")
                     .with_id(CODE),
-                foot(vec![
-                    back(),
-                    button(app, "azdrive-devices-compare", ButtonType::Primary, event(DeviceEvent::Compare), busy).with_id(COMPARE),
-                ]),
-            ],
-        ),
+            ];
+            lines.extend(camera::picture(&d.lens, app));
+            let mut buttons = vec![back()];
+            if let Some(key) = d.lens.button() {
+                buttons.push(button(app, key, ButtonType::Default, event(DeviceEvent::Camera), busy).with_id(camera::BUTTON));
+            }
+            buttons.push(button(app, "azdrive-devices-compare", ButtonType::Primary, event(DeviceEvent::Compare), busy).with_id(COMPARE));
+            lines.push(foot(buttons));
+            ("azdrive-devices-add", lines)
+        }
         Shows::Words(seen) => (
             "azdrive-devices-add",
             vec![
@@ -414,7 +434,7 @@ pub(crate) fn dialog_parts(d: &Dialog, app: &RefAny) -> (String, Dom) {
             "azdrive-devices-add",
             vec![
                 Dom::create_span_with_text(l10n::label("azdrive-devices-line-how")),
-                squares(line),
+                code_squares::one(line),
                 line_of(line, "font-family: monospace; font-size: 11px; user-select: text; word-break: break-all; margin-top: 8px;")
                     .with_id(LINE),
                 foot(vec![
