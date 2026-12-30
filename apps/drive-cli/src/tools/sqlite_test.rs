@@ -403,6 +403,40 @@ fn the_count_of_the_rows_of_a_restored_database_ends_with_the_time_of_the_restor
     assert_eq!(count(&file, &mut allowance), Err(Problem::TooLong(time)));
 }
 
+/// One call of a function, and so one step: SQLite does not ask for the time before it is over. With no limit on
+/// the length of its texts it takes about 9 seconds, and a hundred times as long with texts of ten times the length.
+static ONE_LONG_STEP: &str = "SELECT 1 AS rowid, 1 AS id, instr(hex(zeroblob(600000)), hex(zeroblob(300000)) || '1') AS c0";
+
+#[test]
+fn one_call_of_a_function_cannot_hold_up_the_check_or_the_count() {
+    let dir = TestDir::new("sqlite-one-step");
+    let allowance = |file: &Path| Allowance::of(Limits::for_a_dump_of(fs::metadata(file).unwrap().len()), file);
+    let file = dir.join("forged.db");
+    sqlite_file(&file, &format!("CREATE VIEW v AS {ONE_LONG_STEP}; CREATE VIRTUAL TABLE w USING fts5(c0, content='v', content_rowid='id');"));
+    let counted = count(&file, &mut allowance(&file));
+    assert!(matches!(&counted, Err(Problem::Said(why)) if why.contains("too big")), "{counted:?}");
+
+    let (live, back) = (dir.join("live.db"), dir.join("back.db"));
+    sqlite_file(&live, "CREATE VIRTUAL TABLE w USING fts5(a, columnsize=0);");
+    let whole = String::from_utf8(dump_of(&live)).unwrap();
+    let texts = whole.lines().find(|line| line.starts_with("CREATE TABLE 'w_content'")).expect("the table with the texts");
+    let forged = whole.replace(texts, "").replace("COMMIT;", &format!("CREATE VIEW w_content AS {ONE_LONG_STEP};\nCOMMIT;"));
+    restore(&back, forged.as_bytes(), 4096).unwrap();
+    let checked = check(&back, Depth::Full, &mut allowance(&back));
+    assert!(matches!(&checked, Ok(Health::CannotTell(why)) if why.contains("too big")), "{checked:?}");
+}
+
+/// The limit on the length grows with the file, and no value is longer than the file it is in.
+#[test]
+fn a_file_that_is_nearly_one_long_value_is_checked_and_counted() {
+    let dir = TestDir::new("sqlite-long-value");
+    let file = dir.join("long.db");
+    sqlite_file(&file, "CREATE TABLE t(a CHECK (length(hex(a)) = 2 * length(a))); INSERT INTO t VALUES(randomblob(3000000));");
+    let mut allowance = Allowance::of(Limits::for_a_dump_of(fs::metadata(&file).unwrap().len()), &file);
+    assert_eq!(check(&file, Depth::Full, &mut allowance), Ok(Health::Whole));
+    assert_eq!(count(&file, &mut allowance), Ok((1, 1)));
+}
+
 /// SQLite sorted a large index in `/var/tmp`, where nobody looked at the free room. It has one folder for the
 /// whole program, so this test starts itself again and is alone there.
 #[test]
