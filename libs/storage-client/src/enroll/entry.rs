@@ -7,8 +7,8 @@ use azlin_regbase::{document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, 
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
     admit, apply, canonical_of, check_change, entry_bytes, entry_hash, read_entry,
-    verify_signatures, BadChange, DecodedEntry, Device, EntryCodec, Invalid, Op, RawEntry, Refusal,
-    SentEntry, Signer, TeamState, TooLong, TrustedKeys, TEAM_LOG_DOMAIN,
+    verify_signatures, BadChange, DecodedEntry, Device, EntryCodec, Invalid, Op, PasskeyParty,
+    RawEntry, Refusal, SentEntry, Signer, TeamState, TooLong, TrustedKeys, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
     values::{List, Setting, Signatures, TeamEntryBytes},
@@ -178,7 +178,8 @@ impl Signed {
             .map(as_read)
             .collect::<Result<Vec<RawEntry>, Refusal>>()?;
         check_change(log, &raw, now)?;
-        let (checks, trusted) = (document_verifier(), TrustedKeys::none());
+        let checks = document_verifier();
+        let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
         let mut after = log.clone();
         for entry in &raw {
             let proposal = verify_signatures(&after, entry, &checks, &trusted, &EntryCodec)?;
