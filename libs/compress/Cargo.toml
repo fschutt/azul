@@ -13,14 +13,14 @@ zstd = { version = "0.14.3", default-features = false }
 # brotli where it beats zstd (text, markup, source code). Pure Rust; already in Cargo.lock.
 brotli = "8"
 # Lossless JPEG recompression (Lepton), pure Rust, `forbid(unsafe_code)`. Pinned exactly: every
-# version we ever write with must stay decodable (see FORMAT.md).
-lepton_jpeg = "=0.5.9"
+# version we ever write with must stay decodable (see FORMAT.md). Feature `pictures`.
+lepton_jpeg = { version = "=0.5.9", optional = true }
 # The packed header of a Lepton stream is read once before Lepton reads it (already in Cargo.lock: Lepton unpacks it with the same).
 flate2 = "1"
 # Deflate reconstruction (PDF, ZIP and Office, PNG, gzip): preflate-rs 0.7.6 vendored without its
 # LGPL dependency. Its output is stored bytes, so it lives in this repository and changes only
-# with a new transform version.
-azlin-preflate = { path = "../preflate" }
+# with a new transform version. Feature `pictures`.
+azlin-preflate = { path = "../preflate", optional = true }
 # The CRC-32 of each PNG IDAT chunk the decoder writes back (already in Cargo.lock).
 crc32fast = "1"
 # The container's end-to-end check of the decoded file: the BLAKE3 of the file, through the hash
@@ -32,6 +32,12 @@ azlin-contain = { path = "../contain" }
 zeroize = "1"
 
 [features]
+default = ["pictures"]
+# The whole-file transforms: JPEG images through Lepton, and the deflate streams of PDF, Office, ZIP, PNG and gzip files
+# rebuilt from their plain text. Every app has them. A program on a server that only reads a drive's list (azctl) leaves
+# them out with `default-features = false`, and with them ten crates. It then writes no transform, and a file that has one
+# is `Error::Unsupported` ("this program cannot open it"), never `Damaged`.
+pictures = ["dep:lepton_jpeg", "dep:azlin-preflate"]
 # The corpus round trip (`tests/corpus.rs`) reads a folder of real files that is not in the repository (the measurement corpus:
 # Silesia, photos, documents), so it is ignored unless this is on (OFF by default, in no workflow):
 #   AZLIN_COMPRESS_CORPUS=/path/to/corpus cargo test -p azlin-compress --test corpus --features real-corpus-tests
@@ -40,3 +46,29 @@ real-corpus-tests = []
 [dev-dependencies]
 # The CRC-32s of the tests' deflate streams (gzip, zlib, ZIP members, PNG IDAT). In Cargo.lock through lepton_jpeg.
 crc32fast = "1"
+
+# These tests make or open transforms. `tests/without_pictures.rs` is the test of a program that has none:
+#   cargo test -p azlin-compress --no-default-features
+[[test]]
+name = "corpus"
+required-features = ["pictures"]
+
+[[test]]
+name = "deflate"
+required-features = ["pictures"]
+
+[[test]]
+name = "golden"
+required-features = ["pictures"]
+
+[[test]]
+name = "jpeg"
+required-features = ["pictures"]
+
+[[test]]
+name = "poison_pill"
+required-features = ["pictures"]
+
+[[test]]
+name = "roundtrip"
+required-features = ["pictures"]
