@@ -53,8 +53,8 @@ pub struct KeyWindow {
     pub not_after: Option<LeaderTime>,
     /// The first second from which what this key signs is NOT trusted any more, because the key is
     /// revoked (stolen or lost), from the registry's revocation row; `None`: not revoked. A verifier
-    /// refuses what a revoked key signed when the time the signed claim carries (an entitlement's issue
-    /// day) is at or after `revoked_from`, whatever `not_after` says: azlin-creds'
+    /// refuses what a revoked key signed when the day of the signed claim (an entitlement's issue day) is
+    /// the day of `revoked_from` or a later one, whatever `not_after` says: azlin-creds'
     /// `verify_entitlement` answers `Revoked`. A claim dated before `revoked_from` is out of this
     /// field's reach, so the registry sets it to the earliest second the key may have been in other
     /// hands (the window's `not_before` when that is unknown, which refuses every date of the window).
