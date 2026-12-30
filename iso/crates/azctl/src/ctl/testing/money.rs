@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::dev_helpers::DevView;
-use super::purchase::{azctl, azctl_doc, expect, issue_one, signup, tick, Purchase, Stack};
+use super::purchase::{
+    azctl, azctl_doc, expect, issue_one, signup, tick, with_price, Purchase, Stack,
+};
 use super::Suite;
 
 /// The money a payer's month or year is: what the suite buys.
@@ -668,10 +670,11 @@ pub async fn run(view: &DevView) -> Suite {
     s.run_text("a provider that hangs is given up after its own timeout", || async {
         let (status, v) = st.sandbox("/_dev/hang", json!({"prefix": "/stripe/v1/checkout/sessions", "secs": 90})).await?;
         expect(status == 200, format!("hang {status}: {v}"))?;
-        let started = Instant::now();
         let (_, public) = azlin_proto::claim::generate();
         let order = json!({"tier": TIER, "months": 12, "provider": "fake-stripe", "method": "card", "surface": "page",
                            "claim_key": azlin_proto::b64(&public), "withdrawal_consent": true, "vat_country": "DE", "country": "DE"});
+        let order = with_price(&st.http, &st.token, order).await?;
+        let started = Instant::now();
         let (status, v) = st.json_within(st.http.post(format!("{}/v1/checkout", st.token)).json(&order), PROVIDER_TIMEOUT + SLACK * 4).await?;
         let took = started.elapsed();
         expect(status == 502 && v["error"] == "provider_unavailable", format!("{status}: {v}"))?;
@@ -687,10 +690,10 @@ pub async fn run(view: &DevView) -> Suite {
             expect(status == 403 && v["error"] == "blocked_country", format!("{path}: {status} {v}"))?;
         }
         let (_, public) = azlin_proto::claim::generate();
-        let (status, v) = st
-            .post("/v1/checkout", json!({"tier": TIER, "months": 12, "method": "card", "vat_country": "RU", "country": "RU",
-                                         "withdrawal_consent": true, "claim_key": azlin_proto::b64(&public)}))
-            .await?;
+        let order = json!({"tier": TIER, "months": 12, "method": "card", "vat_country": "RU", "country": "RU",
+                           "withdrawal_consent": true, "claim_key": azlin_proto::b64(&public)});
+        let order = with_price(&st.http, &st.token, order).await?;
+        let (status, v) = st.post("/v1/checkout", order).await?;
         expect(status == 403 && v["error"] == "blocked_country", format!("a checkout from RU: {status} {v}"))?;
         Ok("RU: 403 three times".into())
     })

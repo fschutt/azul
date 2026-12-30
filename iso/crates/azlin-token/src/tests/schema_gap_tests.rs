@@ -155,11 +155,12 @@ fn x_ar3_n6_a_refresh_on_a_database_without_its_announcements_is_unavailable_not
 /// the control on a whole database stores it.
 #[test]
 fn x_ar3_n6_a_checkout_on_a_database_without_the_tax_tables_is_unavailable_and_makes_none() {
-    use crate::price_tests::{decided, T0};
+    use crate::price_tests::{decided, shown, T0};
     let order = || {
         let (_, public) = azlin_proto::claim::generate();
         json!({
             "tier": "1TB", "method": "sepa", "months": 12, "country": "DE",
+            "shown": shown(1, 5999, "EUR"),
             "claim_key": azlin_proto::b64(&public),
         })
         .to_string()
