@@ -168,7 +168,7 @@ fn comes_in(folder: &AccountFolder, device: &ThisDevice) -> Result<(), Fault> {
 }
 
 /// Signs in for the first time. The server that is asked can be a moment behind the one that took the entry.
-fn first_credential(device: &ThisDevice) -> Result<(), Fault> {
+pub(super) fn first_credential(device: &ThisDevice) -> Result<(), Fault> {
     let began = Instant::now();
     loop {
         match device.renew() {

@@ -67,6 +67,7 @@ use crate::{
         keys::load_key_chain,
         to_hex, CryptoError, DriveKey, FileKey, KeyId, ObjectId, ShareKey, WrappedKey,
     },
+    content::ChunkedFile,
     ctl::Quiet,
     folder_record,
     key::{check_key, check_prefix},
@@ -119,6 +120,18 @@ impl StoredObject {
     }
 }
 
+/// Where the bytes of a path are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // an entry with an object is the common case, and a listing reads them one after the other
+pub enum Content {
+    /// A folder marker (a path that ends in `/`) has none.
+    Folder,
+    /// In an object of the bucket: the file's own, or a pack of small files ([`crate::packing`]).
+    Object(StoredObject),
+    /// Cut into chunks, which lie in packs ([`crate::content`]).
+    Chunks(Arc<ChunkedFile>),
+}
+
 /// What the index keeps for one path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexEntry {
@@ -127,22 +140,88 @@ pub struct IndexEntry {
     pub size: u64,
     /// Last modified, in seconds since 1970-01-01 UTC.
     pub modified: Option<u64>,
-    /// The AZL1 object; `None` for a folder marker (a path ending in `/`).
-    pub object: Option<StoredObject>,
+    pub content: Content,
 }
 
 impl IndexEntry {
-    /// The id of the entry's object: the version the entity tag names (for a packed file not
-    /// a bucket object, see [`IndexEntry::bucket_object`]).
+    /// The entry of a file whose bytes are in chunks.
     #[must_use]
-    pub fn object_id(&self) -> Option<ObjectId> {
-        self.object.as_ref().map(|object| object.id)
+    pub fn of_chunks(file: Arc<ChunkedFile>) -> IndexEntry {
+        IndexEntry {
+            size: file.size(),
+            modified: file.modified(),
+            content: Content::Chunks(file),
+        }
     }
 
-    /// The bucket object that holds the entry's bytes ([`StoredObject::bucket_object`]).
+    /// The object of the bucket that holds the bytes; `None` for a folder, and for a file in chunks.
+    #[must_use]
+    pub fn object(&self) -> Option<&StoredObject> {
+        match &self.content {
+            Content::Object(object) => Some(object),
+            Content::Folder | Content::Chunks(_) => None,
+        }
+    }
+
+    pub(crate) fn object_mut(&mut self) -> Option<&mut StoredObject> {
+        match &mut self.content {
+            Content::Object(object) => Some(object),
+            Content::Folder | Content::Chunks(_) => None,
+        }
+    }
+
+    /// The chunks that hold the bytes; `None` for a folder, and for a file in an object.
+    #[must_use]
+    pub fn chunks(&self) -> Option<&Arc<ChunkedFile>> {
+        match &self.content {
+            Content::Chunks(file) => Some(file),
+            Content::Folder | Content::Object(_) => None,
+        }
+    }
+
+    /// Whether it is a file, and no folder marker.
+    #[must_use]
+    pub fn is_file(&self) -> bool {
+        match &self.content {
+            Content::Object(_) | Content::Chunks(_) => true,
+            Content::Folder => false,
+        }
+    }
+
+    /// Gives it this time, in seconds since 1970. A pointer of chunks has the time in it, so this makes another version of such a file.
+    pub(crate) fn date(&mut self, now: u64) -> Result<(), DriveError> {
+        if let Content::Chunks(file) = &mut self.content {
+            *file = Arc::new(file.dated(now)?);
+        }
+        self.modified = Some(now);
+        Ok(())
+    }
+
+    /// The BLAKE3 of the file's bytes.
+    #[must_use]
+    pub fn blake3(&self) -> Option<[u8; 32]> {
+        match &self.content {
+            Content::Folder => None,
+            Content::Object(object) => Some(object.blake3),
+            Content::Chunks(file) => Some(file.blake3()),
+        }
+    }
+
+    /// The id of this version, which the entity tag names: the id of its object, or for a file in chunks one that its pointer gives. (For a packed
+    /// file it is no object of the bucket, see [`IndexEntry::bucket_object`].)
+    #[must_use]
+    pub fn object_id(&self) -> Option<ObjectId> {
+        match &self.content {
+            Content::Folder => None,
+            Content::Object(object) => Some(object.id),
+            Content::Chunks(file) => Some(file.id()),
+        }
+    }
+
+    /// The bucket object that holds the entry's bytes ([`StoredObject::bucket_object`]); a file in chunks has none of its own.
     #[must_use]
     pub fn bucket_object(&self) -> Option<ObjectId> {
-        self.object.as_ref().map(StoredObject::bucket_object)
+        self.object().map(StoredObject::bucket_object)
     }
 
     /// The expectation that a path names this very entry.
@@ -150,7 +229,9 @@ impl IndexEntry {
     pub fn as_it_is(&self) -> Expect {
         match (self.object_id(), self.bucket_object()) {
             (Some(version), Some(object)) => Expect::Stored { version, object },
-            _ => Expect::Present,
+            // The cleaning moves chunks into another pack without a change of the pointer, so the version says everything.
+            (Some(version), None) => Expect::Object(version),
+            (None, _) => Expect::Present,
         }
     }
 }
@@ -1960,6 +2041,14 @@ pub(crate) fn info_of(path: String, entry: &IndexEntry) -> ObjectInfo {
     }
 }
 
+/// The answer for an entry whose bytes are in no object, where only an object will do: a folder marker is no file, and a file in chunks has none.
+pub(crate) fn not_in_an_object(key: &str, entry: &IndexEntry) -> DriveError {
+    match &entry.content {
+        Content::Folder | Content::Object(_) => DriveError::NotFound { key: key.to_string() },
+        Content::Chunks(_) => DriveError::Unsupported(format!("{key}: its bytes are cut into chunks, and this needs a file in an object of its own")),
+    }
+}
+
 /// A failed read of an object through a drive: the drive's own error, or the format's.
 #[derive(Debug)]
 pub enum ReadError {
@@ -2463,11 +2552,9 @@ impl<D: Drive> EncryptedDrive<D> {
         pin: Option<&str>,
     ) -> Result<Vec<u8>, DriveError> {
         let entry = self.entry(key)?;
-        let Some(object) = &entry.object else {
-            return Err(DriveError::NotFound {
-                key: key.to_string(),
-            });
-        };
+        if !entry.is_file() {
+            return Err(DriveError::NotFound { key: key.to_string() });
+        }
         if let Some(tag) = pin {
             if !same_etag(info_of(key.to_string(), &entry).etag.as_deref(), tag) {
                 return Err(DriveError::Conflict {
@@ -2487,6 +2574,10 @@ impl<D: Drive> EncryptedDrive<D> {
         if end < range.start {
             return Err(out_of_range());
         }
+        let object = match &entry.content {
+            Content::Object(object) => object,
+            Content::Folder | Content::Chunks(_) => return Err(not_in_an_object(key, &entry)),
+        };
         if let Some(packed) = &object.packed {
             // A packed file is small: it is read whole (one ranged GET) and cut here.
             let plain = zeroize::Zeroizing::new(self.read_packed(key, &entry, object, packed)?);
@@ -2500,7 +2591,7 @@ impl<D: Drive> EncryptedDrive<D> {
 
     /// The object of the file `path` (a folder marker has none: not found as a file).
     fn object_of(&self, path: &str) -> Result<StoredObject, DriveError> {
-        self.entry(path)?.object.ok_or_else(|| DriveError::NotFound {
+        self.entry(path)?.object().cloned().ok_or_else(|| DriveError::NotFound {
             key: path.to_string(),
         })
     }
@@ -2617,7 +2708,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let entry = IndexEntry {
             size: summary.plaintext_size,
             modified: Some(now_unix()),
-            object: Some(StoredObject {
+            content: Content::Object(StoredObject {
                 id,
                 stored_size: summary.object_len,
                 blake3: summary.blake3,
@@ -2801,7 +2892,7 @@ impl<D: Drive> EncryptedDrive<D> {
         keep: &dyn Fn(&ObjectSummary) -> bool,
         before_bind: &dyn Fn(),
     ) -> Result<Rewrite, DriveError> {
-        let Some(old) = &entry.object else {
+        let Some(old) = entry.object() else {
             return Err(DriveError::NotFound {
                 key: path.to_string(),
             });
@@ -2825,7 +2916,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let new_entry = IndexEntry {
             size: entry.size,
             modified: entry.modified,
-            object: Some(StoredObject {
+            content: Content::Object(StoredObject {
                 id,
                 stored_size: summary.object_len,
                 blake3: summary.blake3,
@@ -2884,10 +2975,8 @@ impl<D: Drive> EncryptedDrive<D> {
     /// version); its record in the pack becomes garbage. Its new object.
     pub(crate) fn promote(&self, path: &str) -> Result<StoredObject, DriveError> {
         let entry = self.entry(path)?;
-        let Some(object) = entry.object.clone() else {
-            return Err(DriveError::NotFound {
-                key: path.to_string(),
-            });
+        let Some(object) = entry.object().cloned() else {
+            return Err(not_in_an_object(path, &entry));
         };
         let Some(packed) = object.packed.clone() else {
             return Ok(object);
@@ -2911,7 +3000,7 @@ impl<D: Drive> EncryptedDrive<D> {
             entry: IndexEntry {
                 size: entry.size,
                 modified: entry.modified,
-                object: Some(own.clone()),
+                content: Content::Object(own.clone()),
             },
             expect: Expect::Object(object.id),
         };
@@ -2940,11 +3029,20 @@ impl<D: Drive> EncryptedDrive<D> {
         let mut totals = Totals::default();
         let mut seen: HashSet<ObjectId> = HashSet::new();
         for (_, entry) in self.all_entries("")? {
-            let Some(object) = entry.object.as_ref() else {
+            if !entry.is_file() {
                 continue;
-            };
+            }
             totals.files += 1;
             totals.original_bytes += entry.size;
+            let object = match &entry.content {
+                Content::Object(object) => object,
+                // Two files can have the same chunks, and then this counts them twice.
+                Content::Chunks(file) => {
+                    totals.stored_bytes += file.stored_size();
+                    continue;
+                }
+                Content::Folder => continue,
+            };
             if seen.insert(object.bucket_object()) {
                 totals.stored_bytes += object
                     .packed
@@ -3171,7 +3269,7 @@ impl<D: Drive> EncryptedDrive<D> {
         Ok(IndexEntry {
             size: summary.plaintext_size,
             modified: Some(now_unix()),
-            object: Some(StoredObject {
+            content: Content::Object(StoredObject {
                 id,
                 stored_size: summary.object_len,
                 blake3: summary.blake3,
@@ -3510,13 +3608,12 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
     /// index's.
     fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
         let entry = self.entry(key)?;
-        let Some(object) = entry.object.clone() else {
-            return Err(DriveError::NotFound {
-                key: key.to_string(),
-            });
+        let object = match &entry.content {
+            Content::Object(object) => object,
+            Content::Folder | Content::Chunks(_) => return Err(not_in_an_object(key, &entry)),
         };
         if let Some(packed) = &object.packed {
-            return self.read_packed(key, &entry, &object, packed);
+            return self.read_packed(key, &entry, object, packed);
         }
         let file_key = self
             .unwrap_file_key(&object.wrapped_key, &object.id)
@@ -3727,7 +3824,7 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
                 path: from.to_string(),
                 expect: Self::expect_of(&entry),
             };
-            entry.modified = Some(now_unix());
+            entry.date(now_unix())?;
             let put = IndexChange::Put {
                 path: to.to_string(),
                 entry,
@@ -3757,7 +3854,7 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
             entry: IndexEntry {
                 size: 0,
                 modified: Some(now_unix()),
-                object: None,
+                content: Content::Folder,
             },
             expect: Expect::Any,
         }])?;
@@ -3848,11 +3945,14 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
             String::from("Encryption"),
             String::from("AZL1 (XChaCha20-Poly1305, on this device)"),
         )];
-        if let Some(object) = &entry.object {
-            pairs.push((
-                crate::CONTENT_HASH_METADATA.to_string(),
-                to_hex(&object.blake3),
-            ));
+        if let Some(hash) = entry.blake3() {
+            pairs.push((crate::CONTENT_HASH_METADATA.to_string(), to_hex(&hash)));
+        }
+        if let Some(file) = entry.chunks() {
+            pairs.push((String::from("Stored size"), format!("{} bytes", file.stored_size())));
+            pairs.push((String::from("Pieces"), file.pieces().to_string()));
+        }
+        if let Some(object) = entry.object() {
             pairs.push((
                 String::from("Stored size"),
                 format!("{} bytes", object.stored_size),

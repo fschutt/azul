@@ -526,18 +526,18 @@ pub async fn keep_names(
     names: &Names,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<(), NotKept> {
-    tell_damaged(client, names.damaged()).await?;
+    let told = tell_damaged(client, names.damaged()).await;
     let Some(key) = names.key() else {
-        return Ok(());
+        return Ok(told?);
     };
     let missing = match client.missing_keys(KeyOf::Names, Epoch::FIRST).await {
         Ok(missing) => missing.to_check(),
         // The server knows of a newer log, in which this person has no claim to the key.
-        Err(NotDone::Refused(_)) => return Ok(()),
+        Err(NotDone::Refused(_)) => return Ok(told?),
         Err(why) => return Err(why.into()),
     };
     for part in lists.names_key_for_others(key, &missing, ent)? {
         client.add_keys(&part).await?;
     }
-    Ok(())
+    Ok(told?)
 }

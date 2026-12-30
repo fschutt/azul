@@ -346,7 +346,7 @@ fn is_same_file(objects: &Objects, one: Side, other: Side) -> bool {
     let (Some(mut one), Some(other)) = (entry(&one), entry(&other)) else {
         return false;
     };
-    if let (Some(one), Some(other)) = (one.object.as_mut(), other.object.as_ref()) {
+    if let (Some(one), Some(other)) = (one.object_mut(), other.object()) {
         one.wrapped_key = other.wrapped_key.clone();
     }
     one == other

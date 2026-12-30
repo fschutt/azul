@@ -13,7 +13,8 @@ use azlin_wire::{
     verbs::{KeyOf, NewWraps, WrapAt, WrapKind, WrapPlace},
 };
 
-use crate::{Client, NotDone};
+use super::servers::Servers;
+use crate::NotDone;
 
 /// An envelope that is sealed to a key of this person or this device, and that holds no key or another one than the log or
 /// the member list names.
@@ -67,15 +68,18 @@ impl Damaged {
 ///
 /// The question has no answer. When the servers do not take the word of this device, for example because it has said the
 /// same three times today, that is no error: the next day it says it again.
-pub async fn tell_damaged(client: &Client, damaged: &[Damaged]) -> Result<(), NotDone> {
+pub(crate) async fn tell_damaged(
+    servers: &impl Servers,
+    damaged: &[Damaged],
+) -> Result<(), NotDone> {
     for part in damaged.chunks(DAMAGED_MOST as usize) {
         let places = part.iter().map(|damaged| damaged.at).collect();
         let (Some(keys), Some(damaged)) = (List::new(Vec::new()), List::new(places)) else {
             // No part is longer than the list.
             continue;
         };
-        match client.add_keys(&NewWraps { keys, damaged }).await {
-            Ok(_) | Err(NotDone::Refused(_)) => {}
+        match servers.add(&NewWraps { keys, damaged }).await {
+            Ok(()) | Err(NotDone::Refused(_)) => {}
             Err(why) => return Err(why),
         }
     }

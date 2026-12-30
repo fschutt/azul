@@ -88,6 +88,7 @@ impl From<Fault> for NotOpen {
             Fault::Keychain(KeyringError::Deferred | KeyringError::NotAsked) => NotOpen::NeedsUser,
             Fault::Keychain(KeyringError::Unavailable) => NotOpen::Stays(Text::key("azdrive-keyring-unavailable")),
             Fault::NoAnswer(_) | Fault::NoTime(_) => NotOpen::Later(Text::key("azdrive-account-offline")),
+            Fault::Drive(why) => no_drive(&why),
             Fault::InUse => NotOpen::Later(Text::key("azdrive-account-in-use")),
             Fault::Waits { until } => NotOpen::Later(match until {
                 Some(until) => because("azdrive-account-waits-until", &crate::browse::format_modified(Some(until.as_secs()), &chrono::Local)),
@@ -107,6 +108,7 @@ impl From<Fault> for NotOpen {
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
             | Fault::Paper(_)
+            | Fault::Invitation(_)
             | Fault::NoNewKey(_)
             | Fault::NoKeys(_)
             | Fault::CodeTooOld

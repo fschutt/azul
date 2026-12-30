@@ -17,6 +17,8 @@ publish = false
 [dependencies]
 # The files of a drive as the packs of azlin/1.
 azlin-content = { path = "../content", optional = true }
+azlin-keys = { path = "../keys", default-features = false, optional = true }
+azlin-cbor = { path = "../cbor", optional = true }
 # The mark of a build whose features weaken a check. Only such a feature brings it.
 azlin-build-marker = { path = "../build-marker", optional = true }
 # No new crates in the tree: sha2 0.10 and hmac 0.12 already come in through
@@ -184,6 +186,8 @@ encryption = [
     "dep:toml",
     "dep:azlin-drop",
     "dep:azlin-content",
+    "dep:azlin-keys",
+    "dep:azlin-cbor",
 ]
 # The drive index's query cache (search, largest, recent, totals) in a local SQLite.
 index-cache = ["encryption", "dep:turso", "dep:aegis"]
