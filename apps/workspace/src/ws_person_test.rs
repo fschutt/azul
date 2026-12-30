@@ -231,6 +231,27 @@ fn without_the_code_nobody_comes_in() {
     assert_eq!((system.password_field(), system.further_question()), (None, None));
 }
 
+/// Nobody types the code until the time is over: the question counts as closed, whoever of the two notices the end first. The computer did ask
+/// for the password, so the page must not say that it asks for something else.
+#[test]
+fn a_code_that_nobody_types_closes_the_question() {
+    let system = Arc::new(SystemCheck::with(Arc::new(WithPhone)));
+    let asked = ask_one(&system);
+    system.answered(BiometricResult::Unavailable);
+    types_and_then(&system, || {
+        // the check ends first
+        system.checked(asked.number, &Checked::NotChecked(Cause::AskedForMore));
+        assert_eq!(system.password_field(), Some(PasswordField::WaitsForMore));
+        // then the work that waits for the yes
+        assert_eq!(system.wait(asked.number, Duration::ZERO), Err(CheckError::Cancelled));
+        // the check itself looks again when it is woken
+        system.said.notify_all();
+    });
+    assert_eq!((system.password_field(), system.further_question()), (None, None));
+    drop(asked);
+    drop(ask_one(&system));
+}
+
 #[test]
 fn a_question_that_nobody_waits_for_leaves_nothing_open() {
     // the work ended before the system answered: the dialog stands there, and no other question is asked
