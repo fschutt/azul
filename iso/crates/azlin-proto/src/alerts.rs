@@ -2466,8 +2466,8 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
     let age = n.heartbeat_age(crate::units::UnixSecs::new(now));
     let down_after = NODE_DOWN_SECS.max(f.down_secs);
     // one that joins has not reported yet, and that is no silence
-    let silent = crate::watcher::is_silent(age, down_after)
-        && !n.joining(crate::units::UnixSecs::new(now));
+    let silent =
+        crate::watcher::is_silent(age, down_after) && !n.joining(crate::units::UnixSecs::new(now));
     // a proof explains the silence of the node it was verified for and of no other (X-DELTA-NODE6-6): one that names
     // another node counts as none here, and the run says so
     let own = u64::try_from(n.id).ok();
@@ -2498,8 +2498,11 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
             shapes: claims,
         });
     // what the node reports about itself counts only while it reports: a silent node's last
-    // conditions would only grow older
-    let reporting = !crate::watcher::is_silent(age, down_after);
+    // conditions would only grow older. A report whose stamp lies in the future has two readings: the
+    // node runs with a wrong clock, or it stopped after that report. Nobody else has heard it, so one
+    // look cannot tell them apart, and the operator reads both: node-down, and what it reported
+    let from_the_future = n.heard_age.is_none() && age.is_some_and(|age| age < 0);
+    let reporting = from_the_future || !crate::watcher::is_silent(age, down_after);
     if reporting {
         let c = &n.conditions;
         let ahead = n.clock_off(crate::units::UnixSecs::new(now));

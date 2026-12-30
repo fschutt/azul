@@ -6,10 +6,14 @@ fn visitor(n: u32) -> Visitor {
     Visitor::from_bytes(bytes)
 }
 
-fn door(n: u32) -> Door {
+fn key(n: u32) -> DoorKey {
     let mut bytes = [0; 16];
     bytes[..4].copy_from_slice(&n.to_be_bytes());
-    Door::from_bytes(bytes)
+    DoorKey::from_bytes(bytes)
+}
+
+fn door(n: u32) -> Door {
+    Door::Link(key(n))
 }
 
 /// Types a wrong password: the try is taken and not given back.
@@ -116,17 +120,48 @@ fn a_clock_that_goes_back_locks_nobody_out() {
 #[test]
 fn links_that_somebody_makes_up_do_not_wipe_the_tries_at_a_real_one() {
     let mut table = Guesses::new(100);
+    for _ in 0..GUESSES_OF_ONE {
+        wrong(&mut table, 1, 1, 10_000).unwrap();
+    }
+    for made_up in 0..5_000 {
+        for _ in 0..GUESSES_OF_ONE {
+            let taken = table.take(visitor(made_up), Door::Nowhere(key(made_up)), 10_001);
+            assert!(taken.is_ok(), "address {made_up}");
+        }
+    }
+    let stopped = TooMany {
+        whose: Whose::Yours,
+        until: 13_600,
+    };
+    assert_eq!(wrong(&mut table, 1, 1, 10_002), Err(stopped));
+    // an address without a link is counted like a link
+    let last = Door::Nowhere(key(4_999));
+    assert_eq!(
+        table.take(visitor(4_999), last, 10_002).map(drop),
+        Err(TooMany {
+            until: 13_601,
+            ..stopped
+        })
+    );
+}
+
+/// Five thousand visitors type a wrong password at five thousand links. The one at whose link 200 tries were
+/// taken stays shut.
+#[test]
+fn a_full_table_forgets_the_fewest_tries_first() {
+    let mut table = Guesses::new(100);
     for who in 0..40 {
         for _ in 0..GUESSES_OF_ONE {
             wrong(&mut table, who, 1, 10_000).unwrap();
         }
     }
-    for made_up in 2..5_000 {
-        wrong(&mut table, made_up, made_up, 10_001).unwrap();
+    for other in 2..5_000 {
+        wrong(&mut table, other, other, 10_001).unwrap();
     }
-    assert!(table.of_one.hours.len() <= 100 && table.of_all.hours.len() <= 100);
-    assert_eq!(table.of_one.hours.len(), table.of_one.order.len());
-    assert_eq!(table.of_all.hours.len(), table.of_all.order.len());
+    let Table { of_one, of_all } = &table.links;
+    assert!(of_one.hours.len() <= 100 && of_all.hours.len() <= 100);
+    assert_eq!(of_one.hours.len(), of_one.order.len());
+    assert_eq!(of_all.hours.len(), of_all.order.len());
     let shut = TooMany {
         whose: Whose::Everybodys,
         until: 13_600,

@@ -5,7 +5,7 @@
 //! that asks for a `Hash48` (the example in `libs/seams/src/hash.rs` that must not compile). This gate finds the place
 //! that asks for a `Hash32` itself. Example: a new kind of record with `prev: Hash32`.
 
-use azul_srcgate::{Allow, Budget, Gate, Located, Orphans, Rule, PROGRAMS};
+use azul_srcgate::{Allow, Budget, Gate, Located, Orphans, Root, Rule, PROGRAMS};
 
 const NAMED: &str = "short-hash-named";
 
@@ -90,6 +90,65 @@ fn gate(allowed: &'static [Allow]) -> Gate<'static> {
 #[test]
 fn a_short_hash_is_no_id() {
     gate(ALLOWED).run();
+}
+
+const DIRECT: &str = "blake3-direct";
+
+/// The kit of the spaces called some things by a plain BLAKE3, past azlin-seams. What stays is no id.
+const DIRECT_ALLOWED: &[Allow] = &[
+    Allow::file(
+        "libs/space-kit/src/documents.rs",
+        "the name of a note that nobody else compares, and whether a file on the drive has changed",
+    ),
+    Allow::file(
+        "libs/space-kit/src/folder.rs",
+        "which of the 256 locks of a folder a file has",
+    ),
+    Allow::file(
+        "libs/space-kit/src/service.rs",
+        "the name in the keyring of this device",
+    ),
+    Allow::file(
+        "libs/space-kit/src/uploads.rs",
+        "what the index of a drive calls the bytes of a file",
+    ),
+];
+
+fn direct(t: &[Located]) -> Vec<usize> {
+    t.iter()
+        .filter(|x| x.tok.is_ident("blake3_256"))
+        .map(|x| x.line)
+        .collect()
+}
+
+fn direct_gate(allowed: &'static [Allow]) -> Gate<'static> {
+    Gate {
+        name: "the kit of the spaces calls nothing by a short hash of its own",
+        roots: &[Root {
+            dir: "libs/space-kit/src",
+            min_files: 20,
+        }],
+        rules: vec![Rule::new(
+            DIRECT,
+            direct,
+            &[
+                "use azul_crypto::hash::blake3_256;",
+                "let id = hex(&blake3_256(sealed));",
+            ],
+            &[
+                "let id = hash48(DOMAIN, &[sealed]);",
+                "// blake3_256 is short",
+                "let key = blake3_keyed(&key, raw);",
+            ],
+        )],
+        budget: Budget(allowed),
+        orphans: Orphans::Ignore,
+    }
+}
+
+#[test]
+fn the_kit_of_the_spaces_makes_no_short_id() {
+    direct_gate(DIRECT_ALLOWED).run();
 }
 
 #[test]

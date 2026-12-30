@@ -4,23 +4,21 @@
 use std::sync::Arc;
 
 use azul_appkit_config::operators::{
-    sign_card, Adding, CardBody, Operator, OperatorLink, PriceKeyText, MAX_OPERATORS,
+    sign_card, Adding, CardBody, Operator, OperatorLink, MAX_OPERATORS,
 };
 use azul_crypto::{
     registry::SUITE_STRONG_1024,
     rng::OsRng,
-    sig::{self, sig_keygen, SigningKeys},
-    Policy,
+    sig::{sig_keygen, SigningKeys},
 };
 use azul_storage::{
     config::{keyring_key, DriveAuth, DriveEntry, DriveLocation},
     keyring::{KeyringNamespace, KeyringStore, MemoryKeyring},
-    operator::{OperatorTrust, PriceKey},
+    operator::OperatorTrust,
     testing::TempDir,
     trust::TrustClass,
     HttpCall, HttpReply, Transport,
 };
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 use super::{grant_key, header, json as reply, Fake, Shared};
@@ -30,7 +28,6 @@ use crate::{
     drive::{opened_at, AzlinAccount, TransportFactory},
     operators::{bind, family_of, fetch_card, split, test_cluster, OperatorProblem, OperatorStore},
     pending::{self, PendingCheckout, Polled, Transient},
-    prices::{self, Whose},
     shared::{RefreshOutcome, SharedKeyring},
     state::StateDir,
     token::TokenError,
@@ -40,17 +37,10 @@ use crate::{
 const LIVE: &str = "https://token.azlin.io";
 
 /// An operator with its keys, and the server that answers for it.
-struct Party {
+pub(super) struct Party {
     keys: SigningKeys,
-    card: Operator,
+    pub(super) card: Operator,
     fake: Arc<Fake>,
-}
-
-/// The price key made from one byte, and its public half as a card writes it.
-fn price_key(seed: u8) -> (SigningKeys, String) {
-    let keys = SigningKeys::from_bytes(SUITE_STRONG_1024, &[seed; 64]).unwrap();
-    let public = STANDARD.encode(keys.verify_keys().to_bytes());
-    (keys, public)
 }
 
 fn body(name: &str, host: &str, serial: u64) -> CardBody {
@@ -61,11 +51,7 @@ fn body(name: &str, host: &str, serial: u64) -> CardBody {
         contact: String::new(),
         serial,
         test: false,
-        price_keys: vec![PriceKeyText {
-            generation: 4,
-            suite: 3,
-            key: price_key(9).1,
-        }],
+        prices: Some(super::prices::anchor(1).to_string()),
     }
 }
 
@@ -86,7 +72,7 @@ fn answer(host: &str, id: &str, token: &str) -> Value {
 }
 
 /// An operator whose server signs up `d_1`, rotates its token, invites, and answers everything else with `{}`.
-fn party(name: &str, host: &'static str) -> Party {
+pub(super) fn party(name: &str, host: &'static str) -> Party {
     let (_, keys) = sig_keygen(SUITE_STRONG_1024, &mut OsRng).unwrap();
     let card = read(&keys, &body(name, host, 1));
     let fake = Fake::new(move |call, _| {
@@ -109,7 +95,7 @@ fn party(name: &str, host: &'static str) -> Party {
 }
 
 /// The transport the apps make for an operator: its card's hosts, and the operator it says it is of.
-struct Of(Arc<Fake>, OperatorTrust);
+pub(super) struct Of(pub(super) Arc<Fake>, pub(super) OperatorTrust);
 
 impl Transport for Of {
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
@@ -136,7 +122,7 @@ impl Party {
         Arc::new(move || Box::new(Of(fake.clone(), trust.clone())) as Box<dyn Transport>)
     }
 
-    fn url(&self) -> &str {
+    pub(super) fn url(&self) -> &str {
         self.card.token_server()
     }
 
@@ -797,297 +783,4 @@ fn an_order_is_asked_about_where_it_was_made_and_nowhere_else() {
         pending::begin(&shared, &here),
         Ok(pending::Begun::Fresh)
     ));
-}
-
-// ==== Prices ====
-
-const NOW: i64 = 1_800_000_000;
-
-fn ladder(version: u64, year_cents: i64) -> azlin_contract::PriceLadder {
-    serde_json::from_value(json!({
-        "version": version, "name": "default", "currency": "EUR", "active_from": 1_700_000_000,
-        "tiers": [{"id": "100GB", "quota_bytes": 100_000_000_000_i64,
-            "prices": {"EUR": {"month_cents": 199, "year_cents": year_cents}}}],
-        "sell_limit_permille": 1000, "growth_alert_permille": 700, "fill_alert_permille": 800,
-    }))
-    .unwrap()
-}
-
-/// `ladder` as the token server hands it out, signed as `azctl prices` signs it: the signature of an operator's document.
-fn signed(ladder: &azlin_contract::PriceLadder, seed: u8, key_gen: u32) -> Value {
-    signed_for("azlin-operator-document-v1", ladder, seed, key_gen, 2)
-}
-
-/// The same with a signature for `domain` that holds the first `records` of its two signatures.
-fn signed_for(
-    domain: &str,
-    ladder: &azlin_contract::PriceLadder,
-    seed: u8,
-    key_gen: u32,
-    records: usize,
-) -> Value {
-    let keys = price_key(seed).0;
-    let mut set = sig::sign(
-        &Policy::strongest(),
-        &keys,
-        domain,
-        &ladder.canonical(),
-        &mut OsRng,
-    )
-    .unwrap();
-    set.records.truncate(records);
-    json!({"key_gen": key_gen, "body": serde_json::to_string(ladder).unwrap(), "sig": STANDARD.encode(set.to_bytes())})
-}
-
-fn tiers(year_cents: u64) -> Value {
-    json!({
-        "tiers": [{"id": "100GB", "quota_bytes": 100_000_000_000_i64, "price_cents_month": 199,
-            "price_cents_year": year_cents, "currency": "EUR", "prepay_months": [1, 12]}],
-        "ladder": {"version": 3, "currency": "EUR", "active_from": null,
-            "signed": signed(&ladder(3, 1990), 9, 4)},
-    })
-}
-
-#[test]
-fn a_price_is_shown_only_when_the_operator_signed_it() {
-    let nord = party("Nordlicht", "nord.example");
-    let whose = Whose::Operator(nord.card.trust());
-    assert_eq!(prices::check(&tiers(1990), &whose, NOW), Ok(()));
-    let with = |change: &dyn Fn(&mut Value)| {
-        let mut answer = tiers(1990);
-        change(&mut answer);
-        prices::check(&answer, &whose, NOW)
-    };
-    let bad: [(&str, Box<dyn Fn(&mut Value)>); 10] = [
-        (
-            "a changed price",
-            Box::new(|a| a["tiers"][0]["price_cents_year"] = json!(1989)),
-        ),
-        (
-            "a changed size",
-            Box::new(|a| a["tiers"][0]["quota_bytes"] = json!(1)),
-        ),
-        (
-            "a tier nobody signed",
-            Box::new(|a| a["tiers"][0]["id"] = json!("1TB")),
-        ),
-        (
-            "no signature",
-            Box::new(|a| {
-                a["ladder"].as_object_mut().unwrap().remove("signed");
-            }),
-        ),
-        (
-            "no ladder",
-            Box::new(|a| {
-                a.as_object_mut().unwrap().remove("ladder");
-            }),
-        ),
-        (
-            "a changed ladder",
-            Box::new(|a| {
-                a["ladder"]["signed"]["body"] =
-                    json!(serde_json::to_string(&ladder(3, 1)).unwrap());
-            }),
-        ),
-        (
-            "another key",
-            Box::new(|a| a["ladder"]["signed"] = signed(&ladder(3, 1990), 8, 4)),
-        ),
-        (
-            "an unknown key",
-            Box::new(|a| a["ladder"]["signed"] = signed(&ladder(3, 1990), 9, 5)),
-        ),
-        (
-            "another version than it says",
-            Box::new(|a| a["ladder"]["version"] = json!(4)),
-        ),
-        (
-            "a coming price nobody signed",
-            Box::new(|a| {
-                a["scheduled_changes"] = json!([{"id": 1, "from_version": 3, "to_version": 4,
-                "announced_at": "2026-10-01T00:00:00Z", "effective_at": "2026-12-01T00:00:00Z",
-                "prices": {"100GB": {"EUR": {"month_cents": 299, "year_cents": 2990}}}}]);
-            }),
-        ),
-    ];
-    for (what, change) in bad {
-        assert!(with(&*change).is_err(), "{what}");
-    }
-    assert!(
-        prices::check(&tiers(1990), &whose, 1_600_000_000).is_err(),
-        "before its start"
-    );
-    // A server that sells nothing shows no price: there is nothing to sign.
-    assert_eq!(prices::check(&json!({"tiers": []}), &whose, NOW), Ok(()));
-    // The keys of the build are read or refused, never passed over.
-    assert!(prices::keys_of(&[(1, "x")]).is_err());
-    let (keys, public) = price_key(1);
-    assert_eq!(
-        prices::keys_of(&[(1, &public)]).unwrap(),
-        [PriceKey {
-            generation: 1,
-            key: keys.verify_keys()
-        }]
-    );
-}
-
-/// A price list is signed twice, Ed25519 and ML-DSA-87. Whoever can forge one of the two (a quantum computer the first) shows no
-/// price with it, and neither does a signature that the operator made for something else, such as its map.
-#[test]
-fn a_price_list_with_one_signature_of_two_shows_no_price() {
-    let nord = party("Nordlicht", "nord.example");
-    let whose = Whose::Operator(nord.card.trust());
-    let shown = |signed: Value| {
-        let mut answer = tiers(1990);
-        answer["ladder"]["signed"] = signed;
-        prices::check(&answer, &whose, NOW).is_ok()
-    };
-    let (list, document) = (ladder(3, 1990), "azlin-operator-document-v1");
-    assert!(shown(signed_for(document, &list, 9, 4, 2)));
-    assert!(
-        !shown(signed_for(document, &list, 9, 4, 1)),
-        "Ed25519 alone"
-    );
-    assert!(
-        !shown(signed_for(document, &list, 9, 4, 0)),
-        "no signature in the set"
-    );
-    assert!(
-        !shown(signed_for("azlin-map-v1", &list, 9, 4, 2)),
-        "signed for a map"
-    );
-    // The other half alone: ML-DSA-87 without Ed25519.
-    let keys = price_key(9).0;
-    let mut set = sig::sign(
-        &Policy::strongest(),
-        &keys,
-        document,
-        &list.canonical(),
-        &mut OsRng,
-    )
-    .unwrap();
-    set.records.remove(0);
-    let mut half = signed(&list, 9, 4);
-    half["sig"] = json!(STANDARD.encode(set.to_bytes()));
-    assert!(!shown(half), "ML-DSA-87 alone");
-}
-
-#[test]
-fn a_coming_price_is_shown_with_the_ladder_it_moves_to() {
-    let nord = party("Nordlicht", "nord.example");
-    let whose = Whose::Operator(nord.card.trust());
-    let mut answer = tiers(1990);
-    answer["scheduled_changes"] = json!([{"id": 1, "from_version": 3, "to_version": 4,
-        "announced_at": "2026-10-01T00:00:00Z", "effective_at": "2026-12-01T00:00:00Z",
-        "prices": {"100GB": {"EUR": {"month_cents": 199, "year_cents": 2190}}}}]);
-    answer["signed_changes"] = json!([signed(&ladder(4, 2190), 9, 4)]);
-    assert_eq!(prices::check(&answer, &whose, NOW), Ok(()));
-    answer["signed_changes"] = json!([signed(&ladder(4, 2190), 8, 4)]);
-    assert!(prices::check(&answer, &whose, NOW).is_err());
-}
-
-/// The check is in the one place every tier list is read, so no screen can forget it.
-#[test]
-fn the_token_client_hands_out_no_unsigned_price_of_an_operator() {
-    let nord = party("Nordlicht", "nord.example");
-    for (year, shown) in [(1990, true), (1980, false)] {
-        let fake = Fake::new(move |_, _| Ok(reply(200, &tiers(year).to_string())));
-        let transport = Of(fake, nord.card.trust().clone());
-        let server = TokenServer::new(nord.url(), &transport).unwrap();
-        assert_eq!(server.tiers().is_ok(), shown);
-        assert_eq!(server.tiers_in("DE").is_ok(), shown);
-        assert_eq!(server.tier_news().is_ok(), shown);
-    }
-    // The test cluster signs nothing and sells nothing for money.
-    let test = test_cluster("http://127.0.0.1:8081").unwrap();
-    let mut plain = tiers(1);
-    plain.as_object_mut().unwrap().remove("ladder");
-    let transport = Of(
-        Fake::new(move |_, _| Ok(reply(200, &plain.to_string()))),
-        test.trust().clone(),
-    );
-    assert!(TokenServer::new(test.token_server(), &transport)
-        .unwrap()
-        .tiers()
-        .is_ok());
-}
-
-/// The button that pays shows an amount of the payment options, which carry no signature of their own: each is held to
-/// the signed ladder.
-#[test]
-fn payment_options_with_another_price_than_the_signed_one_are_not_shown() {
-    let nord = party("Nordlicht", "nord.example");
-    let whose = Whose::Operator(nord.card.trust());
-    let list = tiers(1990);
-    let ladder = prices::ladder_of(&list, &whose, NOW)
-        .unwrap()
-        .expect("something is on sale");
-    let tier = list["tiers"][0]["id"].as_str().unwrap().to_string();
-    let currency = list["tiers"][0]["currency"].as_str().unwrap().to_string();
-    let year = ladder.charge(&tier, 12, &currency).expect("a year is sold");
-    assert_eq!(year, 1990);
-    let options = |price: Value, method: Value| json!({"price": price, "offers": [{"provider": "stripe", "methods": [method]}]});
-    let cents = |amount: u64| json!({"amount_cents": amount, "currency": currency});
-    let shown = |options: &Value| prices::check_options(options, &ladder, &tier, 12).is_ok();
-    assert!(shown(&options(cents(year), cents(year))));
-    assert!(
-        shown(&options(cents(year), json!({"method": "card"}))),
-        "a method without its own price takes the offer's"
-    );
-    assert!(
-        shown(&json!({"offers": []})),
-        "nothing is offered, so nothing is paid"
-    );
-    for (what, bad) in [
-        ("a dearer method", options(cents(year), cents(year + 1))),
-        ("a dearer offer", options(cents(year + 1), cents(year))),
-        (
-            "no price at all",
-            options(json!({}), json!({"method": "card"})),
-        ),
-        (
-            "another currency",
-            options(
-                cents(year),
-                json!({"amount_cents": year, "currency": "XAF"}),
-            ),
-        ),
-        (
-            "half a price",
-            options(cents(year), json!({"amount_cents": year})),
-        ),
-    ] {
-        assert!(!shown(&bad), "{what}");
-    }
-    assert!(prices::check_options(
-        &options(cents(year), cents(year)),
-        &ladder,
-        "no such size",
-        12
-    )
-    .is_err());
-}
-
-/// Azlin's own prices are checked as soon as a build has a price key, and never before.
-#[test]
-fn azlins_prices_are_checked_once_the_build_has_a_key() {
-    let key = price_key(7).1;
-    assert!(Whose::azlin_with(&[], false).unwrap().is_none());
-    assert!(Whose::azlin_with(&[(1, key.as_str())], false)
-        .unwrap()
-        .is_some());
-    assert!(
-        Whose::azlin_with(&[(1, key.as_str())], true)
-            .unwrap()
-            .is_none(),
-        "a test build signs with its own"
-    );
-    let half = STANDARD.encode([7u8; 32]);
-    for broken in ["no key", half.as_str()] {
-        assert!(
-            Whose::azlin_with(&[(1, broken)], false).is_err(),
-            "nothing is shown on a broken anchor"
-        );
-    }
 }

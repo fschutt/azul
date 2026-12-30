@@ -90,8 +90,13 @@ pub struct Dav {
     root: PathBuf,
     /// `user:password` every WebDAV request must bring (Basic); none: anyone.
     auth: Option<String>,
+    /// `user:password` of a second login, which can read and not write; none: there is only the first.
+    reader: Option<String>,
     faults: Mutex<Faults>,
 }
+
+/// The methods that change something in the copy.
+const WRITES: [&str; 4] = ["PUT", "DELETE", "MKCOL", "MOVE"];
 
 /// `text` with its `%XX` escapes decoded (a broken one stays as it is).
 fn percent_decode(text: &str) -> String {
@@ -218,8 +223,17 @@ impl Dav {
         Ok(Dav {
             root: root.to_path_buf(),
             auth: auth.map(String::from),
+            reader: None,
             faults: Mutex::new(Faults::default()),
         })
+    }
+
+    /// The same stand-in with a second login (`user:password`) that can read and not write: the one that stands in a recovery kit.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[must_use]
+    pub fn with_reader(mut self, login: &str) -> Dav {
+        self.reader = Some(login.to_string());
+        self
     }
 
     fn faults(&self) -> std::sync::MutexGuard<'_, Faults> {
@@ -262,9 +276,17 @@ impl Dav {
         if latency > 0 {
             std::thread::sleep(Duration::from_millis(latency));
         }
-        if let Some(a) = &self.auth {
-            let want = format!("Basic {}", azlin_proto::b64(a.as_bytes()));
-            if header(headers, "authorization") != Some(want.as_str()) {
+        let brought = header(headers, "authorization");
+        let is = |login: &str| {
+            let want = format!("Basic {}", azlin_proto::b64(login.as_bytes()));
+            brought == Some(want.as_str())
+        };
+        if self.reader.as_deref().is_some_and(is) {
+            if WRITES.contains(&method) {
+                return Some(Reply::text(403, "this login can only read\n"));
+            }
+        } else if let Some(a) = &self.auth {
+            if !is(a) {
                 return Some(
                     Reply::text(401, "unauthorized\n")
                         .with("www-authenticate", "Basic realm=\"mockdav\""),

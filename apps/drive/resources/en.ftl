@@ -1009,6 +1009,7 @@ azdrive-servers-silent = { $count ->
        *[other] { $count } storage servers are silent
     }
 azdrive-servers-none = No storage server answers this computer
+azdrive-servers-no-proof = No storage server proves who it is. An update of AzDrive may be missing
 azdrive-servers-again = The storage answers again
 azdrive-status-selected-of = { $n } of { $shown } selected
 azdrive-status-available = { $size } available

@@ -51,7 +51,12 @@ pub fn restored_to_the_beginning(space: u8, epoch: u64) -> VerifiedRestore {
 
 fn restore(space: u8, epoch: u64, end: LogEnd) -> VerifiedRestore {
     let space = SpaceId::from_bytes([space; 16]);
-    let rows = RestoreRows::new([RestoreRow::Log { space, end }]).unwrap();
+    let rows = RestoreRows::new([RestoreRow::Log {
+        space,
+        end,
+        before: RestoreEpoch::ZERO,
+    }])
+    .unwrap();
     let at = Stamp::from_secs(1_800_000_000);
     let notice = RestoreNotice {
         record: rows.record(RestoreEpoch::new(epoch), at).unwrap(),

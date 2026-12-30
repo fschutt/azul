@@ -55,6 +55,7 @@ use azlin_regbase::{
 };
 use azlin_seams::ByteCount;
 
+use super::held::noted;
 use super::lifecycle::{settle, step_lines};
 use super::refusal::{
     refused, stale, unchanged, AccountOutcome, AccountRefusal, AccountReply, AccountWrite,
@@ -282,13 +283,14 @@ where
         return Ok(refused(AccountRefusal::IssuedInTheFuture));
     }
     match view.account(&cmd.account)? {
-        None => create(defaults, ctx, cmd, &facts),
-        Some(row) => update(defaults, ctx, cmd, &facts, &row),
+        None => create(view, defaults, ctx, cmd, &facts),
+        Some(row) => update(view, defaults, ctx, cmd, &facts, &row),
     }
 }
 
 /// The first entitlement of an account: the account is made.
 fn create<D: PolicyDefaults + ?Sized>(
+    view: &impl RegistryRead,
     defaults: &D,
     ctx: &ApplyCtx,
     cmd: &EntitlementPut,
@@ -312,6 +314,7 @@ fn create<D: PolicyDefaults + ?Sized>(
         entitlement_version: 0,
         period_until: None,
         quota: ByteCount::ZERO,
+        held: None,
         seats: 0,
         retention: Span::ZERO,
         regions_allowed: RegionSet::empty(),
@@ -326,7 +329,7 @@ fn create<D: PolicyDefaults + ?Sized>(
         min_client: None,
     };
     write_plan(&mut row, facts, &cmd.signed);
-    let after = settle(&row, ctx.now);
+    let after = noted(view, settle(&row, ctx.now))?;
     // an account made already lapsed starts from a writable baseline, so its first lines say so
     let before = AccountRow {
         state: AccountState::Writable,
@@ -348,6 +351,7 @@ fn create<D: PolicyDefaults + ?Sized>(
 
 /// An entitlement for an account that exists: the versions decide.
 fn update<D: PolicyDefaults + ?Sized>(
+    view: &impl RegistryRead,
     defaults: &D,
     ctx: &ApplyCtx,
     cmd: &EntitlementPut,
@@ -380,7 +384,8 @@ fn update<D: PolicyDefaults + ?Sized>(
         KindMove::Same => {}
     }
     write_plan(&mut edited, facts, &cmd.signed);
-    let after = settle(&edited, ctx.now);
+    // a smaller plan stops the files here, in the step in which it begins to count
+    let after = noted(view, settle(&edited, ctx.now))?;
     let lines = step_lines(row, &after, ctx.now, LogActor::System)?;
     let reply = AccountReply::of(&after, AccountWrite::Updated);
     let mut changes = vec![Change::PutAccount(after)];

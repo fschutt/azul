@@ -197,7 +197,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
     );
     let expected: BTreeSet<String> = [
         "access", "admit", "apply", "charge", "codec", "epochs", "grant", "keep", "kind", "ops",
-        "proposal", "request", "role", "state", "writers",
+        "places", "proposal", "request", "role", "state", "writers",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -687,8 +687,8 @@ const MUTANTS: &[(&str, &str)] = &[
         "admin_override_needs_the_admin_quorum",
     ),
     (
-        "spaces_private_any_account",
-        "private_member_space_only_for_family_accounts",
+        "spaces_place_hash_unchecked",
+        "an_invented_place_is_refused_with_a_removal_too",
     ),
     (
         "spaces_rekey_admin_override",
@@ -913,7 +913,7 @@ fn every_named_check_of_the_brief_is_a_test() {
         // 8 creation by members
         "member_creates_a_conversation_when_the_account_view_allows",
         "member_creation_refused_when_it_does_not",
-        "private_member_space_only_for_family_accounts",
+        "a_private_space_is_the_own_one_of_its_member",
         // 9 the access view
         "revoke_is_immediate_in_the_access_view",
         "access_view_equals_a_naive_model_over_5000_seeded_random_chains",

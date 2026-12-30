@@ -18,8 +18,11 @@ fn keys() -> SigningKeys {
     sig::sig_keygen(SUITE_STRONG_1024, &mut OsRng).unwrap().1
 }
 
-fn prices() -> Vec<(u32, String)> {
-    vec![(1, fixture::map_key(1).public().to_string())]
+fn prices() -> PriceAnchor {
+    PriceAnchor {
+        issuer: fixture::issuer(),
+        lowest: 1,
+    }
 }
 
 /// The card read as the apps read it (azul's `operators.rs`): the body is what was signed, in the card's own domain, by the
@@ -47,7 +50,7 @@ fn a_card_is_signed_over_its_body_by_the_operator_of_its_link() {
         body,
         json!({"name": "Nordlicht Storage", "token_server": "https://token.nordlicht.example",
             "hosts": [".s3.nordlicht.example"], "contact": "support@nordlicht.example", "serial": 1_800_000_000,
-            "price_keys": [{"generation": 1, "suite": 3, "key": prices()[0].1}]})
+            "prices": format!("g1:{}:eu1", fixture::root().id())})
     );
     assert_eq!(
         doc.link,
@@ -104,7 +107,7 @@ fn only_a_card_of_ones_own_is_read() {
     assert!(own_body(&keys, &changed.to_string()).is_none() && own_body(&keys, "x").is_none());
 }
 
-/// A card with as many keys and hosts as it may name is one that an app reads.
+/// A card with as many hosts as it may name is one that an app reads.
 #[test]
 fn the_longest_card_is_one_that_an_app_reads() {
     let keys = keys();
@@ -114,13 +117,6 @@ fn the_longest_card_is_one_that_an_app_reads() {
     words.hosts = (0..16)
         .map(|at| format!(".{}.nordlicht{at}.example", "s".repeat(63)))
         .collect();
-    let named: Vec<(u32, String)> = (1..=3)
-        .map(|generation| {
-            let key = fixture::map_key(generation);
-            (generation, key.public().to_string())
-        })
-        .collect();
-    assert_eq!(named.len(), MAX_PRICE_KEYS);
-    let doc = card(&keys, &words, 1, &named, &mut OsRng).unwrap();
+    let doc = card(&keys, &words, 1, &prices(), &mut OsRng).unwrap();
     assert!(own_body(&keys, &doc.text).is_some());
 }

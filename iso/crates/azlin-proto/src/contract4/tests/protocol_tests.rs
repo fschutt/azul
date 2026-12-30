@@ -48,9 +48,12 @@ fn the_verbs_and_their_numbers_are_the_plans_verb_table() {
             .find(|r| r.number() == range)
             .unwrap_or_else(|| panic!("the plan has a range 0x{range:02x} the code lacks"));
         assert_eq!(known.name(), word, "the name of range 0x{range:02x}");
-        for (i, verb) in verbs.iter().enumerate() {
-            let position = u16::try_from(i).expect("a small row") + 1;
-            expected.push((verb.clone(), (u16::from(range) << 8) | position));
+        // The place in the row is the number, and the numbers of verbs that went are left out.
+        let numbers = (1u16..=0xff)
+            .map(|position| (u16::from(range) << 8) | position)
+            .filter(|number| !FREED_VERBS.contains(number));
+        for (verb, number) in verbs.iter().zip(numbers) {
+            expected.push((verb.clone(), number));
         }
     }
     let code: Vec<(String, u16)> = Verb::ALL
@@ -163,8 +166,8 @@ fn the_limits_and_their_defaults_are_the_plans_limits_table() {
 }
 
 /// 2.5's sentences that name verbs, features and the frame: the features of `hello`, the retry bound, the
-/// verbs whose write is read before it is repeated, the verb that may carry 0-RTT, the two frames, the
-/// flag bits and the rule about unknown keys.
+/// rule that every write can be sent twice, the verb that may carry 0-RTT, the two frames, the flag bit and
+/// the rule about unknown keys.
 #[test]
 fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     let plan = plan();
@@ -187,16 +190,12 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
         "the retry bound moved"
     );
     assert_eq!(RETRY_ATTEMPTS, 5);
-    let reads_at = flat
-        .find("For the others (`head_set`")
-        .expect("the verbs whose write is read before it is repeated");
-    let reads = &flat[reads_at..];
-    let reads = &reads[..reads.find(')').expect("the end of the list")];
-    let verbs: Vec<Verb> = ticks(reads)
-        .iter()
-        .map(|n| Verb::from_name(n).expect("a verb"))
-        .collect();
-    assert_eq!(verbs, READ_BEFORE_REPEAT);
+    assert!(
+        flat.contains(
+            "A lost connection or a timeout counts as **elsewhere**: every write can be sent twice"
+        ),
+        "the sentence about an answer that was lost moved"
+    );
     assert!(
         sec.lines().any(|l| l
             .trim_end()
@@ -213,22 +212,11 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     };
     assert_eq!(frame("request"), REQUEST_LAYOUT);
     assert_eq!(frame("response"), RESPONSE_LAYOUT);
-    // the flag bits: exactly the two the code defines, in the plan's order
-    let flags_line = sec
-        .lines()
-        .map(squash)
-        .find(|l| l.starts_with("- The flag bits are:"))
-        .expect("the plan's flag bits");
-    let flags: Vec<&str> = flags_line
-        .trim_start_matches("- The flag bits are:")
-        .trim()
-        .trim_end_matches('.')
-        .split(',')
-        .map(str::trim)
-        .collect();
-    assert_eq!(flags, ["idempotent", "0-RTT allowed"], "the flag bits");
-    assert_eq!(usize::try_from(FLAGS_KNOWN.count_ones()), Ok(flags.len()));
-    assert_eq!((FLAG_IDEMPOTENT, FLAG_ZERO_RTT), (0x0001, 0x0002));
+    assert!(
+        flat.contains("There is one flag, 0-RTT allowed (bit 1). Every other bit is refused with `bad_request`."),
+        "the plan's flag bit moved"
+    );
+    assert_eq!((FLAGS_KNOWN, FLAG_ZERO_RTT), (0x0002, 0x0002));
     assert!(
         flat.contains(
             "a header with a key that its verb does not have is refused with `bad_request`; nothing is skipped."
