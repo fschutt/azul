@@ -17,4 +17,5 @@ name = "azlin_groupkeys"
 path = "src/lib.rs"
 
 [dependencies]
+azlin-keys = { path = "../keys", default-features = false }
 azlin-crypto = { path = "../crypto", default-features = false }
