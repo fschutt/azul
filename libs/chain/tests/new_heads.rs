@@ -31,6 +31,7 @@ fn team(n: u64, variant: u8, restores: u64) -> Signed<TeamHead> {
             restores: epoch(restores),
         },
         state: hash_of_fill(7),
+        times: hash_of_fill(6),
         signed: at(1_000 + n),
     })
 }
@@ -69,6 +70,7 @@ fn plans_after(restores: u64, n: u64, log: SpaceLog, signed: u64) -> Signed<Spac
             hash: head.hash,
             restores: epoch(restores),
         },
+        times: hash_of_fill(6),
         log,
         signed: at(signed),
     })
@@ -601,6 +603,7 @@ fn a_new_device_reads_on_from_a_signed_head() {
             restores: epoch(0),
         },
         state: hash_of_fill(7),
+        times: hash_of_fill(6),
         signed: at(5_000),
     });
     let read = |of, head: &Signed<TeamHead>, rest: &[TestEntry]| {
