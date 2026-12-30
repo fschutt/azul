@@ -9,8 +9,6 @@
 
 use std::collections::BTreeSet;
 
-use azlin_orders::send::Processor;
-
 use crate::{
     mail_setup::MailServer,
     server_orders::{
@@ -18,7 +16,6 @@ use crate::{
         watch::unreadable,
         Seen,
     },
-    stalwart_plan::triple_for,
     timing::Pace,
     words::{Outcome, Words},
 };
@@ -202,12 +199,7 @@ impl MailServer<'_> {
             Seen::NotKnown => false,
         };
         if !brought {
-            let Done::Machine(machine) = self.orders.mail(Order::LookAtMachine, &[])? else { return Err(unreadable()) };
-            let processor = match machine.processor {
-                Processor::X86_64 => "x86_64",
-                Processor::Aarch64 => "aarch64",
-            };
-            self.bring(to, triple_for(processor)?)?;
+            self.bring(to)?;
         }
         let Done::UpgradeBegun = self.orders.mail(Order::Upgrade { to }, &[])? else { return Err(unreadable()) };
         Ok(())

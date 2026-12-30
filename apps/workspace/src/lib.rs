@@ -247,7 +247,6 @@ mod ws_suspend;
 mod ws_sync;
 mod ws_updates;
 mod ws_upgrade;
-mod ws_upgrade_fakes;
 mod ws_upgrade_sheets;
 mod ws_versions;
 mod ws_waiting;

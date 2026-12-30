@@ -141,11 +141,7 @@ fn host_report(machine: &Machine, around: &Around) -> Outcome<HostReport> {
         kernel: "Linux".to_string(),
         systemd: true,
         privilege: "root".to_string(),
-        arch: match machine.processor {
-            Processor::X86_64 => "x86_64",
-            Processor::Aarch64 => "aarch64",
-        }
-        .to_string(),
+        arch: processor_name(machine.processor).to_string(),
         os: shown(&machine.system),
         ram_mb: megabytes(&machine.memory),
         disk_free_mb: megabytes(&machine.free),
@@ -160,6 +156,13 @@ fn host_report(machine: &Machine, around: &Around) -> Outcome<HostReport> {
         service: String::new(),
         openssh: if let Seen::Known(version) = &machine.openssh { openssh_of(version.as_str()) } else { String::new() },
     })
+}
+
+fn processor_name(processor: Processor) -> &'static str {
+    match processor {
+        Processor::X86_64 => "x86_64",
+        Processor::Aarch64 => "aarch64",
+    }
 }
 
 /// `OpenSSH_10.0p1`, as the program calls itself, from the version of its package, `1:10.0p1-7`.
@@ -342,18 +345,19 @@ impl MailServer<'_> {
     /// # Errors
     ///
     /// The archive could not be fetched, or the words of the order.
-    pub fn bring(&self, version: Version, triple: &str) -> Outcome<()> {
-        let archive = self.archive(version, triple)?;
+    pub fn bring(&self, version: Version) -> Outcome<()> {
+        let Done::Machine(machine) = self.orders.mail(Order::LookAtMachine, &[])? else { return Err(unreadable()) };
+        let archive = self.archive(version, triple_for(processor_name(machine.processor))?)?;
         let order = Order::Bring { version, sha384: Digest::of(&archive), bytes: archive.len() as u64 };
         let Done::Brought = self.orders.mail(order, &archive)? else { return Err(unreadable()) };
         Ok(())
     }
 
     /// Does `step` and looks at the server again.
-    fn act(&self, step: StepId, triple: &str, found: &Found) -> Outcome<Found> {
+    fn act(&self, step: StepId, found: &Found) -> Outcome<Found> {
         match step {
             StepId::Download => {
-                self.bring(self.version(&found.stand)?, triple)?;
+                self.bring(self.version(&found.stand)?)?;
                 Ok(Found { stand: self.look()?, around: found.around.clone() })
             }
             StepId::Service | StepId::Configure => {
@@ -376,8 +380,8 @@ impl MailServer<'_> {
     /// # Errors
     ///
     /// The words of the connection, or why the step was not done.
-    pub fn apply_step(&self, step: StepId, triple: &str) -> Outcome<StepState> {
-        self.act(step, triple, &self.found()?).map(|_| StepState::Changed)
+    pub fn apply_step(&self, step: StepId) -> Outcome<StepState> {
+        self.act(step, &self.found()?).map(|_| StepState::Changed)
     }
 
     /// Lets others reach the ports of the mail server.
@@ -405,7 +409,6 @@ impl MailServer<'_> {
         if let Some(blocker) = host.checks.iter().find(|check| check.level == Level::Fail) {
             return Err(Words::new("azworkspace-install-blocked").arg("why", &blocker.id));
         }
-        let triple = triple_for(&host.report.arch)?;
         install.release = self.spec.release.clone();
         install.set(StepId::Connect, StepStatus::Done(StepState::Unchanged));
         install.set(StepId::HostCheck, StepStatus::Done(StepState::Unchanged));
@@ -431,7 +434,7 @@ impl MailServer<'_> {
                 }
             });
             let ended = match did {
-                Ok(Did::Must) => self.act(step, triple, &found).map(|new| {
+                Ok(Did::Must) => self.act(step, &found).map(|new| {
                     found = new;
                     if step == StepId::Service {
                         settled = StepState::Changed;

@@ -29,6 +29,8 @@ pub enum Newer {
     Good,
     /// It has these troubles, so the old one comes back.
     Worse(BTreeSet<Trouble>),
+    /// The server works on it, and answers with these words until [`SampleMail::refuse`] takes them back.
+    Unwatched(Words),
 }
 
 struct State {
@@ -111,6 +113,12 @@ impl SampleMail {
         self.state().refuses = words;
     }
 
+    /// The version that runs.
+    #[must_use]
+    pub fn program(&self) -> Program {
+        self.state().stand.program
+    }
+
     /// The orders so far.
     #[must_use]
     pub fn orders(&self) -> Vec<Order> {
@@ -128,7 +136,7 @@ impl SampleMail {
         if let Some(words) = &state.refuses {
             return Err(words.clone());
         }
-        let State { stand, newer, .. } = &mut *state;
+        let State { stand, newer, refuses, .. } = &mut *state;
         let refused = |reason: &str| Err(Words::new("azworkspace-orders-refused").arg("host", "sample").arg("reason", reason));
         Ok(match order {
             Order::LookAtMachine => Done::Machine(Machine {
@@ -166,6 +174,9 @@ impl SampleMail {
                 (Program::Is(from), Seen::Known(brought)) if *to > from && brought.contains(to) => {
                     stand.upgrade = Upgrade::Works { from, to: *to, step: Step::Copies, trouble: BTreeSet::new() };
                     stand.runs = Seen::Known(Runs::No);
+                    if let Newer::Unwatched(words) = newer {
+                        *refuses = Some(words.clone());
+                    }
                     Done::UpgradeBegun
                 }
                 (Program::Is(_), Seen::Known(_)) => return refused("NotNewer"),
@@ -197,7 +208,7 @@ fn goes_on(stand: &mut Stand, newer: &Newer) {
     };
     stand.upgrade = match (step, newer) {
         (Step::Copies, _) => works(Step::Tests, BTreeSet::new()),
-        (Step::Tests, Newer::Good) => works(Step::Opens, BTreeSet::new()),
+        (Step::Tests, Newer::Good | Newer::Unwatched(_)) => works(Step::Opens, BTreeSet::new()),
         (Step::Tests, Newer::Worse(_)) => works(Step::GoesBack, BTreeSet::new()),
         (Step::Opens, _) => {
             runs_again(stand, to);
@@ -206,7 +217,7 @@ fn goes_on(stand: &mut Stand, newer: &Newer) {
         (Step::GoesBack, newer) => {
             runs_again(stand, from);
             let why = match newer {
-                Newer::Good => BTreeSet::new(),
+                Newer::Good | Newer::Unwatched(_) => BTreeSet::new(),
                 Newer::Worse(why) => why.clone(),
             };
             let new = format!("/var/lib/azlin-root/mail/{to}-1800000000-went-back").into();

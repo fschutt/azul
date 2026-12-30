@@ -15,10 +15,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -33,13 +30,15 @@ use azworkspace_core::{
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
     mail_relay::RelayEntry,
+    mail_setup_fake::{SampleMail, OLD},
     server_orders::{
         drive::{Back, Copies, Copying, Drive, GoOn, Key, Looked, Order, Rules, Runs, Service, Services},
         mail::Got,
+        program::{self, Program},
         relays::{Active, OldRelays},
         signers::{Digest, Signers},
         watch,
-        Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates,
+        Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Restart, Seen, ServerId, SignIn, Tried, Updates,
     },
     ssh::{Command, Door as SshDoor, HostKey, Reached, SshTransport, Target},
     stalwart_plan::Secret,
@@ -316,35 +315,6 @@ fn rdap_answer(name: &str) -> HttpReply {
     }
 }
 
-/// What the versions script prints on the sample server: an older version of the mail program than the
-/// newest release, the program of the sync, twelve system updates (three for security), a
-/// restart waiting and a certificate that ends in 61 and a half days (so that it reads "61 days" for half a day after the look).
-fn sample_facts(now: u64) -> String {
-    format!(
-        "AZ-SAID stalwart Stalwart Mail Server 1.2.4\nAZ-CODE stalwart 0\nAZ-SAID azdrive azdrive 0.2.0\nAZ-CODE azdrive 0\nAZ-SAID updates 12\nAZ-SAID updates 3\nAZ-CODE updates 0\n\
-         AZ-SAID restart needed\nAZ-CODE restart 0\nAZ-SAID certificate notAfter={}\nAZ-CODE certificate 0\n",
-        openssl_date(now + 61 * 86_400 + 43_200)
-    )
-}
-
-/// A time as `openssl x509 -enddate` prints it: `Mar  9 10:00:00 2027 GMT`.
-fn openssl_date(seconds: u64) -> String {
-    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
-    let rest = seconds % 86_400;
-    // civil date from days since 1970-01-01 (proleptic Gregorian)
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_from_march = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
-    let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][usize::try_from(month - 1).unwrap_or(0)];
-    format!("{name} {day:>2} {:02}:{:02}:{:02} {year} GMT", rest / 3600, rest % 3600 / 60, rest % 60)
-}
-
 /// The password the sample server makes for a mailbox.
 pub(crate) const SAMPLE_PASSWORD: &str = "valve-ocean-31-quiet";
 
@@ -419,44 +389,17 @@ fn sample_sync(now: u64, held: &[String]) -> Services {
     }
 }
 
-/// A server that shows one host key and answers the few scripts a sample run needs: the versions,
-/// the look at the running server, the list of its domains, and the plan that has it ask for its
-/// certificate. Any other script is not answered (a sample run installs nothing). The certificate of
-/// the sample server is a temporary one until the plan was run on it, and a real one after.
+/// A server that shows one host key and answers the few scripts that a sample run still sends. Its orders go through [`SampleDoor`].
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SampleSsh {
-    certified: Arc<AtomicBool>,
     /// What the server says about the look at a relay.
     relay: crate::ws_mail_fakes::RelaySample,
-    /// The program and the data the upgrade changes, and the marker it leaves.
-    upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>,
 }
 
 impl SampleSsh {
     /// A sample server that says `relay` about the look at a relay.
     pub(crate) fn with_relay(relay: crate::ws_mail_fakes::RelaySample) -> SampleSsh {
-        SampleSsh { relay, ..SampleSsh::default() }
-    }
-
-    /// A sample server that goes wrong the way `upgrade` says, when an upgrade is run on it.
-    pub(crate) fn with_upgrade(upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>) -> SampleSsh {
-        SampleSsh { upgrade, ..SampleSsh::default() }
-    }
-
-    /// What the look at the running server prints.
-    fn health(&self) -> String {
-        let version = self.upgrade.version();
-        if !self.upgrade.running() {
-            return format!("SERVICE=failed\nREADY=000\nVERSION=Stalwart Mail Server {version}\nDISK_PCT=41\n");
-        }
-        let mut text = format!("SERVICE=active\nREADY=200\nVERSION=Stalwart Mail Server {version}\n");
-        for port in [25, 80, 143, 443, 465, 587, 993, 4190, 8080] {
-            text.push_str(&format!("LISTEN=0.0.0.0:{port} users:((\"stalwart\",pid=1,fd=3))\n"));
-        }
-        text.push_str("DISK_PCT=41\n");
-        text.push_str(if self.certified.load(Ordering::Relaxed) { "CERT_SELF=0\nCERT_FRESH=1\n" } else { "CERT_SELF=1\nCERT_FRESH=1\n" });
-        text.push_str(&format!("DOMAIN={{\"name\":\"{CASE_CONNECT}\",\"id\":\"b\"}}\n"));
-        text
+        SampleSsh { relay }
     }
 }
 
@@ -474,31 +417,11 @@ impl SshTransport for SampleSsh {
 
     fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<azworkspace_core::ssh::Output> {
         let said = |stdout: String| Ok(azworkspace_core::ssh::Output { stdout, ..azworkspace_core::ssh::Output::default() });
-        if let Some(answer) = self.upgrade.answer(&target.host, script) {
-            return answer;
-        }
         if script.contains("AZPROBE") {
             return crate::ws_mail_fakes::relay_look_answer(self.relay, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
         }
-        if script.contains("ask stalwart ") {
-            return said(self.upgrade.facts(&sample_facts(azul_appkit::update::unix_now())));
-        }
-        if script.contains("healthz/ready") {
-            return said(self.health());
-        }
-        if script.contains("query Domain") {
-            return said(format!("DOMAIN={{\"name\":\"{CASE_CONNECT}\",\"id\":\"b\"}}\n"));
-        }
-        if script.contains("\"@type\":\"Automatic\"") {
-            self.certified.store(true, Ordering::Relaxed);
-            return said("AZ-STATE=changed\n".to_string());
-        }
-        if script.contains("make_secret") {
-            // the step of the install that starts the mail program
-            return said("AZ-STATE=changed\n".to_string());
-        }
         if script.contains("echo 'PRIVILEGE=root'") {
-            // the look at the host that the steps of the copy to the drive start with
+            // the look at a server that takes no orders yet
             return said(SAMPLE_PROBE.to_string());
         }
         if script.contains("want_program") {
@@ -610,8 +533,8 @@ impl UrlSigner for SampleSigner {
 
 /// The servers of a sample run, as the program for orders sees them: a website, mail and a database that everybody can reach, until somebody locks the
 /// server down.
-#[derive(Debug, Default)]
 pub(crate) struct SampleDoor {
+    mail: SampleMail,
     /// What is open on the servers that are locked down, by their hosts.
     open: Mutex<BTreeMap<String, BTreeSet<Port>>>,
     mailboxes: SampleMailboxes,
@@ -634,6 +557,25 @@ pub(crate) struct SampleDoor {
     refuses: Option<Words>,
 }
 
+impl Default for SampleDoor {
+    fn default() -> SampleDoor {
+        SampleDoor {
+            mail: SampleMail::running(OLD, CASE_CONNECT),
+            open: Mutex::default(),
+            mailboxes: SampleMailboxes::default(),
+            relays: Mutex::default(),
+            sync: SyncSample::default(),
+            stopped: Mutex::default(),
+            drive_orders: Mutex::default(),
+            no_drive: Mutex::default(),
+            timer: Mutex::default(),
+            port25: Port25Sample::default(),
+            watched: Mutex::default(),
+            refuses: None,
+        }
+    }
+}
+
 /// The timer that writes the numbers of a sample server down.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SampleTimer {
@@ -644,6 +586,16 @@ pub(crate) enum SampleTimer {
 }
 
 impl SampleDoor {
+    /// Servers with this mail server.
+    pub(crate) fn with_mail(mail: SampleMail) -> SampleDoor {
+        SampleDoor { mail, ..SampleDoor::default() }
+    }
+
+    /// Their mail server.
+    pub(crate) fn mail_server(&self) -> &SampleMail {
+        &self.mail
+    }
+
     /// Servers whose timer wrote this down.
     #[cfg(test)]
     pub(crate) fn with_timer(page: String) -> SampleDoor {
@@ -724,6 +676,15 @@ impl SampleDoor {
 
 impl Door for SampleDoor {
     fn look(&self, at: &Place) -> Came<Stands> {
+        let Came { orders, met, result } = self.around(at);
+        Came { orders, met, result: result.map(|around| Stands { around, program: ProgramThere::Newest }) }
+    }
+
+    fn mail(&self, at: &Place, order: program::Order, _file: &[u8]) -> Came<program::Done> {
+        self.said(at, self.mail.give(&order)).flat()
+    }
+
+    fn around(&self, at: &Place) -> Came<Around> {
         let tcp = |number: u16, program: &str| Listener { port: Port { protocol: Protocol::Tcp, number }, program: Seen::Known(program.to_string()) };
         let open = self.held().get(&at.target.host).cloned();
         let (firewall, sign_in, updates, lock) = match open {
@@ -731,14 +692,19 @@ impl Door for SampleDoor {
             None => (Firewall::None, SignIn::Password, Updates::Off, Lock::Open),
         };
         let around = Around {
-            listens: Seen::Known(vec![tcp(at.target.port, "sshd"), tcp(25, "stalwart"), tcp(443, "azproxy"), tcp(465, "stalwart"), tcp(993, "stalwart"), tcp(5432, "postgres")]),
+            listens: Seen::Known(match self.mail.program() {
+                Program::None => vec![tcp(at.target.port, "sshd"), tcp(5432, "postgres")],
+                Program::Is(_) | Program::Other | Program::NotKnown => {
+                    vec![tcp(at.target.port, "sshd"), tcp(25, "stalwart"), tcp(443, "azproxy"), tcp(465, "stalwart"), tcp(993, "stalwart"), tcp(5432, "postgres")]
+                }
+            }),
             sign_in: Seen::Known(sign_in),
             firewall,
             others: Seen::Known(BTreeSet::new()),
             updates: Seen::Known(updates),
-            restart: Seen::NotKnown,
+            restart: Seen::Known(Restart::Needed),
         };
-        self.came(at, lock, Stands { around, program: ProgramThere::Newest })
+        self.came(at, lock, around)
     }
 
     fn lock(&self, at: &Place, mut open: BTreeSet<Port>) -> Came<Down> {

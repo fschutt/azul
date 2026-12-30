@@ -28,10 +28,12 @@ use azul_crypto::{rng::OsRng, sig::SigningKeys};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     admin_model::{Id, Lock, Server, TakesOrders, Went},
+    mail_setup::MailOrders,
     metrics::gather,
     server_orders::{
         drive::{Back, Copies, Copying, Drive, GoOn, Key, Looked, Progress, Rules},
         mail::Got,
+        program,
         ports::{firewall_name, note_open, rows, text, ticked, Row},
         relays::{Active, OldRelays},
         signers::{Digest, Signers},
@@ -134,6 +136,12 @@ pub(crate) enum Deleting {
 pub(crate) trait Door: Send + Sync {
     /// Asks how the server stands. The program for orders goes there first when it is missing.
     fn look(&self, at: &Place) -> Came<Stands>;
+
+    /// Asks a server that has the program how it stands.
+    fn around(&self, at: &Place) -> Came<Around>;
+
+    /// An order about the mail server. `file` is its archive for [`program::Order::Bring`], and empty for every other order.
+    fn mail(&self, at: &Place, order: program::Order, file: &[u8]) -> Came<program::Done>;
 
     /// Locks the server down. `open` is what stays open beside SSH.
     fn lock(&self, at: &Place, open: BTreeSet<Port>) -> Came<Down>;
@@ -264,6 +272,14 @@ impl Door for RealDoor {
             Ok(stands) => Came { orders: with_lock(came.orders, |was| lock_of(&stands.around, was, azul_appkit::update::unix_now())), ..came },
             Err(_) => came,
         }
+    }
+
+    fn around(&self, at: &Place) -> Came<Around> {
+        self.give(at, |server, known| server.look_around(known, &mut OsRng)).flat()
+    }
+
+    fn mail(&self, at: &Place, order: program::Order, file: &[u8]) -> Came<program::Done> {
+        self.give(at, |server, known| server.mail_program(known, order, file, &mut OsRng)).flat()
     }
 
     fn lock(&self, at: &Place, open: BTreeSet<Port>) -> Came<Down> {
@@ -484,6 +500,20 @@ impl Way {
         if !heard.is_empty() {
             emit(WsResult::Heard(heard));
         }
+    }
+}
+
+impl MailOrders for Way {
+    fn mail(&self, order: program::Order, file: &[u8]) -> Outcome<program::Done> {
+        self.give(|door, at| door.mail(at, order, file))
+    }
+
+    fn around(&self) -> Outcome<Around> {
+        self.give(|door, at| door.around(at))
+    }
+
+    fn open(&self, ports: &BTreeSet<Port>) -> Outcome<Opened> {
+        self.give(|door, at| door.open(at, ports))
     }
 }
 

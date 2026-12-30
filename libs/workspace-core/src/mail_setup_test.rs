@@ -138,8 +138,10 @@ fn a_file_with_another_hash_never_goes_to_the_server() {
     }
     // no hash is known for this processor
     let server = Server::new(SampleMail::missing());
-    let mail = MailServer { orders: &server, http: &files(|_| Some(FILE)), spec: &spec() };
-    let words = mail.apply_step(StepId::Download, triple_for("aarch64").unwrap()).unwrap_err();
+    let mut without = spec();
+    without.files.clear();
+    let mail = MailServer { orders: &server, http: &files(|_| Some(FILE)), spec: &without };
+    let words = mail.apply_step(StepId::Download).unwrap_err();
     assert_eq!(words.key, "azworkspace-install-not-checked");
 }
 
@@ -179,7 +181,7 @@ fn what_somebody_changed_stays_until_a_person_restores_it() {
 
     // "Restore"
     let mail = MailServer { orders: &server, http: &files(|_| None), spec: &spec() };
-    assert_eq!(mail.apply_step(StepId::Service, triple_for("x86_64").unwrap()), Ok(StepState::Changed));
+    assert_eq!(mail.apply_step(StepId::Service), Ok(StepState::Changed));
     assert!(mail.check_all().unwrap().iter().all(|(_, report)| report.as_ref().unwrap().is_unchanged()));
 }
 

@@ -22,13 +22,14 @@ use azworkspace_core::{
     dns_records::Expected,
     drive_setup::{self, DriveSetup},
     limits::{cap_text, Limits},
+    mail_setup::look_at_host,
     server_files::ServerBinary,
     server_key,
     server_orders::drive::{Drive, Rules},
     ssh::Target,
     stalwart_flow::{AppSteps, Flow, StorageInputs, StorageRun},
     stalwart_plan::{Spec, StepId, StepState},
-    stalwart_ssh::{self, Event},
+    stalwart_ssh::Event,
     words::{Outcome, Words},
     zone_net::CheckSource,
 };
@@ -473,7 +474,7 @@ pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> 
     };
     let Steps { server, target, way, domain, mut install, drive, rules, binaries, records, services } = *job;
     let result = (|| {
-        let host = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits)?;
+        let host = look_at_host(&way)?;
         let spec = Spec::approved(&domain, &services.approved, limits)?;
         let storage = StorageInputs { binaries: &binaries, list_dir: Path::new(".") };
         let flow = Flow { ssh: services.ssh.as_ref(), target: &target, spec: &spec, host: &host, storage: &storage, limits };
