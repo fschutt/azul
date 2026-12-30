@@ -6,11 +6,11 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use azlin_cbor::{decode, encode, Limits};
-use azlin_chain::{SeenHead, HEAD_AGE_MOST};
+use azlin_chain::{ChainId, SeenHead, HEAD_AGE_MOST};
 use azlin_keys::strong::KeyBundle;
 use azlin_known::{Read, Why};
-use azlin_regbase::{Place, Written};
-use azlin_seams::{AccountId, ChainSeq, Epoch, SpaceId, Span, Stamp};
+use azlin_regbase::{Place, ReadList, Written};
+use azlin_seams::{AccountId, ChainSeq, Epoch, RestoreEpoch, SpaceId, Span, Stamp};
 use azlin_space_log::{Author, Position};
 use azlin_spaces::ToAsk;
 use azlin_wire::verbs::{KeysOf, Reading, Rest, SpaceRow};
@@ -26,6 +26,7 @@ use crate::{
 };
 
 use super::{
+    after_restore::{read_records, Through},
     bad::{BadList, List},
     keys::{keys_of_person, OpensWith, PersonKeys, SpaceKeys},
     others::{Heard, Round},
@@ -232,6 +233,13 @@ pub async fn read_team(
     let (mut looks, mut teller) = (1, Teller::default());
     let read = loop {
         match team_once(client, &start, reading, &mut teller).await {
+            Err(NotRead::List {
+                why: BadList::SetBack { restores },
+                ..
+            }) => {
+                start = team_by_records(client, &start, restores).await?;
+                continue;
+            }
             Err(why) if why.ends_early() && looks < LOOKS => looks += 1,
             done => break done?,
         }
@@ -241,6 +249,56 @@ pub async fn read_team(
     keep(client, name, lies, read.seen()).await?;
     *log = read;
     Ok(())
+}
+
+/// The team log, to be read from its beginning by the record of the restore with this number.
+async fn team_by_records(
+    client: &Client,
+    log: &TeamLog,
+    number: RestoreEpoch,
+) -> Result<TeamLog, NotRead> {
+    let list = List::Team;
+    let seen = log.seen().map(|head| head.place.restores);
+    let lists = [(ChainId::team_log(log.account()), seen)];
+    if number > ReadList::restores(log) {
+        let records = read_records(client, Through::Team, list, &lists, number).await?;
+        if let Ok(by) = log.by(records) {
+            if ReadList::restores(&by) >= number {
+                return Ok(by);
+            }
+        }
+    }
+    // The record is here. It is about the files of one space, or it does not say what is left of this list.
+    let why = BadList::NotAnnounced { restores: number };
+    Err(NotRead::List { list, why })
+}
+
+/// See [`team_by_records`]. The record that a server shows in a space has the rows of the space, and for a member of its
+/// account also the row of the team log.
+async fn space_by_records(
+    client: &Client,
+    members: &MemberList,
+    team: &TeamLog,
+    number: RestoreEpoch,
+) -> Result<MemberList, NotRead> {
+    let space = members.space();
+    let list = List::Space(space);
+    let place = |seen: Option<SeenHead>| seen.map(|head| head.place.restores);
+    let of_team = (ChainId::team_log(team.account()), place(team.seen()));
+    let mut lists = vec![(ChainId::space(space), place(members.seen()))];
+    if members.account() == team.account() {
+        lists.push(of_team);
+    }
+    if number > ReadList::restores(members) {
+        let records = read_records(client, Through::Space(space), list, &lists, number).await?;
+        if let Ok(by) = members.by(records) {
+            if ReadList::restores(&by) >= number {
+                return Ok(by);
+            }
+        }
+    }
+    let why = BadList::NotAnnounced { restores: number };
+    Err(NotRead::List { list, why })
 }
 
 async fn team_once(
@@ -263,6 +321,7 @@ async fn team_once(
             .await?;
         let signed = part.head.signed;
         is_of_now(client, signed).await?.map_err(bad)?;
+        log.has(&part.head.place).map_err(bad)?;
         log.take(&part.rows, signed).map_err(bad)?;
         match part.rest {
             // Such a part has at least one entry, else the client would not have taken it.
@@ -327,6 +386,13 @@ pub async fn read_space(
     let (mut looks, mut teller) = (1, Teller::default());
     let read = loop {
         match space_once(client, &start, team, &mut teller).await {
+            Err(NotRead::List {
+                list: List::Space(_),
+                why: BadList::SetBack { restores },
+            }) => {
+                start = space_by_records(client, &start, team, restores).await?;
+                continue;
+            }
             Err(why) if why.ends_early() && looks < LOOKS => {
                 teller.doubt();
                 tokio::time::sleep(LOOK_AGAIN).await;
@@ -364,6 +430,7 @@ async fn space_once(
             .await?;
         let signed = part.head.signed;
         is_of_now(client, signed).await?.map_err(bad)?;
+        list.has(&part.head.place).map_err(bad)?;
         take_part(client, &mut list, &part.rows, team, signed).await?;
         match part.rest {
             Rest::More => {}

@@ -56,8 +56,8 @@ pub(super) struct Others {
     accounts: BTreeMap<AccountId, Known>,
     /// The newest heads that were shown. One such memory follows one metadata group, and a device knows the key of one.
     pin: HeadPin,
-    /// The announced restores that this device has read. None are read yet, so after a restore the proofs of an account are
-    /// refused, and its people are not known.
+    /// The announced restores that this device has read. They do not say how much is left of the team log of another account,
+    /// so after a restore the proofs of such an account are refused, and its people are not known.
     restores: Arc<Restores>,
 }
 
@@ -99,6 +99,11 @@ impl Others {
 
     pub(super) fn restores(&self) -> &Restores {
         &self.restores
+    }
+
+    /// The signed records of restores that this device has read now.
+    pub(super) fn go_by(&mut self, restores: Arc<Restores>) {
+        self.restores = restores;
     }
 
     /// When the servers signed the newest head of this account that came with a proof. `None`: none came.
