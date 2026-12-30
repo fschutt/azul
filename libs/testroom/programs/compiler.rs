@@ -151,7 +151,9 @@ fn test_program(here: &Path, program: &Path, code: &str, other: &str) -> io::Res
         say(format!("{} tests, 0 benchmarks", tests.len()));
     }
     words.extend(["note".to_string(), format!("built from {code} {other}")]);
-    let made = Command::new(env!("AZ_TEST_CHILD")).arg("stand-in").arg(program).args(words).status()?;
+    // both programs are compiled into the same folder (build.rs)
+    let child = Path::new(env!("OUT_DIR")).join(format!("child{}", env::consts::EXE_SUFFIX));
+    let made = Command::new(child).arg("stand-in").arg(program).args(words).status()?;
     if made.success() { Ok(()) } else { Err(io::Error::other("the test program was not made")) }
 }
 
