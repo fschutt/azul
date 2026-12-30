@@ -450,6 +450,7 @@ async fn question<B: Behind, P: Prove>(
             return After::Same;
         }
     };
+    answer.runs_as(question.body());
     let mut body = Rest::new(receive, limits, windows, question.body());
     let after = inside
         .behind

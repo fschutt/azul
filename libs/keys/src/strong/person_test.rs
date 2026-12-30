@@ -9,7 +9,7 @@ use azul_crypto::sig::{sign, verify};
 use super::person::*;
 use super::recovery::*;
 use super::*;
-use crate::ids::{AccountId, ChainSeq, Epoch, MemberId, SpaceId};
+use crate::ids::{AccountId, Epoch, MemberId, SpaceId};
 use crate::seam::{FailingEntropy, SeededEntropy};
 
 /// The name of a signed text that exists only here.
@@ -60,7 +60,7 @@ impl Laptop {
 fn person_key(number: u32) -> (KeyBundle, PersonKey) {
     let bundle = KeyBundle::generate(&mut ent(2000 + u64::from(number))).expect("a bundle");
     let keys = StrongKeys::from_bundle(&bundle).and_then(|keys| keys.public()).expect("public");
-    (bundle, PersonKey { epoch: epoch(number), keys, since: ChainSeq::new(u64::from(number)) })
+    (bundle, PersonKey { epoch: epoch(number), keys })
 }
 
 /// The ways of one set: a paper and the contacts.
@@ -87,7 +87,7 @@ fn standing(counts: &Ways, waiting: &[&Ways]) -> StandingWays {
 }
 
 fn person(key: &PersonKey, devices: &[&Laptop], ways: StandingWays) -> Person {
-    Person { member: anna(), key: key.clone(), devices: devices.iter().map(|device| device.in_the_log()).collect(), ways }
+    Person { member: anna(), key: key.clone(), devices: devices.iter().map(|device| device.in_the_log()).collect(), ways, company: None }
 }
 
 #[derive(Clone, Default)]
@@ -418,6 +418,40 @@ fn a_laptop_that_signed_out_by_itself_opens_no_later_key() {
     let sealed = now.server.for_device(epoch(2), &now.phone).expect("for the phone");
     assert!(open_one(&sealed, named_2, now.phone.keys.kem_secret()).is_ok());
     assert!(now.server.for_device(epoch(2), &now.out).is_none());
+}
+
+#[test]
+fn a_managed_person_makes_no_key_without_the_company() {
+    let (laptop, phone) = (device(1), device(2));
+    let ((key_1, named_1), (key_2, named_2)) = (person_key(1), person_key(2));
+    let (recovery, opens) = new_group_key(STRONG_SUITE, &mut ent(9)).expect("the key of the company");
+    let managed = |named: &PersonKey, devices: &[&Laptop]| {
+        let private = person(named, devices, standing(&ways(1), &[]));
+        Person { company: Some(recovery.clone()), ..private }
+    };
+    let mut server = Server::default();
+    let before = managed(&named_1, &[&laptop, &phone]);
+    server.store(make_missing(&policy(), &before, &key_1, Older::First, &server.names(), &phone.signer(), &mut ent(1)).expect("sealed"));
+
+    // The laptop is stolen, and the phone makes key 2.
+    let after = managed(&named_2, &[&phone]);
+    let older = Older::Held { key: &key_1, named: &named_1 };
+    let made = make_missing(&policy(), &after, &key_2, older, &server.names(), &phone.signer(), &mut ent(2)).expect("sealed");
+    let to_the_company = WrapName::Key { epoch: epoch(2), to: KeyId::of_kem(&recovery) };
+    let mut names: BTreeSet<WrapName> = made.iter().map(|wrap| wrap.name).collect();
+    assert_eq!(check_nobody_left_out(&after, &names), Ok(()));
+    assert!(names.remove(&to_the_company));
+    assert_eq!(check_nobody_left_out(&after, &names), Err(LeftOut::Company), "the server does not take the change");
+    server.store(made);
+
+    // She has left, and the company opens what she had, also what is older.
+    let opened = open_person_keys(&policy(), &anna(), &[named_1, named_2.clone()], &server.all(), &[&opens]).expect("keys");
+    assert_eq!(opened.keys.keys().copied().collect::<Vec<Epoch>>(), [epoch(1), epoch(2)]);
+
+    // A private person gives the company none.
+    let private = Person { company: None, ..after };
+    let made = make_missing(&policy(), &private, &key_2, Older::NotHeld, &BTreeSet::new(), &phone.signer(), &mut ent(3)).expect("sealed");
+    assert!(made.iter().all(|wrap| wrap.name != to_the_company));
 }
 
 #[test]

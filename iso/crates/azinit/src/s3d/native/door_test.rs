@@ -12,9 +12,9 @@ use azlin_regbase::{ClientVersion, Features, SpaceId};
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{MapEpoch, UploadId};
 use azlin_wire::limits::OBJECT_MOST;
-use azlin_wire::question::Question;
+use azlin_wire::question::{Ask, Question};
 use azlin_wire::refuse::{Refusal, UnsupportedVerb};
-use azlin_wire::values::{ObjectLength, ReadBytes, ReadLength};
+use azlin_wire::values::{Amount, List, ObjectLength, ReadBytes, ReadLength};
 use azlin_wire::verbs::*;
 use bytes::Bytes;
 use tokio::sync::{mpsc, Notify, Semaphore};
@@ -61,6 +61,14 @@ fn get(much: HowMuch) -> ObjectGet {
     }
 }
 
+/// A device that listens. What it wants to hear goes into the body, piece by piece.
+fn listens() -> Watch {
+    Watch {
+        cursor: List::new(Vec::new()).unwrap(),
+        first: Amount::of(0),
+    }
+}
+
 /// The question that waits behind the door until the test lets it go on.
 fn waits() -> PackCancel {
     PackCancel {
@@ -76,6 +84,8 @@ enum Seen {
     Body(usize, Result<(), Broke>),
     /// How an answer ended that had no end of its own.
     Taken(Result<(), Gone>),
+    /// The connection of a question has ended.
+    Left,
 }
 
 /// Stands where the verbs of the node stand. What it does is chosen by the verb of the question.
@@ -144,6 +154,29 @@ impl Behind for Behindhand {
                 let _ = out.end();
                 After::Same
             }
+            // sends each piece of the body back, and says how the body ended
+            Question::Watch(_) => {
+                let mut bytes = 0;
+                let mut taken = out.begin(start(Status::Ok)).await;
+                let end = loop {
+                    match body.next(64 << 10).await {
+                        Ok(Some(piece)) => {
+                            bytes += piece.len();
+                            if taken.is_ok() {
+                                taken = out.piece(piece).await;
+                            }
+                        }
+                        Ok(None) => break Ok(()),
+                        Err(broke) => break Err(broke),
+                    }
+                };
+                if taken.is_ok() {
+                    taken = out.end();
+                }
+                self.seen.send(Seen::Body(bytes, end)).unwrap();
+                self.seen.send(Seen::Taken(taken)).unwrap();
+                After::Same
+            }
             // reads nothing of its body
             Question::ObjectDelete(_) => {
                 let _ = out.begin(start(Status::Forbidden)).await;
@@ -172,6 +205,12 @@ impl Behind for Behindhand {
             Question::HeadGet(_) => {
                 let _ = out.begin(start(Status::Ok)).await;
                 let _ = out.piece(Bytes::from_static(b"half")).await;
+                After::Same
+            }
+            // works until nobody waits any more
+            Question::PriceList(_) => {
+                body.left().await;
+                self.seen.send(Seen::Left).unwrap();
                 After::Same
             }
             Question::PackCancel(_) => {
@@ -553,6 +592,24 @@ async fn questions_that_were_taken_back_still_count() {
     assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
 }
 
+/// A client goes away while the node works on his question, and whoever answers it hears that. RED when it is said of a
+/// client who is still there: he would get no answer. RED too when it is never said: then an old question for a new
+/// credential comes to the metadata group after a newer one.
+#[tokio::test]
+async fn whoever_answers_hears_when_the_connection_has_ended() {
+    let mut bed = Bed::new(limits());
+    let client = bed.client().await;
+    let (mut send, _receive) = client.begin(&written(PriceList {}, b"")).await;
+    send.finish().unwrap();
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::PriceList));
+    // he waits, and asks something else meanwhile
+    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Ping));
+    assert!(bed.seen.try_recv().is_err());
+    client.connection.close(VarInt::from_u32(0), b"");
+    assert_eq!(bed.sees().await, Seen::Left);
+}
+
 /// A client asks for much and reads nothing. Others get their answers meanwhile, and after a time of
 /// silence the node lets him go and has its memory back.
 #[tokio::test]
@@ -583,6 +640,67 @@ async fn a_slow_reader_does_not_hold_the_node() {
     for _ in 0..3 {
         assert_eq!(bed.sees().await, Seen::Taken(Err(Gone::TooSlow)));
     }
+}
+
+/// A device listens and is silent for longer than anybody may be silent in the middle of a file, and then
+/// it says more. The door takes it, passes on more bytes in all than one document may have, and does not
+/// lend it the large window, which it would keep for days. RED when the door reads the wishes of a watch
+/// as one body: it is ended after the first silence, and its end is a fault.
+#[tokio::test]
+async fn a_device_that_only_listens_is_not_slow() {
+    let mut bed = Bed::new(Limits {
+        pace: azlin_proto::budget::Budget {
+            idle: Secs::new(2),
+            ..limits().pace
+        },
+        ..limits()
+    });
+    let client = bed.client().await;
+    let (mut send, receive) = client.begin(&written(listens(), b"")).await;
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Watch));
+    // the answer is read while the wishes go out, as a device does it
+    let answered = tokio::spawn(answer(receive));
+    let piece = vec![9; 64 << 10];
+    let pieces = usize::try_from(listens().body().most()).unwrap() / piece.len() + 2;
+    send.write_all(&piece).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    for _ in 1..pieces {
+        send.write_all(&piece).await.unwrap();
+    }
+    send.finish().unwrap();
+    let whole = pieces * piece.len();
+    assert_eq!(bed.sees().await, Seen::Body(whole, Ok(())));
+    assert_eq!(bed.sees().await, Seen::Taken(Ok(())));
+    let got = timeout(SOON, answered).await.unwrap().unwrap().unwrap();
+    assert!(got == ok(&vec![9; whole]), "{} bytes", got.body.len());
+}
+
+/// A device that listens and does not take what it is told is let go after a time, and gets no end that
+/// looks like an ordinary one: it asks again with the place that it has.
+#[tokio::test]
+async fn a_device_that_takes_no_news_is_let_go() {
+    let mut bed = Bed::new(Limits {
+        pace: azlin_proto::budget::Budget {
+            idle: Secs::new(2),
+            ..limits().pace
+        },
+        ..limits()
+    });
+    let client = bed.client().await;
+    let (mut send, _unread) = client.begin(&written(listens(), b"")).await;
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Watch));
+    let said = tokio::spawn(async move {
+        // more than any client takes without reading
+        for _ in 0..1024 {
+            if send.write_all(&[9; 64 << 10]).await.is_err() {
+                return;
+            }
+        }
+        let _ = send.finish();
+    });
+    assert!(matches!(bed.sees().await, Seen::Body(_, Ok(()))));
+    assert_eq!(bed.sees().await, Seen::Taken(Err(Gone::TooSlow)));
+    timeout(SOON, said).await.unwrap().unwrap();
 }
 
 /// The longest packs go through whole, three at the same time in each direction, while the window of the
