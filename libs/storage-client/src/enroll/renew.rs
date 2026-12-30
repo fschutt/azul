@@ -102,11 +102,12 @@ pub enum NewWays<'a> {
 /// It is made
 /// - when one of her devices signed itself out: that device would have known the next key, so it made none;
 /// - when she came back with her paper ([`WayBack`](super::WayBack)) and threw the other devices out;
-/// - when somebody else can have the old paper.
+/// - when somebody else can have the old paper;
+/// - when she has lost the key together with all her devices and her paper ([`Renewed::anew`]).
 #[derive(Debug)]
 pub struct Renewed {
-    change: TeamChange,
-    person: KeyBundle,
+    pub(super) change: TeamChange,
+    pub(super) person: KeyBundle,
 }
 
 impl Renewed {
@@ -208,15 +209,18 @@ pub fn missing_wraps(
     if keys.is_empty() {
         return Ok(None);
     }
-    Ok(Some(NewWraps {
-        keys: List::new(keys).ok_or(TooLong)?,
-        damaged: List::new(Vec::new()).ok_or(TooLong)?,
-    }))
+    let keys = List::new(keys).ok_or(TooLong)?;
+    let damaged = List::new(Vec::new()).ok_or(TooLong)?;
+    Ok(Some(NewWraps { keys, damaged }))
 }
 
 /// The order with these ways. Its number follows the one of the set that counts. One that waits does not matter: this set
 /// takes its place, or the rules of the log refuse this one.
-fn set_of(log: &TeamState, member: &MemberId, ways: &[WayPublic]) -> Result<Op, NoEntry> {
+pub(super) fn set_of(
+    log: &TeamState,
+    member: &MemberId,
+    ways: &[WayPublic],
+) -> Result<Op, NoEntry> {
     let counts = log.member(member).ok_or(NoEntry::NotIn)?.recovery.as_ref();
     let number = match counts {
         Some(set) => set.number.next().ok_or(NoEntry::Full)?,

@@ -1420,6 +1420,7 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-tax-journal-v1", "hash: a sale in euros"),
     ("azlin-tax-journal-v2", "hash: a sale in another currency"),
     ("azlin-teamlog-entry-v1", "hash: an entry of a team log"),
+    ("azlin-team-names-v1", "hash: the sealed names of an entry"),
     ("azlin-teamlog-invite-v1", "hash: an invitation"),
     ("azlin-teamlog-state-v1", "hash: the state of a team"),
     (
@@ -1461,7 +1462,7 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "azlin-link-own-v1",
         "seal: the keys of a link, for whoever manages it",
     ),
-    ("azlin-teamlog-sealed-v1", "seal: a field of a team log"),
+    ("azlin-team-names-seal-v1", "seal: the names in a team log"),
     ("azlin-workspace-copy-v1", "seal: the copy of a workspace"),
     // The first line or the first bytes of a file.
     ("azlin-account-dump-v3", "file: an account, written out"),

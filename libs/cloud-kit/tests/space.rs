@@ -6,6 +6,7 @@ mod common;
 
 use std::{
     collections::BTreeMap,
+    io::Read as _,
     num::NonZeroU64,
     sync::{Arc, Mutex},
 };
@@ -26,7 +27,7 @@ use azlin_space_log::{
 use azlin_wire::ids::ObjectName;
 use azul_storage::{
     runtime::{block_on, shared},
-    Drive, DriveError, ListRequest,
+    BatchStream, Drive, DriveError, ListRequest,
 };
 use azul_testroom::Room;
 use common::{
@@ -465,6 +466,63 @@ fn more_objects_than_one_head_can_name_are_named_by_several() {
     assert_eq!(world.moves(), before + 2);
     let bob = Computer::new(&world, BOB);
     assert_eq!(bob.names(), ["a.txt", "b.txt"]);
+}
+
+/// Runs something when the first byte of a file is read, and gives no byte.
+struct Meanwhile<F>(Option<F>);
+
+impl<F: FnOnce()> std::io::Read for Meanwhile<F> {
+    fn read(&mut self, _into: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(run) = self.0.take() {
+            run();
+        }
+        Ok(0)
+    }
+}
+
+/// Two films go up as one change. After the first one the laptop sleeps for 15 days, and the storage clears away what no head has named. Then a letter
+/// is saved. The change with the films must not say "saved" for bytes that are gone.
+#[test]
+fn a_file_whose_bytes_were_cleared_away_on_the_way_is_not_called_saved() {
+    let world = World::new();
+    let anna = Computer::new(&world, ANNA);
+    anna.put("a.txt", b"first");
+    let kept: Vec<_> = world.storage.state().objects.keys().cloned().collect();
+    let film = film(5 * 1024 * 1024);
+    let mut first = &film[..];
+    // The beginning of each film is read before anything goes up. In the middle of the second one the first one is up.
+    let (begins, goes_on) = film.split_at(film.len() / 2);
+    let is_up = || world.storage.state().objects.len() >= kept.len() + 2;
+    let mut second = begins.chain(Meanwhile(Some(|| {
+        let mut looks = 0;
+        while !is_up() && looks < 1000 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            looks += 1;
+        }
+        assert!(is_up(), "the first film has gone up");
+        // so that the drive knows it too
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        world.storage.state().objects.retain(|name, _| kept.contains(name));
+        // The one that hears of it may have to be saved twice.
+        if anna.drive.files().put("letter.txt", b"Dear Bob").is_err() {
+            anna.put("letter.txt", b"Dear Bob");
+        }
+    })))
+    .chain(goes_on);
+    let mut items = [BatchStream::new("films/1.mp4", &mut first), BatchStream::new("films/2.mp4", &mut second)];
+    let said = anna.drive.files().put_from_many(&mut items);
+
+    let bob = Computer::new(&world, BOB);
+    assert_eq!(bob.get("letter.txt"), b"Dear Bob");
+    for (name, said) in ["films/1.mp4", "films/2.mp4"].into_iter().zip(said) {
+        match said {
+            Ok(_) => assert!(bob.get(name) == film, "{name} is said to be saved"),
+            Err(_) => assert!(!bob.names().contains(&name.to_string()), "{name} is not there without its bytes"),
+        }
+    }
+    // The same films, once more.
+    anna.put("films/1.mp4", &film);
+    assert!(bob.get("films/1.mp4") == film);
 }
 
 /// The storage gives out the bytes of one pack of the index under the name of another. Its seal is good, but its sum does not stand in the

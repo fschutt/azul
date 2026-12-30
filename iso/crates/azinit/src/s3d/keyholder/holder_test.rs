@@ -149,7 +149,7 @@ fn only_the_key_that_the_map_names_is_a_servers_own() {
     assert_eq!(seals(&holder, 2), Err(HolderError::Unavailable));
     holder.showed(2, &two.box_key(2)).unwrap();
     assert_eq!(seals(&holder, 2), Ok(()));
-    assert_eq!(holder.to_ask(&[1, 2].map(VoterId::new)), []);
+    assert!(holder.to_ask(&[1, 2].map(VoterId::new)).is_empty());
 }
 
 /// The operator let in another machine as server 1. This one seals no key of the group for itself.
@@ -185,6 +185,6 @@ fn without_a_map_nobody_gets_a_copy() {
     let two = Two::new();
     let holder = two.holder(&[]);
     assert_eq!(seals(&holder, 1), Err(HolderError::Unavailable));
-    assert_eq!(holder.to_ask(&[1, 2].map(VoterId::new)), []);
+    assert!(holder.to_ask(&[1, 2].map(VoterId::new)).is_empty());
     assert!(holder.showed(2, &two.box_key(2)).is_err());
 }
