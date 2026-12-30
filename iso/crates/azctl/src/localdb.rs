@@ -65,7 +65,7 @@
 //! [`DATA_FILE`]) or `--memory`, and `--auth-jwt-key-file`, sqld's own flags.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -263,14 +263,21 @@ impl Grants {
 
     /// Whether a statement may do `what` (an authorizer's question while SQLite prepares it):
     /// its reads and writes only on the tables the token names, with their actions; never a
-    /// change of the schema. What a trigger or a view of the schema does on its own counts as the
-    /// schema's, and SQLite's own tables are everyone's.
-    pub(crate) fn decide(
+    /// change of the schema. What a trigger of the schema does on its own counts as the schema's,
+    /// and SQLite's own tables are everyone's.
+    ///
+    /// SQLite says for whom it asks (`accessor`): the trigger, but also the view or the named
+    /// subquery that the statement reads through. In `with x as (select euros from checkouts)
+    /// select euros from x` that is `x`, a name the sender chose. So only a trigger counts that the
+    /// sender did not name ([`Schema::triggers`]), and the tables behind a view or a subquery need
+    /// their grants.
+    fn decide(
         &self,
+        schema: &Schema,
         what: AuthAction<'_>,
         accessor: Option<&str>,
     ) -> Result<(), String> {
-        if accessor.is_some() {
+        if accessor.is_some_and(|a| schema.triggers.contains(a)) {
             return Ok(());
         }
         let need = |table: &str, action: &str| -> Result<(), String> {
@@ -289,7 +296,14 @@ impl Grants {
                 code: rusqlite::ffi::SQLITE_READ,
                 arg1: Some(table_name),
                 ..
-            } => need(table_name, "data_read"),
+            } if schema.has_table(table_name) => need(table_name, "data_read"),
+            // the same question about a named subquery (`with x as (..) select count(*) from x`):
+            // what the subquery reads is asked about by itself
+            AuthAction::Unknown {
+                code: rusqlite::ffi::SQLITE_READ,
+                arg1: Some(_),
+                ..
+            } => Ok(()),
             AuthAction::Insert { table_name, .. } => need(table_name, "data_add"),
             AuthAction::Update { table_name, .. } => need(table_name, "data_update"),
             AuthAction::Delete { table_name, .. } => need(table_name, "data_delete"),
@@ -303,6 +317,64 @@ impl Grants {
                 "Authorization forbidden: the token changes no schema ({other:?})"
             )),
         }
+    }
+}
+
+/// What the authorizer has to know of the database's schema before a pipeline runs. A token with
+/// grants changes no schema, so it stays true to the end of the pipeline.
+#[derive(Debug, Default)]
+struct Schema {
+    /// The tables and the views, in lower case.
+    tables: BTreeSet<String>,
+    /// The triggers whose name no statement of the pipeline holds. A statement never needs the name
+    /// of a trigger; one that holds it may have given it to a subquery of its own.
+    triggers: BTreeSet<String>,
+}
+
+impl Schema {
+    fn of(conn: &rusqlite::Connection, requests: &[Json]) -> Result<Schema, rusqlite::Error> {
+        let mut texts = Vec::new();
+        requests.iter().for_each(|r| sql_texts(r, &mut texts));
+        // SQLite reads a name with a quote in it from another text than the name
+        let plain = |name: &str| name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let mut schema = Schema::default();
+        let mut st = conn.prepare("select type, name from sqlite_master")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            let (kind, name): (String, String) = (row.get(0)?, row.get(1)?);
+            let lower = name.to_ascii_lowercase();
+            match kind.as_str() {
+                "table" | "view" => {
+                    schema.tables.insert(lower);
+                }
+                "trigger" if plain(&name) && !texts.iter().any(|t| t.contains(&lower)) => {
+                    schema.triggers.insert(name);
+                }
+                _ => {}
+            }
+        }
+        Ok(schema)
+    }
+
+    fn has_table(&self, name: &str) -> bool {
+        name.to_ascii_lowercase().starts_with("sqlite_")
+            || self.tables.contains(&name.to_ascii_lowercase())
+    }
+}
+
+/// Every statement's text in `v`, a request of a pipeline, in lower case.
+fn sql_texts(v: &Json, out: &mut Vec<String>) {
+    match v {
+        Json::Object(fields) => {
+            for (name, value) in fields {
+                match value {
+                    Json::String(text) if name == "sql" => out.push(text.to_ascii_lowercase()),
+                    value => sql_texts(value, out),
+                }
+            }
+        }
+        Json::Array(values) => values.iter().for_each(|v| sql_texts(v, out)),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::String(_) => {}
     }
 }
 
@@ -525,15 +597,17 @@ impl Standin {
         let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         let held = grants.is_some();
         if let Some(g) = grants {
-            let installed = conn.authorizer(Some(move |ctx: AuthContext<'_>| {
-                match g.decide(ctx.action, ctx.accessor) {
-                    Ok(()) => Authorization::Allow,
-                    Err(why) => {
-                        REFUSED.with(|r| *r.borrow_mut() = Some(why));
-                        Authorization::Deny
+            let installed = Schema::of(&conn, requests).and_then(|schema| {
+                conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+                    match g.decide(&schema, ctx.action, ctx.accessor) {
+                        Ok(()) => Authorization::Allow,
+                        Err(why) => {
+                            REFUSED.with(|r| *r.borrow_mut() = Some(why));
+                            Authorization::Deny
+                        }
                     }
-                }
-            }));
+                }))
+            });
             if let Err(e) = installed {
                 let error = sql_error(&e);
                 return requests

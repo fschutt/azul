@@ -1093,6 +1093,97 @@ async fn c04_model_a_node_token_reaches_only_the_tables_it_names() {
         .unwrap();
 }
 
+/// THE TURSO MODEL: a table that the token does not name is not reached through a name the sender made
+/// up. SQLite asks the authorizer in the name of the subquery then (`x` below), and the model took
+/// every name for a trigger of the schema: it let the read through. A trigger still does its own
+/// work for a writer who may not touch the table the trigger writes.
+#[tokio::test]
+async fn s1005_model_a_named_subquery_reaches_no_table_the_token_does_not_name() {
+    let db = model_standin();
+    let admin = client(&db, Some(rw()));
+    for sql in [
+        "create table nodes (id integer primary key, name text)",
+        "create table node_status (node_id integer primary key, at integer)",
+        "create table checkouts (id text primary key, euros integer)",
+        "create table seen (node_id integer)",
+        "create trigger note_status after insert on node_status begin insert into seen(node_id) select id from nodes where id = new.node_id; end",
+        "create view paid as select euros from checkouts",
+        "insert into nodes(id, name) values(1, 'n1')",
+        "insert into checkouts(id, euros) values('c1', 500)",
+    ] {
+        admin.execute(sql, vec![]).await.unwrap();
+    }
+    let node = token(
+        &key(),
+        &json!({
+            "a": "rw",
+            "exp": azinit::util::now() + 3600,
+            "sub": "n1",
+            "fine_grained_permissions": [
+                {"t": ["nodes", "paid"], "a": ["data_read"]},
+                {"t": ["node_status"], "a": ["data_read", "data_add"]},
+            ],
+        }),
+    );
+    let n = client(&db, Some(node));
+    for sql in [
+        "with x as (select euros from checkouts) select euros from x",
+        "with x as materialized (select euros from checkouts) select euros from x",
+        "with x as (select count(*) as n from checkouts) select n from x",
+        "with a as (select euros from checkouts), b as (select euros from a) select euros from b",
+        "with recursive x(e) as (select euros from checkouts union all select e + 1 from x where e < 502) select e from x",
+        "select x.euros from (select euros from checkouts) as x",
+        "select euros from (select euros from checkouts)",
+        "select name, (select max(euros) from checkouts) as m from nodes",
+        // under the name of a trigger, however it is written
+        "with note_status as (select euros from checkouts) select euros from note_status",
+        "with \"NOTE_status\" as (select euros from checkouts) select euros from [note_STATUS]",
+        // a view the token may read, on a table it may not
+        "select euros from paid",
+        // and in a statement that writes
+        "insert into node_status(node_id, at) with x as (select euros from checkouts) select 7, euros from x",
+    ] {
+        let err = match n.query(sql, vec![]).await {
+            Ok(rows) => panic!("{sql}: gave {} rows", rows.rows.len()),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains("may not data_read on the table checkouts"),
+            "{sql}: {err}"
+        );
+    }
+    // a named subquery on tables the token names is read, whole and counted
+    for (sql, want) in [
+        ("with x as (select id from nodes) select id as v from x", 1),
+        (
+            "with a as (select id from nodes), b as (select count(*) as v from a) select v from b",
+            1,
+        ),
+        (
+            "with x as (select id from nodes) select count(*) as v from x",
+            1,
+        ),
+    ] {
+        let rows = n.query(sql, vec![]).await.expect(sql);
+        assert_eq!(rows.first().map(|r| r.i64("v")), Some(want), "{sql}");
+    }
+    // the trigger writes `seen`, which the token does not name; the sender cannot
+    n.execute("insert into node_status(node_id, at) values(1, 7)", vec![])
+        .await
+        .expect("the trigger does its own work");
+    let seen = admin
+        .query("select count(*) as v from seen", vec![])
+        .await
+        .unwrap();
+    assert_eq!(seen.first().map(|r| r.i64("v")), Some(1));
+    let err = n
+        .execute("insert into seen(node_id) values(9)", vec![])
+        .await
+        .expect_err("a table the token does not name")
+        .to_string();
+    assert!(err.contains("may not data_add on the table seen"), "{err}");
+}
+
 /// THE TURSO MODEL: a token whose permissions do not read is no token: refused at the door, never taken as one
 /// without limits. (sqld reads no such claim and takes the token: the default stand-in does the same,
 /// `arch31_4a_a_claim_that_does_not_read_is_ignored_by_default_and_refused_in_the_model`.)
