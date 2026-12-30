@@ -705,7 +705,7 @@ mod planted {
     fn a_pipe_in_the_place_of_a_sealed_file_does_not_stop_the_pass() {
         let mut h = harness();
         let pipe = h.paths.spool.join(format!("{}.azx", name(1)));
-        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        azul_testroom::named_pipe(&pipe);
         let good = h.sealed(2, &payload(300));
         assert_eq!(h.pass().uploaded, 1);
         assert!(h.ack(&good).is_some());

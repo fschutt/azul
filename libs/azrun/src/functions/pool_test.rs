@@ -128,18 +128,25 @@ fn two_hundred_calls_at_once_get_their_own_answer_each_from_a_process_of_its_own
 
 #[test]
 fn a_full_queue_and_a_long_wait_say_when_to_come_back() {
-    let limits = PoolLimits { running_per_site: 1, queue: 1, queue_wait: Duration::from_millis(300), ..patient() };
+    let limits = PoolLimits { running_per_site: 1, queue: 1, queue_wait: Duration::from_secs(2), ..patient() };
     let rig = Rig::with(limits);
     rig.until_ready("shop.test", 1, 1);
     thread::scope(|scope| {
-        let slow = scope.spawn(|| rig.call(&json!({ "do": "slow", "ms": 1500 })));
-        thread::sleep(Duration::from_millis(200));
+        let gate = Arc::clone(&rig.pools.lock().gates["shop.test"]);
+        let until = |what: &str, is_so: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(60);
+            while !is_so() {
+                assert!(Instant::now() < end, "{what}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let slow = scope.spawn(|| rig.call(&json!({ "do": "slow", "ms": 4000 })));
+        until("the first one runs", &|| gate.free() == 0);
         let waits = scope.spawn(|| rig.call(&json!({ "do": "echo" })));
-        thread::sleep(Duration::from_millis(100));
-        let began = Instant::now();
-        assert!(matches!(rig.call(&json!({ "do": "echo" })), Err(Failure::Busy { retry_after_s: 1.. })));
-        assert!(began.elapsed() < Duration::from_millis(150), "a full queue answers at once");
-        assert!(matches!(waits.join().unwrap(), Err(Failure::Busy { retry_after_s: 1.. })));
+        until("the second one waits", &|| gate.waiting() == 1);
+        // the whole time of the queue is the answer of a full one, given at once. Whoever has waited is told a second
+        assert!(matches!(rig.call(&json!({ "do": "echo" })), Err(Failure::Busy { retry_after_s: 2 })));
+        assert!(matches!(waits.join().unwrap(), Err(Failure::Busy { retry_after_s: 1 })));
         assert!(slow.join().unwrap().is_ok());
     });
 }

@@ -187,8 +187,8 @@ fn the_umask_of_the_user_is_the_variable_of_an_azci_that_started_this_one_else_t
 #[test]
 fn a_program_that_does_the_work_of_the_user_gets_the_umask_of_the_user_back() {
     for (text, shows) in [("027", "0027"), ("000", "0000"), ("077", "0077")] {
-        let mut command = std::process::Command::new("sh");
-        command.arg("-c").arg("umask");
+        let mut command = std::process::Command::new(azul_testroom::child());
+        command.arg("umask");
         like_the_user_from(&mut command, Some(text));
         let out = command.output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), shows, "the umask in the program for {text}");

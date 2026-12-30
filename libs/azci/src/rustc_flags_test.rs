@@ -6,7 +6,6 @@ use crate::scratch::Scratch;
 use crate::rustc_cache::run_real_added;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
@@ -122,15 +121,13 @@ fn a_call_is_changed_only_when_its_crate_says_so() {
 const LIB: &str = "--crate-name azul_layout --edition=2021 /r/lib.rs --crate-type lib --emit=dep-info,metadata,link \
                    -C opt-level=3 -C codegen-units=1 -C extra-filename=-0a1b2c --out-dir /w/target/prod-release/deps";
 
-/// A compiler that writes its arguments and the bootstrap switch to a file next to it, and a message.
-const FAKE_RUSTC: &str = r#"#!/bin/sh
-here="$(dirname "$0")"
-echo "$@" > "$here/seen.txt"
-echo "bootstrap=$RUSTC_BOOTSTRAP" >> "$here/seen.txt"
-echo "warning: a warning" >&2
-echo "time: 1.0; rss: 10MB -> 20MB (+10MB)	parse_crate" >&2
-exit 0
-"#;
+/// Puts a compiler into `folder` that writes its arguments and the bootstrap switch to a file next to it, and a message.
+fn compiler(folder: &Path) -> String {
+    let seen = folder.join("seen.txt").display().to_string();
+    let time = "time: 1.0; rss: 10MB -> 20MB (+10MB)\tparse_crate";
+    let words = ["write", &seen, "{args}", "append", &seen, "bootstrap={env:RUSTC_BOOTSTRAP}", "err", "warning: a warning", "err", time];
+    azul_testroom::stand_in(folder, "rustc", &words).display().to_string()
+}
 
 fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-flags-{name}-{}", std::process::id()));
@@ -138,27 +135,11 @@ fn folder(name: &str) -> Scratch {
     Scratch::new(folder)
 }
 
-fn script(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    for _ in 0..100 {
-        if Command::new(path).arg("-vV").output().is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn a_call_gets_the_flags_after_its_own_and_the_bootstrap_switch_for_a_z_flag() {
     let dir = folder("call");
-    script(&dir.join("rustc.sh"), FAKE_RUSTC);
-    let mut args = vec![dir.join("rustc.sh").display().to_string()];
+    let mut args = vec![compiler(&dir)];
     args.extend(words(LIB));
     let added = for_crate("azul_layout=-Ccodegen-units=16,-Zshare-generics", "azul_layout");
     let (code, _) = run_real_added(&args, &[], false, None, &added).unwrap();
@@ -172,8 +153,7 @@ fn a_call_gets_the_flags_after_its_own_and_the_bootstrap_switch_for_a_z_flag() {
 #[test]
 fn a_call_without_flags_runs_as_it_was_and_without_the_switch() {
     let dir = folder("none");
-    script(&dir.join("rustc.sh"), FAKE_RUSTC);
-    let mut args = vec![dir.join("rustc.sh").display().to_string()];
+    let mut args = vec![compiler(&dir)];
     args.extend(words(LIB));
     let added = for_crate("azul=-Ccodegen-units=16", "azul_layout");
     let (code, _) = run_real_added(&args, &[], false, None, &added).unwrap();
@@ -187,8 +167,7 @@ fn a_call_without_flags_runs_as_it_was_and_without_the_switch() {
 #[test]
 fn the_time_lines_of_a_call_with_flags_are_also_written_to_the_folder() {
     let dir = folder("stderr");
-    script(&dir.join("rustc.sh"), FAKE_RUSTC);
-    let mut args = vec![dir.join("rustc.sh").display().to_string()];
+    let mut args = vec![compiler(&dir)];
     args.extend(words(LIB));
     let mut added = for_crate("azul_layout=-Ztime-passes", "azul_layout");
     added.stderr_dir = Some(dir.join("out"));

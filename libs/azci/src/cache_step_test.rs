@@ -1,12 +1,9 @@
 //! The step cache against a fixture project in a folder of the test run: two jobs, a changed file, the scopes, the trust rules,
 //! the refusals of a save and the command.
 
-#[path = "../../../scripts/ci/leave_out.rs"]
-mod leave_out;
 
 use std::process::Command;
 
-use leave_out::{leave_out, Needs};
 use super::*;
 use crate::scratch::Scratch;
 
@@ -1065,12 +1062,9 @@ fn a_symbolic_link_in_the_checkout_does_not_send_the_restore_outside_the_checkou
 #[cfg(unix)]
 #[test]
 fn a_step_entry_is_signed_by_the_signer_process_and_believed_for_its_public_keys() {
-    let base = folder("step-signer");
-    let socket = base.join("run").join("signer.sock");
-    if socket.as_os_str().len() > 100 {
-        leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
-        return;
-    }
+    // the path of a socket has room for about a hundred letters: a folder for temporary files is short, a checkout may lie deep
+    let room = azul_testroom::Room::new("signer");
+    let socket = room.canonicalize().unwrap().join("run").join("signer.sock");
     let signing = Signing::generate().unwrap();
     let id = signing.key_id().to_string();
     let served = socket.clone();
