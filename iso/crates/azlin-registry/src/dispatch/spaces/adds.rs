@@ -41,7 +41,7 @@ use azlin_wire::verbs::{
     CalledDamaged, KeyOf, NewWraps, WrapAdded, WrapKind, WrapPlace, WrappedKey, WrapsAdded,
 };
 
-use super::fetch::{each_key_from, may_fetch, wrap_at, MayFetch, Reader};
+use super::fetch::{each_key_from, may_fetch, who_should_have, wrap_at, MayFetch, Reader};
 use super::keys::{last_public_key, seals_to, KeyRefused};
 use super::sealed::Inside;
 use super::take::{broken, failed, Stop};
@@ -242,7 +242,7 @@ impl<R: RegistryRead> Looks<'_, R> {
         let mut should: BTreeMap<WrapPlace, Vec<Grantee>> = BTreeMap::new();
         let mut due = BTreeSet::new();
         let inside = Inside::Key(newest);
-        for grant in list.active_grants().filter(|grant| grant.reads()) {
+        for grant in who_should_have(&list, newest) {
             let Some(whom) = seals_to(&grant.grantee) else {
                 continue;
             };

@@ -57,8 +57,7 @@ fn opening<R: RegistryRead + ?Sized>(
         // a name can have come to another account since the server looked
         .filter(|door| door.account == cmd.account)
         .ok_or(NoLink::NoSuchLink)?;
-    let nothing_blocked = BTreeSet::new();
-    let visit = cmd.visit(&nothing_blocked);
+    let visit = cmd.visit();
     let question = door.question(&visit, now, Opens::ByAPerson);
     let mut record = door.record.clone();
     let opened = match count_open(&mut record, &question, told) {
@@ -76,7 +75,7 @@ fn opening<R: RegistryRead + ?Sized>(
 }
 
 impl Open {
-    fn visit<'a>(&'a self, blocked: &'a BTreeSet<PublicLinkId>) -> Visit<'a> {
+    fn visit(&self) -> Visit<'_> {
         let ask = self.ask.header();
         Visit {
             asked: &ask.asked,
@@ -86,7 +85,6 @@ impl Open {
                 Setting::Unset => None,
             },
             password: self.password,
-            blocked,
             today: Today::NOT_ASKED,
         }
     }
@@ -131,8 +129,8 @@ pub fn would_open<R: RegistryRead + ?Sized>(
             return Err(StoreError::Corrupt(broken.name))
         }
     };
-    let nothing_blocked = BTreeSet::new();
-    Ok(match door.opens(&cmd.visit(&nothing_blocked), now) {
+    let would = door.opens(&cmd.visit(), now);
+    Ok(match would {
         Ok(resolved) => Would::Open(Box::new(door), resolved.credential),
         Err(Closed::NotThere) => Would::NotThere,
         Err(Closed::Says(outcome)) => Would::Hear(outcome),
@@ -140,7 +138,7 @@ pub fn would_open<R: RegistryRead + ?Sized>(
 }
 
 /// The step of a person who has pressed the button. The server has asked the same question a moment before and looked at what only it knows: the
-/// links that the operator has blocked, and the bytes of the day.
+/// bytes of the day.
 pub(super) fn open(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Open) -> Done {
     let When { now, index } = When::of(entry);
     let Opening {

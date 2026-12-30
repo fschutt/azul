@@ -10,25 +10,27 @@
 //! **How a database moves.** Nobody may still read at the old place when its rows go, so the order is fixed, and each step begins only
 //! with the proof that the one before is done:
 //!
-//! 1. The new database is made, gets its tables and a copy of the rows. From here on azctl uses it.
+//! 1. The new database is made and gets its tables. The old tables are closed, so that no write is lost, and every row is copied ([`rows`]).
+//!    From here on azctl uses the new one, and the servers go on reading the old one, which has the same rows.
 //! 2. Every server gets a list with the new address, and tokens that open the new place.
 //! 3. Every server says with its own signature that it uses this list ([`EverybodyMoved`]).
-//! 4. What was written at the old place in the meantime is copied, and then the old tables are deleted.
+//! 4. The old tables are deleted.
 //!
 //! The command does what it can and says what it waits for. Whoever runs it again goes on from there: it looks at what is there and keeps
 //! no notes. So a run that is cut off does no harm.
 
 pub mod lists;
+pub mod rows;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_proto::args;
 use azlin_proto::dbs::Target;
-use azlin_proto::hrana::{Client, HttpPost, Stmt, Value};
+use azlin_proto::hrana::HranaError;
+use azlin_proto::outcome::{Classified, Failure};
 use azlin_proto::placement::endpoints::{DatabaseList, Zeroizing};
 use azlin_proto::placement::map::{ClusterMap, ServerId};
 use azlin_proto::placement::sign::{MapKey, MapTrust};
-use azlin_proto::q::Db;
+use azlin_proto::q::{self, Db};
 use azlin_proto::server_word::{HeldList, NoWord};
 use serde_json::json;
 
@@ -41,19 +43,19 @@ use super::config::{confirm, secret_name, CtlConfig};
 use super::control::Ctl;
 use super::dbcheck;
 use super::dbsetup::{self, database_name, provider_name, TOKEN_DAYS};
+use super::env::Env;
 use super::keychain;
 use super::map::end_key::sign_ends_again;
 use super::map::{own_trust, published, signing_key, DEFAULT_CLUSTER};
 use super::out::{self, Action};
 use super::providers::configured;
+use super::schema;
 use super::secrets;
 use super::target::{Target as Hit, TargetKind, Targets};
 use super::turso::{May, Platform, Wire};
 
-use lists::{Address, NewList, NotYet, ServerTokens, SignedAgain, Tokens};
-
-/// So many rows are copied at a time. A part of a release has about a megabyte, and a request takes some dozens.
-const ROWS_AT_A_TIME: u32 = 20;
+use lists::{Address, NewList, NotYet, ServerTokens, SignedAgain, Tokens, Without};
+use rows::{Dropped, Rows};
 
 // ---- the tokens that Turso makes -----------------------------------------------------------------------------------------------
 
@@ -160,7 +162,12 @@ impl Cluster {
     }
 }
 
-/// New lists for `servers`, with a new token of every address, tried before anything is signed and handed out in one step.
+/// New lists for `servers`, with a new token of every address, tried before anything is signed and handed out in one step. The answer has
+/// the lists and what the person should know besides. A server that can get none is named with its reason, and the others get theirs: it may
+/// be the server that somebody took over, and the reason for the command.
+///
+/// # Errors
+/// No server can get a list. Or a token opens too much or too little, or this computer does not know where the databases are.
 async fn new_lists<T: Tokens>(
     cfg: &CtlConfig,
     ctl: &Ctl,
@@ -168,7 +175,7 @@ async fn new_lists<T: Tokens>(
     key: &MapKey,
     tokens: &T,
     servers: &[(ServerId, String)],
-) -> anyhow::Result<Vec<NewList>> {
+) -> anyhow::Result<(Vec<NewList>, Vec<String>)> {
     let addresses = lists::addresses_of(ctl);
     let mut made: Vec<ServerTokens> = Vec::new();
     for (server, name) in servers {
@@ -184,9 +191,18 @@ async fn new_lists<T: Tokens>(
         .collect();
     let http = control_client(&ctl.url, None).http().clone();
     lists::prove(&http, &targets, &made).await?;
-    let new = lists::sign(ctl, &cluster.map, &cluster.trust, key, &made).await?;
-    lists::hand_out(ctl, &new).await?;
-    Ok(new)
+    let signed = lists::sign(ctl, &cluster.map, &cluster.trust, key, &made).await?;
+    let mut left: Vec<String> = signed.without.iter().map(Without::to_string).collect();
+    if signed.lists.is_empty() {
+        return Err(out::err(out::REFUSED, left.join("; ")));
+    }
+    match lists::hand_out(ctl, &signed).await? {
+        0 => {}
+        rows => left.push(format!(
+            "{rows} rows of database_lists stood in front of the new lists and counted for nobody. They were deleted. azctl writes no such rows, so somebody else may have a token of ctl that can write"
+        )),
+    }
+    Ok((signed.lists, left))
 }
 
 /// One line for each list: `server azlin1: list 4`.
@@ -261,8 +277,8 @@ pub fn database(text: &str) -> Result<Db, String> {
 /// `azctl db token rotate`: new tokens for the servers, and after a theft for everybody. The plan (`dry_run`) changes nothing.
 ///
 /// # Errors
-/// There is no Platform API token, no map, or no such server; Turso or the database refuses. After [`Renew::Stolen`] has ended the old
-/// tokens, a second run goes on where the first one stopped.
+/// There is no Platform API token, no map, or no such server; Turso or the database refuses; or this computer does not know where the
+/// databases are. After [`Renew::Stolen`] has ended the old tokens, a second run goes on where the first one stopped.
 pub async fn rotate_tokens(
     cfg: &mut CtlConfig,
     ctl: &Ctl,
@@ -272,6 +288,12 @@ pub async fn rotate_tokens(
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     let env = ctl.env.clone();
+    match (schema::gate(ctl).await, renew) {
+        (Ok(_), _) => {}
+        // a run that was cut off has ended azctl's own token too. The databases are looked at as soon as there is a new one
+        (Err(why), Renew::Stolen(_)) if token_has_ended(&why) => {}
+        (Err(why), _) => return Err(why),
+    }
     let (platform, ctl_name) = at_turso(cfg, &env)?;
     let wire = super::http::shared();
     let turso = AtTurso {
@@ -322,12 +344,25 @@ pub async fn rotate_tokens(
         return Err(out::err(out::REFUSED, "cancelled"));
     }
 
-    if let Renew::Stolen(db) = renew {
-        let of = address_of(ctl, db);
-        a.warnings
-            .extend(renew_everybody(cfg, ctl, &turso, of).await?);
-    }
-    let own = Ctl::connect(cfg, &env)?;
+    let own = match renew {
+        Renew::Servers | Renew::Server(_) => {
+            write_down(ctl, "db token rotate", &what).await?;
+            Ctl::connect(cfg, &env)?
+        }
+        Renew::Stolen(db) => {
+            let of = address_of(ctl, db);
+            a.warnings
+                .extend(renew_everybody(cfg, ctl, &turso, of).await?);
+            // the old token may have ended before this run, so the entry in the log comes after the new one
+            let own = Ctl::connect(cfg, &env)?;
+            schema::gate(&own).await?;
+            if Env::of(&env).is_live() {
+                let written = own.log_done("ctl", "live db token rotate", Some(&what));
+                a.warnings.extend(written.await);
+            }
+            own
+        }
+    };
     let found = Cluster::read(&own, &env, cluster).await?;
     let only = match renew {
         Renew::Server(server) => Some(server),
@@ -335,7 +370,8 @@ pub async fn rotate_tokens(
     };
     let servers = found.servers(only)?;
     let key = signing_key(&own, &env).await?;
-    let new = new_lists(cfg, &own, &found, &key, &turso, &servers).await?;
+    let (new, left) = new_lists(cfg, &own, &found, &key, &turso, &servers).await?;
+    a.warnings.extend(left);
     match renew {
         Renew::Servers | Renew::Server(_) => a.warnings.push(
             "the tokens before stay good until they run out: `--stolen` ends them at once".to_string(),
@@ -354,6 +390,25 @@ pub async fn rotate_tokens(
     };
     a.finish(json!({ "lists": lines(&new), "papers": papers }));
     Ok(a)
+}
+
+/// Whether `why` is the answer of a database that does not take azctl's token.
+fn token_has_ended(why: &anyhow::Error) -> bool {
+    let said = match why.downcast_ref::<q::Error>() {
+        Some(q::Error::Db(e)) => Some(e),
+        Some(q::Error::Column(_) | q::Error::TooMany { .. }) => None,
+        None => why.downcast_ref::<HranaError>(),
+    };
+    said.map(Classified::failure) == Some(Failure::Denied)
+}
+
+/// In live, the entry in the log of what is about to happen. When the log does not take it, it does not happen.
+async fn write_down(ctl: &Ctl, command: &str, what: &str) -> anyhow::Result<()> {
+    if !Env::of(&ctl.env).is_live() {
+        return Ok(());
+    }
+    ctl.audit_first(&format!("live {command}"), Some(what))
+        .await
 }
 
 /// The database at whose address `db` lies.
@@ -567,7 +622,7 @@ async fn stage_of(ctl: &Ctl, cluster: &Cluster, db: Db) -> anyhow::Result<Stage>
         .map(|(server, said)| (server, lists::says(said.word)))
         .collect();
     let addresses = lists::addresses_of(ctl);
-    Ok(stage(db, &addresses, &servers, &there, &says))
+    Ok(stage(db, &addresses, &servers, &there.lists, &says))
 }
 
 /// `azctl db move`: brings the move of `db` as far as it goes now. The plan (`dry_run`) says how far it is and changes nothing.
@@ -585,6 +640,7 @@ pub async fn move_database(
     let name = db.name();
     may_move(db).map_err(|why| out::err(out::REFUSED, format!("{name} does not move: {why}")))?;
     let env = ctl.env.clone();
+    schema::gate_for_move(ctl, db).await?;
     let found = Cluster::read(ctl, &env, cluster).await?;
     let mut at = stage_of(ctl, &found, db).await?;
     let mut a = Action::destructive(
@@ -613,29 +669,42 @@ pub async fn move_database(
         env: &env,
         ctl: ctl_name,
     };
+    write_down(ctl, "db move", name).await?;
     let mut done = Vec::new();
     let mut moved = Ctl::connect(cfg, &env)?;
     if at == Stage::NotBegun {
-        let rows = make_apart(cfg, ctl, &turso, db).await?;
-        done.push(format!("{name} has a database of its own with {rows} rows"));
+        done.push(make_apart(cfg, ctl, &turso, db).await?);
         moved = Ctl::connect(cfg, &env)?;
         at = stage_of(&moved, &found, db).await?;
+    }
+    // somebody may have written the address into ctl.toml by hand, and the rows are still at ctl
+    if let Some(place) = moved.client.moved().get(db) {
+        let old = old_place(&moved);
+        match rows::bring_over(&old, &moved.client, db, place.url()).await? {
+            0 => {}
+            copied => done.push(format!("{copied} rows of {name} were copied")),
+        }
     }
     if let Stage::ListsMissing(missing) = &at {
         let missing: BTreeSet<ServerId> = missing.iter().copied().collect();
         let mut servers = found.servers(None)?;
         servers.retain(|(id, _)| missing.contains(id));
         let key = signing_key(&moved, &env).await?;
-        let new = new_lists(cfg, &moved, &found, &key, &turso, &servers).await?;
+        let (new, left) = new_lists(cfg, &moved, &found, &key, &turso, &servers).await?;
         done.extend(lines(&new));
+        a.warnings.extend(left);
         at = stage_of(&moved, &found, db).await?;
     }
     let ended = match &at {
         Stage::Changed(everybody) => {
-            let rows = leave_old_place(&moved, db, everybody).await?;
-            done.push(format!(
-                "the tables of {name} with {rows} rows were deleted at the old place"
-            ));
+            let dropped = leave_old_place(&moved, db, everybody).await?;
+            done.push(match dropped.tables {
+                0 => format!("{name} has left the address of ctl: there is nothing more to do"),
+                _ => format!(
+                    "the tables of {name} with {} rows were deleted at the old place",
+                    dropped.rows
+                ),
+            });
             true
         }
         Stage::NotBegun | Stage::ListsMissing(_) | Stage::Waiting(_) => {
@@ -650,10 +719,10 @@ pub async fn move_database(
 /// What is still to do, for the plan.
 fn steps_from(at: &Stage, name: &str) -> Vec<String> {
     let all = [
-        format!("make a database for {name}, with its tables and a copy of the rows"),
+        format!("make a database for {name}, close the old tables, and copy the rows. Until the copy is there nobody can write {name}"),
         "give every server a list with the new address and new tokens".to_string(),
         "wait until every server says that it uses the list".to_string(),
-        format!("copy what came in the meantime, and delete the tables of {name} at the old place"),
+        format!("delete the tables of {name} at the old place"),
     ];
     let done = match at {
         Stage::NotBegun => 0,
@@ -676,15 +745,15 @@ fn who_is_waited_for(at: &Stage) -> Vec<String> {
     }
 }
 
-/// Makes the database of `db`, copies its rows and tells azctl where it is. The answer: how many rows.
+/// Makes the database of `db`, brings its rows there and tells azctl where it is. The answer is a sentence about it.
 ///
-/// A run that was cut off may have made it already; then it is taken, and rows that are in it stay.
+/// A run that was cut off, or another computer, may have made it already; then it is taken.
 async fn make_apart<W: Wire>(
     cfg: &mut CtlConfig,
     ctl: &Ctl,
     turso: &AtTurso<'_, W>,
     db: Db,
-) -> anyhow::Result<u64> {
+) -> anyhow::Result<String> {
     let name = turso.name(db);
     let refused = |why: String| out::err(out::REFUSED, format!("{name}: {why}"));
     let there = turso.platform.address(turso.wire, &name).await;
@@ -699,7 +768,9 @@ async fn make_apart<W: Wire>(
     // no server and no command knows the address before its tables and rows are there
     let new = dbsetup::handle_apart(db, &url, &token);
     dbsetup::apply(&new).await?;
-    let rows = copy_rows(&old_place(ctl), new.client(), db).await?;
+    let old = old_place(ctl);
+    let before = rows::where_are(&old, db).await?;
+    let copied = rows::bring_over(&old, new.client(), db, &url).await?;
     let made = dbsetup::Made {
         db,
         name,
@@ -708,7 +779,13 @@ async fn make_apart<W: Wire>(
         server_token: None,
     };
     dbsetup::store(cfg, &ctl.env, &[made])?;
-    Ok(rows)
+    Ok(match before {
+        Rows::Copied => format!("this computer knows the address of {} now", db.name()),
+        Rows::AtCtl | Rows::Closed => format!(
+            "{} has a database of its own, and {copied} rows were copied into it",
+            db.name()
+        ),
+    })
 }
 
 /// The address of `ctl` alone: here the rows of a database that has moved are still at the old place.
@@ -716,125 +793,13 @@ fn old_place(ctl: &Ctl) -> azinit::util::http::ControlClient {
     control_client(&ctl.url, ctl.client.token())
 }
 
-/// Copies what was written at the old place since the first copy, and then deletes the tables there. The answer: how many rows were in
-/// them.
-async fn leave_old_place(ctl: &Ctl, db: Db, _: &EverybodyMoved) -> anyhow::Result<i64> {
+/// Deletes the tables that nobody asks any more.
+async fn leave_old_place(ctl: &Ctl, db: Db, _: &EverybodyMoved) -> anyhow::Result<Dropped> {
     if ctl.is_here(db) {
         let why = format!("{} has no address of its own", db.name());
         return Err(out::err(out::REFUSED, why));
     }
-    // azctl's connection asks for the tables of `db` at the new place
-    let old = old_place(ctl);
-    copy_rows(&old, &ctl.client, db).await?;
-    drop_tables(&old, &ctl.client, db).await
-}
-
-/// The tables of `db`, and those that name rows of others last: `images` comes before `image_sigs`.
-fn tables(db: Db) -> Vec<String> {
-    azlin_proto::hrana::split_sql(azlin_proto::schema::own_sql(db))
-        .iter()
-        .filter_map(|statement| azlin_proto::hrana::table_of(statement))
-        .collect()
-}
-
-/// Copies every row of the tables of `db` from one database into another. A row that is there already stays as it is: whoever has moved
-/// before writes at the new place, and his row is the newer one.
-///
-/// # Errors
-/// One of the databases does not answer. What was copied stays, and another run copies the rest.
-pub async fn copy_rows<A: HttpPost, B: HttpPost>(
-    from: &Client<A>,
-    to: &Client<B>,
-    db: Db,
-) -> anyhow::Result<u64> {
-    let mut copied = 0;
-    let there = tables_in(from).await?;
-    for table in tables(db).into_iter().filter(|t| there.contains(t)) {
-        let read = format!(
-            "select rowid as copied_rowid, * from {table} where rowid > ? order by rowid limit ?"
-        );
-        let mut last = i64::MIN;
-        loop {
-            let page = from
-                .query(&read, args![last, ROWS_AT_A_TIME])
-                .await
-                .map_err(|e| super::schema::hint(e, &table))?;
-            let mut rows = Vec::new();
-            for row in page.iter() {
-                last = row.int("copied_rowid")?;
-                rows.push(insert(&table, row.cols, row.values)?);
-            }
-            if rows.is_empty() {
-                break;
-            }
-            let written = to.transaction(&rows).await?;
-            copied += written.iter().map(|w| w.affected_rows).sum::<u64>();
-        }
-    }
-    Ok(copied)
-}
-
-/// The statement that puts one row of a page into the other database. The first column of the page is the number of the row, which is only
-/// for the order.
-fn insert(table: &str, cols: &[String], values: &[Value]) -> anyhow::Result<Stmt> {
-    let (Some((_, cols)), Some((_, values))) = (cols.split_first(), values.split_first()) else {
-        anyhow::bail!("{table}: a row without columns");
-    };
-    let names: Vec<String> = cols.iter().map(|col| format!("\"{col}\"")).collect();
-    let places = vec!["?"; values.len()].join(", ");
-    let sql = format!(
-        "insert or ignore into {table} ({}) values ({places})",
-        names.join(", ")
-    );
-    Ok(Stmt::new(sql, values.to_vec()))
-}
-
-/// Deletes the tables of `db` in `old`, each one only when `new` has at least as many rows. The answer: how many rows were in them.
-///
-/// The tables go and not only their rows: a computer that still asks at the old place hears "no such table", and not that there is no
-/// release.
-///
-/// # Errors
-/// A table has fewer rows in `new`: it stays.
-pub async fn drop_tables<A: HttpPost, B: HttpPost>(
-    old: &Client<A>,
-    new: &Client<B>,
-    db: Db,
-) -> anyhow::Result<i64> {
-    let mut deleted = 0;
-    let there = tables_in(old).await?;
-    // the rows that name others go before the ones that they name
-    for table in tables(db).into_iter().rev().filter(|t| there.contains(t)) {
-        let count = format!("select count(*) as n from {table}");
-        let (before, now) = (count_of(old, &count).await?, count_of(new, &count).await?);
-        if now < before {
-            return Err(out::err(
-                out::REFUSED,
-                format!(
-                    "{table} has {before} rows at the old place and {now} at the new one: it stays"
-                ),
-            ));
-        }
-        old.execute(&format!("drop table {table}"), vec![]).await?;
-        deleted += before;
-    }
-    Ok(deleted)
-}
-
-/// The names of the tables that `client` has. A run that was cut off has deleted some already.
-async fn tables_in<H: HttpPost>(client: &Client<H>) -> anyhow::Result<BTreeSet<String>> {
-    let sql = "select name from sqlite_master where type = 'table'";
-    let rows = client.query(sql, vec![]).await?;
-    let names: Result<_, _> = rows.iter().map(|row| row.text("name")).collect();
-    Ok(names?)
-}
-
-async fn count_of<H: HttpPost>(client: &Client<H>, sql: &str) -> anyhow::Result<i64> {
-    let rows = client.query(sql, vec![]).await?;
-    let first = rows
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("a count without a row"))?;
-    Ok(first.int("n")?)
+    rows::drop_tables(&old_place(ctl), db).await
 }
 
 /// What the commands print when they are done.

@@ -329,6 +329,7 @@ impl RuleSays {
             | RuleSays::RoleTooNew
             | RuleSays::LastDevice
             | RuleSays::KeyWasRefused
+            | RuleSays::WayIsBarred
             | RuleSays::AccountDeleted
             | RuleSays::Policy
             | RuleSays::LastOwner

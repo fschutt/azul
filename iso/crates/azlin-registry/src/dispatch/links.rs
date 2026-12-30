@@ -51,6 +51,7 @@ use crate::apply::{Applied, Code, Refusal};
 use crate::canon::{Canon, Writer};
 use crate::check::Known;
 use crate::error::{ApplyError, Invariant, StoreError};
+use crate::restore::coming::{all_back, ComesBack};
 use crate::said::Said;
 use crate::share_rows::forms::{self, NoForm};
 use crate::store::RegistryRead;
@@ -181,6 +182,8 @@ pub enum NoLink {
     NoSuchSpace,
     /// The link names an object that is not stored. A visitor would find a link into nothing.
     NoSuchObject,
+    /// The object may still come out of the copy: the storage was lost, and its files are being written back.
+    ObjectOnItsWay,
     /// The link names a file request that is not one of this space.
     NoSuchRequest,
     /// He may not do this with a link.
@@ -203,6 +206,7 @@ impl Refusal for NoLink {
             | NoLink::NoSuchSpace
             | NoLink::NoSuchObject
             | NoLink::NoSuchRequest => Code::NotFound,
+            NoLink::ObjectOnItsWay => Code::NotReady,
             NoLink::NotAllowed | NoLink::Archived => Code::Forbidden,
             NoLink::ChangedSince { .. } => Code::Conflict,
             NoLink::BadForm => Code::BadRequest,
@@ -214,6 +218,7 @@ impl Refusal for NoLink {
             NoLink::NoSuchLink => "no_such_link",
             NoLink::NoSuchSpace => "no_such_space",
             NoLink::NoSuchObject => "no_such_object",
+            NoLink::ObjectOnItsWay => "files_come_back",
             NoLink::NoSuchRequest => "no_such_request",
             NoLink::NotAllowed => "not_your_link",
             NoLink::Archived => "space_is_archived",
@@ -415,10 +420,23 @@ fn stored(
         };
         match view.object(&at)?.map(|object| object.seen) {
             Some(ObjectSeen::There) => {}
-            Some(ObjectSeen::Hidden { .. }) | None => return Err(NoLink::NoSuchObject.into()),
+            Some(ObjectSeen::Hidden { .. }) => return Err(NoLink::NoSuchObject.into()),
+            None => return Err(not_there(view, account, space)?.into()),
         }
     }
     Ok(())
+}
+
+/// What to say of an object that the store does not have.
+fn not_there(
+    view: &impl RegistryRead,
+    account: AccountId,
+    space: SpaceId,
+) -> Result<NoLink, StoreError> {
+    Ok(match all_back(view, &account, &space)? {
+        ComesBack::Whole => NoLink::NoSuchObject,
+        ComesBack::StillComing => NoLink::ObjectOnItsWay,
+    })
 }
 
 /// Where and when an order applies.
@@ -482,6 +500,7 @@ variants_in_bytes! { NoLink {
     6 => Archived,
     7 => ChangedSince { changed },
     8 => BadForm,
+    9 => ObjectOnItsWay,
 } }
 
 variants_in_bytes! { Password {

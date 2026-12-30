@@ -241,8 +241,9 @@ pub struct WrapNeed {
     pub epoch: Epoch,
 }
 
-/// The keys that nobody has brought yet, because the entry that gives them to somebody waited and counts only
-/// now. The next device that may read the space brings them (`keys_add`).
+/// The keys that nobody has brought yet. The entry that gives them to somebody waited and counts only now, or an
+/// owner or admin of the account signed it who has no key of the space himself. The next device that may read
+/// the space brings them (`keys_add`).
 ///
 /// Implements planning/architecture.md section 5.5 (wraps) and section 7.5.
 ///
@@ -352,7 +353,8 @@ pub struct SpaceEffects {
     pub wraps: Vec<WrapNeed>,
     /// The chain wrap of a rotation.
     pub chain_wraps: Vec<ChainWrapNeed>,
-    /// The keys for the grants whose wait is over now. Whoever wrote this entry has not to bring them.
+    /// The keys for the grants whose wait is over now, and for a manager whom an administrator from outside has named.
+    /// Whoever wrote this entry has not to bring them.
     pub later: KeysLater,
     /// The wraps to stop serving.
     pub stop_serving: Vec<StopServing>,
@@ -649,8 +651,36 @@ pub(crate) struct Counted {
     pub(crate) actor: Actor,
     /// How far its author had read the log of the team.
     pub(crate) team: Place,
-    /// Whether it had to wait. Then nobody has brought the keys that it gives.
-    pub(crate) waited: bool,
+    /// When the keys come that it gives to somebody.
+    pub(crate) keys: KeysCome,
+}
+
+/// When the keys come that an entry gives to somebody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeysCome {
+    /// In the same message. Whoever signed it has the key of the space, and seals it for the newcomer.
+    WithTheEntry,
+    /// From another device that has the key (`keys_add`). Either the entry had to wait, and the computer that signed it is
+    /// switched off by now. Or it is the one with which an administrator from outside gives a space a new manager, and he
+    /// has no key of it.
+    Later,
+}
+
+impl KeysCome {
+    /// For an entry that counts as soon as it is in the list.
+    fn at_once(authority: Authority) -> KeysCome {
+        match authority {
+            Authority::AdminOverride if !mutant!("spaces_override_brings_the_key") => {
+                KeysCome::Later
+            }
+            Authority::Creator
+            | Authority::Manager
+            | Authority::SelfLeave
+            | Authority::AdminRevoke
+            | Authority::AdminOverride
+            | Authority::OwnOrder => KeysCome::WithTheEntry,
+        }
+    }
 }
 
 /// Applies an admitted entry to the state, once, in order.
@@ -711,7 +741,7 @@ fn append(state: &mut SpaceState, record: EntryRecord, counts_from: Stamp) -> Sp
         signer: record.signer,
         actor: record.actor,
         team: record.team,
-        waited: false,
+        keys: KeysCome::at_once(record.authority),
     };
     let waiting = Waiting {
         place: Place {
@@ -759,7 +789,7 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
         signer,
         actor,
         team,
-        waited,
+        keys,
     } = *entry;
     match plan {
         Plan::Create {
@@ -868,10 +898,9 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
                                 to: grantee,
                                 epoch: current,
                             };
-                            if waited {
-                                out.later.wraps.push(need);
-                            } else {
-                                out.wraps.push(need);
+                            match keys {
+                                KeysCome::WithTheEntry => out.wraps.push(need),
+                                KeysCome::Later => out.later.wraps.push(need),
                             }
                         }
                     }

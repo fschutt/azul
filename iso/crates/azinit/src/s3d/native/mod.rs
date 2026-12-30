@@ -46,6 +46,7 @@ pub mod objects;
 pub mod operator;
 pub mod packs;
 pub mod pay;
+pub mod proofs;
 pub mod refresh;
 pub mod reply;
 pub mod requests;
