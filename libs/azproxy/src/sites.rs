@@ -193,6 +193,7 @@ impl Sites {
 
     /// Says that these sites are a preview on the own computer ([`crate::preview`]); the first call counts.
     pub fn set_preview(&self, preview: Arc<crate::preview::Preview>) {
+        // drop: a process has one preview, and the first one that is set stays
         let _ = self.preview.set(preview);
     }
 
