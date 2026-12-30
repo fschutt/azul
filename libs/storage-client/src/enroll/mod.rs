@@ -47,6 +47,9 @@ mod stop;
 mod take_out;
 mod way_back;
 
+#[cfg(test)]
+mod company_test;
+
 pub use anew::NotAnew;
 pub use answer::{Answer, NoAnswer, Welcome};
 pub use app::{take_app_out, NewApp};
