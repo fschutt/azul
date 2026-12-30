@@ -130,11 +130,11 @@ pub enum SpaceDelta {
     /// The end of a log that the table of a new key did not have.
     LogEnd(LogEndRow),
     /// An entry that does not count yet.
-    Waits(Waiting),
+    Waiting(Waiting),
     /// An entry waits no more.
-    WaitIsOver {
+    WaitingOver {
         /// The place of that entry.
-        entry: Place,
+        place: Place,
         /// What became of it.
         how: WaitEnd,
     },
@@ -144,7 +144,7 @@ pub enum SpaceDelta {
 ///
 /// Implements planning/architecture.md section 7.5.
 ///
-/// Caller: `SpaceDelta::WaitIsOver`; the notices to the devices of its signer and to the admins.
+/// Caller: `SpaceDelta::WaitingOver`; the notices to the devices of its signer and to the admins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WaitEnd {
     /// Its time has come, and it counts.

@@ -44,11 +44,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::{Read, Why};
-use azlin_regbase::{Place, SignerPublic};
+use azlin_regbase::Place;
 use azlin_seams::{AccountId, ChainSeq, DeviceId, MemberId, UnixTime};
 use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, WithTheKey, Writer};
-use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, PublicKeys, TeamState, Then};
-use azul_crypto::registry::SUITE_STRONG_1024;
+use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, TeamState, Then};
 
 use crate::grant::Grantee;
 use crate::ops::{RekeyReason, SpaceOp};
@@ -567,7 +566,7 @@ impl Members for Writers<'_> {
                         return Read::Known(Writer::MayNot);
                     }
                     match device.counts(self.now) {
-                        Counts::Yes => key_of(device.keys),
+                        Counts::Yes => Read::Known(Writer::May(device.keys.signer().clone())),
                         Counts::NotBefore(until) => Read::Known(Writer::NotYet { until }),
                         Counts::No => Read::Known(Writer::MayNot),
                     }
@@ -582,17 +581,5 @@ impl Members for Writers<'_> {
         } else {
             Read::NotKnown(Why::NoAnswer)
         }
-    }
-}
-
-/// The key with which a device signs entries. A device that has only a key of the old kind signs none.
-fn key_of(keys: &PublicKeys) -> Read<Writer> {
-    let bundle = match &keys.strong {
-        Some(bundle) => bundle,
-        None => return Read::NotThere,
-    };
-    match SignerPublic::new(SUITE_STRONG_1024, bundle) {
-        Ok(key) => Read::Known(Writer::May(key)),
-        Err(_no_key_of_this_suite) => Read::NotKnown(Why::Unreadable),
     }
 }

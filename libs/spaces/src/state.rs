@@ -305,15 +305,17 @@ pub struct LogEndRow {
 ///
 /// Implements planning/architecture.md section 7.5.
 ///
-/// Caller: `SpaceState::waiting`, `SpaceDelta::Waits`.
+/// Caller: `SpaceState::waiting`, `SpaceDelta::Waiting`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Waiting {
-    /// The entry of this list.
-    pub entry: Place,
+    /// The entry of this list. A `stop` names it by this place.
+    pub place: Place,
     /// Who signed it.
     pub by: Actor,
-    /// The leader's time from which on it counts.
-    pub until: Stamp,
+    /// The leader's time of the entry.
+    pub asked_at: Stamp,
+    /// From this time on it counts, if nobody stopped it.
+    pub counts_from: Stamp,
 }
 
 /// An entry of the member list that makes a new key due.
@@ -630,10 +632,11 @@ impl SpaceState {
         }
         d.count(self.waiting.len());
         for waiting in self.waiting.values() {
-            d.place(&waiting.entry);
+            d.place(&waiting.place);
             d.bytes(waiting.by.account.as_bytes());
             d.bytes(waiting.by.member.as_bytes());
-            d.stamp(waiting.until);
+            d.stamp(waiting.asked_at);
+            d.stamp(waiting.counts_from);
         }
         match self.rekey_due() {
             Some(reason) => {
