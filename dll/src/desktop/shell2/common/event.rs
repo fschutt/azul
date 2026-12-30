@@ -8465,7 +8465,12 @@ pub trait PlatformWindow {
 
                 for filter in &event_filters {
                     match filter {
-                        EventFilter::Hover(_) => {
+                        // FocusIn and FocusOut say "this element or one inside it": the box around a field hears them too.
+                        EventFilter::Hover(_)
+                        | EventFilter::Focus(
+                            azul_core::events::FocusEventFilter::FocusIn
+                            | azul_core::events::FocusEventFilter::FocusOut,
+                        ) => {
                             // W3C Capture -> Target -> Bubble propagation across DOMs (continuing from a VirtualView root to its host).
                             let layout_results = &layout_window.layout_results;
                             let virtual_views = &layout_window.virtual_view_manager;
@@ -8492,7 +8497,7 @@ pub trait PlatformWindow {
                         }
                         EventFilter::Focus(_) => {
                             // Target focus events to the originating seat's focus, except focus-transition
-                            // events (`Blur`, `FocusOut`, `Change`, `Focus`, `FocusIn`) which name their own node.
+                            // events (`Blur`, `Change`, `Focus`) which name their own node.
                             let event_seat = azul_layout::managers::hover::seat_of_event(event);
                             let seat_focus = if is_focus_transition(event.event_type) {
                                 Some(event.target)

@@ -12743,6 +12743,9 @@ mod tests {
     // (`tests/an_app_hears_what_happens_once.rs`).
     mod an_app_hears_what_happens_once;
 
+    // FocusIn and FocusOut reach the boxes around a field (`tests/a_box_hears_the_focus_of_what_is_inside_it.rs`).
+    mod a_box_hears_the_focus_of_what_is_inside_it;
+
     // The system's BACK is one step in the app (`tests/one_back_is_one_step.rs`).
     mod one_back_is_one_step;
 
