@@ -1724,14 +1724,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-drop-wasm"
-version = "0.1.0"
-dependencies = [
- "azlin-drop",
- "serde_json",
-]
-
-[[package]]
 name = "azlin-enroll"
 version = "0.1.0"
 dependencies = [

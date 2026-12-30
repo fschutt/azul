@@ -21,7 +21,7 @@
 //! | [`operator`] | `operator add`, `list`, `remove`, `test`, `prices`: storage operators other than Azlin, and the way to the server of a drive |
 //! | [`files`] | `up`, `down`, `ls`, `rm`, and the encrypted drive and the drive index they open |
 //! | `folder` (test builds only, feature `test-hooks`) | `sync`: one pass of AzDrive's sync, for `azctl test native` |
-//! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `leaving`, `mail-drop`, `git-remote` |
+//! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `leaving`, `mail-key`, `git-remote` |
 //! | [`https`] | the transport of the kit: HTTPS with the trusted roots of the shared config |
 //!
 //! No global state: the transports and the dialer are handed in.
@@ -63,8 +63,6 @@ struct Net {
     dialer: Option<Arc<dyn IrohDialer>>,
     /// The transports of a storage operator's drives: to the hosts of its card and no others.
     of_operator: Box<dyn Fn(&OperatorTrust) -> TransportFactory>,
-    /// The transports of a call to somebody else's service (the Cloudflare API).
-    of_others: TransportFactory,
 }
 
 /// This user's OS folders (azul's `FilePath` returns the same ones: both use `dirs`), so the data
@@ -119,7 +117,7 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         #[cfg(feature = "encryption")]
         "recover" => keys::cmd_recover(&settings, net, args),
         #[cfg(feature = "encryption")]
-        "mail-drop" => keys::cmd_mail_drop(&settings, net, args),
+        "mail-key" => keys::cmd_mail_key(&settings, net, args),
         #[cfg(feature = "encryption")]
         "rotate" => keys::cmd_rotate(&settings, net, args),
         #[cfg(feature = "encryption")]
@@ -131,7 +129,7 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         #[cfg(feature = "encryption")]
         "git-remote" => keys::cmd_git_remote(&settings, net, args),
         #[cfg(not(feature = "encryption"))]
-        "encryption" | "encrypt" | "unlock" | "recover" | "mail-drop" | "rotate" | "reencrypt"
+        "encryption" | "encrypt" | "unlock" | "recover" | "mail-key" | "rotate" | "reencrypt"
         | "packs" | "leaving" | "git-remote" => {
             bail!("{command}: this azdrive was built without the feature `encryption`")
         }
@@ -208,9 +206,6 @@ fn net_on(args: &Args) -> Result<Net> {
     let blocked = azlin_tls::trust::Blocked::keys_of(&trust.distrusted).map_err(named)?;
     let https = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&roots), blocked)?;
     let base = https.clone();
-    let others = https.for_others();
-    let of_others: TransportFactory =
-        Arc::new(move || Box::new(others.clone()) as Box<dyn Transport>);
     let transports: TransportFactory =
         Arc::new(move || Box::new(https.clone()) as Box<dyn Transport>);
     let of_operator = Box::new(move |operator: &OperatorTrust| -> TransportFactory {
@@ -221,7 +216,6 @@ fn net_on(args: &Args) -> Result<Net> {
         transports,
         dialer: None,
         of_operator,
-        of_others,
     })
 }
 

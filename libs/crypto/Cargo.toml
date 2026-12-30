@@ -18,7 +18,7 @@ default = ["os-rng", "wasm-js"]
 os-rng = ["dep:getrandom"]
 # On wasm32-unknown-unknown the operating system is the host: its `crypto.getRandomValues`, reached
 # through wasm-bindgen glue, which puts imports and exports into the module. A module that is given
-# its random bytes by its caller (azlin-drop-wasm, for the Email Worker) is built without this
+# its random bytes by its caller (a WebAssembly module such as azlin-room-wasm) is built without this
 # feature and with RUSTFLAGS='--cfg getrandom_backend="unsupported"' for the getrandom 0.4 under
 # crypto-common. On every other target the feature changes nothing.
 wasm-js = ["os-rng", "getrandom/js", "dep:getrandom04"]
