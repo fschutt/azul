@@ -4,12 +4,15 @@ mod common;
 
 use std::sync::Arc;
 
-use azlin_client::{Claimed, Client, LeftNote, Lost, NotDone, OlderHeads, Prices, WrapsLeft};
+use azlin_chain::{LogRecordEnd, Signed, SignedEnds};
+use azlin_client::{
+    Claimed, Client, LeftNote, Lost, NoWord, NotDone, OlderHeads, Prices, SpaceEnds, WrapsLeft,
+};
 use azlin_cluster_map::prices::SignedPrices;
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::Verb;
-use azlin_regbase::{LeaderTime, MemberId, RecordNumber, RecordPlace};
-use azlin_seams::{Epoch, Hash48, KeyId, RestoreEpoch, SpaceId, Span};
+use azlin_regbase::{LeaderTime, LogName, MemberId, RecordNumber, RecordPlace};
+use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch, SpaceId, Span};
 use azlin_sync_node::{HoldOn, LockKind, Order};
 use azlin_wire::{
     body::Body,
@@ -17,19 +20,20 @@ use azlin_wire::{
     ids::{Again, HeadHash, HeadNumber, Named, ObjectName, PricesNumber, TreeHash},
     refuse::{Forbidden, Missing, NotFound, WhyForbidden},
     values::{
-        DeviceKeys, Envelope, EvidenceBytes, HeadBytes, List, Setting, Signatures, Switch, Told,
-        TreePlace, TreeRows, WhyNotKnown,
+        DeviceKeys, Envelope, EvidenceBytes, HeadBytes, List, Setting, Signatures, Switch,
+        TeamEntryBytes, Told, TreePlace, TreeRows, WhyNotKnown,
     },
     verbs::{
-        CalledDamaged, DeviceEnrollBegin, DeviceEnrollBeginAnswer, EnrollWay, Enrolled, Enrollment,
-        EntitlementPutAnswer, EntitlementTaken, Evidence, EvidenceKind, HeadListAnswer, Heads,
-        Healths, HeldThing, HoldSetAnswer, KeptHeads, KeyOf, KeysAddAnswer, KeysOf, LinkEnded,
-        LinkRevoke, LinkRevokeAnswer, LockGetAnswer, LockSetAnswer, MissingWrap, MissingWraps,
-        NewWraps, ObjectHealth, ObjectVerifyAnswer, ObjectVerifyBody, Ordered, Outcomes, PastHead,
-        PriceListAnswer, PriceTable, PushRegister, PushRegisterAnswer, Reach, Rest, RestoreAsOf,
-        RestoreAsOfAnswer, RestoreOf, RestoreSigned, Restored, RestoredRow, Restoring, SignUp,
-        SignedRestore, SpaceKeyGetAnswer, Survived, WrapAdded, WrapKind, WrappedKey, WrappedKeys,
-        WrapsAdded, Writer,
+        Adding, CalledDamaged, DeviceEnrollBegin, DeviceEnrollBeginAnswer, EnrollWay, Enrolled,
+        Enrollment, EntitlementPutAnswer, EntitlementTaken, EntryAdded, Evidence, EvidenceKind,
+        HeadListAnswer, Heads, Healths, HeldThing, HoldSetAnswer, KeptHeads, KeyOf, KeysAddAnswer,
+        KeysOf, LinkEnded, LinkRevoke, LinkRevokeAnswer, LockGetAnswer, LockSetAnswer,
+        LogGetAnswer, LogPage, MissingWrap, MissingWraps, NewWraps, ObjectHealth,
+        ObjectVerifyAnswer, ObjectVerifyBody, Ordered, Outcomes, PastHead, PriceListAnswer,
+        PriceTable, PushRegister, PushRegisterAnswer, Reach, Rest, RestoreAsOf, RestoreAsOfAnswer,
+        RestoreOf, RestoreSigned, Restored, RestoredRow, Restoring, SignUp, SignedRestore,
+        SpaceKeyGetAnswer, Survived, TeamChange, TeamEntry, TeamLogAppend, WrapAdded, WrapKind,
+        WrappedKey, WrappedKeys, WrapsAdded, Writer,
     },
 };
 use azul_testroom::Room;
@@ -621,4 +625,94 @@ async fn each_link_that_was_ended_has_its_own_outcome() {
     let told = shown(app.client.link_revoke(ask()).await);
     assert_eq!(told, Err(NotDone::Unknown(Lost::Odd)));
     app.client.stop().await;
+}
+
+/// Whoever opens an account has no credential yet, and neither has somebody with an invitation. Their first entry goes over a connection on which
+/// nobody signs in. An entry of a member goes out under his name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_entry_comes_from_a_stranger_and_the_others_from_a_member() {
+    let app = App::beside(1).await;
+    let entry = TeamEntry {
+        entry: TeamEntryBytes::new(vec![1, 2]).unwrap(),
+        signatures: Signatures::new(vec![3]).unwrap(),
+        cosigners: List::new(Vec::new()).unwrap(),
+        passkeys: List::new(Vec::new()).unwrap(),
+        names: Setting::Unset,
+    };
+    let change = TeamChange {
+        entries: List::new(vec![entry]).unwrap(),
+        keys: List::new(Vec::new()).unwrap(),
+        note: Setting::Unset,
+    };
+    let added = EntryAdded {
+        seq: ChainSeq::MIN,
+        hash: Hash48::from_bytes([1; 48]),
+        time: time(),
+        again: Again::Now,
+    };
+    let account = ACCOUNT;
+    let first = Adding::First {
+        account,
+        voucher: Setting::Unset,
+    };
+    let invited = Adding::Invited {
+        account,
+        member: MemberId::from_bytes([3; 16]),
+    };
+    for (adding, signatures) in [(first, 0), (invited, 0), (Adding::Member, 1)] {
+        app.hears(Verb::TeamLogAppend, [Fate::says(added.clone())]);
+        let ask = TeamLogAppend { adding };
+        let told = shown(app.client.add_to_team(ask, &change).await);
+        assert_eq!(told, Ok(added.clone()));
+        let was_asked = app.storage.person().was_asked();
+        assert_eq!(was_asked, signatures, "{adding:?}");
+    }
+    app.client.stop().await;
+}
+
+/// A device makes a new key for a space and writes down where each log ends. A server shows it the signed table of another space: the signature is
+/// good, and it says nothing about this one. The next server is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ends_of_another_space_are_not_those_of_this_one() {
+    let app = App::beside(2).await;
+    let table = |space| -> Signed<SignedEnds> {
+        let end = LogRecordEnd {
+            log: LogName::from_bytes([7; 16]),
+            end: record(4),
+        };
+        app.storage.state().group.sign(SignedEnds {
+            account: ACCOUNT,
+            space,
+            at: NOW,
+            ends: vec![end],
+        })
+    };
+    let says = |ends: &Signed<SignedEnds>| {
+        let page = LogPage::Ends;
+        Fate::says_with(LogGetAnswer { page }, &ends.write().unwrap())
+    };
+    let (ours, other) = (table(SPACE), table(OTHER_SPACE));
+    app.hears(Verb::LogGet, [says(&other), says(&ours)]);
+    let told = app.client.log_ends(ACCOUNT, SPACE).await;
+    assert_eq!(told, Ok(SpaceEnds::Signed(ours)));
+    let asked = app.asked(Verb::LogGet);
+    assert_ne!(asked[0], asked[1]);
+
+    app.hears(Verb::LogGet, (0..9).map(|_| says(&other)));
+    let told = app.client.log_ends(ACCOUNT, SPACE).await;
+    let is_refused = matches!(told, Err(NotDone::NoWord(NoWord::Refused(_))));
+    assert!(is_refused, "{told:?}");
+    app.client.stop().await;
+}
+
+/// The log of orders has its own calls. An order that somebody hands in as a message stays on this device.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_is_no_message() {
+    let storage = Storage::start(1);
+    let anna = Device::new(&storage, &Shared::default(), ANNA).await;
+    let order = anna.orders(locks(objects(&[1])));
+    let told = shown(anna.client.append(&order).await);
+    assert!(matches!(told, Err(NotDone::Refused(_))), "{told:?}");
+    assert_eq!(storage.state().count(Verb::LogAppend), 0);
+    anna.client.stop().await;
 }
