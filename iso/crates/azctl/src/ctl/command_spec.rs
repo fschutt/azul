@@ -353,6 +353,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("map init").on(MAP),
     local("map rule").on(MAP),
     local("map operator").on(MAP),
+    local("map sign-up").on(MAP),
     local("map voters").on(MAP),
     local("map dc-add").on(MAP),
     read("map plan"),
@@ -364,6 +365,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("map key init").on(MAP),
     read("map key show"),
     change("map key rotate").on(MAP).plan(),
+    destructive("meta skip").on(MAP).plan().lease("restore"),
+    change("meta retry").on(MAP).plan().lease("restore"),
     change("server add").on(SERVER).plan(),
     read("server status"),
     change("server confirm").on(MAP).plan(),
@@ -1080,6 +1083,9 @@ fn lease_target(
         "rollout start" => Some(String::new()),
         // one restore of a server at a time (X-AR1-7); the lease lasts as long as the command waits
         "offsite restore" => Some(super::offsite::restore_lease_target(&arg("node")?)),
+        // one word for the log of a cluster at a time: a new try beside a skip could let one server
+        // apply what the others pass over
+        "meta skip" | "meta retry" => Some(super::meta::lease_target(&arg("cluster")?)),
         // one restore of the control database at a time (X-AR1-7): a database that has tables has a
         // `leases` table, and two restores over one `--force` would interleave their pages
         "backup restore" => Some(super::backup::RESTORE_LEASE_TARGET.to_string()),
