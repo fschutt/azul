@@ -407,6 +407,7 @@ pub(crate) fn storage_of(line: &str) -> anyhow::Result<StorageAddress> {
     match AzlinText::read(line) {
         Ok(AzlinText::Storage(address)) => Ok(address),
         Ok(AzlinText::Account(account)) => Ok(account.storage),
+        Ok(AzlinText::Invited(invited)) => Ok(invited.storage),
         Ok(AzlinText::App(_)) => Err(none("it is for an app and names no storage".to_string())),
         Err(why) => Err(none(why.to_string())),
     }

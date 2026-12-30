@@ -94,7 +94,9 @@ impl Paper {
         }
         let address = match AzlinText::read(address)? {
             AzlinText::Account(address) => address,
-            AzlinText::Storage(_) | AzlinText::App(_) => return Err(NoPaper::NoAccount),
+            AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_) => {
+                return Err(NoPaper::NoAccount)
+            }
         };
         Ok(Paper {
             address,

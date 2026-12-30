@@ -56,8 +56,8 @@ mod pick;
 mod way;
 
 pub use azlin_cluster_map::address::{
-    fingerprint, AccountAddress, AccountNumber, App, AppText, AzlinText, NotRead, SeedRecord,
-    StorageAddress,
+    fingerprint, AccountAddress, AccountNumber, App, AppText, AzlinText, InvitationSecret,
+    InvitedAddress, NotRead, SeedRecord, StorageAddress,
 };
 pub use contact::{begin, Begun, Met, NotAccepted, Stranger};
 pub use pick::{Contact, Done, Event, Fault, Picker, Question, Step, Work};
