@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 
+/// The kinds of accounts, as the registry has them.
+pub use azlin_seams::vocab::AccountKind;
 use azul_crypto::kem::KemPublic;
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +106,8 @@ pub struct ClusterMap {
     pub key_numbers: Vec<GroupNumbers>,
     /// The payments keys: they sign what a customer has paid for, and nothing else.
     pub payments: Vec<PaymentsKey>,
+    /// How somebody gets an account.
+    pub sign_up: SignUp,
     /// The servers that an app is told first, before it holds the map.
     pub seeds: Vec<ServerId>,
 }
@@ -266,6 +270,64 @@ pub struct PaymentsKey {
     pub from: i64,
     /// The first second it is no longer trusted; `null` until it is replaced.
     pub until: Option<i64>,
+}
+
+/// How somebody gets an account in this cluster. A free account comes with no paper, so the operator's word for it stands in the map, which
+/// every voter of the metadata group checks: a server that somebody took over gives no storage away.
+///
+/// Written `"paid"`, `"invited"`, or `{"free":{"kind":"personal","bytes":5000000000,"seats":1}}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignUp {
+    /// Whoever pays, with the paper of the payments key.
+    Paid,
+    /// Whoever has an invitation, a paper of the operator. This is how every cluster begins.
+    Invited,
+    /// Whoever asks gets this much. The other two ways are open as well.
+    Free(FreeAccount),
+}
+
+impl SignUp {
+    /// A free account without room or without a person is a slip of the operator: nobody could use it.
+    ///
+    /// # Errors
+    /// Such a one.
+    pub fn check(self) -> Result<(), MapError> {
+        match self {
+            SignUp::Free(FreeAccount { bytes: 0, .. } | FreeAccount { seats: 0, .. }) => {
+                invalid("a free account has at least one byte and one seat")
+            }
+            SignUp::Free(_) | SignUp::Paid | SignUp::Invited => Ok(()),
+        }
+    }
+}
+
+/// What an account has that nobody paid for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FreeAccount {
+    /// Written as its word, `personal`.
+    #[serde(with = "account_kind")]
+    pub kind: AccountKind,
+    /// How much can be stored.
+    pub bytes: u64,
+    /// How many people can belong to it.
+    pub seats: u32,
+}
+
+/// The word of the kind of an account in a map.
+mod account_kind {
+    use super::AccountKind;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(kind: &AccountKind, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(kind.as_str())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<AccountKind, D::Error> {
+        let word = String::deserialize(from)?;
+        word.parse().map_err(serde::de::Error::custom)
+    }
 }
 
 /// The storage classes. `standard` is always there and always the first: a map without it cannot be
@@ -859,6 +921,7 @@ impl ClusterMap {
             groups: Vec::new(),
             key_numbers: vec![GroupNumbers::none_yet(0)],
             payments: Vec::new(),
+            sign_up: SignUp::Invited,
             seeds: Vec::new(),
         }
     }
@@ -933,6 +996,7 @@ impl ClusterMap {
         self.group_ok()?;
         self.receipts_ok()?;
         self.keys_ok()?;
+        self.sign_up.check()?;
         self.key_numbers_ok()
     }
 

@@ -5,7 +5,7 @@
 //! tests put in its place is everything around them: the rows of the control database, the clock, and the moment
 //! at which something fails.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use azlin_creds::{
     certify, AppPerms, AppScope, CredentialIssuer, GrantClaims, Holder, Scope, Scopes, SeedSigner,
     Signer,
 };
-use azlin_keys::{Entropy, EntropyError};
+use azlin_keys::{ChainSeq, Entropy, EntropyError};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Status;
 use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
@@ -26,11 +26,11 @@ use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftRespo
 use azlin_proto::units::{ByteSize, UnixSecs};
 use azlin_regbase::{
     sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DeviceId, DocumentKey,
-    Exporter, FamilyId, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MemberId,
-    MetaGroupId, PolicyEpoch, SpaceId,
+    Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MemberId, MetaGroupId,
+    PolicyEpoch, SpaceId,
 };
 use azlin_registry::{MemRegistry, RegistryRead, StoreError};
-use azlin_seams::Epoch;
+use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 use azlin_wire::head::Header;
 use azlin_wire::ids::{MapEpoch, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
@@ -42,10 +42,10 @@ use azlin_wire::verbs::{
 };
 use bytes::Bytes;
 use futures::Stream;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::account::{Account, Around, Home, Move};
-use super::allowed::{by_the_credential, Asker, By, May, Said, Seen, Whether};
+use super::allowed::{by_the_credential, About, Asker, By, May, Said, Seen, Whether};
 use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
 use super::credential::Judge;
 use super::names::{Bucket, Place, Shelf};
@@ -54,6 +54,8 @@ use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast, Way};
 use super::verbs::{Rules, Verbs};
 use crate::s3d::control::Looked;
+use crate::s3d::feed::test_source::Memory;
+use crate::s3d::feed::{Feed, Room};
 use crate::s3d::ingest::tests::{stage0, Stage0};
 use crate::s3d::map::Signed;
 use crate::s3d::meta::db::MetaDb;
@@ -97,6 +99,8 @@ pub(crate) enum Fault {
 pub(crate) const ROW: &str = "row";
 /// The name for [`Fault::Silent`] of a look into the control database.
 pub(crate) const CONTROL: &str = "control";
+/// The name for [`Fault::Silent`] of a question for a new credential, before the leader has it.
+pub(crate) const REFRESH: &str = "refresh";
 
 /// What the node says while nobody leads the group: nothing was logged.
 fn no_leader() -> NodeError {
@@ -122,6 +126,10 @@ pub(crate) struct World {
     pub(crate) turns: usize,
     /// What this node knows about the rights of a person, instead of what his credential says.
     pub(crate) rights: HashMap<MemberId, May>,
+    /// Spaces that somebody may do no more in, whatever `rights` says about him.
+    pub(crate) out_of: HashSet<(MemberId, SpaceId)>,
+    /// What the registry has besides the rights.
+    pub(crate) registry: MemRegistry,
     /// What the leader of the metadata group knows. It can be more than this node does. When it catches up, it has that too.
     pub(crate) rights_of_the_leader: HashMap<MemberId, May>,
     /// What the leader says to a question for a new credential, and the questions that reached him.
@@ -134,6 +142,7 @@ pub(crate) struct Desk {
     stage: Stage0,
     pub(crate) group: Arc<MemMeta>,
     around: Mutex<World>,
+    pub(crate) feed: Arc<Feed>,
     /// Something has met [`Fault::Silent`].
     silent: Notify,
     speaks: Notify,
@@ -156,11 +165,12 @@ pub(crate) fn row(account: &AccountId) -> Row {
 }
 
 impl Desk {
-    fn new() -> Desk {
+    fn over(group: Arc<MemMeta>) -> Desk {
         let accounts = [ALICE, BOB].map(|account| (account.to_string(), row(&account)));
         Desk {
             stage: stage0(),
-            group: MemMeta::new(),
+            feed: Feed::new(Arc::new(Memory(Arc::clone(&group))), Room::STANDARD),
+            group,
             around: Mutex::new(World {
                 now: NOW,
                 standing: Standing::Works,
@@ -173,6 +183,8 @@ impl Desk {
                 fault: None,
                 turns: 8,
                 rights: HashMap::new(),
+                out_of: HashSet::new(),
+                registry: MemRegistry::new(),
                 rights_of_the_leader: HashMap::new(),
                 refreshed: Refreshed::NotNow,
                 asked: Vec::new(),
@@ -188,6 +200,11 @@ impl Desk {
             self.silent.notify_one();
             self.speaks.notified().await;
         }
+    }
+
+    /// Waits until something has met [`Fault::Silent`].
+    pub(crate) async fn met_silence(&self) {
+        self.silent.notified().await;
     }
 
     /// The group speaks again.
@@ -413,7 +430,13 @@ impl Store for Arc<Desk> {
     }
 
     async fn may(&self, whether: &Whether) -> Read<May> {
-        Read::Known(may_by(&Desk::around(self).rights, whether))
+        let around = Desk::around(self);
+        if let (Asker::Known(known), About::Space(space)) = (&whether.asker, &whether.about) {
+            if around.out_of.contains(&(known.who.member, *space)) {
+                return Read::Known(May::Ended);
+            }
+        }
+        Read::Known(may_by(&around.rights, whether))
     }
 
     async fn look<T: Send + 'static>(
@@ -421,11 +444,12 @@ impl Store for Arc<Desk> {
         whether: &Whether,
         rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        match may_by(&Desk::around(self).rights, whether) {
+        let around = Desk::around(self);
+        match may_by(&around.rights, whether) {
             May::Yes(_) => {}
             may_not => return Read::Known(Seen::MayNot(may_not)),
         }
-        match rows(&MemRegistry::new()) {
+        match rows(&around.registry) {
             Ok(answer) => Read::Known(Seen::Answer(answer)),
             Err(_) => Read::NotKnown(Why::Unreadable),
         }
@@ -439,6 +463,7 @@ impl Store for Arc<Desk> {
     }
 
     async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, NodeError> {
+        self.silence(REFRESH).await;
         self.unread()?;
         let mut around = Desk::around(self);
         around.asked.push(asked);
@@ -455,6 +480,10 @@ impl Store for Arc<Desk> {
 
     fn now(&self) -> LeaderTime {
         LeaderTime::from_secs(Desk::around(self).now)
+    }
+
+    fn feed(&self) -> &Arc<Feed> {
+        &self.feed
     }
 
     fn map(&self) -> Read<Arc<Signed>> {
@@ -672,7 +701,6 @@ impl Authority {
         let person = Person::new(account);
         let claims = GrantClaims {
             device: Some(DeviceId::from_bytes([7; 16])),
-            family: Some(FamilyId::from_bytes([8; 16])),
             ..person.claims()
         };
         person.with(self.sign(claims))
@@ -709,7 +737,6 @@ impl Person {
             account: self.account,
             member: self.member,
             device: None,
-            family: None,
             policy_epoch: PolicyEpoch::ZERO,
             scopes: None,
             issued_at: LeaderTime::from_secs(NOW),
@@ -718,6 +745,11 @@ impl Person {
             sso: None,
             holder: Holder::Key(self.key.public().id()),
             hardware: None,
+            place: azlin_regbase::Place {
+                seq: ChainSeq::MIN,
+                hash: Hash48::from_bytes([1; 48]),
+                restores: RestoreEpoch::ZERO,
+            },
         }
     }
 
@@ -775,6 +807,8 @@ pub(crate) struct Got {
     pub(crate) longest: usize,
     /// Whether it came to its end. An answer that did not is no answer.
     pub(crate) whole: bool,
+    /// Says when the client is gone. Without one he waits for his answer.
+    leaves: Option<oneshot::Receiver<()>>,
 }
 
 impl Out for Got {
@@ -791,6 +825,13 @@ impl Out for Got {
         Ok(())
     }
 
+    async fn left(&mut self) {
+        match &mut self.leaves {
+            Some(leaves) => leaves.await.expect("the test says when he is gone"),
+            None => std::future::pending().await,
+        }
+    }
+
     fn end(&mut self) -> Result<(), Gone> {
         assert!(self.start.is_some() && !self.whole);
         self.whole = true;
@@ -799,6 +840,16 @@ impl Out for Got {
 }
 
 impl Got {
+    /// The answer to a client who is gone as soon as the other end is told so.
+    pub(crate) fn of_one_who_leaves() -> (Got, oneshot::Sender<()>) {
+        let (gone, leaves) = oneshot::channel();
+        let got = Got {
+            leaves: Some(leaves),
+            ..Got::default()
+        };
+        (got, gone)
+    }
+
     /// Whether the client heard anything at all.
     pub(crate) fn began(&self) -> bool {
         self.start.is_some()
@@ -859,7 +910,16 @@ impl Bed {
     }
 
     pub(crate) fn with(rules: Rules) -> Bed {
-        let (desk, authority) = (Arc::new(Desk::new()), Authority::new());
+        Bed::over(rules, MemMeta::new())
+    }
+
+    /// The node starts again. It has its `meta.db`, and forgets whatever it had in memory.
+    pub(crate) fn again(&self) -> Bed {
+        Bed::over(Rules::STANDARD, Arc::clone(&self.desk.group))
+    }
+
+    fn over(rules: Rules, group: Arc<MemMeta>) -> Bed {
+        let (desk, authority) = (Arc::new(Desk::over(group)), Authority::new());
         let judge = Judge::new(&authority.anchors()).unwrap();
         Bed {
             verbs: Verbs::new(Arc::clone(&desk), judge, rules),
@@ -914,7 +974,7 @@ impl Bed {
         body: &[u8],
     ) -> Got {
         let ahead = async {
-            self.desk.silent.notified().await;
+            self.desk.met_silence().await;
             tokio::time::pause();
         };
         let start = tokio::time::Instant::now();

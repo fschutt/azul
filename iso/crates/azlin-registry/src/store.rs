@@ -16,7 +16,7 @@
 //!   later entries see its earlier ones.
 //!
 //! The reads that are tick work lists (`devices_hold_due`, `devices_unapproved_before`,
-//! `accounts_step_due`, `revocations_prunable`) answer "oldest due first, ties by id" and at most
+//! `accounts_step_due`, `revocations_prunable`, `invitations_over`) answer "oldest due first, ties by id" and at most
 //! `limit` rows; the row that makes them due is the row's own column, so the store needs no business rule: a device is hold-due when it is `Pending` and
 //! `hold_until <= now`, an enrollment begin nobody approved is a `Pending` device with no
 //! `hold_until` that was last seen before `day`, an account is step-due when `step_due <= now`, a
@@ -29,16 +29,18 @@ use std::ops::Bound;
 use azlin_cluster_map::keys::Issuer;
 use azlin_regbase::{
     AccountId, AnchorSet, BoundError, DayStart, DeviceId, DropId, KeyEpoch, LeaderTime, MemberId,
-    MetaGroupId, RequestId, SpaceId, UserGroupId,
+    MetaGroupId, ObjectName, RequestId, SpaceId, UserGroupId,
 };
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, ChainSeq, Hash48};
 
 use crate::cluster_rows::TakenMap;
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
+use crate::erase_rows::{check_taken, page_over, EraseDrop, EraseRow, EraseRowKey, TakeOut, Taken};
 use crate::error::StoreError;
 use crate::rows::{
-    AccountRow, DeviceRow, DeviceState, GroupMemberRow, GroupPolicyRow, GroupRow, KeyEpochRow,
-    KeyKind, LogLine, MemberRow, RevocationRow, RevocationSubject, VoterSet, VOTERS_MAX,
+    AccountRow, DeviceRow, DeviceState, GroupMemberRow, GroupPolicyRow, GroupRow, InvitationRow,
+    KeyEpochRow, KeyKind, LogLine, MemberRow, RevocationRow, RevocationSubject, VoterSet,
+    VOTERS_MAX,
 };
 use crate::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
 use crate::space_rows::{Droppable, SpacePart, SpaceRowKey, SpaceRowOf};
@@ -202,6 +204,8 @@ macro_rules! registry_read_methods {
             fn member(&self, account: &AccountId, member: &MemberId) -> Option<MemberRow>;
             /// One device.
             fn device(&self, id: &DeviceId) -> Option<DeviceRow>;
+            /// The invitation with this hash of a secret.
+            fn invitation(&self, secret_hash: &azlin_seams::Hash48) -> Option<$crate::rows::InvitationRow>;
             /// The revocation of a subject.
             fn revocation(&self, subject: &RevocationSubject) -> Option<RevocationRow>;
             /// Every device of a member, in device-id order; at most [`MEMBER_DEVICES_MAX`], more
@@ -217,6 +221,8 @@ macro_rules! registry_read_methods {
             fn log_page(&self, account: &AccountId, after: Option<LogSeq>, limit: PageLimit) -> Vec<LoggedLine>;
             /// The revocations after `after`, in subject order.
             fn revocations_page(&self, after: Option<&RevocationSubject>, limit: PageLimit) -> Vec<RevocationRow>;
+            /// The invitations after `after`, in the order of their hashes.
+            fn invitations_page(&self, after: Option<&azlin_seams::Hash48>, limit: PageLimit) -> Vec<$crate::rows::InvitationRow>;
             /// The keys the voters verify with (replicated state); the empty set if none was
             /// installed.
             fn anchors(&self) -> AnchorSet;
@@ -284,6 +290,12 @@ macro_rules! registry_read_methods {
             fn sync_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<(AccountId, $crate::sync_rows::SyncRowKey)>;
             /// What the tables of the objects say about one object; `None` when they do not have it.
             fn object(&self, at: &$crate::sync_rows::ObjectAt) -> Option<$crate::sync_rows::ObjectFact>;
+            /// The objects of a space after `after`, in the order of their names, with what [`RegistryRead::object`] says about each.
+            fn objects_page(&self, account: &AccountId, space: &$crate::base::SpaceId, after: Option<&$crate::base::ObjectName>, limit: PageLimit) -> Vec<($crate::base::ObjectName, $crate::sync_rows::ObjectFact)>;
+            /// One row about an erased account: its line in the journal, how far its deletion is, or a space that has to stay.
+            fn erase_row(&self, key: &$crate::erase_rows::EraseRowKey) -> Option<$crate::erase_rows::EraseRow>;
+            /// The rows about erased accounts from there on, in the order of their keys.
+            fn erase_rows_page(&self, from: core::ops::Bound<&$crate::erase_rows::EraseRowKey>, limit: PageLimit) -> Vec<$crate::erase_rows::EraseRow>;
             /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
             /// oldest hold first, ties by id.
             fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
@@ -296,6 +308,8 @@ macro_rules! registry_read_methods {
             /// The revocations that may be pruned on `day` (`prune_after <= day`), oldest first,
             /// ties by subject.
             fn revocations_prunable(&self, day: DayStart, limit: PageLimit) -> Vec<RevocationSubject>;
+            /// The invitations that are over on `day` (`over_from <= day`), the oldest first, ties by hash.
+            fn invitations_over(&self, day: DayStart, limit: PageLimit) -> Vec<azlin_seams::Hash48>;
         }
     };
 }
@@ -357,6 +371,10 @@ pub enum Change {
     PutRevocation(RevocationRow),
     /// Removes a revocation row.
     DeleteRevocation(RevocationSubject),
+    /// Writes an invitation (replacing the one with the same hash).
+    PutInvitation(InvitationRow),
+    /// Removes an invitation.
+    DeleteInvitation(Hash48),
     /// Appends a line to an account's log; the store gives it its position and drops the oldest
     /// line of that account beyond [`LOG_LINES_KEPT`].
     AppendLog(LogLine),
@@ -397,8 +415,8 @@ pub enum Change {
         group: UserGroupId,
     },
     /// Writes the next entry of a signed log. A commit refuses it ([`StoreError::NotNext`]) when its
-    /// number is not the one behind the newest entry of the log, so an entry is never replaced. There
-    /// is no change that takes an entry out.
+    /// number is not the one behind the newest entry of the log, so an entry is never replaced. No change
+    /// takes an entry of the team log out, and one of a member list goes only with its account ([`Change::TakeOut`]).
     AddEntry(EntryRow),
     /// Writes how far the rows follow a signed log (replacing the mark of the same log).
     PutLogMark(LogMark),
@@ -447,6 +465,18 @@ pub enum Change {
     /// Hides an object, shows it again or lets its bytes go. It is a change of the tables of the
     /// objects, in the same step as the record that orders it.
     ChangeObject(ObjectChange),
+    /// Writes a row about an erased account (replacing the row with the same key).
+    PutEraseRow(EraseRow),
+    /// Takes such a row away. A line of the journal has no such change.
+    DropEraseRow {
+        /// The account.
+        account: AccountId,
+        /// Which row.
+        which: EraseDrop,
+    },
+    /// Takes rows of an erased account out of the other tables. A commit refuses it when no deletion of the account is under way
+    /// ([`check_taken`]).
+    TakeOut(TakeOut),
 }
 
 /// A readable store that commits changes.
@@ -494,6 +524,11 @@ fn prunable_key(row: &RevocationRow, day: DayStart) -> Option<(DayStart, Revocat
     }
 }
 
+/// The ordering key of an invitation that is over on `day`.
+fn over_key(row: &InvitationRow, day: DayStart) -> Option<(DayStart, Hash48)> {
+    (row.over_from <= day).then_some((row.over_from, row.secret_hash))
+}
+
 /// The ordering key of a signed log in which something begins to count at `now` or before.
 fn log_due_key(mark: &LogMark, now: LeaderTime) -> Option<(LeaderTime, AccountId, LogOf)> {
     match mark.due {
@@ -526,6 +561,23 @@ fn entries_from<'a>(
         .range((Bound::Included((*account, *from)), Bound::Unbounded))
         .take_while(move |((a, _), _)| a == account)
         .map(|(_, row)| row)
+}
+
+/// Takes the entries of the member list of a space out, up to `through`.
+fn take_list(
+    entries: &mut BTreeMap<(AccountId, EntryKey), EntryRow>,
+    account: AccountId,
+    space: SpaceId,
+    through: ChainSeq,
+) {
+    let log = LogOf::Space(space);
+    let first = (account, EntryKey::first_of(log));
+    let last = (account, EntryKey { log, seq: through });
+    let goes: Vec<(AccountId, EntryKey)> =
+        entries.range(first..=last).map(|(key, _)| *key).collect();
+    for key in goes {
+        entries.remove(&key);
+    }
 }
 
 /// The rows about the spaces of an account from `from` on, that one included. The rows of an overlay can be `None`: taken away.
@@ -635,6 +687,7 @@ pub struct MemRegistry {
     devices_by_account: BTreeSet<(AccountId, DeviceId)>,
     devices_by_member: BTreeSet<(AccountId, MemberId, DeviceId)>,
     revocations: BTreeMap<RevocationSubject, RevocationRow>,
+    invitations: BTreeMap<Hash48, InvitationRow>,
     logs: BTreeMap<AccountId, LogBook>,
     anchors: AnchorSet,
     voters: VoterSet,
@@ -653,6 +706,7 @@ pub struct MemRegistry {
     share_owners: BTreeMap<SharedId, AccountId>,
     team_rows: BTreeMap<(AccountId, TeamRowKey), TeamRowOf>,
     sync: SyncTable,
+    erase: BTreeMap<EraseRowKey, EraseRow>,
 }
 
 /// The smallest member id: the start of an account's members in key order.
@@ -816,6 +870,51 @@ impl MemRegistry {
         }
     }
 
+    /// Takes rows of an erased account out. Whose a space, a link or a request is stays written down.
+    fn take_out(&mut self, out: &TakeOut) {
+        let account = out.account();
+        match out.what() {
+            Taken::Account => {
+                self.accounts.remove(&account);
+                self.stored.remove(&account);
+            }
+            Taken::AccountLog => {
+                self.logs.remove(&account);
+            }
+            Taken::Member(member) => {
+                self.members.remove(&(account, *member));
+            }
+            Taken::Device(device) => {
+                let row = self.devices.get(device);
+                if let Some(member) = row
+                    .filter(|row| row.account == account)
+                    .map(|row| row.member)
+                {
+                    self.devices.remove(device);
+                    self.devices_by_account.remove(&(account, *device));
+                    self.devices_by_member.remove(&(account, member, *device));
+                }
+            }
+            Taken::Group(group) => {
+                self.groups.remove(&(account, *group));
+            }
+            Taken::SpaceRow(key) => {
+                self.space_rows.remove(&(account, *key));
+            }
+            Taken::ShareRow(key) => {
+                if let Some(rows) = self.share_rows.get_mut(&account) {
+                    rows.remove(key);
+                }
+            }
+            Taken::Entries { space, through } => {
+                take_list(&mut self.entries, account, *space, *through);
+            }
+            Taken::Mark(space) => {
+                self.log_marks.remove(&(account, LogOf::Space(*space)));
+            }
+        }
+    }
+
     /// Writes one change (the checks of `commit` have been made).
     fn apply(&mut self, change: &Change) {
         match change {
@@ -831,6 +930,12 @@ impl MemRegistry {
             }
             Change::DeleteRevocation(subject) => {
                 self.revocations.remove(subject);
+            }
+            Change::PutInvitation(row) => {
+                self.invitations.insert(row.secret_hash, row.clone());
+            }
+            Change::DeleteInvitation(secret_hash) => {
+                self.invitations.remove(secret_hash);
             }
             Change::AppendLog(line) => self.append_log(line),
             Change::PutAnchors(anchors) => self.anchors = anchors.clone(),
@@ -903,6 +1008,13 @@ impl MemRegistry {
             Change::PutSyncRow(row) => self.sync.put(row),
             Change::DropSyncRow { account, key } => self.sync.drop_row(account, key),
             Change::ChangeObject(change) => self.sync.change(change),
+            Change::PutEraseRow(row) => {
+                self.erase.insert(row.key(), row.clone());
+            }
+            Change::DropEraseRow { account, which } => {
+                self.erase.remove(&which.of(*account));
+            }
+            Change::TakeOut(out) => self.take_out(out),
         }
     }
 
@@ -951,6 +1063,10 @@ impl RegistryRead for MemRegistry {
 
     fn revocation(&self, subject: &RevocationSubject) -> Result<Option<RevocationRow>, StoreError> {
         Ok(self.revocations.get(subject).cloned())
+    }
+
+    fn invitation(&self, secret_hash: &Hash48) -> Result<Option<InvitationRow>, StoreError> {
+        Ok(self.invitations.get(secret_hash).cloned())
     }
 
     fn devices_of_member(
@@ -1064,6 +1180,19 @@ impl RegistryRead for MemRegistry {
             .take(limit.get())
             .map(|(_, row)| row.clone())
             .collect())
+    }
+
+    fn invitations_page(
+        &self,
+        after: Option<&Hash48>,
+        limit: PageLimit,
+    ) -> Result<Vec<InvitationRow>, StoreError> {
+        let start = match after {
+            Some(secret_hash) => Bound::Excluded(*secret_hash),
+            None => Bound::Unbounded,
+        };
+        let rows = self.invitations.range((start, Bound::Unbounded));
+        Ok(rows.take(limit.get()).map(|(_, row)| row.clone()).collect())
     }
 
     fn anchors(&self) -> Result<AnchorSet, StoreError> {
@@ -1366,6 +1495,33 @@ impl RegistryRead for MemRegistry {
         Ok(self.sync.object(at))
     }
 
+    fn objects_page(
+        &self,
+        account: &AccountId,
+        space: &SpaceId,
+        after: Option<&ObjectName>,
+        limit: PageLimit,
+    ) -> Result<Vec<(ObjectName, ObjectFact)>, StoreError> {
+        Ok(self.sync.objects(account, space, after, limit))
+    }
+
+    fn erase_row(&self, key: &EraseRowKey) -> Result<Option<EraseRow>, StoreError> {
+        Ok(self.erase.get(key).cloned())
+    }
+
+    fn erase_rows_page(
+        &self,
+        from: Bound<&EraseRowKey>,
+        limit: PageLimit,
+    ) -> Result<Vec<EraseRow>, StoreError> {
+        Ok(self
+            .erase
+            .range((from, Bound::Unbounded))
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
     fn devices_hold_due(
         &self,
         now: LeaderTime,
@@ -1417,6 +1573,16 @@ impl RegistryRead for MemRegistry {
             .collect();
         Ok(due.into_values().take(limit.get()).collect())
     }
+
+    fn invitations_over(&self, day: DayStart, limit: PageLimit) -> Result<Vec<Hash48>, StoreError> {
+        let rows = self.invitations.values();
+        let over: BTreeSet<_> = rows.filter_map(|row| over_key(row, day)).collect();
+        Ok(over
+            .into_iter()
+            .take(limit.get())
+            .map(|key| key.1)
+            .collect())
+    }
 }
 
 impl RegistryStore for MemRegistry {
@@ -1428,6 +1594,9 @@ impl RegistryStore for MemRegistry {
         self.validate_entries(changes)?;
         self.validate_spaces(changes)?;
         self.validate_shares(changes)?;
+        check_taken(changes, |account| {
+            Ok(self.erase.contains_key(&EraseRowKey::Under(*account)))
+        })?;
         self.sync
             .check(changes.iter().filter_map(|change| match change {
                 Change::ChangeObject(change) => Some(change),
@@ -1518,27 +1687,33 @@ where
 pub struct Overlay<'a, R: RegistryRead> {
     base: &'a R,
     changes: Vec<Change>,
-    accounts: BTreeMap<AccountId, AccountRow>,
-    members: BTreeMap<(AccountId, MemberId), MemberRow>,
-    devices: BTreeMap<DeviceId, DeviceRow>,
+    accounts: BTreeMap<AccountId, Option<AccountRow>>,
+    members: BTreeMap<(AccountId, MemberId), Option<MemberRow>>,
+    devices: BTreeMap<DeviceId, Option<DeviceRow>>,
     revocations: BTreeMap<RevocationSubject, Option<RevocationRow>>,
+    invitations: BTreeMap<Hash48, Option<InvitationRow>>,
     logs: BTreeMap<AccountId, Vec<LogLine>>,
+    /// The accounts whose lines in the base are gone.
+    logs_taken: BTreeSet<AccountId>,
     anchors: Option<AnchorSet>,
     voters: Option<VoterSet>,
     issuer: Option<Issuer>,
     taken_map: Option<TakenMap>,
     key_epochs: BTreeMap<KeyEpochKey, Option<KeyEpochRow>>,
-    groups: BTreeMap<(AccountId, UserGroupId), GroupRow>,
+    groups: BTreeMap<(AccountId, UserGroupId), Option<GroupRow>>,
     group_members: BTreeMap<(AccountId, UserGroupId, MemberId), Option<GroupMemberRow>>,
     group_policies: BTreeMap<(AccountId, UserGroupId), Option<GroupPolicyRow>>,
     entries: BTreeMap<(AccountId, EntryKey), EntryRow>,
-    log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
+    /// Up to which entry the member lists in the base are gone.
+    lists_taken: BTreeMap<(AccountId, SpaceId), ChainSeq>,
+    log_marks: BTreeMap<(AccountId, LogOf), Option<LogMark>>,
     space_rows: BTreeMap<(AccountId, SpaceRowKey), Option<SpaceRowOf>>,
     share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, Option<ShareRowOf>>>,
     space_owners: BTreeMap<SpaceId, AccountId>,
     share_owners: BTreeMap<SharedId, AccountId>,
     team_rows: BTreeMap<(AccountId, TeamRowKey), Option<TeamRowOf>>,
     sync: SyncOver,
+    erase: BTreeMap<EraseRowKey, Option<EraseRow>>,
 }
 
 impl<'a, R: RegistryRead> Overlay<'a, R> {
@@ -1551,7 +1726,9 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             members: BTreeMap::new(),
             devices: BTreeMap::new(),
             revocations: BTreeMap::new(),
+            invitations: BTreeMap::new(),
             logs: BTreeMap::new(),
+            logs_taken: BTreeSet::new(),
             anchors: None,
             voters: None,
             issuer: None,
@@ -1561,6 +1738,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             group_members: BTreeMap::new(),
             group_policies: BTreeMap::new(),
             entries: BTreeMap::new(),
+            lists_taken: BTreeMap::new(),
             log_marks: BTreeMap::new(),
             space_rows: BTreeMap::new(),
             space_owners: BTreeMap::new(),
@@ -1568,6 +1746,61 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             share_owners: BTreeMap::new(),
             team_rows: BTreeMap::new(),
             sync: SyncOver::default(),
+            erase: BTreeMap::new(),
+        }
+    }
+
+    /// Takes rows of an erased account out of what later reads see.
+    fn take_out(&mut self, out: &TakeOut) {
+        let account = out.account();
+        match out.what() {
+            Taken::Account => {
+                self.accounts.insert(account, None);
+            }
+            Taken::AccountLog => {
+                self.logs.remove(&account);
+                self.logs_taken.insert(account);
+            }
+            Taken::Member(member) => {
+                self.members.insert((account, *member), None);
+            }
+            Taken::Device(device) => {
+                self.devices.insert(*device, None);
+            }
+            Taken::Group(group) => {
+                self.groups.insert((account, *group), None);
+            }
+            Taken::SpaceRow(key) => {
+                self.space_rows.insert((account, *key), None);
+            }
+            Taken::ShareRow(key) => {
+                self.share_rows
+                    .entry(account)
+                    .or_default()
+                    .insert(key.clone(), None);
+            }
+            Taken::Entries { space, through } => {
+                take_list(&mut self.entries, account, *space, *through);
+                let taken = self
+                    .lists_taken
+                    .entry((account, *space))
+                    .or_insert(*through);
+                *taken = (*taken).max(*through);
+            }
+            Taken::Mark(space) => {
+                self.log_marks.insert((account, LogOf::Space(*space)), None);
+            }
+        }
+    }
+
+    /// Whether this entry of the base went with the member list of its space.
+    fn is_taken(&self, account: &AccountId, key: &EntryKey) -> bool {
+        match key.log {
+            LogOf::Team => false,
+            LogOf::Space(space) => self
+                .lists_taken
+                .get(&(*account, space))
+                .is_some_and(|through| key.seq <= *through),
         }
     }
 
@@ -1576,19 +1809,26 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
         for change in changes {
             match change {
                 Change::PutAccount(row) => {
-                    self.accounts.insert(row.account, row.clone());
+                    self.accounts.insert(row.account, Some(row.clone()));
                 }
                 Change::PutMember(row) => {
-                    self.members.insert((row.account, row.member), row.clone());
+                    self.members
+                        .insert((row.account, row.member), Some(row.clone()));
                 }
                 Change::PutDevice(row) => {
-                    self.devices.insert(row.device, row.clone());
+                    self.devices.insert(row.device, Some(row.clone()));
                 }
                 Change::PutRevocation(row) => {
                     self.revocations.insert(row.subject, Some(row.clone()));
                 }
                 Change::DeleteRevocation(subject) => {
                     self.revocations.insert(*subject, None);
+                }
+                Change::PutInvitation(row) => {
+                    self.invitations.insert(row.secret_hash, Some(row.clone()));
+                }
+                Change::DeleteInvitation(secret_hash) => {
+                    self.invitations.insert(*secret_hash, None);
                 }
                 Change::AppendLog(line) => {
                     self.logs
@@ -1608,7 +1848,8 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                     self.key_epochs.insert(*key, None);
                 }
                 Change::PutGroup(row) => {
-                    self.groups.insert((row.account, row.group), row.clone());
+                    self.groups
+                        .insert((row.account, row.group), Some(row.clone()));
                 }
                 Change::PutGroupMember(row) => {
                     self.group_members
@@ -1633,7 +1874,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                 }
                 Change::PutLogMark(mark) => {
                     self.log_marks
-                        .insert((mark.account, mark.log), mark.clone());
+                        .insert((mark.account, mark.log), Some(mark.clone()));
                 }
                 Change::PutSpaceRow(row) => {
                     self.space_owners.extend(begins_space(row));
@@ -1674,6 +1915,13 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                 Change::PutSyncRow(row) => self.sync.put(row),
                 Change::DropSyncRow { account, key } => self.sync.drop_row(account, key),
                 Change::ChangeObject(change) => self.sync.change(change),
+                Change::PutEraseRow(row) => {
+                    self.erase.insert(row.key(), Some(row.clone()));
+                }
+                Change::DropEraseRow { account, which } => {
+                    self.erase.insert(which.of(*account), None);
+                }
+                Change::TakeOut(out) => self.take_out(out),
             }
             self.changes.push(change.clone());
         }
@@ -1699,7 +1947,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
 impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
     fn account(&self, id: &AccountId) -> Result<Option<AccountRow>, StoreError> {
         match self.accounts.get(id) {
-            Some(row) => Ok(Some(row.clone())),
+            Some(entry) => Ok(entry.clone()),
             None => self.base.account(id),
         }
     }
@@ -1715,14 +1963,14 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         member: &MemberId,
     ) -> Result<Option<MemberRow>, StoreError> {
         match self.members.get(&(*account, *member)) {
-            Some(row) => Ok(Some(row.clone())),
+            Some(entry) => Ok(entry.clone()),
             None => self.base.member(account, member),
         }
     }
 
     fn device(&self, id: &DeviceId) -> Result<Option<DeviceRow>, StoreError> {
         match self.devices.get(id) {
-            Some(row) => Ok(Some(row.clone())),
+            Some(entry) => Ok(entry.clone()),
             None => self.base.device(id),
         }
     }
@@ -1731,6 +1979,13 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         match self.revocations.get(subject) {
             Some(entry) => Ok(entry.clone()),
             None => self.base.revocation(subject),
+        }
+    }
+
+    fn invitation(&self, secret_hash: &Hash48) -> Result<Option<InvitationRow>, StoreError> {
+        match self.invitations.get(secret_hash) {
+            Some(entry) => Ok(entry.clone()),
+            None => self.base.invitation(secret_hash),
         }
     }
 
@@ -1743,8 +1998,15 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         for row in self.base.devices_of_member(account, member)? {
             rows.insert(row.device, row);
         }
-        for (id, row) in &self.devices {
-            rows.insert(*id, row.clone());
+        for (id, entry) in &self.devices {
+            match entry {
+                Some(row) => {
+                    rows.insert(*id, row.clone());
+                }
+                None => {
+                    rows.remove(id);
+                }
+            }
         }
         let rows: Vec<DeviceRow> = rows
             .into_values()
@@ -1766,7 +2028,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             .members
             .iter()
             .filter(|((a, _), _)| a == account)
-            .map(|((_, member), row)| (*member, Some(row.clone())))
+            .map(|((_, member), entry)| (*member, entry.clone()))
             .collect();
         merge_page(
             after,
@@ -1786,8 +2048,8 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         let overlay: BTreeMap<DeviceId, Option<DeviceRow>> = self
             .devices
             .iter()
-            .filter(|(_, row)| row.account == *account)
-            .map(|(id, row)| (*id, Some(row.clone())))
+            .filter(|(_, entry)| entry.as_ref().is_none_or(|row| row.account == *account))
+            .map(|(id, entry)| (*id, entry.clone()))
             .collect();
         merge_page(
             after,
@@ -1803,15 +2065,10 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         after: Option<&AccountId>,
         limit: PageLimit,
     ) -> Result<Vec<AccountRow>, StoreError> {
-        let overlay: BTreeMap<AccountId, Option<AccountRow>> = self
-            .accounts
-            .iter()
-            .map(|(id, row)| (*id, Some(row.clone())))
-            .collect();
         merge_page(
             after,
             limit,
-            &overlay,
+            &self.accounts,
             |cursor, l| self.base.accounts_page(cursor, l),
             |row| row.account,
         )
@@ -1827,7 +2084,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         // positions a commit would give them
         let mut lines: Vec<LoggedLine> = Vec::new();
         let mut cursor: Option<LogSeq> = None;
-        loop {
+        while !self.logs_taken.contains(account) {
             let page = self.base.log_page(account, cursor, PageLimit::MAX)?;
             let exhausted = page.len() < PAGE_MAX;
             cursor = page.last().map(|line| line.seq);
@@ -1870,6 +2127,20 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             &self.revocations,
             |cursor, l| self.base.revocations_page(cursor, l),
             |row| row.subject,
+        )
+    }
+
+    fn invitations_page(
+        &self,
+        after: Option<&Hash48>,
+        limit: PageLimit,
+    ) -> Result<Vec<InvitationRow>, StoreError> {
+        merge_page(
+            after,
+            limit,
+            &self.invitations,
+            |cursor, l| self.base.invitations_page(cursor, l),
+            |row| row.secret_hash,
         )
     }
 
@@ -1945,7 +2216,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         group: &UserGroupId,
     ) -> Result<Option<GroupRow>, StoreError> {
         match self.groups.get(&(*account, *group)) {
-            Some(row) => Ok(Some(row.clone())),
+            Some(entry) => Ok(entry.clone()),
             None => self.base.group(account, group),
         }
     }
@@ -1960,7 +2231,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             .groups
             .iter()
             .filter(|((a, _), _)| a == account)
-            .map(|((_, group), row)| (*group, Some(row.clone())))
+            .map(|((_, group), entry)| (*group, entry.clone()))
             .collect();
         merge_page(
             after,
@@ -2079,6 +2350,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
     ) -> Result<Option<EntryRow>, StoreError> {
         match self.entries.get(&(*account, *key)) {
             Some(row) => Ok(Some(row.clone())),
+            None if self.is_taken(account, key) => Ok(None),
             None => self.base.log_entry(account, key),
         }
     }
@@ -2086,7 +2358,11 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
     fn log_end(&self, account: &AccountId, log: &LogOf) -> Result<Option<EntryRow>, StoreError> {
         match last_entry(&self.entries, account, log) {
             Some(row) => Ok(Some(row.clone())),
-            None => self.base.log_end(account, log),
+            // a list loses its oldest entries first, so when the newest one is gone, all of them are
+            None => Ok(self
+                .base
+                .log_end(account, log)?
+                .filter(|row| !self.is_taken(account, &row.key))),
         }
     }
 
@@ -2096,10 +2372,22 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         from: &EntryKey,
         limit: EntriesLimit,
     ) -> Result<Vec<EntryRow>, StoreError> {
-        // no entry is ever taken out, so the first rows of both together are the page
+        // the first rows of both together are the page, without those of the lists that went
         let mut rows: BTreeMap<EntryKey, EntryRow> = BTreeMap::new();
-        for row in self.base.entries_page(account, from, limit)? {
-            rows.insert(row.key, row);
+        let mut start = *from;
+        loop {
+            let page = self.base.entries_page(account, &start, limit)?;
+            let full = page.len() == limit.get();
+            let last = page.last().map(|row| row.key);
+            for row in page {
+                if !self.is_taken(account, &row.key) {
+                    rows.insert(row.key, row);
+                }
+            }
+            match last.and_then(EntryKey::next) {
+                Some(next) if full && rows.len() < limit.get() && next > start => start = next,
+                Some(_) | None => break,
+            }
         }
         for row in entries_from(&self.entries, account, from).take(limit.get()) {
             rows.insert(row.key, row.clone());
@@ -2109,7 +2397,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
 
     fn log_mark(&self, account: &AccountId, log: &LogOf) -> Result<Option<LogMark>, StoreError> {
         match self.log_marks.get(&(*account, *log)) {
-            Some(mark) => Ok(Some(mark.clone())),
+            Some(entry) => Ok(entry.clone()),
             None => self.base.log_mark(account, log),
         }
     }
@@ -2130,6 +2418,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         due.extend(
             self.log_marks
                 .values()
+                .flatten()
                 .filter_map(|mark| log_due_key(mark, now)),
         );
         Ok(due
@@ -2346,6 +2635,31 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         self.sync.object(self.base, at)
     }
 
+    fn objects_page(
+        &self,
+        account: &AccountId,
+        space: &SpaceId,
+        after: Option<&ObjectName>,
+        limit: PageLimit,
+    ) -> Result<Vec<(ObjectName, ObjectFact)>, StoreError> {
+        self.sync.objects(self.base, account, space, after, limit)
+    }
+
+    fn erase_row(&self, key: &EraseRowKey) -> Result<Option<EraseRow>, StoreError> {
+        match self.erase.get(key) {
+            Some(entry) => Ok(entry.clone()),
+            None => self.base.erase_row(key),
+        }
+    }
+
+    fn erase_rows_page(
+        &self,
+        from: Bound<&EraseRowKey>,
+        limit: PageLimit,
+    ) -> Result<Vec<EraseRow>, StoreError> {
+        page_over(self.base, &self.erase, from, limit)
+    }
+
     fn devices_hold_due(
         &self,
         now: LeaderTime,
@@ -2361,7 +2675,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
                 }
             }
         }
-        for row in self.devices.values() {
+        for row in self.devices.values().flatten() {
             if let Some(key) = hold_due_key(row, now) {
                 due.insert(key, row.device);
             }
@@ -2384,7 +2698,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
                 }
             }
         }
-        for row in self.devices.values() {
+        for row in self.devices.values().flatten() {
             if let Some(key) = unapproved_key(row, day) {
                 stale.insert(key, row.device);
             }
@@ -2406,7 +2720,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
                 }
             }
         }
-        for row in self.accounts.values() {
+        for row in self.accounts.values().flatten() {
             if let Some(key) = step_due_key(row, now) {
                 due.insert(key, row.account);
             }
@@ -2434,5 +2748,21 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             }
         }
         Ok(due.into_values().take(limit.get()).collect())
+    }
+
+    fn invitations_over(&self, day: DayStart, limit: PageLimit) -> Result<Vec<Hash48>, StoreError> {
+        let fetch = self.margin(limit, self.invitations.len())?;
+        let mut over = BTreeSet::new();
+        for secret_hash in self.base.invitations_over(day, fetch)? {
+            let row = self.invitation(&secret_hash)?;
+            over.extend(row.and_then(|row| over_key(&row, day)));
+        }
+        let pending = self.invitations.values().flatten();
+        over.extend(pending.filter_map(|row| over_key(row, day)));
+        Ok(over
+            .into_iter()
+            .take(limit.get())
+            .map(|key| key.1)
+            .collect())
     }
 }

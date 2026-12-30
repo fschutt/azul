@@ -12,7 +12,6 @@ use super::refused::NoSync;
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::{rows, NoRow};
 use crate::error::{ApplyError, Invariant, StoreError};
-use crate::events::DerivedEvent;
 use crate::rows::AccountRow;
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, Overlay, RegistryRead};
@@ -71,7 +70,6 @@ pub(super) struct Step<'a, V: RegistryRead> {
     pub now: LeaderTime,
     pub account: AccountRow,
     pub space: SpaceRow,
-    events: Vec<DerivedEvent>,
 }
 
 impl<'a, V: RegistryRead> Step<'a, V> {
@@ -98,7 +96,6 @@ impl<'a, V: RegistryRead> Step<'a, V> {
             now: ctx.now,
             account,
             space: row,
-            events: Vec::new(),
         })
     }
 
@@ -106,14 +103,11 @@ impl<'a, V: RegistryRead> Step<'a, V> {
     pub fn end<R>(self, reply: R) -> Applied<R> {
         Applied {
             changes: self.rows.into_changes(),
-            events: self.events,
+            // Who hears of it is read from the changes themselves.
+            events: Vec::new(),
             effects: Vec::new(),
             reply,
         }
-    }
-
-    pub fn tells(&mut self, event: DerivedEvent) {
-        self.events.push(event);
     }
 
     // ---- times ----
@@ -285,7 +279,7 @@ pub(super) fn with(row: Option<ObjectRow>, name: &ObjectName, fact: &ObjectFact)
 }
 
 /// See [`Step::history`].
-pub(super) fn history_of(space: &SpaceRow, account: &AccountRow) -> Span {
+pub(crate) fn history_of(space: &SpaceRow, account: &AccountRow) -> Span {
     let days = |days: HistoryDays| Span::days(u32::from(days.get()));
     match space.history_days {
         Some(own) => days(own),

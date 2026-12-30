@@ -3,9 +3,16 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 
+use azul_crypto::kem::{kem_keygen_from_seed, KemPublic, KemSecret};
+use azul_crypto::registry::SUITE_STRONG_1024;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use zeroize::Zeroizing;
 
+use crate::endpoints::{
+    access, Database, Draft, OpenAddress, OpenAuth, OpenPlace, Principal, RemoteKind, Roots,
+    ServerSeal, SignedDatabases, TokenScope,
+};
 use crate::keys::{Issuer, KeyRow, MapKey, RootKey, Uses};
 use crate::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, Rule, Server, ServerId, ServerState,
@@ -104,6 +111,71 @@ pub fn server(id: ServerId, dc: DcId) -> Server {
         cluster_addr: format!("{ip}:9001"),
         udp: vec![SocketAddr::from((ip, PORT))],
     }
+}
+
+/// The key to which the token of server `id` is sealed.
+#[must_use]
+pub fn box_key(id: ServerId) -> (KemPublic, KemSecret) {
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&digest("fixture box", &id.to_be_bytes())[..32]);
+    kem_keygen_from_seed(SUITE_STRONG_1024, &seed).expect("suite 3 is built in")
+}
+
+/// Opens what is sealed to [`box_key`] of server `id`: it gets what the envelope is bound to, and then the envelope.
+pub fn unseal_of(
+    id: ServerId,
+) -> impl Fn(&[u8], &[u8]) -> Result<Zeroizing<Vec<u8>>, azul_crypto::CryptoError> {
+    let (_, secret) = box_key(id);
+    move |bound, envelope| {
+        azul_crypto::seal::open(&azul_crypto::Policy::strongest(), &secret, bound, envelope)
+    }
+}
+
+/// List `number` of server `id`: every database that a server opens, each at a provider named `host`, signed by `key`.
+#[must_use]
+pub fn databases(id: ServerId, number: u64, host: &str, key: &MapKey) -> SignedDatabases {
+    databases_at(id, number, key, |db| {
+        format!("libsql://{}.{host}", db.name())
+    })
+}
+
+/// The same with the address that `url` names for each database, for example one address for all.
+#[must_use]
+pub fn databases_at(
+    id: ServerId,
+    number: u64,
+    key: &MapKey,
+    url: impl Fn(Database) -> String,
+) -> SignedDatabases {
+    let mut map = first(CLUSTER, Rule::ONE_SERVER, 1);
+    map.servers.push(Server {
+        seal: BoxId::of(&box_key(id).0),
+        ..server(id, 1)
+    });
+    let seal = ServerSeal::in_map(&map, id, box_key(id).0).expect("the key of the map");
+    let opened =
+        Database::ALL
+            .iter()
+            .copied()
+            .filter(|db| match access(Principal::Node, *db).token() {
+                TokenScope::None => false,
+                TokenScope::ReadOnly | TokenScope::ReadWrite => true,
+            });
+    let place = |db: Database| OpenPlace::Remote {
+        kind: RemoteKind::Libsql,
+        at: OpenAddress {
+            url: url(db),
+            roots: Roots::Turso,
+            auth: OpenAuth::Bearer(Zeroizing::new(format!("token {number} of {}", db.name()))),
+        },
+        older: Vec::new(),
+    };
+    let draft = Draft {
+        number,
+        made: 1_760_000_000,
+        databases: &opened.map(|db| (db, place(db))).collect(),
+    };
+    SignedDatabases::make(&draft, &seal, key).expect("a list")
 }
 
 /// The name of the link key of server `id`.

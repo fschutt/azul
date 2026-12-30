@@ -14,7 +14,7 @@
 //! | module | what |
 //! |---|---|
 //! | [`canon`] | the canonical byte form of every row, the strict decoder, the declaration macros |
-//! | [`rows`] | one struct per table of section 5.3 (`reg_account`, `reg_member`, `reg_device`, `reg_revocation`, the account log, the key epochs, the groups) |
+//! | [`rows`] | one struct per table of section 5.3 (`reg_account`, `reg_member`, `reg_device`, `reg_revocation`, the invitations, the account log, the key epochs, the groups) |
 //! | [`columns`] | the list of every column (`REGISTRY_COLUMNS`), what the schema gate reads |
 //! | [`policy`] | `AccountPolicy`: the fields the registry reads, as data (no defaults: azlin-policy's) |
 //! | [`store`] | `RegistryRead` (bounded pages, a failed read is an error), `Change`, `RegistryStore`, `MemRegistry`, `Overlay` (the leader's dry run) |
@@ -22,6 +22,8 @@
 //! | [`events`] | `DerivedEvent`, `Audience`, `audience_devices`, `Effect` (section 5.13) |
 //! | [`digest`] | `registry_digest` and `account_digest`: the checkpoint's "hash of the registry state" |
 //! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
+//! | [`erase`] | the deletion of a whole account, one step for each order of the leader |
+//! | [`erase_rows`] | `EraseRow`: the journal of deletions, how far each one is, and the spaces that have to stay |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
 //! | [`space_rows`] | `SpaceRowOf`: what a space is now, who may do what in it, and its wrapped keys |
 //! | [`team_rows`] | `TeamRowOf`: the wrapped keys of persons and groups, the notes for new devices, the ways back |
@@ -29,6 +31,7 @@
 //! | [`said`] | `Said`: a question of azlin/1 with its bytes, for a row and for an order |
 //! | [`cluster_rows`] | the root key whose maps the group takes, and `TakenMap`, the newest of them |
 //! | [`sync_rows`] | `SyncRow`: the heads and logs of a space, what needs an object, what was deleted, locks and holds |
+//! | [`restore`] | the whole storage comes back from a copy: the table that the operator signs, and the rows after it |
 //! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
 //! | [`error`] | the typed errors |
 //! | `testkit` | the fixtures and wrappers every lane's tests use (feature `testkit`, and `cfg(test)`) |
@@ -68,6 +71,8 @@ pub mod cluster_rows;
 pub mod digest;
 pub mod dump;
 pub mod entries;
+pub mod erase;
+pub mod erase_rows;
 pub mod events;
 pub mod groups;
 pub mod said;
@@ -81,6 +86,7 @@ pub mod check;
 pub mod devices;
 pub mod dispatch;
 pub mod keys;
+pub mod restore;
 pub mod session;
 
 #[cfg(any(test, feature = "testkit"))]
@@ -100,6 +106,10 @@ pub use entries::{
     each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogMark, LogOf,
     ENTRIES_PAGE_MOST, ENTRY_COLUMNS, ENTRY_LENGTH_MOST, MARK_COLUMNS,
 };
+pub use erase_rows::{
+    erased, open_to, standing_of, EraseDrop, EraseRow, EraseRowKey, OpenTo, TakeOut, Taken,
+    ERASE_ROW_COLUMNS,
+};
 pub use error::{ApplyError, CanonError, DumpError, Invariant, StoreError};
 pub use events::{
     audience_devices, Audience, DerivedEvent, Effect, EventKind, EventSubject, LogSubject,
@@ -108,8 +118,9 @@ pub use groups::{day_not_before, group_changes, GroupWrite};
 pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
 pub use rows::{
     AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
-    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LastGiven,
-    LogLine, MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, InvitationRow,
+    KeyEpochRow, LastGiven, LogLine, MemberRow, MemberState, RevocationRow, RevocationSubject,
+    RevokeReason, VoterSet,
 };
 pub use said::Said;
 pub use share_rows::{

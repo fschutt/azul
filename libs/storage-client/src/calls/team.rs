@@ -13,7 +13,7 @@ use azlin_wire::{
 };
 use bytes::Bytes;
 
-use super::{most_of, row, written};
+use super::{checked, most_of, row};
 use crate::{
     client::{unwritable, Client, Unanswered},
     fault::NotDone,
@@ -52,7 +52,7 @@ impl Client {
         ask: TeamLogAppend,
         change: &TeamChange,
     ) -> Result<Claimed<EntryAdded>, NotDone> {
-        let body = written(change)?;
+        let body = checked(change)?;
         self.until_stopped(Box::pin(async {
             match ask.adding {
                 Adding::Member | Adding::Recovering => self.add(ask, body).await,
@@ -77,7 +77,7 @@ impl Client {
         &self,
         change: &TeamChange,
     ) -> Result<Claimed<EntryAdded>, NotDone> {
-        let body = written(change)?;
+        let body = checked(change)?;
         self.until_stopped(Box::pin(self.add(DeviceRemove {}, body)))
             .await
     }

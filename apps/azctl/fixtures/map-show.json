@@ -164,6 +164,7 @@
    }
   ],
   "payments": [],
+  "sign_up": "invited",
   "seeds": [
    1
   ]

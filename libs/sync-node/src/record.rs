@@ -19,8 +19,8 @@
 //! be neither written nor read ([`NoRecord`]).
 
 use azlin_cbor::{decode, encode, Limits, Value};
-use azlin_chain::{Home, Position};
-use azlin_content::PackId;
+use azlin_chain::{DocumentVerifier, Home, NotByTheGroup, Position};
+use azlin_content::PackName;
 use azlin_links::PublicLinkId;
 use azlin_regbase::written::{case, case_of, fields, group, parts};
 use azlin_regbase::{
@@ -28,7 +28,7 @@ use azlin_regbase::{
     Written,
 };
 use azlin_seams::{
-    hash48, mutant, signing_input, ByteCount, DeviceId, Domain, Epoch, Hash48, MemberId,
+    hash48, mutant, signing_input, AccountId, ByteCount, DeviceId, Domain, Epoch, Hash48, MemberId,
     SignatureVerifier, SpaceId, Stamp, VerifyError,
 };
 
@@ -95,7 +95,7 @@ const TEXT_LIMITS: Limits = Limits {
     max_text: 64 * 1024,
 };
 
-/// The text of a record: what is signed, after [`LOG_RECORD_V2`]. The fields have the numbers 1 to 6 in the
+/// The text of a record: what is signed, after [`LOG_RECORD_V2`]. The fields have the numbers 1 to 5 in the
 /// order that they have here.
 ///
 /// Implements planning/architecture.md section 5.13 (every record carries its author and a signature).
@@ -109,8 +109,6 @@ pub struct RecordText {
     pub log: WhichLog,
     /// Who wrote it.
     pub author: RecordAuthor,
-    /// The key of the space with which the record is sealed.
-    pub key_epoch: Epoch,
     /// The last record of this log that the author had read.
     pub before: BeforeRecord,
     /// What it says.
@@ -218,22 +216,70 @@ impl SignedRecord {
         hash48(LOG_RECORD_V2.as_str(), &[&self.bytes])
     }
 
-    /// Whether `key` signed this text, and whether it is the key that the record names. Whether the one who has
-    /// this key may write here is another question, and the signed lists answer it.
+    /// Whether a device wrote this record and signed it with `key`, the one that the record names. The caller takes the key
+    /// from the signed list in which the device stands. Whether this device may write here is another question, and the
+    /// lists answer it.
     ///
     /// # Errors
     ///
-    /// The refusal of the verifier; [`VerifyError::BadKey`] when the record names another key.
-    pub fn check(&self, key: &SignerPublic, by: &dyn SignatureVerifier) -> Result<(), VerifyError> {
-        if self
-            .text
-            .author
-            .signer()
-            .is_some_and(|named| named != key.id())
-            && !mutant!("sync_record_other_key_accepted")
-        {
-            return Err(VerifyError::BadKey);
+    /// The refusal of the verifier; [`VerifyError::BadKey`] when the record names another key, or when no device wrote it.
+    pub fn check_device(
+        &self,
+        key: &SignerPublic,
+        by: &dyn SignatureVerifier,
+    ) -> Result<(), VerifyError> {
+        match &self.text.author {
+            RecordAuthor::Device(device)
+                if device.signer == key.id() || mutant!("sync_record_other_key_accepted") =>
+            {
+                self.signed_with(key, by)
+            }
+            RecordAuthor::Device(_) | RecordAuthor::Visitor { .. } | RecordAuthor::Group => {
+                Err(VerifyError::BadKey)
+            }
         }
+    }
+
+    /// Whether a visitor wrote this record and signed it with the key that stands in it. So all records with this key are by
+    /// one browser, and more is not known about him. Whether his link was open at that moment is the word of the server.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the verifier; [`VerifyError::BadKey`] when no visitor wrote it.
+    pub fn check_visitor(&self, by: &dyn SignatureVerifier) -> Result<(), VerifyError> {
+        match &self.text.author {
+            RecordAuthor::Visitor { signer, .. } => self.signed_with(signer, by),
+            RecordAuthor::Device(_) | RecordAuthor::Group => Err(VerifyError::BadKey),
+        }
+    }
+
+    /// Whether the metadata group of `account` wrote this record. `at` is the time that stands beside the record: the group
+    /// has a new key from time to time, and each one counts only for its own time.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the verifier. A record by somebody else has a bad key.
+    pub fn check_group(
+        &self,
+        account: &AccountId,
+        at: Stamp,
+        by: DocumentVerifier<'_>,
+    ) -> Result<(), NotByTheGroup> {
+        match &self.text.author {
+            RecordAuthor::Group => {
+                by.some_key_of(account, at, &self.signed_bytes(), &self.signatures)
+            }
+            RecordAuthor::Device(_) | RecordAuthor::Visitor { .. } => {
+                Err(NotByTheGroup::BadSignature(VerifyError::BadKey))
+            }
+        }
+    }
+
+    fn signed_with(
+        &self,
+        key: &SignerPublic,
+        by: &dyn SignatureVerifier,
+    ) -> Result<(), VerifyError> {
         let set =
             SignatureSet::from_bytes(&self.signatures).map_err(|_| VerifyError::BadSignature)?;
         key.check(by, &self.signed_bytes(), &set)
@@ -253,7 +299,7 @@ impl SignedRecord {
 ///
 /// Implements planning/architecture.md section 5.13 (append logs).
 ///
-/// Caller: `SignedRecord::running`, `AppendLog`, `ReadLog`; the node, for a record in its table.
+/// Caller: `SignedRecord::running`, `ReadLog`; the registry, for a record in its table.
 pub fn running(before: &Hash48, text: &[u8]) -> Hash48 {
     if mutant!("sync_run_forgets_the_place_before") {
         return hash48(LOG_RUN_V1, &[text]);
@@ -398,7 +444,7 @@ pub enum RecordAuthor {
     /// A device of the team or of a guest.
     Device(DeviceAuthor),
     /// The metadata group, in the log of accesses. No member can appear as the group, and the group cannot
-    /// appear as a member.
+    /// appear as a member. It names no key: the keys come with the certificates of the group.
     Group,
     /// Somebody who opened a link. His program draws a key at the first comment and keeps it in that browser.
     /// He is shown as "visitor over the link of Anna": there is no member here whom he could claim to be.
@@ -409,18 +455,6 @@ pub enum RecordAuthor {
         /// it: without it nobody could check his signature.
         signer: SignerPublic,
     },
-}
-
-impl RecordAuthor {
-    /// The name of the key that signs. The record of the metadata group does not name one, because its keys
-    /// come with the certificates of the group.
-    pub fn signer(&self) -> Option<SignerId> {
-        match self {
-            RecordAuthor::Device(device) => Some(device.signer),
-            RecordAuthor::Visitor { signer, .. } => Some(signer.id()),
-            RecordAuthor::Group => None,
-        }
-    }
 }
 
 /// The device that wrote a record, and how far it had read.
@@ -441,6 +475,9 @@ pub struct DeviceAuthor {
     pub signer: SignerId,
     /// How far the device had read the two lists that say who may write.
     pub position: Position,
+    /// The key of the space with which the record is sealed. It stands only here: the comment of a visitor is
+    /// sealed with the key of his link, and the metadata group seals nothing.
+    pub key_epoch: Epoch,
 }
 
 /// What stood before a record, as far as its author had read.
@@ -479,17 +516,20 @@ pub enum What {
 
 /// Old records of a log that a device has put into a pack.
 ///
-/// The server does not believe it, it computes it: the running hash over the records in the pack, beginning at
-/// `from`, has to be the one that `through` names ([`TidyUp::check`]). Otherwise an editor could put an empty
-/// pack and say that it has 5,000 messages.
+/// Nobody believes it: the registry and the devices open the pack and compare ([`TidyUp::open`]). Otherwise an editor could
+/// put an empty pack and say that it has 5,000 messages.
+///
+/// The packs of a log lie one after the other. A new one begins where the last one ends, or it takes the place of the last
+/// one and goes on from there.
 ///
 /// Implements planning/architecture.md section 5.13 (compacted by clients into packs).
 ///
-/// Caller: `What`; `AppendLog::compact`, and the device that reads such a pack.
+/// Caller: `What`; the registry, and the device that reads such a pack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TidyUp {
-    /// The pack.
-    pub pack: PackId,
+    /// The pack, by the hash over all of its bytes. Whoever makes a pack chooses its bytes, and he could find two
+    /// packs with one half of a hash.
+    pub pack: PackName,
     /// What stood before the first record in it. The running hash over the pack begins there.
     pub from: BeforeRecord,
     /// The last record in it.
@@ -497,38 +537,11 @@ pub struct TidyUp {
     /// How many records are in it.
     pub count: u64,
     /// The pack that it takes the place of; `None` for the first one of a stretch.
-    pub instead_of: Option<PackId>,
+    pub instead_of: Option<PackName>,
 }
 
 impl TidyUp {
-    /// Whether the records with these texts are the ones that the pack is said to have: all of them, in this
-    /// order, and no other.
-    ///
-    /// # Errors
-    ///
-    /// [`NotTheRecords`].
-    pub fn check<'a>(
-        &self,
-        texts: impl IntoIterator<Item = &'a [u8]>,
-    ) -> Result<(), NotTheRecords> {
-        let begin = match self.from {
-            BeforeRecord::First => Hash48::ZERO,
-            BeforeRecord::At { place } => place.running,
-        };
-        let (count, end) = texts
-            .into_iter()
-            .fold((0u64, begin), |(count, before), text| {
-                (count.saturating_add(1), running(&before, text))
-            });
-        if (count == self.count && end == self.through.running) || mutant!("sync_tidy_up_believed")
-        {
-            Ok(())
-        } else {
-            Err(NotTheRecords)
-        }
-    }
-
-    /// The numbers can have gaps, so there may be fewer records than numbers, and never more.
+    /// After a restore the numbers go on far above, so there may be fewer records than numbers, and never more.
     fn obeys(&self) -> Result<(), NoRecord> {
         let before = match self.from {
             BeforeRecord::First => 0,
@@ -543,16 +556,6 @@ impl TidyUp {
         }
     }
 }
-
-/// A pack does not have the records that a [`TidyUp`] says: one is missing, was changed, stands at another
-/// place, or is one too many.
-///
-/// Implements planning/architecture.md section 5.13 (compacted by clients into packs).
-///
-/// Caller: `TidyUp::check`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the pack does not have the records that it is said to have")]
-pub struct NotTheRecords;
 
 /// A signed order to the servers about objects of the space. Each names every object with the hash of its bytes,
 /// so an order says exactly what it is about.
@@ -664,19 +667,17 @@ impl Written for RecordText {
             self.space.to_value(),
             self.log.to_value(),
             self.author.to_value(),
-            self.key_epoch.to_value(),
             self.before.to_value(),
             self.what.to_value(),
         ])
     }
 
     fn from_value(value: &Value) -> Result<Self, NotRead> {
-        let [space, log, author, key_epoch, before, what] = fields(value)?;
+        let [space, log, author, before, what] = fields(value)?;
         Ok(RecordText {
             space: Written::from_value(space)?,
             log: Written::from_value(log)?,
             author: Written::from_value(author)?,
-            key_epoch: Written::from_value(key_epoch)?,
             before: Written::from_value(before)?,
             what: Written::from_value(what)?,
         })
@@ -719,6 +720,7 @@ impl Written for RecordAuthor {
                     device.device.to_value(),
                     device.signer.to_value(),
                     device.position.to_value(),
+                    device.key_epoch.to_value(),
                 ],
             ),
             RecordAuthor::Group => case(2, []),
@@ -732,13 +734,14 @@ impl Written for RecordAuthor {
     fn from_value(value: &Value) -> Result<Self, NotRead> {
         match case_of(value)? {
             (1, rest) => {
-                let [home, member, device, signer, position] = parts(rest)?;
+                let [home, member, device, signer, position, key_epoch] = parts(rest)?;
                 Ok(RecordAuthor::Device(DeviceAuthor {
                     home: Written::from_value(home)?,
                     member: Written::from_value(member)?,
                     device: Written::from_value(device)?,
                     signer: Written::from_value(signer)?,
                     position: Written::from_value(position)?,
+                    key_epoch: Written::from_value(key_epoch)?,
                 }))
             }
             (2, rest) => {

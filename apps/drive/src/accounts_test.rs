@@ -112,7 +112,7 @@ fn a_computer_that_was_taken_out_is_told_once() {
     use azlin_session::Ended;
     assert!(matches!(NotOpen::from(Fault::SignedOut(Ended::TakenOut)), NotOpen::Stays(_)));
     assert!(matches!(NotOpen::from(Fault::InUse), NotOpen::Later(_)));
-    let alarm = NotOpen::from(Fault::SignedOut(Ended::TokenUsedTwice));
+    let alarm = NotOpen::from(Fault::NotConfirmed);
     assert_eq!(alarm.text().map(|text| text.keys()), Some(vec!["azdrive-account-alarm"]));
 }
 
@@ -134,7 +134,7 @@ impl KeyringStore for NoKeys {
 }
 
 fn storage() -> StorageAddress {
-    let hex = |digit: &str| digit.repeat(64);
+    let hex = |digit: &str| digit.repeat(96);
     let text = format!("azlin://203.0.113.7:12611/{}?map={}", hex("3"), hex("5"));
     match AzlinText::read(&text).expect("the text of a storage") {
         AzlinText::Storage(address) => address,
@@ -175,4 +175,29 @@ fn without_a_place_for_it_there_is_no_account() {
     let accounts = Accounts::beside(None);
     let why = accounts.folder_for_new(&storage(), &no_keys()).map(|_| ());
     assert_eq!(why, Err(NotOpen::Stays(Text::key("azdrive-account-no-folder"))));
+}
+
+/// Example: the last drive of an account is removed while one of its servers is silent. The status line of the other drives says nothing of it.
+#[test]
+fn an_account_that_closed_says_nothing_of_its_servers() {
+    use azlin_client::{Listener, Looked};
+    use azlin_contract::silent::{Miss, News, Verdict};
+    let accounts = Accounts::beside(None);
+    let nobody = || Looked {
+        servers: BTreeMap::new(),
+        news: vec![News::NobodyAnswers(Miss::NoAnswer)],
+        verdict: Verdict::NobodyAnswers(Miss::NoAnswer),
+    };
+    for account in ["6f0c", "81ab"] {
+        // As a worker opens it: the seat first, then the board.
+        drop(accounts.seat(account));
+        let board = accounts.boards().open(account);
+        board.looked(nobody());
+    }
+    accounts.keep_only(&BTreeSet::from(["81ab"]));
+    let boards = accounts.boards();
+    assert!(boards.standing("6f0c").is_none());
+    assert!(boards.standing("81ab").is_some());
+    let told: Vec<String> = boards.take_news().into_iter().map(|(account, _)| account).collect();
+    assert_eq!(told, ["81ab"]);
 }

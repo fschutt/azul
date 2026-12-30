@@ -62,7 +62,6 @@ pub fn sweep_sync(
     limit: PageLimit,
 ) -> Result<Applied<SyncSwept>, ApplyError> {
     let mut seen = Overlay::new(view);
-    let mut events = Vec::new();
     let mut swept = SyncSwept::default();
     let mut left = limit.get();
     for (account, key) in view.sync_due(ctx.now, limit)? {
@@ -82,11 +81,10 @@ pub fn sweep_sync(
         };
         let done = one(&seen, ctx, account, space, row.fact, &mut left, &mut swept)?;
         seen.push(&done.changes);
-        events.extend(done.events);
     }
     Ok(Applied {
         changes: seen.into_changes(),
-        events,
+        events: Vec::new(),
         effects: Vec::new(),
         reply: swept,
     })
@@ -129,7 +127,8 @@ fn one<V: RegistryRead>(
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_) => Err(OTHER_ROW.into()),
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => Err(OTHER_ROW.into()),
     };
     match done {
         Ok(()) => Ok(step.end(())),
@@ -169,7 +168,8 @@ fn at(fact: SyncFact, time: LeaderTime) -> SyncFact {
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_)) => fact,
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_)) => fact,
     }
 }
 

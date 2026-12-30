@@ -1,0 +1,15 @@
+# row: W1S9D-y3-a-refused-row-leaves-no-number
+# why: an operator row that was refused can be sent again when it fits
+# killers: azlin-registry:a_refused_row_does_not_come_back_a_year_later
+diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
+--- a/iso/crates/azlin-registry/src/account/operator.rs
++++ b/iso/crates/azlin-registry/src/account/operator.rs
+@@ -333,7 +333,7 @@
+         }
+         Err(refusal) => {
+             let reply = AccountOutcome::Refused(refusal);
+-            return Ok(only_heard(&row, facts.seq, reply));
++            return Ok(only_heard(&row, row.operator_seq, reply));
+         }
+     };
+     let mut edited = edit.row;

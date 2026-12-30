@@ -4,8 +4,8 @@ use azlin_seams::{ChainSeq, Epoch, Hash48};
 use azlin_wire::{ids::Voucher, question::Ask, question::Question, values::*, verbs::*};
 
 use super::{
-    account, device, envelope, group, key, list, member, papers, passkey, place, signature_set,
-    signatures, space, time, Rows, NOW,
+    account, device, envelope, group, key, list, member, papers, passkey, place, request,
+    signature_set, signatures, space, time, Rows, NOW,
 };
 
 pub fn team_entry() -> TeamEntry {
@@ -248,6 +248,22 @@ fn keys(rows: &mut Rows) {
                 recipient: key(),
             }]),
         },
+    );
+    rows.ask_too(
+        " for the key of a file request",
+        SpaceKeyGet {
+            of: KeysOf::Request {
+                space: space(),
+                request: request(),
+            },
+            from: Epoch::FIRST,
+            after: Setting::Unset,
+        },
+    );
+    rows.add(
+        "space_key_get",
+        "body with the proof of a file request",
+        &papers::right_proof(),
     );
 
     rows.ask(KeysAdd {});
