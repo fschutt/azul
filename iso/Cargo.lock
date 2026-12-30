@@ -474,6 +474,7 @@ dependencies = [
  "azlin-metabatch",
  "azlin-metasafety",
  "azlin-node-setup",
+ "azlin-orders",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",

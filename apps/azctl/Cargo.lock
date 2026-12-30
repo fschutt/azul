@@ -614,6 +614,8 @@ dependencies = [
  "azlin-mesh",
  "azlin-metabatch",
  "azlin-metasafety",
+ "azlin-node-setup",
+ "azlin-orders",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
@@ -1001,6 +1003,22 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-node-setup"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-orders",
+ "azlin-proto",
+ "crc32fast",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "zstd",
 ]
 
 [[package]]
