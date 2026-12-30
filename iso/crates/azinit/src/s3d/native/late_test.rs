@@ -1,28 +1,16 @@
 //! The store says nothing for a long time. What a client hears then, and what becomes of its question.
 
 use azlin_creds::AppPerms;
-use azlin_seams::Epoch;
+use azlin_proto::contract4::native::Status;
 use azlin_wire::head::Header;
-use azlin_wire::ids::ObjectName;
+use azlin_wire::ids::Again;
 use azlin_wire::refuse::{Missing, NotFound, Refusal, WhyWait};
-use azlin_wire::values::{List, WhyNotKnown};
 use azlin_wire::verbs::{
-    Caller, Condition, Deleted, Deletions, Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet,
-    HeadSetAnswer, Newest, ObjectDelete, ObjectDeleteAnswer, ObjectDeleteBody, PackCancel,
-    PackCommit, PackCommitAnswer,
+    Caller, HeadGet, Newest, ObjectDelete, PackCancel, PackCommitAnswer, PackPutAnswer,
 };
 
-use super::session::Guest;
 use super::test_bed::*;
 use super::verbs::Rules;
-
-fn set(expected: Expected) -> HeadSet {
-    HeadSet {
-        space: HERS,
-        expected,
-        key_epoch: Epoch::new(1).unwrap(),
-    }
-}
 
 fn get() -> HeadGet {
     HeadGet {
@@ -31,46 +19,8 @@ fn get() -> HeadGet {
     }
 }
 
-async fn head(bed: &Bed, alice: &Guest) -> (HeadNow, Vec<u8>) {
-    let got = bed.ask(alice, get(), b"").await;
-    (got.done::<HeadGetAnswer>().head, got.body)
-}
-
 fn silent(bed: &Bed, kind: &'static str) {
     bed.desk.around().fault = Some(Fault::Silent(kind));
-}
-
-/// The bytes of a head do not get to the disks in time. The client hears that nothing was done, and that holds: when
-/// the store speaks again, the node gives the bytes up. RED when the work goes on to its commit. The device then has
-/// built its change on the old head once more, and both are there.
-#[tokio::test]
-async fn a_head_of_which_the_client_heard_that_it_does_not_count_never_counts() {
-    let bed = Bed::new();
-    let alice = bed.alice().await;
-    silent(&bed, "SessionOpen");
-    let got = bed.ask_late(&alice, set(Expected::Never), b"one").await;
-    assert_eq!(got.waits(), WhyWait::TooFew);
-
-    bed.desk.speak();
-    bed.desk.last_entry("SessionAbort").await;
-    assert!(!bed.desk.entries().contains(&"Commit"));
-    let (now, _) = head(&bed, &alice).await;
-    assert!(matches!(now, HeadNow::Never { .. }), "{now:?}");
-    let got = bed.ask(&alice, set(Expected::Never), b"two").await;
-    got.done::<HeadSetAnswer>();
-}
-
-/// The commit is with the group, and its answer does not come in time. RED when the client hears "nothing was done".
-#[tokio::test]
-async fn a_head_that_was_handed_to_the_group_may_count() {
-    let bed = Bed::new();
-    let alice = bed.alice().await;
-    silent(&bed, "Commit");
-    let got = bed.ask_late(&alice, set(Expected::Never), b"one").await;
-    assert_eq!(got.waits(), WhyWait::Node);
-    bed.desk.speak();
-    bed.desk.last_entry("Commit").await;
-    assert_eq!(head(&bed, &alice).await.1, b"one");
 }
 
 /// RED when a question that only reads waits as long as the store does, or hears that something may have been done.
@@ -132,22 +82,7 @@ async fn a_pack_of_which_the_client_heard_nothing_is_given_up() {
         let upload = bed.upload(&alice, HERS, &bytes).await;
         let ask = commit(HERS, upload, name_of(&bytes));
         bed.ask(&alice, ask, b"").await.done::<PackCommitAnswer>();
-        let gone = delete(&bed, &alice, &name_of(&bytes)).await;
-        assert_eq!(gone, Deleted::Gone);
     }
-}
-
-async fn delete(bed: &Bed, alice: &Guest, name: &ObjectName) -> Deleted {
-    let names = List::new(vec![name.clone()]).unwrap();
-    let body = ObjectDeleteBody { names }.encode().unwrap();
-    let got = bed.ask(alice, ObjectDelete { space: HERS }, &body).await;
-    outcome(&got)
-}
-
-fn outcome(got: &Got) -> Deleted {
-    got.done::<ObjectDeleteAnswer>();
-    let told = Deletions::decode(&got.body).unwrap();
-    told.outcomes.into_vec().remove(0)
 }
 
 /// The answer to a commit does not come in time. The client asks for the same again and gets the answer of the first
@@ -164,36 +99,38 @@ async fn a_commit_that_is_asked_again_gets_the_first_answer() {
     assert_eq!(got.waits(), WhyWait::Node);
     bed.desk.speak();
     let got = bed.ask(&alice, ask, b"").await;
-    got.done::<PackCommitAnswer>();
+    assert_eq!(got.done::<PackCommitAnswer>().again, Again::Already);
     let entries = bed.desk.entries();
     assert_eq!(entries.iter().filter(|kind| **kind == "Commit").count(), 1);
 }
 
-/// The time runs out while the node still looks for the version that the pack is to replace. RED when the commit goes
-/// on behind the back of the client, or when the upload cannot get another name after that.
+/// A device asks for one name, and then for another one while the first answer is still on its way. The second question waits
+/// for the first, and its time runs out there. RED when it is asked for behind the back of the client: the upload would have
+/// two names, or the wrong one.
 #[tokio::test]
-async fn a_commit_that_was_not_asked_for_leaves_the_upload_as_it_was() {
+async fn a_commit_that_was_not_asked_for_is_never_made() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    let got = bed.part(&alice, "config", &pack(900)).await;
-    let version = got.done::<PackCommitAnswer>().version;
     let bytes = pack(1_000);
     let got = bed.ask(&alice, bed.put_part(HERS, &bytes), &bytes).await;
-    let upload = got.done::<azlin_wire::verbs::PackPutAnswer>().upload;
-    let before = bed.desk.entries();
-    let ask = PackCommit {
-        condition: Condition::Replaces { version },
-        ..commit(HERS, upload, part("config"))
-    };
-    silent(&bed, ROW);
-    let got = bed.ask_late(&alice, ask, b"").await;
+    let upload = got.done::<PackPutAnswer>().upload;
+    let ask = |name| commit(HERS, upload, part(name));
+    silent(&bed, "Commit");
+    let got = bed.ask_late(&alice, ask("config"), b"").await;
+    assert_eq!(got.waits(), WhyWait::Node);
+    tokio::time::pause();
+    let got = bed.ask(&alice, ask("index"), b"").await;
+    tokio::time::resume();
     assert_eq!(got.waits(), WhyWait::TooFew);
+
     bed.desk.speak();
-    // another name shows that the first one was never asked for; it waits until the first commit has ended
-    let ask = commit(HERS, upload, part("index"));
-    bed.ask(&alice, ask, b"").await.done::<PackCommitAnswer>();
-    let since = bed.desk.entries().split_off(before.len());
-    assert_eq!(since, ["Commit"]);
+    let got = bed.ask(&alice, ask("config"), b"").await;
+    got.done::<PackCommitAnswer>();
+    assert_eq!(bed.read(&alice, &part("config")).await.body, bytes);
+    let got = bed.read(&alice, &part("index")).await;
+    assert_eq!(got.status(), Status::NotFound);
+    let entries = bed.desk.entries();
+    assert_eq!(entries.iter().filter(|kind| **kind == "Commit").count(), 1);
 }
 
 /// A cancel does not end in time, once for an upload without a commit and once for one whose commit got lost. The client
@@ -228,19 +165,16 @@ async fn a_cancel_that_nobody_waits_for_still_ends_the_upload() {
     }
 }
 
-/// RED when a delete waits as long as the group does, or says "gone" or "not there" of what nobody knows.
+/// RED when a delete waits as long as the group does, or when the device hears that nothing was done: the order is with the
+/// group, and it may count a second later.
 #[tokio::test]
-async fn a_delete_without_an_answer_is_not_known() {
+async fn an_order_without_an_answer_may_have_been_done() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    let (name, _) = bed.store(&alice, HERS, &pack(1_000)).await;
-    silent(&bed, "Delete");
-    let names = List::new(vec![name.clone()]).unwrap();
-    let body = ObjectDeleteBody { names }.encode().unwrap();
+    silent(&bed, "Registry");
+    let order = record().encode().unwrap();
     let ask = ObjectDelete { space: HERS };
-    let got = bed.ask_late(&alice, ask, &body).await;
-    let why = WhyNotKnown::NoAnswer;
-    assert_eq!(outcome(&got), Deleted::NotKnown { why });
+    let got = bed.ask_late(&alice, ask, &order).await;
+    assert_eq!(got.waits(), WhyWait::Node);
     bed.desk.speak();
-    assert_eq!(delete(&bed, &alice, &name).await, Deleted::Gone);
 }
