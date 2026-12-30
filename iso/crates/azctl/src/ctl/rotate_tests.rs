@@ -4,6 +4,7 @@ use azlin_proto::args;
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::prices::PriceAnchor;
+use azlin_proto::placement::rows::price_row;
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::prices::{self, Book, Ladder, SignedRow};
 
@@ -20,7 +21,7 @@ use super::map::{self, Draft, NotSignedHere};
 use super::map_tests::with_a_published_epoch;
 use super::operator_card::{self, CardDoc, Words};
 use super::out::{self, Action};
-use super::prices::{insert_signed, signed_row};
+use super::prices::insert_signed;
 use super::seen::Seen;
 use super::signed_lists::ListKind;
 
@@ -59,7 +60,7 @@ async fn thief_adds_server(ctl: &Ctl, key: &MapKey, map: &ClusterMap, id: u32) -
 async fn price_rows(ctl: &Ctl) -> Vec<SignedRow> {
     let sql = "select * from price_ladders order by version";
     let rows = ctl.client.query(sql, vec![]).await.unwrap();
-    rows.iter().map(|r| signed_row(&r, "version")).collect()
+    rows.iter().map(price_row).collect()
 }
 
 /// The newest epoch and the generation that signed it.

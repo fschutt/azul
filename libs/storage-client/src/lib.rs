@@ -142,5 +142,5 @@ pub use settings::{BadLimit, ClientSettings, Limits};
 pub use signs::{Board, Boards, Listener, Looked, Share, Sign, Standing};
 pub use stored::{NotProved, Stored, TooFewReceipts, PAPER_MOST};
 pub use tls::NoTls;
-pub use unneeded::{Instead, StillNeeded, Unneeded};
+pub use unneeded::{DeleteOrder, Instead, OtherOrder, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};

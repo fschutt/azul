@@ -3,19 +3,20 @@
 use azlin_chain::{Signed, SignedEnds};
 use azlin_regbase::AccountId;
 use azlin_seams::{Epoch, SpaceId};
+use azlin_sync_node::{SignedRecord, What, WhichLog};
 use azlin_wire::{
     claimed::Claimed,
     ids::RecordNumber,
     limits::{LOG_ENDS_BODY_MOST, RECORDS_BODY_MOST},
     values::RecordCount,
     verbs::{
-        LogAppend, LogAppendAnswer, LogGet, LogPage, LogWanted, LoggedRecord, Record, Records,
-        RecordsOf, Rest,
+        LogAppend, LogAppendAnswer, LogEntryKind, LogGet, LogPage, LogWanted, LoggedRecord,
+        Records, RecordsOf, Rest,
     },
 };
 use bytes::Bytes;
 
-use super::{odd, written};
+use super::{odd, signed};
 use crate::{
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NotDone},
@@ -46,20 +47,30 @@ pub enum SpaceEnds {
 }
 
 impl Client {
-    /// Adds a record to a log. The same record can be sent again after a lost answer: it stands there once.
+    /// Adds a message to a log, or the word that a pack has some of its records now. Which space and which log it is stands in the record. The
+    /// same record can be sent again after a lost answer: it stands there once.
     ///
     /// The number and the running hash in the answer are the word of the server. The device computes the hash itself from the records
     /// that it has read.
     ///
     /// # Errors
     ///
-    /// The storage could not be asked, or it refused.
-    pub async fn append(
-        &self,
-        ask: LogAppend,
-        record: &Record,
-    ) -> Result<Claimed<LogAppendAnswer>, NotDone> {
-        let body = written(record)?;
+    /// The storage could not be asked, or it refused. An order does not go this way ([`Client::delete`], [`Client::restore`]).
+    pub async fn append(&self, record: &SignedRecord) -> Result<Claimed<LogAppendAnswer>, NotDone> {
+        let kind = match &record.text().what {
+            What::Message { .. } => LogEntryKind::Message,
+            What::TidyUp(_) => LogEntryKind::TidyUp,
+            What::Order(_) => return Err(unwritable()),
+        };
+        let WhichLog::Named { log } = record.text().log else {
+            return Err(unwritable());
+        };
+        let ask = LogAppend {
+            space: record.text().space,
+            log,
+            kind,
+        };
+        let body = signed(record)?;
         self.until_stopped(Box::pin(async {
             let make = |_| Ok(ask.clone());
             let answer = self.ask(make, body, 0, Whom::Leader).await;

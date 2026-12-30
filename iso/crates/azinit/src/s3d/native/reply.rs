@@ -3,6 +3,7 @@
 use azlin_proto::contract4::native::Status;
 use azlin_proto::units::ByteSize;
 use azlin_wire::bad::{Bad, NotWritten};
+use azlin_wire::head::Header;
 use azlin_wire::question::{Answer, Answered};
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -74,6 +75,21 @@ impl<S: Store> Reply<S> {
     }
 }
 
+impl<S: Store> Reply<S> {
+    /// An answer with a document behind it. `what` is for the log: "a list of objects".
+    ///
+    /// # Errors
+    /// The document or the header cannot be written.
+    pub fn document<A: Answer>(
+        answer: A,
+        what: &'static str,
+        document: &impl Header,
+    ) -> Result<Reply<S>, Refused> {
+        let written = document.encode().map_err(|why| ours(what, &why))?;
+        Reply::bytes(answer, Bytes::from(written))
+    }
+}
+
 /// The first bytes of an answer.
 ///
 /// # Errors
@@ -85,8 +101,12 @@ fn start<A: Answer>(answer: A) -> Result<Start, Refused> {
 /// Something that this node made itself is wrong.
 #[must_use]
 pub fn ours(what: &'static str, why: &NotWritten) -> Refused {
-    log::error!(target: "azlin::native", "azlin/1: {what} cannot be written: {why}");
+    not_written(what, why);
     Refused::NotReadable
+}
+
+fn not_written(what: &'static str, why: &NotWritten) {
+    log::error!(target: "azlin::native", "azlin/1: {what} cannot be written: {why}");
 }
 
 /// Sends what came of a question, and says with which status.
@@ -104,8 +124,8 @@ pub async fn tell<S: Store>(
             Told::Nothing => return Err(Gone::Left),
             Told::Refusal(refusal, body) => {
                 let start = Start::refusal(refusal).map_err(|why| {
-                    // that is for the log; without an answer the stream ends with "try again"
-                    let _ = ours("a refusal", &why);
+                    // without an answer the stream ends, and the client tries again
+                    not_written("a refusal", &why);
                     Gone::Left
                 })?;
                 let rest = Rest::Bytes(body);
@@ -167,6 +187,24 @@ async fn pour<S: Store>(
         return Err(Gone::Left);
     }
     Ok(())
+}
+
+/// Reads the document behind a header.
+///
+/// # Errors
+/// It is longer than it may be, broke off, or says something that its fields do not allow.
+pub async fn document<T: azlin_wire::body::Body>(body: &mut impl Body) -> Result<T, Refused> {
+    let bytes = whole(body, T::MOST).await?;
+    Ok(T::read(&bytes)?)
+}
+
+/// The same for a document whose fields say nothing about each other.
+///
+/// # Errors
+/// See [`document`].
+pub async fn read<T: Header>(body: &mut impl Body, most: u64) -> Result<T, Refused> {
+    let bytes = whole(body, most).await?;
+    Ok(T::decode(&bytes)?)
 }
 
 /// Reads a small body whole.

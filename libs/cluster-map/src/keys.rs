@@ -3,8 +3,9 @@
 //! - The **root key** signs nothing but its word for a map key: "generation 2 of the cluster eu1 is this key, from this second on, and
 //!   it may sign maps and prices". The operator keeps it away from every machine that is used daily. Its name, a hash, and the name of
 //!   the cluster are what a reader has to know beforehand ([`Issuer`]).
-//! - A **map key** signs maps, the operator's price lists, the record of a restore and the word that an entry of the metadata group is
-//!   passed over, as far as the root says so ([`Uses`]). There is one generation after the other: when generation 2 begins, generation 1 signs for one more day and then no more.
+//! - A **map key** signs maps, the operator's price lists, the record of a restore, the word that an entry of the metadata group is
+//!   passed over and the text that tells a server where the operator's databases are, as far as the root says so ([`Uses`]). There is
+//!   one generation after the other: when generation 2 begins, generation 1 signs for one more day and then no more.
 //!
 //! The root vouches for every generation itself. So a stolen map key cannot name its own successor: the operator takes the root key
 //! out once, vouches for the next generation, and the stolen one ends.
@@ -58,6 +59,8 @@ pub enum Purpose {
     Restore,
     /// The word that every voter passes over one entry of the metadata group, which none of them can apply.
     Skip,
+    /// Where a server finds the operator's databases, and with which token it opens each.
+    Endpoints,
     /// The root's word about two maps with one number ([`crate::dispute`]).
     Settle,
 }
@@ -71,6 +74,7 @@ impl Purpose {
             Purpose::Prices => "azlin-operator-document-v1",
             Purpose::Restore => "azlin-restore-record-v1",
             Purpose::Skip => "azlin-meta-skip-v1",
+            Purpose::Endpoints => "azlin-endpoints-v1",
             Purpose::Settle => "azlin-map-settle-v1",
         }
     }
@@ -84,6 +88,7 @@ impl Purpose {
             Purpose::Prices => Some(Use::Prices),
             Purpose::Restore => Some(Use::Restores),
             Purpose::Skip => Some(Use::Skips),
+            Purpose::Endpoints => Some(Use::Endpoints),
             Purpose::Vouch | Purpose::Settle => None,
         }
     }
@@ -97,11 +102,19 @@ pub enum Use {
     Prices,
     Restores,
     Skips,
+    Endpoints,
 }
 
 impl Use {
     /// In the order in which they are written.
-    const ALL: [Use; 5] = [Use::Map, Use::Seeds, Use::Prices, Use::Restores, Use::Skips];
+    const ALL: [Use; 6] = [
+        Use::Map,
+        Use::Seeds,
+        Use::Prices,
+        Use::Restores,
+        Use::Skips,
+        Use::Endpoints,
+    ];
 
     const fn word(self) -> &'static str {
         match self {
@@ -110,6 +123,7 @@ impl Use {
             Use::Prices => "prices",
             Use::Restores => "restores",
             Use::Skips => "skips",
+            Use::Endpoints => "endpoints",
         }
     }
 
@@ -120,21 +134,22 @@ impl Use {
             Use::Prices => 4,
             Use::Restores => 8,
             Use::Skips => 16,
+            Use::Endpoints => 32,
         }
     }
 }
 
-/// What a map key may sign. Written `map,seeds,prices,restores,skips`: at least one of the five, in this order, each once.
+/// What a map key may sign. Written `map,seeds,prices,restores,skips,endpoints`: at least one of the six, in this order, each once.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Uses(u8);
 
 /// A text that does not say what a map key may sign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("what a map key may sign is written as map,seeds,prices,restores,skips or a part of it")]
+#[error("what a map key may sign is written as map,seeds,prices,restores,skips,endpoints or a part of it")]
 pub struct NotUses;
 
 impl Uses {
-    /// All five: what the key of a cluster gets that has one key for everything.
+    /// All six: what the key of a cluster gets that has one key for everything.
     pub const ALL: Uses = Uses::of(&Use::ALL);
 
     /// A key with none of them signs nothing that counts.
@@ -516,10 +531,8 @@ impl MapKey {
     /// # Errors
     /// Any other text.
     pub fn from_entry(text: &str) -> Result<MapKey, NotAnEntry> {
-        let rest = text.trim().strip_prefix('g').ok_or(NotAnEntry)?;
-        let (gen, rest) = rest.split_once(':').ok_or(NotAnEntry)?;
+        let (gen, rest) = numbered(text).ok_or(NotAnEntry)?;
         let (seed, issuer) = rest.split_once(':').ok_or(NotAnEntry)?;
-        let gen = gen.parse().map_err(|_| NotAnEntry)?;
         let issuer = issuer_in(issuer).ok_or(NotAnEntry)?;
         let bytes = Zeroizing::new(STANDARD.decode(seed).map_err(|_| NotAnEntry)?);
         let seed = <[u8; SEED_BYTES]>::try_from(bytes.as_slice()).map_err(|_| NotAnEntry)?;
@@ -587,6 +600,15 @@ impl MapKey {
         self.secret.sign_bytes(Purpose::Skip, bytes)
     }
 
+    /// The signature of the text that tells one server where the operator's databases are, for [`crate::sign::check_signature`] with
+    /// [`Purpose::Endpoints`].
+    ///
+    /// # Errors
+    /// The random source fails.
+    pub fn sign_endpoints(&self, text: &str) -> Result<String, CryptoError> {
+        self.secret.sign(Purpose::Endpoints, text.as_bytes())
+    }
+
     pub(crate) fn sign_map(&self, body: &str) -> Result<String, CryptoError> {
         self.secret.sign(Purpose::Map, body.as_bytes())
     }
@@ -594,6 +616,13 @@ impl MapKey {
     pub(crate) fn sign_seeds(&self, text: &str) -> Result<String, CryptoError> {
         self.secret.sign(Purpose::Seeds, text.as_bytes())
     }
+}
+
+/// The number and the rest of `g<N>:<rest>`. A number is written in one way only: `g07` and `g+7` are none.
+pub(crate) fn numbered(text: &str) -> Option<(u32, &str)> {
+    let (number, rest) = text.trim().strip_prefix('g')?.split_once(':')?;
+    let read: u32 = number.parse().ok()?;
+    (read.to_string() == number).then_some((read, rest))
 }
 
 /// `<name of the root key>:<name of the cluster>`, as it stands in a stored map key and in its card.
@@ -626,11 +655,10 @@ impl MapKeyCard {
     /// # Errors
     /// Any other text.
     pub fn parse(text: &str) -> Result<MapKeyCard, NotACard> {
-        let rest = text.trim().strip_prefix('g').ok_or(NotACard)?;
-        let (gen, rest) = rest.split_once(':').ok_or(NotACard)?;
+        let (gen, rest) = numbered(text).ok_or(NotACard)?;
         let (key, issuer) = rest.split_once(':').ok_or(NotACard)?;
         Ok(MapKeyCard {
-            gen: gen.parse().map_err(|_| NotACard)?,
+            gen,
             issuer: issuer_in(issuer).ok_or(NotACard)?,
             key: MapKeyId::parse(key).map_err(|_| NotACard)?,
         })

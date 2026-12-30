@@ -360,6 +360,7 @@ pub(crate) fn details_pane(s: &DriveState) -> Dom {
                         }
                         pane
                     }
+                    DriveLocation::Space { .. } => pane,
                 }
             }
             None => DetailsPane::create(label(browse::THIS_COMPUTER_KEY))
