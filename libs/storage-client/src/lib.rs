@@ -59,6 +59,7 @@
 //! | `stored` | when a pack is safe, and the proof of it for somebody else |
 //! | `calls` | the two signed logs, the keys, the logs in a space, the devices, file requests, links: one question each |
 //! | `changes` | what changes in the spaces of this device, told by a server |
+//! | `watch` | follows the changes for a program: the place on the disk, the next try, and the end when somebody was taken out |
 //! | `visit` | the connection of somebody who opens a link |
 //! | `signs` | asks all day whether the servers are there; what a program shows about it |
 //! | `proof` | the signed entries behind "you have no right any more" |
@@ -111,6 +112,7 @@ mod turns;
 mod unneeded;
 mod uploads;
 mod visit;
+mod watch;
 
 pub use account::{Account, HelloNeeds, Holder, Introduction, NoCredential};
 pub use azlin_cluster_map::open::{Anchors, Refused as NoMap, Seen};
@@ -152,3 +154,4 @@ pub use tls::NoTls;
 pub use unneeded::{DeleteOrder, Instead, OtherOrder, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};
 pub use visit::{AsksOnAVisit, VisitsAs, Visitor};
+pub use watch::{Following, Heard, Out};

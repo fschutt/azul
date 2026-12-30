@@ -2,137 +2,22 @@
 //! log it was read from, and about no other one.
 
 use azlin_metasafety::dryrun::Scratch;
-use azlin_proto::contract4::native::Right;
-use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
-use azlin_regbase::{
-    AccountKind, AccountRole, CredentialNonce, DeviceId, LeaderTime, LogIndex, MemberId, Place,
-};
-use azlin_registry::check::{About, Asker, Known, Reach, Whether, Who};
-use azlin_registry::entries::{EntryKey, EntryRow, LogMark, LogOf};
-use azlin_registry::rows::{DeviceState, MemberState};
-use azlin_registry::testkit::{filler_keys, Fixture};
-use azlin_registry::{Change, RegistryStore};
-use azlin_seams::{Hash48, RestoreEpoch};
-use azlin_teamlog::{
-    account_number, entry_bytes, entry_hash, AccountRandom, DecodedEntry, Op, PublicKeys, Signer,
-    TeamState,
-};
-use azlin_wire::head::Header;
-use azlin_wire::values::{List, Setting, Signatures, TeamEntryBytes};
-use azlin_wire::verbs::TeamEntry;
+use azlin_proto::raft::{RaftRequest, RaftResponse};
+use azlin_regbase::{LogIndex, MemberId};
+use azlin_registry::RegistryStore;
 
 use super::{outcome_of, Numbered, Trial};
 use crate::s3d::meta::db::MetaDb;
-use crate::s3d::meta::registry::{right, SqlRegistry};
+use crate::s3d::meta::registry::bed_tests::{opened_by, Opened, NOW};
+use crate::s3d::meta::registry::SqlRegistry;
 
 const LEADER: u64 = 1;
-const NOW: LeaderTime = LeaderTime::from_secs(1_800_000_000);
 const ANNA: MemberId = MemberId::from_bytes([0xa; 16]);
 const BOB: MemberId = MemberId::from_bytes([0xb; 16]);
-const DEVICE: DeviceId = DeviceId::from_bytes([7; 16]);
-
-/// An account that somebody has opened, and what he has in his hand for it.
-struct Opened {
-    rows: Vec<Change>,
-    mark: LogMark,
-    owner: Known,
-}
-
-/// The first entry of the account by `owner`, and the rows that come of it. The number of an account hangs on the key of the
-/// first device and on 16 random bytes and not on the person, so two people can open the same one: here with one device.
-fn opened_by(owner: MemberId) -> Opened {
-    let device_keys = PublicKeys::from_columns(filler_keys(b"device")).unwrap();
-    let random = AccountRandom::from_bytes([3; 16]);
-    let account = account_number(device_keys.signer(), &random);
-    let key = EntryKey::first_of(LogOf::Team);
-    let entry = entry_bytes(&DecodedEntry {
-        account,
-        seq: key.seq,
-        prev: Hash48::ZERO,
-        at: NOW,
-        epoch: RestoreEpoch::ZERO,
-        signer: Signer::Device(DEVICE),
-        op: Op::Genesis {
-            owner,
-            device: DEVICE,
-            member_keys: PublicKeys::from_columns(filler_keys(owner.as_bytes())).unwrap(),
-            device_keys,
-            random,
-            policy: TeamState::empty(account).policy().clone(),
-        },
-    })
-    .unwrap();
-    let place = Place {
-        seq: key.seq,
-        hash: entry_hash(&entry),
-        restores: RestoreEpoch::ZERO,
-    };
-    let row = EntryRow {
-        account,
-        key,
-        time: NOW,
-        hash: place.hash,
-        entry: as_sent(entry),
-    };
-    let mark = LogMark::after(None, &row, None);
-    let base = Fixture::new();
-    let of_account = base.account_row(account, AccountKind::Personal);
-    let rules = of_account.policy_epoch;
-    let rows = vec![
-        Change::PutAccount(of_account),
-        Change::PutMember(base.member_row(account, owner, AccountRole::Owner, MemberState::Active)),
-        Change::PutDevice(base.device_row(account, owner, DEVICE, DeviceState::Active)),
-        Change::AddEntry(row),
-        Change::PutLogMark(mark.clone()),
-    ];
-    let owner = Known {
-        who: Who {
-            account,
-            member: owner,
-            device: Some(DEVICE),
-        },
-        nonce: CredentialNonce::from_bytes([1; 16]),
-        rules,
-        place,
-        reach: Reach::AllOfThePerson,
-        since: NOW,
-        until: LeaderTime::from_secs(NOW.as_secs() + 600),
-    };
-    Opened { rows, mark, owner }
-}
-
-/// The entry as a message carries it. A server that reads its own rows does not check the signatures again.
-fn as_sent(entry: Vec<u8>) -> Vec<u8> {
-    let sent = TeamEntry {
-        entry: TeamEntryBytes::new(entry).unwrap(),
-        signatures: Signatures::new(vec![1]).unwrap(),
-        cosigners: List::new(Vec::new()).unwrap(),
-        passkeys: List::new(Vec::new()).unwrap(),
-        names: Setting::Unset,
-    };
-    sent.encode().unwrap()
-}
 
 /// The owner writes the file `key`. Whether he may is looked up in the team when the request applies.
 fn writes(opened: &Opened, key: &str) -> RaftRequest {
-    let whether = Whether {
-        asker: Asker::Known(Box::new(opened.owner.clone())),
-        right: Right::Own,
-        about: About::Account,
-    };
-    let put = RaftRequest::Put {
-        bucket: "b".into(),
-        key: key.into(),
-        meta: ObjectMeta {
-            etag: key.into(),
-            created_at: i64::try_from(NOW.as_secs()).unwrap(),
-            ..ObjectMeta::default()
-        },
-        if_match: None,
-        if_none_match_any: false,
-        quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
-    };
-    right::asked(&whether, put)
+    opened.writes(key, NOW)
 }
 
 /// The rows of `opened` and a file of the owner go through a trial, which is taken back.
