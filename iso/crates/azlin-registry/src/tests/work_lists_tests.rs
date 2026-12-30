@@ -1,4 +1,4 @@
-//! The tick's work lists (`devices_hold_due`, `devices_unapproved_before`, `accounts_step_due`,
+//! The tick's work lists (`devices_unapproved_before`, `accounts_step_due`,
 //! `families_idle_before`, `revocations_prunable`): each follows its row's own column at the
 //! boundary, answers oldest due
 //! first with ties by id, and is bounded by its limit (S9A-07's "bounded" half for the lists that
@@ -20,46 +20,6 @@ fn day(n: u64) -> DayStart {
 
 fn at(secs: u64) -> LeaderTime {
     UnixTime::from_secs(secs)
-}
-
-/// A device is hold-due when it is `Pending` and `hold_until <= now`: at the second itself, not one
-/// second before; an active device, a pending one without a hold and a revoked one never are.
-#[test]
-fn s9a_07_devices_hold_due_follows_hold_until() {
-    let mut f = Fixture::personal();
-    let (account, owner) = (f.account, f.owner);
-    let early = f.pending_device(account, owner, at(1_000));
-    let late = f.pending_device(account, owner, at(2_000));
-    let same_second = f.pending_device(account, owner, at(1_000));
-    let unapproved = f.add_device(account, owner, DeviceState::Pending);
-    let active = f.add_device(account, owner, DeviceState::Active);
-    let revoked = f.add_device(account, owner, DeviceState::Revoked);
-    let mut with_hold = f.reg.device(&active).unwrap().unwrap();
-    with_hold.hold_until = Some(at(500));
-    f.reg.seed(&[Change::PutDevice(with_hold)]);
-    let mut revoked_row = f.reg.device(&revoked).unwrap().unwrap();
-    revoked_row.hold_until = Some(at(500));
-    f.reg.seed(&[Change::PutDevice(revoked_row)]);
-    let many = PageLimit::MAX;
-    assert!(
-        f.reg.devices_hold_due(at(999), many).unwrap().is_empty(),
-        "one second before"
-    );
-    let due = f.reg.devices_hold_due(at(1_000), many).unwrap();
-    let mut expected = vec![early, same_second];
-    expected.sort();
-    assert_eq!(due, expected, "at the second itself; ties by device id");
-    assert_eq!(f.reg.devices_hold_due(at(2_000), many).unwrap().len(), 3);
-    let all = f.reg.devices_hold_due(at(u64::MAX), many).unwrap();
-    assert_eq!(all.len(), 3);
-    assert_eq!(all.last(), Some(&late), "oldest hold first");
-    assert!(!all.contains(&unapproved) && !all.contains(&active) && !all.contains(&revoked));
-    // bounded by the limit, and the same prefix
-    let one = f
-        .reg
-        .devices_hold_due(at(u64::MAX), PageLimit::ONE)
-        .unwrap();
-    assert_eq!(one, all[..1].to_vec());
 }
 
 /// An account is step-due when its `step_due` day has started: `step_due <= now`.
@@ -230,7 +190,7 @@ fn s9a_07_revocations_prunable_follows_prune_after() {
 /// A device is an enrollment begin nobody approved when it is `Pending`, has no `hold_until` and was last
 /// seen BEFORE the day: a device last seen ON the day is not; a pending device with a hold, an active one
 /// and a revoked one never are. Least recently seen first, ties by device id; the overlay answers the same
-/// over its own writes (S9c's `sweep_holds` asks for it: drift row X-DELTA-W1S9C-4).
+/// over its own writes.
 #[test]
 fn s9a_07_devices_unapproved_before_follows_last_seen() {
     let mut f = Fixture::personal();

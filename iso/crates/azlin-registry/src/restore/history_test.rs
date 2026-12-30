@@ -1,6 +1,6 @@
 //! The lists of people go on after the storage came back from a copy.
 
-use azlin_chain::{LogEnd, RestoreNotice, RestoreRows};
+use azlin_chain::{ChainId, LogEnd, RestoreNotice, RestoreRows, RowName};
 use azlin_regbase::{Fits, Kept, Place, ReadList};
 use azlin_seams::{ChainSeq, RestoreEpoch};
 use azlin_space_log::UpTo;
@@ -16,11 +16,10 @@ use crate::dispatch::spaces::bed::{
 use crate::dispatch::spaces::{Refused, Sent, SpacesCmd};
 use crate::dispatch::team_log::RecentTeams;
 use crate::error::StoreError;
-use crate::restore::bed::{after_a_restore, at, number, signs, DAY};
+use crate::restore::bed::{after_a_restore, at, number, record_for, signs, DAY};
 use crate::restore::newest_of_storage;
-use crate::restore::plan::sync_of;
 use crate::store::{Change, RegistryStore};
-use crate::sync_rows::{SignedRow, SyncFact, SyncRow, SyncRowKey, CLUSTER};
+use crate::sync_rows::{NewestRestores, SignedRow, SyncFact, SyncRow, SyncRowKey, CLUSTER};
 
 const FRIDAY: u64 = 1_900_000_000;
 
@@ -143,7 +142,10 @@ fn a_restore_of_one_space_does_not_touch_the_team_log() {
     };
     let changes = [
         put(SyncFact::Signed(row)),
-        put(SyncFact::Restores(number(FRIDAY))),
+        put(SyncFact::Restores(NewestRestores {
+            any: number(FRIDAY),
+            of_storage: RestoreEpoch::ZERO,
+        })),
     ];
     bed.reg.commit(&changes).expect("rows that fit");
     assert_eq!(newest_of_storage(&bed.reg), Ok(RestoreEpoch::ZERO));
@@ -216,10 +218,10 @@ fn a_place_from_before_the_restore_fits_when_its_entry_is_still_there() {
     assert_eq!(later.fits(&Log(&bed)), Fits::LostWithRestore);
 }
 
-/// The logs of a space count with the number of the restore that the space came through. One that was made after it came through none, and with
-/// the next restore it gets that number like the others.
+/// The messages of a space that was made after a restore have the number of this restore, so a phone looks for it on the way back from the next one.
+/// The record of the next one names it, also for this space, which was not in the first copy.
 #[test]
-fn a_space_that_is_made_after_a_restore_came_through_none() {
+fn a_space_that_is_made_after_a_restore_has_it_before_the_next_one() {
     static ONE: RecentTeams = RecentTeams::new(100);
     static TWO: RecentTeams = RecentTeams::new(100);
     let (mut bed, first) = after_a_restore(&on_thursday(), FRIDAY, &ONE);
@@ -238,13 +240,10 @@ fn a_space_that_is_made_after_a_restore_came_through_none() {
     }));
     assert!(made.is_ok(), "{made:?}");
 
-    let came_through = |bed: &Bed, space| {
-        let sync = sync_of(&bed.reg, &account(), &space).expect("a registry that answers");
-        u64::from(sync.copies)
-    };
-    assert_eq!(came_through(&bed, SPACE), first.get());
-    assert_eq!(came_through(&bed, OTHER_SPACE), 0);
     let (bed, second) = after_a_restore(&bed, FRIDAY + DAY, &TWO);
-    assert_eq!(came_through(&bed, SPACE), second.get());
-    assert_eq!(came_through(&bed, OTHER_SPACE), second.get());
+    for space in [SPACE, OTHER_SPACE] {
+        let record = record_for(&bed.reg, space, second);
+        let row = record.row(&RowName::Chain(ChainId::space(space)));
+        assert_eq!(row.expect("a row about the space").before(), first);
+    }
 }

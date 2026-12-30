@@ -20,7 +20,6 @@ use azlin_client::{
 use azlin_contract::native::Verb;
 use azlin_keys::{
     strong::{
-        person::WrapName,
         recovery::WayForm,
         space::{first_space_key, make_missing, NamedSpaceKey, OlderKey, SpaceNow},
         KeyBundle, Signer, StrongKeys,
@@ -153,15 +152,12 @@ impl Anna {
 
     /// What the phone does with everything that it has read.
     fn inside<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
-        let log = self.log().at(now);
-        does(&Inside {
-            log: &log,
-            me: self.phone(),
-            person: self.new.person(),
-            // It does not know what the servers have, so it makes every envelope again.
-            stored: &BTreeSet::<WrapName>::new(),
-            now,
-        })
+        let mut log = self.log();
+        // The end of the log is signed at this moment, also when nothing new is in it.
+        log.take(&[], now).unwrap();
+        // It does not know what the servers have, so it makes every envelope again.
+        let stored = BTreeSet::new();
+        does(&Inside::of(&log, self.phone(), self.new.person(), &stored, now).unwrap())
     }
 
     /// The phone takes the laptop out. Gives the new keys of Anna.

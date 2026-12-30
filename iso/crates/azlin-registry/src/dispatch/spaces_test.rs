@@ -5,7 +5,8 @@ use azlin_regbase::AccountKind;
 use azlin_seams::KeyId;
 use azlin_space_log::{EntryNumber, UpTo};
 use azlin_spaces::{GrantRole, Grantee, HistoryDays, HistoryMode, Keep, SpaceKind, SpaceOp};
-use azlin_wire::verbs::{WrapKind, WrappedKey};
+use azlin_wire::refuse::{Conflict, Lost};
+use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
 use super::bed::*;
 use super::fetch::NoRight;
@@ -529,6 +530,34 @@ fn every_refusal_can_be_told() {
         assert_eq!(refusal_defects(&refused), Vec::<&str>::new(), "{refused}");
         assert!(refused.spent_nothing(), "{refused}");
     }
+}
+
+/// A refusal says in its header how long the body behind it is, and a client takes an answer with another body for a broken one. So the two fit for each
+/// refusal, and the status that the server counts is the one that the client hears.
+#[test]
+fn every_refusal_has_the_body_that_it_announces() {
+    for refused in every_refusal() {
+        let (says, body) = refused.told();
+        assert_eq!(says.body().fits(body.len() as u64), Ok(()), "{refused}");
+        assert_eq!(refused.code(), says.status(), "{refused}");
+    }
+}
+
+/// Bob has no key for the device that wants to know what is missing. It hears for which space, and at which place, so that it can make this one key.
+#[test]
+fn a_refusal_names_the_key_that_is_missing() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    let his = bed.key_of(&person(BOB)).expect("a key of his own");
+    let refused = bed.is_refused(ALICE, grant(person(BOB), GrantRole::Viewer), Vec::new());
+    let lost = Lost::NoWrap {
+        of: KeyOf::Space { space: SPACE },
+        place: WrapPlace {
+            epoch: epoch(1),
+            kind: WrapKind::SpaceKey,
+            recipient: his,
+        },
+    };
+    assert_eq!(refused.told(), (Conflict { with: lost }.into(), Vec::new()));
 }
 
 /// The largest number of an entry does not come back as the first one.

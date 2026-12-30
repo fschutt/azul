@@ -370,8 +370,9 @@ impl CredentialClaims {
     /// (`LifetimeTooLong`), a credential of no device carries scopes
     /// (`Malformed`), scopes that are present are not empty (`Malformed`), a device and an app
     /// principal name their key and nobody else does (`Malformed`), only a device has a hardware key
-    /// (`Malformed`). The credential of a recovery way names the key of the way, has no other scope beside
-    /// `Recovering` (`Malformed`) and lives for ten minutes at most (`LifetimeTooLong`).
+    /// (`Malformed`). `Recovering` and `AppItself` have no other scope and no device beside them
+    /// (`Malformed`). The credential of a recovery way names the key of the way and lives for ten minutes
+    /// at most (`LifetimeTooLong`).
     ///
     /// Caller: `verify_credential`, `CredentialIssuer::issue`.
     pub(crate) fn check_shape(&self, rules: &VerifyRules) -> Result<(), CredError> {
@@ -389,12 +390,16 @@ impl CredentialClaims {
         if self.sso.as_ref().is_some_and(|sso| sso.provider.is_empty()) {
             return Err(CredError::Malformed);
         }
+        let alone = |scopes: &Scopes| self.device.is_none() && scopes.len() == 1;
+        if self
+            .scopes
+            .as_ref()
+            .is_some_and(|scopes| scopes.names_one_that_stands_alone() && !alone(scopes))
+        {
+            return Err(CredError::Malformed);
+        }
         let recovering = self.scopes.as_ref().is_some_and(Scopes::names_recovery);
         if recovering {
-            if self.device.is_some() || self.scopes.as_ref().is_some_and(|scopes| scopes.len() != 1)
-            {
-                return Err(CredError::Malformed);
-            }
             check_lifetime(self.issued_at, self.expires_at, RECOVERY_LIFETIME)?;
         }
         let has_a_key = self.device.is_some()

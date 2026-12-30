@@ -51,7 +51,7 @@ use azlin_wire::verbs::{EntryAdded, TeamChange, TeamEntry};
 pub use new_account::lies_under;
 pub use recent::RecentTeams;
 pub use refused::NotAdded;
-pub use state::{member_policy, policy_of, team_now, NoTeam, TeamStates};
+pub use state::{locked_at, member_policy, policy_of, team_now, NoTeam, TeamStates};
 
 use super::{account_takes, AccountNeeds, Checks, Entry, Halt, Kind, Order, Reply, Stopped};
 use crate::apply::{Applied, Refusal};
