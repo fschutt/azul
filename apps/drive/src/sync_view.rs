@@ -720,6 +720,10 @@ pub(crate) fn drive_status(s: &DriveState, drive_id: &str) -> Option<Text> {
     if crate::unlock::waits_for_user(s, drive_id) {
         return Some(Text::key(crate::unlock::WAIT_STATUS));
     }
+    // Its account did not open: this computer is offline, or it was taken out.
+    if let Some(why) = s.unlocks.why_closed(drive_id) {
+        return Some(why.clone());
+    }
     let azlin = s
         .slot_index(drive_id)
         .is_some_and(|i| s.slots[i].entry.azlin().is_some());
@@ -763,7 +767,7 @@ pub(crate) fn sidebar_state(s: &DriveState, drive_id: &str) -> Option<(&'static 
         "lock"
     } else if setup.paused || status.keys() == [METERED_STATUS] {
         "pause_circle"
-    } else if says_read_only(&status) {
+    } else if says_read_only(&status) || s.unlocks.why_closed(drive_id).is_some() {
         "cloud_off"
     } else if running {
         "sync"

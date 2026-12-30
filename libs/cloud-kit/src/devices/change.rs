@@ -1,0 +1,287 @@
+//! Another computer of the person comes into the account, or goes.
+//!
+//! Each change is one or more signed entries of the team log. This computer signs them behind the last entry that it has read. When somebody
+//! else was faster, it reads on and signs anew. "Done" is said when the entry stands in the log that this computer has read and checked, and
+//! not when a server says so: one that was broken into could say "the phone is locked" and do nothing.
+
+use std::{collections::BTreeSet, time::Duration};
+
+use azlin_client::{
+    enroll::{
+        missing_wraps, shown, DeviceNote, Inside, NoEntry, NoPersonKey, Shown, SpaceNote, TakeOut,
+        Vouched, Whom,
+    },
+    first::AccountAddress,
+    signed_in::TeamLog,
+    Client, NotDone,
+};
+use azlin_contract::native::Status;
+use azlin_keys::strong::KeyBundle;
+use azlin_regbase::Place;
+use azlin_seams::{DeviceId, Hash48, OsEntropy, Stamp};
+use azlin_teamlog::{entry_hash, Wipe};
+use azlin_wire::verbs::{Adding, EntryAdded, KeyOf, TeamChange, TeamLogAppend};
+use azul_storage::runtime::block_on;
+
+use super::{
+    fault::Fault,
+    this_device::{HowNew, ThisDevice},
+};
+
+/// How often a change is made anew when others are faster.
+const TRIES: usize = 4;
+/// How often one change is sent when no answer comes. The servers take the same entry once.
+const SENDS: usize = 3;
+/// How often the log is read until the entry is in it, and how long between two times. A server can be a moment behind the one that took it.
+const LOOKS: usize = 10;
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+
+/// One device of the person, as the signed log has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub device: DeviceId,
+    /// Whether it is this one.
+    pub is_this: bool,
+    /// When it came in.
+    pub since: Stamp,
+    /// It was let in, and it counts from this time on. Until then every other device can still take it out.
+    pub waits_until: Option<Stamp>,
+}
+
+impl ThisDevice {
+    /// The devices of the person, the oldest first. Those that were taken out are not in it.
+    ///
+    /// # Errors
+    ///
+    /// The log could not be read.
+    pub fn devices(&self) -> Result<Vec<Listed>, Fault> {
+        let now = self.now()?;
+        let log = self.team()?.at(now);
+        let member = self.member(&log)?;
+        let mut listed: Vec<Listed> = log
+            .devices_of(&member)
+            .filter(|device| device.revoked_at.is_none())
+            .map(|device| Listed {
+                device: device.id,
+                is_this: device.id == self.id(),
+                since: device.added_at,
+                waits_until: device.hold.filter(|_| !device.state.is_active_at(now)),
+            })
+            .collect();
+        listed.sort_by_key(|device| (device.since, device.device));
+        Ok(listed)
+    }
+
+    /// Lets a new computer into the account of the person. Its code was read, and the person has said that both screens show the same words.
+    /// The answer is the line that the new computer has to get.
+    ///
+    /// The new computer also gets a note of what this one has seen: how long the lists are, and the newest state of each space. With it a
+    /// server cannot show the new one an older state.
+    ///
+    /// # Errors
+    ///
+    /// The change was not made, or it cannot be found in the log ([`Fault::NotConfirmed`]).
+    pub fn let_in(&self, code: &Vouched) -> Result<AccountAddress, Fault> {
+        self.changes(Sends::New, |inside, team| {
+            let note = self.note(team)?;
+            Ok(code.let_in(inside, &note, &mut OsEntropy)?)
+        })?;
+        Ok(*self.address())
+    }
+
+    /// Takes devices of the person out, and gives her a new key that they do not get. The answer names the ones that are out now.
+    ///
+    /// Nothing is deleted on them. The servers answer them with a refusal from this moment on.
+    ///
+    /// # Errors
+    ///
+    /// The change was not made, or it cannot be found in the log ([`Fault::NotConfirmed`]).
+    pub fn take_out(&self, whom: Whom) -> Result<Vec<DeviceId>, Fault> {
+        let before = self.devices()?;
+        self.changes(Sends::Away, |inside, _team| {
+            Ok(TakeOut::make(inside, whom, Wipe::Keep, &mut OsEntropy)?
+                .change()
+                .clone())
+        })?;
+        let after: BTreeSet<DeviceId> =
+            self.devices()?.iter().map(|listed| listed.device).collect();
+        let gone = before.iter().map(|listed| listed.device);
+        Ok(gone.filter(|device| !after.contains(device)).collect())
+    }
+
+    /// Seals the key of the person for those of her other devices that have none. One that had to wait gets it this way as soon as another one
+    /// is awake.
+    ///
+    /// # Errors
+    ///
+    /// The servers did not say who has none, or did not take the keys.
+    pub(super) fn give_keys(
+        &self,
+        team: &TeamLog,
+        person: &[KeyBundle],
+        now: Stamp,
+    ) -> Result<(), Fault> {
+        let log = team.at(now);
+        let member = self.member(&log)?;
+        let epoch = log.member(&member).ok_or(NoPersonKey::Log(NoEntry::NotIn));
+        let epoch = epoch.map_err(Fault::NoPersonKey)?.key_epoch;
+        let missing = block_on(self.client().missing_keys(KeyOf::Member { member }, epoch))??;
+        let stored = BTreeSet::new();
+        let inside = self.inside(&log, person, &stored, now)?;
+        // Whom the server names counts for nothing: the key is sealed only for devices that the log has.
+        if let Some(wraps) = missing_wraps(&inside, missing.to_ask_next(), &mut OsEntropy)? {
+            block_on(self.client().add_keys(&wraps))??;
+        }
+        Ok(())
+    }
+
+    fn inside<'a>(
+        &'a self,
+        log: &'a azlin_teamlog::TeamState,
+        person: &'a [KeyBundle],
+        stored: &'a BTreeSet<azlin_keys::strong::person::WrapName>,
+        now: Stamp,
+    ) -> Result<Inside<'a>, Fault> {
+        Ok(Inside {
+            log,
+            me: self.own(),
+            person: person
+                .first()
+                .ok_or(Fault::NoPersonKey(NoPersonKey::NotGiven))?,
+            stored,
+            now,
+        })
+    }
+
+    /// What this computer has seen of the storage.
+    fn note(&self, team: &TeamLog) -> Result<DeviceNote, Fault> {
+        let mut spaces = Vec::new();
+        for space in self.spaces()? {
+            let seen = self.space(space, HowNew::Now)?;
+            // A space without a first entry is one that this computer has not finished.
+            let Some(chain) = seen.list.place() else {
+                continue;
+            };
+            let files = block_on(self.client().newest_seen(space))??;
+            spaces.push(SpaceNote {
+                space,
+                chain,
+                files,
+            });
+        }
+        Ok(DeviceNote {
+            team: team
+                .place()
+                .ok_or(Fault::NoPersonKey(NoPersonKey::Log(NoEntry::Empty)))?,
+            spaces,
+        })
+    }
+
+    /// Makes a change, sends it, and reads it back.
+    fn changes(
+        &self,
+        sends: Sends,
+        make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
+    ) -> Result<(), Fault> {
+        for _ in 0..TRIES {
+            let team = self.team()?;
+            let now = self.now()?;
+            let (log, person, stored) = (team.at(now), self.person(&team, now)?, BTreeSet::new());
+            let change = make(&self.inside(&log, &person, &stored, now)?, &team)?;
+            let mine = last_of(&change).ok_or(Fault::NotConfirmed)?;
+            match self.send(sends, &change) {
+                Ok(added) => return self.reads_back(&mine, &added),
+                Err(Fault::NoAnswer(why)) if may_be_there(&why) => {
+                    if self.team()?.has(&mine) {
+                        return Ok(());
+                    }
+                }
+                Err(why) => return Err(why),
+            }
+        }
+        Err(Fault::TooManyTries)
+    }
+
+    fn send(&self, sends: Sends, change: &TeamChange) -> Result<EntryAdded, Fault> {
+        let mut again = 1;
+        loop {
+            let sent = self.asked(|| Ok(block_on(sends.send(self.client(), change))??));
+            match sent {
+                Err(Fault::NoAnswer(NotDone::Unknown(_))) if again < SENDS => again += 1,
+                done => return done,
+            }
+        }
+    }
+
+    /// Waits until the entry stands in the log.
+    fn reads_back(&self, mine: &Hash48, added: &EntryAdded) -> Result<(), Fault> {
+        for look in 1..=LOOKS {
+            let team = self.team()?;
+            let restores = team.place().ok_or(Fault::NotConfirmed)?.restores;
+            let said = Place {
+                seq: added.seq,
+                hash: added.hash,
+                restores,
+            };
+            match shown(mine, &said, &team) {
+                Shown::InTheLog => return Ok(()),
+                Shown::NotThere => return Err(Fault::NotConfirmed),
+                Shown::NotYet if look < LOOKS => std::thread::sleep(LOOK_AGAIN),
+                Shown::NotYet => {}
+            }
+        }
+        Err(Fault::NotConfirmed)
+    }
+}
+
+/// Which question carries the change.
+#[derive(Clone, Copy)]
+enum Sends {
+    /// Something new comes into the log.
+    New,
+    /// Devices go. The servers do this at once, also when they are busy.
+    Away,
+}
+
+impl Sends {
+    async fn send(self, client: &Client, change: &TeamChange) -> Result<EntryAdded, NotDone> {
+        let said = match self {
+            Sends::New => {
+                client
+                    .add_to_team(
+                        TeamLogAppend {
+                            adding: Adding::Member,
+                        },
+                        change,
+                    )
+                    .await?
+            }
+            Sends::Away => client.remove_devices(change).await?,
+        };
+        Ok(said.to_check())
+    }
+}
+
+/// Of several entries in one change the servers name the last one.
+fn last_of(change: &TeamChange) -> Option<Hash48> {
+    let last = change.entries.as_slice().last()?;
+    Some(entry_hash(last.entry.as_bytes()))
+}
+
+/// The entry can be in the log although this answer came: the answer to the first sending was lost, or somebody else's entry stands at the
+/// place, and then this one is made anew.
+fn may_be_there(why: &NotDone) -> bool {
+    match why {
+        NotDone::Unknown(_) => true,
+        NotDone::Refused(why) => why.status() == Status::Conflict,
+        NotDone::NoNode(_)
+        | NotDone::NoRightAnyMore
+        | NotDone::Later { .. }
+        | NotDone::NoAnswer(_)
+        | NotDone::Map(_)
+        | NotDone::NoMapYet
+        | NotDone::NoWord(_)
+        | NotDone::Stopped
+        | NotDone::Disk(_) => false,
+    }
+}

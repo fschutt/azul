@@ -23,6 +23,7 @@ use super::{
     plan::{old_len, Job, NoCleaning, Plan, Rest, Rules, Why, MOST_PACKS},
 };
 use crate::{
+    dedup::Trusted,
     ids::{ChunkId, PackClass, PackEntry, PackId, PackName, PackSummary},
     index::{
         ChunkIndex, EntryAt, NotAdded, NotRead, PackChange, PackInfo, PackIs, PackState, Safe,
@@ -68,6 +69,8 @@ pub struct Place<'a> {
     ///
     /// An Azlin storage knows this better, and refuses. Other places do not.
     pub held: BTreeSet<PackId>,
+    /// The places of chunks that this device knows from its own experience.
+    pub trusted: &'a Trusted,
     /// The packs that lie there. A part of them is enough, or none: they are only asked for what broken uploads
     /// have left.
     pub listed: Vec<Listed>,
@@ -398,7 +401,7 @@ impl Cleaning {
             emptied,
             jobs,
             later,
-        } = Plan::new(&index, &live, &place.held, &rules)?;
+        } = Plan::new(&index, &live, &place.held, place.trusted, &rules)?;
         let ripe = Ripe::new(&index, &place);
         // Sets, because a list can name a pack twice.
         let (mut left, mut to_delete) = (BTreeSet::new(), BTreeSet::new());

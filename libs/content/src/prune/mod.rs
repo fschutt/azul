@@ -47,6 +47,9 @@
 //! needs at all are taken out and deleted first, which needs no room. When there is still no room for a new
 //! pack, the cleaning ends without an error, and what was freed by then is free.
 //!
+//! The entry of a cleaning needs a little room too. New files stop one pack before the end of the plan and leave it
+//! free ([`Write`]).
+//!
 //! # The log of the space
 //!
 //! The entries of the log and their lists are objects beside the packs. An entry has to stay as long as one
@@ -58,12 +61,14 @@
 //! | `live.rs` | [`LiveChunks`]: what the kept versions need |
 //! | `plan.rs` | [`Plan`]: which packs go, and which are put together |
 //! | `clean.rs` | [`Cleaning`]: the steps in their order |
+//! | `room.rs` | [`Write`]: which writes a full account still takes |
 //! | `objects.rs` | [`old_objects`]: what of the log may go |
 
 mod clean;
 mod live;
 mod objects;
 mod plan;
+mod room;
 
 #[cfg(test)]
 mod clean_test;
@@ -71,6 +76,8 @@ mod clean_test;
 mod objects_test;
 #[cfg(test)]
 mod plan_test;
+#[cfg(test)]
+mod room_test;
 
 pub use clean::{
     Answer, Became, Cleaning, Deleted, Ended, Judge, Listed, Place, Published, Report, SealKeys,
@@ -79,3 +86,4 @@ pub use clean::{
 pub use live::{LiveChunks, Needs, Unclear};
 pub use objects::{old_objects, InUse, NotJudged, Object, OldObjects, Stands, LOG};
 pub use plan::{Job, NoCleaning, Plan, Rest, Rules, Why};
+pub use room::{Room, Write, KEPT_FREE};

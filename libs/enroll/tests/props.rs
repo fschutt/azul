@@ -24,12 +24,12 @@ use azlin_enroll::{
     add_evidence, cancel, contribute, expire, mark_released, open, pending_for_person, release,
     Canceller, Confirmer, Contribution, ContributionKind, DeviceEvidenceKind, Evidence,
     KeyAgentChecks, OpenLimits, Path, Reason, Release, ReleaseRefusal, RequestState, StampCheck,
-    MAX_CONTRIBUTIONS, MAX_EVIDENCE, PATHS,
+    MAX_CONTRIBUTIONS, MAX_EVIDENCE,
 };
 use azlin_seams::sim::{minimize, Rng};
 use azlin_seams::{DeviceId, MemberId};
 use common::{
-    at, device, hold_secs, member, nd, slot, Scene, AGENT, BASE, DAY, HOUR, NEW_DEVICE, PERSON,
+    at, device, hold_secs, member, nd, slot, Scene, AGENT, BASE, DAY, HOUR, NEW_DEVICE, OPEN_PATHS, PERSON,
 };
 
 const SEEDS: u64 = 10_000;
@@ -275,7 +275,7 @@ fn any_event(rng: &mut Rng, path: &mut Path) -> Event {
 /// A story: a request on a path, its right evidence and contributions, maybe a change of the facts,
 /// some noise, the end of the hold, and a release.
 fn story(rng: &mut Rng, path: &mut Path) -> Vec<Event> {
-    *path = pick(rng, &Path::ALL);
+    *path = pick(rng, &OPEN_PATHS);
     let mut events = vec![Event::Open(*path, StampCheck::Agreed)];
     if *path == Path::ContactShares {
         for number in [1, 2] {
@@ -351,7 +351,9 @@ impl World {
             Path::EscrowOpen => {
                 self.admins.contains(&member(10)) && self.admins.contains(&member(11))
             }
-            _ => true,
+            // It opens for nobody.
+            Path::PasskeyWrap => false,
+            Path::RecoveryCode | Path::ContactShares | Path::EscrowRecovery => true,
         }
     }
 }
@@ -984,8 +986,9 @@ fn release_is_never_before_hold_until_never_after_cancel_and_only_with_complete_
         }
     }
     eprintln!("{stats:?}");
-    // The run was not vacuous: every path was granted, and every kind of event happened.
-    for (path, _) in PATHS {
+    // The run was not vacuous: every path that opens was granted, and every kind of event happened.
+    assert_eq!(stats.granted_by_path[path_index(Path::PasskeyWrap)], 0);
+    for path in OPEN_PATHS {
         assert!(
             stats.granted_by_path[path_index(path)] >= 5,
             "{path} was granted only {} times in {SEEDS} runs: {stats:?}",
@@ -1007,6 +1010,6 @@ fn release_is_never_before_hold_until_never_after_cancel_and_only_with_complete_
     assert!(stats.standing_lost >= 3, "{stats:?}");
     assert!(stats.expired > 20, "{stats:?}");
     assert!(stats.opened > 2_000, "{stats:?}");
-    assert!(stats.open_refused >= 3, "{stats:?}");
+    assert!(stats.open_refused >= 100, "{stats:?}");
     assert!(stats.facts_changes > 2_000, "{stats:?}");
 }

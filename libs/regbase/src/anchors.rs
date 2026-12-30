@@ -15,6 +15,7 @@
 
 use core::fmt;
 
+use azlin_cluster_map::map::MAX_KEYS;
 use azlin_cluster_map::mark::{Beside as MapBeside, MapMark};
 
 use crate::document::{SignerId, SignerPublic};
@@ -22,9 +23,9 @@ use crate::error::BoundError;
 use crate::ids::MetaGroupId;
 use crate::time::LeaderTime;
 
-/// The most windows of one list of an [`AnchorSet`] (a key rotates every 30 days and the previous
-/// key stays valid one more period, so a handful is the normal count).
-pub const ANCHOR_WINDOWS_MAX: usize = 64;
+/// The most windows of one list of an [`AnchorSet`]: as many as a signed map may have. With a smaller number
+/// there could be a map that is good and that no metadata group can take.
+pub const ANCHOR_WINDOWS_MAX: usize = MAX_KEYS;
 
 /// One trusted public key and when it is trusted: `not_before <= t < not_after`, with `None`
 /// meaning "until it is replaced". Both times are exact leader stamps. A key that is RETIRED
@@ -164,7 +165,13 @@ impl AnchorSet {
             .collect()
     }
 
-    /// Whether every list is within [`ANCHOR_WINDOWS_MAX`] (refused, never truncated).
+    /// Whether every list is within [`ANCHOR_WINDOWS_MAX`] (refused, never truncated), and whether the keys have
+    /// the map that names them. Keys come out of a signed map and from no other place, so keys of no map are a
+    /// fault: a server that kept them would take every map for a newer one.
+    ///
+    /// # Errors
+    ///
+    /// [`BoundError::TooMany`], [`BoundError::KeysWithoutMap`].
     pub fn check(&self) -> Result<(), BoundError> {
         for (what, count) in [
             ("AnchorSet.payments", self.payments.len()),
@@ -179,6 +186,9 @@ impl AnchorSet {
                 });
             }
         }
-        Ok(())
+        match self.from {
+            AnchorsFrom::NoMap if !self.is_empty() => Err(BoundError::KeysWithoutMap),
+            AnchorsFrom::NoMap | AnchorsFrom::Map(_) => Ok(()),
+        }
     }
 }

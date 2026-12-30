@@ -447,13 +447,34 @@ impl Refusal {
                 | Lost::Right { .. }
                 | Lost::Link { .. } => BodyLength::None,
             },
-            Refusal::NotFound(NotFound {
-                what: Missing::Object,
-            }) => BodyLength::UpTo(ObjectNames::MOST),
+            Refusal::NotFound(NotFound { what }) => match what {
+                Missing::Object => BodyLength::UpTo(ObjectNames::MOST),
+                Missing::Space
+                | Missing::Upload
+                | Missing::Link
+                | Missing::Request
+                | Missing::Person
+                | Missing::Group
+                | Missing::Log
+                | Missing::Restore
+                | Missing::Head => BodyLength::None,
+            },
             Refusal::Forbidden(Forbidden { why }) => match why {
                 WhyForbidden::Refresh => BodyLength::UpTo(REFRESH_ANSWER_MOST),
                 WhyForbidden::Ended { .. } => BodyLength::UpTo(PROOF_MOST),
-                _ => BodyLength::None,
+                WhyForbidden::Stranger
+                | WhyForbidden::Role
+                | WhyForbidden::Operator
+                | WhyForbidden::NotProven
+                | WhyForbidden::Expired
+                | WhyForbidden::Unpaid
+                | WhyForbidden::ReadOnly
+                | WhyForbidden::Quorum
+                | WhyForbidden::EntrySignature
+                | WhyForbidden::Policy
+                | WhyForbidden::Plan
+                | WhyForbidden::NoPerson
+                | WhyForbidden::NotYet => BodyLength::None,
             },
             Refusal::Revoked(Revoked { what }) => match what {
                 WhatRevoked::Credential => BodyLength::None,
@@ -461,7 +482,17 @@ impl Refusal {
                     BodyLength::UpTo(PROOF_MOST)
                 }
             },
-            _ => BodyLength::None,
+            Refusal::MapStale(_)
+            | Refusal::Overloaded(_)
+            | Refusal::Lagging(_)
+            | Refusal::RetryAfter(_)
+            | Refusal::NotReady(_)
+            | Refusal::UnsupportedVerb(_)
+            | Refusal::BadRequest(_)
+            | Refusal::NotSealed(_)
+            | Refusal::QuotaExceeded(_)
+            | Refusal::Locked(_)
+            | Refusal::ClientTooOld(_) => BodyLength::None,
         }
     }
 }

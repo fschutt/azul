@@ -572,7 +572,14 @@ impl core::fmt::Debug for TeamRows {
 }
 
 impl TeamRows {
-    fn new(rows: impl IntoIterator<Item = Row>) -> Result<TeamRows, NoRow> {
+    /// The tree over these rows, in any order.
+    ///
+    /// # Errors
+    ///
+    /// [`NoRow::Tree`].
+    ///
+    /// Caller: [`TeamState::rows`]; the tests that play a storage that makes up a member.
+    pub fn of(rows: impl IntoIterator<Item = Row>) -> Result<TeamRows, NoRow> {
         let mut rows: Vec<(Hash48, Row)> =
             rows.into_iter().map(|row| (row.id().name(), row)).collect();
         rows.sort_by_key(|(name, _)| *name);
@@ -839,6 +846,13 @@ impl TeamState {
     ///
     /// Caller: the node, when it signs a head or answers `member_get`; every device of a member.
     pub fn rows(&self) -> Result<TeamRows, NoRow> {
+        TeamRows::of(self.each_row())
+    }
+
+    /// Every row of this state, in no special order.
+    ///
+    /// Caller: [`TeamState::rows`]; the tests that change one of them.
+    pub fn each_row(&self) -> impl Iterator<Item = Row> + '_ {
         let whole = [Row::State(self.state_hash())];
         let members = self.members().map(|member| Row::Member(member_row(member)));
         let devices = self.devices().map(|device| Row::Device(device_row(device)));
@@ -846,13 +860,11 @@ impl TeamState {
         let groups = groups.map(|group| Row::Group(self.row_of(group)));
         let pairs = self.groups().membership_pairs().into_iter();
         let pairs = pairs.filter_map(|(group, member)| self.in_group_row(&group, &member));
-        TeamRows::new(
-            whole
-                .into_iter()
-                .chain(members)
-                .chain(devices)
-                .chain(groups)
-                .chain(pairs.map(Row::InGroup)),
-        )
+        whole
+            .into_iter()
+            .chain(members)
+            .chain(devices)
+            .chain(groups)
+            .chain(pairs.map(Row::InGroup))
     }
 }
