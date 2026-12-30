@@ -193,7 +193,7 @@ impl Adopter<'_> {
         if !hosts.contains(&own) {
             return Ok(Some(format!("the file is an app for {} and this site is {own}: name {own} in site.hosts of its azproxy.json and package it again (sdt-foreign-host)", hosts.join(", "))));
         }
-        let proxy = Store::new(self.store.proxy_root());
+        let proxy = self.store.proxy();
         for host in hosts.iter().filter(|host| **host != own && crate::store::valid_site_name(host)) {
             let other = proxy.site(host)?;
             // the owner approved this publisher for that host too: the site moves with this one
@@ -289,7 +289,7 @@ impl Adopter<'_> {
             return Ok(None);
         }
         match self.store.site_name() {
-            Some(host) => approval::load(&Store::new(self.store.proxy_root()), &host),
+            Some(host) => approval::load(&self.store.proxy(), &host),
             None => Ok(None),
         }
     }
@@ -350,7 +350,7 @@ impl Adopter<'_> {
             if let Some(sentence) = self.foreign_host(&file.meta.site.hosts, &file.sig.publisher)? {
                 return self.refuse(seen, sentence);
             }
-            if let Some(sentence) = crate::runner_says::missing_runner(self.store.proxy_root()) {
+            if let Some(sentence) = crate::runner_says::missing_runner(&self.store) {
                 return self.refuse(seen, sentence);
             }
         }
@@ -358,7 +358,7 @@ impl Adopter<'_> {
             return Ok(early);
         }
         let host = self.store.site_name();
-        let proxy = Store::new(self.store.proxy_root());
+        let proxy = self.store.proxy();
         if let Err(why) = self.approved(&proxy, &file, &source)? {
             return self.refuse(seen, why);
         }
@@ -444,9 +444,9 @@ impl Adopter<'_> {
         if let Some(signed) = self.key {
             deploykey::take::add_mark(&target, signed, signed.ticket.what)?;
         }
-        // The signed file stays beside its version: a peer of the network that was off asks for it (`crate::catchup`) and checks it as
+        // The signed file stays beside its version: a peer of the network that was off asks for it (`crate::peers::takes`) and checks it as
         // a push is checked.
-        crate::catchup::keep_signed(part, &target);
+        crate::store::keep_signed(part, &target);
         if self.key.is_none() && (pinned.is_none() || (approval.is_some() && saved != Some(file.sig.publisher))) {
             save_publisher(self.store, &file.sig.publisher)?;
         }
@@ -497,7 +497,7 @@ impl Adopter<'_> {
             crate::changes::what::KEY_PREVIEW
         } else if staged { crate::changes::what::WAITING } else { crate::changes::what::VERSION };
         let digest: String = azlin_sdt::text::hex(&file.build_id).chars().take(12).collect();
-        crate::changes::note_or_say(self.store.proxy_root(), self.now, &crate::changes::Change { who: &who, what: kind, site: host.as_deref().unwrap_or(""), name: &number, more: &digest });
+        crate::changes::note_or_say(self.store.base_root(), self.now, &crate::changes::Change { who: &who, what: kind, site: host.as_deref().unwrap_or(""), name: &number, more: &digest });
         Ok(if staged { Outcome::Staged(site) } else { Outcome::Switched(site) })
     }
 }

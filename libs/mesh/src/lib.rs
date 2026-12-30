@@ -56,6 +56,46 @@ pub use me::{Me, Member, Members};
 /// The suite of every signature here: a classical and a post-quantum one, and both must verify.
 pub const SUITE: SuiteId = SUITE_STRONG_1024;
 
+/// What the servers of a network do together. It stands in the list that the owner signs and in the proof with which a link begins, so a list or a link of one kind
+/// is none for the others: the server of a CI network that shows its list to a proxy is refused, also when both networks have the same name, the same owner and the
+/// same keys.
+///
+/// There is no kind that a program gets without saying it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkKind {
+    /// The machines that run jobs for each other (azci).
+    Ci,
+    /// The servers that show the same websites (azproxy).
+    Proxy,
+    /// The servers that keep the same files (the storage server).
+    Storage,
+}
+
+impl NetworkKind {
+    pub const ALL: [NetworkKind; 3] = [NetworkKind::Ci, NetworkKind::Proxy, NetworkKind::Storage];
+
+    /// How the kind is written, in a list and in a proof.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            NetworkKind::Ci => "ci",
+            NetworkKind::Proxy => "proxy",
+            NetworkKind::Storage => "storage",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(word: &str) -> Option<NetworkKind> {
+        NetworkKind::ALL.into_iter().find(|kind| kind.word() == word)
+    }
+}
+
+impl fmt::Display for NetworkKind {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(self.word())
+    }
+}
+
 /// The digest of something, whole and not cut: SHA-384.
 pub type Digest = [u8; 48];
 
@@ -127,3 +167,6 @@ mod help;
 #[cfg(test)]
 #[path = "sim_test.rs"]
 mod sim_tests;
+#[cfg(test)]
+#[path = "vectors_test.rs"]
+mod vectors_tests;

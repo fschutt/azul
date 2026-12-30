@@ -11,7 +11,8 @@
 //! Linux' security labels, which the target's policy gives) are not carried and are never "lost".
 //!
 //! Only macOS and Linux have extended attributes here; Windows' alternate data streams are not
-//! carried, and nothing there says so.
+//! carried, and nothing there says so. The mark "downloaded", which is one of them, goes with the copy
+//! all the same ([`crate::quarantine::carry`]).
 
 use std::path::Path;
 

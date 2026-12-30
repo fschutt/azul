@@ -51,12 +51,11 @@ use super::{
 use crate::{
     adopt::{lock_adoption, Adopter, Already, Outcome},
     app_database::Holds,
-    catchup::{live_of, SIGNED_FILE},
     limits::Limits,
     plan::{Grant, Plan, MAX_GRANTS},
     site::Live,
     status::Seen,
-    store::Store,
+    store::{live_of, Store, SIGNED_FILE},
     visitor::access,
 };
 
@@ -147,7 +146,7 @@ pub fn key_that_brought(version: &Path) -> Option<[u8; 32]> {
 /// Whether the owner took the build back: his rollout, or his release for the network, gives everybody another one in its place.
 fn was_taken_back(site: &Store, build: &[u8; 32]) -> Result<bool, Failure> {
     let planned = Plan::load(site)?.rollout.is_some_and(|rollout| rollout.percent == 0 && rollout.new == *build);
-    let released = site.site_name().and_then(|host| crate::released::held(site.proxy_root(), &host)).is_some_and(|release| release.percent == 0 && release.new == *build);
+    let released = site.site_name().and_then(|host| crate::released::held(site, &host)).is_some_and(|release| release.percent == 0 && release.new == *build);
     Ok(planned || released)
 }
 
@@ -499,6 +498,8 @@ pub fn settle(site: &Store, limits: &Limits, now: u64) -> Vec<String> {
 /// The files were not brought in line: the loop of the site tries it again.
 pub fn settle_now(site: &Store, limits: &Limits, now: u64) -> Result<Vec<String>, Failure> {
     if !list::dir(site).is_dir() {
+        // A site without deploy keys has files from the other servers of its network.
+        clean_incoming(site);
         return Ok(Vec::new());
     }
     settle_all(site, limits, now)
@@ -577,12 +578,12 @@ fn settle_all(site: &Store, limits: &Limits, now: u64) -> Result<Vec<String>, Fa
     Ok(lines)
 }
 
-/// Takes away the packages of uploads that a stop of the program cut off.
+/// Takes away the packages of uploads, and the files from other servers, that did not come whole and that nobody has gone on with for a day.
 fn clean_incoming(site: &Store) {
     for entry in fs::read_dir(site.incoming_dir()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let old = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() >= DAY);
-        if old && (name.starts_with("upload-") || name.starts_with("shared-")) {
+        if old && (name.starts_with("upload-") || name.starts_with(crate::store::SHARED)) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -633,7 +634,7 @@ fn let_live(site: &Store, keys: &Keys, signed: &Signed, limits: &Limits, now: u6
     // From here on it is what the owner let.
     let _ = let_by_owner(site, keys, &limits.sdt)?;
     let number = ticket.version.to_string();
-    crate::changes::note_or_say(site.proxy_root(), now, &crate::changes::Change { who: &who(key), what: crate::changes::what::VERSION, site: &keys.site, name: &number, more: "let live by the owner" });
+    crate::changes::note_or_say(site.base_root(), now, &crate::changes::Change { who: &who(key), what: crate::changes::what::VERSION, site: &keys.site, name: &number, more: "let live by the owner" });
     Ok(Some(format!("version {number} of the deploy key {} is live: the owner let it", key.name)))
 }
 

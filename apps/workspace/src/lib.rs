@@ -490,6 +490,8 @@ pub(crate) struct Manager {
     pub(crate) busy: bool,
     /// The poll of the apps' requests runs (it never holds the buttons).
     pub(crate) polling: bool,
+    /// The apps whose new version did not open, by key.
+    pub(crate) did_not_open: Vec<(String, update::opened::DidNotOpen)>,
     /// The last thing to tell the user, under the table (empty: nothing).
     pub(crate) notice: String,
     /// Why the update source last typed was not kept (not a web address), shown under its
@@ -554,6 +556,7 @@ impl Manager {
             apps: Vec::new(),
             busy: false,
             polling: false,
+            did_not_open: Vec::new(),
             notice: String::new(),
             source_problem: String::new(),
             storage: model::StorageAnswer::default(),
@@ -764,9 +767,21 @@ pub(crate) extern "C" fn on_progress(
             apps::updated(m, &key, result);
             m.ws.updates_ready = apps::updatable_count(m);
         }
-        Progress::Reverted { key, result } => {
+        Progress::Reverted { key, result, hole } => {
             m.apps_failed |= result.is_err();
-            apps::reverted(m, &key, result);
+            apps::reverted(m, &key, result, hole);
+            m.ws.updates_ready = apps::updatable_count(m);
+        }
+        Progress::DidNotOpen { apps } => {
+            // It comes with every poll.
+            if m.did_not_open == apps {
+                return Update::DoNothing;
+            }
+            m.did_not_open = apps;
+        }
+        Progress::WentBack { key, result } => {
+            m.apps_failed |= result.is_err();
+            apps::went_back(m, &key, result);
             m.ws.updates_ready = apps::updatable_count(m);
         }
         Progress::Uninstalled { key, result } => {
@@ -820,8 +835,8 @@ fn job_finished(m: &mut Manager, kind: JobKind) -> After {
     if installed { After::Load } else { After::Redraw }
 }
 
-/// Every few seconds: the apps' "Update now" requests; with auto-update on for any app, every
-/// app is checked (and what is found staged) once the last check is old enough.
+/// Every few seconds: the apps' "Update now" requests; every app is checked once the last check is old enough. What is found is staged only
+/// for an app with auto-update on.
 extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<Manager>() else {
@@ -837,9 +852,9 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         let fetching = m.fetching();
         jobs::spawn(&mut info.callback_info, &app, Job::Requests, fetching);
     }
-    // with auto-update on for any app every app is checked once the last check is old enough, whatever page is open
+    // Also with auto-update off everywhere: the person is told of a security fix then, and nothing is installed.
     let due = update::unix_now().saturating_sub(m.last_check_unix) >= CHECK_EVERY_SECS;
-    let wanted = m.apps.iter().any(|a| a.autoupdate && a.is_managed());
+    let wanted = apps::has_one_to_check(m);
     let checks = due && wanted && !m.busy;
     if checks {
         apps::check_all(m, &mut info.callback_info, &app);
@@ -1181,6 +1196,7 @@ pub fn start() {
         apps,
         busy: false,
         polling: false,
+        did_not_open: Vec::new(),
         notice: String::new(),
         source_problem: String::new(),
         storage,

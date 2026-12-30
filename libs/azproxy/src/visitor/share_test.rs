@@ -13,7 +13,7 @@ use crate::{
 fn a_server_that_was_off_has_everything_after_one_round_and_nothing_new_after_the_next() {
     let bed = Bed::new(2, &users());
     let ids = bed.ids();
-    let proxy = Store::new(bed.nodes[1].store.proxy_root());
+    let proxy = Store::new(bed.nodes[1].store.base_root());
     let next = bed.signed(&Change::Rotate);
     bed.give(0, &next);
     journal::update(&bed.nodes[0].store, |journal| Ok(journal.end_person("anna", NOW, NOW))).unwrap().0.unwrap();
@@ -48,7 +48,7 @@ fn the_keys_of_a_site_go_to_its_servers_only() {
 fn a_peer_cannot_make_settings_and_an_older_file_changes_nothing() {
     let bed = Bed::new(2, &users());
     let ids = bed.ids();
-    let proxy = Store::new(bed.nodes[1].store.proxy_root());
+    let proxy = Store::new(bed.nodes[1].store.base_root());
     let old = export(&bed.nodes[0].store, &ids[1], NOW).unwrap();
     bed.give(1, &bed.signed(&Change::Rotate));
     assert!(take(&proxy, HOST, &old, NOW).unwrap().is_empty());
@@ -68,7 +68,7 @@ fn a_peer_cannot_make_settings_and_an_older_file_changes_nothing() {
 fn a_passkey_that_somebody_on_the_way_puts_in_is_not_taken() {
     let bed = Bed::new(2, &users());
     let ids = bed.ids();
-    let proxy = Store::new(bed.nodes[1].store.proxy_root());
+    let proxy = Store::new(bed.nodes[1].store.base_root());
     let thief = journal::Passkey { subject: "anna".to_string(), public: vec![1; 91], made: NOW, invite: "-".to_string(), name: "thief".to_string() };
     let mut journal = Journal::default();
     journal.add_passkey(b"thief", thief, NOW).unwrap();
@@ -102,9 +102,9 @@ fn a_new_control_key_does_not_stop_the_sign_outs() {
     bed.give(1, &other);
     let (public, _) = crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap();
     for node in &bed.nodes {
-        crate::control::trust(&Store::new(node.store.proxy_root()), &crate::records::public_text(&public), true).unwrap();
+        crate::control::trust(&Store::new(node.store.base_root()), &crate::records::public_text(&public), true).unwrap();
     }
-    let proxy = Store::new(bed.nodes[1].store.proxy_root());
+    let proxy = Store::new(bed.nodes[1].store.base_root());
     let out = |subject: &str| journal::load(&bed.nodes[1].store).unwrap().is_out("s", subject, NOW);
     journal::update(&bed.nodes[0].store, |journal| Ok(journal.end_person("anna", NOW, NOW))).unwrap().0.unwrap();
     take(&proxy, HOST, &export(&bed.nodes[0].store, &ids[1], NOW).unwrap(), NOW).unwrap();

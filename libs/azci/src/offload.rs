@@ -21,12 +21,13 @@ use std::{
 };
 
 use crate::{
+    file_worker::{self, AtFault, Lay, Worker},
     forge::{Forge, ForgeNode, Github, Handle, RealGh, Request, Target},
     git::{Repository, Trouble},
     job::Store,
     ready::{self, Ask},
     shell::quote,
-    step_place::{self, Whose},
+    step_place::{self, Other, Whose},
     workflow::{Job, What, Workflow},
 };
 
@@ -423,10 +424,10 @@ const MOST_BACK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Copies the files of a folder into another, below it: the files of a run come back where the caller asked. A link in that folder is not followed
 /// ([`step_place`]), and a link among the files is left out. A folder that holds more than `most_files` files or `most_bytes` bytes is an error that names
-/// the limit and the first file past it. A `.git` among the files stays out of a folder of the person.
-fn copy_capped(from: &Path, to: &Path, whose: Whose, most_files: usize, most_bytes: u64) -> Result<usize, String> {
+/// the limit and the first file past it, and nothing is copied. A `.git` among the files stays out of a folder of the person.
+fn copy_capped(worker: Worker, from: &Path, to: &Path, whose: Whose, most_files: usize, most_bytes: u64) -> Result<usize, String> {
     step_place::results_folder(to, whose)?;
-    let (mut count, mut bytes, mut of_git) = (0, 0_u64, 0);
+    let (mut names, mut count, mut bytes, mut of_git) = (Vec::new(), 0, 0_u64, 0);
     for path in crate::speculate::scan(from).keys() {
         let source = from.join(path);
         let meta = fs::symlink_metadata(&source).map_err(|e| format!("{}: {e}", source.display()))?;
@@ -445,9 +446,10 @@ fn copy_capped(from: &Path, to: &Path, whose: Whose, most_files: usize, most_byt
             }
         }
         if meta.is_file() || meta.is_dir() {
-            step_place::copy_below(to, &path.replace('\\', "/"), &source, whose)?;
+            names.push(path.replace('\\', "/"));
         }
     }
+    worker.copy_results(from, to, &names, Lay { whose, other: Other::Stays, at_fault: AtFault::Ends }, &mut file_worker::aloud)?;
     if of_git > 0 {
         crate::say(&step_place::git_left_out(of_git));
     }
@@ -460,7 +462,7 @@ fn out_of(download: &Path) -> Option<PathBuf> {
 }
 
 /// What happens to a job on a forge once the branch is pushed: the dispatch, the wait, the files. The exit code of the job.
-fn through(forge: &dyn Forge, offer: &Offer, branch: &str, keep: &Path) -> Result<u8, String> {
+fn through(worker: Worker, forge: &dyn Forge, offer: &Offer, branch: &str, keep: &Path) -> Result<u8, String> {
     let assumed: Vec<String> = offer.assume.iter().map(|(name, _)| name.clone()).collect();
     let request = Request {
         reference: branch.to_string(),
@@ -477,7 +479,7 @@ fn through(forge: &dyn Forge, offer: &Offer, branch: &str, keep: &Path) -> Resul
     forge.fetch(&handle, &download)?;
     if let Some(out) = out_of(&download) {
         if let Some(to) = offer.collect {
-            let copied = copy_capped(&out.join("collect"), to, crate::job_run::whose(to), MOST_BACK_FILES, MOST_BACK_BYTES)?;
+            let copied = copy_capped(worker, &out.join("collect"), to, crate::job_run::whose(to), MOST_BACK_FILES, MOST_BACK_BYTES)?;
             crate::say(&format!("{copied} files of the job are in {}", to.display()));
         }
         if let Some(to) = offer.json_to {
@@ -503,7 +505,7 @@ fn through(forge: &dyn Forge, offer: &Offer, branch: &str, keep: &Path) -> Resul
 
 /// The job on the forge: the files that leave with the branch are judged and listed, the old branches of AzCI are deleted, the branch
 /// is made and pushed, the job runs, the branch is deleted whatever came of it.
-pub fn run(forge: &dyn Forge, repo: &dyn Repo, offer: &Offer, extras: &[Extra], keep: &Path, now: u64) -> Result<u8, String> {
+pub fn run(worker: Worker, forge: &dyn Forge, repo: &dyn Repo, offer: &Offer, extras: &[Extra], keep: &Path, now: u64) -> Result<u8, String> {
     let leaving = leaving_of(&repo.changes()?, extras);
     leak_refusal(&leaving, forge, offer.allow_public)?;
     if !leaving.is_empty() {
@@ -523,7 +525,7 @@ pub fn run(forge: &dyn Forge, repo: &dyn Repo, offer: &Offer, extras: &[Extra], 
     let branch = ref_name(offer.job, now);
     let commit = repo.commit(extras, &format!("AzCI: job {} of {}", offer.job, offer.file))?;
     repo.push(&commit, &branch)?;
-    let result = through(forge, offer, &branch, keep);
+    let result = through(worker, forge, offer, &branch, keep);
     if let Err(why) = forge.delete(&Target::Ref(branch.clone())) {
         crate::say(&format!("the branch {branch} is still there, the next run deletes it after a day: {why}"));
     }
@@ -542,7 +544,7 @@ pub fn command(store: &Store, node_name: &str, offer: Offer, secrets: &BTreeSet<
     let github = Github::new(store, &node, &RealGh);
     let repo = GitRepo::open(store, &offer.root, &node)?;
     let keep = crate::forge::folder(store).join(&node.name).join("runs");
-    run(&github, &repo, &offer, &extras, &keep, crate::clock::now_s())
+    run(Worker::of(store)?, &github, &repo, &offer, &extras, &keep, crate::clock::now_s())
 }
 
 #[cfg(test)]

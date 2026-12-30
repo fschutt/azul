@@ -136,6 +136,10 @@ impl Exec for Bed {
         Place::Guest
     }
 
+    fn worker(&self) -> Result<crate::file_worker::Worker, String> {
+        Ok(crate::file_worker::Worker::locked())
+    }
+
     fn work(&self) -> PathBuf {
         self.root.join("work")
     }

@@ -12,3 +12,5 @@ libs/azci-tools/go-wasip1/go.env -text
 # The certificate authorities of the guests of AzCI, known by their sha384 too.
 libs/azci-tools/ca-bundle/* -text
 libs/azci-tools/node/mend.py -text
+# Signed lists of servers: a signature covers every byte of its text, so a line end that changes makes it a wrong one.
+libs/mesh/vectors/* -text

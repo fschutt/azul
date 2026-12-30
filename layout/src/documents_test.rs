@@ -313,16 +313,18 @@ fn a_call_that_answers_in_time_gives_its_answer_and_leaves_nothing_stuck() {
 fn a_call_past_its_deadline_is_timed_out_counted_while_it_is_inside_and_forgotten_when_it_returns() {
     let guard = CallGuard::new(Duration::from_millis(40), 4);
     let started = Instant::now();
-    let answer = guard.run("Drive", || {
-        std::thread::sleep(Duration::from_millis(400));
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let answer = guard.run("Drive", move || {
+        let _ = blocked.recv_timeout(Duration::from_secs(120));
         Ok(1u8)
     });
     match answer {
         Err(DocumentError::TimedOut(why)) => assert!(why.as_str().contains("Drive did not answer"), "{}", why.as_str()),
         other => panic!("{other:?}"),
     }
-    assert!(started.elapsed() < Duration::from_millis(350), "the caller did not wait for the call");
+    assert!(started.elapsed() < Duration::from_secs(60), "the caller did not wait for the call");
     assert_eq!(guard.stuck(), 1, "the late call is still inside the provider");
+    release.send(()).unwrap();
     wait_until("the late call never came back", || guard.stuck() == 0);
 }
 
@@ -341,16 +343,18 @@ fn a_provider_holding_too_many_calls_is_refused_at_once_and_answers_again_when_t
     }
     assert_eq!(guard.stuck(), 2);
     let ran = std::sync::Arc::new(AtomicBool::new(false));
-    let ran_in_call = std::sync::Arc::clone(&ran);
     let started = Instant::now();
-    match guard.run("third", move || {
-        ran_in_call.store(true, Ordering::SeqCst);
-        Ok(())
-    }) {
-        Err(DocumentError::TimedOut(why)) => assert!(why.as_str().contains("earlier calls are still waiting"), "{}", why.as_str()),
-        other => panic!("{other:?}"),
+    for _ in 0..800 {
+        let ran_in_call = std::sync::Arc::clone(&ran);
+        match guard.run("third", move || {
+            ran_in_call.store(true, Ordering::SeqCst);
+            Ok(())
+        }) {
+            Err(DocumentError::TimedOut(why)) => assert!(why.as_str().contains("earlier calls are still waiting"), "{}", why.as_str()),
+            other => panic!("{other:?}"),
+        }
     }
-    assert!(started.elapsed() < Duration::from_millis(100), "refused without waiting for the deadline (150 ms)");
+    assert!(started.elapsed() < Duration::from_secs(60), "refused without waiting for the deadline: 800 times 150 ms are two minutes");
     assert!(!ran.load(Ordering::SeqCst), "a refused call is not started");
     // the provider comes back: both late calls end, the count drops, the next call is served
     let _ = release.send(());

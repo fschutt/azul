@@ -37,7 +37,7 @@ fn access_servers(parsed: &Parsed, home: &Home) -> Result<Vec<String>, Failure> 
 pub(crate) fn site_servers(command: &str, what: &str, parsed: &Parsed, home: &Home) -> Result<Vec<String>, Failure> {
     match (parsed.value("proxy"), parsed.value("network")) {
         (Some(name), None) => {
-            if let Some(network) = machines::networks_of(home, name).into_iter().find(|network| home.network(network).is_ok_and(|one| one.members.len() > 1)) {
+            if let Some(network) = machines::networks_of(home, name)?.into_iter().find(|network| home.network(network).is_ok_and(|one| one.members.len() > 1)) {
                 return Err(Failure::usage(format!("{command}: {name} is a server of the network {network}, and every server of a site has {what}: say --network {network}")));
             }
             Ok(vec![name.to_string()])
@@ -58,7 +58,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
     if !crate::store::valid_site_name(site) {
         return Err(Failure::usage(format!("{site:?} is not a host name")));
     }
-    let here = parsed.value("root").map(|root| std::path::absolute(root).map(Store::new).map_err(|error| Failure::io(root, &error))).transpose()?;
+    let here = parsed.value("root").map(|root| Store::open(std::path::Path::new(root))).transpose()?;
     if here.is_some() && (parsed.value("proxy").is_some() || parsed.value("network").is_some()) {
         return Err(Failure::usage("access: give --proxy, --network or --root, only one of them"));
     }
@@ -189,7 +189,7 @@ fn passkeys(parsed: &Parsed, env: &Env, site: &str, remove: Option<&str>, out: &
 }
 
 fn passkeys_here(parsed: &Parsed, env: &Env, site: &str, remove: Option<&str>) -> Result<String, Failure> {
-    let folder = Store::new(root_of(parsed, "access")?).site(site)?;
+    let folder = Store::open(&root_of(parsed, "access")?)?.site(site)?;
     if !folder.root().is_dir() {
         return Err(Failure::new(exit::REFUSED, "no-site", format!("{site} is not a site of this server")));
     }

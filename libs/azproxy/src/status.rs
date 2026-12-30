@@ -211,7 +211,7 @@ impl Connections {
     ///
     /// An IO failure (74).
     pub fn save(&self, store: &Store) -> Result<(), Failure> {
-        perm::make_private_dir(store.proxy_root())?;
+        perm::make_private_dir(store.base_root())?;
         perm::write_file(&store.connections_file(), self.to_text().as_bytes(), 0o600, true)
     }
 
@@ -326,7 +326,7 @@ impl MemoryStatus {
     ///
     /// An IO failure (74).
     pub fn save(&self, store: &Store) -> Result<(), Failure> {
-        perm::make_private_dir(store.proxy_root())?;
+        perm::make_private_dir(store.base_root())?;
         perm::write_file(&store.memory_file(), self.to_text().as_bytes(), 0o600, true)
     }
 

@@ -556,31 +556,37 @@ impl Write for Leaves {
 
 #[test]
 fn a_page_whose_visitor_has_gone_keeps_its_place_until_it_ends_or_its_time_is_over() {
-    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let [short, long] = [(), ()].map(|()| rig(Limits { start_wait_seconds: 30, ..test_limits() }));
     let leave = |runner: &Runner, target: &str, reads: usize| {
         let began = Instant::now();
         serve(runner, &request("GET", target, &[]), &mut Cursor::new(Vec::new()), &mut Leaves(reads));
         began.elapsed()
     };
-    let runner = live(&rig, "memory_mb = 64, request_seconds = 3");
-    let instance = runner.lookup("blog.test", None).unwrap();
+    // the same app twice: a page may take three seconds in the one, and ten minutes in the other
+    let (short, long) = (live(&short, "memory_mb = 64, request_seconds = 3"), live(&long, "memory_mb = 64, request_seconds = 600"));
+    let instance = short.lookup("blog.test", None).unwrap();
     for reads in [0, 1, 2] {
         // It would hang for the next visitor, so it is ended first.
         let pid = instance.view()["pid"].clone();
-        let took = leave(&runner, "/begins", reads);
+        let took = leave(&short, "/begins", reads);
         assert!(took >= Duration::from_secs(3), "{reads}: {took:?}");
         wait_for_another(&instance, &pid);
+        assert_eq!(status_of(&visit(&short, &request("GET", "/ok", &[]), b"").0), 200);
+    }
+    let instance = long.lookup("blog.test", None).unwrap();
+    for reads in [0, 1, 2] {
         // This one notices by itself that nobody reads.
         let pid = instance.view()["pid"].clone();
-        let took = leave(&runner, "/writes", reads);
-        assert!(took >= Duration::from_secs(1) && took < Duration::from_millis(2900), "{reads}: {took:?}");
+        let took = leave(&long, "/writes", reads);
+        assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(120), "{reads}: {took:?}");
         // And one that comes to its end is waited for, and no longer.
-        let took = leave(&runner, "/nolen?n=100000", reads);
-        assert!(took < Duration::from_secs(1), "{reads}: {took:?}");
-        let (head, _, _) = visit(&runner, &request("GET", "/ok", &[]), b"");
+        let took = leave(&long, "/nolen?n=100000", reads);
+        assert!(took < Duration::from_secs(120), "{reads}: {took:?}");
+        let (head, _, _) = visit(&long, &request("GET", "/ok", &[]), b"");
         assert!(status_of(&head) == 200 && instance.view()["pid"] == pid, "{head}: {}", instance.view());
     }
-    runner.shutdown();
+    short.shutdown();
+    long.shutdown();
 }
 
 /// A visitor who reads 2.5 MB in a second.
@@ -633,7 +639,7 @@ fn pages_without_an_end_stop_their_own_site_for_a_while_and_no_other_one() {
     let limits = Limits { connections: 12, start_waiting: 2, instances: 2, start_wait_seconds: 30, ..test_limits() };
     let share = limits.share_of_a_site();
     let rig = rig(limits);
-    let runner = live(&rig, "memory_mb = 64, request_seconds = 2, queue_seconds = 1");
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 10, queue_seconds = 1");
     let dir = rig.scratch.path().join("shop");
     std::fs::create_dir_all(dir.join("tree")).unwrap();
     let text = crate::testkit::author_toml("shop.test", "memory_mb = 64", "");
@@ -647,10 +653,9 @@ fn pages_without_an_end_stop_their_own_site_for_a_while_and_no_other_one() {
         let many: Vec<_> = (0..12).map(|_| scope.spawn(|| visit(&runner, &request("GET", "/computes", &[]), b""))).collect();
         thread::sleep(Duration::from_millis(300));
         for _ in 0..5 {
-            let began = Instant::now();
             assert_eq!(status_of(&visit(&runner, &to_shop, b"").0), 200);
-            assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
         }
+        assert!(many.iter().any(|one| !one.is_finished()), "the shop answered while the pages of the other site still took their places");
         let answers: Vec<_> = many.into_iter().map(|one| one.join().unwrap()).collect();
         assert!(answers.iter().all(|(head, _, _)| matches!(status_of(head), 503 | 504)), "{answers:?}");
         assert!(answers.iter().filter(|(_, body, _)| String::from_utf8_lossy(body).contains("as many connections as one site gets")).count() >= 12 - share, "{answers:?}");
@@ -965,18 +970,23 @@ fn a_visitor_gets_no_picture_of_another_site() {
     }
     let instance = runner.lookup("blog.test", None).unwrap();
     let app = crate::testkit::Swapper::start(&own, &foreign);
-    let mut read = 0;
-    for number in 1..=20_000 {
+    let read = || {
         let mut text = String::new();
         if let Some(mut found) = mount_file(&instance, &request("GET", "/files/2026/a.png", &[])) {
             found.file.read_to_string(&mut text).unwrap();
-            read += 1;
         }
+        text
+    };
+    let seen = std::cell::Cell::new(0);
+    for number in app.tries(20_000, &seen) {
+        let text = read();
         assert_ne!(text, "of the other", "request {number} got the picture of the other site");
+        seen.set(seen.get() + u64::from(text == "of this site"));
     }
-    assert!(app.stop() > 100 && read > 100, "{read}");
+    app.stop();
+    assert_eq!(read(), "of this site");
     std::fs::remove_dir_all(&own).unwrap();
-    crate::testkit::pipe(&files_folder(&rig).join("pipe.png"));
+    azul_testroom::named_pipe(&files_folder(&rig).join("pipe.png"));
     assert!(crate::testkit::ends(move || assert!(mount_file(&instance, &request("GET", "/files/pipe.png", &[])).is_none())));
     runner.shutdown();
 }

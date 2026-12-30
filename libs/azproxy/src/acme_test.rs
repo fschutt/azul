@@ -757,23 +757,24 @@ mod command {
     #[test]
     fn a_command_that_started_a_program_and_does_not_end_is_stopped_with_that_program() {
         let dir = TempDir::new("azproxy-acme-hook");
-        let mark = format!("8{}", std::process::id());
-        let program = script(dir.path(), "hook.sh", &format!("sleep {mark}1 &\ntouch '{}'\nexec sleep {mark}2", dir.path().join("started").display()));
+        let started = dir.path().join("started");
+        let program = azul_testroom::stand_in(dir.path(), "hook", &["leave", "300000", "write", started.to_str().unwrap(), "{pid} {child}", "wait", "300000"]);
         let mut hook = CommandHook::new(&program);
         hook.timeout = Duration::from_secs(2);
         let failure = run(&mut hook, true, HOST, "v").unwrap_err();
         assert_eq!(failure.code, "dns-hook-timeout");
-        assert!(dir.path().join("started").exists(), "the command had started its program before it was stopped");
-        let mut left = String::new();
+        let numbers = std::fs::read_to_string(started).expect("the command had started its program before it was stopped");
+        let numbers: Vec<u32> = numbers.split_whitespace().map(|number| number.parse().unwrap()).collect();
+        assert_eq!(numbers.len(), 2, "the command and the program that it started");
+        let mut left = Vec::new();
         for _ in 0..40 {
-            let listing = std::process::Command::new("ps").args(["-eo", "args"]).output().unwrap();
-            left = String::from_utf8_lossy(&listing.stdout).lines().filter(|line| line.contains(&format!("sleep {mark}"))).collect::<Vec<_>>().join("\n");
+            left = numbers.iter().filter(|number| azul_testroom::runs(**number)).collect();
             if left.is_empty() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        assert!(left.is_empty(), "programs of the stopped command are still running: {left}");
+        assert!(left.is_empty(), "programs of the stopped command are still running: {left:?}");
     }
 
     #[test]

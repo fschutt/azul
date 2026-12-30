@@ -13,10 +13,13 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use serde::{Deserialize, Serialize};
 use tar::{Archive, Builder, EntryType, Header};
 
 use crate::{
     disk_names::{Brought, DiskNames, Kind},
+    file_worker::Tell,
+    step_place::{put_open, Time, Whose},
     step_read::{self, Stands},
 };
 
@@ -28,7 +31,7 @@ pub const MAX_BYTES: u64 = 32 << 30;
 pub const MAX_NAME_BYTES: usize = 4096;
 
 /// What a stream may carry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub entries: usize,
     pub bytes: u64,
@@ -41,7 +44,7 @@ impl Default for Limits {
 }
 
 /// What an unpacked stream held.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unpacked {
     pub entries: usize,
     pub bytes: u64,
@@ -50,8 +53,8 @@ pub struct Unpacked {
 }
 
 /// What a stream is, which says what of it is taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rule {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Rule {
     Files,
     /// The files of a whole system.
     System,
@@ -108,9 +111,15 @@ fn make_folder(to: &Path, rel: &str, mask: u32) -> Result<(), String> {
                 fs::create_dir(&at).map_err(|e| format!("{rel}: {e}"))?;
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
+                    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
                     let mode = (0o777 & !mask) | 0o700;
-                    fs::set_permissions(&at, fs::Permissions::from_mode(mode)).map_err(|e| format!("{rel}: {e}"))?;
+                    // through the open folder: the process that unpacks may not change a mode by a path (`azlin_syscalls::worker`)
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                        .open(&at)
+                        .and_then(|folder| folder.set_permissions(fs::Permissions::from_mode(mode)))
+                        .map_err(|e| format!("{rel}: {e}"))?;
                 }
                 #[cfg(not(unix))]
                 let _ = mask;
@@ -121,13 +130,16 @@ fn make_folder(to: &Path, rel: &str, mask: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Unpacks the stream `reader` into the folder `to`. `mask` is the umask of the files and folders that come out.
+/// Unpacks the stream `reader` into the folder `to`. `mask` is the umask of the files and folders that come out. azci itself does it through
+/// [`crate::file_worker::Worker::unpack`], in a process of its own.
+#[cfg(test)]
 pub fn unpack(reader: impl Read, to: &Path, mask: u32, limits: Limits) -> Result<Unpacked, String> {
     unpacked(reader, to, mask, limits, Rule::Files)
 }
 
 /// The same for what a job on another machine made. Its `.git` stays out: the settings of a repository can name programs, and a native step that calls git in
 /// this folder starts them.
+#[cfg(test)]
 pub fn unpack_results(reader: impl Read, to: &Path, mask: u32) -> Result<Unpacked, String> {
     unpacked(reader, to, mask, Limits::default(), Rule::Results)
 }
@@ -156,6 +168,11 @@ impl<R: Read> Read for Counted<'_, R> {
 }
 
 fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule) -> Result<Unpacked, String> {
+    unpack_told(reader, to, mask, limits, rule, &mut crate::file_worker::aloud)
+}
+
+/// The same for a caller that hears of each entry and of what was left out.
+pub(crate) fn unpack_told(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule, tell: &mut dyn FnMut(Tell)) -> Result<Unpacked, String> {
     let read = Cell::new(0);
     // where the last entry ends
     let mut end = 0;
@@ -176,6 +193,7 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
         if entry.path_bytes().len() > MAX_NAME_BYTES {
             return Err(format!("{shown}: the name is over {MAX_NAME_BYTES} bytes"));
         }
+        tell(Tell::Entry);
         done.entries += 1;
         if done.entries > limits.entries {
             return Err(format!("the stream carries more entries than its cap of {}", limits.entries));
@@ -194,7 +212,7 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
         }
         // a link of Windows names a place with `\` and with a drive, which nothing here judges: azci makes no links there
         if kind == EntryType::Symlink && cfg!(not(unix)) {
-            crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
+            tell(Tell::Note(format!("{name} is a link and was left out: on this system the files of a job have no links")));
             continue;
         }
         entry.set_mask(mask);
@@ -229,6 +247,11 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
                 match entry.unpack_in(to) {
                     Ok(true) => {}
                     Ok(false) => return Err(format!("{name}: the entry was left out by the unpacker")),
+                    // Landlock before Linux 5.19 has no right for a second name in another folder: the file is copied there
+                    Err(e) if kind == EntryType::Link && e.kind() == io::ErrorKind::CrossesDevices => {
+                        let file = plain_name(&entry.link_name().map_err(|e| format!("{name}: {e}"))?.unwrap_or_default(), &name)?;
+                        put_open(to, &name, step_read::below(to, &file)?, Whose::Azci, Time::OfSource)?;
+                    }
                     Err(e) => return Err(format!("{name}: {e}")),
                 }
             }
@@ -244,7 +267,7 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
 }
 
 /// What becomes of a pipe, a socket or a device among the files that are packed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Odd {
     Refused,
     LeftOut,
@@ -291,9 +314,16 @@ impl<R: Read> Read for Whole<R> {
 
 /// Packs the files, links and folders `names` below `root` as a tar stream. Each one is opened through open folders, so none behind a link goes along, and what
 /// was looked at is what is packed. The stream says no owner and no other attribute of a file.
+#[cfg(test)]
 pub fn pack(root: &Path, names: &[String], odd: Odd, to: impl Write) -> Result<(), NotPacked> {
+    pack_told(root, names, odd, to, &mut crate::file_worker::aloud)
+}
+
+/// The same for a caller that hears of each entry.
+pub(crate) fn pack_told(root: &Path, names: &[String], odd: Odd, to: impl Write, tell: &mut dyn FnMut(Tell)) -> Result<(), NotPacked> {
     let mut tar = Builder::new(io::BufWriter::with_capacity(1 << 16, to));
     for name in names {
+        tell(Tell::Entry);
         if let Err(why) = pack_one(&mut tar, root, name, odd) {
             // the library ends the stream also when it is dropped, and a stream with an end reads as whole: a block that is no header comes first
             // drop: the first error is the one that is told

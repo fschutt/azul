@@ -5,7 +5,7 @@
 //! visitors the proxy still learns that the apps are well. One thread stands by for a system that gives no more threads: it refuses visitors, and
 //! answers the short calls, so that the runner is not taken for one that hangs and started again with every app. A connection carries one
 //! request and one answer and ends with `Connection: close`. A request with `X-Azrun-Site` is a visitor's request and goes to
-//! [`crate::forward`]; every other request is a call and goes to [`crate::api`].
+//! [`crate::forward`]; every other request is a call and goes to [`crate::api`]. Both name the network they mean ([`crate::network`]).
 //!
 //! The socket has mode 0660: the proxy is in the group of the runner and nobody else is. A process of an app has the user of the runner, and gets no
 //! answer ([`crate::caller`]). A socket file that nobody listens on (the
@@ -36,7 +36,7 @@ use crate::{
     caller::Caller,
     forward,
     http::{self, ReadError},
-    runner::Runner,
+    networks::Networks,
     stands::Stands,
     unit::Began,
 };
@@ -109,10 +109,10 @@ fn system_threads(name: &str, work: Box<dyn FnOnce() + Send>) -> io::Result<()> 
 impl Server {
     /// Starts the accept loop in a thread.
     #[must_use]
-    pub fn spawn(runner: Arc<Runner>, listener: UnixListener, path: PathBuf, began: Began) -> Server {
+    pub fn spawn(networks: Arc<Networks>, listener: UnixListener, path: PathBuf, began: Began) -> Server {
         let stopping = Arc::new(AtomicBool::new(false));
-        let (loop_stopping, loop_runner) = (Arc::clone(&stopping), runner);
-        let thread = thread::Builder::new().name("azrun-accept".to_string()).spawn(move || crate::fault::again("azrun", "the door for the proxy", &|| loop_stopping.load(Ordering::SeqCst), &mut || accept_loop(&loop_runner, &listener, &loop_stopping, began, system_threads))).ok();
+        let loop_stopping = Arc::clone(&stopping);
+        let thread = thread::Builder::new().name("azrun-accept".to_string()).spawn(move || crate::fault::again("azrun", "the door for the proxy", &|| loop_stopping.load(Ordering::SeqCst), &mut || accept_loop(&networks, &listener, &loop_stopping, began, system_threads))).ok();
         Server { path, stopping, thread: Mutex::new(thread) }
     }
 
@@ -133,16 +133,16 @@ impl Server {
     }
 }
 
-fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<AtomicBool>, began: Began, threads: Threads) {
+fn accept_loop(networks: &Arc<Networks>, listener: &UnixListener, stopping: &Arc<AtomicBool>, began: Began, threads: Threads) {
     let mut turned_away = 0u32;
     let active = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
     // Started before the first app, so it is there when the apps have taken every thread that the service may have. It ends with this loop.
     let (stand_by, waiting) = mpsc::sync_channel::<(UnixStream, Counted)>(STANDS_BY_FOR);
-    let (its_runner, its_calls) = (Arc::clone(runner), Arc::clone(&calls));
+    let (its_networks, its_calls) = (Arc::clone(networks), Arc::clone(&calls));
     let stands_by = threads("azrun-stands-by", Box::new(move || {
         for (stream, counted) in waiting {
-            crate::fault::hold("azrun", &Wall::new(), "one connection", || connection(&its_runner, stream, Seat::StandsBy, counted, &its_calls));
+            crate::fault::hold("azrun", &Wall::new(), "one connection", || connection(&its_networks, stream, Seat::StandsBy, counted, &its_calls));
         }
     }));
     if let Err(error) = stands_by {
@@ -166,7 +166,7 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
             }
             continue;
         }
-        let limit = runner.context().limits.connections;
+        let limit = networks.limits().connections;
         let before = active.fetch_add(1, Ordering::SeqCst);
         if before >= limit.saturating_add(CALLS) {
             active.fetch_sub(1, Ordering::SeqCst);
@@ -177,10 +177,10 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
         let seat = if before >= limit { Seat::Call } else { Seat::Visitor };
         // A thread that does not start drops what it was given, so the connection lies where this loop finds it again.
         let taken = Arc::new(Mutex::new(Some((stream, Counted(Arc::clone(&active))))));
-        let (connection_runner, calls, given) = (Arc::clone(runner), Arc::clone(&calls), Arc::clone(&taken));
+        let (connection_networks, calls, given) = (Arc::clone(networks), Arc::clone(&calls), Arc::clone(&taken));
         let started = threads("azrun-connection", Box::new(move || {
             let Some((stream, counted)) = take(&given) else { return };
-            crate::fault::hold("azrun", &Wall::new(), "one connection", || connection(&connection_runner, stream, seat, counted, &calls));
+            crate::fault::hold("azrun", &Wall::new(), "one connection", || connection(&connection_networks, stream, seat, counted, &calls));
         }));
         if started.is_err() {
             let Some(left) = take(&taken) else { continue };
@@ -202,8 +202,8 @@ const FULL: &str = "the runner has as many connections as it takes: try again in
 const NO_THREAD: &str = "the system gives the runner no thread for this request: try again in a moment";
 
 /// Serves one connection. `calls` counts the calls of server functions.
-fn connection(runner: &Arc<Runner>, stream: UnixStream, seat: Seat, counted: Counted, calls: &Arc<AtomicUsize>) {
-    let limits = &runner.context().limits;
+fn connection(networks: &Arc<Networks>, stream: UnixStream, seat: Seat, counted: Counted, calls: &Arc<AtomicUsize>) {
+    let limits = networks.limits();
     let _ = stream.set_read_timeout(Some(Duration::from_secs(limits.read_seconds)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
     let Ok(read_half) = stream.try_clone() else { return };
@@ -246,13 +246,21 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream, seat: Seat, counted: Cou
     let consumed = match (seat, request.header("X-Azrun-Site").is_some()) {
         (Seat::Visitor, true) => {
             wait_for_body(&stream, &request);
-            forward::serve(runner, &request, &mut reader, &mut writer)
+            match api::network_of(&request).and_then(|network| networks.of(&network)) {
+                Ok(runner) => forward::serve(&runner, &request, &mut reader, &mut writer),
+                Err(error) => {
+                    forward::refuse(&mut writer, error.status, &error.text, None, Stands::NotKnown);
+                    false
+                }
+            }
         }
         (Seat::Call, true) => refused(FULL),
         (Seat::StandsBy, true) => refused(NO_THREAD),
         // Everything else starts something, or reads a long body: the question whether the runner works would wait behind it.
         (Seat::StandsBy, false) if request.method != "GET" => refused(NO_THREAD),
-        (Seat::Visitor | Seat::Call | Seat::StandsBy, false) => api::handle(runner, &request, &mut reader, &mut writer),
+        // A runner that begins now would get no thread for its housekeeping, and would stay without it.
+        (Seat::StandsBy, false) if api::network_of(&request).is_ok_and(|network| !networks.knows(&network)) => refused(NO_THREAD),
+        (Seat::Visitor | Seat::Call | Seat::StandsBy, false) => api::handle(networks, &request, &mut reader, &mut writer),
     };
     let _ = stream.shutdown(Shutdown::Write);
     if !consumed {

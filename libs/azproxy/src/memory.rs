@@ -39,7 +39,7 @@ pub const MAX_PINNED_SITES: usize = 256;
 const MAX_PINNED_BYTES: u64 = 128 * 1024;
 
 fn control_dir(store: &Store) -> PathBuf {
-    store.proxy_root().join("control")
+    store.base_root().join("control")
 }
 
 /// The path of `control/pinned.txt` inside the proxy root.

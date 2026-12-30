@@ -70,7 +70,7 @@ fn a_job_names_a_package_or_what_lies_in_its_own_folders() {
         assert!(named(&work.join("netrc.webc")).unwrap_err().contains("a package of Wasmer"));
         assert_eq!(named(&work.join("tool.webc")), Ok(()));
         // a pipe that nobody writes to: azci does not wait for it
-        assert!(std::process::Command::new("mkfifo").arg(home.join("pipe.webc")).status().unwrap().success());
+        azul_testroom::named_pipe(&home.join("pipe.webc"));
         assert!(named(&home.join("pipe.webc")).unwrap_err().contains("a package of Wasmer"));
     }
 }
@@ -221,7 +221,7 @@ mod inside {
             ("AF_PACKET or a raw socket", socket(17, 3) || socket(2, 3)),
             // the kernel
             ("a namespace", raw(libc::SYS_unshare, libc::CLONE_NEWUSER as u64, 0, 0)),
-            ("start a program", Command::new("/bin/true").status().is_ok()),
+            ("start a program", Command::new(azul_testroom::child()).status().is_ok()),
             // SAFETY: the child ends at once.
             ("make a process", unsafe {
                 match libc::fork() {
@@ -277,7 +277,7 @@ mod inside {
         std::os::unix::fs::symlink(place.join("loop/0/5432"), place.join("loop/job/5432")).unwrap();
         let sockets = ["node/azci.sock", "loop/0/5432", "loop/0/9999", "loop/job/3000"].map(|name| UnixListener::bind(place.join(name)).unwrap()).into();
         let port = || TcpListener::bind("127.0.0.1:0").unwrap();
-        Bed { door: port(), other: port(), _sockets: sockets, _log: UnixDatagram::bind(place.join("node/log.sock")).unwrap(), outside: Command::new("sleep").arg("60").spawn().unwrap(), place }
+        Bed { door: port(), other: port(), _sockets: sockets, _log: UnixDatagram::bind(place.join("node/log.sock")).unwrap(), outside: Command::new(azul_testroom::child()).args(["wait", "60000"]).spawn().unwrap(), place }
     }
 
     fn tried(bed: &Bed, lock: Lock) -> BTreeMap<String, bool> {
@@ -489,6 +489,55 @@ mod inside {
         let ran = in_time(move || crate::runner::run_engine(&|| start("the_file_inside"), &format!("steps-{}", std::process::id()), None, &crate::runner::Preparing("a test".to_string())));
         let text = String::from_utf8_lossy(&ran.unwrap()).into_owned();
         assert!(text.contains("GOT false"), "{text}");
+    }
+
+    /// Becomes another program in one of three ways. A program that got out of the engine cannot make a process, but it could become one. The other program is
+    /// this one again, asked for its help text, so that the test needs no program of the machine.
+    #[test]
+    fn the_second_start_inside() {
+        let Ok(way) = std::env::var(PLACE) else { return };
+        let own = std::env::current_exe().unwrap().to_str().unwrap().to_string();
+        let loader = system::LOADERS.iter().find(|loader| Path::new(loader).exists()).copied().unwrap_or("/no/loader").to_string();
+        // a file without a place on the disk: no rule for files holds for it
+        let in_memory = || {
+            // SAFETY: the name is a C string, and the new file belongs to nobody else.
+            let mut made = unsafe { fs::File::from_raw_fd(libc::memfd_create(c"program".as_ptr(), libc::MFD_CLOEXEC)) };
+            io::Write::write_all(&mut made, format!("#!{own} --help\n").as_bytes()).unwrap();
+            // a file that is open for writing does not start, so it is opened again to read
+            let again = fs::File::open(format!("/proc/self/fd/{}", made.as_raw_fd())).unwrap();
+            // it stays open until the other program begins
+            std::os::fd::IntoRawFd::into_raw_fd(again)
+        };
+        let words = match way.as_str() {
+            "again" => vec![own.clone(), "--help".to_string()],
+            "loader" => vec![loader, own.clone(), "--help".to_string()],
+            "memory" => vec![format!("/proc/self/fd/{}", in_memory())],
+            other => panic!("{other}"),
+        };
+        let words: Vec<std::ffi::CString> = words.into_iter().map(|word| std::ffi::CString::new(word).unwrap()).collect();
+        let list: Vec<*const libc::c_char> = words.iter().map(|word| word.as_ptr()).chain([std::ptr::null()]).collect();
+        // SAFETY: the texts live until the call returns, and the list ends with a null.
+        unsafe { libc::execve(list[0], list.as_ptr(), [std::ptr::null()].as_ptr()) };
+        println!("GOT {}", io::Error::last_os_error().raw_os_error().unwrap());
+    }
+
+    #[test]
+    fn an_engine_starts_no_second_program() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        for way in ["again", "loader", "memory"] {
+            let said = |lock: Lock| {
+                let args = ["engine_lock::tests::inside::the_second_start_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
+                let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &Reach::nothing(lock)).unwrap();
+                start.command().env(PLACE, way);
+                let out = in_time(move || start.output().unwrap());
+                format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+            };
+            let locked = said(lock);
+            assert!(locked.contains(&format!("GOT {}", libc::ENOSYS)) && !locked.contains("Usage: "), "{way}: {locked}");
+            // the control: without the lock the same process becomes the other program
+            let open = said(Lock::Off);
+            assert!(open.contains("Usage: ") && !open.contains("GOT "), "{way}: {open}");
+        }
     }
 
     /// `command()` lends the command, and a caller could start that one itself: an engine without its lock.

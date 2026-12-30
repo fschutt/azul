@@ -32,9 +32,12 @@ use azul::{
 };
 
 use super::{
-    audience_for, background_round, install_dir, machine_cohort, manifest_url_for, read_json,
-    register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, Audience, AzulEngine,
-    InstallKind, Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
+    background_round, install_dir, machine_cohort, manifest_url_for, read_json,
+    opened::{self, Report},
+    owner::{Computer, Owner, Packages},
+    seen::Weight,
+    register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, AzulEngine,
+    Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
 };
 use crate::{
     anchors,
@@ -46,6 +49,8 @@ use crate::{
 
 /// How often the timer looks whether a check is due.
 const TICK_MS: u64 = 60_000;
+/// How often a new version looks whether its window was drawn.
+const WINDOW_MS: u64 = 500;
 /// How long after a check the next one is due.
 pub const CHECK_EVERY_SECS: u64 = 6 * 3600;
 /// How long "Later" keeps the banner away.
@@ -74,8 +79,10 @@ pub struct AppUpdates {
     /// The running program is the manager's install: "Update now" goes through the manager,
     /// and only then is anything staged for it.
     managed: bool,
-    /// Somebody else installs this copy (a package manager): the banner only tells.
-    told: bool,
+    /// Who installed this copy, as the last check found it.
+    owner: Owner,
+    /// Whether AzWorkspace still has to hear that the window was drawn.
+    window: Report,
     /// What the banner offers (`None`: no banner).
     offer: Option<Offer>,
     /// "Later": the banner stays away until then.
@@ -91,7 +98,7 @@ pub struct AppUpdates {
 impl AppUpdates {
     /// The background round of now, under the policy the config says now (`None`: no update
     /// source is configured, or this build cannot prove an update and checks for none).
-    fn round(&self) -> Option<Round> {
+    fn round(&self) -> Option<(Round, Owner)> {
         let (shared, _) = AzlinConfig::load(&self.config);
         let updates = shared.updates;
         // collapse-ok: start() said once why a build has no way to prove an update.
@@ -103,23 +110,26 @@ impl AppUpdates {
         if let Some(problem) = problem {
             eprintln!("[{}] {problem}", self.key);
         }
-        let kind = if self.managed {
-            InstallKind::UserWritable
+        let owner = if self.managed {
+            Owner::Manager
         } else {
-            engine.install_kind(&self.binary)
+            let kind = engine.install_kind(&self.binary);
+            // only the plain name counts here
+            Computer::this().owner(kind, &self.binary, false, &Packages::of(self.name, ""))
         };
-        Some(Round {
+        let round = Round {
             paths: self.paths.clone(),
             current_version: self.version.to_string(),
             manifest_url,
             channel: policy.channel,
             cohort,
-            audience: audience_for(kind, policy.channel),
+            audience: owner.audience(policy.channel),
             policy: proof,
             autoupdate: policy.autoupdate && self.managed,
             skip_version: policy.skip_version,
             maintenance_window: updates.maintenance_window.clone().unwrap_or_default(),
-        })
+        };
+        Some((round, owner))
     }
 }
 
@@ -168,7 +178,8 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
                 && paths
                     .staged_file(&s.release.version)
                     .is_some_and(|f| f.exists())
-                && policy.skip_version.as_deref() != Some(s.release.version.as_str())
+                && (s.release.weight(key, version) == Weight::Security
+                    || policy.skip_version.as_deref() != Some(s.release.version.as_str()))
         })
         .map(|s| Offer {
             release: s.release,
@@ -187,6 +198,8 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         eprintln!("[{key}] {why}");
     }
 
+    let window = if managed { opened::started(&paths, version, unix_now()) } else { Report::Done };
+
     k.updates = Some(AppUpdates {
         key,
         name,
@@ -195,7 +208,8 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         paths,
         config: config_path,
         managed,
-        told: false,
+        owner: if managed { Owner::Manager } else { Owner::Elsewhere },
+        window,
         offer,
         later_until: 0,
         checking: false,
@@ -209,6 +223,27 @@ pub(crate) fn arm(kit_ref: &RefAny, info: &mut CallbackInfo) {
     let timer = Timer::create(kit_ref.clone(), on_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(TICK_MS)));
     info.add_timer(TimerId::unique(), timer);
+    let mut kit = kit_ref.clone();
+    let report = kit.downcast_ref::<Kit>().and_then(|k| k.updates.as_ref().map(|u| u.window));
+    if report == Some(Report::Due) {
+        let timer = Timer::create(kit_ref.clone(), on_window, info.get_system_time_fn())
+            .with_interval(Duration::System(SystemTimeDiff::from_millis(WINDOW_MS)));
+        info.add_timer(TimerId::unique(), timer);
+    }
+}
+
+/// Waits for the first picture of the window of a new version, and says that it came.
+extern "C" fn on_window(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
+    if info.callback_info.get_frame_timings().frame_count == 0 {
+        return TimerCallbackReturn::continue_unchanged();
+    }
+    if let Some(mut k) = data.downcast_mut::<Kit>() {
+        if let Some(u) = k.updates.as_mut() {
+            opened::drawn(&u.paths, u.version);
+            u.window = Report::Done;
+        }
+    }
+    TimerCallbackReturn::terminate_unchanged()
 }
 
 /// What the round's thread gets.
@@ -231,11 +266,11 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         return TimerCallbackReturn::continue_unchanged();
     }
     u.last_check = now;
-    let Some(round) = u.round() else {
+    let Some((round, owner)) = u.round() else {
         return TimerCallbackReturn::continue_unchanged();
     };
     u.checking = true;
-    u.told = round.audience == Audience::NotifyOnly;
+    u.owner = owner;
     drop(k);
     info.callback_info.add_thread(
         ThreadId::unique(),
@@ -319,12 +354,14 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
     if unix_now() < u.later_until {
         return None;
     }
+    let weight = offer.release.weight(u.key, u.version);
     let line = if u.note.is_empty() {
         t_args(
-            if u.told {
-                "kit-update-banner-elsewhere"
-            } else {
-                "kit-update-banner"
+            match (weight, u.owner.is_of_the_person()) {
+                (Weight::Security, false) => "kit-update-banner-fix-elsewhere",
+                (Weight::Security, true) => "kit-update-banner-fix",
+                (Weight::Ordinary, false) => "kit-update-banner-elsewhere",
+                (Weight::Ordinary, true) => "kit-update-banner",
             },
             &[
                 ("app", Arg::from(u.name)),
@@ -347,11 +384,13 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
         Dom::create_icon(AzString::from("system_update_alt")),
         pieces::block("flex-grow: 1;", pieces::text(line)),
     ];
-    if !u.told {
+    if u.owner.is_of_the_person() {
         children.push(button("kit-update-now", "kit-update-now", true, on_update_now));
     }
     children.push(button("kit-update-later", "kit-update-later", false, on_later));
-    children.push(button("kit-update-skip", "kit-update-skip", false, on_skip));
+    if weight == Weight::Ordinary {
+        children.push(button("kit-update-skip", "kit-update-skip", false, on_skip));
+    }
     Some(
         pieces::flex_row(
             "gap: 8px; padding: 4px 10px; flex-shrink: 0; \

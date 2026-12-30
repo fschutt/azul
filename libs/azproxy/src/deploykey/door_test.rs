@@ -166,9 +166,9 @@ fn the_door_is_shut_until_the_other_servers_were_heard() {
     running.sites.uploads().wait_for_the_others(NOW);
     assert_eq!(running.post(HOST, &look, b"").0, 200);
     // With a second server on the list there is.
-    let own = crate::control::proxy_fingerprint(&bed.proxy).unwrap();
+    let own = crate::serverlist::here(&bed.proxy).unwrap();
     let held = list::held(&bed.site, NOW).unwrap().unwrap();
-    let both = crate::deploykey::owner::next(HOST, &[own, "0b".repeat(16)], Some(&held), &Change::Servers, NOW + 1).unwrap();
+    let both = crate::deploykey::owner::next(HOST, &[own, crate::records::ForServer::alone("0b".repeat(16))], Some(&held), &Change::Servers, NOW + 1).unwrap();
     list::accept(&bed.proxy, &list::sign(&both, &bed.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     running.sites.uploads().wait_for_the_others(NOW);
     let shut = running.post(HOST, &look, b"");

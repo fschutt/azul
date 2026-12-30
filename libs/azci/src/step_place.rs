@@ -21,6 +21,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
+
 /// Whether a name in the folder of a job is one of azci's own: the home and the temporary files of the job, the values of an action, the files
 /// that a step writes for the next one. They are outside of the workspace on GitHub, so no artifact, cache or page takes them.
 pub fn is_ours(name: &str) -> bool {
@@ -31,7 +33,7 @@ pub fn is_ours(name: &str) -> bool {
 pub const MOST_PARTS: usize = 64;
 
 /// Whose folder the files go to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Whose {
     /// One of azci, for example the work folder of a job. A repository in it belongs to the job.
     Azci,
@@ -77,8 +79,8 @@ pub enum Time {
 }
 
 /// What happens to a thing that stands in the place and is of another kind, for example a link where a folder comes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Other {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Other {
     Stays,
     Goes,
 }
@@ -415,14 +417,24 @@ fn copy_new(held: &Dir, part: &std::ffi::CStr, mut source: &std::fs::File, size:
 }
 
 /// Moves the file `from` to `rel` below the folder `root`, making the folders of `rel` that are missing. Where `rel` names a link, the
-/// link is replaced and not followed.
+/// link is replaced and not followed. A folder moves with all that is in it, but only on the same disk: to another one it is an error, and `from` stays whole.
 #[cfg(unix)]
 pub fn place_below(root: &Path, rel: &str, from: &Path, whose: Whose) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     let way = way_to(root, rel, whose).map_err(|e| e.to_string())?;
     let source = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|_| format!("{}: the path holds a zero byte", from.display()))?;
     // SAFETY: both names are C strings that live through the call, and `held.0` is an open folder.
-    if unsafe { libc::renameat(libc::AT_FDCWD, source.as_ptr(), way.held.0, way.last.as_ptr()) } < 0 { Err(way.failed(io::Error::last_os_error()).to_string()) } else { Ok(()) }
+    if unsafe { libc::renameat(libc::AT_FDCWD, source.as_ptr(), way.held.0, way.last.as_ptr()) } == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        // another disk, or Landlock before Linux 5.19, which has no right for a move into another folder: the file is copied and the source goes
+        why if why.kind() == io::ErrorKind::CrossesDevices => {
+            copied(root, rel, from, whose, Other::Stays, Time::OfSource).map_err(|e| e.to_string())?;
+            std::fs::remove_file(from).map_err(|e| at(from, e).to_string())
+        }
+        why => Err(way.failed(why).to_string()),
+    }
 }
 
 /// Copies the entry `from` (a folder without what is in it, a file or a link, not followed) to `rel` below the folder `root`. A folder does not take the
@@ -476,10 +488,21 @@ fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time:
 }
 
 /// [`put_below`] for what `step_read` holds open. A pipe, a socket or a device is refused.
-#[cfg(unix)]
 pub(crate) fn put_open(root: &Path, rel: &str, what: Stands, whose: Whose, time: Time) -> Result<(), String> {
+    put_held(root, rel, what, whose, Other::Goes, time)
+}
+
+/// The same, and `other` says what becomes of a thing of another kind in the place.
+#[cfg(unix)]
+pub(crate) fn put_held(root: &Path, rel: &str, what: Stands, whose: Whose, other: Other, time: Time) -> Result<(), String> {
     let told = |e: io::Error| e.to_string();
-    let place = |kind| way_to(root, rel, whose).and_then(|way| way.make_room(kind, whose).map(|()| way)).map_err(told);
+    let place = |kind| {
+        let way = way_to(root, rel, whose).map_err(told)?;
+        if other == Other::Goes {
+            way.make_room(kind, whose).map_err(told)?;
+        }
+        Ok::<Way, String>(way)
+    };
     match what {
         Stands::Folder(_) => {
             let way = place(Kind::Folder)?;
@@ -612,10 +635,10 @@ fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time:
     }
 }
 
-/// [`put_below`] for what `step_read` holds open. A link, a pipe, a socket or a device is refused.
+/// The one behind [`put_open`]. A link, a pipe, a socket or a device is refused.
 #[cfg(not(unix))]
-pub(crate) fn put_open(root: &Path, rel: &str, what: Stands, whose: Whose, time: Time) -> Result<(), String> {
-    let place = |kind| ready(root, rel, kind, whose, Other::Goes).map_err(|e| e.to_string());
+pub(crate) fn put_held(root: &Path, rel: &str, what: Stands, whose: Whose, other: Other, time: Time) -> Result<(), String> {
+    let place = |kind| ready(root, rel, kind, whose, other).map_err(|e| e.to_string());
     match what {
         Stands::Folder(_) => {
             let target = place(Kind::Folder)?;

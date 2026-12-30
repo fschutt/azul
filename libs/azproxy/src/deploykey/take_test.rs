@@ -225,6 +225,24 @@ fn a_version_that_the_owner_went_back_from_stays_away() {
     assert_eq!(bed.upload(&live, Do::Live, 4, CLOSED), Ok(Done::Live), "the next number goes on");
 }
 
+/// A site without a single deploy key has such files too: a server of the network was cut off while it gave a version of the owner.
+#[test]
+fn an_unfinished_file_of_another_server_goes_after_a_day_also_where_there_is_no_deploy_key() {
+    let bed = Bed::new();
+    assert!(!crate::deploykey::list::dir(&bed.site).is_dir());
+    let folder = bed.site.incoming_dir();
+    let begun = |name: &str, hours: u64| {
+        let file = fs::File::create(folder.join(name)).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3_600)).unwrap();
+    };
+    for (name, hours) in [("shared-0a.sdt.0b.part", 25), ("shared-0c.sdt.0b.part", 1), ("another.sdt", 25)] {
+        begun(name, hours);
+    }
+    assert!(settle(&bed.site, &roomy(), NOW).is_empty());
+    let left = |name: &str| folder.join(name).exists();
+    assert_eq!((left("shared-0a.sdt.0b.part"), left("shared-0c.sdt.0b.part"), left("another.sdt")), (false, true, true));
+}
+
 #[test]
 fn a_key_with_no_previews_makes_none() {
     let bed = Bed::new();
@@ -356,7 +374,7 @@ fn a_preview_beside_a_sign_in_or_an_app_takes_a_key_that_may_go_live() {
     let bed = Bed::new();
     let (preview, live) = (bed.key("previews", May::Preview), bed.key("live", May::Live));
     assert_eq!(bed.upload(&preview, Do::Preview, 2, CLOSED), Ok(Done::Preview), "a site for everybody, without a program");
-    let own = crate::control::proxy_fingerprint(&bed.proxy).unwrap();
+    let own = crate::serverlist::here(&bed.proxy).unwrap();
     let change = visitors::Change::Settings(serde_json::json!({"mode": "passkeys"}));
     let settings = visitors::next(HOST, &[own], None, &change, NOW, &mut azul_crypto::rng::OsRng).unwrap();
     let text = access::sign(&settings, &bed.owner, NOW, &mut azul_crypto::rng::OsRng).unwrap();
@@ -499,7 +517,7 @@ fn a_list_that_is_damaged_closes_the_previews_and_the_door() {
     assert!(bed.upload(&secret, Do::Live, 3, CLOSED).is_err());
     assert_eq!(bed.live(), 1);
     // The owner sends a new one, and all of it is back.
-    let own = crate::control::proxy_fingerprint(&bed.proxy).unwrap();
+    let own = crate::serverlist::here(&bed.proxy).unwrap();
     let held = list::Keys::parse_body(list::unsigned(&good)).unwrap();
     let again = next(HOST, &[own], Some(&held), &Change::Servers, NOW + 1).unwrap();
     accept(&bed.proxy, &sign(&again, &bed.owner, NOW, &mut azul_crypto::rng::OsRng).unwrap(), NOW).unwrap();

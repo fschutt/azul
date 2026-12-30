@@ -553,7 +553,7 @@ fn reached(all: &[std::net::SocketAddr]) -> Option<TcpStream> {
 /// speaks to the door as to the server itself. Only a public address is reached: it is looked up here, and what was looked at is what is called.
 fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer: &mut TcpStream, asks: Option<&[u8]>) {
     let found = std::net::ToSocketAddrs::to_socket_addrs(&(host, port)).map(Iterator::collect::<Vec<_>>).unwrap_or_default();
-    let open = |at: &std::net::SocketAddr| !shared.setup.public_only || (door_out::is_public(at.ip()) && !door_out::is_of_this_network(at.ip()));
+    let open = |at: &std::net::SocketAddr| !shared.setup.public_only || door_out::is_outside(at.ip());
     if !found.is_empty() && !found.iter().any(open) {
         return refuse_greeting(writer, 403, "azci: only a public address is reached");
     }

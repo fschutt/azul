@@ -35,6 +35,7 @@ use crate::{
     compiled::Compiled,
     dbdoor::{Connections, DbDoor},
     engine::{self, Engine, Line, NoLine},
+    functions::pool::Together,
     gate::Gate,
     http,
     jobs::JobStand,
@@ -54,20 +55,110 @@ use crate::{
 
 /// What every instance of a runner shares.
 pub struct Context {
+    /// The folder of the runner, or the one of a network in it ([`Context::in_the_home`]).
     pub home: PathBuf,
     pub engine: Engine,
     pub limits: Limits,
     pub ports: Arc<PortPool>,
     /// The ports that the apps are called from.
-    pub callers: Callers,
+    pub callers: Arc<Callers>,
     /// The runtimes that are compiled for all sites.
-    pub compiled: Compiled,
+    pub compiled: Arc<Compiled>,
     /// The workers of every app of the runner, which share its memory.
-    pub crews: Crews,
+    pub crews: Arc<Crews>,
     /// The hard caps on the memory of the apps.
     pub caps: Arc<Caps>,
     /// The bodies of the visitors of all sites that lie on the disk.
     pub on_disk: Arc<OnDisk>,
+    /// The versions of all sites, for the limit on how many run at once.
+    pub versions: Arc<Census>,
+    /// The sandboxes of the server functions of all networks, for the limit on how many there are at once.
+    pub sandboxes: Arc<Together>,
+}
+
+impl Context {
+    /// The same machine for another network, whose files lie in `home`.
+    #[must_use]
+    pub fn in_the_home(&self, home: PathBuf) -> Context {
+        Context {
+            home,
+            engine: self.engine.clone(),
+            limits: self.limits.clone(),
+            ports: Arc::clone(&self.ports),
+            callers: Arc::clone(&self.callers),
+            compiled: Arc::clone(&self.compiled),
+            crews: Arc::clone(&self.crews),
+            caps: Arc::clone(&self.caps),
+            on_disk: Arc::clone(&self.on_disk),
+            versions: Arc::clone(&self.versions),
+            sandboxes: Arc::clone(&self.sandboxes),
+        }
+    }
+}
+
+/// The versions that a runner has started and that are still there, of the sites of all networks, and the ones that are about to start.
+#[derive(Debug, Default)]
+pub struct Census(Mutex<Counted>);
+
+#[derive(Debug, Default)]
+struct Counted {
+    there: Vec<Weak<Instance>>,
+    /// The places that are taken, whose version has not started yet.
+    coming: usize,
+}
+
+/// The place of a version that starts soon. It is free again when this is dropped.
+#[derive(Debug)]
+pub struct Place<'a>(&'a Census);
+
+impl Census {
+    fn counted(&self) -> std::sync::MutexGuard<'_, Counted> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Takes a place for one more version when fewer than `most` run or are about to. So two networks do not both take the last one, and no folder is
+    /// copied for a version that has none.
+    ///
+    /// # Errors
+    ///
+    /// What `full` makes of the number of versions.
+    pub fn place<E>(&self, most: usize, full: impl FnOnce(usize) -> E) -> Result<Place<'_>, E> {
+        let mut counted = self.counted();
+        counted.there.retain(|one| one.strong_count() > 0);
+        let running = counted.there.iter().filter_map(Weak::upgrade).filter(|one| one.is_running()).count();
+        let taken = running.saturating_add(counted.coming);
+        if taken >= most {
+            return Err(full(taken));
+        }
+        counted.coming = counted.coming.saturating_add(1);
+        Ok(Place(self))
+    }
+}
+
+impl Place<'_> {
+    /// Starts the version. Until it stands in the list the place counts for it, and never both do.
+    ///
+    /// # Errors
+    ///
+    /// What `start` says.
+    pub fn start<E>(self, start: impl FnOnce() -> Result<Arc<Instance>, E>) -> Result<Arc<Instance>, E> {
+        let started = start()?;
+        self.give_back(Some(&started));
+        std::mem::forget(self);
+        Ok(started)
+    }
+
+    fn give_back(&self, started: Option<&Arc<Instance>>) {
+        let mut counted = self.0.counted();
+        counted.coming = counted.coming.saturating_sub(1);
+        counted.there.extend(started.map(Arc::downgrade));
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.give_back(None);
+    }
 }
 
 /// What every version of one site shares: its log, its gate and the memory of the site.
@@ -640,6 +731,12 @@ impl Instance {
             self.waits_for_rest.store(false, Ordering::SeqCst);
             self.restart(Wish::Broken(why.to_string()));
         }
+    }
+
+    /// Whether it has a process or gets one: such a version counts against the limits of the runner.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        matches!(self.state(), State::Starting | State::Unset | State::Ready)
     }
 
     /// Ends the process now (TERM, KILL after the grace) and stops the supervisor.

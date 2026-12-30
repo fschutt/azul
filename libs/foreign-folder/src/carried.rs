@@ -231,6 +231,16 @@ pub enum Format {
     Sha256,
 }
 
+impl Format {
+    /// What `extensions.objectformat` has to say. `None`: git needs no such line for SHA-1.
+    pub(crate) fn needed(self) -> Option<&'static str> {
+        match self {
+            Format::Sha1 => None,
+            Format::Sha256 => Some("sha256"),
+        }
+    }
+}
+
 /// What of the settings the data needs. Nothing else is taken over, no address of another repository and no other file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
@@ -267,6 +277,15 @@ impl fmt::Display for NoLayout {
     }
 }
 
+/// The settings that stand in a `config`.
+pub(crate) fn read(config: &[u8]) -> Result<Settings, NoLayout> {
+    if config.len() > CONFIG_BYTES {
+        return Err(NoLayout::TooLarge);
+    }
+    let config = std::str::from_utf8(config).map_err(|_| NoLayout::NotText)?;
+    Settings::read(config).map_err(NoLayout::NoConfig)
+}
+
 impl Layout {
     /// Reads it out of the `config` of a repository.
     ///
@@ -274,11 +293,10 @@ impl Layout {
     ///
     /// [`NoLayout`]: the data is kept in a way that this version does not know.
     pub fn read(config: &[u8]) -> Result<Layout, NoLayout> {
-        if config.len() > CONFIG_BYTES {
-            return Err(NoLayout::TooLarge);
-        }
-        let config = std::str::from_utf8(config).map_err(|_| NoLayout::NotText)?;
-        let settings = Settings::read(config).map_err(NoLayout::NoConfig)?;
+        Layout::of(&read(config)?)
+    }
+
+    pub(crate) fn of(settings: &Settings) -> Result<Layout, NoLayout> {
         if let Some(other) = settings.0.iter().find(|one| one.section == "extensions" && one.name != "objectformat") {
             return Err(NoLayout::Extension(other.name.clone()));
         }

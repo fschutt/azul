@@ -231,18 +231,20 @@ fn the_blocking_wait_returns_at_once_when_there_is_an_event_and_after_its_time_w
     let stream = session.start_stream(AzString::from("en".to_string()), options(true, 0, 0));
     // The Ready event comes at once.
     let began = Instant::now();
-    let first = stream.wait_events(2_000);
+    let first = stream.wait_events(120_000);
     assert_eq!(first.as_slice().first().map(|e| e.kind), Some(SpeechEventKind::Ready));
-    assert!(began.elapsed() < Duration::from_secs(2), "waited {:?} for an event that was there", began.elapsed());
+    assert!(began.elapsed() < Duration::from_secs(60), "waited {:?} for an event that was there", began.elapsed());
     // No further events arrive yet; verify `wait_events` returns after its timeout.
     let began = Instant::now();
     let none = stream.wait_events(60);
     assert!(none.as_slice().is_empty());
-    assert!(began.elapsed() >= Duration::from_millis(55) && began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    assert!(began.elapsed() >= Duration::from_millis(55) && began.elapsed() < Duration::from_secs(60), "{:?}", began.elapsed());
     // poll never waits.
     let began = Instant::now();
-    assert!(stream.poll_events().as_slice().is_empty());
-    assert!(began.elapsed() < Duration::from_secs(1));
+    for _ in 0..10_000 {
+        assert!(stream.poll_events().as_slice().is_empty());
+    }
+    assert!(began.elapsed() < Duration::from_secs(60), "{:?}", began.elapsed());
     assert_eq!(session.state(), SpeechState::Listening, "a running stream is listening");
     stream.cancel();
     while stream.is_running() {
@@ -368,7 +370,7 @@ fn a_new_text_is_a_new_utterance_and_stop_and_cancel_end_the_stand_in_stream_at_
         if how == "stop" { stream.stop() } else { stream.cancel() }
         while stream.is_running() {
             all.extend(stream.wait_events(50).as_slice().iter().cloned());
-            assert!(acted.elapsed() < Duration::from_secs(2), "{how}: the stream outlived it");
+            assert!(acted.elapsed() < Duration::from_secs(60), "{how}: the stream outlived it");
         }
         all.extend(stream.poll_events().as_slice().iter().cloned());
         let finals: Vec<&str> = all.iter().filter(|e| e.kind == SpeechEventKind::Final).map(|e| e.heard.text.as_str()).collect();

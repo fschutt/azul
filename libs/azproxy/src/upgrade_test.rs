@@ -182,7 +182,7 @@ impl Server {
         fs::write(at.join("unit"), "unit of 0.2.0\n").unwrap();
         fs::write(at.join("runit"), "unit of 0.1.0\n").unwrap();
         fs::write(at.join("conf"), "azproxy-config 1\nbind 127.0.0.1\nport 8080\n").unwrap();
-        fs::create_dir_all(at.join("root/sites/pages.test")).unwrap();
+        fs::create_dir_all(at.join(format!("root/networks/{}.1/sites/pages.test", "5a".repeat(16)))).unwrap();
         fs::create_dir_all(at.join("codes")).unwrap();
         fs::create_dir_all(at.join("tls")).unwrap();
         fs::create_dir_all(at.join("starts")).unwrap();

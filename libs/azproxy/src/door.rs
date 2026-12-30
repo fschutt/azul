@@ -155,10 +155,11 @@ impl Door {
     /// As [`listen`], and a sentence when no thread can be started.
     pub fn open(socket: &Path, group: Option<u32>, name: &'static str, most: Most, serve: Serve) -> Result<Door, String> {
         let (listener, made) = listen(socket, group)?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
+        // Made before the thread: when none can be started, the end of this takes the socket away.
+        let door = Door { socket: socket.to_path_buf(), stop: Arc::default(), made };
+        let flag = Arc::clone(&door.stop);
         thread::Builder::new().name(format!("{name}-door")).spawn(move || crate::fault::again(format_args!("the door of {name}"), &|| flag.load(Ordering::SeqCst), &mut || accept(&listener, &flag, name, most, &serve))).map_err(|error| format!("no thread for {}: {error}", socket.display()))?;
-        Ok(Door { socket: socket.to_path_buf(), stop, made })
+        Ok(door)
     }
 
     #[must_use]
@@ -176,10 +177,18 @@ impl Drop for Door {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         // Another one in its place is not ours to close.
-        if self.in_place() {
-            if let Err(error) = UnixStream::connect(&self.socket).and_then(|_| fs::remove_file(&self.socket)) {
-                eprintln!("azproxy: {} is not closed: {error}", self.socket.display());
-            }
+        if !self.in_place() {
+            return;
+        }
+        // The thread waits for a connection: this one wakes it, and it ends. When a door is closed right after it was opened, its thread may have ended before it
+        // ever waited: then the connection is refused, and only the file is left.
+        match UnixStream::connect(&self.socket) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+            Err(error) => eprintln!("azproxy: the thread of {} cannot be told to end: {error}", self.socket.display()),
+        }
+        if let Err(error) = fs::remove_file(&self.socket) {
+            eprintln!("azproxy: {} cannot be removed: {error}", self.socket.display());
         }
     }
 }

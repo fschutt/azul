@@ -38,8 +38,15 @@ mod on_unix {
 
     use super::*;
 
+    /// A child in a group of its own that does what the words say.
+    fn child_of(words: &[&str]) -> Command {
+        let mut command = Command::new(azul_testroom::child());
+        command.args(words).process_group(0);
+        command
+    }
+
     fn sleeping() -> Child {
-        Command::new("/bin/sleep").arg("120").process_group(0).spawn().unwrap()
+        child_of(&["wait", "120000"]).spawn().unwrap()
     }
 
     /// A child and what it is.
@@ -71,7 +78,7 @@ mod on_unix {
 
     #[test]
     fn a_child_that_has_ended_counts_until_its_parent_has_waited() {
-        let mut child = Command::new("/bin/sleep").arg("0").process_group(0).spawn().unwrap();
+        let mut child = child_of(&[]).spawn().unwrap();
         has_ended(&child);
         // a program that ends at once has a moment all the same
         let process = Process::of(child.id()).unwrap();
@@ -98,8 +105,8 @@ mod on_unix {
 
     #[test]
     fn a_group_ends_also_when_the_one_that_led_it_is_gone() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "sleep 120 & echo $!"]).process_group(0).stdout(std::process::Stdio::piped());
+        let mut command = child_of(&["leave", "120000", "out", "{child}"]);
+        command.stdout(std::process::Stdio::piped());
         let (mut child, process) = begun(command);
         let mut line = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
@@ -125,8 +132,8 @@ mod on_unix {
 
     #[test]
     fn a_group_ends_also_while_nobody_has_waited_for_the_one_that_led_it() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "sleep 120 & echo $!"]).process_group(0).stdout(std::process::Stdio::piped());
+        let mut command = child_of(&["leave", "120000", "out", "{child}"]);
+        command.stdout(std::process::Stdio::piped());
         let (mut child, process) = begun(command);
         let mut line = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
@@ -143,8 +150,8 @@ mod on_unix {
 
     #[test]
     fn a_process_in_the_group_of_others_does_not_take_them_along() {
-        let mut command = Command::new("/bin/sleep");
-        command.arg("120");
+        let mut command = Command::new(azul_testroom::child());
+        command.args(["wait", "120000"]);
         let (mut child, process) = begun(command);
         assert_eq!(process.end(What::ItsGroup), Ended::NoGroup);
         assert_eq!(child.try_wait().unwrap(), None);
@@ -169,7 +176,7 @@ mod on_windows {
 
     #[test]
     fn only_the_process_itself_ends() {
-        let mut child = Command::new("cmd.exe").args(["/c", "ping -n 120 127.0.0.1 >NUL"]).stdin(Stdio::null()).spawn().unwrap();
+        let mut child = Command::new(azul_testroom::child()).args(["wait", "120000"]).stdin(Stdio::null()).spawn().unwrap();
         let process = Process::of(child.id()).unwrap();
         let earlier = Process { moment: format!("1{}", process.moment), ..process.clone() };
         assert_eq!((earlier.end(What::TheProcess), earlier.end(What::ItsGroup)), (Ended::Gone, Ended::Gone));

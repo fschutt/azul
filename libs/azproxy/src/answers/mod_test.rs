@@ -106,8 +106,10 @@ fn nobody_waits_for_an_answer_that_is_not_asked_yet_and_what_a_page_asked_meanwh
     let old = answers.old(10);
     assert_eq!(old.len(), 1);
     let began = Instant::now();
-    assert_eq!(answers.get(&key("a")), Found::Written);
-    assert!(began.elapsed() < Duration::from_millis(500), "the page asks at once: {:?}", began.elapsed());
+    for _ in 0..60 {
+        assert_eq!(answers.get(&key("a")), Found::Written);
+    }
+    assert!(began.elapsed() < Duration::from_secs(60), "the page asks at once, and does not wait almost two seconds each time: {:?}", began.elapsed());
     keep(&answers, "a", 10, 1);
     assert_eq!(answers.begins(&old[0]), None, "the answer of the page is new");
     assert!(is_kept(&answers, "a"));

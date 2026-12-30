@@ -32,7 +32,7 @@ use iroh::{endpoint::Connection, Endpoint, EndpointId};
 use n0_future::StreamExt;
 use serde_json::{json, Value};
 
-use crate::{job::Spec, refusal::Refusal};
+use crate::{file_worker::Worker, job::Spec, refusal::Refusal};
 
 use super::{
     blobs::{self, BlobStore, Giving, Manifest},
@@ -1017,7 +1017,7 @@ fn signed_job(link: &Link, identity: &Identity, store: &BlobStore, files: Files,
     crate::package::only_here(&spec.packages)?;
     let target = link.peer().to_string();
     let tree = store.put(&files.manifest.to_bytes())?;
-    let giving = Giving::new(link.network(), store);
+    let giving = Giving::new(link.network(), *link.peer(), store);
     giving.allow(tree.clone(), store.path(&tree));
     files.paths.into_iter().chain(files.tools).for_each(|(id, path)| giving.allow(id, path));
     let text = spec.to_text();
@@ -1035,7 +1035,7 @@ fn signed_job(link: &Link, identity: &Identity, store: &BlobStore, files: Files,
 /// prove that with this function.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub async fn submit(link: &Link, identity: &Identity, store: &BlobStore, files: Files, spec: &Spec, out: Option<&Path>, now: u64, log: &mut (dyn Write + Send)) -> Result<Outcome, SubmitError> {
+pub async fn submit(link: &Link, identity: &Identity, store: &BlobStore, files: Files, spec: &Spec, out: Option<Results<'_>>, now: u64, log: &mut (dyn Write + Send)) -> Result<Outcome, SubmitError> {
     let sending = signed_job(link, identity, store, files, spec, now, false, None).map_err(SubmitError::never)?;
     let giving = tokio::spawn(blobs::give_on(link.clone(), sending.giving.clone()));
     let result = submit_on(link, store, &sending, out, log).await;
@@ -1078,7 +1078,7 @@ pub(crate) async fn start_on_within(link: &Link, ask: &Ask, body: &[u8], answer:
 }
 
 #[cfg(test)]
-async fn submit_on(link: &Link, store: &BlobStore, sending: &Sending, out: Option<&Path>, log: &mut (dyn Write + Send)) -> Result<Outcome, SubmitError> {
+async fn submit_on(link: &Link, store: &BlobStore, sending: &Sending, out: Option<Results<'_>>, log: &mut (dyn Write + Send)) -> Result<Outcome, SubmitError> {
     let mut talk = link.talk().await.map_err(SubmitError::silent)?;
     talk.put(&sending.ask, &sending.body).await.map_err(SubmitError::silent)?;
     let begun = |why: String| SubmitError { why, begun: Begun::Maybe };
@@ -1096,6 +1096,14 @@ async fn submit_on(link: &Link, store: &BlobStore, sending: &Sending, out: Optio
     }
 }
 
+/// Where the files that a job wrote go.
+#[derive(Clone, Copy, Debug)]
+pub struct Results<'a> {
+    pub to: &'a Path,
+    /// Who writes them there.
+    pub worker: &'a Result<Worker, String>,
+}
+
 /// The end of a job as the box says it.
 struct End {
     status: JobStatus,
@@ -1106,7 +1114,7 @@ struct End {
 
 impl End {
     /// Takes the files that the job wrote into the folder `out` (when there is one), and tells the box when all of them are here.
-    async fn take(self, link: &Link, mut talk: Talk, store: &BlobStore, out: Option<&Path>) -> Result<Outcome, Follow> {
+    async fn take(self, link: &Link, mut talk: Talk, store: &BlobStore, out: Option<Results<'_>>) -> Result<Outcome, Follow> {
         let mut list = Vec::new();
         loop {
             match talk.hear(Duration::from_secs(FRAME_WAIT_S)).await.map_err(Follow::none)? {
@@ -1118,7 +1126,7 @@ impl End {
         }
         let taken = match out {
             None => Taken::default(),
-            Some(dir) => take_outputs(link, store, &self.outputs, &list, dir).await.map_err(|why| if link.is_gone() { Follow::Broken(why) } else { Follow::Refused(why) })?,
+            Some(into) => take_outputs(link, store, &self.outputs, &list, into).await.map_err(|why| if link.is_gone() { Follow::Broken(why) } else { Follow::Refused(why) })?,
         };
         // a box that is not told keeps the files, so that they can be asked for again
         if taken.missing.is_empty() && talk.put(&Ask::Fetched, &[]).await.is_ok() {
@@ -1141,9 +1149,9 @@ impl Taken {
     }
 }
 
-/// The files that the box says the job wrote, taken into the folder `dir`. An error is for a link or a disk that broke; what the box
+/// The files that the box says the job wrote, taken into the folder of `into`. An error is for a link or a disk that broke; what the box
 /// does not give is in `missing`.
-async fn take_outputs(link: &Link, store: &BlobStore, outputs: &Outputs, list: &[u8], dir: &Path) -> Result<Taken, String> {
+async fn take_outputs(link: &Link, store: &BlobStore, outputs: &Outputs, list: &[u8], into: Results<'_>) -> Result<Taken, String> {
     let count = match outputs {
         Outputs::Listed { count: 0 } => return Ok(Taken::default()),
         Outputs::Listed { count } => *count,
@@ -1172,8 +1180,8 @@ async fn take_outputs(link: &Link, store: &BlobStore, outputs: &Outputs, list: &
         }
         manifest.entries.retain(|entry| entry.id != not_here.id);
     }
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    blobs::materialize(&manifest, store, dir)?;
+    fs::create_dir_all(into.to).map_err(|e| format!("{}: {e}", into.to.display()))?;
+    blobs::materialize(into.worker.clone()?, &manifest, store, into.to)?;
     // the files are where the job's folder wants them; the second copy in the store goes
     for want in &wants {
         // drop: what stays in the store is cleaned when it is full
@@ -1251,7 +1259,7 @@ pub async fn cancel_job(link: &Link, identity: &Identity, job: &str, now: u64) -
 /// Follows the job `job` on the box: its log from byte `offset` goes to `log` while it runs, and when it has ended the files it
 /// wrote go to `out` (when there is one). A job that ended long ago answers at once with the rest of its log.
 #[allow(clippy::too_many_arguments)]
-pub async fn attach(link: &Link, identity: &Identity, store: &BlobStore, job: &str, offset: u64, out: Option<&Path>, log: &mut (dyn Write + Send), now: u64) -> Result<Outcome, Follow> {
+pub async fn attach(link: &Link, identity: &Identity, store: &BlobStore, job: &str, offset: u64, out: Option<Results<'_>>, log: &mut (dyn Write + Send), now: u64) -> Result<Outcome, Follow> {
     let mut talk = ask_job(link, identity, "attach", job, offset, now).await?;
     let mut taken = offset;
     // the stream stays open until the files are here: the box gives them until it hears no more

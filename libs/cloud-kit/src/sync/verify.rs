@@ -39,7 +39,7 @@ use super::{
     oplog::{Op, OpKind, OpLog},
     problems::{Code, Problem, Severity, Tally},
     remote::RemoteFile,
-    root, synced_index, synced_publish, BlobIndex, LocalRoot, SyncOptions, SyncRemote, Target,
+    root, synced_index, synced_publish, BlobIndex, LocalRoot, SyncOptions, SyncRemote, Target, Version,
     TempBlob,
 };
 use crate::{
@@ -301,17 +301,13 @@ fn run<R: SyncRemote + ?Sized>(
                 &hash,
                 Fingerprint::of(&st),
                 file,
+                made_here.origin(&entry.hash),
                 point,
             )
             .is_ok(),
             _ => false,
         };
         if restored {
-            // It came down from the drive again, into a new file without the mark of the old one.
-            match made_here.origin(&entry.hash) {
-                Origin::ThisDevice => {}
-                Origin::Elsewhere => super::mark_from_elsewhere(&path_of(&root.path, &key)),
-            }
             report.restored.push(key.clone());
             if let Some(now) = entry_now(&root.path, &key, &entry.hash) {
                 index.files.insert(key.clone(), now);
@@ -421,6 +417,7 @@ fn restore<R: SyncRemote + ?Sized>(
     damaged: &str,
     seen: Fingerprint,
     file: &RemoteFile,
+    origin: Origin,
     point: &dyn Fn(&str),
 ) -> CloudResult<()> {
     // The base's key of a damaged copy: a record of this device's, walked to and never made; the copy is replaced in
@@ -436,7 +433,7 @@ fn restore<R: SyncRemote + ?Sized>(
         Replacement::Bytes(remote_side.fetch(key, &file.hash, file.size)?)
     };
     let (trash, target, rel) = root::trash_target(tree, key, stamp)?;
-    let publish = synced_publish(Expect::Is(seen), file.exec, file.modified_ns());
+    let publish = synced_publish(Expect::Is(seen), Version { exec: file.exec, mtime_ns: file.modified_ns(), origin });
     let old = dir.lstat(name).ok();
     let spool;
     let spooled;

@@ -30,3 +30,7 @@ unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+
+[dev-dependencies]
+# Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.
+azlin-testroom = { path = "../testroom" }

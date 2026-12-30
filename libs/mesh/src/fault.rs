@@ -103,7 +103,7 @@ impl From<NoProof> for Fault {
     fn from(why: NoProof) -> Fault {
         match why {
             NoProof::OtherForm => Fault::OtherVersion,
-            NoProof::Malformed | NoProof::NotSigned => Fault::NoProof(why),
+            NoProof::Malformed | NoProof::OtherKind(_) | NoProof::NotSigned => Fault::NoProof(why),
         }
     }
 }

@@ -15,6 +15,8 @@
 //! an unknown line or a value that is not of its shape is refused with a sentence. This module reads only what
 //! a packager needs of it ([`Target`]); `azproxy` checks the rest (the login, the address to bind, the object)
 //! when it reads the same record for itself. Every file is read with a cap.
+//!
+//! `azproxy` also decides what a proxy may be called, when it writes the record. Here a name has to be one plain part of a path ([`plain_part`]).
 
 use std::{
     fs,
@@ -35,8 +37,6 @@ use crate::{
 pub const RECORD_HEADER: &str = "azproxy-record 1";
 /// The first line of a site id file.
 pub const SITE_HEADER: &str = "azproxy-site-id 1";
-/// The longest name of a proxy.
-pub const NAME_MAX: usize = 32;
 /// The most bytes of a record or a site id file.
 pub const MAX_FILE_BYTES: usize = 16 * 1024;
 /// The longest host name of a site.
@@ -104,7 +104,8 @@ pub fn plain_object(object: &str) -> bool {
 }
 
 /// Whether `text` can be the user or the host of a login: what `ssh` takes without quoting (letters, digits, `.`, `_`, `-`; not first a dot
-/// or a dash, so that it is never read as an option). The one rule of every program that builds an `ssh` call from a record.
+/// or a dash, so that it is never read as an option). The one rule of every program that builds an `ssh` call from a record. The name of a file in the
+/// folder of [`home_dir`] is checked with it too: `../x` and `.part` are none.
 #[must_use]
 pub fn plain_part(text: &str) -> bool {
     !text.is_empty() && text.len() <= 253 && !text.starts_with(['-', '.']) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
@@ -120,12 +121,6 @@ pub fn split_login(login: &str) -> Option<(&str, &str)> {
 #[must_use]
 pub fn valid_bind(bind: &str) -> bool {
     bind.parse::<std::net::IpAddr>().is_ok()
-}
-
-/// Whether `name` can name a proxy: letters, digits, `.`, `_`, `-`; not first a dot or a dash.
-#[must_use]
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= NAME_MAX && !name.starts_with(['.', '-']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// Whether `host` can name a site: a host name in lower case without a port (letters, digits, `-` and `.`; not
@@ -313,7 +308,7 @@ pub(crate) fn read_capped(path: &Path) -> Result<String> {
 /// says what to run), `sdt-record` for a record that is damaged, `sdt-io` for the disk.
 pub fn load(home: &Path, name: &str) -> Result<Target> {
     let unknown = || SdtError::input("sdt-no-proxy", format!("there is no proxy {name:?} on this computer. Install one: azproxy install --ssh USER@HOST --key FILE --name {name}"));
-    if !valid_name(name) {
+    if !plain_part(name) {
         return Err(unknown());
     }
     let path = home.join("proxies").join(name);
@@ -326,7 +321,7 @@ pub fn load(home: &Path, name: &str) -> Result<Target> {
 /// The names of the proxies installed from this computer, sorted (at most [`MAX_PROXIES`]).
 #[must_use]
 pub fn proxies(home: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(home.join("proxies")).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| valid_name(name)).collect();
+    let mut names: Vec<String> = fs::read_dir(home.join("proxies")).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| plain_part(name)).collect();
     names.sort();
     names.truncate(MAX_PROXIES);
     names
@@ -341,7 +336,7 @@ pub fn proxies(home: &Path) -> Vec<String> {
 /// fit as a file name, `sdt-site-file` for an id file that is damaged, `sdt-rng` when the random source fails,
 /// `sdt-io` for the disk.
 pub fn site_id(home: &Path, name: &str, site: Option<&str>, rng: &mut dyn Rng) -> Result<[u8; 16]> {
-    if !valid_name(name) {
+    if !plain_part(name) {
         return Err(SdtError::input("sdt-name", format!("{name:?} cannot name a proxy")));
     }
     let file = match site {

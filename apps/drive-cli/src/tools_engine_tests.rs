@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use crate::{
     testdir::TestDir,
     tools::{
-        engines::{self, DbOptions, Method},
+        engines::{self, DbOptions, How, Method},
         ping::{self, Kind},
         proc::{ChildReader, ExitInfo, ProcSpec, Runner, SystemRunner},
         status::{self, RunRecord},
@@ -36,6 +36,14 @@ fn options(engine: &str) -> DbOptions {
 
 fn plan(o: &DbOptions) -> engines::DumpPlan {
     engines::plan(o, &FakeRunner::default()).unwrap()
+}
+
+/// The program that a plan starts.
+fn tool(p: &engines::DumpPlan) -> &ProcSpec {
+    match &p.how {
+        How::Program(spec) => spec,
+        other => panic!("no program is started: {other:?}"),
+    }
 }
 
 fn refused(o: &DbOptions) -> String {
@@ -71,19 +79,19 @@ fn postgres_is_dumped_in_the_custom_format_without_a_password_prompt() {
     o.user = Some("shop".to_string());
     let p = plan(&o);
     assert_eq!((p.engine.as_str(), p.kind.as_str()), ("postgres", "pgdump"));
-    assert_eq!(p.spec.program, "pg_dump");
+    assert_eq!(tool(&p).program, "pg_dump");
     assert_eq!(
-        p.spec.args,
+        tool(&p).args,
         ["--format=custom", "--no-password", "--dbname=shop", "--host=db.internal", "--port=5433", "--username=shop"]
     );
-    assert!(p.spec.env.is_empty() && p.secret_files.is_empty() && p.output_file.is_none());
+    assert!(tool(&p).env.is_empty() && p.secret_files.is_empty() && p.output_file.is_none());
     assert_eq!(p.probe.as_ref().unwrap().args, ["--version"]);
 
     let mut all = options("postgres");
     all.all = true;
     all.database = None;
     let p = plan(&all);
-    assert_eq!((p.spec.program.as_str(), p.kind.as_str()), ("pg_dumpall", "sql"));
+    assert_eq!((tool(&p).program.as_str(), p.kind.as_str()), ("pg_dumpall", "sql"));
 
     let mut none = options("postgres");
     none.database = None;
@@ -100,24 +108,24 @@ fn a_password_is_a_file_or_a_variable_of_the_child_and_never_an_argument() {
     let file = &p.secret_files[0];
     assert_eq!(file.path, Path::new("/work/run-1/pgpass"));
     assert_eq!(std::str::from_utf8(&file.bytes).unwrap(), "*:*:*:shop:pa\\:ss\\\\w'rd\"\n");
-    assert_eq!(p.spec.env, [("PGPASSFILE".to_string(), "/work/run-1/pgpass".to_string())]);
+    assert_eq!(tool(&p).env, [("PGPASSFILE".to_string(), "/work/run-1/pgpass".to_string())]);
 
     let mut o = options("mysql");
     o.password = Some(Zeroizing::new(secret.to_string()));
     let p = plan(&o);
-    assert_eq!(p.spec.args[0], "--defaults-extra-file=/work/run-1/client.cnf", "it must be the first argument");
+    assert_eq!(tool(&p).args[0], "--defaults-extra-file=/work/run-1/client.cnf", "it must be the first argument");
     assert_eq!(std::str::from_utf8(&p.secret_files[0].bytes).unwrap(), "[client]\npassword=\"pa:ss\\\\w'rd\\\"\"\n");
 
     let mut o = options("mongodb");
     o.password = Some(Zeroizing::new(secret.to_string()));
     let p = plan(&o);
-    assert!(p.spec.args.contains(&"--config=/work/run-1/mongo.yaml".to_string()));
+    assert!(tool(&p).args.contains(&"--config=/work/run-1/mongo.yaml".to_string()));
 
     let mut o = options("redis");
     o.database = None;
     o.password = Some(Zeroizing::new(secret.to_string()));
     let p = plan(&o);
-    assert_eq!(p.spec.env, [("REDISCLI_AUTH".to_string(), secret.to_string())]);
+    assert_eq!(tool(&p).env, [("REDISCLI_AUTH".to_string(), secret.to_string())]);
 
     for engine in ["postgres", "mysql", "mariadb", "mongodb", "redis"] {
         let mut o = options(engine);
@@ -126,7 +134,7 @@ fn a_password_is_a_file_or_a_variable_of_the_child_and_never_an_argument() {
         }
         o.password = Some(Zeroizing::new("hunter2".to_string()));
         let p = plan(&o);
-        assert!(p.spec.args.iter().all(|a| !a.contains("hunter2")), "{engine}: {:?}", p.spec.args);
+        assert!(tool(&p).args.iter().all(|a| !a.contains("hunter2")), "{engine}: {:?}", tool(&p).args);
         let shown = format!("{p:?}");
         assert!(!shown.contains("hunter2"), "{engine}: the debug text of a plan shows no secret");
     }
@@ -135,21 +143,21 @@ fn a_password_is_a_file_or_a_variable_of_the_child_and_never_an_argument() {
 #[test]
 fn mysql_and_mariadb_dump_in_one_transaction() {
     let p = plan(&options("mysql"));
-    assert_eq!(p.spec.program, "mysqldump");
+    assert_eq!(tool(&p).program, "mysqldump");
     assert_eq!(p.kind, "sql");
-    assert!(p.spec.args.contains(&"--single-transaction".to_string()));
-    assert_eq!(p.spec.args.last().map(String::as_str), Some("shop"));
+    assert!(tool(&p).args.contains(&"--single-transaction".to_string()));
+    assert_eq!(tool(&p).args.last().map(String::as_str), Some("shop"));
 
     let runner = FakeRunner::default();
-    assert_eq!(engines::plan(&options("mariadb"), &runner).unwrap().spec.program, "mysqldump");
+    assert_eq!(tool(&engines::plan(&options("mariadb"), &runner).unwrap()).program, "mysqldump");
     runner.table.lock().unwrap().insert("mariadb-dump".to_string(), Program::default());
     let p = engines::plan(&options("mariadb"), &runner).unwrap();
-    assert_eq!((p.spec.program.as_str(), p.engine.as_str()), ("mariadb-dump", "mariadb"));
+    assert_eq!((tool(&p).program.as_str(), p.engine.as_str()), ("mariadb-dump", "mariadb"));
 
     let mut all = options("mysql");
     all.all = true;
     all.database = None;
-    assert!(plan(&all).spec.args.contains(&"--all-databases".to_string()));
+    assert!(tool(&plan(&all)).args.contains(&"--all-databases".to_string()));
 }
 
 #[test]
@@ -157,25 +165,23 @@ fn sqlite_is_a_copy_of_the_file_or_sql_text() {
     let mut o = options("sqlite");
     o.database = Some("/var/lib/app/app.db".to_string());
     let p = plan(&o);
-    assert_eq!((p.spec.program.as_str(), p.kind.as_str()), ("sqlite3", "sqlite"));
-    assert_eq!(p.output_file.as_deref(), Some(Path::new("/work/run-1/sqlite.db")));
-    assert_eq!(
-        p.spec.args,
-        ["-readonly", "-bail", "/var/lib/app/app.db", ".timeout 30000", ".backup '/work/run-1/sqlite.db'"]
-    );
+    assert_eq!(p.kind, "sqlite");
+    let How::SqliteCopy { database, copy } = &p.how else { panic!("{p:?}") };
+    assert_eq!((database.as_path(), copy.as_path()), (Path::new("/var/lib/app/app.db"), Path::new("/work/run-1/sqlite.db")));
 
     o.method = Method::Dump;
     let p = plan(&o);
     assert_eq!(p.kind, "sql");
-    assert!(p.output_file.is_none());
-    assert_eq!(p.spec.args, ["-readonly", "-bail", "/var/lib/app/app.db", ".timeout 30000", ".dump"]);
+    assert!(matches!(&p.how, How::SqliteText { database } if database == Path::new("/var/lib/app/app.db")), "{p:?}");
+
+    // What was for the sqlite3 program has nobody to read it: it is refused, and the message says what to remove.
+    o.extra = vec!["-cmd".to_string(), ".timeout 5".to_string()];
+    let why = refused(&o);
+    assert!(why.contains("backup db sqlite /var/lib/app/app.db") && why.contains("-- -cmd .timeout 5"), "{why}");
 
     let mut host = options("sqlite");
     host.host = Some("db".to_string());
     assert!(refused(&host).contains("no host"));
-    let mut quote = options("sqlite");
-    quote.work_dir = PathBuf::from("/work/it's");
-    assert!(refused(&quote).contains("quote"));
     let mut none = options("sqlite");
     none.database = None;
     assert!(refused(&none).contains("path of the database file"));
@@ -187,18 +193,18 @@ fn mongodb_and_redis_write_to_standard_output_or_a_file() {
     o.host = Some("mongo.internal".to_string());
     o.user = Some("backup".to_string());
     let p = plan(&o);
-    assert_eq!((p.spec.program.as_str(), p.kind.as_str()), ("mongodump", "archive"));
-    assert_eq!(p.spec.args, ["--archive", "--host=mongo.internal", "--username=backup", "--db=shop"]);
+    assert_eq!((tool(&p).program.as_str(), p.kind.as_str()), ("mongodump", "archive"));
+    assert_eq!(tool(&p).args, ["--archive", "--host=mongo.internal", "--username=backup", "--db=shop"]);
     o.all = true;
-    assert!(!plan(&o).spec.args.iter().any(|a| a.starts_with("--db")));
+    assert!(!tool(&plan(&o)).args.iter().any(|a| a.starts_with("--db")));
 
     let mut r = options("redis");
     r.database = None;
     r.host = Some("cache".to_string());
     r.port = Some(6380);
     let p = plan(&r);
-    assert_eq!((p.spec.program.as_str(), p.kind.as_str()), ("redis-cli", "rdb"));
-    assert_eq!(p.spec.args, ["-h", "cache", "-p", "6380", "--rdb", "/work/run-1/dump.rdb"]);
+    assert_eq!((tool(&p).program.as_str(), p.kind.as_str()), ("redis-cli", "rdb"));
+    assert_eq!(tool(&p).args, ["-h", "cache", "-p", "6380", "--rdb", "/work/run-1/dump.rdb"]);
     assert_eq!(p.output_file.as_deref(), Some(Path::new("/work/run-1/dump.rdb")));
     assert!(refused(&options("redis")).contains("no database to name"));
 }
@@ -255,7 +261,7 @@ fn a_password_after_the_double_dash_is_refused() {
     let mut ok = options("postgres");
     ok.extra = vec!["--schema=public".to_string(), "--uri=mongodb://host/db".to_string()];
     let p = plan(&ok);
-    assert!(p.spec.args.ends_with(&["--schema=public".to_string(), "--uri=mongodb://host/db".to_string()]));
+    assert!(tool(&p).args.ends_with(&["--schema=public".to_string(), "--uri=mongodb://host/db".to_string()]));
 }
 
 fn record(ok: bool, finished: u64) -> RunRecord {

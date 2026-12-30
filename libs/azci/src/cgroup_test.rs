@@ -82,7 +82,7 @@ fn a_step_gets_a_folder_with_its_three_limits_and_enters_it_before_its_program_r
     assert_eq!(group.lines(), [format!("azci: cgroup limits of the step: memory.max 12288 MiB, pids.max 4096, cpu.max 700 percent, memory.max 13926 MiB for all steps together ({})", group.dir.display())]);
     assert_eq!(read(&all_of(&source), "memory.max"), (13926u64 << 20).to_string());
     // the program of the command writes its own number into the file of the folder before it starts
-    let mut command = Command::new("true");
+    let mut command = Command::new(azul_testroom::child());
     group.enter(&mut command).unwrap();
     assert!(command.status().unwrap().success());
     assert_eq!(read(&group.dir, "cgroup.procs"), "0");

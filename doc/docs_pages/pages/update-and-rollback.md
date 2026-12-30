@@ -54,7 +54,7 @@ Show the staged version to one browser before anybody else sees it. The link wor
 
 ```bash
 azproxy deploy ./site --network main --percent 0
-azproxy preview --minutes 120
+azproxy site preview --minutes 120
 ```
 
 The link is `https://HOST/?azp-preview=TOKEN`. The proxy answers it with a redirect to the same address without the token, and a cookie that holds the token. Two `--version` flags make two links: one browser on the new version and one on the old.
@@ -62,7 +62,7 @@ The link is `https://HOST/?azp-preview=TOKEN`. The proxy answers it with a redir
 End all preview links of the site:
 
 ```bash
-azproxy preview --revoke
+azproxy site preview --revoke
 ```
 
 Go back. Everybody gets the old version, and the new version stays on the servers:
@@ -103,7 +103,7 @@ azproxy deploy [FOLDER | FILE.sdt | LINK] [--percent N] [--site HOST] [--network
     [--version N] [--old N] [--allow PATH] [--allow-found]
     [--valid-days N]
     [--acme --accept-terms [--email ADDRESS] [--staging] [--new-account]] [--limit NAME=VALUE]
-azproxy preview [--site HOST] ([--version N]... [--minutes M] | --revoke) [--proxy NAME | --network NAME | --root DIR]
+azproxy site preview [HOST] ([--version N]... [--minutes M] | --revoke) [--proxy NAME | --network NAME | --root DIR]
 azproxy rollback [--site HOST] [--proxy NAME | --network NAME | --root DIR]
 azproxy status [NAME] [--network NAME] [--site HOST] [--long] [--json]
 azproxy site (list | show HOST | remove HOST | mode HOST (staged | auto)) [--proxy NAME | --network NAME | --root DIR] [--yes] [--json]
