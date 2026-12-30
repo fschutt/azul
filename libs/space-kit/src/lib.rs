@@ -125,6 +125,7 @@ pub mod desk;
 pub mod documents;
 pub mod folder;
 mod guard;
+mod guest_lists;
 pub mod held;
 mod keys;
 pub mod links;

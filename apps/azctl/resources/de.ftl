@@ -465,6 +465,7 @@ azctl-overview-col-errors = Fehler
 azctl-overview-col-s3 = S3
 azctl-overview-col-control = Steuerung aktuell
 azctl-overview-no-answer = keine Antwort
+azctl-overview-iso-left-in = Das ISO liegt noch im Laufwerk, bitte entfernen: { $servers }
 azctl-overview-no-firewall = keine Firewall
 azctl-overview-no-firewall-count = { $count } ohne Firewall
 azctl-overview-placement = Platzierung
@@ -882,7 +883,7 @@ azctl-mapedit-change-server-ready = { $disks ->
     [one] 1 Platte nimmt sofort Daten auf
    *[other] { $disks } Platten nehmen sofort Daten auf
 }
-azctl-mapedit-change-server-key = Schlüssel { $key }, Schlüssel für Verbindungen { $link }, Adresse { $address }, für Apps { $apps }
+azctl-mapedit-change-server-key = Schlüssel { $key }, Schlüssel für Verbindungen { $link }, Schlüssel für Geheimnisse { $seal }, Adresse { $address }, für Apps { $apps }
 azctl-mapedit-change-drain = Server { $name } leeren: seine Daten ziehen auf die anderen Server
 azctl-mapedit-change-leave = Server { $name } aus der Karte entfernen
 azctl-mapedit-change-leave-votes = Server { $name } aus der Karte entfernen. Falls er noch läuft, lassen Sie ihn an, bis die anderen ohne ihn abstimmen
@@ -922,6 +923,7 @@ azctl-mapedit-field-metro = Region
 azctl-mapedit-field-dc = Rechenzentrum
 azctl-mapedit-field-key = Schlüssel
 azctl-mapedit-field-link-key = Schlüssel für Verbindungen
+azctl-mapedit-field-box-key = Schlüssel für Geheimnisse
 azctl-mapedit-field-address = Adresse
 azctl-mapedit-field-app-address = Adresse für Apps
 azctl-mapedit-field-server = Server

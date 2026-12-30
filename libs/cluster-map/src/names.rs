@@ -5,6 +5,7 @@
 use std::fmt;
 
 use azul_crypto::hash::sha384_parts;
+use azul_crypto::kem::KemPublic;
 use serde::{Deserialize, Serialize};
 
 /// The bytes of a name: SHA-384, whole and not cut.
@@ -110,6 +111,14 @@ name!(
 );
 
 name!(
+    /// To which key a server's secrets are sealed: the hash of its public key of suite 3 (P-384 and ML-KEM-1024), which has 1,665
+    /// bytes. Whoever seals something for a server has the whole key from the server itself or from a row, and uses it only when its
+    /// hash is the one here: whoever can write that row would else choose who reads the secret.
+    BoxId,
+    "the name of the key that a server's secrets are sealed to"
+);
+
+name!(
     /// Which root key vouches for the map keys. It stands in `node.toml`, in every `azlin://` text and in the map itself.
     RootId,
     "the name of a root key"
@@ -200,6 +209,18 @@ impl TryFrom<String> for ClusterName {
 impl From<ClusterName> for String {
     fn from(name: ClusterName) -> String {
         name.to_string()
+    }
+}
+
+impl BoxId {
+    /// The name of `key`: the hash of the number of its suite, two bytes with the high one first, and of the key's own bytes.
+    #[must_use]
+    pub fn of(key: &KemPublic) -> BoxId {
+        let suite = key.suite.0.to_be_bytes();
+        BoxId(digest(
+            "azlin-box-id-v1",
+            &[suite.as_slice(), &key.bytes].concat(),
+        ))
     }
 }
 

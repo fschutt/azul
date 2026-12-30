@@ -14,7 +14,7 @@
 //!
 //! A long message is sealed in several pieces, and the storage may have some of them and not the others. Each piece whose
 //! receipts were checked gets a line `stored`, and the last one of them the line `verified`: only then the storage has the
-//! message. Nobody writes these two lines without a [`Held`] for exactly the bytes that this journal names.
+//! message. Nobody writes these two lines without a [`Stored`] for exactly the bytes that this journal names.
 //!
 //! The ids of messages belong to one account of Stalwart. A mailbox that was deleted and made again is a
 //! new account whose ids start anew, so an `account` line with another account forgets everything the
@@ -27,11 +27,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azlin_client::Stored;
 use azlin_content::PackName;
-use azlin_regbase::DropId;
+use azlin_regbase::{DropId, ObjectName};
 use serde::{Deserialize, Serialize};
-
-use crate::proof::Held;
 
 /// The name of the journal in the state folder.
 pub static FILE_NAME: &str = "journal.jsonl";
@@ -561,9 +560,12 @@ impl Journal {
     /// # Errors
     ///
     /// [`NotNoted`]. The journal says the same as before then.
-    pub fn stored(&mut self, t: u64, mailbox: &str, email: &str, held: &Held) -> Result<Now, NotNoted> {
+    pub fn stored(&mut self, t: u64, mailbox: &str, email: &str, stored: &Stored) -> Result<Now, NotNoted> {
         let pieces = self.item(mailbox, email).map_or(&[][..], |item| item.pieces.as_slice());
-        let ours = |piece: &&Piece| piece.drop == held.drop_id() && piece.hash == held.hash();
+        let ObjectName::Drop { drop, .. } = stored.name() else {
+            return Err(NotNoted::OtherPiece);
+        };
+        let ours = |piece: &&Piece| piece.drop == *drop && piece.hash == stored.hash();
         let this = pieces.iter().find(ours).ok_or(NotNoted::OtherPiece)?.drop;
         let (now, step) = if pieces.iter().all(|piece| piece.drop == this || piece.at == At::Storage) {
             (Now::TheMessage, Step::Verified)

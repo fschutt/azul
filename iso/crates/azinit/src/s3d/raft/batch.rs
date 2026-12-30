@@ -27,6 +27,8 @@ use tokio::sync::{oneshot, Notify};
 use tokio::time::Instant;
 
 use super::ProposeError;
+use crate::s3d::meta::registry::order;
+use crate::s3d::native::names::Bucket;
 
 /// What became of one request.
 pub(super) type Answer = Result<RaftResponse, ProposeError>;
@@ -134,11 +136,19 @@ fn shape(request: &RaftRequest) -> Option<(AccountKey, Option<Target>)> {
         | RaftRequest::PutIfAbsent { inner }
         | RaftRequest::Asked { inner, .. }
         | RaftRequest::Proposed { inner, .. } => shape(inner),
-        RaftRequest::Registry { from, objects, .. } => match (from, objects) {
+        RaftRequest::Registry {
+            from,
+            order: bytes,
+            objects,
+            at: _,
+        } => match (from, objects) {
             (OrderFrom::Somebody, Some(objects)) => shape(objects),
-            // whose order it is stands in the bytes of the registry, which are not read here: in one line with those of all
-            // others, whoever sends a lot of them would hold up everybody's
-            (OrderFrom::Somebody, None) => None,
+            // Without an account it is alone. In one line with the orders of all servers, whoever sends a lot of them would
+            // hold up everybody.
+            (OrderFrom::Somebody, None) => {
+                let account = order::account_of(bytes)?;
+                Some((line_of(Bucket::of(&account).as_str()), None))
+            }
             // the regular work goes over many rows
             (OrderFrom::Leader, Some(_) | None) => None,
         },

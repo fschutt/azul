@@ -51,7 +51,7 @@ fn time(seconds: i64) -> Result<LeaderTime, StoreError> {
 
 impl SqlRegistry<'_> {
     /// The answer of the tables of the objects.
-    fn told<T>(&self, answer: Result<T, MetaError>) -> Result<T, StoreError> {
+    pub(super) fn told<T>(&self, answer: Result<T, MetaError>) -> Result<T, StoreError> {
         match answer {
             Ok(told) => Ok(told),
             Err(MetaError::Sql(error)) => self.ran(Err(error)),

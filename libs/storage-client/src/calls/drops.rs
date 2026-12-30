@@ -22,7 +22,10 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Handed {
     /// Enough servers have signed that they hold it. `paper` is the proof for somebody else, who checks it with [`Stored::from_paper`].
-    Stored { stored: Stored, paper: Vec<u8> },
+    Stored {
+        stored: Stored,
+        paper: Vec<u8>,
+    },
     /// It is there, and too few servers have signed for it yet. The sender keeps his copy and makes the same call again later.
     ///
     /// Somebody who has only the link of the request always hears this: the storage does not name its servers to him.

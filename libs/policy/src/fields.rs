@@ -7,8 +7,9 @@
 //! The values with a closed set of words are enums with strict words (`as_str`, `FromStr`: exactly
 //! the spelling of the table in lower case with underscores, never a default for an unknown word).
 //! [`Field`] names every leaf of the policy; the ONE table in `lib.rs` (`policy_fields!`) says, for
-//! each leaf, where it lives in the policy and how it tightens, and it drives [`Field`], the patch
-//! (`patch.rs`), the tightening check and the clamp (`tighten.rs`).
+//! each leaf, where it lives in the policy, how it tightens and where it ends, and it drives
+//! [`Field`], the patch (`patch.rs`), the tightening check and the clamp (`tighten.rs`) and the ends
+//! (`ends.rs`).
 //!
 //! Not a field: `allowed_networks`. The table says "later: an allow-list checked in RAM, never
 //! stored": the field is reserved, and nothing here can carry it, so a policy never holds one
@@ -19,6 +20,7 @@
 
 use core::fmt;
 
+use azlin_regbase::ClientVersion;
 use azlin_seams::{ByteCount, Span};
 
 use crate::link_policy::LinkPolicy;
@@ -65,6 +67,9 @@ impl AdminQuorum {
     /// quorum guards.
     pub const TWO: AdminQuorum = AdminQuorum(2);
 
+    /// The largest one, [`MAX_ADMIN_QUORUM`] people.
+    pub const MOST: AdminQuorum = AdminQuorum(MAX_ADMIN_QUORUM);
+
     /// The quorum of `people` different people; an error for 0 and for more than
     /// [`MAX_ADMIN_QUORUM`].
     pub fn new(people: u8) -> Result<AdminQuorum, QuorumOutOfRange> {
@@ -82,8 +87,8 @@ impl AdminQuorum {
 
 /// `device_approval`: who may approve a new device of a member.
 ///
-/// Implements planning/architecture.md section 5.10 (row `device_approval`: self / self / self or
-/// quorum / self or quorum) and section 7.5 ("A new device for an existing person").
+/// Implements planning/architecture.md section 5.10 (row `device_approval`: self or quorum for every
+/// kind, and an account may close it) and section 7.5 ("A new device for an existing person").
 ///
 /// Caller: `Policy`; Seam: S17e (`azlin-enroll` refuses a quorum enrollment under `SelfOnly`),
 /// S17c1 (`device_add` by quorum).
@@ -284,16 +289,13 @@ pub struct Policy {
     pub max_devices_per_member: u8,
     /// `managed_default`: whether a new member is managed.
     pub managed_default: ManagedDefault,
-    /// `sso_required`: a refresh needs a fresh SSO attestation of the identity service.
+    /// `sso_required`: a refresh needs a fresh SSO attestation of the identity service. It does not
+    /// apply to owners: when the sign-in of the company is down or set up wrong, somebody has to be
+    /// able to change this rule back.
     pub sso_required: bool,
     /// `sso_max_age_s`: how old that attestation may be; `None`: no bound. A maximum age keeps
     /// sessions through identity-service outages.
     pub sso_max_age: Option<Span>,
-    /// `enroll_hold_s`: how long the group withholds the key of any enrollment without the person's
-    /// own device (48 h, D42).
-    pub enroll_hold: Span,
-    /// `passkey_recovery`: whether the passkey wrap may recover a member's keys.
-    pub passkey_recovery: bool,
     /// `escrow_open_wait_s`: the wait before an escrow opening for an active member (72 h).
     pub escrow_open_wait: Span,
     /// `audit_level`: what the access audit records.
@@ -312,11 +314,17 @@ pub struct Policy {
     pub updates: UpdatePolicy,
     /// `padding`: how much a pack's size is hidden (M4).
     pub padding: PaddingPolicy,
+    /// `min_client`: the smallest version of the program that may work with the account. The start
+    /// value is [`ANY_CLIENT`].
+    pub min_client: ClientVersion,
 }
+
+/// The `min_client` of an account in which nobody has set one: version 0.0.0, so no program is too old.
+pub const ANY_CLIENT: ClientVersion = ClientVersion::new(0, 0, 0);
 
 /// Defines [`Field`] from the table of `policy_fields!`.
 macro_rules! define_field {
-    ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident)),+ $(,)?) => {
+    ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident, $ends:ident)),+ $(,)?) => {
         /// One leaf of the policy: one row of `policy_fields!`. The name of a leaf is its path in
         /// [`Policy`] (`link_policy.uploads`), which is also the name the refusals of the team log
         /// show.

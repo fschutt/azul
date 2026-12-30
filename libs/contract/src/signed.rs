@@ -204,6 +204,10 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "every voter passes over one entry of the metadata group that none of them can apply (2.4), signed by the operator with the map key",
     ),
     proposed(
+        "azlin-endpoints-v1",
+        "where a server finds the databases of the operator, and with which token (4.1, 4.2), signed by the operator with the map key",
+    ),
+    proposed(
         "azlin-promote-order-v2",
         "the order that makes another region the home of a space, `space_promote` (2.10)",
     ),

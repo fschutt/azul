@@ -30,14 +30,16 @@ use azul_crypto::registry::suites;
 use azul_crypto::sig::sig_public_len;
 use azul_crypto::SuiteId;
 
-use crate::document::SignerPublic;
+use crate::document::{document_suite, SignerPublic};
 use crate::error::BoundError;
 
 /// The bytes of the suite id at the start of the stored value.
 const SUITE_ID_LEN: usize = 2;
 
 /// The lengths of the two bundles of `suite`: (`kem_pub`, `sig_pub`), 1,665 and 2,624 bytes for suite 3.
-/// A suite that cannot both seal and sign has none, and no row can name it.
+/// A suite that no document may be signed under has none, and no row can name it: a weaker one than suite 3, one for root
+/// keys only, one that cannot both seal and sign. *Example:* a device that comes in with the keys of suite 2 is refused,
+/// so no key of a team is ever sealed to it.
 ///
 /// # Errors
 ///
@@ -45,15 +47,17 @@ const SUITE_ID_LEN: usize = 2;
 ///
 /// Caller: this module, the testkit of azlin-registry.
 pub fn bundle_lens(suite: SuiteId) -> Result<(usize, usize), BoundError> {
-    let kem = kem_public_len(suite).map_err(|_| BoundError::UnknownSuite {
+    let unknown = BoundError::UnknownSuite {
         what: "StrongColumns",
         suite: suite.0,
-    })?;
-    let sig = sig_public_len(suite).map_err(|_| BoundError::UnknownSuite {
-        what: "StrongColumns",
-        suite: suite.0,
-    })?;
-    Ok((kem, sig))
+    };
+    if document_suite(suite).is_none() {
+        return Err(unknown);
+    }
+    match (kem_public_len(suite), sig_public_len(suite)) {
+        (Ok(kem), Ok(sig)) => Ok((kem, sig)),
+        (Err(_), _) | (_, Err(_)) => Err(unknown),
+    }
 }
 
 /// The bytes of the stored value of a row of `suite`: the suite, `kem_pub` and `sig_pub` (4,291 for
@@ -61,7 +65,7 @@ pub fn bundle_lens(suite: SuiteId) -> Result<(usize, usize), BoundError> {
 ///
 /// # Errors
 ///
-/// [`BoundError::UnknownSuite`] for a suite that is unknown or cannot both seal and sign.
+/// [`BoundError::UnknownSuite`] for a suite no row may name ([`bundle_lens`]).
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 and section 5.3 (`kem_pub`, `sig_pub`).
 ///
@@ -71,8 +75,7 @@ pub fn strong_columns_len(suite: SuiteId) -> Result<usize, BoundError> {
     Ok(SUITE_ID_LEN.saturating_add(kem).saturating_add(sig))
 }
 
-/// The longest stored value over the suites that a row may name: every suite of the registry that
-/// both seals and signs and is not for roots only (4,291 today). A column that is capped by it
+/// The longest stored value over the suites that a row may name (4,291 today). A column that is capped by it
 /// follows the registry.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 and section 5.3.
@@ -80,7 +83,7 @@ pub fn strong_columns_len(suite: SuiteId) -> Result<usize, BoundError> {
 /// Caller: the columns of azlin-registry (the limit of the `kem_pub` and `sig_pub` blobs), the tests.
 pub fn strong_columns_len_max() -> usize {
     let mut longest = 0;
-    for suite in suites().iter().filter(|suite| !suite.root_only) {
+    for suite in suites() {
         if let Ok(len) = strong_columns_len(suite.id) {
             longest = longest.max(len);
         }
@@ -108,8 +111,7 @@ impl StrongColumns {
     ///
     /// # Errors
     ///
-    /// [`BoundError::UnknownSuite`] for a suite that is unknown or cannot both seal and sign,
-    /// [`BoundError::WrongLength`] for a bundle that is not the suite's length.
+    /// [`BoundError::UnknownSuite`] for a suite no row may name ([`bundle_lens`]), [`BoundError::WrongLength`] for a bundle that is not the suite's length.
     ///
     /// Implements planning/architecture.md section 5.3 and section 1.4 rule 4.
     ///
@@ -221,8 +223,8 @@ impl StrongColumns {
     ///
     /// # Errors
     ///
-    /// [`BoundError::UnknownSuite`] when no document may be signed under the suite of the row: the row
-    /// was written under a suite that has been withdrawn since.
+    /// The refusals of [`SignerPublic::new`]. The columns have a suite that documents are signed under and a bundle
+    /// of its length, so there is none today.
     ///
     /// Caller: azlin-registry (a refresh with the device key, the end of an enrollment), the connection
     /// handler.
@@ -265,7 +267,7 @@ impl SealPublic {
     ///
     /// # Errors
     ///
-    /// [`BoundError::UnknownSuite`] for a suite no row may name, [`BoundError::WrongLength`] for a
+    /// [`BoundError::UnknownSuite`] for a suite no row may name ([`bundle_lens`]), [`BoundError::WrongLength`] for a
     /// bundle that is not the suite's length.
     ///
     /// Caller: azlin-registry (the row of an account), the tests.

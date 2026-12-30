@@ -539,6 +539,9 @@ pub enum OpenRefusal {
     /// The signers are not enough for the policy's quorum.
     #[error(transparent)]
     QuorumShort(#[from] QuorumShort),
+    /// This way does not lead back into an account.
+    #[error("a passkey is no way back into an account")]
+    NoWayBack,
     /// The policy forbids the path.
     #[error("the policy forbids this path ({field})")]
     PolicyForbids {
@@ -606,15 +609,7 @@ fn check_gate(gate: PolicyGate, facts: &PersonFacts, policy: &Policy) -> Result<
                 field: Field::DeviceApproval,
             }),
         },
-        PolicyGate::PasskeyRecoveryOn => {
-            if policy.passkey_recovery {
-                Ok(())
-            } else {
-                Err(OpenRefusal::PolicyForbids {
-                    field: Field::PasskeyRecovery,
-                })
-            }
-        }
+        PolicyGate::Never => Err(OpenRefusal::NoWayBack),
         PolicyGate::ManagedMemberWithEscrow => {
             if !facts.managed {
                 Err(OpenRefusal::NotManaged)
@@ -726,8 +721,8 @@ fn sso_age(policy: &Policy) -> Span {
 /// paths off (in `hold_for`).
 ///
 /// Implements planning/architecture.md section 7.5 (paths, notice and hold, helpdesk, rate limits
-/// per person, device evidence), section 5.10 (`enroll_hold_s`, `device_approval`,
-/// `passkey_recovery`, `max_devices_per_member`, `admin_quorum`), section 7.6 (private members are
+/// per person, device evidence), section 5.10 (`device_approval`,
+/// `max_devices_per_member`, `admin_quorum`), section 7.6 (private members are
 /// never escrowed), section 2.4 (the leader's stamp is checked) and section 14 D42.
 ///
 /// Caller: none yet. Seam: ENROLL-WIRE (S9c's `device_enroll_begin` and the team log's
