@@ -398,6 +398,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-drr",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -865,7 +866,6 @@ version = "0.1.0"
 name = "azlin-keycert"
 version = "0.1.0"
 dependencies = [
- "azlin-keys",
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
