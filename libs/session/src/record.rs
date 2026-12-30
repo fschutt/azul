@@ -13,6 +13,7 @@ use azlin_regbase::{Beside, CredentialNonce, LeaderTime, Place};
 
 use crate::{
     answer::NotTaken,
+    issuers::Issuers,
     session::LocalTime,
     who::{Me, Who},
 };
@@ -52,12 +53,22 @@ impl fmt::Debug for Grant {
 }
 
 impl Grant {
-    /// The credential with these bytes, which came at `came`, when it is one for `me`.
-    ///
-    /// Its signature is not checked. A false credential opens nothing, and this device has no part in
-    /// deciding that: each server checks it.
-    pub(crate) fn of(bytes: Vec<u8>, came: LocalTime, me: &Me) -> Result<Grant, NotTaken> {
+    /// The credential that a server has sent just now, when it is one for `me` and the storage has given it
+    /// out.
+    pub(crate) fn sent(
+        bytes: Vec<u8>,
+        now: LocalTime,
+        me: &Me,
+        issuers: &dyn Issuers,
+    ) -> Result<Grant, NotTaken> {
         let read = Credential::decode(&bytes).map_err(|_| NotTaken::Unreadable)?;
+        let grant = Grant::of(&read, bytes, now, me)?;
+        issuers.gave_out(&read)?;
+        Ok(grant)
+    }
+
+    /// The credential `read` out of `bytes`, which came at `came`, when it is one for `me`.
+    fn of(read: &Credential, bytes: Vec<u8>, came: LocalTime, me: &Me) -> Result<Grant, NotTaken> {
         let claims = read.claims();
         if !is_for(me, claims) {
             return Err(NotTaken::ForSomebodyElse);
@@ -93,6 +104,12 @@ impl Grant {
         }
     }
 
+    /// Whether the key that has signed this credential still counts. After a theft of the key it does not, and
+    /// what the thief has signed with it says nothing about the present.
+    pub(crate) fn still_counts(&self, issuers: &dyn Issuers) -> bool {
+        Credential::decode(&self.credential).is_ok_and(|read| issuers.gave_out(&read).is_ok())
+    }
+
     /// The bytes for the place.
     pub(crate) fn to_record(&self) -> Vec<u8> {
         [
@@ -107,7 +124,9 @@ impl Grant {
         let rest = bytes.strip_prefix(MARK).ok_or(Damaged)?;
         let (came, credential) = rest.split_first_chunk().ok_or(Damaged)?;
         let came = LocalTime::from_secs(u64::from_be_bytes(*came));
-        Grant::of(credential.to_vec(), came, me).map_err(|_| Damaged)
+        // Its signature was checked before it was written down.
+        let read = Credential::decode(credential).map_err(|_| Damaged)?;
+        Grant::of(&read, credential.to_vec(), came, me).map_err(|_| Damaged)
     }
 }
 
