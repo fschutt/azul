@@ -20,6 +20,7 @@
 //! | [`account`] | `config`, `signup`, `invite`, `join`, `status`, `info`, `refresh`, `transport`, `lockdown`, `restore`, `gc` |
 //! | [`operator`] | `operator add`, `list`, `remove`, `test`, `prices`: storage operators other than Azlin, and the way to the server of a drive |
 //! | [`files`] | `up`, `down`, `ls`, `rm`, and the encrypted drive and the drive index they open |
+//! | `folder` (test builds only, feature `test-hooks`) | `sync`: one pass of AzDrive's sync, for `azctl test native` |
 //! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `leaving`, `mail-drop`, `git-remote` |
 //! | [`https`] | the transport of the kit: HTTPS with the trusted roots of the shared config |
 //!
@@ -40,6 +41,8 @@ use serde_json::{json, Value};
 mod account;
 mod args;
 mod files;
+#[cfg(all(feature = "encryption", feature = "test-hooks"))]
+mod folder;
 pub mod https;
 #[cfg(feature = "encryption")]
 mod keys;
@@ -139,7 +142,12 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         "down" => files::cmd_down(&settings, net, args),
         "ls" => files::cmd_ls(&settings, net, args),
         "rm" => files::cmd_rm(&settings, net, args),
-        "sync" | "share" => account::cmd_not_through_the_encryption(command),
+        // a test build has the sync of AzDrive here, so that a test can start it as a process
+        #[cfg(all(feature = "encryption", feature = "test-hooks"))]
+        "sync" => folder::cmd_sync(&settings, net, args),
+        #[cfg(not(all(feature = "encryption", feature = "test-hooks")))]
+        "sync" => account::cmd_not_through_the_encryption(command),
+        "share" => account::cmd_not_through_the_encryption(command),
         "lockdown" => account::cmd_lockdown(&settings, net, args),
         "lockdown-cancel" => account::cmd_lockdown_cancel(&settings, net, args),
         "restore" => account::cmd_restore(&settings, net, args),
@@ -151,16 +159,40 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
     }
 }
 
-/// The error as printed: its chain, and what to do when the token server refused this
-/// device's drive token.
-fn error_text(e: &anyhow::Error) -> String {
-    let signed_out = e
-        .chain()
-        .any(|cause| cause.downcast_ref::<CloudError>().is_some_and(CloudError::is_sign_in));
-    if signed_out {
-        format!("{e:#}; this device must join the drive again (azdrive cloud join --code-file <file>)")
-    } else {
-        format!("{e:#}")
+/// Why a command did not do its work: `why` in its JSON. A script can tell a device that was taken out from a
+/// line that is broken without reading the sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Why {
+    /// The storage takes nothing from this device any more: it was taken out, or everything was locked. Another
+    /// try does not help.
+    SignedOut,
+    /// A pass of the sync has done a part of its work.
+    #[cfg_attr(not(all(feature = "encryption", feature = "test-hooks")), allow(dead_code))]
+    Unfinished,
+    Other,
+}
+
+impl Why {
+    fn of(e: &anyhow::Error) -> Why {
+        let signed_out = e
+            .chain()
+            .any(|cause| cause.downcast_ref::<CloudError>().is_some_and(CloudError::is_sign_in));
+        if signed_out {
+            Why::SignedOut
+        } else {
+            Why::Other
+        }
+    }
+}
+
+/// The error as printed: its chain, and what to do when the storage does not know this device any more.
+fn error_text(e: &anyhow::Error, why: Why) -> String {
+    match why {
+        Why::SignedOut => {
+            format!("{e:#}; this device must join the drive again (azdrive cloud join --code-file <file>)")
+        }
+        Why::Unfinished | Why::Other => format!("{e:#}"),
     }
 }
 
@@ -233,9 +265,10 @@ pub fn run(argv: &[String]) -> i32 {
             }
         }
         Err(e) => {
-            let text = error_text(&e);
+            let why = Why::of(&e);
+            let text = error_text(&e, why);
             if json_mode {
-                println!("{}", json!({"ok": false, "error": text}));
+                println!("{}", json!({"ok": false, "why": why, "error": text}));
             }
             eprintln!("azdrive cloud: {text}");
             1
