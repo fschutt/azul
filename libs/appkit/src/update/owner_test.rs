@@ -111,7 +111,7 @@ fn a_copy_of_winget_is_no_download_by_hand() {
     );
     assert_eq!(
         Owner::Winget.update_command(&writer()),
-        "winget upgrade --id Azlin.Docs -e"
+        "winget upgrade -e --id Azlin.Docs"
     );
 }
 
@@ -140,4 +140,50 @@ fn what_azworkspace_installed_is_its_own() {
         Owner::Dnf.update_command(&writer()),
         "sudo dnf upgrade azlin-writer"
     );
+}
+
+/// The person copies the line into a terminal.
+#[test]
+fn a_name_that_is_not_plain_gets_no_command() {
+    let owners = [
+        Owner::Homebrew,
+        Owner::Apt,
+        Owner::Dnf,
+        Owner::Pacman,
+        Owner::Snap,
+        Owner::Flatpak,
+        Owner::Winget,
+    ];
+    for bad in [
+        "a; reboot",
+        "$(reboot)",
+        "a b",
+        "a\nreboot",
+        "a`b`",
+        "ä",
+        "a&b",
+        "a|b",
+        "a'b",
+        "a>b",
+    ] {
+        assert_eq!(PackageName::checked(bad), None, "{bad}");
+        let packages = Packages::of(&format!("Az{bad}"), &format!("io.azlin.{bad}"));
+        for owner in owners {
+            assert_eq!(owner.update_command(&packages), "", "{owner:?} {bad}");
+        }
+    }
+    for bad in ["", "-y", "--force"] {
+        assert_eq!(PackageName::checked(bad), None, "{bad}");
+    }
+    for owner in owners {
+        let command = owner.update_command(&writer());
+        assert!(
+            command.ends_with("azlin-writer")
+                || command.ends_with("docs")
+                || command.ends_with("Docs"),
+            "{command}"
+        );
+    }
+    let apt = "sudo apt update\nsudo apt install --only-upgrade azlin-writer";
+    assert_eq!(Owner::Apt.update_command(&writer()), apt);
 }
