@@ -2080,10 +2080,8 @@ fn escrow_open(
     }
     match subject.state {
         MemberState::Active | MemberState::Suspended => {
-            if c.now
-                .checked_add(c.state.policy().escrow_open_wait)
-                .is_none()
-            {
+            let wait = c.state.policy_for(member, c.now).escrow_open_wait;
+            if c.now.checked_add(wait).is_none() {
                 return Err(limit("the wait runs past the end of time"));
             }
         }

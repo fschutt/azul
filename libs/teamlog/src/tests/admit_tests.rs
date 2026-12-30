@@ -1662,18 +1662,27 @@ fn policy_set_loosening_a_group_refused() {
         patch: ttl(48),
     };
     assert_eq!(kit.verdict(&kit.entry_by(1, &[4], account_looser)), Ok(()));
-    // A group may not change what only the account sets.
-    let managed = Op::PolicySet {
-        scope: PolicyScope::Group(group(3)),
-        patch: PolicyPatch {
+    // A group may not change what only the account sets. If a group asked for eight admins, all of them would have
+    // to come together to take somebody out of it.
+    for patch in [
+        PolicyPatch {
             padding: Some(azlin_policy::PaddingPolicy::Full),
             ..PolicyPatch::none()
         },
-    };
-    assert!(matches!(
-        kit.verdict(&kit.entry_by(1, &[4], managed)),
-        Err(Refusal::PolicyForbids(PolicyReason::Loosens(_)))
-    ));
+        PolicyPatch {
+            admin_quorum: Some(AdminQuorum::MOST),
+            ..PolicyPatch::none()
+        },
+    ] {
+        let of_a_group = Op::PolicySet {
+            scope: PolicyScope::Group(group(3)),
+            patch,
+        };
+        assert!(matches!(
+            kit.verdict(&kit.entry_by(1, &[4], of_a_group)),
+            Err(Refusal::PolicyForbids(PolicyReason::Loosens(_)))
+        ));
+    }
     // The quorum applies to a policy change.
     let plain = Op::PolicySet {
         scope: PolicyScope::Group(group(3)),
