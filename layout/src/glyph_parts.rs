@@ -57,7 +57,7 @@ impl Room {
     }
 
     pub(crate) fn take(&self, points: usize) {
-        // (the closure always gives a value, so this cannot fail)
+        // drop: it fails only when the closure gives no value, and this one always gives one
         let _ = self
             .0
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| Some(left.saturating_sub(points)));
@@ -128,7 +128,7 @@ pub(crate) fn size_of_cff(cff: &CFF<'_>, gid: u16) -> Size {
         &cff.global_subr_index,
         None,
     );
-    // (an error of another kind is the glyph's own: drawing it says the same)
+    // drop: `too_large` has set the size already; any other error is the glyph's own, and drawing walks the same way and stops at the same place
     let _ = walk.visit(CFFFont::CFF(font), &mut stack, &mut count);
     count.size
 }
