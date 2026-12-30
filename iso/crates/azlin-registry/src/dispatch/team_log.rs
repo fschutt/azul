@@ -18,7 +18,7 @@
 //! | `rows` | what an entry changes in the tables, and who hears of it |
 //! | [`keys`] | the wrapped keys that come with a change |
 //! | [`outside`] | what has to stand on the outside of a wrapped key |
-//! | [`door`] | what a server looks at before the group hears of a change: the signatures of the wrapped keys |
+//! | [`door`] | what a server looks at before the group hears of a change: new accounts, and the signatures of the wrapped keys |
 //! | `later` | wrapped keys that come without an entry (`keys_add`) |
 //! | `new_account` | where the row of an account comes from that begins with this change |
 //! | [`due`] | orders that waited and count now: the regular work |
@@ -45,6 +45,7 @@ use azlin_teamlog::{
     TrustedKeys,
 };
 use azlin_wire::head::Header;
+use azlin_wire::ids::Voucher;
 use azlin_wire::verbs::{EntryAdded, TeamChange, TeamEntry};
 
 pub use recent::RecentTeams;
@@ -53,8 +54,9 @@ pub use state::{member_policy, policy_of, team_now, NoTeam, TeamStates};
 
 use super::{account_takes, AccountNeeds, Entry, Halt, Kind, Order, Reply, Stopped};
 use crate::apply::{Applied, Refusal};
+use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
-use crate::error::{ApplyError, StoreError};
+use crate::error::{ApplyError, CanonError, StoreError};
 use crate::store::{Overlay, RegistryRead};
 
 use keys::NotKept;
@@ -66,8 +68,7 @@ const _: () = assert!(
     "the longest entry of a message does not fit into a row"
 );
 
-/// As whom somebody writes into the log: `Adding` of the message, without the secret of an invitation. An order lies in the log of every
-/// server, and whoever reads the secret there could open an account with it.
+/// As whom somebody writes into the log: `Adding` of the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddsAs {
     /// He has a credential of the account.
@@ -79,8 +80,11 @@ pub enum AddsAs {
     },
     /// The account has no entry yet.
     First {
-        /// The hash of the secret, when the operator has invited somebody to open an account. `None`: somebody has paid for this one.
-        invitation: Option<Hash48>,
+        /// The secret, when the operator has invited somebody to open an account. `None`: somebody has paid for this one.
+        ///
+        /// Every server of the group hashes it and looks for the invitation. The hash alone would not do: it stands in the row of each open
+        /// invitation, so a leader that somebody has broken into could take all of them for accounts of his own.
+        invitation: Option<Voucher>,
     },
     /// He came back with his paper or with two of his contacts, and this change brings his new device.
     Recovering,
@@ -128,6 +132,16 @@ variants_in_bytes! { AddsAs {
 } }
 
 fields_in_bytes! { Append { account, by, change } }
+
+impl Canon for Voucher {
+    fn put(&self, w: &mut Writer) {
+        self.as_bytes().put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Voucher, CanonError> {
+        <[u8; 32]>::get(r).map(Voucher::from_bytes)
+    }
+}
 
 variants_in_bytes! { TeamLogReply {
     1 => Added(added),
@@ -573,6 +587,9 @@ fn append(
     })))
 }
 
+#[cfg(test)]
+#[path = "team_log/bed_test.rs"]
+pub(crate) mod bed;
 #[cfg(test)]
 #[path = "team_log/tests.rs"]
 mod tests;

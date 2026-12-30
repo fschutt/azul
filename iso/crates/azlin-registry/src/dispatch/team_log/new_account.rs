@@ -8,9 +8,15 @@
 //! Example: the operator sends Anna a link with a secret, and the signed paper for it lies here since yesterday: a team, 1 TB, five seats.
 //! Her laptop opens the account and shows the secret. In one step the account is there with this plan, its log has its first entry, and the
 //! paper has the name of the account. Whoever got the link from Anna and tries it too hears that it was used.
+//!
+//! The secret stands in the order, and from then on in the log of every server. There it is worth nothing any more, because the same order
+//! has used it up.
 
+use azlin_creds::EntitlementFor;
+use azlin_keys::Secret;
 use azlin_regbase::AccountId;
 use azlin_seams::Hash48;
+use azlin_wire::ids::Voucher;
 
 use super::refused::InvitationSays;
 use super::{AddsAs, NotAdded, Stop};
@@ -36,10 +42,10 @@ pub(super) fn opened(
     match (by, is_there) {
         (
             AddsAs::First {
-                invitation: Some(secret_hash),
+                invitation: Some(secret),
             },
             false,
-        ) => invited(view, entry, account, secret_hash).map(Some),
+        ) => invited(view, entry, account, secret).map(Some),
         (
             AddsAs::Member
             | AddsAs::Invited { .. }
@@ -51,16 +57,27 @@ pub(super) fn opened(
     }
 }
 
+/// The hash under which the paper lies for whoever shows this secret.
+#[must_use]
+pub fn lies_under(secret: &Voucher) -> Option<Hash48> {
+    match EntitlementFor::who_shows(&Secret::from_bytes(*secret.as_bytes())) {
+        EntitlementFor::FirstWhoShows(hash) => Some(hash),
+        EntitlementFor::Account(_) => None,
+    }
+}
+
 fn invited(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
     account: &AccountId,
-    secret_hash: &Hash48,
+    secret: &Voucher,
 ) -> Result<Applied<()>, Stop> {
     let refused = |why| Stop::from(NotAdded::Invitation(why));
-    let row = view
-        .invitation(secret_hash)?
-        .ok_or_else(|| refused(InvitationSays::Unknown))?;
+    let row = match lies_under(secret) {
+        Some(hash) => view.invitation(&hash)?,
+        None => None,
+    };
+    let row = row.ok_or_else(|| refused(InvitationSays::Unknown))?;
     if row.used_by.is_some() {
         return Err(refused(InvitationSays::Used));
     }

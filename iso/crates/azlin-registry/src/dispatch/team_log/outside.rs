@@ -46,11 +46,13 @@ pub fn context(team: &TeamState, wrap: &WrappedKey) -> Option<Ctx> {
                 | WrapKind::Names
                 | WrapKind::RequestAddress => return None,
             };
-            let named = team.keys_of(&member).iter().find(|key| key.epoch == epoch)?;
+            let named = team
+                .keys_of(&member)
+                .iter()
+                .find(|key| key.epoch == epoch)?;
             let key = PersonKey {
                 epoch,
                 keys: StrongPublic::from_bytes(&named.keys.columns().to_bytes()).ok()?,
-                since: named.at,
             };
             Some(key.ctx(&member, &name))
         }
@@ -65,3 +67,7 @@ pub fn context(team: &TeamState, wrap: &WrappedKey) -> Option<Ctx> {
         KeyOf::Group { .. } | KeyOf::Names | KeyOf::Space { .. } => None,
     }
 }
+
+#[cfg(test)]
+#[path = "outside_test.rs"]
+mod tests;

@@ -6,14 +6,16 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::{AccountId, Again, DeviceId, SpaceId, Way};
 use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48};
 use azlin_teamlog::{note_hash, Op, Role};
+use azlin_wire::ids::Voucher;
 use azlin_wire::values::{List, SealedNote, Setting};
 use azlin_wire::verbs::{EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
 
+use super::door::AtTheDoor;
 use super::due::Contradicts;
 use super::keys::KeyRefused;
 use super::refused::{Apart, InvitationSays, RuleSays};
 use super::state::TeamStates;
-use super::{takes_out_only, AddsAs, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
+use super::{takes_out_only, AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::apply::refusal_defects;
 use crate::canon::{from_slice, to_vec};
 use crate::check::AccountSays;
@@ -26,9 +28,7 @@ use crate::store::{Change, RegistryRead};
 use crate::team_rows::{TeamKeyOf, TeamRowKey};
 use crate::testkit::{filler_keys, FaultyRead};
 
-#[path = "bed_test.rs"]
-mod bed;
-use bed::*;
+use super::bed::*;
 
 fn entry_at(bed: &Bed, seq: u64) -> Option<Hash48> {
     let key = EntryKey {
@@ -293,12 +293,20 @@ fn without_a_word_of_the_operator_nobody_gets_free_storage() {
         NotAdded::NoAccount
     );
     let made_up = AddsAs::First {
-        invitation: Some(Hash48::from_bytes([7; 48])),
+        invitation: Some(Voucher::from_bytes([7; 32])),
     };
     assert_eq!(
         bed.refused(made_up, change.clone(), 0),
         NotAdded::Invitation(InvitationSays::Unknown)
     );
+    // The server that she talks to says it before the group hears of it.
+    for (by, says) in [
+        (bed.first(), NotAdded::NoAccount),
+        (made_up, NotAdded::Invitation(InvitationSays::Unknown)),
+    ] {
+        let heard = bed.at_the_door(by, change.clone(), 0);
+        assert_eq!(heard, AtTheDoor::Refused(says));
+    }
 
     // the account that Alice has paid for: the entries say another one
     bed.account = paid;
@@ -319,6 +327,93 @@ fn a_paid_account_is_opened_by_its_own_first_device_only() {
     let of_alice = bed.first_change(0);
     bed.must(bed.first(), of_alice, 0);
     assert_eq!(role(&bed, ALICE), Some((Role::Owner, MemberState::Active)));
+}
+
+/// The operator has invited one team. Anna opens an account with the link, and then a friend tries the same link for his. Two people would
+/// have the storage of one.
+#[test]
+fn an_invitation_opens_one_account_and_not_two() {
+    let mut bed = Bed::empty();
+    let waits = bed.invite_for_an_account();
+    let invited = AddsAs::First {
+        invitation: Some(LINK),
+    };
+    let (of_alice, first) = bed.account_of(ALICES_PHONE);
+    bed.account = of_alice;
+    let door = bed.at_the_door(invited, first.clone(), 5);
+    assert_eq!(door, AtTheDoor::Fine);
+    bed.must(invited, first, 5);
+    let account = bed.fx.reg.account(&of_alice).expect("the store answers");
+    let account = account.expect("the account is there with its first entry");
+    assert_eq!((account.kind, account.seats), (AccountKind::Team, 5));
+    assert_eq!(account.state, AccountState::Writable);
+    let used = bed.fx.reg.invitation(&waits.secret_hash);
+    let used = used.expect("the store answers").expect("it stays");
+    assert_eq!(used.used_by, Some(of_alice));
+
+    let before = digest(&bed);
+    let (of_mallory, second) = bed.account_of(MALLORY);
+    (bed.account, bed.end) = (of_mallory, None);
+    let says = NotAdded::Invitation(InvitationSays::Used);
+    let door = bed.at_the_door(invited, second.clone(), 6);
+    assert_eq!(door, AtTheDoor::Refused(says));
+    assert_eq!(bed.refused(invited, second, 6), says);
+    assert_eq!(digest(&bed), before);
+}
+
+/// The hash of the secret stands in the row of the invitation, and every server has the row. Somebody has broken into the leader and writes
+/// an order of his own with all that he can find there. The others hash what he shows, and no invitation lies under that.
+#[test]
+fn a_leader_who_knows_only_the_hash_opens_no_invitation() {
+    let mut bed = Bed::empty();
+    let waits = bed.invite_for_an_account();
+    let (account, change) = bed.account_of(MALLORY);
+    bed.account = account;
+    let before = digest(&bed);
+    let hash = waits.secret_hash.as_bytes();
+    for shows in [&hash[..32], &hash[16..]] {
+        let shows = <[u8; 32]>::try_from(shows).expect("32 bytes of the hash");
+        let by = AddsAs::First {
+            invitation: Some(Voucher::from_bytes(shows)),
+        };
+        assert_eq!(
+            bed.refused(by, change.clone(), 0),
+            NotAdded::Invitation(InvitationSays::Unknown)
+        );
+    }
+    assert_eq!(digest(&bed), before);
+    let row = bed.fx.reg.invitation(&waits.secret_hash);
+    assert_eq!(row.expect("the store answers"), Some(waits));
+}
+
+/// Anna's app has a fault, and the number of the account does not come out of the key that signs. Her secret goes into no order, because
+/// the orders lie in the log of every server.
+#[test]
+fn the_secret_of_an_invitation_goes_into_no_order_that_opens_nothing() {
+    let mut bed = Bed::empty();
+    bed.invite_for_an_account();
+    let (account, _) = bed.account_of(ALICES_PHONE);
+    bed.account = account;
+    let of_another_key = bed.first_change_of(MALLORY, 0);
+    let invited = AddsAs::First {
+        invitation: Some(LINK),
+    };
+    assert_eq!(
+        bed.at_the_door(invited, of_another_key, 0),
+        AtTheDoor::Refused(NotAdded::Rules(RuleSays::NotItsNumber))
+    );
+    let right = bed.first_change_of(ALICES_PHONE, 0);
+    let too_late = 30 * A_DAY;
+    let over = InvitationSays::DoesNotCount(crate::account::AccountRefusal::InvitationOver);
+    assert_eq!(
+        bed.at_the_door(invited, right.clone(), too_late),
+        AtTheDoor::Refused(NotAdded::Invitation(over))
+    );
+    assert_eq!(
+        bed.refused(invited, right.clone(), too_late),
+        NotAdded::Invitation(over)
+    );
+    bed.must(invited, right, 0);
 }
 
 // ---- the message and its entries ----
@@ -583,7 +678,13 @@ fn the_wrap_for_a_way_back_that_never_counts_goes() {
     let other_paper = bed.ways_numbered(2, ALICE, ALICES_NEW_PAPER);
     let change = bed.change(
         vec![says(ALICES_LAPTOP, other_paper)],
-        vec![bed.wrap(ALICE, WrapKind::Recovery, 1, ALICES_NEW_PAPER)],
+        vec![bed.wrap(
+            ALICES_LAPTOP,
+            ALICE,
+            WrapKind::Recovery,
+            1,
+            ALICES_NEW_PAPER,
+        )],
         20,
     );
     bed.must(AddsAs::Member, change, 20);
@@ -598,10 +699,22 @@ fn the_wrap_for_a_way_back_that_never_counts_goes() {
     assert_eq!(mark(&bed).due, None);
 }
 
+/// The refusal of a change that has no wrap for this one.
+fn left_out(bed: &Bed, of: u8, kind: WrapKind, epoch: u32, to: u8) -> NotAdded {
+    NotAdded::LeftOut {
+        member: member(of),
+        place: WrapPlace {
+            epoch: Epoch::new(epoch).expect("a number from 1 on"),
+            kind,
+            recipient: bed.id_of(to),
+        },
+    }
+}
+
 /// Bob has agreed that the company may open his files on the day on which he leaves. His app makes a new key and forgets the wrap for the
 /// company. Nobody would hear of it before he is gone, so the change is refused.
 #[test]
-fn a_new_key_of_somebody_who_is_managed_comes_with_a_wrap_for_the_company() {
+fn a_managed_person_makes_no_key_without_the_company() {
     let mut bed = Bed::with_bob();
     let escrow = Op::EscrowSet {
         escrow_pub: bed.seal_public(COMPANY),
@@ -623,9 +736,9 @@ fn a_new_key_of_somebody_who_is_managed_comes_with_a_wrap_for_the_company() {
 
     let next_key = |bed: &Bed, escrow: Option<WrappedKey>| {
         let mut wraps = vec![
-            bed.wrap(BOB, WrapKind::MemberKey, 2, BOBS_LAPTOP),
-            bed.wrap(BOB, WrapKind::Recovery, 2, BOBS_PAPER),
-            bed.wrap(BOB, WrapKind::Older, 1, BOBS_NEXT_KEY),
+            bed.wrap(BOBS_LAPTOP, BOB, WrapKind::MemberKey, 2, BOBS_LAPTOP),
+            bed.wrap(BOBS_LAPTOP, BOB, WrapKind::Recovery, 2, BOBS_PAPER),
+            bed.wrap(BOBS_LAPTOP, BOB, WrapKind::Older, 1, BOBS_NEXT_KEY),
         ];
         wraps.extend(escrow);
         let order = says(BOBS_LAPTOP, bed.next_key(BOB, BOBS_NEXT_KEY));
@@ -634,9 +747,10 @@ fn a_new_key_of_somebody_who_is_managed_comes_with_a_wrap_for_the_company() {
     let forgets = next_key(&bed, None);
     assert_eq!(
         bed.refused(AddsAs::Member, forgets, now + 1),
-        NotAdded::Key(KeyRefused::LeftOut)
+        left_out(&bed, BOB, WrapKind::Escrow, 2, COMPANY)
     );
-    let has_it = next_key(&bed, Some(bed.wrap(BOB, WrapKind::Escrow, 2, COMPANY)));
+    let for_the_company = bed.wrap(BOBS_LAPTOP, BOB, WrapKind::Escrow, 2, COMPANY);
+    let has_it = next_key(&bed, Some(for_the_company));
     bed.must(AddsAs::Member, has_it, now + 1);
     assert!(has_wrap(&bed, BOB, WrapKind::Escrow, 2, COMPANY));
 }
@@ -653,48 +767,67 @@ fn a_wrap_that_belongs_to_nothing_in_the_change_is_refused() {
         let others = all.iter().filter(|wrap| wrap.kind != kind);
         others.cloned().collect()
     };
+    let instead = |wrap: WrappedKey| -> Vec<WrappedKey> {
+        without(wrap.kind).into_iter().chain([wrap]).collect()
+    };
     let and = |wrap: WrappedKey| -> Vec<WrappedKey> { all.iter().cloned().chain([wrap]).collect() };
+    let by_the_phone = |kind, epoch, to| bed.wrap(ALICES_PHONE, ALICE, kind, epoch, to);
+    let refused = NotAdded::Key;
     let space = KeyOf::Space {
         space: SpaceId::from_bytes([1; 16]),
     };
-    let of_group = KeyOf::Group { group: group(1) };
+    // It has the number of the new key on the message, and "key 1" on the envelope itself.
+    let mut old_one = by_the_phone(WrapKind::MemberKey, 1, ALICES_PHONE);
+    old_one.epoch = Epoch::new(2).expect("a number from 1 on");
     let cases = [
         // the paper is left out: on the day on which she needs it, it opens nothing
-        (without(WrapKind::Recovery), KeyRefused::LeftOut),
-        (without(WrapKind::MemberKey), KeyRefused::LeftOut),
+        (
+            without(WrapKind::Recovery),
+            left_out(&bed, ALICE, WrapKind::Recovery, 2, ALICES_PAPER),
+        ),
+        (
+            without(WrapKind::MemberKey),
+            left_out(&bed, ALICE, WrapKind::MemberKey, 2, ALICES_PHONE),
+        ),
         // somebody who has no claim to her key
         (
-            and(bed.wrap(ALICE, WrapKind::MemberKey, 2, MALLORY)),
-            KeyRefused::NoClaim,
+            and(by_the_phone(WrapKind::MemberKey, 2, MALLORY)),
+            refused(KeyRefused::NoClaim),
         ),
         // the laptop that has just gone out
         (
-            and(bed.wrap(ALICE, WrapKind::MemberKey, 2, ALICES_LAPTOP)),
-            KeyRefused::NoClaim,
+            and(by_the_phone(WrapKind::MemberKey, 2, ALICES_LAPTOP)),
+            refused(KeyRefused::NoClaim),
         ),
         // the key of before
         (
-            and(bed.wrap(ALICE, WrapKind::MemberKey, 1, ALICES_PHONE)),
-            KeyRefused::NotNewest,
+            and(by_the_phone(WrapKind::MemberKey, 1, ALICES_PHONE)),
+            refused(KeyRefused::NotNewest),
+        ),
+        (instead(old_one), refused(KeyRefused::SaysAnother)),
+        // the new key, sealed by the laptop that goes out with this change
+        (
+            instead(bed.wrap(ALICES_LAPTOP, ALICE, WrapKind::MemberKey, 2, ALICES_PHONE)),
+            refused(KeyRefused::SaysAnother),
         ),
         // the old key, wrapped to somebody else than her new one
         (
-            and(bed.wrap(ALICE, WrapKind::Older, 1, MALLORY)),
-            KeyRefused::NoClaim,
+            and(by_the_phone(WrapKind::Older, 1, MALLORY)),
+            refused(KeyRefused::NoClaim),
         ),
         // nothing in the change is about this group, and nothing about a space can be
         (
-            and(bed.wrap_of(of_group, WrapKind::GroupKey, 1, ALICES_NEXT_KEY)),
-            KeyRefused::NotNewest,
+            and(bed.wrap_of_group(ALICES_PHONE, group(1), SALES, ALICES_NEXT_KEY)),
+            refused(KeyRefused::NotNewest),
         ),
         (
-            and(bed.wrap_of(space, WrapKind::SpaceKey, 1, ALICES_NEXT_KEY)),
-            KeyRefused::NotOfTheTeam,
+            and(bed.no_envelope(space, WrapKind::SpaceKey, ALICES_NEXT_KEY)),
+            refused(KeyRefused::NotOfTheTeam),
         ),
         // the admins may not open her files, so there is no key for them
         (
-            and(bed.wrap(ALICE, WrapKind::Escrow, 2, MALLORY)),
-            KeyRefused::NoClaim,
+            and(by_the_phone(WrapKind::Escrow, 2, MALLORY)),
+            refused(KeyRefused::NoClaim),
         ),
     ];
     let before = digest(&bed);
@@ -703,7 +836,7 @@ fn a_wrap_that_belongs_to_nothing_in_the_change_is_refused() {
             keys: List::new(keys).expect("a few wraps"),
             ..right.clone()
         };
-        assert_eq!(bed.refused(AddsAs::Member, change, 20), NotAdded::Key(why));
+        assert_eq!(bed.refused(AddsAs::Member, change, 20), why);
     }
     assert_eq!(digest(&bed), before);
     bed.must(AddsAs::Member, right, 20);
@@ -719,7 +852,7 @@ fn a_note_is_taken_only_with_its_hash_in_the_entry() {
         if let Op::DeviceAdd { note, .. } = &mut order.op {
             *note = hash;
         }
-        let wrap = bed.wrap(ALICE, WrapKind::MemberKey, 1, ALICES_PHONE);
+        let wrap = bed.wrap(ALICES_LAPTOP, ALICE, WrapKind::MemberKey, 1, ALICES_PHONE);
         TeamChange {
             note,
             ..bed.change(vec![order], vec![wrap], 10)
@@ -758,8 +891,15 @@ fn an_order_and_its_answers_come_back_from_their_bytes() {
     else {
         panic!("another order");
     };
+    let invited = Append {
+        by: AddsAs::First {
+            invitation: Some(LINK),
+        },
+        ..first.clone()
+    };
     for order in [
         TeamLogCmd::Append(first.clone()),
+        TeamLogCmd::Append(invited),
         TeamLogCmd::DeviceRemove(first),
     ] {
         let bytes = to_vec(&order);
@@ -799,7 +939,15 @@ fn refusals() -> Vec<NotAdded> {
         },
         NotAdded::NotBegun,
         NotAdded::DeviceTaken(DeviceId::from_bytes([3; 16])),
-        NotAdded::Key(KeyRefused::LeftOut),
+        NotAdded::Key(KeyRefused::SaysAnother),
+        NotAdded::LeftOut {
+            member: member(ALICE),
+            place: WrapPlace {
+                epoch: Epoch::FIRST,
+                kind: WrapKind::Recovery,
+                recipient: azlin_keys::KeyId::from_bytes([4; 32]),
+            },
+        },
         NotAdded::Together(Apart::LockWithoutNewKey),
         NotAdded::Rules(RuleSays::RoleTooNew),
     ]

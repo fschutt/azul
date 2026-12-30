@@ -48,9 +48,7 @@ pub(crate) fn one(
     let place = wrap.place();
     let claims = match (of, brings) {
         (_, None) => Err(WrapAdded::NoClaim),
-        (TeamKeyOf::Member(member), Some(brings)) => {
-            of_person(team, &member, &brings, &place, now)
-        }
+        (TeamKeyOf::Member(member), Some(brings)) => of_person(team, &member, &brings, &place, now),
         (TeamKeyOf::Group(group), Some(brings)) => {
             let keys = team
                 .keys_now(now)
@@ -128,6 +126,9 @@ fn of_person(
 }
 
 /// The key of a group is brought by somebody who is in it, or in a group below it.
+///
+/// When somebody was taken out of the group and there is no new key yet, whoever is in it gets the old one all the same: his files of before
+/// are sealed to it.
 fn of_group(
     team: &TeamState,
     keys: &KeysNow<'_>,
@@ -156,7 +157,9 @@ fn of_group(
 fn last_key(team: &TeamState, whom: &SealsTo) -> Option<KeyId> {
     match whom {
         SealsTo::Member(member) => team.member(member)?.keys.as_ref().map(id_of),
-        SealsTo::Group(group) => team.group_key(group).map(|key| id_of_group_key(&key.public)),
+        SealsTo::Group(group) => team
+            .group_key(group)
+            .map(|key| id_of_group_key(&key.public)),
     }
 }
 
