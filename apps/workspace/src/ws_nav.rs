@@ -362,7 +362,8 @@ impl View {
             View::People => "azworkspace-view-people",
             View::Groups => "azworkspace-view-groups",
             View::Permissions => "azworkspace-view-permissions",
-            View::Runners => "azworkspace-section-runners",
+            // the area has other pages before this one: the runners have a name of their own
+            View::Runners => "azworkspace-part-runners",
             View::Runs => "azworkspace-view-runs",
             View::Secrets => "azworkspace-view-secrets",
             View::Agents => "azworkspace-view-agents",

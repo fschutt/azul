@@ -142,6 +142,19 @@ fn the_areas_stand_in_the_order_in_which_one_sets_things_up() {
     assert_eq!(Section::Pages.views(), &[View::Pages, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys]);
 }
 
+/// The page of the runners was a row "CI" below the area "CI", so nobody saw what it is. Only the first page of an area may have its name: it has no row of
+/// its own.
+#[test]
+fn no_row_below_an_area_has_the_name_of_the_area() {
+    let _words = crate::l10n::in_english();
+    for def in &SECTIONS {
+        for view in &def.views[1..] {
+            assert_ne!(azul_appkit::l10n::t(view.name()), azul_appkit::l10n::t(def.name), "{view:?}");
+        }
+    }
+    assert_eq!(azul_appkit::l10n::t(View::Runners.name()), "Runners");
+}
+
 #[test]
 fn the_graphs_stand_once() {
     let with_graphs: Vec<Section> = Section::all().filter(|section| section.views().contains(&View::Graphs)).collect();
