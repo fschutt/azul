@@ -60,7 +60,7 @@ fn ids<'a>(page: &Page<'a>) -> Vec<&'a str> {
 #[test]
 fn a_flood_of_an_app_hides_neither_a_new_sign_in_nor_what_needs_more_rights() {
     let mut alerts = vec![alert_in("web1", Room::SignIn, 1, false, false), alert_in("web1", Room::Key, 2, false, true)];
-    for (at, room) in (0_u64..).zip([Room::Child, Room::Connected, Room::PortOfAccount, Room::Refused]) {
+    for (at, room) in (0_u64..).zip([Room::Child, Room::SetuidOfAccount, Room::PortOfAccount, Room::Refused]) {
         alerts.extend((0..50).map(|number| alert_in("web1", room, 1_000 + at * 100 + number, false, true)));
     }
     let board = board_of(alerts);

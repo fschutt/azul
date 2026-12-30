@@ -23,7 +23,7 @@ use azlin_watch::{
     packages,
     prompt::prompt,
     tell::Line,
-    watch::{self, Connects, Depth, Host, Rings, Runs, Service, Setup},
+    watch::{self, Depth, Host, Rings, Runs, Service, Setup},
 };
 use azul_crypto::{
     hash::{HashAlg, Hasher},
@@ -251,9 +251,9 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
         programs: vec![std::env::current_exe().map_err(s)?],
         key_files: Vec::new(),
         services: vec![
-            Service { program: "azci", word: listener::HIDDEN_WORD, starts: &STARTS, depth: Depth::Children, connects: Connects::NotLimited },
+            Service { program: "azci", word: listener::HIDDEN_WORD, starts: &STARTS, depth: Depth::Children },
             // the watch itself starts only the package manager
-            Service { program: "azci", word: HIDDEN_WORD, starts: &["dpkg", "dpkg-query"], depth: Depth::Children, connects: Connects::NotLimited },
+            Service { program: "azci", word: HIDDEN_WORD, starts: &["dpkg", "dpkg-query"], depth: Depth::Children },
         ],
         version: crate::update::build(),
         account,

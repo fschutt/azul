@@ -33,7 +33,8 @@ use crate::{
     numbers::How,
     packages::Packages,
     proc::{Door, Proc, Process},
-    sessions::{Says, Session, Sessions},
+    room::Room,
+    sessions::{self, Late, Says, Session, Sessions, Why},
     setuid::{Step, Walk},
     share::{is_left_out, Left as NoPlace, Shares, Whose},
     signed::{Beat, Comes, Signed},
@@ -86,6 +87,8 @@ const STARTED: usize = 60;
 const COPY_MS: u64 = 7 * 24 * 3_600_000;
 static CHANGES: &str = "changes.json";
 static LEFT: &str = "left.json";
+static WEAK: &str = "weak.json";
+static NAMED: &str = "named.json";
 static NOT_ALL: &str = "not-all.json";
 
 /// How far below a service its programs are known.
@@ -97,14 +100,6 @@ pub enum Depth {
     All,
 }
 
-/// Where a service itself connects to. The programs that it starts are not meant: what they may reach is the business of their wall.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Connects {
-    NotLimited,
-    /// To this server only.
-    Here,
-}
-
 /// A service of ours, and the programs that it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Service {
@@ -114,7 +109,6 @@ pub struct Service {
     /// The names of the programs that it starts. It may always start itself.
     pub starts: &'static [&'static str],
     pub depth: Depth,
-    pub connects: Connects,
 }
 
 impl Service {
@@ -215,6 +209,14 @@ struct Began {
 struct LeftTold {
     left: Vec<Left>,
     not_read: u64,
+}
+
+/// A process that belongs to a program which the owner named for a service. The next watch reads it: when the script has ended, nothing else says where
+/// what it left running came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Named {
+    process: u32,
+    began: u64,
 }
 
 /// The last signed change of an item. A failed update puts back what was there, and so does the owner who takes an update back.
@@ -336,7 +338,7 @@ pub struct Watch {
     short: BTreeMap<List, NoPlace>,
     not_all: BTreeMap<(List, Whose), NotAll>,
     read_ms: Vec<u64>,
-    stamps: Vec<Option<files::Stamp>>,
+    stamps: Vec<Option<files::PlaceStamp>>,
     dirty: BTreeSet<usize>,
     /// Places that changed a moment ago. They are read once more with the next look: see [`files::Stamp`].
     once_more: BTreeSet<usize>,
@@ -376,8 +378,6 @@ pub struct Watch {
     /// `None` before the first look.
     refused: Option<BTreeMap<Wall, Refusals>>,
     canaries: Canaries,
-    /// The connections that were looked at, by socket.
-    connections: BTreeSet<u64>,
     /// When the last opening of a marker file began.
     opened: BTreeMap<String, u64>,
     /// The notes of the updates that were already reported.
@@ -458,7 +458,7 @@ impl Watch {
         let last: Option<Began> = read_json(&own.join(BEGAN));
         let boot = last.map_or(now, |last| now.max(last.boot.saturating_add(1)));
         // The stamps come before the content: a file that changes in between then has another stamp at the first look.
-        let stamps: Vec<Option<files::Stamp>> = places.iter().map(|place| files::stamp(&place.path)).collect();
+        let stamps: Vec<Option<files::PlaceStamp>> = places.iter().map(files::place_stamp).collect();
         let clock = crate::now_ms();
         let not_all: Vec<NotAll> = read_json(&own.join(NOT_ALL)).unwrap_or_default();
         let (found, left): (Vec<Items>, Vec<NoPlace>) = places.iter().map(|place| files::look(place).both()).unzip();
@@ -500,7 +500,6 @@ impl Watch {
             unknown: BTreeMap::new(),
             refused: None,
             canaries: Canaries::set(&own, &setup.key_folders),
-            connections: BTreeSet::new(),
             opened: BTreeMap::new(),
             left: read_json(&own.join(LEFT)).unwrap_or_default(),
             slow: Slow::default(),
@@ -516,9 +515,15 @@ impl Watch {
             setup,
         };
         let mut news = watch.began(now);
+        watch.forget_blind();
         watch.look_at_ports(now);
+        let named: Vec<Named> = read_json(&own.join(NAMED)).unwrap_or_default();
+        watch.belongs = named.iter().filter(|named| watch.proc.began(named.process) == Some(named.began)).map(|named| (named.process, Belongs::Named)).collect();
         // who is signed in already is no news
         news.extend(watch.look_at_processes(now).into_iter().filter(|news| matches!(news.what, What::Child { .. })));
+        let mut sessions = Sessions::default();
+        sessions.begin(&watch.setup.root, now, &|number, leader| watch.says(number, leader));
+        watch.sessions = sessions;
         if !had_first {
             watch.first.items = watch.items();
             watch.keep("first.json", &watch.first);
@@ -590,12 +595,19 @@ impl Watch {
     pub fn listen(&mut self, notice: &mut Notice) {
         self.relisten.clear();
         (0..self.places.len()).for_each(|at| self.listen_to(notice, at));
+        // drop: without systemd there is no such folder, and then the processes alone tell who came
+        let _ = notice.listen(&sessions::folder(&self.setup.root), None, self.number_of_sessions());
         // their numbers come after those of the places
         for (at, canary) in self.canaries.files().to_vec().iter().enumerate() {
             if notice.listen_to_opening(canary, self.places.len() + at) == KernelTells::No {
                 self.canaries.not_heard(canary);
             }
         }
+    }
+
+    /// The number that the kernel says for the folder with the sessions of systemd: the one behind the places and the canaries.
+    fn number_of_sessions(&self) -> usize {
+        self.places.len() + self.canaries.files().len()
     }
 
     /// The folders of keys without a canary that the kernel tells of.
@@ -617,16 +629,14 @@ impl Watch {
         if is_folder {
             let below = fs::read_dir(&place.path).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path());
             for folder in std::iter::once(place.path.clone()).chain(below.take(512)) {
-                if notice.listen(&folder, None, at) == KernelTells::No {
-                    // it is read whole again every few minutes in any case
-                    break;
-                }
+                // drop: a folder that the kernel does not tell of is seen with the next look, by the stamps of its files
+                let _ = notice.listen(&folder, None, at);
             }
         }
         // the folder above says that the file is replaced or made; a program is followed to its file
         for path in [Some(place.path.clone()), fs::canonicalize(&place.path).ok()].into_iter().flatten() {
             if let (Some(above), Some(name)) = (path.parent(), path.file_name()) {
-                // drop: a folder that the kernel does not tell of is read again every few minutes in any case
+                // drop: a folder that the kernel does not tell of is seen with the next look, by the stamp of the file
                 let _ = notice.listen(above, Some(name), at);
             }
         }
@@ -637,12 +647,20 @@ impl Watch {
         let mut touched: Vec<String> = Vec::new();
         match heard {
             Heard::Nothing => {}
-            Heard::Changed(heard) => {
+            Heard::Changed(mut heard) => {
+                let sessions = self.number_of_sessions();
+                if heard.contains(&sessions) {
+                    self.sessions.hear(&self.setup.root, now);
+                    heard.retain(|at| *at != sessions);
+                }
                 let (places, canaries): (Vec<usize>, Vec<usize>) = heard.into_iter().partition(|at| *at < self.places.len());
                 self.dirty.extend(places);
                 touched = canaries.into_iter().filter_map(|at| self.canaries.files().get(at - self.places.len()).map(|file| file.display().to_string())).collect();
             }
-            Heard::Everything => self.dirty.extend(0..self.places.len()),
+            Heard::Everything => {
+                self.sessions.hear(&self.setup.root, now);
+                self.dirty.extend(0..self.places.len());
+            }
         }
         touched.retain(|canary| {
             let is_new = self.opened.get(canary).is_none_or(|begun| now.saturating_sub(*begun) >= ONE_OPENING_MS);
@@ -683,9 +701,10 @@ impl Watch {
     pub fn look(&mut self, now: u64) -> Vec<Alert> {
         self.look_slowly(now);
         self.dirty.append(&mut self.once_more);
-        // a place that was not there, or whose folder this account may not listen to
+        // what the kernel did not say: a place that was not there, a file that is written and stays open, one that changed before the watch listened, a folder
+        // that this account may not listen to
         for (at, place) in self.places.iter().enumerate() {
-            let stamp = files::stamp(&place.path);
+            let stamp = files::place_stamp(place);
             if stamp != self.stamps[at] {
                 self.stamps[at] = stamp;
                 self.dirty.insert(at);
@@ -699,7 +718,6 @@ impl Watch {
             self.last.tables = now;
             let begun = Instant::now();
             self.look_at_ports(now);
-            news.extend(self.look_at_connections(now));
             self.tables_costs.put(begun.elapsed());
         }
         news.extend(self.look_at_walls(now));
@@ -764,7 +782,6 @@ impl Watch {
     fn was_read(&self, list: &List) -> bool {
         match list {
             List::Setuid => self.is_whole,
-            List::Connections => self.last.tables != 0,
             List::Ports | List::Processes | List::Entries { .. } | List::Changes { .. } | List::Names { .. } | List::NotKnown => true,
         }
     }
@@ -960,28 +977,42 @@ impl Watch {
         news
     }
 
-    /// Tells who is in, as systemd has written it down, when no process of the session says it.
-    fn look_at_sessions(&mut self, now: u64) -> Vec<News> {
-        let (proc, root, processes) = (&self.proc, &self.setup.root, &self.processes);
-        let is_in = |process: &Process| match proc.door(root, process, processes.get(&process.parent)) {
+    /// What the processes say of a session.
+    fn says(&self, number: &str, leader: u32) -> Says {
+        let is_in = |process: &Process| match self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) {
             Door::In { .. } => true,
             Door::NotYet | Door::Other => false,
         };
-        let says = |number: &str, leader: u32| match processes.get(&leader) {
+        match self.processes.get(&leader) {
+            None if self.sees_only_own() => Says::Hidden,
             None => Says::Ended,
-            Some(_) if proc.session_number(leader).as_deref() != Some(number) => Says::Elsewhere,
+            Some(_) if self.proc.session_number(leader).as_deref() != Some(number) => Says::Elsewhere,
             // the first process itself, or the one with the rights of the account that it started
-            Some(_) if processes.values().any(|process| [process.id, process.parent].contains(&leader) && is_in(process)) => Says::Yes,
+            Some(_) if self.processes.values().any(|process| [process.id, process.parent].contains(&leader) && is_in(process)) => Says::Yes,
             Some(_) => Says::NotYet,
-        };
-        let late = self.sessions.look(root, now, &says);
+        }
+    }
+
+    /// Tells who is in, as systemd has written it down, when no process of the session says it.
+    fn look_at_sessions(&mut self, now: u64) -> Vec<News> {
+        let mut sessions = std::mem::take(&mut self.sessions);
+        let late = sessions.look(&self.setup.root, now, &|number, leader| self.says(number, leader));
+        self.sessions = sessions;
         let mut news = Vec::new();
-        for Session { leader, user, from, by, .. } in late {
+        for Late { session: Session { leader, user, from, by, .. }, why } in late {
             let has_shell = self.has_shell(&user);
-            let name = format!("{user} {} through {by}", from.words());
-            news.extend(self.quiet.tell(Group::SignIn { has_shell }, name, What::SignInNotRead { user, has_shell, from, by, process: leader }, now));
+            let (name, what) = match why {
+                Why::NoProcess => (format!("{user} {}", from.words()), What::SignIn { user, has_shell, from }),
+                Why::NotSaid => (format!("{user} {} through {by}", from.words()), What::SignInNotRead { user, has_shell, from, by, process: leader }),
+            };
+            news.extend(self.quiet.tell(Group::SignIn { has_shell }, name, what, now));
         }
         news
+    }
+
+    /// Whether `/proc` shows this account only its own processes ([`machine::weak`] tells that). Process 1 is there on every server, and it belongs to root.
+    fn sees_only_own(&self) -> bool {
+        !self.processes.contains_key(&1)
     }
 
     /// Whether a process looks as if it did not run its own program yet. A thread of azrun that starts an app gives the new process its own name and the
@@ -1024,7 +1055,11 @@ impl Watch {
         });
         let Some(at) = at else { return };
         let is_named = self.is_named(id, &self.setup.services[at]);
-        self.belongs.insert(id, if is_named { Belongs::Named } else { Belongs::To { at } });
+        let belongs = if is_named { Belongs::Named } else { Belongs::To { at } };
+        if self.belongs.insert(id, belongs) != Some(belongs) && belongs == Belongs::Named {
+            let named = self.belongs.iter().filter(|(_, belongs)| **belongs == Belongs::Named).filter_map(|(id, _)| Some(Named { process: *id, began: self.proc.began(*id)? }));
+            self.keep(NAMED, &named.collect::<Vec<_>>());
+        }
     }
 
     fn counts_all(&self, at: usize) -> bool {
@@ -1134,40 +1169,22 @@ impl Watch {
         matches!(what, What::Left { left } if self.left.left.iter().any(|known| left.is_known_from(known)))
     }
 
-    /// What is not in order about the server itself. Each is told once, until it is fixed and comes back.
-    fn look_at_machine(&self) -> Vec<News> {
-        let file = self.setup.desk.own_folder().join("weak.json");
-        let told: Vec<Finding> = read_json(&file).unwrap_or_default();
-        let found = machine::weak(&self.setup.root, &self.setup.proc);
-        if found != told {
-            self.keep("weak.json", &found);
+    /// What the watch does not see on this server is told after each start: until that is fixed, no alert does not mean that all is well.
+    fn forget_blind(&self) {
+        let told: Vec<Finding> = read_json(&self.setup.desk.own_folder().join(WEAK)).unwrap_or_default();
+        if told.iter().any(Finding::is_blind) {
+            self.keep(WEAK, &told.into_iter().filter(|finding| !finding.is_blind()).collect::<Vec<_>>());
         }
-        found.into_iter().filter(|finding| !told.contains(finding)).map(|finding| News { what: What::Weak { finding }, times: 1 }).collect()
     }
 
-    /// Checks the services that should only talk to this server. A connection that closes between two looks is missed.
-    fn look_at_connections(&mut self, now: u64) -> Vec<News> {
-        let limited: Vec<(u32, &'static str)> = self.services.iter().filter_map(|(id, at)| self.setup.services.get(*at).filter(|service| service.connects == Connects::Here).map(|service| (*id, service.program))).collect();
-        if limited.is_empty() {
-            return Vec::new();
+    /// What is not in order about the server itself. Each is told once, until it is fixed and comes back.
+    fn look_at_machine(&self) -> Vec<News> {
+        let told: Vec<Finding> = read_json(&self.setup.desk.own_folder().join(WEAK)).unwrap_or_default();
+        let found = machine::weak(&self.setup.root, &self.setup.proc);
+        if found != told {
+            self.keep(WEAK, &found);
         }
-        let listening = self.ports.keys().filter_map(|item| item.name.rsplit_once(':')?.1.parse().ok()).collect();
-        // the sockets of a process can only be asked for when it has the account of the watch
-        let (open, left) = self.proc.connections(self.setup.account, &listening).both();
-        self.set_short(List::Connections, left);
-        let new: Vec<_> = open.values().filter(|row| !self.connections.contains(&row.socket)).collect();
-        let mut news = Vec::new();
-        if !new.is_empty() {
-            for (id, service) in limited {
-                let held = self.proc.sockets_of(id);
-                for row in new.iter().filter(|row| held.contains(&row.socket)) {
-                    let what = What::Connected { service: service.to_string(), address: row.address.clone(), port: row.port };
-                    news.extend(self.quiet.tell(Group::Connected { service: service.to_string() }, format!("{}:{}", row.address, row.port), what, now));
-                }
-            }
-        }
-        self.connections = open.into_keys().collect();
-        news
+        found.into_iter().filter(|finding| !told.contains(finding)).map(|finding| News { what: What::Weak { finding }, times: 1 }).collect()
     }
 
     fn listen_to_others(&mut self, now: u64) -> Vec<News> {
@@ -1338,6 +1355,9 @@ impl Watch {
 
     fn alert_with(&mut self, news: News, mut evidence: Vec<String>, now: u64) -> Alert {
         self.number += 1;
+        if let What::PortsOfJob { name } = &news.what {
+            evidence.extend(self.told.ports_of_job(name).into_iter().map(|port| format!("port: {}", port.name)));
+        }
         if let What::Added { item, cause: Cause::NotSaid, .. } | What::Changed { item, cause: Cause::NotSaid, .. } = &news.what {
             if matches!(item.kind, Kind::Service | Kind::Timer) {
                 evidence.extend(files::unit_lines(Path::new(&item.name)).into_iter().map(|line| format!("unit: {line}")));
@@ -1358,8 +1378,7 @@ impl Watch {
         let of_service = |service: &String| self.services.iter().filter(|(_, at)| self.setup.services[**at].program == service).map(|(id, _)| *id).collect();
         let mut out: Vec<u32> = match what {
             What::Child { process, .. } | What::SignInNotRead { process, .. } => vec![*process],
-            What::Connected { service, .. } => of_service(service),
-            What::NotAll { left: LeftOut { list: List::Names { of: Group::Child { service } | Group::Connected { service }, .. }, .. } } => of_service(service),
+            What::NotAll { left: LeftOut { list: List::Names { of: Group::Child { service }, .. }, .. } } => of_service(service),
             What::SignIn { user, .. } => {
                 let is_theirs = |process: &&Process| match self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) {
                     Door::In { user: who, .. } => who == *user,
@@ -1529,7 +1548,7 @@ pub fn goodbye(desk: &Desk) -> std::io::Result<()> {
 /// Asks the lists of advisories in a thread of its own, for as long as somebody hears it.
 fn look_out(desk: &Desk, fetch: Box<dyn Fetch>, say: Say) -> mpsc::Receiver<Said> {
     let (tell, hear) = mpsc::sync_channel(64);
-    let own = desk.own_folder();
+    let (desk, own) = (desk.clone(), desk.own_folder());
     std::thread::spawn(move || {
         let mut memory: Memory = read_json(&own.join(MEMORY)).unwrap_or_default();
         loop {
@@ -1541,7 +1560,7 @@ fn look_out(desk: &Desk, fetch: Box<dyn Fetch>, say: Say) -> mpsc::Receiver<Said
                 // drop: without a list only our own programs are asked about
                 Err(_) => Programs::default(),
             };
-            for said in lookout::round(&list, &mut memory, &*fetch, now_ms()) {
+            for said in lookout::round(&list, &mut memory, &*fetch, now_ms(), desk.free(Room::Hole, now_ms())) {
                 if tell.send(said).is_err() {
                     return;
                 }
