@@ -55,6 +55,7 @@ pub mod room;
 pub mod served;
 pub mod session;
 pub mod settings;
+pub mod space_list;
 pub mod spaces;
 pub mod store;
 pub mod team_log;

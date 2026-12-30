@@ -90,21 +90,26 @@ fn the_words_count_however_they_are_typed_and_another_word_does_not() {
     assert!(!same_words("tamo rida pelo nuka sibo veru", shown));
 }
 
-/// Whoever leaves out `--yes` would throw his other devices out by one word. Whoever writes the new paper over the old one has none that counts when
-/// the storage does not answer.
+/// Somebody tries the paper only to see whether it works, and all his devices would be out. Whoever writes the new paper over the old one has none that
+/// counts when the storage does not answer.
 #[test]
-fn coming_back_with_the_paper_asks_before_it_throws_anybody_out_and_keeps_the_old_paper() {
+fn coming_back_asks_before_it_throws_anybody_out_and_keeps_the_old_paper() {
     let folder = std::env::temp_dir().join(format!("azcloud-paper-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let settings = with_state(&folder.join("state"));
     let old = folder.join("paper.txt");
     std::fs::write(&old, "azlin-paper:1\n").unwrap();
     let old = old.display();
-    assert!(takes("recover", &settings, &args(&format!("recover --paper {old}"))).unwrap());
+    for flag in ["--paper", "--contacts"] {
+        assert!(takes("recover", &settings, &args(&format!("recover {flag} {old}"))).unwrap());
+    }
 
     let says = |line: &str| recover(&settings, &args(line)).err().unwrap().to_string();
     assert!(says("recover").contains("--paper FILE"));
-    assert!(says(&format!("recover --paper {old} --lockdown")).contains("Nothing was done"));
+    assert!(says(&format!("recover --paper {old} --contacts {old}")).contains("Nothing was done"));
+    assert!(says(&format!("recover --paper {old}")).contains("with --yes it is"));
+    // With the yes the text is read, and this one is no whole paper.
+    assert!(says(&format!("recover --paper {old} --yes")).contains("paper.txt"));
     let onto_itself = says(&format!("recover --paper {old} --recovery-out {}/./paper.txt", folder.display()));
     assert!(onto_itself.contains("give another file"), "{onto_itself}");
     assert_eq!(std::fs::read(folder.join("paper.txt")).unwrap(), b"azlin-paper:1\n");

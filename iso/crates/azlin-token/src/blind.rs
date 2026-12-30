@@ -531,6 +531,13 @@ pub fn token_message(tier: &str, year: i64, nonce_hex: &str) -> Vec<u8> {
     format!("azlin-period-v1:{tier}:{year}:{nonce_hex}").into_bytes()
 }
 
+/// The name of a token in `period_tokens`: the hash of its message.
+pub(crate) fn spent_name(tier: &str, year: i64, nonce_hex: &str) -> String {
+    blake3::hash(&token_message(tier, year, nonce_hex))
+        .to_hex()
+        .to_string()
+}
+
 /// A period token as somebody shows it: nothing of it is checked yet.
 pub(crate) struct ShownToken {
     pub tier: String,
@@ -626,7 +633,7 @@ impl ShownToken {
             .map_err(|_| {
                 Response::error(400, "bad_token", "the token signature does not verify")
             })?;
-        Ok(blake3::hash(&msg).to_hex().to_string())
+        Ok(spent_name(tier, year, &self.nonce))
     }
 }
 

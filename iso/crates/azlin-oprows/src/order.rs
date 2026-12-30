@@ -5,7 +5,8 @@
 //! account=<the number of the account: 32 hex digits>
 //! number=<the orders about this account count up from 1>
 //! day=<the day on which it was signed, in days since 1970>
-//! order=<lock | unlock | ban <day> | unban | links_off | links_on | archive | unarchive | erase_again <day>>
+//! order=<lock | unlock | ban <day> | unban | close | reopen | links_off | links_on | block_link <link> | unblock_link <link>
+//!        | archive | unarchive | erase_again <day>>
 //! voucher=<the name of the map key that signs: 96 hex digits>
 //! sig=<its signatures over everything above, base64>
 //! ```
@@ -18,6 +19,7 @@
 use std::fmt;
 use std::num::NonZeroU64;
 
+use azlin_links::PublicLinkId;
 use azlin_proto::placement::names::MapKeyId;
 use azlin_proto::placement::sign::{MapKey, MapTrust, Order, RestoreSigRefusal};
 use azlin_proto::units::ByteSize;
@@ -46,27 +48,47 @@ pub enum Does {
     },
     /// Takes the ban away.
     Unban,
+    /// From now on no device, no app and no link reads or writes any of it. Whoever comes back with his paper or with two contacts can still
+    /// bring a new device. No file is deleted.
+    ///
+    /// Example: Emil's only laptop is stolen, and he does not have his paper at hand. A lock would let the thief read on.
+    Close,
+    /// Takes that away.
+    Reopen,
     /// Its public links are off.
     LinksOff,
     /// They are on again.
     LinksOn,
+    /// One link that somebody has reported opens no more. The others stay open.
+    BlockLink {
+        /// The link, by the id in its address.
+        link: PublicLinkId,
+    },
+    /// It opens again.
+    UnblockLink {
+        /// The link.
+        link: PublicLinkId,
+    },
     /// A locked account is archived: its files may go to a disk that is not in the cluster.
     Archive,
     /// They are in the cluster again.
     Unarchive,
     /// The account was erased, and a copy from before that day has brought it back. It goes once more. This counts only for an account with a
-    /// line of that day in the journal of deletions, so it erases nobody else.
+    /// line of that day in the journal of deletions, so it erases nobody else. A banned account keeps its files as evidence, and refuses the order.
+    /// Its number is used up then: once the ban is over, the operator signs a new one.
     EraseAgain {
         /// The day in the journal.
         day: DayStart,
     },
 }
 
-/// The words of the orders without a day.
-const WORDS: [(&str, Does); 7] = [
+/// The orders that are one word.
+const WORDS: [(&str, Does); 9] = [
     ("lock", Does::Lock),
     ("unlock", Does::Unlock),
     ("unban", Does::Unban),
+    ("close", Does::Close),
+    ("reopen", Does::Reopen),
     ("links_off", Does::LinksOff),
     ("links_on", Does::LinksOn),
     ("archive", Does::Archive),
@@ -80,6 +102,12 @@ impl Does {
                 until: day_of(day)?,
             }),
             Some(("erase_again", day)) => Some(Does::EraseAgain { day: day_of(day)? }),
+            Some(("block_link", link)) => Some(Does::BlockLink {
+                link: link.parse().ok()?,
+            }),
+            Some(("unblock_link", link)) => Some(Does::UnblockLink {
+                link: link.parse().ok()?,
+            }),
             Some(_) => None,
             None => WORDS
                 .into_iter()
@@ -96,8 +124,12 @@ impl fmt::Display for Does {
             Does::Unlock => f.write_str("unlock"),
             Does::Ban { until } => write!(f, "ban {}", days_of(*until)),
             Does::Unban => f.write_str("unban"),
+            Does::Close => f.write_str("close"),
+            Does::Reopen => f.write_str("reopen"),
             Does::LinksOff => f.write_str("links_off"),
             Does::LinksOn => f.write_str("links_on"),
+            Does::BlockLink { link } => write!(f, "block_link {link}"),
+            Does::UnblockLink { link } => write!(f, "unblock_link {link}"),
             Does::Archive => f.write_str("archive"),
             Does::Unarchive => f.write_str("unarchive"),
             Does::EraseAgain { day } => write!(f, "erase_again {}", days_of(*day)),
@@ -164,7 +196,7 @@ impl AccountOrder {
     /// # Errors
     /// The key did not sign.
     ///
-    /// Caller: the commands `azctl account lock | ban | archive | ..`.
+    /// Caller: the commands `azctl account lock | ban | close | archive | ..` and `azctl link block | unblock`.
     pub fn issue(said: Said, by: &MapKey) -> Result<AccountOrder, NotIssued> {
         let voucher = by.public().map_key_id();
         let text = signed_text(&said, &voucher);

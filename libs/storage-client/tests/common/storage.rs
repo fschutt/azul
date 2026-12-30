@@ -131,8 +131,6 @@ pub struct State {
     /// The orders that were carried out.
     pub orders: Vec<SignedRecord>,
     pub heads: BTreeMap<SpaceId, Head>,
-    /// The highest number that a head of a space ever had. After a restore the numbers go on from there.
-    highest: BTreeMap<SpaceId, HeadNumber>,
     /// The restore that set a space back to a copy. A space that is not here was never set back.
     pub restores: BTreeMap<SpaceId, RestoreEpoch>,
     /// The notices of restores, as documents.
@@ -242,21 +240,7 @@ impl State {
             value,
             restores: RestoreEpoch::new(restores),
         };
-        self.put(space, head);
-    }
-
-    fn put(&mut self, space: SpaceId, head: Head) {
-        let highest = self.highest.entry(space).or_insert(head.number);
-        *highest = head.number.max(*highest);
         self.heads.insert(space, head);
-    }
-
-    /// The number of the next entry of a space without a head.
-    fn first_number(&self, space: SpaceId) -> HeadNumber {
-        match self.highest.get(&space) {
-            Some(highest) if self.restores.contains_key(&space) => highest.next().unwrap(),
-            Some(_) | None => HeadNumber::FIRST,
-        }
     }
 
     /// The time, as this node says it.
@@ -325,7 +309,6 @@ impl Storage {
                 hidden: BTreeMap::new(),
                 orders: Vec::new(),
                 heads: BTreeMap::new(),
-                highest: BTreeMap::new(),
                 restores: BTreeMap::new(),
                 notices: BTreeMap::new(),
                 full: false,
@@ -964,8 +947,7 @@ impl Node {
         let signed = if state.signs_nothing {
             Setting::Unset
         } else {
-            let next = state.first_number(space).get().try_into().unwrap();
-            let log = SpaceLog::Never { next, restores };
+            let log = SpaceLog::Never { restores };
             let time = state.time_of(self.index);
             Setting::Is(state.group.says_head(space, log, time))
         };
@@ -1241,7 +1223,8 @@ fn object_list(state: &State, list: &ObjectList) -> Vec<u8> {
 fn head_set(state: &mut State, cas: &HeadSet, body: &[u8]) -> Vec<u8> {
     let (head, value) = now(state, cas.space);
     let number = match (cas.expected, head) {
-        (Expected::Never, HeadNow::Never { .. }) => state.first_number(cas.space),
+        // Also after a restore to a copy in which the space was empty.
+        (Expected::Never, HeadNow::Never { .. }) => HeadNumber::FIRST,
         (
             Expected::Head { number, hash },
             HeadNow::At {
@@ -1284,7 +1267,7 @@ fn head_set(state: &mut State, cas: &HeadSet, body: &[u8]) -> Vec<u8> {
         value,
         restores,
     };
-    state.put(cas.space, head);
+    state.heads.insert(cas.space, head);
     state.moves += 1;
     let answer = HeadSetAnswer {
         again: Again::Now,

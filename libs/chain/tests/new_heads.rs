@@ -46,10 +46,9 @@ fn files(number: u64, variant: u8, restores: u64) -> SpaceLog {
     }
 }
 
-/// There is no file, and the first one gets the number `next`.
-fn no_files(next: u64, restores: u64) -> SpaceLog {
+/// There is no file.
+fn no_files(restores: u64) -> SpaceLog {
     SpaceLog::Never {
-        next: NonZeroU64::new(next).expect("not 0"),
         restores: epoch(restores),
     }
 }
@@ -199,7 +198,7 @@ fn a_head_from_before_a_restore_is_refused_for_a_list_that_is_new_here_too() {
     assert!(old.alarm(&ChainId::team_log(ANNA)).is_some());
 
     // The space is not pinned here yet.
-    let first = offer_plans(&mut pin, plans(3, no_files(1, 0), 1_000), &Restores::new());
+    let first = offer_plans(&mut pin, plans(3, no_files(0), 1_000), &Restores::new());
     assert_eq!(first, below);
     assert_eq!(pin.head(&ChainId::space(PLANS)), None);
 }
@@ -236,7 +235,7 @@ fn a_number_of_a_restore_counts_only_with_its_record() {
 fn a_restore_of_the_files_counts_only_with_its_record() {
     let none = Restores::new();
     let mut pin = HeadPin::new();
-    for log in [files(9, 0, u64::MAX), no_files(9, u64::MAX)] {
+    for log in [files(9, 0, u64::MAX), no_files(u64::MAX)] {
         let verdict = offer_plans(&mut pin, plans(3, log, 1_000), &none);
         assert_eq!(verdict, not_seen(u64::MAX, 0));
         assert!(pin.is_empty());
@@ -277,7 +276,7 @@ fn a_head_of_somebody_else_or_with_a_bad_signature_changes_nothing() {
         pin.offer_team(BEN, anna.clone(), &none, documents()),
         PinVerdict::OtherList
     );
-    let space = plans(5, no_files(1, 0), 1_000);
+    let space = plans(5, no_files(0), 1_000);
     assert_eq!(
         pin.offer_space(BEN, PLANS, space.clone(), &none, documents()),
         PinVerdict::OtherList
@@ -331,7 +330,7 @@ fn the_files_of_a_space_do_not_go_back_with_a_later_signature() {
     let none = Restores::new();
     let mut pin = device_with_files();
     // "The folder is empty" is an older state too.
-    for log in [files(850, 0, 0), no_files(1, 0)] {
+    for log in [files(850, 0, 0), no_files(0)] {
         for list in [3, 4] {
             let verdict = offer_plans(&mut pin, plans(list, log, 1_600), &none);
             assert_eq!(verdict, PinVerdict::OlderFiles { got: log });
@@ -358,7 +357,7 @@ fn the_files_of_a_space_do_not_go_back_with_a_later_signature() {
 fn the_first_file_of_an_empty_space_is_a_later_state() {
     let none = Restores::new();
     let mut pin = HeadPin::new();
-    let empty = plans(3, no_files(1, 0), 1_000);
+    let empty = plans(3, no_files(0), 1_000);
     assert_eq!(offer_plans(&mut pin, empty, &none), PinVerdict::Advanced);
     let first = plans(3, files(1, 0, 0), 1_100);
     assert_eq!(
@@ -377,26 +376,17 @@ fn two_entries_of_the_files_with_one_number_are_two_histories() {
         have: files(900, 0, 0),
         got,
     };
-    // The next entry would get the number 901, so entry 900 cannot be there.
-    for log in [files(900, 1, 0), no_files(901, 0)] {
-        // Wherever the member list is: the two heads alone prove it.
-        for list in [2, 3, 4] {
-            let verdict = offer_plans(&mut pin, plans(list, log, 1_600), &none);
-            assert_eq!(verdict, PinVerdict::FilesFork(alarm(log)));
-            assert_eq!(verdict.alarm(&ChainId::space(PLANS)), Some(alarm(log)));
-        }
+    let log = files(900, 1, 0);
+    // Wherever the member list is: the two heads alone prove it.
+    for list in [2, 3, 4] {
+        let verdict = offer_plans(&mut pin, plans(list, log, 1_600), &none);
+        assert_eq!(verdict, PinVerdict::FilesFork(alarm(log)));
+        assert_eq!(verdict.alarm(&ChainId::space(PLANS)), Some(alarm(log)));
     }
     assert_eq!(
         pin.space_head(PLANS),
         Some(&plans(3, files(900, 0, 0), 1_000))
     );
-
-    // An empty space has one number for its first file.
-    let mut pin = HeadPin::new();
-    let empty = plans(3, no_files(1, 0), 1_000);
-    assert_eq!(offer_plans(&mut pin, empty, &none), PinVerdict::Advanced);
-    let other = offer_plans(&mut pin, plans(3, no_files(7, 0), 1_100), &none);
-    assert!(matches!(other, PinVerdict::FilesFork(_)), "{other:?}");
 }
 
 /// The owner of the space brought back the state of Monday. The member list stays where it is.
@@ -425,12 +415,18 @@ fn one_space_that_was_set_back_alone_goes_on_after_its_record() {
         PinVerdict::FilesAdvanced
     );
 
-    // Set back to before the first file: the numbers go on.
+    // Set back to before the first file. The next file is number 1 again, and the number of the restore says that
+    // this is later than the 900 from before.
     let emptied = read(&[&files_set_back(100, PLANS, 0)]);
     let mut pin = device_with_files();
-    let empty = plans(3, no_files(901, 100), 2_000);
+    let empty = plans(3, no_files(100), 2_000);
     assert_eq!(
         offer_plans(&mut pin, empty, &emptied),
+        PinVerdict::FilesAdvanced
+    );
+    let first = plans(3, files(1, 1, 100), 2_100);
+    assert_eq!(
+        offer_plans(&mut pin, first, &emptied),
         PinVerdict::FilesAdvanced
     );
 }
@@ -460,7 +456,7 @@ fn a_head_with_the_restore_of_another_space_is_an_alarm_and_no_question() {
     for mut pin in [device_with_files(), HeadPin::new()] {
         let heads = [
             plans(3, files(41, 1, 300), 2_000),
-            plans(2, no_files(41, 300), 2_000),
+            plans(2, no_files(300), 2_000),
             plans_after(300, 3, files(900, 0, 0), 2_000),
         ];
         for head in heads {
@@ -531,7 +527,7 @@ fn two_devices_of_one_account_compare_what_they_were_shown() {
         compare_peer_team(&ours, BEN, &team(5, 0, 0), documents()),
         PeerVerdict::OtherList
     );
-    let space = plans(1, no_files(1, 0), 1_000);
+    let space = plans(1, no_files(0), 1_000);
     assert_eq!(
         compare_peer_space(&ours, ANNA, &space, documents()),
         PeerVerdict::Unpinned
@@ -638,7 +634,7 @@ fn a_new_device_reads_on_from_a_signed_head() {
     ));
 
     let members = plain_chain(ChainId::space(PLANS), 3);
-    let mut space = *plans(0, no_files(1, 0), 1_000).told();
+    let mut space = *plans(0, no_files(0), 1_000).told();
     space.place.hash = members[0].hash;
     let space = group_signs(space);
     let rest = &members[1..];
