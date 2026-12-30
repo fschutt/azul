@@ -102,6 +102,7 @@ fn keys() -> Vec<SyncRowKey> {
     );
     keys.push(SyncRowKey::Restores);
     keys.push(SyncRowKey::Signed(RestoreEpoch::new(1)));
+    keys.push(SyncRowKey::OfTeam(RestoreEpoch::new(1)));
     keys
 }
 
@@ -332,6 +333,10 @@ fn facts() -> Vec<SyncFact> {
         ),
         SyncFact::Restores(RestoreEpoch::new(4)),
         SyncFact::Signed(SignedRow {
+            number: RestoreEpoch::new(4),
+            document: b"signed".to_vec(),
+        }),
+        SyncFact::OfTeam(SignedRow {
             number: RestoreEpoch::new(4),
             document: b"signed".to_vec(),
         }),

@@ -72,6 +72,8 @@ pub enum Fate {
     QuestionLost,
     /// The node does what was asked, and nobody hears of it.
     AnswerLost,
+    /// The node does what was asked, and keeps its answer for so long.
+    Held(Duration),
     /// The node reads it and says nothing, for as long as the connection lasts.
     Silence,
     /// Only for `head_set`: it is stuck on the way, and arrives right before the next one does.
@@ -582,6 +584,7 @@ async fn answer(
         .body()
         .fits(body.len() as u64)
         .expect("the body of this question");
+    let mut held = Duration::ZERO;
     let answer = {
         let mut state = node.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.asked.push((node.index, prefix.verb));
@@ -614,11 +617,16 @@ async fn answer(
                 node.reply(&mut state, question, body, &exporter);
                 Said::Cut
             }
+            Some(Fate::Held(by)) => {
+                held = by;
+                Said::This(node.reply(&mut state, question, body, &exporter))
+            }
             Some(Fate::AsAlways) | None => {
                 Said::This(node.reply(&mut state, question, body, &exporter))
             }
         }
     };
+    tokio::time::sleep(held).await;
     match answer {
         Said::This(bytes) => {
             send.write_all(&bytes).await.ok()?;

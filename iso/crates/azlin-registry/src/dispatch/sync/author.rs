@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use azlin_chain::{Home, Position};
 use azlin_links::{Counters, LogId, PublicLinkId};
-use azlin_regbase::{AccountId, AccountRole, DeviceId, LeaderTime, MemberId, Place, SignerPublic};
+use azlin_regbase::{AccountId, AccountRole, DeviceId, LeaderTime, MemberId, Place};
 use azlin_seams::{Hash48, SignatureVerifier};
 use azlin_space_log::Author as EntryAuthor;
 use azlin_spaces::{union, Caps, Grantee, SpaceRow};
@@ -253,7 +253,7 @@ impl<'a, V: RegistryRead> Lists<'a, V> {
         };
         let (device, member) = active(&team, by, self.now)?;
         record
-            .check(device.keys.signer(), self.signatures)
+            .check_device(device.keys.signer(), self.signatures)
             .map_err(|_| NoSync::NotHis(NotHis::Signature))?;
         self.has_read(space, &by.position, &owner)?;
         if let Home::Elsewhere { account, log } = by.home {
@@ -303,7 +303,6 @@ impl<'a, V: RegistryRead> Lists<'a, V> {
         space: &SpaceRow,
         signed: &SignedRecord,
         link: &PublicLinkId,
-        key: &SignerPublic,
     ) -> Result<Author, Stop> {
         let stranger = || Stop::from(NoSync::NotHis(NotHis::Stranger));
         let row = ShareRowKey::Link(*link, LinkPart::Now);
@@ -327,7 +326,7 @@ impl<'a, V: RegistryRead> Lists<'a, V> {
             return Err(NoSync::NotHis(NotHis::Role).into());
         }
         signed
-            .check(key, self.signatures)
+            .check_visitor(self.signatures)
             .map_err(|_| NoSync::NotHis(NotHis::Signature))?;
         Ok(Author::Visitor)
     }
@@ -391,9 +390,7 @@ impl<V: RegistryRead> Writers for Lists<'_, V> {
     fn author(&self, space: &SpaceRow, record: &SignedRecord) -> Result<Author, Stop> {
         match &record.text().author {
             RecordAuthor::Device(by) => self.by_a_device(space, record, by),
-            RecordAuthor::Visitor { link, signer } => {
-                self.by_a_visitor(space, record, link, signer)
-            }
+            RecordAuthor::Visitor { link, .. } => self.by_a_visitor(space, record, link),
             RecordAuthor::Group => Err(NoSync::Record(BadRecord::ByTheGroup).into()),
         }
     }

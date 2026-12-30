@@ -1,0 +1,14 @@
+# row: meta-db
+# why: the list of the deleted files of a space walks over every file of it
+# killers: azinit:s3d::meta::db::page_tests::the_deleted_files_of_a_space_are_found_without_the_others
+# replay: iso/scripts/mutants.sh --patch iso/mutants/HIDDEN-WITHOUT-INDEX.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/meta/db.rs
++++ b/iso/crates/azinit/src/s3d/meta/db.rs
+@@ -76,7 +76,6 @@
+ create index if not exists objects_hist on objects(bucket, key, created_at);
+ create index if not exists objects_retained on objects(bucket, size) where deleted_at is not null;
+ create index if not exists objects_version on objects(version, bucket, key);
+-create index if not exists objects_hidden on objects(bucket, key) where deleted_at is not null;
+ create table if not exists chunks(id blob primary key, len integer not null, piece_len integer not null,
+   rot integer not null, pieces blob not null, refs integer not null, blake3 blob,
+   epoch integer not null default 0);

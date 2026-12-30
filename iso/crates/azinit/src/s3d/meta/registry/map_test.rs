@@ -3,13 +3,15 @@
 use azlin_proto::placement::fixture::{map_key, map_key_of, root_of, vouched, vouched_by};
 use azlin_proto::placement::sign::Issuer;
 use azlin_regbase::AnchorsFrom;
-use azlin_registry::Change;
+use azlin_registry::{Change, RegistryStore};
 
 use super::super::checks::Follows;
 use super::super::leader_tests::{Leader, SIGNED};
 use super::super::look::{follows, look};
+use super::super::SqlRegistry;
 use super::*;
 use crate::s3d::meta::db::MetaError;
+use crate::s3d::meta::StateMachine;
 use crate::s3d::BuildKind;
 
 /// The number of the map in the registry.
@@ -135,4 +137,54 @@ async fn a_server_believes_no_registry_that_follows_another_root_key() {
     let brought = Bringer::default().look(&leader, &leader.maps).await;
     assert!(brought.is_err(), "{brought:?}");
     assert_eq!(leader.entries(), entries);
+}
+
+/// A new server that a thief keeps away from the database of the maps. It has no map to compare with, and it was set up with the operator's
+/// root key. RED when it compares only once it has a map: until then it gives out what the thief wrote.
+#[tokio::test]
+async fn a_server_without_a_map_believes_no_registry_of_another_root_key() {
+    let leader = Leader::without_a_map();
+    assert!(leader.maps.current().is_none());
+    assert_eq!(follows(&leader.sm).await.unwrap(), Follows::NobodyYet);
+    let ours = leader.maps.starts_from().unwrap();
+    let theirs = Issuer {
+        root: root_of(9).id(),
+        ..ours.clone()
+    };
+    leader.commit(&[Change::PutIssuer(theirs.clone())]);
+    let another = Follows::Another {
+        theirs,
+        ours: ours.clone(),
+    };
+    assert_eq!(follows(&leader.sm).await.unwrap(), another);
+    let read = look(&leader.sm, |view| view.anchors()).await;
+    assert!(matches!(read, Err(MetaError::Unread(_))), "{read:?}");
+
+    leader.commit(&[Change::PutIssuer(ours)]);
+    assert_eq!(follows(&leader.sm).await.unwrap(), Follows::Ours);
+}
+
+/// A server opens its database at the start in one way only, and that way compares. RED when the start forgets the root key: then every
+/// registry is believed, and no other test notices it.
+#[tokio::test]
+async fn a_server_that_starts_compares_from_the_beginning() {
+    let leader = Leader::without_a_map();
+    let ours = leader.maps.starts_from().unwrap();
+    let theirs = Issuer {
+        root: root_of(9).id(),
+        ..ours.clone()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (db, snaps) = (dir.path().join("meta.db"), dir.path().join("snaps"));
+    let before = StateMachine::open(&db, &snaps).unwrap();
+    let put = Change::PutIssuer(theirs.clone());
+    SqlRegistry::new(&before.lock().conn)
+        .commit(&[put])
+        .unwrap();
+    drop(before);
+
+    let opened = StateMachine::open_checked(&db, &snaps, None, None, &leader.maps);
+    let (sm, _) = opened.unwrap();
+    let another = Follows::Another { theirs, ours };
+    assert_eq!(follows(&sm).await.unwrap(), another);
 }

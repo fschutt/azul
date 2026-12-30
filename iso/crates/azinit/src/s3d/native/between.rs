@@ -90,6 +90,15 @@ pub trait Body: Send {
     /// Example: a header says 1,000 bytes and the client ends after 900. That is [`Broke::Wrong`] and
     /// never `None`, so no verb can take a part for the whole.
     fn next(&mut self, most: usize) -> impl Future<Output = Result<Option<Bytes>, Broke>> + Send;
+
+    /// Comes back when the connection of this question has ended, and never before that.
+    ///
+    /// It is for work that is good for this client alone. Example: a laptop asks for a new credential, waits five
+    /// seconds and goes to another server. The first server need not bother the group with that question any more.
+    ///
+    /// It is no promise that somebody still listens: a phone in a tunnel leaves without a word, and the node only
+    /// notices when nothing came for too long.
+    fn left(&mut self) -> impl Future<Output = ()> + Send;
 }
 
 /// The answer to one question: once [`Out::begin`], any number of pieces, once [`Out::end`].
