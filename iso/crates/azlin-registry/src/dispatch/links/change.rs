@@ -93,14 +93,22 @@ pub(super) fn update(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Update) 
 
     let mut changed = row.changed.clone();
     changed.made(ask.seen.get(), asked);
+    let (pauses, resumed) = match ask.change {
+        LinkUpdating::Resume => (record.pauses(), now),
+        LinkUpdating::Pause => (record.pauses(), row.resumed),
+        // A link that waits because of a lock goes on waiting, and its row says so as little as before.
+        LinkUpdating::Options
+        | LinkUpdating::Audience { .. }
+        | LinkUpdating::Repoint { .. }
+        | LinkUpdating::Rotate { .. } => (row.pauses, row.resumed),
+    };
     let link = *record.id();
     let next = LinkNow {
         what: Said::new(forms::what_of(record.row(), new.names)?).map_err(|_| NoLink::BadForm)?,
         parts: Said::new(new.parts).map_err(|_| NoLink::BadForm)?,
         keyed: record.keyed_at(),
-        // with this the row says itself whether the link waits, also when it did so because of a lock
-        pauses: record.pauses(),
-        settled: now,
+        pauses,
+        resumed,
         changed,
         ..row.clone()
     };

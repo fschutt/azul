@@ -124,9 +124,9 @@ pub struct LinkNow {
     /// Since when it has this key. What was given out for the key before opens nothing any more.
     pub keyed: LeaderTime,
     pub pauses: Pauses,
-    /// Up to when `pauses` is right. When whoever made the link locks all her other devices after this time, the link waits, and no row says
-    /// so: whoever reads a link asks [`crate::dispatch::links::look::record_of`].
-    pub settled: LeaderTime,
+    /// When it was made, or brought back for the last time. When whoever made it locks all her other devices after this time, the link waits, and
+    /// no row says so: whoever reads a link asks [`crate::dispatch::links::look::record_of`].
+    pub resumed: LeaderTime,
     pub ended: Option<LeaderTime>,
     pub changed: Changed,
     /// The question that made it, and the options that the policy of the account made stricter. The same question gets the same answer again.
@@ -469,7 +469,7 @@ impl Canon for LinkNow {
         self.made.put(w);
         self.keyed.put(w);
         self.pauses.put(w);
-        self.settled.put(w);
+        self.resumed.put(w);
         self.ended.put(w);
         self.changed.put(w);
         self.asked.put(w);
@@ -484,7 +484,7 @@ impl Canon for LinkNow {
             made: LeaderTime::get(r)?,
             keyed: LeaderTime::get(r)?,
             pauses: Pauses::get(r)?,
-            settled: LeaderTime::get(r)?,
+            resumed: LeaderTime::get(r)?,
             ended: Option::<LeaderTime>::get(r)?,
             changed: Changed::get(r)?,
             asked: ChangeMark::get(r)?,

@@ -19,7 +19,7 @@ use azlin_links::{Counters, PublicLinkId};
 use azlin_regbase::{AccountId, LeaderTime, MemberId, SpaceId};
 use azlin_wire::ids::LinkRevision;
 use azlin_wire::values::{Amount, List, Setting, Switch};
-use azlin_wire::verbs::{AfterLink, Link, LinkList, LinkState, LinkUse, LinksOf, Rest};
+use azlin_wire::verbs::{AfterLink, Link, LinkList, LinkState, LinkUse, LinksOf, PausedBy, Rest};
 
 use super::look::{has, may_change, used, waits, when_locked};
 use crate::check::Known;
@@ -94,8 +94,8 @@ impl<R: RegistryRead + ?Sized> Eyes<'_, R> {
         Ok(sees)
     }
 
-    /// The row as it counts now: a link can wait although its row does not say so.
-    fn as_it_counts(&mut self, row: &LinkNow) -> Result<LinkNow, StoreError> {
+    /// Whether the link waits because its maker locked her other devices. Its row does not say so.
+    fn waits(&mut self, row: &LinkNow) -> Result<bool, StoreError> {
         let locked = match self.locked.get(&row.by) {
             Some(locked) => *locked,
             None => {
@@ -133,11 +133,11 @@ pub fn list<R: RegistryRead + ?Sized>(
         known: BTreeMap::new(),
         locked: BTreeMap::new(),
     };
-    let from = match (ask.of, ask.after) {
+    let from = match (&ask.of, &ask.after) {
         (LinksOf::One { link }, AfterLink::Start) => {
-            Bound::Included(ShareRowKey::Link(link, LinkPart::Now))
+            Bound::Included(ShareRowKey::Link(*link, LinkPart::Now))
         }
-        (_, AfterLink::Link { link }) => Bound::Excluded(ShareRowKey::Link(link, LinkPart::Used)),
+        (_, AfterLink::Link { link }) => Bound::Excluded(ShareRowKey::Link(*link, LinkPart::Used)),
         (LinksOf::Everything | LinksOf::Space { .. }, AfterLink::Start) => Bound::Unbounded,
     };
     let most = usize::try_from(ask.most.get()).unwrap_or(usize::MAX);
@@ -162,16 +162,16 @@ pub fn list<R: RegistryRead + ?Sized>(
                 ..
             } => return Ok(Further::Enough),
         };
-        let asked = match ask.of {
+        let asked = match &ask.of {
             LinksOf::Everything => true,
-            LinksOf::Space { space } => row.space() == space,
-            LinksOf::One { link } if row.link() == link => true,
+            LinksOf::Space { space } => row.space() == *space,
+            LinksOf::One { link } if row.link() == *link => true,
             LinksOf::One { .. } => return Ok(Further::Enough),
         };
         if !asked {
             return Ok(Further::Yes);
         }
-        let sees = match (eyes.sees(&row)?, ask.of) {
+        let sees = match (eyes.sees(&row)?, &ask.of) {
             (Sees::Nothing, _) | (Sees::TheRow, LinksOf::Everything) => return Ok(Further::Yes),
             (sees, _) => sees,
         };
@@ -180,16 +180,15 @@ pub fn list<R: RegistryRead + ?Sized>(
             return Ok(Further::Enough);
         }
         let counts = used(view, account, &row.link())?;
-        found
-            .links
-            .push(shown(&eyes.as_it_counts(&row)?, &counts, sees)?);
+        let waits = eyes.waits(&row)?;
+        found.links.push(shown(&row, waits, &counts, sees)?);
         Ok::<Further, StoreError>(Further::Yes)
     })?;
     Ok(found)
 }
 
 /// A link, as one who sees it gets it.
-fn shown(row: &LinkNow, counts: &Counters, sees: Sees) -> Result<Link, StoreError> {
+fn shown(row: &LinkNow, waits: bool, counts: &Counters, sees: Sees) -> Result<Link, StoreError> {
     const DAMAGED: StoreError = StoreError::Corrupt("a link that nobody can write down");
     let what = row.what.header();
     let parts = row.parts.header();
@@ -206,7 +205,7 @@ fn shown(row: &LinkNow, counts: &Counters, sees: Sees) -> Result<Link, StoreErro
             Setting::Is(_) => Switch::On,
             Setting::Unset => Switch::Off,
         },
-        state: state(row).ok_or(DAMAGED)?,
+        state: state(row, waits).ok_or(DAMAGED)?,
         used: LinkUse {
             downloads: Amount::of(counts.downloads),
             bytes: Amount::of(counts.bytes_served.get()),
@@ -224,7 +223,7 @@ fn shown(row: &LinkNow, counts: &Counters, sees: Sees) -> Result<Link, StoreErro
     })
 }
 
-fn state(row: &LinkNow) -> Option<LinkState> {
+fn state(row: &LinkNow, waits: bool) -> Option<LinkState> {
     if let Some(time) = row.ended {
         return Some(LinkState::Ended { time });
     }
@@ -233,6 +232,7 @@ fn state(row: &LinkNow) -> Option<LinkState> {
         .sources()
         .into_iter()
         .map(forms::paused_by)
+        .chain(waits.then_some(PausedBy::Lock))
         .collect();
     if by.is_empty() {
         return Some(LinkState::Open);

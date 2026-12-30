@@ -114,7 +114,11 @@ pub fn record_of<R: RegistryRead + ?Sized>(
     now: LeaderTime,
 ) -> Result<LinkRecord, StoreError> {
     let locked = when_locked(view, teams, account, &row.by, now)?;
-    record(&waits(row, locked), used(view, account, &row.link())?)
+    let mut row = row.clone();
+    if waits(&row, locked) {
+        row.pauses = row.pauses.with(PausedBy::Owner);
+    }
+    record(&row, used(view, account, &row.link())?)
 }
 
 /// When this person locked all her other devices for the last time.
@@ -136,18 +140,14 @@ pub fn when_locked<R: RegistryRead + ?Sized>(
     }
 }
 
-/// The link, paused when it has not been looked at since `locked`.
+/// Whether a link waits because its maker has locked all her other devices, for the last time at `locked`.
 ///
 /// Example: a thief takes Anna's phone and makes a link to her photos. She locks everything but her laptop, and in that moment all of her links
 /// wait, also the one that she does not know of. Nothing is written into their rows: she can have ten thousand of them, and a server that stops
 /// in the middle would leave some of them open. On her laptop she then brings back the ones from before a day that she picks.
 #[must_use]
-pub fn waits(row: &LinkNow, locked: Option<LeaderTime>) -> LinkNow {
-    let mut row = row.clone();
-    if locked.is_some_and(|locked| locked >= row.settled) {
-        row.pauses = row.pauses.with(PausedBy::Owner);
-    }
-    row
+pub fn waits(row: &LinkNow, locked: Option<LeaderTime>) -> bool {
+    locked.is_some_and(|locked| locked >= row.resumed)
 }
 
 /// A file request of the account.

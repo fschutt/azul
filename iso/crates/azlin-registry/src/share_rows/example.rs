@@ -5,7 +5,8 @@ use std::num::NonZeroU32;
 use azlin_content::PackName;
 use azlin_links::{ChangeMark, Changed, Pauses, PublicLinkId, Slug};
 use azlin_regbase::{
-    DropId, LeaderTime, LogName, MemberId, ObjectName, RequestId, Sent, SpaceId, UserGroupId,
+    AccountId, DropId, LeaderTime, LogName, MemberId, ObjectName, RequestId, Sent, SpaceId,
+    UserGroupId,
 };
 use azlin_requests::Coming;
 use azlin_seams::{ByteCount, KeyId};
@@ -181,7 +182,7 @@ pub fn link(options: LinkOptions, kind: LinkKind, parts: LinkParts) -> LinkNow {
         made: at(1),
         keyed: at(2),
         pauses: Pauses::NONE,
-        settled: at(2),
+        resumed: at(1),
         ended: Some(at(3)),
         changed: Changed::first(),
         asked: ChangeMark::from_bytes([1; 32]),

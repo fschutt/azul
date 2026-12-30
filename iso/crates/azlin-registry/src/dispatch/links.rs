@@ -25,6 +25,8 @@ pub mod look;
 
 mod change;
 mod make;
+#[cfg(test)]
+mod tests;
 mod used;
 
 use azlin_links::{ChangeMark, OptionError, OptionName, PublicLinkId, RecordError};
