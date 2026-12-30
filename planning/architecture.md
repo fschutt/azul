@@ -988,8 +988,8 @@ signature backs it:
   the end of every wait (5.9, 7.5) are compared with this time and not with the clock on the wall. Without it the device
   says "cannot tell yet whether this is the newest".
 - **The leader's time of an entry is checked, not believed.** No entry of a signed list lies after the time of the
-  signed head over it, and none more than ten minutes after the signed time. Otherwise the reader takes nothing of the answer.
-  So a wrong time ends no wait early.
+  signed head over it, and none more than ten minutes after the signed time. Otherwise the reader takes nothing of the
+  answer. So a wrong time ends no wait early.
 - **Every write can be sent twice.** Whoever asks draws the id, or the entry names the one before it. The second time
   the answer is "it is there already" with the same values. So a lost answer never makes a second link or a second
   message.
@@ -1342,8 +1342,8 @@ a tree **datacenter > server > disk**, plus:
   `meta_eligible` and the voter count (2.4);
 - `cluster_version` (the formats nodes may write, raised only by a finalize, 2.20) and `placement_version` (which
   placement function readers and writers use; it changes only with a planned map change);
-- the metadata groups' identity keys (2.4), the payments keys, the operator keys (4.1), and the seeds (2.3). The first
-  identity key comes from the first server: AzCtl takes it only from a row with that server's own signature, shows its
+- the metadata groups' identity keys (2.4), the payments keys, and the seeds (2.3). The first identity key comes from
+  the first server: AzCtl takes it only from a row with that server's own signature, shows its
   check code, and signs the next map with it;
 - `key_numbers`: for each metadata group, for its identity key and for its credential key, the highest number that was given out and the
   lowest that may still sign. Every server keeps them outside the group's database, and one that joins takes them from the map.
@@ -3030,7 +3030,8 @@ Further rules:
 - **Node-written rows are signed by the node**, because an unsigned `node_status` could hide lost redundancy from the
   watcher, and lost redundancy pages.
 - **Operator rows that take access away are signed too.** Link blocks, takedowns, bans, legal holds and operator-wide
-  revocations in `ctl` carry the signature of an operator key that the signed map names, and nodes ignore unsigned ones. So a Turso[^turso] insider or
+  revocations in `ctl` carry the signature of a map key that may sign `orders`. Nodes ignore unsigned ones, and the
+  metadata group checks each one again with the map keys that it keeps itself. So a Turso[^turso] insider or
   a leaked AzCtl token can neither block a link nor revoke a device nor hold a space (a hold would also block erasure,
   5.17). More than about 20 (est.) such rows in an hour raise an alert in AzCtl.
 - **What the operator signed also reaches a server without a database.** AzCtl gives the map and the endpoints documents
@@ -3188,8 +3189,8 @@ Each database's descriptor, inside the signed endpoints document (JSON):
 
   One sqld can host all eight databases as namespaces.
 - **The signed endpoints document** (`azlin-endpoints-v1`) is one text for each server. It has exactly the databases
-  that this server may open, each with its primary, up to four fallbacks that it only reads, and a token for each address. A
-  token is sealed[^sealed-box] to this server for this address, so nobody can move it into another document. It is signed with the map key and passed between nodes like the map. A node that
+  that this server may open, each with its primary, up to four fallbacks that it only reads, and a token for each
+  address. A token is sealed[^sealed-box] to this server for this address, so nobody can move it into another document. It is signed with the map key and passed between nodes like the map. A node that
   cannot reach its database asks a peer for the newest one; an unsigned answer cannot redirect it. Rotating and moving
   databases: 4.1.
 - **A standby copy of every control database** (Turso must never be able to lock Azlin out):
