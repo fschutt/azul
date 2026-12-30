@@ -47,6 +47,15 @@ pub(crate) struct Found {
     pub(crate) stays: bool,
 }
 
+/// How an entry comes after the last one that is noted.
+#[derive(Clone, Copy)]
+enum Comes {
+    /// Directly.
+    Next,
+    /// With others in between that are not noted.
+    AfterAGap,
+}
+
 impl Found {
     fn at(entry: &EntryRef, stays: bool) -> Found {
         Found {
@@ -59,34 +68,46 @@ impl Found {
 
 impl History {
     /// Notes these entries, each one after the one before it in the log.
+    ///
+    /// Somebody can have set the files back over an entry that nobody can read. Such a one is not noted, and there is a gap at its place.
     pub(crate) fn go_on<'c>(&mut self, way: impl Iterator<Item = &'c Checked>) {
         for entry in way {
             let mut stays = false;
+            let mut comes = match self.passed.last().and_then(|last| last.read) {
+                Some(last) if entry.body().before.highest() > last.number.get() => Comes::AfterAGap,
+                Some(_) | None => Comes::Next,
+            };
             if let Kind::Checkpoint { start, listed, .. } = &entry.body().kind {
                 stays = true;
+                // Its list has what lies in between.
+                comes = Comes::Next;
                 if self.passed.is_empty() {
-                    self.add(start.point.hash, Some(Found::at(start, true)));
+                    let found = Found::at(start, true);
+                    self.add(start.point.hash, Some(found), Comes::Next);
                 }
                 // The list begins before the last entry that is here, or right after it.
                 let last = self.passed.last().map(|it| it.hash);
                 let known = listed.iter().rposition(|hash| Some(*hash) == last);
                 for hash in listed.iter().skip(known.map_or(0, |at| at + 1)) {
-                    self.add(*hash, None);
+                    self.add(*hash, None, Comes::Next);
                 }
             }
             let entry = entry.entry();
-            self.add(entry.point.hash, Some(Found::at(entry, stays)));
+            self.add(entry.point.hash, Some(Found::at(entry, stays)), comes);
             self.thin_out();
         }
     }
 
-    fn add(&mut self, hash: Hash48, read: Option<Found>) {
+    fn add(&mut self, hash: Hash48, read: Option<Found>, comes: Comes) {
         let rank = match self.passed.last_mut() {
             Some(last) if last.hash == hash => {
                 last.read = last.read.or(read);
                 return;
             }
-            Some(last) => last.rank.saturating_add(1),
+            Some(last) => last.rank.saturating_add(match comes {
+                Comes::Next => 1,
+                Comes::AfterAGap => 2,
+            }),
             None => 0,
         };
         self.passed.push(Passed { rank, hash, read });
