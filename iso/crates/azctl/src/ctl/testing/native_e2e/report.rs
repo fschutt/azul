@@ -1,12 +1,14 @@
 //! What a run saw, line by line, in a file: which node was killed when, what each client was told, what was
 //! found afterwards. A red run is read from there, also when the program itself was ended.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use azlin_proto::placement::DiskId;
 use azlin_proto::units::{Millis, Secs};
 use serde::Serialize;
 
@@ -48,6 +50,30 @@ pub enum Event<'a> {
     },
     /// A node was killed while no client was in the middle of something.
     KilledBetween { node: &'a str },
+    /// The cluster has so many servers now.
+    Grown {
+        servers: &'a [String],
+        voting: &'a BTreeSet<String>,
+        /// How long it took until the newest one served, and until each voted as the map says.
+        ready_after_ms: Millis,
+        votes_after_ms: Millis,
+    },
+    /// A node has everything that was confirmed in its own copy of the metadata.
+    HasTheMetadata {
+        node: &'a str,
+        things: usize,
+        after_ms: Millis,
+    },
+    /// The test has deleted the pieces on a disk of a node that was down.
+    PiecesTaken {
+        node: &'a str,
+        disk: DiskId,
+        files: usize,
+        /// The chunk that the test watches. This node repairs its group.
+        chunk: &'a str,
+    },
+    /// All pieces are back, and the node says that it has rebuilt or brought home so many since its start.
+    Rebuilt { node: &'a str, pieces: u64 },
     /// What the disks of the other nodes have right after a kill.
     Left {
         /// The nodes that run.

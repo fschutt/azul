@@ -1,6 +1,6 @@
 //! `azctl test native`: real storage servers and the real client, each in a process of its own.
 //!
-//! Five tests, each `--rounds` times, the last one once:
+//! Six tests, each `--rounds` times, the last two once:
 //!
 //! 1. `a_pack_goes_in_and_comes_back`: a client stores a pack, commits it, moves the head to a new signed entry
 //!    of the log and ends. A second client on another device reads the pack and the entry. Every byte is the
@@ -15,6 +15,9 @@
 //!    storage may stand still until it is back, and then everything is there.
 //! 5. `three_datacenters_go_on_without_one`: the second test with six kills, on one server in each of three
 //!    datacenters. The two others take over the pieces of the missing one only after some minutes.
+//! 6. `a_cluster_grows_from_two_servers_to_four`: it begins with two and takes in the others while it runs
+//!    ([`grow`]). Two and four have a server without a vote on the metadata. It has to have the metadata all the
+//!    same, serve, and rebuild pieces.
 //!
 //! ```text
 //! azctl test native --folder /tmp/native-1
@@ -31,6 +34,7 @@
 pub mod client;
 pub mod device;
 pub mod entries;
+pub mod grow;
 pub mod keys;
 pub mod kills;
 pub mod nodes;
@@ -75,10 +79,11 @@ pub enum Which {
     AWrongKeyGetsNothing,
     ASecondServerThatDiesTooEarlyCostsTimeAndNoData,
     ThreeDatacentersGoOnWithoutOne,
+    AClusterGrowsFromTwoServersToFour,
 }
 
 /// The clusters of a run, one after the other, and the tests that each has.
-const PLAN: [(Cluster, &[Which]); 3] = [
+const PLAN: [(Cluster, &[Which]); 4] = [
     (
         Cluster::OneServer,
         &[Which::APackGoesInAndComesBack, Which::AWrongKeyGetsNothing],
@@ -94,13 +99,20 @@ const PLAN: [(Cluster, &[Which]); 3] = [
         Cluster::ThreeDatacenters,
         &[Which::ThreeDatacentersGoOnWithoutOne],
     ),
+    (
+        Cluster::Growing,
+        &[Which::AClusterGrowsFromTwoServersToFour],
+    ),
 ];
 
 impl Which {
-    /// How often it runs. With a datacenter for each server a write waits for minutes, so once is enough.
+    /// How often it runs. With a datacenter for each server a write waits for minutes, and a cluster grows only
+    /// once, so once is enough for both.
     fn rounds(self, asked: u32) -> u32 {
         match self {
-            Which::ThreeDatacentersGoOnWithoutOne => asked.min(1),
+            Which::ThreeDatacentersGoOnWithoutOne | Which::AClusterGrowsFromTwoServersToFour => {
+                asked.min(1)
+            }
             Which::APackGoesInAndComesBack
             | Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged
             | Which::AWrongKeyGetsNothing
@@ -119,6 +131,7 @@ impl Which {
                 "a_second_server_that_dies_too_early_costs_time_and_no_data"
             }
             Which::ThreeDatacentersGoOnWithoutOne => "three_datacenters_go_on_without_one",
+            Which::AClusterGrowsFromTwoServersToFour => "a_cluster_grows_from_two_servers_to_four",
         }
     }
 }
@@ -273,6 +286,9 @@ impl Bench<'_> {
                     Which::ThreeDatacentersGoOnWithoutOne => {
                         let rules = kills::Rules::THREE_DATACENTERS;
                         kills::round(self, test.name(), round, args.seed, rules).await
+                    }
+                    Which::AClusterGrowsFromTwoServersToFour => {
+                        grow::round(self, test.name(), round).await
                     }
                 };
                 let written = self.files.ended(test.name(), round, started.elapsed());

@@ -11,10 +11,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use azlin_proto::admin_doc::{Peer, PeerLink, Route};
+use azinit::s3d::store::shard::{volume, DISK_ID_FILE};
+use azlin_proto::admin_doc::{Peer, PeerLink, RaftRole, Route};
 use azlin_proto::node_toml::AnchorsToml;
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::DiskId;
@@ -26,7 +27,8 @@ use tokio::task::JoinHandle;
 use super::pieces::{self, Checked, ChunkId, Held, Homes, Named};
 use super::relay::Front;
 use crate::ctl::dev::{self, Datacenters, DevNode, NativeDoor, NativeOpts, UpOpts};
-use crate::ctl::devsim::{Sizing, StoreKind};
+use crate::ctl::devsim::{self, Joins, Sizing, StoreKind};
+use crate::ctl::look;
 use crate::ctl::map;
 use crate::ctl::testing::dev_helpers::{self, DevView};
 use crate::ctl::testing::store_view;
@@ -42,6 +44,9 @@ const LOG_MAX: u64 = 16 * 1024 * 1024;
 const STATUS_WITHIN: Duration = Duration::from_secs(40);
 /// How long the test watches whether the others notice that a node is gone.
 const NOTICED_WITHIN: Duration = Duration::from_secs(60);
+/// How long the change of the voters may take after a new map. The leader reads the map and brings the new voter up to
+/// date first.
+const VOTERS_WITHIN: Duration = Duration::from_secs(90);
 /// How long a pause of the repair lasts when nobody ends it. A node keeps it over a restart, so an end of the
 /// test in the middle leaves none for ever.
 const PAUSE: Secs = Secs::new(1_800);
@@ -53,6 +58,8 @@ pub enum Cluster {
     OneServer,
     /// In one datacenter.
     ThreeServers,
+    /// Two, and the test takes in a third and a fourth.
+    Growing,
     /// One server in each.
     ThreeDatacenters,
 }
@@ -61,13 +68,14 @@ impl Cluster {
     const fn servers(self) -> u32 {
         match self {
             Cluster::OneServer => 1,
+            Cluster::Growing => 2,
             Cluster::ThreeServers | Cluster::ThreeDatacenters => 3,
         }
     }
 
     const fn datacenters(self) -> Datacenters {
         match self {
-            Cluster::OneServer | Cluster::ThreeServers => Datacenters::One,
+            Cluster::OneServer | Cluster::ThreeServers | Cluster::Growing => Datacenters::One,
             Cluster::ThreeDatacenters => Datacenters::OneServerEach,
         }
     }
@@ -76,6 +84,7 @@ impl Cluster {
         match self {
             Cluster::OneServer => "one server",
             Cluster::ThreeServers => "three servers",
+            Cluster::Growing => "two servers and more",
             Cluster::ThreeDatacenters => "three datacenters",
         }
     }
@@ -194,6 +203,92 @@ impl Nodes {
                 .map_err(anyhow::Error::msg)?;
         }
         Ok(nodes)
+    }
+
+    /// Takes one more server into the running cluster: it starts, its disks are tested, and the next map has it. The
+    /// same map says how many pieces of a chunk one server may hold, as for a cluster that began with so many
+    /// servers. Returns its name; it does not serve yet.
+    ///
+    /// # Errors
+    /// It does not start, or the map is refused.
+    pub async fn grow(&mut self) -> anyhow::Result<String> {
+        let front = Front::open()?;
+        let (k, m) = localcfg::v1_layout();
+        let shape = localcfg::Shape {
+            servers: u32::try_from(self.view.nodes.len() + 1)?,
+            disks_per_server: self.view.dev.disks_per_node,
+            k,
+            m,
+        };
+        shape.check(StoreKind::V1).map_err(anyhow::Error::msg)?;
+        let joins = Joins {
+            in_the_map: Some(front.address()),
+            rule: Some(shape.rule()),
+        };
+        let name = devsim::node_add_as(None, &joins).await?.name;
+        self.view = DevView::load()?;
+        self.fronts.insert(name.clone(), front);
+        self.started_at.insert(name.clone(), 0);
+        self.homes = Homes::of(the_map_leads_to_the_fronts(&self.view, &self.fronts).await?);
+        Ok(name)
+    }
+
+    /// Waits until each server says that it votes on the metadata, or that it does not, as the map has it.
+    ///
+    /// # Errors
+    /// Not within [`VOTERS_WITHIN`].
+    pub async fn vote_as_the_map_says(&self) -> Result<Duration, String> {
+        let voting = self.homes.voting();
+        let started = Instant::now();
+        loop {
+            let mut wrong = None;
+            for node in &self.view.nodes {
+                let role = dev_helpers::node_status(node).await.map(|said| said.role);
+                if role.clone().map(votes) != Ok(Some(voting.contains(&node.name))) {
+                    wrong = Some(format!("{} says {role:?}", node.name));
+                }
+            }
+            let Some(wrong) = wrong else {
+                return Ok(started.elapsed());
+            };
+            if started.elapsed() > VOTERS_WITHIN {
+                return Err(format!(
+                    "by the map {voting:?} vote on the metadata, and after {} s {wrong}",
+                    VOTERS_WITHIN.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// Whether a node says that it serves; with it the reason that it gives.
+    ///
+    /// # Errors
+    /// It gave no answer.
+    pub async fn says_ready(&self, name: &str) -> Result<(bool, String), String> {
+        let status = dev_helpers::node_status(self.node(name)?).await?;
+        Ok((status.ready, status.reason))
+    }
+
+    /// How many pieces a node has rebuilt or brought to their homes since its last start.
+    ///
+    /// # Errors
+    /// It gave no answer, or has no map.
+    pub async fn repaired(&self, name: &str) -> Result<u64, String> {
+        let health = store_view::pg_health(self.node(name)?).await?;
+        let health = health.ok_or_else(|| format!("{name} repairs under no map"))?;
+        Ok(health.repaired)
+    }
+
+    /// Deletes all pieces on one disk of a node that is down; the answer is how many files that were.
+    ///
+    /// # Errors
+    /// The node runs, or [`empty_disk`].
+    pub fn take_pieces(&self, name: &str, disk: DiskId) -> Result<usize, String> {
+        if self.process(name).is_ok() {
+            return Err(format!("{name} runs, so its files are not touched"));
+        }
+        empty_disk(Path::new(&self.node(name)?.dir), disk)
     }
 
     /// Stops every process of the cluster and deletes its folder.
@@ -515,6 +610,50 @@ impl Nodes {
         }
         Ok(seen)
     }
+}
+
+/// Whether a server with this role votes on the metadata; none: it takes no part now.
+fn votes(role: RaftRole) -> Option<bool> {
+    match role {
+        RaftRole::Leader | RaftRole::Follower | RaftRole::Candidate => Some(true),
+        RaftRole::Learner => Some(false),
+        RaftRole::Shutdown => None,
+    }
+}
+
+/// Deletes the volumes, the files with the pieces, of the disk with this number in the map. The disk stays the
+/// same disk: the file with its number stays, and so does its index. The node compares the two when it starts.
+///
+/// # Errors
+/// The folder of the node has no such disk, or the disk has no volume.
+fn empty_disk(node: &Path, disk: DiskId) -> Result<usize, String> {
+    let fault = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    for entry in std::fs::read_dir(node).map_err(|e| fault(node, e))? {
+        let shards = entry.map_err(|e| fault(node, e))?.path();
+        // the log and the settings of the node lie here too
+        if !look::dir(&shards).map_err(|e| format!("{e:#}"))? {
+            continue;
+        }
+        let shards = volume::shard_dir(&shards);
+        let says = shards.join(DISK_ID_FILE);
+        if !look::present(&says).map_err(|e| format!("{e:#}"))? {
+            continue;
+        }
+        let number = std::fs::read_to_string(&says).map_err(|e| fault(&says, e))?;
+        if number.trim() != disk.to_string() {
+            continue;
+        }
+        let volumes = volume::volume_numbers(&shards).map_err(|e| fault(&shards, e))?;
+        for number in &volumes {
+            let volume = volume::volume_path(&shards, *number);
+            std::fs::remove_file(&volume).map_err(|e| fault(&volume, e))?;
+        }
+        if volumes.is_empty() {
+            return Err(format!("{} has no volume", shards.display()));
+        }
+        return Ok(volumes.len());
+    }
+    Err(format!("{} has no disk {disk}", node.display()))
 }
 
 /// Looks into the published map. With another address there a client would find a way around the relays, and

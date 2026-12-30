@@ -249,7 +249,7 @@ impl Round<'_, '_> {
     }
 
     /// The writer stores one more pack and moves the head to it.
-    fn one_more(&self, pack: u32) -> Result<Orders, String> {
+    pub fn one_more(&self, pack: u32) -> Result<Orders, String> {
         let store = Step::Store {
             pack,
             bytes: PACK,
@@ -261,7 +261,7 @@ impl Round<'_, '_> {
     }
 
     /// Hears the writer to its end. It has done all its steps then.
-    async fn finishes(
+    pub async fn finishes(
         &mut self,
         name: &str,
         client: Client,
@@ -289,7 +289,7 @@ impl Round<'_, '_> {
     }
 
     /// Gives the order about the repair, and waits until the status of the servers says so.
-    async fn repair(&self, nodes: &[String], repair: Repair) -> Result<(), String> {
+    pub async fn repair(&self, nodes: &[String], repair: Repair) -> Result<(), String> {
         let took = self.bench.nodes.repair(nodes, repair).await?;
         self.say_repair(nodes, repair, took)
     }

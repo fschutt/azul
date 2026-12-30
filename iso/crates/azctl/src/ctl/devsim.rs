@@ -20,12 +20,13 @@
 //! its disks, the v1 store burns the disk in and publishes the next map epoch, and its servers move
 //! the shards to where that epoch places them. `dev disk evacuate` empties a disk the same ways.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use azinit::util::human_bytes;
 use azlin_proto::placement::map::{
-    ClusterMap, DcId, DiskId, DiskState, Founding, Server, ServerId,
+    ClusterMap, DcId, DiskId, DiskState, Founding, Rule, Server, ServerId,
 };
 use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::sign::MapKey;
@@ -1179,6 +1180,25 @@ pub fn node_add_check(dev: &DevJson, total_mb: Option<u64>) -> anyhow::Result<Fi
 /// What [`node_add_check`] refuses, a server that does not come up, an epoch that cannot be
 /// published.
 pub async fn node_add(dc: Option<&str>) -> anyhow::Result<NodeAdded> {
+    node_add_as(dc, &Joins::default()).await
+}
+
+/// What the caller of [`node_add_as`] decides about the epoch that takes the server in.
+#[derive(Debug, Clone, Default)]
+pub struct Joins {
+    /// Where the signed map says that apps reach the new server; none: where it listens. As
+    /// [`dev::NativeOpts::in_the_map`] for the first servers.
+    pub in_the_map: Option<SocketAddr>,
+    /// The rule from this epoch on, as `azctl map rule` sets it; none: the rule stays. Example: two servers hold
+    /// three pieces of a chunk each. With a third one two each are enough, and only then may one be lost.
+    pub rule: Option<Rule>,
+}
+
+/// [`node_add`] with the caller's own `joins`.
+///
+/// # Errors
+/// As [`node_add`].
+pub async fn node_add_as(dc: Option<&str>, joins: &Joins) -> anyhow::Result<NodeAdded> {
     let dev = dev::load_dev()?;
     node_add_check(&dev, host_memory_mb())?;
     let ctl = dev::dev_ctl(&dev);
@@ -1193,8 +1213,11 @@ pub async fn node_add(dc: Option<&str>) -> anyhow::Result<NodeAdded> {
     let row = ctl.node_by_name(&nd.name).await?;
     let (key, published) = next_epoch_base(&ctl).await?;
     let tags: Vec<String> = disks.into_iter().map(|(_, tag)| tag).collect();
-    let udp = dev::udp_of(&nd, &row);
-    let next = with_server(
+    let udp = match joins.in_the_map {
+        Some(address) => vec![address],
+        None => dev::udp_of(&nd, &row),
+    };
+    let mut next = with_server(
         &published,
         dc,
         |dc_id| super::map::server_from_node(&row, dc_id, udp),
@@ -1202,6 +1225,9 @@ pub async fn node_add(dc: Option<&str>) -> anyhow::Result<NodeAdded> {
         dev::STAGE0_DISK_GB,
         azinit::util::now(),
     )?;
+    if let Some(rule) = joins.rule {
+        next.set_rule(rule);
+    }
     let epoch = publish_next(&ctl, &key, &next).await?;
     // the balancer's pool: the new server serves S3 once its epoch places it
     dev::lb_follow(&dev::load_dev()?).await;

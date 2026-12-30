@@ -154,3 +154,12 @@ fn what_was_confirmed_has_five_different_pieces() {
         assert!(lost.starts_with("LOST"), "{lost}");
     }
 }
+
+/// The test deletes a piece on one disk and asks whether it is gone there. A copy on another disk is no answer.
+#[test]
+fn a_piece_is_looked_for_on_one_disk() {
+    let held = held(&[(0, 1), (1, 4)]);
+    assert!(held.has(CHUNK, 0, 1));
+    assert!(!held.has(CHUNK, 0, 4) && !held.has(CHUNK, 1, 1));
+    assert!(!held.has("00", 0, 1));
+}

@@ -30,6 +30,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::ctl::dev::DevNode;
+use crate::ctl::mapedit;
 
 /// How many pieces one answer about a disk has.
 const PAGE: u32 = 2_000;
@@ -79,6 +80,13 @@ impl Held {
         let pieces = chunks.iter().map(|chunk| self.different(chunk));
         let fewest = pieces.min();
         fewest.ok_or_else(|| "the metadata names no chunk of it".to_string())
+    }
+
+    /// Whether this disk has this piece of the chunk.
+    pub fn has(&self, chunk: &str, piece: u8, disk: DiskId) -> bool {
+        let lies = self.0.get(chunk);
+        let on = lies.and_then(|lies| lies.pieces.get(&piece));
+        on.is_some_and(|disks| disks.contains(&disk))
     }
 
     /// The pieces of this chunk that are not at home; all six when no disk has any.
@@ -258,6 +266,19 @@ impl Homes {
         server
             .map(|server| server.id)
             .ok_or_else(|| format!("the map has no server {name}"))
+    }
+
+    /// The servers that vote on the metadata, by the map. Two servers have one voter, three and four have three.
+    pub fn voting(&self) -> BTreeSet<String> {
+        let voting = self.map.voting();
+        let servers = self.map.servers.iter();
+        let servers = servers.filter(|server| voting.contains(&server.id));
+        servers.map(|server| server.name.clone()).collect()
+    }
+
+    /// Whether everything can still be read when any one server is gone, by the places that the map gives.
+    pub fn survives_a_server(&self) -> bool {
+        mapedit::survival(&self.map).server
     }
 
     /// The disks of a server.

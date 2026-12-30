@@ -348,7 +348,7 @@ impl<'a, 'b> Round<'a, 'b> {
     /// # Errors
     /// All have answered for [`BEHIND`], and none knows it, or only an older version: that is the worst that
     /// can happen. Or one of them does not answer.
-    async fn ask(&mut self, nodes: &[String], thing: &Thing) -> Result<Named, NoPlace> {
+    pub async fn ask(&mut self, nodes: &[String], thing: &Thing) -> Result<Named, NoPlace> {
         let (key, account) = (self.key(thing), self.bench.keys.account());
         let number = self.ledger.moves();
         // none: the test has not asked for it before
@@ -456,10 +456,18 @@ impl<'a, 'b> Round<'a, 'b> {
     /// # Errors
     /// Something is not there.
     pub async fn every_pack_from_every_node(&mut self) -> Result<(), String> {
+        self.from_every_node(&format!("{}-all", self.name)).await
+    }
+
+    /// The same with readers whose names begin with `name`, for a round that does it more than once.
+    ///
+    /// # Errors
+    /// Something is not there.
+    pub async fn from_every_node(&mut self, name: &str) -> Result<(), String> {
         let packs = self.ledger.packs();
         let packs: Vec<u32> = packs.iter().map(|(number, ..)| *number).collect();
         for node in self.bench.nodes.names() {
-            let name = format!("{}-all-from-{node}", self.name);
+            let name = format!("{name}-from-{node}");
             let how = Reader {
                 up: Up::All,
                 from: Reach::Only(&node),
