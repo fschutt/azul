@@ -820,7 +820,7 @@ pub fn write_first(to: &Path, text: &str) -> Result<(), String> {
 
 /// The rights of a new file in a folder of the person, by the umask that azci was started with.
 pub fn mode_of_the_person() -> u32 {
-    0o666 & !crate::private::user_umask(std::env::var(crate::private::UMASK_VARIABLE).ok().as_deref(), 0o077)
+    0o666 & !crate::private::umask_of_the_user(0o077)
 }
 
 #[cfg(test)]

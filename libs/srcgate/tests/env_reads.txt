@@ -137,7 +137,7 @@
 1 libs/azci/src/metrics_cmd.rs
 2 libs/azci/src/metrics_flow.rs
 3 libs/azci/src/native_setup.rs
-2 libs/azci/src/node.rs
+1 libs/azci/src/node.rs
 4 libs/azci/src/nodehome.rs
 1 libs/azci/src/nodejs.rs
 2 libs/azci/src/own_box.rs
@@ -162,7 +162,6 @@
 1 libs/azci/src/speculate.rs
 1 libs/azci/src/stats.rs
 1 libs/azci/src/step_adapter.rs
-1 libs/azci/src/step_place.rs
 1 libs/azci/src/system.rs
 1 libs/azci/src/tool_use.rs
 1 libs/azci/src/tools.rs

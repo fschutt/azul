@@ -21,7 +21,7 @@
 22 doc/src/reftest/apply_midlevel.rs
 1 doc/src/reftest/autodebug.rs
 3 doc/src/reftest/autodoc.rs
-9 doc/src/reftest/autoreview.rs
+8 doc/src/reftest/autoreview.rs
 1 doc/src/reftest/comment_context.rs
 1 doc/src/reftest/debug.rs
 5 doc/src/reftest/mod.rs

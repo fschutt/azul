@@ -703,12 +703,12 @@ impl Place {
 
     /// The entry of the list for the step of a job of `repo`, or the sentence that says what to do. `repo` is the one that this node noted for the
     /// job ([`crate::native_policy::repo_of_job`]); a job without one gets no program of the list.
-    pub fn admit(&self, step: &Step, repo: Option<&str>) -> Result<Entry, String> {
-        self.admit_with(step, repo, &crate::nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default())
+    pub fn allowed(&self, step: &Step, repo: Option<&str>) -> Result<Entry, String> {
+        self.allowed_with(step, repo, &crate::nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default())
     }
 
-    /// [`Place::admit`] with the pins of Node given: the answer of `pins_here` for this machine.
-    pub(crate) fn admit_with(&self, step: &Step, repo: Option<&str>, pins: &[crate::nodejs::Pin]) -> Result<Entry, String> {
+    /// [`Place::allowed`] with the pins of Node given: the answer of `pins_here` for this machine.
+    pub(crate) fn allowed_with(&self, step: &Step, repo: Option<&str>, pins: &[crate::nodejs::Pin]) -> Result<Entry, String> {
         if self.me == 0 {
             return Err("a native step does not start as root: run azci as a user of its own on this node".to_string());
         }
@@ -931,7 +931,7 @@ fn supervise_in(place: &Place, store: &Store, job: &Job, hidden: &[String]) -> D
         let step = Step::parse(&spec.command)?;
         let repo = crate::native_policy::repo_of_job(&job.dir);
         crate::native_policy::check_here(&store.root, repo.as_deref())?;
-        let entry = place.admit(&step, repo.as_deref())?;
+        let entry = place.allowed(&step, repo.as_deref())?;
         let requester = fs::read_to_string(job.dir.join("origin")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "unrecorded".to_string());
         if !spec.tools.is_empty() || !spec.packages.is_empty() {
             if let Ok(mut log) = fs::OpenOptions::new().append(true).open(job.log_path()) {
@@ -968,7 +968,7 @@ fn names(root: &Path, of: Of<'_>) -> BTreeSet<String> {
 }
 
 /// The names on the list of the store of this user, for whatever repository. Another machine that asks learns no name of a repository; whether the step
-/// runs is decided here once the job is here ([`Place::admit`]).
+/// runs is decided here once the job is here ([`Place::allowed`]).
 pub fn names_here() -> BTreeSet<String> {
     Store::default_root().map(|root| names(&root, Of::EachRepo)).unwrap_or_default()
 }

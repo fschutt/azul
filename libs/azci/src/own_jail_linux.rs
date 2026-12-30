@@ -389,8 +389,7 @@ fn inside(plan: &Plan, bound: bool, handlers: &Listed) -> Done<Never> {
     let mut pointers: Vec<*const libc::c_char> = first.iter().map(|word| word.as_ptr()).collect();
     pointers.push(std::ptr::null());
     // the files of azci are for this user alone. The first program gives each step the umask that the user has himself
-    let umask = private::user_umask(std::env::var(private::UMASK_VARIABLE).ok().as_deref(), 0o077);
-    let umask = words(format!("{}={umask:03o}", private::UMASK_VARIABLE))?;
+    let umask = words(format!("{}={:03o}", private::UMASK_VARIABLE, private::umask_of_the_user(0o077)))?;
     let environment = [c"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".as_ptr(), umask.as_ptr(), std::ptr::null()];
     // SAFETY: both lists end with a null and live until the program is another one.
     unsafe { libc::execve(*pointers.first().ok_or("the box has no first program")?, pointers.as_ptr(), environment.as_ptr()) };

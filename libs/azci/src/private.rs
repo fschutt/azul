@@ -164,10 +164,19 @@ pub fn user_umask(variable: Option<&str>, closed: u32) -> u32 {
     variable.and_then(|text| u32::from_str_radix(text.trim(), 8).ok()).filter(|mask| *mask <= 0o777).unwrap_or(closed)
 }
 
+fn noted_umask() -> Option<String> {
+    std::env::var(UMASK_VARIABLE).ok()
+}
+
+/// The umask that the user has himself, as `main` noted it at the start; `closed` when nobody noted one.
+pub fn umask_of_the_user(closed: u32) -> u32 {
+    user_umask(noted_umask().as_deref(), closed)
+}
+
 /// A program that runs the work of the user (a step, a hook, the compiler of a build) gets the umask of the user back, so that its
 /// files are the ones the user expects.
 pub fn like_the_user(command: &mut std::process::Command) {
-    like_the_user_from(command, std::env::var(UMASK_VARIABLE).ok().as_deref());
+    like_the_user_from(command, noted_umask().as_deref());
 }
 
 /// [`like_the_user`] with the text of the umask given (octal digits).

@@ -416,7 +416,7 @@ fn the_list_is_read_again_every_time_so_an_entry_put_in_by_hand_for_a_refused_na
     let place = place_at(root.clone(), &["/usr/bin"]);
     let line = Entry { repo: REPO.to_string(), name: "sh".to_string(), path: PathBuf::from("/usr/bin/dash"), size: 1, mtime_ns: 1, inode: 1, beside: Vec::new() };
     write(&root, &List { macos: None, linux: vec![line], ..List::default() }).unwrap();
-    let why = place.admit(&Step::parse("@linux sh -c x").unwrap(), Some(REPO)).unwrap_err();
+    let why = place.allowed(&Step::parse("@linux sh -c x").unwrap(), Some(REPO)).unwrap_err();
     assert!(why.contains("may not be on the list"), "{why}");
 }
 
@@ -424,20 +424,20 @@ fn the_list_is_read_again_every_time_so_an_entry_put_in_by_hand_for_a_refused_na
 fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
     let base = folder("not-listed");
     let place = place_at(sub(&base, "store"), &["/usr/bin"]);
-    let why = place.admit(&Step::parse("@linux qemu-system-x86_64 -accel kvm").unwrap(), Some(REPO)).unwrap_err();
+    let why = place.allowed(&Step::parse("@linux qemu-system-x86_64 -accel kvm").unwrap(), Some(REPO)).unwrap_err();
     assert!(why.contains("qemu-system-x86_64 is not on the list of native programs of this node"), "{why}");
     assert!(why.ends_with("On the node, run: azci native allow linux qemu-system-x86_64 --repo octocat/hello"), "{why}");
     // the program that one repository may start is none for another one, and none for a job whose repository this node does not know
     write(&place.root, &List { macos: None, linux: vec![entry("qemu-system-x86_64")], ..List::default() }).unwrap();
     let step = Step::parse("@linux qemu-system-x86_64").unwrap();
-    let why = place.admit(&step, Some("octocat/other")).unwrap_err();
+    let why = place.allowed(&step, Some("octocat/other")).unwrap_err();
     assert!(why.contains("is not on the list of native programs of this node for octocat/other"), "{why}");
-    let why = place.admit(&step, None).unwrap_err();
+    let why = place.allowed(&step, None).unwrap_err();
     assert!(why.contains("the repository of this job is not known here"), "{why}");
     // a list that is refused says why
     write(&place.root, &List { macos: None, linux: vec![entry("qemu-system-x86_64")], ..List::default() }).unwrap();
     set_mode(&list_path(&place.root), 0o660);
-    let why = place.admit(&Step::parse("@linux qemu-system-x86_64").unwrap(), Some(REPO)).unwrap_err();
+    let why = place.allowed(&Step::parse("@linux qemu-system-x86_64").unwrap(), Some(REPO)).unwrap_err();
     assert!(why.contains("the file has mode 0660") && why.contains("azci native allow linux qemu-system-x86_64"), "{why}");
 }
 
@@ -446,7 +446,7 @@ fn a_node_that_runs_as_root_refuses_a_native_step() {
     let base = folder("root");
     let place = Place { me: 0, ..place_at(sub(&base, "store"), &["/usr/bin"]) };
     write(&place.root, &List { macos: None, linux: vec![entry("qemu-img")], ..List::default() }).unwrap();
-    let why = place.admit(&Step::parse("@linux qemu-img info x").unwrap(), Some(REPO)).unwrap_err();
+    let why = place.allowed(&Step::parse("@linux qemu-img info x").unwrap(), Some(REPO)).unwrap_err();
     assert!(why.contains("does not start as root"), "{why}");
 }
 
@@ -529,7 +529,7 @@ impl Scene {
 
     fn go_with(&self, command: &str, hidden: &[String], cancel: &dyn Fn() -> bool) -> Result<Done, String> {
         let step = Step::parse(command).unwrap();
-        let entry = self.place.admit(&step, Some(REPO))?;
+        let entry = self.place.allowed(&step, Some(REPO))?;
         let run = Run { code: "abc-defg-hij".to_string(), job: &self.job, work: &self.work, log: &self.log, hidden, requester: "local" };
         self.place.run(&step, &entry, &run, cancel)
     }
@@ -709,7 +709,7 @@ fn a_program_that_changed_since_it_was_allowed_is_refused_before_it_starts() {
     let (work, job) = (sub(&base, "work"), sub(&base, "job"));
     let step = Step::parse("@linux true").unwrap();
     let ask = |place: &Place| -> Result<Done, String> {
-        let entry = place.admit(&step, Some(REPO))?;
+        let entry = place.allowed(&step, Some(REPO))?;
         place.run(&step, &entry, &Run { code: "abc-defg-hij".to_string(), job: &job, work: &work, log: &log, hidden: &[], requester: "local" }, &|| false)
     };
     // the same file in place: a longer file
@@ -953,7 +953,7 @@ fn a_program_that_fails_to_start_ends_the_step_with_its_name() {
     let log = base.join("log");
     fs::write(&log, "").unwrap();
     let step = Step::parse("@linux broken").unwrap();
-    let entry = place.admit(&step, Some(REPO)).unwrap();
+    let entry = place.allowed(&step, Some(REPO)).unwrap();
     let (work, job) = (sub(&base, "work"), sub(&base, "job"));
     let why = place.run(&step, &entry, &Run { code: "abc-defg-hij".to_string(), job: &job, work: &work, log: &log, hidden: &[], requester: "local" }, &|| false).unwrap_err();
     assert!(why.starts_with("broken: "), "{why}");
@@ -977,7 +977,7 @@ fn a_program_of_another_processor_is_refused_although_the_node_would_emulate_it(
     write(&place.root, &List { macos: None, linux: vec![found.clone()], ..List::default() }).unwrap();
     let step = Step::parse("@linux other").unwrap();
     // before the job is made, and again when it starts
-    let why = place.admit(&step, Some(REPO)).unwrap_err();
+    let why = place.allowed(&step, Some(REPO)).unwrap_err();
     assert!(why.contains("other is a program for") && why.contains("this machine is"), "{why}");
     let log = base.join("log");
     fs::write(&log, "").unwrap();
@@ -1197,19 +1197,19 @@ fn the_node_of_a_pinned_archive_is_the_one_node_that_a_list_holds_and_only_with_
     let own = resolve_own_node(&store, REPO, &pin, current_uid()).unwrap();
     assert_eq!((own.name.as_str(), own.path.clone()), ("node", program.canonicalize().unwrap()));
     write(&store, &List { macos: None, linux: vec![own.clone()], ..List::default() }).unwrap();
-    assert_eq!(place.admit_with(&step, Some(REPO), &pins).unwrap(), own);
+    assert_eq!(place.allowed_with(&step, Some(REPO), &pins).unwrap(), own);
     // the digest of the tree is read at every start: a changed file, a changed mode and an added file each refuse the step
     let header = pin.folder(&store).join(pin.top()).join("include/node.h");
     fs::write(&header, "headeR").unwrap();
-    assert!(place.admit_with(&step, Some(REPO), &pins).unwrap_err().contains("the tree has the digest"));
+    assert!(place.allowed_with(&step, Some(REPO), &pins).unwrap_err().contains("the tree has the digest"));
     fs::write(&header, "header").unwrap();
-    assert!(place.admit_with(&step, Some(REPO), &pins).is_ok());
+    assert!(place.allowed_with(&step, Some(REPO), &pins).is_ok());
     fs::write(header.with_file_name("added.h"), "x").unwrap();
-    assert!(place.admit_with(&step, Some(REPO), &pins).unwrap_err().contains("the tree has the digest"));
+    assert!(place.allowed_with(&step, Some(REPO), &pins).unwrap_err().contains("the tree has the digest"));
     fs::remove_file(header.with_file_name("added.h")).unwrap();
-    assert!(place.admit_with(&step, Some(REPO), &pins).is_ok());
+    assert!(place.allowed_with(&step, Some(REPO), &pins).is_ok());
     // a machine whose archive is unapproved keeps the name refused
-    let why = place.admit_with(&step, Some(REPO), &[]).unwrap_err();
+    let why = place.allowed_with(&step, Some(REPO), &[]).unwrap_err();
     assert!(why.contains("may not be on the list"), "{why}");
 }
 
@@ -1244,7 +1244,7 @@ fn a_node_of_the_path_or_of_another_folder_and_every_other_node_name_stay_refuse
     ] {
         write(&store, &List { macos: None, linux: vec![line(name, &path)], ..List::default() }).unwrap();
         let step = Step::parse(&format!("@linux {name} x")).unwrap();
-        let why = place.admit_with(&step, Some(REPO), &pins).unwrap_err();
+        let why = place.allowed_with(&step, Some(REPO), &pins).unwrap_err();
         assert!(why.contains("may not be on the list"), "{name} {}: {why}", path.display());
     }
     for name in ["npm", "npx", "corepack", "nodejs", "node22", "node"] {
