@@ -1,23 +1,25 @@
 //! The lists of people go on after the storage came back from a copy.
 
-use azlin_chain::{LogEnd, RestoreNotice, RestoreRows};
+use azlin_chain::{ChainId, LogEnd, RestoreNotice, RestoreRows, RowName};
 use azlin_regbase::{Fits, Kept, Place, ReadList};
 use azlin_seams::{ChainSeq, RestoreEpoch};
 use azlin_space_log::UpTo;
 use azlin_spaces::{GrantRole, HistoryMode};
 use azlin_teamlog::TeamState;
 use azlin_wire::head::Header;
-use azlin_wire::verbs::SignedRestore;
+use azlin_wire::verbs::{KeyOf, SignedRestore};
 
 use super::{kept_since, Floors};
-use crate::dispatch::spaces::bed::{account, person, point, revoke, Bed, ALICE, BOB, CAROL, SPACE};
-use crate::dispatch::spaces::Refused;
+use crate::dispatch::spaces::bed::{
+    account, change, create, person, point, revoke, Bed, ALICE, BOB, CAROL, OTHER_SPACE, SPACE,
+};
+use crate::dispatch::spaces::{Refused, Sent, SpacesCmd};
 use crate::dispatch::team_log::RecentTeams;
 use crate::error::StoreError;
-use crate::restore::bed::{after_a_restore, at, number, signs, DAY};
+use crate::restore::bed::{after_a_restore, at, number, record_for, signs, DAY};
 use crate::restore::newest_of_storage;
 use crate::store::{Change, RegistryStore};
-use crate::sync_rows::{SignedRow, SyncFact, SyncRow, SyncRowKey, CLUSTER};
+use crate::sync_rows::{NewestRestores, SignedRow, SyncFact, SyncRow, SyncRowKey, CLUSTER};
 
 const FRIDAY: u64 = 1_900_000_000;
 
@@ -140,7 +142,10 @@ fn a_restore_of_one_space_does_not_touch_the_team_log() {
     };
     let changes = [
         put(SyncFact::Signed(row)),
-        put(SyncFact::Restores(number(FRIDAY))),
+        put(SyncFact::Restores(NewestRestores {
+            any: number(FRIDAY),
+            of_storage: RestoreEpoch::ZERO,
+        })),
     ];
     bed.reg.commit(&changes).expect("rows that fit");
     assert_eq!(newest_of_storage(&bed.reg), Ok(RestoreEpoch::ZERO));
@@ -211,4 +216,34 @@ fn a_place_from_before_the_restore_fits_when_its_entry_is_still_there() {
         ..old
     };
     assert_eq!(later.fits(&Log(&bed)), Fits::LostWithRestore);
+}
+
+/// The messages of a space that was made after a restore have the number of this restore, so a phone looks for it on the way back from the next one.
+/// The record of the next one names it, also for this space, which was not in the first copy.
+#[test]
+fn a_space_that_is_made_after_a_restore_has_it_before_the_next_one() {
+    static ONE: RecentTeams = RecentTeams::new(100);
+    static TWO: RecentTeams = RecentTeams::new(100);
+    let (mut bed, first) = after_a_restore(&on_thursday(), FRIDAY, &ONE);
+    let mut key = bed.key_for(&person(ALICE), 1);
+    key.of = KeyOf::Space { space: OTHER_SPACE };
+    let entry = bed.entry_in(
+        OTHER_SPACE,
+        ALICE,
+        create(HistoryMode::Full),
+        bed.team_place(),
+    );
+    let made = bed.gives(&SpacesCmd::Create(Sent {
+        account: account(),
+        space: OTHER_SPACE,
+        change: change(entry, vec![key]),
+    }));
+    assert!(made.is_ok(), "{made:?}");
+
+    let (bed, second) = after_a_restore(&bed, FRIDAY + DAY, &TWO);
+    for space in [SPACE, OTHER_SPACE] {
+        let record = record_for(&bed.reg, space, second);
+        let row = record.row(&RowName::Chain(ChainId::space(space)));
+        assert_eq!(row.expect("a row about the space").before(), first);
+    }
 }

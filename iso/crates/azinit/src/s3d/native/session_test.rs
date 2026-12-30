@@ -4,15 +4,18 @@ use azlin_creds::{AppPerms, GrantClaims, LinkRef, Scope, Scopes};
 use azlin_proto::contract4::native::Status;
 use azlin_regbase::{ClientVersion, DeviceId, HelloFrom, LeaderTime, SpaceId};
 use azlin_seams::RestoreEpoch;
+use azlin_wire::head::Header as _;
 use azlin_wire::ids::{HeadNumber, UploadId};
 use azlin_wire::refuse::{
-    BadRequest, ClientTooOld, Forbidden, Lagging, Leader, Missing, NotFound, Overloaded, Refusal,
-    RetryAfter, Revoked, WhatRevoked, WhyBad, WhyForbidden,
+    BadRequest, ClientTooOld, Forbidden, HowEnded, Lagging, Leader, Missing, NotFound, Overloaded,
+    ProofSent, Refusal, RetryAfter, Revoked, WhatRevoked, WhyBad, WhyForbidden, WhyWait,
 };
-use azlin_wire::values::{Count, CredentialBytes, List, ReadBytes};
+use azlin_wire::values::{Count, CredentialBytes, HeadCount, List, ReadBytes, Wait};
 use azlin_wire::verbs::*;
+use bytes::Bytes;
 
 use super::super::allowed::May;
+use super::super::answer::Ended;
 use super::super::between::After as Then;
 use super::super::store::Standing;
 use super::super::test_bed::*;
@@ -22,6 +25,10 @@ use crate::s3d::control::Looked;
 
 fn forbidden(why: WhyForbidden) -> Refusal {
     Forbidden { why }.into()
+}
+
+fn revoked(what: WhatRevoked, proof: ProofSent) -> Refusal {
+    Revoked { what, proof }.into()
 }
 
 fn no_space() -> Refusal {
@@ -44,7 +51,7 @@ const ALL: AppPerms = AppPerms::READ.union(AppPerms::WRITE);
 fn questions(bed: &Bed, space: SpaceId) -> Vec<(azlin_wire::question::Question, Vec<u8>)> {
     let bytes = pack(1000);
     let name = name_of(&bytes);
-    let names = List::new(vec![name.clone()]).unwrap();
+    let new = new_head(b"a head", &part("log/1"), b"the entry that it names");
     let upload = UploadId::from_bytes([1; 16]);
     let key_epoch = azlin_seams::Epoch::new(1).unwrap();
     vec![
@@ -60,14 +67,12 @@ fn questions(bed: &Bed, space: SpaceId) -> Vec<(azlin_wire::question::Question, 
             .into(),
             vec![],
         ),
-        (
-            ObjectDelete { space }.into(),
-            ObjectDeleteBody { names }.encode().unwrap(),
-        ),
+        (ObjectDelete { space }.into(), record().encode().unwrap()),
         (
             ObjectList {
                 space,
                 class: ObjectClass::Pack,
+                which: WhichObjects::There,
                 after: After::Start,
                 most: Count::new(1).unwrap(),
             }
@@ -82,7 +87,16 @@ fn questions(bed: &Bed, space: SpaceId) -> Vec<(azlin_wire::question::Question, 
                 key_epoch,
             }
             .into(),
-            b"a head".to_vec(),
+            new.encode().unwrap(),
+        ),
+        (
+            HeadList {
+                space,
+                from: HeadNumber::FIRST,
+                most: HeadCount::new(1).unwrap(),
+            }
+            .into(),
+            vec![],
         ),
     ]
 }
@@ -111,11 +125,14 @@ async fn a_space_of_another_account_is_not_there() {
     // is nothing.
     let wrong = bed.authority.app(ALICE, &[(HIS, ALL)]);
     let wrong = bed.guest(&wrong).await;
-    let names = List::new(vec![name]).unwrap();
-    let body = ObjectDeleteBody { names }.encode().unwrap();
-    let got = bed.ask(&wrong, ObjectDelete { space: HIS }, &body).await;
-    let gone = Deletions::decode(&got.body).unwrap();
-    assert_eq!(gone.outcomes.as_slice(), [Deleted::NotThere]);
+    let his = ObjectGet {
+        space: HIS,
+        ..get(&name, 0, HowMuch::ToTheEnd)
+    };
+    assert_eq!(bed.ask(&bob, his.clone(), b"").await.status(), Status::Ok);
+    let got = bed.ask(&wrong, his, b"").await;
+    let what = Missing::Object;
+    assert_eq!(got.refused(), NotFound { what }.into());
 }
 
 /// RED when reading is enough to write.
@@ -130,6 +147,7 @@ async fn whoever_may_read_may_not_write() {
             azlin_proto::contract4::native::Verb::ObjectGet
                 | azlin_proto::contract4::native::Verb::ObjectList
                 | azlin_proto::contract4::native::Verb::HeadGet
+                | azlin_proto::contract4::native::Verb::HeadList
         );
         let got = bed.ask(&reader, question.clone(), &body).await;
         let refused = got.status() == Status::Forbidden;
@@ -152,19 +170,35 @@ async fn whoever_may_only_write_changes_nothing() {
     assert!(bed.desk.entries().is_empty());
 }
 
-/// "There is none", "not with your role", "not any more" and "I have not read that yet" are four answers to four people.
-/// RED when two of them are one: an app then says "this project does not exist" to somebody who was let in a second ago.
+/// "There is none", "not with your role", "not any more" and "I have not read that yet" are different answers to different
+/// people. RED when two of them are one: an app then says "this project does not exist" to somebody who was let in a second
+/// ago.
 #[tokio::test]
-async fn never_smaller_ended_and_behind_are_four_answers() {
+async fn each_way_to_have_no_right_has_its_own_answer() {
     let bed = Bed::new();
     let person = bed.authority.app(ALICE, &[(HERS, ALL)]);
     let guest = bed.guest(&person).await;
     let leader = Leader::Electing;
+    let ask_again = RetryAfter {
+        wait: Wait::new(10_000).unwrap(),
+        why: WhyWait::Node,
+    };
+    let not_here = ProofSent::NotHere;
     for (may, hears) in [
         (May::Never, no_space()),
         (May::Smaller, forbidden(WhyForbidden::Role)),
-        (May::Ended, forbidden(WhyForbidden::Ended)),
         (May::Behind, Lagging { leader }.into()),
+        (May::Expired, forbidden(WhyForbidden::Expired)),
+        // this server cannot show the entry that ended it
+        (May::Ended, ask_again.into()),
+        (
+            May::Revoked(WhatRevoked::Device),
+            revoked(WhatRevoked::Device, not_here),
+        ),
+        (
+            May::Revoked(WhatRevoked::Credential),
+            revoked(WhatRevoked::Credential, not_here),
+        ),
     ] {
         bed.desk.around().rights.insert(person.member, may);
         for (question, body) in questions(&bed, HERS) {
@@ -173,6 +207,41 @@ async fn never_smaller_ended_and_behind_are_four_answers() {
         }
     }
     assert!(bed.desk.entries().is_empty());
+}
+
+/// A device that hears "your right has ended" closes the folder, and it checks the entries that say so first. RED when the
+/// answer goes out without them, or when somebody whose credential alone was taken back gets those of somebody else.
+#[tokio::test]
+async fn whoever_is_out_gets_the_entries_that_say_so() {
+    let bed = Bed::new();
+    let person = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let guest = bed.guest(&person).await;
+    let how = HowEnded::ByEntry {
+        place: log_place(9),
+    };
+    let proof: &[u8] = b"the entries of the team log";
+    bed.desk.around().ended = Some(Ended {
+        how,
+        proof: Bytes::from_static(b"the entries of the team log"),
+    });
+    let (device, credential) = (WhatRevoked::Device, WhatRevoked::Credential);
+    for (may, hears, body) in [
+        (May::Ended, forbidden(WhyForbidden::Ended { how }), proof),
+        (
+            May::Revoked(device),
+            revoked(device, ProofSent::Follows),
+            proof,
+        ),
+        (
+            May::Revoked(credential),
+            revoked(credential, ProofSent::NotHere),
+            b"",
+        ),
+    ] {
+        bed.desk.around().rights.insert(person.member, may);
+        let got = bed.ask(&guest, head(HERS), b"").await;
+        assert_eq!((got.refused(), &got.body[..]), (hears, body));
+    }
 }
 
 /// What a stranger hears of everything but the map and himself.
@@ -194,13 +263,13 @@ async fn a_stranger_gets_the_seeds_and_no_more() {
         .ask_after(&guest, hello(Caller::Stranger), b"", None)
         .await;
     assert_eq!(then, Then::Same, "he is still a stranger");
-    assert_eq!(got.done::<HelloAnswer>().challenge, guest.challenge);
+    assert_eq!(got.done::<HelloAnswer>().map, map_number(3));
     let got = bed.ask(&guest, MapGet { has: HasMap::Never }, b"").await;
     let map = got.done::<MapGetAnswer>();
     assert_eq!(map.body, MapBody::Seeds);
     assert_eq!(got.body, b"the signed seeds");
 
-    let has = HasMap::Epoch { epoch: map.epoch };
+    let has = HasMap::Map { map: map.map };
     let alice = bed.alice().await;
     let got = bed.ask(&alice, MapGet { has: HasMap::Never }, b"").await;
     assert_eq!(got.done::<MapGetAnswer>().body, MapBody::Map);
@@ -297,7 +366,7 @@ async fn a_connection_belongs_to_one() {
     assert_eq!(then, Then::Same);
     let got = bed.ask(&guest, hello(Caller::Stranger), b"").await;
     assert_eq!(got.refused(), order);
-    assert_eq!(guest.session().unwrap().who.account, ALICE);
+    assert_eq!(guest.session().unwrap().known.who.account, ALICE);
 }
 
 /// RED when a renewed credential takes a second place, or when a place is not given back.
@@ -440,7 +509,8 @@ async fn a_deleted_account_says_that_it_is_closed() {
     let alice = bed.alice().await;
     for (question, body) in questions(&bed, HERS) {
         let got = bed.ask(&alice, question.clone(), &body).await;
-        assert_eq!(got.refused(), Revoked { what }.into(), "{question:?}");
+        let closed = revoked(what, ProofSent::NotHere);
+        assert_eq!(got.refused(), closed, "{question:?}");
     }
     assert!(bed.desk.entries().is_empty());
 }
@@ -491,7 +561,8 @@ async fn a_closed_account_is_closed_for_every_question() {
     bed.desk.change(&ALICE, |row| row.ban_until = Some(1));
     for (question, body) in questions(&bed, HERS) {
         let got = bed.ask(&alice, question.clone(), &body).await;
-        assert_eq!(got.refused(), Revoked { what }.into(), "{question:?}");
+        let closed = revoked(what, ProofSent::NotHere);
+        assert_eq!(got.refused(), closed, "{question:?}");
     }
     assert!(bed.desk.entries().is_empty());
 }
@@ -509,6 +580,31 @@ async fn an_app_that_is_too_old_hears_which_one_it_needs() {
         .await;
     assert_eq!(got.refused(), ClientTooOld { smallest }.into());
     assert_eq!(then, Then::End(Status::ClientTooOld));
+}
+
+/// A device that has read more of the team log than this server goes to another one: this one may not know yet that somebody
+/// was let in, or taken out. RED when the server does not say how far it is, or when it says it to somebody who only has a
+/// link: how often a team changes is not his business.
+#[tokio::test]
+async fn a_device_hears_how_far_this_server_has_read() {
+    let bed = Bed::new();
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let stand = |got: Got| got.done::<HelloAnswer>().stand;
+    let (guest, exporter) = bed.stranger();
+    let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
+    assert_eq!(stand(got), Setting::Unset, "the log has no entry yet");
+
+    bed.desk.around().stand = Some(log_place(4));
+    let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
+    assert_eq!(stand(got), Setting::Is(log_place(4)));
+
+    let (guest, _) = bed.stranger();
+    let (got, _) = bed.hello(&guest, &link_of(&bed, &alice)).await;
+    assert_eq!(stand(got), Setting::Unset);
+    let (guest, _) = bed.stranger();
+    let got = bed.ask(&guest, hello(Caller::Stranger), b"").await;
+    assert_eq!(stand(got), Setting::Unset);
+    assert_eq!(guest.client(), Some(ClientVersion::new(1, 0, 0)));
 }
 
 /// Without a map nobody knows where a shard belongs.

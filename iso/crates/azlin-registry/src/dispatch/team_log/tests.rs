@@ -3,30 +3,35 @@
 use std::collections::BTreeSet;
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::{AccountId, Again, DeviceId, SpaceId, Way};
+use azlin_regbase::{AccountId, AccountRole, Again, DeviceId, LeaderTime, MemberId, SpaceId, Way};
 use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48};
-use azlin_teamlog::{note_hash, Op, Role};
+use azlin_spaces::{GrantRole, HistoryMode};
+use azlin_teamlog::{note_hash, Op, Role, Which, Wipe};
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{List, SealedNote, Setting};
 use azlin_wire::verbs::{EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
 
 use super::door::Stays;
-use super::due::Contradicts;
+use super::due::{settle_due, Contradicts};
 use super::keys::KeyRefused;
 use super::refused::{Apart, InvitationSays, RuleSays};
 use super::state::TeamStates;
-use super::{takes_out_only, AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
+use super::{
+    locked_at, takes_out_only, team_now, AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd,
+    TeamLogReply,
+};
 use crate::apply::refusal_defects;
 use crate::canon::{from_slice, to_vec};
 use crate::check::AccountSays;
 use crate::digest::registry_digest;
-use crate::dispatch::Command;
+use crate::dispatch::tests::support::CHECKS;
+use crate::dispatch::{Checks, Command, Entry};
 use crate::entries::{EntryKey, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{AccountState, DeviceState, Holds, MemberState};
-use crate::store::{Change, RegistryRead};
+use crate::store::{Change, PageLimit, RegistryRead};
 use crate::team_rows::{TeamKeyOf, TeamRowKey};
-use crate::testkit::{filler_keys, FaultyRead};
+use crate::testkit::{filler_keys, FaultyRead, Fixture};
 
 use super::bed::*;
 
@@ -638,6 +643,65 @@ fn an_order_that_waits_counts_when_its_time_has_come() {
     assert_eq!(settles(&mut bed, 21 + A_DAY), 0);
 }
 
+/// Alice makes Bob an admin and Carol a manager of the photos on the same afternoon, both without a passkey. The next day one run lets both count.
+#[test]
+fn a_team_and_a_space_of_it_come_out_of_one_run() {
+    use crate::dispatch::spaces::bed as photos;
+
+    let mut bed = photos::Bed::new(HistoryMode::Full);
+    let (bob, carol) = (photos::member(photos::BOB), photos::person(photos::CAROL));
+    let manager = photos::grant(carol, GrantRole::Manager);
+    bed.does(photos::ALICE, manager, Vec::new());
+    let admin = Op::MemberRole {
+        member: bob,
+        role: Role::Admin,
+        admin_scope: None,
+    };
+    bed.team_adds(photos::ALICE, &[], admin);
+    let counts_from = bed
+        .team()
+        .waiting()
+        .map(|waiting| waiting.counts_from)
+        .min();
+    let counts_from = counts_from.expect("an order that waits");
+
+    // The bed writes the log and not the tables, so the row of Bob and the day on which the regular work has to come are put there by hand.
+    let base = Fixture::new();
+    let account = photos::account();
+    let row = base.member_row(account, bob, AccountRole::Member, MemberState::Active);
+    let mark = bed.reg.log_mark(&account, &LogOf::Team);
+    let mark = mark.expect("the store answers").expect("a log");
+    let due = Some(counts_from);
+    bed.commits(&[
+        Change::PutMember(row),
+        Change::PutLogMark(LogMark { due, ..mark }),
+    ]);
+
+    let run = |bed: &photos::Bed, now: LeaderTime| {
+        let checks = Checks {
+            teams: bed.teams,
+            spaces: &bed.memory,
+            ..CHECKS
+        };
+        let entry = Entry {
+            ctx: base.ctx(1_000, now.as_secs()),
+            checks: &checks,
+        };
+        settle_due(&bed.reg, &entry, PageLimit::MAX).expect("the store answers")
+    };
+    let done = run(&bed, counts_from);
+    assert_eq!(done.reply.contradictions, Vec::new());
+    assert_eq!(done.reply.settled, 2);
+    bed.commits(&done.changes);
+    bed.now = counts_from.as_secs();
+    let role = bed.team().member(&bob).map(|bob| bob.role);
+    assert_eq!(role, Some(Role::Admin));
+    let list = bed.list();
+    let mut waiting = list.waiting();
+    assert!(waiting.next().is_none(), "Carol's right still waits");
+    assert_eq!(run(&bed, counts_from).reply.settled, 0);
+}
+
 /// A row that somebody has damaged. The run names the account and goes on, and this account is not the first one of every run from then on.
 /// As soon as the row is right again, the order counts.
 #[test]
@@ -665,6 +729,53 @@ fn a_damaged_log_does_not_stop_the_run() {
     bed.fx.reg.seed(&[Change::PutLogMark(right)]);
     assert_eq!(settles(&mut bed, 21 + A_DAY), 1);
     assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
+}
+
+/// The tables of two accounts contradict their lists, and a new device waits in each of them. They are the first ones that are due, and one
+/// run looks at two lists. Alice has lost her laptop and lets her phone in with her paper: it counts on its day all the same. The two others
+/// go on waiting, because only their lists could say that nobody has said no.
+#[test]
+fn a_damaged_log_holds_up_only_its_own_devices() {
+    let mut bed = Bed::open();
+    let mut held_up = Vec::new();
+    for number in [0xd1, 0xd2] {
+        let account = AccountId::from_bytes([number; 16]);
+        let person = MemberId::from_bytes([number; 16]);
+        let row = bed.fx.account_row(account, AccountKind::Personal);
+        let owner = bed
+            .fx
+            .member_row(account, person, AccountRole::Owner, MemberState::Active);
+        bed.fx.reg.seed(&[
+            Change::PutAccount(row),
+            Change::PutMember(owner),
+            Change::PutLogMark(LogMark {
+                account,
+                log: LogOf::Team,
+                run: Hash48::from_bytes([number; 48]),
+                settled: at(0),
+                due: Some(at(1)),
+            }),
+        ]);
+        held_up.push(bed.fx.pending_device(account, person, at(1)));
+    }
+    let phone = bed.phone_comes_with_the_paper(10);
+    bed.must(AddsAs::Recovering, phone, 10);
+    let its_day = 10 + 2 * A_DAY;
+    assert_eq!(mark(&bed).due, Some(at(its_day)));
+    let waits = Some(DeviceState::Pending);
+    assert_eq!(device_state(&bed, ALICES_PHONE), waits);
+
+    let two = PageLimit::new(2).expect("a page of two");
+    let first = bed.tick(its_day, two).teams.expect("the run goes on");
+    assert_eq!((first.settled, first.contradictions.len()), (0, 2));
+    assert_eq!(device_state(&bed, ALICES_PHONE), waits);
+    let second = bed.tick(its_day + 60, two).teams.expect("the run goes on");
+    assert_eq!((second.settled, second.contradictions.len()), (1, 0));
+    assert_eq!(device_state(&bed, ALICES_PHONE), Some(DeviceState::Active));
+    for device in held_up {
+        let row = bed.fx.reg.device(&device).expect("the store answers");
+        assert_eq!(row.map(|row| row.state), waits);
+    }
 }
 
 // ---- the wrapped keys ----
@@ -907,6 +1018,45 @@ fn a_note_is_taken_only_with_its_hash_in_the_entry() {
     let out = bed.phone_goes(20);
     bed.must(AddsAs::Member, out, 20);
     assert!(!lies_there(&bed));
+}
+
+/// Alice sells her phone, and her links go on. When it is stolen instead, she locks everything but her laptop, and whoever opens a link asks when
+/// that was. A server that starts again reads the log from its first entry on and says the same.
+#[test]
+fn when_somebody_has_locked_everything_else_is_known_after_a_start_too() {
+    let locked = |bed: &Bed| {
+        let alice = member(ALICE);
+        let after_a_start = team_now(&bed.fx.reg, &RecentTeams::new(1), &bed.account, at(30));
+        let after_a_start = after_a_start.expect("a team with an entry");
+        let known = locked_at(&bed.team(30), &alice);
+        assert_eq!(locked_at(&after_a_start, &alice), known);
+        known
+    };
+    let with_a_phone = || {
+        let mut bed = Bed::open();
+        let phone = bed.phone_comes(10);
+        bed.must(AddsAs::Member, phone, 10);
+        bed
+    };
+    let mut bed = with_a_phone();
+    let sold = bed.phone_goes(20);
+    bed.must(AddsAs::Member, sold, 20);
+    assert_eq!(locked(&bed), None);
+
+    let mut bed = with_a_phone();
+    let keys = bed.phone_goes(20).keys;
+    let mut orders = bed.one_goes(ALICES_PHONE, ALICES_LAPTOP);
+    orders[0].op = Op::DeviceRemove {
+        which: Which::AllBut {
+            member: member(ALICE),
+            device: device(ALICES_LAPTOP),
+        },
+        wipe: Wipe::Keep,
+    };
+    let lock = bed.change(orders, keys.as_slice().to_vec(), 20);
+    bed.must(AddsAs::Member, lock, 20);
+    assert_eq!(device_state(&bed, ALICES_PHONE), Some(DeviceState::Revoked));
+    assert_eq!(locked(&bed), Some(at(20)));
 }
 
 // ---- the bytes of the orders and the answers ----

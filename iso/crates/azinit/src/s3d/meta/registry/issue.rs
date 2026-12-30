@@ -21,7 +21,7 @@ use std::future::Future;
 
 use azlin_creds::{
     AssertionClaims, GrantClaims, Holder, RefreshAnswerWire, RefreshRequest as Shown, Scope,
-    Scopes, SsoClaim,
+    Scopes, ScopesError, SsoClaim,
 };
 use azlin_keys::OsEntropy;
 use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, SmallText};
@@ -193,7 +193,7 @@ impl Leads for Node {
     }
 
     async fn log(&self, order: &Command) -> Result<Answer, NodeError> {
-        let said = self.propose(order::request(order)).await?;
+        let said = self.propose(order::request_of_the_leader(order)).await?;
         Ok(order::every_answer(said)?)
     }
 }
@@ -210,7 +210,7 @@ enum Before {
     /// Two rows contradict each other.
     Contradiction(Invariant),
     /// He may, and there is no credential for him.
-    NoPaper(NoClaims),
+    NoPaper(ScopesError),
 }
 
 /// Asks the rows of `view` whether `cmd` would be granted at `now`. It changes nothing.
@@ -361,24 +361,12 @@ fn written(answer: &RefreshAnswerWire) -> Result<Vec<u8>, NodeError> {
     Ok(bytes.to_vec())
 }
 
-/// Why a grant is no credential.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum NoClaims {
-    /// The row of an app names the apps for which it signs. A credential names the spaces that it reaches, and those
-    /// are not looked up yet.
-    #[error("the spaces of an app are not looked up yet")]
-    SpacesOfAnApp,
-    /// More scopes than a credential holds.
-    #[error("more scopes than a credential holds")]
-    TooManyScopes,
-}
-
 /// The facts of a grant as the ones of a credential. Nothing is added and nothing left out: which key signs is the only
 /// thing that the signer knows better.
 ///
 /// # Errors
-/// See [`NoClaims`].
-pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, NoClaims> {
+/// The scopes do not fit into a credential.
+pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, ScopesError> {
     let GrantFacts {
         account,
         member,
@@ -395,10 +383,9 @@ pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, NoClaims> {
     } = facts;
     let scopes = match reaches {
         Reaches::AllOfThePerson => None,
-        Reaches::Apps(_) => return Err(NoClaims::SpacesOfAnApp),
-        Reaches::Recovering => {
-            Some(Scopes::new(vec![Scope::Recovering]).map_err(|_| NoClaims::TooManyScopes)?)
-        }
+        // It names no space. Every server looks up what the grants of the app say when it asks for something.
+        Reaches::Apps(_) => Some(Scopes::new(vec![Scope::AppItself])?),
+        Reaches::Recovering => Some(Scopes::new(vec![Scope::Recovering])?),
     };
     Ok(GrantClaims {
         account: *account,

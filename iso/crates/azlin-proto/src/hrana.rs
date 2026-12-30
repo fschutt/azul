@@ -1018,6 +1018,8 @@ pub struct Client<H> {
     /// places every statement of every method passes (before anything is sent): a client handed to a helper that takes a `&Client` is as guarded as the
     /// handle it came from, and the clones of it share the counts. None: a node's client, a probe's, a test's.
     guard: Option<std::sync::Arc<crate::dbs::Guard>>,
+    /// The databases that lie at another address than `base`, each with a token of its own: a statement about one of their tables goes there.
+    moved: std::sync::Arc<crate::dbs::Moved>,
 }
 
 impl<H> Clone for Client<H> {
@@ -1027,6 +1029,7 @@ impl<H> Clone for Client<H> {
             base: self.base.clone(),
             token: std::sync::Arc::clone(&self.token),
             guard: self.guard.clone(),
+            moved: std::sync::Arc::clone(&self.moved),
         }
     }
 }
@@ -1040,7 +1043,21 @@ impl<H: HttpPost> Client<H> {
                 token.filter(|t| !t.is_empty()).map(Into::into),
             )),
             guard: None,
+            moved: std::sync::Arc::default(),
         }
+    }
+
+    /// This client for an environment in which these databases have an address of their own.
+    #[must_use]
+    pub fn with_moved(mut self, moved: crate::dbs::Moved) -> Self {
+        self.moved = std::sync::Arc::new(moved);
+        self
+    }
+
+    /// The databases that have an address of their own.
+    #[must_use]
+    pub fn moved(&self) -> &crate::dbs::Moved {
+        &self.moved
     }
 
     /// This client under `guard`: every statement it sends, or a clone of it sends, is read first ([`crate::dbs::Guard::check`]).
@@ -1050,12 +1067,14 @@ impl<H: HttpPost> Client<H> {
         self
     }
 
-    /// The statements of one call, read by the guard where there is one: nothing was sent when this is an error.
-    fn guard_check<'a>(&self, sqls: impl IntoIterator<Item = &'a str>) -> Result<(), HranaError> {
-        match &self.guard {
-            Some(g) => g.check(sqls),
-            None => Ok(()),
+    /// The statements of one call, read by the guard where there is one, and which database's address they go to: nothing was sent when
+    /// this is an error.
+    fn guard_check(&self, stmts: &[Stmt]) -> Result<Option<crate::q::Db>, HranaError> {
+        let sqls = || stmts.iter().map(|s| s.sql.as_str());
+        if let Some(guard) = &self.guard {
+            guard.check(sqls())?;
         }
+        self.moved.one_place(sqls())
     }
 
     pub fn base_url(&self) -> &str {
@@ -1089,13 +1108,22 @@ impl<H: HttpPost> Client<H> {
     /// # Errors
     /// The guard refuses a statement, or no answer came.
     pub async fn send(&self, call: Call, stmts: &[Stmt]) -> Result<(u16, Vec<u8>), String> {
-        self.guard_check(stmts.iter().map(|s| s.sql.as_str()))
-            .map_err(|e| e.to_string())?;
-        self.post(call, stmts).await
+        let at = self.guard_check(stmts).map_err(|e| e.to_string())?;
+        self.post(at, call, stmts).await
     }
 
-    /// The request, without the guard: its callers asked it.
-    async fn post(&self, call: Call, stmts: &[Stmt]) -> Result<(u16, Vec<u8>), String> {
+    /// The request, without the guard: its callers asked it, and it told them which database's address this is for.
+    async fn post(
+        &self,
+        at: Option<crate::q::Db>,
+        call: Call,
+        stmts: &[Stmt],
+    ) -> Result<(u16, Vec<u8>), String> {
+        if let Some(place) = at.and_then(|db| self.moved.get(db)) {
+            let url = format!("{}/v2/pipeline", place.base());
+            let token = Some(place.token());
+            return self.http.statements(&url, token, call, stmts).await;
+        }
         let url = format!("{}/v2/pipeline", self.base);
         let token = self.token();
         self.http
@@ -1105,6 +1133,7 @@ impl<H: HttpPost> Client<H> {
 
     async fn pipeline(
         &self,
+        at: Option<crate::q::Db>,
         call: Call,
         stmts: &[Stmt],
     ) -> Result<Vec<serde_json::Value>, HranaError> {
@@ -1114,7 +1143,7 @@ impl<H: HttpPost> Client<H> {
             Call::Together => vec!["batch"],
         };
         let (status, bytes) = self
-            .post(call, stmts)
+            .post(at, call, stmts)
             .await
             .map_err(HranaError::Transport)?;
         if !(200..300).contains(&status) {
@@ -1200,13 +1229,46 @@ impl<H: HttpPost> Client<H> {
         Ok(Self::parse_result(result))
     }
 
-    /// Runs several statements in one round trip, each independently (no transaction).
+    /// Runs several statements, each independently (no transaction): in one round trip, or in one for each run of statements that goes to
+    /// another database than the ones before. A run that fails is the last one.
     pub async fn execute_many(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
+        let sqls: Vec<&str> = stmts.iter().map(|s| s.sql.as_str()).collect();
+        // all of them are looked at before the first one is sent
+        let runs = self.moved.runs(&sqls)?;
+        if runs.len() <= 1 {
+            return self.execute_together(stmts).await;
+        }
+        let (mut out, mut rest) = (Vec::with_capacity(stmts.len()), stmts);
+        for count in runs {
+            let (run, after) = rest.split_at_checked(count).unwrap_or((rest, &[]));
+            let done = out.len();
+            let rows = self.execute_together(run).await.map_err(|e| match e {
+                // the statements of the runs before went through
+                HranaError::Partial { at, cause, .. } => HranaError::Partial {
+                    at: done + at,
+                    of: stmts.len(),
+                    cause,
+                },
+                e if done == 0 => e,
+                e => HranaError::Partial {
+                    at: done,
+                    of: stmts.len(),
+                    cause: Box::new(e),
+                },
+            })?;
+            out.extend(rows);
+            rest = after;
+        }
+        Ok(out)
+    }
+
+    /// The statements of one round trip.
+    async fn execute_together(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
         if stmts.is_empty() {
             return Ok(Vec::new());
         }
-        self.guard_check(stmts.iter().map(|s| s.sql.as_str()))?;
-        let responses = self.pipeline(Call::Each, stmts).await?;
+        let at = self.guard_check(stmts)?;
+        let responses = self.pipeline(at, Call::Each, stmts).await?;
         // K5: an "ok" without its result (or its rows) is an answer that does not read, never
         // "no rows": a lookup that decides ("asked?", "seen?") would read it as "none"
         responses
@@ -1276,11 +1338,10 @@ impl<H: HttpPost> Client<H> {
         if stmts.is_empty() {
             return Ok(Vec::new());
         }
-        self.guard_check(stmts.iter().map(|s| s.sql.as_str()))
-            .map_err(|e| (None, e))?;
+        let at = self.guard_check(stmts).map_err(|e| (None, e))?;
         let n = stmts.len();
         let responses = self
-            .pipeline(Call::Together, stmts)
+            .pipeline(at, Call::Together, stmts)
             .await
             .map_err(|e| (None, e))?;
         // one request, one answer (pipeline checks it); never an index that could panic (ST-16)

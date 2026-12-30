@@ -9,8 +9,10 @@ use azlin_wire::refuse::{
     RetryAfter, RightPlaces, WhyBad, WhyForbidden, WhyWait,
 };
 use azlin_wire::values::{Setting, Wait};
+use azlin_wire::verbs::KeyOf;
 
 use super::keys::KeyRefused;
+use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use crate::apply::{Code, Refusal};
 use crate::check::{AccountSays, Places};
@@ -170,8 +172,25 @@ impl Refused {
             | Refused::OtherSpace
             | Refused::OtherMessage
             | Refused::NumberTaken
-            | Refused::Key(_)
+            | Refused::Key(
+                KeyRefused::NotNeeded { .. }
+                | KeyRefused::OfSomethingElse { .. }
+                | KeyRefused::NoPublicKey(_)
+                | KeyRefused::NotAnyMore(_),
+            )
             | Refused::List(ListSays::NoEntry) => wrong(),
+            Refused::Key(KeyRefused::NotThere { space, place, .. }) => conflict(Lost::NoWrap {
+                of: KeyOf::Space { space: *space },
+                place: *place,
+            }),
+            Refused::Key(KeyRefused::Envelope(Unsound { epoch, why })) => {
+                WireRefusal::from(BadRequest {
+                    why: WhyBad::Wrap {
+                        epoch: *epoch,
+                        why: *why,
+                    },
+                })
+            }
             Refused::NoSpace => missing(Missing::Space),
             Refused::NotNewest { seq, hash } => conflict(Lost::Entry {
                 seq: *seq,

@@ -38,6 +38,7 @@ use crate::account::{
     KeyRevocationVerifier, OperatorError, RevokedKind,
 };
 use crate::apply::{Applied, ApplyCtx};
+use crate::devices::{device_revoked_events, revoke_device, revoke_member, Cut, DeviceOutcome};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
 use crate::events::DerivedEvent;
@@ -705,9 +706,6 @@ impl Vary for RevocationSubject {
             RevocationSubject::Device(id) => RevocationSubject::Device(id.mutated()),
             RevocationSubject::Member(account, member) => {
                 RevocationSubject::Member(*account, member.mutated())
-            }
-            RevocationSubject::CredentialNonce(nonce) => {
-                RevocationSubject::CredentialNonce(nonce.mutated())
             }
             RevocationSubject::KeyEpoch(group, epoch) => {
                 RevocationSubject::KeyEpoch(*group, epoch.mutated())
@@ -1405,9 +1403,9 @@ pub fn golden_changes() -> Vec<Change> {
             prune_after: None,
         },
         RevocationRow {
-            subject: RevocationSubject::CredentialNonce(CredentialNonce::from_bytes([0xd1; 16])),
+            subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(2)),
             at: day(13),
-            reason: RevokeReason::Operator,
+            reason: RevokeReason::Compromised,
             prune_after: Some(day(14)),
         },
         RevocationRow {
@@ -1492,16 +1490,58 @@ pub fn golden_changes() -> Vec<Change> {
     changes
 }
 
-/// The mark of the team log of `account`, in whose rows is all that counts up to `settled`. A test that waits
-/// for the end of a hold needs it: a device whose log says nothing goes on waiting.
-pub fn settled_log(account: AccountId, settled: LeaderTime) -> Change {
-    Change::PutLogMark(LogMark {
-        account,
-        log: LogOf::Team,
-        run: Hash48::from_bytes([1; 48]),
-        settled,
-        due: None,
+/// What the team log writes when these devices are taken out, for a test that has no log: their rows, why it was, and who hears of
+/// it. The reply says how many went out now.
+///
+/// # Errors
+/// The store did not answer, or one of the devices is not there.
+pub fn devices_out(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    devices: &[DeviceId],
+    why: RevokeReason,
+) -> Result<Applied<usize>, ApplyError> {
+    let mut changes = Vec::new();
+    let mut events = Vec::new();
+    let mut out = 0;
+    for device in devices {
+        let row = view.device(device)?;
+        let row = row.ok_or(StoreError::Corrupt(
+            "a test takes out a device without a row",
+        ))?;
+        match revoke_device(&row, DayStart::of(ctx.now), why, None, &mut changes) {
+            Cut::Now => {
+                out += 1;
+                events.extend(device_revoked_events(ctx, &row));
+            }
+            Cut::Before => {}
+        }
+    }
+    Ok(Applied {
+        changes,
+        events,
+        effects: Vec::new(),
+        reply: out,
     })
+}
+
+/// The same for a person with all devices.
+///
+/// # Errors
+/// The store did not answer, or there is no such person.
+pub fn member_out(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    account: &AccountId,
+    member: &MemberId,
+) -> Result<Applied<usize>, ApplyError> {
+    let out = revoke_member(view, ctx, account, member, RevokeReason::MemberRemoved)?;
+    match out.reply {
+        DeviceOutcome::Done(devices) => Ok(out.map(|_| devices)),
+        DeviceOutcome::Refused(_) => {
+            Err(StoreError::Corrupt("a test takes out somebody who is not there").into())
+        }
+    }
 }
 
 /// Checks that a registry is consistent the way fixtures are built: every account has exactly one

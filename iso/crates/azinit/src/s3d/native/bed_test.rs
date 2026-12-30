@@ -26,6 +26,7 @@ use azlin_proto::contract4::native::Status;
 use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
+use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::{ByteSize, UnixSecs};
 use azlin_regbase::{
@@ -35,6 +36,7 @@ use azlin_regbase::{
 };
 use azlin_registry::canon::from_slice;
 use azlin_registry::check::Places;
+use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
 use azlin_registry::dispatch::{Answer as Reply, Checks, Command};
 use azlin_registry::sync_rows::ObjectAt;
 use azlin_registry::{MemRegistry, RegistryRead, StoreError};
@@ -49,8 +51,8 @@ use azlin_wire::values::{
 };
 use azlin_wire::verbs::{
     Caller, HasMap, Hello, HelloBody, HowMuch, Load, MayLose, NewHead, ObjectClass, ObjectGet,
-    PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces, Platform, Proof,
-    ReceiptText, Record, WhichObjects,
+    ObjectHealth, PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces,
+    Platform, Proof, ReceiptText, Record, WhichObjects,
 };
 use bytes::Bytes;
 use futures::Stream;
@@ -115,7 +117,7 @@ pub(crate) enum Fault {
     /// The group has no leader until the test ends it: no entry is logged and no row is read.
     NoLeader,
     /// The group takes entries of this kind and says nothing, until the test ends it. Then it does what they ask.
-    /// [`ROW`] is a question for a row, [`CONTROL`] one for the control database.
+    /// [`ROW`] is a question for a row, of an object or of the registry. [`CONTROL`] is one for the control database.
     Silent(&'static str),
 }
 
@@ -177,6 +179,8 @@ pub(crate) struct World {
     pub(crate) turns: usize,
     /// What this node knows about the rights of a person, instead of what his credential says.
     pub(crate) rights: HashMap<MemberId, May>,
+    /// What the registry says to somebody without a credential who wants to come into an account. `None`: he may not.
+    pub(crate) strangers: Option<May>,
     /// Spaces that somebody may do no more in, whatever `rights` says about him.
     pub(crate) out_of: HashSet<(MemberId, SpaceId)>,
     /// What the registry has besides the rights.
@@ -199,6 +203,8 @@ pub(crate) struct World {
     pub(crate) ended: Option<Ended>,
     /// What the servers say about the pieces of an object.
     pub(crate) pieces: Pieces,
+    /// What they say when somebody asks whether an object is whole.
+    pub(crate) health: ObjectHealth,
 }
 
 /// A node of its own.
@@ -260,6 +266,7 @@ impl Desk {
                 fault: None,
                 turns: 8,
                 rights: HashMap::new(),
+                strangers: None,
                 out_of: HashSet::new(),
                 registry: MemRegistry::new(),
                 rights_of_the_leader: HashMap::new(),
@@ -274,6 +281,7 @@ impl Desk {
                 pieces: Pieces::Home {
                     may_lose: MayLose::OneServer,
                 },
+                health: ObjectHealth::Lost,
             }),
             silent: Notify::new(),
             speaks: Notify::new(),
@@ -363,6 +371,21 @@ impl Desk {
             };
             self.stage.faults.set(&format!("azlin-data{disk}"), fault);
         }
+    }
+
+    /// What the registry says to the next order about files and logs.
+    pub(crate) fn will_say(&self, reply: SyncReply) {
+        self.around().replies.push_back(Reply::Sync(reply));
+    }
+
+    /// The orders about files and logs that reached the leader.
+    pub(crate) fn sync_orders(&self) -> Vec<SyncCmd> {
+        let orders = self.around().orders.clone();
+        let orders = orders.into_iter().filter_map(|order| match order {
+            Command::Sync(order) => Some(order),
+            _ => None,
+        });
+        orders.collect()
     }
 
     /// The entries that the metadata group got, by their kinds.
@@ -499,13 +522,25 @@ impl Desk {
     }
 }
 
-/// What a list of rights says about somebody. One that does not have him leaves it to his credential.
-fn may_by(rights: &HashMap<MemberId, May>, whether: &Whether) -> May {
-    let known = match &whether.asker {
-        Asker::Known(known) => rights.get(&known.who.member),
-        Asker::Stranger | Asker::Service(_) | Asker::OtherNode => None,
-    };
-    known.cloned().unwrap_or_else(|| by_the_credential(whether))
+impl World {
+    /// What this node says about somebody.
+    fn may(&self, whether: &Whether) -> May {
+        self.may_by(&self.rights, whether)
+    }
+
+    fn leader_may(&self, whether: &Whether) -> May {
+        self.may_by(&self.rights_of_the_leader, whether)
+    }
+
+    /// What a list of rights says about somebody. One that does not have him leaves it to his credential.
+    fn may_by(&self, rights: &HashMap<MemberId, May>, whether: &Whether) -> May {
+        let known = match (&whether.asker, whether.right) {
+            (Asker::Known(known), _) => rights.get(&known.who.member),
+            (Asker::Stranger, Right::Joining) => self.strangers.as_ref(),
+            (Asker::Stranger | Asker::OtherNode, _) => None,
+        };
+        known.cloned().unwrap_or_else(|| by_the_credential(whether))
+    }
 }
 
 /// What an app may, by its credential alone. That is all that the node of the tests knows about somebody of whom a test has
@@ -519,9 +554,10 @@ fn by_the_credential(whether: &Whether) -> May {
         })
     };
     let known = match (&whether.asker, whether.right) {
-        (_, Right::Anybody) => return yes(None),
+        // a paper that somebody signed proves itself, whoever brings it
+        (_, Right::Anybody | Right::Service) => return yes(None),
         (Asker::Known(known), _) => known,
-        (Asker::Stranger | Asker::Service(_) | Asker::OtherNode, _) => return May::Smaller,
+        (Asker::Stranger | Asker::OtherNode, _) => return May::Smaller,
     };
     let owner = Some(known.who.account);
     let need = match whether.right {
@@ -616,7 +652,7 @@ impl Store for Arc<Desk> {
                 return Read::Known(May::Ended);
             }
         }
-        Read::Known(may_by(&around.rights, whether))
+        Read::Known(around.may(whether))
     }
 
     async fn look_with<T: Send + 'static>(
@@ -624,9 +660,13 @@ impl Store for Arc<Desk> {
         whether: &Whether,
         rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        match may_by(&Desk::around(self).rights, whether) {
+        self.silence(ROW).await;
+        match Desk::around(self).may(whether) {
             May::Yes(_) => {}
             may_not => return Read::Known(Seen::MayNot(may_not)),
+        }
+        if Desk::around(self).fault == Some(Fault::NoRows) {
+            return Read::NotKnown(Why::Unreadable);
         }
         self.with_objects();
         let read = rows(&Desk::around(self).registry, &self.checker.checks());
@@ -682,8 +722,12 @@ impl Store for Arc<Desk> {
         Read::Known(self.signs.sign(head))
     }
 
-    async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+    async fn log_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
         Read::Known(self.signs.sign(table))
+    }
+
+    fn map_keys(&self) -> MapTrust {
+        MapTrust::default()
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
@@ -791,7 +835,7 @@ impl Store for Arc<Desk> {
     async fn propose(&self, by: By, request: RaftRequest) -> Result<Said, NodeError> {
         self.silence(kind_of(&request)).await;
         match &by {
-            By::Asker(whether) => match may_by(&Desk::around(self).rights_of_the_leader, whether) {
+            By::Asker(whether) => match Desk::around(self).leader_may(whether) {
                 May::Yes(_) => {}
                 May::Never
                 | May::Smaller
@@ -830,6 +874,11 @@ impl Store for Arc<Desk> {
             pieces: around.pieces,
             receipts: vec![receipt],
         })
+    }
+
+    async fn health(&self, _object: &Wanted) -> Result<ObjectHealth, NodeError> {
+        self.unread()?;
+        Ok(Desk::around(self).health)
     }
 
     async fn forget(&self, written: &BodyWritten) {
@@ -1112,6 +1161,7 @@ impl Got {
         let start = self.start.as_ref().expect("an answer");
         let header = &start.bytes[azlin_proto::contract4::native::RESPONSE_PREFIX_BYTES..];
         let answered = Answered::decode(start.status, header).expect("the header of an answer");
+        let answered = answered.to_check();
         if self.whole {
             let length = self.body.len() as u64;
             assert_eq!(answered.body().fits(length), Ok(()), "{length} bytes");
@@ -1320,6 +1370,19 @@ impl Bed {
         let ask = commit(space, upload, name.clone());
         let got = self.ask(guest, ask, b"").await;
         (name, got.done())
+    }
+
+    /// Deletes an object of Alice as the leader does it. Nobody looks at locks or at the head here.
+    pub(crate) fn hide(&self, name: &ObjectName) {
+        let place = Place::object(&ALICE, &HERS, name);
+        let delete = RaftRequest::Delete {
+            bucket: place.bucket().as_str().to_string(),
+            key: place.key().to_string(),
+            at: NOW as i64,
+            if_match: None,
+        };
+        let said = self.desk.group.apply(&delete);
+        assert!(matches!(said, RaftResponse::Deleted { .. }), "{said:?}");
     }
 
     /// Reads an object of Alice from its beginning to its end.

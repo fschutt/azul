@@ -27,7 +27,7 @@ use azul_crypto::policy::Policy;
 use super::{
     entry::{Inside, NoEntry, Signed},
     own_keys::{document_key, public_of, NoKeys, OwnDevice},
-    person::{key_in, strong_of},
+    person::{key_in, only_entries, strong_of},
 };
 
 /// A program that is in no account yet: its number and its keys.
@@ -125,7 +125,7 @@ impl NewApp {
         )?;
         // Once more as one change, for the rules that look at all entries together.
         let entries = invited.entries.into_iter().chain(joined.entries);
-        let signed = Signed::tried(inside.log, entries.collect(), inside.now)?;
+        let signed = Signed::tried(&inside.log, entries.collect(), inside.now)?;
         let key = self.for_its_device(&signed.after, &first, inside, ent)?;
         Ok(TeamChange {
             entries: List::new(signed.entries).ok_or(TooLong)?,
@@ -175,6 +175,27 @@ impl NewApp {
             envelope: Envelope::new(envelope.to_bytes()).ok_or(TooLong)?,
         })
     }
+}
+
+/// The change that takes a program out of the account. The servers refuse its key from then on.
+///
+/// Example: the mail server gets a new key, because somebody has seen the old one.
+///
+/// # Errors
+///
+/// `app` is a person or stands nowhere in the log ([`NoEntry::NotIn`]), or the person of this device may not take it out.
+pub fn take_app_out(
+    inside: &Inside<'_>,
+    app: &MemberId,
+    ent: &mut dyn Entropy,
+) -> Result<TeamChange, NoEntry> {
+    let row = inside.log.member(app).ok_or(NoEntry::NotIn)?;
+    match row.kind {
+        MemberKind::App => {}
+        MemberKind::Person => return Err(NoEntry::NotIn),
+    }
+    let out = Op::MemberRemove { member: *app };
+    Ok(only_entries(inside.sign(vec![out], ent)?.entries)?)
 }
 
 impl std::fmt::Debug for NewApp {

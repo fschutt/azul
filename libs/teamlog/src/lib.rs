@@ -170,6 +170,7 @@ mod tests {
 
     mod account_tests;
     mod apply_tests;
+    mod codec_tests;
     mod hash_tests;
     mod ops_tests;
     mod past_tests;
@@ -185,8 +186,11 @@ mod tests {
     mod group_ops_tests;
     mod invite_tests;
     mod matrix_tests;
+    mod passkeys_tests;
+    mod person_tests;
     mod replay_tests;
     mod sealed_format_tests;
     mod sealed_tests;
     mod strong_tests;
+    mod waits_tests;
 }

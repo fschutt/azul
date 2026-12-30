@@ -75,11 +75,15 @@ impl Ids {
                 subjects.push(RevocationSubject::Member(*account, *member));
             }
         }
-        for id in raw(2) {
-            let nonce = CredentialNonce::from_bytes(id);
-            subjects.push(RevocationSubject::CredentialNonce(nonce));
-        }
-        for (group, epoch) in [(0, 1), (0, 256), (1, 0), (256, 7), (u16::MAX, u32::MAX)] {
+        for (group, epoch) in [
+            (0, 1),
+            (0, 256),
+            (1, 0),
+            (2, 1),
+            (255, 9),
+            (256, 7),
+            (u16::MAX, u32::MAX),
+        ] {
             let (group, epoch) = (MetaGroupId::new(group), KeyEpoch::new(epoch));
             subjects.push(RevocationSubject::KeyEpoch(group, epoch));
         }
@@ -285,7 +289,6 @@ fn answers_are_the_same(sql: &SqlRegistry<'_>, mem: &MemRegistry, ids: &Ids) {
     for limit in [1, 3, 1_000] {
         let limit = PageLimit::new(limit).unwrap();
         for n in 0..5 {
-            same!(devices_hold_due(at(n), limit));
             same!(devices_unapproved_before(day(n), limit));
             same!(accounts_step_due(at(n * 86_400), limit));
             same!(revocations_prunable(day(n), limit));
@@ -530,10 +533,6 @@ fn a_damaged_row_is_an_error_and_never_the_row_of_somebody_else() {
 fn the_work_lists_read_an_index_and_not_the_table() {
     let conn = database();
     for (sql, index) in [
-        (
-            "select id from reg_device where hold_due <= ?1 order by hold_due, id limit ?2",
-            "reg_device_hold",
-        ),
         (
             "select id from reg_device where unapproved < ?1 order by unapproved, id limit ?2",
             "reg_device_unapproved",

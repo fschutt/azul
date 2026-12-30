@@ -40,8 +40,8 @@ use crate::dispatch::spaces::heads as moves;
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{
-    each_sync_row, ByHead, GoOn, Gone, HeadPlace, HeadRow, HeadWriter, ObjectRow, ObjectSeen,
-    RestoreRow, SignedRow, SyncFact, SyncPart, SyncRow, SyncRowKey, CLUSTER,
+    each_sync_row, ByHead, GoOn, Gone, HeadPlace, HeadRow, HeadWriter, NewestRestores, ObjectRow,
+    ObjectSeen, RestoreRow, SignedRow, SyncFact, SyncPart, SyncRow, SyncRowKey, CLUSTER,
 };
 
 pub(super) fn set_back<V: RegistryRead>(
@@ -267,9 +267,18 @@ fn free<V: RegistryRead>(step: &mut Step<'_, V>, row: ObjectRow, by: HeadPlace) 
 ///
 /// The row cannot be read. That is never "there was none".
 pub fn newest(rows: &(impl RegistryRead + ?Sized)) -> Result<RestoreEpoch, StoreError> {
+    Ok(newest_ones(rows)?.any)
+}
+
+/// The numbers of the newest restores: of the newest one at all, and of the newest one of the whole storage.
+///
+/// # Errors
+///
+/// As [`newest`].
+pub fn newest_ones(rows: &(impl RegistryRead + ?Sized)) -> Result<NewestRestores, StoreError> {
     let row = rows.sync_row(&CLUSTER, &SyncRowKey::Restores)?;
     match row.map(|row| row.fact) {
-        None => Ok(RestoreEpoch::ZERO),
+        None => Ok(NewestRestores::NONE),
         Some(SyncFact::Restores(newest)) => Ok(newest),
         Some(_) => Err(OTHER_ROW),
     }
@@ -441,14 +450,18 @@ fn keep<V: RegistryRead>(
         shown: List::new(Vec::new()).ok_or(ApplyError::from(NOT_WRITTEN))?,
         ..asked.record.clone()
     };
-    let changes = begun(&alone)?;
+    let newest = NewestRestores {
+        any: number,
+        ..newest_ones(&step.rows)?
+    };
+    let changes = begun(newest, &alone)?;
     step.change(&changes);
     Ok(())
 }
 
 /// The rows of the whole cluster about a new restore: its number, and its record without the rows of any space. Whoever brings the whole storage
 /// back from a copy writes them too, and a [`RestoreRow`] for each space.
-fn begun(alone: &wire::SignedRestore) -> Result<[Change; 2], Stop> {
+fn begun(newest: NewestRestores, alone: &wire::SignedRestore) -> Result<[Change; 2], Stop> {
     let of_the_cluster = |fact| {
         Change::PutSyncRow(SyncRow {
             account: CLUSTER,
@@ -456,7 +469,7 @@ fn begun(alone: &wire::SignedRestore) -> Result<[Change; 2], Stop> {
         })
     };
     Ok([
-        of_the_cluster(SyncFact::Restores(alone.number)),
+        of_the_cluster(SyncFact::Restores(newest)),
         of_the_cluster(SyncFact::Signed(SignedRow {
             number: alone.number,
             document: written(alone)?,

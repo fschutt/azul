@@ -33,6 +33,23 @@ choice! {
         3 Older { newest: EntitlementNumber },
         /// There is another one with the same number. Nobody can say which is right, so the first one stays. It is a fault of the payment service.
         4 AnotherWithThisNumber,
+        /// The paper is good, and the account will never get what it says. Whoever brings it again hears the same, so the payment service puts it aside
+        /// and tells its operator, who may have to give money back.
+        ///
+        /// A paper whose first day has not begun by the clock of the server is refused with `bad_request`, and it is brought again.
+        5 Never { why: WhyNever },
+    }
+}
+
+words! {
+    /// Why a good paper never counts for an account.
+    WhyNever {
+        /// The account was erased, and no paper brings it back.
+        1 Erased,
+        /// The account is of a larger kind already. A business does not become a team by a payment.
+        2 SmallerKind,
+        /// It is an invitation, and its last day is over.
+        3 Over,
     }
 }
 

@@ -1,8 +1,8 @@
 //! A group of servers that keeps the team log of one account, while clocks go wrong, servers stop and the whole storage comes back from a copy.
 //!
 //! The network between the servers is played, and their clocks are. Everything else is what a server runs: the entries are signed with real
-//! keys (`azlin-escalate-e2`), each server applies every order to its own rows (`dispatch::apply`), and the leader takes the time of an order
-//! from `azlin-timeguard`.
+//! keys (`azlin-escalate-e2`), each server applies every order to its own rows (`dispatch::apply_batch`), and the leader takes the time of an
+//! order from `azlin-timeguard`.
 //!
 //! A device gets the key of its person only through three doors, and each server is asked at all three:
 //!
@@ -25,34 +25,36 @@ use azlin_chain::{
 use azlin_cluster_map::keys::Uses;
 use azlin_contract::native::Right;
 use azlin_escalate_e2::account::{verifier, Account};
-use azlin_escalate_e2::people::{party, Device, Dice, HasKey as _, OpenWay};
+use azlin_escalate_e2::people::{party, Device, Dice, HasKey as _, Keys, OpenWay};
 use azlin_escalate_e2::{check, Fault};
 use azlin_escalate_e34::operator::{restore, signed_by, ByTrust, Operator};
+use azlin_keys::strong::{self, StrongKeys, Target};
 use azlin_proto::units::Millis;
 use azlin_regbase::{
-    proof_message, AccountId, AccountKind, AnchorSet, ClientVersion, CosignedBy, Cosigner,
-    CredentialNonce, DeviceId, KeyProof, LeaderTime, LogIndex, MemberId, MetaGroupId, Place,
-    ProofPurpose, SealPublic, SignatureSet, SignedBytes, VoterId,
+    proof_message, AccountId, AccountKind, AnchorSet, AsksFrom, ClientVersion, CosignedBy,
+    Cosigner, CredentialNonce, DeviceId, KeyProof, LeaderTime, LogIndex, MemberId, MetaGroupId,
+    Place, SealPublic, SignatureSet, SignedBytes, VoterId,
 };
 use azlin_registry::account::{
     EntitlementError, EntitlementFacts, EntitlementVerifier, KeyRevocationFacts,
     KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier, PolicyDefaults,
 };
-use azlin_registry::check::{may, About, Asker, Known, May, Reach, Whether, Who};
+use azlin_registry::check::{may, About, Asker, Known, May, Places, Reach, Whether, Who, Yes};
 use azlin_registry::devices::{wraps_releasable, Releasable};
 use azlin_registry::dispatch::spaces::NoMemory;
+use azlin_registry::dispatch::team_log::outside::{context as outside_of, who_seals};
 use azlin_registry::dispatch::team_log::{
     AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply,
 };
 use azlin_registry::dispatch::tick::TickCmd;
-use azlin_registry::dispatch::{apply, Answer, Checks, Command, Entry};
+use azlin_registry::dispatch::{apply_batch, Answer, By, Checks, Command, Entry};
 use azlin_registry::restore::{numbers, Plan};
 use azlin_registry::rows::ProofOnConnection;
 use azlin_registry::session::{apply_refresh, RefreshCmd, RefreshOutcome, RefreshSubject};
 use azlin_registry::testkit::{connection, first_entry, Fixture};
 use azlin_registry::{
     each_team_row, registry_digest, AccountPolicy, ApplyCtx, Change, Further, LogOf, MemRegistry,
-    PageLimit, RegistryRead as _, RegistryStore as _, StoreError, TeamKeyOf, TeamRowKey,
+    PageLimit, RegistryRead as _, StoreError, TeamKeyOf, TeamRowKey,
 };
 use azlin_seams::{Epoch, KeyId, RestoreEpoch, SetVerifier, Span};
 use azlin_teamlog::{
@@ -65,6 +67,8 @@ use azlin_timeguard::{
 };
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapKind, WrappedKey};
+use azul_crypto::kem::KemPublic;
+use azul_crypto::Policy;
 
 /// Somebody else has an account in the same storage. So the table of a restore has more than one row.
 const NEIGHBOUR: AccountId = AccountId::from_bytes([9; 16]);
@@ -177,13 +181,15 @@ impl Server {
                 ctx: context(number + 1, *time)?,
                 checks: &checks,
             };
-            let applied = apply(&self.rows, &entry, order)
+            let asked = asked_for(order);
+            let by = match &asked {
+                Some((whether, yes)) => By::Asked { whether, yes },
+                None => By::Cluster,
+            };
+            let answers = apply_batch(&mut self.rows, &entry, by, std::slice::from_ref(order))
                 .map_err(Fault::at("an order that a server cannot apply"))?;
-            self.rows
-                .commit(&applied.changes)
-                .map_err(Fault::at("rows that a server cannot write"))?;
             self.read = number + 1;
-            last = Some(applied.reply);
+            last = answers.into_iter().next_back().map(|done| done.answer);
         }
         Ok(last)
     }
@@ -215,6 +221,32 @@ impl Server {
         .map_err(Fault::at("reading the wrapped keys"))?;
         Ok(found)
     }
+}
+
+/// The question that came with an order, and the yes to it. `None`: nobody asked, the leader does its regular work.
+///
+/// Who somebody is stands in the signature of his entry, and the order looks there. So the yes says only which account it is about.
+fn asked_for(order: &Command) -> Option<(Whether, Yes)> {
+    let Command::TeamLog(order) = order else {
+        return None;
+    };
+    let change = order.change();
+    let whether = Whether {
+        asker: Asker::Stranger,
+        // The same as the message says (`azlin_wire::question::Ask::right`).
+        right: match change.by {
+            AddsAs::Member => Right::Signed,
+            AddsAs::Invited { .. } | AddsAs::First { .. } => Right::Joining,
+            AddsAs::Recovering => Right::Recovering,
+        },
+        about: About::Account,
+    };
+    let yes = Yes {
+        owner: Some(change.account),
+        space: None,
+        places: Places::default(),
+    };
+    Some((whether, yes))
 }
 
 fn context(number: usize, time: LeaderTime) -> Result<ApplyCtx, Fault> {
@@ -284,12 +316,12 @@ impl Asks {
     /// This device comes.
     pub fn of(account: AccountId, device: &Device, dice: &mut Dice) -> Result<Asks, Fault> {
         let exporter = connection(1);
-        let text = proof_message(
-            ProofPurpose::Refresh,
-            &account,
-            device.id.as_bytes(),
-            &exporter,
-        );
+        let from = AsksFrom::Device {
+            device: device.id,
+            last: None,
+            attempt: FIRST_QUESTION,
+        };
+        let text = proof_message(&from, &account, &exporter);
         let signature = SignatureSet::from_bytes(&device.sign(&text, dice)?)
             .map_err(Fault::at("the proof of a device"))?;
         Ok(Asks {
@@ -328,6 +360,9 @@ impl Asks {
 
 const NONCE: CredentialNonce = CredentialNonce::from_bytes([1; 16]);
 
+/// A device that has no credential yet asks for the first time.
+const FIRST_QUESTION: u32 = 1;
+
 fn rules_of(server: &Server, account: &AccountId) -> Result<azlin_regbase::PolicyEpoch, Fault> {
     let row = server
         .rows
@@ -342,10 +377,6 @@ fn id_of(keys: &PublicKeys) -> KeyId {
     KeyId::of_sealing(keys.columns().suite(), keys.columns().kem_pub())
 }
 
-fn id_of_a_way(key: &SealPublic) -> KeyId {
-    KeyId::of_sealing(key.suite(), key.keys())
-}
-
 /// What a device hears at the three doors of one server.
 #[derive(Debug)]
 struct Doors {
@@ -358,7 +389,7 @@ struct Doors {
 impl Doors {
     fn all_shut(&self) -> bool {
         let credential = match &self.credential {
-            RefreshOutcome::Refused(_) => true,
+            RefreshOutcome::Refused(_) | RefreshOutcome::NotTheNewest { .. } => true,
             RefreshOutcome::Granted(_) => false,
         };
         let wraps = match self.wraps {
@@ -371,7 +402,7 @@ impl Doors {
     fn all_open(&self) -> bool {
         let credential = match &self.credential {
             RefreshOutcome::Granted(_) => true,
-            RefreshOutcome::Refused(_) => false,
+            RefreshOutcome::Refused(_) | RefreshOutcome::NotTheNewest { .. } => false,
         };
         let wraps = match self.wraps {
             Releasable::Yes => true,
@@ -416,6 +447,8 @@ pub struct Group {
     team: TeamState,
     /// How many entries of the story are in the team log.
     sent: usize,
+    /// What seals the keys that go with a change.
+    seals: Seals,
     /// The number of the newest restore. The leader knows it from the signed records of the operator.
     restores: RestoreEpoch,
 }
@@ -450,6 +483,7 @@ impl Group {
             last: begun,
             team: TeamState::empty(account.number()),
             sent: 0,
+            seals: Seals::new()?,
             restores: RestoreEpoch::ZERO,
         };
         // One server applies the story, each entry at the time that it has there. The others get the same rows.
@@ -657,15 +691,19 @@ impl Group {
             .ok_or_else(|| Fault::new("the story has no new entry"))?;
         let at = self.stamp()?.time;
         let after = self.team_after(&entries, at)?;
-        let mut keys = keys_with(&entries, &after, at)?;
+        let mut keys = self.seals.keys_with(&entries, &after, at)?;
         let member = after
             .member(&device.of)
             .ok_or_else(|| Fault::new("nobody has this id"))?;
-        keys.push(wrapped(
-            member.id,
-            WrapKind::MemberKey,
-            member.key_epoch,
-            id_of(&device.keys.public),
+        keys.push(self.seals.wrapped(
+            &after,
+            who_seals(&entries),
+            KeyOfAPerson {
+                member: member.id,
+                kind: WrapKind::MemberKey,
+                epoch: member.key_epoch,
+            },
+            &Receiver::holding(&device.keys.public),
         )?);
         match self.commits(at, append(self.account, &entries, keys)?)? {
             Answer::TeamLog(TeamLogReply::Refused(why)) => Ok(why),
@@ -677,7 +715,7 @@ impl Group {
 
     fn adds(&mut self, entries: &[RawEntry], at: LeaderTime) -> Result<(), Fault> {
         let after = self.team_after(entries, at)?;
-        let keys = keys_with(entries, &after, at)?;
+        let keys = self.seals.keys_with(entries, &after, at)?;
         match self.commits(at, append(self.account, entries, keys)?)? {
             Answer::TeamLog(TeamLogReply::Added(_)) => {}
             other => {
@@ -812,6 +850,7 @@ impl Group {
                     device: asks.device,
                     proof: asks.proof.clone(),
                     last: None,
+                    attempt: FIRST_QUESTION,
                 },
             )?,
             may: self.may(server, asks.known(server, end)?, Right::Own)?,
@@ -874,12 +913,7 @@ impl Group {
         dice: &mut Dice,
     ) -> Result<Vec<RefreshOutcome>, Fault> {
         let exporter = connection(2);
-        let text = proof_message(
-            ProofPurpose::Recovery,
-            &self.account,
-            member.as_bytes(),
-            &exporter,
-        );
+        let text = proof_message(&AsksFrom::Recovery(member), &self.account, &exporter);
         let signature = SignatureSet::from_bytes(&way.sign(&text, dice)?)
             .map_err(Fault::at("the proof of a way back"))?;
         let subject = RefreshSubject::Recovering {
@@ -1004,72 +1038,173 @@ fn sent(entry: &RawEntry) -> Result<TeamEntry, Fault> {
     })
 }
 
-/// The keys that go with a change: whoever makes it wraps the key of the person to each of her devices that counts, and to each of her ways
-/// back. The registry sees only the outside of them.
-fn keys_with(
-    entries: &[RawEntry],
-    team: &TeamState,
-    now: LeaderTime,
-) -> Result<Vec<WrappedKey>, Fault> {
-    let mut persons = BTreeSet::new();
-    let mut rekeyed = BTreeSet::new();
-    for entry in entries {
-        if let Op::MemberRekey { member, .. } = &entry.op {
-            rekeyed.insert(*member);
-        }
-        if let Op::Genesis { owner: member, .. }
-        | Op::MemberJoin { member, .. }
-        | Op::MemberRekey { member, .. }
-        | Op::RecoverySet { member, .. } = &entry.op
-        {
-            persons.insert(*member);
-        }
-        if let Op::DeviceAdd { member, device, .. } = &entry.op {
-            if team.device_is_active_at(device, now) {
-                persons.insert(*member);
-            }
-        }
-    }
-    let mut keys = Vec::new();
-    for person in persons {
-        let row = team
-            .member(&person)
-            .ok_or_else(|| Fault::new("nobody has this id"))?;
-        let newest = row
-            .keys
-            .as_ref()
-            .ok_or_else(|| Fault::new("a person without a key"))?;
-        let devices = team.devices_of(&person);
-        for device in devices.filter(|device| device.state.is_active_at(now)) {
-            let to = id_of(&device.keys);
-            keys.push(wrapped(person, WrapKind::MemberKey, row.key_epoch, to)?);
-        }
-        for set in team.ways_of(&person) {
-            for way in set.ways.values() {
-                let to = id_of_a_way(&way.seal);
-                keys.push(wrapped(person, WrapKind::Recovery, row.key_epoch, to)?);
-            }
-        }
-        if let Some(before) = row.key_epoch.prev().filter(|_| rekeyed.contains(&person)) {
-            keys.push(wrapped(person, WrapKind::Older, before, id_of(newest))?);
-        }
-    }
-    Ok(keys)
-}
-
-fn wrapped(
+/// A key of a person, which somebody seals.
+#[derive(Clone, Copy, Debug)]
+struct KeyOfAPerson {
     member: MemberId,
     kind: WrapKind,
     epoch: Epoch,
-    recipient: KeyId,
-) -> Result<WrappedKey, Fault> {
-    Ok(WrappedKey {
-        kind,
-        epoch,
-        recipient,
-        of: KeyOf::Member { member },
-        envelope: Envelope::new(vec![0; 40]).ok_or_else(|| Fault::new("an envelope"))?,
-    })
+}
+
+/// For whom somebody seals a key.
+struct Receiver {
+    id: KeyId,
+    key: KemPublic,
+}
+
+impl Receiver {
+    /// A device, or a later key of the same person.
+    fn holding(keys: &PublicKeys) -> Receiver {
+        Receiver {
+            id: id_of(keys),
+            key: KemPublic {
+                suite: keys.columns().suite(),
+                bytes: keys.columns().kem_pub().to_vec(),
+            },
+        }
+    }
+
+    fn way(key: &SealPublic) -> Receiver {
+        Receiver {
+            id: KeyId::of_sealing(key.suite(), key.keys()),
+            key: KemPublic {
+                suite: key.suite(),
+                bytes: key.keys().to_vec(),
+            },
+        }
+    }
+}
+
+/// Seals the keys that go with a change.
+///
+/// No server opens an envelope, and in the step that takes it each one reads only the outside: whose key it is, for whom, and which device has
+/// sealed it. All of that is true here. Inside is no key, and the signature is the one of a key that nobody has: the server that somebody talks
+/// to looks at it before the group hears of the change, and that is another test (`team_log::door`).
+struct Seals {
+    signs: StrongKeys,
+    dice: Dice,
+}
+
+impl Seals {
+    fn new() -> Result<Seals, Fault> {
+        let mut dice = Dice::new(48);
+        let drawn = Keys::draw(&mut dice)?;
+        let signs =
+            StrongKeys::from_bundle(&drawn.bundle).map_err(Fault::at("a key that signs"))?;
+        Ok(Seals { signs, dice })
+    }
+
+    /// One key, sealed by this device for this receiver. `team` is the log with the change.
+    fn wrapped(
+        &mut self,
+        team: &TeamState,
+        by: Option<DeviceId>,
+        key: KeyOfAPerson,
+        to: &Receiver,
+    ) -> Result<WrappedKey, Fault> {
+        let by = by.ok_or_else(|| Fault::new("a key that no device can have sealed"))?;
+        let envelope = |bytes: Vec<u8>| {
+            Envelope::new(bytes).ok_or_else(|| Fault::new("an envelope that is too long"))
+        };
+        let KeyOfAPerson {
+            member,
+            kind,
+            epoch,
+        } = key;
+        let empty = WrappedKey {
+            kind,
+            epoch,
+            recipient: to.id,
+            of: KeyOf::Member { member },
+            envelope: envelope(vec![0; 40])?,
+        };
+        let says = outside_of(team, &empty)
+            .ok_or_else(|| Fault(format!("the log names no such key: {key:?}")))?;
+        let sealed = strong::wrap(
+            &Policy::strongest(),
+            &Target {
+                to: &to.key,
+                ctx: &says,
+            },
+            b"no key",
+            &strong::Signer {
+                device: &by,
+                keys: &self.signs,
+            },
+            self.dice.entropy(),
+        )
+        .map_err(Fault::at("sealing a key"))?;
+        Ok(WrappedKey {
+            envelope: envelope(sealed.to_bytes())?,
+            ..empty
+        })
+    }
+
+    /// The keys that go with a change: whoever makes it wraps the key of the person to each of her devices that counts, and to each of her
+    /// ways back.
+    fn keys_with(
+        &mut self,
+        entries: &[RawEntry],
+        team: &TeamState,
+        now: LeaderTime,
+    ) -> Result<Vec<WrappedKey>, Fault> {
+        let by = who_seals(entries);
+        let mut persons = BTreeSet::new();
+        let mut rekeyed = BTreeSet::new();
+        for entry in entries {
+            if let Op::MemberRekey { member, .. } = &entry.op {
+                rekeyed.insert(*member);
+            }
+            if let Op::Genesis { owner: member, .. }
+            | Op::MemberJoin { member, .. }
+            | Op::MemberRekey { member, .. }
+            | Op::RecoverySet { member, .. } = &entry.op
+            {
+                persons.insert(*member);
+            }
+            if let Op::DeviceAdd { member, device, .. } = &entry.op {
+                if team.device_is_active_at(device, now) {
+                    persons.insert(*member);
+                }
+            }
+        }
+        let mut keys = Vec::new();
+        for person in persons {
+            let row = team
+                .member(&person)
+                .ok_or_else(|| Fault::new("nobody has this id"))?;
+            let newest = row
+                .keys
+                .as_ref()
+                .ok_or_else(|| Fault::new("a person without a key"))?;
+            let of = |kind, epoch| KeyOfAPerson {
+                member: person,
+                kind,
+                epoch,
+            };
+            let devices = team.devices_of(&person);
+            for device in devices.filter(|device| device.state.is_active_at(now)) {
+                let to = Receiver::holding(&device.keys);
+                keys.push(self.wrapped(team, by, of(WrapKind::MemberKey, row.key_epoch), &to)?);
+            }
+            for set in team.ways_of(&person) {
+                for way in set.ways.values() {
+                    let to = Receiver::way(&way.seal);
+                    keys.push(self.wrapped(
+                        team,
+                        by,
+                        of(WrapKind::Recovery, row.key_epoch),
+                        &to,
+                    )?);
+                }
+            }
+            if let Some(before) = row.key_epoch.prev().filter(|_| rekeyed.contains(&person)) {
+                let to = Receiver::holding(newest);
+                keys.push(self.wrapped(team, by, of(WrapKind::Older, before), &to)?);
+            }
+        }
+        Ok(keys)
+    }
 }
 
 // ---- the storage burns down ----
