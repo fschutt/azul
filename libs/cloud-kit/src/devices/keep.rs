@@ -105,7 +105,8 @@ impl ThisDevice {
             let round = block_on(keep_groups(self.client(), &lists, &opens, &mut ent))?;
             match round {
                 Ok(Round::Done) => {
-                    let given = keep_names(self.client(), &lists, &self.names()?, &mut ent);
+                    let names = self.names()?;
+                    let given = keep_names(self.client(), &lists, &names, &mut ent);
                     return Ok(block_on(given)??);
                 }
                 Ok(Round::ReadAgain) => {}
