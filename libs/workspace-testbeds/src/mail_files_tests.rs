@@ -3,21 +3,20 @@
 
 use std::{fs, path::Path};
 
-use azdrive_cli::link::DriveLink;
+use azdrive_cli::mail::{account::ServerKey, link::MailLink};
 use azlin_deliver::{
     dropfile::load_drop,
     rules::{Backlog, Rules as DeliverRules},
+    setup::SetUp,
 };
-use azlin_drop::{DropPublic, DropPublicRecord, DropSecret, OsEntropy};
 use azlin_root::server::drive::{drive_files, key_text, rules_file, OPEN_KEY};
+use azul_storage::transport::{HttpCall, HttpReply, Transport};
 use azworkspace_core::{
-    server_files::{chosen_binary, program, DropKey, ServerBinary},
-    server_orders::drive::{drive, key, rules, Drive, OldMail, Seconds, Then},
+    server_files::{chosen_binary, program, ServerBinary},
+    server_orders::drive::{rules, OldMail, Seconds, Then},
 };
-use azul_storage::{
-    testing::TempDir,
-    transport::{HttpCall, HttpReply, Transport},
-};
+
+use crate::mail_copy_line::orders_of;
 
 /// Every address has a file that is not the one of the list.
 struct Other;
@@ -27,17 +26,6 @@ impl Transport for Other {
         assert!(call.url.starts_with("https://"), "{}", call.url);
         Ok(HttpReply { status: 200, headers: Vec::new(), body: b"another file".to_vec() })
     }
-}
-
-fn drop_public() -> DropPublic {
-    let (_secret, public): (DropSecret, DropPublic) = DropSecret::generate(&mut OsEntropy).unwrap();
-    public
-}
-
-fn sealed_to(public: &DropPublic) -> Drive {
-    let record = DropPublicRecord::of(public);
-    let seal_to = DropKey { suite: record.suite, key_id: record.key_id, public: record.public };
-    drive("d_1234", "https://s3.example.org", "auto", "azlin-team", &seal_to).unwrap()
 }
 
 #[test]
@@ -62,44 +50,45 @@ fn azdrive_reads_the_rules_with_no_note_and_no_drift() {
 
 #[test]
 fn each_side_of_azdrive_reads_its_own_file_and_has_nothing_of_the_other() {
-    let public = drop_public();
-    let [link, seal_to] = drive_files(&sealed_to(&public)).unwrap();
-    let found = load_drop(&seal_to.bytes).unwrap().key;
-    assert_eq!((found.key_id_hex(), found.suite()), (public.key_id_hex(), public.suite()));
-
-    let read = DriveLink::parse(&link.bytes).unwrap();
-    assert_eq!((read.endpoint.as_str(), read.bucket.as_str(), read.region.as_str(), read.drive.as_str(), read.path_style), ("https://s3.example.org", "azlin-team", "auto", "d_1234", true));
-    assert_eq!(read.credentials_file.as_deref(), Some(OPEN_KEY));
-    assert!(read.credentials.is_none(), "the file holds no secret");
+    let set_up = SetUp::of_nobody([7; 16]).unwrap();
+    let (drive, key) = orders_of(&set_up).unwrap();
+    let [link, seal_to] = drive_files(&drive).unwrap();
+    // the side that seals: where to, and the key of the request
+    let found = load_drop(&seal_to.bytes).unwrap();
+    assert_eq!((&found.place, found.key_text()), (&set_up.drop.place, set_up.drop.key_text()));
+    // the side that sends: the storage, and where its own key lies
+    let read = MailLink::parse(&link.bytes).unwrap();
+    assert_eq!((read.storage.to_string(), read.cluster.as_str(), read.space), (set_up.storage.clone(), "eu1", set_up.drop.place.space));
+    assert_eq!(read.key, Path::new(OPEN_KEY));
 
     let (link_text, seal_text) = (String::from_utf8(link.bytes.to_vec()).unwrap(), String::from_utf8(seal_to.bytes.to_vec()).unwrap());
-    assert!(!link_text.contains("key_id") && !link_text.contains("\"drop\""), "{link_text}");
-    assert!(!seal_text.contains("credentials"), "{seal_text}");
+    for text in [&link_text, &seal_text] {
+        assert!(!text.contains(key.key.expose()) && !text.contains(key.member.as_str()), "neither holds what the server signs in with: {text}");
+    }
+    assert!(!link_text.contains(drive.request.as_str()) && !link_text.contains(drive.seal_to.as_str()), "{link_text}");
     // neither is taken for the other
     let refused = load_drop(&link.bytes).err().unwrap_or_default();
     assert!(refused.starts_with("drop-file-bad"), "{refused}");
-    assert!(DriveLink::parse(&seal_to.bytes).is_err());
+    assert!(MailLink::parse(&seal_to.bytes).is_err());
 }
 
 #[test]
-fn another_key_of_the_drive_changes_only_the_file_of_the_side_that_seals() {
-    let (old, new) = (drop_public(), drop_public());
-    let ([old_link, old_seal], [new_link, new_seal]) = (drive_files(&sealed_to(&old)).unwrap(), drive_files(&sealed_to(&new)).unwrap());
+fn another_request_of_the_space_changes_only_the_file_of_the_side_that_seals() {
+    let (old, _) = orders_of(&SetUp::of_nobody([7; 16]).unwrap()).unwrap();
+    let mut new = old.clone();
+    new.request = "44".repeat(16).try_into().unwrap();
+    let ([old_link, old_seal], [new_link, new_seal]) = (drive_files(&old).unwrap(), drive_files(&new).unwrap());
     assert_eq!(old_link.bytes, new_link.bytes);
     assert_ne!(old_seal.bytes, new_seal.bytes);
-    assert_eq!(load_drop(&new_seal.bytes).unwrap().key.key_id_hex(), new.key_id_hex());
+    assert_eq!(load_drop(&new_seal.bytes).unwrap().place.request.to_string(), new.request.as_str());
 }
 
 #[test]
-fn azdrive_reads_the_key_of_the_storage() {
-    let room = TempDir::create();
-    let path = room.0.join("drive-key");
-    fs::write(&path, &*key_text(&key("AKIAEXAMPLE", "secret-example").unwrap()).unwrap()).unwrap();
-    let [link, _] = drive_files(&sealed_to(&drop_public())).unwrap();
-    let mut read = DriveLink::parse(&link.bytes).unwrap();
-    read.credentials_file = Some(path.to_string_lossy().into_owned());
-    let (credentials, ends) = read.credentials(1_800_000_000).unwrap();
-    assert_eq!((credentials.access_key_id.as_str(), ends), ("AKIAEXAMPLE", None));
+fn azdrive_reads_the_key_with_which_the_server_signs_in() {
+    let set_up = SetUp::of_nobody([7; 16]).unwrap();
+    let (_, key) = orders_of(&set_up).unwrap();
+    let read = ServerKey::parse(&key_text(&key).unwrap()).unwrap();
+    assert_eq!((read.account, read.member, &*read.digits()), (set_up.account, set_up.member, &*set_up.key));
 }
 
 #[test]

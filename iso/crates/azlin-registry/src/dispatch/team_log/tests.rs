@@ -2,11 +2,15 @@
 
 use std::collections::BTreeSet;
 
+use azlin_cluster_map::map::{FreeAccount, SignUp};
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::{AccountId, AccountRole, Again, DeviceId, LeaderTime, MemberId, SpaceId, Way};
+use azlin_erasure::Erased;
+use azlin_regbase::{
+    AccountId, AccountRole, Again, DayStart, DeviceId, LeaderTime, MemberId, SpaceId, Way,
+};
 use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48};
 use azlin_spaces::{GrantRole, HistoryMode};
-use azlin_teamlog::{note_hash, Op, Role, Which, Wipe};
+use azlin_teamlog::{note_hash, EntitlementVersion, Op, Role, Which, Wipe};
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{List, SealedNote, Setting};
 use azlin_wire::verbs::{EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
@@ -27,6 +31,7 @@ use crate::digest::registry_digest;
 use crate::dispatch::tests::support::CHECKS;
 use crate::dispatch::{Checks, Command, Entry};
 use crate::entries::{EntryKey, LogMark, LogOf};
+use crate::erase_rows::EraseRow;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{AccountState, DeviceState, Holds, MemberState};
 use crate::store::{Change, PageLimit, RegistryRead};
@@ -317,6 +322,75 @@ fn without_a_word_of_the_operator_nobody_gets_free_storage() {
     bed.account = paid;
     assert_eq!(bed.refused(bed.first(), change, 0), NotAdded::OtherAccount);
     assert_eq!(digest(&bed), before);
+}
+
+/// The operator gives everybody 5 GB, and Emil's laptop opens an account without a paper and without a link. He gets what the map says and no
+/// more, and from the day on which the operator stops it nobody else gets anything.
+#[test]
+fn where_the_operator_gives_storage_away_the_first_entry_opens_the_account() {
+    let mut bed = Bed::empty();
+    let free = FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 5_000_000_000,
+        seats: 1,
+    };
+    let (of_emil, first) = bed.account_of(ALICES_PHONE);
+    let (of_mallory, second) = bed.account_of(MALLORY);
+    bed.account = of_emil;
+    for not_free in [SignUp::Paid, SignUp::Invited] {
+        bed.map_says(not_free);
+        let door = bed.at_the_door(bed.first(), first.clone(), 0);
+        assert_eq!(door, Err(Stays::Refused(NotAdded::NoAccount)));
+        assert_eq!(
+            bed.refused(bed.first(), first.clone(), 0),
+            NotAdded::NoAccount
+        );
+    }
+
+    bed.map_says(SignUp::Free(free));
+    assert_eq!(bed.at_the_door(bed.first(), first.clone(), 0), Ok(()));
+    bed.must(bed.first(), first, 0);
+    let account = bed.fx.reg.account(&of_emil).expect("the store answers");
+    let account = account.expect("the account is there with its first entry");
+    assert_eq!(
+        (account.kind, account.quota.get(), account.seats),
+        (free.kind, free.bytes, free.seats)
+    );
+    assert_eq!(account.state, AccountState::Writable);
+    assert_eq!((account.entitlement, account.period_until), (None, None));
+
+    // Somebody who breaks into the leader has the number and the entry of Mallory, and the map says no again.
+    bed.map_says(SignUp::Invited);
+    (bed.account, bed.end) = (of_mallory, None);
+    let before = digest(&bed);
+    assert_eq!(bed.refused(bed.first(), second, 1), NotAdded::NoAccount);
+    assert_eq!(digest(&bed), before);
+}
+
+/// Emil has deleted his free account, and it is erased. His old laptop still has the first entry and sends it once more.
+#[test]
+fn a_free_account_that_was_erased_is_not_opened_again() {
+    let mut bed = Bed::empty();
+    bed.map_says(SignUp::Free(FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 5_000_000_000,
+        seats: 1,
+    }));
+    let (account, first) = bed.account_of(ALICES_PHONE);
+    bed.account = account;
+    bed.fx
+        .reg
+        .seed(&[Change::PutEraseRow(EraseRow::Line(Erased {
+            account,
+            paper: EntitlementVersion(0),
+            day: DayStart::of(at(0)),
+        }))]);
+    let closed = NotAdded::Account(AccountSays::Closed);
+    let door = bed.at_the_door(bed.first(), first.clone(), 0);
+    assert_eq!(door, Err(Stays::Refused(closed)));
+    assert_eq!(bed.refused(bed.first(), first, 0), closed);
+    let row = bed.fx.reg.account(&account).expect("the store answers");
+    assert_eq!(row, None);
 }
 
 /// Alice has paid, and the number of her account came out of the key of her laptop. Mallory knows the number and signs the first entry of

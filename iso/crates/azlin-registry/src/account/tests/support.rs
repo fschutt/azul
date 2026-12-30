@@ -27,7 +27,7 @@ use crate::account::{
     KeyRevocationFacts, KeyRevocationOutcome, KeyRevocationVerifier, OperatorAction, OperatorError,
     OperatorFacts, OperatorRowCmd, OperatorVerifier, PolicyDefaults,
 };
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{Applied, ApplyCtx, Sure};
 use crate::erase_rows::EraseRow;
 use crate::policy::{
     AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest,
@@ -56,7 +56,7 @@ pub fn account_id(n: u8) -> AccountId {
 
 /// The context of an entry of the first group at this stamp.
 pub fn ctx_at(index: u64, now: LeaderTime) -> ApplyCtx {
-    ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(index), now)
+    ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(index), now, Sure::Agreed)
 }
 
 /// The policy of a kind in the checks: the rank of the kind is in `max_devices_per_member`, so a check

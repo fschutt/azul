@@ -1,5 +1,6 @@
 //! S9D-01 to S9D-05, S9D-07, S9D-17 and S9D-18: the entitlement path.
 
+use azlin_cluster_map::map::FreeAccount;
 use azlin_contract::ReadOnlyWhy;
 use azlin_creds::SeedSigner;
 use azlin_keys::Span;
@@ -13,11 +14,12 @@ use super::support::{
     account_id, at, ctx_at, day, done, facts, holds_of, op_facts, paper_of, policy_of, row_of,
     signed, FakeDefaults, FnVerifier, Paper, World,
 };
+use crate::account::entitlement::open_free;
 use crate::account::{
     apply_entitlement, AccountOutcome, AccountRefusal, AccountWrite, DeleteFacts, Detail,
     EntitlementError, EntitlementPut, OperatorAction,
 };
-use crate::apply::ApplyCtx;
+use crate::apply::{ApplyCtx, Sure};
 use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::{account_digest, registry_digest};
 use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
@@ -45,7 +47,12 @@ fn s9d_01_a_valid_entitlement_creates_and_updates_the_account() {
     first.period_until = Some(day(100));
 
     let signed_first = world.ver.teach("v1", first.clone());
-    let ctx = ApplyCtx::new(MetaGroupId::new(7), LogIndex::new(1), at(0, 0));
+    let ctx = ApplyCtx::new(
+        MetaGroupId::new(7),
+        LogIndex::new(1),
+        at(0, 0),
+        Sure::Agreed,
+    );
     let cmd = EntitlementPut {
         account,
         signed: signed_first.clone(),
@@ -1006,4 +1013,37 @@ fn a_paper_changes_no_account_whose_rows_still_go() {
     let gone = AccountOutcome::Refused(AccountRefusal::Erased);
     assert_eq!(world.put("v7", facts(row.account, 7), at(1, 0)), gone);
     assert_eq!(world.account(&row.account), row);
+}
+
+/// Emil got 5 GB for nothing. Then he pays for a family plan, and the first paper of the payments service has the version 1. RED when a free
+/// account has a version of its own: the service knows nothing of it, and what he has paid for would be refused as an old paper.
+#[test]
+fn whoever_has_a_free_account_can_pay_for_a_bigger_one() {
+    let emil = account_id(7);
+    let mut world = World::new();
+    let ctx = world.ctx(at(0, 5));
+    let free = FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 5_000_000_000,
+        seats: 1,
+    };
+    let made = open_free(&world.reg, &FakeDefaults, &ctx, &emil, &free).unwrap();
+    let writable = |write| done(emil, write, AccountState::Writable, Holds::empty());
+    assert_eq!(made.reply, writable(AccountWrite::Created));
+    world.reg.commit(&made.changes).unwrap();
+    let row = world.account(&emil);
+    assert_eq!((row.kind, row.seats), (AccountKind::Personal, 1));
+    assert_eq!(row.quota, ByteCount::new(5_000_000_000));
+    assert_eq!(row.policy, policy_of(AccountKind::Personal));
+
+    let mut family = facts(emil, 1);
+    family.kind = AccountKind::Family;
+    family.seats = 5;
+    family.quota = ByteCount::gib(100);
+    let paid = world.put("family", family, at(3, 0));
+    assert_eq!(paid, writable(AccountWrite::Updated));
+    let row = world.account(&emil);
+    assert_eq!((row.kind, row.seats), (AccountKind::Family, 5));
+    assert_eq!(row.quota, ByteCount::gib(100));
+    assert_eq!(row.policy, policy_of(AccountKind::Family));
 }

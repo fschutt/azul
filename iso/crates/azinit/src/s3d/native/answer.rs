@@ -34,6 +34,8 @@ use crate::s3d::NodeError;
 const MOMENT: Wait = millis(1_000);
 /// Something is broken, and somebody or something has to repair it first.
 const WHILE: Wait = millis(10_000);
+/// The operator has been told, and no order that waits is in a hurry.
+const UNTIL_SOMEBODY_LOOKS: Wait = millis(300_000);
 /// The longest wait that a node may ask for.
 const LONGEST: Wait = millis(Wait::MOST);
 
@@ -106,6 +108,8 @@ pub enum Refused {
     ///
     /// It speaks of this question only. When the one before it got no answer, that one may still have been done.
     TooFew,
+    /// The order would wait, and the servers cannot agree how late it is. Nothing was done.
+    TimeNotKnown,
     /// This account asks more of the node than its share.
     TooFast {
         seconds: u64,
@@ -235,6 +239,7 @@ impl Refused {
             Refused::NotReadable => again(WHILE, WhyWait::Node),
             Refused::NotNow => again(MOMENT, WhyWait::Node),
             Refused::TooFew => again(MOMENT, WhyWait::TooFew),
+            Refused::TimeNotKnown => again(UNTIL_SOMEBODY_LOOKS, WhyWait::Time),
             Refused::TooFast { seconds } => {
                 let wait = Wait::new(seconds.saturating_mul(1_000).max(Wait::LEAST));
                 again(wait.unwrap_or(LONGEST), WhyWait::Questions)
@@ -363,8 +368,8 @@ impl From<Stopped> for Refused {
                 | AccountSays::Banned => Refused::ReadOnly,
                 AccountSays::Closed => Refused::Shut,
             },
-            // the leader opens the new key meanwhile
-            Stopped::AnotherKeyIsActive => Refused::NotNow,
+            // the leader opens the new key meanwhile, or the servers ask for the time
+            Stopped::AnotherKeyIsActive | Stopped::TimeNotAgreed => Refused::NotNow,
             Stopped::Contradiction(rule) => {
                 log::error!(target: "azlin::native", "azlin/1: an order would have broken a rule of the registry: {}", rule.name());
                 Refused::Bad(Bad::NotAllowed { field: "order" })

@@ -125,7 +125,9 @@ impl Drive for SpaceBucket {
     fn get_limited(&self, key: &str, limit: Limit) -> Result<Vec<u8>, DriveError> {
         match Place::of(key) {
             // Before the pieces are fetched. The first one says how many there are.
-            Place::Pack | Place::Files => limit.check_object(key, self.head(key)?.size)?,
+            Place::Pack | Place::Files => {
+                limit.check_object(key, self.head(key)?.size)?;
+            }
             // These are in the memory of this device already.
             Place::Manifest | Place::Beside | Place::Nowhere => {}
         }

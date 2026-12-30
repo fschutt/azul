@@ -13,6 +13,7 @@ use crate::{
     ws::Services,
     ws_actions,
     ws_e2e::{made_key, press, state_json},
+    ws_e2e_drive::line_of_nobody,
     ws_fakes::SampleDoor,
 };
 
@@ -35,14 +36,15 @@ fn orders(door: &SampleDoor) -> [usize; 3] {
     [count(|order| matches!(order, Order::Bring { .. })), count(|order| matches!(order, Order::SetDrive { .. })), count(|order| matches!(order, Order::SetRules { .. }))]
 }
 
-const KEY: &str = r#"{"suite":5,"key_id":"0123456789abcdef0123456789abcdef","public":"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="}"#;
+/// A line for a server of nobody.
+fn line() -> String {
+    line_of_nobody([0x00, 0x01])
+}
 
 /// Types the form and presses "Save"; the effects the press asked for.
-fn save(ws: &mut Ws, key: &str) -> Vec<Effect> {
+fn save(ws: &mut Ws, line: &str) -> Vec<Effect> {
     let _opened = ws_actions::reduce(ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    ws.drafts.drive.bucket = "mail-drops".to_string();
-    ws.drafts.drive.region = "auto".to_string();
-    ws.drafts.drive.key = key.to_string();
+    ws.drafts.drive.line.0 = line.to_string();
     ws_actions::reduce(ws, act(DriveAct::Save))
 }
 
@@ -64,41 +66,37 @@ fn lines_found(ws: &mut Ws) {
 fn a_form_that_is_not_valid_is_refused_with_its_words_and_changes_nothing() {
     let (mut ws, _door) = window();
     let effects = save(&mut ws, "hello");
-    assert_eq!(notice(&ws), Some("azworkspace-drive-drop-bad"));
-    assert_eq!(ws.notice.as_ref().and_then(|w| w.get("why")), Some("not-json"));
+    assert_eq!(notice(&ws), Some("azworkspace-drive-line-bad"));
+    assert_eq!(ws.notice.as_ref().and_then(|w| w.get("why")), Some("other"));
     assert!(effects.is_empty(), "nothing is saved");
     assert!(ws.workspace.drive.is_empty());
     assert!(steps_of(&ws).is_empty(), "no step is added");
     assert_eq!(ws.sheet, Sheet::Drive(DriveSheet::Form), "the form stays, with what was typed");
-    assert_eq!(ws.drafts.drive.bucket, "mail-drops");
+    assert_eq!(ws.drafts.drive.line.0, "hello");
 }
 
 #[test]
-fn a_form_without_a_drive_chosen_says_what_is_missing_first() {
+fn a_form_without_a_line_says_so_and_the_drive_of_the_first_setup_is_not_needed() {
     let (mut ws, _door) = window();
     ws.workspace.onboarding.storage = StorageAnswer::default();
-    let _effects = save(&mut ws, KEY);
-    assert_eq!(notice(&ws), Some("azworkspace-drive-needs-storage"));
-    assert!(ws.workspace.drive.is_empty());
-    let (mut ws, _door) = window();
     let _effects = save(&mut ws, "");
-    assert_eq!(notice(&ws), Some("azworkspace-drive-needs-key"));
-    ws.drafts.drive.bucket = "no spaces here".to_string();
-    ws.drafts.drive.key = KEY.to_string();
-    let _effects = ws_actions::reduce(&mut ws, act(DriveAct::Save));
-    assert_eq!((notice(&ws), ws.notice.as_ref().and_then(|w| w.get("field"))), (Some("azworkspace-drive-link-bad"), Some("bucket")));
+    assert_eq!(notice(&ws), Some("azworkspace-drive-needs-line"));
+    assert!(ws.workspace.drive.is_empty());
+    // the line itself names the storage
+    let effects = save(&mut ws, &line());
+    assert_eq!(effects, [Effect::Save]);
 }
 
 #[test]
 fn a_good_form_is_kept_and_the_four_steps_join_the_install_as_pending() {
     let (mut ws, _door) = window();
-    let effects = save(&mut ws, KEY);
+    let effects = save(&mut ws, &line());
     assert_eq!(effects, [Effect::Save]);
     assert_eq!(notice(&ws), Some("azworkspace-drive-saved"));
     assert_eq!(ws.sheet, Sheet::None);
-    assert!(ws.drafts.drive.key.is_empty() && ws.drafts.drive.bucket.is_empty(), "the form is empty again");
+    assert!(ws.drafts.drive.line.0.is_empty(), "the form is empty again");
     assert!(ws.workspace.drive.is_complete());
-    assert_eq!((ws.workspace.drive.bucket.as_str(), ws.workspace.drive.region.as_str(), ws.workspace.drive.key_short().as_deref()), ("mail-drops", "auto", Some("01234567")));
+    assert_eq!((ws.workspace.drive.bucket.as_str(), ws.workspace.drive.region.as_str(), ws.workspace.drive.request_short().as_deref()), ("", "", Some("33333333")));
     let steps: Vec<StepId> = steps_of(&ws).into_iter().map(|(step, _)| step).collect();
     assert_eq!(steps, [StepId::Deliver, StepId::Names, StepId::Drive, StepId::SyncRule]);
     assert!(steps_of(&ws).iter().all(|(_, status)| *status == StepStatus::Pending));
@@ -107,26 +105,24 @@ fn a_good_form_is_kept_and_the_four_steps_join_the_install_as_pending() {
 }
 
 #[test]
-fn the_region_is_auto_when_empty_and_a_saved_key_stays_when_the_field_is_left_empty() {
+fn the_region_of_a_bucket_is_auto_when_empty_and_a_saved_line_stays_when_the_field_is_left_empty() {
     let (mut ws, _door) = window();
-    let _first = save(&mut ws, KEY);
+    let _first = save(&mut ws, &line());
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    assert_eq!(ws.drafts.drive.bucket, "mail-drops", "the form shows what is kept");
-    assert!(ws.drafts.drive.key.is_empty(), "the key is not shown again");
-    ws.drafts.drive.region.clear();
+    assert!(ws.drafts.drive.line.0.is_empty(), "the line is not shown again");
     ws.drafts.drive.bucket = "other-bucket".to_string();
     let effects = ws_actions::reduce(&mut ws, act(DriveAct::Save));
     assert_eq!(effects, [Effect::Save]);
     assert_eq!((ws.workspace.drive.bucket.as_str(), ws.workspace.drive.region.as_str()), ("other-bucket", "auto"));
-    assert_eq!(ws.workspace.drive.key_short().as_deref(), Some("01234567"));
+    assert_eq!(ws.workspace.drive.request_short().as_deref(), Some("33333333"));
+    assert!(ws.drive_ui.held.is_some(), "the key of the line goes on waiting");
 }
 
 #[test]
 fn the_folder_must_exist_on_a_real_run_and_is_not_looked_for_in_a_sample() {
     let (mut ws, _door) = window();
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    ws.drafts.drive.bucket = "mail-drops".to_string();
-    ws.drafts.drive.key = KEY.to_string();
+    ws.drafts.drive.line.0 = line();
     ws.drafts.drive.folder = "/azworkspace-test-no-such-folder".to_string();
     let _sample = ws_actions::reduce(&mut ws, act(DriveAct::Save));
     assert_eq!(ws.workspace.drive.folder, "/azworkspace-test-no-such-folder", "a sample run does not look");
@@ -134,8 +130,7 @@ fn the_folder_must_exist_on_a_real_run_and_is_not_looked_for_in_a_sample() {
     let (mut ws, _door) = window();
     ws.services.sample_dns = None;
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    ws.drafts.drive.bucket = "mail-drops".to_string();
-    ws.drafts.drive.key = KEY.to_string();
+    ws.drafts.drive.line.0 = line();
     ws.drafts.drive.folder = "/azworkspace-test-no-such-folder".to_string();
     let _real = ws_actions::reduce(&mut ws, act(DriveAct::Save));
     assert_eq!((notice(&ws), ws.notice.as_ref().and_then(|w| w.get("folder"))), (Some("azworkspace-drive-folder-missing"), Some("/azworkspace-test-no-such-folder")));
@@ -151,17 +146,32 @@ fn what_is_typed_is_cut_to_what_each_field_holds_and_enter_saves() {
     drafts.set(DriveField::Bucket, &"b".repeat(200));
     drafts.set(DriveField::Region, &"r".repeat(200));
     drafts.set(DriveField::Folder, &"f".repeat(5000));
-    drafts.set(DriveField::Key, &"k".repeat(100_000));
+    drafts.set(DriveField::Line, &"k".repeat(100_000));
     assert_eq!(
-        (drafts.get(DriveField::Bucket).len(), drafts.get(DriveField::Region).len(), drafts.get(DriveField::Folder).len(), drafts.get(DriveField::Key).len()),
-        (63, 32, 1024, drive_setup::MAX_DROP_TEXT_BYTES)
+        (drafts.get(DriveField::Bucket).len(), drafts.get(DriveField::Region).len(), drafts.get(DriveField::Folder).len(), drafts.get(DriveField::Line).len()),
+        (63, 32, 1024, crate::ws_mail_copy::LINE_MAX)
     );
     assert_eq!(enter(DriveField::Bucket), Some(act(DriveAct::Save)));
     assert_eq!(enter(DriveField::Folder), Some(act(DriveAct::Save)));
-    assert_eq!(enter(DriveField::Key), None, "Enter in the box of the key is a new line");
+    assert_eq!(enter(DriveField::Line), Some(act(DriveAct::Save)));
     let mut text = crate::ws::Drafts::default();
     text.set(&Field::Drive(DriveField::Bucket), "mail-drops");
     assert_eq!(text.get(&Field::Drive(DriveField::Bucket)), "mail-drops");
+}
+
+#[test]
+fn another_line_after_the_steps_tells_the_server_again_where_the_copies_go() {
+    let (mut ws, door) = window();
+    let _saved = save(&mut ws, &line());
+    lines_found(&mut ws);
+    press(&mut ws, act(DriveAct::Run));
+    assert!(all_done(&ws));
+    let _second = save(&mut ws, &line_of_nobody([0x00, 0x02]));
+    assert_eq!(status(&ws, StepId::Drive), StepStatus::Pending);
+    press(&mut ws, act(DriveAct::Run));
+    assert!(all_done(&ws));
+    assert_eq!(orders(&door)[1], 2);
+    assert_eq!(crate::ws_drive_key::note_of(&ws).map(|note| note.tail.as_str()), Some("0002"));
 }
 
 // ---- the steps ----
@@ -169,7 +179,7 @@ fn what_is_typed_is_cut_to_what_each_field_holds_and_enter_saves() {
 #[test]
 fn the_steps_stop_before_the_names_when_the_lines_are_not_all_in_the_zone() {
     let (mut ws, door) = window();
-    let _saved = save(&mut ws, KEY);
+    let _saved = save(&mut ws, &line());
     press(&mut ws, act(DriveAct::Run));
     assert_eq!(notice(&ws), Some("azworkspace-drive-wait-names"));
     assert!(ws.drive_ui.waiting);
@@ -184,11 +194,11 @@ fn the_steps_stop_before_the_names_when_the_lines_are_not_all_in_the_zone() {
 #[test]
 fn the_run_that_follows_the_names_does_the_rest_and_does_not_repeat_what_is_done() {
     let (mut ws, door) = window();
-    let _saved = save(&mut ws, KEY);
+    let _saved = save(&mut ws, &line());
     press(&mut ws, act(DriveAct::Run));
     lines_found(&mut ws);
     press(&mut ws, act(DriveAct::Run));
-    assert_eq!(notice(&ws), Some("azworkspace-drive-done-no-key"));
+    assert_eq!(notice(&ws), Some("azworkspace-drive-key-given"));
     assert!(!ws.drive_ui.waiting);
     assert!(all_done(&ws));
     assert_eq!(orders(&door), [1, 1, 1], "the program went there once");
@@ -201,7 +211,7 @@ fn the_run_that_follows_the_names_does_the_rest_and_does_not_repeat_what_is_done
 #[test]
 fn a_step_that_fails_is_marked_with_its_words_and_the_next_run_goes_on_there() {
     let (mut ws, door) = window();
-    let _saved = save(&mut ws, KEY);
+    let _saved = save(&mut ws, &line());
     lines_found(&mut ws);
     door.refuse_drive(Some(Words::new("azworkspace-orders-refused").arg("host", "h").arg("reason", "NotWritten")));
     press(&mut ws, act(DriveAct::Run));
@@ -221,8 +231,8 @@ fn a_run_is_refused_before_any_connection_when_something_is_missing() {
     let (mut ws, door) = window();
     // no inputs yet
     let _effects = ws_actions::reduce(&mut ws, act(DriveAct::Run));
-    assert_eq!(notice(&ws), Some("azworkspace-drive-needs-key"));
-    let _saved = save(&mut ws, KEY);
+    assert_eq!(notice(&ws), Some("azworkspace-drive-needs-line"));
+    let _saved = save(&mut ws, &line());
     // the mail is not installed yet
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.install.set(StepId::Verify, StepStatus::Pending);
@@ -244,7 +254,7 @@ fn a_run_is_refused_before_any_connection_when_something_is_missing() {
 #[test]
 fn a_member_may_look_but_not_change_save_run_or_remove() {
     let (mut ws, door) = window();
-    let _saved = save(&mut ws, KEY);
+    let _saved = save(&mut ws, &line());
     ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "ben")).map(|p| p.id.clone());
     assert!(!ws.may_change_drive());
     for press_this in [DriveAct::Save, DriveAct::Run, DriveAct::Remove] {
@@ -260,7 +270,7 @@ fn a_member_may_look_but_not_change_save_run_or_remove() {
 #[test]
 fn removing_forgets_the_inputs_and_takes_the_four_steps_out_and_the_mail_stays_installed() {
     let (mut ws, _door) = window();
-    let _saved = save(&mut ws, KEY);
+    let _saved = save(&mut ws, &line());
     let _asked = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Remove)));
     assert_eq!(ws.sheet, Sheet::Drive(DriveSheet::Remove));
     let effects = ws_actions::reduce(&mut ws, act(DriveAct::Remove));
@@ -276,7 +286,7 @@ fn removing_forgets_the_inputs_and_takes_the_four_steps_out_and_the_mail_stays_i
 fn leaving_a_sheet_clears_what_was_typed() {
     let (mut ws, _door) = window();
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    ws.drafts.drive.key = KEY.to_string();
+    ws.drafts.drive.line.0 = line();
     let _left = ws_actions::reduce(&mut ws, act(DriveAct::Back));
     assert_eq!((ws.sheet.clone(), ws.drafts.drive.clone()), (Sheet::None, DriveDrafts::default()));
 }
@@ -301,10 +311,10 @@ fn the_list_of_programs_the_app_carries_is_the_pinned_one_for_both_cpus() {
 fn the_state_op_shows_the_inputs_the_steps_and_whether_the_run_waits() {
     let (mut ws, _door) = window();
     assert_eq!(drive_state(&ws)["complete"], false);
-    let _saved = save(&mut ws, KEY);
+    let _saved = save(&mut ws, &line());
     press(&mut ws, act(DriveAct::Run));
     let state = drive_state(&ws);
-    assert_eq!((state["complete"].clone(), state["key"].clone(), state["waiting"].clone(), state["done"].clone()), (true.into(), "01234567".into(), true.into(), false.into()));
+    assert_eq!((state["complete"].clone(), state["request"].clone(), state["waiting"].clone(), state["done"].clone()), (true.into(), "33333333".into(), true.into(), false.into()));
     assert_eq!(state["steps"][0], serde_json::json!({ "step": "deliver", "status": "done" }));
     assert_eq!(state["steps"][1], serde_json::json!({ "step": "names", "status": "pending" }));
     lines_found(&mut ws);
@@ -320,7 +330,7 @@ fn drive_state(ws: &Ws) -> serde_json::Value {
 #[test]
 fn the_server_gets_the_program_for_its_processor() {
     let (mut ws, door) = window();
-    let _saved = save(&mut ws, KEY);
+    let _saved = save(&mut ws, &line());
     press(&mut ws, act(DriveAct::Run));
     let list = pinned_list().expect("the list");
     let wanted = list.iter().find(|binary| binary.target == "x86_64-unknown-linux-musl").expect("the program for the sample server");
@@ -335,6 +345,7 @@ fn the_words_the_card_needs_are_all_english_and_german_sentences() {
     for key in [
         "azworkspace-drive-needs-storage",
         "azworkspace-drive-needs-key",
+        "azworkspace-drive-needs-line",
         "azworkspace-drive-list-bad",
         "azworkspace-drive-list-unpublished",
         "azworkspace-drive-names-none",
@@ -343,11 +354,9 @@ fn the_words_the_card_needs_are_all_english_and_german_sentences() {
         let said = crate::ws_look::say(&Words::new(key));
         assert!(!said.starts_with("azworkspace-"), "{key} has no English words: {said}");
     }
-    for why in ["empty", "too-big", "not-json", "no-key"] {
-        let said = crate::ws_look::say(&Words::new("azworkspace-drive-drop-bad").arg("why", why));
-        assert!(said.ends_with('.') && !said.contains("{ "), "{why}: {said}");
+    let why = |why: &str| crate::ws_look::say(&Words::new("azworkspace-drive-line-bad").arg("why", why));
+    for reason in ["other", "newer", "damaged"] {
+        assert!(why(reason).ends_with('.') && !why(reason).contains("{ "), "{reason}: {}", why(reason));
     }
-    let empty = crate::ws_look::say(&Words::new("azworkspace-drive-drop-bad").arg("why", "empty"));
-    let other = crate::ws_look::say(&Words::new("azworkspace-drive-drop-bad").arg("why", "no-key"));
-    assert_ne!(empty, other, "each reason has its own sentence");
+    assert_ne!(why("newer"), why("other"), "each reason has its own sentence");
 }

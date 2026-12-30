@@ -118,6 +118,9 @@ amount! {
     TreeRows = 0, TREE_ROWS_MOST;
     /// The place of a row in the tree, from 0.
     TreePlace = 0, TREE_ROWS_MOST - 1;
+    /// The length of a signed order to a server, and of the file behind it.
+    OrderLength = 1, NODE_ORDER_MOST;
+    OrderFileLength = 0, NODE_ORDER_FILE_MOST;
     /// The guesses that are left for the password of a link.
     GuessesLeft = 0, 100;
 }

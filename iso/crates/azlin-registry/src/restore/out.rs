@@ -117,10 +117,8 @@ fn line_of(
         // It asked to be let in, and nobody answered for weeks. In the copy it still waits for an answer, and gets none there either.
         RevokeReason::NeverApproved => return Ok(None),
         RevokeReason::Cancelled
-        | RevokeReason::Lockdown
         | RevokeReason::DeviceRemoved
         | RevokeReason::MemberRemoved
-        | RevokeReason::Operator
         | RevokeReason::Compromised
         | RevokeReason::BeforeRestore => {}
     }
@@ -146,8 +144,8 @@ fn line_of(
                 day: row.at,
             })
         }
-        // A credential counts for a few hours, and none from before a restore counts after it. Which keys the servers have, the map says.
-        RevocationSubject::CredentialNonce(_) | RevocationSubject::KeyEpoch(..) => None,
+        // Which keys the servers have, the map says.
+        RevocationSubject::KeyEpoch(..) => None,
     })
 }
 

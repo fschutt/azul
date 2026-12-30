@@ -2,13 +2,11 @@ use std::time::Duration;
 
 use azlin_client::{Claimed, ClientVersion, Lost};
 use azlin_regbase::LeaderTime;
-use azlin_session::Ended;
+use azlin_session::{Ended, NotGivenOut};
 use azlin_wire::{
     refuse::{ClientTooOld, HowEnded, ProofSent, QuotaExceeded, QuotaLine, RetryAfter, Revoked, WhatRevoked, WhyWait},
     values::{Amount, Wait},
 };
-
-use azlin_session::NotGivenOut;
 
 use super::*;
 use crate::mail::test_storage::Server;

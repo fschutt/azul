@@ -11,7 +11,7 @@ use azlin_metabatch::BatchLimits;
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::raft::{
     ChunkRef, LiveFact, Locator, ObjectMeta, OrderFrom, QuotaCheck, RaftRequest, RaftResponse,
-    StoredBytes,
+    StoredBytes, Sure,
 };
 use azlin_proto::units::{ByteSize, Millis};
 use azlin_regbase::{AccountId, SignedBytes};
@@ -243,6 +243,7 @@ fn a_wrapped_write_is_a_write_of_the_same_object() {
         RaftRequest::Registry {
             from: OrderFrom::Somebody,
             at: 1,
+            sure: Sure::Agreed,
             order: vec![1],
             objects: Some(Box::new(put("d", "a"))),
         },
@@ -281,6 +282,7 @@ fn an_order_stands_in_the_line_of_its_account() {
     let unread = RaftRequest::Registry {
         from: OrderFrom::Somebody,
         at: 1,
+        sure: Sure::Agreed,
         order: vec![0xff; 40],
         objects: None,
     };
@@ -332,6 +334,7 @@ fn what_changes_many_objects_goes_alone() {
         RaftRequest::Registry {
             from: OrderFrom::Leader,
             at: 1,
+            sure: Sure::Agreed,
             order: vec![1],
             objects: None,
         },
@@ -391,6 +394,7 @@ fn the_pieces_of_a_wrapped_write_are_counted() {
             RaftRequest::Registry {
                 from: OrderFrom::Somebody,
                 at: 1,
+                sure: Sure::Agreed,
                 order: vec![1],
                 objects: Some(Box::new(write(chunks))),
             },
