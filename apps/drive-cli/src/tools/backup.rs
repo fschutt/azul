@@ -205,7 +205,7 @@ pub(super) fn run_hook(cx: &mut Ctx<'_, '_>, which: &str, command: &str, env: &[
     let captured = cx
         .parts
         .runner
-        .capture(&shell_spec(command, env))
+        .work(&shell_spec(command, env))
         .map_err(|e| tool_missing("the shell", &e))?;
     if captured.exit.success() {
         return Ok(());
@@ -215,8 +215,8 @@ pub(super) fn run_hook(cx: &mut Ctx<'_, '_>, which: &str, command: &str, env: &[
         exit::TOOL_FAILED,
         "hook-failed",
         format!(
-            "the {which} hook ended with {}{}",
-            captured.exit.describe(),
+            "the {which} hook {}{}",
+            captured.exit.how(),
             if tail.is_empty() { String::new() } else { format!(": {tail}") }
         ),
     ))
@@ -352,7 +352,7 @@ fn not_whole(program: &str) -> Failure {
 /// Asks the tool about the file it wrote. `Some`: what is wrong with it. A question the tool cannot
 /// answer (a collation of the database's own program) is a warning and no finding.
 fn check_written(cx: &mut Ctx<'_, '_>, spec: &ProcSpec) -> Result<Option<String>, Failure> {
-    let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&spec.program, &e))?;
+    let captured = cx.parts.runner.work(spec).map_err(|e| tool_missing(&spec.program, &e))?;
     let short = |text: &str| text.trim().chars().take(200).collect::<String>();
     // The whole answer is judged and its beginning is shown: half a line says something else.
     let answer = String::from_utf8_lossy(&captured.stdout).trim().to_string();
@@ -368,7 +368,7 @@ fn check_written(cx: &mut Ctx<'_, '_>, spec: &ProcSpec) -> Result<Option<String>
     if damaged && !engines::schema_is_newer(&captured.exit.stderr_tail) {
         return Ok(Some(error));
     }
-    let why = if error.is_empty() { captured.exit.describe() } else { error };
+    let why = if error.is_empty() { format!("it {}", captured.exit.how()) } else { error };
     warn(cx, &format!("{} could not check the copy it made: {why}", spec.program));
     Ok(None)
 }
@@ -581,7 +581,7 @@ fn pipeline(
     let mut damaged = None;
     let mut source = match &plan.output_file {
         Some(out) => {
-            let captured = cx.parts.runner.capture(&plan.spec).map_err(|e| tool_missing(&program, &e))?;
+            let captured = cx.parts.runner.work(&plan.spec).map_err(|e| tool_missing(&program, &e))?;
             if !captured.exit.success() {
                 return Err(tool_failed(&program, &captured.exit));
             }

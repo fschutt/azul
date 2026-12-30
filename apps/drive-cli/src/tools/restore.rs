@@ -131,7 +131,7 @@ fn word_of(plan: &RestorePlan, target: &str) -> String {
 }
 
 pub(super) fn run_probe(cx: &Ctx<'_, '_>, spec: &ProcSpec, state: &str) -> Result<Vec<u8>, Failure> {
-    let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&spec.program, &e))?;
+    let captured = cx.parts.runner.work(spec).map_err(|e| tool_missing(&spec.program, &e))?;
     if !captured.exit.success() {
         return Err(restore_failed(&spec.program, &captured.exit, state));
     }
@@ -558,7 +558,7 @@ pub(super) fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str
         return Ok(Some(format!("nothing: sqlite3 {version} is older than 3.37 and was not asked")));
     }
     let spec = ProcSpec::new("sqlite3", &["-safe", "-list", "-noheader", target, "PRAGMA integrity_check"]);
-    let captured = cx.parts.runner.capture(&spec).map_err(|e| tool_missing("sqlite3", &e))?;
+    let captured = cx.parts.runner.work(&spec).map_err(|e| tool_missing("sqlite3", &e))?;
     let said = String::from_utf8_lossy(&captured.stdout).trim().to_string();
     if captured.exit.success() && (said == "ok" || engines::only_rows_break_rules(&said)) {
         return Ok(Some(said));
@@ -571,7 +571,7 @@ pub(super) fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str
         "restore-not-whole",
         format!(
             "the restored file {target} fails PRAGMA integrity_check ({}). It is left in place for you to look at",
-            if said.is_empty() { captured.exit.describe() } else { said.chars().take(200).collect() }
+            if said.is_empty() { format!("sqlite3 {}", captured.exit.how()) } else { said.chars().take(200).collect() }
         ),
     ))
 }

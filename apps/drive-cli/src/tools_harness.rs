@@ -10,6 +10,7 @@ use std::{
 };
 
 use azlin_drop::Seeded;
+use azlin_run_program::End;
 use azul_storage::{Credentials, Drive, LocalDrive};
 use serde_json::Value;
 
@@ -172,7 +173,7 @@ impl Runner for FakeRunner {
         Ok(Box::new(FakeRunning {
             out: Some(Cursor::new(program.stdout)),
             exit: ExitInfo {
-                code: Some(code),
+                end: End::Code(code),
                 stderr_tail: program.stderr,
             },
         }))
@@ -189,7 +190,7 @@ impl Runner for FakeRunner {
         Ok(Box::new(FakeFeeding {
             sink: Some(sink),
             exit: ExitInfo {
-                code: Some(code),
+                end: End::Code(code),
                 stderr_tail: program.stderr,
             },
         }))
@@ -203,7 +204,7 @@ impl Runner for FakeRunner {
         if spec.args == ["--version"] {
             return Ok(Captured {
                 exit: ExitInfo {
-                    code: Some(0),
+                    end: End::Code(0),
                     stderr_tail: String::new(),
                 },
                 stdout: program.version.into_bytes(),
@@ -216,12 +217,16 @@ impl Runner for FakeRunner {
         let code = program.code_for(spec);
         Ok(Captured {
             exit: ExitInfo {
-                code: Some(code),
+                end: End::Code(code),
                 stderr_tail: program.stderr,
             },
             cut: program.stdout.len() > tools::proc::CAPTURE_MAX,
             stdout: program.stdout.into_iter().take(tools::proc::CAPTURE_MAX).collect(),
         })
+    }
+
+    fn work(&self, spec: &ProcSpec) -> io::Result<Captured> {
+        self.capture(spec)
     }
 
     fn find(&self, program: &str) -> Option<PathBuf> {
