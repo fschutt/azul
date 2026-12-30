@@ -48,11 +48,11 @@ pub struct StampRules {
 }
 
 impl StampRules {
-    /// The numbers of section 2.4 and of the rule that the group has today:
+    /// The numbers of section 2.4 and what they are for:
     ///
     /// - the line may run faster than the steady clock by 500 millionths (est.). A quartz is off by less than a hundred, so stamps that
     ///   fell behind can catch up, by some 40 seconds in a day;
-    /// - a new leader may be 600 seconds behind the log before somebody is told (`LEADER_TIME_LEAD_MAX`);
+    /// - a new leader may be 600 seconds behind the log before somebody is told;
     /// - stamps that lie ten seconds behind the clock are told as well;
     /// - after a minute (est.) without a usable clock another server should lead.
     pub const PLAN: StampRules = StampRules {

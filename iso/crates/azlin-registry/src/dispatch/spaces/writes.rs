@@ -19,6 +19,15 @@ pub(super) fn next_due(list: &SpaceState) -> Option<LeaderTime> {
     list.waiting().map(|waiting| waiting.counts_from).min()
 }
 
+/// The end of the first wait in this list that is still open at `until`, a time on which the servers agreed ([`crate::apply::settles_to`]).
+///
+/// The mark of the list does not say it ([`crate::entries::LogMark`]). Example: the rows of this list contradict each other, so the regular work looks
+/// at it again an hour later, and that hour stands in the mark. The wait ends when it ends all the same, for each device that reads the list.
+pub(super) fn next_end(list: &SpaceState, until: LeaderTime) -> Option<LeaderTime> {
+    let ends = list.waiting().map(|waiting| waiting.counts_from);
+    ends.filter(|end| *end > until).min()
+}
+
 /// The rows of the space as they are now. The one that says what the space is comes first, because the store takes no other row of a new space
 /// before it.
 ///

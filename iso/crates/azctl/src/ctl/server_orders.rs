@@ -31,8 +31,9 @@ use azlin_client::{
     Platform,
 };
 use azlin_orders::{
-    frame, Behind, Command, Door, Ended, Input, Known, Left, Login, Number, OrderSet, OsRng, Part,
-    Reached, Refusal, Sender, Sent, StatePart, Way, Zeroizing,
+    frame,
+    send::{Behind, Command, Door, Input, Known, Login, Reached, Sender, Sent, Way},
+    Ended, Left, Number, OrderSet, OsRng, Part, Refusal, StatePart, Zeroizing,
 };
 use azlin_proto::placement::map::{ClusterMap, Server};
 use azlin_proto::placement::sign::MapKey;

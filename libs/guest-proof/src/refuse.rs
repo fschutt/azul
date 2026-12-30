@@ -129,6 +129,10 @@ pub enum NoProof {
     /// and nobody knows since when.
     #[error("the row of the member {0} is not the one that was signed")]
     AnotherMember(MemberId),
+    /// The row names a key for this member that no device of his has made, an older one than the one that is known, or it says
+    /// that something may be sealed again to a key that was due to be replaced.
+    #[error("the row of the member {0} names another key than the one that he has signed")]
+    AnotherKey(MemberId),
     /// A signed entry brought in the one who was asked for, and there is no row of him. A row is never taken
     /// away: whoever leaves is shown as out.
     #[error("somebody whom an entry brought in has no row")]
@@ -201,6 +205,7 @@ impl NoProof {
             | NoProof::NobodyBroughtInDevice(_)
             | NoProof::AnotherDevice(_)
             | NoProof::AnotherMember(_)
+            | NoProof::AnotherKey(_)
             | NoProof::RowIsGone
             | NoProof::CameBack => WhoIsWrong::TheStorage,
         }

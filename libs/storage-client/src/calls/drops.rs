@@ -32,6 +32,11 @@ pub enum Handed {
     ///
     /// Somebody who has only the link of the request always hears this: the storage does not name its servers to him.
     TooFew,
+    /// It came before, and a device of the space has taken it out since. This is the word of one server and no proof that it was stored, and the same call
+    /// brings none later. Whoever still has the only copy sends it again under a new id.
+    ///
+    /// Example: a mail server sends a mail and the answer gets lost. Before it sends the mail again, the phone of its reader has filed it.
+    TakenOut,
     /// Another file with this id is there.
     IdTaken,
     /// The request is over.
@@ -80,6 +85,7 @@ impl Client {
                 Dropped::TooManyBytes => Ok(Handed::TooManyBytes),
                 Dropped::OtherSender => Ok(Handed::OtherSender),
                 Dropped::NoFirst => Ok(Handed::NoFirst),
+                Dropped::TakenOut => Ok(Handed::TakenOut),
             }
         }))
         .await

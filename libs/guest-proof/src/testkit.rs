@@ -23,8 +23,8 @@ use azlin_regbase::{
     SealPublic, SignatureSet, SignerPublic, StrongColumns,
 };
 use azlin_seams::{
-    hash48, AccountId, AccountKind, ChainSeq, DeviceId, Domain, Entropy, EntropyError, GroupId,
-    Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, SetVerifier, SpaceId, Span, Stamp,
+    hash48, AccountId, AccountKind, ChainSeq, DeviceId, Domain, Entropy, EntropyError, Epoch,
+    GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, SetVerifier, SpaceId, Span, Stamp,
 };
 use azlin_spaces::{
     apply_stored, write_entry, Actor, Authority, EntryText, HistoryMode, Judged, SpaceKind,
@@ -32,9 +32,9 @@ use azlin_spaces::{
 };
 use azlin_teamlog::rows::{Row, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
-    account_number, entry_bytes, invite_hash, replay, settle, AccountRandom, DecodedEntry,
-    EntryCodec, InviteSecret, Op, PublicKeys, RawEntry, Role, Signer, TeamState, TrustedKeys,
-    Which, Wipe, TEAM_LOG_DOMAIN,
+    account_number, entry_bytes, invite_hash, names_hash, replay, settle, AccountRandom,
+    DecodedEntry, EntryCodec, InviteSecret, NextMemberKeys, Op, PublicKeys, RawEntry, Role, Signer,
+    TeamState, TrustedKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::values::{
     List, SealedNames, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes, TeamStateRow,
@@ -93,6 +93,9 @@ impl Entropy for Drawn {
         Ok(())
     }
 }
+
+/// What stands beside an entry that names somebody. Nobody opens it in these tests.
+const NAMES: &[u8] = b"sealed names";
 
 /// The metadata group: it signs the heads. Its map names one group with one key, and that group keeps every account.
 #[derive(Debug)]
@@ -205,7 +208,7 @@ impl Company {
         let genesis = Op::Genesis {
             owner: member(1),
             device: device(1),
-            member_keys: company.keys_of(&device(201)),
+            member_keys: company.member_keys(1, Epoch::FIRST),
             device_keys: company.keys_of(&device(1)),
             random,
             policy: Policy::defaults(AccountKind::Team),
@@ -273,14 +276,38 @@ impl Company {
     }
 
     fn keys_of(&self, device: &DeviceId) -> PublicKeys {
-        let signer = self.signer(device);
-        let (sealing, _) = kem_keygen_from_seed(SUITE_STRONG_1024, &[7; 32]).expect("a key");
-        let columns = StrongColumns::new(signer.suite(), sealing.bytes, signer.keys().to_vec());
-        PublicKeys::from_columns(columns.expect("the lengths of the suite")).expect("a key")
+        let of = [b"device".as_slice(), &[self.number], device.as_bytes()];
+        with_a_seal_key(&self.signer(device), &of)
+    }
+
+    /// The keys of member `n` with this number. The ones with which he joins have the first number.
+    pub fn member_keys(&self, n: u8, number: Epoch) -> PublicKeys {
+        let number = number.get().to_be_bytes();
+        let of = [b"member".as_slice(), &[self.number], &[n], &number];
+        let signer = DocumentKey::generate(&mut Drawn::new(&of)).expect("a key");
+        with_a_seal_key(signer.public(), &of)
+    }
+
+    /// The order with which a device of member `n` gives him his next keys.
+    pub fn member_rekey(&self, n: u8) -> Op {
+        let epoch = self.state.next_member_key_number(&member(n));
+        let epoch = epoch.expect("a member with a key");
+        Op::MemberRekey {
+            member: member(n),
+            keys: NextMemberKeys {
+                epoch,
+                keys: self.member_keys(n, epoch),
+            },
+        }
     }
 
     /// The next entry of the log, signed by device `by` and confirmed by the devices `along`.
     pub fn adds(&mut self, by: u8, along: &[u8], op: Op) {
+        self.adds_signed(Signer::Device(device(by)), by, along, op);
+    }
+
+    /// The next entry of the log, signed by anybody whose key has the number `key`. Example: the code on a paper.
+    pub fn adds_signed(&mut self, signer: Signer, key: u8, along: &[u8], op: Op) {
         self.waits(10);
         let next = self.log.last().map(|(_, newest)| newest);
         let seq = next.map_or(ChainSeq::MIN, |newest| newest.seq.next().expect("short"));
@@ -290,16 +317,16 @@ impl Company {
             prev: next.map_or(Hash48::ZERO, |newest| newest.hash),
             at: self.now,
             epoch: self.state.tip().epoch(),
-            signer: Signer::Device(device(by)),
+            signer,
+            names: op.names_about().map(|_| names_hash(NAMES)),
             op,
-            names: None,
         };
         let along: Vec<DeviceId> = along.iter().map(|n| device(*n)).collect();
-        self.takes(self.signed(&entry, &device(by), &along));
+        self.takes(self.signed(&entry, &device(key), &along));
     }
 
     /// Any entry, signed with the keys of these devices. Whether it is allowed is the question of whoever takes
-    /// it.
+    /// it. The sealed names go beside it when it signs their hash.
     pub fn signed(&self, entry: &DecodedEntry, by: &DeviceId, along: &[DeviceId]) -> TeamEntry {
         let bytes = entry_bytes(entry).expect("a short entry");
         // `entry_bytes` has the domain in front, and `sign` puts it there itself.
@@ -317,7 +344,10 @@ impl Company {
             signatures: Signatures::new(sign(by).as_bytes().to_vec()).expect("a set"),
             cosigners: List::new(cosigners.collect()).expect("few"),
             passkeys: List::new(Vec::new()).expect("none"),
-            names: Setting::Is(SealedNames::new(b"sealed names".to_vec()).expect("short")),
+            names: match entry.names {
+                Some(_) => Setting::Is(SealedNames::new(NAMES.to_vec()).expect("short")),
+                None => Setting::Unset,
+            },
             entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
         }
     }
@@ -372,7 +402,7 @@ impl Company {
         Op::MemberJoin {
             member: member(n),
             device: device(with),
-            member_keys: self.keys_of(&device(200)),
+            member_keys: self.member_keys(n, Epoch::FIRST),
             device_keys: self.keys_of(&device(with)),
             secret: InviteSecret([n; 32]),
         }
@@ -666,6 +696,16 @@ pub fn invitation(n: u8, role: Role, groups: BTreeSet<GroupId>) -> Op {
         groups,
         app: None,
     }
+}
+
+/// These keys that sign, with one to which others seal. Everybody has another one.
+fn with_a_seal_key(signer: &SignerPublic, of: &[&[u8]]) -> PublicKeys {
+    let mut seed = [0; 32];
+    let drawn = Drawn::new(&[b"sealing", &of.concat()]).fill(&mut seed);
+    drawn.expect("bytes");
+    let (sealing, _) = kem_keygen_from_seed(SUITE_STRONG_1024, &seed).expect("a key");
+    let columns = StrongColumns::new(signer.suite(), sealing.bytes, signer.keys().to_vec());
+    PublicKeys::from_columns(columns.expect("the lengths of the suite")).expect("a key")
 }
 
 fn device_key(company: u8, device: &DeviceId) -> DocumentKey {

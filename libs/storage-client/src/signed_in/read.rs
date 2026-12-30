@@ -22,12 +22,13 @@ use crate::{
     enroll::{person_key, DeviceNote, NoEntry, NoPersonKey, OwnDevice},
     fault::NotDone,
     new_keys::tell_damaged,
+    teller::Teller,
 };
 
 use super::{
     bad::{BadList, List},
     keys::{keys_of_person, OpensWith, PersonKeys, SpaceKeys},
-    others::{Heard, Round},
+    others::{Heard, Round, QUESTIONS},
     space::{MemberList, Who},
     team::TeamLog,
 };
@@ -54,12 +55,18 @@ pub enum NotRead {
 }
 
 impl NotRead {
-    /// Whether another server may give a longer list or a newer head. One can be a moment behind the others.
+    /// Whether another server may give a longer list or a newer head. One can be a moment behind the others, or its disk came back from a
+    /// copy of Friday.
+    ///
+    /// The other alarms are none of these: somebody has signed two entries for one place, or an entry that never was in the list. That
+    /// a second server shows the right list does not make it good, so the person hears of it at once.
     const fn ends_early(&self) -> bool {
         matches!(
             self,
             NotRead::List {
-                why: BadList::EndsBefore { .. } | BadList::HeadOld { .. },
+                why: BadList::EndsBefore { .. }
+                    | BadList::HeadOld { .. }
+                    | BadList::LeavesOut { .. },
                 ..
             }
         )
@@ -222,12 +229,13 @@ pub async fn read_team(
     if let Some(head) = lies {
         start.sees(head);
     }
-    let mut looks = 1;
+    let (mut looks, mut teller) = (1, Teller::default());
     let read = loop {
-        match team_once(client, &start, reading).await {
+        match team_once(client, &start, reading, &mut teller).await {
             Err(why) if why.ends_early() && looks < LOOKS => looks += 1,
             done => break done?,
         }
+        teller.doubt();
         tokio::time::sleep(LOOK_AGAIN).await;
     };
     keep(client, name, lies, read.seen()).await?;
@@ -235,7 +243,12 @@ pub async fn read_team(
     Ok(())
 }
 
-async fn team_once(client: &Client, log: &TeamLog, reading: Reading) -> Result<TeamLog, NotRead> {
+async fn team_once(
+    client: &Client,
+    log: &TeamLog,
+    reading: Reading,
+    teller: &mut Teller,
+) -> Result<TeamLog, NotRead> {
     let bad = |why| NotRead::List {
         list: List::Team,
         why,
@@ -245,7 +258,9 @@ async fn team_once(client: &Client, log: &TeamLog, reading: Reading) -> Result<T
     loop {
         // Behind the last number of all there is none. Whatever a server sends then stands at no place.
         let from = log.next().unwrap_or(ChainSeq::MIN);
-        let part = client.team_log(log.account(), from, reading).await?;
+        let part = client
+            .team_log_by(log.account(), from, reading, teller)
+            .await?;
         let signed = part.head.signed;
         is_of_now(client, signed).await?.map_err(bad)?;
         log.take(&part.rows, signed).map_err(bad)?;
@@ -255,6 +270,7 @@ async fn team_once(client: &Client, log: &TeamLog, reading: Reading) -> Result<T
             Rest::End => {
                 log.check_end(&part.head.place, known.as_ref())
                     .map_err(bad)?;
+                log.check_team(&part.signed).map_err(bad)?;
                 // Only now: every entry up to this head was held against the one from before.
                 log.sees(SeenHead::from(&part.head));
                 return Ok(log);
@@ -308,10 +324,11 @@ pub async fn read_space(
     if let Some(head) = lies {
         start.sees(head);
     }
-    let mut looks = 1;
+    let (mut looks, mut teller) = (1, Teller::default());
     let read = loop {
-        match space_once(client, &start, team).await {
+        match space_once(client, &start, team, &mut teller).await {
             Err(why) if why.ends_early() && looks < LOOKS => {
+                teller.doubt();
                 tokio::time::sleep(LOOK_AGAIN).await;
             }
             Err(NotRead::List {
@@ -331,6 +348,7 @@ async fn space_once(
     client: &Client,
     list: &MemberList,
     team: &TeamLog,
+    teller: &mut Teller,
 ) -> Result<MemberList, NotRead> {
     let space = list.space();
     let bad = |why| NotRead::List {
@@ -341,7 +359,9 @@ async fn space_once(
     let known = list.seen().map(|head| head.place);
     loop {
         let from = list.next().unwrap_or(ChainSeq::MIN);
-        let part = client.space_chain(list.account(), space, from).await?;
+        let part = client
+            .space_chain_by(list.account(), space, from, teller)
+            .await?;
         let signed = part.head.signed;
         is_of_now(client, signed).await?.map_err(bad)?;
         take_part(client, &mut list, &part.rows, team, signed).await?;
@@ -440,6 +460,35 @@ pub async fn read_guests(
             Heard::NothingNew => return round.end(),
         }
     }
+}
+
+/// Asks the servers for the keys of all guests who may read in this space, as far as nobody has shown them just now. `who`
+/// answers for them afterwards ([`Who::key_of_guest`]). `now` is the time of the servers at this moment.
+///
+/// Example: Bob is taken out of "Plans", and Anna's laptop makes the next key. Carol of another company is in there too. Her
+/// newest key stands in the log of her company, which Anna may not read. So the servers show the entry with which Carol has
+/// signed it, and the laptop seals the key of "Plans" to that one.
+///
+/// # Errors
+///
+/// As for [`read_guests`]. Somebody who is not shown is none: he stays "not known", and nothing is sealed to him.
+pub async fn read_guest_keys(
+    client: &Client,
+    list: &mut MemberList,
+    who: &mut Who,
+    now: Stamp,
+) -> Result<(), NotRead> {
+    let (state, others) = list.with_others();
+    let ask = others.keys_to_ask(state, now);
+    for some in ask.chunks(QUESTIONS) {
+        let mut round = Round::default();
+        let (state, others) = list.with_others();
+        let some: BTreeSet<ToAsk> = some.iter().copied().collect();
+        let _new_or_not = round.ask(client, state, others, &some).await?;
+        who.has_heard(list);
+        round.end()?;
+    }
+    Ok(())
 }
 
 /// Asks for the keys of the person of this device, and opens them, the newest first. The log says which ones they have to

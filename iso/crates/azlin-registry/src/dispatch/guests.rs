@@ -84,7 +84,12 @@ impl<'a, R: RegistryRead + ?Sized> OtherAccounts<'a, R> {
         Read::NotKnown(Why::Unreadable)
     }
 
-    fn team(&self, account: AccountId) -> Read<Arc<TeamState>> {
+    /// The team of this account at the time of the entry.
+    ///
+    /// Whoever checks a new key of the space asks it for the newest key of a guest, with the same functions as for the people of the own account
+    /// (`TeamState::keys_now`). The device that has made the key goes by the log of his company as well, so an account that is closed or locked for
+    /// another reason changes no answer about a key.
+    pub(crate) fn team(&self, account: AccountId) -> Read<Arc<TeamState>> {
         match team_now(self.rows, self.teams, &account, self.now) {
             Ok(team) => Read::Known(team),
             // Nobody has such an account, or another metadata group keeps it.

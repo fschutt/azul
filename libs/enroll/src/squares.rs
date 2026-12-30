@@ -65,13 +65,21 @@ pub enum What {
     Person,
     /// What the one who invited him sends back: the signature that lets him in.
     Welcome,
-    /// An order that a second administrator signs beside the first one.
+    /// An order for the log of the team that a second administrator signs beside the first one.
     Order,
+    /// The same for the member list of a space: it names a new manager for a space that has lost its last one.
+    SpaceOrder,
 }
 
 impl What {
     /// Every kind, each once.
-    pub const ALL: [What; 4] = [What::Device, What::Person, What::Welcome, What::Order];
+    pub const ALL: [What; 5] = [
+        What::Device,
+        What::Person,
+        What::Welcome,
+        What::Order,
+        What::SpaceOrder,
+    ];
 
     /// The word in front of each line.
     pub const fn word(self) -> &'static str {
@@ -80,6 +88,7 @@ impl What {
             What::Person => "azlin-person",
             What::Welcome => "azlin-welcome",
             What::Order => "azlin-order",
+            What::SpaceOrder => "azlin-space-order",
         }
     }
 }

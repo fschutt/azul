@@ -460,7 +460,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RequestCreate | `request_create` question | 1 space: 16 bytes | 19 |
 | RequestRevoke | `request_revoke` question | 1 space: 16 bytes | 19 |
 | RequestUpload | `request_upload` question | 1 request: 16 bytes; 2 drop: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes; 5 sender: (1 Unset / 2 Is: value 1 to 7168 bytes); 6 first: (1 Unset / 2 Is: value 16 bytes) | 7272 |
-| RequestUploadAnswer | `request_upload` answer | 1 outcome: (1 Now: pieces (1 Home: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers) / 2 NotHome: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers)) / 2 Already: pieces (1 Home: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers) / 2 NotHome: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers)) / 3 IdTaken / 4 Over / 5 TooManyFiles / 6 TooManyBytes / 7 OtherSender / 8 NoFirst) | 7 |
+| RequestUploadAnswer | `request_upload` answer | 1 outcome: (1 Now: pieces (1 Home: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers) / 2 NotHome: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers)) / 2 Already: pieces (1 Home: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers) / 2 NotHome: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers)) / 3 IdTaken / 4 Over / 5 TooManyFiles / 6 TooManyBytes / 7 OtherSender / 8 NoFirst / 9 TakenOut) | 7 |
 | RestoreAsOf | `restore_as_of` question | 1 space: 16 bytes; 2 what: (1 SetBack: now number from 1, hash 48 bytes, from number from 1, without_the_gone (1 Off / 2 On) / 2 SignAgain) | 91 |
 | RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 SetBack: again (1 Now / 2 Already), number number from 1, hash 48 bytes, time 0 to 253402300799 / 2 Signed: again (1 Now / 2 Already) / 3 Missing: count number) | 73 |
 | RetentionSet | `retention_set` question | 1 space: 16 bytes | 19 |
@@ -486,7 +486,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | SpaceKeyGetAnswer | `space_key_get` answer | 1 rest: (1 End / 2 More) | 3 |
 | SpaceKeyRotate | `space_key_rotate` question | 1 space: 16 bytes | 19 |
 | SpaceList | `space_list` question | 1 which: (1 Mine / 2 WithoutManager: without (1 Unset / 2 Is: value 16 bytes)); 2 after: (1 Unset / 2 Is: value 16 bytes) | 43 |
-| SpaceListAnswer | `space_list` answer | 1 rest: (1 End / 2 More) | 3 |
+| SpaceListAnswer | `space_list` answer | 1 rest: (1 End / 2 More: after 16 bytes) | 21 |
 | SpacePromote | `space_promote` question | 1 space: 16 bytes | 19 |
 | SpacePromoteAnswer | `space_promote` answer | 1 again: (1 Now / 2 Already); 2 head: (1 Never / 2 Head: number number from 1); 3 time: 0 to 253402300799 | 25 |
 | SpaceRow | `space_chain_get` body | 1 seq: number; 2 time: 0 to 253402300799; 3 entry: {1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]} | 696003 |
