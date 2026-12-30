@@ -1,0 +1,286 @@
+//! What this server remembers about the keys of the metadata group, in a file beside the database.
+//!
+//! An example of why: key 5 was stolen and revoked, key 6 took its place. Then the database is set back to last week, where key 5 is the
+//! active one. This file still says "keys sign from 6 on", so this server does not open key 5 and lets nobody in who shows a credential
+//! of it.
+//!
+//! The rules for the numbers are in [`azlin_registry::keys::KeyPins`]. This file adds where they lie and when they are written:
+//!
+//! - **Written first, used second.** [`Pins::looked_at`] and [`Pins::seen_map`] return only when the raised numbers are on a disk. The
+//!   state machine calls the first one before an entry about a key counts as applied, and before a snapshot does.
+//! - **Two disks where there are two.** The numbers are in every place that the node names (the home of its state and the mirror of the
+//!   metadata disk). At the start every copy that is good counts, and of each number the highest.
+//! - **Missing is a no.** A server that has the database and no numbers does not begin with zeros ([`Pinned::Missing`]). Only a server that
+//!   has taken part in no cluster yet begins, and it writes that down before it reads its first map.
+//! - **Only this server writes it.** The file has a tag from the server's seed and its number. A file of another server, or one that
+//!   somebody edited, is an unreadable one.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use azlin_proto::ct_eq;
+use azlin_proto::keys::Seed;
+use azlin_proto::placement::map::KeyNumbers;
+use azlin_proto::placement::{ClusterMap, ServerId};
+use azlin_regbase::{KeyEpoch, MapMark, MetaGroupId};
+use azlin_registry::canon::{from_slice, to_vec};
+use azlin_registry::keys::{EpochPin, KeyPins, KeyRows, Pinned};
+
+use crate::util::durable::DurableFile;
+
+/// The name of the file, in each place that keeps one.
+pub const FILE: &str = "group-keys.pins";
+
+/// The first bytes of the file, and what its tag is for.
+const LABEL: &str = "azlin node key pins v1";
+/// The bytes of the tag at the end of the file.
+const TAG: usize = 64;
+/// More bytes than the file ever has.
+const FILE_MAX: u64 = 1024;
+
+/// Whether this server has taken part in the cluster before this start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Before {
+    /// It has no log, no database and no map.
+    New,
+    /// It has at least one of them, so it had its numbers too.
+    Known,
+}
+
+/// What stands in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// No map has named this server yet.
+    NotNamed,
+    Numbers(KeyPins),
+}
+
+/// What this server knows now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Known {
+    Kept(Kept),
+    /// It had numbers and they are gone. Only the operator can help.
+    Lost(String),
+}
+
+/// The numbers could not be written in any place, so they do not count and neither does what raised them.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the numbers of the group's keys are not on a disk: {0}")]
+pub struct NotKept(String);
+
+/// The numbers of this server and the places where they lie.
+pub struct Pins {
+    places: Vec<PathBuf>,
+    seed: Seed,
+    me: ServerId,
+    now: Mutex<Known>,
+}
+
+impl Pins {
+    /// Reads the numbers from `folders`. A server that is new writes down that no map has named it yet.
+    ///
+    /// The node calls this before it polls its first map: a map that came earlier would make this server look like one that had its
+    /// numbers and lost them.
+    pub fn open(folders: &[PathBuf], seed: Seed, me: ServerId, before: Before) -> Pins {
+        let places = folders.iter().map(|folder| folder.join(FILE)).collect();
+        let mut pins = Pins {
+            places,
+            seed,
+            me,
+            now: Mutex::new(Known::Kept(Kept::NotNamed)),
+        };
+        let now = pins.read_all(before);
+        if let Known::Lost(why) = &now {
+            crate::event!(
+                log::Level::Error,
+                "group_keys",
+                "this server does not know which keys of the metadata group were given out: {why}. It opens no key and lets nobody in"
+            );
+        }
+        pins.now = Mutex::new(now);
+        pins
+    }
+
+    /// The numbers as they are on the disk.
+    pub fn now(&self) -> Pinned {
+        match &*self.now.lock().unwrap_or_else(PoisonError::into_inner) {
+            Known::Kept(Kept::Numbers(pins)) => Pinned::Known(*pins),
+            Known::Kept(Kept::NotNamed) | Known::Lost(_) => Pinned::Missing,
+        }
+    }
+
+    /// The numbers after a look at `map`, whose signature was checked before. The first map that names this server gives it its numbers,
+    /// each later one raises them.
+    ///
+    /// # Errors
+    /// The new numbers are on no disk. The map does not count for the keys then, and this server goes on with the numbers it had.
+    pub fn seen_map(&self, map: &ClusterMap, mark: MapMark) -> Result<Pinned, NotKept> {
+        let is_named = map.members().any(|server| server.id == self.me);
+        let numbers = map
+            .key_numbers
+            .iter()
+            .find(|n| n.group == MetaGroupId::FIRST.get());
+        // a map without the numbers of group 0 does not pass its own check
+        let Some(numbers) = numbers else {
+            return Ok(self.now());
+        };
+        let pin =
+            |n: KeyNumbers| EpochPin::new(KeyEpoch::new(n.given_out), KeyEpoch::new(n.signs_from));
+        let named = KeyPins::of(
+            MetaGroupId::FIRST,
+            mark,
+            pin(numbers.identity),
+            pin(numbers.credential),
+        );
+        self.raise(|kept| match kept {
+            Kept::NotNamed if is_named => Kept::Numbers(named),
+            Kept::NotNamed => Kept::NotNamed,
+            Kept::Numbers(pins) => Kept::Numbers(pins.raised_to(&named)),
+        })
+    }
+
+    /// The numbers after a look at the keys in the database.
+    ///
+    /// # Errors
+    /// The new numbers are on no disk. Whoever applies an entry stops there and tries again: when the entry counted now, a crash would
+    /// leave a server that has applied "key 6 was revoked" and does not remember it.
+    pub fn looked_at(&self, rows: &KeyRows) -> Result<Pinned, NotKept> {
+        self.raise(|kept| match kept {
+            Kept::NotNamed => Kept::NotNamed,
+            Kept::Numbers(pins) => Kept::Numbers(pins.raised_by(rows)),
+        })
+    }
+
+    /// Writes what `raised` makes of the numbers and then uses it. The lock is held while it writes, so two raises come one after the
+    /// other and the lower one never lands on the disk last.
+    fn raise(&self, raised: impl FnOnce(Kept) -> Kept) -> Result<Pinned, NotKept> {
+        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        let Known::Kept(kept) = &*now else {
+            return Ok(Pinned::Missing);
+        };
+        let next = raised(*kept);
+        if next != *kept {
+            self.write(next)?;
+            *now = Known::Kept(next);
+        }
+        Ok(match next {
+            Kept::NotNamed => Pinned::Missing,
+            Kept::Numbers(pins) => Pinned::Known(pins),
+        })
+    }
+
+    /// Writes `kept` in every place. One place is enough: a server whose second disk fails goes on, and says so.
+    fn write(&self, kept: Kept) -> Result<(), NotKept> {
+        let bytes = self.bytes(kept).map_err(NotKept)?;
+        let mut failed = Vec::new();
+        for place in &self.places {
+            if let Err(why) = DurableFile::secret(place).replace(&bytes) {
+                failed.push(format!("{}: {why}", place.display()));
+            }
+        }
+        if failed.len() == self.places.len() {
+            return Err(NotKept(if failed.is_empty() {
+                "the node names no place for them".into()
+            } else {
+                failed.join("; ")
+            }));
+        }
+        for why in failed {
+            crate::event!(
+                log::Level::Warn,
+                "group_keys",
+                "one copy of the numbers of the group's keys is not written: {why}"
+            );
+        }
+        Ok(())
+    }
+
+    fn bytes(&self, kept: Kept) -> Result<Vec<u8>, String> {
+        let mut bytes = LABEL.as_bytes().to_vec();
+        match kept {
+            Kept::NotNamed => bytes.push(0),
+            Kept::Numbers(pins) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&to_vec(&pins));
+            }
+        }
+        let tag = self.tag(&bytes)?;
+        bytes.extend_from_slice(&tag);
+        Ok(bytes)
+    }
+
+    /// The tag over the number of this server and `body`: the file of server 2 does not count on server 3, also when both have one seed
+    /// because a disk was copied.
+    fn tag(&self, body: &[u8]) -> Result<[u8; TAG], String> {
+        let data = [&self.me.to_be_bytes()[..], body].concat();
+        let tag = self.seed.file_tag(LABEL, &data);
+        tag.map_err(|why| why.to_string())
+    }
+
+    fn read_all(&self, before: Before) -> Known {
+        let mut named: Option<KeyPins> = None;
+        let mut not_named = false;
+        let mut bad = Vec::new();
+        for place in &self.places {
+            match self.read(place) {
+                Ok(Some(Kept::Numbers(pins))) => {
+                    named = Some(named.map_or(pins, |so_far| so_far.raised_to(&pins)));
+                }
+                Ok(Some(Kept::NotNamed)) => not_named = true,
+                Ok(None) => {}
+                Err(why) => bad.push(format!("{}: {why}", place.display())),
+            }
+        }
+        for why in &bad {
+            log::error!(target: "azlin::group_keys", "a copy of the numbers of the group's keys does not count: {why}");
+        }
+        let kept = match (named, bad.first(), not_named, before) {
+            (Some(pins), _, _, _) => Kept::Numbers(pins),
+            // what stood in it may have been numbers
+            (None, Some(why), _, _) => return Known::Lost(why.clone()),
+            (None, None, true, _) => Kept::NotNamed,
+            (None, None, false, Before::New) => Kept::NotNamed,
+            (None, None, false, Before::Known) => {
+                return Known::Lost(format!(
+                    "the file {FILE} is gone, and this server was in the cluster before"
+                ))
+            }
+        };
+        // every place has the newest from now on: a new disk, or a copy that was behind
+        match self.write(kept) {
+            Ok(()) => Known::Kept(kept),
+            Err(why) => Known::Lost(why.to_string()),
+        }
+    }
+
+    /// One copy. None: there is no file in this place.
+    fn read(&self, place: &Path) -> Result<Option<Kept>, String> {
+        let bytes = match std::fs::metadata(place) {
+            Ok(meta) if meta.len() > FILE_MAX => return Err("it is too long".into()),
+            Ok(_) => std::fs::read(place).map_err(|why| why.to_string())?,
+            Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(why) => return Err(why.to_string()),
+        };
+        let body = bytes.len().checked_sub(TAG);
+        let (body, tag) = body
+            .and_then(|at| bytes.split_at_checked(at))
+            .ok_or("it is too short")?;
+        if !ct_eq(&self.tag(body)?, tag) {
+            return Err("this server did not write it".into());
+        }
+        let after = body.strip_prefix(LABEL.as_bytes());
+        match after.and_then(<[u8]>::split_first) {
+            Some((0, [])) => Ok(Some(Kept::NotNamed)),
+            Some((1, pins)) => {
+                let pins = from_slice::<KeyPins>(pins).map_err(|why| why.to_string())?;
+                Ok(Some(Kept::Numbers(pins)))
+            }
+            Some(_) | None => Err("it has another form".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "pins_test.rs"]
+mod tests;
