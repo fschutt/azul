@@ -37,7 +37,7 @@ use azlin_beneath::{Foreign, Modes, Stopped, Who};
 use azlin_run_program::{
     process::{Ended, Runs, What},
     variables::{NotSet, Variables},
-    Cap, End, Env, Output, Program, Run, Time as Within,
+    Cap, End, Env, Input, Output, Program, Run, Running, Time as Within,
 };
 
 use crate::{
@@ -103,7 +103,7 @@ pub enum Sender {
     /// Of the person who owns this Mac.
     Own(Yes),
     /// Of another one, whom the owner lets run jobs here. It needs the user of its own.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "no network hands a job of a member to a Mac yet, and the tests ask what it would get")]
     Member,
 }
 
@@ -792,7 +792,9 @@ pub fn said(program: &str, words: &[&str]) -> Result<String, String> {
 
 /// A process of azci beside the job: when azci is ended in the middle of it, by whatever signal, this one ends the job and removes its folder. It hears of
 /// it because the system closes the pipe between the two.
-struct Guard(Child);
+///
+/// `None` only while it is dropped.
+struct Guard(Option<Running>);
 
 /// The hidden word of the guard, and what it reads when the job has ended as it should.
 pub const GUARD: &str = "__mac-guard";
@@ -805,24 +807,26 @@ impl Guard {
     fn start(user: &User, job: &Path, lock: &fsio::Lock) -> Result<Guard, String> {
         let lock = lock.handle().map_err(|e| format!("the lock of the jobs: {e}"))?;
         let program = std::env::current_exe().map_err(|e| format!("the program of azci is not known: {e}"))?;
-        let mut command = Command::new(program);
         let kind = match user {
             User::Separate(_) => SEPARATE,
             User::Person { .. } => PERSON,
         };
-        command.args([GUARD, kind, &user.uid().to_string()]).arg(job).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(lock).stderr(Stdio::null());
-        away_from_terminal(&mut command);
-        command.spawn().map(Guard).map_err(|e| format!("the guard of the job does not start: {e}"))
+        let words: [std::ffi::OsString; 4] = [GUARD.into(), kind.into(), user.uid().to_string().into(), job.as_os_str().to_owned()];
+        let lives = Within::NoLimit { because: "it waits as long as the job runs, and hears by the end of its input that azci is gone" };
+        // it has a session of its own, so Ctrl+C at the terminal ends azci and not the guard
+        let run = Run::new(Program::file(program), words, Env::Empty, lives).folder("/").input(Input::Written).out(Output::File(lock)).err(Output::Dropped);
+        run.start().map(|guard| Guard(Some(guard))).map_err(|why| format!("the guard of the job: {why}"))
     }
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
         use std::io::Write;
+        let Some(mut guard) = self.0.take() else { return };
         // drop: a guard that does not hear it ends a job that has ended
-        let _ = self.0.stdin.take().map(|mut to| to.write_all(&[DONE]));
+        let _ = guard.input().take().map(|mut to| to.write_all(&[DONE]));
         // drop: it is waited for so that no ended process stays in the list, and how it ended changes nothing here
-        let _ = self.0.wait();
+        let _ = guard.wait();
     }
 }
 
@@ -843,18 +847,6 @@ pub fn guard(args: &[String]) -> Result<u8, String> {
         Ok(_) | Err(_) => cleared(Path::new(job), &user).map(|()| 0),
     }
 }
-
-#[cfg(unix)]
-fn away_from_terminal(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: between the fork and the start of the program one system call is made.
-    unsafe {
-        command.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
-    }
-}
-
-#[cfg(not(unix))]
-fn away_from_terminal(_: &mut Command) {}
 
 /// The variables that azci makes for each program of a job. The environment of azci itself does not go along. Example: a `GITHUB_TOKEN` in the terminal
 /// where azci was started is not there for the job.

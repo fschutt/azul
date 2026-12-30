@@ -249,22 +249,25 @@ fn look_at_place(_: &Path, _: u32, _: u32) -> Result<(), PlaceIs> {
 
 /// The lines that an administrator types to make the account, with a number that is free, for the user `owner` of azci.
 pub fn setup_lines(owner: &str, number: u32) -> String {
-    format!(
+    // the two values stand once, as plain words, and the lines below only name them
+    let mut lines = format!("OWNER={owner} NUMBER={number}\n");
+    lines.push_str(&format!(
         "# an account without a home and a password: native jobs run as it and reach none of your files\n\
-         sudo dscl . -create /Groups/{NAME} PrimaryGroupID {number}\n\
-         sudo dscl . -create /Users/{NAME} UniqueID {number}\n\
-         sudo dscl . -create /Users/{NAME} PrimaryGroupID {number}\n\
+         sudo dscl . -create /Groups/{NAME} PrimaryGroupID \"$NUMBER\"\n\
+         sudo dscl . -create /Users/{NAME} UniqueID \"$NUMBER\"\n\
+         sudo dscl . -create /Users/{NAME} PrimaryGroupID \"$NUMBER\"\n\
          sudo dscl . -create /Users/{NAME} UserShell /usr/bin/false\n\
          sudo dscl . -create /Users/{NAME} NFSHomeDirectory /var/empty\n\
          sudo dscl . -create /Users/{NAME} IsHidden 1\n\
          sudo dscl . -create /Users/{NAME} Password '*'\n\
          # the folder where the files of a job lie while it runs\n\
-         sudo install -d -o {owner} -g {NAME} -m 0710 {PLACE}\n\
+         sudo install -d -o \"$OWNER\" -g {NAME} -m 0710 {PLACE}\n\
          # azci may start programs as this account, and as nobody else\n\
-         echo '{owner} ALL=({NAME}) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/azci-job > /dev/null\n\
+         echo \"$OWNER ALL=({NAME}) NOPASSWD: ALL\" | sudo tee /etc/sudoers.d/azci-job > /dev/null\n\
          sudo chmod 0440 /etc/sudoers.d/azci-job\n\
          sudo visudo -c\n"
-    )
+    ));
+    lines
 }
 
 /// A number for the account that no user and no group has, in the range that Apple leaves to services.

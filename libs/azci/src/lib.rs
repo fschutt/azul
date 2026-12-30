@@ -179,21 +179,21 @@ pub mod refusal;
 pub mod rights;
 pub mod mesh;
 mod job_memory;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
 mod mac_ask;
 mod mac_box;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
 mod mac_compiler;
 mod mac_files;
 mod mac_job;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
 mod mac_profile;
 mod mac_room;
 mod mac_shared;
 mod mac_start;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
 mod mac_try;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
 mod mac_user;
 mod metrics;
 mod metrics_cmd;

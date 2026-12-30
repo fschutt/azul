@@ -988,8 +988,8 @@ impl NativeExec {
         let open = || crate::private::append(&whole).map_err(|e| format!("{}: {e}", whole.display()));
         let (out, errors) = (open()?, open()?);
         let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
-        step.command.stdout(out).stderr(errors);
-        crate::private::like_the_user(&mut step.command);
+        step.prints(out, errors);
+        step.like_the_user();
         let end = own_lane::run_noted(&own.record.job, &own.sealed, step, Duration::from_secs(limit_s), &crate::own_leave::Leave::of_the_person());
         let copied = (|| {
             let mut all = fs::File::open(&whole)?;

@@ -24,7 +24,6 @@ use std::{
     ffi::{OsStr, OsString},
     fs, io,
     path::Path,
-    process::Command,
     time::Duration,
 };
 
@@ -114,16 +113,14 @@ fn words(program: &Path, args: &[String], walls: &Walls) -> io::Result<Vec<OsStr
     Ok(words)
 }
 
-/// The program behind its walls. `sandbox-exec` becomes the program, so its number is that of the program.
+/// The file and the words that start the program behind its walls. `sandbox-exec` becomes the program, so its number is that of the program.
 ///
 /// # Errors
 ///
 /// The error of the system for a path that is not there.
 #[cfg(target_os = "macos")]
-pub fn command(program: &Path, args: &[String], walls: &Walls) -> io::Result<Command> {
-    let mut command = Command::new(PROGRAM);
-    command.args(words(program, args, walls)?);
-    Ok(command)
+pub fn line(program: &Path, args: &[String], walls: &Walls) -> io::Result<(PathBuf, Vec<OsString>)> {
+    Ok((PathBuf::from(PROGRAM), words(program, args, walls)?))
 }
 
 /// What a program behind the walls does and wants, with `PORT` and the folders `own` and `other` beside each other. It is one shell without a program of

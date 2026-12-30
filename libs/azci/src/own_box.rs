@@ -244,8 +244,8 @@ impl Stands for Sealed {
     fn command(&self, job: &crate::job::Job, script: &str, variables: &[(String, String)], limit: Duration, leave: &Leave) -> Result<BoxEnd, NotStarted> {
         let open = || private::append(&job.log_path()).map_err(|e| fsio::io_error(&job.log_path(), &e));
         let mut step = self.step(script, variables);
-        step.command.stdout(open()?).stderr(open()?);
-        private::like_the_user(&mut step.command);
+        step.prints(open()?, open()?);
+        step.like_the_user();
         Ok(crate::own_lane::run_noted(job, self, step, limit, leave))
     }
 }
@@ -312,25 +312,45 @@ struct Raised {
     under: Under,
 }
 
+/// The words of a step: bash runs the script of the workflow, as on a machine of GitHub.
+pub const fn in_bash(script: &str) -> [&str; 3] {
+    ["/bin/bash", "-c", script]
+}
+
+/// The step that finds out whether a box has `program`. The name is a value of the environment, so bash reads no command in it.
+pub fn looks_for(program: &str) -> (&'static str, [(String, String); 1]) {
+    ("command -v \"$AZCI_LOOKS_FOR\" > /dev/null", [("AZCI_LOOKS_FOR".to_string(), program.to_string())])
+}
+
 /// A step that no box has heard of yet: the program that asks for it, and the file where that says how it ended.
 pub struct Step {
-    pub command: Command,
+    /// The program, or why there is none.
+    command: Result<Command, String>,
     told: PathBuf,
-    /// Why it cannot be asked for.
-    never: Option<String>,
 }
 
 impl Step {
     /// A step that is its command, in a box that needs nobody to ask.
     pub fn of(command: Result<Command, String>) -> Step {
-        match command {
-            Ok(command) => Step { command, told: PathBuf::new(), never: None },
-            Err(why) => Step { command: Command::new("false"), told: PathBuf::new(), never: Some(why) },
-        }
+        Step { command, told: PathBuf::new() }
     }
 
     pub fn asked(self) -> Result<Command, String> {
-        self.never.map_or(Ok(self.command), Err)
+        self.command
+    }
+
+    /// Gives both outputs of the step their place.
+    pub fn prints(&mut self, out: impl Into<Stdio>, errors: impl Into<Stdio>) {
+        if let Ok(command) = &mut self.command {
+            command.stdout(out).stderr(errors);
+        }
+    }
+
+    /// The step makes its files as the programs of the user do ([`private::like_the_user`]).
+    pub fn like_the_user(&mut self) {
+        if let Ok(command) = &mut self.command {
+            private::like_the_user(command);
+        }
     }
 
     /// How it ended, when the program that asked for it came to its end by itself.
@@ -424,7 +444,7 @@ impl Raised {
         command.arg(own_jail::STEP).arg(&self.socket).arg(file).arg(&told).stdin(Stdio::null());
         // a step that cannot be asked for has no answer, whatever lies there. This says why
         let told = asked.map_or_else(|why| { eprintln!("AzCI: {why}"); PathBuf::new() }, |()| told);
-        Step { command, told, never: None }
+        Step { command: Ok(command), told }
     }
 
     /// Runs a step in the box, which is awake, and says how it ended. `time`: how long it may take, and the limit that this is. `started` gets the process
@@ -432,7 +452,10 @@ impl Raised {
     /// rests after it, or it is ended: azci reads the files of the job next.
     fn run(&self, mut step: Step, time: (Duration, Limit), watch: &std::cell::RefCell<own_limits::Watch>, started: &mut dyn FnMut(u32), cancelled: &dyn Fn() -> bool) -> BoxEnd {
         let killed = self.killed_for_memory();
-        let ended = system::run_watched(&mut step.command, time.0, crate::own_lane::GRACE, started, &|| cancelled() || watch.borrow_mut().over().is_some());
+        let ended = match &mut step.command {
+            Ok(command) => system::run_watched(command, time.0, crate::own_lane::GRACE, started, &|| cancelled() || watch.borrow_mut().over().is_some()),
+            Err(why) => Err(std::io::Error::other(why.clone())),
+        };
         let end = match ended {
             Err(e) => BoxEnd::NotStarted(NotStarted::NotAsked(e.to_string())),
             Ok(Ended::Limit) if cancelled() => BoxEnd::Cancelled,
@@ -663,9 +686,9 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &'static str, p
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
                 let errors = out.try_clone().map_err(|e| fsio::io_error(&log, &e))?;
-                let request = own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), name: None, variables: variables.into_iter().chain([("PACKAGES".to_string(), packages.to_string()), ("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), most: most_printed(IMAGE_LIMITS) };
+                let request = own_jail::Step { words: in_bash(script).map(str::to_string).to_vec(), name: None, variables: variables.into_iter().chain([("PACKAGES".to_string(), packages.to_string()), ("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), most: most_printed(IMAGE_LIMITS) };
                 let mut step = raised.step(request);
-                step.command.stdout(out).stderr(errors);
+                step.prints(out, errors);
                 // the packages are the words of a job: what they put into the box counts as what a job writes
                 let writes = own_limits::Writes { boxes: folder.to_path_buf(), own: raised.writes(), ..own_limits::Writes::default() };
                 let watch = std::cell::RefCell::new(own_limits::Watch::new(IMAGE_LIMITS, writes, log.clone()));
@@ -1314,14 +1337,15 @@ impl Sealed {
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
         let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());
         let variables = in_guest_zone(translated(variables, &self.names, self.node)).into_iter().chain([memory]).collect();
-        self.raised.step(own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), name: None, variables, folder: self.begin.clone(), most: most_printed(self.limits) })
+        self.raised.step(own_jail::Step { words: in_bash(script).map(str::to_string).to_vec(), name: None, variables, folder: self.begin.clone(), most: most_printed(self.limits) })
     }
 
     /// Whether the box has the program.
     pub fn has(&self, program: &str) -> Has {
         // bash is a file of the job by now, and what it does counts as what a step does
-        let mut step = self.step("command -v \"$AZCI_LOOKS_FOR\" > /dev/null", &[("AZCI_LOOKS_FOR".to_string(), program.to_string())]);
-        step.command.stdout(Stdio::null()).stderr(Stdio::null());
+        let (script, variables) = looks_for(program);
+        let mut step = self.step(script, &variables);
+        step.prints(Stdio::null(), Stdio::null());
         match self.run(step, HAS_WAIT, &mut |_| {}, &|| false) {
             BoxEnd::Passed => Has::Yes,
             // what bash says of a program that it does not find

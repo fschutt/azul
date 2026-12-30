@@ -1,12 +1,11 @@
 //! What the box of a program of the list is made of. The box itself is tried on a Linux machine.
 use super::*;
-use crate::scratch::Scratch;
+use azul_testroom::Room;
 
-fn folder(name: &str) -> (Scratch, PathBuf) {
-    let scratch = Scratch::new(std::env::temp_dir().join(format!("azci-listed-{name}-{}", std::process::id())));
-    fs::create_dir_all(&*scratch).unwrap();
-    let base = fs::canonicalize(&*scratch).unwrap();
-    (scratch, base)
+fn folder(name: &str) -> (Room, PathBuf) {
+    let room = Room::new(&format!("azci-listed-{name}"));
+    let base = fs::canonicalize(room.path()).unwrap();
+    (room, base)
 }
 
 fn program<'a>(base: &'a Path, name: &'a str, path: &'a Path) -> Program<'a> {
@@ -49,9 +48,9 @@ fn a_cargo_of_rustup_gets_the_toolchains_and_no_other_file_of_the_home() {
 }
 
 #[test]
-fn a_program_gets_five_variables_and_none_of_this_process() {
+fn a_program_gets_four_variables_and_none_of_this_process() {
     let names: Vec<&str> = With::System.variables().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, ["HOME", "TMPDIR", "LANG", "TERM", "PATH"]);
+    assert_eq!(names, ["HOME", "LANG", "TERM", "PATH"]);
 }
 
 #[test]

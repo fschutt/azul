@@ -91,7 +91,7 @@ impl MacJob {
     /// The step that runs `script` in bash in the folder of the files.
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
         let variables = in_the_box(variables, &self.names, &self.seen, &self.stand.home());
-        Step::of(variables.and_then(|variables| self.stand.command(&["/bin/bash", "-c", script], &variables)))
+        Step::of(variables.and_then(|variables| self.stand.command(&own_box::in_bash(script), &variables)))
     }
 
     /// Runs a step for at most `limit`, less when the job has less time left.
@@ -111,8 +111,9 @@ impl MacJob {
     }
 
     pub fn has(&self, program: &str) -> Has {
-        let mut step = self.step(&format!("command -v {} > /dev/null", crate::shell::quote(program)), &[]);
-        step.command.stdout(Stdio::null()).stderr(Stdio::null());
+        let (script, variables) = own_box::looks_for(program);
+        let mut step = self.step(script, &variables);
+        step.prints(Stdio::null(), Stdio::null());
         match self.run(step, HAS_WAIT, &mut |_| {}, &|| false) {
             BoxEnd::Passed => Has::Yes,
             BoxEnd::Code(code) if code == std::num::NonZeroU8::MIN => Has::No,

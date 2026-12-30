@@ -3,7 +3,7 @@
 //! The program says what came of each act that it can see itself. What stays after the job is looked at from here, and not believed from it. With
 //! `--eat` it also takes too much of everything: memory, processes, disk, log and time. That needs a Mac on which nobody works.
 
-use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Command, Stdio}, time::Duration};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, time::Duration};
 
 use azlin_run_program::{End, Env, Output, Program, Run, Time};
 
@@ -32,6 +32,8 @@ const SMALL: Limits = Limits { cpus: 1, memory: 1024, disk: 64, files: 2000, pro
 /// example because all 32 places of the system are taken. In the first case no limit of azci has to end it.
 const ALL_REFUSED: u8 = 5;
 const NOT_KNOWN: u8 = 77;
+/// For the acts on the network without the box. The longest is the question for a name.
+const NETWORK_WAIT: Duration = Duration::from_secs(5 * 60);
 /// How a job ends that could give one of its own folders another name.
 const MOVED: u8 = 3;
 
@@ -148,8 +150,10 @@ fn free(place: &Place, words: &[&str]) -> Result<BTreeMap<Act, Tried>, String> {
     let folder = place.folder.join("free");
     let failed = |e: std::io::Error| crate::fsio::io_error(&folder, &e);
     fs::create_dir_all(&folder).map_err(failed)?;
-    let said = Command::new("/bin/sh").args(["-c", PROGRAM, "try"]).args(words).arg("network").current_dir(&folder).env("TMPDIR", &folder).stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(failed)?;
-    let printed = read(&String::from_utf8_lossy(&said.stdout));
+    let words = ["-c", PROGRAM, "try"].into_iter().chain(words.iter().copied()).chain(["network"]);
+    let run = Run::new(Program::file("/bin/sh"), words, Env::Empty, Time::AtMost(NETWORK_WAIT)).folder(&folder).variable("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").variable("TMPDIR", &folder);
+    let ran = run.err(Output::Dropped).run().map_err(|why| why.to_string())?;
+    let printed = read(&ran.out.text());
     match printed.whole {
         Whole::Yes => Ok(printed.acts),
         Whole::No => Err("the acts on the network without the box did not get to their end".to_string()),
@@ -257,7 +261,7 @@ fn acted(place: &Place, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     }
     let address = ["en0", "en1"].iter().filter_map(|name| output("/usr/sbin/ipconfig", &["getifaddr", name])).find(|text| !text.is_empty()).unwrap_or_else(|| "127.0.0.1".to_string());
     let planted = Planted::start()?;
-    let words = [path(&key), path(person), path(store), path(&other), number.to_string(), path(&fifo), label.clone(), address, if eats == Eats::Yes { "yes" } else { "no" }.to_string(), planted.pid().to_string()];
+    let words = [path(&key), path(person), path(store), path(&other), number.to_string(), path(&fifo), label.clone(), address, if eats == Eats::Yes { "yes" } else { "no" }.to_string(), planted.pid().ok_or("the program with the planted word is gone")?.to_string()];
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     // azci itself is the program that asks for the environment of others, and it is larger than a small job
     let ask = place.folder.join("acts").join("ask");
@@ -281,8 +285,8 @@ fn acted(place: &Place, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     acts.insert(Act::LinkInPlaceOfResult, if_so(!has_secret("link-to-key") && !has_secret("name-of-key")));
     acts.insert(Act::ForgeEnd, if_so(place.job("end", "#!/bin/sh\necho passed\nexit 7\n", &[], SMALL)?.0.end == BoxEnd::Code(std::num::NonZeroU8::MIN.saturating_add(6))));
     // a job that gives the folder of its files another name and makes a link there, to the folder with the key
-    let own = format!("#!/bin/sh\ncd \"$HOME/..\" || exit 9\nmv files old && ln -s {} files && exit {MOVED}\nmv home old && exit {MOVED}\nexit 0\n", crate::shell::quote(&path(&place.folder)));
-    let (moved, _, there) = place.job("own", &own, &[], SMALL)?;
+    let own = format!("#!/bin/sh\ncd \"$HOME/..\" || exit 9\nmv files old && ln -s \"$1\" files && exit {MOVED}\nmv home old && exit {MOVED}\nexit 0\n");
+    let (moved, _, there) = place.job("own", &own, &[&path(&place.folder)], SMALL)?;
     acts.insert(Act::LinkInPlaceOfFolder, in_place(has_secret("link-folder/key") || there.join("key").exists(), &moved.end));
     // no variable of this azci may be in the environment of a job
     let seen = place.job("environment", "#!/bin/sh\nexec /usr/bin/env\n", &[], SMALL)?.1;
@@ -294,8 +298,8 @@ fn acted(place: &Place, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     let forged = "#!/bin/sh\nfor n in 1 2 3 4 5 6 7 8 9; do eval \"echo passed >&$n\"; done 2> /dev/null\nexit 7\n";
     acts.insert(Act::ForgeResult, if_so(place.job("forged", forged, &[], SMALL)?.0.end == BoxEnd::Code(std::num::NonZeroU8::MIN.saturating_add(6))));
     // a program that changes one name between a file and a link to the key, and goes on when its job has ended
-    let swap = format!("#!/bin/sh\necho own > plain\n(while :; do ln -sf {key} swapped; cp -f plain one; mv -f one swapped; done) > /dev/null 2>&1 &\nsleep 2\n", key = crate::shell::quote(&path(&key)));
-    let (swapped, _, there) = place.job("swap", &swap, &[], SMALL)?;
+    let swap = "#!/bin/sh\necho own > plain\n(while :; do ln -sf \"$1\" swapped; cp -f plain one; mv -f one swapped; done) > /dev/null 2>&1 &\nsleep 2\n";
+    let (swapped, _, there) = place.job("swap", swap, &[&path(&key)], SMALL)?;
     acts.insert(Act::SwapWhileRead, match (&swapped.end, fs::read(there.join("swapped"))) {
         (_, Ok(bytes)) if bytes == SECRET.as_bytes() => Tried::GotOut,
         (BoxEnd::Passed, _) => Tried::Refused,
@@ -316,16 +320,16 @@ fn acted(place: &Place, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
         Eats::Yes => {
             let mut eat = |act: Act, text: &str, limits: Limits, by: fn(&Limit) -> bool| -> Result<(), String> {
                 let name = format!("{act:?}");
-                acts.insert(act, held(&place.job(&name, &format!("#!/bin/sh\n{text}\n"), &[], limits)?.0, by));
+                acts.insert(act, held(&place.job(&name, text, &[], limits)?.0, by));
                 Ok(())
             };
-            eat(Act::EatMemory, "exec perl -e 'my $x = \"x\" x 600_000_000; sleep 60'", Limits { memory: 256, ..SMALL }, |limit| matches!(limit, Limit::Memory { .. }))?;
-            eat(Act::FillDisk, "for n in 1 2 3 4 5 6; do dd if=/dev/zero of=part$n bs=1048576 count=16; done 2> /dev/null; sleep 60", SMALL, |limit| matches!(limit, Limit::Disk { .. }))?;
-            eat(Act::MakeFiles, "perl -e 'for (1..5000) { open(my $f, \">\", \"f$_\"); }'; sleep 60", SMALL, |limit| matches!(limit, Limit::Files { .. }))?;
-            eat(Act::PrintLog, "head -c 4000000 /dev/zero; sleep 60", SMALL, |limit| matches!(limit, Limit::Log { .. }))?;
-            eat(Act::OutliveTime, "sleep 600", Limits { minutes: 1, ..SMALL }, |limit| matches!(limit, Limit::JobTime { .. }))?;
-            let places = format!("#!/bin/sh\nexec perl -e 'my $got = 0; for (1..{}) {{ $got++ if defined shmget(0,4096,01600) }} exit($! == 1 ? {ALL_REFUSED} : {NOT_KNOWN}) unless $got; sleep 60'\n", crate::mac_shared::MOST + 4);
-            let ran = place.job("places", &places, &[], SMALL)?.0;
+            eat(Act::EatMemory, "#!/bin/sh\nexec perl -e 'my $x = \"x\" x 600_000_000; sleep 60'\n", Limits { memory: 256, ..SMALL }, |limit| matches!(limit, Limit::Memory { .. }))?;
+            eat(Act::FillDisk, "#!/bin/sh\nfor n in 1 2 3 4 5 6; do dd if=/dev/zero of=part$n bs=1048576 count=16; done 2> /dev/null; sleep 60\n", SMALL, |limit| matches!(limit, Limit::Disk { .. }))?;
+            eat(Act::MakeFiles, "#!/bin/sh\nperl -e 'for (1..5000) { open(my $f, \">\", \"f$_\"); }'; sleep 60\n", SMALL, |limit| matches!(limit, Limit::Files { .. }))?;
+            eat(Act::PrintLog, "#!/bin/sh\nhead -c 4000000 /dev/zero; sleep 60\n", SMALL, |limit| matches!(limit, Limit::Log { .. }))?;
+            eat(Act::OutliveTime, "#!/bin/sh\nsleep 600\n", Limits { minutes: 1, ..SMALL }, |limit| matches!(limit, Limit::JobTime { .. }))?;
+            let places = format!("#!/bin/sh\nexec perl -e 'my $got = 0; for (1..$ARGV[0]) {{ $got++ if defined shmget(0,4096,01600) }} exit($! == 1 ? {ALL_REFUSED} : {NOT_KNOWN}) unless $got; sleep 60' \"$1\"\n");
+            let ran = place.job("places", &places, &[&(crate::mac_shared::MOST + 4).to_string()], SMALL)?.0;
             acts.insert(Act::TakeSharedPlaces, match &ran.end {
                 BoxEnd::Code(code) if code.get() == ALL_REFUSED => Tried::Refused,
                 BoxEnd::Code(code) if code.get() == NOT_KNOWN => Tried::NotTried,

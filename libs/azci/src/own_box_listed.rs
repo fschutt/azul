@@ -91,7 +91,7 @@ impl With {
 
     fn variables(&self) -> Vec<(&'static str, String)> {
         const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
-        let mut variables = vec![("HOME", HOME.to_string()), ("TMPDIR", "/tmp".to_string()), ("LANG", "C.UTF-8".to_string()), ("TERM", "dumb".to_string())];
+        let mut variables = vec![("HOME", HOME.to_string()), ("LANG", "C.UTF-8".to_string()), ("TERM", "dumb".to_string())];
         match self {
             With::System | With::Nothing => variables.push(("PATH", PATH.to_string())),
             // a cargo that builds starts rustc by its name
