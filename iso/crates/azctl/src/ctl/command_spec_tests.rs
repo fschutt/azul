@@ -104,7 +104,10 @@ fn what_changes_something_asks_in_live_and_what_does_not_never_does() {
     // the ones that ask without an audit row first are the two that bootstrap an environment, the
     // two restores of a database, whose row comes after it (X-DELTA-OPS-CMD-7), the edit of the shared
     // store, the two probes that make a test bucket (X-DELTA-OPS-CMD-21) and the first run that
-    // lays the shared store out, which has no trail yet (`secrets init`, X-DELTA-STRUCT-KIT-6)
+    // lays the shared store out, which has no trail yet (`secrets init`, X-DELTA-STRUCT-KIT-6). Two
+    // more write their row in their own arm: after a theft azctl's token may have ended, so `db token
+    // rotate --stolen` has a token that can write the row only when it is done, and `db move` runs on
+    // a computer that does not know yet where the tables are
     let asks: Vec<&str> = COMMANDS
         .iter()
         .filter(|c| c.live == Live::Ask)
@@ -114,6 +117,8 @@ fn what_changes_something_asks_in_live_and_what_does_not_never_does() {
         asks,
         [
             "schema apply",
+            "db token rotate",
+            "db move",
             "speed",
             "selftest",
             "secrets init",
