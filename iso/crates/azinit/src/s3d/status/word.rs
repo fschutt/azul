@@ -4,10 +4,14 @@
 //! columns that the heartbeat writes beside it are for people who look into the database.
 
 use azlin_proto::server_word::{
-    Facts, HeldList, HeldMap, MissingPieces, PlacedPieces, Readiness, RepairAhead,
+    Facts, GroupKey, HeldList, HeldMap, MissingPieces, PlacedPieces, Readiness, RepairAhead,
 };
 use azlin_proto::{admin_doc::RaftRole, pghealth::PgHealth};
+use azlin_regbase::MetaGroupId;
+use azlin_registry::keys::KeyRows;
+use azlin_registry::rows::KeyKind;
 
+use super::super::meta::registry::look::look;
 use super::super::raft::Metrics;
 use super::super::Node;
 
@@ -25,10 +29,39 @@ pub(super) struct Counted<'a> {
     pub failed: &'a [String],
     /// None on a server without disks for pieces.
     pub placed: Option<&'a PgHealth>,
+    /// See [`group_key`].
+    pub group_key: GroupKey,
+}
+
+/// The key that this server has made for the metadata group, as long as the group has none. The operator reads it here and signs a map
+/// that names it. In the columns beside it anybody who can write the database could put his own.
+pub(super) async fn group_key(node: &Node) -> GroupKey {
+    let has_one = look(&node.sm, |rows| {
+        let keys = KeyRows::read(&rows, MetaGroupId::FIRST)?;
+        let has_one = keys.of_kind(KeyKind::Identity).next().is_some();
+        Ok(has_one)
+    });
+    match has_one.await {
+        Ok(false) => {}
+        Ok(true) => return GroupKey::NotMade,
+        Err(why) => {
+            log::warn!(target: "azlin::group_keys", "the keys of the metadata group cannot be read: {why}");
+            return GroupKey::DidNotSay;
+        }
+    }
+    match node.keys.identity_to_name().await {
+        Ok(public) => GroupKey::Made {
+            public: azlin_proto::hex(&public.to_bytes()),
+        },
+        Err(why) => {
+            log::warn!(target: "azlin::group_keys", "this server cannot make a key for the metadata group: {why}");
+            GroupKey::NotMade
+        }
+    }
 }
 
 /// The word of `node`, said at `now` by its own clock.
-pub(super) fn facts(node: &Node, m: &Metrics, counted: &Counted<'_>, now: i64) -> Facts {
+pub(super) fn facts(node: &Node, m: &Metrics, counted: Counted<'_>, now: i64) -> Facts {
     let mark = node
         .control
         .map()
@@ -68,5 +101,6 @@ pub(super) fn facts(node: &Node, m: &Metrics, counted: &Counted<'_>, now: i64) -
             PlacedPieces::Report(Box::new(health.clone()))
         }),
         databases: HeldList::None,
+        group_key: counted.group_key,
     }
 }

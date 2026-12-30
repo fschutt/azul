@@ -3391,8 +3391,9 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 total,
                 failed: &failed,
                 placed: pg.as_ref(),
+                group_key: word::group_key(&node).await,
             };
-            let facts = word::facts(&node, &m, &counted, now());
+            let facts = word::facts(&node, &m, counted, now());
             match azlin_proto::server_word::SignedFacts::sign(&facts, &node.cfg.seed) {
                 Ok(word) => {
                     send_signal(client, SIGNAL_WORD, &[word.stmt()], &mut sent).await;
