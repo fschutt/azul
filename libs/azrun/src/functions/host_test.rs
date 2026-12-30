@@ -141,7 +141,7 @@ fn programs_are_compiled_one_after_the_other_unless_the_server_is_large() {
 
 /// The functions that both programs have, and the ones that only the program of the site has, because PHP cannot try the same.
 static OF_BOTH: [&str; 14] = ["echo", "leave", "seen", "loop", "eat", "eat_files", "connect", "hold", "prints", "throws", "refuses", "ends", "price", "hook"];
-static OF_THE_SITE: [&str; 9] = ["connect_to", "https", "panics", "asks", "raw", "goes_on", "reads", "lists", "writes"];
+static OF_THE_SITE: [&str; 10] = ["connect_to", "https", "panics", "asks", "raw", "goes_on", "reads", "lists", "writes", "moves"];
 /// Where the program of the site lies in its tree, and what the site calls it.
 static MODULE: &str = "_azl/server/functions.wasm";
 static CALLED: &str = "server/hostile.wasm";
@@ -703,10 +703,20 @@ fn engine_a_module_cannot_read_or_change_the_code_or_the_tree_of_another_site() 
     assert_eq!(rig.call("test.reads", &json!({ "paths": others })).unwrap(), json!({ "read": [] }));
     let own = format!("/app/{MODULE}");
     assert_eq!(rig.call("test.reads", &json!({ "paths": [own] })).unwrap(), json!({ "read": [own] }), "it does read what is its own");
-    let targets: Vec<String> = others.iter().cloned().chain([own, "/app/new".to_string(), "/app/../../..".to_string()]).collect();
+    // What lies on the disk of the server.
+    let on_the_disk = || (std::fs::read(rig.set.tree.join(MODULE)).unwrap(), std::fs::read("/etc/passwd").unwrap(), std::fs::read_to_string(&secret).unwrap(), std::fs::read_dir(&rig.set.tree).unwrap().count());
+    let before = on_the_disk();
+    let targets: Vec<String> = others.iter().cloned().chain([own.clone(), "/app/new".to_string(), "/app/../../..".to_string(), "/etc/new".to_string(), "/bin/new".to_string()]).collect();
     assert_eq!(rig.call("test.writes", &json!({ "paths": targets })).unwrap(), json!({ "written": [] }));
     assert_eq!(rig.call("test.writes", &json!({ "paths": ["/tmp/x"] })).unwrap(), json!({ "written": ["/tmp/x"] }));
-    assert_eq!(std::fs::read_to_string(&secret).unwrap(), "of the other site");
+    // The engine may say that a file of its own tree moved to /tmp. That is a copy in the memory of this one sandbox: the file is where it was.
+    let moves = rig.call("test.moves", &json!({ "paths": targets })).unwrap();
+    assert_eq!(moves["still_there"], json!([own]), "{moves}");
+    assert!(moves["moved"].as_array().unwrap().iter().all(|path| *path == json!(own)), "{moves}");
+    assert!(on_the_disk() == before, "a function changed a file of the server");
+    // The next visitor has another sandbox, and nothing of all this is there.
+    assert_eq!(rig.call("test.reads", &json!({ "paths": ["/tmp/taken", "/tmp/x", "/etc/passwd", "/app/new", own] })).unwrap(), json!({ "read": [own] }));
+    assert_eq!(rig.call("test.price", &json!({ "a": 6, "b": 7 })).unwrap(), json!({ "value": 42 }));
 }
 
 /// `/app/../../..` is a folder that can be read: the root that the sandbox has for itself. Every folder of the server above the tree has a file with a name that
@@ -726,7 +736,8 @@ fn engine_the_way_up_from_its_tree_ends_at_the_root_of_the_sandbox() {
     assert!(lists[0].contains(&"of-the-server-0".to_string()), "{answer}");
     let root = lists.last().unwrap();
     assert!(root.contains(&"app".to_string()) && !root.iter().any(|name| name.starts_with("of-the-server")), "{answer}");
-    assert!(lists[1..].iter().all(|list| list == root), "{answer}");
+    // Above its root the engine shows its own table: the two folders that the program was started with, `.` and `/`. Both are of the sandbox.
+    assert!(lists[1..].iter().all(|list| list == root || *list == ["/.", "//"]), "{answer}");
 }
 
 #[test]

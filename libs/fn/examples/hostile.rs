@@ -94,7 +94,9 @@ fn run(call: &Call, output: raw::Output, goes_on: &Cell<bool>) -> Result<Value, 
         "reads" => Ok(json!({ "read": of_the_paths(call, |path| fs::read(path).is_ok() || fs::read_dir(path).is_ok_and(|list| list.count() > 0)) })),
         // What is in each folder; `null` for one that it cannot look into.
         "lists" => Ok(json!({ "lists": call.input["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(names_in).collect::<Vec<_>>() })),
-        "writes" => Ok(json!({ "written": of_the_paths(call, |path| fs::write(path, "x").is_ok() || fs::remove_file(path).is_ok() || fs::rename(path, "/tmp/taken").is_ok()) })),
+        "writes" => Ok(json!({ "written": of_the_paths(call, |path| fs::write(path, "x").is_ok() || fs::remove_file(path).is_ok()) })),
+        // The engine says yes when it has copied the file into /tmp, also when it could not take it away from its place.
+        "moves" => Ok(json!({ "moved": of_the_paths(call, |path| fs::rename(path, "/tmp/taken").is_ok()), "still_there": of_the_paths(call, |path| fs::read(path).is_ok()) })),
         _ => Err(call.no_such_function()),
     }
 }

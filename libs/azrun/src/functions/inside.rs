@@ -466,7 +466,14 @@ fn live(loaded: &Loaded, args: &Args, socket: &Path, order: &Value) -> Result<i3
             runner.with_mount(GUEST_FOLDER.to_string(), Arc::new(program));
             runner.run_command(name, package, runtime)
         }
-        Runs::Alone => runner.run_wasm(runtime, "functions", loaded.module.clone(), loaded.hash),
+        Runs::Alone => {
+            // The root of the sandbox lies in its own memory and goes with it, so a file there would harm nobody. A program is told no all the same: these
+            // two are folders of the system.
+            for folder in ["/etc", "/bin"] {
+                runner.with_mount(folder.to_string(), Arc::new(ReadOnly::new(Arc::new(virtual_fs::TmpFileSystem::new()))));
+            }
+            runner.run_wasm(runtime, "functions", loaded.module.clone(), loaded.hash)
+        }
     };
     match ended {
         Ok(()) => Ok(0),
