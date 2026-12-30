@@ -89,7 +89,9 @@ pub use seam::{
     Clock, CommitKind, Commitment, Entropy, SpaceChainView, Span, SystemClockSeam, UnixTime,
 };
 pub use secret::Secret;
-pub use sign::{DeviceDirectory, Domain, SignKeypair, Signature, VerifyAt, VerifyKey};
+pub use sign::{
+    DeviceDirectory, Domain, SignKeypair, Signature, StrongKey, VerifyAt, VerifyKey,
+};
 
 #[cfg(feature = "os-rng")]
 pub use seam::OsEntropy;

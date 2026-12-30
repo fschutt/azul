@@ -46,7 +46,7 @@
 //! use azlin_keys::envelope::{check_shape, open, wrap_x25519, Ctx, Envelope, RecipientSecret};
 //! use azlin_keys::{
 //!     DeviceDirectory, DeviceId, DirectoryError, Epoch, OsEntropy, Secret, SignKeypair, SpaceId,
-//!     VerifyAt, VerifyKey,
+//!     StrongKey, VerifyAt, VerifyKey,
 //! };
 //!
 //! /// A directory that knows one device.
@@ -54,6 +54,9 @@
 //! impl DeviceDirectory for OneDevice {
 //!     fn verify_key(&self, _: &DeviceId, _: VerifyAt) -> Result<VerifyKey, DirectoryError> {
 //!         Ok(self.0)
+//!     }
+//!     fn strong_key(&self, _: &DeviceId, _: VerifyAt) -> Result<StrongKey, DirectoryError> {
+//!         Ok(StrongKey::OnlyClassic)
 //!     }
 //! }
 //!
