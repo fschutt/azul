@@ -20,6 +20,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use azlin_proto::needle::{shard_needle_size, ShardHeader, FLAG_TOMBSTONE};
+use azlin_proto::placement::sign::Dispute;
 use azlin_proto::retry::{Attempt, Cap, CapWindow};
 use azlin_proto::shard::ShardKey;
 use azlin_proto::units::{Millis, Secs};
@@ -34,7 +35,7 @@ use super::volume::{
     Volume, TAKE_OUT_MAX,
 };
 use super::PutError;
-use crate::s3d::map::{Dispute, MayDelete};
+use crate::s3d::map::MayDelete;
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::writer::{COMMIT_BYTES, COMMIT_WINDOW};
 

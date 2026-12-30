@@ -224,6 +224,7 @@ async fn r27_store_serves_open_disks_while_one_is_still_opening() {
             key(),
             Arc::new(Faults::default()),
             cfg(),
+            AskDelete::always(),
             Duration::from_secs(1),
         )
     })
