@@ -139,13 +139,15 @@ has 'network main: two joined, the network has 2 servers' "$base/install2.log"
 "$azproxy" network 2>&1 | tee "$base/network.log"
 has 'main: 2 servers' "$base/network.log"
 has 'Next: azproxy deploy FOLDER --network main' "$base/network.log"
-"$azproxy" network list | tee "$base/network-list.log"
-has 'epoch 0  2 proxies: one, two' "$base/network-list.log"
-"$azproxy" network show main | tee "$base/network-show.log"
-has 'proxies 2 of at most 15' "$base/network-show.log"
 test "$(cat "$AZPROXY_HOME/networks/main")" = "$(printf 'azproxy-network 1\nepoch 0\nmember one\nmember two')" || { echo "FAIL: the network file is not what was said"; cat "$AZPROXY_HOME/networks/main"; exit 1; }
-if "$azproxy" network create main one > "$base/again.log" 2>&1; then echo "FAIL: a network was made twice"; exit 1; fi
+if "$azproxy" network create main > "$base/again.log" 2>&1; then echo "FAIL: a network was made twice"; exit 1; fi
 has 'is there already' "$base/again.log"
+"$azproxy" network create spare 2>&1 | tee "$base/spare.log"
+has 'network spare: made, it has no server yet' "$base/spare.log"
+"$azproxy" network delete spare 2>&1 | tee "$base/spare-gone.log"
+has 'network spare: deleted' "$base/spare-gone.log"
+if "$azproxy" network delete main > "$base/delete-main.log" 2>&1; then echo "FAIL: a network with servers was deleted"; exit 1; fi
+has 'the network main is not empty: one, two' "$base/delete-main.log"
 for proxy in one two; do
   "$azproxy" set poll-seconds=5 --proxy "$proxy" 2>&1 | tee "$base/set-$proxy.log"
   has 'the proxy was restarted and reads the new settings' "$base/set-$proxy.log"
@@ -217,16 +219,18 @@ ghost_link="$(sed -n 's/^LINK_ID=//p' "$base/ghost-keys")"
 test "${#ghost_link}" = 96 || { echo "FAIL: the ghost has no key for links"; exit 1; }
 test "${#ghost_key}" = 3330 || { echo "FAIL: the key of the ghost is not the 3,330 digits of a key of suite 3"; exit 1; }
 sed -i "s/^ssh-port .*/ssh-port 2/; s/^bridge-public .*/bridge-public $ghost_key/; s/^link .*/link $ghost_link/; /^instance /d" "$AZPROXY_HOME/proxies/ghost"
-"$azproxy" network add main ghost 2>&1 | tee "$base/add-ghost.log"
-has 'added ghost' "$base/add-ghost.log"
+if "$azproxy" network move ghost main > "$base/move-ghost.log" 2>&1; then echo "FAIL: a server that has not taken the list was moved with the exit status 0"; cat "$base/move-ghost.log"; exit 1; fi
+cat "$base/move-ghost.log"
+has 'network main: ghost is in it now, 3 servers' "$base/move-ghost.log"
+has 'Next: azproxy network move ghost main' "$base/move-ghost.log"
 printf '<h1>c two</h1>' > "$base/c/index.html"
 if "$azproxy" deploy "$base/c" --network main --site c.test --version 2 > "$base/deploy-c2.log" 2>&1; then echo "FAIL: a deploy with an unreachable proxy exited 0"; cat "$base/deploy-c2.log"; exit 1; fi
 cat "$base/deploy-c2.log"
 has 'network main: 2 of 3 proxies took the file; not reached, nothing was sent: ghost' "$base/deploy-c2.log"
 has 'azproxy: ghost: ' "$base/deploy-c2.log"
 wait_both c.test '<h1>c one</h1>' '<h1>c two</h1>' 30
-"$azproxy" network remove main ghost 2>&1 | tee "$base/remove-ghost.log"
-has 'network main: took out ghost. 2 proxies now, epoch 1.' "$base/remove-ghost.log"
+"$azproxy" network remove ghost 2>&1 | tee "$base/remove-ghost.log"
+has 'network main: ghost is out of it, 2 servers' "$base/remove-ghost.log"
 
 echo "== after a proxy is taken out, both members take the next file"
 printf '<h1>c three</h1>' > "$base/c/index.html"
@@ -235,9 +239,10 @@ has 'network main: 2 of 2 proxies took the file' "$base/deploy-c3.log"
 wait_both c.test '<h1>c two</h1>' '<h1>c three</h1>' 30
 
 echo "== a proxy that is taken out gets no further file, and keeps what it has"
-"$azproxy" network remove main two 2>&1 | tee "$base/remove-two.log"
-has 'network main: took out two. 1 proxy now, epoch 2.' "$base/remove-two.log"
-has 'azproxy site remove HOST --proxy NAME' "$base/remove-two.log"
+"$azproxy" network remove two 2>&1 | tee "$base/remove-two.log"
+has 'network main: two is out of it, 1 server' "$base/remove-two.log"
+has 'two keeps these sites and still answers with them' "$base/remove-two.log"
+has 'azproxy site remove HOST --proxy two' "$base/remove-two.log"
 printf '<h1>c four</h1>' > "$base/c/index.html"
 "$azproxy" deploy "$base/c" --network main --site c.test --version 4 2>&1 | tee "$base/deploy-c4.log"
 has 'network main: 1 of 1 proxies took the file' "$base/deploy-c4.log"

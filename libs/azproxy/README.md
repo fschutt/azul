@@ -268,15 +268,15 @@ azproxy network
   built can be rolled out too. `rollback` puts everybody back on the version before; the new one stays on the servers.
 * One file for every proxy. The owner key signs the file; each proxy checks the signature against the publisher it has pinned.
   No key of a proxy is in the file, so a proxy that is added later takes the same file as it is.
-* A network has at most 15 proxies: each takes one of the 16 key slots of the sealed file, and one slot is the owner's. A sentence says so when the limit is passed, and a proxy beyond it goes into a second network (a proxy may be in two).
+* A network has at most 15 proxies: each takes one of the 16 key slots of the sealed file, and one slot is the owner's. A sentence says so when the limit is passed, and a proxy beyond it goes into a second network. A server is in one network at most.
 * Each proxy follows the same public link on its own, or gets the same file from a deploy. A new file reaches them within
   `poll-seconds` of each other, not at one moment. Each proxy switches at once and whole, so a visitor sees one version at a
   time from one proxy. Two proxies may show two versions for up to that long.
 * **The servers of a network share the work of the apps.** An app that keeps no files on the server runs on all of them, and each request
   goes to the one that has room. An app that keeps files (uploads, plugins, a database in a file) runs on one server, and the others pass its
   requests there; while that server is down the app answers 503. The servers choose it themselves: the one that has the files, or any one
-  for a new app. `azproxy set --site HOST --runs-on SERVER --network NAME` moves it; the files have to be brought there first. A server that is alone now, or in more than
-  one network, does not start an app whose files are on another server either: `--runs-on here --proxy NAME` says that they are there. A folder
+  for a new app. `azproxy set --site HOST --runs-on SERVER --network NAME` moves it; the files have to be brought there first. A server that is alone now
+  does not start an app whose files are on another server either: `--runs-on here --proxy NAME` says that they are there. A folder
   with `preview = "empty"` (a cache, backups) does not count, and neither does the folder of the database file when the site has its database
   on another machine (`azproxy relay bind`). `azproxy status --network NAME` says where each app runs and what a person has to decide.
 * **The servers of a network trust each other with the visitors and the secrets of all apps.** They run the app requests of each other and
@@ -284,16 +284,16 @@ azproxy network
   with their keys, which each of these servers shows to visitors. Whoever takes over one server of the network can use that on every other
   one. Not among it: the files an app keeps on another server, secrets that a person set, passwords of databases,
   and new versions, which only the publisher can sign. A server that has to be kept apart goes into another
-  network, or none. A server that is in two networks runs its apps by itself: it does not know which network a site belongs to.
+  network, or none.
 * `network remove` and `remove` sign a new list, and the others refuse the server that is out from the moment they have it. It still
   knows the secrets that the apps had; the command names them and how to set new ones.
-* The proxies of a network have one text of the owner in common: the signed proxy list (`proxylist.rs`). It names each server with the id of its
-  key, its addresses and its place, has a serial, and is signed with the owner's control key (suite 3). `install --network`,
-  `network create`, `network add`, `network remove` and `remove` sign a new one, keep it on this computer (`lists/NETWORK.txt`) and give it to every server over ssh. Each
-  server keeps the list with the highest serial (`<state>/proxylist/NETWORK.txt`), answers it on port 80 at
-  `/.well-known/azproxy-list/NETWORK`, and asks the other servers of the list for theirs every `poll-seconds`, so a server that
-  was off when the list changed takes the new one from a peer. A list with the same serial and other bytes, or one that the
-  control key did not sign, is refused.
+* The proxies of a network have one text of the owner in common: the signed server list (`serverlist.rs`; its format is the one of the crate
+  `libs/mesh`, which azci uses too). It names each server with the id of its key, its addresses and its place, has a serial, and is signed with the
+  owner's control key (suite 3). `install`, `network move`, `network remove` and `remove` sign a new one, keep it on this computer
+  (`lists/NETWORK.txt`) and give it to every server over ssh. Each server keeps it in `<state>/network/NETWORK.txt`, the one file that says in which
+  network the server is, and the servers hand it on among themselves: one that was off when the list changed takes the new one from another server.
+  A list that the control key did not sign is refused. A server that was taken out stays out, whatever an older list says, until the owner puts it in
+  again.
 * The id of a site is made once for the host (`sites/@HOST` in the folder of azproxy), so every proxy takes the file as the
   same site.
 * `follow`, `deploy` and `status` with `--network NAME` do it for each proxy, one after the other. A proxy that fails is a
@@ -306,12 +306,13 @@ azproxy network
   A release is followed once and never after a later order of the owner, whatever the clocks said (`releases/marks/HOST.txt`). One for everybody names
   the version that goes, so that `deploy --percent 100 --version OLD` also reaches a server that was off.
   `deploy --proxy NAME` makes none: a version that is tried on one server stays there, and the others fetch it and show nothing of it.
-* `network remove NAME PROXY` takes a proxy out and raises the epoch of the network. A proxy that is out gets no further
-  file from a deploy. It keeps the files it has and still answers with them. Take the site off it with
-  `azproxy site remove HOST --proxy PROXY`.
-  A list that no server took ends the command with a status that is not 0, and the last line says what to type: until a server has the
-  list, the proxy that was taken out keeps its access.
-* `network add NAME PROXY` puts a proxy in. The next deploy to the network puts the file on that proxy too.
+* `network move SERVER NAME` puts a server into a network, out of the one where it was, and brings the sites of the new network to it. For example,
+  `azproxy network move fra1 shop` takes `fra1` out of `default`. `network create NAME` makes the network first; `default` is made when it is missing.
+* `network remove SERVER` takes a server out of its network. A server that is out gets no further file from a deploy. It keeps the files it has
+  and still answers with them, and the command names these sites. Take a site off it with `azproxy site remove HOST --proxy SERVER`.
+  A server that did not take the new list ends either command with a status that is not 0, and the last line says what to type: until the servers have
+  the list, the one that was taken out keeps its access.
+* `network delete NAME` deletes a network that has no server.
 * A file is made in one suite (suite 3, P-384 and ML-KEM-1024 together, for the signature that names the publisher, is the
   default), and the pinned publisher of a proxy is the hash of the public keys of that suite. A mix is refused with a sentence
   that says what to do (see `libs/sdt/CUT.md`).
@@ -459,8 +460,8 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
 * **One account key for the network.** This computer makes one ES256 key for the network (or the one server) and the authority, a
   file of mode 0600 in `<home>/acme/`, and sends it over ssh on the standard input (never as an argument) to
   the file of the same name (`account-NETWORK-AUTHORITY.key`) in `<state>/acme/` of every server, mode 0600 in a folder of mode 0700,
-  owned by the service user. A server that is in two networks has the account of each, `sites/HOST/acme-account` names the one of the
-  website, and it answers and orders for a website with that one only. It is never printed
+  owned by the service user. `sites/HOST/acme-account` names the account of the website, and the
+  server answers and orders for a website with that one only: a server that was moved may still have the account of its earlier network. It is never printed
   or logged; `status` shows its thumbprint only. The key of each certificate is another key, made on the server that asks, new for
   every order, and it never leaves that server.
 * **Any server can answer.** The authority may ask any server of the network, not the one that ordered. So every server answers

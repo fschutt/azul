@@ -39,8 +39,8 @@ use crate::{
 /// The first line of a network file.
 pub const NETWORK_HEADER: &str = "azproxy-network 1";
 /// The most proxies in one network. A file of a site is sealed for the proxies of its network, one key slot each, and a file has
-/// [`MAX_SLOTS`] slots of which one is the owner's: a fleet of more proxies than this is more than one network (a proxy may be in
-/// two), or its proxies follow a public link of the page.
+/// [`MAX_SLOTS`] slots of which one is the owner's: a fleet of more proxies than this is more than one network, or
+/// its proxies follow a public link of the page.
 pub const MAX_MEMBERS: usize = MAX_FILE_PROXIES;
 /// The most networks this module lists.
 pub const MAX_NETWORKS: usize = 256;
@@ -151,7 +151,7 @@ pub fn read_network(name: &str, text: &str) -> Result<Network> {
 /// `sdt-no-network` for a name that is none or a network that was not made on this computer (the sentence says what to run),
 /// `sdt-record` for a file that is damaged, `sdt-io` for the disk.
 pub fn load_network(home: &Path, name: &str) -> Result<Network> {
-    let unknown = || SdtError::input("sdt-no-network", format!("there is no network {name:?} on this computer. Make one: azproxy network create {name} PROXY..."));
+    let unknown = || SdtError::input("sdt-no-network", format!("there is no network {name:?} on this computer. Make one: azproxy network create {name}"));
     if !plain_part(name) {
         return Err(unknown());
     }
