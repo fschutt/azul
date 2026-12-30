@@ -1,12 +1,12 @@
 //! Objects by their shards.
 
 use azlin_wire::{
-    ids::{MapEpoch, ObjectName, ObjectVersion, ShardHash, StripeId},
+    ids::{ObjectName, ShardHash, StripeId},
     values::{ReadBytes, ReadLength, SessionToken, ShardPlace, StripeLength},
     verbs::*,
 };
 
-use super::{list, node, pack, space, Rows};
+use super::{list, map, node, pack, space, Rows};
 
 fn shard() -> Shard {
     Shard {
@@ -21,7 +21,7 @@ fn shard() -> Shard {
 
 pub(super) fn rows(rows: &mut Rows) {
     let token = || SessionToken::new(vec![0x36, 0x37]).unwrap();
-    let map = MapEpoch::new(25).unwrap();
+    let map = map(25);
     rows.ask(ShardPut {
         token: token(),
         map,
@@ -59,7 +59,6 @@ pub(super) fn rows(rows: &mut Rows) {
         &ObjectLocateAnswer {
             whole: ReadLength::new(300).unwrap(),
             hash,
-            version: ObjectVersion::FIRST,
             stripes: azlin_wire::values::Rows::new(1).unwrap(),
         },
     );

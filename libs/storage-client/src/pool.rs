@@ -27,6 +27,7 @@ use std::{
 use azlin_regbase::{ClientVersion, Exporter, Features};
 use azlin_wire::{
     head::Header,
+    values::CredentialBytes,
     verbs::{Caller, HasMap, Hello, Platform},
 };
 use bytes::Bytes;
@@ -167,6 +168,11 @@ impl Pool {
 
     pub(crate) fn account(&self) -> Option<Arc<dyn Account>> {
         self.speaker.now()
+    }
+
+    /// The credential of the last `hello` for this account.
+    pub(crate) fn credential(&self) -> Option<CredentialBytes> {
+        self.speaker.credential()
     }
 
     /// The next question makes a new connection. Those that run go on where they are, and a
@@ -369,6 +375,7 @@ impl Pool {
                 let said = said
                     .map_err(|_| NoLink::Ended)?
                     .map_err(|_| NoLink::NoCredential)?;
+                self.speaker.has_shown(&said.credential);
                 let body = said.into_body().and_then(|body| body.encode().ok());
                 (Caller::Known, body.ok_or(NoLink::NoCredential)?)
             }
@@ -432,6 +439,14 @@ impl Pool {
                 SocketAddr::V6(_) => sockets.v6 = None,
             }
         }
+    }
+
+    /// The connection to this node that is there, if nobody is making a new one. It dials nobody and does not say who we are.
+    pub(crate) fn standing(&self, at: &NodeAt) -> Option<Arc<Link>> {
+        let seat = held(&self.seats).get(&(at.id, at.address)).cloned()?;
+        let place = seat.place.try_lock().ok()?;
+        let link = place.link.as_ref()?;
+        link.is_good(self.limits.life).then(|| Arc::clone(link))
     }
 
     /// Closes every connection now. The questions on them end without an answer, and the next one

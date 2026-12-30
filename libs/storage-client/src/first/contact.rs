@@ -6,16 +6,12 @@ use azlin_cluster_map::{
     address::fingerprint, names::RootId, open::Refused as NoMap, seeds::SeedList,
 };
 use azlin_known::Read;
-use azlin_wire::{
-    question::Answered,
-    verbs::{HasMap, MapBody, MapGet},
-};
+use azlin_wire::verbs::{HasMap, MapBody, MapGet};
 use azul_crypto::rng::OsRng;
 use bytes::Bytes;
 
 use super::way::node;
 use crate::{
-    claimed::Claimed,
     client::{unwritable, Client, NoStart},
     disk::{Name, Trouble},
     fault::{Lost, NoLink, NotDone},
@@ -40,7 +36,7 @@ pub enum Begun {
 /// person to accept a storage that she has accepted already, and nobody would look at that question any more.
 pub async fn begin(settings: ClientSettings) -> Result<Begun, NoStart> {
     let client = Client::start(settings).await?;
-    if client.chart.epoch().is_some() {
+    if client.chart.mark().is_some() {
         return Ok(Begun::Known(client));
     }
     match client.from_kept_list().await {
@@ -211,12 +207,12 @@ impl Client {
         // The next question is asked by somebody with a name, on a connection of its own.
         link.close();
         let (said, signed) = match answered {
-            Ok((Answered::Done(said), signed)) => (said, signed),
-            Ok((Answered::Refused(why), _)) => return Err(NotDone::Refused(Claimed::new(why))),
+            Ok((Ok(said), signed)) => (said, signed),
+            Ok((Err(why), _)) => return Err(NotDone::Refused(why)),
             Err(Broke::NotSent) => return Err(NotDone::NoNode(NoLink::Ended)),
             Err(Broke::Lost(lost)) => return Err(NotDone::NoAnswer(lost)),
         };
-        match said.body {
+        match said.to_ask_next().body {
             MapBody::Seeds => {}
             // A stranger gets the list and no more. A server that says something else is broken.
             MapBody::Map | MapBody::Same => return Err(NotDone::NoAnswer(Lost::Odd)),

@@ -148,22 +148,25 @@ fn a_filter_orders_nothing_limits_nothing_and_names_no_rowid() {
     }
 }
 
-/// `db_of` is the matrix: a table of a private database is that database's (`ops`, `accounts`, `biz`: its `Home`, ARCH29 9.12.1), a
-/// table a node token can write is the nodes' (`Fleet`), any other the token server's and the operator's (`Ctl`) - for every table
-/// of it, not for the tables of an example.
+/// `db_of` is the matrix, for every table of it and not for the tables of an example. The kit takes a column for one that a server can
+/// write when the database is the servers', so no table that a server writes may live anywhere else.
 #[test]
 fn db_of_follows_the_authority_matrix_for_every_table() {
     for t in authority::TABLES {
-        let writes = t.verbs(Role::Node).writes();
         let want = match t.home {
-            Home::One(db) if db != Db::Ctl => db,
-            _ if writes => Db::Fleet,
-            _ => Db::Ctl,
+            Home::One(db) => db,
+            Home::Every => Db::Ctl,
         };
         assert_eq!(db_of(t.name), want, "{}", t.name);
         assert_eq!(Col::new(t.name, "x", Kind::Int).db, want);
+        if t.verbs(Role::Node).writes() {
+            assert_eq!(want.writer(), Writer::Nodes, "{}", t.name);
+        }
     }
     assert_eq!(db_of("restore_requests"), Db::Fleet);
+    assert_eq!(db_of("node_status"), Db::Tele);
+    assert_eq!(db_of("node_logs"), Db::Bulk);
+    assert_eq!(db_of("images"), Db::Rel);
     assert_eq!(db_of("node_tokens"), Db::Ctl);
     assert_eq!(db_of("drives"), Db::Accounts);
     assert_eq!(db_of("checkouts"), Db::Biz);

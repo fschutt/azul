@@ -705,7 +705,7 @@ impl Together {
                     let line = line.clone();
                     line.wait(HOST_WAIT);
                     let far = FarFolder::of_link(&secret, Arc::new(move |q: &_, from| line.ask(q, from)))?;
-                    Document::open_link(Arc::new(far), &secret, guest)
+                    Document::open_far(Arc::new(far), &secret, guest)
                 });
                 (open, Some(prove))
             }

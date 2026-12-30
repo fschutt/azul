@@ -6,6 +6,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
+use azlin_proto::node_json::{Dhcp, Mac, NodeJson};
 use azlin_proto::node_toml::Net;
 use rustix::io::Errno;
 
@@ -1112,6 +1113,56 @@ pub fn configure(nets: &[Net], dns: &[String]) -> Configured {
     }
 }
 
+/// Configures the network of a server that has only its first settings ([`NodeJson`]). They name a card by the number
+/// that is built into it, and [`configure`] wants the name that the kernel gave it.
+///
+/// When none of the cards is in the server, it asks the network for an address, like settings without cards: a server
+/// that nobody reaches cannot say what is wrong with it.
+pub fn configure_given(node: &NodeJson) -> Configured {
+    let here: Vec<(Mac, String)> = interfaces()
+        .into_iter()
+        .filter_map(|name| {
+            let path = std::path::Path::new(NET_CLASS).join(&name).join("address");
+            let number = std::fs::read_to_string(path).ok()?;
+            Some((Mac::try_from(number.trim().to_string()).ok()?, name))
+        })
+        .collect();
+    let dns: Vec<String> = node.dns.iter().map(ToString::to_string).collect();
+    configure(&nets_given(node, &here), &dns)
+}
+
+/// The cards of the settings, by the names of the cards that are `here`.
+fn nets_given(node: &NodeJson, here: &[(Mac, String)]) -> Vec<Net> {
+    let mut nets = Vec::new();
+    for card in &node.net {
+        let Some((_, name)) = here.iter().find(|(number, _)| *number == card.card) else {
+            initwarn!(
+                "the network card {} of the settings is not in this server",
+                card.card
+            );
+            continue;
+        };
+        let router = |is_v4: bool| {
+            let mut routers = card.fixed.iter().filter_map(|fixed| fixed.gw);
+            routers
+                .find(|gw| gw.is_ipv4() == is_v4)
+                .map(|gw| gw.to_string())
+        };
+        nets.push(Net {
+            iface: name.clone(),
+            dhcp: card.dhcp == Dhcp::On,
+            addr: card
+                .fixed
+                .iter()
+                .map(|fixed| String::from(fixed.addr))
+                .collect(),
+            gateway4: router(true),
+            gateway6: router(false),
+        });
+    }
+    nets
+}
+
 /// How long an interface that has no lease waits after a failed try before it asks again.
 pub const DHCP_RETRY: Duration = Duration::from_secs(60);
 
@@ -1557,3 +1608,7 @@ mod tests {
         assert_eq!(order, ["eth0", "eth1", "br0"]);
     }
 }
+
+#[cfg(test)]
+#[path = "net_given_test.rs"]
+mod given_test;

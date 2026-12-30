@@ -9,11 +9,10 @@
 //! silence unless its node signed it), `restore_requests.status` triggers the leader, `bucket_frozen`
 //! authorized.
 //!
-//! [`TABLES`] is the policy, one row per `create table` of the schema files (`iso/schema/`: since version 5 `control.sql` is
-//! the `ctl` database only, and `ops.sql`, `accounts.sql`, `biz.sql` and `common.sql` hold the rest: [`Home`] says which): the verbs each
-//! role holds today, how a reader knows the row is genuine ([`Auth`]), the columns a reader acts on
-//! that the signature does not cover ([`Table::mutable_unsigned`]: the goal is none), and what
-//! readers decide with a row ([`Use`]). Turso enforces grants per table and per verb, never per row
+//! [`TABLES`] is the policy, one row per `create table` of the schema files (`iso/schema/`: one file for each of the eight
+//! databases, and `common.sql`: [`Home`] says which): the verbs each role holds today, how a reader knows the row is
+//! genuine ([`Auth`]), the columns a reader acts on that the signature does not cover ([`Table::mutable_unsigned`]: the
+//! goal is none), and what readers decide with a row ([`Use`]). Turso enforces grants per table and per verb, never per row
 //! or per column, so the matrix states the residual instead of hiding it: an [`Auth::Advisory`]
 //! table (an unsigned table a node can write) may be read only to alert and to display, and
 //! each exception is an allowance that names its open register row or the owner's decision
@@ -45,9 +44,9 @@ pub enum Role {
     Exporter,
 }
 
-/// Where a table lives in the database set (planning/architecture.md 4.1; ARCH29 9.12.1). A table no node reads
-/// or writes lives in `ops`, `accounts` or `biz` ([`HOMES`]); `schema_meta` and `leases` live in every database;
-/// every other table, the node-touched and the ones that stay with them, lives in `ctl` until 4b and 4c.
+/// Where a table lives in the database set (planning/architecture.md 4.1). Who writes a table decides it: what a server or the
+/// watcher writes is in `fleet`, `tele` or `bulk`, what a server only reads is in `ctl` or `rel`, and what no server may see is in
+/// `ops`, `accounts` or `biz`. `schema_meta` and `leases` are in every database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Home {
     One(Db),
@@ -63,8 +62,7 @@ pub enum Access {
     ReadWrite,
 }
 
-/// Every table that does not live in `ctl`, and where it lives (ARCH29 9.12.1): the 39 tables that moved, the five
-/// new ones, the ten of the credits (version 6), the two notes of what was spent and the closings (version 7), and the two that every database has. A table not listed lives in `ctl`.
+/// Every table that does not live in `ctl`, and where it lives. A table not listed lives in `ctl`.
 pub const HOMES: &[(&str, Home)] = &[
     ("assets", Home::One(Db::Ops)),
     ("authority_requests", Home::One(Db::Ops)),
@@ -125,6 +123,44 @@ pub const HOMES: &[(&str, Home)] = &[
     ("credit_refunds", Home::One(Db::Biz)),
     ("credit_methods", Home::One(Db::Biz)),
     ("credit_marks", Home::One(Db::Biz)),
+    ("releases", Home::One(Db::Rel)),
+    ("release_blobs", Home::One(Db::Rel)),
+    ("hw_profiles", Home::One(Db::Rel)),
+    ("images", Home::One(Db::Rel)),
+    ("image_sigs", Home::One(Db::Rel)),
+    ("image_profiles", Home::One(Db::Rel)),
+    ("image_approvals", Home::One(Db::Rel)),
+    ("approver_sets", Home::One(Db::Rel)),
+    ("tls_requests", Home::One(Db::Fleet)),
+    ("quota_usage", Home::One(Db::Fleet)),
+    ("bucket_fill", Home::One(Db::Fleet)),
+    ("bucket_frozen", Home::One(Db::Fleet)),
+    ("node_inventory", Home::One(Db::Fleet)),
+    ("burnin_records", Home::One(Db::Fleet)),
+    ("disk_states", Home::One(Db::Fleet)),
+    ("restore_requests", Home::One(Db::Fleet)),
+    ("node_status", Home::One(Db::Tele)),
+    ("node_events", Home::One(Db::Tele)),
+    ("disk_health", Home::One(Db::Tele)),
+    ("disk_health_daily", Home::One(Db::Tele)),
+    ("event_rollups", Home::One(Db::Tele)),
+    ("stats_rollups", Home::One(Db::Tele)),
+    ("block_stats", Home::One(Db::Tele)),
+    ("canary_runs", Home::One(Db::Tele)),
+    ("service_status", Home::One(Db::Tele)),
+    ("capacity_status", Home::One(Db::Tele)),
+    ("client_error_rollups", Home::One(Db::Tele)),
+    ("pages", Home::One(Db::Tele)),
+    ("alert_mutes", Home::One(Db::Tele)),
+    ("alert_silences", Home::One(Db::Tele)),
+    ("alert_marks", Home::One(Db::Tele)),
+    ("ct_certs", Home::One(Db::Tele)),
+    ("ct_state", Home::One(Db::Tele)),
+    ("node_boot", Home::One(Db::Bulk)),
+    ("node_logs", Home::One(Db::Bulk)),
+    ("event_archives", Home::One(Db::Bulk)),
+    ("cold_bundles", Home::One(Db::Bulk)),
+    ("cold_bundle_bodies", Home::One(Db::Bulk)),
     ("schema_meta", Home::Every),
     ("leases", Home::Every),
 ];
@@ -162,22 +198,37 @@ pub fn databases_of(sql: &str) -> Vec<Db> {
     out
 }
 
-/// Who holds a token for which database and what it may do there (planning/architecture.md 4.1, the token table;
-/// ARCH29 9.12.3). A node and the export node hold none for `ops`, `accounts` and `biz`, and never will: the
-/// launch gate (no node token for money, drives, tax or keys) is the absence of those rows. AzCtl holds
-/// read-write on every database today and on `accounts` and `biz` until the operator commands are requests to the
-/// payments service (X-DELTA-4P-1); the token server holds `accounts` and `biz` as the payments service.
+/// Who holds a token for which database and what it may do there (planning/architecture.md 4.1, the token table). A provider
+/// gives a token for a whole database, so what a role may do with a table cannot be more than what its token may do with the
+/// database (a test holds [`TABLES`] to this list).
+///
+/// A server and the export node hold none for `ops`, `accounts` and `biz`, and never will: that a server cannot open money,
+/// drives, tax or keys is the absence of those rows. AzCtl holds read-write on every database until the operator commands about
+/// money are requests to the payments service; the token server holds `accounts` and `biz` as the payments service.
 pub const TOKENS: &[(Role, Db, Access)] = &[
-    (Role::Node, Db::Ctl, Access::ReadWrite),
+    (Role::Node, Db::Ctl, Access::Read),
+    (Role::Node, Db::Rel, Access::Read),
+    (Role::Node, Db::Fleet, Access::ReadWrite),
+    (Role::Node, Db::Tele, Access::ReadWrite),
+    (Role::Node, Db::Bulk, Access::ReadWrite),
     (Role::Exporter, Db::Ctl, Access::Read),
-    (Role::Watcher, Db::Ctl, Access::ReadWrite),
+    (Role::Watcher, Db::Ctl, Access::Read),
+    (Role::Watcher, Db::Tele, Access::ReadWrite),
+    (Role::Watcher, Db::Bulk, Access::Read),
     (Role::TokenServer, Db::Ctl, Access::ReadWrite),
+    (Role::TokenServer, Db::Fleet, Access::ReadWrite),
+    (Role::TokenServer, Db::Tele, Access::ReadWrite),
+    (Role::TokenServer, Db::Bulk, Access::ReadWrite),
     (Role::TokenServer, Db::Accounts, Access::ReadWrite),
     (Role::TokenServer, Db::Biz, Access::ReadWrite),
     (Role::Operator, Db::Ctl, Access::ReadWrite),
+    (Role::Operator, Db::Rel, Access::ReadWrite),
     (Role::Operator, Db::Ops, Access::ReadWrite),
     (Role::Operator, Db::Accounts, Access::ReadWrite),
     (Role::Operator, Db::Biz, Access::ReadWrite),
+    (Role::Operator, Db::Fleet, Access::ReadWrite),
+    (Role::Operator, Db::Tele, Access::ReadWrite),
+    (Role::Operator, Db::Bulk, Access::ReadWrite),
 ];
 
 /// What `role` may do on `db` ([`TOKENS`]); none for a pair that is not listed.
@@ -445,7 +496,7 @@ What stays until the split by writer and S43's signed restore record: a node tok
     },
 ];
 
-/// Every table of `iso/schema/control.sql`, with what the roles hold on it today.
+/// Every table of the schema files, with what the roles hold on it today.
 pub const TABLES: &[Table] = &[
     row(
         "blocks",

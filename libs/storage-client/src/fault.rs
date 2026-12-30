@@ -23,12 +23,13 @@ use azlin_cluster_map::open::Refused as NoMap;
 use azlin_contract::native::{Status, StatusClass};
 use azlin_mesh::proof::NoProof;
 use azlin_wire::{
+    claimed::Claimed,
     open::End,
     refuse::{Refusal, RetryAfter, WhyWait},
 };
 use noq::{ConnectError, ConnectionError};
 
-use crate::{claimed::Claimed, disk::Trouble};
+use crate::{disk::Trouble, never::NoWord};
 
 /// Why there is no connection to a node. Nothing of a question, no name and no credential has left
 /// this device.
@@ -61,11 +62,26 @@ pub enum NoLink {
     BadAddress,
 }
 
-const TOO_FEW: &str = "too few storage servers are there now; it goes on when one is back";
+/// The words for a storage that waits for one of its own servers. A person would not guess that from the name
+/// of the status.
+fn waits_for_a_server(why: &Claimed<Refusal>) -> Option<&'static str> {
+    let Refusal::RetryAfter(RetryAfter { why, .. }) = why.to_show() else {
+        return None;
+    };
+    match why {
+        WhyWait::TooFew => {
+            Some("too few storage servers are there now; it goes on when one is back")
+        }
+        WhyWait::NoRoomWhileAway => Some(
+            "a storage server is away, and the others have no room for new files; it goes on when it is back",
+        ),
+        WhyWait::Uploads | WhyWait::Questions | WhyWait::Node => None,
+    }
+}
 
-fn is_too_few(why: &Claimed<Refusal>) -> bool {
-    let too_few = |wait: &RetryAfter| wait.why == WhyWait::TooFew;
-    matches!(why.to_show(), Refusal::RetryAfter(wait) if too_few(wait))
+/// The name of the status of a refusal, for a log or a person who asks for help.
+fn name_of(why: &Claimed<Refusal>) -> &'static str {
+    why.to_show().status().name()
 }
 
 impl fmt::Display for NoLink {
@@ -85,9 +101,11 @@ impl fmt::Display for NoLink {
                 out.write_str("the server speaks another protocol, or another version of it")
             }
             NoLink::Ended => out.write_str("the server ended the connection at once"),
-            NoLink::Refused(why) if is_too_few(why) => out.write_str(TOO_FEW),
-            NoLink::Refused(why) => refused(why.status(), out),
-            NoLink::TurnedAway(status) => refused(*status, out),
+            NoLink::Refused(why) => match waits_for_a_server(why) {
+                Some(words) => out.write_str(words),
+                None => refused(name_of(why), out),
+            },
+            NoLink::TurnedAway(status) => refused(status.name(), out),
             NoLink::NoCredential => out.write_str("this device could not say who it is"),
             NoLink::Network(kind) => write!(out, "the network of this device: {kind}"),
             NoLink::BadAddress => out.write_str("the address of the storage server cannot be used"),
@@ -95,11 +113,10 @@ impl fmt::Display for NoLink {
     }
 }
 
-fn refused(status: Status, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+fn refused(status: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(
         out,
-        "the storage server did not let this device in: {}",
-        status.name()
+        "the storage server did not let this device in: {status}"
     )
 }
 
@@ -231,6 +248,9 @@ pub enum NotDone {
     Map(NoMap),
     /// No signed map of the storage has come yet, and this cannot be done without one.
     NoMapYet,
+    /// The answer goes by something that the metadata group has to sign, for example the end of a log, and its signature does not count
+    /// here. Another server or a new credential may bring one that does.
+    NoWord(NoWord),
     /// The client was stopped.
     Stopped,
     /// The folder of the client cannot be read or written, so the next step was not taken.
@@ -245,7 +265,7 @@ impl NotDone {
         match self {
             NotDone::NoRightAnyMore => true,
             NotDone::Refused(why) | NotDone::NoNode(NoLink::Refused(why)) => {
-                why.status().class() == Some(StatusClass::Fatal)
+                why.to_ask_next().status().class() == Some(StatusClass::Fatal)
             }
             // The node closed the connection before its answer to the `hello` was here. The status
             // is the same.
@@ -265,6 +285,7 @@ impl NotDone {
             | NotDone::NoAnswer(_)
             | NotDone::Unknown(_)
             | NotDone::NoMapYet
+            | NotDone::NoWord(_)
             | NotDone::Stopped
             | NotDone::Disk(_) => false,
         }
@@ -276,26 +297,25 @@ impl fmt::Display for NotDone {
         match self {
             NotDone::NoNode(why) => why.fmt(out),
             NotDone::Refused(why) => {
-                write!(
-                    out,
-                    "the storage server refused it: {}",
-                    why.status().name()
-                )
+                write!(out, "the storage server refused it: {}", name_of(why))
             }
             NotDone::NoRightAnyMore => {
                 out.write_str("this device may not read or write in this space any more")
             }
-            NotDone::Later { why, .. } if is_too_few(why) => out.write_str(TOO_FEW),
-            NotDone::Later { why, after } => write!(
-                out,
-                "the storage server asks to come back in {} s: {}",
-                after.as_secs(),
-                why.status().name()
-            ),
+            NotDone::Later { why, after } => match waits_for_a_server(why) {
+                Some(words) => out.write_str(words),
+                None => write!(
+                    out,
+                    "the storage server asks to come back in {} s: {}",
+                    after.as_secs(),
+                    name_of(why)
+                ),
+            },
             NotDone::NoAnswer(lost) => lost.fmt(out),
             NotDone::Unknown(lost) => write!(out, "{lost}; whether it was done is not known"),
             NotDone::Map(why) => why.fmt(out),
             NotDone::NoMapYet => out.write_str("the list of the storage servers has not come yet"),
+            NotDone::NoWord(why) => why.fmt(out),
             NotDone::Stopped => out.write_str("the storage client was stopped"),
             NotDone::Disk(trouble) => trouble.fmt(out),
         }

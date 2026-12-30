@@ -1,5 +1,5 @@
 # The system calls of the programs of a storage node, for the filter that each of them closes on itself (node.rs). A line: the name as in calls.txt, whose it is
-# (`both`, `store` for s3d, `logs` for logship), and what is asked of one argument (0 is the first):
+# (`all`, or names with commas: the words of `Node` in node.rs, for example `store` for s3d), and what is asked of one argument (0 is the first):
 #   among VALUES      it has one of these values: 0-7,36
 #   bits MASK         it has no bit outside of MASK
 #   with MASK         it has all bits of MASK
@@ -15,146 +15,161 @@
 # not seen: what musl does in another way (the image is built with it), what ARM64 does in another way, and the sockets of noq. What only the tests themselves do
 # (start a program, make a link) and what comes before the filter (the loader, the memory for the first thread) is not here.
 #
-# Closed for both, so that a program that was taken over cannot do it: start a program or make a process (execve, fork; `clone` makes threads only), end or trace
+# Closed for all, so that a program that was taken over cannot do it: start a program or make a process (execve, fork; `clone` makes threads only), end or trace
 # another one (kill, ptrace), make memory runnable (PROT_EXEC), io_uring, bpf, namespaces, mounts, keys, userfaultfd, memfd_create, and another filter.
+#
+# `door`, `keys` and `installer` open nothing at all: no file, no socket, no connection. What they have was handed to them. `keys` has only the lines for all.
 [open]
 # Files. Which files these are is a matter of Landlock.
-access both 1 bits 0x7
-close both
-faccessat both 2 bits 0x7
+access store,logs,rows,copy 1 bits 0x7
+close all
+faccessat store,logs,rows,copy 2 bits 0x7
 # AT_EACCESS: the standard library asks that way whether a file is there
-faccessat2 both 2 bits 0x7
-faccessat2 both 3 bits 0x200
-fcntl both 1 among 0-7,36-38,1030
-fdatasync both
-fstat both
-fsync both
-getdents64 both
-lseek both 2 among 0-4
-lstat both
-mkdir both
-mkdirat both
+faccessat2 store,logs,rows,copy 2 bits 0x7
+faccessat2 store,logs,rows,copy 3 bits 0x200
+fcntl all 1 among 0-7,36-38,1030
+fdatasync store,logs
+fstat all
+fsync store,logs
+getdents64 store,logs,rows,copy
+lseek store,logs,rows,copy 2 among 0-4
+lstat store,logs,rows,copy
+mkdir store,logs
+mkdirat store,logs
 # AT_SYMLINK_NOFOLLOW, AT_NO_AUTOMOUNT, AT_EMPTY_PATH
-newfstatat both 3 bits 0x1900
+newfstatat store,logs,rows,copy 3 bits 0x1900
 # How it is opened: to read or to write; O_CREAT, O_EXCL, O_NOCTTY, O_TRUNC, O_APPEND, O_NONBLOCK, O_SYNC, O_DIRECT, O_LARGEFILE, O_DIRECTORY, O_NOFOLLOW,
 # O_NOATIME, O_CLOEXEC, O_PATH. ARM64 has other bits for four of them, and all of them lie in this mask. Not the mode 3, which is neither to read nor to write.
-open both 1 bits 0x3FDFC3
-open both 1 field 0x3 0-2
-openat both 2 bits 0x3FDFC3
-openat both 2 field 0x3 0-2
-pread64 both
-preadv both
-pwrite64 both
-pwritev both
-read both
-readlink both
-readlinkat both
-readv both
-rename both
-renameat both
-rmdir both
+open store,logs,rows,copy 1 bits 0x3FDFC3
+open store,logs,rows,copy 1 field 0x3 0-2
+openat store,logs,rows,copy 2 bits 0x3FDFC3
+openat store,logs,rows,copy 2 field 0x3 0-2
+pread64 store,logs,rows,copy
+preadv store,logs,rows,copy
+pwrite64 store,logs
+pwritev store,logs
+read all
+readlink store,logs,rows,copy
+readlinkat store,logs,rows,copy
+readv all
+rename store,logs
+renameat store,logs
+rmdir store,logs
 # AT_SYMLINK_NOFOLLOW, AT_NO_AUTOMOUNT, AT_EMPTY_PATH, and how fresh the answer has to be
-statx both 2 bits 0x7900
-stat both
+statx store,logs,rows,copy 2 bits 0x7900
+stat store,logs,rows,copy
 # AT_REMOVEDIR
-unlinkat both 2 bits 0x200
-unlink both
-write both
-writev both
+unlinkat store,logs 2 bits 0x200
+unlink store,logs
+write all
+writev all
 # Memory. PROT_READ and PROT_WRITE; private or shared, MAP_DROPPABLE for the random numbers of glibc; MAP_FIXED, MAP_ANONYMOUS, MAP_NORESERVE, MAP_POPULATE,
 # MAP_STACK, MAP_FIXED_NOREPLACE.
-brk both
+brk all
 # 0-4: how it will be read, and given back; MADV_FREE, large pages or none, not in a dump, empty after a fork. A library for cryptography asks with a number that
 # does not exist whether the kernel looks at it.
-madvise both 2 among 0-4,8,14-16,18 quiet
-mmap both 2 bits 0x3
-mmap both 3 field 0xF 1,2,8
-mmap both 3 bits 0x12C03F
-mprotect both 2 bits 0x3
+madvise all 2 among 0-4,8,14-16,18 quiet
+mmap all 2 bits 0x3
+mmap all 3 field 0xF 1,2,8
+mmap all 3 bits 0x12C03F
+mprotect all 2 bits 0x3
 # MREMAP_MAYMOVE
-mremap both 3 bits 0x1
-munmap both
+mremap all 3 bits 0x1
+munmap all
 # Threads and time. A thread as the two C libraries make it: CLONE_VM, FS, FILES, SIGHAND and THREAD have to be there, so no process comes out of it; besides
 # SYSVSEM, SETTLS, PARENT_SETTID, CHILD_CLEARTID, DETACHED.
-clone both 0 with 0x10F00 quiet
-clone both 0 bits 0x7D0F00 quiet
+clone all 0 with 0x10F00 quiet
+clone all 0 bits 0x7D0F00 quiet
 # the time of the day and since the start, exact or rough, and what this process and this thread have used
-clock_getres both 0 among 0-7
-clock_gettime both 0 among 0-7
-clock_nanosleep both 0 among 0,1
-clock_nanosleep both 1 bits 0x1
-exit both
-exit_group both
+clock_getres all 0 among 0-7
+clock_gettime all 0 among 0-7
+clock_nanosleep all 0 among 0,1
+clock_nanosleep all 1 bits 0x1
+exit all
+exit_group all
 # to wait and to wake, with FUTEX_PRIVATE_FLAG and FUTEX_CLOCK_REALTIME; not the operations that hand over a priority, in which many holes were found
-futex both 1 bits 0x1FF
-futex both 1 field 0x7F 0,1,3-5,9,10
-getcpu both
+futex all 1 bits 0x1FF
+futex all 1 field 0x7F 0,1,3-5,9,10
+getcpu all
 # with and without waiting, and the third for old random numbers
-getrandom both 2 bits 0x7
-gettimeofday both
-nanosleep both
-restart_syscall both
+getrandom all 2 bits 0x7
+gettimeofday all
+nanosleep all
+restart_syscall all
 # glibc ends the program when a thread cannot do this. musl does not ask.
-rseq both 2 bits 0x3
-sched_getaffinity both
-sched_yield both
-set_robust_list both
+rseq all 2 bits 0x3
+sched_getaffinity all
+sched_yield all
+set_robust_list all
 # Signals. A signal to another process is refused by Landlock (version 6), and by the user it runs as.
-rt_sigaction both
-rt_sigprocmask both 0 among 0-2
-rt_sigreturn both
-sigaltstack both
-tgkill both
-tkill both
+rt_sigaction all
+rt_sigprocmask all 0 among 0-2
+rt_sigreturn all
+sigaltstack all
+tgkill all
+tkill all
 # About itself.
-getegid both
-geteuid both
-getgid both
-getpid both
-getrlimit both 0 among 0-15
-getrusage both
-gettid both
-getuid both
+getegid all
+geteuid all
+getgid all
+getpid all
+getrlimit all 0 among 0-15
+getrusage all
+gettid all
+getuid all
 # PR_SET_NAME, PR_GET_NAME, PR_GET_THP_DISABLE, and PR_SET_VMA, which gives a piece of memory a name
-prctl both 0 among 15,16,42,0x53564D41 quiet
+prctl all 0 among 15,16,42,0x53564D41 quiet
 # its own limits, and not those of another process
-prlimit64 both 0 among 0
-prlimit64 both 1 among 0-15
-sysinfo both
-uname both
+prlimit64 all 0 among 0
+prlimit64 all 1 among 0-15
+sysinfo all
+uname all
 # Waiting for many things at once.
-epoll_create1 both 0 bits 0x80000
-epoll_ctl both 1 among 1-3
-epoll_pwait both
-epoll_wait both
-eventfd2 both 1 bits 0x80800
+epoll_create1 all 0 bits 0x80000
+epoll_ctl all 1 among 1-3
+epoll_pwait all
+epoll_wait all
+eventfd2 all 1 bits 0x80800
 # is it a terminal, and do not wait
-ioctl both 1 among 0x5401,0x5421
-poll both
-ppoll both
+ioctl all 1 among 0x5401,0x5421
+poll all
+ppoll all
 # The network. Ports are a matter of Landlock, and addresses one of the firewall.
-bind both
-connect both
-getpeername both
-getsockname both
+bind store,logs,rows,copy
+connect store,logs,rows,copy
+getpeername all
+getsockname all
 # SO_TYPE, SO_ERROR, SO_SNDBUF, SO_RCVBUF, SO_PROTOCOL, SO_DOMAIN
-getsockopt logs 1 pairs 1:3,4,7,8,38,39
+getsockopt logs,rows,copy 1 pairs 1:3,4,7,8,38,39
 # MSG_PEEK, MSG_TRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_CMSG_CLOEXEC. Not MSG_OOB: the urgent byte of a local socket was the hole CVE-2025-38236.
-recvfrom both 3 bits 0x40004062
-recvmsg both 1 pointer the flags in the message are written by the kernel
-recvmsg both 2 bits 0x40004062
+recvfrom all 3 bits 0x40004062
+recvmsg all 1 pointer the flags in the message are written by the kernel
+recvmsg all 2 bits 0x40004062
 # MSG_DONTWAIT, MSG_NOSIGNAL. Not MSG_FASTOPEN, a send that connects.
-sendto both 3 bits 0x4040
-sendmsg both 1 pointer the kernel takes the flags of the call and not those in the message; the files that go with it are open in this program
-sendmsg both 2 bits 0x4040
-shutdown both 1 among 0-2
+sendto all 3 bits 0x4040
+sendmsg all 1 pointer the kernel takes the flags of the call and not those in the message; the files that go with it are open in this program
+sendmsg all 2 bits 0x4040
+shutdown all 1 among 0-2
 # TCP, and UDP for the DNS
-socket logs 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17
-socketpair both 0 kinds 1:1:0
+socket logs,rows,copy 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17
+socketpair store,logs,keys,rows,copy,installer 0 kinds 1:1:0
 # SO_REUSEADDR, SO_KEEPALIVE; TCP_NODELAY, TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT, TCP_USER_TIMEOUT; IPV6_V6ONLY, for which musl asks when a name server has an IPv6
 # address. Not TCP_FASTOPEN_CONNECT (6:30), which makes the first send connect: musl asks for it when a DNS answer comes over TCP, and
 # goes on without it.
-setsockopt logs 1 pairs 1:2,9 6:1,4-6,18 41:26
+setsockopt logs,rows,copy 1 pairs 1:2,9 6:1,4-6,18 41:26
+
+# The door. Its sockets for QUIC come from init, and noq asks more of them: see the lines of the store. It makes a socket for each connection and each question, whose
+# other end goes to the store: SOCK_SEQPACKET, on which each message arrives whole, and SO_SNDBUF for how much waits there.
+socketpair door 0 kinds 1:1:0 1:5:0
+getsockopt door 1 pairs 1:3,4,7,8,38,39
+recvmmsg door 1 pointer the flags in each message are written by the kernel
+recvmmsg door 3 bits 0x40004062
+setsockopt door 1 pairs 0:8,10,13 1:7,8 17:103,104 41:23,26,49,62,66
+
+# The installer. It gets its connection from init, so it opens none. SO_RCVTIMEO, SO_SNDTIMEO: the link says before each read how long it waits.
+# SO_ERROR
+getsockopt installer 1 pairs 1:4
+setsockopt installer 1 pairs 1:20,21
 
 # The store. Its files: blocks past the memory of the kernel (O_DIRECT above), room that is taken for a volume, and SQLite.
 # POSIX_FADV_RANDOM, SEQUENTIAL, WILLNEED, DONTNEED
@@ -184,6 +199,10 @@ setsockopt store 1 pairs 0:8,10,13 1:2,7-9,15 6:1,4-6,18 17:103,104 41:23,26,49,
 # as for logs, and NETLINK_ROUTE: iroh asks for the addresses of the machine and hears when they change. It goes away with iroh.
 socket store 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17 16:2:0 16:3:0
 [quiet]
+# A name alone is for every program, else its programs follow.
+# the standard library asks the files of the kernel how many processors this program may use, and goes on without them
+open door,keys,installer
+openat door,keys,installer
 # glibc makes a thread with it, and with `clone` after this answer
 clone3
 # how musl starts a program: the pipe comes first, and `fork` on x86-64 (see `quiet` above)

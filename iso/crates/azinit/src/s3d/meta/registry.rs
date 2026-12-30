@@ -13,9 +13,10 @@
 //! damaged, and the question gets [`StoreError::Corrupt`] instead of an answer about somebody else.
 
 use std::cell::RefCell;
+use std::ops::Bound;
 
 use azlin_regbase::{
-    AccountId, AnchorSet, DayStart, DeviceId, FamilyId, LeaderTime, MemberId, MetaGroupId,
+    AccountId, AnchorSet, DayStart, DeviceId, FamilyId, LeaderTime, MemberId, MetaGroupId, SpaceId,
     UserGroupId,
 };
 use azlin_registry::canon::{from_slice, to_vec, Canon};
@@ -23,15 +24,20 @@ use azlin_registry::entries::{
     EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST,
 };
 use azlin_registry::rows::{KEY_SEALED_MAX, VOTERS_MAX};
+use azlin_registry::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
+use azlin_registry::space_rows::{SpaceRowKey, SpaceRowOf};
 use azlin_registry::store::{
     KeyEpochKey, LoggedLine, DEVICE_FAMILIES_MAX, KEY_EPOCHS_PER_GROUP_MAX, LOG_LINES_KEPT,
     MEMBER_DEVICES_MAX,
 };
+use azlin_registry::sync_rows::{ObjectAt, ObjectFact, SyncRow, SyncRowKey};
+use azlin_registry::team_rows::{TeamRowKey, TeamRowOf};
 use azlin_registry::{
     AccountRow, Change, DeviceRow, DeviceState, FamilyRow, GroupMemberKey, GroupMemberRow,
     GroupPolicyRow, GroupRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit, RegistryRead,
     RegistryStore, RevocationRow, RevocationSubject, StoreError, VoterSet, GROUPS_OF_MEMBER_MAX,
 };
+use azlin_seams::ByteCount;
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
 use super::db::MetaError;
@@ -40,7 +46,13 @@ pub mod checks;
 pub mod issue;
 pub mod look;
 pub mod order;
+mod parts;
+pub mod right;
+pub mod sync;
 
+#[cfg(test)]
+#[path = "registry_bed_test.rs"]
+mod bed_tests;
 #[cfg(test)]
 #[path = "registry_entries_test.rs"]
 mod entries_tests;
@@ -83,6 +95,13 @@ create table if not exists reg_group_policy(id blob primary key, row blob not nu
 create table if not exists reg_log_entry(id blob primary key, row blob not null);
 create table if not exists reg_log_mark(id blob primary key, due blob, row blob not null);
 create index if not exists reg_log_mark_due on reg_log_mark(due, id) where due is not null;
+create table if not exists reg_sync_row(id blob primary key, due blob, row blob not null);
+create index if not exists reg_sync_row_due on reg_sync_row(due, id) where due is not null;
+create table if not exists reg_space_row(id blob primary key, row blob not null);
+create table if not exists reg_space_owner(id blob primary key, account blob not null);
+create table if not exists reg_share_row(id blob primary key, row blob not null);
+create table if not exists reg_share_owner(id blob primary key, account blob not null);
+create table if not exists reg_team_row(id blob primary key, row blob not null);
 create table if not exists reg_state(name text primary key, row blob not null);
 "#;
 
@@ -221,7 +240,9 @@ impl<'a> SqlRegistry<'a> {
                 StoreError::BadPage
                 | StoreError::Corrupt(_)
                 | StoreError::TooLarge(_)
-                | StoreError::NotNext,
+                | StoreError::NotNext
+                | StoreError::NotItsSpace
+                | StoreError::NotItsShare,
                 _,
             ) => MetaError::Encoding(error.to_string()),
         }
@@ -497,6 +518,26 @@ impl<'a> SqlRegistry<'a> {
             ),
             Change::AddEntry(row) => self.add_entry(row),
             Change::PutLogMark(mark) => self.put_log_mark(mark),
+            Change::PutSpaceRow(row) => self.put_space_row(row),
+            Change::DropSpaceRow {
+                account,
+                space,
+                which,
+            } => self.drop_part::<SpaceRowOf>(account, &which.of(*space)),
+            Change::PutShareRow(row) => self.put_share_row(row),
+            Change::DropShareRow {
+                account,
+                request,
+                drop,
+            } => {
+                let here = ShareRowKey::Request(*request, RequestPart::Here(*drop));
+                self.drop_part::<ShareRowOf>(account, &here)
+            }
+            Change::PutTeamRow(row) => self.put_part(row),
+            Change::DropTeamRow { account, key } => self.drop_part::<TeamRowOf>(account, key),
+            Change::PutSyncRow(row) => self.put_sync_row(row),
+            Change::DropSyncRow { account, key } => self.drop_sync_row(account, key),
+            Change::ChangeObject(change) => self.change_object(change),
         }
     }
 }
@@ -542,6 +583,10 @@ impl RegistryStore for SqlRegistry<'_> {
 impl RegistryRead for SqlRegistry<'_> {
     fn account(&self, id: &AccountId) -> Result<Option<AccountRow>, StoreError> {
         self.one(&to_vec(id))
+    }
+
+    fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
+        self.stored_by(account)
     }
 
     fn member(
@@ -820,6 +865,94 @@ impl RegistryRead for SqlRegistry<'_> {
             limit,
             LogMark::TABLE,
         )
+    }
+
+    fn space_row(
+        &self,
+        account: &AccountId,
+        key: &SpaceRowKey,
+    ) -> Result<Option<SpaceRowOf>, StoreError> {
+        self.part(account, key)
+    }
+
+    fn space_rows_page(
+        &self,
+        account: &AccountId,
+        from: &SpaceRowKey,
+        limit: EntriesLimit,
+    ) -> Result<Vec<SpaceRowOf>, StoreError> {
+        self.parts_from(account, Bound::Included(from), limit)
+    }
+
+    fn space_owner(&self, space: &SpaceId) -> Result<Option<AccountId>, StoreError> {
+        self.owner_of_space(space)
+    }
+
+    fn team_row(
+        &self,
+        account: &AccountId,
+        key: &TeamRowKey,
+    ) -> Result<Option<TeamRowOf>, StoreError> {
+        self.part(account, key)
+    }
+
+    fn team_rows_page(
+        &self,
+        account: &AccountId,
+        from: &TeamRowKey,
+        limit: EntriesLimit,
+    ) -> Result<Vec<TeamRowOf>, StoreError> {
+        self.parts_from(account, Bound::Included(from), limit)
+    }
+
+    fn share_row(
+        &self,
+        account: &AccountId,
+        key: &ShareRowKey,
+    ) -> Result<Option<ShareRowOf>, StoreError> {
+        self.part(account, key)
+    }
+
+    fn share_rows_page(
+        &self,
+        account: &AccountId,
+        from: Bound<&ShareRowKey>,
+        limit: EntriesLimit,
+    ) -> Result<Vec<ShareRowOf>, StoreError> {
+        self.parts_from(account, from, limit)
+    }
+
+    fn share_owner(&self, id: &SharedId) -> Result<Option<AccountId>, StoreError> {
+        self.owner_of_share(id)
+    }
+
+    fn sync_row(
+        &self,
+        account: &AccountId,
+        key: &SyncRowKey,
+    ) -> Result<Option<SyncRow>, StoreError> {
+        self.sync_row_of(account, key)
+    }
+
+    fn sync_rows_page(
+        &self,
+        account: &AccountId,
+        from: &SyncRowKey,
+        limit: PageLimit,
+    ) -> Result<Vec<SyncRow>, StoreError> {
+        self.sync_rows_from(account, from, limit)
+    }
+
+    fn sync_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<(AccountId, SyncRowKey)>, StoreError> {
+        self.sync_rows_due(now, limit)
+    }
+
+    fn object(&self, at: &ObjectAt) -> Result<Option<ObjectFact>, StoreError> {
+        self.object_of(at)
     }
 
     fn devices_hold_due(

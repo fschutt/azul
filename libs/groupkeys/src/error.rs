@@ -3,9 +3,9 @@
 
 use core::fmt;
 
+use azlin_keys::strong::StrongError;
+use azlin_keys::GroupId;
 use azul_crypto::CryptoError;
-
-use crate::ids::GroupId;
 
 /// What can go wrong. Nothing here panics. A failed call changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,10 +34,12 @@ pub enum TreeError {
     },
     /// The epoch counter of a group is used up.
     EpochOverflow,
-    /// A stored record is not what the key tree says (the code names the field).
-    BadRecord(&'static str),
-    /// The crypto crate refused or failed.
-    Crypto(CryptoError),
+    /// The log names two keys of a group with the same number. It never does.
+    NamedTwice(GroupId),
+    /// It was not said how the key of this group stands. That is no "it is good".
+    NoAnswer(GroupId),
+    /// A key could not be made, sealed or opened.
+    Keys(StrongError),
 }
 
 impl TreeError {
@@ -53,8 +55,9 @@ impl TreeError {
             TreeError::HasChildren(_) => "tree-has-children",
             TreeError::TooMany { .. } => "tree-too-many",
             TreeError::EpochOverflow => "tree-epoch-overflow",
-            TreeError::BadRecord(_) => "tree-bad-record",
-            TreeError::Crypto(_) => "tree-crypto",
+            TreeError::NamedTwice(_) => "tree-named-twice",
+            TreeError::NoAnswer(_) => "tree-no-answer",
+            TreeError::Keys(_) => "tree-keys",
         }
     }
 }
@@ -67,13 +70,14 @@ impl fmt::Display for TreeError {
             | TreeError::DuplicateGroup(g)
             | TreeError::UnknownParent(g)
             | TreeError::Cycle(g)
+            | TreeError::NamedTwice(g)
+            | TreeError::NoAnswer(g)
             | TreeError::HasChildren(g) => write!(f, " group={g}"),
             TreeError::TooDeep { group, depth, max } => {
                 write!(f, " group={group} depth={depth} max={max}")
             }
             TreeError::TooMany { what, len, max } => write!(f, " what={what} len={len} max={max}"),
-            TreeError::BadRecord(field) => write!(f, " field={field}"),
-            TreeError::Crypto(e) => write!(f, " {e}"),
+            TreeError::Keys(e) => write!(f, " {e}"),
             TreeError::EpochOverflow => Ok(()),
         }
     }
@@ -81,8 +85,14 @@ impl fmt::Display for TreeError {
 
 impl std::error::Error for TreeError {}
 
+impl From<StrongError> for TreeError {
+    fn from(error: StrongError) -> Self {
+        TreeError::Keys(error)
+    }
+}
+
 impl From<CryptoError> for TreeError {
-    fn from(e: CryptoError) -> Self {
-        TreeError::Crypto(e)
+    fn from(error: CryptoError) -> Self {
+        TreeError::Keys(StrongError::Crypto(error))
     }
 }

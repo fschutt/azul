@@ -4,12 +4,82 @@
 //! same state. If the first look were at one state and the second at the next, a person who was taken out in between
 //! would still get the newest list.
 
+use std::time::Duration;
+
+use azlin_regbase::LeaderTime;
+use azlin_registry::check::{may, May, Whether, Yes};
 use azlin_registry::{RegistryRead, StoreError};
 use rusqlite::Connection;
 
 use super::super::db::MetaError;
 use super::super::sm::StateMachine;
 use super::SqlRegistry;
+use crate::s3d::{Node, NodeError};
+
+/// How long a server waits until it has read as far as the leader. A client waits meanwhile.
+const CATCH_UP: Duration = Duration::from_secs(5);
+
+/// What came of a look at rows that only some people may see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Looked<T> {
+    /// He may, and this is what the rows say. The right and the rows come from one state.
+    Rows(Yes, T),
+    MayNot(May),
+}
+
+/// Looks up whether somebody may do something and reads with `rows` when he may, both from one state of this server's
+/// copy.
+///
+/// # Errors
+/// The database did not answer in time, or is damaged. That is neither a yes nor a no.
+pub async fn look_as<T: Send + 'static>(
+    sm: &StateMachine,
+    whether: Whether,
+    now: LeaderTime,
+    rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+) -> Result<Looked<T>, MetaError> {
+    sm.read(move |db| {
+        let teams = db.checker.teams();
+        in_one_state(&db.conn, |view| match may(view, teams, &whether, now)? {
+            May::Yes(yes) => Ok(Looked::Rows(yes, rows(view)?)),
+            no @ (May::Never
+            | May::Smaller
+            | May::Ended
+            | May::Behind
+            | May::Expired
+            | May::Revoked(_)) => Ok(Looked::MayNot(no)),
+        })
+    })
+    .await
+}
+
+/// How far this server has applied the log. The leader is asked for this.
+pub fn applied(node: &Node) -> Result<u64, NodeError> {
+    let raft = node.raft.handle();
+    let raft = raft.ok_or_else(|| NodeError::Unavailable("the log is being started".into()))?;
+    let last = raft.metrics().borrow().last_applied;
+    Ok(last.map_or(0, |id| id.index))
+}
+
+/// Waits until this server has applied everything that the leader has applied now. After that it knows who was let in or
+/// taken out up to this moment.
+///
+/// # Errors
+/// Nobody leads the group now, or this server is too far behind.
+pub async fn catch_up(node: &Node) -> Result<(), NodeError> {
+    let leader = node.at_leader("/rpc/registry/applied", &(), || async { applied(node) });
+    let to = leader.await?;
+    let raft = node.raft.handle();
+    let raft = raft.ok_or_else(|| NodeError::Unavailable("the log is being started".into()))?;
+    let there = raft
+        .wait(Some(CATCH_UP))
+        .applied_index_at_least(Some(to), "the rows that the leader has");
+    there.await.map(drop).map_err(|why| {
+        NodeError::Unavailable(format!(
+            "this server has not read as far as the leader: {why}"
+        ))
+    })
+}
 
 /// Reads with `rows` from one state of this server's copy.
 ///

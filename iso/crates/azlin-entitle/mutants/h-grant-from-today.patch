@@ -4,15 +4,12 @@
 diff --git a/iso/crates/azlin-entitle/src/ledger.rs b/iso/crates/azlin-entitle/src/ledger.rs
 --- a/iso/crates/azlin-entitle/src/ledger.rs
 +++ b/iso/crates/azlin-entitle/src/ledger.rs
-@@ -380,10 +380,7 @@
-                     effect: Effect::Applied,
-                 });
+@@ -408,7 +408,7 @@
              }
--            let base = match state.period_until {
--                Some(end) if end > today => end,
--                _ => today,
--            };
-+            let base = today;
-             let end = base.plus(Days::new(net)).ok_or(LedgerError::DayOverflow)?;
-             check_period(end, today)?;
-             state.tier = Some(tier.clone());
+             let changes = state.tier.as_ref().is_some_and(|had| had != tier);
+             let base = match (state.period_until, rest) {
+-                (Some(end), _) if end > today && !changes => end,
++                (Some(end), _) if end > today && !changes => today,
+                 (Some(end), Rest::DayForDay) if end > today => {
+                     if source.kind != SourceKind::Operator {
+                         return Err(LedgerError::RestNotWeighed);

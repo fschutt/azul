@@ -167,7 +167,7 @@ pub fn read_entry(sent: SentEntry) -> Result<RawEntry, NotAnEntry> {
 // ---- the form of one value ----
 
 /// A value of an entry with its one form.
-trait Part: Sized {
+pub(crate) trait Part: Sized {
     /// The value as it is written.
     fn put(&self) -> Value;
 
@@ -564,7 +564,7 @@ choices! {
         3 All { member },
     }
     Op {
-        1 Genesis { owner, device, member_keys, device_keys, random },
+        1 Genesis { owner, device, member_keys, device_keys, random, policy },
         2 DeviceAdd { member, device, keys, note },
         3 DeviceRemove { which, wipe },
         4 MemberInvite { member, kind, role, invite_hash, groups, app },

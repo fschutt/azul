@@ -1161,7 +1161,7 @@ pub fn service_of(entry: &DriveEntry) -> Option<&'static ServiceSpec> {
             auth: DriveAuth::Keyring,
             ..
         } => service("s3"),
-        DriveLocation::S3 { .. } => None,
+        DriveLocation::S3 { .. } | DriveLocation::Space { .. } => None,
         DriveLocation::Opendal { scheme, .. } => SERVICES
             .iter()
             .find(|s| matches!(s.backend, Backend::Opendal(x) if x == scheme)),
@@ -1178,7 +1178,7 @@ pub fn service_of(entry: &DriveEntry) -> Option<&'static ServiceSpec> {
 #[must_use]
 pub fn capabilities_of(entry: &DriveEntry) -> Capabilities {
     match &entry.location {
-        DriveLocation::Local { .. } => Capabilities::CONDITIONAL,
+        DriveLocation::Local { .. } | DriveLocation::Space { .. } => Capabilities::CONDITIONAL,
         DriveLocation::S3 {
             auth: DriveAuth::Keyring | DriveAuth::Azlin { .. },
             ..
@@ -1233,7 +1233,8 @@ pub fn kind_of(entry: &DriveEntry) -> DriveKind {
         DriveLocation::S3 {
             auth: DriveAuth::Azlin { .. },
             ..
-        } => DriveKind::AzlinCloud,
+        }
+        | DriveLocation::Space { .. } => DriveKind::AzlinCloud,
         DriveLocation::S3 { .. } => DriveKind::S3Bucket,
         DriveLocation::Opendal { scheme, .. } => {
             service_of(entry).map_or_else(|| DriveKind::Scheme(scheme.clone()), DriveKind::Source)
@@ -1770,6 +1771,8 @@ pub fn form_values(entry: &DriveEntry) -> (Option<&'static ServiceSpec>, FormVal
         DriveLocation::Opendal { options, .. } | DriveLocation::Database { options, .. } => {
             values.extend(options.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
+        // It has no form: a space is chosen in the account.
+        DriveLocation::Space { .. } => {}
     }
     (spec, values)
 }

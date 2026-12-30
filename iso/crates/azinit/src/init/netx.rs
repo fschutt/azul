@@ -11,7 +11,7 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-use azlin_proto::admin_doc::NetStatus;
+use azlin_proto::admin_doc::{NetStatus, StartedBy};
 use azlin_proto::node_toml::NodeToml;
 use azlin_proto::units::{NodeClock, UnixSecs};
 
@@ -51,6 +51,8 @@ pub struct NetExtras {
     /// own): s3d reads it from the status and tells its Raft group it speaks only the base protocol
     /// meanwhile (X-DELTA-NODE2-4).
     upgrade_pending: fn() -> bool,
+    /// What this server was switched on from.
+    started_by: StartedBy,
     /// Why the status file was last not written (said once).
     status_error: Option<String>,
     /// node.toml as it looked when last read: a change of `[vswitch]` or `[firewall]` at runtime
@@ -147,6 +149,7 @@ impl NetExtras {
             peers_error: None,
             node_error: None,
             upgrade_pending: super::status::pending,
+            started_by: super::upgrade::started_by(),
             status_error: None,
             // (a look that failed is none: the first pass of the loop looks again and says so)
             node_seen: seen(Path::new(super::NODE_TOML)).ok().flatten(),
@@ -301,6 +304,7 @@ impl NetExtras {
             upgrade: azlin_proto::admin_doc::UpgradeStatus {
                 pending: (self.upgrade_pending)(),
             },
+            started_by: self.started_by,
             at: None,
         }
     }
@@ -434,6 +438,25 @@ mod tests {
         x.upgrade_pending = || false;
         x.write_status();
         assert!(!read().upgrade.pending);
+    }
+
+    /// The operator hears it from the node when the ISO was left in the drive: s3d reads what init wrote.
+    #[test]
+    fn the_status_says_that_the_iso_was_left_in_the_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netx.json");
+        let mut x = NetExtras::with(
+            Firewall::boot(None, &mut NoKernel, 0),
+            Default::default(),
+            None,
+            &path,
+        );
+        let read = || crate::s3d::netops::read_status_in(&path).unwrap();
+        x.write_status();
+        assert_eq!(read().started_by, StartedBy::Disk);
+        x.started_by = StartedBy::Iso;
+        x.write_status();
+        assert_eq!(read().started_by, StartedBy::Iso);
     }
 
     fn failed_since(path: &Path) -> Option<i64> {

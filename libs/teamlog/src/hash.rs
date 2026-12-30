@@ -28,9 +28,9 @@ use azlin_seams::{hash48, Hash48};
 use crate::apply::Actor;
 use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::groups::{Group, Groups};
-use crate::members::{AppSpec, InRole, Invite, Member, WaySet};
+use crate::members::{AppSpec, InRole, Invite, KeyStands, Member, WaySet};
 use crate::ops::{NextGroupKey, WayKeys};
-use crate::state::{Delegation, EntitlementFacts, PendingOpen, RefusedKey, TeamState};
+use crate::state::{Delegation, EntitlementFacts, Life, PendingOpen, RefusedKey, TeamState};
 use crate::waiting::Waiting;
 
 /// The domain of the state hash: a domain string no other hash of the engine uses.
@@ -132,6 +132,16 @@ fn way_number(way: Way) -> u8 {
     }
 }
 
+fn since_when(enc: &mut Enc, value: InRole) {
+    match value {
+        InRole::FromTheStart => enc.u8(0),
+        InRole::Since(at) => {
+            enc.u8(1);
+            enc.u64(at.as_secs());
+        }
+    }
+}
+
 fn member(enc: &mut Enc, value: &Member) {
     let Member {
         id,
@@ -142,13 +152,19 @@ fn member(enc: &mut Enc, value: &Member) {
         state,
         keys: member_keys,
         key_epoch,
+        key_seq,
+        key_stands,
         in_role,
+        admin_since,
+        role_from,
         passkeys,
+        passkey_missed_until,
         recovery,
         invite,
         app,
         added_at,
         removed_at,
+        out_from,
         log_seq,
     } = value;
     enc.raw(id.as_bytes());
@@ -159,13 +175,17 @@ fn member(enc: &mut Enc, value: &Member) {
     enc.str(state.word());
     enc.opt(member_keys.as_ref(), keys);
     enc.u32(key_epoch.get());
-    match in_role {
-        InRole::FromTheStart => enc.u8(0),
-        InRole::Since(at) => {
+    enc.u64(key_seq.get());
+    match key_stands {
+        KeyStands::InUse => enc.u8(0),
+        KeyStands::Due { since } => {
             enc.u8(1);
-            enc.u64(at.as_secs());
+            enc.u64(since.get());
         }
     }
+    since_when(enc, *in_role);
+    since_when(enc, *admin_since);
+    enc.u64(role_from.get());
     enc.count(passkeys.len());
     for (id, key) in passkeys {
         enc.bytes(id.as_bytes());
@@ -203,6 +223,8 @@ fn member(enc: &mut Enc, value: &Member) {
     });
     enc.u64(added_at.as_secs());
     enc.opt(*removed_at, |enc, at| enc.u64(at.as_secs()));
+    enc.opt(*passkey_missed_until, |enc, at| enc.u64(at.as_secs()));
+    enc.opt(*out_from, |enc, place| enc.u64(place.get()));
     enc.u64(log_seq.get());
 }
 
@@ -216,6 +238,8 @@ fn device(enc: &mut Enc, value: &Device) {
         label_sealed,
         added_at,
         revoked_at,
+        hold,
+        out_from,
         log_seq,
     } = value;
     enc.raw(id.as_bytes());
@@ -233,6 +257,8 @@ fn device(enc: &mut Enc, value: &Device) {
     enc.opt(label_sealed.as_deref(), |enc, sealed| enc.bytes(sealed));
     enc.u64(added_at.as_secs());
     enc.opt(*revoked_at, |enc, at| enc.u64(at.as_secs()));
+    enc.opt(*hold, |enc, at| enc.u64(at.as_secs()));
+    enc.opt(*out_from, |enc, place| enc.u64(place.get()));
     enc.u64(log_seq.get());
 }
 
@@ -602,7 +628,7 @@ impl TeamState {
     pub(crate) fn canonical_bytes(&self) -> Vec<u8> {
         let TeamState {
             account,
-            kind,
+            life,
             genesis_hash,
             tip,
             members,
@@ -626,7 +652,16 @@ impl TeamState {
         } = self;
         let mut enc = Enc(Vec::new());
         enc.raw(account.as_bytes());
-        enc.str(kind.as_str());
+        match life {
+            Life::Open => enc.u8(0),
+            Life::Deleted { by, at } => {
+                enc.u8(1);
+                enc.u64(by.seq.get());
+                enc.raw(by.hash.as_bytes());
+                enc.u64(by.restores.get());
+                enc.u64(at.as_secs());
+            }
+        }
         enc.opt(genesis_hash.as_ref(), |enc, hash| enc.raw(hash.as_bytes()));
         // The chain: the head (the chain id is the account's), the leader's stamp of the newest entry
         // and the restore epoch.

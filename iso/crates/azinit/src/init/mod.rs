@@ -46,6 +46,7 @@ pub mod disks;
 pub mod firewall;
 pub mod format;
 pub mod health;
+pub mod installer;
 pub mod invitation;
 pub mod jobs;
 pub mod liveness;
@@ -847,6 +848,12 @@ pub fn main(args: &[String]) {
     let (tx, rx) = mpsc::channel::<Request>();
     power::install_signals(tx.clone());
     power::watch_power_button(tx.clone());
+
+    // a server that was started from the ISO is no node: it takes the orders that set it up, or starts its disk
+    if installer::started_from() == installer::StartedFrom::Iso {
+        let power = installer::run(&rx);
+        shutdown(power, None, None, &[], wd);
+    }
 
     let cfg = match await_config(&rx) {
         Ok(cfg) => cfg,

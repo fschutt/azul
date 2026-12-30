@@ -28,6 +28,11 @@ const MOST_TRIED: usize = 8;
 pub(crate) struct Memory {
     /// The newest head whose entry was checked and accepted. None before the first one.
     newest: Option<At>,
+    /// The newest head that another device of the same person has seen: the one that let this device in, and wrote it into its note. It
+    /// counts until this device has accepted a head itself.
+    ///
+    /// Example: Anna's old phone has seen version 90. Her new laptop asks a server that was broken into, and it shows version 40.
+    noted: Option<Served>,
     /// How often the storage was set back to a copy, as far as this device has accepted it.
     epoch: RestoreEpoch,
     /// A restore that this device has accepted, and whose loss the caller has not made good yet.
@@ -121,9 +126,25 @@ impl Memory {
     pub(crate) fn fresh(restore: Option<&VerifiedRestore>, space: SpaceId) -> Memory {
         Memory {
             newest: None,
+            noted: None,
             epoch: Seen::fresh(restore, space).restore_epoch,
             open: None,
             trying: Trying::default(),
+        }
+    }
+
+    /// The same, when another device of the person has told how far the space is. Its number of restores counts like one of this device:
+    /// it had read the signed record.
+    pub(crate) fn noted(
+        restore: Option<&VerifiedRestore>,
+        space: SpaceId,
+        newest: Served,
+    ) -> Memory {
+        let fresh = Memory::fresh(restore, space);
+        Memory {
+            noted: Some(newest),
+            epoch: fresh.epoch.max(newest.restore_epoch),
+            ..fresh
         }
     }
 
@@ -220,15 +241,28 @@ impl Memory {
     pub(crate) fn after(&self, weighed: Weighed, newest: Option<At>) -> Memory {
         Memory {
             newest,
+            // What was accepted is at least as new as the noted head, or a signed restore explains it.
+            noted: None,
             epoch: weighed.epoch,
             open: weighed.open,
             trying: self.trying.clone(),
         }
     }
 
+    /// The number of the newest head that is known here. A server that has not come so far says so.
+    pub(crate) fn number(&self) -> Option<Version> {
+        self.last().map(|(number, _)| number)
+    }
+
+    /// The number and the hash of the newest head, by this device or by the note of another one.
+    fn last(&self) -> Option<(Version, Hash48)> {
+        let own = self.newest.as_ref().map(|head| (head.number, head.value));
+        own.or_else(|| self.noted.map(|head| (head.version, head.value_hash)))
+    }
+
     fn seen(&self) -> Seen {
         Seen {
-            version: self.newest.as_ref().map(|head| head.number),
+            version: self.last().map(|(number, _)| number),
             restore_epoch: self.epoch,
         }
     }
@@ -275,7 +309,7 @@ impl Memory {
             restore_epoch: restores,
             value_hash: value,
         };
-        let hash = self.newest.as_ref().map(|head| head.value);
+        let hash = self.last().map(|(_, hash)| hash);
         match judge(&seen, &served, hash, restore, space) {
             Standing::InSync | Standing::Behind => Ok(as_before),
             Standing::Restored { epoch } => Ok(restored(epoch)),
@@ -325,6 +359,14 @@ impl Memory {
         }
         if let Some(after) = after {
             map = map.put(8, Value::Bytes(after.to_head_value()));
+        }
+        if let Some(noted) = &self.noted {
+            let noted = [
+                Value::Uint(noted.version.get()),
+                Value::Bytes(noted.value_hash.as_bytes().to_vec()),
+                Value::Uint(noted.restore_epoch.get()),
+            ];
+            map = map.put(9, Value::Array(noted.to_vec()));
         }
         let value = map.build().map_err(|_| Why::Unreadable)?;
         encode(&value, &Form::OBJECT).map_err(|_| Why::Unreadable)
@@ -380,8 +422,18 @@ impl Memory {
             after,
             entries: entries.iter().map(tried).collect::<Option<_>>()?,
         };
+        let noted = match map.opt_array(9).ok()? {
+            Some([number, hash, restores]) => Some(Served {
+                version: Version::new(number.as_uint()?)?,
+                value_hash: Hash48::from_bytes(hash.as_bytes()?.try_into().ok()?),
+                restore_epoch: RestoreEpoch::new(restores.as_uint()?),
+            }),
+            Some(_) => return None,
+            None => None,
+        };
         map.finish().ok()?.is_empty().then_some(Memory {
             newest,
+            noted,
             epoch,
             open,
             trying,

@@ -109,6 +109,8 @@ fn x_ar5b_5_the_questions_of_the_money_path_are_answered_by_the_typed_value() {
     }
     assert!(!refused(409, "checkout_paid").is_lock_refused());
     assert!(refused(409, "checkout_paid").is_checkout_paid());
+    assert!(refused(409, "price_changed").is_price_changed());
+    assert!(!refused(409, "price_changed").is_lock_refused());
     for word in ["token_used", "bad_token", "token_expired", "unknown_issuer"] {
         assert!(refused(400, word).is_useless_token(), "{word}");
     }

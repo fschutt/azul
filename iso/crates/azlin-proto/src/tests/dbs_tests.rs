@@ -185,7 +185,7 @@ fn arch31_4p_one_transport_serves_every_handle_without_being_cloned() {
         (Db::Accounts, "select * from drives"),
         (Db::Biz, "select * from checkouts"),
     ] {
-        let h = all.get(db).expect("the physical database has all four");
+        let h = all.get(db).expect("the physical database has all eight");
         crate::hrana::ready(h.query(sql, vec![])).expect("its own table");
         assert_eq!(h.counts().foreign, 0);
     }
@@ -195,7 +195,7 @@ fn arch31_4p_one_transport_serves_every_handle_without_being_cloned() {
         "one transport, three requests"
     );
     let again = all.clone();
-    assert_eq!(again.held().len(), 4);
+    assert_eq!(again.held().len(), 8);
 }
 
 /// A sub-select is read like the statement it is, a table of every database is any handle's, and a name the matrix does not list (a node's own SQLite
@@ -219,7 +219,7 @@ fn arch31_4p_the_guard_reads_sub_selects_and_lets_the_shared_and_unknown_tables_
         crate::hrana::ready(ctl.query(sql, vec![])).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
     }
     assert_eq!(http.requests(), 5);
-    // the node-written tables are `ctl`'s file until 4b and 4c, for the node databases too
+    // `fleet` lies beside `ctl` until somebody moves it, so a handle for that address takes the tables of both
     let (fleet, _) = handle(Db::Fleet, Mode::Refuse);
     assert!(foreign_table(fleet.db(), "select * from restore_requests").is_none());
     assert_eq!(
@@ -256,13 +256,84 @@ fn arch31_4p_in_the_counting_mode_a_foreign_statement_is_sent_and_counted() {
     assert_eq!(counts.first[1].0, "blocks");
 }
 
-/// The handles a process holds: all four over one physical database for the dev stack, a subset for a process that may not open the others.
+/// A database with an address of its own takes its own tables and those that every database has. A statement for the database that it lay
+/// beside is refused before it is sent, so a program that still means the old address is told and does not write into the wrong one.
+#[test]
+fn a_database_with_its_own_address_takes_no_table_of_ctl() {
+    let http = Counting::answering(200, ONE_RESULT);
+    let client = Client::new(http.clone(), "http://db.test", None);
+    for (db, own, others) in [
+        (
+            Db::Tele,
+            "node_status",
+            ["nodes", "bucket_frozen", "node_logs", "images"],
+        ),
+        (
+            Db::Fleet,
+            "disk_states",
+            ["nodes", "node_status", "node_logs", "images"],
+        ),
+        (
+            Db::Bulk,
+            "node_logs",
+            ["nodes", "node_status", "disk_states", "images"],
+        ),
+        (
+            Db::Rel,
+            "images",
+            ["nodes", "node_status", "disk_states", "node_logs"],
+        ),
+        (
+            Db::Ctl,
+            "nodes",
+            ["node_status", "disk_states", "node_logs", "images"],
+        ),
+    ] {
+        let handle = Handle::apart(db, client.clone());
+        for table in [own, "leases", "schema_meta"] {
+            crate::hrana::ready(handle.query(&format!("select * from {table}"), vec![]))
+                .unwrap_or_else(|e| panic!("{table} at {}: {e:?}", db.name()));
+        }
+        let before = http.requests();
+        for table in others {
+            let e = crate::hrana::ready(handle.query(&format!("select * from {table}"), vec![]))
+                .expect_err("a table of another database");
+            assert_eq!(wrong(&e).2, db.name(), "{table}");
+        }
+        assert_eq!(http.requests(), before, "none of them was sent");
+    }
+}
+
+/// A program asks for the database it means. Before the move the handle of `ctl` answers for the four beside it, afterwards their own; for the
+/// operator's three there is never another one.
+#[test]
+fn a_program_finds_a_database_before_and_after_it_was_moved() {
+    let http = Counting::answering(200, ONE_RESULT);
+    let client = Client::new(http, "http://db.test", None);
+    let before = Dbs::new().with(Handle::new(Db::Ctl, client.clone(), Mode::Refuse));
+    for db in [Db::Ctl, Db::Rel, Db::Fleet, Db::Tele, Db::Bulk] {
+        let found = before.at(db).expect("it lies at the address of ctl");
+        assert_eq!(found.db(), Db::Ctl);
+        let table = crate::schema::tables_in(crate::schema::own_sql(db));
+        let table = table.first().expect("a file has tables");
+        crate::hrana::ready(found.query(&format!("select * from {table}"), vec![]))
+            .unwrap_or_else(|e| panic!("{table}: {e:?}"));
+    }
+    for db in [Db::Ops, Db::Accounts, Db::Biz] {
+        assert!(before.at(db).is_none(), "{}", db.name());
+    }
+    let after = before.with(Handle::apart(Db::Tele, client));
+    assert_eq!(after.at(Db::Tele).map(Handle::db), Some(Db::Tele));
+    assert_eq!(after.at(Db::Fleet).map(Handle::db), Some(Db::Ctl));
+}
+
+/// The handles a process holds: all eight over one physical database for the dev stack, a subset for a process that may not open the others.
 #[test]
 fn arch31_4p_a_process_holds_the_handles_it_may_open() {
     let http = Counting::answering(200, ONE_RESULT);
     let client = Client::new(http, "http://db.test", None);
     let all = Dbs::one_physical(&client, Mode::Count);
-    assert_eq!(all.held(), [Db::Ctl, Db::Ops, Db::Accounts, Db::Biz]);
+    assert_eq!(all.held(), Db::ALL);
     assert_eq!(all.get(Db::Biz).map(Handle::db), Some(Db::Biz));
     let token_server = Dbs::new()
         .with(Handle::new(Db::Ctl, client.clone(), Mode::Refuse))

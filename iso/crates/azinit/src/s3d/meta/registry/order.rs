@@ -11,13 +11,12 @@
 use azlin_proto::raft::{OrderFrom, RaftRequest, RaftResponse};
 use azlin_regbase::{AccountId, LeaderTime, LogIndex, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
-use azlin_registry::dispatch::{
-    apply_batch, Answer, Answered, Checks, Command, Entry, Kind, Sender,
-};
+use azlin_registry::dispatch::{apply_batch, Answer, Answered, Command, Entry, Kind, Sender};
 use azlin_registry::ApplyCtx;
 use rusqlite::Transaction;
 
 use super::super::db::{MetaDb, MetaError};
+use super::checks::Checker;
 use super::SqlRegistry;
 use crate::s3d::native::answer::Refused;
 use crate::s3d::NodeError;
@@ -54,7 +53,7 @@ pub fn request_with(order: &Command, objects: RaftRequest) -> RaftRequest {
 
 /// The account that the order in these bytes is about. `None`: it is about none, or the bytes do not read.
 #[must_use]
-pub fn line_of(order: &[u8]) -> Option<AccountId> {
+pub fn account_of(order: &[u8]) -> Option<AccountId> {
     let order: Command = from_slice(order).ok()?;
     order.account()
 }
@@ -126,7 +125,7 @@ pub fn apply(
     tx: &Transaction<'_>,
     index: u64,
     logged: &Logged<'_>,
-    checks: &Checks<'_>,
+    checker: &Checker,
 ) -> Result<RaftResponse, MetaError> {
     let unread = |why: String| MetaError::Encoding(format!("an order of the registry: {why}"));
     let order: Command = from_slice(logged.order).map_err(|why| unread(why.to_string()))?;
@@ -140,12 +139,12 @@ pub fn apply(
             LogIndex::new(index),
             LeaderTime::from_secs(now),
         ),
-        checks,
+        checks: &checker.checks(),
     };
     let (answered, objects) = match logged.objects {
         None => (alone(tx, &entry, &order)?, None),
         Some(change) => {
-            let change = |tx: &Transaction<'_>| MetaDb::apply(tx, index, change);
+            let change = |tx: &Transaction<'_>| MetaDb::apply_objects(tx, index, change);
             match both(tx, &entry, &order, change)? {
                 Outcome::Answered { answered, objects } => (answered, objects),
                 Outcome::ObjectsRefused(refused) => return Ok(refused),

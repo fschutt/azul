@@ -2,8 +2,9 @@
 //! status and its abandon, and a voucher.
 
 use azlin_contract::{
-    AbandonAnswer, AbandonWire, Cents, CheckoutAnswer, CheckoutStatusWire, Currency, Months,
-    Prepay, PriceLadder, ReceiptWire, TierOffer, TiersAnswer, VatId, BUSINESS_VAT_ID_FIELD,
+    AbandonAnswer, AbandonWire, Cents, CheckoutAnswer, CheckoutRefusal, CheckoutStatusWire, Currency,
+    Months, Prepay, PriceLadder, ReceiptWire, TierOffer, TiersAnswer, VatId, BUSINESS_VAT_ID_FIELD,
+    SHOWN_FIELD,
 };
 
 use super::*;
@@ -129,6 +130,8 @@ impl Tier {
 /// The token server's tier list (`GET /v1/tiers`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Tiers {
+    /// The number of the signed price list that these prices are from; an order names it ([`Quote::list`]). 0: nothing is on sale.
+    pub list: u64,
     pub tiers: Vec<Tier>,
     /// The payment methods a checkout takes: `sepa`, `card`, ...
     pub methods: Vec<String>,
@@ -157,6 +160,7 @@ impl Tiers {
             .map(Tier::of_offer)
             .collect::<Result<Vec<Tier>, TokenError>>()?;
         Ok(Tiers {
+            list: answer.ladder.map_or(0, |ladder| ladder.version),
             tiers,
             methods: answer.methods,
             withdrawal_consent: answer.legal.withdrawal_consent,
@@ -521,27 +525,27 @@ impl<'a> TokenServer<'a> {
         self.bundle_of(&value)
     }
 
-    /// A checkout of `tier` for `months` months (1, 3, 6, 12 or 24) paid by `method` (`sepa`,
+    /// A checkout of what the buyer was shown in `quote` (a tier for 1, 3, 6, 12 or 24 months), paid by `method` (`sepa`,
     /// `card`, ...): where the browser pays. Its sign-up is sealed to `claim` (the public half
     /// is sent, `claim_kem`, or `claim_key` for an X25519 key of before); the drive comes with
     /// [`Self::checkout_status`], opened with it.
     pub fn checkout(
         &self,
-        tier: &str,
-        months: u32,
+        quote: &Quote,
         method: &str,
         claim: &ClaimKey,
         grant: CheckoutFor<'_>,
     ) -> Result<Checkout, TokenError> {
         let mut body = json!({
-            "tier": tier.trim(),
-            "months": months,
+            "tier": quote.tier.trim(),
+            "months": quote.months,
             "method": method.trim(),
         });
+        body[SHOWN_FIELD] = json!(quote.shown(grant));
         claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;
-        let checkout = checkout_of(&value, months)?;
+        let checkout = checkout_of(&value, quote.months)?;
         if checkout.checkout_id.is_empty() || checkout.pay_url.is_empty() {
             return Err(TokenError::Protocol(String::from(
                 "the checkout has no id or no payment page",
@@ -571,7 +575,7 @@ impl<'a> TokenServer<'a> {
         }
     }
 
-    /// A checkout of `tier` for `months` months paid through `via` (claim contract v1,
+    /// A checkout of what the buyer was shown in `quote`, paid through `via` (claim contract v1,
     /// extended): its sign-up sealed to `claim` (the public half is sent), and the whole answer -
     /// its `surface` (a fields page with a client secret, a hosted page, a page for the browser)
     /// and `return` pages, for azlin-pay to check. The answer holds a client secret: never print
@@ -582,21 +586,21 @@ impl<'a> TokenServer<'a> {
     /// No answer, a refusal, or an answer without a checkout id.
     pub fn checkout_via(
         &self,
-        tier: &str,
-        months: u32,
+        quote: &Quote,
         via: &CheckoutVia<'_>,
         claim: &ClaimKey,
         grant: CheckoutFor<'_>,
     ) -> Result<(Checkout, Value), TokenError> {
         let mut body = json!({
-            "tier": tier.trim(),
-            "months": months,
+            "tier": quote.tier.trim(),
+            "months": quote.months,
             "provider": via.provider.trim(),
             "method": via.method.trim(),
             "surface": via.surface.trim(),
             "vat_country": via.vat_country.trim().to_ascii_uppercase(),
             "withdrawal_consent": via.withdrawal_consent,
         });
+        body[SHOWN_FIELD] = json!(quote.shown(grant));
         // The payer's details go only where the method's provider wants them in this request;
         // the token server passes them on and keeps none.
         if !via.payer.is_empty() {
@@ -611,14 +615,14 @@ impl<'a> TokenServer<'a> {
         claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;
-        let checkout = checkout_of(&value, months)?;
+        let checkout = checkout_of(&value, quote.months)?;
         if checkout.checkout_id.is_empty() {
             return Err(TokenError::Protocol(String::from("the checkout has no id")));
         }
         Ok((checkout, value))
     }
 
-    /// A cash checkout of `tier` for `months` months (cash contract v1): `POST /v1/checkout
+    /// A cash checkout of what the buyer was shown in `quote` (cash contract v1): `POST /v1/checkout
     /// {"method": "cash"}` with the VAT country and the order's consent, its sign-up sealed to
     /// `claim` - no provider, no surface: the token server answers the activation code, the
     /// address to post the cash to and the checkout's end, all in the answer for azlin-pay to
@@ -629,8 +633,7 @@ impl<'a> TokenServer<'a> {
     /// No answer, a refusal, or an answer without a checkout id.
     pub fn checkout_cash(
         &self,
-        tier: &str,
-        months: u32,
+        quote: &Quote,
         vat_country: &str,
         business_vat_id: Option<&VatId>,
         withdrawal_consent: bool,
@@ -638,21 +641,56 @@ impl<'a> TokenServer<'a> {
         grant: CheckoutFor<'_>,
     ) -> Result<(Checkout, Value), TokenError> {
         let mut body = json!({
-            "tier": tier.trim(),
-            "months": months,
+            "tier": quote.tier.trim(),
+            "months": quote.months,
             "method": crate::cash::CASH_METHOD,
             "vat_country": vat_country.trim().to_ascii_uppercase(),
             "withdrawal_consent": withdrawal_consent,
         });
+        body[SHOWN_FIELD] = json!(quote.shown(grant));
         name_business(&mut body, business_vat_id);
         claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;
-        let checkout = checkout_of(&value, months)?;
+        let checkout = checkout_of(&value, quote.months)?;
         if checkout.checkout_id.is_empty() {
             return Err(TokenError::Protocol(String::from("the checkout has no id")));
         }
         Ok((checkout, value))
+    }
+
+    /// What `months` months of `tier` cost under the price lock `lock` now, for a computer that does not know the price of the lock
+    /// (another one paid for it). It sends an order that names no price: the token server makes none and answers what it costs. The
+    /// buyer sees that price, and the order that he then places names it as the most he pays.
+    ///
+    /// # Errors
+    ///
+    /// No answer, or another refusal ([`TokenError::is_lock_refused`]: the lock counts no more).
+    pub fn renewal_price(
+        &self,
+        tier: &str,
+        months: u32,
+        method: &str,
+        lock: &crate::vault::RenewalLock,
+    ) -> Result<Cents, TokenError> {
+        let claim = ClaimKey::generate().map_err(|e| TokenError::Config(e.to_string()))?;
+        let mut body = json!({
+            "tier": tier.trim(),
+            "months": months,
+            "method": method.trim(),
+        });
+        claim.add_to_request(&mut body);
+        CheckoutFor::Renewal(lock).add_to(&mut body);
+        let reply = self.exchange(Method::Post, "/v1/checkout", None, Some(&body))?;
+        if reply.is_success() {
+            return Err(TokenError::Protocol(String::from(
+                "the token server took an order that names no price",
+            )));
+        }
+        match serde_json::from_slice::<CheckoutRefusal>(&reply.body) {
+            Ok(CheckoutRefusal::PriceChanged { now: Some(price) }) => Ok(price),
+            Ok(_) | Err(_) => Err(super::refusal(&reply, false)),
+        }
     }
 
     /// `POST /v1/checkout` of the order `body`, named by one key per attempt: the attempt is its
