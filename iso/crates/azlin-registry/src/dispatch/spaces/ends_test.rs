@@ -1,7 +1,8 @@
 //! A new key names where each log of the space ended.
 
 use azlin_chain::{LogRecordEnd, Position};
-use azlin_regbase::{Place, RecordNumber};
+use azlin_guest_proof::testkit::Servers;
+use azlin_regbase::{KeyEpoch, Place, RecordNumber};
 use azlin_seams::Hash48;
 use azlin_space_log::UpTo;
 use azlin_spaces::{GrantRole, HistoryMode, RekeyReason, TableName};
@@ -27,9 +28,26 @@ fn place(number: u64) -> RecordPlace {
     }
 }
 
+/// The row of the key with which these servers sign.
+fn key_row(servers: &Servers, state: KeyState) -> Change {
+    Change::PutKeyEpoch(KeyEpochRow {
+        group: MetaGroupId::FIRST,
+        kind: KeyKind::Credential,
+        epoch: KeyEpoch::new(1),
+        public: servers.key().clone(),
+        cert: None,
+        not_before: at(0),
+        not_after: at(u64::from(u32::MAX)),
+        state,
+        failure: None,
+        sealed: Vec::new(),
+    })
+}
+
 /// Alice, Bob and Carol write in the space.
 fn three_writers() -> Bed {
     let mut bed = Bed::new(HistoryMode::Full);
+    bed.commits(&[key_row(&Servers::default(), KeyState::Active)]);
     for n in [BOB, CAROL] {
         bed.lets_in(person(n), GrantRole::Editor);
     }
@@ -99,14 +117,12 @@ fn table(bed: &Bed, space: SpaceId, ends: &[(LogName, u64)]) -> Signed<SignedEnd
         log: *log,
         end: place(*number),
     };
-    let says = SignedEnds {
+    Servers::default().sign(SignedEnds {
         account: account(),
         space,
         at: at(bed.now),
         ends: ends.iter().map(row).collect(),
-    };
-    let signed = Signed::new(says, keys(ALICE).signer().id(), vec![7; 64]);
-    signed.expect("a table in order")
+    })
 }
 
 fn bytes(table: &Signed<SignedEnds>) -> Vec<u8> {
@@ -233,8 +249,7 @@ fn the_table_beside_a_key_is_the_one_that_its_entry_names() {
     let right = table(&bed, SPACE, &[(CHAT, 1)]);
     let mut later = right.told().clone();
     later.at = at(bed.now - 60);
-    let other = Signed::new(later, keys(ALICE).signer().id(), vec![7; 64]);
-    let other = other.expect("a table in order");
+    let other = Servers::default().sign(later);
     let no_entry = || Err(Refused::List(ListSays::NoEntry));
     for (named, beside, what) in [
         (Some(&right), None, "it did not come"),
@@ -254,6 +269,36 @@ fn the_table_beside_a_key_is_the_one_that_its_entry_names() {
     let invented = table(&bed, SPACE, &[(CHAT, 1), (PLANS, 5)]);
     let said = makes_a_key(&mut bed, 2, Some(&invented), Some(&invented));
     assert_eq!(said, wrong(&[PLANS]), "nobody has ever written there");
+}
+
+/// Each of these tables is right in every row. A thief has the laptop of a manager and would like to have an entry that no device can check.
+#[test]
+fn a_table_that_the_group_has_not_signed_does_not_come_in() {
+    let mut bed = three_writers();
+    writes(&mut bed, BOB, CHAT, 1);
+    let right = table(&bed, SPACE, &[(CHAT, 1)]);
+    let mut earlier = right.told().clone();
+    earlier.at = at(bed.now - 60);
+    let set = right.signatures().to_vec();
+    let moved = Signed::new(earlier, right.signer(), set).expect("a table in order");
+    let bare = Signed::new(right.told().clone(), right.signer(), Vec::new());
+    let bare = bare.expect("a table in order");
+    for (table, what) in [(&moved, "another time"), (&bare, "no signature")] {
+        let said = makes_a_key(&mut bed, 2, Some(table), Some(table));
+        assert_eq!(said, Err(Refused::List(ListSays::NoEntry)), "{what}");
+    }
+    let by_nobody = Servers::new(9).sign(right.told().clone());
+    let said = makes_a_key(&mut bed, 2, Some(&by_nobody), Some(&by_nobody));
+    assert_eq!(said, wrong(&[CHAT]), "nobody knows this key");
+
+    // Somebody else has the key of the group by now, and it was taken back.
+    bed.commits(&[key_row(&Servers::default(), KeyState::Revoked)]);
+    let said = makes_a_key(&mut bed, 2, Some(&right), Some(&right));
+    assert_eq!(said, wrong(&[CHAT]));
+    // The month is over, and the key before counts for what it has signed.
+    bed.commits(&[key_row(&Servers::default(), KeyState::Previous)]);
+    let said = makes_a_key(&mut bed, 2, Some(&right), Some(&right));
+    assert!(said.is_ok(), "{said:?}");
 }
 
 /// Nobody has written since, so the table is right in every row. It counts for ten minutes all the same, because whoever reads the entry later cannot see
