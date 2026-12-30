@@ -48,6 +48,7 @@ layout | text3-suite-wip coretext_tests wpt_tests DISABLED_hint_vs_freetype | ha
 libs/azci | real-network-tests real-node-tests real-keychain real-gh-tests | harmless | more tests run with it
 libs/azproxy | real-bench real-relay-database real-network loopback-bench | harmless | more tests run with it
 libs/azrun | real-engine-tests | harmless | more tests run with it
+libs/compress | default pictures | harmless | without it a block of a rewritten picture gets the answer "this program cannot open it"
 libs/compress | real-corpus-tests | harmless | more tests run with it
 libs/doc-sync | tests-by-hand | harmless | more tests run with it
 libs/erp-glue | lane-l2 lane-l3a lane-l3b lane-l3c | harmless | more tests run with it
@@ -90,6 +91,7 @@ libs/fn | https | harmless | adds a client for the hosts that a function names, 
 libs/guest-proof | testkit | harmless | adds teams with keys of their own, for tests only
 libs/mail-core | space | harmless | adds the mailbox of a person in a space over azlin/1
 libs/linkkit | testing | harmless | adds a storage with one link in memory, for tests only
+libs/linkkit | default pictures | harmless | without it a block of a rewritten picture gets the answer "this program cannot open it"
 libs/linkkit | unpack | harmless | adds the decoders for the files of a link
 libs/space-log | testkit | harmless | adds people with keys and a log in memory, for tests only
 libs/storage | runtime | harmless | adds the shared runtime alone
@@ -134,7 +136,7 @@ libs/appkit-config | default trust | harmless | the settings of the certificates
 libs/azci | default gui metrics-db mesh embedded install | harmless | parts of the program
 libs/azproxy | default server install smaller keyring keyring-static desktop | harmless | parts of the program
 libs/azrun | default runner sandbox | harmless | parts of the program
-libs/cloud-kit | default encryption state-db | harmless | parts of the library
+libs/cloud-kit | default pictures encryption state-db | harmless | parts of the library
 libs/contain | waits-for-engine | harmless | the order in which two handlers of a crash are set
 libs/credits | server | harmless | the half for the token server
 libs/crypto | default os-rng wasm-js rsa-blinding serde | harmless | where the random numbers of the system come from
@@ -156,7 +158,7 @@ libs/pim | default | harmless | turns nothing on
 libs/review-link | default azul link-dynamic | harmless | how it is linked
 libs/routing | default http | harmless | parts of the library
 libs/seams | os-rng | harmless | where the random numbers of the system come from
-libs/storage | default opendal sql sealed-stream encryption index-cache | harmless | parts of the library
+libs/storage | default pictures opendal sql sealed-stream encryption index-cache | harmless | parts of the library
 libs/storage-azul | default azul link-dynamic | harmless | how it is linked
 libs/storage-sdk | default std engine | harmless | parts of the library
 libs/tasks-core | default space | harmless | parts of the library
