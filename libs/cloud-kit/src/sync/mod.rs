@@ -5603,6 +5603,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
                 scan,
                 base_after,
                 restore_epoch,
+                ignore_file,
             );
         }
         if hooks.cancelled() {
