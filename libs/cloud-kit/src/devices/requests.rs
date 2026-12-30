@@ -5,15 +5,12 @@
 //! (`azmail_core::mail_in`). This module is the part that asks the storage and the signed lists.
 
 use azlin_chain::{Home, Position};
-use azlin_client::{Found, Unneeded};
+use azlin_client::{Found, Instead, Unneeded};
 use azlin_known::Read;
 use azlin_regbase::{RequestId, Sent, SignatureSet};
-use azlin_requests::{
-    key::{request_key, secret_for},
-    Listed,
-};
-use azlin_seams::{OsEntropy, SpaceId};
-use azlin_spaces::RequestRow;
+use azlin_requests::{key::secret_for, Listed};
+use azlin_seams::{MemberId, OsEntropy, SpaceId};
+use azlin_spaces::{Grant, GrantRole, Grantee, RequestRow};
 use azlin_sync_node::{
     BeforeRecord, DeviceAuthor, Order, RecordAuthor, RecordText, SignedRecord, What, WhichLog, LOG_RECORD_V2,
 };
@@ -91,35 +88,45 @@ impl SpaceRequests {
         Ok(seen.list.state().requests().cloned().collect())
     }
 
-    /// The secret keys of a request, the one that the list names first. The others are for files that were on their way when it got a new
-    /// one: each key of the space gives one.
+    /// The secret half of the key of a request. It is made from the key that the space had when the request was made, so every key of the space
+    /// is tried, the newest first.
     ///
-    /// The list is empty when this computer has no key of the space. The first one is not the one of the list when that was made from a key
-    /// of the space which this computer does not get; the files to it do not open here then, and they stay.
+    /// `None`: this computer does not have that key of the space. It came later than that key and does not get the older ones, or its keys
+    /// are still on their way.
     ///
     /// # Errors
     ///
     /// The keys of the space could not be read.
-    pub fn secrets(&self, row: &RequestRow) -> Result<Vec<KemSecret>, Fault> {
+    pub fn secret(&self, row: &RequestRow) -> Result<Option<KemSecret>, Fault> {
         let seen = self.device.space(self.space, HowNew::Minutes)?;
-        let (request, key) = (&row.request.request, &row.request.key);
-        let (mut newest, mut older) = (Vec::new(), Vec::new());
         let mut epoch = seen.list.state().key_epoch();
         while let Some(number) = epoch {
             if let Read::Known(of_space) = seen.keys.numbered(number) {
                 let seal = of_space.k_seal();
-                match secret_for(key, seal.expose(), &self.space, request) {
-                    Some(secret) => newest.push(secret),
-                    None => {
-                        let pair = request_key(key.suite(), seal.expose(), &self.space, request);
-                        older.extend(pair.ok().map(|(_, secret)| secret));
-                    }
+                let secret = secret_for(&row.request.key, seal.expose(), &self.space, &row.request.request);
+                if secret.is_some() {
+                    return Ok(secret);
                 }
             }
             epoch = number.prev();
         }
-        newest.append(&mut older);
-        Ok(newest)
+        Ok(None)
+    }
+
+    /// The member who was let in to send files to this request. For a mailbox that is the mail server, so a program can name it when something
+    /// is wrong with a mail.
+    ///
+    /// # Errors
+    ///
+    /// The lists could not be read.
+    pub fn sender(&self, request: RequestId) -> Result<Option<MemberId>, Fault> {
+        let seen = self.device.space(self.space, HowNew::Minutes)?;
+        let of_this = |grant: &&Grant| grant.role == GrantRole::Uploader { request };
+        let grant = seen.list.state().active_grants().find(of_this);
+        Ok(grant.and_then(|grant| match grant.grantee {
+            Grantee::Member(member) | Grantee::External { member, .. } => Some(member),
+            Grantee::Group(_) | Grantee::Capability(_) => None,
+        }))
     }
 
     /// What lies in a request, as one server says. Whoever takes it in checks each file ([`azlin_requests::adopt()`]).
@@ -165,7 +172,10 @@ impl SpaceRequests {
             name: name_of(file),
             hash: file.hash,
         });
-        let taken = Unneeded::taken_in(self.space, names.collect()).map_err(computer)?;
+        // The mail is in its folder, or a person throws the file away. Which packs the folder is in now only the drive knows, and it has said
+        // that enough servers hold them.
+        let instead = Instead::NothingWasNeeded;
+        let taken = Unneeded::taken_in(self.space, names.collect(), instead).map_err(computer)?;
         let became = self.device.asked(|| {
             let order = self.signed(taken.order())?;
             let order = taken.clone().ordered(order).map_err(computer)?;

@@ -4,8 +4,11 @@ use azlin_regbase::RequestId;
 use azlin_seams::Stamp;
 use azlin_space_log::UpTo;
 use azlin_spaces::{FileRequest, HistoryMode, SpaceOp};
+use azlin_wire::verbs::WhyUnsound;
 
 use super::super::bed::*;
+use super::super::sealed::Unsound;
+use super::super::Refused;
 use super::*;
 use crate::testkit::FaultyRead;
 
@@ -74,7 +77,7 @@ fn a_right_ends_when_its_day_has_come() {
 fn an_uploader_gets_the_address_and_no_key() {
     let mut bed = Bed::new(HistoryMode::Full);
     let inbox = FileRequest {
-        request: RequestId::from_bytes([0x71; 16]),
+        request: INBOX,
         key: seal_public(DAVE),
         writer: None,
         expires: Some(Stamp::from_secs(bed.now + 3_600)),
@@ -96,6 +99,51 @@ fn an_uploader_gets_the_address_and_no_key() {
     let keys = team.keys_now(at(bed.now)).expect("the whole log");
     let nobody = missing(&bed.reg, &bed.list(), &keys, None, 10);
     assert_eq!(nobody, Ok((Vec::new(), Rest::End)));
+}
+
+/// Dave sends to another request from now on, and nobody has brought him its address. The one that lies there is the one of the old request, and
+/// nobody may take it for the new one: Dave would seal his files to the wrong key.
+#[test]
+fn the_address_of_an_old_request_is_not_the_new_one() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    let inbox = |request, key| FileRequest {
+        request,
+        key,
+        writer: None,
+        expires: None,
+        most_files: FileRequest::START_FILES,
+        most_bytes: FileRequest::START_SIZE,
+    };
+    let photos = RequestId::from_bytes([0x72; 16]);
+    for request in [
+        inbox(INBOX, seal_public(DAVE)),
+        inbox(photos, seal_public(9)),
+    ] {
+        bed.does(ALICE, SpaceOp::RequestSet(request), Vec::new());
+    }
+    let his = bed.key_of(&person(DAVE)).expect("his key");
+    let old = wrapped(WrapKind::RequestAddress, his, 1);
+    let sends_to = |request| grant(person(DAVE), GrantRole::Uploader { request });
+    bed.does(ALICE, sends_to(INBOX), vec![old.clone()]);
+    let has_it = |bed: &Bed, request| {
+        let there = has(
+            &bed.reg,
+            &bed.list(),
+            person(DAVE),
+            Inside::Address(request),
+            his,
+        );
+        there.expect("a registry that answers")
+    };
+    assert!(has_it(&bed, INBOX));
+    assert!(!has_it(&bed, photos));
+    // The address of the old request does not come in as the one of the new one either.
+    let refused = bed.is_refused(ALICE, sends_to(photos), vec![old]);
+    let wrong = Unsound {
+        epoch: epoch(1),
+        why: WhyUnsound::Context,
+    };
+    assert_eq!(refused, Refused::Key(wrong.into()));
 }
 
 /// In a space without a look back Bob gets the keys from the next one on, and none of the older ones by a link.

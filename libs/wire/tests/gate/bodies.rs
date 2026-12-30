@@ -347,6 +347,15 @@ fn a_restore_of_one_space_has_the_row_of_its_log_and_no_other() {
             "{what}"
         );
     }
+    let other = SpaceId::from_bytes([9; 16]);
+    for of in [RestoreOf::Storage, RestoreOf::Space { space: other }] {
+        let record = SignedRestore { of, ..good.clone() };
+        assert_eq!(
+            ask.entry(&record),
+            Err(Bad::NotAllowed { field: "of" }),
+            "{of:?}"
+        );
+    }
     assert_eq!(Ask::check(&ask), Ok(()));
     assert_eq!(
         Ask::check(&set_back_to(6)),
@@ -374,6 +383,10 @@ fn a_record_is_the_same_whoever_signed_it() {
         },
         SignedRestore {
             rows: TreeRows::new(2).unwrap(),
+            ..first.clone()
+        },
+        SignedRestore {
+            of: RestoreOf::Storage,
             ..first.clone()
         },
         SignedRestore {

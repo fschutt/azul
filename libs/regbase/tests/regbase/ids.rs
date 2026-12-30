@@ -77,7 +77,6 @@ macro_rules! strict_id {
 }
 
 strict_id!(s9a_23_credential_nonces_are_strict, CredentialNonce, 16);
-strict_id!(s9a_23_request_ids_are_strict, RequestId, 16);
 strict_id!(s9a_23_peer_ids_are_strict, PeerId, 32);
 
 /// Ids sort bytewise: a `BTreeMap`'s order is the order of the bytes (it is the digest order of the

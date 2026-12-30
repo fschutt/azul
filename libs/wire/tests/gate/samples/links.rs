@@ -151,6 +151,8 @@ fn changing(rows: &mut Rows) {
             },
             manifest: manifest(),
             request: Setting::Unset,
+            title: title(),
+            message: Setting::Unset,
         },
     });
     rows.add(

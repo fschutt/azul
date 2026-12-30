@@ -128,7 +128,7 @@ impl Role {
 
 /// Which moment of the member list is meant.
 #[derive(Clone, Copy, Debug)]
-enum When {
+pub(crate) enum When {
     /// The place that an author names, and the earliest time that fits.
     At { place: ChainSeq, earliest: UnixTime },
     /// This time.
@@ -267,7 +267,12 @@ impl<'a> Writers<'a> {
 
     /// What a member could do in the space at this moment of the member list, with the team of its account as
     /// `then`.
-    fn caps(&self, (account, member): (AccountId, &MemberId), then: &Then<'_>, when: When) -> Caps {
+    pub(crate) fn caps(
+        &self,
+        (account, member): (AccountId, &MemberId),
+        then: &Then<'_>,
+        when: When,
+    ) -> Caps {
         let time = match when {
             When::At { earliest, .. } => earliest,
             When::On(time) => time,
@@ -315,6 +320,12 @@ impl<'a> Writers<'a> {
             },
             Some(_) | None => true,
         }
+    }
+
+    /// Whether every entry whose time has come was settled. After that the roles are complete for `now`.
+    pub(crate) fn is_settled(&self) -> bool {
+        let mut waiting = self.space.waiting.values();
+        waiting.all(|waiting| waiting.counts_from > self.now)
     }
 
     /// Until when a grant waits that will let this member write, when it stands in the list at or before
@@ -485,8 +496,7 @@ impl<'a> Writers<'a> {
         let Some(own) = self.team(self.space.account) else {
             return Read::NotKnown(Why::NoAnswer);
         };
-        let mut waiting = self.space.waiting.values();
-        if waiting.any(|waiting| waiting.counts_from <= self.now) {
+        if !self.is_settled() {
             return Read::NotKnown(Why::NoAnswer);
         }
         let newest_key = self.space.key_changes().last();

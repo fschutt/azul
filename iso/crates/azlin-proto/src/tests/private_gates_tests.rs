@@ -89,11 +89,6 @@ const CROSS_ALLOWED: &[(&str, &str, &str)] = &[
     ),
     // the servers' databases, which lie beside `ctl`: each row goes before `rel`, `fleet` or `tele` can move
     (
-        "iso/crates/azctl/src/ctl/approvers.rs",
-        "IMAGES_IN_USE",
-        "azctl::ctl::running: the servers in ctl, what each says in tele, the images in rel",
-    ),
-    (
         "iso/crates/azinit/src/s3d/control.rs",
         "poll_snapshot",
         "the buckets that are held in ctl, then their rows in fleet",

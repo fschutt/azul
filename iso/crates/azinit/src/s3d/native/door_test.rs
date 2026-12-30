@@ -1,4 +1,7 @@
 //! The door with real sockets, and in place of the store something that counts what comes to it.
+//!
+//! Each test runs twice ([`Way`]): once with the store in the program of the door, and once with the lines and the wires
+//! between them that two programs have. A client must not notice which of the two it is.
 
 use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,9 +15,9 @@ use azlin_regbase::{ClientVersion, Features, SpaceId};
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{MapEpoch, UploadId};
 use azlin_wire::limits::OBJECT_MOST;
-use azlin_wire::question::Question;
+use azlin_wire::question::{Ask, Question};
 use azlin_wire::refuse::{Refusal, UnsupportedVerb};
-use azlin_wire::values::{ObjectLength, ReadBytes, ReadLength};
+use azlin_wire::values::{Amount, List, ObjectLength, ReadBytes, ReadLength};
 use azlin_wire::verbs::*;
 use bytes::Bytes;
 use tokio::sync::{mpsc, Notify, Semaphore};
@@ -58,6 +61,14 @@ fn get(much: HowMuch) -> ObjectGet {
         },
         from: ReadBytes::new(0).unwrap(),
         much,
+    }
+}
+
+/// A device that listens. What it wants to hear goes into the body, piece by piece.
+fn listens() -> Watch {
+    Watch {
+        cursor: List::new(Vec::new()).unwrap(),
+        first: Amount::of(0),
     }
 }
 
@@ -144,6 +155,35 @@ impl Behind for Behindhand {
                 let _ = out.end();
                 After::Same
             }
+            // sends each piece of the body back, and says how the body ended
+            Question::Watch(_) => {
+                let mut bytes = 0;
+                let mut taken = out.begin(start(Status::Ok)).await;
+                let end = loop {
+                    match body.next(64 << 10).await {
+                        Ok(Some(piece)) => {
+                            bytes += piece.len();
+                            if taken.is_ok() {
+                                taken = out.piece(piece).await;
+                            }
+                        }
+                        Ok(None) => break Ok(()),
+                        Err(broke) => break Err(broke),
+                    }
+                };
+                if taken.is_ok() {
+                    taken = out.end();
+                }
+                self.seen.send(Seen::Body(bytes, end)).unwrap();
+                self.seen.send(Seen::Taken(taken)).unwrap();
+                After::Same
+            }
+            // waits until the client has left
+            Question::LockGet(_) => {
+                out.left().await;
+                self.seen.send(Seen::Taken(Err(Gone::Left))).unwrap();
+                After::Same
+            }
             // reads nothing of its body
             Question::ObjectDelete(_) => {
                 let _ = out.begin(start(Status::Forbidden)).await;
@@ -202,8 +242,52 @@ impl Prove for Echo {
     }
 }
 
+/// Where the store of the test is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// In the program of the door, as in the local test cluster.
+    Here,
+    /// Behind the lines that init makes between two programs, as on a server.
+    #[cfg(target_os = "linux")]
+    Apart,
+}
+
+impl Way {
+    /// What the store hears when the door ends an answer because the client was too slow. The wire between two programs has one word for a
+    /// client to whom nothing more goes.
+    fn too_slow(self) -> Gone {
+        match self {
+            Way::Here => Gone::TooSlow,
+            #[cfg(target_os = "linux")]
+            Way::Apart => Gone::Left,
+        }
+    }
+}
+
+/// The other half of a door whose store is apart.
+#[derive(Debug)]
+enum Behindwards {
+    Here,
+    #[cfg(target_os = "linux")]
+    Apart {
+        served: super::super::served::Served,
+        _proves: super::super::served::Proves,
+    },
+}
+
+impl Behindwards {
+    async fn close(self) {
+        match self {
+            Behindwards::Here => {}
+            #[cfg(target_os = "linux")]
+            Behindwards::Apart { served, .. } => served.close(SOON).await,
+        }
+    }
+}
+
 struct Bed {
     door: Door,
+    other: Behindwards,
     seen: mpsc::UnboundedReceiver<Seen>,
     prove: Arc<Notify>,
     gate: Arc<Semaphore>,
@@ -214,6 +298,17 @@ fn limits() -> Limits {
     Limits::for_memory(ByteSize::gib(1))
 }
 
+/// Whoever moves nothing for two seconds is too slow.
+fn impatient() -> Limits {
+    Limits {
+        pace: azlin_proto::budget::Budget {
+            idle: Secs::new(2),
+            ..limits().pace
+        },
+        ..limits()
+    }
+}
+
 fn socket() -> UdpSocket {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     socket.set_nonblocking(true).unwrap();
@@ -222,14 +317,14 @@ fn socket() -> UdpSocket {
 
 impl Bed {
     /// A door that proves itself at once.
-    fn new(limits: Limits) -> Bed {
-        let bed = Bed::silent(limits);
+    fn new(way: Way, limits: Limits) -> Bed {
+        let bed = Bed::silent(way, limits);
         bed.prove.notify_one();
         bed
     }
 
     /// A door that waits with its proof until the test says so.
-    fn silent(limits: Limits) -> Bed {
+    fn silent(way: Way, limits: Limits) -> Bed {
         let (tell, seen) = mpsc::unbounded_channel();
         let prove = Arc::new(Notify::new());
         let gate = Arc::new(Semaphore::new(0));
@@ -248,9 +343,31 @@ impl Bed {
             provider: Arc::new(hybrid_provider()),
             exporter: LABEL,
         };
-        let door = open(settings, tls, Echo(Arc::clone(&prove)), behind).unwrap();
+        let echo = Echo(Arc::clone(&prove));
+        let (door, other) = match way {
+            Way::Here => (
+                open(settings, tls, echo, behind).unwrap(),
+                Behindwards::Here,
+            ),
+            #[cfg(target_os = "linux")]
+            Way::Apart => {
+                use super::super::served::{prove_for, serve, Most};
+                use super::far::{Far, FarKeys};
+                use crate::util::line::Line;
+                let (asks, answers) = Line::pair().unwrap();
+                let (wants_proofs, makes_them) = Line::pair().unwrap();
+                let other = Behindwards::Apart {
+                    served: serve(answers, behind, Most::of(&limits)).unwrap(),
+                    _proves: prove_for(makes_them, echo).unwrap(),
+                };
+                let keys = FarKeys::new(Line::of(wants_proofs).unwrap()).unwrap();
+                let far = Far::new(Line::of(asks).unwrap()).unwrap();
+                (open(settings, tls, keys, far).unwrap(), other)
+            }
+        };
         Bed {
             door,
+            other,
             seen,
             prove,
             gate,
@@ -279,9 +396,8 @@ fn ok(body: &[u8]) -> Got {
 
 /// A client that does not wait for the proof and asks at once: its question is not even read before the
 /// node has proved itself. RED when the door reads questions first.
-#[tokio::test]
-async fn the_node_proves_itself_first() {
-    let mut bed = Bed::silent(limits());
+async fn the_node_proves_itself_first(way: Way) {
+    let mut bed = Bed::silent(way, limits());
     let client = Client::connect(bed.door.address()).await.unwrap();
     let (mut send, receive) = client.begin(&written(Ping {}, b"")).await;
     send.finish().unwrap();
@@ -298,9 +414,8 @@ async fn the_node_proves_itself_first() {
 
 /// Both ends have the same value of their connection, and another connection has another one: so a proof
 /// that somebody in the middle passes on is good for nothing.
-#[tokio::test]
-async fn each_connection_has_a_value_of_its_own() {
-    let bed = Bed::new(limits());
+async fn each_connection_has_a_value_of_its_own(way: Way) {
+    let bed = Bed::new(way, limits());
     let (one, two) = (bed.client().await, bed.client().await);
     let of_one = one.ask(hello(), b"").await;
     assert_eq!(of_one.body, one.exporter(LABEL));
@@ -309,14 +424,13 @@ async fn each_connection_has_a_value_of_its_own() {
 
 /// A client that offers only classical key exchanges gets no connection, and a door is not opened with
 /// one: neither falls back to it in silence.
-#[tokio::test]
-async fn a_key_exchange_that_is_not_hybrid_gets_nowhere() {
+async fn a_key_exchange_that_is_not_hybrid_gets_nowhere(way: Way) {
     use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
     let classical = || CryptoProvider {
         kx_groups: vec![kx_group::X25519, kx_group::SECP256R1],
         ..default_provider()
     };
-    let bed = Bed::new(limits());
+    let bed = Bed::new(way, limits());
     let refused = Client::connect_with(bed.door.address(), classical()).await;
     assert!(refused.is_err(), "a connection without a hybrid exchange");
     let mut mixed = hybrid_provider();
@@ -327,9 +441,8 @@ async fn a_key_exchange_that_is_not_hybrid_gets_nowhere() {
     }
 }
 
-#[tokio::test]
-async fn bytes_that_are_no_question_get_an_answer_and_reach_nobody() {
-    let mut bed = Bed::new(limits());
+async fn bytes_that_are_no_question_get_an_answer_and_reach_nobody(way: Way) {
+    let mut bed = Bed::new(way, limits());
     let client = bed.client().await;
     let ping = written(Ping {}, b"");
     let changed = |from: usize, new: &[u8]| {
@@ -383,9 +496,8 @@ async fn bytes_that_are_no_question_get_an_answer_and_reach_nobody() {
 /// A body that breaks off is not a body that ended, and neither is one of another length than its header
 /// says: a pack of which only half arrived must never count. RED when the door says `None` for a stream
 /// that was reset, or does not count.
-#[tokio::test]
-async fn a_body_that_breaks_off_is_not_whole() {
-    let mut bed = Bed::new(limits());
+async fn a_body_that_breaks_off_is_not_whole(way: Way) {
+    let mut bed = Bed::new(way, limits());
     let client = bed.client().await;
     let body = b"the whole body";
     assert_eq!(
@@ -433,9 +545,8 @@ async fn a_body_that_breaks_off_is_not_whole() {
 }
 
 /// Whoever is refused in the middle of his body hears with the number of the same status that he can stop.
-#[tokio::test]
-async fn a_body_that_nobody_wants_is_stopped() {
-    let bed = Bed::new(limits());
+async fn a_body_that_nobody_wants_is_stopped(way: Way) {
+    let bed = Bed::new(way, limits());
     let client = bed.client().await;
     let question = written(ObjectDelete { space: SPACE }, b"the first of many names");
     let (send, receive) = client.begin(&question).await;
@@ -450,9 +561,8 @@ async fn a_body_that_nobody_wants_is_stopped() {
 
 /// An answer that the node cannot bring to its end is cut, so that nobody takes half an object for a whole
 /// one. RED when a stream that is dropped ends in the ordinary way, as the library does it.
-#[tokio::test]
-async fn half_an_answer_does_not_look_whole() {
-    let bed = Bed::new(limits());
+async fn half_an_answer_does_not_look_whole(way: Way) {
+    let bed = Bed::new(way, limits());
     let client = bed.client().await;
     let head = HeadGet {
         space: SPACE,
@@ -464,9 +574,8 @@ async fn half_an_answer_does_not_look_whole() {
 }
 
 /// A device that is refused hears why, and then the connection is over with the number of the same status.
-#[tokio::test]
-async fn who_is_refused_hears_it_before_the_end() {
-    let bed = Bed::new(limits());
+async fn who_is_refused_hears_it_before_the_end(way: Way) {
+    let bed = Bed::new(way, limits());
     let client = bed.client().await;
     let got = client.ask(SessionRefresh {}, b"a request").await;
     assert_eq!(got.status, Status::Revoked);
@@ -478,12 +587,14 @@ async fn who_is_refused_hears_it_before_the_end() {
 
 /// Whoever never says who he is loses his connection, also when he asks other things meanwhile; whoever
 /// says it stays.
-#[tokio::test]
-async fn a_stranger_does_not_stay() {
-    let bed = Bed::new(Limits {
-        stranger: Duration::from_millis(1500),
-        ..limits()
-    });
+async fn a_stranger_does_not_stay(way: Way) {
+    let bed = Bed::new(
+        way,
+        Limits {
+            stranger: Duration::from_millis(1500),
+            ..limits()
+        },
+    );
     let (stranger, known) = (bed.client().await, bed.client().await);
     assert_eq!(bed.door.connections(), (2, 2));
     known.ask(hello(), b"").await;
@@ -494,12 +605,14 @@ async fn a_stranger_does_not_stay() {
 }
 
 /// Two places, three clients: the third one is refused, and gets in when another one has left.
-#[tokio::test]
-async fn a_full_node_refuses_and_goes_on() {
-    let bed = Bed::new(Limits {
-        connections: 2,
-        ..limits()
-    });
+async fn a_full_node_refuses_and_goes_on(way: Way) {
+    let bed = Bed::new(
+        way,
+        Limits {
+            connections: 2,
+            ..limits()
+        },
+    );
     let (one, two) = (bed.client().await, bed.client().await);
     assert!(Client::connect(bed.door.address()).await.is_err());
     assert_eq!(two.ask(Ping {}, b"").await, ok(b""));
@@ -515,13 +628,15 @@ async fn a_full_node_refuses_and_goes_on() {
 
 /// When no place is left on trust, a client shows that it gets what is sent to its address, and comes in.
 /// To an honest one that is one round trip more and nothing else.
-#[tokio::test]
-async fn a_client_shows_its_address_when_many_are_there() {
-    let bed = Bed::new(Limits {
-        strangers_on_trust: 0,
-        strangers_on_trust_of_one_address: 0,
-        ..limits()
-    });
+async fn a_client_shows_its_address_when_many_are_there(way: Way) {
+    let bed = Bed::new(
+        way,
+        Limits {
+            strangers_on_trust: 0,
+            strangers_on_trust_of_one_address: 0,
+            ..limits()
+        },
+    );
     let client = bed.client().await;
     assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
 }
@@ -529,13 +644,15 @@ async fn a_client_shows_its_address_when_many_are_there() {
 /// A client takes its question back and asks the next one, again and again, while the node still works on
 /// the first. It gets no more work done at the same time than any other. RED when the door sets no limit
 /// for the streams of a connection.
-#[tokio::test]
-async fn questions_that_were_taken_back_still_count() {
-    let bed = Bed::new(Limits {
-        streams_of_a_stranger: 3,
-        streams: 3,
-        ..limits()
-    });
+async fn questions_that_were_taken_back_still_count(way: Way) {
+    let bed = Bed::new(
+        way,
+        Limits {
+            streams_of_a_stranger: 3,
+            streams: 3,
+            ..limits()
+        },
+    );
     let client = bed.client().await;
     let question = written(waits(), b"");
     for _ in 0..20 {
@@ -555,16 +672,8 @@ async fn questions_that_were_taken_back_still_count() {
 
 /// A client asks for much and reads nothing. Others get their answers meanwhile, and after a time of
 /// silence the node lets him go and has its memory back.
-#[tokio::test]
-async fn a_slow_reader_does_not_hold_the_node() {
-    let limits = Limits {
-        pace: azlin_proto::budget::Budget {
-            idle: Secs::new(2),
-            ..limits().pace
-        },
-        ..limits()
-    };
-    let mut bed = Bed::new(limits);
+async fn a_slow_reader_does_not_hold_the_node(way: Way) {
+    let mut bed = Bed::new(way, impatient());
     let slow = bed.client().await;
     let question = written(get(HowMuch::ToTheEnd), b"");
     let mut unread = Vec::new();
@@ -581,15 +690,120 @@ async fn a_slow_reader_does_not_hold_the_node() {
     // it was answered before the node had enough of the slow one
     assert!(matches!(bed.sees().await, Seen::Asked(Verb::Ping)));
     for _ in 0..3 {
-        assert_eq!(bed.sees().await, Seen::Taken(Err(Gone::TooSlow)));
+        assert_eq!(bed.sees().await, Seen::Taken(Err(way.too_slow())));
     }
+}
+
+/// A device listens and is silent for longer than anybody may be silent in the middle of a file, and then
+/// it says more. The door takes it, passes on more bytes in all than one document may have, and its end is an
+/// ordinary one. RED when the door reads the wishes of a watch as one body: it is ended after the first silence, and
+/// its end is a fault.
+async fn a_device_that_only_listens_is_not_slow(way: Way) {
+    let mut bed = Bed::new(way, impatient());
+    let client = bed.client().await;
+    let (mut send, receive) = client.begin(&written(listens(), b"")).await;
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Watch));
+    // the answer is read while the wishes go out, as a device does it
+    let answered = tokio::spawn(answer(receive));
+    let longest = usize::try_from(listens().body().most()).unwrap();
+    let length = longest.min(4 << 10);
+    let document = [
+        &u32::try_from(length).unwrap().to_be_bytes()[..],
+        &vec![9; length],
+    ]
+    .concat();
+    let many = longest / length + 40;
+    for quiet in [3, 3, 0] {
+        send.write_all(&document).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(quiet)).await;
+    }
+    for _ in 3..many {
+        send.write_all(&document).await.unwrap();
+    }
+    send.finish().unwrap();
+    let whole = document.repeat(many);
+    assert_eq!(bed.sees().await, Seen::Body(whole.len(), Ok(())));
+    assert_eq!(bed.sees().await, Seen::Taken(Ok(())));
+    let got = timeout(SOON, answered).await.unwrap().unwrap().unwrap();
+    assert!(got == ok(&whole), "{} bytes", got.body.len());
+}
+
+/// Between two documents a device may be silent, and in the middle of one it may not: somebody could hold a stream
+/// for good with one byte.
+async fn half_a_document_does_not_hold_the_stream(way: Way) {
+    let mut bed = Bed::new(way, impatient());
+    let client = bed.client().await;
+    let (mut send, _receive) = client.begin(&written(listens(), b"")).await;
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Watch));
+    send.write_all(&[0, 0, 0, 2, 7]).await.unwrap();
+    let end = Err(Broke::Gone(Gone::TooSlow));
+    assert_eq!(bed.sees().await, Seen::Body(5, end));
+}
+
+/// The end of the row in the middle of a document is no end.
+async fn a_row_that_ends_in_a_document_is_not_whole(way: Way) {
+    let mut bed = Bed::new(way, limits());
+    let client = bed.client().await;
+    let (mut send, _receive) = client.begin(&written(listens(), b"")).await;
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Watch));
+    send.write_all(&[0, 0, 0, 2, 7]).await.unwrap();
+    send.finish().unwrap();
+    let end = Err(Broke::Wrong(Bad::CutOff));
+    assert_eq!(bed.sees().await, Seen::Body(5, end));
+}
+
+/// A device that listens and does not take what it is told is let go after a time, and gets no end that
+/// looks like an ordinary one: it asks again with the place that it has.
+async fn a_device_that_takes_no_news_is_let_go(way: Way) {
+    let mut bed = Bed::new(way, impatient());
+    let client = bed.client().await;
+    let (mut send, _unread) = client.begin(&written(listens(), b"")).await;
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Watch));
+    let said = tokio::spawn(async move {
+        // more than any client takes without reading
+        let document = [&1020u32.to_be_bytes()[..], &[9; 1020]].concat();
+        let many = document.repeat(64);
+        for _ in 0..1024 {
+            if send.write_all(&many).await.is_err() {
+                return;
+            }
+        }
+        let _ = send.finish();
+    });
+    // with the store in another program the body ends together with the answer
+    assert!(matches!(
+        bed.sees().await,
+        Seen::Body(_, Ok(()) | Err(Broke::Gone(Gone::Left)))
+    ));
+    assert_eq!(bed.sees().await, Seen::Taken(Err(way.too_slow())));
+    timeout(SOON, said).await.unwrap().unwrap();
+}
+
+/// A laptop asks for something that takes long, and hangs up. A verb that only waits hears it, and does not go on for nobody.
+/// The same when it takes back this one question and stays.
+async fn a_verb_hears_that_its_client_has_left(way: Way) {
+    let mut bed = Bed::new(way, limits());
+    let client = bed.client().await;
+    let question = written(LockGet { space: SPACE }, b"");
+    let (mut send, mut receive) = client.begin(&question).await;
+    send.finish().unwrap();
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::LockGet));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(bed.seen.try_recv().is_err(), "the client is still there");
+    receive.stop(VarInt::from_u32(0)).unwrap();
+    assert_eq!(bed.sees().await, Seen::Taken(Err(Gone::Left)));
+
+    let (mut send, _receive) = client.begin(&question).await;
+    send.finish().unwrap();
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::LockGet));
+    client.connection.close(VarInt::from_u32(0), b"");
+    assert_eq!(bed.sees().await, Seen::Taken(Err(Gone::Left)));
 }
 
 /// The longest packs go through whole, three at the same time in each direction, while the window of the
 /// connection grows and shrinks. All three together are more than the large window holds.
-#[tokio::test]
-async fn large_things_arrive_whole() {
-    let mut bed = Bed::new(limits());
+async fn large_things_arrive_whole(way: Way) {
+    let mut bed = Bed::new(way, limits());
     let client = bed.client().await;
     let body = vec![3; OBJECT_MOST as usize];
     let send = || client.ask(put(&body), &body);
@@ -617,9 +831,8 @@ async fn large_things_arrive_whole() {
 
 /// A node that is stopped brings the answers it has begun to their end, and the clients hear that they
 /// have to go to another one.
-#[tokio::test]
-async fn a_door_that_closes_ends_what_it_began() {
-    let mut bed = Bed::new(limits());
+async fn a_door_that_closes_ends_what_it_began(way: Way) {
+    let mut bed = Bed::new(way, limits());
     let client = bed.client().await;
     let (mut send, receive) = client.begin(&written(waits(), b"")).await;
     send.finish().unwrap();
@@ -634,6 +847,57 @@ async fn a_door_that_closes_ends_what_it_began() {
         u64::from(Status::Overloaded.number())
     );
     timeout(SOON, closing).await.unwrap().unwrap();
+    timeout(SOON, bed.other.close()).await.unwrap();
     let late = timeout(Duration::from_secs(2), Client::connect(address)).await;
     assert!(!matches!(late, Ok(Ok(_))), "a connection after the end");
+}
+
+macro_rules! both_ways {
+    ($($name:ident,)+) => {
+        mod here {
+            use super::Way;
+
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    super::$name(Way::Here).await;
+                }
+            )+
+        }
+
+        #[cfg(target_os = "linux")]
+        mod apart {
+            use super::Way;
+
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    super::$name(Way::Apart).await;
+                }
+            )+
+        }
+    };
+}
+
+both_ways! {
+    the_node_proves_itself_first,
+    each_connection_has_a_value_of_its_own,
+    a_key_exchange_that_is_not_hybrid_gets_nowhere,
+    bytes_that_are_no_question_get_an_answer_and_reach_nobody,
+    a_body_that_breaks_off_is_not_whole,
+    a_body_that_nobody_wants_is_stopped,
+    half_an_answer_does_not_look_whole,
+    who_is_refused_hears_it_before_the_end,
+    a_stranger_does_not_stay,
+    a_full_node_refuses_and_goes_on,
+    a_client_shows_its_address_when_many_are_there,
+    questions_that_were_taken_back_still_count,
+    a_slow_reader_does_not_hold_the_node,
+    large_things_arrive_whole,
+    a_door_that_closes_ends_what_it_began,
+    a_device_that_only_listens_is_not_slow,
+    half_a_document_does_not_hold_the_stream,
+    a_row_that_ends_in_a_document_is_not_whole,
+    a_device_that_takes_no_news_is_let_go,
+    a_verb_hears_that_its_client_has_left,
 }

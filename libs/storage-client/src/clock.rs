@@ -2,8 +2,9 @@
 //!
 //! The battery of a laptop was empty, and it thinks that it is Tuesday. It is Thursday. A server shows it a head from Tuesday, and by the
 //! laptop's own clock that one is new. So this device sends 32 random bytes with a `ping`, and the metadata group signs the time together
-//! with them ([`azlin_chain::TimeAnswer`]). From then on the device counts with the clock that only runs forward. After twelve hours, and
-//! after it slept, it asks again.
+//! with them ([`azlin_chain::TimeAnswer`]). From then on the device counts with the clock that only runs forward. It counts from its question
+//! and not from the answer: a server that keeps the answer for three hours would make a head of three hours ago look new. After twelve hours,
+//! and after it slept, the device asks again.
 //!
 //! Without a signed time nobody says "there is nothing new" and nobody says "the server lies". It is not known then.
 
@@ -13,10 +14,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use azlin_chain::{GroupTime, TimeAnswer, TimeQuestion, TimeRefusal};
+use azlin_chain::{
+    AskAgain, AskedTime, Document, Fresh, GroupTime, NotFresh, Proven, Running, TimeAnswer,
+    TimeRefusal,
+};
 use azlin_regbase::MetaGroupId;
 use azlin_seams::{Span, Stamp};
-use azlin_wire::values::Told;
+use azlin_wire::{values::Told, verbs::Ping};
 use bytes::Bytes;
 
 use crate::{
@@ -28,9 +32,6 @@ use crate::{
     turns::held,
 };
 
-/// So long a signed time is counted on.
-const LASTS: Duration = Duration::from_secs(12 * 60 * 60);
-
 /// When the two clocks of the computer differ by more than this since the signed time, it has slept: some systems stop the clock that only
 /// runs forward meanwhile. Or somebody has set the other one. Both are a reason to ask again.
 const SLEPT: Duration = Duration::from_secs(60);
@@ -41,16 +42,56 @@ const OFF_FROM: Span = Span::minutes(5);
 /// The two clocks of this computer, read at one moment.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Reading {
-    forward: Instant,
+    /// How long the client runs.
+    forward: Duration,
     wall: SystemTime,
 }
 
 impl Reading {
-    pub(crate) fn now() -> Reading {
-        Reading {
-            forward: Instant::now(),
-            wall: SystemTime::now(),
-        }
+    /// The clock that only runs forward, as [`azlin_chain`] counts with it. On some systems it stands still while the computer sleeps, and
+    /// [`Clock::at`] notices that.
+    const fn running(self) -> Running {
+        Running::since_the_start(Span::secs(self.forward.as_secs()))
+    }
+}
+
+/// How late it is by the clock of the metadata group, at the moment when somebody asked for it. Whoever needs the time a minute later asks
+/// again ([`Client::known_time`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Now {
+    signed: GroupTime,
+    at: Running,
+    time: Stamp,
+}
+
+impl Now {
+    fn of(signed: GroupTime, at: Running) -> Result<Now, AskAgain> {
+        let time = signed.at(at)?;
+        Ok(Now { signed, at, time })
+    }
+
+    /// The time. It can be too late, by as long as the answer took, and never too early.
+    #[must_use]
+    pub const fn time(&self) -> Stamp {
+        self.time
+    }
+
+    /// The group whose clock it is.
+    #[must_use]
+    pub fn group(&self) -> MetaGroupId {
+        self.signed.group()
+    }
+
+    /// The document, when the group signed it a moment ago. Whoever gives a key to somebody needs that.
+    ///
+    /// # Errors
+    ///
+    /// [`NotFresh`].
+    pub fn fresh<'a, T: Document>(
+        &self,
+        document: Proven<'a, T>,
+    ) -> Result<Fresh<'a, T>, NotFresh> {
+        document.fresh(&self.signed, self.at)
     }
 }
 
@@ -65,10 +106,9 @@ pub enum ComputerClock {
 
 #[derive(Clone, Copy, Debug)]
 struct Set {
-    /// The time that was signed.
     time: GroupTime,
-    /// When the answer was here. It was signed before that, so what is counted from here on is at most as late as the answer was.
-    at: Reading,
+    /// When the question was drawn.
+    asked: Reading,
 }
 
 #[derive(Debug)]
@@ -83,56 +123,64 @@ struct Known {
 
 /// The time of the storage on this device.
 #[derive(Debug)]
-pub(crate) struct Clock(Mutex<Known>);
+pub(crate) struct Clock {
+    started: Instant,
+    known: Mutex<Known>,
+}
 
 impl Clock {
-    pub(crate) const fn new() -> Clock {
-        Clock(Mutex::new(Known {
-            set: None,
-            latest: BTreeMap::new(),
-        }))
+    pub(crate) fn new() -> Clock {
+        Clock {
+            started: Instant::now(),
+            known: Mutex::new(Known {
+                set: None,
+                latest: BTreeMap::new(),
+            }),
+        }
+    }
+
+    pub(crate) fn reading(&self) -> Reading {
+        Reading {
+            forward: self.started.elapsed(),
+            wall: SystemTime::now(),
+        }
     }
 
     /// The latest time that this group has signed, for the check of the next answer.
     pub(crate) fn latest(&self, group: MetaGroupId) -> Option<GroupTime> {
-        held(&self.0).latest.get(&group).copied()
+        held(&self.known).latest.get(&group).copied()
     }
 
-    /// Takes a time that was checked ([`azlin_chain::TimeAnswer::check`]).
-    pub(crate) fn set(&self, time: GroupTime, at: Reading) {
-        let mut known = held(&self.0);
-        // Two answers can come in the other order than they were signed.
-        let latest = known.latest.get(&time.group());
-        if latest.is_some_and(|latest| latest.time() > time.time()) {
-            return;
-        }
+    /// Takes a time that was checked ([`azlin_chain::TimeAnswer::check`]). `asked` is when the question was drawn.
+    pub(crate) fn set(&self, time: GroupTime, asked: Reading) {
+        let mut known = held(&self.known);
         known.latest.insert(time.group(), time);
-        known.set = Some(Set { time, at });
+        known.set = Some(Set { time, asked });
     }
 
     /// The client speaks for another account from now on, and that one can belong to another group.
     pub(crate) fn ask_again(&self) {
-        held(&self.0).set = None;
+        held(&self.known).set = None;
     }
 
     /// The time at this reading. `None`: it is not known, and somebody has to ask.
-    pub(crate) fn at(&self, now: Reading) -> Option<GroupTime> {
-        let set = held(&self.0).set?;
-        let passed = now.forward.checked_duration_since(set.at.forward)?;
-        let on_the_wall = now.wall.duration_since(set.at.wall).ok()?;
-        if passed > LASTS || on_the_wall.abs_diff(passed) > SLEPT {
+    pub(crate) fn at(&self, now: Reading) -> Option<Now> {
+        let set = held(&self.known).set?;
+        let passed = now.forward.checked_sub(set.asked.forward)?;
+        let on_the_wall = now.wall.duration_since(set.asked.wall).ok()?;
+        if on_the_wall.abs_diff(passed) > SLEPT {
             return None;
         }
-        Some(set.time.later(Span::secs(passed.as_secs())))
+        Now::of(set.time, now.running()).ok()
     }
 
     /// How the clock on the wall stands to the signed time.
     pub(crate) fn of_the_computer(&self) -> Option<ComputerClock> {
-        let set = held(&self.0).set?;
+        let set = held(&self.known).set?;
         // A clock before 1970 has never been set.
-        let since = set.at.wall.duration_since(UNIX_EPOCH);
+        let since = set.asked.wall.duration_since(UNIX_EPOCH);
         let wall = Stamp::from_secs(since.map_or(0, |since| since.as_secs()));
-        let signed = set.time.time();
+        let signed = set.time.at(set.asked.running()).ok()?;
         let behind = signed.elapsed_since(wall).unwrap_or(Span::ZERO);
         let ahead = wall.elapsed_since(signed).unwrap_or(Span::ZERO);
         Some(if behind > OFF_FROM {
@@ -158,6 +206,9 @@ pub enum NoTime {
     OtherKey,
     #[error(transparent)]
     Refused(#[from] TimeRefusal),
+    /// The answer took hours, and says nothing about now.
+    #[error(transparent)]
+    TooLate(#[from] AskAgain),
     /// Two servers have named an earlier time than the storage had signed before.
     #[error("the clocks of the storage servers differ")]
     ClocksDiffer,
@@ -165,10 +216,10 @@ pub enum NoTime {
 
 impl Client {
     /// The time by a signature of the metadata group. `None`: nobody has asked for it in the last twelve hours, or the computer slept
-    /// since then. Whoever gives a key to somebody by a signed head compares the two with [`azlin_chain::Proven::fresh`].
+    /// since then. Whoever gives a key to somebody by a signed head compares the two with [`Now::fresh`].
     #[must_use]
-    pub fn known_time(&self) -> Option<GroupTime> {
-        self.clock.at(Reading::now())
+    pub fn known_time(&self) -> Option<Now> {
+        self.clock.at(self.clock.reading())
     }
 
     /// Whether the clock of this computer is right, as far as a signed time says so. An app may show it: "the clock of this computer is 2
@@ -197,7 +248,7 @@ impl Client {
     /// # Errors
     ///
     /// The storage could not be asked. That its answer has no time that counts is no error of the question, and stands inside.
-    pub async fn time(&self) -> Result<Result<GroupTime, NoTime>, NotDone> {
+    pub async fn time(&self) -> Result<Result<Now, NoTime>, NotDone> {
         self.until_stopped(Box::pin(async {
             match self.known_time() {
                 Some(time) => Ok(Ok(time)),
@@ -208,7 +259,9 @@ impl Client {
     }
 
     /// Asks for the time.
-    pub(crate) async fn asked_time(&self) -> Result<Result<GroupTime, NoTime>, NotDone> {
+    pub(crate) async fn asked_time(&self) -> Result<Result<Now, NoTime>, NotDone> {
+        // The clock is read first. Read when the answer is here, a server that kept it for hours would set this device back by them.
+        let at = self.clock.reading();
         let ping = ping()?;
         let make = |_| Ok(ping.clone());
         let mut whom = Whom::Anybody;
@@ -221,9 +274,8 @@ impl Client {
                 }
                 Err(why) => return Err(why.into_not_done()),
             };
-            let at = Reading::now();
             let time = match answer.said.to_check().time {
-                Told::Known(time) => self.believe_time(ping.nonce, time, at).await?,
+                Told::Known(time) => self.believe_time(&ping, time, at).await?,
                 Told::NotThere | Told::NotKnown(_) | Told::SignedByAnother => {
                     Err(NoTime::NotSigned)
                 }
@@ -241,14 +293,15 @@ impl Client {
         }
     }
 
-    /// Checks the answer to a question that this device has drawn, and counts from its time on. `at` is when the answer was here.
+    /// Checks the answer to a question that this device drew at `at`, and counts from its time on.
     async fn believe_time(
         &self,
-        question: TimeQuestion,
+        question: &Ping,
         answer: TimeAnswer,
         at: Reading,
-    ) -> Result<Result<GroupTime, NoTime>, NotDone> {
+    ) -> Result<Result<Now, NoTime>, NotDone> {
         let says = answer.time.told().group;
+        let asked = AskedTime::new(question.nonce, at.running());
         let (key, latest) = (self.group_key(), self.clock.latest(says));
         let checking = self.tasks.blocking(move || {
             let key = key()?;
@@ -256,17 +309,17 @@ impl Client {
             if says == key.group() && !key.is_named_by(&answer.time) {
                 return Err(NoTime::OtherKey);
             }
-            Ok(answer.check(&question, key.group(), latest, &key)?)
+            Ok(key.checks(|by| answer.check(&asked, key.group(), latest, by))?)
         });
         let time = match checking.await.map_err(|_| NotDone::Stopped)? {
             Ok(time) => time,
             Err(why) => return Ok(Err(why)),
         };
         self.clock.set(time, at);
-        Ok(Ok(time))
+        Ok(Now::of(time, self.clock.reading().running()).map_err(NoTime::TooLate))
     }
 }
 
 #[cfg(test)]
 #[path = "clock_test.rs"]
-mod tests;
+pub(crate) mod tests;

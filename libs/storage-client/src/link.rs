@@ -12,15 +12,17 @@
 //! more: no verb, no account, no credential.
 
 use std::{
-    sync::{Mutex, MutexGuard, Weak},
+    ops::Deref,
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
 };
 
 use azlin_contract::native::{ResponsePrefix, RESPONSE_PREFIX_BYTES};
 use azlin_mesh::proof::{self, Claim, NoProof, NotWanted, CLIENT_EXPORTER, EXPORTER_BYTES};
 use azlin_wire::{
-    body::BodyLength,
+    body::{Body, BodyLength},
     claimed::Claimed,
+    frame::{room, FRAME_PREFIX_BYTES},
     question::{Answer, Answered, Ask},
     refuse::Refusal,
     verbs::{Hello, HelloAnswer},
@@ -308,20 +310,21 @@ async fn exchange<Q: Ask>(
 }
 
 /// Counts a question on a link from its beginning to its end, whatever the end is.
-struct Busy<'a>(&'a Link);
+struct Busy<L: Deref<Target = Link>>(L);
 
-impl<'a> Busy<'a> {
-    fn new(link: &'a Link) -> Option<Busy<'a>> {
+impl<L: Deref<Target = Link>> Busy<L> {
+    fn new(link: L) -> Option<Busy<L>> {
         let mut usage = link.usage();
         if usage.is_over {
             return None;
         }
         usage.running += 1;
+        drop(usage);
         Some(Busy(link))
     }
 }
 
-impl Drop for Busy<'_> {
+impl<L: Deref<Target = Link>> Drop for Busy<L> {
     fn drop(&mut self) {
         let mut usage = self.0.usage();
         usage.running = usage.running.saturating_sub(1);
@@ -379,12 +382,7 @@ impl Drop for Outgoing {
 /// Reads an answer. Each length is compared with the most that this answer can have before memory
 /// is taken for it. `rows` is the most for a row of documents, as it is read here to its end.
 async fn read<A: Answer>(stream: &mut RecvStream, rows: u64) -> Result<Reply<A>, Lost> {
-    let mut prefix = [0u8; RESPONSE_PREFIX_BYTES];
-    exactly(stream, &mut prefix).await?;
-    let prefix = ResponsePrefix::parse(&prefix).map_err(|_| Lost::Odd)?;
-    let mut header = vec![0u8; Answered::<A>::room(&prefix).map_err(|_| Lost::Odd)?];
-    exactly(stream, &mut header).await?;
-    let answer = Answered::<A>::decode(prefix.status, &header).map_err(|_| Lost::Odd)?;
+    let answer = header_of::<A>(stream).await?;
     let length = answer.body();
     let most = match length {
         BodyLength::Frames { .. } => rows,
@@ -406,6 +404,153 @@ async fn read<A: Answer>(stream: &mut RecvStream, rows: u64) -> Result<Reply<A>,
         }
     }
     Ok((answer.done(), body))
+}
+
+/// Reads the header of an answer. The body is still to come.
+async fn header_of<A: Answer>(stream: &mut RecvStream) -> Result<Claimed<Answered<A>>, Lost> {
+    let mut prefix = [0u8; RESPONSE_PREFIX_BYTES];
+    exactly(stream, &mut prefix).await?;
+    let prefix = ResponsePrefix::parse(&prefix).map_err(|_| Lost::Odd)?;
+    let mut header = vec![0u8; Answered::<A>::room(&prefix).map_err(|_| Lost::Odd)?];
+    exactly(stream, &mut header).await?;
+    Answered::<A>::decode(prefix.status, &header).map_err(|_| Lost::Odd)
+}
+
+/// A question that stays open: both sides go on saying something, one document after the other.
+///
+/// Whoever waits for the next document may stop waiting at any time, and nothing of it is lost: what has come lies in here.
+pub(crate) struct Line {
+    out: SendStream,
+    /// What this side has said and what has not left yet.
+    unsent: Vec<u8>,
+    coming: RecvStream,
+    /// The beginning of the next document.
+    begun: Vec<u8>,
+    /// When the other side said something last.
+    heard: tokio::time::Instant,
+    exporter: Exporter,
+    _busy: Busy<Arc<Link>>,
+}
+
+/// Why nothing more comes on a [`Line`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineEnd {
+    /// The node has ended it in the ordinary way, after a whole document.
+    Ordinary,
+    /// It was silent for longer than it had said it would be, or the connection is gone, or it sent something that is no document.
+    Broken,
+}
+
+impl Link {
+    /// Asks a question that stays open. `first` is what this side says at once.
+    pub(crate) async fn line<Q: Ask>(
+        self: &Arc<Link>,
+        question: &Q,
+        first: Vec<u8>,
+        time: Duration,
+    ) -> Result<Result<(Claimed<Q::Answer>, Line), Claimed<Refusal>>, Broke> {
+        let busy = Busy::new(Arc::clone(self)).ok_or(Broke::NotSent)?;
+        let start = question.start().map_err(|_| Broke::NotSent)?;
+        let opened = async {
+            let opened = self.connection.open_bi().await;
+            let (mut out, mut coming) = opened.map_err(|_| Broke::NotSent)?;
+            // The node may refuse before it has read the question. Its answer says why.
+            let sent = out.write_all(&start).await;
+            match sent {
+                Ok(()) | Err(WriteError::Stopped(_)) => {}
+                Err(
+                    WriteError::ConnectionLost(_)
+                    | WriteError::ClosedStream
+                    | WriteError::ZeroRttRejected,
+                ) => return Err(Broke::Lost(Lost::Ended)),
+            }
+            let said = header_of::<Q::Answer>(&mut coming).await;
+            Ok(match said.map_err(Broke::Lost)?.done() {
+                Err(why) => Err(why),
+                Ok(said) => {
+                    let line = Line {
+                        out,
+                        unsent: first,
+                        coming,
+                        begun: Vec::new(),
+                        heard: tokio::time::Instant::now(),
+                        exporter: self.exporter,
+                        _busy: busy,
+                    };
+                    Ok((said, line))
+                }
+            })
+        };
+        match tokio::time::timeout(time, opened).await {
+            Ok(opened) => opened,
+            Err(_) => Err(Broke::Lost(Lost::Late)),
+        }
+    }
+}
+
+impl Line {
+    pub(crate) const fn exporter(&self) -> &Exporter {
+        &self.exporter
+    }
+
+    /// Says one more thing. It leaves while [`Line::hear`] waits.
+    pub(crate) fn say(&mut self, framed: &[u8]) {
+        self.unsent.extend_from_slice(framed);
+    }
+
+    /// Waits for the next document of the other side. `silent` is how long it may say nothing.
+    pub(crate) async fn hear<D: Body>(&mut self, silent: Duration) -> Result<D, LineEnd> {
+        let mut bytes = [0u8; 4096];
+        loop {
+            if let Some(document) = self.whole::<D>()? {
+                return Ok(document);
+            }
+            let (out, coming) = (&mut self.out, &mut self.coming);
+            let unsent = &self.unsent;
+            tokio::select! {
+                biased;
+                sent = out.write(unsent), if !unsent.is_empty() => {
+                    let sent = sent.map_err(|_| LineEnd::Broken)?;
+                    self.unsent.drain(..sent.min(self.unsent.len()));
+                }
+                read = tokio::time::timeout_at(self.heard + silent, coming.read(&mut bytes)) => {
+                    match read {
+                        Ok(Ok(Some(count))) => {
+                            self.heard = tokio::time::Instant::now();
+                            self.begun.extend(bytes.iter().take(count));
+                        }
+                        Ok(Ok(None)) if self.begun.is_empty() => return Err(LineEnd::Ordinary),
+                        Ok(Ok(None)) | Ok(Err(_)) | Err(_) => return Err(LineEnd::Broken),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The next document, when all of it has come.
+    fn whole<D: Body>(&mut self) -> Result<Option<D>, LineEnd> {
+        let Some((prefix, rest)) = self.begun.split_first_chunk::<FRAME_PREFIX_BYTES>() else {
+            return Ok(None);
+        };
+        let length = room::<D>(*prefix).map_err(|_| LineEnd::Broken)?;
+        let Some(document) = rest.get(..length) else {
+            return Ok(None);
+        };
+        let document = D::read(document).map_err(|_| LineEnd::Broken)?;
+        self.begun.drain(..FRAME_PREFIX_BYTES + length);
+        Ok(Some(document))
+    }
+}
+
+/// Whoever goes away in the middle says so. A stream that ends in the ordinary way would tell the node that this side only has nothing more to
+/// say.
+impl Drop for Line {
+    fn drop(&mut self) {
+        // drop: it fails only on a stream that has ended already
+        let _ = self.out.reset(VarInt::from_u32(0));
+        // drop: the same, for the side of the node
+        let _ = self.coming.stop(VarInt::from_u32(0));
+    }
 }
 
 async fn exactly(stream: &mut RecvStream, into: &mut [u8]) -> Result<(), Lost> {

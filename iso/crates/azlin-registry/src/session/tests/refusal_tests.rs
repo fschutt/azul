@@ -15,7 +15,6 @@ use super::support::{day, stamp, table_block, tables};
 fn every_variant() -> Vec<RefreshRefusal> {
     vec![
         RefreshRefusal::Unauthorized,
-        RefreshRefusal::TokenReuse,
         RefreshRefusal::CredentialsRevoked,
         RefreshRefusal::DevicePending {
             hold_until: Some(stamp(1_800_000_000)),
@@ -35,43 +34,33 @@ fn every_variant() -> Vec<RefreshRefusal> {
 
 /// The table of the brief, one row per variant. There is no wildcard: a variant added to the enum
 /// does not compile here until it has its row.
-fn table(refusal: &RefreshRefusal) -> (Code, &'static str, bool) {
+fn table(refusal: &RefreshRefusal) -> (Code, &'static str) {
     match refusal {
-        RefreshRefusal::Unauthorized => (Code::Forbidden, "unauthorized", true),
-        RefreshRefusal::TokenReuse => (Code::Revoked, "token_reuse", false),
-        RefreshRefusal::CredentialsRevoked => (Code::Revoked, "credentials_revoked", true),
-        RefreshRefusal::DevicePending { .. } => (Code::RetryAfter, "device_pending", true),
-        RefreshRefusal::AccountLocked => (Code::Locked, "account_locked", true),
-        RefreshRefusal::AccountBanned { .. } => (Code::Locked, "account_banned", true),
-        RefreshRefusal::ClientTooOld { .. } => (Code::ClientTooOld, "client_too_old", true),
-        RefreshRefusal::SsoRequired => (Code::Forbidden, "sso_required", true),
-        RefreshRefusal::SsoStale => (Code::Forbidden, "sso_stale", true),
-        RefreshRefusal::AppExpired => (Code::Revoked, "app_expired", true),
-        RefreshRefusal::AppNotActive => (Code::Revoked, "app_not_active", true),
+        RefreshRefusal::Unauthorized => (Code::Forbidden, "unauthorized"),
+        RefreshRefusal::CredentialsRevoked => (Code::Revoked, "credentials_revoked"),
+        RefreshRefusal::DevicePending { .. } => (Code::RetryAfter, "device_pending"),
+        RefreshRefusal::AccountLocked => (Code::Locked, "account_locked"),
+        RefreshRefusal::AccountBanned { .. } => (Code::Locked, "account_banned"),
+        RefreshRefusal::ClientTooOld { .. } => (Code::ClientTooOld, "client_too_old"),
+        RefreshRefusal::SsoRequired => (Code::Forbidden, "sso_required"),
+        RefreshRefusal::SsoStale => (Code::Forbidden, "sso_stale"),
+        RefreshRefusal::AppExpired => (Code::Revoked, "app_expired"),
+        RefreshRefusal::AppNotActive => (Code::Revoked, "app_not_active"),
     }
 }
 
-/// S9B-20: each variant has its code, its word and its spent flag; the word of the trait is the
-/// typed word's spelling; only the reuse spent the token.
+/// S9B-20: each variant has its code and its word, and the word of the trait is the typed word's spelling.
+/// Whoever asks shows a signature, so no refusal has used anything up.
 #[test]
 fn s9b_20_refusal_table() {
     for refusal in every_variant() {
-        let (code, word, spent_nothing) = table(&refusal);
+        let (code, word) = table(&refusal);
         assert_eq!(refusal.code(), code, "{refusal:?}");
         assert_eq!(refusal.reason(), word, "{refusal:?}");
         assert_eq!(refusal.word().as_str(), word, "{refusal:?}");
-        assert_eq!(refusal.spent_nothing(), spent_nothing, "{refusal:?}");
+        assert!(refusal.spent_nothing(), "{refusal:?}");
         assert!(refusal_defects(&refusal).is_empty(), "{refusal:?}");
     }
-    let spent: Vec<RefreshRefusal> = every_variant()
-        .into_iter()
-        .filter(|refusal| !refusal.spent_nothing())
-        .collect();
-    assert_eq!(
-        spent,
-        vec![RefreshRefusal::TokenReuse],
-        "only a reuse spends the token"
-    );
 }
 
 /// The reason words are unique and are exactly the closed set of azlin-regbase that the client crate
@@ -81,7 +70,7 @@ fn s9b_20_the_words_are_unique_and_are_the_closed_set() {
     let variants = every_variant();
     let words: Vec<&str> = variants.iter().map(|refusal| refusal.reason()).collect();
     let unique: BTreeSet<&str> = words.iter().copied().collect();
-    assert_eq!(unique.len(), 11, "eleven refusals, eleven words: {words:?}");
+    assert_eq!(unique.len(), 10, "ten refusals, ten words: {words:?}");
     let closed: BTreeSet<&str> = RefusalWord::ALL.iter().map(|word| word.as_str()).collect();
     assert_eq!(unique, closed);
     for word in RefusalWord::ALL {

@@ -154,7 +154,7 @@ pub fn tokens(input: &Value) -> Request {
         Some(say) => post(
             "/v1/tokens/issue".to_string(),
             say.as_bytes().to_vec(),
-            call,
+            input,
         ),
     }
 }

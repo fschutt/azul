@@ -1,22 +1,28 @@
 //! Whoever deleted everything has it again.
 
+use azlin_chain::{
+    ChainId, Common, Head, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows,
+    RestoreSig, RestoreSigner,
+};
 use azlin_regbase::Again;
-use azlin_seams::{Epoch, Hash48, RestoreEpoch, Span};
+use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch, Span};
 use azlin_space_log::{EntryNumber, LogPoint};
 use azlin_sync_node::{Order, WhichLog};
+use azlin_wire::head::Header;
 use azlin_wire::ids::{HeadNumber, TreeHash};
-use azlin_wire::values::{Amount, List, Setting, Signatures, Switch, TreePlace, TreeRows};
+use azlin_wire::values::{Amount, Setting, Switch};
 use azlin_wire::verbs as wire;
-use azlin_wire::verbs::{Deleted, Needed, NeededBy, Restored, Restoring, Returned, Survived};
+use azlin_wire::verbs::{Deleted, Needed, NeededBy, Restored, Restoring, Returned};
 
 use super::bed::{Bed, Who, With};
 use super::read;
 use super::refused::{BadRecord, HeadIs, NoSync};
+use super::restore::restores;
 use super::step::HIDDEN_LEAST;
 use super::{OrderWay, RestoreAsOf};
 use crate::space_rows::{Moved, SpaceFact, SpacePart, SpaceRowKey};
-use crate::store::RegistryRead;
-use crate::sync_rows::{ByHead, HeadPlace, SyncFact, SyncPart};
+use crate::store::{Change, RegistryRead};
+use crate::sync_rows::{ByHead, HeadPlace, SignedRow, SyncFact, SyncPart, SyncRow};
 use Who::{Anna, Bob};
 
 fn days(days: u32) -> Span {
@@ -388,27 +394,26 @@ fn restore(bed: &Bed, number: u64, from: HeadNumber, entry: LogPoint) -> Restore
 
 /// The record of a restore, signed with this key of the map. What the signature is worth is checked before the order.
 fn record(bed: &Bed, number: u64, entry: LogPoint, key: u8) -> wire::SignedRestore {
-    wire::SignedRestore {
-        number: RestoreEpoch::new(number),
-        time: bed.now,
-        rows: TreeRows::new(1).expect("a row"),
-        root: TreeHash::from_bytes([5; 48]),
-        signed: List::new(vec![wire::RestoreSigned {
+    let end = LogEnd::Entry {
+        number: head(entry.number.get()).non_zero(),
+        hash: entry.hash,
+    };
+    let rows = RestoreRows::of_space(bed.space.space, end, RestoreEpoch::ZERO);
+    let rows = rows.expect("a tree with one row");
+    let record = rows.record(RestoreEpoch::new(number), bed.now);
+    let record = signed_by(record.expect("a restore after the first history"), key);
+    let rows = rows.show(|_| true).expect("the row");
+    wire::SignedRestore::try_from(RestoreNotice { record, rows }).expect("a record of the operator")
+}
+
+fn signed_by(record: RestoreRecord, key: u8) -> RestoreRecord {
+    RestoreRecord {
+        signatures: vec![RestoreSig {
+            by: RestoreSigner::MapKey,
             key: Hash48::from_bytes([key; 48]),
-            signatures: Signatures::new(vec![key; 64]).expect("a short signature"),
-        }])
-        .expect("one signature"),
-        shown: List::new(vec![wire::RestoredRow {
-            row: Survived::SpaceLog {
-                space: bed.space.space,
-                number: head(entry.number.get()),
-                hash: entry.hash,
-            },
-            place: TreePlace::new(0).expect("the first place"),
-            path: List::new(Vec::new()).expect("a tree with one leaf"),
-            before: RestoreEpoch::ZERO,
-        }])
-        .expect("one row"),
+            sig: vec![key; 64],
+        }],
+        ..record
     }
 }
 
@@ -506,7 +511,7 @@ fn setting_back_brings_the_deleted_packs_back_or_says_how_many_are_gone() {
         was: gone,
         to: crate::sync_rows::ObjectMove::Purge,
     };
-    bed.commits(&[crate::store::Change::ChangeObject(purge)]);
+    bed.commits(&[Change::ChangeObject(purge)]);
 
     let entry = entry_of(&bed, thursday.number);
     let mut asked = restore(&bed, 1, thursday.number, entry);
@@ -595,6 +600,54 @@ fn a_known_restore_gets_the_signature_of_a_new_key() {
         ..unknown
     };
     assert_eq!(bed.restores(unknown), Err(NoSync::NoSuchRestore));
+}
+
+/// The storage came back from a copy whose team log ends with entry 45. Somebody who names entry 75 of the time before has read the first 45, and only
+/// the signed record says so. A record that cannot be read is a fault: "there was no restore" would be another answer about him.
+#[test]
+fn the_records_of_all_restores_say_what_is_left_of_a_list() {
+    let mut bed = Bed::new();
+    let first = bed.changes(Anna, &[], &[]);
+    bed.changes(Bob, &[], &[]);
+    let (account, space) = (bed.account.account, bed.space.space);
+    let files = entry_of(&bed, first.number);
+    let asked = restore(&bed, 1, first.number, files);
+    bed.restores(asked).expect("a restore of the files");
+
+    let team = ChainId::team_log(account);
+    let last = Head {
+        chain: team,
+        seq: ChainSeq::new(45),
+        hash: Hash48::from_bytes([45; 48]),
+    };
+    let row = RestoreRow::Chain {
+        head: last,
+        before: RestoreEpoch::ZERO,
+    };
+    let rows = RestoreRows::new([row]).expect("a tree with one row");
+    let (of_the_files, of_all) = (RestoreEpoch::new(1), RestoreEpoch::new(2));
+    let record = signed_by(rows.record(of_all, bed.now).expect("a later restore"), 1);
+    let rows = rows.show(|_| true).expect("the row");
+    let sent = wire::SignedRestore::try_from(RestoreNotice { record, rows });
+    let document = sent.expect("a record of the operator").encode();
+    let mut puts = |document: Vec<u8>| {
+        let number = of_all;
+        let fact = SyncFact::OfTeam(SignedRow { number, document });
+        bed.commits(&[Change::PutSyncRow(SyncRow { account, fact })]);
+        restores(&bed.reg, &account, &space, &[account])
+    };
+
+    let known = puts(document.expect("a short document")).expect("rows that fit");
+    let left = known.common_chain(&team, RestoreEpoch::ZERO, of_all);
+    assert_eq!(left, Common::UpTo(last));
+    let end = LogEnd::Entry {
+        number: head(files.number.get()).non_zero(),
+        hash: files.hash,
+    };
+    let left = known.common_log(&space, RestoreEpoch::ZERO, of_the_files);
+    assert_eq!(left, Common::UpTo(end));
+
+    assert!(puts(b"no document".to_vec()).is_err());
 }
 
 /// A record that somebody sends with the message of another order is not taken: a program may be allowed to delete and not to lift a hold.
