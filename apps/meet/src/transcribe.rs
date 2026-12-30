@@ -682,10 +682,11 @@ fn answered(s: &MeetState) -> VoiceAnswer {
     }
 }
 
-/// Whether this device lets the others transcribe its voice now: in a call, and the setting is on or the answer there was yes.
+/// Whether this device lets the others transcribe its voice now: in a call, and the setting is on or the answer there was yes. The
+/// settings can be open over the call, which takes nothing back.
 #[must_use]
 pub(crate) fn lets_others(s: &MeetState) -> bool {
-    ui_screen(s) == ui::UiScreen::Call
+    accepts_peers(s)
         && (s.transcribe_me || answered(s) == VoiceAnswer::Allowed)
 }
 

@@ -387,3 +387,20 @@ fn a_direct_call_takes_the_answer_for_itself_and_the_next_one_asks_again() {
     assert!(!asks(&s) && !lets_others(&s) && !s.transcription.consent().me());
     assert!(kit_prefs(&s.kit).transcribe_asked.is_empty(), "it is the answer to no room");
 }
+
+/// Whoever looked something up in the settings during a call was missing from the transcript for as long.
+#[test]
+fn the_settings_over_a_call_take_no_permission_back() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(RoomSession::new(String::new(), rooms::Relay::Default));
+    s.room.as_mut().expect("a room").enter_direct();
+    s.direct.in_call = true;
+    answer(&mut s, true);
+    kit::open_settings(&s.kit, None);
+    sync_consent(&mut s);
+    assert!(s.transcription.consent().me());
+    let _ = leave_meeting(&mut s);
+    sync_consent(&mut s);
+    assert!(!s.transcription.consent().me(), "the call is over");
+}
