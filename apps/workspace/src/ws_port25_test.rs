@@ -11,7 +11,6 @@ use azul_storage::{
 };
 use azworkspace_core::{
     admin_model::sample,
-    stalwart_plan::Secret,
     vm::{model::ProviderId as VmProvider, token::{entry_name, TokenVault}},
 };
 
