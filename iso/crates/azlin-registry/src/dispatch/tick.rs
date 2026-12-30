@@ -98,7 +98,7 @@ pub fn tick(
     let accounts = work.take(part)?;
     let part = sweep_keys(&work.seen, ctx);
     let keys = work.take(part)?;
-    let part = sweep_sync(&work.seen, ctx, cmd.limit);
+    let part = sweep_sync(&work.seen, entry, cmd.limit);
     let sync = work.take(part)?;
     Ok(Applied {
         changes: work.seen.into_changes(),

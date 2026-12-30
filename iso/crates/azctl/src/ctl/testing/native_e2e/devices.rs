@@ -433,7 +433,12 @@ pub async fn round(bench: &mut Bench<'_>, program: &Path, round: u32) -> Result<
 
     not_let_in(&house, &laptop, &lines, &line).await?;
 
-    laptop.does("lockdown", &["--yes"]).await?;
+    let said = laptop.does("lockdown", &["--yes", "--erase"]).await?;
+    if said["files_go_from"].as_str().is_none() {
+        return Err(format!(
+            "the lockdown does not say from when on the phone deletes its files: {said}"
+        ));
+    }
     let before = Tree::of(&phone.folder())?;
     tree::write(&laptop.folder(), "after.bin", SECRET, &text)?;
     house.versions.note(&Tree::of(&laptop.folder())?);

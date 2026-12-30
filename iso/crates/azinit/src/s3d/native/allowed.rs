@@ -61,13 +61,16 @@ use std::sync::Arc;
 use azlin_chain::{
     Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
 };
+use azlin_creds::Scope;
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Verb;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, ClientVersion, LeaderTime, Place, SpaceId};
+use azlin_regbase::{AccountId, AnchorSet, ClientVersion, LeaderTime, Place, SignerId, SpaceId};
+use azlin_registry::check::SignedWith;
 use azlin_registry::dispatch::Checks;
+use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::question::Ask;
 use azlin_wire::refuse::{Leader, Missing, WhyForbidden, WhyNoAccount};
@@ -75,8 +78,11 @@ use azlin_wire::verbs::Load;
 
 use super::account::Account;
 use super::answer::Refused;
+use super::between::ComesFrom;
 use super::limit::End;
+use super::limits::Share;
 use super::names::Bucket;
+use super::operator::Desks;
 use super::pay::Prices;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
@@ -279,7 +285,9 @@ pub struct Allowed<S: Store, R: Kind> {
     /// The version of the program that asks. `None`: it has not said `hello`.
     client: Option<ClientVersion>,
     held: R::Held,
-    /// The question counts for its account until this is dropped. `None`: it is about no account.
+    /// For whom the question and its bytes count. `None`: another server asks, and it is no customer.
+    share: Option<Share>,
+    /// The question counts until this is dropped.
     seat: Option<S::Seat>,
     right: PhantomData<R>,
 }
@@ -335,6 +343,24 @@ impl<S: Store> Free<S> {
         self.store.seeds()
     }
 
+    /// The identity keys that vouch for credentials now.
+    pub async fn identity_keys(&self) -> Read<AnchorSet> {
+        self.store.identity_keys().await
+    }
+
+    /// How the key that has signed a credential stands in the metadata group.
+    pub async fn key_standing(&self, signed: SignedWith, key: SignerId) -> Read<KeyStanding> {
+        self.store.key_standing(signed, key).await
+    }
+
+    /// Reads as far as the leader of the metadata group has read now.
+    ///
+    /// # Errors
+    /// Nobody leads the group now, or this server is too far behind.
+    pub async fn catch_up(&self) -> Result<(), NodeError> {
+        self.store.catch_up().await
+    }
+
     /// How far this server has read the team log of an account.
     pub async fn stand(&self, account: &AccountId) -> Read<Place> {
         self.store.stand(account).await
@@ -370,6 +396,12 @@ impl<S: Store> Free<S> {
         self.store.map_keys()
     }
 
+    /// The desks for the orders of the operator. `None`: this store has none.
+    #[must_use]
+    pub fn desks(&self) -> Option<&Desks> {
+        self.store.desks()
+    }
+
     /// What an account costs here.
     #[must_use]
     pub fn prices(&self) -> Read<Arc<Prices>> {
@@ -381,9 +413,9 @@ impl<S: Store> Free<S> {
         self.store.forget(written).await;
     }
 
-    /// Counts bytes that went out for an account.
-    pub fn charge(&self, bucket: &Bucket, bytes: ByteSize) {
-        self.store.charge(bucket, bytes);
+    /// Counts bytes that came in or went out for somebody.
+    pub fn charge(&self, who: &Share, bytes: ByteSize) {
+        self.store.charge(who, bytes);
     }
 }
 
@@ -486,7 +518,8 @@ impl<S: Store> Inner<S> {
             log::error!(target: "azlin::native", "azlin/1: {} is about a space, and nothing says which one", Q::VERB.name());
             return Err(Refused::NotReadable);
         };
-        let seat = bucket.map(|bucket| store.enter(&bucket, ask.moves()));
+        let share = share_of(guest.comes_from(), &whether, bucket);
+        let seat = share.as_ref().map(|who| store.enter(who, ask.moves()));
         let seat = seat.transpose();
         let seat = seat.map_err(|TooFast { seconds }| Refused::TooFast { seconds })?;
         Ok(Allowed {
@@ -495,6 +528,7 @@ impl<S: Store> Inner<S> {
             verb: Q::VERB,
             client: guest.client(),
             held,
+            share,
             seat,
             right: PhantomData,
         })
@@ -552,6 +586,48 @@ pub(super) const fn hangs_on(right: Right) -> HangsOn {
         | Right::Signed
         | Right::OwnUpload
         | Right::Recovering => HangsOn::TheCredential,
+    }
+}
+
+/// Out of whose share a question comes, when it is about the account that has the bucket `owner`.
+///
+/// The share of an account is for whoever has shown one of its credentials, or one that it lets in. An example of the others: anybody may send the
+/// first entry of a new account, and name in it an account that has been here for years. With 256 such questions whose bodies come slowly, the
+/// computers of that customer would find no place on this server.
+fn share_of(from: ComesFrom, whether: &Whether, owner: Option<Bucket>) -> Option<Share> {
+    match (&whether.asker, hangs_on(whether.right)) {
+        (Asker::OtherNode, _) => None,
+        (Asker::Known(known), HangsOn::TheCredential) => owner.map(match came_with(&known.reach) {
+            CameWith::ALink => Share::VisitorsOf,
+            CameWith::AnAccount => Share::Of,
+        }),
+        (Asker::Known(_), HangsOn::SomethingElse) | (Asker::Stranger, _) => {
+            Some(Share::Network(from))
+        }
+    }
+}
+
+/// What a credential was given out for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CameWith {
+    /// Whoever opened a link has it, for a quarter of an hour.
+    ALink,
+    /// It belongs to a device, to an app, or to somebody who comes back.
+    AnAccount,
+}
+
+fn came_with(reach: &Reach) -> CameWith {
+    let Reach::Only(scopes) = reach else {
+        return CameWith::AnAccount;
+    };
+    let of_a_link = |scope: &Scope| match scope {
+        Scope::LinkRead { .. } | Scope::RequestUpload { .. } | Scope::LogAppend { .. } => true,
+        Scope::App(_) | Scope::AppItself | Scope::Recovering => false,
+    };
+    if scopes.as_slice().iter().any(of_a_link) {
+        CameWith::ALink
+    } else {
+        CameWith::AnAccount
     }
 }
 

@@ -369,6 +369,7 @@ fn answers() -> Vec<Answer> {
                 heads: 12,
                 objects: 13,
                 orders: 14,
+                without_effect: 18,
                 records: 15,
                 later: 16,
                 lost: 17,

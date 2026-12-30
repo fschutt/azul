@@ -539,6 +539,23 @@ impl NetSettings {
     }
 }
 
+impl NetSettings {
+    /// These settings after `change`.
+    #[must_use]
+    pub fn with(self, change: &NetChange) -> NetSettings {
+        match change {
+            NetChange::Firewall(filter) => NetSettings {
+                filter: *filter,
+                ..self
+            },
+            NetChange::Vswitch(private) => NetSettings {
+                private: private.clone(),
+                ..self
+            },
+        }
+    }
+}
+
 /// Why a change does not get into a `node.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]

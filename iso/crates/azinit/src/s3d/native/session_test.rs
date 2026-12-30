@@ -298,7 +298,7 @@ async fn a_proof_holds_on_its_own_connection_only() {
     assert_eq!(got.refused(), forbidden(WhyForbidden::NotProven));
 }
 
-/// RED when the certificate is not checked against node.toml.
+/// RED when the certificate is not checked against the identity keys of the signed map.
 #[tokio::test]
 async fn a_credential_of_another_cluster_is_refused() {
     let bed = Bed::new();
