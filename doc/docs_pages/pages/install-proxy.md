@@ -69,7 +69,7 @@ azproxy remove pages
 azproxy remove old-box --forget
 ```
 
-Make a group of servers. A network is a name for proxies that get the same pages. A server that you install without `--network` joins the network `default`, and `azproxy deploy` puts a new site there. `azproxy network` shows your networks, their servers and whether each one answers. `--location` and `--label` give the server a place, and `status --network` shows the places and the nearest servers:
+Make a group of servers. A network is a name for servers that get the same pages. A server that you install without `--network` joins the network `default`, and `azproxy deploy` puts a new site there. `azproxy network` shows your networks, their servers and whether each one answers. `--location` and `--label` give the server a place, and `status --network` shows the places and the nearest servers:
 
 ```bash
 azproxy install root@203.0.113.7 --key ~/.ssh/id_ed25519 --name us-east --public --network main --location 37.77,-122.42 --label "San Francisco"
@@ -128,20 +128,23 @@ azproxy install (--ssh USER@HOST[:PORT] | --server NAME) [--key FILE] [--name NA
 Other verbs:
 
 - `azproxy network [--json]`: every network with its servers, and whether each one answers. The exit status is 75 when one does not.
-- `azproxy network create NAME [PROXY...]`, `network add NAME PROXY...`, `network remove NAME PROXY...`, `network list`, `network show NAME`: edit the networks by hand. A network holds at most 15 proxies; a proxy may be in two networks.
+- `azproxy network create NAME`: make a network without a server. The network `default` needs no such line.
+- `azproxy network move SERVER NAME`: put a server into a network. It leaves the one where it was, and gets the sites of the new one.
+- `azproxy network remove SERVER`: take a server out of its network. It keeps its sites and still answers with them, and gets no further deploy.
+- `azproxy network delete NAME`: delete a network that has no server.
 - `azproxy list [--json]`: the proxies installed from this computer.
 - `azproxy update [NAME... | --network NAME] [--check | --rollback] [--json]`: bring all your servers, the named ones or those of a network to the newest signed release. `--rollback` starts the programs again that ran before the last update. For a program that you built yourself, run `azproxy install USER@HOST --binary FILE` again.
 - `azproxy remove NAME [--forget] [--yes] [--token -]`: take azproxy away from a server, and keep the files of its websites there. `--yes` deletes without the question. `--forget` only takes the proxy out of your list. A proxy that leaves a network is taken out of the network, and the other servers get the list without it.
 - `azproxy discover [--seconds N]` and `azproxy announce [--name NAME] [--ssh-port N] [--port N] [--seconds N]`: find machines on the local network (UDP port 47317).
 
-The servers of a network share one signed proxy list. Each server answers it on port 80 at `/.well-known/azproxy-list/NETWORK` and asks the other servers for theirs every 10 seconds.
+The servers of a network share one list of its servers, signed with a key on your computer. They hand it on among themselves, so a server that was off while the list changed gets the new one when it is back.
 
 TLS 1.3 is the only version. A browser that lists a post-quantum key exchange gets one, and any other browser gets a classical key exchange. `azproxy status` counts both.
 
 ## Limits
 
 - The servers run Linux with systemd.
-- A network holds at most 15 proxies. A proxy beyond that goes into a second network.
+- A network holds at most 15 servers. A server is in one network at most, so the 16th goes into a second network.
 - One proxy serves 16 sites by default. `azproxy set sites=64 --proxy pages` raises it, up to 256.
 - The plain listener is on `127.0.0.1` or `::1`. A public address is the HTTPS listener and the redirect listener.
 
