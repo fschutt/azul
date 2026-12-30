@@ -26,7 +26,7 @@ fn live(version: u64) -> Gives {
 }
 
 fn server(name: &str, sites: Result<Vec<SiteInfo>, String>) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: String::new(), sites, memory: None, peers: None, disk: None }
+    ProxySites { proxy: name.to_string(), address: String::new(), sites, memory: None, peers: None, disk: None, before: Ok(Vec::new()) }
 }
 
 /// The rows after a command that all of `servers` took, when a look finds what `found` gives for the number of the look.
@@ -338,7 +338,7 @@ mod commands {
     #[test]
     fn a_preview_link_that_one_server_still_opens_is_not_called_taken_back() {
         let site = || row(Some(live(4)), 5, &[4]);
-        let revoke = "preview --revoke --site a.test --network main";
+        let revoke = "site preview a.test --revoke --network main";
         let (status, text, _) = go(revoke, vec![("a", Mood::Takes, site()), ("b", Mood::Takes, site())]);
         assert!(status == 0 && text.contains("every preview link of a.test is taken back"), "{text}");
         let (status, text, heard) = go(revoke, vec![("a", Mood::Takes, site()), ("b", Mood::Off, site())]);

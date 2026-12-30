@@ -29,10 +29,10 @@ use crate::{
     app_database::Holds,
     limits::Limits,
     plan::{Grant, Mode, Plan, Rollout},
-    records::{self, Body, Entry, PageState, PreviewGrant, Record, Refusal, MAX_SKEW_SECONDS},
+    records::{self, Body, Entry, ForServer, NotFor, PageState, PreviewGrant, Record, Refusal, MAX_SKEW_SECONDS},
     released::Database,
     site::AppOf,
-    store::Store,
+    store::{served, Store},
 };
 
 /// The first line of `control/seen.txt`.
@@ -48,7 +48,7 @@ pub const MAX_SEEN: usize = 4096;
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 pub(crate) fn dir(store: &Store) -> PathBuf {
-    store.root().join("control")
+    store.base_root().join("control")
 }
 
 fn owner_file(store: &Store) -> PathBuf {
@@ -287,7 +287,7 @@ pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
 /// wrote, so that a record that was applied is accepted again.
 pub fn apply_with(store: &Store, bundle: &str, now: u64, record_days: u64) -> Result<Report, Failure> {
     let owner = read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this proxy trusts no owner key yet: run azproxy trust with the public control key of the owner"))?;
-    let proxy = proxy_fingerprint(store)?;
+    let proxy = crate::serverlist::here(store)?;
     let entries = records::parse_bundle(bundle).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
     perm::make_private_dir(&dir(store))?;
     let _counters = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&seen_file(store))).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
@@ -326,10 +326,12 @@ pub fn proxy_fingerprint(store: &Store) -> Result<String, Failure> {
 }
 
 /// One record: its checks, and what it does. Nothing is changed unless every check passes.
-fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, record_days: u64, entry: &Entry) -> Result<(Record, String, bool), Refusal> {
+fn one(store: &Store, owner: &VerifyKeys, proxy: &ForServer, seen: &Seen, now: u64, record_days: u64, entry: &Entry) -> Result<(Record, String, bool), Refusal> {
     let record = records::open(owner, now, entry)?;
-    if record.proxy != proxy {
-        return Err(Refusal::new("record-proxy", "this record is made for another proxy"));
+    match records::not_for(std::slice::from_ref(&record.proxy), proxy) {
+        None => {}
+        Some(NotFor::OtherServers) => return Err(Refusal::new("record-proxy", "this record is made for another proxy")),
+        Some(NotFor::OtherNetwork) => return Err(Refusal::new("record-network", "this record is made for this proxy in another network than it is in now: give the order again")),
     }
     if record.issued > now.saturating_add(MAX_SKEW_SECONDS) {
         return Err(Refusal::new("record-future", format!("this record is dated {} seconds ahead of the clock of this proxy (the most is {MAX_SKEW_SECONDS})", record.issued - now)));
@@ -396,10 +398,14 @@ fn span_words(seconds: u64) -> String {
 fn site_of(store: &Store, host: &str) -> Result<Store, Refusal> {
     let site = store.site(host).map_err(|failure| Refusal::new("record-apply", failure.message))?;
     if site.root().is_dir() {
-        Ok(site)
-    } else {
-        Err(Refusal::new("record-wait", format!("this proxy has no site {host} yet: follow it first (azproxy follow LINK --site {host}); a bundle of a control link is read again at the next look")))
+        return Ok(site);
     }
+    Err(match served::is_former(store, host) {
+        // Not one that waits: when the site comes, what this order says may not fit it any more.
+        Ok(true) => Refusal::new("record-former", served::no_site(store, host).message),
+        Ok(false) => Refusal::new("record-wait", format!("this proxy has no site {host} yet: follow it first (azproxy follow LINK --site {host}); a bundle of a control link is read again at the next look")),
+        Err(failure) => Refusal::new("record-apply", failure.message),
+    })
 }
 
 /// A failure of a change of the plan as the refusal of the record: the words `record-mode` and `site-needs-database` stay, everything else is `record-apply`.
@@ -447,7 +453,7 @@ fn end_wait(site: &Store, plan: &mut Plan) -> Result<Option<u64>, Failure> {
 /// Whether an admin still wants the version `name`: he may have asked for approvals after it came, or approved another build.
 fn is_approved(site: &Store, name: &str, number: u64) -> Result<bool, Failure> {
     let Some(host) = site.site_name() else { return Ok(true) };
-    let Some(approval) = crate::approval::load(&Store::new(site.proxy_root()), &host)? else { return Ok(true) };
+    let Some(approval) = crate::approval::load(&site.proxy(), &host)? else { return Ok(true) };
     let root = name.split_once('-').and_then(|(_, root)| azlin_sdt::text::unhex::<32>(root));
     let of_its_publisher = crate::status::load_publisher(site)? == Some(approval.build.publisher);
     Ok(of_its_publisher && (root == Some(approval.build.root) || (approval.build.later && approval.version.is_some_and(|approved| approved < number))))
@@ -606,19 +612,105 @@ fn set_pin(store: &Store, host: &str, pinned: bool, now: u64) -> Result<String, 
 /// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.
 /// The files of its app stay where they are, and of its secrets only [`drop_keys`] go. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
 pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
+    remove_copies(store, host, now, issued, Which::All)
+}
+
+/// [`remove_site`] for the site of the network that the server is in, and the copies from the networks before stay: the owner took the site out of the network
+/// before this server came into it.
+pub(crate) fn remove_site_of_now(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
+    remove_copies(store, host, now, issued, Which::OfNow)
+}
+
+/// Which copies of a site go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    All,
+    OfNow,
+}
+
+fn remove_copies(store: &Store, host: &str, now: u64, issued: u64, which: Which) -> Result<String, Failure> {
+    let others = || match which {
+        Which::All => remove_from_before(store, Some(host), now),
+        Which::OfNow => Ok(Vec::new()),
+    };
     let from = store.site(host)?.root().to_path_buf();
     // Before the folder goes: no release from before the removal is taken from another server from here on.
     crate::released::forget(store, host, issued)?;
     crate::netsite::forget(store, host, issued)?;
+    // The copies in the folders of the networks before this one do not come up in its place.
+    if which == Which::All {
+        served::end_before(store, host)?;
+    }
     if !from.is_dir() {
+        let former = others()?;
         crate::netsite::followed(store, host)?;
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
         }
         crate::pause::forget(store, host)?;
         drop_keys(store, host)?;
-        return Ok(format!("site {host} was not there"));
+        return Ok(if former.is_empty() { format!("site {host} was not there") } else { former.join("; ") });
     }
+    let to = take_out(store, host, now)?;
+    // After the site of now, which may still show the certificate of such a copy.
+    let also = others()?.iter().fold(String::new(), |all, line| format!("{all}; {line}"));
+    crate::netsite::followed(store, host)?;
+    if crate::memory::pinned_file(store).is_file() {
+        crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
+    }
+    // Last: while the folder is there, the pause is.
+    crate::pause::forget(store, host)?;
+    drop_keys(store, host)?;
+    Ok(format!("site {host} taken away; its folder is kept as {}{also}", to.display()))
+}
+
+/// Ends the copies of `host` from the networks before this one, or of every site that has one, and says which ones went. As with a site of now, the folders and
+/// what the apps wrote stay on the server, and the certificates and the passwords of other services are deleted. A copy that the site of now still needs stays, and
+/// the line about it says why.
+///
+/// # Errors
+///
+/// An IO failure (74), and a folder of a network before that cannot be read.
+pub(crate) fn remove_from_before(store: &Store, host: Option<&str>, now: u64) -> Result<Vec<String>, Failure> {
+    let served = served::Served::look(store)?;
+    let mut gone = Vec::new();
+    for name in served.hosts_of_before().into_keys().filter(|name| host.is_none_or(|host| host == name)) {
+        if let Some(why) = still_needed(store, &served, &name)? {
+            gone.push(format!("the copy of {name} from the network before stays: {why}"));
+            continue;
+        }
+        // The mark first: when the power goes after it, the copy is over, and the same order does the rest.
+        served::end_before(store, &name)?;
+        for room in served.to_clean() {
+            if room.site(&name)?.root().is_dir() {
+                let to = take_out(room, &name, now)?;
+                gone.push(format!("the copy of {name} from the network before is taken away; its folder is kept as {}", to.display()));
+            }
+            drop_keys(room, &name)?;
+        }
+    }
+    Ok(gone)
+}
+
+/// Why the site of now needs the copy from before still; `None` when it does not, or when there is no site of now.
+fn still_needed(store: &Store, served: &served::Served, host: &str) -> Result<Option<String>, Failure> {
+    let site = store.site(host)?;
+    if !site.root().is_dir() {
+        return Ok(None);
+    }
+    if let Some(old) = served.before(host)? {
+        if served::waits(store, host, &old) == Some(served::Waits::ForTheUploads) {
+            return Ok(Some(format!("the site is about to take its files over. To begin without them: azproxy site uploads {host} --empty")));
+        }
+    }
+    let has_one = |room: &Store| room.site(host).is_ok_and(|site| site.bundle_file().is_file());
+    let shows_the_old_one = crate::store::live_of(&site).is_some() && !has_one(store) && served.to_clean().any(has_one);
+    Ok(shows_the_old_one.then(|| format!("the site still shows its certificate. Order one first: azproxy cert {host} --acme --network NAME")))
+}
+
+/// Moves the folder of a site to the ones that were taken away, and says where it is.
+fn take_out(store: &Store, host: &str, now: u64) -> Result<std::path::PathBuf, Failure> {
+    let from = store.site(host)?.root().to_path_buf();
     // The folder is kept, so what renews its certificate goes first, the token of its DNS zone with it.
     crate::acme_site::leave(&store.site(host)?)?;
     let graveyard = store.sites_dir().join(".removed");
@@ -633,21 +725,13 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
         to = graveyard.join(format!("{host}-{now}-{number}"));
     }
     fs::rename(&from, &to).map_err(|error| Failure::io(&from.display().to_string(), &error))?;
-    crate::netsite::followed(store, host)?;
-    if crate::memory::pinned_file(store).is_file() {
-        crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
-    }
-    // Last: while the folder is there, the pause is.
-    crate::pause::forget(store, host)?;
-    drop_keys(store, host)?;
-    Ok(format!("site {host} taken away; its folder is kept as {}", to.display()))
+    Ok(to)
 }
 
 /// Deletes what opens a door elsewhere and is of no use to a site that is gone: the private key of its certificate, and the passwords of other
 /// services. The own keys of its app stay with its files, which cannot be read without them.
 fn drop_keys(store: &Store, host: &str) -> Result<(), Failure> {
-    let root = store.root();
-    for path in crate::takeaway::doors(root, host)? {
+    for path in crate::takeaway::doors(store, host)? {
         let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
         if let Some(error) = gone.err().filter(|error| error.kind() != std::io::ErrorKind::NotFound) {
             return Err(Failure::io(&path.display().to_string(), &error));

@@ -12,7 +12,7 @@ use azlin_sdt::{
     sitemeta_web::{Code, ServerFunction},
 };
 use azrun::{
-    bridge::{self, Link},
+    bridge,
     functions::{
         set::{self, FunctionSet},
         GUEST_TREE,
@@ -27,7 +27,7 @@ use crate::{
     app,
     door::Door,
     relay::audit::AuditLog,
-    runner_says::{missing_runner, socket_for},
+    runner_says::{self, missing_runner},
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -130,7 +130,7 @@ impl Service {
         let state_file = store.functions_state_file();
         let Some(host) = self.shown.first().and_then(|shown| app::host_of(&shown.site)) else {
             if self.desk.is_some() {
-                let link = Link::new(socket_for(store.proxy_root()));
+                let link = runner_says::link(store);
                 if let Some(desk) = &self.desk {
                     for version in self.told.keys() {
                         let _ = link.stop_functions(desk.host(), *version);
@@ -168,7 +168,7 @@ impl Service {
         }
         let audit = AuditLog::open(store.functions_audit_file(), AUDIT_BYTES, AUDIT_FILES).ok();
         let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| eprintln!("azproxy: {line}"));
-        let desk = Arc::new(Functions::new(host, Arc::new(Link::new(socket_for(store.proxy_root()))), audit, say).counted_in(Arc::clone(&shared.numbers)));
+        let desk = Arc::new(Functions::new(host, Arc::new(runner_says::link(store)), audit, say).counted_in(Arc::clone(&shared.numbers)));
         shared.set_functions(Some(Arc::clone(&desk)));
         self.desk = Some(Arc::clone(&desk));
         desk
@@ -180,7 +180,7 @@ impl Service {
         desk.set_versions(
             self.shown.iter().map(|shown| Version { root: shown.site.root, number: shown.site.version, live: Some(shown.site.root) == live, list: Arc::new(functions_of(&shown.site).to_vec()) }).collect(),
         );
-        if let Some(why) = missing_runner(store.proxy_root()) {
+        if let Some(why) = missing_runner(store) {
             return Err(why);
         }
         let group = app::runner_group(store);
@@ -189,7 +189,7 @@ impl Service {
             let (may, line) = (Arc::clone(&desk), Arc::new(|line: &str| eprintln!("azproxy: {line}")));
             self.door = Some(reach::open(&store.reach_socket(host), group, Arc::new(move |asked| may.may_reach(asked)), Arc::new(connect_public), line)?);
         }
-        let link = Link::new(socket_for(store.proxy_root()));
+        let link = runner_says::link(store);
         let state = link.state(None).map_err(|note| format!("app runner: {note}"))?;
         if state["server_functions"].as_bool() != Some(true) {
             return Err(state["no_functions"].as_str().unwrap_or("the app runner of this server runs no server functions: update it (azproxy update)").to_string());
@@ -205,13 +205,13 @@ impl Service {
             // Once for each version: this looks at every file of it.
             if !self.told.contains_key(&site.version) || self.laid.get(&site.version) != Some(&site.root) {
                 if let Some(group) = group {
-                    app::open_the_way(store.proxy_root(), site.dir(), group)?;
+                    app::open_the_way(store.base_root(), site.dir(), group)?;
                 }
                 bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("the files of version {} cannot be laid out: {note}", site.version))?;
                 self.laid.insert(site.version, site.root);
             }
             let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
-            let secrets = app::secrets_of(store.proxy_root(), host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref)).map_err(|why| why.words(host))?;
+            let secrets = app::secrets_of(&store.proxy(), host, &names, relay.as_ref(), app::Lacking::of(shared)).map_err(|why| why.words(host))?;
             let set = set_of(site, host, is_live, secrets, relay.clone(), self.door.as_ref().map(Door::socket))?;
             let told = (set.id(), is_live);
             if self.told.get(&site.version) != Some(&told) {

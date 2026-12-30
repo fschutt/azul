@@ -73,7 +73,7 @@ const LOOK_AT_THE_DISK: Duration = Duration::from_millis(200);
 pub struct Limits {
     pub size: u64,
     pub time: Duration,
-    /// The longest text or blob that a statement may make.
+    /// The longest text or blob that a statement of the dump, the check or the count may read or make.
     pub value: u64,
 }
 
@@ -244,8 +244,9 @@ impl From<rusqlite::Error> for Problem {
 }
 
 /// Whether SQLite's `error` about a "malformed database schema" is that it does not know the words of the
-/// schema: the program of the database has a newer SQLite. The file is whole, and this one cannot say
-/// so. A wrong root page or an index without its table is damage.
+/// schema. Most often the program of the database has a newer SQLite, and the file is whole. One damaged
+/// letter in the schema gives the same words, so this says nothing about the file. A wrong root page or an
+/// index without its table is damage.
 fn schema_is_newer(error: &str) -> bool {
     error.contains("malformed database schema") && ["syntax error", "unknown table option"].iter().any(|why| error.contains(why))
 }
@@ -266,7 +267,8 @@ pub enum Health {
     /// The file is whole, and some rows break a rule of their table.
     RowsBreakRules(String),
     Damaged(String),
-    /// The database needs something this program has not: a collation of its own program, a newer SQLite.
+    /// There is no answer, so the file may be damaged as well. Most often the database needs something this
+    /// program has not: a collation of its own program, a newer SQLite.
     CannotTell(String),
 }
 
@@ -298,13 +300,25 @@ fn open(path: &Path, how: OpenFlags) -> Result<Connection, Problem> {
     Ok(db)
 }
 
+/// Ends each statement that reads or makes a text or blob longer than `most`.
+fn limit_values(db: &Connection, most: u64) -> Result<(), rusqlite::Error> {
+    let most = usize::try_from(most).unwrap_or(STATEMENT_BYTES_MAX).min(STATEMENT_BYTES_MAX);
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, i32::try_from(most).unwrap_or(i32::MAX))?;
+    Ok(())
+}
+
 /// Does `work` with a database that can come from anybody, and ends it when `allowance` is used up.
+///
+/// SQLite asks for the time only between two steps, and one call of a function is one step. `instr` with two
+/// texts of a megabyte takes seconds, and four times as long for texts of twice the length. So the length of
+/// a value has its limit here, too.
 fn within<T>(
     db: &mut Connection,
     allowance: &mut Allowance,
     work: impl FnOnce(&Connection) -> Result<T, rusqlite::Error>,
 ) -> Result<T, Problem> {
     allowance.name_the_folder(db)?;
+    limit_values(db, allowance.limits.value)?;
     let watch = Shared::new(allowance);
     let clock = watch.clone();
     db.progress_handler(STEPS_AT_ONCE, Some(move || clock.get().is_over()))?;
@@ -1076,8 +1090,7 @@ impl Restore {
         // SQLite's own largest number of pages.
         let pages = pages.clamp(1, 4_294_967_294);
         db.execute_batch(&format!("PRAGMA max_page_count={pages};"))?;
-        let longest = usize::try_from(limits.value).unwrap_or(STATEMENT_BYTES_MAX).min(STATEMENT_BYTES_MAX);
-        db.set_limit(Limit::SQLITE_LIMIT_LENGTH, i32::try_from(longest).unwrap_or(i32::MAX))?;
+        limit_values(&db, limits.value)?;
         let watch = Shared::new(&allowance);
         let list = watch.clone();
         db.authorizer(Some(move |asked: AuthContext<'_>| list.get().allows(&asked)))?;

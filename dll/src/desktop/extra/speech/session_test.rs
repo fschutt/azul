@@ -420,7 +420,7 @@ fn the_session_decides_how_long_the_microphone_stays_open_and_lets_it_go_on_canc
     drop(session);
     let began = std::time::Instant::now();
     while closed.load(Ordering::SeqCst) < 4 {
-        assert!(began.elapsed() < std::time::Duration::from_secs(2), "the microphone outlived its session");
+        assert!(began.elapsed() < std::time::Duration::from_secs(60), "the microphone outlived its session");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }

@@ -61,7 +61,7 @@ echo "== install: four steps, and the proxy answers 503 until it has a page"
 for step in '[1/4]' '[2/4]' '[3/4]' '[4/4]'; do has "$step" "$base/install.log"; done
 has '(changed)' "$base/install.log"
 has 'HTTP 503: no page yet' "$base/install.log"
-test "$(tail -n 1 "$base/install.log")" = "Next: azproxy follow LINK --proxy here --site HOST"
+test "$(tail -n 1 "$base/install.log")" = "Next: azproxy deploy FOLDER --site HOST"
 expect_code / 503
 "$azproxy" list | tee "$base/list.log"
 has 'not connected' "$base/list.log"
@@ -81,7 +81,7 @@ has 'packaged' "$base/package.log"
 has 'status: serving' "$base/connect.log"
 has "(site $site)" "$base/connect.log"
 test "$(tail -n 1 "$base/connect.log")" = "Next: open http://$site:$port/"
-sudo test -f "/var/lib/azproxy/sites/$site/place.txt" || { echo "FAIL: the place is not in the folder of the site"; exit 1; }
+sudo test -f "/var/lib/azproxy/now/sites/$site/place.txt" || { echo "FAIL: the place is not in the folder of the site"; exit 1; }
 sudo test -f /var/lib/azproxy/bridge.key || { echo "FAIL: the key of the proxy is not at the root of the state folder"; exit 1; }
 if sudo test -e /var/lib/azproxy/place.txt; then echo "FAIL: a place file lies outside the folder of the site"; exit 1; fi
 for _ in $(seq 1 30); do curl -s -o /dev/null "$url/" && break; sleep 1; done
@@ -217,7 +217,7 @@ site_file "$base/site2" two.test
 # a certificate that names another host is refused, and no folder is made for the site
 if "$azproxy" cert --proxy here --site two.test --cert "$base/two.pem" --key "$base/two.key" > "$base/cert4.log" 2>&1; then echo "FAIL: a certificate for smoke.test was taken for two.test"; exit 1; fi
 has 'the certificate is for smoke.test and not for two.test' "$base/cert4.log"
-sudo test ! -e /var/lib/azproxy/sites/two.test || { echo "FAIL: the refused certificate made a folder"; exit 1; }
+sudo test ! -e /var/lib/azproxy/now/sites/two.test || { echo "FAIL: the refused certificate made a folder"; exit 1; }
 "$azproxy" deploy "$base/second.sdt" --proxy here --site two.test 2>&1 | tee "$base/push3.log"
 has 'accepted: version 1 is live' "$base/push3.log"
 test "$(tail -n 1 "$base/push3.log")" = "Next: azproxy site list --proxy here"
@@ -268,7 +268,7 @@ for _ in $(seq 1 30); do
 done
 grep -q 'two.test: the folder of the site is gone' <<< "$(sudo journalctl -u azproxy.service --no-pager -n 300 2>/dev/null)" || { echo "FAIL: the proxy did not say that it stopped serving two.test after its removal"; sudo journalctl -u azproxy.service --no-pager -n 20 2>/dev/null | cut -c1-200; exit 1; }
 [ "$(curl -s -H "Host: $site" "$url/")" = '<h1>four</h1>' ] || { echo "FAIL: $site lost its page when two.test was removed"; exit 1; }
-grep -q '^two.test-' <<< "$(sudo ls /var/lib/azproxy/sites/.removed)" || { echo "FAIL: the folder of two.test was not kept in sites/.removed"; exit 1; }
+grep -q '^two.test-' <<< "$(sudo ls /var/lib/azproxy/now/sites/.removed)" || { echo "FAIL: the folder of two.test was not kept in sites/.removed"; exit 1; }
 "$azproxy" site remove two.test --proxy here --yes 2>&1 | tee "$base/remove2.log"
 has 'was not there' "$base/remove2.log"
 "$azproxy" site remove two.test --proxy here --out "$base/records.txt" 2>&1 | tee "$base/remove3.log"

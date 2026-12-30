@@ -6,13 +6,14 @@
 //!
 //! ```text
 //! azproxy-records 1
-//! {"v":1,"kind":"page","proxy":"<32 hex digits>","seq":7,"issued":1800000000,"host":"pages.example.org","state":"removed"}
+//! {"v":1,"kind":"page","proxy":"<32 hex digits>@<32 hex digits>","seq":7,"issued":1800000000,"host":"pages.example.org","state":"removed"}
 //! sig <hex digits of the signature set>
 //! ```
 //!
 //! The signature is over the bytes of the record line as they stand, so there is no second way to write the same
-//! record. Every record names the proxy it is for ([`fingerprint`] of the public key of the proxy), a counter that only
-//! rises (`seq`) and the time it was issued, so a record cannot be played again or played to another proxy. A record is
+//! record. Every record names the proxy it is for ([`fingerprint`] of the public key of the proxy) and the network that the
+//! proxy is in ([`ForServer`]), a counter that only rises (`seq`) and the time it was issued, so a record cannot be played
+//! again, or played to another proxy, or to this one after it went into another network. A record is
 //! valid for the setting `record-days` of the proxy (30 days unless the owner changed it), or until the end the record
 //! names in `until` (from one hour to 366 days after it was issued); a proxy that does not know `until` refuses the record.
 //!
@@ -42,6 +43,7 @@ use zeroize::Zeroizing;
 use crate::{
     firstrun::Sealed,
     plan::{HASH_BYTES, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
+    serverlist::Origin,
     webclient::switch::Order,
 };
 
@@ -102,6 +104,70 @@ impl fmt::Display for Refusal {
 #[must_use]
 pub fn fingerprint(proxy_public: &[u8]) -> String {
     hex(&azul_crypto::hash::blake3_256(proxy_public)[..16])
+}
+
+/// The server that a signed text is for, and the network in which the text holds. The owner's computer knows the network from the list that it signed. A server that
+/// went into another network takes no text that was made for it in the one before: such a text may have been held back by somebody.
+///
+/// Example: `00112233445566778899aabbccddeeff@5b1f..(32 digits)`, and only the first 32 digits for a server that is in no network.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ForServer {
+    /// The fingerprint of the server ([`fingerprint`]).
+    pub id: String,
+    /// The id of its network ([`crate::serverlist::ServerList::origin`]); `None` for a server that is in no network.
+    pub network: Option<Origin>,
+}
+
+impl ForServer {
+    /// A server that is in no network.
+    #[must_use]
+    pub fn alone(id: impl Into<String>) -> ForServer {
+        ForServer { id: id.into(), network: None }
+    }
+
+    #[must_use]
+    pub fn in_network(id: impl Into<String>, network: Origin) -> ForServer {
+        ForServer { id: id.into(), network: Some(network) }
+    }
+
+    /// Reads what [`fmt::Display`] writes; `None` for anything else.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<ForServer> {
+        let (id, network) = match word.split_once('@') {
+            None => (word, None),
+            Some((id, network)) => (id, Some(unhex::<16>(network)?)),
+        };
+        let is_id = id.len() == FINGERPRINT_DIGITS && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let server = ForServer { id: id.to_string(), network };
+        // One way to write it: capital digits are refused.
+        (is_id && server.to_string() == word).then_some(server)
+    }
+}
+
+impl fmt::Display for ForServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.id)?;
+        self.network.map_or(Ok(()), |network| write!(f, "@{}", hex(&network)))
+    }
+}
+
+/// Why a server does not take a text that names it, `None` when it does. `here` is the server and the network that it is in.
+#[must_use]
+pub fn not_for(servers: &[ForServer], here: &ForServer) -> Option<NotFor> {
+    if servers.contains(here) {
+        return None;
+    }
+    Some(if servers.iter().any(|server| server.id == here.id) { NotFor::OtherNetwork } else { NotFor::OtherServers })
+}
+
+/// See [`not_for`].
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotFor {
+    /// It names other servers.
+    OtherServers,
+    /// It names this server as one of another network, or as one that is in none.
+    OtherNetwork,
 }
 
 /// A host name of a record.
@@ -181,8 +247,8 @@ pub struct PreviewGrant {
 /// One record, as the owner issues it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
-    /// The fingerprint of the proxy it is for.
-    pub proxy: String,
+    /// The proxy it is for.
+    pub proxy: ForServer,
     /// A counter that only rises, for each kind (and each host, for a `page` record).
     pub seq: u64,
     /// Seconds since 1970 when it was made.
@@ -244,7 +310,7 @@ impl Record {
         let mut members = vec![
             ("v".to_string(), Json::Int(RECORD_VERSION)),
             ("kind".to_string(), Json::Str(self.kind().to_string())),
-            ("proxy".to_string(), Json::Str(self.proxy.clone())),
+            ("proxy".to_string(), Json::Str(self.proxy.to_string())),
             ("seq".to_string(), Json::Int(self.seq)),
             ("issued".to_string(), Json::Int(self.issued)),
         ];
@@ -319,10 +385,7 @@ impl Record {
             return Err(Refusal::new("record-unsupported", format!("a record of version {version}: this program reads version {RECORD_VERSION}")));
         }
         let kind = text("kind")?;
-        let proxy = text("proxy")?.to_string();
-        if proxy.len() != FINGERPRINT_DIGITS || !proxy.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(Refusal::malformed(format!("the proxy of a record is {FINGERPRINT_DIGITS} hexadecimal digits")));
-        }
+        let proxy = ForServer::of_word(text("proxy")?).ok_or_else(|| Refusal::malformed(format!("the proxy of a record is {FINGERPRINT_DIGITS} hexadecimal digits, and after an @ the {FINGERPRINT_DIGITS} digits of its network")))?;
         let (seq, issued) = (int("seq")?, int("issued")?);
         let until = match value.get("until") {
             None => None,

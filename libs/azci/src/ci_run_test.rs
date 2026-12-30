@@ -1507,7 +1507,7 @@ fn cancel_stops_the_processes_of_the_run_and_marks_the_jobs() {
     let store = store_in("cancel");
     let dir = store.root.join("ci").join(c(1).to_string());
     fs::create_dir_all(&dir).unwrap();
-    let mut child = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+    let mut child = Command::new(azul_testroom::child()).args(["wait", "60000"]).process_group(0).spawn().unwrap();
     fs::write(dir.join("test.pid"), crate::process_id::line_of(child.id())).unwrap();
     // a big log and a link in the folder of the run are skipped
     big_log(&dir.join("test.log"), 24);

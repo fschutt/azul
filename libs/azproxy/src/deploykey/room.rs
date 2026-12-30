@@ -40,14 +40,14 @@ fn gib(bytes: u64) -> String {
 #[must_use]
 pub fn problem(proxy: &Store, limits: &Limits) -> Option<String> {
     let keep = limits.free_disk_mb.saturating_mul(MIB);
-    let free = free(proxy.proxy_root())?;
+    let free = free(proxy.base_root())?;
     (free < keep).then(|| format!("{} of the disk are free, below {}: deploy keys take nothing until there is room (setting free-disk-mb)", gib(free), gib(keep)))
 }
 
 /// The disk in one line of `azproxy status`.
 #[must_use]
 pub fn describe(proxy: &Store, limits: &Limits) -> String {
-    match (problem(proxy, limits), free(proxy.proxy_root())) {
+    match (problem(proxy, limits), free(proxy.base_root())) {
         (Some(problem), _) => format!("PROBLEM: {problem}"),
         (None, Some(free)) => format!("{} free (deploy keys leave {}, setting free-disk-mb)", gib(free), gib(limits.free_disk_mb.saturating_mul(MIB))),
         (None, None) => "the system does not say how much is free".to_string(),
@@ -65,7 +65,7 @@ pub fn check(site: &Store, bytes: u64, limits: &Limits) -> Result<(), Failure> {
         return Ok(());
     }
     let refuse = |words: String| Err(Failure::new(exit::REFUSED, NO_ROOM, words));
-    match free(site.proxy_root()) {
+    match free(site.base_root()) {
         Some(free) if free >= bytes.saturating_add(keep.saturating_mul(MIB)) => Ok(()),
         Some(_) => refuse(format!("the disk of the server is too full: this version needs {} MiB, and {keep} MiB have to stay free (its setting free-disk-mb)", bytes.div_ceil(MIB))),
         // Not known is not enough: the key is told, and the owner can turn the look off with 0.
@@ -80,7 +80,7 @@ pub fn check(site: &Store, bytes: u64, limits: &Limits) -> Result<(), Failure> {
 ///
 /// As [`check`], and an IO failure (74) of the lock.
 pub fn take(site: &Store, bytes: u64, limits: &Limits) -> Result<fs::File, Failure> {
-    let lock = filelock::beside(&site.proxy_root().join("deploy-room"));
+    let lock = filelock::beside(&site.base_root().join("deploy-room"));
     let held = filelock::hold(&lock).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
     check(site, bytes, limits)?;
     Ok(held)

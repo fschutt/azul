@@ -288,7 +288,7 @@ fn an_app_that_crashed_is_not_started_again_on_a_database_that_is_empty_now() {
     instance.wait_ready(Duration::from_secs(30)).unwrap();
     std::fs::remove_file(db.join("site")).unwrap();
     let pid = instance.view()["pid"].as_u64().unwrap();
-    assert!(std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+    assert!(azul_testroom::signal(u32::try_from(pid).unwrap(), 9));
     until("closed", || instance.state() == State::Unset);
     assert!(instance.port().is_none() && instance.enter().is_err());
     std::fs::write(db.join("site"), "").unwrap();
@@ -327,11 +327,11 @@ fn the_call_over_the_socket_sets_a_site_up() {
     let extra = format!("setup = {{ command = [\"sh\", {:?}, {:?}], timeout_seconds = 20, values = [\"title\"], secrets = [\"password\"] }}", setup.command[1], setup.command[2]);
     let dir = version_dir(&running.rig, 1, "memory_mb = 64", &extra, "");
     let body = json!({ "site": "blog.test", "version": 1, "dir": dir.display().to_string(), "mode": "live", "secrets": { "APP_SECRET": "s3cret-value" } }).to_string();
-    assert_eq!(client::post_json(&running.socket, "/v1/version", &body).unwrap().status, 200);
-    let state = || client::get(&running.socket, "/v1/state?site=blog.test").unwrap().json().unwrap()["sites"]["blog.test"].clone();
+    assert_eq!(client::post_json(&running.socket, &running.network, "/v1/version", &body).unwrap().status, 200);
+    let state = || client::get(&running.socket, &running.network, "/v1/state?site=blog.test").unwrap().json().unwrap()["sites"]["blog.test"].clone();
     until("unset", || state()["versions"][0]["state"] == "unset");
     assert!(state()["live"].is_null());
-    let reply = client::post_json(&running.socket, "/v1/setup", &order(Do::Setup, "ab", "11").to_json()).unwrap();
+    let reply = client::post_json(&running.socket, &running.network, "/v1/setup", &order(Do::Setup, "ab", "11").to_json()).unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
     until("live", || state()["live"] == 1);
     assert_eq!((state()["versions"][0]["setup"]["state"].as_str(), lines(&db, "runs")), (Some("done"), 1));

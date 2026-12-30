@@ -296,12 +296,20 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             if plan.engine == "sqlite" {
                 // Before the file gets the name: a backup can hold the copy of a damaged database, and the one that is there may be the only good one.
                 let mut allowance = sqlite::Allowance::of(limits, part.path());
+                let time = timefmt::stamp(report.meta.created);
                 match check_file(part.path(), &mut allowance, "restore db")? {
-                    Ok(said) => health = Some(said),
-                    Err(why) => {
-                        let kept = part.commit_beside(&format!(".{}.damaged", timefmt::stamp(report.meta.created)))?;
+                    sqlite::Health::Damaged(why) => {
+                        let kept = part.commit_beside(&format!(".{time}.damaged"))?;
                         let left = if there { format!("{} is as it was. ", path.display()) } else { String::new() };
                         return Err(damaged("restore db", &why, &format!("{left}The restored file is {} for you to look at", kept.display())));
+                    }
+                    // Without an answer nobody knows whether the file is whole, so it replaces nothing.
+                    sqlite::Health::CannotTell(why) if there => {
+                        let kept = part.commit_beside(&format!(".{time}.unchecked"))?;
+                        return Err(not_checked("restore db", &why, path, &kept));
+                    }
+                    answer @ (sqlite::Health::Whole | sqlite::Health::RowsBreakRules(_) | sqlite::Health::CannotTell(_)) => {
+                        health = Some(in_words(answer, "restore db", "No file was made")?);
                     }
                 }
             }
@@ -569,23 +577,48 @@ fn archive_source(found: &[Collection], target: &str) -> Result<String, Failure>
     }
 }
 
-/// Asks SQLite whether the new file `file` is whole. `Ok(Ok)`: its answer, for the user. `Ok(Err)`: what is wrong with the file.
+/// Asks SQLite whether the new file `file` is whole.
 ///
 /// # Errors
 ///
 /// When the `allowance` was used up before SQLite had an answer.
-pub(super) fn check_file(file: &Path, allowance: &mut sqlite::Allowance, what: &str) -> Result<Result<String, String>, Failure> {
-    let health = sqlite::check(file, sqlite::Depth::Full, allowance).map_err(|why| not_restored(what, &why))?;
-    Ok(match health {
+pub(super) fn check_file(file: &Path, allowance: &mut sqlite::Allowance, what: &str) -> Result<sqlite::Health, Failure> {
+    sqlite::check(file, sqlite::Depth::Full, allowance).map_err(|why| not_restored(what, &why))
+}
+
+/// The answer about a file that replaces no other one, for the user.
+///
+/// # Errors
+///
+/// For a damaged file. `left`: what is on the disk now.
+pub(super) fn in_words(health: sqlite::Health, what: &str, left: &str) -> Result<String, Failure> {
+    match health {
         sqlite::Health::Whole => Ok("ok".to_string()),
         sqlite::Health::RowsBreakRules(rows) => Ok(rows),
         sqlite::Health::CannotTell(why) => Ok(format!("nothing: {why}")),
-        sqlite::Health::Damaged(why) => Err(why.chars().take(200).collect()),
-    })
+        sqlite::Health::Damaged(why) => Err(damaged(what, &why, left)),
+    }
+}
+
+/// SQLite could not say whether the database of the backup is whole, and the file `old` was to be replaced by it. The restored file is `kept`.
+fn not_checked(what: &str, why: &str, old: &Path, kept: &Path) -> Failure {
+    let why: String = why.chars().take(200).collect();
+    Failure::new(
+        exit::INTEGRITY,
+        "restore-not-checked",
+        format!(
+            "{what}: azdrive cannot tell whether the database of the backup is whole ({why}). {} is as it was. The restored file is {}. It can be damaged, \
+             or its program has a newer SQLite than azdrive ({}). Open it with that program. If it is whole, stop the program, move the old file away and give the new one its name",
+            old.display(),
+            kept.display(),
+            sqlite::name()
+        ),
+    )
 }
 
 /// The backup came back as it was made, and the database in it is damaged. `left`: what is on the disk now.
-pub(super) fn damaged(what: &str, why: &str, left: &str) -> Failure {
+fn damaged(what: &str, why: &str, left: &str) -> Failure {
+    let why: String = why.chars().take(200).collect();
     Failure::new(
         exit::INTEGRITY,
         "restore-not-whole",
@@ -664,7 +697,7 @@ pub(super) fn run_sql(
     }
     let got = got.map_err(|e| from_ops(&e, what))?;
     let mut allowance = restore.finish().map_err(failed)?;
-    let health = check_file(file, &mut allowance, what)?.map_err(|why| damaged(what, &why, "No file was made"))?;
+    let health = in_words(check_file(file, &mut allowance, what)?, what, "No file was made")?;
     Ok(Ran { got, health, allowance })
 }
 

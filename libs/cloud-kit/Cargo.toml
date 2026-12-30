@@ -75,6 +75,8 @@ miniz_oxide = "0.8"
 libc = "0.2"
 
 [dev-dependencies]
+# A clock for the tests of speed: how long the thread has computed.
+azlin-testroom = { path = "../testroom" }
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azlin-storage = { path = "../storage", features = ["testing"] }
 # Repositories with settings and hooks that start a program (sync_cascade.rs), with the git of the machine.
