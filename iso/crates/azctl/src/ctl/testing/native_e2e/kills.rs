@@ -31,7 +31,7 @@ use azlin_proto::units::{Millis, UnixSecs};
 
 use super::client::Client;
 use super::nodes::Nodes;
-use super::orders::{FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
+use super::orders::{FailureKind, KnownNode, Line, Names, Orders, Pause, Step, Told};
 use super::plan::{plan, Back, Kill, When, Whom};
 use super::relay::{Passed, Passes, Relay};
 use super::report::{Event, Seen};
@@ -45,9 +45,6 @@ pub const WRITER_CONNECT: Duration = Duration::from_secs(10);
 const READER_PATIENCE: Duration = Duration::from_secs(30);
 /// How long the moment of a kill may take to come.
 const MOMENT: Duration = Duration::from_secs(60);
-/// What a client sends to a node before its pack: the handshake, its credential of about 12.5 KB, its key and
-/// its signatures.
-const BEFORE_THE_PACK: u64 = 30_000;
 /// The question for a commit has the ids of the space and the pack and is longer than this; a
 /// datagram that only confirms what has come is shorter.
 const COMMIT_ASKS: u64 = 80;
@@ -132,7 +129,7 @@ pub async fn round(
 ) -> Result<Evidence, String> {
     // each round has a plan of its own, and `--seed` with the number in the error repeats it as the first
     let seed = seed.wrapping_add(u64::from(round.saturating_sub(1)));
-    let mut run = Round::begin(bench, format!("kills-{round}"))?;
+    let mut run = Round::begin(bench, format!("kills-{round}")).await?;
     let (mut unanswered, mut with_one_down) = (Vec::new(), Vec::new());
     let mut waited = Waited::default();
     for kill in plan(seed, rules.kills) {
@@ -196,7 +193,7 @@ impl Round<'_, '_> {
     /// One kill, from the start of the writer until every piece is at home again.
     async fn kill(&mut self, kill: &Kill, rules: Rules) -> Result<Came, String> {
         let name = format!("{}-{}", self.name, kill.number);
-        let wires = Wires::to(&self.bench.nodes, kill)?;
+        let wires = Wires::to(&self.bench.nodes)?;
         let orders = self.orders(kill, &wires, rules)?;
         let leader = self.bench.nodes.view.leader().await;
         let mut client = Client::start(self.bench.files.folder(), &name, &orders)?;
@@ -329,7 +326,7 @@ impl Round<'_, '_> {
     /// What the writer does at this kill.
     fn orders(&self, kill: &Kill, wires: &Wires, rules: Rules) -> Result<Orders, String> {
         let pause = match kill.when {
-            When::InTheMiddle { .. } => Pause::Nowhere,
+            When::InTheMiddle { .. } => Pause::BeforeTheFirstByte,
             When::BeforeTheCommit | When::BeforeTheAnswer => Pause::BeforeCommit,
         };
         let store = Step::Store {
@@ -338,7 +335,11 @@ impl Round<'_, '_> {
             kept: kept_at(&self.kept, kill.number),
             pause,
         };
-        let steps = vec![store, Step::MoveHead { mark: kill.number }];
+        let head = Step::MoveHead {
+            mark: kill.number,
+            names: Names::WhatWasStored,
+        };
+        let steps = vec![store, head];
         let orders = self.writes(rules.patience, WRITER_CONNECT, steps)?;
         Ok(Orders {
             nodes: wires.known.clone(),
@@ -355,14 +356,24 @@ impl Round<'_, '_> {
         kill: &Kill,
         wires: &Wires,
     ) -> Result<(String, Option<u64>), String> {
+        let stored = |told: &Told| *told == Told::Stored { pack: kill.number };
         match kill.when {
-            When::InTheMiddle { .. } => Ok((wires.cut().await?, None)),
+            When::InTheMiddle { percent } => {
+                let sealed =
+                    |told: &Told| matches!(told, Told::Sealed { pack, .. } if *pack == kill.number);
+                self.until(name, client, "sealed", sealed).await?;
+                // each line lets through only a part of the pack. Which node the writer takes is up to the client
+                // library: it begins at another one each time
+                wires.let_pass_more(kill.bytes.get() * percent / 100);
+                client.go().await?;
+                Ok((wires.cut().await?, None))
+            }
             When::BeforeTheCommit => {
-                self.until_stored(name, client, kill.number).await?;
+                self.until(name, client, "stored", stored).await?;
                 Ok((wires.busiest()?, Some(wires.sent())))
             }
             When::BeforeTheAnswer => {
-                self.until_stored(name, client, kill.number).await?;
+                self.until(name, client, "stored", stored).await?;
                 let (its, sent) = (wires.busiest()?, wires.sent());
                 let relay = wires.relay(&its)?;
                 let before = relay.passed().to_node;
@@ -377,20 +388,21 @@ impl Round<'_, '_> {
         }
     }
 
-    /// Hears the writer until the storage has the bytes of its pack.
-    async fn until_stored(
+    /// Hears the writer until it says that its pack is sealed, or that the storage has the bytes of it.
+    async fn until(
         &mut self,
         name: &str,
         client: &mut Client,
-        pack: u32,
+        what: &str,
+        is_it: impl Fn(&Told) -> bool,
     ) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + MOMENT;
         loop {
             let line = tokio::time::timeout_at(deadline, client.line()).await;
-            let line = line.map_err(|_| format!("{name}: its pack was not stored in time"))??;
-            let line = line.ok_or_else(|| format!("{name} ended before its pack was stored"))?;
+            let line = line.map_err(|_| format!("{name}: its pack was not {what} in time"))??;
+            let line = line.ok_or_else(|| format!("{name} ended before its pack was {what}"))?;
             self.hears(name, &line)?;
-            if line.told == (Told::Stored { pack }) {
+            if is_it(&line.told) {
                 return Ok(());
             }
         }
@@ -452,9 +464,8 @@ struct Wires {
 }
 
 impl Wires {
-    /// Lays the lines. For a kill in the middle each of them lets through only a part of the pack. Which
-    /// node the writer takes is up to the client library: it begins at another one each time.
-    fn to(nodes: &Nodes, kill: &Kill) -> Result<Wires, String> {
+    /// Lays the lines. Everything passes.
+    fn to(nodes: &Nodes) -> Result<Wires, String> {
         let mut wires = Wires {
             relays: Vec::new(),
             known: Vec::new(),
@@ -469,16 +480,20 @@ impl Wires {
             });
             wires.relays.push((name, relay));
         }
-        if let When::InTheMiddle { percent } = kill.when {
-            let part = kill.bytes.get() * percent / 100;
-            wires.let_pass(Passes::QuestionsUpTo(BEFORE_THE_PACK + part));
-        }
         Ok(wires)
     }
 
     fn let_pass(&self, passes: Passes) {
         for (_, relay) in &self.relays {
             relay.let_pass(passes);
+        }
+    }
+
+    /// So many bytes more go to each node than have gone there, and then none.
+    fn let_pass_more(&self, bytes: u64) {
+        for (_, relay) in &self.relays {
+            let until_now = relay.passed().to_node;
+            relay.let_pass(Passes::QuestionsUpTo(until_now.saturating_add(bytes)));
         }
     }
 

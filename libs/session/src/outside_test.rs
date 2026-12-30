@@ -1,5 +1,5 @@
 use azlin_creds::RefreshFrom;
-use azlin_regbase::{verify_hello_proof, verify_key_proof, HelloFrom, ProofKeys, ProofPurpose};
+use azlin_regbase::{verify_hello_proof, verify_key_proof, AsksFrom, HelloFrom, ProofKeys};
 
 use super::*;
 use crate::{
@@ -20,6 +20,11 @@ fn apart(signature: &azlin_regbase::SignatureSet) -> Vec<(AlgId, Vec<u8>)> {
     asks.algorithms()
         .zip([first.to_vec(), second.to_vec()])
         .collect()
+}
+
+/// The first question of a device that has no credential yet.
+fn first_question() -> AsksFrom {
+    laptop().who.asks(None, 1)
 }
 
 fn halves(made: &[(AlgId, Vec<u8>)]) -> Vec<Half<'_>> {
@@ -55,32 +60,42 @@ fn a_browser_asks_for_a_new_credential() {
         .question_outside(&connection(1), CLIENT, public)
         .unwrap();
     let signs = Signs::Key(device_key());
-    let whole = laptop().asks(&connection(1), signs, &mut random()).unwrap();
-    let request = asks.signed(&halves(&apart(&whole.signature))).unwrap();
+    let whole = laptop().asks(&first_question(), &connection(1), signs, &mut random());
+    let made = apart(&whole.unwrap().signature);
+    let request = asks.signed(&halves(&made)).unwrap().request;
     assert_eq!(request.account, ACCOUNT);
     let RefreshFrom::Device {
         device,
         proof,
         last,
+        attempt,
     } = request.from
     else {
         panic!("the question of a device");
     };
-    assert_eq!((device, last), (DEVICE, None));
+    assert_eq!((device, last, attempt), (DEVICE, None, 1));
     let keys = ProofKeys {
         public,
         hardware: None,
     };
-    let purpose = ProofPurpose::Refresh;
-    let checked = verify_key_proof(
-        purpose,
-        &ACCOUNT,
-        DEVICE.as_bytes(),
-        &connection(1),
-        &keys,
-        &proof,
-    );
+    let checked = verify_key_proof(&first_question(), &ACCOUNT, &connection(1), &keys, &proof);
     assert_eq!(checked, Ok(()));
+}
+
+/// The two halves sign the number of the question too, so a signature for the first question makes no second
+/// one.
+#[test]
+fn a_browser_signs_each_question_anew() {
+    let public = device_key().public();
+    let turn = Session::open(laptop(), Shelf::default()).begin().unwrap();
+    let signs = Signs::Key(device_key());
+    let whole = laptop().asks(&first_question(), &connection(1), signs, &mut random());
+    let made = apart(&whole.unwrap().signature);
+    let first = turn.question_outside(&connection(1), CLIENT, public);
+    let second = turn.question_outside(&connection(1), CLIENT, public);
+    assert!(first.unwrap().signed(&halves(&made)).is_ok());
+    let said = second.unwrap().signed(&halves(&made));
+    assert_eq!(said.err(), Some(NotWhole::Wrong));
 }
 
 /// Somebody has read everything that the page can read, and has the other half of the key with it.
@@ -89,7 +104,7 @@ fn nothing_that_the_page_can_read_is_enough_to_ask() {
     let public = device_key().public();
     let signs = Signs::Key(device_key());
     let hello = laptop().hello(&connection(1), signs, &mut random());
-    let question = laptop().asks(&connection(1), signs, &mut random());
+    let question = laptop().asks(&first_question(), &connection(1), signs, &mut random());
     let hello = apart(&hello.unwrap().signature);
     let question = apart(&question.unwrap().signature);
     let turn = Session::open(laptop(), Shelf::default()).begin().unwrap();

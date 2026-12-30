@@ -3,9 +3,9 @@
 
 use azlin_regbase::{
     check_hardware, hello_message, proof_message, sign_hello_proof, sign_key_proof,
-    verify_hello_proof, verify_key_proof, AccountId, BoundError, DeviceId, DocumentKey, Exporter,
-    HardwareChip, HardwareKey, HardwareKind, HardwareRefusal, HardwareSignature, HelloFrom,
-    HelloProof, KeyProof, ProofError, ProofKeys, ProofPurpose,
+    verify_hello_proof, verify_key_proof, AccountId, AsksFrom, BoundError, DeviceId, DocumentKey,
+    Exporter, HardwareChip, HardwareKey, HardwareKind, HardwareRefusal, HardwareSignature,
+    HelloFrom, HelloProof, KeyProof, ProofError, ProofKeys,
 };
 use azul_crypto::compat::Es256Key;
 use azul_crypto::rng::testing::SeqRng;
@@ -14,6 +14,12 @@ use crate::common::{signing_key, Counting};
 
 const ACCOUNT: AccountId = AccountId::from_bytes([1; 16]);
 const DEVICE: DeviceId = DeviceId::from_bytes([2; 16]);
+/// The first question of the device.
+const ASKS: AsksFrom = AsksFrom::Device {
+    device: DEVICE,
+    last: None,
+    attempt: 1,
+};
 
 /// A chip of a test: it signs like a real one, and its secret lives in this process.
 struct Chip(Es256Key);
@@ -38,19 +44,13 @@ impl Chip {
 }
 
 fn refresh_message() -> Vec<u8> {
-    proof_message(
-        ProofPurpose::Refresh,
-        &ACCOUNT,
-        DEVICE.as_bytes(),
-        &Exporter::from_bytes([3; Exporter::LEN]),
-    )
+    proof_message(&ASKS, &ACCOUNT, &Exporter::from_bytes([3; Exporter::LEN]))
 }
 
 fn refresh_proof(key: &DocumentKey) -> KeyProof {
     sign_key_proof(
-        ProofPurpose::Refresh,
+        &ASKS,
         &ACCOUNT,
-        DEVICE.as_bytes(),
         &Exporter::from_bytes([3; Exporter::LEN]),
         key,
         &mut Counting(80),
@@ -68,9 +68,8 @@ fn check_refresh(
         hardware,
     };
     verify_key_proof(
-        ProofPurpose::Refresh,
+        &ASKS,
         &ACCOUNT,
-        DEVICE.as_bytes(),
         &Exporter::from_bytes([3; Exporter::LEN]),
         &keys,
         proof,
