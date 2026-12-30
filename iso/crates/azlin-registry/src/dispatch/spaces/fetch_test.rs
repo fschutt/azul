@@ -99,7 +99,7 @@ fn an_uploader_gets_no_key_and_misses_none() {
     assert_eq!(gets(&bed, DAVE), []);
     let team = bed.team();
     let keys = team.keys_now(at(bed.now)).expect("the whole log");
-    let nobody = missing(&bed.reg, &bed.list(), &keys, None, 10);
+    let nobody = missing(&bed.reg, &bed.list(), &keys, None, None, 10);
     assert_eq!(nobody, Ok((Vec::new(), Rest::End)));
     assert_eq!(bed.brings(ALICE, vec![the_key]), [WrapAdded::NotNewest]);
     let newest = bed.key_for(&person(DAVE), 2);
@@ -224,12 +224,12 @@ fn whoever_lacks_the_newest_key_is_named() {
     }
     let team = bed.team();
     let keys = team.keys_now(at(bed.now)).expect("the whole log");
-    let all = missing(&bed.reg, &bed.list(), &keys, None, 10);
+    let all = missing(&bed.reg, &bed.list(), &keys, None, None, 10);
     let (all, rest) = all.expect("a registry that answers");
     assert_eq!((all.len(), rest), (3, Rest::End));
     let mut came = Vec::new();
     loop {
-        let part = missing(&bed.reg, &bed.list(), &keys, came.last(), 1);
+        let part = missing(&bed.reg, &bed.list(), &keys, None, came.last(), 1);
         let (part, rest) = part.expect("a registry that answers");
         assert_eq!(part.len(), 1);
         came.extend(part);
@@ -249,7 +249,7 @@ fn whoever_lacks_the_newest_key_is_named() {
     };
     let team = bed.team();
     let keys = team.keys_now(at(bed.now)).expect("the whole log");
-    let now = missing(&bed.reg, &bed.list(), &keys, None, 10);
+    let now = missing(&bed.reg, &bed.list(), &keys, None, None, 10);
     let without_her = all.into_iter().filter(|wrap| wrap.recipient != hers);
     assert_eq!(now, Ok((without_her.collect(), Rest::End)));
 }

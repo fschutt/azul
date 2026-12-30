@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use std::ops::ControlFlow;
 
 use azlin_chain::{LastEntry, SpaceHead, SpaceLog};
-use azlin_regbase::{AccountId, LeaderTime, Place, RequestId, SpaceId};
+use azlin_regbase::{AccountId, DeviceId, LeaderTime, Place, RequestId, SpaceId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId, Span};
 use azlin_space_log::EntryRef;
 use azlin_spaces::{
@@ -19,8 +19,9 @@ use azlin_wire::verbs::{
 
 use super::keys::seals_to;
 use super::lists::list_now;
-use super::sealed::Inside;
+use super::sealed::{before, Inside, Opens};
 use crate::apply::settles_to;
+use crate::damaged::{Brings, Next, Room, Whose};
 use crate::dispatch::sync::read::head_now;
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
@@ -274,16 +275,56 @@ pub(super) fn each_key_from(
     each_key(rows, account, space, to, begin.place(), each)
 }
 
+/// A device that brings keys of a space, or asks who misses one.
+pub(super) struct Bringer<'a> {
+    pub team: &'a TeamState,
+    pub device: DeviceId,
+    pub may: &'a MayFetch,
+    pub now: LeaderTime,
+}
+
+impl Bringer<'_> {
+    /// Whether a new wrap from this device can take the place of the one that lies there for this name of the list.
+    ///
+    /// Caller: the step that takes a new wrap, and the list of those who miss one. Both ask here, so no device hears of a place for which it would
+    /// bring a wrap in vain.
+    pub(super) fn room_beside(&self, whom: &Grantee, lies: &KeyRow) -> Room {
+        let group = || {
+            Whose::OfAGroup(if self.may.manages() {
+                Brings::MayChangeTheKey
+            } else {
+                Brings::HasTheKey
+            })
+        };
+        let (whose, opens) = match whom {
+            Grantee::Member(member) => (Whose::OfAPerson, Opens::ThisPerson(*member)),
+            Grantee::External { .. } => (Whose::OfAPerson, Opens::Others),
+            // Everybody who has the link opens the same one.
+            Grantee::Group(_) | Grantee::Capability(_) => (group(), Opens::Others),
+        };
+        let next = Next {
+            by: self.device,
+            whose,
+            before: before(self.team, &lies.key.envelope, &self.device, opens),
+        };
+        lies.called.takes(&next, self.now)
+    }
+}
+
 /// Everybody who should have the newest key of a space and has no wrap of it, or one that does not open. They come in the order of [`MissingWrap`],
 /// from the one behind `after` on. Whoever has no good public key at the moment is not among them: nobody could seal to them.
+///
+/// `asks` is the device that wants to seal it for them. A wrap that does not open is only named to a device that may bring the next one: else it would
+/// do so again and again. `None`: whoever asks has no device, so they bring none at all.
 ///
 /// # Errors
 ///
 /// A row cannot be read.
-pub fn missing(
+pub(super) fn missing(
     rows: &(impl RegistryRead + ?Sized),
     list: &SpaceState,
     now: &KeysNow<'_>,
+    asks: Option<&Bringer<'_>>,
     after: Option<&MissingWrap>,
     most: usize,
 ) -> Result<(Vec<MissingWrap>, Rest), StoreError> {
@@ -306,9 +347,12 @@ pub fn missing(
         if after.is_some_and(|after| wrap <= *after) {
             continue;
         }
-        // One that somebody calls damaged is given out, and counts as missing.
-        if wrap_at(rows, list, to, place)?.is_some_and(|row| !row.called.is_missing()) {
-            continue;
+        if let Some(lies) = wrap_at(rows, list, to, place)? {
+            match asks.map(|asks| asks.room_beside(&to, &lies)) {
+                // Somebody calls it damaged. It is given out, and counts as missing.
+                Some(Room::Open(_)) => {}
+                Some(Room::Taken) | None => continue,
+            }
         }
         if wraps.len() >= most.max(1) {
             return Ok((wraps, Rest::More));
