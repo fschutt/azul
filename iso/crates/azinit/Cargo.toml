@@ -36,6 +36,8 @@ dev = ["local"]
 fuzzing = []
 
 [dependencies]
+azlin-node-setup = { workspace = true }
+azlin-orders = { workspace = true }
 azlin-mesh = { workspace = true, features = ["tokio"] }
 azlin-proto = { workspace = true, features = ["approvals"] }
 # The door for azlin/1: QUIC, the fields of the protocol, the credential that a client shows, and what is stored
@@ -104,6 +106,8 @@ time = { workspace = true }
 azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
+azlin-orders = { workspace = true, features = ["testing"] }
+azlin-node-setup = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 # randomness for the credentials that the tests of the door make
 azlin-keys = { workspace = true }

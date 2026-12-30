@@ -86,18 +86,26 @@ fn tries(lines: &[Line]) -> Vec<u32> {
     out
 }
 
+/// `all`, or words of programs, each once and in the order of [`Node::ALL`]. A word that no program has would close the call without a sound.
+fn is_whose(whose: &str) -> bool {
+    let named: Vec<&str> = Node::ALL.iter().map(|node| node.word()).filter(|word| whose.split(',').any(|there| there == *word)).collect();
+    whose == "all" || named.join(",") == whose
+}
+
 #[test]
 fn every_line_can_be_read_and_names_a_call() {
     for line in part_of(LIST, "open") {
         let words: Vec<&str> = line.split(' ').collect();
-        assert!(["both", "store", "logs"].contains(&words[1]), "{line}");
+        assert!(is_whose(words[1]), "{line}");
         assert!(words.len() == 2 || read(&words[2..]).is_some(), "{line}");
         assert!(MACHINES.iter().any(|machine| number_of(words[0], *machine).is_some()), "{line}");
     }
-    for name in part_of(LIST, "quiet") {
-        assert!(MACHINES.iter().any(|machine| number_of(name, *machine).is_some()), "{name}");
-        assert!(Node::ALL.iter().all(|node| !open(*node).contains_key(name)), "{name} is open too");
+    for line in part_of(LIST, "quiet") {
+        let (name, whose) = line.split_once(' ').unwrap_or((line, "all"));
+        assert!(is_whose(whose) && MACHINES.iter().any(|machine| number_of(name, *machine).is_some()), "{line}");
+        assert!(Node::ALL.iter().filter(|node| node.is_in(whose)).all(|node| !open(*node).contains_key(name)), "{line} is open too");
     }
+    assert!(["both", "logs,store", "store,store", "shop", ""].iter().all(|whose| !is_whose(whose)));
     for bad in ["1", "among 3", "1 among 3-1", "1 among", "1 bits", "1 pairs", "1 pairs 1", "5 pairs 1:2", "0 kinds 2:1", "4 kinds 2:1:0", "0 kinds 2:17:0", "6 bits 1", "1 pointer", "1 all"] {
         assert_eq!(read(&bad.split(' ').collect::<Vec<_>>()), None, "{bad}");
     }
@@ -136,8 +144,13 @@ fn every_choice_of_an_open_call_has_a_line() {
 #[test]
 fn a_choice_behind_a_pointer_is_counted() {
     let of = |node| -> Vec<&str> { open(node).into_iter().filter(|(_, lines)| lines.iter().flatten().any(|line| line.detail == Detail::BehindAPointer)).map(|(name, _)| name).collect() };
-    assert_eq!(of(Node::Store), ["recvmmsg", "recvmsg", "sendmsg"]);
-    assert_eq!(of(Node::Logs), ["recvmsg", "sendmsg"]);
+    for node in Node::ALL {
+        let wanted: &[&str] = match node {
+            Node::Store | Node::Door => &["recvmmsg", "recvmsg", "sendmsg"],
+            Node::Logs | Node::Keys | Node::Rows | Node::Copy | Node::Installer => &["recvmsg", "sendmsg"],
+        };
+        assert_eq!(of(node), wanted, "{node:?}");
+    }
 }
 
 /// Each argument with a line, asked with what stands there and with what does not. A number that no kernel has yet is refused.
@@ -267,9 +280,7 @@ fn what_a_program_that_was_taken_over_would_want_is_closed() {
 
 #[test]
 fn what_a_program_does_every_day_is_open() {
-    let open: [(&str, &[u64]); 24] = [
-        ("openat", &[0, 0, 0o2_100_301]), // O_WRONLY, O_CREAT, O_EXCL, O_LARGEFILE of x86-64, O_CLOEXEC
-        ("openat", &[0, 0, 0o2_600_000]), // a folder that is no link
+    let open: [(&str, &[u64]); 15] = [
         ("mmap", &[0, 4096, 3, 0x22]),
         ("mmap", &[0, 4096, 0, 0x2_4022]), // room for a stack: MAP_NORESERVE, MAP_STACK
         ("mprotect", &[0, 4096, 3]),
@@ -277,12 +288,7 @@ fn what_a_program_does_every_day_is_open() {
         ("clone", &[0x3D_0F00]), // a thread of glibc
         ("futex", &[0, 0x189]),  // FUTEX_WAIT_BITSET with both flags
         ("futex", &[0, 0x81]),
-        ("socket", &[2, 0x8_0801, 0]),
-        ("socket", &[10, 0x8_0801, 6]),
-        ("socket", &[2, 0x8_0802, 17]),
         ("socketpair", &[1, 0x8_0801, 0]),
-        ("setsockopt", &[3, 6, 1]), // TCP_NODELAY
-        ("getsockopt", &[3, 1, 4]), // SO_ERROR
         ("recvfrom", &[3, 0, 1, 2]),
         ("sendto", &[3, 0, 1, 0x4000]),
         ("recvmsg", &[3, 0, 0x4000_0000]), // sockets that init hands over
@@ -290,8 +296,6 @@ fn what_a_program_does_every_day_is_open() {
         ("prlimit64", &[0, 7]),
         ("prctl", &[15]),
         ("ioctl", &[3, 0x5421]),
-        ("statx", &[0xFFFF_FF9C, 0, 0x100]),
-        ("unlinkat", &[3, 0, 0x200]),
     ];
     for bed in Bed::all() {
         for (name, arguments) in open {
@@ -300,21 +304,78 @@ fn what_a_program_does_every_day_is_open() {
     }
 }
 
-/// logship opens no port and changes no large file. s3d does both.
+/// The programs that read files and make connections themselves, and those that have what init handed to them. A stranger speaks to the second kind: whoever takes
+/// one over finds no way to a file or to another computer.
 #[test]
-fn the_program_for_the_log_has_less() {
+fn a_program_that_opens_nothing_opens_nothing() {
+    let reads: [(&str, &[u64]); 7] = [
+        ("openat", &[0, 0, 0o2_600_000]), // a folder that is no link
+        ("statx", &[0xFFFF_FF9C, 0, 0x100]),
+        ("socket", &[2, 0x8_0801, 0]),
+        ("socket", &[10, 0x8_0801, 6]),
+        ("socket", &[2, 0x8_0802, 17]),
+        ("connect", &[3, 0, 16]),
+        ("setsockopt", &[3, 6, 1]), // TCP_NODELAY
+    ];
+    let writes: [(&str, &[u64]); 4] = [
+        ("openat", &[0, 0, 0o2_100_301]), // O_WRONLY, O_CREAT, O_EXCL, O_LARGEFILE of x86-64, O_CLOEXEC
+        ("mkdirat", &[3]),
+        ("renameat", &[3]),
+        ("unlinkat", &[3, 0, 0x200]),
+    ];
+    for bed in Bed::all() {
+        let (may_read, may_write) = match bed.node {
+            Node::Store | Node::Logs => (true, true),
+            // they get no folder where they could write either (`locks.rs` of azinit). `openat` itself does not tell the two apart
+            Node::Rows | Node::Copy => (true, false),
+            Node::Door | Node::Keys | Node::Installer => (false, false),
+        };
+        for (name, arguments) in reads {
+            if may_read { bed.is_open(name, arguments) } else { bed.is_closed(name, arguments) }
+        }
+        for (name, arguments) in writes {
+            match (may_write, may_read, name) {
+                (true, ..) => bed.is_open(name, arguments),
+                (false, true, "openat") => {}
+                (false, ..) => bed.is_closed(name, arguments),
+            }
+        }
+        if !may_read {
+            for name in ["open", "openat", "stat", "statx", "newfstatat", "access", "faccessat", "faccessat2", "readlink", "readlinkat", "getdents64", "pread64", "pwrite64", "bind", "listen", "accept", "accept4", "connect", "socket"] {
+                assert!(!open(bed.node).contains_key(name), "{name} for {:?}", bed.node);
+            }
+        }
+    }
+}
+
+/// The door makes the pairs over which the store answers it. No other program makes one that keeps its messages apart.
+#[test]
+fn a_program_asks_only_its_own_things_of_a_socket() {
+    for bed in Bed::all() {
+        let door = bed.node == Node::Door;
+        assert_eq!(bed.ask("socketpair", &[1, 0x8_0805, 0]) == Some(OPEN), door, "{:?}", bed.node);
+        // SO_RCVTIMEO, the link of the installer
+        assert_eq!(bed.ask("setsockopt", &[3, 1, 20]) == Some(OPEN), bed.node == Node::Installer, "{:?}", bed.node);
+        // UDP_GRO, for QUIC
+        assert_eq!(bed.ask("setsockopt", &[3, 17, 104]) == Some(OPEN), door || bed.node == Node::Store, "{:?}", bed.node);
+        assert_eq!(open(bed.node).contains_key("setsockopt"), bed.node != Node::Keys, "the keys have no socket to set");
+    }
+}
+
+/// s3d alone opens a port and takes room for a large file.
+#[test]
+fn every_program_but_the_store_has_less() {
     for bed in Bed::all() {
         for (name, arguments) in [
             ("listen", [3, 128, 0]),
             ("accept4", [3, 0, 0]),
-            ("recvmmsg", [3, 0, 1]),
             ("fallocate", [3, 0, 0]),
             ("ioprio_set", [1, 0, 0x4007]),
             ("socket", [16, 3, 0]),
         ] {
             match bed.node {
                 Node::Store => bed.is_open(name, &arguments),
-                Node::Logs => bed.is_closed(name, &arguments),
+                Node::Logs | Node::Door | Node::Keys | Node::Rows | Node::Copy | Node::Installer => bed.is_closed(name, &arguments),
             }
         }
         // room is taken for a file; nothing is cut out of it, and nothing is moved
@@ -342,7 +403,13 @@ fn a_refusal_names_its_error_and_is_said_unless_it_is_a_habit() {
             // a library for cryptography asks whether the kernel looks at the number
             ("madvise", vec![0, 0, 0xFFFF_FFFF], NO_SUCH_SETTING),
         ] {
-            assert_eq!(bed.ask(name, &arguments), Some(word), "{name} for {:?}", bed.node);
+            // a call that a program does not have at all answers as one that no kernel has
+            let is_there = quiet(bed.node).any(|there| there == name) || open(bed.node).contains_key(name);
+            assert_eq!(bed.ask(name, &arguments), Some(if is_there { word } else { TRAP | 38 }), "{name} for {:?}", bed.node);
+        }
+        // the standard library looks into /proc and /sys for the number of processors, and a program that opens nothing goes on without
+        if bed.node == Node::Door {
+            assert_eq!(bed.ask("openat", &[0, 0, 0]), Some(NOT_THERE));
         }
     }
     let quiet: Vec<&str> = open(Node::Store).into_iter().filter(|(_, lines)| lines.iter().flatten().any(|line| line.heard == Heard::Quiet)).map(|(name, _)| name).collect();

@@ -10,7 +10,7 @@ use azul_crypto::{
 mod machine;
 
 #[cfg(unix)]
-pub use machine::{claim_with, content, read, unreadable, Bed, Fake, Owned, PROGRAM};
+pub use machine::{claim_with, content, line, read, unreadable, Bed, Fake, Owned, PROGRAM};
 
 /// Names that a shell would take for a command, an option or the end of a line.
 pub static HOSTILE: &[&str] = &["$(reboot)", "`id`", "a'b\"c", "two\nlines", "-rf", "; rm x", "../../etc/passwd", "", "\u{0}"];

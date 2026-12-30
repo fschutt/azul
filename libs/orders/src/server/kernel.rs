@@ -2,7 +2,15 @@
 
 #![allow(unsafe_code)]
 
-use std::{fs::File, io, os::fd::AsRawFd as _, thread, time::Duration};
+use std::{
+    ffi::CString,
+    fs::File,
+    io,
+    net::Ipv4Addr,
+    os::fd::AsRawFd as _,
+    ptr, thread,
+    time::Duration,
+};
 
 use azlin_known::{Read, Why};
 use serde::{Deserialize, Serialize};
@@ -83,6 +91,49 @@ pub fn harden() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// How the system says that a name is there and has no address of this kind. The crate `libc` does not have this number for every system.
+#[cfg(target_os = "linux")]
+const NO_ADDRESS: libc::c_int = -5;
+#[cfg(not(target_os = "linux"))]
+const NO_ADDRESS: libc::c_int = 7;
+
+/// The IPv4 addresses of a name, asked as every program of the system asks.
+///
+/// [`Read::NotThere`]: the DNS says that there is none. The standard library has one error for that and for a DNS that did not answer.
+///
+/// The name is taken as a whole one. Otherwise the system would also try it with its own domain behind it.
+pub fn addresses_of(name: &str) -> Read<Vec<Ipv4Addr>> {
+    let Ok(name) = CString::new(format!("{}.", name.trim_end_matches('.'))) else { return Read::NotKnown(Why::Unreadable) };
+    let mut addresses = Vec::new();
+    // SAFETY: `wanted` is a struct of numbers and pointers, for which zeros are a value, and it lives until the call returns. The list belongs to this
+    // function until it gives it back. Each entry of the kind AF_INET has a `sockaddr_in`, which is copied, whatever its place in the memory.
+    let answer = unsafe {
+        let mut wanted: libc::addrinfo = std::mem::zeroed();
+        wanted.ai_family = libc::AF_INET;
+        // without it each address comes once for every kind of connection
+        wanted.ai_socktype = libc::SOCK_STREAM;
+        let mut found: *mut libc::addrinfo = ptr::null_mut();
+        let answer = libc::getaddrinfo(name.as_ptr(), ptr::null(), &raw const wanted, &raw mut found);
+        if answer == 0 {
+            let mut at = found;
+            while let Some(one) = at.as_ref() {
+                if one.ai_family == libc::AF_INET && !one.ai_addr.is_null() {
+                    let place = ptr::read_unaligned(one.ai_addr.cast::<libc::sockaddr_in>());
+                    addresses.push(Ipv4Addr::from(u32::from_be(place.sin_addr.s_addr)));
+                }
+                at = one.ai_next;
+            }
+            libc::freeaddrinfo(found);
+        }
+        answer
+    };
+    match answer {
+        0 => Read::Known(addresses),
+        libc::EAI_NONAME | NO_ADDRESS => Read::NotThere,
+        _ => Read::NotKnown(Why::NoAnswer),
+    }
 }
 
 /// How many bytes still fit on the disk that `file` is on.

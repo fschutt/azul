@@ -11,6 +11,8 @@ description = "Sets up a new storage server from its provider's rescue system: t
 # A build for a trial in a virtual machine: it takes images that a test key signed, and no others. `src/server/trial.rs` says what keeps such a build
 # out of a release. It compiles only with a test key in AZLIN_RELEASE_PUBKEY.
 trial = []
+# The disk of a server, and a whole machine with orders for it, for the tests of the node.
+testing = ["azlin-orders/testing", "azlin-proto/pins"]
 
 [dependencies]
 # The signature of the owner, the number that only rises, the claim of a new machine.

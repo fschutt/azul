@@ -53,8 +53,24 @@ pub enum Step {
     Running,
     /// The storage service has answered in this boot and does not answer now.
     NotAnswering,
+    /// The server was started from the ISO. It is no node, and stores nothing.
+    FromIso(FromIso),
     /// A shutdown, a restart or the change to a new release.
     Stopping,
+}
+
+/// What a server does that was started from the ISO (`installer.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromIso {
+    /// AzCtl on the owner's computer sets it up from here.
+    WaitsForAzCtl,
+    /// The ISO is the one of the release, without the settings of a server, and no disk has a node.
+    NoSettings,
+    /// There is a node on a disk, and the ISO does not start it: it is older than it may be, or there are
+    /// several.
+    DiskNotStarted,
+    /// The ISO has settings, and the server cannot take the orders of AzCtl with them.
+    TakesNoOrders,
 }
 
 /// A warning of init, and how long ago it was.
@@ -193,8 +209,13 @@ impl Facts {
             return all.join(", ");
         }
         match self.step {
-            Step::Starting | Step::Stopping => "no address".to_string(),
+            Step::Starting
+            | Step::FromIso(
+                FromIso::NoSettings | FromIso::DiskNotStarted | FromIso::TakesNoOrders,
+            )
+            | Step::Stopping => "no address".to_string(),
             Step::WaitingForSettings
+            | Step::FromIso(FromIso::WaitsForAzCtl)
             | Step::SettingsUnreadable
             | Step::Network
             | Step::DisksAndClock
@@ -215,6 +236,12 @@ impl Facts {
             Step::StorageStarting => "starting the storage service",
             Step::Running => "the storage service is running",
             Step::NotAnswering => "the storage service does not answer",
+            Step::FromIso(FromIso::WaitsForAzCtl) => "started from the ISO, ready to be set up",
+            Step::FromIso(FromIso::NoSettings) => "started from an ISO without settings",
+            Step::FromIso(FromIso::DiskNotStarted) => "started from the ISO, not from its disk",
+            Step::FromIso(FromIso::TakesNoOrders) => {
+                "started from the ISO, and AzCtl cannot reach it"
+            }
             Step::Stopping => "stopping",
         }
     }
@@ -229,11 +256,21 @@ impl Facts {
             Step::Network if self.addresses.is_empty() => {
                 Some("an address in this network".to_string())
             }
-            Step::DisksAndClock => self.waits_for.clone(),
+            Step::DisksAndClock
+            | Step::FromIso(FromIso::DiskNotStarted | FromIso::TakesNoOrders) => {
+                self.waits_for.clone()
+            }
             Step::StorageStarting | Step::NotAnswering => {
                 Some("the storage service's answer".to_string())
             }
-            Step::Starting | Step::Network | Step::Running | Step::Stopping => None,
+            Step::FromIso(FromIso::NoSettings) => {
+                Some("the ISO that AzCtl makes for this server".to_string())
+            }
+            Step::FromIso(FromIso::WaitsForAzCtl)
+            | Step::Starting
+            | Step::Network
+            | Step::Running
+            | Step::Stopping => None,
         }
     }
 
@@ -270,6 +307,23 @@ impl Facts {
                 "It is started again by itself. If this takes more than 10 minutes, look at this server's log in AzCtl on your computer."
                     .to_string()
             }
+            (Step::FromIso(FromIso::WaitsForAzCtl), false) => {
+                "Go on in AzCtl on your computer.".to_string()
+            }
+            (Step::FromIso(FromIso::WaitsForAzCtl), true) => {
+                format!("{CABLE} An address of its own is in the ISO: check it in AzCtl.")
+            }
+            (Step::FromIso(FromIso::NoSettings), _) => {
+                "Make the ISO for this server in AzCtl on your computer, and start the server from that one."
+                    .to_string()
+            }
+            (Step::FromIso(FromIso::TakesNoOrders), _) => {
+                "Make a new ISO for this server in AzCtl on your computer, and start the server from that one."
+                    .to_string()
+            }
+            (Step::FromIso(FromIso::DiskNotStarted), _) => {
+                "Take the ISO out of the drive, then restart this server.".to_string()
+            }
             (Step::Stopping, _) => {
                 "Please leave the power on: it turns off or starts again by itself.".to_string()
             }
@@ -292,7 +346,12 @@ impl Facts {
         let now = format!("{}, for {}", self.now(), duration(self.step_for));
         rows.extend(entry("Now:", &now, Look::Plain, width, 1));
         if let Some(needs) = self.needs() {
-            rows.extend(entry("Needs:", &needs, Look::Plain, width, 2));
+            let label = match self.step {
+                // here it is the reason why it does not go on
+                Step::FromIso(FromIso::DiskNotStarted | FromIso::TakesNoOrders) => "Reason:",
+                _ => "Needs:",
+            };
+            rows.extend(entry(label, &needs, Look::Plain, width, 2));
         }
         rows.extend(entry("To do:", &self.to_do(), Look::Plain, width, 3));
         if let Some(fault) = &self.fault {
