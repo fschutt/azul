@@ -1,0 +1,123 @@
+//! The team log of an account: who belongs to it, with which devices.
+
+use azlin_chain::TeamHead;
+use azlin_regbase::{AccountId, Exporter};
+use azlin_seams::ChainSeq;
+use azlin_wire::{
+    claimed::Claimed,
+    values::EntryCount,
+    verbs::{
+        Adding, DeviceRemove, EntryAdded, Reading, Rest, TeamChange, TeamLogAppend, TeamLogGet,
+        TeamRow,
+    },
+};
+use bytes::Bytes;
+
+use super::{most_of, row, written};
+use crate::{
+    client::{unwritable, Client, Unanswered},
+    fault::NotDone,
+    link::Sending,
+    nodes::Whom,
+};
+
+/// How many entries one question asks for. The storage would give 256, but each can be long, and a phone reads them into memory.
+const ENTRIES: u64 = 64;
+
+/// A part of the team log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TeamPart {
+    /// The end of the log, as the metadata group has signed it. The signature is checked. Whether it lies behind what this device has
+    /// accepted before is the question of `azlin_chain::HeadPin::offer_team`.
+    pub head: TeamHead,
+    /// The entries as the server gave them. `azlin_teamlog` checks each one, and that the last one is the end that `head` names.
+    pub rows: Vec<TeamRow>,
+    pub rest: Rest,
+}
+
+impl Client {
+    /// Adds entries to the team log.
+    ///
+    /// The first entry of an account and that of somebody who was invited go over a connection of their own, on which this device is a
+    /// stranger: whoever writes them has no credential yet.
+    ///
+    /// The same change can be sent again after a lost answer. Then the answer says [`Again::Already`](azlin_wire::ids::Again), and the
+    /// entry stands there once.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked, or it refused: `conflict` when another entry stands at this place.
+    pub async fn add_to_team(
+        &self,
+        ask: TeamLogAppend,
+        change: &TeamChange,
+    ) -> Result<Claimed<EntryAdded>, NotDone> {
+        let body = written(change)?;
+        self.until_stopped(Box::pin(async {
+            match ask.adding {
+                Adding::Member | Adding::Recovering => self.add(ask, body).await,
+                Adding::Invited { .. } | Adding::First { .. } => {
+                    let bytes = body.len() as u64;
+                    let sending = Sending::new(ask, body).ok_or_else(unwritable)?;
+                    let write = move |_: &Exporter| Ok(sending.clone());
+                    let answer = self.ask_as_stranger(write, bytes, Whom::Leader).await;
+                    Ok(answer.map_err(Unanswered::into_not_done)?.said)
+                }
+            }
+        }))
+        .await
+    }
+
+    /// Takes devices away from a person, with the signed entry `device_remove`. It counts as soon as the answer is here.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Client::add_to_team`].
+    pub async fn remove_devices(
+        &self,
+        change: &TeamChange,
+    ) -> Result<Claimed<EntryAdded>, NotDone> {
+        let body = written(change)?;
+        self.until_stopped(Box::pin(self.add(DeviceRemove {}, body)))
+            .await
+    }
+
+    /// Reads the team log from the entry `from` on.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked, or the end of the log has no signature that counts here ([`NotDone::NoWord`]).
+    pub async fn team_log(
+        &self,
+        account: AccountId,
+        from: ChainSeq,
+        reading: Reading,
+    ) -> Result<TeamPart, NotDone> {
+        let most = EntryCount::new(ENTRIES).ok_or_else(unwritable)?;
+        let make = |_| {
+            Ok(TeamLogGet {
+                from,
+                most,
+                reading,
+            })
+        };
+        self.until_stopped(Box::pin(async {
+            let length = most_of::<TeamRow>(ENTRIES);
+            let answer = self
+                .ask(make, Bytes::new(), length, Whom::Anybody)
+                .await
+                .map_err(Unanswered::into_not_done)?;
+            let said = answer.said.to_check();
+            let rows = row::<TeamRow>(&answer.body, said.rows)?;
+            let head = self
+                .says(said.head, move |head, by| head.check(account, by).copied())
+                .await?;
+            Ok(TeamPart {
+                head,
+                rows,
+                rest: said.rest,
+            })
+        }))
+        .await
+    }
+}

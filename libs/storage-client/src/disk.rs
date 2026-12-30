@@ -73,6 +73,8 @@ pub(crate) enum Name {
     Map,
     /// The signed list of the seeds that a person has accepted. It counts until the first map is here.
     Seeds,
+    /// The latest time that a metadata group has signed for this device.
+    Time,
     /// The newest head that this device has seen in a space.
     Seen(SpaceId),
     /// The upload of one pack into a space.
@@ -84,6 +86,7 @@ impl Name {
         match self {
             Name::Map => "map".to_string(),
             Name::Seeds => "seeds".to_string(),
+            Name::Time => "time".to_string(),
             Name::Seen(space) => format!("seen-{space}"),
             Name::Upload(space, pack) => format!("upload-{space}-{pack}"),
         }
