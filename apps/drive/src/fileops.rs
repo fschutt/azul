@@ -259,6 +259,8 @@ pub struct TransferReport {
     pub left: Vec<String>,
     /// The git repositories that came without their settings and hooks.
     pub without_settings: Vec<String>,
+    /// The files whose disk did not take the system's mark "downloaded", by their keys at the target.
+    pub unmarked: Vec<String>,
 }
 
 /// The stop of a transfer: a flag the window sets. It hears no bytes (the queue's progress comes
@@ -308,6 +310,7 @@ pub fn run_transfer(
         copied: ran.copied,
         left: ran.left,
         without_settings: ran.without_settings,
+        unmarked: ran.unmarked,
     }
 }
 

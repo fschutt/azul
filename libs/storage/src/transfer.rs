@@ -32,12 +32,11 @@ use crate::{
     beneath::{self, Dir},
     cap::{Cap, Posture},
     ctl::{Ctl, Quiet, Stopped},
-    durable::{self, Blob, Expect, Mode, Publish},
+    durable::{self, Blob, ComesFrom, Expect, Mode, Publish},
     key::safe_file_name,
     limits::Limit,
     local::{beneath_error, source_bits},
     multipart::{in_parallel, STALE_AFTER_SECS},
-    quarantine,
     shortcuts::{self, FileServers},
     xfer::repositories::{can_come, can_come_into},
     ByteRange, Drive, DriveError, ObjectInfo, Precondition,
@@ -526,6 +525,15 @@ enum Place {
 }
 
 impl Place {
+    /// What comes into a folder of the person carries the system's mark "downloaded", so the system looks at an `.exe`, a script or a shortcut of a
+    /// shared drive before it runs it (AZ-W20): a Download, a Paste, the rescue copy of a read-only drive (X-DELTA-AZDRIVE-FILES-19).
+    fn origin(self) -> ComesFrom {
+        match self {
+            Place::Ours => ComesFrom::Here,
+            Place::OfThePerson => ComesFrom::Elsewhere,
+        }
+    }
+
     /// Asked right before the file `body` gets the name `name` in the open `folder`: the sync can have brought the rest of a repository while the file came.
     fn takes(self, folder: &Dir, name: &str, body: &mut dyn Read) -> Result<(), DriveError> {
         match self {
@@ -752,7 +760,7 @@ fn download_ranges_checked(
         &folder,
         &dest_name,
         blob,
-        Publish::new(expect, Mode::Shared, &Quiet),
+        Publish::new(expect, Mode::Shared, &Quiet).that_comes_from(place.origin()),
     )
     .map_err(|e| e.into_drive(key))?;
     let _ = fs::remove_file(&state_path);
@@ -866,7 +874,7 @@ fn download_looked(
                     &folder,
                     &name,
                     &mut &bytes[..],
-                    Publish::new(expect, Mode::Shared, &Quiet),
+                    Publish::new(expect, Mode::Shared, &Quiet).that_comes_from(place.origin()),
                 )
                 .map_err(|e| e.into_drive(key))?;
                 ctl.bytes(bytes.len() as u64);
@@ -1207,14 +1215,7 @@ pub fn copy_object_when(
         }
         (None, Some(to)) => {
             let guard = Guarded { expect, last_look, place: Place::OfThePerson };
-            let len = download_looked(source, key, size, &to, CHUNK, guard, ctl)?;
-            // A file that came down from a drive carries the system's "downloaded from elsewhere"
-            // mark, so the system looks at an `.exe`, a script or a shortcut of a shared drive
-            // before it runs it (AZ-W20) - whoever calls this: a Download, a Paste, the rescue
-            // copy of a read-only drive (X-DELTA-AZDRIVE-FILES-19). A copy from one folder of this
-            // disk to another is no download and is not marked.
-            quarantine::mark_downloaded(&to);
-            Ok(len)
+            download_looked(source, key, size, &to, CHUNK, guard, ctl)
         }
         (Some(from), None) => {
             if !from.is_file() {

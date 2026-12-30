@@ -16,6 +16,10 @@ azdrive-transfer-left = { $count ->
        *[other] { $count } Ordner (zum Beispiel „{ $name }“) bleiben, weil sie nicht leer sind.
     }
 azdrive-transfer-git-settings = Einstellungen und Hooks des Git-Repositorys bleiben auf dem Laufwerk.
+azdrive-transfer-unmarked = { $count ->
+        [one] „{ $name }“ öffnet sich ohne Sicherheitsabfrage, weil der Datenträger die Herkunft nicht speichern kann.
+       *[other] { $count } Dateien (zum Beispiel „{ $name }“) öffnen sich ohne Sicherheitsabfrage, weil der Datenträger die Herkunft nicht speichern kann.
+    }
 
 ## Menüband und Datei-Menü
 azdrive-file-about = Info zu AzDrive

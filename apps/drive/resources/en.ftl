@@ -18,6 +18,10 @@ azdrive-transfer-left = { $count ->
        *[other] { $count } folders (for example “{ $name }”) were kept because they are not empty.
     }
 azdrive-transfer-git-settings = Settings and hooks of the git repository stay on the drive.
+azdrive-transfer-unmarked = { $count ->
+        [one] “{ $name }” opens without a security question, because the disk cannot store where it came from.
+       *[other] { $count } files (for example “{ $name }”) open without a security question, because the disk cannot store where they came from.
+    }
 
 ## The ribbon and the File menu
 azdrive-file-about = About AzDrive

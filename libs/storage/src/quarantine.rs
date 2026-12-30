@@ -8,13 +8,14 @@
 //! Four callers: the folder sync marks the files other people's devices wrote (azlin-cloud-kit,
 //! `sync::quarantine`), and so does the opening of a file that stayed in the cloud (`fetch_file`);
 //! AzDrive's own copies mark what they bring to this disk ([`mark_downloaded`], called by
-//! [`crate::transfer::copy_object_when`] for a Download, a Paste and the rescue copy of a read-only
-//! drive, and by AzDrive's Open for its copy of a file) - an `.exe`, a `.js` or a `.lnk` of a
+//! [`crate::durable`] for a Download, a Paste, the rescue copy of a read-only drive and a file that the
+//! sync brings, and by AzDrive's Open for its copy of a file) - an `.exe`, a `.js` or a `.lnk` of a
 //! shared drive opened from AzDrive was run without the system's second look. The fourth is
 //! [`save_received`]: AzMail and AzChat save what somebody sent with it.
 //!
-//! The mark goes on after the file is in place. A file that cannot be marked (a disk without
-//! extended attributes or streams) is still there; the sync lists that once as a warning.
+//! The mark goes on before the file has its own name. A file that cannot be marked (a disk without
+//! extended attributes or streams) is still there; the sync lists that once as a warning, and a copy
+//! counts it ([`carry`]).
 
 use std::{io::Write, path::Path};
 
@@ -122,7 +123,11 @@ mod imp {
     }
 
     pub fn mark(path: &Path, _now: i64, _agent: &str) -> std::io::Result<bool> {
+        let before = std::fs::metadata(path)?.modified()?;
         std::fs::write(stream(path), super::ZONE_IDENTIFIER)?;
+        // The stream is a part of the file, so the write gave the file the time of now. Its content is as old as before.
+        // drop: the mark is there, and a wrong time costs only the order in a list
+        let _ = std::fs::OpenOptions::new().write(true).open(path).and_then(|file| file.set_modified(before));
         Ok(true)
     }
 
@@ -151,10 +156,32 @@ mod imp {
 pub fn mark_downloaded(path: &Path) {
     // collapse-ok: the download landed; what a disk that keeps no marks refuses is the check the
     // system would have made, which that disk never made for anything.
-    let _ = mark(
-        path,
-        i64::try_from(crate::time::now_unix()).unwrap_or(i64::MAX),
-    );
+    let _ = mark_now(path);
+}
+
+fn mark_now(path: &Path) -> std::io::Result<bool> {
+    mark(path, i64::try_from(crate::time::now_unix()).unwrap_or(i64::MAX))
+}
+
+/// Whether a file that was copied to this disk has the mark that it should have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnTheCopy {
+    /// It has it, or it needs none: it was made on this computer, or this system has no marks.
+    AsItShould,
+    /// The disk did not take it, for example a USB stick with FAT on Windows. The system runs a program there without a question.
+    Missing,
+}
+
+/// Looks at the file `to`, a copy of `from`, and gives it the mark of `from`. On a Mac the copy has it with the other attributes already
+/// ([`crate::xattrs`]). `None`: it came from a drive.
+#[must_use]
+pub fn carry(from: Option<&Path>, to: &Path) -> OnTheCopy {
+    let needs_it = supported() && from.is_none_or(is_marked);
+    if !needs_it || is_marked(to) || matches!(mark_now(to), Ok(true)) {
+        OnTheCopy::AsItShould
+    } else {
+        OnTheCopy::Missing
+    }
 }
 
 /// The mark on a file that [`save_received`] saved.

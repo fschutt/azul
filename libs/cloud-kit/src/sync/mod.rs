@@ -126,7 +126,7 @@ use azul_storage::{
     cap::{Cap, Posture},
     checked::{FileCheck, HashCheck},
     ctl::Quiet,
-    durable::{self, Expect, Mode, Publish, PublishError},
+    durable::{self, ComesFrom, Expect, Mode, Publish, PublishError},
     restore::{self, Standing},
     shortcuts::{self, FileServers, Leads},
     LocalDrive,
@@ -2506,33 +2506,49 @@ fn still_there<K>(dir: &beneath::Dir<K>, name: &str, expect: Option<&LocalFile>)
     }
 }
 
+/// What a version of a file has besides its content.
+#[derive(Clone, Copy)]
+struct Version {
+    exec: bool,
+    /// 0: the drive has no time for it.
+    mtime_ns: u64,
+    origin: Origin,
+}
+
+impl Version {
+    /// One that this pass makes itself, with the time of now.
+    const fn made_now(exec: bool) -> Version {
+        Version { exec, mtime_ns: 0, origin: Origin::ThisDevice }
+    }
+}
+
 /// How the sync puts a new version in place ([`azul_storage::durable`]): the name must still hold
 /// what `expect` says, the permission bits follow the sync's rule (the old file's read and write
 /// bits, the executable bit when the drive's version has it, never setuid, setgid or sticky: a
 /// remote entry brings no permission of its own), the drive's modification time when it has one
 /// (the merge never decides by it, people and other tools do).
-fn synced_publish(expect: Expect, exec: bool, mtime_ns: u64) -> Publish<'static> {
-    let publish = Publish::new(
-        expect,
-        Mode::Synced {
-            exec: exec && merge::TRACKS_EXEC,
-        },
-        &Quiet,
-    );
-    if mtime_ns > 0 {
-        publish.with_mtime(std::time::UNIX_EPOCH + Duration::from_nanos(mtime_ns))
+///
+/// A version that this device did not make carries the system's mark "downloaded from elsewhere" (AZ-W20).
+fn synced_publish(expect: Expect, version: Version) -> Publish<'static> {
+    let mode = Mode::Synced { exec: version.exec && merge::TRACKS_EXEC };
+    let publish = Publish::new(expect, mode, &Quiet).that_comes_from(match version.origin {
+        Origin::ThisDevice => ComesFrom::Here,
+        Origin::Elsewhere => ComesFrom::Elsewhere,
+    });
+    if version.mtime_ns > 0 {
+        publish.with_mtime(std::time::UNIX_EPOCH + Duration::from_nanos(version.mtime_ns))
     } else {
         publish
     }
 }
 
 /// [`synced_publish`] for a name that must still hold the file the scan found (`None`: nothing).
-fn publish_of(expect: Option<&LocalFile>, exec: bool, mtime_ns: u64) -> Publish<'static> {
+fn publish_of(expect: Option<&LocalFile>, version: Version) -> Publish<'static> {
     let expect = match expect {
         Some(file) => Expect::Is(file.fingerprint()),
         None => Expect::Absent,
     };
-    synced_publish(expect, exec, mtime_ns)
+    synced_publish(expect, version)
 }
 
 /// Writes a new version of `name` in `dir` from `body`: into a new temporary file in the same
@@ -2545,10 +2561,9 @@ fn replace_checked(
     name: &str,
     expect: Option<&LocalFile>,
     body: &mut dyn std::io::Read,
-    exec: bool,
-    mtime_ns: u64,
+    version: Version,
 ) -> Result<u64, Replace> {
-    durable::publish(dir, name, body, publish_of(expect, exec, mtime_ns))
+    durable::publish(dir, name, body, publish_of(expect, version))
         .map(|landed| landed.len)
         .map_err(Replace::from)
 }
@@ -2562,8 +2577,7 @@ fn replace_from_spool(
     dir: &beneath::Dir,
     name: &str,
     expect: Option<&LocalFile>,
-    exec: bool,
-    mtime_ns: u64,
+    version: Version,
 ) -> Result<u64, Replace> {
     let spool = root::spool(tree).map_err(Replace::Failed)?;
     let spooled = blob.name();
@@ -2571,7 +2585,7 @@ fn replace_from_spool(
         dir: &spool,
         name: &spooled,
     };
-    durable::publish_staged(dir, name, blob, publish_of(expect, exec, mtime_ns))
+    durable::publish_staged(dir, name, blob, publish_of(expect, version))
         .map(|landed| landed.len)
         .map_err(Replace::from)
 }
@@ -3143,7 +3157,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                     })
                     .and_then(|(dir, name)| {
                         let exec = expect.is_some_and(|f| f.exec);
-                        replace_checked(&dir, &name, expect, &mut &m.file[..], exec, 0)
+                        replace_checked(&dir, &name, expect, &mut &m.file[..], Version::made_now(exec))
                     });
                 match written {
                     Ok(_) => {
@@ -3393,12 +3407,13 @@ fn write_download(
         }
     };
     let name = name.as_str();
+    let version = Version { exec: d.exec, mtime_ns: d.mtime_ns, origin: made_here.origin(&hash) };
     let step = engine::Step::Download {
         key: &d.key,
         hash: &hash,
         exec: d.exec,
         replaces: d.expect.is_some(),
-        origin: made_here.origin(&hash),
+        origin: version.origin,
     };
     let ticket = match hooks.begin(&step) {
         Ok(ticket) => ticket,
@@ -3423,8 +3438,7 @@ fn write_download(
                 name,
                 d.expect.as_ref(),
                 &mut &bytes[..],
-                d.exec,
-                d.mtime_ns,
+                version,
             ),
             Blob::File { file, .. } => replace_from_spool(
                 tree,
@@ -3432,8 +3446,7 @@ fn write_download(
                 &dir,
                 name,
                 d.expect.as_ref(),
-                d.exec,
-                d.mtime_ns,
+                version,
             ),
         },
     };
@@ -5916,12 +5929,6 @@ fn content_hash(named: &str, blob: &[u8]) -> String {
     }
 }
 
-/// Sets the system's mark "downloaded from elsewhere" on a file that the sync has put into the folder of the user or into its trash. This is the one
-/// place of the sync that does so. An app gets no copy here: that is `Scratch::open_copy`.
-fn mark_from_elsewhere(path: &Path) {
-    quarantine::mark_downloaded(path);
-}
-
 fn fetch_one<R: SyncRemote + ?Sized>(
     remote_side: &R,
     root: &LocalRoot,
@@ -5964,7 +5971,8 @@ fn fetch_one<R: SyncRemote + ?Sized>(
     // The file's folder, made where missing, never through a link or into another disk.
     let tree = beneath::Root::open(&root.path)?;
     // A click brings no more of a repository than a pass does. What this computer made itself comes back.
-    let origin = MadeHere::beside(index_path).origin(&file.hash);
+    let made_here = MadeHere::beside(index_path);
+    let origin = made_here.origin(&file.hash);
     let policy = names::Policy::here(index.volume.unwrap_or_else(root::unprobed_volume));
     let read_there = |key: &str, file: &RemoteFile| remote_side.fetch(key, &file.hash, file.size);
     let mut repositories = repositories::Places::new(&tree, repositories::names_for(&tree, key)?, &remote, &read_there);
@@ -5997,6 +6005,9 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         };
         names::make_parent_of(&ways, &policy, key, &asks).context(key)
     };
+    // As in a pass, the file carries the mark "downloaded from elsewhere", unless this device made the content itself
+    // (AZ-W20; X-DELTA-AZDRIVE-FILES-19).
+    let version = |hash: &str| Version { exec: file.exec, mtime_ns: file.modified_ns(), origin: made_here.origin(hash) };
     let hash = if file.size > BIG_BLOB {
         leads_elsewhere(None)?;
         // Into the folder's spool first, never whole in memory.
@@ -6009,8 +6020,7 @@ fn fetch_one<R: SyncRemote + ?Sized>(
             &dir,
             &name,
             None,
-            file.exec,
-            file.modified_ns(),
+            version(&hash),
         ) {
             Ok(_) => hash,
             Err(Replace::Changed) => return Err(turned_up()),
@@ -6020,27 +6030,19 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         let bytes = remote_side.fetch(key, &file.hash, file.size)?;
         leads_elsewhere(Some(&bytes))?;
         let (dir, name) = place(carried::Content::Whole(&bytes))?;
+        let hash = content_hash(&file.hash, &bytes);
         match replace_checked(
             &dir,
             &name,
             None,
             &mut &bytes[..],
-            file.exec,
-            file.modified_ns(),
+            version(&hash),
         ) {
-            Ok(_) => content_hash(&file.hash, &bytes),
+            Ok(_) => hash,
             Err(Replace::Changed) => return Err(turned_up()),
             Err(Replace::Failed(e)) => return Err(e.into()),
         }
     };
-    // The file came down from the drive: as in a pass, it carries the system's "downloaded from
-    // elsewhere" mark, so the system looks at an `.exe`, a script or a shortcut before it runs it,
-    // unless this device made the content itself (AZ-W20; X-DELTA-AZDRIVE-FILES-19). Before the base
-    // entry is taken: setting the mark changes the file's change time.
-    match MadeHere::beside(index_path).origin(&hash) {
-        Origin::ThisDevice => {}
-        Origin::Elsewhere => mark_from_elsewhere(&path),
-    }
     root.drive().note_written(key);
     // Into the base as it is NOW, never the one read before the download: "Free up space" made
     // another file a cloud-only one meanwhile, and the old base would say that file is here - the

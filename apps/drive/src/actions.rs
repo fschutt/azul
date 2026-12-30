@@ -2573,6 +2573,15 @@ pub(crate) fn transfer_stopped(s: &mut DriveState, id: u64) {
     }
 }
 
+/// The programs among `unmarked`: the system starts them without a question, because their disk (a USB stick with FAT) could not store that they
+/// came from a drive. For a photo that makes no difference, and nothing is said.
+pub(crate) fn unmarked_text(unmarked: &[String]) -> Option<Phrase> {
+    let names = unmarked.iter().map(|key| key::last_segment(key));
+    let programs: Vec<&str> = names.filter(|name| browse::extension_of(name).is_some() && !browse::is_document(name)).collect();
+    let first = programs.first()?;
+    Some(Phrase::new("azdrive-transfer-unmarked").arg("count", programs.len()).arg("name", *first))
+}
+
 /// A transfer ended: say how, refresh what changed, select what arrived,
 /// remember a move for Ctrl+Z, start the next one.
 pub(crate) fn transfer_ran(
@@ -2651,6 +2660,9 @@ pub(crate) fn transfer_ran(
     }
     if !report.without_settings.is_empty() && !report.cancelled {
         s.info(Phrase::new("azdrive-transfer-git-settings"));
+    }
+    if let Some(text) = unmarked_text(&report.unmarked) {
+        s.info(text);
     }
     if let Some(job) = &job {
         action_ended(

@@ -185,7 +185,13 @@ pub fn shown_name(name: &str, is_folder: bool, show_extensions: bool) -> String 
 /// would look like a document.
 #[must_use]
 pub fn hidden_extension(name: &str, is_folder: bool, show_extensions: bool) -> Option<&str> {
-    extension_of(name).filter(|ext| !show_extensions && !is_folder && kind_key(ext).is_some())
+    extension_of(name).filter(|_| !show_extensions && !is_folder && is_document(name))
+}
+
+/// Whether the file `name` is one of a kind of document that this app knows. Any other can be a program.
+#[must_use]
+pub fn is_document(name: &str) -> bool {
+    extension_of(name).is_some_and(|ext| kind_key(ext).is_some())
 }
 
 /// The extension of a file name, without its dot and without case folding:
