@@ -13,7 +13,7 @@ use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::mpsc;
 
-use super::{may, About, Allowed, By, Kind, NotDone, OfSpace, Said};
+use super::{may, About, Allowed, By, Kind, NotDone, OfSpace, Part, Said};
 use crate::s3d::native::account::{Account, Writes};
 use crate::s3d::native::answer::Refused;
 use crate::s3d::native::commit::{time_of, Fate, Verdict};
@@ -25,6 +25,36 @@ use crate::s3d::native::uploads::Once;
 use crate::s3d::placed::BodyWritten;
 use crate::s3d::stored::{Stored, Wanted};
 use crate::s3d::NodeError;
+
+/// An object that somebody may read, or the part of it that he may. Only [`Allowed::row`] makes one, so the bytes of an
+/// object are reached by nobody whose right does not reach it.
+#[derive(Debug, Clone)]
+pub struct Readable {
+    place: Place,
+    object: ObjectMeta,
+    /// The part that the header names. `None`: all of it.
+    part: Option<Part>,
+}
+
+impl Readable {
+    #[must_use]
+    pub const fn object(&self) -> &ObjectMeta {
+        &self.object
+    }
+
+    /// Whether the bytes from `from` up to and without `to` lie in the part. A link to three pages of a document opens
+    /// these and not what lies beside them.
+    fn has(&self, from: u64, to: u64) -> bool {
+        let (begins, ends) = match self.part {
+            None => (0, None),
+            Some(Part { from, much }) => {
+                let from = from.get();
+                (from, much.map(|much| from.saturating_add(much.get())))
+            }
+        };
+        from >= begins && ends.is_none_or(|ends| to <= ends)
+    }
+}
 
 /// A right with which objects are read.
 pub trait Reads: Kind<Held = OfSpace> {
@@ -183,7 +213,7 @@ impl<S: Store, R: Kind<Held = OfSpace>> Allowed<S, R> {
 }
 
 impl<S: Store, R: Reads> Allowed<S, R> {
-    /// The row of an object. `None`: the metadata group has none. `doing` is for the log.
+    /// An object and its row. `None`: the metadata group has none. `doing` is for the log.
     ///
     /// # Errors
     /// The right does not reach it, the state of the account does not allow it, or it cannot be read now.
@@ -191,13 +221,31 @@ impl<S: Store, R: Reads> Allowed<S, R> {
         &self,
         what: &ObjectName,
         doing: &'static str,
-    ) -> Result<Option<ObjectMeta>, Refused> {
+    ) -> Result<Option<Readable>, Refused> {
         self.lets_read()?;
         if !R::reaches(self.about(), what) {
             return Err(Refused::OutOfScope);
         }
-        let row = self.inner.free.store.row(&self.place(what)).await;
-        row.map_err(|why| Refused::by_store(&why, doing))
+        let place = self.place(what);
+        let row = self.inner.free.store.row(&place).await;
+        let row = row.map_err(|why| Refused::by_store(&why, doing))?;
+        let part = match self.about() {
+            About::Part(_, _, part) => Some(*part),
+            About::Object(_, _)
+            | About::Account
+            | About::Space(_)
+            | About::Log(_, _)
+            | About::Upload(_)
+            | About::Request(_)
+            | About::Link(_)
+            | About::Invitation { .. }
+            | About::NewAccount(_) => None,
+        };
+        Ok(row.map(|object| Readable {
+            place,
+            object,
+            part,
+        }))
     }
 
     /// Whether the state of the account lets somebody with this right read.
@@ -209,15 +257,20 @@ impl<S: Store, R: Reads> Allowed<S, R> {
     }
 
     /// The bytes of an object from `from` up to and without `to`. Each piece was checked against its shards.
+    ///
+    /// # Errors
+    /// They are not in the part that the header of the question names.
     pub fn bytes(
         &self,
-        what: &ObjectName,
-        row: &ObjectMeta,
+        what: &Readable,
         from: u64,
         to: u64,
-    ) -> mpsc::Receiver<Result<Bytes, NodeError>> {
+    ) -> Result<mpsc::Receiver<Result<Bytes, NodeError>>, Refused> {
+        if !what.has(from, to) {
+            return Err(Refused::OutOfScope);
+        }
         let store = &self.inner.free.store;
-        store.bytes(&self.place(what), row, from, to)
+        Ok(store.bytes(&what.place, &what.object, from, to))
     }
 }
 
