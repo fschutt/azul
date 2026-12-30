@@ -51,9 +51,8 @@ impl Transport for Line {
 
 impl Wire {
     fn net(&self) -> Net {
-        let (plain, of, others) = (self.clone(), self.clone(), self.clone());
+        let (plain, of) = (self.clone(), self.clone());
         Net {
-            of_others: Arc::new(move || Box::new(Line(others.clone(), None)) as Box<dyn Transport>),
             transports: Arc::new(move || Box::new(Line(plain.clone(), None)) as Box<dyn Transport>),
             dialer: None,
             of_operator: Box::new(move |operator| {

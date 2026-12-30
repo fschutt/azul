@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 
 use azlin_links::{
     apply_policy, validate, Audience, ByteRange, Counters, DeviceToken, Grant, GrantError, Grants,
-    LinkKind, LinkOptions, LinkRecord, LinkRow, NewLink, ObjectRef, OpaqueRecord,
+    LinkKind, LinkOptions, LinkRecord, LinkRow, NewLink, ObjectRef, ObjectRefError, OpaqueRecord,
     OpaqueRecordError, PausedBy, Pauses, RecordError, SeenDevice, Wrap, MAX_GRANTS,
-    OPAQUE_RECORD_MAX_LEN, WRAP_MAX_LEN,
+    OBJECT_REF_MAX_LEN, OPAQUE_RECORD_MAX_LEN, WRAP_MAX_LEN,
 };
 use azlin_policy::LinkPolicy;
 use azlin_seams::{ByteCount, Span};
@@ -316,18 +316,32 @@ fn grants_and_byte_ranges_have_limits() {
         object: object(1),
         range: Some(range),
     };
-    assert!(Grants::new(vec![one; MAX_GRANTS]).is_ok());
+    assert!(Grants::new(vec![one.clone(); MAX_GRANTS]).is_ok());
     assert_eq!(
-        Grants::new(vec![one; MAX_GRANTS + 1]),
+        Grants::new(vec![one.clone(); MAX_GRANTS + 1]),
         Err(GrantError::TooMany {
             count: MAX_GRANTS + 1
         })
     );
-    let list = Grants::new(vec![one, one]).expect("grants");
+    let list = Grants::new(vec![one.clone(), one.clone()]).expect("grants");
     assert_eq!((list.len(), list.is_empty()), (2, false));
-    assert_eq!(list.as_slice(), [one, one]);
+    assert_eq!(list.as_slice(), [one.clone(), one]);
     assert!(Grants::new(Vec::new()).expect("no grants").is_empty());
-    assert_eq!(ObjectRef::from_hash(*object(5).as_hash()), object(5));
+}
+
+/// The name of an object is whatever the node writes, and only an empty or an endless one is refused.
+#[test]
+fn the_name_of_an_object_has_a_smallest_and_a_largest_length() {
+    assert_eq!(ObjectRef::new(Vec::new()), Err(ObjectRefError { len: 0 }));
+    let longest = ObjectRef::new(vec![7; OBJECT_REF_MAX_LEN]).expect("a name");
+    assert_eq!(longest.as_bytes(), [7; OBJECT_REF_MAX_LEN]);
+    assert_eq!(
+        ObjectRef::new(vec![7; OBJECT_REF_MAX_LEN + 1]),
+        Err(ObjectRefError {
+            len: OBJECT_REF_MAX_LEN + 1
+        })
+    );
+    assert_ne!(ObjectRef::new(vec![7; 2]), ObjectRef::new(vec![7; 3]));
 }
 
 #[test]

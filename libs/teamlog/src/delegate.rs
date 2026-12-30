@@ -10,7 +10,8 @@
 //! lane W1-S17c). A delegation is live until its `expires` stamp (the leader's stamp, section 2.4: an
 //! `expires` equal to `now` is over), and an empty op set revokes it at once.
 
-use azlin_seams::{mutant, KeyId, Stamp};
+use azlin_regbase::SignerId;
+use azlin_seams::{mutant, Stamp};
 
 use crate::admit::Refusal;
 use crate::authority::row;
@@ -33,11 +34,7 @@ pub fn is_delegable(op: OpName) -> bool {
 ///
 /// Caller: the tests (`identity_service_delegation_cannot_name_role_grant_or_wrap`), lane S47a.
 pub fn delegable_ops() -> Vec<OpName> {
-    OpName::ALL
-        .iter()
-        .copied()
-        .filter(|op| is_delegable(*op))
-        .collect()
+    OpName::every().filter(|op| is_delegable(*op)).collect()
 }
 
 /// The delegation that lets `key` sign `op` at the leader's stamp `now`: the key has a delegation, the
@@ -53,7 +50,7 @@ pub fn delegable_ops() -> Vec<OpName> {
 /// Caller: `admit.rs` (`resolve_signer`).
 pub(crate) fn live_delegation<'a>(
     state: &'a TeamState,
-    key: &KeyId,
+    key: &SignerId,
     op: OpName,
     now: Stamp,
 ) -> Result<&'a Delegation, Refusal> {

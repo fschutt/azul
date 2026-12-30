@@ -19,6 +19,8 @@ pub mod keys;
 /// What one name of a path may be on each system.
 pub mod name;
 mod root;
+/// The name of a file in a shared folder, for whoever writes one and whoever reads one.
+pub mod shared;
 /// Whether a folder has the name that a key gives it: a disk can open one folder for two names.
 mod ways;
 /// What std does not tell on Windows; the numbers in it are tested on every system.
@@ -47,6 +49,7 @@ pub use link::{InnerLink, NoInnerLink, WhyOut, LONGEST_LINK};
 #[cfg(any(unix, windows))]
 pub use rel::{NoRel, Rel, WhyGit, WhyNot, MOST_NAMES};
 pub use root::*;
+pub use shared::{BadName, Meaning, NameRead, SharedName, WhyNever};
 pub use ways::{OtherName, Reached, There, Ways};
 #[cfg(any(unix, windows))]
 pub use theirs::Cleared;

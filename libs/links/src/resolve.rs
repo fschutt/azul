@@ -556,11 +556,16 @@ fn gate_audience(r: &LinkRecord, caller: &Caller) -> Result<(), ResolveRefusal> 
                 Err(ResolveRefusal::SignInRequired)
             }
         }
-        Audience::Members { groups } => match caller {
+        Audience::Members => match caller {
+            Caller::Anonymous => Err(ResolveRefusal::SignInRequired),
+            Caller::SignedIn { .. } => Err(ResolveRefusal::NotAllowed),
+            Caller::Member { .. } => Ok(()),
+        },
+        Audience::Groups { groups } => match caller {
             Caller::Anonymous => Err(ResolveRefusal::SignInRequired),
             Caller::SignedIn { .. } => Err(ResolveRefusal::NotAllowed),
             Caller::Member { groups: mine, .. } => {
-                if groups.is_empty() || groups.iter().any(|group| mine.contains(group)) {
+                if groups.iter().any(|group| mine.contains(group)) {
                     Ok(())
                 } else {
                     Err(ResolveRefusal::NotAllowed)
@@ -786,7 +791,7 @@ pub(crate) fn check_open(
 pub fn resolve(r: &LinkRecord, c: &ResolveCtx<'_>) -> Result<Resolved, ResolveRefusal> {
     let opening = check_open(r, c, c.password_verified)?;
     Ok(Resolved {
-        manifest_object: *r.manifest_object(),
+        manifest_object: r.manifest_object().clone(),
         credential: credential::issue(r, &opening, c.now),
         tell_recipient_open_log: open_log::is_logged(r),
     })

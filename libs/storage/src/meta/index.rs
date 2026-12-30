@@ -42,7 +42,9 @@ use super::{
     shadow::{DeleteHold, Footing, Ledger, Round, ANALYSIS_RULES, UNVERIFIED},
     shard::{self, SHARD_PREFIX},
     tree::{apply, entry_at, folder_at, Change},
-    wal::{reseal, seal_json, Maintained, Maintenance, MetaStore, Packs, Publish, RefUpdate},
+    wal::{
+        reseal, seal_json, Came, Maintained, Maintenance, MetaStore, Packs, Publish, RefUpdate, DEFAULT_ATTEMPTS,
+    },
     MetaError,
 };
 use crate::{
@@ -210,15 +212,35 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
                 }));
             }
         }
-        // A restore announced since the last poll: the copy is dropped first, the publish below
-        // reads the restored drive anew.
-        self.take_restore();
+        for _ in 0..DEFAULT_ATTEMPTS {
+            // A restore announced since the last poll: the copy is dropped first, the publish below
+            // reads the restored drive anew.
+            self.take_restore();
+            // The change is written on top of the drive's head, so that one has to go on from this copy.
+            if self.store.before_jump().is_some() {
+                self.pull()?;
+            }
+            match self.apply_on_the_head(changes)? {
+                Applied::Done(held) => return Ok(held),
+                Applied::Apart => {}
+            }
+        }
+        Err(MetaError::Contended {
+            attempts: DEFAULT_ATTEMPTS,
+        })
+    }
+
+    /// One try of [`MetaRepo::apply_index`].
+    fn apply_on_the_head(&mut self, changes: &[IndexChange]) -> Result<Applied, MetaError> {
+        let ours = self.head;
+        // The drive's head that was seen to go on from this copy after a jump, and whether one was seen that does not.
+        let (mut goes_on, mut apart) = (None, false);
         let signature = self.signature();
         let said = self.message("Drive change");
         let local = &mut self.local;
         let mut outcome: Option<(ObjectId, Vec<ObjectId>, Vec<DataId>)> = None;
         let (began, watch) = (crate::time::now_unix(), crate::time::Stopwatch::start());
-        let result = self.store.publish_with(|state, packs| {
+        let result = self.store.publish_after(|state, packs, came| {
             if crate::time::now_unix().abs_diff(began).max(watch.secs()) > CHANGE_SECS {
                 return Err(MetaError::Drive(DriveError::Transport(String::from(
                     "the computer stood still in the middle of a change: it is made again",
@@ -226,6 +248,13 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             }
             local.refresh(state, packs)?;
             let remote = remote_head(state)?;
+            if let (Came::PastACheckpoint, Some(ours)) = (came, ours) {
+                if !local.goes_on_from(&ours, remote.as_ref(), packs)? {
+                    apart = true;
+                    return Ok(None);
+                }
+                goes_on = remote;
+            }
             let base = match remote {
                 Some(head) => {
                     local.ensure(&[head], packs)?;
@@ -339,14 +368,20 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             Err(e) => {
                 // A refused batch still brought the drive's head (and its commit) to
                 // this device: reads show what the expectation was checked against.
+                // (After a jump: only the head that was seen to go on from this copy.)
                 if let Ok(Some(head)) = remote_head(self.store.state()) {
-                    if self.local.objects.contains(&head) {
+                    let is_ours_behind = self.store.before_jump().is_none() || ours.is_none() || goes_on == Some(head);
+                    if is_ours_behind && self.local.objects.contains(&head) {
                         self.head = Some(head);
+                        self.store.jump_is_settled();
                     }
                 }
                 return Err(e);
             }
         };
+        if apart {
+            return Ok(Applied::Apart);
+        }
         let held = match (result, outcome) {
             (Some(published), Some((head, packed, held))) => {
                 self.landed(Some(published), &packed)?;
@@ -359,9 +394,18 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
                 Vec::new()
             }
         };
+        self.store.jump_is_settled();
         self.save();
-        Ok(held)
+        Ok(Applied::Done(held))
     }
+}
+
+/// What one try to write a batch became.
+enum Applied {
+    /// It is in the index, or nothing had to change. The data objects that the head names no more.
+    Done(Vec<DataId>),
+    /// The index does not go on from this copy, and nothing was written: [`MetaRepo::pull`] joins the two first.
+    Apart,
 }
 
 /// A device's copy and when it last polled.

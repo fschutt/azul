@@ -24,18 +24,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_chain::{ChainId, Head, RestoreRefusal, Tip, VerifiedRestore};
 use azlin_policy::{effective, Policy, PolicyPatch};
+use azlin_regbase::{SealPublic, SignerId, SignerPublic};
 use azlin_seams::{
-    AccountId, AccountKind, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, KeyId, MemberId,
+    AccountId, AccountKind, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, MemberId,
     PolicyEpoch, RestoreEpoch, Stamp,
 };
 
 use crate::devices::{Device, DeviceState, EnrolledBy, PublicKeys};
 use crate::effects::RegistryDelta;
 use crate::groups::{Group, GroupFacts, Groups, MemberFacts};
-use crate::members::{Member, MemberState};
-use crate::ops::{EntitlementState, EntitlementVersion, EscrowReason, OpName};
+use crate::members::{InRole, Member, MemberState};
+use crate::ops::{EntitlementState, EntitlementVersion, EscrowReason, NextGroupKey, OpName, Which};
 use crate::past::Past;
 use crate::roles::Role;
+use crate::waiting::Waiting;
 
 /// The most members (of any state) an account may have (est.).
 ///
@@ -109,8 +111,8 @@ pub const MAX_PENDING_ESCROW_OPENS: usize = 256;
 /// Caller: `TeamState::delegation`, `RegistryDelta::Delegation`, `delegate.rs`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delegation {
-    /// The delegate key.
-    pub key: KeyId,
+    /// The delegate key, a whole key of suite 3. An entry of the delegate names it by its id.
+    pub key: SignerPublic,
     /// The ops the key may sign: never empty (an empty set revokes, and the delegation is gone).
     pub ops: BTreeSet<OpName>,
     /// The leader's stamp from which the delegation is over; `None`: it does not expire.
@@ -154,6 +156,26 @@ pub struct EntitlementFacts {
     pub seats: u32,
     /// The leader's stamp of the entry that recorded it.
     pub applied_at: Stamp,
+}
+
+/// Keys that somebody refused for a new device. Nobody lets them in later who stands no higher than the
+/// one who refused.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `TeamState::refused_key`, `RegistryDelta::DeviceRefused`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedKey {
+    /// The key that would have signed for the new device.
+    pub key: SignerId,
+    /// The id that the device had asked for.
+    pub device: DeviceId,
+    /// The member who refused it.
+    pub by: MemberId,
+    /// The leader's stamp of the `device_refuse` entry.
+    pub at: Stamp,
+    /// The position of the entry.
+    pub log_seq: ChainSeq,
 }
 
 /// An escrow opening that waits (planning/architecture.md section 7.5 "Opening someone's data through
@@ -200,13 +222,16 @@ pub struct TeamState {
     pub(crate) policy: Policy,
     pub(crate) group_patches: BTreeMap<GroupId, PolicyPatch>,
     pub(crate) policy_epoch: PolicyEpoch,
-    pub(crate) delegations: BTreeMap<KeyId, Delegation>,
-    pub(crate) escrow_pub: Option<[u8; 32]>,
+    pub(crate) delegations: BTreeMap<SignerId, Delegation>,
+    pub(crate) escrow_pub: Option<SealPublic>,
     pub(crate) escrow_holders: BTreeSet<MemberId>,
-    pub(crate) audit_pub: Option<[u8; 32]>,
+    pub(crate) audit_pub: Option<SealPublic>,
     pub(crate) seal_epoch: Epoch,
     pub(crate) entitlement: Option<EntitlementFacts>,
     pub(crate) pending_opens: BTreeMap<ChainSeq, PendingOpen>,
+    pub(crate) group_keys: BTreeMap<GroupId, NextGroupKey>,
+    pub(crate) refused_keys: BTreeMap<SignerId, RefusedKey>,
+    pub(crate) waiting: BTreeMap<ChainSeq, Waiting>,
     pub(crate) past: Past,
 }
 
@@ -240,6 +265,9 @@ impl TeamState {
             seal_epoch: Epoch::FIRST,
             entitlement: None,
             pending_opens: BTreeMap::new(),
+            group_keys: BTreeMap::new(),
+            refused_keys: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             past: Past::default(),
         }
     }
@@ -306,6 +334,10 @@ impl TeamState {
                 managed: self.policy.managed_default.is_managed(),
                 state: MemberState::Active,
                 keys: Some(member_keys.clone()),
+                key_epoch: Epoch::FIRST,
+                in_role: InRole::FromTheStart,
+                passkeys: BTreeMap::new(),
+                recovery: None,
                 invite: None,
                 app: None,
                 added_at: stamp,
@@ -442,6 +474,30 @@ impl TeamState {
             .filter(move |device| device.member == *member)
     }
 
+    /// The devices that a `device_remove` with this target takes out: those that are not out already.
+    ///
+    /// Implements planning/architecture.md section 5.9 (`device_remove`).
+    ///
+    /// Caller: `apply.rs`, `admit.rs`, the registry glue (whose sessions end).
+    pub fn devices_hit_by(&self, which: &Which) -> Vec<DeviceId> {
+        let of_member = |member: &MemberId, but: Option<&DeviceId>| {
+            self.devices_of(member)
+                .filter(|device| Some(&device.id) != but)
+                .map(|device| device.id)
+                .collect::<Vec<DeviceId>>()
+        };
+        let mut hit = match which {
+            Which::One { device } => vec![*device],
+            Which::AllBut { member, device } => of_member(member, Some(device)),
+            Which::All { member } => of_member(member, None),
+        };
+        hit.retain(|id| {
+            self.device(id)
+                .is_some_and(|device| device.state != DeviceState::Revoked)
+        });
+        hit
+    }
+
     /// The groups and their members.
     pub fn groups(&self) -> &Groups {
         &self.groups
@@ -534,7 +590,7 @@ impl TeamState {
     }
 
     /// The delegation of a key.
-    pub fn delegation(&self, key: &KeyId) -> Option<&Delegation> {
+    pub fn delegation(&self, key: &SignerId) -> Option<&Delegation> {
         self.delegations.get(key)
     }
 
@@ -544,7 +600,7 @@ impl TeamState {
     }
 
     /// The escrow public key; `None` until an `escrow_set`.
-    pub fn escrow_pub(&self) -> Option<&[u8; 32]> {
+    pub fn escrow_pub(&self) -> Option<&SealPublic> {
         self.escrow_pub.as_ref()
     }
 
@@ -554,7 +610,7 @@ impl TeamState {
     }
 
     /// The audit public key; `None` until an `audit_key_set`.
-    pub fn audit_pub(&self) -> Option<&[u8; 32]> {
+    pub fn audit_pub(&self) -> Option<&SealPublic> {
         self.audit_pub.as_ref()
     }
 
@@ -574,14 +630,41 @@ impl TeamState {
         self.pending_opens.values()
     }
 
-    /// The Ed25519 public key of a device (any state, revoked ones included: a signature of a revoked
+    /// The newest key of a group with its number; `None` for a group that has the key it was made with.
+    ///
+    /// Implements planning/architecture.md section 5.9.
+    ///
+    /// Caller: the registry glue, the wraps of a group key.
+    pub fn group_key(&self, group: &GroupId) -> Option<&NextGroupKey> {
+        self.group_keys.get(group)
+    }
+
+    /// The refusal of a key that asked to become a device.
+    ///
+    /// Implements planning/architecture.md section 7.5.
+    ///
+    /// Caller: `admit.rs` (`device_add`), the registry glue (a new device that asks).
+    pub fn refused_key(&self, key: &SignerId) -> Option<&RefusedKey> {
+        self.refused_keys.get(key)
+    }
+
+    /// The orders that wait, in the order of their positions.
+    ///
+    /// Implements planning/architecture.md section 7.5.
+    ///
+    /// Caller: the registry glue (the notices, the tick that settles them), the apps.
+    pub fn waiting(&self) -> impl Iterator<Item = &Waiting> {
+        self.waiting.values()
+    }
+
+    /// The key that checks the signatures of a device (any state, revoked ones included: a signature of a revoked
     /// device is told apart from a signature of an unknown one); `None` for an unknown device.
     ///
     /// Implements planning/architecture.md section 5.9 ("every entry is signed by a device").
     ///
     /// Caller: `verify.rs` (`verify_signatures`), the registry glue (`DeviceDirectory`).
-    pub fn device_key(&self, device: DeviceId) -> Option<&[u8; 32]> {
-        self.devices.get(&device).map(|found| &found.keys.sign)
+    pub fn device_key(&self, device: DeviceId) -> Option<&SignerPublic> {
+        self.devices.get(&device).map(|found| found.keys.signer())
     }
 
     /// Whether the device may sign at the leader's stamp `now`: it exists and is Active, or Pending
@@ -654,17 +737,23 @@ pub struct StateView {
     /// Every delegation, in the order of the keys.
     pub delegations: Vec<Delegation>,
     /// The escrow public key.
-    pub escrow_pub: Option<[u8; 32]>,
+    pub escrow_pub: Option<SealPublic>,
     /// The escrow holders, in order.
     pub escrow_holders: Vec<MemberId>,
     /// The audit public key.
-    pub audit_pub: Option<[u8; 32]>,
+    pub audit_pub: Option<SealPublic>,
     /// The seal key's epoch.
     pub seal_epoch: Epoch,
     /// The latest entitlement.
     pub entitlement: Option<EntitlementFacts>,
     /// The escrow openings that wait, in the order of their positions.
     pub pending_escrow_opens: Vec<PendingOpen>,
+    /// The newest key of every group whose key was changed, in the order of the ids.
+    pub group_keys: Vec<(GroupId, NextGroupKey)>,
+    /// The keys that were refused for a new device, in the order of the keys.
+    pub refused_keys: Vec<RefusedKey>,
+    /// The orders that wait, in the order of their positions.
+    pub waiting: Vec<Waiting>,
     /// The kind, state and end of every group that a `group_kind` or `group_state` entry changed, in
     /// the order of the ids. A group that is not here is an active department with no end.
     pub group_facts: Vec<(GroupId, GroupFacts)>,
@@ -699,12 +788,19 @@ impl TeamState {
                 .collect(),
             policy_epoch: self.policy_epoch,
             delegations: self.delegations.values().cloned().collect(),
-            escrow_pub: self.escrow_pub,
+            escrow_pub: self.escrow_pub.clone(),
             escrow_holders: self.escrow_holders.iter().copied().collect(),
-            audit_pub: self.audit_pub,
+            audit_pub: self.audit_pub.clone(),
             seal_epoch: self.seal_epoch,
             entitlement: self.entitlement.clone(),
             pending_escrow_opens: self.pending_opens.values().cloned().collect(),
+            group_keys: self
+                .group_keys
+                .iter()
+                .map(|(group, key)| (*group, key.clone()))
+                .collect(),
+            refused_keys: self.refused_keys.values().cloned().collect(),
+            waiting: self.waiting.values().cloned().collect(),
             group_facts: self
                 .groups
                 .facts_iter()

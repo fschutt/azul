@@ -28,7 +28,7 @@ use azlin_wire::{
 };
 use noq::{ConnectError, ConnectionError};
 
-use crate::disk::Trouble;
+use crate::{claimed::Claimed, disk::Trouble};
 
 /// Why there is no connection to a node. Nothing of a question, no name and no credential has left
 /// this device.
@@ -50,7 +50,7 @@ pub enum NoLink {
     Ended,
     /// The node read our `hello` and did not let this device in, for the reason that it gives: the
     /// credential ran out, for example.
-    Refused(Refusal),
+    Refused(Claimed<Refusal>),
     /// The node ended the connection with this status before it answered.
     TurnedAway(Status),
     /// This device could not say who it is, for example because its key cannot be read.
@@ -62,6 +62,11 @@ pub enum NoLink {
 }
 
 const TOO_FEW: &str = "too few storage servers are there now; it goes on when one is back";
+
+fn is_too_few(why: &Claimed<Refusal>) -> bool {
+    let too_few = |wait: &RetryAfter| wait.why == WhyWait::TooFew;
+    matches!(why.to_show(), Refusal::RetryAfter(wait) if too_few(wait))
+}
 
 impl fmt::Display for NoLink {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -80,10 +85,7 @@ impl fmt::Display for NoLink {
                 out.write_str("the server speaks another protocol, or another version of it")
             }
             NoLink::Ended => out.write_str("the server ended the connection at once"),
-            NoLink::Refused(Refusal::RetryAfter(RetryAfter {
-                why: WhyWait::TooFew,
-                ..
-            })) => out.write_str(TOO_FEW),
+            NoLink::Refused(why) if is_too_few(why) => out.write_str(TOO_FEW),
             NoLink::Refused(why) => refused(why.status(), out),
             NoLink::TurnedAway(status) => refused(*status, out),
             NoLink::NoCredential => out.write_str("this device could not say who it is"),
@@ -204,14 +206,18 @@ pub enum NotDone {
     NoNode(NoLink),
     /// A node refused, and it will refuse the same question again. This attempt has done nothing. An
     /// earlier one whose answer got lost may have. The refusal has what the node said about it: which
-    /// line of the plan is used up, until when an object is locked.
-    Refused(Refusal),
+    /// line of the plan is used up, until when an object is locked. It is the word of that node, so nothing
+    /// is deleted on this device because of it.
+    Refused(Claimed<Refusal>),
     /// This device, or its person, had a right in the space, and it has ended. Nothing is tried
     /// again, and whatever was not sent stays on the device as it is. This attempt has done nothing. An
     /// earlier one whose answer got lost may have.
     NoRightAnyMore,
     /// The storage cannot do it now. Nothing was done. `after` is the time that it asked for.
-    Later { why: Refusal, after: Duration },
+    Later {
+        why: Claimed<Refusal>,
+        after: Duration,
+    },
     /// A question that only reads got no answer, also after every repeat that is allowed. The storage is
     /// as it was, and the same call can be made again at any time. A server may still have counted the
     /// question, for example as a download of a link that allows ten of them.
@@ -279,14 +285,7 @@ impl fmt::Display for NotDone {
             NotDone::NoRightAnyMore => {
                 out.write_str("this device may not read or write in this space any more")
             }
-            NotDone::Later {
-                why:
-                    Refusal::RetryAfter(RetryAfter {
-                        why: WhyWait::TooFew,
-                        ..
-                    }),
-                ..
-            } => out.write_str(TOO_FEW),
+            NotDone::Later { why, .. } if is_too_few(why) => out.write_str(TOO_FEW),
             NotDone::Later { why, after } => write!(
                 out,
                 "the storage server asks to come back in {} s: {}",

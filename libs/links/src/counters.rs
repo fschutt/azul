@@ -336,7 +336,8 @@ fn put_options(frame: &mut Frame, o: &LinkOptions) {
     match &o.audience {
         Audience::Anyone => frame.byte(0),
         Audience::SignedIn => frame.byte(1),
-        Audience::Members { groups } => {
+        Audience::Members => frame.byte(5),
+        Audience::Groups { groups } => {
             frame.byte(2);
             frame.count(groups.len());
             for group in groups {
@@ -393,10 +394,10 @@ impl LinkRecord {
         frame.raw(row.space.as_bytes());
         frame.raw(row.created_by.as_bytes());
         put_options(&mut frame, &row.options);
-        frame.raw(row.manifest_object.as_hash().as_bytes());
+        frame.bytes(row.manifest_object.as_bytes());
         frame.count(row.grants.len());
         for grant in row.grants.as_slice() {
-            frame.raw(grant.object.as_hash().as_bytes());
+            frame.bytes(grant.object.as_bytes());
             match grant.range {
                 Some(range) => {
                     frame.byte(1);
