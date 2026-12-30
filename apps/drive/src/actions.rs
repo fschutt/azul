@@ -29,6 +29,7 @@ use azul_storage_azul::{azul_transport::AzulTransport};
 use crate::{
     browse::{self, Column, Place},
     command_line::{self, Platform},
+    copying::Copied,
     fileops::{self, ConflictChoice, Plan, SourceItem, TransferKind, TransferReport},
     go,
     jobs::{Job, PreviewContent},
@@ -47,7 +48,7 @@ use crate::{
     Renaming, Slot, TransferJob, UndoOp,
 };
 #[cfg(not(feature = "encryption"))]
-use crate::{copying::Copied, KeyringCall, KeyringOp};
+use crate::{KeyringCall, KeyringOp};
 
 // ==== Actions ====
 

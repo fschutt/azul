@@ -6,6 +6,7 @@ use azul_core::{
     events::{EventProvider, EventType},
     task::{Instant, SystemTick},
 };
+use azul_css::AzString;
 
 use super::{AppCopy, ClipboardManager, CopyReceipt};
 use crate::managers::selection::ClipboardContent;
@@ -135,7 +136,7 @@ fn a_content_is_empty_only_when_no_part_of_it_holds_something() {
     for content in [
         with(|c| c.plain_text = "a".into()),
         with(|c| c.html = Some("<b>a</b>".into()).into()),
-        with(|c| c.files = vec!["/a".into()].into()),
+        with(|c| c.files = vec![AzString::from("/a")].into()),
         with(|c| c.image = Some(vec![1_u8].into()).into()),
         with(|c| c.link = Some("https://example.com".into()).into()),
     ] {
