@@ -77,6 +77,42 @@ fn two_stars_and_a_slash_are_any_number_of_folders_and_a_long_pattern_matches_to
     assert!(!matches_pattern(&("**/a*".repeat(50_000) + "b"), &"a/".repeat(2_000)));
 }
 
+/// A run of wildcards is one of them, and what the pattern matches stays the same.
+#[test]
+fn a_run_of_wildcards_is_one_and_matches_the_same_names() {
+    for (pattern, short) in [
+        ("*".repeat(20_000).as_str(), "*"),
+        ("a/****", "a/*"),
+        ("**/**/**/b", "**/b"),
+        ("a/**/**/***/b", "a/**/*/b"),
+        ("***/b", "*/b"),
+        ("a**/b", "a*/b"),
+        ("**/*", "**/*"),
+        ("ä**/ö***", "ä*/ö*"),
+        ("web/Cargo.lock", "web/Cargo.lock"),
+        ("", ""),
+    ] {
+        assert_eq!(shortened(pattern), short, "{pattern}");
+        for name in ["b", "a", "a/b", "a/x/b", "a/x/y/b", "ab/b", "x/b", "/b", "a/", "ä/ö", "äa/öb", "web/Cargo.lock"] {
+            assert_eq!(matches_pattern(short, name), matches_pattern(pattern, name), "{pattern} and {name}");
+        }
+    }
+}
+
+/// A stranger writes the workflow. RED when each star of his pattern is held against each of his files.
+#[test]
+fn patterns_longer_than_an_expression_of_github_give_no_digest() {
+    let root = scratch("long-pattern");
+    put(&root, "Cargo.lock", "one");
+    let short = listing(&root).hash_files(&words(&["*"])).unwrap();
+    assert_eq!(listing(&root).hash_files(&words(&["*".repeat(20_000).as_str()])).unwrap(), short);
+    let many = vec!["a"; 15_000];
+    for patterns in [words(&["*".repeat(30_000).as_str()]), words(&many)] {
+        let why = listing(&root).hash_files(&patterns).unwrap_err();
+        assert!(why.contains("at most 21000"), "{why}");
+    }
+}
+
 #[test]
 fn hash_files_in_a_key_is_put_in_and_the_rest_of_the_text_stays() {
     let root = scratch("expand");

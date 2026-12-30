@@ -7,7 +7,7 @@
 //! no entry yet is saved, as on GitHub, and an entry is made whole before it gets its name.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -27,6 +27,8 @@ static GONE: &str = ".gone-";
 const SHOWN_KEY: usize = 24;
 /// The most files read to work out a `hashFiles`, and the most in one entry.
 const MOST_FILES: usize = 200_000;
+/// The most bytes of all patterns of one `hashFiles`. GitHub takes no longer expression than this one.
+const MOST_PATTERN_BYTES: usize = 21_000;
 /// Folders a `hashFiles` does not read: what git keeps, build output, installed packages and the files azci puts beside a job are not part
 /// of a checkout.
 static SKIPPED_FOLDERS: [&str; 4] = [".git", "target", "node_modules", ".azci-job"];
@@ -46,11 +48,46 @@ pub fn hex_of(bytes: &[u8]) -> String {
     azul_crypto::vectors::encode_hex(&hasher.finalize().bytes)
 }
 
+/// The patterns as they are held against each file: each one once, and a run of wildcards as one of them.
+///
+/// Example: a stranger writes `hashFiles('****...')` with a million stars in a workflow, and his project has 200,000 files. Each star was a step for each file.
+fn plain_patterns(patterns: &[String]) -> Result<BTreeSet<String>, String> {
+    // an empty pattern counts too
+    let bytes: usize = patterns.iter().map(|pattern| pattern.len() + 1).sum();
+    if bytes > MOST_PATTERN_BYTES {
+        return Err(format!("the patterns have {bytes} bytes, and hashFiles takes at most {MOST_PATTERN_BYTES}"));
+    }
+    Ok(patterns.iter().map(|pattern| shortened(pattern)).collect())
+}
+
+/// The pattern with one wildcard in the place of several that stand for the same: `a/****` is `a/*`, and `**/**/b` is `**/b`.
+fn shortened(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut rest = pattern;
+    while let Some(letter) = rest.chars().next() {
+        let begins_a_part = out.is_empty() || out.ends_with('/');
+        rest = match rest.strip_prefix("**/") {
+            Some(behind) if begins_a_part => {
+                if !out.ends_with("**/") {
+                    out.push_str("**/");
+                }
+                behind
+            }
+            Some(_) | None => {
+                out.push(letter);
+                if letter == '*' { rest.trim_start_matches('*') } else { &rest[letter.len_utf8()..] }
+            }
+        };
+    }
+    out
+}
+
 /// The files below `root` that match one of the patterns, in the order of their names, without the folders that no checkout has. A link is no file.
 ///
 /// A folder that cannot be listed is an error when a pattern can name something in it: the digest would leave a file out and nobody would know. What went
 /// away since its folder was listed is not there.
 fn files_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> Result<Vec<String>, String> {
+    let patterns = plain_patterns(patterns)?;
     let is_gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let (mut out, mut seen) = (Vec::new(), 0);
     let mut stack = vec![PathBuf::new()];
