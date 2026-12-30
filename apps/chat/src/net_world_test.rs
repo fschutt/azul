@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azul_chat_core::space::{chat_link, Space, SpaceKind};
 use azul_room_core::{
     chatroom::Changes,
-    crypto::{random_id, Identity, Invite},
+    crypto::{random_id, Identity, Invite, ID_ALPHABET, ID_LEN},
     entry::Entry,
 };
 use serde_json::{json, Value};
@@ -262,25 +262,68 @@ pub(super) struct World {
     held: Vec<Held>,
 }
 
+/// The ids of the devices and the conversations. Of the devices that are connected the one with the lowest id asks the service, and the
+/// ids say when each one looks by itself: how many requests a day has depends on them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ids {
+    Random,
+    /// The same ones in every run; device 0 has the lowest of the devices.
+    FirstIsLowest,
+    /// The same ones in every run; device 0 has the highest of the devices.
+    FirstIsHighest,
+}
+
+impl Ids {
+    fn of_conversation(self, i: usize) -> String {
+        match self {
+            Ids::Random => random_id().expect("random"),
+            Ids::FirstIsLowest | Ids::FirstIsHighest => {
+                (0..ID_LEN).map(|at| char::from(ID_ALPHABET[(at * at + 7 * at * (i + 1) + 11 * i) % ID_ALPHABET.len()])).collect()
+            }
+        }
+    }
+
+    fn of_devices(self, people: usize) -> Vec<Identity> {
+        let mut devices: Vec<Identity> = (0..people)
+            .map(|i| match self {
+                Ids::Random => Identity::generate(),
+                Ids::FirstIsLowest | Ids::FirstIsHighest => Identity::from_seed_v2([u8::try_from(i + 1).expect("few people"); 32]),
+            })
+            .collect::<Result<_, _>>()
+            .expect("identities");
+        match self {
+            Ids::Random => {}
+            Ids::FirstIsLowest => devices.sort_by(|a, b| a.device().cmp(b.device())),
+            Ids::FirstIsHighest => devices.sort_by(|a, b| b.device().cmp(a.device())),
+        }
+        devices
+    }
+}
+
 /// How long the ends of a connection believe that it is alive.
 const IDLE_MS: u64 = 30_000;
 
 impl World {
     /// `people` devices, all of them in `rooms` conversations.
     pub(super) fn new(people: usize, rooms: usize, knows_sync: bool) -> World {
+        World::with_ids(people, rooms, knows_sync, Ids::Random)
+    }
+
+    /// [`World::new`] with these ids.
+    pub(super) fn with_ids(people: usize, rooms: usize, knows_sync: bool, ids: Ids) -> World {
         let spaces: Vec<Space> = (0..rooms)
             .map(|i| {
-                let id = random_id().expect("random");
+                let id = ids.of_conversation(i);
                 let mut space = Space::new(&id, SpaceKind::Channel, &format!("c{i}"));
                 space.link = chat_link(&id, Invite::generate(&id).expect("invite").secret());
                 space
             })
             .collect();
         let mut world = World { now: START, service: Service { knows_sync, ..Service::default() }, devices: Vec::new(), spaces, wires: Vec::new(), handles: 0, apart: BTreeSet::new(), held: Vec::new() };
-        for i in 0..people {
+        for (i, me) in ids.of_devices(people).into_iter().enumerate() {
             world.devices.push(Device {
                 net: Net::new(SERVER),
-                me: Identity::generate().expect("identity"),
+                me,
                 node: format!("node-{i}"),
                 on: false,
                 asleep: false,
