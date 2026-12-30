@@ -20,6 +20,7 @@
 //! | `new_ways.rs` | a new paper, and cards for three people |
 //! | `own_spaces.rs` | which spaces the person has, for a computer that has not heard of all |
 //! | `change.rs` | another computer comes in, or goes |
+//! | `sign_out.rs` | this computer goes, and deletes its keys |
 //! | `reads.rs` | the signed lists and the keys of a space, for its drive |
 //! | `requests.rs` | what came into the file requests of a space |
 //! | `links.rs` | the links of a space, for whoever makes them |
@@ -53,6 +54,7 @@ mod own_spaces;
 mod reads;
 mod requests;
 mod send_back;
+mod sign_out;
 mod sign_up;
 mod space_change;
 mod this_device;
@@ -63,6 +65,7 @@ mod words;
 pub use azlin_client::enroll::{Cards, NoCards, NoPaper, Paper, SeenCode, Vouched, Whom};
 pub use azlin_client::first::{AccountAddress, AzlinText, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{Name, Names};
+pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_seams::AccountKind;
 pub use azlin_teamlog::Wipe;
 pub use azlin_wire::ids::Voucher;
@@ -78,6 +81,7 @@ pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
+pub use sign_out::{sign_out, SignedOut, StillOnTheWay};
 pub use sign_up::SignUp;
 pub use space_change::NotChanged;
 pub use this_device::{HowNew, SpaceSeen, ThisDevice};
