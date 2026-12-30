@@ -17,6 +17,7 @@
 mod batch;
 pub mod group;
 pub mod network;
+pub mod stops;
 mod trial;
 
 use std::collections::{BTreeMap, BTreeSet};
