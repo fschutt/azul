@@ -417,7 +417,7 @@ fn copy_new(held: &Dir, part: &std::ffi::CStr, mut source: &std::fs::File, size:
 }
 
 /// Moves the file `from` to `rel` below the folder `root`, making the folders of `rel` that are missing. Where `rel` names a link, the
-/// link is replaced and not followed.
+/// link is replaced and not followed. A folder moves with all that is in it, but only on the same disk: to another one it is an error, and `from` stays whole.
 #[cfg(unix)]
 pub fn place_below(root: &Path, rel: &str, from: &Path, whose: Whose) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
