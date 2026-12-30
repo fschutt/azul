@@ -21,7 +21,7 @@ use azul_css::env::EnvSource;
 pub struct TextSettings {
     /// Pagination and font-chain timings to stderr (`AZ_PAGINATE_TRACE`).
     pub trace_paginate: bool,
-    /// Trace the font resolution and the text flow to stderr (`TEXTDBG`).
+    /// Trace the font resolution and the text flow to stderr (`AZ_TEXT_DEBUG`).
     pub trace_text: bool,
     /// Trace the garbage collection of fonts to stderr (`AZ_FONT_GC_TRACE`).
     pub trace_font_gc: bool,
@@ -91,7 +91,7 @@ impl TextSettings {
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         Self {
             trace_paginate: env.is_set("AZ_PAGINATE_TRACE"),
-            trace_text: env.is_set("TEXTDBG"),
+            trace_text: env.is_set("AZ_TEXT_DEBUG"),
             trace_font_gc: env.is_set("AZ_FONT_GC_TRACE"),
             trace_font_fallback: env.is_set("AZ_FONT_FALLBACK_DEBUG"),
             skip_restamp: env.is_set("AZ_T2_SKIP_RESTAMP"),

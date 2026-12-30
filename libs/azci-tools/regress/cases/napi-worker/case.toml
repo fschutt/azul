@@ -12,8 +12,8 @@ network = true
 engine_features = ["napi"]
 
 [run]
-setup = 'cp "{case}/napi-worker.js" .'
-command = '"{wasmer}" run --experimental-napi --net "$AZCI_TOOL_NODE" --entrypoint node --volume "{work}:/w" -- /w/napi-worker.js'
+setup = 'cp "$AZCI_CASE/napi-worker.js" .'
+command = '"$AZCI_WASMER" run --experimental-napi --net "$AZCI_TOOL_NODE" --entrypoint node --volume "$AZCI_WORK:/w" -- /w/napi-worker.js'
 timeout = 180
 
 [pass]

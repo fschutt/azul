@@ -1,8 +1,10 @@
 """Tests of scripts/ios/sideload.sh with stand-ins for Apple's programs (no Xcode, no phone, no keychain): what it signs, in which order,
 and that no failed step is reported as an installed app. Linux only: on a Mac a forgotten stand-in would be the real program."""
+import hashlib
 import os
 import pathlib
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,13 +81,21 @@ class Sideload(unittest.TestCase):
         with zipfile.ZipFile(self.zip, "w") as z:
             z.writestr("AzMail.app/Info.plist", plistlib.dumps({"CFBundleIdentifier": "com.azul.AzMail", "CFBundleExecutable": "AzMail"}))
             z.writestr("AzMail.app/Frameworks/libone.dylib", "x")
+        # the script beside a list of its own, because the stand-in for the download gives this zip
+        self.script = self.d / "ios" / SCRIPT.name
+        self.script.parent.mkdir()
+        shutil.copy(SCRIPT, self.script)
+        self.list_builds(hashlib.sha256(self.zip.read_bytes()).hexdigest())
+
+    def list_builds(self, digest):
+        (self.script.parent / "builds.txt").write_text(f"# a list\n0.2.0 AzMail {digest}\n0.2.0 AzNothing {digest}\n")
 
     def run_it(self, *args, fail=None):
         (self.d / "fail").unlink(missing_ok=True)
         (self.d / "calls").write_text("")
         if fail:
             (self.d / "fail").write_text(fail)
-        done = subprocess.run(["bash", str(SCRIPT), *map(str, args)], capture_output=True, text=True, timeout=60, check=False,
+        done = subprocess.run(["bash", str(self.script), *map(str, args)], capture_output=True, text=True, timeout=60, check=False,
                               env={"PATH": f"{self.d}:{os.environ['PATH']}", "HOME": str(self.d)})
         return done.returncode, done.stdout + done.stderr, (self.d / "calls").read_text().splitlines()
 
@@ -127,6 +137,25 @@ class Sideload(unittest.TestCase):
         self.assertIn("AzNothing: not installed", said)
         self.assertIn("AzMail: on the phone", said)
         self.assertTrue(any("releases/download/" in c and c.endswith("AzMail-ios-device.app.zip") for c in calls))
+
+    def test_a_download_that_was_changed_is_not_signed(self):
+        self.list_builds("0" * 64)
+        code, said, calls = self.run_it("AzMail")
+        self.assertEqual(code, 1, said)
+        self.assertIn("is not the file of the release", said)
+        self.assertFalse(any(c.startswith("codesign") or " install app " in c for c in calls), calls)
+
+    def test_an_app_without_a_checksum_is_not_fetched(self):
+        code, said, calls = self.run_it("AzNotes")
+        self.assertEqual(code, 1, said)
+        self.assertIn("has no checksum for AzNotes", said)
+        self.assertFalse(any(c.startswith("curl") for c in calls), calls)
+
+    def test_the_list_of_builds_has_one_checksum_for_each_app(self):
+        rows = [line.split() for line in (SCRIPT.parent / "builds.txt").read_text().splitlines() if not line.startswith("#")]
+        self.assertTrue(rows)
+        self.assertTrue(all(len(row) == 3 and len(row[2]) == 64 and set(row[2]) <= set("0123456789abcdef") for row in rows), rows)
+        self.assertEqual(len({tuple(row[:2]) for row in rows}), len(rows))
 
     def test_what_is_missing_is_said_and_nothing_is_signed(self):
         for fail, word in (("xcodebuild -version", "MISSING xcode"), ("find-identity", "MISSING certificate"), ("list devices", "MISSING iphone")):

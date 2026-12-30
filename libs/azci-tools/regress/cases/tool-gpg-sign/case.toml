@@ -10,7 +10,7 @@ tools = ["gpg-sign"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_GPG_SIGN\" -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_GPG_SIGN\" -- --version"
 timeout = 180
 
 [pass]

@@ -13,7 +13,7 @@ use azul_core::{
     resources::RendererResources,
     styled_dom::StyledDom,
     window::StringPairVec,
-    xml::{get_html_node, ComponentMap, DomXml, XmlNode, XmlNodeChild},
+    xml::{get_html_node, XmlNode, XmlNodeChild},
 };
 use azul_css::{
     css::{Css, CssDeclaration},
@@ -24,7 +24,6 @@ use azul_css::{
 use azul_layout::{
     callbacks::ExternalSystemCallbacks,
     window_state::FullWindowState,
-    xml::{domxml_from_str, parse_xml_string},
 };
 use base64::Engine;
 use image::{self, GenericImageView};
@@ -1231,31 +1230,6 @@ pub struct TestMetadata {
 pub struct EnhancedXmlParser;
 
 impl EnhancedXmlParser {
-    /// Parse an XHTML file and extract both the DOM and metadata
-    pub fn parse_test_file(
-        file_path: &Path,
-    ) -> Result<(DomXml, TestMetadata, Vec<XmlNodeChild>), String> {
-        // Read file content
-        let xml_content = match fs::read_to_string(file_path) {
-            Ok(content) => content,
-            Err(e) => return Err(format!("Error reading file: {}", e)),
-        };
-
-        // Parse XML
-        let parsed_xml = match parse_xml_string(&xml_content) {
-            Ok(nodes) => nodes,
-            Err(e) => return Err(format!("XML parse error: {}", e)),
-        };
-
-        // Extract metadata
-        let metadata = Self::extract_metadata(&parsed_xml);
-
-        // Parse to DOM
-        let dom = domxml_from_str(&xml_content, &ComponentMap::with_builtin());
-
-        Ok((dom, metadata, parsed_xml))
-    }
-
     /// Extract metadata from parsed XML nodes
     pub fn extract_metadata(nodes: &[XmlNodeChild]) -> TestMetadata {
         let mut metadata = TestMetadata::default();
@@ -1564,29 +1538,6 @@ impl CssWarningCollector {
             // Add more property validations as needed
             _ => {}
         }
-    }
-
-    /// Format the warnings as a string for display
-    pub fn format_warnings(&self) -> String {
-        use std::fmt::Write;
-        if self.warnings.is_empty() {
-            return "No CSS warnings detected.".to_string();
-        }
-
-        let mut output = String::new();
-        writeln!(output, "CSS Warnings ({})", self.warnings.len()).unwrap();
-        writeln!(output, "===================").unwrap();
-
-        for (i, warning) in self.warnings.iter().enumerate() {
-            writeln!(output, "{}. {}", i + 1, warning).unwrap();
-        }
-
-        output
-    }
-
-    /// Check if there are any warnings
-    pub fn has_warnings(&self) -> bool {
-        !self.warnings.is_empty()
     }
 
     /// Return the number of warnings
@@ -2013,22 +1964,6 @@ fn generate_enhanced_html_report(
     );
 
     Ok(())
-}
-
-/// Helper function to extract CSS from an XHTML file
-fn extract_css_from_xml(xml_content: &str) -> anyhow::Result<String> {
-    let mut css = String::new();
-
-    // Simple string-based extraction for efficiency
-    if let Some(style_start) = xml_content.find("<style type=\"text/css\">") {
-        if let Some(style_end) = xml_content[style_start..].find("</style>") {
-            css = xml_content[style_start + 23..style_start + style_end]
-                .trim()
-                .to_string();
-        }
-    }
-
-    Ok(css)
 }
 
 #[cfg(test)]

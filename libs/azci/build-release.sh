@@ -29,15 +29,14 @@ OUT="$(cd "$2" && pwd)"
 WORK="${WORK:-$HOME/warm/azci-release}"
 JOBS="${JOBS:-4}"
 LEVELS="${LEVELS:-v2 v3 arm}"
-CARGO_FILES="${CARGO_HOME:-$HOME/.cargo}"
-case "$WORK$CARGO_FILES" in *[[:space:]=]*) die "WORK and the folder of cargo must have no space and no = in their paths" ;; esac
+case "$WORK" in *[[:space:]=]*) die "WORK must have no space and no = in its path" ;; esac
 mkdir -p "$WORK"
 WORK="$(cd "$WORK" && pwd)"
 # a script over ssh has no login shell: the tools of rustup are named here
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
 for tool in cargo rustup git cc curl dpkg-deb sha256sum readelf od flock python3 tar xz; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
 FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
-[ "$FREE" -ge 10000 ] || die "$FREE MiB are free; the build needs 10000"
+[ "$FREE" -ge 13000 ] || die "$FREE MiB are free; the build needs 13000"
 exec 9> "$WORK/lock"
 flock -n 9 || die "another build runs in $WORK"
 
@@ -60,7 +59,7 @@ done
 pinned="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 [ -n "$pinned" ] && [ "$(rustc --version | cut -d' ' -f2)" = "$pinned" ] || die "the compiler is $(rustc --version), and rust-toolchain.toml names ${pinned:-none}"
 
-# nothing that another build left goes into the programs: no compiler cache of the host, and a new, empty folder for every build
+# nothing that another build left goes into the programs: no compiler cache of the host, and new, empty folders for every build
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET CARGO_BUILD_RUSTFLAGS
 export RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
 # C code that says when it was compiled says the time of the commit, on every host and whenever it is built
@@ -70,14 +69,14 @@ export SOURCE_DATE_EPOCH AZCI_COMMIT="$SHA"
 export WASMER_REPRODUCIBLE_BUILD=1
 # the public release key: without it the program trusts no program record of ours and no list of the cache pool
 unset AZCI_RELEASE_PUBLIC_KEY AZPROXY_RELEASE_PUBLIC_KEY
-keys="$(python3 -I scripts/release_keys.py env)" || die "no public release key"
-eval "$keys"
-[ -n "${AZCI_RELEASE_PUBLIC_KEY:-}" ] || die "scripts/release_keys.py gave no key for azci"
-export AZCI_RELEASE_PUBLIC_KEY
+AZCI_RELEASE_PUBLIC_KEY="$(python3 -I scripts/release_keys.py key)" || die "no public release key"
+[ -n "$AZCI_RELEASE_PUBLIC_KEY" ] || die "scripts/release_keys.py gave no key for azci"
+export AZCI_RELEASE_PUBLIC_KEY AZPROXY_RELEASE_PUBLIC_KEY="$AZCI_RELEASE_PUBLIC_KEY"
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/null
 
 TARGETS=''
-trap '[ -z "$TARGETS" ] || rm -rf -- "${TARGETS:?}"' EXIT
+own_cargo_folder
+trap '[ -z "$TARGETS" ] || rm -rf -- "${TARGETS:?}"; rm -rf -- "${CARGO_FILES:?}"' EXIT
 machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
 
 build() { # NAME ARCH LEVEL

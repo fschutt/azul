@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const char* out_path = "/tmp/azul_tiger_c_api.png";
+    const char* out_path = "azul_tiger_c_api.png"; // in the folder where the example is started
     FILE* out = fopen(out_path, "wb");
     if (out) {
         fwrite(png_data->ptr, 1, png_data->len, out);

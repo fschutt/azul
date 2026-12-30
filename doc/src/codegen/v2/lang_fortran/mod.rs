@@ -649,13 +649,6 @@ pub const ISO_C_REEXPORTS: &[&str] = &[
     "c_funloc",
 ];
 
-/// The "instance method" prefix for wrapper procedures. We use a
-/// snake_case lowering of the wrapper type as the prefix so type-bound
-/// procedure resolution works without conflicts: `App_run` -> `app_run`.
-pub fn instance_method_prefix(wrapper_type: &str) -> String {
-    pascal_to_snake_case(wrapper_type)
-}
-
 /// Map a Rust/IR type name to its Fortran `iso_c_binding` equivalent.
 ///
 /// References / pointers always resolve to `type(c_ptr)` because Fortran

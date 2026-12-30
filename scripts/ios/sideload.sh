@@ -2,7 +2,7 @@
 # sideload.sh: put our unsigned iPhone builds on your own iPhone, with a free Apple account.
 #
 #   bash scripts/ios/sideload.sh check                      what is missing on this Mac, one line each
-#   bash scripts/ios/sideload.sh AzMail [AzNotes ...]       the builds of the last release (<Name>-ios-device.app.zip), signed and installed
+#   bash scripts/ios/sideload.sh AzMail [AzNotes ...]       the builds of the last release (<Name>-ios-device.app.zip), compared with builds.txt, signed and installed
 #   bash scripts/ios/sideload.sh path/to/X-ios-device.app.zip
 #
 # Needs: Xcode 26 (26.3 is the last one for macOS 15; NOT Xcode 27: an app built with the iOS 27 SDK must use scenes, ours does not yet),
@@ -17,6 +17,7 @@
 set -euo pipefail
 
 RELEASE="${AZ_IOS_RELEASE:-0.2.0}"
+BUILDS="$(cd "$(dirname "$0")" && pwd)/builds.txt"
 ID_PREFIX=io.azlin.side
 problems=0
 note() { echo "$1: $2"; }
@@ -117,10 +118,14 @@ PY
 
 # install_app NAME-or-ZIP: fetch, unpack, own id, profile, sign, install, start. Runs under `set -e`: the first step that fails ends it.
 install_app() {
-  local zip="$1" dir="$WORK/app" app name id part
+  local zip="$1" dir="$WORK/app" app name id part want got
   if [ ! -f "$zip" ]; then
+    want="$(awk -v r="$RELEASE" -v a="$1" '$1 == r && $2 == a { print $3 }' "$BUILDS")"
+    [ "${#want}" = 64 ] || { echo "sideload: $BUILDS has no checksum for $1 of the release $RELEASE, so nobody could see whether the download was changed" >&2; return 1; }
     zip="$WORK/$1.zip"
     curl -fsSL --proto '=https' --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$zip" "https://github.com/fschutt/azul/releases/download/$RELEASE/$1-ios-device.app.zip"
+    got="$(shasum -a 256 "$zip" | cut -d' ' -f1)"
+    [ "$got" = "$want" ] || { echo "sideload: the download of $1 is not the file of the release: its checksum is $got, and $BUILDS names $want" >&2; return 1; }
   fi
   rm -rf "${dir:?}"; mkdir -p "${dir:?}"
   ditto -x -k "$zip" "$dir"
@@ -153,7 +158,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 failed=0
 for what in "$@"; do
-  [ -f "$what" ] || [[ "$what" =~ ^Az[A-Za-z]+$ ]] || { echo "sideload: $what is neither a file nor an app name" >&2; exit 2; }
+  [ -f "$what" ] || (LC_ALL=C; [[ "$what" =~ ^Az[A-Za-z]+$ ]]) || { echo "sideload: $what is neither a file nor an app name" >&2; exit 2; }
 done
 for what in "$@"; do
   # a subshell with its own `set -e`, not `install_app || ...`: on the left of || bash ignores every failure inside the function

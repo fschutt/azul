@@ -19,7 +19,7 @@ fetch_sha256() {
 _fetch_tries() { # URL FILE [option of curl...]
   local url="$1" file="$2" try code status pause="${AZCI_DOWNLOAD_PAUSE:-2}"
   shift 2
-  case "$pause" in "" | *[!0-9]*) pause=2 ;; esac
+  case "$pause" in "" | *[!0123456789]*) pause=2 ;; esac
   command -v curl > /dev/null || { echo "fetch: curl is missing on this computer" >&2; return 1; }
   for try in 1 2 3 4 5; do
     code=0
