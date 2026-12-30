@@ -436,6 +436,7 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
             } => {
                 let r = forget(st, &live, &killed, &key, blake3, moved, at, &mut voided);
                 match &r {
+                    // drop: nothing changes in the index, and whoever asked hears both ends below, in `gone`
                     Ok(TakenOut::No) | Err(_) => {}
                     Ok(TakenOut::Voided(change)) => {
                         changes.push(change.clone());

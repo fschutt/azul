@@ -493,4 +493,4 @@ impl Reply for GuestsReply {
 
 #[cfg(test)]
 #[path = "guests_test.rs"]
-mod tests;
+pub(crate) mod tests;

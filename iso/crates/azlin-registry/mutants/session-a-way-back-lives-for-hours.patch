@@ -1,0 +1,16 @@
+# row: session-a-way-back-lives-for-hours
+# why: the credential of a way back lives as long as the one of a device, and not ten minutes
+# killers: azlin-registry:the_code_from_the_paper_is_good_for_ten_minutes_and_one_thing,
+#   azlin-registry:ten_minutes_are_the_most_that_a_way_back_gets
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -460,7 +460,7 @@
+             device: None,
+             policy_epoch: account.row.policy_epoch,
+             issued_at: ctx.now,
+-            expires_at: terms.expires_at.min(soon),
++            expires_at: terms.expires_at.max(soon),
+             nonce: cmd.nonce,
+             reaches: Reaches::Recovering,
+             sso: None,

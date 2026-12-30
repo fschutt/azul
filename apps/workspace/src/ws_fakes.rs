@@ -35,7 +35,7 @@ use azworkspace_core::{
     server_files::ServerBinary,
     server_orders::{
         accounts::Opens,
-        drive::{Back, Brought, Copies, Copying, Drive, GoOn, Key, Looked, Order, Rules, Runs, Service, Services},
+        drive::{Back, Base64, Brought, Copies, Copying, Drive, GoOn, Key, Looked, Order, Rules, Runs, Service, Services},
         mail::Got,
         program::{self, Certificate, Program},
         relays::{Active, OldRelays},
@@ -379,8 +379,8 @@ fn sample_sync(now: u64, held: &[String]) -> Services {
     ];
     let upload = serde_json::json!({
         "version": 1, "updated": now, "started": now.saturating_sub(7_200), "pid": 4243, "state": "running", "waiting": null,
-        "drive": "team-drive", "pending_files": 2, "pending_bytes": 180_000, "oldest_pending_age": 40, "uploaded": 310, "acked": 308,
-        "failed_files": 0, "unreachable_since": null, "credentials_expire": now + 40_000, "last_error": null
+        "drive": "team-drive", "pending_files": 2, "pending_bytes": 180_000, "oldest_pending_age": 40, "acked": 308,
+        "failed_files": 0, "unreachable_since": null, "last_error": null
     });
     let runs = |status: String| Service { runs: Seen::Known(Runs::Yes), status: Seen::Known(status) };
     Services {
@@ -862,6 +862,11 @@ impl Door for SampleDoor {
         self.said(at, brought).flat()
     }
 
+    fn show_sender(&self, at: &Place) -> Came<Base64> {
+        self.note(Order::ShowSender);
+        self.said(at, Base64::try_from("AzlinSampleServerKey".to_string()).map_err(|_| Words::new("azworkspace-orders-refused"))).flat()
+    }
+
     fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying> {
         self.note(Order::SetDrive { drive: drive.clone() });
         let refused = self.no_drive.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -873,10 +878,10 @@ impl Door for SampleDoor {
         self.said(at, ())
     }
 
-    /// A key whose id holds `WIDE` stands for one that can do more than add copies.
+    /// A server whose number ends with `dead` stands for one that the storage does not let in.
     fn give_key(&self, at: &Place, key: &Key) -> Came<()> {
         self.note(Order::GiveKey { key: key.clone() });
-        let kept = if key.id.expose().contains("WIDE") { Err(Words::new("azworkspace-drive-key-wide")) } else { Ok(()) };
+        let kept = if key.member.as_str().ends_with("dead") { Err(Words::new("azworkspace-drive-key-denied")) } else { Ok(()) };
         self.said(at, kept).flat()
     }
 

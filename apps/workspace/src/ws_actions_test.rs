@@ -806,16 +806,16 @@ fn a_key_that_was_kept_is_taken_before_a_new_one_is_made() {
 #[test]
 fn a_secret_can_be_read_after_a_press_and_not_on_the_next_page() {
     let mut ws = finished();
-    reduce(&mut ws, Act::Reveal(Field::Drive(crate::ws_drive::DriveField::UploadSecret)));
-    assert_eq!(ws.readable, Field::Drive(crate::ws_drive::DriveField::UploadSecret));
+    reduce(&mut ws, Act::Reveal(Field::Drive(crate::ws_drive::DriveField::Line)));
+    assert_eq!(ws.readable, Field::Drive(crate::ws_drive::DriveField::Line));
     reduce(&mut ws, Act::Reveal(Field::MoveKey));
     assert_eq!(ws.readable, Field::MoveKey, "one at a time");
     reduce(&mut ws, Act::Reveal(Field::MoveKey));
     assert_eq!(ws.readable, Field::None);
-    reduce(&mut ws, Act::Reveal(Field::Drive(crate::ws_drive::DriveField::UploadSecret)));
+    reduce(&mut ws, Act::Reveal(Field::Drive(crate::ws_drive::DriveField::Line)));
     reduce(&mut ws, Act::Open(crate::ws_nav::Section::Servers));
     assert_eq!(ws.readable, Field::None);
-    reduce(&mut ws, Act::Reveal(Field::Drive(crate::ws_drive::DriveField::UploadSecret)));
+    reduce(&mut ws, Act::Reveal(Field::Drive(crate::ws_drive::DriveField::Line)));
     ws.lock();
     assert_eq!(ws.readable, Field::None);
 }

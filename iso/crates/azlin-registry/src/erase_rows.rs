@@ -21,6 +21,7 @@ use azlin_erasure::{
 };
 use azlin_keys::ChainSeq;
 use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime, MemberId, SpaceId, UserGroupId};
+use azlin_seams::{Hash48, Hash48Writer};
 use azlin_teamlog::EntitlementVersion;
 
 use crate::canon::{Canon, Reader, Writer};
@@ -731,18 +732,17 @@ pub fn carry_lines(
 /// A failed read.
 pub fn erase_rows_digest(
     read: &(impl RegistryRead + ?Sized),
-) -> Result<Option<[u8; 32]>, StoreError> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(ERASE_ROWS_DOMAIN.as_bytes());
+) -> Result<Option<Hash48>, StoreError> {
+    let mut hash = Hash48Writer::new(ERASE_ROWS_DOMAIN);
     let mut any = false;
     each_erase_row(read, EraseRowKey::FIRST, |row| {
         any = true;
         let mut w = Writer::new();
         row.put(&mut w);
-        hasher.update(w.as_bytes());
+        hash.part(w.as_bytes());
         Ok::<Further, StoreError>(Further::Yes)
     })?;
-    Ok(any.then(|| *hasher.finalize().as_bytes()))
+    Ok(any.then(|| hash.finish()))
 }
 
 #[cfg(test)]

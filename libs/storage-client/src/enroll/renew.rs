@@ -129,6 +129,22 @@ impl Renewed {
     }
 }
 
+/// The ways that the person has, with this one in the place of the one of its kind.
+///
+/// Example: Anna makes a new paper. The cards that her brother and her friends have stay good, so the new set names them again: a way that a
+/// new set leaves out ends.
+///
+/// # Errors
+///
+/// This device is not in the account.
+pub fn ways_with(inside: &Inside<'_>, new: WayPublic) -> Result<Vec<WayPublic>, NoEntry> {
+    let person = person_in(&inside.log, &inside.own()?.member, inside.now)?;
+    let has = person.ways.counts().ways().iter();
+    let mut ways: Vec<_> = has.filter(|way| way.way != new.way).cloned().collect();
+    ways.push(new);
+    Ok(ways)
+}
+
 /// A new set of ways back, with the key of the person as it is. For somebody who has lost the paper and knows that nobody
 /// else found it. How long the set waits before it counts says the log: a device alone can be a stolen one. When it
 /// counts, the next key of the person is due ([`Renewed`] with [`NewWays::AsBefore`]).
