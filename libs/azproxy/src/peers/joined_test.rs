@@ -25,8 +25,8 @@ use super::hub_tests::{comes_back, goes_out, list_of};
 use super::{
     hub::Hub,
     hub_tests::{
-        clock, dir_of, get, has_a_file, list, look_around, node, owner, soon, start, Node,
-        EVERYWHERE, NOW,
+        clock, dir_of, get, has_a_file, list, look_around, node, on_network, owner, servers_of,
+        soon, start, Node, EVERYWHERE, NOW,
     },
     joined::Joined,
     peer::Peer,
@@ -35,8 +35,8 @@ use super::{
 use crate::{
     config::NetworkPages,
     fixtures::HOST,
-    netsite::{self, NetworkSite},
-    plan::Mode,
+    pause::{self, Pause},
+    released::{self, Database, Release},
     serverlist,
     store::{version_name, SIGNED_FILE},
     visitor::access::{self, Access, Settings},
@@ -553,6 +553,137 @@ fn a_server_that_was_taken_out_loses_its_links_at_the_next_look_and_gets_nothing
     assert_eq!(b.runner.as_ref().unwrap().seen.lock().unwrap().len(), seen);
 }
 
+/// A name that no server has.
+const NOBODY: &str = "nobody.example.org";
+
+/// What `asker` hears to a question.
+fn hears(peer: &Peer, question: &str) -> (String, String) {
+    let (word, body) = peer.ask(question, 4 * 1024 * 1024, ANSWER).unwrap();
+    (word, String::from_utf8(body.to_vec()).unwrap())
+}
+
+/// b was in a network with the site, and the owner moved it to the network of a. It goes on showing the site to its own visitors. a, in the hands of a stranger, asks b for
+/// everything that a server of a network can ask for, and hears of the site what it hears of a name that nobody has. The network before had another name, or it had the same one
+/// and was deleted and founded again.
+#[test]
+fn a_server_that_was_moved_gives_nothing_of_the_sites_of_its_network_from_before() {
+    for before in ["clinic", "main"] {
+        let dir = TempDir::new("joined");
+        let (mut a, mut b, c) = (
+            node(&dir, "a", false, EVERYWHERE),
+            node(&dir, "b", true, EVERYWHERE),
+            node(&dir, "c", false, ""),
+        );
+        // The network from before, with c in it. b has the version, a secret that azproxy made, a pause that is over, a release, and a write that it told of.
+        let origin = servers_of("first", before, &[&b], &[&b, &c]);
+        on_network(&b, before, origin);
+        let (site, name) = (b.store.site(HOST).unwrap(), version_name(1, &[7; 32]));
+        let version = site.versions_dir().join(&name);
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::copy(dir.path().join("site.sdt"), version.join(SIGNED_FILE)).unwrap();
+        site.set_current(&name).unwrap();
+        let secret = Secret {
+            name: "APP_SECRET".to_string(),
+            value: "of-b".to_string(),
+            made: 1_700_000_000,
+        };
+        secret.keep(b.store.root(), HOST).unwrap();
+        let pause = Pause {
+            network: before.to_string(),
+            origin,
+            host: HOST.to_string(),
+            paused: false,
+            issued: NOW,
+        };
+        let signed = pause::sign(&pause, owner(), NOW, &mut OsRng).unwrap();
+        let _taken = pause::accept(&b.store, &signed, NOW).unwrap();
+        let release = Release {
+            network: before.to_string(),
+            origin,
+            host: HOST.to_string(),
+            new: [7; 32],
+            old: None,
+            percent: 100,
+            database: Database::NotOnAFile,
+            issued: NOW,
+        };
+        let signed = released::sign(&release, owner(), NOW, &mut OsRng).unwrap();
+        let _taken = released::accept(&b.store, &signed, NOW, 30).unwrap();
+        b.wakes(NetworkPages::Shared);
+        b.hub().begin();
+        look_around(&[&b]);
+        b.hub().wrote(HOST);
+        // The move.
+        servers_of("first", before, &[&b], &[&c]);
+        b.store.new_link_key().unwrap();
+        let now = servers_of("second", "main", &[&a, &b], &[&a, &b]);
+        assert_ne!(now, origin);
+        // a has a site of that name in this network.
+        on_network(&a, "main", now);
+        a.wakes(NetworkPages::Shared);
+        look_around(&[&a, &b]);
+        let to_b = peer_of(&a, &b);
+        assert!(to_b.is_up(), "they are in one network");
+
+        let root = azlin_sdt::text::hex(&b.sites.get(HOST).unwrap().get().unwrap().root);
+        let request = format!("address 192.0.2.1\nbody 100\nwait 5\noffer\n\nGET /x HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
+        let build = "ab".repeat(32);
+        // Those that b answers for a site of the network, and those to which this site has no answer anyway.
+        let has = [
+            "give site HOST".to_string(),
+            "give file HOST 1".to_string(),
+            "secret HOST APP_SECRET".to_string(),
+            "files-digest HOST".to_string(),
+            "files-index HOST uploads".to_string(),
+            format!("page HOST {root} make plain 80 computer \n/page"),
+        ];
+        let has_not = [
+            "give release HOST".to_string(),
+            "give pause HOST".to_string(),
+            "give access HOST".to_string(),
+            "give deploys HOST".to_string(),
+            "give certificate HOST".to_string(),
+            format!("give build HOST {build}"),
+            "file HOST uploads a.png".to_string(),
+            "files HOST\nall".to_string(),
+            "numbers get HOST 0".to_string(),
+            format!("pass HOST\n{request}"),
+        ];
+        let of = |question: &str, host: &str| hears(&to_b, &question.replacen("HOST", host, 1));
+        for question in has.iter().chain(&has_not) {
+            assert_eq!(of(question, HOST), of(question, NOBODY), "{before}: {question}");
+        }
+        let missed = format!("missed {} 1 1", b.hub().boot());
+        let lists = ["give live", "give sites", "give releases", "give pauses", "health", "numbers list", &missed];
+        for question in lists {
+            let (word, body) = hears(&to_b, question);
+            assert!(!body.contains(HOST) && !word.contains(HOST), "{before}: {question}: {word} {body}");
+        }
+        assert_eq!(hears(&to_b, &missed).0, "ok", "the number is there, and says nothing else");
+        // Neither does b count for the site of a, nor a for the one of b, which goes on.
+        let seen = || b.runner.as_ref().unwrap().seen.lock().unwrap().len();
+        let runs = seen();
+        assert!(get(&a, "/x").starts_with("HTTP/1.1 50"));
+        assert_eq!(seen(), runs);
+        assert!(get(&b, "/x").starts_with("HTTP/1.1 200"));
+        assert!(b.hub().partners(HOST).is_empty());
+        assert_eq!(site.current().unwrap().map(|version| version.ends_with(&name)), Some(true));
+
+        // The same questions when the owner puts the site on the network of a too: each of them asks for something that is there.
+        on_network(&b, "main", now);
+        soon(SOON, "b knows of the word of the owner", || !b.hub().partners(HOST).is_empty());
+        look_around(&[&a, &b]);
+        b.hub().files_seen(HOST);
+        for question in &has {
+            assert_ne!(of(question, HOST), of(question, NOBODY), "{before}: {question}");
+        }
+        for question in ["give live", "give sites", "health", &missed] {
+            assert!(hears(&to_b, question).1.contains(HOST), "{before}: {question}");
+        }
+        assert!(get(&a, "/x").starts_with("HTTP/1.1 200"));
+    }
+}
+
 /// The settings of the site on a name b. c is in the same network and heard somewhere which file it is.
 #[test]
 fn a_server_that_may_not_have_a_closed_site_gets_no_file_of_it_for_the_right_digest() {
@@ -568,22 +699,6 @@ fn a_server_that_may_not_have_a_closed_site_gets_no_file_of_it_for_the_right_dig
     std::fs::create_dir_all(&version).unwrap();
     std::fs::copy(dir.path().join("site.sdt"), version.join(SIGNED_FILE)).unwrap();
     site.set_current(&name).unwrap();
-    let on = NetworkSite {
-        network: "main".to_string(),
-        host: HOST.to_string(),
-        publisher: [3; 32],
-        mode: Mode::Auto,
-        closed: false,
-        approval: None,
-        gone: false,
-        issued: NOW,
-    };
-    let _taken = netsite::accept(
-        &a.store,
-        &netsite::sign(&on, owner(), NOW, &mut OsRng).unwrap(),
-        NOW,
-    )
-    .unwrap();
     let settings = |access: &Access| {
         let text = access::sign(access, owner(), NOW, &mut OsRng).unwrap();
         assert!(

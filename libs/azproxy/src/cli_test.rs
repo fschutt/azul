@@ -1830,13 +1830,13 @@ fn a_deploy_says_what_is_missing_when_it_cannot_find_out_for_itself() {
     let env = env(&dir);
     let (home, _site) = deploy_bench(&dir, &env, &[]);
     let error = scope_of(&env, &home, "").unwrap_err();
-    assert!(error.message.contains("no server is in a network yet (web). Next: azproxy network create default web"), "{}", error.message);
+    assert!(error.message.contains("no server is in a network yet (web). Next: azproxy network move web default"), "{}", error.message);
     let mut second = home.record("web").unwrap();
     second.name = "web2".to_string();
     home.save_record(&second).unwrap();
     let error = scope_of(&env, &home, "").unwrap_err();
     assert_eq!(error.exit, 64);
-    assert!(error.message.contains("no server is in a network yet (web, web2). Next: azproxy network create default web web2"), "{}", error.message);
+    assert!(error.message.contains("no server is in a network yet (web, web2). Next: azproxy network move web default"), "{}", error.message);
     let none = Home::new(dir.path().join("nobody"));
     assert!(scope_of(&env, &none, "").unwrap_err().message.contains("there is no server yet. Next: azproxy install USER@HOST"));
 

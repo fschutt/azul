@@ -21,6 +21,7 @@ struct Server {
     _dir: TempDir,
     sites: Sites,
     keys: Keys,
+    is_shared: fn(&str) -> bool,
 }
 
 fn server(number: u8) -> Server {
@@ -29,7 +30,7 @@ fn server(number: u8) -> Server {
     *shared.numbers.shelf() = Some(Shelf::open(&dir.path().join("numbers"), [number; 8]).unwrap());
     let sites = Sites::new();
     sites.add(HOST, Arc::new(shared));
-    Server { id: ServerId([number; 8]), _dir: dir, sites, keys: Keys::default() }
+    Server { id: ServerId([number; 8]), _dir: dir, sites, keys: Keys::default(), is_shared: |_| true }
 }
 
 /// The link to another server: the question goes straight into its answer.
@@ -105,4 +106,20 @@ fn a_site_that_is_not_here_is_left_out() {
     a.sites.remove(HOST);
     assert_eq!(pull(&a, &b, NOW).0, 0);
     assert!(!Folders(&a.sites).with("../etc", &mut |_| ()) && !Folders(&b.sites).with("../etc", &mut |_| ()));
+}
+
+/// b has the site from another network. Neither its numbers nor its name go to a, and what a says about a site of that name is not added to it.
+#[test]
+fn the_numbers_of_a_site_that_is_not_of_the_network_stay_where_they_are() {
+    let (a, mut b) = (server(1), server(2));
+    count_at(&a, 10);
+    count_at(&b, 20);
+    b.is_shared = |_| false;
+    let (fresh, asked) = pull(&a, &b, NOW);
+    assert_eq!((fresh, requests(&a)), (0, 10), "{asked:?}");
+    let members = Members { own: b.id, others: vec![a.id] };
+    let (_, list) = reply(&b.sites, &b.is_shared, &b.keys, &members, a.id, &["list"], NOW);
+    assert!(list.is_empty());
+    assert_eq!(reply(&b.sites, &b.is_shared, &b.keys, &members, a.id, &["get", HOST, "0"], NOW), none());
+    assert_eq!((pull(&b, &a, NOW).0, requests(&b)), (0, 20));
 }

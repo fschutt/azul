@@ -31,7 +31,11 @@ fn typed_words(servers: &Servers, home: &Home, words: &[&str]) -> (Typed, Vec<(S
     let patience = crate::shows::Patience { soon: std::time::Duration::from_millis(40), ready: std::time::Duration::from_millis(400), pause: std::time::Duration::from_millis(5) };
     let env = Env { home: Some(home.dir().to_path_buf()), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: Vars::default(), resolve: Some(no_names), now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience, cloudflare_api: None, colour: false };
     let words: Vec<String> = words.iter().map(ToString::to_string).collect();
-    let parsed = args::parse(help::find("network").unwrap(), &words).unwrap();
+    let parsed = match args::parse(help::find("network").unwrap(), &words) {
+        Ok(parsed) => parsed,
+        // More words than the command has: nothing of it runs.
+        Err(failure) => return ((Err(failure), String::new(), String::new()), Vec::new()),
+    };
     let brought = RefCell::new(Vec::new());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let bring = |_home: &Home, network: &str, server: &str, _out: &mut dyn Write, _err: &mut dyn Write| -> Result<i32, Failure> {
@@ -654,7 +658,7 @@ fn an_old_backup_does_not_bring_a_removed_server_back() {
     servers.found(&first, "main", &["one", "three", "two"]);
     let backup = servers.computer("backup", &first, &["one", "three", "two"]);
     backup.save_network(&first.network("main").unwrap()).unwrap();
-    std::fs::create_dir_all(backup.dir().join("lists")).unwrap();
+    azdrive_cli::tools::perm::make_private_dir(&backup.dir().join("lists")).unwrap();
     for file in ["main.txt", "owner.pub"] {
         std::fs::copy(first.dir().join("lists").join(file), backup.dir().join("lists").join(file)).unwrap();
     }

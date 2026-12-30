@@ -310,9 +310,12 @@ azproxy network
   `azproxy network move fra1 shop` takes `fra1` out of `default`. `network create NAME` makes the network first; `default` is made when it is missing.
 * `network remove SERVER` takes a server out of its network. A server that is out gets no further file from a deploy. It keeps the files it has
   and still answers with them, and the command names these sites. Take a site off it with `azproxy site remove HOST --proxy SERVER`.
+  A server that was moved to another network keeps its sites from before in the same way, and gives nothing of them to the servers of the new network:
+  each site carries the id of the network that it was put on, and the id is made anew when a network is founded.
   A server that did not take the new list ends either command with a status that is not 0, and the last line says what to type: until the servers have
   the list, the one that was taken out keeps its access.
-* `network delete NAME` deletes a network that has no server.
+* `network delete NAME` deletes a network that has no server. With `--forget` only this computer forgets it, also one with servers, and no server is
+  asked: for a network that was deleted and founded again on another computer.
 * A file is made in one suite (suite 3, P-384 and ML-KEM-1024 together, for the signature that names the publisher, is the
   default), and the pinned publisher of a proxy is the hash of the public keys of that suite. A mix is refused with a sentence
   that says what to do (see `libs/sdt/CUT.md`).

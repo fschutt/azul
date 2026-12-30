@@ -892,7 +892,7 @@ pub static FIRST_RUN: [(&str, &str); 4] = [
 /// command to type.
 pub static INSTEAD: [(&str, &str); 13] = [
     ("follow", "azproxy deploy LINK --proxy NAME does the same: deploy takes a public link as it takes a folder or a .sdt file, and follow stays as another word for it"),
-    ("network", "azproxy network shows every network with its servers, azproxy install puts a new server in one, azproxy network move SERVER NAME puts it in another one, azproxy status --network NAME shows each proxy of a network with its state, and azproxy deploy --network NAME puts a site on every one of them"),
+    ("network", "azproxy network shows every network with its servers, azproxy install puts a new server in one, azproxy network move SERVER NAME puts it in another one, azproxy status --network NAME shows their state, azproxy deploy --network NAME puts a site on all of them"),
     ("list", "azproxy status shows the same proxies with their state and the live version of each site"),
     ("update", "azproxy install, run again on a server that has the program, brings that server to the program of this computer; update does it for every server of the list"),
     ("site", "azproxy status --site HOST shows what each server has of one site"),

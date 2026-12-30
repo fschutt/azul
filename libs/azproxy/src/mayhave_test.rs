@@ -149,4 +149,22 @@ fn a_site_that_the_owner_took_away_from_the_network_is_no_site_of_it_and_a_text_
     assert_eq!((bed.live(), bed.gets(HOST)), (String::new(), vec!["site"]));
     std::fs::write(netsite::dir(bed.here.root()).join("main").join(format!("{HOST}.txt")), b"half a te").unwrap();
     assert_eq!((bed.live(), bed.gets(HOST)), (String::new(), Vec::new()));
+    // And this server does not take it for a site that it has alone.
+    let list = serverlist::mine(bed.here.root()).unwrap().unwrap();
+    assert_eq!((of_network(&bed.here, &list, HOST), is_shared(&bed.here, &list, HOST)), (OfNetwork::NotRead, false));
+    assert_eq!(of_network(&bed.here, &list, NOBODY), OfNetwork::No);
+}
+
+/// The network `main` was deleted and founded again, and this server is in the new one. The owner has said nothing about the site since: his word about the first `main` counts for as
+/// little as the one about `clinic`.
+#[test]
+fn a_word_about_a_network_of_the_same_name_that_was_there_before_binds_nothing() {
+    let bed = Bed::new();
+    bed.says("main", |_| ());
+    let mut list = serverlist::mine(bed.here.root()).unwrap().unwrap();
+    assert_eq!(of_network(&bed.here, &list, HOST), OfNetwork::Yes);
+    list.origin = [0x77; 16];
+    assert_eq!(of_network(&bed.here, &list, HOST), OfNetwork::No);
+    let other = Peer::of(&bed.here, &list, &link_of(&bed.other), NOW).unwrap();
+    assert!(matches!(other.may_have(HOST), MayHave::Nothing) && other.live_text().is_empty() && other.site_words().is_empty() && other.site_word(HOST).is_none());
 }

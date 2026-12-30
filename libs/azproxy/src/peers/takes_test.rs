@@ -395,17 +395,32 @@ fn a_file_of_another_publisher_is_refused_as_a_push_is() {
     assert_eq!(live(&b), Some(1), "the site keeps its version");
 }
 
-/// The other server is in the hands of a stranger: it names a version of a site that the owner did not put on the network.
+/// The other server is in the hands of a stranger: it names a version, settings, deploy keys and a certificate of a site that the owner did not put on this network. `b` has a site of
+/// that name, from the network in which it was before.
 #[test]
-fn a_site_that_no_publisher_is_pinned_to_takes_nothing_from_a_peer() {
+fn nothing_is_taken_for_a_site_that_is_not_of_the_network() {
     let dir = TempDir::new("azproxy-takes");
-    let ([_, b], _) = servers(&dir, ["a", "b"]);
-    b.ensure_site(HOST).unwrap();
-    let answers = |words: &str| if words == "live" { Ok(format!("{HOST} 1\n").into_bytes()) } else { cut() };
+    let ([_, b], owner) = servers(&dir, ["a", "b"]);
+    let keys = keyset();
+    leaves(&b, &owner);
+    let before = in_network("before", 1, &owner, &[("b", &b)]);
+    deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
+    certificates(&b);
+    let of_before = on_network(&keys, &owner, |site| (site.network, site.mode) = (before.network.clone(), Mode::Auto));
+    netsite::apply(&b, &of_before, NOW).unwrap();
+    leaves(&b, &owner);
+    let (a, c) = (Store::new(dir.path().join("a")), Store::new(dir.path().join("c")));
+    in_network("main", 7, &owner, &[("a", &a), ("b", &b), ("c", &c)]);
+    let said = format!("{HOST} 7\naccess {HOST} 00\ndeploys {HOST} 00\ncert {HOST} 00 {}\n", NOW + 90 * 86_400);
+    let answers = |words: &str| if words == "live" { Ok(said.clone().into_bytes()) } else { cut() };
     let bent = Bent::new(&answers, &no_file);
-    let lines = look(&b, &[&bent], NOW);
-    assert!(lines.len() == 1 && lines[0].contains("no publisher is pinned"), "{lines:?}");
-    assert_eq!((live(&b), files_of(&bent.asked())), (None, 0));
+    assert_eq!(look(&b, &[&bent], NOW), Vec::<String>::new());
+    assert_eq!((bent.asked(), live(&b)), (["live", "sites", "pauses", "releases"].map(str::to_string).to_vec(), Some(1)));
+    // A name that is here without a word of any network is no other case.
+    b.ensure_site("alone.example.org").unwrap();
+    let answers = |words: &str| if words == "live" { Ok(b"alone.example.org 7\n".to_vec()) } else { cut() };
+    let bent = Bent::new(&answers, &no_file);
+    assert!(look(&b, &[&bent], NOW).is_empty() && files_of(&bent.asked()) == 0);
 }
 
 #[test]
@@ -516,8 +531,10 @@ fn each_site_has_the_first_turn_in_some_look() {
 #[test]
 fn a_version_is_not_taken_while_the_settings_of_its_site_do_not_come() {
     let dir = TempDir::new("azproxy-takes");
-    let ([_, b], _) = servers(&dir, ["a", "b"]);
-    deploy(&dir, &b, &keyset(), 1, b"<h1>one</h1>");
+    let ([_, b], owner) = servers(&dir, ["a", "b"]);
+    let keys = keyset();
+    deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
+    on_main(&[&b], &keys, &owner, Mode::Auto);
     let answers = |words: &str| match words {
         "live" => Ok(format!("{HOST} 7\naccess {HOST} 00\n").into_bytes()),
         "releases" => Ok(format!("{HOST} {NOW} -\n").into_bytes()),
@@ -646,6 +663,7 @@ fn a_site_that_is_made_again_does_not_get_the_release_from_before_its_removal() 
     let two = two_is_live_on_a(&dir, &a, &keys);
     released::apply(&a, &signed(&release(two, None, 100, NOW), &owner), NOW).unwrap();
     released::forget(&b, HOST, NOW + 60).unwrap();
+    on_main(&[&a, &b], &keys, &owner, Mode::Staged);
     let of_a = Other::of(&a, &b);
     let lines = look(&b, &[&of_a], NOW + 100);
     assert!(lines.len() == 1 && lines[0].contains("version 2 taken from a"), "{lines:?}");
@@ -834,6 +852,55 @@ fn a_version_that_was_refused_is_asked_for_again_hours_later() {
     assert_eq!((files(NOW), files(NOW + 60), files(NOW + REFUSED_SECONDS)), (1, 0, 1));
 }
 
+/// `a` is in the hands of a stranger: it says that it has version 2, and gives a file of its own for it. `c` has the true one, and `b` shows it after the same look.
+#[test]
+fn a_file_that_was_refused_does_not_keep_the_true_one_of_another_server_away() {
+    let dir = TempDir::new("azproxy-takes");
+    let ([a, b, c], owner) = servers(&dir, ["a", "b", "c"]);
+    let keys = keyset();
+    deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
+    deploy(&dir, &a, &keyset(), 2, b"<h1>of a stranger</h1>");
+    deploy(&dir, &c, &keys, 2, b"<h1>two</h1>");
+    on_main(&[&a, &b, &c], &keys, &owner, Mode::Auto);
+    let (of_a, of_c) = (Other::of(&a, &b), Other::of(&c, &b));
+    let lines = look(&b, &[&of_a, &of_c], NOW);
+    assert!(lines.len() == 2 && lines[0].contains("version 2 of a refused") && lines[1].contains("version 2 taken from c"), "{lines:?}");
+    assert_eq!(live(&b), Some(2));
+}
+
+/// Both servers give the same file, which is no version of the site. It is fetched once, and in the next looks neither of them is asked for it.
+#[test]
+fn a_file_that_was_refused_is_not_fetched_from_the_next_server_either() {
+    let dir = TempDir::new("azproxy-takes");
+    let ([a, b, c], owner) = servers(&dir, ["a", "b", "c"]);
+    let (mine, stranger) = (keyset(), keyset());
+    deploy(&dir, &b, &mine, 1, b"<h1>mine</h1>");
+    deploy(&dir, &a, &stranger, 5, b"<h1>stranger</h1>");
+    // The very same file: a second signature would make another one.
+    crate::push::accept(&c.ensure_site(HOST).unwrap(), &Limits::default(), NOW, &dir.path().join("push-5.sdt"), crate::push::Put::AsSet).unwrap();
+    on_main(&[&a, &b, &c], &mine, &owner, Mode::Auto);
+    let (of_a, of_c) = (Other::of(&a, &b), Other::of(&c, &b));
+    let lines = look(&b, &[&of_a, &of_c], NOW);
+    assert!(lines.len() == 1 && lines[0].contains("version 5 of a refused"), "{lines:?}");
+    assert_eq!((of_a.most.lock().unwrap().len(), of_c.most.lock().unwrap().len()), (1, 0));
+    assert!(look(&b, &[&of_a, &of_c], NOW + 60).is_empty());
+    assert_eq!((of_a.most.lock().unwrap().len(), of_c.most.lock().unwrap().len()), (1, 0));
+}
+
+/// The disk of `b` is nearly full. Its sites need the rest: no byte of the file comes, and `b` says why.
+#[test]
+fn a_file_for_which_there_is_no_room_is_not_fetched() {
+    let dir = TempDir::new("azproxy-takes");
+    let ([a, b], ..) = newer_on_a(&dir, 2, b"<h1>two</h1>");
+    let of_a = Other::of(&a, &b);
+    let lines = look_with(&b, &crate::deploykey::room::tests::full(), &[&of_a], NOW);
+    assert!(lines.len() == 1 && lines[0].contains("version 2 of a did not come") && lines[0].contains("too full"), "{lines:?}");
+    assert!(of_a.most.lock().unwrap().is_empty() && incoming(&b).is_empty() && live(&b) == Some(1));
+    // There is room again.
+    assert_eq!(look(&b, &[&of_a], NOW + 60).len(), 1);
+    assert_eq!(live(&b), Some(2));
+}
+
 /// Reads the certificate of the site from the disk, as the loop of the proxy does.
 fn certificates(store: &Store) -> crate::certs::CertStatus {
     crate::certs::Keeper::new(Arc::new(crate::tls::Certificates::new()), crate::tls::Policy::Hybrid, HOST.to_string()).look(&store.site(HOST).unwrap(), &Limits::default(), NOW).0
@@ -969,8 +1036,8 @@ fn a_file_over_the_cap_is_not_fetched_whatever_size_the_other_server_names() {
         Ok(format!("{} 5", answer.split_once(' ').unwrap().0).into_bytes())
     };
     let lines = look_with(&b, &limits, &[&Bent::new(&answers, &|id, to, most| true_file(&of_a, id, to, most))], NOW + 60);
-    assert!(lines.len() == 1 && lines[0].contains("this server takes 10000 at most"), "{lines:?}");
-    assert_eq!((of_a.most.lock().unwrap().clone(), of_a.gave.load(Ordering::SeqCst)), (vec![10_000], 0));
+    assert!(lines.len() == 1 && lines[0].contains("this server takes 5 at most"), "{lines:?}");
+    assert_eq!((of_a.most.lock().unwrap().clone(), of_a.gave.load(Ordering::SeqCst)), (vec![5], 0));
     assert!(incoming(&b).is_empty() && live(&b) == Some(1));
 }
 
