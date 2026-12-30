@@ -11,20 +11,19 @@ use azlin_spaces::{
 use azlin_teamlog::TeamState;
 use azlin_wire::body::Body as _;
 use azlin_wire::head::Header as _;
-use azlin_wire::values::Setting;
-use azlin_wire::verbs::SpaceChange;
 
 use super::account::{Account, RootSpace};
+use super::ends;
 use super::heads::{self, NotEnough};
 use super::keys::{self, KeyRefused};
 use super::refused::{told, Refused};
 use super::sent::{self, NotAnEntry};
 use super::writes::{self, next_due};
-use super::{lists, message_of, Added, Sent, SpacesReply};
+use super::{lists, message_of, Added, SpacesCmd, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::Places;
 use crate::dispatch::team_log::{policy_of, team_now, NoTeam};
-use crate::dispatch::{Entry, Kind};
+use crate::dispatch::{account_takes, Entry, Halt, Kind, Order as _, Stopped};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::space_rows::{SpaceFact, SpaceRowKey, SpaceRowOf, Took};
@@ -55,6 +54,21 @@ impl From<ApplyError> for Stop {
     }
 }
 
+/// The account takes no change now.
+impl From<Halt> for Stop {
+    fn from(why: Halt) -> Stop {
+        match why {
+            Halt::Stopped(Stopped::Account(says)) => Stop::Refused(Refused::Account(says)),
+            Halt::Stopped(Stopped::NoSuchAccount) => Stop::Refused(Refused::NoTeam),
+            // Other orders hear these two.
+            Halt::Stopped(Stopped::AnotherKeyIsActive | Stopped::Contradiction(_)) => {
+                broken("an_account_that_says_something_else")
+            }
+            Halt::Failed(why) => failed(why),
+        }
+    }
+}
+
 impl From<NotEnough> for Stop {
     fn from(why: NotEnough) -> Stop {
         match why {
@@ -64,7 +78,7 @@ impl From<NotEnough> for Stop {
     }
 }
 
-fn failed(why: StoreError) -> Stop {
+pub(super) fn failed(why: StoreError) -> Stop {
     Stop::Failed(why.into())
 }
 
@@ -72,15 +86,15 @@ fn failed(why: StoreError) -> Stop {
 pub(super) fn take(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
-    sent: &Sent,
-    message: Kind,
+    cmd: &SpacesCmd,
 ) -> Result<Applied<SpacesReply>, Stop> {
     let ApplyCtx { now, .. } = entry.ctx;
     let checks = entry.checks;
+    let sent = cmd.sent();
     let (account, space) = (sent.account, sent.space);
     sent.change.check().map_err(|_| NotAnEntry::Text)?;
     let signed = sent::read(&sent.change.entry)?;
-    names_the_same(&signed, &space, message)?;
+    names_the_same(&signed, &space, cmd.kind())?;
 
     let log = LogOf::Space(space);
     let before = view.log_mark(&account, &log).map_err(failed)?;
@@ -88,9 +102,11 @@ pub(super) fn take(
         Some(mark) => lists::list_at(view, checks.spaces, &space, mark).map_err(failed)?,
         None => Arc::new(SpaceState::new(space, account)),
     };
+    // A device that sends again because the answer got lost hears that the entry stands there, also when the account takes no change any more.
     if let Some(added) = stands_there(&signed, &list)? {
         return Ok(Applied::nothing(SpacesReply::Added(added)));
     }
+    account_takes(view, &account, cmd.needs_when_new(), now)?;
     from_this_account(&signed.text.op)?;
     if let SpaceOp::Create { kind, .. } = &signed.text.op {
         may_begin(view, &account, &space, *kind)?;
@@ -130,7 +146,6 @@ pub(super) fn take(
     let who = people.signer_facts(signer);
     let who = who.ok_or(SpaceRefusal::SignerUnknown).map_err(refused)?;
     let admitted = admit(&list, &proposal, &who, &people, now).map_err(refused)?;
-    takes_no_tables(&sent.change)?;
     heads::names_enough(view, &list, &team, &signed.text, now)?;
 
     let judged = admitted.judged();
@@ -139,6 +154,13 @@ pub(super) fn take(
     if !effects.applied {
         return Err(broken("admitted_entry_not_applied"));
     }
+    let by = ends::Now {
+        list: &state,
+        team: &team,
+        places,
+        now,
+    };
+    let table = ends::check(view, &by, &signed.text.op, &sent.change)?;
     let team_keys = team
         .keys_now(now)
         .map_err(|_| broken("team_not_read_so_far"))?;
@@ -146,10 +168,12 @@ pub(super) fn take(
         .key_epoch()
         .ok_or_else(|| broken("space_without_a_key"))?;
     let keys = sent.change.keys.as_slice();
-    let keys = keys::check(space, keys, &effects, newest, &team, &team_keys);
+    let keys = keys::check(&state, &signer, keys, &effects, newest, &team, &team_keys);
     let keys = keys.map_err(|why| match why {
         // The laptop made the key at 23:59, and Bob's time in the group ended at midnight. No entry says so, and it could not know it.
         KeyRefused::NotAnyMore(_) => Refused::ReadOn(places),
+        // Reading on does not change what the envelope says.
+        why @ KeyRefused::Envelope(_) => Refused::Key(why),
         // Whoever has read the newest entry of the team log knows for whom he makes a key. Everybody else reads on first: Bob may have a new
         // key of his own since then.
         why if places.team == Some(signed.text.team) => Refused::Key(why),
@@ -197,17 +221,18 @@ pub(super) fn take(
     changes.push(put(SpaceFact::Took(space, took)));
     // The old keys of somebody who is let in with less went before, and he gets back only what comes with this change.
     changes.extend(keys.into_iter().map(|key| put(SpaceFact::Key(space, key))));
-    let events = writes::events(&entry.ctx, account, space, &effects);
+    changes.extend(table);
     checks.spaces.keep(&mark, Arc::new(state));
     Ok(Applied {
         changes,
-        events,
+        // They follow from the rows (`events::from_changes`).
+        events: Vec::new(),
         effects: Vec::new(),
         reply: SpacesReply::Added(added),
     })
 }
 
-fn broken(name: &'static str) -> Stop {
+pub(super) fn broken(name: &'static str) -> Stop {
     Stop::Failed(Invariant::new(name).into())
 }
 
@@ -325,14 +350,5 @@ fn may_begin(
         AccountKind::Personal | AccountKind::Team | AccountKind::Business => {
             Err(Refused::NotAFamily.into())
         }
-    }
-}
-
-/// The tables that can come with a new key have no place to lie in yet. They are not dropped without a word: the entry names their hashes, and
-/// every device would ask for them.
-fn takes_no_tables(change: &SpaceChange) -> Result<(), Refused> {
-    match (&change.ends, &change.guests) {
-        (Setting::Unset, Setting::Unset) => Ok(()),
-        (Setting::Is(_), _) | (_, Setting::Is(_)) => Err(Refused::TablesNotTaken),
     }
 }
