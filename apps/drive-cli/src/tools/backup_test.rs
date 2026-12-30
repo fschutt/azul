@@ -704,6 +704,28 @@ fn the_last_good_backup_is_taken_and_not_the_damaged_copy() {
     assert!(by_name.stderr.contains(&format!("backup verify {bad}")), "{}", by_name.stderr);
 }
 
+/// The message about a damaged copy called the backup before it the last good one, also when nobody could check it.
+#[test]
+fn a_copy_that_nobody_could_check_is_not_called_the_last_good_one() {
+    let mut w = world("backup-newest-unchecked");
+    let key = |day: u64| object_key("backups/app", NOW + day * DAY, "sqlite");
+    for day in 0..3 {
+        match day {
+            0 => healthy(&w, "/srv/app.db"),
+            1 => rewrite_schema(&w, "/srv/app.db", "CREATE TABLE", "CREATE TABLD"),
+            _ => damaged(&w, "/srv/app.db"),
+        }
+        w.clock.set(NOW + day * DAY);
+        assert_eq!(backup(&mut w, "/srv/app.db", &["--set", "app"]).code, i32::from(day == 2));
+    }
+    let to = w.path("back.db").display().to_string();
+    let out = w.run(&["restore", "db", "sqlite", "app", "--to", &to], b"");
+    assert_eq!(out.code, 65, "{}", out.stderr);
+    let (first, second) = (format!("could not check the one before it, {}", key(1)), format!("that it could check is {}", key(0)));
+    assert!(out.stderr.contains(&first) && out.stderr.contains(&second), "{}", out.stderr);
+    assert!(!out.stderr.contains("last good one"), "{}", out.stderr);
+}
+
 /// Two servers in one set: the newest backup may be the other one's, and a restore of it replaces a
 /// database with somebody else's rows.
 #[test]

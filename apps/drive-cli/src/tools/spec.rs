@@ -588,7 +588,7 @@ With --restore-test the backup really goes back, into a scratch copy that is cou
 postgres, mysql, mariadb and mongodb into a new database azdrive_test_<time> on the server of --host \
 and --user, for sqlite into a file, for redis into a server of its own on a socket, for a folder into \
 a folder. The files and the redis server are in the state folder of this computer. Every table is read \
-to its end. A backup that goes back empty is a failure too (code 65). When SQLite cannot check the restored sqlite file, for example because its program brings a collation of its own, the test says so and ends with code 0: the rows were counted, and the file can be damaged all the same.\n\n\
+to its end. A backup that goes back empty is a failure too (code 65). When SQLite cannot check the restored sqlite file, for example because its program brings a collation of its own, the test says so. It ends with code 0 when the rows can be counted, and the file can be damaged all the same.\n\n\
 The SQL of a backup runs with the rights of the database user, so the test wants a user that reaches scratch databases only, and refuses \
 one that reaches more: for postgres CREATE ROLE tester LOGIN CREATEDB, for mysql and mariadb GRANT ALL ON `azdrive\\_test\\_%`.* TO tester. \
 --trust-backup lifts this. Events, views, foreign keys into other databases and statements for the whole server (its replication, \

@@ -1315,6 +1315,46 @@ pub(super) fn backup_to_restore(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::
     look_up(cx, drive, target, what, true)
 }
 
+/// The newest backups of a set.
+struct Newest {
+    /// Without known damage.
+    good: Option<retention::Candidate>,
+    /// Of those, the newest that azdrive could check.
+    checked: Option<retention::Candidate>,
+    /// The copy of a damaged database, or a backup made without its `--pre` and `--post`.
+    damaged: Option<retention::Candidate>,
+    servers: usize,
+}
+
+impl Newest {
+    fn of(all: Vec<retention::Candidate>) -> Newest {
+        let servers = servers_in(&all);
+        let (damaged, good): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b.by.as_deref() == Some(retention::DAMAGED));
+        let last = |all: &mut dyn Iterator<Item = retention::Candidate>| all.max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)));
+        Newest {
+            checked: last(&mut good.iter().filter(|b| b.check == Check::Answered).cloned()),
+            good: last(&mut good.into_iter()),
+            damaged: last(&mut damaged.into_iter()),
+            servers,
+        }
+    }
+
+    /// The last good backup, for a message about a newer one that is damaged.
+    fn last_good(&self, settings: &Settings) -> String {
+        let named = |b: &retention::Candidate| format!("{} of {} UTC", session::shown(settings, &b.key), timefmt::utc(b.created));
+        let Some(good) = &self.good else {
+            return "There is no good one".to_string();
+        };
+        match (good.check, &self.checked) {
+            (Check::Answered, _) => format!("The last good one is {}", named(good)),
+            (Check::NoAnswer, Some(checked)) => {
+                format!("azdrive could not check the one before it, {}. The last one that it could check is {}", named(good), named(checked))
+            }
+            (Check::NoAnswer, None) => format!("azdrive could not check the one before it, {}, nor any other", named(good)),
+        }
+    }
+}
+
 fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, what: &str, restore: bool) -> Result<String, Failure> {
     if target.ends_with(".azb") {
         return session::remote_key(cx.settings, target);
@@ -1323,22 +1363,15 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
         return Err(Failure::usage(format!("\"{target}\" is not a name for a set or an object")));
     }
     let folder = folder_of(cx.settings)?;
-    // The last good backup, the last copy of a damaged database, and how many servers there are.
-    type Newest = (Option<retention::Candidate>, Option<retention::Candidate>, usize);
     let settings = cx.settings;
     let newest = |set: &str| -> Result<Newest, Failure> {
         let all = retention::list_backups(drive, &set_base(settings, &folder, set)?).map_err(|e| from_ops(&e, what))?;
-        let servers = servers_in(&all);
-        let (damaged, good): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b.by.as_deref() == Some(retention::DAMAGED));
-        let last = |all: Vec<retention::Candidate>| all.into_iter().max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)));
-        Ok((last(good), last(damaged), servers))
+        Ok(Newest::of(all))
     };
-    let (good, damaged, servers) = newest(target)?;
+    let here = newest(target)?;
+    let last = here.last_good(settings);
+    let Newest { good, damaged, servers, .. } = here;
     if let Some(damaged) = damaged.as_ref().filter(|d| restore && good.as_ref().is_none_or(|g| g.created < d.created)) {
-        let last = good.as_ref().map_or_else(
-            || "There is no good one".to_string(),
-            |good| format!("The last good one is {} of {} UTC", session::shown(settings, &good.key), timefmt::utc(good.created)),
-        );
         return Err(Failure::new(
             exit::INTEGRITY,
             "newest-damaged",
@@ -1355,7 +1388,7 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
             warn(
                 cx,
                 &format!(
-                    "{target} has a newer copy of {} UTC, of a damaged database or without its --pre and --post. This is the last good one, of {} UTC; to take the other name it: {}",
+                    "{target} has a newer copy of {} UTC, of a damaged database or without its --pre and --post. {last}. This takes the one of {} UTC; to take another name it, the newer copy is {}",
                     timefmt::utc(damaged.created),
                     timefmt::utc(good.created),
                     session::shown(settings, &damaged.key)
@@ -1369,7 +1402,7 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
     let ending = format!("-{target}");
     let mut others: Vec<(String, u64)> = Vec::new();
     for set in sets_in(cx, drive, what).unwrap_or_default().into_iter().filter(|set| set.ends_with(&ending)).take(OTHER_SETS_MAX) {
-        if let (Some(backup), _, _) = newest(&set)? {
+        if let Some(backup) = newest(&set)?.good {
             others.push((set, backup.created));
         }
     }

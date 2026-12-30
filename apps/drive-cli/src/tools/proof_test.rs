@@ -198,7 +198,7 @@ fn a_sqlite_backup_that_nobody_could_check_is_not_called_proven() {
     let mut w = World::new("proof-sqlite-unchecked");
     w.keygen("backups");
     let db = w.path("app.db");
-    let schema = "CREATE TABLE t(a TEXT COLLATE nocase); INSERT INTO t VALUES('x'); CREATE INDEX i ON t(a);";
+    let schema = "CREATE TABLE t(a TEXT COLLATE nocase, b, c, d); INSERT INTO t VALUES('x', 1, 2, 3); CREATE INDEX i ON t(a);";
     sqlite_file(&db, schema);
     let path = db.display().to_string();
     assert_eq!(w.run(&["backup", "db", "sqlite", &path, "--set", "s"], b"").code, 0);

@@ -7,7 +7,7 @@ use crate::{
     verbs::{
         retention::{
             is_ours, list_backups, object_key, parse_name, parse_record, plan_prune, prune, record_key,
-            record_key_of, Candidate, Check, Decision, KeepPolicy, Own, PruneReport, Whose, MAGIC,
+            record_key_of, summary, Candidate, Check, Decision, KeepPolicy, Own, PruneReport, Whose, MAGIC,
         },
         Control, OpsErrorKind,
     },
@@ -460,4 +460,28 @@ fn the_last_backup_whose_check_had_an_answer_is_never_removed() {
         let objects = crate::ops::list_all(&drive, &format!("{set}/")).unwrap().len();
         assert_eq!(objects, 2 * stay.len(), "{answered} days with an answer: a record goes with its backup");
     }
+}
+
+/// Somebody who may only add objects could call a good backup unchecked, and the rules removed it.
+#[test]
+fn a_backup_with_two_records_that_differ_in_the_check_is_left_alone() {
+    let root = TempDir::new("retention-two-checks");
+    let drive = LocalDrive::new(root.path().to_path_buf());
+    let set = "backups/app";
+    let (good, new) = (put_backup(&drive, set, at(2026, 12, 1, 3)), put_backup(&drive, set, at(2026, 12, 2, 3)));
+    drive.put(&record_key(&good, ONE).unwrap(), b"{}").unwrap();
+    assert!(!summary(&drive, set).unwrap().only_grows);
+    for key in [&good, &new] {
+        drive.put(&record_key_of(key, ONE, Check::NoAnswer).unwrap(), b"{}").unwrap();
+    }
+    let own = Own {
+        mark: ONE.to_string(),
+        made: None,
+        new: None,
+    };
+    let policy = KeepPolicy { last: 1, ..KeepPolicy::default() };
+    let done = prune(&drive, set, &policy, Whose::Run { own: &own, kind: "sql" }, false, &Control::none()).unwrap();
+    assert_eq!((done.pruned.len(), done.left_alone), (0, vec![good.clone()]));
+    assert!(drive.head(&good).is_ok() && drive.head(&new).is_ok());
+    assert!(summary(&drive, set).unwrap().only_grows);
 }

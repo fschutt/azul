@@ -182,12 +182,12 @@ fn lacks_something(key: &str) -> Option<String> {
     }
 }
 
-/// The backup that a record with `unchecked` in its name is of: `<stamp>.<kind>.<mark>.unchecked.by`.
-fn had_no_answer(key: &str) -> Option<String> {
-    let (set, file) = key.rsplit_once('/')?;
-    match file.split('.').collect::<Vec<&str>>().as_slice() {
-        [stamp, kind, _, word, end] if *word == UNCHECKED && *end == RECORD_EXTENSION => Some(format!("{set}/{stamp}.{kind}.{EXTENSION}")),
-        _ => None,
+/// What the name of a record ([`parse_record`]) says about the check of its backup.
+fn check_in(record: &str) -> Check {
+    if record.ends_with(&format!(".{UNCHECKED}.{RECORD_EXTENSION}")) {
+        Check::NoAnswer
+    } else {
+        Check::Answered
     }
 }
 
@@ -218,7 +218,8 @@ pub struct Candidate {
     pub by: Option<String>,
     /// Several servers left a record of it. It is one of theirs and nobody can say whose, so no rule
     /// counts it or removes it: among the backups without a server it would push out, or be pushed out by,
-    /// those of all the others.
+    /// those of all the others. The same holds for a backup with two records of one server that differ in
+    /// the check: a run leaves one, so somebody else wrote the other.
     pub disputed: bool,
     /// When the drive took it, if the drive says so.
     pub arrived: Option<u64>,
@@ -349,22 +350,23 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
     let folder = format!("{}/", set.trim_end_matches('/'));
     check_key(&folder)?;
     let mut found = Vec::new();
-    // `None`: records with several marks.
-    let mut marks: HashMap<String, Option<String>> = HashMap::new();
+    // `None`: records that say different things.
+    let mut marks: HashMap<String, Option<(String, Check)>> = HashMap::new();
     let mut incomplete: HashSet<String> = HashSet::new();
     let mut unchecked: HashSet<String> = HashSet::new();
     for info in ops::list_all(drive, &folder)? {
         if let Some(backup) = lacks_something(&info.key) {
             incomplete.insert(backup);
         }
-        if let Some(backup) = had_no_answer(&info.key) {
-            unchecked.insert(backup);
-        }
         if let Some((backup, mark)) = parse_record(&info.key) {
+            let said = (mark, check_in(&info.key));
+            if said.1 == Check::NoAnswer {
+                unchecked.insert(backup.clone());
+            }
             marks
                 .entry(backup)
-                .and_modify(|one| *one = one.take().filter(|m| *m == mark))
-                .or_insert(Some(mark));
+                .and_modify(|one| *one = one.take().filter(|other| *other == said))
+                .or_insert(Some(said));
             continue;
         }
         let Some(name) = parse_name(&info.key) else {
@@ -386,7 +388,7 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
     for item in &mut found {
         if let Some(mark) = marks.remove(&item.key) {
             item.disputed = mark.is_none();
-            item.by = mark;
+            item.by = mark.map(|(mark, _)| mark);
         }
         item.whole = !incomplete.contains(&item.key);
         if unchecked.contains(&item.key) {
@@ -405,7 +407,7 @@ pub struct SetSummary {
     /// When the newest backup was made; 0 in an empty set.
     pub newest: u64,
     /// The set has backups that no run removes: something writes to it that cannot tell its own
-    /// ([`NOBODY`]), or several servers claim one.
+    /// ([`NOBODY`]), or the records of one say different things.
     pub only_grows: bool,
 }
 
@@ -418,12 +420,13 @@ pub fn summary(drive: &dyn Drive, set: &str) -> Result<SetSummary, OpsError> {
     let folder = format!("{}/", set.trim_end_matches('/'));
     check_key(&folder)?;
     let mut sum = SetSummary::default();
-    let mut marks: HashMap<String, String> = HashMap::new();
+    let mut marks: HashMap<String, (String, Check)> = HashMap::new();
     for info in ops::list_all(drive, &folder)? {
         sum.bytes = sum.bytes.saturating_add(info.size);
         if let Some((backup, mark)) = parse_record(&info.key) {
-            sum.only_grows |= mark == NOBODY || marks.get(&backup).is_some_and(|other| *other != mark);
-            marks.insert(backup, mark);
+            let said = (mark, check_in(&info.key));
+            sum.only_grows |= said.0 == NOBODY || marks.get(&backup).is_some_and(|other| *other != said);
+            marks.insert(backup, said);
         }
         if let Some(name) = parse_name(&info.key).filter(|name| name.set == folder.trim_end_matches('/')) {
             sum.backups += 1;
