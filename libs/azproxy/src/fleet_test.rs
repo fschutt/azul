@@ -93,10 +93,49 @@ fn a_folder_of_websites_that_cannot_be_read_is_not_a_server_without_websites() {
         Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into(), ..Output::default() }
     };
     assert_eq!((look().code, parse_look(&look()).sites), (0, Vec::new()), "no folder yet");
-    std::fs::create_dir_all(instance.root().replace("$HOME", &dir.path().display().to_string()) + "/sites/wp.example.org").unwrap();
+    let room = room_in(&PathBuf::from(instance.root().replace("$HOME", &dir.path().display().to_string())));
+    std::fs::create_dir_all(room.join("sites/wp.example.org")).unwrap();
     assert_eq!((look().code, parse_look(&look()).sites), (0, vec!["wp.example.org".to_string()]));
     std::fs::write(dir.path().join("closed"), "").unwrap();
     assert_eq!(crate::remote::script_failure(&look(), "looking").code, "sites-unread");
+}
+
+/// The folder of a server's network below `root`, and the link `now` to it.
+#[cfg(unix)]
+fn room_in(root: &Path) -> PathBuf {
+    let name = format!("networks/{}.1", "5a".repeat(16));
+    std::fs::create_dir_all(root.join(&name)).unwrap();
+    std::os::unix::fs::symlink(&name, root.join("now")).unwrap();
+    root.join(name)
+}
+
+/// A server that has a folder of azproxy, and a `now` that is missing or names something else: nobody can say which websites and which list are its own. RED when
+/// that looks like a server without websites, or when a script goes where the link says.
+#[test]
+#[cfg(unix)]
+fn a_server_that_does_not_say_which_network_it_is_in_is_not_an_empty_one() {
+    let dir = TempDir::new("azproxy-fleet-now");
+    let instance = Instance::default().in_mode(Mode::User);
+    let root = PathBuf::from(instance.root().replace("$HOME", &dir.path().display().to_string()));
+    let elsewhere = dir.path().join("elsewhere/sites/other.test");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(root.join("networks")).unwrap();
+    let code = |script: String| {
+        let out = std::process::Command::new("sh").arg("-c").arg(script).env("HOME", dir.path()).output().unwrap();
+        let output = Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into(), ..Output::default() };
+        assert!(parse_look(&output).sites.is_empty());
+        (output.code, crate::remote::script_failure(&output, "looking").code)
+    };
+    let odd = [String::new(), dir.path().join("elsewhere").display().to_string(), "networks/../../elsewhere".to_string(), format!("networks/{}", "5a".repeat(16)), format!("networks/{}.0", "5a".repeat(16)), format!("networks/{}.1\nx", "5a".repeat(16))];
+    for name in odd {
+        if !name.is_empty() {
+            std::os::unix::fs::symlink(&name, root.join("now")).unwrap();
+        }
+        for script in [look_script(&instance).unwrap(), list_script(&instance)] {
+            assert_eq!(code(script), (51, "now-unread".to_string()), "{name:?}");
+        }
+        let _ = std::fs::remove_file(root.join("now"));
+    }
 }
 
 /// The folder with the server list, or the list in it, is closed to the user of the proxy. RED when that looks like a server without a network: a command would then
@@ -120,8 +159,7 @@ fn a_server_list_that_cannot_be_read_is_not_a_server_without_a_network() {
         Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into(), ..Output::default() }
     };
     let (look, list) = (|| run(look_script(&instance).unwrap()), || run(list_script(&instance)));
-    let folder = PathBuf::from(instance.root().replace("$HOME", &dir.path().display().to_string())).join("network");
-    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    let folder = room_in(&PathBuf::from(instance.root().replace("$HOME", &dir.path().display().to_string()))).join("network");
     assert_eq!((look().code, parse_look(&look()).lists, list().code, texts_in(&list())), (0, Vec::new(), 0, Vec::new()), "no folder yet");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("main.txt"), "issued 7\nend\n").unwrap();

@@ -680,7 +680,7 @@ echo "PORT=$PORT"
 echo "HTTP=$CODE"
 if grep -q '^https-bind ' {config}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
 echo "REDIRECT=$(sed -n 's/^redirect-port //p' {config} | head -n 1)"
-if $SUDO find {root} -maxdepth 4 -name bundle.pem -path '*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
+if $SUDO find {root}/networks -maxdepth 5 -name bundle.pem -path '*/sites/*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
 FIREWALL=none
 CLOSED=''
 if command -v ufw > /dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q '^Status: active'; then

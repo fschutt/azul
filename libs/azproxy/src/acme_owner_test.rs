@@ -420,7 +420,7 @@ mod ssh_flow {
         }
         let check = script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&[0xab; 64])).unwrap();
         assert!(check.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN PRIVATE KEY-----") && check.contains("acme-check --root \"$ROOT\" --site \"$SITE\" --key-file \"$TMP/key\" --settings-file \"$TMP/settings\""), "{check}");
-        assert!(!check.contains("acme-hold") && !check.contains("$ROOT/acme/"), "the check writes nothing");
+        assert!(!check.contains("acme-hold") && !check.contains("$ROOM/acme/"), "the check writes nothing");
         assert!(check.contains("AZ-ACME-PORT80=ours") && check.contains("sport = :80"));
     }
 
@@ -432,9 +432,9 @@ mod ssh_flow {
         let (hold, key, acme_txt) = (arm.find("acme-hold\"").unwrap(), arm.find("$ACCOUNT.key\"").unwrap(), arm.find("acme.txt\"").unwrap());
         assert!(hold < key && key < acme_txt, "the hold first, the settings (which make a server answer) last\n{arm}");
         assert!(arm.find("acme-check").unwrap() < hold, "the pair is checked before anything is put in place");
-        assert!(arm.contains("az_put 0600 \"$ROOT/acme/$ACCOUNT.key\" < \"$TMP/key\"") && arm.contains("\naccount-main-ca.test\n") && arm.contains("az_dir \"$ROOT/sites\""), "{arm}");
+        assert!(arm.contains("az_put 0600 \"$ROOM/acme/$ACCOUNT.key\" < \"$TMP/key\"") && arm.contains("\naccount-main-ca.test\n") && arm.contains("az_dir \"$ROOM/sites\""), "{arm}");
         let go = script(&plan, &Instance::default(), Step::Go, &mut SeqRng::new(&[1; 64])).unwrap();
-        assert!(go.contains("az_rm \"$ROOT/sites/$SITE/state/acme-hold\""), "{go}");
+        assert!(go.contains("az_rm \"$ROOM/sites/$SITE/state/acme-hold\""), "{go}");
         assert!(go.contains(&format!("seq 1 {}", plan.wait_seconds / 2)));
         assert!(go.contains("if [ 0 = 1 ]") && !go.contains("if [ 1 = 1 ]"));
         let renew = script(&plan_of(&dir, true), &Instance::default(), Step::Go, &mut SeqRng::new(&[1; 64])).unwrap();
@@ -505,8 +505,8 @@ mod ssh_flow {
         };
         let kinds: Vec<&str> = scripts.iter().map(|script| kind(script)).collect();
         assert_eq!(kinds, ["check", "check", "arm", "arm", "go", "take", "put", "go"], "{kinds:?}");
-        assert!(scripts[2].contains("printf '%s\\n' 'web2' > \"$TMP/orderer\"") && scripts[2].contains("az_put 0600 \"$ROOT/sites/$SITE/acme-orderer\""), "the server that does not order is told which one does\n{}", scripts[2]);
-        assert!(scripts[3].contains("az_rm \"$ROOT/sites/$SITE/acme-orderer\"") && !scripts[3].contains("$TMP/orderer"), "the server that orders gets no orderer line, and a file of an earlier arrangement is taken away\n{}", scripts[3]);
+        assert!(scripts[2].contains("printf '%s\\n' 'web2' > \"$TMP/orderer\"") && scripts[2].contains("az_put 0600 \"$ROOM/sites/$SITE/acme-orderer\""), "the server that does not order is told which one does\n{}", scripts[2]);
+        assert!(scripts[3].contains("az_rm \"$ROOM/sites/$SITE/acme-orderer\"") && !scripts[3].contains("$TMP/orderer"), "the server that orders gets no orderer line, and a file of an earlier arrangement is taken away\n{}", scripts[3]);
         assert!(scripts[7].contains("if [ 0 = 1 ]"), "the server that takes is not asked to order, whatever --renew said");
         let key = acme::key_pem(&acme::read_key(&acme::account_file(&home, &main_id(), DIRECTORY).unwrap(), "key").unwrap());
         let tls_key = String::from_utf8(bundle).unwrap();
@@ -610,7 +610,7 @@ mod ssh_flow {
         }
         let take = script(&taking, &Instance::default(), Step::Take, &mut SeqRng::new(&[1; 64])).unwrap();
         parses(&take);
-        assert!(take.contains("AZ-BUNDLE-BEGIN") && take.contains("$AS cat \"$ROOT/sites/$SITE/tls/bundle.pem\"") && !take.contains("BEGIN PRIVATE KEY"), "the script reads the file as the user of the proxy and carries no key: {take}");
+        assert!(take.contains("AZ-BUNDLE-BEGIN") && take.contains("$AS cat \"$ROOM/sites/$SITE/tls/bundle.pem\"") && !take.contains("BEGIN PRIVATE KEY"), "the script reads the file as the user of the proxy and carries no key: {take}");
         assert!(!take.contains("@ORDERER@") && !take.contains("$ACCOUNT"), "{take}");
     }
 
@@ -712,7 +712,7 @@ mod ssh_flow {
         }
         for script in &scripts[2..4] {
             assert!(script.contains("challenge dns-01\nnames *.example.test\n") && script.contains("token tok-secret\nAZPROXY_END_"), "{script}");
-            assert!(script.contains("az_put 0600 \"$ROOT/sites/$SITE/acme-dns.txt\" < \"$TMP/dns\""), "{script}");
+            assert!(script.contains("az_put 0600 \"$ROOM/sites/$SITE/acme-dns.txt\" < \"$TMP/dns\""), "{script}");
             assert!(!script.lines().any(|line| line.contains("tok-secret") && line != "token tok-secret"), "{script}");
         }
         assert!(!scripts[0].contains("acme-dns.txt"), "the check does not look for what the command brings");
@@ -723,7 +723,7 @@ mod ssh_flow {
         assert_eq!(run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut err).unwrap(), 0);
         assert!(String::from_utf8(err).unwrap().contains("as before, the names *.example.test and the proof over DNS"));
         let again = &after_the_look(&ssh)[before..];
-        assert!(again[0].contains("AZ-ERROR=no-dns-token") && again[2].contains("names *.example.test\n") && !again[2].contains("az_put 0600 \"$ROOT/sites/$SITE/acme-dns.txt\"") && !again[2].contains("az_rm \"$ROOT/sites/$SITE/acme-dns.txt\""), "{}", again[2]);
+        assert!(again[0].contains("AZ-ERROR=no-dns-token") && again[2].contains("names *.example.test\n") && !again[2].contains("az_put 0600 \"$ROOM/sites/$SITE/acme-dns.txt\"") && !again[2].contains("az_rm \"$ROOM/sites/$SITE/acme-dns.txt\""), "{}", again[2]);
         again.iter().for_each(|script| parses(script));
     }
 
@@ -876,7 +876,7 @@ mod ssh_flow {
     fn a_proof_over_http_takes_a_token_of_an_earlier_time_away() {
         let dir = TempDir::new("azproxy-acme-owner");
         let arm = script(&plan_of(&dir, false), &Instance::default(), Step::Arm, &mut SeqRng::new(&[1; 64])).unwrap();
-        assert!(arm.contains("az_rm \"$ROOT/sites/$SITE/acme-dns.txt\""), "{arm}");
+        assert!(arm.contains("az_rm \"$ROOM/sites/$SITE/acme-dns.txt\""), "{arm}");
     }
 
     #[test]

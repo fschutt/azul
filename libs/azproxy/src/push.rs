@@ -226,11 +226,12 @@ pub(crate) mod remote_push {
              trap '$SUDO rm -rf \"$STAGE\"' EXIT\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              {chosen}{FILE_FUNCTIONS}\
-             az_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/incoming\"\n\
-             az_put 0600 \"$ROOT/sites/$SITE/incoming/{incoming}\" < \"$STAGE/push.sdt\"\n\
+             az_dir \"$ROOM/sites\" \"$ROOM/sites/$SITE\" \"$ROOM/sites/$SITE/incoming\"\n\
+             az_put 0600 \"$ROOM/sites/$SITE/incoming/{incoming}\" < \"$STAGE/push.sdt\"\n\
+             az_stays\n\
              RC=0\n\
-             OUT=$($AS \"$BIN\" accept \"$ROOT/sites/$SITE/incoming/{incoming}\"{config} --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
-             az_rm \"$ROOT/sites/$SITE/incoming/{incoming}\"\n\
+             OUT=$($AS \"$BIN\" accept \"$ROOM/sites/$SITE/incoming/{incoming}\"{config} --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
+             az_rm \"$ROOM/sites/$SITE/incoming/{incoming}\"\n\
              echo \"AZ-RC=$RC\"\n\
              echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
              echo \"AZ-SITE=$SITE\"\n\

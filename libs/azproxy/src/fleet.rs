@@ -27,7 +27,7 @@ use crate::{
     install::default_name,
     machines::{networks_of, remove, How},
     records::MAX_SIGNATURE_HEX,
-    remote::{pick, pick_key, trust_host, Remote, SCRIPT_SECONDS},
+    remote::{pick, pick_key, trust_host, Remote, ROOM, SCRIPT_SECONDS},
     server_program::{Part, Release},
     serverlist::{self, About, LinkId, Saved, ServerList},
     unit::{Instance, Mode},
@@ -200,10 +200,10 @@ pub(crate) fn query_of(instance: &Instance) -> &'static str {
     }
 }
 
-/// The part of a script that sets `LISTS` to the names in the folder with the server lists of the proxy at `$ROOT`. Without the folder there are none yet. One that is
-/// there and cannot be read is an error, not a server without a network: `AZ-ERROR=lists-unread`.
-static LIST_NAMES: &str = r#"if LISTS=$($AS ls -1 "$ROOT/network" 2>/dev/null); then :
-elif $SUDO test -e "$ROOT/network"; then echo 'AZ-ERROR=lists-unread' >&2; exit 50
+/// The part of a script that sets `LISTS` to the names in the folder with the server list of the proxy, in the folder `$ROOM` of its network. Without the folder
+/// there are none yet. One that is there and cannot be read is an error, not a server without a network: `AZ-ERROR=lists-unread`.
+static LIST_NAMES: &str = r#"if LISTS=$($AS ls -1 "$ROOM/network" 2>/dev/null); then :
+elif $SUDO test -e "$ROOM/network"; then echo 'AZ-ERROR=lists-unread' >&2; exit 50
 else LISTS=; fi
 "#;
 
@@ -229,15 +229,16 @@ az_program AZPROXY {binary} {service}
   fi
 done
 echo "SERIAL=$($SUDO cat {binary}.serial 2>/dev/null | head -n 1)"
-# without the folder there are no websites yet. A folder that is there and cannot be read is an error, not a server without websites
-if SITES=$($AS ls -1 "$ROOT/sites" 2>/dev/null); then printf '%s\n' "$SITES" | head -n {SITES_MOST} | sed -n 's/^./SITE=&/p'
-elif $SUDO test -e "$ROOT/sites"; then echo 'AZ-ERROR=sites-unread' >&2; exit 50; fi
+{room}# without the folder there are no websites yet. A folder that is there and cannot be read is an error, not a server without websites
+if SITES=$($AS ls -1 "$ROOM/sites" 2>/dev/null); then printf '%s\n' "$SITES" | head -n {SITES_MOST} | sed -n 's/^./SITE=&/p'
+elif $SUDO test -e "$ROOM/sites"; then echo 'AZ-ERROR=sites-unread' >&2; exit 50; fi
 {LIST_NAMES}for F in $(printf '%s\n' "$LISTS" | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
-  if ! ISSUED="$($AS sed -n 's/^issued //p' "$ROOT/network/$F" 2>/dev/null)"; then echo 'AZ-ERROR=lists-unread' >&2; exit 50; fi
+  if ! ISSUED="$($AS sed -n 's/^issued //p' "$ROOM/network/$F" 2>/dev/null)"; then echo 'AZ-ERROR=lists-unread' >&2; exit 50; fi
   echo "LIST=${{F%.txt}} $(printf '%s\n' "$ISSUED" | head -n 1)"
 done
 "#,
         privilege = instance.privilege(),
+        room = crate::remote::room_if_any(),
         functions = program_function(query_of(instance)),
         root = instance.root_word(),
         binary = instance.binary(),
@@ -394,14 +395,14 @@ pub struct Adopted {
     pub networks: Vec<ServerList>,
 }
 
-/// The part of a script that prints the files with a server list of the proxy at `$ROOT`, each after a line with [`LIST_MARK`] and its name. The file may hold
+/// The part of a script that prints the files with a server list of the network that the proxy at `$ROOT` is in, each after a line with [`LIST_MARK`] and its name. The file may hold
 /// older lists behind the newest one. A folder or a file that is there and cannot be read ends the script with `AZ-ERROR=lists-unread`: it is no server without a
 /// network.
 fn read_lists() -> String {
     format!(
-        r#"{LIST_NAMES}for F in $(printf '%s\n' "$LISTS" | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+        r#"{ROOM}{LIST_NAMES}for F in $(printf '%s\n' "$LISTS" | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
   printf '\nLISTED=%s\n' "{LIST_MARK}$F"
-  if ! TEXT="$($AS head -c {MOST_KNOWN_BYTES} "$ROOT/network/$F" 2>/dev/null)"; then echo 'AZ-ERROR=lists-unread' >&2; exit 50; fi
+  if ! TEXT="$($AS head -c {MOST_KNOWN_BYTES} "$ROOM/network/$F" 2>/dev/null)"; then echo 'AZ-ERROR=lists-unread' >&2; exit 50; fi
   printf '%s\n' "$TEXT" | sed 's/^/LISTED=/'
 done
 "#

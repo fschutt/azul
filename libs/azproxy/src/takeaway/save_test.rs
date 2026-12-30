@@ -38,6 +38,43 @@ fn everything_of_the_list_is_in_the_folder_and_no_password_is() {
     assert_ne!(save(&Store::new(&root), Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap(), kept);
 }
 
+/// The folders of the services belong to their users, who can put a link in the place of any of them. RED when a command of the text opens a path there as root.
+#[test]
+fn whoever_puts_it_back_opens_no_folder_of_a_service_as_root() {
+    let (dir, root, runner) = server();
+    let listing = look(&Store::new(&root), Some(&runner), None).unwrap();
+    let how = how_to(Path::new("/var/lib/azproxy"), Some(Path::new("/var/lib/azrun")), &listing, dir.path(), dir.path(), false, NOW);
+    let inside: Vec<&str> = how.lines().filter(|line| line.starts_with("  ") && line.contains("/var/lib/")).collect();
+    assert!(inside.len() >= 9, "{how}");
+    for line in inside {
+        let last = line.rsplit(" | ").next().unwrap().trim_start();
+        assert!(last.starts_with("runuser -u azproxy -- ") || last.starts_with("runuser -u azrun -- "), "{line}");
+        assert!(line.matches("/var/lib/").count() == last.matches("/var/lib/").count(), "{line}");
+    }
+}
+
+/// What the text says is run, for a service of the user.
+#[test]
+fn the_commands_put_the_keys_the_files_and_the_people_back() {
+    let (dir, root, runner) = server();
+    let kept = save(&Store::new(&root), Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
+    let (new, new_runner) = (dir.path().join("new"), dir.path().join("new-runner"));
+    let room = format!("networks/{}.1", "ab".repeat(16));
+    fs::create_dir_all(new.join(&room)).unwrap();
+    fs::create_dir_all(&new_runner).unwrap();
+    std::os::unix::fs::symlink(&room, new.join("now")).unwrap();
+    let listing = look(&Store::new(&root), Some(&runner), None).unwrap();
+    let how = how_to(&new, Some(&new_runner), &listing, &kept, &kept, false, NOW);
+    let commands: Vec<&str> = how.lines().filter(|line| line.starts_with("  ") && line.contains(&dir.path().display().to_string()) && !line.contains("scp ")).collect();
+    let ran = std::process::Command::new("sh").arg("-ec").arg(commands.join("\n")).current_dir(&kept).output().unwrap();
+    assert!(ran.status.success(), "{commands:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    let site = Store::new(new.join(&room).join("sites").join(HOST));
+    assert_eq!(read(new.join(&room).join(format!("secrets/{HOST}/APP_KEY"))), "a");
+    assert_eq!(read(crate::visitor::access::file(&site)), "people");
+    assert!(crate::visitor::journal::file(&site).is_file());
+    assert_eq!(read(new_runner.join(format!("mounts/{HOST}/data.sqlite"))), "database");
+}
+
 /// `site remove`, a new deploy, and then everything goes.
 #[test]
 fn the_people_of_a_website_that_came_again_are_kept_too() {

@@ -236,9 +236,13 @@ fn how_to(base: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, wh
     let user_of = |folder: &Path| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // A service of the system has a folder and a user of the same name; one of a user has its files in his home.
     let of_the_system = base.starts_with("/var/lib");
-    // The folder of the network that the server is in when the files come back.
-    let root = &base.join(crate::store::rooms::NOW);
-    let owner = |folder: &Path| if of_the_system { format!(" -o {0} -g {0}", user_of(folder)) } else { String::new() };
+    // The folder of the network that the server is in when the files come back. `now` is a link that the service itself can change, so nobody but the user of the
+    // service goes through it: the commands read a file as root and hand its text over.
+    let root = base.join(crate::store::rooms::NOW).display().to_string();
+    let as_user = |folder: &Path| if of_the_system { format!("runuser -u {} -- ", user_of(folder)) } else { String::new() };
+    let as_service = as_user(base);
+    let make = |folders: &str| format!("  {as_service}install -d -m 0700 {folders}\n");
+    let put = |from: &str, to: &str| format!("  {as_service}sh -c 'umask 077; cat > \"$1\"' sh {to} < {from}\n");
     let mut text = format!(
         "This is what azproxy kept when it was taken away from this server on {} UTC.\n\nTo put a website back, install azproxy on a server first (azproxy install USER@HOST, with --runner for a website with an app). Copy this\nfolder there, go into it and run the commands of the website{}, in this order.\n",
         utc(now),
@@ -248,21 +252,26 @@ fn how_to(base: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, wh
         let host = &site.host;
         text.push_str(&format!("\n== {host}\n{}\n", site.kept_text()));
         if !site.keys.is_empty() {
-            let (root, own) = (root.display(), owner(base));
-            text.push_str(&format!("  # the keys of the app; in a network on every server\n  install -d -m 0700{own} {root}/secrets {root}/secrets/{host}\n  install -m 0600{own} {host}/keys/* {root}/secrets/{host}/\n"));
+            text.push_str("  # the keys of the app; in a network on every server\n");
+            text.push_str(&make(&format!("{root}/secrets {root}/secrets/{host}")));
+            text.push_str(&format!("  tar -C {host}/keys -cf - . | {as_service}tar -C {root}/secrets/{host} -xf -\n"));
         }
         if let Some(runner) = runner.filter(|_| !site.data.is_empty()) {
-            let (own, at, user) = (owner(runner), runner.display(), user_of(runner));
-            text.push_str(&format!("  # the files of the app\n  install -d -m 0750{own} {at}/mounts {at}/mounts/{host}\n  cp -R {host}/data/. {at}/mounts/{host}/\n  chown -R {user}:{user} {at}/mounts/{host}\n  find {at}/mounts/{host} -type d -exec chmod 0750 {{}} +\n  find {at}/mounts/{host} -type f -exec chmod 0640 {{}} +\n"));
+            let (own, at) = (as_user(runner), runner.display());
+            text.push_str(&format!("  # the files of the app\n  {own}install -d -m 0750 {at}/mounts {at}/mounts/{host}\n  tar -C {host}/data -cf - . | {own}tar -C {at}/mounts/{host} -xf -\n  {own}find {at}/mounts/{host} -type d -exec chmod 0750 {{}} +\n  {own}find {at}/mounts/{host} -type f -exec chmod 0640 {{}} +\n"));
         }
         if site.access {
-            text.push_str(&format!("  # how visitors sign in, before the deploy: without it the website would be open, and its visitors would be strangers to the app\n  install -d -m 0700{own} {root}/sites {root}/sites/{host} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/access.txt {root}/sites/{host}/visitor/access.txt\n", own = owner(base), root = root.display()));
+            text.push_str("  # how visitors sign in, before the deploy: without it the website would be open, and its visitors would be strangers to the app\n");
+            text.push_str(&make(&format!("{root}/sites {root}/sites/{host} {root}/sites/{host}/visitor")));
+            text.push_str(&put(&format!("{host}/access.txt"), &format!("{root}/sites/{host}/visitor/access.txt")));
         }
         if site.version.is_some() {
             text.push_str(&how_to_deploy(site, whole, part.join(host).join("site.sdt").is_file(), of_the_system));
         }
         if site.visitors {
-            text.push_str(&format!("  # the visitors with their passkeys, after the deploy\n  install -d -m 0700{own} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/visitors.txt {root}/sites/{host}/visitor/visitors.txt\n", own = owner(base), root = root.display()));
+            text.push_str("  # the visitors with their passkeys, after the deploy\n");
+            text.push_str(&make(&format!("{root}/sites/{host}/visitor")));
+            text.push_str(&put(&format!("{host}/visitors.txt"), &format!("{root}/sites/{host}/visitor/visitors.txt")));
         }
         if !site.earlier.is_empty() {
             text.push_str(&format!("  # {host}/earlier holds the visitors and the sign-in of the times before the website was taken away and came again. Nothing uses them\n"));

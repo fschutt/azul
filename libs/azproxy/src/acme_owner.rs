@@ -675,13 +675,13 @@ mod remote {
             Step::Take => text.push_str(TAKE),
         }
         let orderer_lines = match &plan.orderer {
-            Some(name) => format!("printf '%s\\n' '{name}' > \"$TMP/orderer\"\naz_put 0600 \"$ROOT/sites/$SITE/acme-orderer\" < \"$TMP/orderer\"\n"),
-            None => "az_rm \"$ROOT/sites/$SITE/acme-orderer\"\n".to_string(),
+            Some(name) => format!("printf '%s\\n' '{name}' > \"$TMP/orderer\"\naz_put 0600 \"$ROOM/sites/$SITE/acme-orderer\" < \"$TMP/orderer\"\n"),
+            None => "az_rm \"$ROOM/sites/$SITE/acme-orderer\"\n".to_string(),
         };
         let newline = |text: &str| if text.ends_with('\n') { "" } else { "\n" };
         // Whether the authority is asked: what the server compared, and here the token, which the check does not carry. The request is written
         // before the token and the settings: a command that ends in between has asked, and the next one does not take it for done.
-        let site_dir = "$ROOT/sites/$SITE";
+        let site_dir = "$ROOM/sites/$SITE";
         // Another number of seconds to wait is no other token.
         let token = if dns.is_some() { format!("if [ \"$($AS sed '/^wait /d' \"{site_dir}/acme-dns.txt\" 2> /dev/null)\" != \"$(sed '/^wait /d' \"$TMP/dns\")\" ]; then ORDER=changed; fi\n") } else { String::new() };
         let ask_now = match &plan.orderer {
@@ -690,7 +690,7 @@ mod remote {
             Some(_) => format!("az_rm \"{site_dir}/state/acme-now\" \"{site_dir}/state/acme-open\"\n"),
         };
         let order_lines = format!("{token}if [ \"$ORDER\" = changed ]; then az_rm \"{site_dir}/state/acme.txt\"; fi\n{ask_now}");
-        let dns_file = "\"$ROOT/sites/$SITE/acme-dns.txt\"";
+        let dns_file = "\"$ROOM/sites/$SITE/acme-dns.txt\"";
         let dns_lines = match (&dns, plan.settings.way) {
             (Some(dns), _) => format!("cat > \"$TMP/dns\" <<'{marker}'\n{}{marker}\n{order_lines}az_put 0600 {dns_file} < \"$TMP/dns\"\n", dns.as_str()),
             (None, Way::Dns) => order_lines,
@@ -750,65 +750,66 @@ else
 fi
 "##;
 
-    const ARM: &str = r##"az_dir "$ROOT/sites" "$ROOT/sites/$SITE" "$ROOT/sites/$SITE/state" "$ROOT/sites/$SITE/tls" "$ROOT/acme"
+    const ARM: &str = r##"az_dir "$ROOM/sites" "$ROOM/sites/$SITE" "$ROOM/sites/$SITE/state" "$ROOM/sites/$SITE/tls" "$ROOM/acme"
 printf '%s\n' "$START" > "$TMP/hold"
-az_put 0600 "$ROOT/sites/$SITE/state/acme-hold" < "$TMP/hold"
+az_put 0600 "$ROOM/sites/$SITE/state/acme-hold" < "$TMP/hold"
 cat > "$TMP/account" <<'@MARKER@'
 @ACCOUNT@
 @MARKER@
 ACCOUNT=$(cat "$TMP/account")
-az_put 0600 "$ROOT/acme/$ACCOUNT.key" < "$TMP/key"
+az_put 0600 "$ROOM/acme/$ACCOUNT.key" < "$TMP/key"
 sed -n 's/^AZ-ACME-THUMBPRINT=//p' "$TMP/check" > "$TMP/thumb"
-az_put 0600 "$ROOT/acme/$ACCOUNT.thumbprint" < "$TMP/thumb"
-az_put 0600 "$ROOT/sites/$SITE/acme-account" < "$TMP/account"
+az_put 0600 "$ROOM/acme/$ACCOUNT.thumbprint" < "$TMP/thumb"
+az_put 0600 "$ROOM/sites/$SITE/acme-account" < "$TMP/account"
 ORDER=$(sed -n 's/^AZ-ACME-ORDER=//p' "$TMP/check")
 if [ -z "$ORDER" ]; then
-  if [ "$($AS cat "$ROOT/sites/$SITE/acme.txt" 2> /dev/null)" = "$(cat "$TMP/settings")" ]; then ORDER=no; else ORDER=changed; fi
+  if [ "$($AS cat "$ROOM/sites/$SITE/acme.txt" 2> /dev/null)" = "$(cat "$TMP/settings")" ]; then ORDER=no; else ORDER=changed; fi
 fi
-@DNS@az_put 0600 "$ROOT/sites/$SITE/acme.txt" < "$TMP/settings"
-@ORDERER@echo "AZ-SITE=$SITE"
+@DNS@az_put 0600 "$ROOM/sites/$SITE/acme.txt" < "$TMP/settings"
+@ORDERER@az_stays
+echo "AZ-SITE=$SITE"
 echo 'AZ-STATE=armed'
 "##;
 
     /// A file that is there and cannot be read ends the script (`set -e`): it is never taken for no file.
     const LOOK: &str = r##"$AS true
 echo 'AZ-SETTINGS-BEGIN'
-if $AS test -e "$ROOT/sites/$SITE/acme.txt"; then $AS cat "$ROOT/sites/$SITE/acme.txt"; fi
+if $AS test -e "$ROOM/sites/$SITE/acme.txt"; then $AS cat "$ROOM/sites/$SITE/acme.txt"; fi
 echo 'AZ-SETTINGS-END'
-echo "AZ-DNS-WAIT=$($AS sed -n 's/^wait //p' "$ROOT/sites/$SITE/acme-dns.txt" 2> /dev/null | head -n 1)"
+echo "AZ-DNS-WAIT=$($AS sed -n 's/^wait //p' "$ROOM/sites/$SITE/acme-dns.txt" 2> /dev/null | head -n 1)"
 echo "AZ-SITE=$SITE"
 "##;
 
-    const TAKE: &str = r##"if ! $AS test -f "$ROOT/sites/$SITE/tls/bundle.pem"; then echo 'AZ-ERROR=no-certificate' >&2; exit 44; fi
+    const TAKE: &str = r##"if ! $AS test -f "$ROOM/sites/$SITE/tls/bundle.pem"; then echo 'AZ-ERROR=no-certificate' >&2; exit 44; fi
 echo 'AZ-BUNDLE-BEGIN'
-$AS cat "$ROOT/sites/$SITE/tls/bundle.pem"
+$AS cat "$ROOM/sites/$SITE/tls/bundle.pem"
 echo 'AZ-BUNDLE-END'
 echo "AZ-SITE=$SITE"
 "##;
 
     const GO: &str = r##"NEED=1
 TRY=yes
-open() { $AS test -f "$ROOT/sites/$SITE/state/acme-now" || $AS test -f "$ROOT/sites/$SITE/state/acme-open"; }
-ACCOUNT=$($AS cat "$ROOT/sites/$SITE/acme-account")
-order() { $AS "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$ROOT/acme/$ACCOUNT.key" --settings-file "$ROOT/sites/$SITE/acme.txt" 2> /dev/null | sed -n 's/^AZ-ACME-ORDER=//p' | head -n 1; }
+open() { $AS test -f "$ROOM/sites/$SITE/state/acme-now" || $AS test -f "$ROOM/sites/$SITE/state/acme-open"; }
+ACCOUNT=$($AS cat "$ROOM/sites/$SITE/acme-account")
+order() { $AS "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$ROOM/acme/$ACCOUNT.key" --settings-file "$ROOM/sites/$SITE/acme.txt" 2> /dev/null | sed -n 's/^AZ-ACME-ORDER=//p' | head -n 1; }
 # A program that compares also keeps a request until it is fulfilled; one of an earlier version takes it away before it asks.
 KEEPS=$(order) || KEEPS=''
-if [ @RENEW@ = 0 ] && $AS test -f "$ROOT/sites/$SITE/tls/bundle.pem" && ! open; then NEED=0; fi
+if [ @RENEW@ = 0 ] && $AS test -f "$ROOM/sites/$SITE/tls/bundle.pem" && ! open; then NEED=0; fi
 if [ @RENEW@ = 1 ]; then
   : > "$TMP/empty"
-  az_put 0600 "$ROOT/sites/$SITE/state/acme-now" < "$TMP/empty"
+  az_put 0600 "$ROOM/sites/$SITE/state/acme-now" < "$TMP/empty"
 fi
-az_rm "$ROOT/sites/$SITE/state/acme-hold"
+az_rm "$ROOM/sites/$SITE/state/acme-hold"
 if [ "$NEED" = 1 ]; then
   TRY=no
   for _ in $(seq 1 @TRIES@); do
-    TRIED=$($AS sed -n 's/^tried //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || TRIED=0
+    TRIED=$($AS sed -n 's/^tried //p' "$ROOM/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || TRIED=0
     case "$TRIED" in ''|*[!0-9]*) TRIED=0 ;; esac
     if [ "$TRIED" -ge "$START" ]; then TRY=yes; break; fi
     # An order that ran already when this command came has fulfilled it.
     if [ -n "$KEEPS" ] && ! open; then TRY=yes; break; fi
     # A limit of the authority that is still on is waited out by the server, for longer than this command waits.
-    NEXT=$($AS sed -n '/^outcome limit$/,$s/^next //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || NEXT=0
+    NEXT=$($AS sed -n '/^outcome limit$/,$s/^next //p' "$ROOM/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || NEXT=0
     case "$NEXT" in ''|*[!0-9]*) NEXT=0 ;; esac
     if [ "$NEXT" -gt "$(date +%s)" ]; then TRY=yes; break; fi
     sleep 2
@@ -820,16 +821,17 @@ echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head
 echo "AZ-ACME-NOTE=$(printf '%s\n' "$OUT" | sed -n 's/^cert note  *//p' | head -n 1)"
 echo "AZ-ACME-DONE=$(order)"
 echo "AZ-ACME-TRIED=$TRY"
-echo "AZ-ACME-OUTCOME=$($AS sed -n 's/^outcome //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1)"
+echo "AZ-ACME-OUTCOME=$($AS sed -n 's/^outcome //p' "$ROOM/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1)"
 echo "AZ-SITE=$SITE"
 echo 'AZ-STATE=changed'
 "##;
 
     /// Takes a site off ACME: the settings go first, so that a pass of the renewer that comes between finds a site that is not kept by it.
     const OFF: &str = r##"WAS=no
-if $AS test -f "$ROOT/sites/$SITE/acme.txt"; then WAS=yes; fi
-az_rm "$ROOT/sites/$SITE/acme.txt" "$ROOT/sites/$SITE/acme-dns.txt" "$ROOT/sites/$SITE/acme-account" "$ROOT/sites/$SITE/acme-orderer" "$ROOT/sites/$SITE/state/acme-now" "$ROOT/sites/$SITE/state/acme-open" "$ROOT/sites/$SITE/state/acme-hold" "$ROOT/sites/$SITE/state/acme.txt"
+if $AS test -f "$ROOM/sites/$SITE/acme.txt"; then WAS=yes; fi
+az_rm "$ROOM/sites/$SITE/acme.txt" "$ROOM/sites/$SITE/acme-dns.txt" "$ROOM/sites/$SITE/acme-account" "$ROOM/sites/$SITE/acme-orderer" "$ROOM/sites/$SITE/state/acme-now" "$ROOM/sites/$SITE/state/acme-open" "$ROOM/sites/$SITE/state/acme-hold" "$ROOM/sites/$SITE/state/acme.txt"
 OUT=$($AS "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
+az_stays
 echo "AZ-ACME-WAS=$WAS"
 echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head -n 1)"
 echo "AZ-SITE=$SITE"
