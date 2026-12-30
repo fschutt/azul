@@ -53,7 +53,7 @@ fn an_empty_workspace_lists_what_fits_the_person() {
 fn a_shop_has_a_short_sidebar() {
     let rows = rows(&new_one(SHOP));
     assert!(rows.iter().any(|row| row == "all"));
-    for quiet in ["servers", "runners", "databases", "mail.sending", "domains.names", "pages.sitekeys", "settings.storage"] {
+    for quiet in ["servers", "runners", "databases", "mail.sending", "domains.names", "pages.sitevisitors", "settings.storage"] {
         assert!(!rows.iter().any(|row| row == quiet), "{quiet} in {rows:?}");
     }
 }
@@ -83,7 +83,7 @@ fn an_area_with_something_in_it_is_always_listed() {
 fn a_shop_finds_updates_in_its_sidebar_when_there_are_some() {
     let mut ws = new_one(SHOP);
     assert!(!sections(&ws).contains(&"updates"));
-    ws.updates_ready = 2;
+    ws.updates_ready = Some(2);
     assert!(sections(&ws).contains(&"updates"));
 }
 
@@ -122,7 +122,7 @@ fn show_all_lists_everything_until_it_is_pressed_again() {
     let few = rows(&ws);
     ws.listed = ws.listed.other();
     let all = rows(&ws);
-    assert!(few.iter().all(|row| all.contains(row)) && all.iter().any(|row| row == "domains.names"));
+    assert!(few.iter().all(|row| all.contains(row)) && all.iter().any(|row| row == "mail.sending"));
     assert_eq!(all.last().map(String::as_str), Some("all"), "the way back is at the same place");
     ws.listed = ws.listed.other();
     assert_eq!(rows(&ws), few);

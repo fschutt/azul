@@ -229,13 +229,13 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         Act::NewSite(NewAct::NewPassword(_)) => touches(),
         // the files with the private keys
         Act::Fleet(FleetAct::DeleteKeys) => touches(),
-        Act::CfForget(_) => touches(),
+        Act::CfKeep(_) | Act::CfForget(_) => touches(),
         // whoever gets a key can use it from then on
         Act::OldKeys(OldKeysAct::Assign) => Wants::Proof(Words::new("azworkspace-old-keys-reason")),
         Act::OldKeys(OldKeysAct::Open | OldKeysAct::For { .. }) => Wants::Nothing,
         Act::Password(PasswordAct::Ask(_) | PasswordAct::Switch) => Wants::Nothing,
         Act::NewSite(
-            NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_) | NewAct::Make | NewAct::AskPassword(_) | NewAct::Copy | NewAct::Connect(_) | NewAct::Enter | NewAct::Close,
+            NewAct::Ask | NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_) | NewAct::Make | NewAct::AskPassword(_) | NewAct::Copy | NewAct::Connect(_) | NewAct::Enter | NewAct::Close,
         ) => Wants::Nothing,
         Act::Fleet(
             FleetAct::Look
@@ -277,6 +277,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::Flow(_)
         | Act::CloseSheet
         | Act::Browse(..)
+        | Act::TakeFolder(..)
         | Act::Dismiss
         | Act::AddDomain
         | Act::OpenDomain(_)
@@ -335,9 +336,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::Resume
         | Act::StartAgain
         | Act::GoTo(_)
-        | Act::Choose(_)
         | Act::QuickAddress
-        | Act::PickAnswer(_)
         | Act::Pick(_)
         | Act::NoDomain
         | Act::BackToList
@@ -349,7 +348,6 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::WaitYes
         | Act::WaitNo
         | Act::InstallNow
-        | Act::SkipStorage
         | Act::LookInstall(_)
         | Act::ApplyStep(..)
         | Act::KeepStep(..) => Wants::Nothing,
@@ -458,6 +456,7 @@ fn of_site(act: &SiteAct) -> Wants {
         SiteAct::Keys(KeysAct::Look | KeysAct::New | KeysAct::Renew(_) | KeysAct::Enough(_) | KeysAct::May(_) | KeysAct::Days(_) | KeysAct::Place(_) | KeysAct::CopyShown | KeysAct::Let(_))
         | SiteAct::Out(OutAct::Toggle | OutAct::Look | OutAct::Previews | OutAct::Test)
         | SiteAct::Pick(_)
+        | SiteAct::Open { .. }
         | SiteAct::Look
         | SiteAct::Refresh
         | SiteAct::Numbers(_)

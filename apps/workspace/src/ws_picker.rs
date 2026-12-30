@@ -66,7 +66,7 @@ pub(crate) struct Wait {
     pub(crate) ask: Option<Box<DomainFacts>>,
 }
 
-/// What page 4 knows while the window runs. Nothing of it is saved: the domain typed is, with the
+/// What page 1 knows while the window runs. Nothing of it is saved: the domain typed is, with the
 /// first setup; the company chosen is kept with the domain when the page is left.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Picker {
@@ -193,7 +193,7 @@ pub(crate) fn next_label(ws: &Ws) -> Option<String> {
     Some(t_args("azworkspace-pick-continue-with", &[("host", Arg::from(preset.name))]))
 }
 
-/// What page 4 holds.
+/// What page 1 holds.
 pub(crate) fn content(m: &Manager, app: &RefAny) -> Vec<Dom> {
     match m.ws.onboard.picker.mode {
         Mode::List => list(m, app),

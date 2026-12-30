@@ -40,7 +40,7 @@ fn window(drive: Drive) -> (Ws, Arc<Drive>) {
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), admin_model::sample(), Limits::default(), Services::sample(), None);
     let drive = Arc::new(drive);
     ws.services.copies = drive.clone();
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.example.org".into(), drive: "d_team".into() };
+    ws.workspace.onboarding.storage = StorageAnswer { server: "storage.example.org".into(), drive: "d_team".into() };
     ws.workspace.drive.bucket = "d-team".into();
     ws.workspace.drive.region = "auto".into();
     let server = ws.workspace.servers[0].id.clone();

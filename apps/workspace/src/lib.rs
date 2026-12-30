@@ -101,6 +101,7 @@ mod ws_fleet;
 mod ws_fleet_real;
 mod ws_fleet_ui;
 mod ws_flow;
+mod ws_folder;
 mod ws_foot;
 mod ws_frame;
 mod ws_group_sheets;
@@ -335,6 +336,8 @@ const LOGIN_ITEM: Names = Names { label: "io.azlin.workspace", entry: "io.azlin.
 const POLL_MS: u64 = 3_000;
 /// How long the periodic check waits after the last one, with auto-update on.
 const CHECK_EVERY_SECS: u64 = 6 * 3600;
+/// The same while the updates are on the screen, or while an app was not looked at yet.
+const CHECK_SOON_SECS: u64 = 600;
 
 /// Where a start opens the frame: a section and its tab.
 ///
@@ -752,7 +755,7 @@ pub(crate) extern "C" fn on_progress(
                 println!("{}", model::row_line(a));
             }
             m.apps = apps;
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Requested { key, result } => {
             match &result {
@@ -760,23 +763,23 @@ pub(crate) extern "C" fn on_progress(
                 Err(why) => println!("AZWORKSPACE_REQUESTED {key} error: {why}"),
             }
             apps::updated(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Checked { key, status } => {
             apps::checked(m, &key, status);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Configured { result } => settings::configured(m, result),
         Progress::StorageSaved { result } => storage::saved(m, result),
         Progress::Updated { key, result } => {
             m.apps_failed |= result.is_err();
             apps::updated(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Reverted { key, result, hole } => {
             m.apps_failed |= result.is_err();
             apps::reverted(m, &key, result, hole);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::DidNotOpen { apps } => {
             // It comes with every poll.
@@ -788,12 +791,12 @@ pub(crate) extern "C" fn on_progress(
         Progress::WentBack { key, result } => {
             m.apps_failed |= result.is_err();
             apps::went_back(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Uninstalled { key, result } => {
             m.apps_failed |= result.is_err();
             apps::uninstalled(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::RanManager { command, result } => wizard::ran_manager(&mut m.wizard, &command, &result),
         Progress::Finished { kind } => match job_finished(m, kind) {
@@ -859,9 +862,7 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         jobs::spawn(&mut info.callback_info, &app, Job::Requests, fetching);
     }
     // Also with auto-update off everywhere: the person is told of a security fix then, and nothing is installed.
-    let due = update::unix_now().saturating_sub(m.last_check_unix) >= CHECK_EVERY_SECS;
-    let wanted = apps::has_one_to_check(m);
-    let checks = due && wanted && !m.busy;
+    let checks = apps::has_one_to_check(m) && apps::look_is_due(m, update::unix_now());
     if checks {
         apps::check_all(m, &mut info.callback_info, &app);
     }

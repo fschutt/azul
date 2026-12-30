@@ -286,7 +286,7 @@ impl Stop {
         let with = |key: &str, why: &DriveError| Words::new(key).arg("why", short(why));
         match self {
             Stop::Drive(why) => drive_words(why),
-            Stop::NoFolder(path) => Words::new("azworkspace-team-no-folder").arg("path", path),
+            Stop::NoFolder(path) => Words::new("azworkspace-folder-missing").arg("folder", path),
             Stop::NoKeys => Words::new("azworkspace-team-no-own-keys"),
             Stop::Taken => Words::new("azworkspace-team-place-taken"),
             Stop::OthersFirst => Words::new("azworkspace-team-others-first"),

@@ -76,7 +76,7 @@ azworkspace-signer serve --key azlin-dc.key --listen 127.0.0.1:8787 --client-hea
 - The key file must not be readable by others. A throw-away test key (they are in this repository) is refused in this mode.
 - The service speaks plain HTTP. A TLS terminator in front takes the outside. Without `--plain-http-behind-proxy` the service listens only on the loopback.
 - `--per-minute` sets how often one client may sign in a minute. The default is 30.
-- `--client-header` names the header in which the proxy puts the client address.
+- `--client-header` names the header in which the proxy puts the client address. It needs `--plain-http-behind-proxy`. The proxy has to replace a header that the client sent. A value that is not one address counts for the proxy itself.
 - A second key is `--key FILE=_dcpubkeyv2`.
 
 The static pages (`site/`, with its `_headers`) are also served by the program, with the same headers. A static host can serve the same files instead.
