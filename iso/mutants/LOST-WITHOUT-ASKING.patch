@@ -1,0 +1,15 @@
+# row: S1135
+# why: a chunk counts as lost when the lists of its group have too little of it, and nobody asks the other disks
+# killers: azinit:s3d::pg::short_test::a_chunk_is_lost_only_when_every_disk_has_said_that_it_has_none_of_it azinit:s3d::pg::settled_test::a_chunk_that_lies_partly_elsewhere_holds_the_update_until_it_is_at_home
+# replay: iso/scripts/mutants.sh --patch iso/mutants/LOST-WITHOUT-ASKING.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/pg/heal.rs
++++ b/iso/crates/azinit/src/s3d/pg/heal.rs
+@@ -624,7 +624,7 @@
+ /// away when the chunk was written, so three of its shards lie on the last disk that took them, which nobody expects.
+ async fn ask_the_others(cx: &Ctx<'_>, pg: u32, short: &mut [Need], out: &mut Healed) -> Heard {
+     let mut heard = Heard::All;
+-    if short.is_empty() {
++    if short.len() < usize::MAX {
+         return heard;
+     }
+     for (disk, owes) in cx.view.others(&cx.view.holders(pg)) {

@@ -55,6 +55,7 @@ claims_table!(credential_mutations, credential_fields_are_all_listed {
         Holder::WhoeverHasIt => Holder::Key(app_key().public().id()),
     },
     hardware => |c| c.hardware = if c.hardware.is_some() { None } else { Some(chip_key(HardwareChip::ALL[0])) },
+    place => |c| c.place = next_place(),
 });
 
 fn scopes_of_one() -> Scopes {
@@ -111,8 +112,8 @@ fn s9e_02_any_changed_claim_breaks_the_signature() {
     let mutations = credential_mutations();
     assert_eq!(
         mutations.len(),
-        13,
-        "the claims of 5.11, the family, the holder and the hardware key"
+        14,
+        "the claims of 5.11, the family, the holder, the hardware key and the place"
     );
     let mut covered: Vec<(&str, &str)> = Vec::new();
     for (base_name, base, shown) in bases() {

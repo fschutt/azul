@@ -278,8 +278,13 @@ pub fn restore_record(epoch_n: u64, at_secs: u64, spaces: &[u8]) -> RestoreNotic
                 number: NonZeroU64::MIN,
                 hash,
             },
+            before: epoch(0),
         };
-        [RestoreRow::Chain(members), files]
+        let members = RestoreRow::Chain {
+            head: members,
+            before: epoch(0),
+        };
+        [members, files]
     });
     let rows = RestoreRows::new(rows).expect("each space once");
     RestoreNotice {

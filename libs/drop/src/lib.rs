@@ -40,7 +40,7 @@ pub use entropy::{Entropy, EntropyError, Seeded};
 #[cfg(feature = "os-rng")]
 pub use entropy::OsEntropy;
 pub use error::DropError;
-pub use handover::{Ack, DropPublicRecord, ErrNote};
+pub use handover::{DropPublicRecord, ErrNote};
 pub use header::Header;
 pub use keyfile::KeyFile;
 pub use keys::{DropPublic, DropSecret};

@@ -27,6 +27,7 @@ fn set_back_to_nothing(number: u64, of: u8) -> VerifiedRestore {
     let rows = RestoreRows::new([RestoreRow::Log {
         space: space(of),
         end: LogEnd::Empty,
+        before: epoch(0),
     }])
     .unwrap();
     let notice = map_signed(RestoreNotice {

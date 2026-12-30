@@ -26,7 +26,7 @@ fn round(silent: &[(u8, Miss)], news: Vec<News<NodeId>>) -> Looked {
             Sign {
                 at,
                 heard,
-                says: None,
+                health: None,
             },
         )
     };

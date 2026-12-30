@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::*;
-use crate::sim::{draft_of, FastSigner, Registry};
+use crate::sim::{draft_of, payload_of, Fast, Registry};
 use crate::{
-    daily_pass, hand_over, settle_fast_forwards, AccountStore, Canon, DuePage, Jitter, Ledger,
-    MemOutbox, Outbox, OutboxConfig, OutboxStore, PageToken, ProvisionalCanon, Queued, ServiceTime,
-    SignedEntitlement, Sink, SinkAnswer, SinkError, StoreError,
+    daily_pass, hand_over, settle_fast_forwards, AccountStore, DuePage, Issued, Jitter, Ledger,
+    MemOutbox, Outbox, OutboxConfig, OutboxStore, PageToken, Queued, ServiceTime, Sink, SinkAnswer,
+    SinkError, StoreError,
 };
 
 /// The cut: operation number `at` of the run (counted from the moment the fuse is armed) fails, before or after it takes
@@ -144,7 +144,7 @@ impl OutboxStore for Queue {
 struct Wire(Rc<RefCell<Registry>>, Rc<Fuse>);
 
 impl Sink for Wire {
-    fn put(&mut self, e: &SignedEntitlement) -> Result<SinkAnswer, SinkError> {
+    fn put(&mut self, e: &Issued) -> Result<SinkAnswer, SinkError> {
         let (k, before) = self.1.enter();
         before.map_err(|_| SinkError::Lost)?;
         let answer = self.0.borrow_mut().put(e);
@@ -204,15 +204,8 @@ fn handle(world: &World, today: u32, now: i64, action: &Action) -> Result<(), St
         }
     }
     for draft in &drafts {
-        hand_over(
-            &mut ledger,
-            &mut outbox,
-            &ProvisionalCanon,
-            &FastSigner,
-            at,
-            draft,
-        )
-        .map_err(|e| format!("hand over: {e}"))?;
+        hand_over(&mut ledger, &mut outbox, &mut Fast, at, draft)
+            .map_err(|e| format!("hand over: {e}"))?;
     }
     let report = outbox
         .drain_once(at, 100, &mut wire, &mut Calm)
@@ -220,8 +213,7 @@ fn handle(world: &World, today: u32, now: i64, action: &Action) -> Result<(), St
     let settled = settle_fast_forwards(
         &mut ledger,
         &mut outbox,
-        &ProvisionalCanon,
-        &FastSigner,
+        &mut Fast,
         at,
         day(today),
         &report.fast_forward,
@@ -255,8 +247,7 @@ fn drain(world: &World, today: u32, now: &mut i64) {
         let settled = settle_fast_forwards(
             &mut ledger,
             &mut outbox,
-            &ProvisionalCanon,
-            &FastSigner,
+            &mut Fast,
             secs(*now),
             day(today),
             &report.fast_forward,
@@ -291,7 +282,7 @@ fn problems(world: &World) -> Vec<String> {
         let held = world.registry.borrow().held(id).cloned();
         match (draft_of(&world.book, id, state), held) {
             (Some(draft), Some(have)) => {
-                let bytes = ProvisionalCanon.signing_bytes(&draft).unwrap();
+                let bytes = payload_of(&draft);
                 if have.version != state.version || have.bytes != bytes {
                     out.push(format!(
                         "{id:?}: registry version {} vs ledger {}",

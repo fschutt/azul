@@ -7,6 +7,7 @@
 
 use azlin_proto::args;
 use azlin_proto::placement::names::{ClusterName, MapKeyId, RootId};
+use azlin_proto::placement::prices::PriceAnchor;
 use azlin_proto::placement::rows;
 use azlin_proto::placement::sign::{
     key_trust, Issuer, KeyRow, MapKey, MapKeyCard, MapTrust, RootKey, Uses,
@@ -198,6 +199,8 @@ pub struct KeyDoc {
     pub cluster: ClusterName,
     /// The name of the key: what two people compare instead of its 3,500 characters.
     pub key: MapKeyId,
+    /// Who signs the prices, as an operator's card and a build of the apps name him ([`price_anchor`]).
+    pub prices: Option<String>,
     pub generations: Vec<Generation>,
     /// Rows of the table that count for nobody, and why.
     pub refused: Vec<String>,
@@ -223,6 +226,17 @@ pub enum Counts {
     Until(i64),
 }
 
+/// What an app has to know beforehand to believe a price: the root key, the cluster, and the newest map key as the lowest one that
+/// counts. A rotation signs every price list again, so no list needs an older key. An app that begins with this line takes no price by
+/// an earlier key, whoever has it.
+#[must_use]
+pub fn price_anchor(trust: &MapTrust) -> Option<PriceAnchor> {
+    Some(PriceAnchor {
+        issuer: *trust.issuer()?,
+        lowest: trust.newest()?,
+    })
+}
+
 #[must_use]
 pub fn key_doc(own: &MapKeyCard, trust: &MapTrust) -> KeyDoc {
     KeyDoc {
@@ -230,6 +244,7 @@ pub fn key_doc(own: &MapKeyCard, trust: &MapTrust) -> KeyDoc {
         root: own.issuer.root,
         cluster: own.issuer.cluster,
         key: own.key,
+        prices: price_anchor(trust).map(|anchor| anchor.to_string()),
         generations: trust
             .trusted()
             .iter()
@@ -256,6 +271,9 @@ pub fn key_text(doc: &KeyDoc) -> String {
         "map key g{} {} of cluster {}\nnode.toml: [map] root = \"{}\"\n",
         doc.gen, doc.key, doc.cluster, doc.root
     );
+    if let Some(prices) = &doc.prices {
+        text.push_str(&format!("prices are signed by: {prices}\n"));
+    }
     for g in &doc.generations {
         let counts = match g.counts {
             Counts::Current => "signs now".to_string(),

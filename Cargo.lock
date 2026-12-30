@@ -1029,6 +1029,7 @@ dependencies = [
 name = "azlin-appkit-config"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-crypto",
  "azlin-storage",
  "azlin-trust",
@@ -1371,6 +1372,7 @@ name = "azlin-cloud-kit"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
+ "azlin-cluster-map",
  "azlin-contract",
  "azlin-crypto",
  "azlin-foreign-folder",
@@ -1906,6 +1908,7 @@ name = "azlin-groupkeys"
 version = "0.1.0"
 dependencies = [
  "azlin-crypto",
+ "azlin-keys",
 ]
 
 [[package]]
@@ -2501,9 +2504,14 @@ dependencies = [
 name = "azlin-requests"
 version = "0.1.0"
 dependencies = [
- "azlin-policy",
+ "azlin-cbor",
+ "azlin-content",
+ "azlin-crypto",
+ "azlin-regbase",
  "azlin-seams",
+ "azlin-spaces",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

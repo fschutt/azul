@@ -22,14 +22,13 @@
 //!   is carried): a cancel does not bring a locked account with no live copy back as writable, and
 //!   the account takes no read while it is being deleted (the hold says so; S9g reads it);
 //! - a cancel is accepted until the purge happens, also after the cool-off (a cancel only ever keeps
-//!   data);
-//! - `entry_hash` of the facts names the team-log entry; no column holds it (the log's detail is a
-//!   closed word), so it is S46's journal's, not the registry's.
+//!   data).
 
 use azlin_contract::ReadOnlyWhy;
 use azlin_keys::Span;
 use azlin_regbase::{AccountId, DayStart, LeaderTime};
 
+use super::held::noted;
 use super::lifecycle::{kept, log_line, plus, settle, Detail};
 use super::refusal::{
     refused, unchanged, AccountOutcome, AccountRefusal, AccountReply, AccountWrite,
@@ -46,28 +45,23 @@ use crate::store::{Change, RegistryRead};
 /// Caller: `purge_day`.
 pub const DELETE_COOLOFF: Span = Span::days(14);
 
-/// What S46 hands over after it verified the signed `account_delete` entry of the team log: the
-/// account, and the hash of the entry (S46's journal key; this module does not store it).
+/// What the team log says about the deletion of an account. The order `account_delete` waits in the log
+/// for the whole cool-off, and an entry `stop` ends it.
 ///
 /// Implements planning/architecture.md section 5.17 steps 1 and 2.
 ///
-/// Seam: constructed by S46's glue (COMMON-W1R R5: a facts type of an iso crate is built by the glue
-/// of the unit that owns the signed entry).
+/// Caller: `dispatch::team_log` (the rows of an entry).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeleteFacts {
     /// The owner asked for the account to be deleted.
     Requested {
         /// The account.
         account: AccountId,
-        /// The hash of the team-log entry that asked.
-        entry_hash: [u8; 32],
     },
     /// The owner took the request back.
     Cancelled {
         /// The account.
         account: AccountId,
-        /// The hash of the team-log entry that cancelled.
-        entry_hash: [u8; 32],
     },
 }
 
@@ -142,8 +136,8 @@ pub fn apply_delete(
     f: &DeleteFacts,
 ) -> Result<Applied<AccountOutcome>, ApplyError> {
     match f {
-        DeleteFacts::Requested { account, .. } => request(view, ctx, account),
-        DeleteFacts::Cancelled { account, .. } => cancel(view, ctx, account),
+        DeleteFacts::Requested { account } => request(view, ctx, account),
+        DeleteFacts::Cancelled { account } => cancel(view, ctx, account),
     }
 }
 
@@ -169,7 +163,7 @@ fn request(
     edited.holds = carried(&row);
     edited.state = AccountState::Deleting;
     edited.step_due = Some(purge);
-    let after = settle(&edited, ctx.now);
+    let after = noted(view, settle(&edited, ctx.now))?;
     let line = log_line(
         *account,
         ctx.now,
@@ -198,7 +192,7 @@ fn cancel(
     if row.state != AccountState::Deleting {
         return Ok(refused(AccountRefusal::NotDeleting));
     }
-    let after = settle(&leave_deleting(&row), ctx.now);
+    let after = noted(view, settle(&leave_deleting(&row), ctx.now))?;
     // the lapse is not logged here: it did not step, the deletion had set it aside (the notices read
     // the period, not the log)
     let line = log_line(

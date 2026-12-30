@@ -13,14 +13,24 @@
 //!
 //! There are logs with a name, such as one conversation, and in each space the one log of orders. Orders are the
 //! signed things that change what is stored: delete, lock, hold. They are records like all others.
+//!
+//! The bytes are deterministic CBOR in the forms of `azlin_regbase::written`, so each text has one form, and
+//! whoever reads a record and writes it again gets the same bytes. A text that breaks a rule of this module can
+//! be neither written nor read ([`NoRecord`]).
 
+use azlin_cbor::{decode, encode, Limits, Value};
 use azlin_chain::{Home, Position};
 use azlin_content::PackId;
 use azlin_links::PublicLinkId;
+use azlin_regbase::written::{case, case_of, fields, group, parts};
 use azlin_regbase::{
-    LogName, Named, PasskeyProof, RecordNumber, RecordPlace, SignatureSet, SignerId,
+    LogName, Named, NotRead, PasskeyProof, RecordPlace, SignatureSet, SignerId, SignerPublic,
+    Written,
 };
-use azlin_seams::{DeviceId, Domain, Epoch, MemberId, SpaceId, Stamp};
+use azlin_seams::{
+    hash48, mutant, signing_input, ByteCount, DeviceId, Domain, Epoch, Hash48, MemberId,
+    SignatureVerifier, SpaceId, Stamp, VerifyError,
+};
 
 /// What is signed in front of the text of a record.
 ///
@@ -35,6 +45,48 @@ pub const LOG_RECORD_V2: Domain = Domain::new("azlin-log-record-v2");
 ///
 /// Caller: the reader of an `Order`.
 pub const ORDER_NAMES_MOST: usize = 1_000;
+
+/// The most sealed bytes of one message: 64 KiB.
+///
+/// Implements planning/architecture.md section 2.5 (limits: `log_append` record).
+///
+/// Caller: the reader of a record; `RECORD_MOST` of libs/wire.
+pub const RECORD_MAX: ByteCount = ByteCount::kib(64);
+
+/// The most bytes of the text of a record: a message, and beside it who wrote it and what he had read. An
+/// order with long names reaches it with fewer than [`ORDER_NAMES_MOST`] names, and then there are two orders.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
+///
+/// Caller: the reader of a record; `RECORD_TEXT_MOST` of libs/wire.
+pub const RECORD_TEXT_MAX: ByteCount = ByteCount::kib(68);
+
+/// The most bytes of the sealed reason of a hold.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
+///
+/// Caller: the reader of a record.
+pub const HOLD_WHY_MOST: ByteCount = ByteCount::kib(4);
+
+/// The most proofs of a person beside one order: the one who orders, and a second one where two have to agree.
+///
+/// Implements planning/architecture.md section 5.8 (locks and holds).
+///
+/// Caller: `SignedRecord::new`.
+pub const RECORD_PASSKEYS_MOST: usize = 2;
+
+/// The name of the running hash.
+const LOG_RUN_V1: &str = "azlin-log-run-v1";
+
+/// What the codec takes for the text of a record. An object that an order names has at most nine values: the
+/// map with two keys, the name with three parts, and the hash.
+const TEXT_LIMITS: Limits = Limits {
+    max_input: 68 * 1024,
+    max_depth: 8,
+    max_items: 1_024,
+    max_total_items: 10_000,
+    max_text: 64 * 1024,
+};
 
 /// The text of a record: what is signed, after [`LOG_RECORD_V2`]. The fields have the numbers 1 to 6 in the
 /// order that they have here.
@@ -58,7 +110,8 @@ pub struct RecordText {
     pub what: What,
 }
 
-/// A record as it is sent and stored.
+/// A record as it is sent and stored: its text with the bytes that were signed, the signatures, and for an
+/// order the proofs that a person was there.
 ///
 /// The signatures are not part of the running hash. They can be made twice for one text, and both are right.
 ///
@@ -67,13 +120,244 @@ pub struct RecordText {
 /// Caller: `log_append`, `log_get`; the metadata group, which stores it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedRecord {
+    text: RecordText,
+    bytes: Vec<u8>,
+    signatures: Vec<u8>,
+    passkeys: Vec<PasskeyProof>,
+}
+
+impl SignedRecord {
+    /// The record of this text and these signatures, `azlin_regbase::SignatureSet::as_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`RecordText::to_bytes`], and [`NoRecord::Passkeys`].
+    pub fn new(
+        text: RecordText,
+        signatures: Vec<u8>,
+        passkeys: Vec<PasskeyProof>,
+    ) -> Result<SignedRecord, NoRecord> {
+        let bytes = text.to_bytes()?;
+        SignedRecord::of(text, bytes, signatures, passkeys)
+    }
+
+    /// The record of these parts, as they came over the network or out of a table. No signature is checked.
+    ///
+    /// # Errors
+    ///
+    /// [`RecordText::read`], and [`NoRecord::Passkeys`].
+    pub fn read(
+        text: &[u8],
+        signatures: Vec<u8>,
+        passkeys: Vec<PasskeyProof>,
+    ) -> Result<SignedRecord, NoRecord> {
+        SignedRecord::of(RecordText::read(text)?, text.to_vec(), signatures, passkeys)
+    }
+
+    fn of(
+        text: RecordText,
+        bytes: Vec<u8>,
+        signatures: Vec<u8>,
+        passkeys: Vec<PasskeyProof>,
+    ) -> Result<SignedRecord, NoRecord> {
+        let most = match text.what {
+            What::Order(_) => RECORD_PASSKEYS_MOST,
+            What::Message { .. } | What::TidyUp(_) => 0,
+        };
+        if passkeys.len() > most {
+            return Err(NoRecord::Passkeys);
+        }
+        Ok(SignedRecord {
+            text,
+            bytes,
+            signatures,
+            passkeys,
+        })
+    }
+
     /// What it says.
-    pub text: RecordText,
+    pub fn text(&self) -> &RecordText {
+        &self.text
+    }
+
+    /// The bytes of its text, for the storage and for the running hash.
+    pub fn text_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// The signatures of its author.
-    pub signatures: SignatureSet,
-    /// Proofs that a person was there, for an order that needs one. At most two: the person who orders, and a
-    /// second one where two have to agree.
-    pub passkeys: Vec<PasskeyProof>,
+    pub fn signatures(&self) -> &[u8] {
+        &self.signatures
+    }
+
+    /// The proofs that a person was there.
+    pub fn passkeys(&self) -> &[PasskeyProof] {
+        &self.passkeys
+    }
+
+    /// The bytes under the signatures: the name of the structure, a zero byte, and the text.
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        signing_input(&LOG_RECORD_V2, &self.bytes)
+    }
+
+    /// What a passkey signs: the hash of the text. It is not the running hash, because nobody knows yet where
+    /// the record will stand.
+    pub fn hash_for_a_person(&self) -> Hash48 {
+        hash48(LOG_RECORD_V2.as_str(), &[&self.bytes])
+    }
+
+    /// Whether `key` signed this text, and whether it is the key that the record names. Whether the one who has
+    /// this key may write here is another question, and the signed lists answer it.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the verifier; [`VerifyError::BadKey`] when the record names another key.
+    pub fn check(&self, key: &SignerPublic, by: &dyn SignatureVerifier) -> Result<(), VerifyError> {
+        if self
+            .text
+            .author
+            .signer()
+            .is_some_and(|named| named != key.id())
+            && !mutant!("sync_record_other_key_accepted")
+        {
+            return Err(VerifyError::BadKey);
+        }
+        let set =
+            SignatureSet::from_bytes(&self.signatures).map_err(|_| VerifyError::BadSignature)?;
+        key.check(by, &self.signed_bytes(), &set)
+    }
+
+    /// The running hash at the place of this record, when `before` is the one at the place before it.
+    pub fn running(&self, before: &Hash48) -> Hash48 {
+        running(before, &self.bytes)
+    }
+}
+
+/// The running hash of a log: over the running hash at the place before and the text of the record that stands
+/// here. The log begins with a hash of zeros. Whoever knows one of them knows that every record up to it is
+/// there, in this order.
+///
+/// This is the one place where it is computed. The metadata group and the devices both call it.
+///
+/// Implements planning/architecture.md section 5.13 (append logs).
+///
+/// Caller: `SignedRecord::running`, `AppendLog`, `ReadLog`; the node, for a record in its table.
+pub fn running(before: &Hash48, text: &[u8]) -> Hash48 {
+    if mutant!("sync_run_forgets_the_place_before") {
+        return hash48(LOG_RUN_V1, &[text]);
+    }
+    hash48(LOG_RUN_V1, &[before.as_bytes(), text])
+}
+
+/// Why some bytes are no record, or why a record cannot be written.
+///
+/// Implements planning/architecture.md section 5.13 (append logs).
+///
+/// Caller: `RecordText`, `SignedRecord`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NoRecord {
+    /// The bytes are not the one form of any value.
+    #[error("it is not written in the one form that a record has")]
+    Unreadable,
+    /// The text or a part of it is longer than it may be.
+    #[error("it is too long")]
+    TooLong,
+    /// A field is missing, or its value is not allowed.
+    #[error("a field is wrong: {0}")]
+    Field(NotRead),
+    /// An order outside of the log of orders, or something else in it.
+    #[error("it does not belong into this log")]
+    WrongLog,
+    /// Only a device gives orders and puts records into a pack.
+    #[error("its author may only write messages")]
+    WrongAuthor,
+    /// An order names no object, too many, or not each one once and in the order of their names.
+    #[error("the objects of the order are missing, too many or not in order")]
+    Names,
+    /// The records that are said to be in a pack are no stretch of a log.
+    #[error("the stretch of records in the pack is not possible")]
+    Stretch,
+    /// Something without any sealed bytes.
+    #[error("it is empty")]
+    Empty,
+    /// Proofs of a person beside something that is no order, or more than two.
+    #[error("it has proofs of a person that do not belong to it")]
+    Passkeys,
+}
+
+impl From<NotRead> for NoRecord {
+    fn from(why: NotRead) -> NoRecord {
+        NoRecord::Field(why)
+    }
+}
+
+impl RecordText {
+    /// The bytes of the text.
+    ///
+    /// # Errors
+    ///
+    /// The rule that it breaks. So nobody signs what no reader takes.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, NoRecord> {
+        self.obeys()?;
+        encode(&self.to_value(), &TEXT_LIMITS).map_err(|_| NoRecord::TooLong)
+    }
+
+    /// The text that these bytes are.
+    ///
+    /// # Errors
+    ///
+    /// They are no text, or they break one of the rules.
+    pub fn read(bytes: &[u8]) -> Result<RecordText, NoRecord> {
+        if ByteCount::of_len(bytes.len()) > RECORD_TEXT_MAX {
+            return Err(NoRecord::TooLong);
+        }
+        let value = decode(bytes, &TEXT_LIMITS).map_err(|_| NoRecord::Unreadable)?;
+        let text = RecordText::from_value(&value)?;
+        text.obeys()?;
+        Ok(text)
+    }
+
+    /// The rules that hold between the fields.
+    fn obeys(&self) -> Result<(), NoRecord> {
+        let of_orders = matches!(self.what, What::Order(_));
+        if of_orders != (self.log == WhichLog::Orders) && !mutant!("sync_record_order_anywhere") {
+            return Err(NoRecord::WrongLog);
+        }
+        match (&self.author, &self.what) {
+            (RecordAuthor::Device(_), _) | (_, What::Message { .. }) => {}
+            (RecordAuthor::Group | RecordAuthor::Visitor { .. }, _)
+                if mutant!("sync_record_visitor_orders") => {}
+            (RecordAuthor::Group | RecordAuthor::Visitor { .. }, _) => {
+                return Err(NoRecord::WrongAuthor)
+            }
+        }
+        match &self.what {
+            What::Message { sealed } => sealed_bytes(sealed, RECORD_MAX),
+            What::TidyUp(tidy) => tidy.obeys(),
+            What::Order(order) => order.obeys(),
+        }
+    }
+}
+
+fn sealed_bytes(bytes: &[u8], most: ByteCount) -> Result<(), NoRecord> {
+    if bytes.is_empty() {
+        Err(NoRecord::Empty)
+    } else if ByteCount::of_len(bytes.len()) > most {
+        Err(NoRecord::TooLong)
+    } else {
+        Ok(())
+    }
+}
+
+/// Each object once and in the order of their names, so one order has one text.
+fn names_in_order(names: &[Named]) -> Result<(), NoRecord> {
+    let counted = (1..=ORDER_NAMES_MOST).contains(&names.len());
+    let rise = names.is_sorted_by(|one, next| one.name < next.name);
+    if counted && rise {
+        Ok(())
+    } else {
+        Err(NoRecord::Names)
+    }
 }
 
 /// Which log of a space.
@@ -97,7 +381,7 @@ pub enum WhichLog {
 /// Implements planning/architecture.md section 5.13 (every record carries its author and a signature).
 ///
 /// Caller: `RecordText`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RecordAuthor {
     /// A device of the team or of a guest.
     Device(DeviceAuthor),
@@ -109,9 +393,22 @@ pub enum RecordAuthor {
     Visitor {
         /// The link.
         link: PublicLinkId,
-        /// The key of his browser.
-        signer: SignerId,
+        /// The key of his browser. The whole key stands here and not only its name, because no signed list has
+        /// it: without it nobody could check his signature.
+        signer: SignerPublic,
     },
+}
+
+impl RecordAuthor {
+    /// The name of the key that signs. The record of the metadata group does not name one, because its keys
+    /// come with the certificates of the group.
+    pub fn signer(&self) -> Option<SignerId> {
+        match self {
+            RecordAuthor::Device(device) => Some(device.signer),
+            RecordAuthor::Visitor { signer, .. } => Some(signer.id()),
+            RecordAuthor::Group => None,
+        }
+    }
 }
 
 /// The device that wrote a record, and how far it had read.
@@ -170,22 +467,80 @@ pub enum What {
 
 /// Old records of a log that a device has put into a pack.
 ///
+/// The server does not believe it, it computes it: the running hash over the records in the pack, beginning at
+/// `from`, has to be the one that `through` names ([`TidyUp::check`]). Otherwise an editor could put an empty
+/// pack and say that it has 5,000 messages.
+///
 /// Implements planning/architecture.md section 5.13 (compacted by clients into packs).
 ///
-/// Caller: `What`.
+/// Caller: `What`; `AppendLog::compact`, and the device that reads such a pack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TidyUp {
     /// The pack.
     pub pack: PackId,
-    /// The first record in it.
-    pub from: RecordNumber,
+    /// What stood before the first record in it. The running hash over the pack begins there.
+    pub from: BeforeRecord,
     /// The last record in it.
-    pub through: RecordNumber,
+    pub through: RecordPlace,
     /// How many records are in it.
     pub count: u64,
     /// The pack that it takes the place of; `None` for the first one of a stretch.
     pub instead_of: Option<PackId>,
 }
+
+impl TidyUp {
+    /// Whether the records with these texts are the ones that the pack is said to have: all of them, in this
+    /// order, and no other.
+    ///
+    /// # Errors
+    ///
+    /// [`NotTheRecords`].
+    pub fn check<'a>(
+        &self,
+        texts: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<(), NotTheRecords> {
+        let begin = match self.from {
+            BeforeRecord::First => Hash48::ZERO,
+            BeforeRecord::At { place } => place.running,
+        };
+        let (count, end) = texts
+            .into_iter()
+            .fold((0u64, begin), |(count, before), text| {
+                (count.saturating_add(1), running(&before, text))
+            });
+        if (count == self.count && end == self.through.running) || mutant!("sync_tidy_up_believed")
+        {
+            Ok(())
+        } else {
+            Err(NotTheRecords)
+        }
+    }
+
+    /// The numbers can have gaps, so there may be fewer records than numbers, and never more.
+    fn obeys(&self) -> Result<(), NoRecord> {
+        let before = match self.from {
+            BeforeRecord::First => 0,
+            BeforeRecord::At { place } => place.number.get(),
+        };
+        let numbers = self.through.number.get().checked_sub(before);
+        let possible = numbers.is_some_and(|numbers| (1..=numbers).contains(&self.count));
+        if possible && self.instead_of != Some(self.pack) {
+            Ok(())
+        } else {
+            Err(NoRecord::Stretch)
+        }
+    }
+}
+
+/// A pack does not have the records that a [`TidyUp`] says: one is missing, was changed, stands at another
+/// place, or is one too many.
+///
+/// Implements planning/architecture.md section 5.13 (compacted by clients into packs).
+///
+/// Caller: `TidyUp::check`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the pack does not have the records that it is said to have")]
+pub struct NotTheRecords;
 
 /// A signed order to the servers about objects of the space. Each names every object with the hash of its bytes,
 /// so an order says exactly what it is about.
@@ -241,6 +596,25 @@ pub enum Order {
     },
 }
 
+impl Order {
+    fn obeys(&self) -> Result<(), NoRecord> {
+        match self {
+            Order::Delete { names }
+            | Order::Back { names }
+            | Order::Lock { names, .. }
+            | Order::Erase { names } => names_in_order(names),
+            Order::Hold { on, why } => {
+                sealed_bytes(why, HOLD_WHY_MOST)?;
+                match on {
+                    HoldOn::Space => Ok(()),
+                    HoldOn::Objects { names } => names_in_order(names),
+                }
+            }
+            Order::HoldEnd { .. } | Order::Stop { .. } => Ok(()),
+        }
+    }
+}
+
 /// How strict a lock is.
 ///
 /// Implements planning/architecture.md section 5.8 (locks and holds).
@@ -268,4 +642,319 @@ pub enum HoldOn {
         /// The objects.
         names: Vec<Named>,
     },
+}
+
+// ---- the bytes ----
+
+impl Written for RecordText {
+    fn to_value(&self) -> Value {
+        group([
+            self.space.to_value(),
+            self.log.to_value(),
+            self.author.to_value(),
+            self.key_epoch.to_value(),
+            self.before.to_value(),
+            self.what.to_value(),
+        ])
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        let [space, log, author, key_epoch, before, what] = fields(value)?;
+        Ok(RecordText {
+            space: Written::from_value(space)?,
+            log: Written::from_value(log)?,
+            author: Written::from_value(author)?,
+            key_epoch: Written::from_value(key_epoch)?,
+            before: Written::from_value(before)?,
+            what: Written::from_value(what)?,
+        })
+    }
+}
+
+impl Written for WhichLog {
+    fn to_value(&self) -> Value {
+        match self {
+            WhichLog::Named { log } => case(1, [log.to_value()]),
+            WhichLog::Orders => case(2, []),
+        }
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        match case_of(value)? {
+            (1, rest) => {
+                let [log] = parts(rest)?;
+                Ok(WhichLog::Named {
+                    log: Written::from_value(log)?,
+                })
+            }
+            (2, rest) => {
+                let [] = parts(rest)?;
+                Ok(WhichLog::Orders)
+            }
+            _ => Err(NotRead::UnknownCase),
+        }
+    }
+}
+
+impl Written for RecordAuthor {
+    fn to_value(&self) -> Value {
+        match self {
+            RecordAuthor::Device(device) => case(
+                1,
+                [
+                    device.home.to_value(),
+                    device.member.to_value(),
+                    device.device.to_value(),
+                    device.signer.to_value(),
+                    device.position.to_value(),
+                ],
+            ),
+            RecordAuthor::Group => case(2, []),
+            RecordAuthor::Visitor { link, signer } => case(
+                3,
+                [Value::Bytes(link.as_bytes().to_vec()), signer.to_value()],
+            ),
+        }
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        match case_of(value)? {
+            (1, rest) => {
+                let [home, member, device, signer, position] = parts(rest)?;
+                Ok(RecordAuthor::Device(DeviceAuthor {
+                    home: Written::from_value(home)?,
+                    member: Written::from_value(member)?,
+                    device: Written::from_value(device)?,
+                    signer: Written::from_value(signer)?,
+                    position: Written::from_value(position)?,
+                }))
+            }
+            (2, rest) => {
+                let [] = parts(rest)?;
+                Ok(RecordAuthor::Group)
+            }
+            (3, rest) => {
+                let [link, signer] = parts(rest)?;
+                let link = link.as_bytes().ok_or(NotRead::OtherKind)?;
+                let link = link.try_into().map_err(|_| NotRead::OverLimit)?;
+                Ok(RecordAuthor::Visitor {
+                    link: PublicLinkId::from_bytes(link).map_err(|_| NotRead::OverLimit)?,
+                    signer: Written::from_value(signer)?,
+                })
+            }
+            _ => Err(NotRead::UnknownCase),
+        }
+    }
+}
+
+impl Written for BeforeRecord {
+    fn to_value(&self) -> Value {
+        match self {
+            BeforeRecord::First => case(1, []),
+            BeforeRecord::At { place } => case(2, [place.to_value()]),
+        }
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        match case_of(value)? {
+            (1, rest) => {
+                let [] = parts(rest)?;
+                Ok(BeforeRecord::First)
+            }
+            (2, rest) => {
+                let [place] = parts(rest)?;
+                Ok(BeforeRecord::At {
+                    place: Written::from_value(place)?,
+                })
+            }
+            _ => Err(NotRead::UnknownCase),
+        }
+    }
+}
+
+impl Written for What {
+    fn to_value(&self) -> Value {
+        match self {
+            What::Message { sealed } => case(1, [Value::Bytes(sealed.clone())]),
+            What::TidyUp(tidy) => case(
+                2,
+                [
+                    tidy.pack.to_value(),
+                    tidy.from.to_value(),
+                    tidy.through.to_value(),
+                    Value::Uint(tidy.count),
+                    match &tidy.instead_of {
+                        None => case(1, []),
+                        Some(pack) => case(2, [pack.to_value()]),
+                    },
+                ],
+            ),
+            What::Order(order) => case(3, [order.to_value()]),
+        }
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        match case_of(value)? {
+            (1, rest) => {
+                let [sealed] = parts(rest)?;
+                Ok(What::Message {
+                    sealed: bytes(sealed)?,
+                })
+            }
+            (2, rest) => {
+                let [pack, from, through, count, instead_of] = parts(rest)?;
+                Ok(What::TidyUp(TidyUp {
+                    pack: Written::from_value(pack)?,
+                    from: Written::from_value(from)?,
+                    through: Written::from_value(through)?,
+                    count: count.as_uint().ok_or(NotRead::OtherKind)?,
+                    instead_of: match case_of(instead_of)? {
+                        (1, rest) => {
+                            let [] = parts(rest)?;
+                            None
+                        }
+                        (2, rest) => {
+                            let [pack] = parts(rest)?;
+                            Some(Written::from_value(pack)?)
+                        }
+                        _ => return Err(NotRead::UnknownCase),
+                    },
+                }))
+            }
+            (3, rest) => {
+                let [order] = parts(rest)?;
+                Ok(What::Order(Written::from_value(order)?))
+            }
+            _ => Err(NotRead::UnknownCase),
+        }
+    }
+}
+
+impl Written for Order {
+    fn to_value(&self) -> Value {
+        match self {
+            Order::Delete { names } => case(1, [list(names)]),
+            Order::Back { names } => case(2, [list(names)]),
+            Order::Lock { names, kind, until } => case(
+                3,
+                [list(names), kind.to_value(), Value::Uint(until.as_secs())],
+            ),
+            Order::Erase { names } => case(4, [list(names)]),
+            Order::Hold { on, why } => case(5, [on.to_value(), Value::Bytes(why.clone())]),
+            Order::HoldEnd { hold } => case(6, [hold.to_value()]),
+            Order::Stop { order } => case(7, [order.to_value()]),
+        }
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        match case_of(value)? {
+            (1, rest) => {
+                let [names] = parts(rest)?;
+                Ok(Order::Delete {
+                    names: read(names)?,
+                })
+            }
+            (2, rest) => {
+                let [names] = parts(rest)?;
+                Ok(Order::Back {
+                    names: read(names)?,
+                })
+            }
+            (3, rest) => {
+                let [names, kind, until] = parts(rest)?;
+                Ok(Order::Lock {
+                    names: read(names)?,
+                    kind: Written::from_value(kind)?,
+                    until: Stamp::from_secs(until.as_uint().ok_or(NotRead::OtherKind)?),
+                })
+            }
+            (4, rest) => {
+                let [names] = parts(rest)?;
+                Ok(Order::Erase {
+                    names: read(names)?,
+                })
+            }
+            (5, rest) => {
+                let [on, why] = parts(rest)?;
+                Ok(Order::Hold {
+                    on: Written::from_value(on)?,
+                    why: bytes(why)?,
+                })
+            }
+            (6, rest) => {
+                let [hold] = parts(rest)?;
+                Ok(Order::HoldEnd {
+                    hold: Written::from_value(hold)?,
+                })
+            }
+            (7, rest) => {
+                let [order] = parts(rest)?;
+                Ok(Order::Stop {
+                    order: Written::from_value(order)?,
+                })
+            }
+            _ => Err(NotRead::UnknownCase),
+        }
+    }
+}
+
+impl Written for LockKind {
+    fn to_value(&self) -> Value {
+        Value::Uint(match self {
+            LockKind::Governance => 1,
+            LockKind::Compliance => 2,
+        })
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        match value.as_uint().ok_or(NotRead::OtherKind)? {
+            1 => Ok(LockKind::Governance),
+            2 => Ok(LockKind::Compliance),
+            _ => Err(NotRead::UnknownCase),
+        }
+    }
+}
+
+impl Written for HoldOn {
+    fn to_value(&self) -> Value {
+        match self {
+            HoldOn::Space => case(1, []),
+            HoldOn::Objects { names } => case(2, [list(names)]),
+        }
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        match case_of(value)? {
+            (1, rest) => {
+                let [] = parts(rest)?;
+                Ok(HoldOn::Space)
+            }
+            (2, rest) => {
+                let [names] = parts(rest)?;
+                Ok(HoldOn::Objects {
+                    names: read(names)?,
+                })
+            }
+            _ => Err(NotRead::UnknownCase),
+        }
+    }
+}
+
+fn bytes(value: &Value) -> Result<Vec<u8>, NotRead> {
+    value
+        .as_bytes()
+        .map(<[u8]>::to_vec)
+        .ok_or(NotRead::OtherKind)
+}
+
+fn list(names: &[Named]) -> Value {
+    Value::Array(names.iter().map(Written::to_value).collect())
+}
+
+fn read(value: &Value) -> Result<Vec<Named>, NotRead> {
+    let names = value.as_array().ok_or(NotRead::OtherKind)?;
+    if names.len() > ORDER_NAMES_MOST {
+        return Err(NotRead::OverLimit);
+    }
+    names.iter().map(Written::from_value).collect()
 }

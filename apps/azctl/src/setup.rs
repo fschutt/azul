@@ -19,6 +19,7 @@ pub mod calls;
 pub mod control;
 pub mod encryption;
 pub mod hardware;
+pub mod kit_sheet;
 pub mod mapkey;
 pub mod pairing;
 pub mod providers;
@@ -187,11 +188,20 @@ crate::hidden::texts!(
     |k| is_secret_key(k)
 );
 
+/// The fields whose texts go into a change's one secret together.
+const SECRET_PARTS: [&str; 5] = [
+    "release.key-pass",
+    "release.key-pass2",
+    "release.share-pass",
+    "release.share-pass2",
+    mapkey::COPY_PASSWORD,
+];
+
 /// Whether the field `key` (`<screen>.<field>`) holds the text of a secret: the one a change
-/// takes as its run variable.
+/// takes as its run variable, or a part of it.
 #[must_use]
 pub fn is_secret_key(key: &str) -> bool {
-    screens().iter().flat_map(|sc| sc.actions.iter()).any(|a| a.secret == Some(key))
+    SECRET_PARTS.contains(&key) || screens().iter().flat_map(|sc| sc.actions.iter()).any(|a| a.secret == Some(key))
 }
 
 impl SetupForms {
@@ -218,6 +228,8 @@ pub struct SetupState {
     /// The editor a screen has open (Secrets' Change of one secret), as `<screen>.<what>`; none
     /// when every one is closed.
     pub open: Option<String>,
+    /// The recovery kit that was just made, until the person has it on paper.
+    pub kit: Option<mapkey::KitStep>,
 }
 
 /// The Setup page's sub-pages: the checklist, then one per screen, in [`screens`]' order.

@@ -87,6 +87,7 @@ class StorageLinkOptions
   field max_downloads u32
   field max_bytes u64
   field max_devices u16
+  field max_upload_bytes u64
   field preview_only bool
   field allow_reshare bool
   field watermark bool

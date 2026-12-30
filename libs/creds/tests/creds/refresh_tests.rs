@@ -1,17 +1,17 @@
 //! The refresh frames (patch P-S9e-4; planning/architecture.md section 2.4, 5.3, DRIFT X-D-07): the request
-//! (a family token, or a key proof over the node's challenge) and the answer (a grant or a refusal),
+//! (signatures over the connection, or the token of a device without a key) and the answer (a grant or a refusal),
 //! their strict canonical CBOR, the secrets that never print, the vectors `refresh_request.json` and
 //! `refresh_answer.json`.
 
 use azlin_cbor::{encode, IntMapBuilder, Value};
 use azlin_creds::{
     verify_credential_bytes, CanonicalError, Credential, FamilyToken, RefreshAnswerWire,
-    RefreshProof, RefreshRequest, RefreshSubject, WireError, CREDENTIAL_MAX, MAX_NOTICES,
+    RefreshFrom, RefreshRequest, WireError, CREDENTIAL_MAX, MAX_NOTICES,
 };
 use azlin_keys::Secret;
 use azlin_regbase::{
-    sign_key_proof, AccountId, Challenge, ClientVersion, DayStart, DeviceId, FamilyId,
-    HardwareSignature, KeyProof, MemberId, ProofPurpose, RefusalWord, SetError, SmallText,
+    sign_key_proof, AccountId, ClientVersion, DayStart, DeviceId, FamilyId, HardwareSignature,
+    KeyProof, MemberId, ProofPurpose, RefusalWord, SetError, SignatureSet, SmallText, Way,
 };
 
 use crate::support::*;
@@ -36,13 +36,13 @@ fn token() -> FamilyToken {
     )
 }
 
-/// The proof of the fixture's device over a fixed challenge.
+/// The proof of the fixture's device over the fixture's connection.
 fn key_proof() -> KeyProof {
     sign_key_proof(
         ProofPurpose::Refresh,
         &account(),
         device().as_bytes(),
-        &Challenge::from_bytes([0x0c; 16]),
+        &EXPORTER,
         device_key(),
         &mut ent(),
     )
@@ -55,11 +55,25 @@ fn app_proof() -> KeyProof {
         ProofPurpose::AppRefresh,
         &account(),
         app().as_bytes(),
-        &Challenge::from_bytes([0x0c; 16]),
+        &EXPORTER,
         app_key(),
         &mut ent(),
     )
     .expect("a proof")
+}
+
+/// The signatures of somebody who has only the code on his paper. Key 34 is the key that comes out of it.
+fn recovery_signatures() -> SignatureSet {
+    sign_key_proof(
+        ProofPurpose::Recovery,
+        &account(),
+        MEMBER.as_bytes(),
+        &EXPORTER,
+        &document_key(34),
+        &mut ent(),
+    )
+    .expect("a proof")
+    .signature
 }
 
 /// 64 bytes in the place of a chip's signature. These tests read and write frames; whether it is one
@@ -68,59 +82,114 @@ fn chip_signature() -> HardwareSignature {
     HardwareSignature::from_bytes([0x5b; 64])
 }
 
-fn request(subject: RefreshSubject, proof: RefreshProof) -> RefreshRequest {
+fn request(from: RefreshFrom) -> RefreshRequest {
     RefreshRequest {
         account: account(),
-        subject,
-        proof,
+        from,
         client: ClientVersion::new(3, 14, 159),
     }
 }
 
-fn same_proof(a: &RefreshProof, b: &RefreshProof) -> bool {
+fn of_the_device(proof: KeyProof) -> RefreshFrom {
+    RefreshFrom::Device {
+        device: device(),
+        proof,
+    }
+}
+
+fn without_key() -> RefreshFrom {
+    RefreshFrom::WithoutKey {
+        device: device(),
+        token: token(),
+    }
+}
+
+fn of_the_app(proof: KeyProof) -> RefreshFrom {
+    RefreshFrom::App {
+        member: app(),
+        proof,
+    }
+}
+
+fn recovering(way: Way) -> RefreshFrom {
+    RefreshFrom::Recovering {
+        member: MEMBER,
+        way,
+        signatures: recovery_signatures(),
+    }
+}
+
+/// The four cases as numbers, so that two requests of different cases are never the same.
+fn case(from: &RefreshFrom) -> u8 {
+    match from {
+        RefreshFrom::Device { .. } => 1,
+        RefreshFrom::App { .. } => 2,
+        RefreshFrom::WithoutKey { .. } => 3,
+        RefreshFrom::Recovering { .. } => 4,
+    }
+}
+
+fn same_from(a: &RefreshFrom, b: &RefreshFrom) -> bool {
     match (a, b) {
-        (RefreshProof::Token(x), RefreshProof::Token(y)) => {
-            x.family() == y.family() && x.secret().ct_eq(y.secret())
+        (
+            RefreshFrom::Device { device, proof },
+            RefreshFrom::Device {
+                device: other,
+                proof: other_proof,
+            },
+        ) => device == other && proof == other_proof,
+        (
+            RefreshFrom::App { member, proof },
+            RefreshFrom::App {
+                member: other,
+                proof: other_proof,
+            },
+        ) => member == other && proof == other_proof,
+        (
+            RefreshFrom::WithoutKey { device, token },
+            RefreshFrom::WithoutKey {
+                device: other,
+                token: other_token,
+            },
+        ) => {
+            device == other
+                && token.family() == other_token.family()
+                && token.secret().ct_eq(other_token.secret())
         }
-        (RefreshProof::Key(x), RefreshProof::Key(y)) => x == y,
-        _ => false,
+        (
+            RefreshFrom::Recovering {
+                member,
+                way,
+                signatures,
+            },
+            RefreshFrom::Recovering {
+                member: other,
+                way: other_way,
+                signatures: other_signatures,
+            },
+        ) => member == other && way == other_way && signatures == other_signatures,
+        (a, b) => {
+            assert_ne!(case(a), case(b), "one case that is not compared above");
+            false
+        }
     }
 }
 
 fn same_request(a: &RefreshRequest, b: &RefreshRequest) -> bool {
-    a.account == b.account
-        && a.subject == b.subject
-        && a.client == b.client
-        && same_proof(&a.proof, &b.proof)
+    a.account == b.account && a.client == b.client && same_from(&a.from, &b.from)
 }
 
 fn valid_requests() -> Vec<(&'static str, RefreshRequest)> {
     vec![
+        ("without_key", request(without_key())),
+        ("device", request(of_the_device(key_proof()))),
         (
-            "device_token",
-            request(
-                RefreshSubject::Device(device()),
-                RefreshProof::Token(token()),
-            ),
+            "device_and_chip",
+            request(of_the_device(key_proof().with_hardware(chip_signature()))),
         ),
-        (
-            "device_key",
-            request(
-                RefreshSubject::Device(device()),
-                RefreshProof::Key(key_proof()),
-            ),
-        ),
-        (
-            "device_key_and_chip",
-            request(
-                RefreshSubject::Device(device()),
-                RefreshProof::Key(key_proof().with_hardware(chip_signature())),
-            ),
-        ),
-        (
-            "app_key",
-            request(RefreshSubject::App(app()), RefreshProof::Key(app_proof())),
-        ),
+        ("app", request(of_the_app(app_proof()))),
+        ("recovering_code", request(recovering(Way::Code))),
+        ("recovering_contacts", request(recovering(Way::Contacts))),
     ]
 }
 
@@ -138,226 +207,230 @@ fn s9e_refresh_a_request_round_trips_byte_for_byte() {
     }
 }
 
+/// The first fields of a request by hand: the account, the case, whose request it is, the version.
+fn by_hand(kind: u64, subject: &[u8; 16]) -> IntMapBuilder {
+    by_hand_from(kind, subject, version(ClientVersion::new(3, 14, 159)))
+}
+
+fn by_hand_from(kind: u64, subject: &[u8; 16], client: Value) -> IntMapBuilder {
+    IntMapBuilder::new()
+        .put(1, Value::Bytes(account().as_bytes().to_vec()))
+        .put(2, Value::Uint(kind))
+        .put(3, Value::Bytes(subject.to_vec()))
+        .put(7, client)
+}
+
+fn version(v: ClientVersion) -> Value {
+    Value::Array(vec![
+        Value::Uint(u64::from(v.major())),
+        Value::Uint(u64::from(v.minor())),
+        Value::Uint(u64::from(v.patch())),
+    ])
+}
+
+fn written(map: IntMapBuilder) -> Vec<u8> {
+    encode(&map.build().expect("a map"), &BIG).expect("encodes")
+}
+
+/// The writer is made by hand, because the secret of a token never passes through a `Value`. It has to
+/// write exactly what the codec writes for the same map: the keys rise, each number in its shortest form.
 #[test]
 fn s9e_refresh_the_writer_is_the_codecs_canonical_form() {
-    // The hand-written writer (the secret never passes through a `Value`) must write exactly what the
-    // strict codec writes for the same map, in the shortest forms, for numbers of every width.
-    let mut r = request(
-        RefreshSubject::Device(device()),
-        RefreshProof::Token(token()),
-    );
-    for version in [
+    let mut r = request(without_key());
+    for client in [
         ClientVersion::new(0, 0, 0),
         ClientVersion::new(23, 24, 255),
         ClientVersion::new(256, 1, 65_535),
     ] {
-        r.client = version;
-        let written = r.encode().expect("encodes");
-        let map = IntMapBuilder::new()
-            .put(1, Value::Bytes(account().as_bytes().to_vec()))
-            .put(2, Value::Uint(1))
-            .put(3, Value::Bytes(device().as_bytes().to_vec()))
-            .put(4, Value::Uint(1))
-            .put(5, Value::Bytes(vec![0x44; 16]))
-            .put(6, Value::Bytes(vec![0x07; 32]))
-            .put(
-                9,
-                Value::Array(vec![
-                    Value::Uint(u64::from(version.major())),
-                    Value::Uint(u64::from(version.minor())),
-                    Value::Uint(u64::from(version.patch())),
-                ]),
-            )
-            .build()
-            .expect("a map");
+        r.client = client;
+        let map = by_hand_from(3, device().as_bytes(), version(client))
+            .put(4, Value::Bytes(vec![0x44; 16]))
+            .put(5, Value::Bytes(vec![0x07; 32]));
         assert_eq!(
-            written.as_slice(),
-            encode(&map, &BIG).expect("encodes").as_slice(),
-            "{version}"
+            r.encode().expect("encodes").as_slice(),
+            written(map).as_slice(),
+            "{client}"
         );
     }
-    let proof = app_proof().with_hardware(chip_signature());
-    let set = proof.signature.as_bytes().to_vec();
-    let key = request(RefreshSubject::App(app()), RefreshProof::Key(proof));
-    let map = IntMapBuilder::new()
-        .put(1, Value::Bytes(account().as_bytes().to_vec()))
-        .put(2, Value::Uint(2))
-        .put(3, Value::Bytes(app().as_bytes().to_vec()))
-        .put(4, Value::Uint(2))
-        .put(7, Value::Bytes(vec![0x0c; 16]))
-        .put(8, Value::Bytes(set))
-        .put(
-            9,
-            Value::Array(vec![Value::Uint(3), Value::Uint(14), Value::Uint(159)]),
-        )
-        .put(10, Value::Bytes(vec![0x5b; 64]))
-        .build()
-        .expect("a map");
-    assert_eq!(
-        key.encode().expect("encodes").as_slice(),
-        encode(&map, &BIG).expect("encodes").as_slice()
-    );
-}
-
-#[test]
-fn s9e_refresh_an_app_principal_has_no_token() {
-    let bad = request(RefreshSubject::App(app()), RefreshProof::Token(token()));
-    assert_eq!(bad.encode().err(), Some(CanonicalError::NotCanonical));
-    // The same on the wire.
-    let map = request_map(2, 1, Some(vec![0x44; 16]), Some(vec![0x07; 32]), None, None);
-    assert_eq!(
-        RefreshRequest::decode(&map).err(),
-        Some(WireError::Malformed)
-    );
+    let set = |signatures: &SignatureSet| Value::Bytes(signatures.as_bytes().to_vec());
+    let chip = Value::Bytes(vec![0x5b; 64]);
+    for (from, map) in [
+        (
+            of_the_device(key_proof()),
+            by_hand(1, device().as_bytes()).put(6, set(&key_proof().signature)),
+        ),
+        (
+            of_the_app(app_proof().with_hardware(chip_signature())),
+            by_hand(2, app().as_bytes())
+                .put(6, set(&app_proof().signature))
+                .put(8, chip),
+        ),
+        (
+            recovering(Way::Contacts),
+            by_hand(4, MEMBER.as_bytes())
+                .put(6, set(&recovery_signatures()))
+                .put(9, Value::Uint(2)),
+        ),
+    ] {
+        let kind = case(&from);
+        assert_eq!(
+            request(from).encode().expect("encodes").as_slice(),
+            written(map).as_slice(),
+            "case {kind}"
+        );
+    }
 }
 
 /// A request with one signature of two is refused when it is read: with the Ed25519 one alone, and with
 /// the ML-DSA one alone. No part of the node ever sees it.
 #[test]
 fn s9e_refresh_a_document_with_one_signature_of_two_is_refused() {
-    let whole = key_proof().signature;
-    for left in 0..2 {
-        let half = Some(half_of(&whole, left));
-        let bytes = request_map(1, 2, None, None, Some(vec![0x0c; 16]), half);
-        assert_eq!(
-            RefreshRequest::decode(&bytes).err(),
-            Some(WireError::Signature(SetError::Missing)),
-            "only signature {left}"
-        );
+    for (kind, whole) in [
+        (1, key_proof().signature),
+        (2, app_proof().signature),
+        (4, recovery_signatures()),
+    ] {
+        for left in 0..2 {
+            let mut map = by_hand(kind, &[0x33; 16]).put(6, Value::Bytes(half_of(&whole, left)));
+            if kind == 4 {
+                map = map.put(9, Value::Uint(1));
+            }
+            assert_eq!(
+                RefreshRequest::decode(&written(map)).err(),
+                Some(WireError::Signature(SetError::Missing)),
+                "case {kind}, only signature {left}"
+            );
+        }
     }
 }
 
-/// The signature of a chip stands beside a key proof. Beside a token there is nothing it could belong
-/// to, and one of another length is none.
+/// The signature of a chip stands beside the signature of a device's key. Beside a token there is nothing
+/// it could belong to, and one of another length is none.
 #[test]
 fn s9e_refresh_a_chips_signature_stands_beside_a_key_proof_only() {
-    let base = |proof_kind: u64| {
-        IntMapBuilder::new()
-            .put(1, Value::Bytes(account().as_bytes().to_vec()))
-            .put(2, Value::Uint(1))
-            .put(3, Value::Bytes(device().as_bytes().to_vec()))
-            .put(4, Value::Uint(proof_kind))
-            .put(
-                9,
-                Value::Array(vec![Value::Uint(1), Value::Uint(2), Value::Uint(3)]),
-            )
-    };
-    let decode = |map: IntMapBuilder| {
-        let bytes = encode(&map.build().expect("a map"), &BIG).expect("encodes");
-        RefreshRequest::decode(&bytes).map(|r| r.proof)
-    };
+    let decode = |map: IntMapBuilder| RefreshRequest::decode(&written(map)).map(|r| r.from);
     let by_key = || {
-        base(2)
-            .put(7, Value::Bytes(vec![0x0c; 16]))
-            .put(8, Value::Bytes(key_proof().signature.as_bytes().to_vec()))
+        by_hand(1, device().as_bytes())
+            .put(6, Value::Bytes(key_proof().signature.as_bytes().to_vec()))
     };
     let chip = |len: usize| Value::Bytes(vec![0x5b; len]);
-    match decode(by_key().put(10, chip(64))) {
-        Ok(RefreshProof::Key(proof)) => assert_eq!(proof.hardware, Some(chip_signature())),
-        other => panic!("a key proof with a chip's signature: {other:?}"),
+    match decode(by_key().put(8, chip(64))) {
+        Ok(RefreshFrom::Device { proof, .. }) => assert_eq!(proof.hardware, Some(chip_signature())),
+        other => panic!("a device with a chip's signature: {other:?}"),
     }
     for len in [0, 63, 65] {
         assert!(
-            decode(by_key().put(10, chip(len))).is_err(),
+            decode(by_key().put(8, chip(len))).is_err(),
             "{len} bytes of a chip"
         );
     }
     let by_token = || {
-        base(1)
-            .put(5, Value::Bytes(vec![0x44; 16]))
-            .put(6, Value::Bytes(vec![0x07; 32]))
+        by_hand(3, device().as_bytes())
+            .put(4, Value::Bytes(vec![0x44; 16]))
+            .put(5, Value::Bytes(vec![0x07; 32]))
     };
     assert!(decode(by_token()).is_ok(), "the control");
-    assert!(decode(by_token().put(10, chip(64))).is_err());
+    assert!(decode(by_token().put(8, chip(64))).is_err());
+    let with_a_code = || {
+        by_hand(4, MEMBER.as_bytes())
+            .put(6, Value::Bytes(recovery_signatures().as_bytes().to_vec()))
+            .put(9, Value::Uint(1))
+    };
+    assert!(decode(with_a_code()).is_ok(), "the control");
+    assert!(decode(with_a_code().put(8, chip(64))).is_err());
 }
 
-/// A request map by hand: the subject kind, the proof kind and whichever of the proof's fields.
-fn request_map(
-    subject_kind: u64,
-    proof_kind: u64,
-    family: Option<Vec<u8>>,
-    secret: Option<Vec<u8>>,
-    challenge: Option<Vec<u8>>,
-    signature: Option<Vec<u8>>,
-) -> Vec<u8> {
-    let mut b = IntMapBuilder::new()
-        .put(1, Value::Bytes(account().as_bytes().to_vec()))
-        .put(2, Value::Uint(subject_kind))
-        .put(3, Value::Bytes(device().as_bytes().to_vec()))
-        .put(4, Value::Uint(proof_kind))
-        .put(
-            9,
-            Value::Array(vec![Value::Uint(1), Value::Uint(2), Value::Uint(3)]),
-        );
-    for (key, value) in [(5, family), (6, secret), (7, challenge), (8, signature)] {
-        if let Some(bytes) = value {
-            b = b.put(key, Value::Bytes(bytes));
-        }
-    }
-    encode(&b.build().expect("a map"), &BIG).expect("encodes")
-}
-
+/// Each case has exactly its own fields. A device that has a key and sends a token is not a case at all:
+/// somebody who read the token on the way would get the credential of the device with it.
 #[test]
-fn s9e_refresh_exactly_one_proof_with_all_its_fields() {
-    let fam = || Some(vec![0x44; 16]);
-    let sec = || Some(vec![0x07; 32]);
-    let chal = || Some(vec![0x0c; 16]);
-    let set = key_proof().signature;
-    let sig = || Some(set.as_bytes().to_vec());
-    // The controls.
-    assert!(RefreshRequest::decode(&request_map(1, 1, fam(), sec(), None, None)).is_ok());
-    assert!(RefreshRequest::decode(&request_map(1, 2, None, None, chal(), sig())).is_ok());
-    for (name, bytes) in [
+fn s9e_refresh_each_case_has_its_own_fields_and_no_others() {
+    let family = || (4u64, Value::Bytes(vec![0x44; 16]));
+    let secret = || (5u64, Value::Bytes(vec![0x07; 32]));
+    let set = Value::Bytes(key_proof().signature.as_bytes().to_vec());
+    let signed = || (6u64, set.clone());
+    let way = |number: u64| (9u64, Value::Uint(number));
+    let made = |kind: u64, fields: Vec<(u64, Value)>| {
+        let map = fields
+            .into_iter()
+            .fold(by_hand(kind, &[0x33; 16]), |map, (key, value)| {
+                map.put(key, value)
+            });
+        RefreshRequest::decode(&written(map))
+    };
+    for (kind, fields) in [
+        (1, vec![signed()]),
+        (2, vec![signed()]),
+        (3, vec![family(), secret()]),
+        (4, vec![signed(), way(1)]),
+        (4, vec![signed(), way(2)]),
+    ] {
+        assert!(made(kind, fields).is_ok(), "the control of case {kind}");
+    }
+    for (what, kind, fields) in [
+        ("a device with a token", 1, vec![family(), secret()]),
+        ("a device with both", 1, vec![family(), secret(), signed()]),
+        ("a device with nothing", 1, vec![]),
+        ("a device with a way", 1, vec![signed(), way(1)]),
+        ("an app with a token", 2, vec![family(), secret()]),
+        ("an app with both", 2, vec![family(), secret(), signed()]),
+        ("a token without its secret", 3, vec![family()]),
+        ("a token without its family", 3, vec![secret()]),
         (
-            "both proofs",
-            request_map(1, 1, fam(), sec(), chal(), sig()),
+            "a token beside a signature",
+            3,
+            vec![family(), secret(), signed()],
+        ),
+        ("a signature for a device without a key", 3, vec![signed()]),
+        ("a recovery without its way", 4, vec![signed()]),
+        ("a recovery without a signature", 4, vec![way(1)]),
+        (
+            "a recovery with a token",
+            4,
+            vec![family(), secret(), way(1)],
         ),
         (
-            "a token without its secret",
-            request_map(1, 1, fam(), None, None, None),
+            "a recovery with a way nobody knows",
+            4,
+            vec![signed(), way(3)],
         ),
-        (
-            "a token without its family",
-            request_map(1, 1, None, sec(), None, None),
-        ),
-        (
-            "a key proof without its signature",
-            request_map(1, 2, None, None, chal(), None),
-        ),
-        (
-            "a key proof without its challenge",
-            request_map(1, 2, None, None, None, sig()),
-        ),
-        ("no proof fields", request_map(1, 1, None, None, None, None)),
-        (
-            "the token's fields under a key proof",
-            request_map(1, 2, fam(), sec(), None, None),
-        ),
-        (
-            "an unknown proof kind",
-            request_map(1, 3, fam(), sec(), None, None),
-        ),
-        (
-            "an unknown subject kind",
-            request_map(3, 1, fam(), sec(), None, None),
-        ),
+        ("a recovery with way 0", 4, vec![signed(), way(0)]),
+        ("case 0", 0, vec![signed()]),
+        ("case 5", 5, vec![signed()]),
         (
             "a short secret",
-            request_map(1, 1, fam(), Some(vec![0x07; 31]), None, None),
-        ),
-        (
-            "a long challenge",
-            request_map(1, 2, None, None, Some(vec![0x0c; 17]), sig()),
+            3,
+            vec![family(), (5, Value::Bytes(vec![0x07; 31]))],
         ),
         (
             "64 bytes where a signature set belongs",
-            request_map(1, 2, None, None, chal(), Some(vec![0x5a; 64])),
+            1,
+            vec![(6, Value::Bytes(vec![0x5a; 64]))],
         ),
     ] {
-        assert!(
-            RefreshRequest::decode(&bytes).is_err(),
-            "{name} is accepted"
-        );
+        assert!(made(kind, fields).is_err(), "{what} is accepted");
+    }
+}
+
+/// The request as it was before: a number for who, a number for how, and the challenge beside the
+/// signature. Nobody reads it, whatever it carries.
+#[test]
+fn s9e_refresh_a_request_of_the_old_form_is_not_read() {
+    let old = |how: u64| {
+        IntMapBuilder::new()
+            .put(1, Value::Bytes(account().as_bytes().to_vec()))
+            .put(2, Value::Uint(1))
+            .put(3, Value::Bytes(device().as_bytes().to_vec()))
+            .put(4, Value::Uint(how))
+            .put(9, version(ClientVersion::new(3, 14, 159)))
+    };
+    let token = old(1)
+        .put(5, Value::Bytes(vec![0x44; 16]))
+        .put(6, Value::Bytes(vec![0x07; 32]));
+    let key = old(2)
+        .put(7, Value::Bytes(vec![0x0c; 16]))
+        .put(8, Value::Bytes(key_proof().signature.as_bytes().to_vec()));
+    for (what, map) in [("a token", token), ("a key", key)] {
+        assert!(RefreshRequest::decode(&written(map)).is_err(), "{what}");
     }
 }
 
@@ -387,8 +460,14 @@ fn s9e_refresh_a_hostile_request_is_refused() {
             );
         }
     }
+    let from = |client: Value| {
+        by_hand_from(3, device().as_bytes(), client)
+            .put(4, Value::Bytes(vec![0x44; 16]))
+            .put(5, Value::Bytes(vec![0x07; 32]))
+    };
+    let base = || from(version(ClientVersion::new(3, 14, 159)));
     // Client versions: two parts, a part above u16, a text.
-    for (name, version) in [
+    for (name, client) in [
         (
             "two parts",
             Value::Array(vec![Value::Uint(1), Value::Uint(2)]),
@@ -399,67 +478,26 @@ fn s9e_refresh_a_hostile_request_is_refused() {
         ),
         ("a text", Value::Text("1.2.3".to_string())),
     ] {
-        let map = IntMapBuilder::new()
-            .put(1, Value::Bytes(account().as_bytes().to_vec()))
-            .put(2, Value::Uint(1))
-            .put(3, Value::Bytes(device().as_bytes().to_vec()))
-            .put(4, Value::Uint(1))
-            .put(5, Value::Bytes(vec![0x44; 16]))
-            .put(6, Value::Bytes(vec![0x07; 32]))
-            .put(9, version)
-            .build()
-            .expect("a map");
-        let bytes = encode(&map, &BIG).expect("encodes");
+        let bytes = written(from(client));
         assert!(RefreshRequest::decode(&bytes).is_err(), "{name}");
     }
     // An unknown key is ignored, a key `crit` lists and nobody knows is refused.
-    let base = || {
-        IntMapBuilder::new()
-            .put(1, Value::Bytes(account().as_bytes().to_vec()))
-            .put(2, Value::Uint(1))
-            .put(3, Value::Bytes(device().as_bytes().to_vec()))
-            .put(4, Value::Uint(1))
-            .put(5, Value::Bytes(vec![0x44; 16]))
-            .put(6, Value::Bytes(vec![0x07; 32]))
-            .put(
-                9,
-                Value::Array(vec![Value::Uint(1), Value::Uint(2), Value::Uint(3)]),
-            )
-    };
-    let ignored = encode(
-        &base().put(30, Value::Uint(1)).build().expect("a map"),
-        &BIG,
-    )
-    .expect("bytes");
+    let ignored = written(base().put(30, Value::Uint(1)));
     assert!(RefreshRequest::decode(&ignored).is_ok());
-    let required = encode(
-        &base()
-            .put(30, Value::Uint(1))
-            .crit(&[30])
-            .build()
-            .expect("a map"),
-        &BIG,
-    )
-    .expect("bytes");
+    let required = written(base().put(30, Value::Uint(1)).crit(&[30]));
     assert!(RefreshRequest::decode(&required).is_err());
 }
 
 #[test]
 fn s9e_refresh_a_token_never_prints() {
-    let r = request(
-        RefreshSubject::Device(device()),
-        RefreshProof::Token(token()),
-    );
-    let text = format!("{r:?} {:?} {:?}", r.proof, token());
+    let r = request(without_key());
+    let text = format!("{r:?} {:?} {:?}", r.from, token());
     assert!(text.contains("***"), "{text}");
     assert!(!text.contains("0707"), "the secret's bytes in {text}");
     assert!(!text.contains("07, 07"), "the secret's bytes in {text}");
     let whole_family = "44".repeat(16);
     assert!(!text.contains(&whole_family), "a whole family id in {text}");
-    let key = request(
-        RefreshSubject::Device(device()),
-        RefreshProof::Key(key_proof()),
-    );
+    let key = request(of_the_device(key_proof()));
     let text = format!("{key:?}");
     let set = key_proof().signature;
     for start in [50, 138] {
@@ -751,7 +789,7 @@ fn request_rows() -> Vec<Row> {
                 "refresh_request",
                 "",
                 &to_hex(&bytes),
-                "token secret 07 x32, family 44 x16, challenge 0c x16, device key 31, app key 32, chip signature 5b x64, client 3.14.159",
+                "token secret 07 x32, family 44 x16, exporter e7 x64, device key 31, app key 32, key of the recovery way 34, chip signature 5b x64, client 3.14.159",
                 "ok",
             )
         })

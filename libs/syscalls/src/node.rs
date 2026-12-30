@@ -25,10 +25,20 @@ pub enum Node {
     Store,
     /// `azinit logship`: it sends the log to its database.
     Logs,
+    /// `azinit door`: it speaks to strangers over QUIC and hands each question to the store. It opens nothing itself.
+    Door,
+    /// `azinit keys`: it has the secret keys of the server and signs what the store asks for. It opens nothing itself.
+    Keys,
+    /// `azinit rows`: it reads the answers of the control service.
+    Rows,
+    /// `azinit copy`: it brings copies to a store outside and back.
+    Copy,
+    /// `azinit setup-door`: between the owner's computer and an order, on a server that was started from the ISO. It opens nothing itself.
+    Installer,
 }
 
 impl Node {
-    pub const ALL: [Node; 2] = [Node::Store, Node::Logs];
+    pub const ALL: [Node; 7] = [Node::Store, Node::Logs, Node::Door, Node::Keys, Node::Rows, Node::Copy, Node::Installer];
 
     /// The word for it in the second column of node.txt.
     #[must_use]
@@ -36,7 +46,17 @@ impl Node {
         match self {
             Node::Store => "store",
             Node::Logs => "logs",
+            Node::Door => "door",
+            Node::Keys => "keys",
+            Node::Rows => "rows",
+            Node::Copy => "copy",
+            Node::Installer => "installer",
         }
+    }
+
+    /// Whether a line is for this program. `whose` is `all`, or words with commas between them: `store,logs`.
+    fn is_in(self, whose: &str) -> bool {
+        whose == "all" || whose.split(',').any(|word| word == self.word())
     }
 }
 
@@ -46,7 +66,7 @@ fn open(node: Node) -> BTreeMap<&'static str, Option<Vec<Line>>> {
     for line in part_of(LIST, "open") {
         let words: Vec<&'static str> = line.split(' ').collect();
         let [name, whose, rule @ ..] = words.as_slice() else { continue };
-        if *whose != "both" && *whose != node.word() {
+        if !node.is_in(whose) {
             continue;
         }
         let lines = out.entry(*name).or_insert_with(|| Some(Vec::new()));
@@ -59,6 +79,14 @@ fn open(node: Node) -> BTreeMap<&'static str, Option<Vec<Line>>> {
         }
     }
     out
+}
+
+/// The calls that are refused to one program without a line in the log.
+fn quiet(node: Node) -> impl Iterator<Item = &'static str> {
+    part_of(LIST, "quiet").filter_map(move |line| {
+        let (name, whose) = line.split_once(' ').unwrap_or((line, "all"));
+        node.is_in(whose).then_some(name)
+    })
 }
 
 /// The error of a value that the list does not have: what a kernel says that does not know it.
@@ -97,7 +125,7 @@ pub fn compiled(machine: Machine, node: Node) -> Vec<Step> {
         then.push(answer(OPEN));
         add(name, then);
     }
-    for name in part_of(LIST, "quiet") {
+    for name in quiet(node) {
         add(name, vec![answer(NOT_THERE)]);
     }
     out.push(answer(said(NOT_THERE)));

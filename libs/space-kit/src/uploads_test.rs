@@ -34,7 +34,7 @@ pub(crate) fn put_box(space: &Space, by: &Service, at: &str, path: &str, data: &
         space: hex(space.id.as_bytes()),
         path: path.to_string(),
         size: data.len() as u64,
-        hash: hex(&super::blake3_256(data)),
+        hash: super::data_hash(data),
         at: super::now(),
         from,
     };
