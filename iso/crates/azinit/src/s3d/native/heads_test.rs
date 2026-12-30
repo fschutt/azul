@@ -5,6 +5,7 @@ use azlin_regbase::SpaceId;
 use azlin_seams::Epoch;
 use azlin_wire::refuse::{BadRequest, Conflict, Lost, Refusal, WhyBad, WhyWait};
 
+use super::super::session::Guest;
 use super::super::test_bed::*;
 use super::*;
 

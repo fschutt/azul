@@ -29,11 +29,12 @@ use azlin_regbase::{
     Exporter, FamilyId, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MemberId,
     MetaGroupId, PolicyEpoch, SpaceId,
 };
+use azlin_registry::{MemRegistry, RegistryRead, StoreError};
 use azlin_seams::Epoch;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{MapEpoch, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
-use azlin_wire::refuse::{Refusal, WhyWait};
+use azlin_wire::refuse::{Leader, Refusal, WhyWait};
 use azlin_wire::values::{CredentialBytes, ObjectLength, PublicKey, ReadBytes, Signatures};
 use azlin_wire::verbs::{
     Caller, Condition, Covers, HasMap, Hello, HelloBody, HowMuch, Load, ObjectClass, ObjectGet,
@@ -44,6 +45,7 @@ use futures::Stream;
 use tokio::sync::{mpsc, Notify};
 
 use super::account::{Account, Around, Home, Move};
+use super::allowed::{by_the_credential, Asker, By, May, Said, Seen, Whether};
 use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
 use super::credential::Judge;
 use super::names::{Bucket, Place, Shelf};
@@ -117,6 +119,10 @@ pub(crate) struct World {
     pub(crate) fault: Option<Fault>,
     /// How many bodies may still move at the same time.
     pub(crate) turns: usize,
+    /// What this node knows about the rights of a person, instead of what his credential says.
+    pub(crate) rights: HashMap<MemberId, May>,
+    /// What the leader of the metadata group knows. It can be more than this node does. When it catches up, it has that too.
+    pub(crate) rights_of_the_leader: HashMap<MemberId, May>,
 }
 
 /// A node of its own.
@@ -162,6 +168,8 @@ impl Desk {
                 map: Some(3),
                 fault: None,
                 turns: 8,
+                rights: HashMap::new(),
+                rights_of_the_leader: HashMap::new(),
             }),
             silent: Notify::new(),
             speaks: Notify::new(),
@@ -339,6 +347,15 @@ impl Desk {
     }
 }
 
+/// What a list of rights says about somebody. One that does not have him leaves it to his credential.
+fn may_by(rights: &HashMap<MemberId, May>, whether: &Whether) -> May {
+    let known = match &whether.asker {
+        Asker::Known(known) => rights.get(&known.who.member),
+        Asker::Stranger => None,
+    };
+    known.cloned().unwrap_or_else(|| by_the_credential(whether))
+}
+
 /// Gives its place back.
 pub(crate) struct Turn(Arc<Desk>);
 
@@ -387,6 +404,36 @@ impl Store for Arc<Desk> {
 
     fn standing(&self) -> Standing {
         Desk::around(self).standing
+    }
+
+    async fn may(&self, whether: &Whether) -> Read<May> {
+        Read::Known(may_by(&Desk::around(self).rights, whether))
+    }
+
+    async fn look<T: Send + 'static>(
+        &self,
+        whether: &Whether,
+        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+    ) -> Read<Seen<T>> {
+        match may_by(&Desk::around(self).rights, whether) {
+            May::Yes(_) => {}
+            may_not => return Read::Known(Seen::MayNot(may_not)),
+        }
+        match rows(&MemRegistry::new()) {
+            Ok(answer) => Read::Known(Seen::Answer(answer)),
+            Err(_) => Read::NotKnown(Why::Unreadable),
+        }
+    }
+
+    async fn catch_up(&self) -> Result<(), NodeError> {
+        self.unread()?;
+        let mut around = Desk::around(self);
+        around.rights = around.rights_of_the_leader.clone();
+        Ok(())
+    }
+
+    async fn leader(&self) -> Leader {
+        Leader::Electing
     }
 
     fn load(&self) -> Load {
@@ -456,7 +503,12 @@ impl Store for Arc<Desk> {
         write_session(
             Arc::clone(&self.stage.shards),
             Arc::clone(&self.stage.view),
-            |request| self.propose(request),
+            |request| async move {
+                match self.propose(By::OwnWork, request).await? {
+                    Said::Done(said) => Ok(said),
+                    Said::RightGone => Err(NodeError::Internal("own work (test)".to_string())),
+                }
+            },
             |_| {},
             bucket.as_str(),
             None,
@@ -469,15 +521,26 @@ impl Store for Arc<Desk> {
         .await
     }
 
-    async fn propose(&self, request: RaftRequest) -> Result<RaftResponse, NodeError> {
+    async fn propose(&self, by: By, request: RaftRequest) -> Result<Said, NodeError> {
         self.silence(request.kind()).await;
-        self.propose_now(request)
+        match &by {
+            By::Asker { whether, .. } => {
+                match may_by(&Desk::around(self).rights_of_the_leader, whether) {
+                    May::Yes(_) => {}
+                    May::Never | May::Smaller | May::Ended | May::Behind => {
+                        return Ok(Said::RightGone);
+                    }
+                }
+            }
+            By::OwnWork => {}
+        }
+        self.propose_now(request).map(Said::Done)
     }
 
     async fn forget(&self, written: &BodyWritten) {
         let session = written.session.unwrap();
         let _ = self
-            .propose(RaftRequest::SessionAbort { session, at: 0 })
+            .propose(By::OwnWork, RaftRequest::SessionAbort { session, at: 0 })
             .await;
     }
 

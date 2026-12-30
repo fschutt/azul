@@ -807,6 +807,73 @@ fn a_price_lock_renews_once() {
     assert_eq!(renewed_by(&db), Some(id));
 }
 
+/// Who can write the database gives himself an old price: a paid checkout of last year that was never sold here, or the old
+/// price list on a real one. Neither carries the server's seal, so neither renews anything. The same real checkout, as the
+/// server wrote it, does.
+#[test]
+fn a_price_that_somebody_gave_himself_is_not_renewed() {
+    let strict = |change: &str| {
+        let (svc, db, key) = renewable("approved", "1TB");
+        svc.cfg.lock().unwrap().unsealed_rows_count = false;
+        let master = crate::sqlite_db::master_of_these_tests();
+        let settings = crate::tax_settings::Settings::default()
+            .replace(&master, azlin_tax::Day::from_unix(T0));
+        ready(svc.dbs.biz.commit(&settings)).expect("the tax settings");
+        let old = "select * from checkouts where id = 'ck_old'";
+        let rows = ready(svc.dbs.biz.query(old, vec![])).expect("the old checkout");
+        let sold = crate::money_seal::Sale::of("ck_old", &rows.first().expect("one row"));
+        let seal = crate::money_seal::seal(&master, &sold.msg());
+        db.exec(&format!("update checkouts set mac = '{seal}'"));
+        db.exec(&format!("update checkouts set {change}"));
+        let r = renew(&svc, &key);
+        (r.status, db.count("from checkouts"), body_of(&r))
+    };
+    let (status, checkouts, said) = strict("months = 12");
+    assert_eq!((status, checkouts), (201, 2), "as it was sold: {said}");
+    for change in [
+        "mac = null",
+        "ladder_version = 2",
+        "ladder_version = null",
+        "currency = 'PLN'",
+        "amount_cents = 1",
+    ] {
+        let (status, checkouts, said) = strict(change);
+        assert_eq!((status, checkouts), (500, 1), "{change}: {said}");
+    }
+}
+
+/// The checkout that a renewal continues is gone when the renewal is paid. Nobody can say any more what its price was, or
+/// whether another renewal had it. So the payment buys nothing and is no sale; it is money that goes back.
+#[test]
+fn a_renewal_with_a_missing_row_pays_nothing_out_and_books_nothing() {
+    let (svc, db, key) = renewable("approved", "1TB");
+    let r = renew(&svc, &key);
+    let id = body_of(&r)["checkout_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(r.status, 201, "{}", body_of(&r));
+    db.exec("delete from checkouts where id = 'ck_old'");
+    let paid = ready(crate::payments::approve(&svc, &id, T0 + 60)).expect_err("not approved");
+    assert_eq!(
+        (paid.status, body_of(&paid)["error"].clone()),
+        (409, json!("lock_used"))
+    );
+    let status = one(
+        &db,
+        &format!("select status from checkouts where id = '{id}'"),
+    );
+    assert_eq!(status.as_deref(), Some("declined"));
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        0,
+        "no sale"
+    );
+    assert_eq!(db.count("from signup_handoff"), 0, "no drive");
+    // and a renewal that is asked for now finds nothing that it could continue
+    assert_eq!(renew(&svc, &key).status, 404);
+}
+
 /// TESTREVIEW27 (price_tests.rs:685) on Turso's SQL: two tries of one checkout under one
 /// idempotency key at the same moment. The second's lookup finds no kept answer; the first keeps
 /// its answer before the second commits; the second's kept answer meets the first's primary key

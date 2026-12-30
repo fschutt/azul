@@ -11,7 +11,7 @@ use crate::account::{
 };
 use crate::digest::registry_digest;
 use crate::store::{Change, RegistryRead, RegistryStore};
-use crate::testkit::filler_signer;
+use crate::testkit::{filler_signer, from_map};
 
 /// The payments (or operator) key of this number.
 fn key(n: u8) -> SignerPublic {
@@ -33,7 +33,7 @@ fn anchors_of(payments: Vec<KeyWindow>) -> AnchorSet {
     AnchorSet {
         payments,
         operator: vec![window(&key(0x01), None)],
-        map_epoch: 5,
+        from: from_map(5),
         ..AnchorSet::default()
     }
 }
@@ -128,7 +128,7 @@ fn s9d_23_every_window_of_the_key_and_no_other() {
     );
     assert_eq!(after.operator, stored.operator);
     assert_eq!(after.identity, stored.identity);
-    assert_eq!(after.map_epoch, stored.map_epoch);
+    assert_eq!(after.from, stored.from);
 }
 
 /// A row that does not verify is `forbidden` and changes nothing (also for a key the anchors do not
@@ -283,7 +283,7 @@ fn s9d_23_carry_revocations_keeps_what_a_new_map_forgets() {
             window(&key(0x64), None),
         ],
         operator: vec![window(&key(0x09), None)],
-        map_epoch: 6,
+        from: from_map(6),
         ..AnchorSet::default()
     };
     let carried = carry_revocations(&stored, incoming.clone());
@@ -300,7 +300,7 @@ fn s9d_23_carry_revocations_keeps_what_a_new_map_forgets() {
     );
     assert_eq!(carried.payments[3].revoked_from, None, "a new key");
     assert_eq!(carried.operator, incoming.operator);
-    assert_eq!(carried.map_epoch, 6);
+    assert_eq!(carried.from, from_map(6));
     // a stored revocation is carried onto every incoming window of its key
     let two_windows = AnchorSet {
         payments: vec![window(&a, None), window(&a, None)],
@@ -330,7 +330,7 @@ fn s9d_23_a_row_writes_only_the_anchors() {
     assert!(applied.events.is_empty() && applied.effects.is_empty());
     for change in &applied.changes {
         match change {
-            Change::PutAnchors(anchors) => assert_eq!(anchors.map_epoch, 5),
+            Change::PutAnchors(anchors) => assert_eq!(anchors.from, from_map(5)),
             other => panic!("a key revocation wrote {other:?}"),
         }
     }

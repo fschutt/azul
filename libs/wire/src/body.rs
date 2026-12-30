@@ -1,6 +1,6 @@
 //! How long the body behind a header may be.
 
-use crate::bad::Bad;
+use crate::{bad::Bad, head::Header};
 
 /// The length of a body, as the header in front of it says. A reader asks for it before it reads the body, and stops at the first byte too many.
 #[must_use]
@@ -50,6 +50,38 @@ impl BodyLength {
             BodyLength::UpTo(_) if length == 0 => Err(Bad::Body),
             BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_) => Ok(()),
         }
+    }
+}
+
+/// A body that is written like a header, and whose fields can contradict each other. A question or an answer has this for its header itself
+/// ([`crate::question::Ask::check`]).
+pub trait Body: Header {
+    /// What one field says about another.
+    ///
+    /// # Errors
+    ///
+    /// Two fields that contradict each other, or a list that is not in order.
+    fn check(&self) -> Result<(), Bad>;
+
+    /// The way to read such a body. [`Header::decode`] alone does not compare its fields.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that are not this body, or [`Body::check`].
+    fn read(bytes: &[u8]) -> Result<Self, Bad> {
+        let body = Self::decode(bytes)?;
+        body.check()?;
+        Ok(body)
+    }
+
+    /// The bytes of a body whose fields fit together.
+    ///
+    /// # Errors
+    ///
+    /// [`Body::check`], or [`Header::encode`].
+    fn write(&self) -> Result<Vec<u8>, crate::bad::NotWritten> {
+        self.check()?;
+        self.encode()
     }
 }
 
