@@ -174,7 +174,12 @@ impl Renewer<'_> {
                 self.keys(host, &site, network, clock(), memory, log);
             }
             if site.acme_file().is_file() {
-                let out = is_shared.and_then(|network| cert_out::order_due(&site, host, &network.list, &network.own, hosts.len()));
+                let out = is_shared.and_then(|network| {
+                    // Each read of a certificate proves its key, which takes time. So it is read only when the note has one that is out.
+                    cert_out::shown_out(&site)?;
+                    let in_use = acme_site::leaf_of_site(&site, host, self.limits, clock())?;
+                    cert_out::order_due(&site, host, &network.list, &network.own, hosts.len(), &in_use)
+                });
                 self.site(host, &site, out, clock(), rng, memory, log);
                 self.share(host, &site, clock(), memory, log);
             }

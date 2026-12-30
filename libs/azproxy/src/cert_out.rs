@@ -212,7 +212,7 @@ pub fn is_out(site: &Store, leaf: &[u8; 32]) -> bool {
     note_of(site).is_some_and(|note| note.find(leaf).is_some_and(|known| known.stand.is_out()))
 }
 
-/// The certificate that the website shows and whose key a server has that went, for the other servers.
+/// The certificate that the website showed at the last look and whose key a server has that went, for the other servers.
 #[must_use]
 pub fn shown_out(site: &Store) -> Option<[u8; 32]> {
     note_of(site)?.certificates.iter().find(|known| matches!(known.stand, Stand::Out { .. })).map(|known| known.leaf)
@@ -330,14 +330,17 @@ fn place(site: &Store, host: &str, list: &ServerList, own: &str) -> u64 {
     (at + usize::from(is_there)) as u64
 }
 
-/// The time at which this server orders a new certificate, because a server that went has the key of the one in use. `None` when nobody has. `sites`: how many
-/// websites this server has.
+/// The time at which this server orders a new certificate, because a server that went has the key of the one in use. `None` when nobody has. `in_use` is the digest
+/// of the certificate in the file of the website, `sites` says how many websites this server has.
+///
+/// The note alone does not say which one is in use: when the state folder cannot be written, the new certificate is in its place and the note still has the old one as
+/// the one that is shown. Each pass would order one more, and the authority gives five in a week.
 #[must_use]
-pub fn order_due(site: &Store, host: &str, list: &ServerList, own: &str, sites: usize) -> Option<u64> {
-    let since = note_of(site)?.certificates.iter().find_map(|known| match known.stand {
-        Stand::Out { since, .. } => Some(since),
-        Stand::Good | Stand::ToRevoke { .. } | Stand::Over => None,
-    })?;
+pub fn order_due(site: &Store, host: &str, list: &ServerList, own: &str, sites: usize, in_use: &[u8; 32]) -> Option<u64> {
+    let since = match note_of(site)?.find(in_use)?.stand {
+        Stand::Out { since, .. } => since,
+        Stand::Good | Stand::ToRevoke { .. } | Stand::Over => return None,
+    };
     let span = (sites as u64).saturating_mul(APART).min(MOST_SPREAD);
     // By the website alone: all servers have the same order of the websites.
     Some(since + FIRST + acme_site::spread(host.as_bytes(), span) + NEXT_SERVER * place(site, host, list, own))
