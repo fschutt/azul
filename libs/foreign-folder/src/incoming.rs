@@ -392,7 +392,7 @@ fn reads_as(folder: &Dir, name: &str, parts: &[&'static str]) -> Result<Option<&
 /// `config` for `con\u{fb01}g` and `hooks` for `hook\u{17f}`, and some servers also take the wide letters of a Japanese keyboard for the usual ones. So the
 /// name is written with the letters of ASCII that Unicode has for its own. A sign without one is left out, because a disk can pass over a sign that nobody
 /// sees. Then `con\u{fb01}g` could be `config`, and `\u{dc}bersicht` is nothing that git knows.
-fn could_be(name: &str, part: &str) -> bool {
+pub(crate) fn could_be(name: &str, part: &str) -> bool {
     // Windows leaves these out at the end
     let is_left_out = ['.', ' '];
     if name.is_ascii() {

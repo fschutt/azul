@@ -202,13 +202,13 @@ class Bed:
         return self.app("AzWorkspace", name, self.start(form) + login + there_ + [step for step in steps if step not in first], env, ["--screen", "workspace"])
 
 
-def send(form, note, what):
-    """The steps of Sam: the folder, Send to admin, the form, Send."""
+def send(form, note, what, first=False):
+    """The steps of Sam: the folder, Send to admin, the form, Send. The `first` time he checks the box for the code of the admin."""
     if form == "phone":
         pick = ROW_PHONE + SHARE_PHONE + shot(f"{what}: Share has Send to admin") + click(text="Send to admin", ms=2500)
     else:
         pick = ROW + click(text="Share", ms=300) + shot(f"{what}: the ribbon group Pages has Send to admin") + click(text="Send to admin", ms=2500)
-    return pick + there("#__azdrive_send_admin", "#__azdrive_send_go") + field("#__azdrive_send_name", "Sam Sender") + field("#__azdrive_send_note", note) + shot(f"{what}: Send to admin") + click("#__azdrive_send_go", ms=6000) + there("#__azdrive_sent_state_0", "#__azdrive_sent_code") + shot(f"{what}: Sent pages, it waits")
+    return pick + there("#__azdrive_send_admin", "#__azdrive_send_go") + field("#__azdrive_send_name", "Sam Sender") + field("#__azdrive_send_note", note) + (click("#__azdrive_send_compared", ms=300) if first else []) + shot(f"{what}: Send to admin") + click("#__azdrive_send_go", ms=6000) + there("#__azdrive_sent_state_0", "#__azdrive_sent_code") + shot(f"{what}: Sent pages, it waits")
 
 
 def sent(form, words, what):
@@ -231,7 +231,7 @@ def main():
         bed.ada("1-ada-takes-requests", "desktop", login + there("#workspace-requests-take") + take + there("#workspace-requests-me", "#workspace-requests-none") + shot("Ada takes requests on the shared drive"))
 
         bed.page(1, CLOSED)
-        bed.sam("2-sam-sends", "desktop", send("desktop", "Winter sale", "Sam sends a page"))
+        bed.sam("2-sam-sends", "desktop", send("desktop", "Winter sale", "Sam sends a page", first=True))
         bed.note("nothing is served before the approval", "Winter sale" not in bed.served(), bed.served()[:100])
         read = click("#workspace-requests-look", ms=2500) + there("#workspace-request-open-0") + shot("Ada sees the request of a new sender") + click("#workspace-request-open-0", ms=3000)
         read += there("#workspace-request-code", "#workspace-request-base", "#workspace-request-group-host", "#workspace-request-goes-to") + shot("What this page asks for: the first version of a new sender")

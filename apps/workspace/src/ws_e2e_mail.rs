@@ -48,7 +48,7 @@ use azworkspace_core::{
 use crate::{
     ws::Ws,
     ws_e2e::{made_key, press, reset},
-    ws_fakes::{Offline, SampleSsh},
+    ws_fakes::{Offline, SampleDoor, SampleSsh},
     ws_mail_fakes::{self, Port25Sample, RelaySample},
     ws_mail_relay::{self, RelayAct},
     ws_mail_reputation::{self, RepAct},
@@ -121,7 +121,8 @@ fn start_with(ws: &mut Ws, sample: Port25Sample, relay: RelaySample) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.services.ssh = Arc::new(SampleSsh::with_relay(sample, relay));
+    ws.services.ssh = Arc::new(SampleSsh::with_relay(relay));
+    ws.services.door = Arc::new(SampleDoor::with_port25(sample));
     // the name a provider like Linode asks for in the ticket
     ws.drafts.mail.set(MailField::ContactName, SAMPLE_CONTACT);
     ws.open_section(Section::Mail);

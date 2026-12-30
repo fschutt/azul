@@ -4,7 +4,7 @@
 //! One card per domain. Some findings come from what the app already knows: SPF, DKIM and DMARC are
 //! rows of the last DNS check of the domain. The rest needs a look: the reverse name of the server
 //! address (asked from this computer), the block lists and the delivery rates of the last day (asked
-//! from the server, in one call over SSH). "Check now" makes the look. A look is made once and never
+//! from the server, in one order). "Check now" makes the look. A look is made once and never
 //! repeated by itself.
 //!
 //! With a relay for the domain the mail leaves from the addresses of the relay. The reverse name and
@@ -18,7 +18,7 @@
 //! Mail keep a history of the same numbers: the monitoring takes a look of its own now and then
 //! ([`monitor_sources`]) and writes four numbers for each domain.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -30,12 +30,10 @@ use azworkspace_core::{
     dns::DnsLookup,
     limits::Limits,
     metrics::{self, source::Source},
-    rep_dmarc,
-    rep_dmarc_server::Read,
     rep_dnsbl::{self, BlResult, BlStatus, DNSBLS},
     rep_look,
-    reputation::{self, Delivery, Inputs, Rdns, CARDS},
-    ssh::Target,
+    reputation::{self, Inputs, Rdns, CARDS},
+    server_orders::watch::{Asks, Deliveries, Reports},
     vm::facts::reverse_dns_words,
     words::Words,
 };
@@ -43,10 +41,11 @@ use azworkspace_core::{
 use crate::{
     ws::{Services, Ws},
     ws_actions::{work, Act, Effect},
-    ws_jobs::{self, Next, WsJob},
+    ws_jobs::{self, Next, WsJob, WsResult},
     ws_look::{self, button, button_text, card, controls, dot, heading, idle_button, line_row, muted, plain},
     ws_mail_work::MailAct,
     ws_nav::Section,
+    ws_orders::Way,
     Manager,
 };
 
@@ -76,9 +75,9 @@ pub(crate) struct Look {
     /// What the block lists said.
     pub(crate) lists: Vec<BlResult>,
     /// The outcomes of the mail of the last day, when the log could be read.
-    pub(crate) delivery: Option<Delivery>,
+    pub(crate) delivery: Option<Deliveries>,
     /// The DMARC reports the server has read, when the server could be asked for them.
-    pub(crate) dmarc: Option<Read>,
+    pub(crate) dmarc: Option<Reports>,
     /// Why the server could not be asked (the lists and the delivery rates are then missing).
     pub(crate) server: Option<Words>,
 }
@@ -89,7 +88,7 @@ pub(crate) struct Look {
 #[derive(Clone)]
 pub(crate) enum Job {
     /// The look at one domain.
-    Look { domain: String, ip: Option<String>, relay: bool, target: Target, services: Services },
+    Look { domain: String, ip: Option<String>, relay: bool, way: Way, services: Services },
 }
 
 /// What a job found.
@@ -103,17 +102,18 @@ fn job(job: Job) -> WsJob {
 }
 
 /// Runs `job`. Blocking.
-pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
+pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> Answer {
     match job {
-        Job::Look { domain, ip, relay, target, services } => {
-            let look = look_at(&services, &target, &domain, ip, relay, limits);
+        Job::Look { domain, ip, relay, way, services } => {
+            let look = look_at(&services, &way, &domain, ip, relay, limits);
+            way.tell(emit);
             Answer::Looked { domain, look }
         }
     }
 }
 
-fn look_at(services: &Services, target: &Target, domain: &str, ip: Option<String>, relay: bool, limits: &Limits) -> Look {
-    let found = rep_look::look(services.ssh.as_ref(), services.reverse_dns().as_ref(), target, domain, ip, relay, limits);
+fn look_at(services: &Services, way: &Way, domain: &str, ip: Option<String>, relay: bool, limits: &Limits) -> Look {
+    let found = rep_look::look(way, services.reverse_dns().as_ref(), domain, ip, relay, limits);
     Look { at: azul_appkit::update::unix_now(), ip: found.ip, rdns: found.rdns, lists: found.lists, delivery: found.delivery, dmarc: found.dmarc, server: found.server }
 }
 
@@ -159,19 +159,20 @@ fn server_ip(ws: &Ws, domain: &str) -> Option<String> {
     server.ipv4.clone().or_else(|| server.host.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string()))
 }
 
-/// The way in to the mail server of `domain`, when it has its key and its confirmed code.
-fn server_of(ws: &Ws, domain: &str) -> Option<Target> {
+/// The way to the mail server of `domain`, when it has its key and its confirmed code.
+fn server_of(ws: &Ws, domain: &str) -> Option<Way> {
     let id = ws_jobs::mail_server_of(ws, domain)?;
     ws.workspace.server(&id)?.host_key.as_ref()?;
-    ws_jobs::target_of(ws, &id)
+    Way::to(ws, &id)
 }
 
 /// The looks the monitoring takes now and then, as history for the graphs: one for each mail domain
-/// whose server can be asked. The monitor asks each one at most every six hours.
-pub(crate) fn monitor_sources(ws: &Ws) -> Vec<Arc<dyn Source>> {
+/// whose server can be asked. The monitor asks each one at most every six hours. `servers`: the ways of the
+/// monitoring to the servers, by their ids.
+pub(crate) fn monitor_sources(ws: &Ws, servers: &BTreeMap<String, Arc<dyn Asks>>) -> Vec<Arc<dyn Source>> {
     let relays: Vec<String> = ws.workspace.domains.iter().filter(|d| ws.mail_ui.relay.settings.for_domain(&d.name).is_some()).map(|d| d.name.clone()).collect();
     let dns: Arc<dyn DnsLookup> = Arc::from(ws.services.reverse_dns());
-    metrics::source_reputation::sources(&crate::ws_monitor::readable(ws), &ws.known_hosts(), &crate::ws_monitor::ssh_of(ws), &dns, &relays)
+    metrics::source_reputation::sources(&ws.workspace, servers, &dns, &relays)
 }
 
 /// `act` on the state.
@@ -181,7 +182,7 @@ pub(crate) fn reduce(ws: &mut Ws, what: RepAct, out: &mut Vec<Effect>) {
             if ws.running > 0 || ws.mail_ui.rep.pending.is_some() || ws.workspace.domain(&domain).is_none() {
                 return;
             }
-            let Some(target) = server_of(ws, &domain) else {
+            let Some(way) = server_of(ws, &domain) else {
                 ws.notice = Some(Words::new("azworkspace-rep-need-server"));
                 return;
             };
@@ -189,7 +190,7 @@ pub(crate) fn reduce(ws: &mut Ws, what: RepAct, out: &mut Vec<Effect>) {
             let ip = server_ip(ws, &domain);
             ws.mail_ui.rep.pending = Some(domain.clone());
             let services = ws.services.clone();
-            work(ws, "azworkspace-busy-reputation", job(Job::Look { domain, ip, relay, target, services }), out);
+            work(ws, "azworkspace-busy-reputation", job(Job::Look { domain, ip, relay, way, services }), out);
         }
         RepAct::FixDns(domain) => {
             if ws.workspace.domain(&domain).is_some() {
@@ -221,7 +222,6 @@ pub(crate) fn findings_of(ws: &Ws, domain: &str) -> Vec<Check> {
     let relay = ws.mail_ui.relay.settings.for_domain(domain).is_some();
     let look = ws.mail_ui.rep.look_of(domain);
     let ip = look.and_then(|l| l.ip.clone()).or_else(|| server_ip(ws, domain));
-    let summary = look.and_then(|l| l.dmarc.as_ref()).map(|read| rep_dmarc::summarise(&read.reports));
     let inputs = Inputs {
         domain,
         server_ip: ip.as_deref(),
@@ -229,7 +229,7 @@ pub(crate) fn findings_of(ws: &Ws, domain: &str) -> Vec<Check> {
         records: &entry.records,
         rdns: look.and_then(|l| l.rdns.as_ref()),
         lists: look.map_or(&[][..], |l| l.lists.as_slice()),
-        dmarc: summary.as_ref(),
+        dmarc: look.and_then(|l| l.dmarc.as_ref()),
         delivery: look.and_then(|l| l.delivery.as_ref()),
         age_days: None,
     };
@@ -269,7 +269,7 @@ pub(crate) fn state_json(ws: &Ws) -> serde_json::Value {
                 "domain": d.name,
                 "looked": look.is_some(),
                 "ip": look.and_then(|l| l.ip.clone()),
-                "dmarc_reports": look.and_then(|l| l.dmarc.as_ref()).map(|read| read.reports.len()),
+                "dmarc_reports": look.and_then(|l| l.dmarc.as_ref()).map(|read| read.reports),
                 "findings": findings_of(ws, &d.name).iter().map(|c| serde_json::json!({ "id": c.id, "level": level_name(c.level) })).collect::<Vec<_>>(),
             })
         })

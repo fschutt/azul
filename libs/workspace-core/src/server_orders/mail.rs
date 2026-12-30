@@ -1,17 +1,41 @@
 //! The orders about the mail server, with their answers as sentences.
 
-use azlin_orders::{Ended, Left};
+use azlin_orders::{Ended, Left, SecretText};
+pub use azlin_root::mail::{NewPassword, Others};
 use azlin_root::{
-    mail::{Address, Done, DriveCopy, Locked, NewPassword, No, Order, Others, Password, Renewed, WaysIn},
+    mail::{Address, Done, DriveCopy, Locked, No, Order, Password, Renewed, WaysIn},
     Seen,
 };
 
 use super::{Known, OwnedServer, Rng, Sent};
 use crate::{
-    access::mail::{Ended as EndedSignIns, GONE, UNSURE},
     stalwart_plan::Secret,
+    test_mail::TestMail,
     words::{Outcome, Words},
 };
+
+/// The key of the words that say that the server has no such mailbox.
+pub const GONE: &str = "azworkspace-password-no-mailbox";
+/// The key of the words that say that the change was sent and no answer came: the old password may be gone.
+pub const UNSURE: &str = "azworkspace-password-unsure";
+
+/// What ended with a new password.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct EndedSignIns {
+    pub app_passwords: usize,
+    pub api_keys: usize,
+    pub passkeys: usize,
+    /// Programs that were signed in without a password of their own (OAuth grants).
+    pub programs: usize,
+    /// Addresses the server told about new mail (push subscriptions).
+    pub notices: usize,
+    /// App passwords, API keys and passkeys that stay, because the admin wants it so.
+    pub kept: usize,
+    /// The second look did not find what it should: nobody can say that the old sign-ins ended.
+    pub unsure: bool,
+    /// What could not be ended or not be proven, in the words for the admin. The new password is set all the same.
+    pub open: Vec<Words>,
+}
 
 /// How a new mailbox got its password.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,9 +45,18 @@ pub enum Made {
     AsTyped,
 }
 
+/// How somebody got a password for a mailbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Got {
+    /// The mailbox is new.
+    Mailbox(Made),
+    /// The mailbox was there. The password is shown once and kept nowhere.
+    NewPassword { password: Secret, ended: Box<EndedSignIns> },
+}
+
 type SentMail = Sent<azlin_root::Done, azlin_root::No, Words>;
 
-fn address_of(address: &str) -> Outcome<Address> {
+pub(super) fn address_of(address: &str) -> Outcome<Address> {
     Address::try_from(address.to_string()).map_err(|_| Words::new("azworkspace-mail-failed").arg("address", address).arg("detail", ""))
 }
 
@@ -65,25 +98,28 @@ impl OwnedServer<'_> {
 
     fn of_mail_no(&self, address: &str, no: azlin_root::No) -> Words {
         let azlin_root::No::Mail(no) = no else { return self.refused(&no) };
+        let domain = address.split_once('@').map_or("", |(_, domain)| domain);
         match no {
             No::NotUp => Words::new("azworkspace-mail-admin-nobody"),
             No::OtherProgram => Words::new("azworkspace-mail-admin-port"),
             No::ListenerNotKnown => Words::new("azworkspace-mail-admin-unknown"),
             No::NotThere => self.words("azworkspace-mail-no-server"),
-            No::NoDomain => Words::new("azworkspace-mail-no-domain").arg("domain", address.split_once('@').map_or("", |(_, domain)| domain)),
+            No::NoDomain => Words::new("azworkspace-mail-no-domain").arg("domain", domain),
             No::NoMailbox => Words::new(GONE).arg("address", address),
             No::NotAMailbox => Words::new("azworkspace-password-not-a-mailbox").arg("address", address),
             No::AddressTaken => Words::new("azworkspace-mail-address-taken").arg("address", address),
             No::NoPassword => Words::new("azworkspace-mail-password-unfit"),
+            No::NotStored => self.words("azworkspace-mail-not-stored"),
             No::Administrator
             | No::NotLetIn
             | No::Answer
             | No::Refused
             | No::NoRandom
-            | No::NotStored
             | No::NotWritten
             | No::NotStarted
-            | No::OldTokens => self.refused(&no),
+            | No::OldTokens
+            | No::NotReloaded => self.refused(&no),
+            No::Program(no) => self.of_program_no(domain, no),
         }
     }
 
@@ -96,7 +132,9 @@ impl OwnedServer<'_> {
             | azlin_root::Done::PortOpen { .. }
             | azlin_root::Done::PortClosed
             | azlin_root::Done::UpdatesOn
-            | azlin_root::Done::Accounts(_) => Err(self.no_answer()),
+            | azlin_root::Done::Drive(_)
+            | azlin_root::Done::Accounts(_)
+            | azlin_root::Done::Watch(_) => Err(self.no_answer()),
         }
     }
 
@@ -107,11 +145,11 @@ impl OwnedServer<'_> {
     /// The words of the connection, `azworkspace-orders-<reason>`, or why the mail server does not have the mailbox now.
     pub fn add_mailbox(&self, known: &mut Known, address: &str, password: NewPassword, rng: &mut dyn Rng) -> Outcome<Made> {
         let sent = self.mail(known, Order::AddMailbox { address: address_of(address)?, password }, rng);
-        match self.mail_done(address, sent)? {
-            Done::Added(Password::Made { password }) => Ok(Made::ByTheServer(Secret::new(password.expose()))),
-            Done::Added(Password::AsTyped) => Ok(Made::AsTyped),
-            Done::Renewed(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
-        }
+        let Done::Added(password) = self.mail_done(address, sent)? else { return Err(self.no_answer()) };
+        Ok(match password {
+            Password::Made { password } => Made::ByTheServer(Secret::new(password.expose())),
+            Password::AsTyped => Made::AsTyped,
+        })
     }
 
     /// Gives the mailbox a new password that the server makes, and ends what was signed in with the old one. The password comes back once.
@@ -125,9 +163,21 @@ impl OwnedServer<'_> {
         if let Sent::Ended(Ended::NotKnown(_)) = sent {
             return Err(Words::new(UNSURE).arg("address", address));
         }
-        match self.mail_done(address, sent)? {
-            Done::Renewed(renewed) => Ok((Secret::new(renewed.password.expose()), ended(address, &renewed))),
-            Done::Added(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
+        let Done::Renewed(renewed) = self.mail_done(address, sent)? else { return Err(self.no_answer()) };
+        Ok((Secret::new(renewed.password.expose()), ended(address, &renewed)))
+    }
+
+    /// Sees to it that the mailbox is there and that somebody has its password. One that the server has already gets a new password, and nothing that the
+    /// old one opened goes on.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnedServer::new_password`] and [`OwnedServer::add_mailbox`].
+    pub fn make_mailbox(&self, known: &mut Known, address: &str, rng: &mut dyn Rng) -> Outcome<Got> {
+        match self.new_password(known, address, Others::End, rng) {
+            Ok((password, ended)) => Ok(Got::NewPassword { password, ended: Box::new(ended) }),
+            Err(words) if words.key == GONE => self.add_mailbox(known, address, NewPassword::FromServer, rng).map(Got::Mailbox),
+            Err(words) => Err(words),
         }
     }
 
@@ -141,10 +191,20 @@ impl OwnedServer<'_> {
         if let Sent::Ended(Ended::NotKnown(_)) = sent {
             return Err(Words::new(UNSURE).arg("address", address));
         }
-        match self.mail_done(address, sent)? {
-            Done::Locked(locked) => Ok(locked),
-            Done::Added(_) | Done::Renewed(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
-        }
+        let Done::Locked(locked) = self.mail_done(address, sent)? else { return Err(self.no_answer()) };
+        Ok(locked)
+    }
+
+    /// Sends a mail to the mailbox and looks for it there. `password` is the one of the mailbox.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection, `azworkspace-orders-<reason>`, `azworkspace-test-mail-address-bad`, or why the mail server cannot be asked.
+    pub fn try_mailbox(&self, known: &mut Known, address: &str, password: &Secret, rng: &mut dyn Rng) -> Outcome<TestMail> {
+        let to = Address::try_from(address.to_string()).map_err(|_| Words::new("azworkspace-test-mail-address-bad").arg("address", address))?;
+        let sent = self.mail(known, Order::TryMailbox { address: to, password: SecretText::new(password.expose().to_string()) }, rng);
+        let Done::Tried(tried) = self.mail_done(address, sent)? else { return Err(self.no_answer()) };
+        Ok(TestMail { address: address.to_string(), tried })
     }
 
     /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before.
@@ -157,10 +217,8 @@ impl OwnedServer<'_> {
         if let Sent::Ended(Ended::Stopped { why, left: Left::AsBefore }) = sent {
             return Err(Words::new("azworkspace-access-mail-admin").arg("detail", format!("{why:?}")));
         }
-        match self.mail_done("", sent)? {
-            Done::NewAdministrator => Ok(()),
-            Done::Added(_) | Done::Renewed(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) => Err(self.no_answer()),
-        }
+        let Done::NewAdministrator = self.mail_done("", sent)? else { return Err(self.no_answer()) };
+        Ok(())
     }
 }
 

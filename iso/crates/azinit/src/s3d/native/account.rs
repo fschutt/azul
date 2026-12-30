@@ -78,11 +78,14 @@ impl Writes {
 }
 
 impl Account {
-    /// The account of a row, at the time `now`. A row that was deleted is no account, so whoever has one asks
-    /// that first.
+    /// The account of a row, at the time `now`. The row of a deleted account stands there for a while, and such an
+    /// account is closed: its devices hear that, and not that they are strangers.
     #[must_use]
     pub fn of(row: &Row, around: Around, now: LeaderTime) -> Account {
         let mut states = Vec::new();
+        if row.deleted_at.is_some() {
+            states.push(DriveAccess::Closed);
+        }
         if let Some(until) = row.ban_until {
             states.push(if after(now, UnixSecs::new(until)) {
                 DriveAccess::Closed

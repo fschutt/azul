@@ -5,7 +5,10 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 
 use super::*;
-use crate::fixture::{even, grid, link, map_key, map_key_of, root, root_of, vouched, vouched_by};
+use crate::fixture::{
+    even, grid, issuer, issuer_for, link, map_key, map_key_for, map_key_of, root, root_of, vouched,
+    vouched_by, CLUSTER,
+};
 use crate::map::{
     Classes, GroupKey, KeyNumbers, PaymentsKey, Rule, StorageClass, VoterCount, MAX_TEXT,
 };
@@ -16,7 +19,7 @@ const T0: i64 = 1_760_000_000;
 fn chain(key: &MapKey, n: u64) -> Vec<(ClusterMap, MapRow)> {
     let mut out = Vec::new();
     let mut m = grid(1, 1, 12, Rule::ONE_SERVER, even);
-    m.cluster = "eu1".into();
+    m.cluster = CLUSTER.into();
     m.created_at = T0;
     for _ in 0..n {
         let row = key.sign(&m).expect("signs");
@@ -28,14 +31,14 @@ fn chain(key: &MapKey, n: u64) -> Vec<(ClusterMap, MapRow)> {
 
 /// The root of the fixtures vouches for `key`, from T0 on.
 fn anchored(key: &MapKey) -> MapTrust {
-    key_trust(Some(&root().id()), &[], &[vouched(key, T0)])
+    key_trust(Some(&issuer()), &[], &[vouched(key, T0)])
 }
 
 /// Generation 0 from T0 on, generation 1 an hour later.
 fn two_generations() -> (MapKey, MapKey, MapTrust) {
     let (k0, k1) = (map_key(0), map_key(1));
     let rows = [vouched(&k0, T0), vouched(&k1, T0 + 3600)];
-    let trust = key_trust(Some(&root().id()), &[], &rows);
+    let trust = key_trust(Some(&issuer()), &[], &rows);
     assert_eq!(trust.trusted().len(), 2, "{:?}", trust.refused());
     (k0, k1, trust)
 }
@@ -212,7 +215,11 @@ fn a_node_that_knows_no_root_takes_no_map() {
     let (_, row) = chain(&key, 1).remove(0);
     let none = key_trust(None, &[], &[vouched(&key, T0)]);
     assert_eq!(verify_row(&none, &row, T0), Err(Refusal::NoTrustedKey));
-    let other = key_trust(Some(&root_of(2).id()), &[], &[vouched(&key, T0)]);
+    let other = key_trust(
+        Some(&issuer_for(&root_of(2), CLUSTER)),
+        &[],
+        &[vouched(&key, T0)],
+    );
     assert_eq!(verify_row(&other, &row, T0), Err(Refusal::NoTrustedKey));
 }
 
@@ -228,6 +235,62 @@ fn a_map_that_names_another_root_is_refused() {
     let refusal = verify_row(&anchored(&key), &row, T0).expect_err("another root");
     assert_eq!(refusal, Refusal::OtherRoot);
     assert!(refusal.alerts());
+}
+
+/// The key of the cluster for trials signs a map that says it is of the customers' cluster, and the key of the customers signs one that
+/// says it is of the trials. Our crate signs neither; made by hand, both are refused.
+#[test]
+fn a_map_of_another_cluster_of_the_same_root_is_refused() {
+    let ours = map_key(0);
+    let trials = map_key_for(issuer_for(&root(), "trials"), 0, 1);
+    let map = chain(&ours, 1).remove(0).0;
+    assert!(trials.sign(&map).is_err());
+    let by_trials = signed_text(&trials, 1, &text_of(&map));
+    let both = key_trust(
+        Some(&issuer()),
+        &[],
+        &[vouched(&trials, T0), vouched(&ours, T0)],
+    );
+    assert_eq!(
+        verify_row(&both, &by_trials, T0),
+        Err(Refusal::BadSignature { key_gen: 0 })
+    );
+
+    let mut renamed = map;
+    renamed.cluster = "trials".into();
+    assert!(ours.sign(&renamed).is_err());
+    let row = MapRow {
+        cluster: "trials".into(),
+        ..signed_text(&ours, 1, &text_of(&renamed))
+    };
+    let refusal = verify_row(&anchored(&ours), &row, T0).expect_err("another cluster");
+    assert_eq!(refusal, Refusal::OtherCluster);
+    assert!(refusal.alerts());
+}
+
+/// One key for the map and another one for the prices: what each of them signs counts for its own purpose alone.
+#[test]
+fn a_key_signs_only_what_the_root_lets_it_sign() {
+    let key = map_key(0);
+    let (_, row) = chain(&key, 1).remove(0);
+    let with = |uses: &[Use]| {
+        let word = root().vouch(&key, Uses::of(uses), 0, T0).expect("a vouch");
+        key_trust(Some(&issuer()), &[], &[word])
+    };
+    let list = b"a price list";
+    let signature = key.sign_prices(list).expect("signs");
+    let judge = |trust: &MapTrust| check_signature(trust, Purpose::Prices, 0, list, &signature, T0);
+    let refusal = Refusal::NotItsUse { key_gen: 0 };
+
+    let for_maps = with(&[Use::Map, Use::Seeds]);
+    assert!(verify_row(&for_maps, &row, T0).is_ok());
+    assert_eq!(judge(&for_maps), Err(refusal.clone()));
+    let for_prices = with(&[Use::Prices]);
+    assert_eq!(judge(&for_prices), Ok(()));
+    assert_eq!(verify_row(&for_prices, &row, T0), Err(refusal.clone()));
+    assert!(refusal.alerts());
+    // a map brings its list of the seeds, so a key that may not sign one signs no map either
+    assert_eq!(verify_row(&with(&[Use::Map]), &row, T0), Err(refusal));
 }
 
 #[test]
@@ -1311,7 +1374,7 @@ fn a_map_without_the_numbers_of_its_group_is_refused() {
 fn golden() -> ClusterMap {
     let key = |n: u8| PublicKeys::from_bytes(&[n; crate::keys::PUBLIC_BYTES]).expect("a key");
     let mut m = grid(2, 1, 1, Rule::ONE_SERVER, even);
-    m.cluster = "eu1".into();
+    m.cluster = CLUSTER.into();
     m.operator = "Azlin".into();
     m.root = root().id();
     m.epoch = 7;
@@ -1331,6 +1394,7 @@ fn golden() -> ClusterMap {
         .expect("a class");
     m.meta_eligible = vec![1, 2];
     m.voters = VoterCount::One;
+    m.receipts_needed = 2;
     m.groups = vec![GroupKey {
         group: 0,
         key: key(7),
@@ -1357,11 +1421,11 @@ fn golden() -> ClusterMap {
     m
 }
 
-/// The golden map of form 1, `golden/map-1.json`, with the names filled in that a test cannot compute: the text and its hash were made
+/// The golden map of form 2, `golden/map-2.json`, with the names filled in that a test cannot compute: the text and its hash were made
 /// by a program in another language, so this holds the form and not only the code to itself.
 #[test]
 fn the_golden_map_reads_and_is_written_the_same() {
-    let text = include_str!("../golden/map-1.json").trim_end();
+    let text = include_str!("../golden/map-2.json").trim_end();
     let mut map = golden();
     map.root = RootId::from_bytes([0xab; 48]);
     map.prev = MapHash::from_bytes([0xcd; 48]);
@@ -1376,7 +1440,7 @@ fn the_golden_map_reads_and_is_written_the_same() {
     assert_eq!(text_of(&map), text);
     assert_eq!(
         map_hash(&map).to_string(),
-        include_str!("../golden/map-1.sha384").trim_end()
+        include_str!("../golden/map-2.sha384").trim_end()
     );
 }
 
@@ -1410,14 +1474,14 @@ fn the_signature_of_another_document_is_none_of_a_map() {
     let trust = anchored(&key);
     let (_, row) = chain(&key, 1).remove(0);
     let bytes = row.body.as_bytes();
-    let sig = key.sign_document(bytes).expect("signs");
+    let sig = key.sign_prices(bytes).expect("signs");
     let judge = |purpose, sig: &str| check_signature(&trust, purpose, 0, bytes, sig, T0);
-    assert_eq!(judge(Purpose::Document, &sig), Ok(()));
+    assert_eq!(judge(Purpose::Prices, &sig), Ok(()));
     let (over_map, over_seeds) = row.signatures().expect("two signatures");
     assert_eq!(judge(Purpose::Map, over_map), Ok(()));
     let crossed = Err(Refusal::BadSignature { key_gen: 0 });
     assert_eq!(judge(Purpose::Map, &sig), crossed);
-    assert_eq!(judge(Purpose::Document, over_map), crossed);
+    assert_eq!(judge(Purpose::Prices, over_map), crossed);
     assert_eq!(judge(Purpose::Seeds, over_seeds), crossed);
 }
 
@@ -1429,7 +1493,7 @@ fn a_document_is_signed_for_the_name_that_the_apps_check() {
 
     let key = map_key(0);
     let policy = Policy::strongest();
-    let signature = key.sign_document(b"a price list").expect("signs");
+    let signature = key.sign_prices(b"a price list").expect("signs");
     let signature = STANDARD.decode(signature).expect("base64");
     let set = sig::SigSet::from_bytes(&signature, &policy.limits).expect("a set of signatures");
     let public = STANDARD
@@ -1470,7 +1534,7 @@ fn another_operators_map_is_not_taken() {
     let mut map = chain(&map_key(0), 1).remove(0).0;
     map.root = theirs.id();
     let row = key.sign(&map).expect("signs");
-    let trust = key_trust(Some(&root().id()), &[], &[vouched_by(&theirs, &key, T0)]);
+    let trust = key_trust(Some(&issuer()), &[], &[vouched_by(&theirs, &key, T0)]);
     let out = accept(&trust, None, "eu1", &[row], T0);
     assert_eq!(refused(&out), [(1, Refusal::NoTrustedKey)]);
 }

@@ -52,6 +52,16 @@ const DEAD_AFTER: u32 = 50;
 /// The longest path a socket can have on every system.
 const SOCKET_PATH_MAX: usize = 100;
 
+/// Whether what came back is whole.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub enum Judged {
+    /// The tool that put it back or the check of the file found no fault.
+    #[default]
+    Whole,
+    /// SQLite had no answer, and this is why. The file can be damaged.
+    NoAnswer(String),
+}
+
 /// What came back.
 #[derive(Debug, Default)]
 pub struct Proof {
@@ -65,6 +75,7 @@ pub struct Proof {
     pub tool: String,
     /// Events, views, foreign keys and the like of a mysql dump that the scratch copy goes without.
     pub left_out: u64,
+    pub judged: Judged,
 }
 
 fn failed(code: &str, text: impl std::fmt::Display) -> Failure {
@@ -287,6 +298,7 @@ fn database(cx: &mut Ctx<'_, '_>, test: &Test<'_>, engine: &str, kind: &str, bas
         rows,
         tool,
         left_out: made.left_out,
+        judged: Judged::Whole,
     })
 }
 
@@ -296,22 +308,37 @@ fn write_scratch(test: &Test<'_>, path: &Path) -> Result<(), Failure> {
     part.commit()
 }
 
+/// What the check of the scratch copy means for the test.
+///
+/// # Errors
+///
+/// For a damaged file.
+fn judged(health: sqlite::Health) -> Result<Judged, Failure> {
+    match health {
+        sqlite::Health::Whole | sqlite::Health::RowsBreakRules(_) => Ok(Judged::Whole),
+        sqlite::Health::CannotTell(why) => Ok(Judged::NoAnswer(super::plain(why.trim()).chars().take(200).collect())),
+        sqlite::Health::Damaged(why) => Err(restore::damaged(WHAT, &why, "The copy of this test is removed")),
+    }
+}
+
 fn sqlite_file(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, limits: sqlite::Limits, work: &Path) -> Result<Proof, Failure> {
     let path = work.join("scratch.db");
     let plan = restore_plan::plan(&options(cx, "sqlite", kind, &path.display().to_string(), work)?, &*cx.parts.runner)?;
-    let mut allowance = match &plan.sink {
+    let (mut allowance, health) = match &plan.sink {
         Sink::File => {
             write_scratch(test, &path)?;
             let mut allowance = sqlite::Allowance::of(limits, &path);
-            restore::in_words(restore::check_file(&path, &mut allowance, WHAT)?, WHAT, "The copy of this test is removed")?;
-            allowance
+            let health = restore::check_file(&path, &mut allowance, WHAT)?;
+            (allowance, health)
         }
         Sink::Sqlite => {
             perm::write_file(&path, b"", 0o600, true)?;
-            restore::run_sql(&path, limits, WHAT, &mut |out| test.checked.read(test.drive, out, test.secret, &Control::none()))?.allowance
+            let ran = restore::run_sql(&path, limits, WHAT, &mut |out| test.checked.read(test.drive, out, test.secret, &Control::none()))?;
+            (ran.allowance, ran.health)
         }
         Sink::Tool(_) => return Err(Failure::new(exit::FAILED, "bad-plan", "no tool restores a sqlite file".to_string())),
     };
+    let judged = judged(health)?;
     let (tables, rows) = sqlite::count(&path, &mut allowance).map_err(|why| failed("restore-not-read", why))?;
     Ok(Proof {
         things: "tables",
@@ -320,6 +347,7 @@ fn sqlite_file(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, limits: sqlite::Li
         rows,
         tool: sqlite::name(),
         left_out: 0,
+        judged,
     })
 }
 
@@ -404,6 +432,7 @@ fn redis(cx: &Ctx<'_, '_>, test: &Test<'_>, base: &str, work: &Path) -> Result<P
         rows: keys.iter().sum(),
         tool,
         left_out: 0,
+        judged: Judged::Whole,
     })
 }
 

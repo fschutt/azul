@@ -1,13 +1,18 @@
 //! The orders about the mail server on a server (Stalwart). It is a program of its own: `azlin-root` talks to it as its administrator.
 
+pub mod program;
+pub mod relays;
 pub mod ways;
 
 use std::collections::BTreeSet;
 
-use azlin_orders::SecretText;
+use azlin_orders::{Attached, Does, Role, SecretText};
 use serde::{Deserialize, Serialize};
 
-use self::ways::{EndedWays, Mailboxes, Way, WholeServer};
+use self::{
+    relays::{OldRelays, Relays},
+    ways::{EndedWays, Mailboxes, Way, WholeServer},
+};
 use crate::Seen;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +34,29 @@ pub enum Order {
     /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before. All programs that read or send
     /// mail here sign in again.
     NewAdministrator,
+    /// The mail of these domains goes through their relays from now on, and the mail of all others goes directly. A relay that is not in the list goes,
+    /// with its password.
+    SetRelays { relays: Relays },
+    /// How much mail a program may put into a mailbox in an hour. The mail server starts again with it.
+    SetUploads { uploads: Uploads },
+    /// Sends a message to the mailbox, looks for it there with this password, and deletes it.
+    TryMailbox {
+        address: Address,
+        #[serde(with = "azlin_orders::secret")]
+        password: SecretText,
+    },
+    /// Something about the program of the mail server itself.
+    Program(program::Order),
+}
+
+/// The limit for mail that is put into a mailbox and did not come over the network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Uploads {
+    /// The one from before [`Uploads::Many`].
+    Usual,
+    /// So much that a whole mailbox can come back at once.
+    Many,
 }
 
 /// What a new password does to the other ways into the mailbox: app passwords, API keys and passkeys.
@@ -128,6 +156,68 @@ impl Order {
             Order::ListServer => "mail-list-server",
             Order::EndWays { .. } => "mail-end-ways",
             Order::NewAdministrator => "mail-new-administrator",
+            Order::SetRelays { .. } => "mail-set-relays",
+            Order::SetUploads { .. } => "mail-set-uploads",
+            Order::TryMailbox { .. } => "mail-try-mailbox",
+            Order::Program(order) => order.word(),
+        }
+    }
+
+    /// Whether it changes the server.
+    #[must_use]
+    pub fn does(&self) -> Does {
+        match self {
+            Order::ListMailboxes { .. } | Order::ListServer => Does::Looks,
+            Order::AddMailbox { .. }
+            | Order::NewPassword { .. }
+            | Order::LockMailbox { .. }
+            | Order::EndWays { .. }
+            | Order::NewAdministrator
+            | Order::SetRelays { .. }
+            | Order::SetUploads { .. }
+            // a message comes and goes
+            | Order::TryMailbox { .. } => Does::Changes,
+            Order::Program(order) => order.does(),
+        }
+    }
+
+    /// Who may give it at least. Admins manage the people of a workspace, and mailboxes are a part of that.
+    #[must_use]
+    pub fn least(&self) -> Role {
+        match self {
+            // read. No answer holds a password
+            Order::ListMailboxes { .. } | Order::ListServer => Role::Admin,
+            // an admin can give anybody a new password, also an owner, and read their mail with it. The mail server lets its administrator do the same,
+            // and somebody has to help a person who forgot the password. It gives no right on this server
+            Order::AddMailbox { .. } | Order::NewPassword { .. } => Role::Admin,
+            // take ways away
+            Order::LockMailbox { .. } | Order::EndWays { .. } => Role::Admin,
+            // the new password goes into a file of root, and no answer has it
+            Order::NewAdministrator => Role::Admin,
+            // a relay reads the mail that leaves through it. An admin can read the mailboxes themselves already
+            Order::SetRelays { .. } => Role::Admin,
+            // one of two limits, for people who can sign in
+            Order::SetUploads { .. } => Role::Admin,
+            // whoever gives it has the password already
+            Order::TryMailbox { .. } => Role::Admin,
+            Order::Program(order) => order.least(),
+        }
+    }
+
+    #[must_use]
+    pub fn attached(&self) -> Attached {
+        match self {
+            Order::Program(order) => order.attached(),
+            Order::AddMailbox { .. }
+            | Order::NewPassword { .. }
+            | Order::LockMailbox { .. }
+            | Order::ListMailboxes { .. }
+            | Order::ListServer
+            | Order::EndWays { .. }
+            | Order::NewAdministrator
+            | Order::SetRelays { .. }
+            | Order::SetUploads { .. }
+            | Order::TryMailbox { .. } => Attached::Nothing,
         }
     }
 }
@@ -142,6 +232,23 @@ pub enum Done {
     WholeServer(WholeServer),
     EndedWays(EndedWays),
     NewAdministrator,
+    Relays(OldRelays),
+    Uploads(Uploads),
+    Tried(Tried),
+    Program(program::Done),
+}
+
+/// What became of the message to a mailbox. The time is the one from the moment when the mail server took it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tried {
+    /// The mailbox has another password. Nothing was sent.
+    NotLetIn,
+    /// The mail server did not take the message.
+    NotTaken,
+    /// It took the message, which was not in the mailbox after this time.
+    Late { seconds: u64 },
+    Arrived { seconds: u64 },
 }
 
 /// What a lock did. The old password is out in any case, also when another part could not be done.
@@ -303,6 +410,9 @@ pub enum No {
     NoPassword,
     /// The password could not be written down for the program that copies the mail into the drive, so no mailbox was made.
     NotStored,
+    /// The mail server has the new settings, and works with the old ones until it starts again.
+    NotReloaded,
+    Program(program::No),
 }
 
 #[cfg(test)]

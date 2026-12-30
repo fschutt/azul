@@ -9,19 +9,23 @@
 //! it is paced: one query a second, at most [`MAX_QUERIES`] a run.
 //!
 //! The same work is done in two ways with the same rules: [`check`] asks through a [`DnsLookup`]
-//! (the app, or a test with a name server of its own), and [`dnsbl_script`] is the script the
-//! server runs with `dig`, `host` or `getent` (whichever it has); [`parse_dnsbl`] reads its answer.
+//! (a test with a name server of its own), and [`questions`] are the names that the mail server asks
+//! ([`crate::rep_look`]); [`Asked::judge`] reads its answers.
 //!
 //! Where it may differ from the real lists: the zones, the return codes of ZEN and DBL and the
 //! error codes are from the pages named in [`Dnsbl::facts`]; the other lists are from memory
 //! (unverified, said in the table). The free service of Spamhaus is for light, non-commercial use:
 //! a company that sends a lot may need their paid service ([`TERMS`]).
 
+use std::net::Ipv4Addr;
+
+use azlin_root::names::DnsName;
+
 use crate::{
     dns::{normalize_name, DnsLookup, Kind},
     limits::Limits,
     mail_relay::Fact,
-    stalwart_plan::{sh_quote, values},
+    server_orders::Seen,
     timing::Pace,
 };
 
@@ -221,48 +225,38 @@ pub fn check(dns: &dyn DnsLookup, pace: &dyn Pace, lists: &[Dnsbl], address: &st
     results
 }
 
-/// The script the server runs: for each list that fits, the test entry and the subject, one a
-/// second. It prints `AZ-DNSBL=<id>=<answers>` and `AZ-DNSBL=<id>-test=<answers>`. No secret is in
-/// it. `None` when the address or the domain is not fit to put in a script.
+/// One list with the two names to ask it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub list: Dnsbl,
+    pub test: DnsName,
+    pub subject: DnsName,
+}
+
+/// The names to ask the lists that fit, at most [`MAX_QUERIES`] in all.
 #[must_use]
-pub fn dnsbl_script(lists: &[Dnsbl], address: &str, domain: &str, limits: &Limits) -> Option<String> {
-    let mut text = String::from(
-        "ask() {\n  if command -v dig >/dev/null 2>&1; then dig +short +time=3 +tries=1 A \"$1\" 2>/dev/null | grep -E '^[0-9.]+$' | head -n 4 | tr '\\n' ' '\n  elif command -v host >/dev/null 2>&1; then host -W 3 -t A \"$1\" 2>/dev/null | sed -n 's/.* has address //p' | head -n 4 | tr '\\n' ' '\n  else getent ahostsv4 \"$1\" 2>/dev/null | awk '{print $1}' | sort -u | head -n 4 | tr '\\n' ' '\n  fi\n}\nFIRST=1\nlook() { if [ \"$FIRST\" = 0 ]; then sleep 1; fi; FIRST=0; printf 'AZ-DNSBL=%s=%s\\n' \"$1\" \"$(ask \"$2\")\"; }\n",
-    );
-    let mut asked = 0;
-    for list in lists {
+pub fn questions(lists: &[Dnsbl], address: &str, domain: &str, limits: &Limits) -> Vec<Asked> {
+    let one = |list: &Dnsbl| {
         let subject = match list.target {
             Target::Address => address,
             Target::Domain => domain,
         };
-        let Some(name) = query_name(list, subject, limits) else { continue };
-        if asked + 2 > MAX_QUERIES {
-            break;
-        }
-        asked += 2;
-        text.push_str(&format!("look {} {}\nlook {} {}\n", sh_quote(&format!("{}-test", list.id)), sh_quote(&test_name(list)), sh_quote(list.id), sh_quote(&name)));
-    }
-    if asked == 0 {
-        return None;
-    }
-    Some(text)
+        let subject = DnsName::try_from(query_name(list, subject, limits)?).ok()?;
+        Some(Asked { list: *list, test: DnsName::try_from(test_name(list)).ok()?, subject })
+    };
+    lists.iter().filter_map(one).take(MAX_QUERIES / 2).collect()
 }
 
-/// Reads the answer of [`dnsbl_script`]. A list whose test line or subject line is missing is `Unclear`.
-#[must_use]
-pub fn parse_dnsbl(stdout: &str, lists: &[Dnsbl], limits: &Limits) -> Vec<BlResult> {
-    let lines = values(stdout, "AZ-DNSBL", limits.name_chars * 4);
-    let answers = |id: &str| -> Option<Vec<String>> {
-        lines.iter().find_map(|l| {
-            let (key, rest) = l.split_once('=')?;
-            (key == id).then(|| rest.split_whitespace().take(4).map(str::to_string).collect())
-        })
-    };
-    lists
-        .iter()
-        .filter(|l| lines.iter().any(|line| line.split_once('=').is_some_and(|(k, _)| k == l.id)))
-        .map(|list| BlResult { id: list.id, name: list.name, target: list.target, status: judge(answers(&format!("{}-test", list.id)).as_deref(), answers(list.id).as_deref()) })
-        .collect()
+impl Asked {
+    /// What the list said, by the addresses that the server found for the two names.
+    #[must_use]
+    pub fn judge(&self, test: &Seen<Vec<Ipv4Addr>>, subject: &Seen<Vec<Ipv4Addr>>) -> BlResult {
+        let answers = |found: &Seen<Vec<Ipv4Addr>>| match found {
+            Seen::Known(addresses) => Some(addresses.iter().map(ToString::to_string).collect::<Vec<_>>()),
+            Seen::NotKnown => None,
+        };
+        BlResult { id: self.list.id, name: self.list.name, target: self.list.target, status: judge(answers(test).as_deref(), answers(subject).as_deref()) }
+    }
 }
 
 #[cfg(test)]

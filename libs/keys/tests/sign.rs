@@ -24,7 +24,7 @@ use azlin_keys::sign::{
 use azlin_keys::DeviceDirectory;
 use azlin_keys::{
     ChainSeq, DeviceId, DirectoryError, Domain, KeysError, Secret, SignError, SignKeypair,
-    Signature, UnixTime, VerifyAt, VerifyKey,
+    Signature, StrongKey, UnixTime, VerifyAt, VerifyKey,
 };
 #[cfg(feature = "test-support")]
 use azlin_keys::{
@@ -696,6 +696,10 @@ impl DeviceDirectory for Fixed {
         self.asked.set(self.asked.get() + 1);
         self.last.set(Some(at));
         self.answer
+    }
+
+    fn strong_key(&self, _device: &DeviceId, _at: VerifyAt) -> Result<StrongKey, DirectoryError> {
+        Ok(StrongKey::OnlyClassic)
     }
 }
 

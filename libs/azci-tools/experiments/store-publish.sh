@@ -81,7 +81,8 @@ check_ids() {
   local id
   for id in "$@"; do
     case "$id" in
-      '' | *[!0-9]*) echo "not a run id: $id" >&2; return 2 ;;
+      # each digit by itself: a range has the digits of other scripts too in some languages of the shell
+      '' | *[!0123456789]*) echo "not a run id: $id" >&2; return 2 ;;
     esac
   done
   return 0

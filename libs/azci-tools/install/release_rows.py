@@ -2,6 +2,8 @@
 """release_rows.py: what a release of the install source has to hold, its rows for the store, and whether a visitor gets it. release.sh calls it.
 
   release_rows.py whole PROGRAM PLATFORM[@LEVEL]=FILE...            is every file there, for both processors, made for the one it names, and no test build
+  release_rows.py risen NAME VERSION PLATFORM=FILE...               has a program that servers replace by its version a new version, when its bytes are new;
+                                                                    prints the lines that its release adds to released-programs.txt
   release_rows.py rows OUT_DIR PROGRAM VERSION SERIAL COMMIT        OUT_DIR/rows.json, one row for each file of the manifest, and to-sign.txt
   release_rows.py fetched OUT_DIR PROGRAM [ADDRESS]                 downloads the manifest and every file of it as a visitor does, and compares
 
@@ -33,6 +35,10 @@ NEEDED = {
     "azproxy": [f"{part}-{cpu}-linux" for part in SERVER_PARTS for cpu in PROCESSORS] + ["package-php", "package-php-browser", "licences"],
 }
 TRIES = 3
+# Every release of the programs that a server replaces by their version alone, one line for each file: NAME VERSION PLATFORM SHA-384.
+RELEASED = HERE / "released-programs.txt"
+# These files of a release are such a program: the part of the platform, and the name of the program.
+BY_VERSION = {"azproxy": {"root": "azlin-root"}}
 
 
 class Wrong(Exception):
@@ -127,6 +133,55 @@ def whole(program, entries):
     print(f"{program}: {len(platforms)} files, for both processors")
 
 
+def number(version):
+    """The three numbers of a version, to compare it with another one."""
+    if not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", version):
+        raise Wrong(f"'{version}' is not a version of three numbers")
+    return tuple(map(int, version.split(".")))
+
+
+def released():
+    """The lines of RELEASED: (name, version, platform, SHA-384)."""
+    lines = []
+    for line in RELEASED.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        words = tuple(line.split(" "))
+        if len(words) != 4 or not re.fullmatch(r"[0-9a-f]{96}", words[3]):
+            raise Wrong(f"{RELEASED} has a line that cannot be read: {line}")
+        number(words[1])
+        lines.append(words)
+    return lines
+
+
+def risen(name, version, entries):
+    """A server that has the version keeps its file. So other bytes under a version that is out already would never reach it."""
+    before, faults, new = [line for line in released() if line[0] == name], [], []
+    for entry in entries:
+        platform, equals, file = entry.partition("=")
+        if not equals:
+            raise Wrong(f"'{entry}' is not PLATFORM=FILE")
+        line = (name, version, platform, hashlib.sha384(pathlib.Path(file).read_bytes()).hexdigest())
+        for _, old, where, sha384 in before:
+            if where == platform and (number(old) > number(version) or (old == version and sha384 != line[3])):
+                faults.append(f"{platform}: version {old} is out" + (" with other bytes" if old == version else ""))
+        if line not in before:
+            new.append(" ".join(line))
+    if faults:
+        raise Wrong(f"{name} {version} would not replace what servers have. Raise the version in its Cargo.toml:\n  " + "\n  ".join(faults))
+    print("\n".join(new))
+
+
+def not_written_down(program, folder, listed):
+    """The files of this release that RELEASED does not name yet, though the next release is compared with it."""
+    known, parts, left = {line[2:] + line[:1] for line in released()}, BY_VERSION.get(program, {}), []
+    for platform, name, *_ in listed:
+        part, _, rest = platform.partition("-")
+        if part in parts and (rest, hashlib.sha384((folder / name).read_bytes()).hexdigest(), parts[part]) not in known:
+            left.append(name)
+    return left
+
+
 def manifest_files(text):
     """(platform, name, sha256, size, level) of each file line."""
     files = []
@@ -185,7 +240,8 @@ def download(address, sha256, size):
 def fetched(out, program, address, pause=5):
     folder, bad = out / program, 0
     wanted = [(kind, hashlib.sha256(data).hexdigest(), len(data)) for kind in ("manifest", "manifest.sig") for data in [(folder / kind).read_bytes()]]
-    wanted += [(name, sha256, size) for _, name, sha256, size, _ in manifest_files((folder / "manifest").read_text())]
+    listed = manifest_files((folder / "manifest").read_text())
+    wanted += [(name, sha256, size) for _, name, sha256, size, _ in listed]
     for name, sha256, size in wanted:
         for turn in range(TRIES):
             got, words = download(f"{address}/{program}/{name}", sha256, size)
@@ -199,6 +255,8 @@ def fetched(out, program, address, pause=5):
         print(f"{'ok  ' if got is Got.SAME else 'BAD '} {name}: {got.value}, {words}", flush=True)
     if bad:
         raise Wrong(f"{bad} of {len(wanted)} files of {program} do not reach a visitor as they were made")
+    if left := not_written_down(program, folder, listed):
+        raise Wrong(f"every file reaches a visitor, and {RELEASED} does not name {', '.join(left)}: commit the lines that `risen` printed")
     print(f"{program}: all {len(wanted)} files reach a visitor as they were made")
 
 
@@ -207,6 +265,8 @@ def main(argv):
         match argv:
             case ["whole", program, _, *_]:
                 whole(program, argv[2:])
+            case ["risen", name, version, _, *_]:
+                risen(name, version, argv[3:])
             case ["rows", out, program, version, serial, commit]:
                 rows(pathlib.Path(out), program, version, serial, commit)
             case ["fetched", out, program]:

@@ -170,7 +170,7 @@ pub(crate) fn open_document(signed: &SignedSettings, domain: &str, policy: &Poli
     }
 }
 
-fn key_failed(why: &str) -> Words {
+pub(crate) fn key_failed(why: &str) -> Words {
     Words::new("azworkspace-runners-sign-failed").arg("why", why)
 }
 

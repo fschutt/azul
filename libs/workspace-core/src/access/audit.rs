@@ -50,6 +50,8 @@ pub enum Act {
     HandedOver,
     /// A kept mailbox was let go.
     Released,
+    /// Programs that were stopped with an account of a server were started again.
+    StartedAgain,
     /// A thing on somebody else's mailbox was left there on purpose.
     Spared,
     /// The one at this computer said that a workspace of an earlier version is his, and is its owner since.

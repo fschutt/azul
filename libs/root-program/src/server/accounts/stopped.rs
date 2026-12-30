@@ -1,9 +1,12 @@
 //! What an account had running when it was ended, so that it can start again.
 //!
 //! ```text
-//! /var/lib/azlin-root/ended/1001.json    { "login": "clara", "units": [ site.service, was on ], "lingers": "yes", "files": [ crontab ] }
-//! /var/lib/azlin-root/ended/1001-0       her crontab, as it was
+//! /var/lib/azlin-root/ended/1001-3f0c5a7be1d29846.json    { "login": "clara", "units": [ site.service, was on ], "lingers": "yes", "files": [ crontab ] }
+//! /var/lib/azlin-root/ended/1001-3f0c5a7be1d29846-0       her crontab, as it was
 //! ```
+//!
+//! The name has the number of the account and the start of the digest of its login. When the account is deleted, a new one often gets the same number, and
+//! it has nothing to do with the old list.
 //!
 //! It is written before anything is stopped. When the server loses its power in the middle, the list has more than was stopped, and never less.
 
@@ -14,7 +17,10 @@ use std::{
 };
 
 use azlin_known::Read;
-use azlin_orders::server::{Content, Place};
+use azlin_orders::{
+    server::{Content, Place},
+    Digest,
+};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -46,22 +52,24 @@ struct Aside {
 /// The list of one account, and where it is.
 pub(super) struct List<'a> {
     place: &'a Place,
-    folder: PathBuf,
+    /// The path without an ending. The files that were put aside stand beside the list and have a number after it.
+    stem: PathBuf,
     file: PathBuf,
     stopped: Stopped,
 }
 
 impl<'a> List<'a> {
     fn paths(home: &Path, person: &Person) -> (PathBuf, PathBuf) {
-        let folder = home.join("ended");
-        let file = folder.join(format!("{}.json", person.account.user));
-        (folder, file)
+        let login = Digest::of(person.login.as_str().as_bytes()).to_string();
+        let stem = home.join("ended").join(format!("{}-{}", person.account.user, &login[..16]));
+        let file = stem.with_extension("json");
+        (stem, file)
     }
 
     fn load(place: &Place, file: &Path, person: &Person) -> Read<Result<Stopped, No>> {
         place.read(file, FILE_MOST).map(|content| match serde_json::from_slice::<Stopped>(&content.bytes) {
             Ok(stopped) if stopped.login == person.login => Ok(stopped),
-            // one that nobody can read, or the number of the user belonged to another account before
+            // one that nobody can read, or that somebody changed by hand
             Ok(_) | Err(_) => Err(No::NotRecorded),
         })
     }
@@ -69,8 +77,8 @@ impl<'a> List<'a> {
     /// Writes down what the account has now, on top of what an earlier order stopped. `home` is the folder of this program.
     pub(super) fn begin(server: Server<'a>, home: &Path, person: &Person, units: &[Unit]) -> Result<List<'a>, No> {
         let place = server.place;
-        let (folder, file) = List::paths(home, person);
-        place.make_folder(&folder, 0o700).map_err(|_| No::NotRecorded)?;
+        let (stem, file) = List::paths(home, person);
+        place.make_folder(&home.join("ended"), 0o700).map_err(|_| No::NotRecorded)?;
         let mut stopped = match List::load(place, &file, person) {
             Read::Known(stopped) => stopped?,
             Read::NotThere => Stopped { login: person.login.clone(), units: Vec::new(), lingers: Lingers::No, files: Vec::new() },
@@ -89,7 +97,7 @@ impl<'a> List<'a> {
         if lingers(place, person)? == Lingers::Yes {
             stopped.lingers = Lingers::Yes;
         }
-        let list = List { place, folder, file, stopped };
+        let list = List { place, stem, file, stopped };
         list.save()?;
         Ok(list)
     }
@@ -117,7 +125,7 @@ impl<'a> List<'a> {
         let _ = self.place.remove(&linger_file(person));
         let Ok(jobs) = jobs(self.place, person) else { return };
         for was in jobs {
-            let mut names = (0..=self.stopped.files.len()).map(|number| self.folder.join(format!("{}-{number}", person.account.user)));
+            let mut names = (0..=self.stopped.files.len()).map(|number| PathBuf::from(format!("{}-{number}", self.stem.display())));
             let Some(is) = names.find(|name| self.stopped.files.iter().all(|aside| aside.is != *name)) else { return };
             self.stopped.files.push(Aside { was: was.clone(), is: is.clone() });
             // a file that no list names would be lost
@@ -131,7 +139,7 @@ impl<'a> List<'a> {
 /// Starts again what was stopped, and answers with what did not start. The list keeps that part, for another try.
 pub(super) fn bring_back(server: Server<'_>, home: &Path, person: &Person) -> Result<BTreeSet<Runs>, No> {
     let place = server.place;
-    let (folder, file) = List::paths(home, person);
+    let (stem, file) = List::paths(home, person);
     let mut stopped = match List::load(place, &file, person) {
         Read::Known(stopped) => stopped?,
         Read::NotThere => return Err(No::NothingStopped),
@@ -175,7 +183,7 @@ pub(super) fn bring_back(server: Server<'_>, home: &Path, person: &Person) -> Re
     if stays_away.is_empty() {
         place.remove(&file).map_err(|_| No::NotRecorded)?;
     } else {
-        List { place, folder, file, stopped }.save()?;
+        List { place, stem, file, stopped }.save()?;
     }
     Ok(stays_away)
 }

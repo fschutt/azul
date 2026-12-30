@@ -12,13 +12,13 @@
 //!   `AZLIN_DRIVE_KEY_FILE` names (64 hex digits), never from the command line, where other
 //!   users of the computer could read it.
 //! - `drive://<drive id>` (empty: the current drive): an Azlin drive, in an S3 bucket. The
-//!   URL goes to `azdrive cloud --drive <id> git-remote <remote> <url>` with git's input and
+//!   URL goes to the azdrive beside this program, as `azdrive cloud --drive <id> git-remote <remote> <url>` with git's input and
 //!   output. The azdrive command line holds the account's credentials and the drive key, signs
 //!   the S3 requests and sends them through its HTTPS transport. This binary links no HTTP client.
 
 use std::io;
 
-use azlin_run_program::{Env, Input, Output, Program, Run, Time};
+use azlin_run_program::{installed_with, Env, Input, Output, Run, Time};
 
 use azul_storage::{
     crypto::DriveKey,
@@ -74,7 +74,8 @@ fn hand_to_azdrive(remote: &str, url: &str, drive: &str) -> Result<(), String> {
     }
     words.extend(["git-remote", remote, url]);
     let env = Env::WholeOfThePerson { because: "it takes the place of this program, which git started for the person" };
-    let ran = Run::new(Program::on_path("azdrive"), words, env, Time::NoLimit { because: "git talks with it, and closes the pipe at the end" })
+    let own = std::env::current_exe().map_err(|e| format!("the file of this program is not known: {e}"))?;
+    let ran = Run::new(installed_with(&own, "azdrive"), words, env, Time::NoLimit { because: "git talks with it, and closes the pipe at the end" })
         .input(Input::Ours)
         .out(Output::Ours)
         .err(Output::Ours)

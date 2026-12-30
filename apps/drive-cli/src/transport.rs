@@ -176,6 +176,8 @@ impl UreqTransport {
         directory_url: &str,
         now: u64,
     ) -> Result<UreqTransport, String> {
+        #[cfg(feature = "acme-test-roots")]
+        azlin_build_marker::weakened!("acme-test-roots", "it-trusts-the-roots-of-a-test-bed");
         let mut certificates = Vec::new();
         for item in ureq::tls::parse_pem(pem) {
             let item = item.map_err(|error| format!("the trust file is not PEM text: {error}"))?;

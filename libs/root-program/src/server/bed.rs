@@ -14,11 +14,12 @@ use azlin_orders::{
     server::{sockets::Protocol, Place},
     testing::Owned,
 };
+use azlin_run_program::Input;
 
 use super::{
     mail::{MailServer, Posted},
     sshd::ADDITION,
-    system::{Answered, System},
+    system::{text_of, Answered, Said, System},
     Root,
 };
 
@@ -115,12 +116,8 @@ impl Server {
     }
 }
 
-impl System for Rc<Server> {
-    fn path(&self, program: &str) -> Read<PathBuf> {
-        if self.missing.borrow().contains(program) { Read::NotThere } else { Read::Known(Path::new("/usr/sbin").join(program)) }
-    }
-
-    fn run(&self, program: &str, words: &[&str], input: &str, _time: Duration) -> Answered {
+impl Server {
+    fn answer(&self, program: &str, words: &[&str], input: &str) -> Answered {
         let call = [&[program][..], words].concat().join(" ");
         self.calls.borrow_mut().push(call.clone());
         if self.missing.borrow().contains(program) {
@@ -134,6 +131,7 @@ impl System for Rc<Server> {
             "sshd" => self.sshd(words),
             "nft" => self.nft(words, input),
             "systemctl" => Server::systemctl(words),
+            "dpkg-query" if words == ["-W", "-f", "${Version}", "openssh-server"] => Answered::Well("1:10.0p1-7".to_string()),
             "dpkg-query" if debian != Updating::NoDebian && words.contains(&"nftables") => {
                 if self.missing.borrow().contains("nft") { Answered::Badly } else { Answered::Well("installed".to_string()) }
             }
@@ -161,6 +159,16 @@ impl System for Rc<Server> {
             }
             other => panic!("{other}"),
         }
+    }
+}
+
+impl System for Rc<Server> {
+    fn path(&self, program: &str) -> Read<PathBuf> {
+        if self.missing.borrow().contains(program) { Read::NotThere } else { Read::Known(Path::new("/usr/sbin").join(program)) }
+    }
+
+    fn said(&self, program: &str, words: &[&str], input: Input, _time: Duration) -> Said {
+        self.answer(program, words, text_of(&input)).into()
     }
 }
 

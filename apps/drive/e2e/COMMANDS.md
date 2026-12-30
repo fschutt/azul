@@ -23,7 +23,8 @@ temporary folder (the data root, the drives file, Home, the caches, the sandboxe
 libazul must be built with the debug server, as for every `AZ_E2E` run, and with the test hooks
 (`cargo build --release -p azul-dll --features build-dll,test-hooks`; AzDrive with `--features
 test-hooks`): the scenarios keep their keyring in a file (`AZ_KEYRING_FILE`), a test switch that a
-libazul without the hooks - every shipped one - does not read. The runner passes no
+libazul without the hooks - every shipped one - does not read. The commands themselves are in an
+AzDrive with `--features test-hooks` only. The runner passes no
 command line to its per-file processes, so all of it is environment. `AZDRIVE_E2E_WORK` sets
 the sandboxes' parent folder; `AZDRIVE_E2E_KEEP=1` keeps them.
 
