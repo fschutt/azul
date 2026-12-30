@@ -114,8 +114,6 @@ pub struct AskedRefresh {
     pub shown: Vec<u8>,
     /// The exporter of the connection on which it came. The proof in the body is over it.
     pub exporter: Vec<u8>,
-    /// How often the cluster was set back to an older copy, from the operator's signed records.
-    pub restores: u64,
 }
 
 /// The body can have a token in it, so it is not printed.
@@ -153,6 +151,10 @@ pub trait Leads: Sync {
 
     fn now(&self) -> LeaderTime;
 
+    /// The number of the newest restore of the cluster, from the operator's signed records. A registry that was set back
+    /// to last week does not know that it was.
+    fn restores(&self) -> RestoreEpoch;
+
     /// Reads rows from one state of the leader's copy.
     fn look<T: Send + 'static>(
         &self,
@@ -170,6 +172,11 @@ impl Leads for Node {
 
     fn now(&self) -> LeaderTime {
         LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
+    }
+
+    fn restores(&self) -> RestoreEpoch {
+        // no restore writes a record of itself yet
+        RestoreEpoch::ZERO
     }
 
     async fn look<T: Send + 'static>(
@@ -237,7 +244,7 @@ pub async fn refresh(
             Ok(key) => key,
             Err(why) => return Ok(not_now("no credential key", &why)),
         };
-        let Prepared { cmd, pending } = prepare(asked)?;
+        let Prepared { cmd, pending } = prepare(asked, leader.restores())?;
         let (now, question) = (leader.now(), cmd.clone());
         let words = match leader.look(move |rows| before(rows, now, &question)).await? {
             Before::Yes(words) => words,
@@ -266,14 +273,14 @@ fn not_now(what: &'static str, why: &dyn std::fmt::Debug) -> Refreshed {
 }
 
 /// Draws the new token and the number of the credential, and makes the order.
-fn prepare(asked: &AskedRefresh) -> Result<Prepared, NodeError> {
+fn prepare(asked: &AskedRefresh, restores: RestoreEpoch) -> Result<Prepared, NodeError> {
     // the server in between has read the body already, so this is a fault of that server
     let broken = || NodeError::Internal("a question for a credential does not read".into());
     let exporter: [u8; Exporter::LEN] = asked.exporter.as_slice().try_into().map_err(|_| broken())?;
     let request = RefreshRequest {
         wire: Shown::decode(&asked.shown).map_err(|_| broken())?,
         exporter: Exporter::from_bytes(exporter),
-        restores: RestoreEpoch::new(asked.restores),
+        restores,
         // no message carries one of these two yet
         sso: None,
         attestation: None,
