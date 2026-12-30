@@ -227,6 +227,19 @@ impl<'a> Writers<'a> {
         roles.map(Role::caps).fold(Caps::NONE, union)
     }
 
+    /// The same for somebody who left his account at `left`. A role that had to wait gave him no right when the wait
+    /// was over only after that.
+    pub(crate) fn caps_of_who_left(
+        &self,
+        grantee: &Grantee,
+        place: ChainSeq,
+        left: UnixTime,
+    ) -> Caps {
+        let roles = self.roles_at(grantee, place);
+        let in_time = roles.filter(|role| !role.waited() || left >= role.counts_from);
+        in_time.map(Role::caps).fold(Caps::NONE, union)
+    }
+
     /// What the grantee's own grant allowed at this time.
     fn caps_then(&self, grantee: &Grantee, time: UnixTime) -> Caps {
         let roles = self.roles.get(grantee).into_iter().flatten();

@@ -174,7 +174,7 @@ pub use apply::{
     ReplayRefusal, ReplayStep, RequestWrapNeed, SpaceDelta, SpaceEffects, SpaceNotice, StopServing,
     WaitEnd, WrapNeed,
 };
-pub use by_proofs::{settle_by_proofs, take_by_proofs, ByProofs, NotTaken};
+pub use by_proofs::{settle_by_proofs, take_by_proofs, ByProofs, HeadsOf, NotTaken};
 pub use charge::{charge, Charge, ChargeRefusal};
 pub use codec::{read_entry, write_entry, EntryFault, ENTRY_LIMITS};
 pub use epochs::{chain_visible_to, epoch_authorized, EpochChainView, EpochRecord, SpaceChains};
