@@ -142,6 +142,22 @@ fn the_copy_of_before_answers_until_the_first_version_is_live_and_never_again() 
     assert_eq!(bed.shown(), None);
 }
 
+#[test]
+fn the_status_names_the_sites_that_visitors_still_get_from_before() {
+    let bed = bed();
+    let status = || {
+        let (mut out, config) = (Vec::new(), crate::config::Config { root: bed.base.root().to_path_buf(), ..crate::config::Config::default() });
+        crate::commands::status(&bed.now(), &config, &Limits::default(), NOW, None, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    bed.publishes(7, "");
+    assert!(!status().contains("from before"), "{}", status());
+    bed.goes_to(B);
+    assert!(status().contains(&format!("from before   {HOST}: visitors get the copy from the network before")), "{}", status());
+    bed.publishes(1, "");
+    assert!(!status().contains("from before"), "{}", status());
+}
+
 /// The server went on to a third network, or back to the first one, or into a network of the same name that was founded again.
 #[test]
 fn the_last_copy_that_answered_goes_on_in_each_further_network() {

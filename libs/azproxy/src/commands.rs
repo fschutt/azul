@@ -334,6 +334,15 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     say(out, &format!("network pages {}: {} (network-pages in the config file)", config.network_pages.word(), config.network_pages.sentence()))?;
     let names = proxy.site_names();
     say(out, &format!("sites         {} (at most {}, setting sites); memory for the pages {} MiB, {} KiB for each site at most (setting memory-mb)", names.len(), limits.sites, limits.memory_mb, limits.site_memory_bytes() / 1024))?;
+    match crate::store::served::Served::look(proxy) {
+        Ok(served) => {
+            let answer: Vec<String> = served.hosts_of_before().into_iter().filter_map(|(host, answers)| answers.then_some(host)).collect();
+            if !answer.is_empty() {
+                say(out, &format!("from before   {}: visitors get the copy from the network before (azproxy site list says more)", answer.join(", ")))?;
+            }
+        }
+        Err(failure) => say(out, &format!("from before   not known: {}", failure.message))?,
+    }
     let pinned_list = crate::memory::PinnedList::load(proxy).unwrap_or_default();
     let live_mem = crate::status::MemoryStatus::load_fresh(proxy, now);
     say(

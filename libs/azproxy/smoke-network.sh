@@ -209,7 +209,7 @@ test "$(grep -c 'sites         3' "$base/status1.log")" = 2 || { echo "FAIL: not
 for host in a.test b.test c.test; do
   test "$(grep -c "site          $host" "$base/status1.log")" = 2 || { echo "FAIL: $host is not on both proxies"; exit 1; }
 done
-sudo test -d /var/lib/azproxy/sites/c.test && sudo test -d /var/lib/azproxy-two/sites/c.test || { echo "FAIL: a site has no folder on a proxy"; exit 1; }
+sudo test -d /var/lib/azproxy/now/sites/c.test && sudo test -d /var/lib/azproxy-two/now/sites/c.test || { echo "FAIL: a site has no folder on a proxy"; exit 1; }
 
 echo "== a deploy with a proxy that cannot be reached: the others take the file, the exit status says it"
 cp "$AZPROXY_HOME/proxies/two" "$AZPROXY_HOME/proxies/ghost"
@@ -243,8 +243,9 @@ wait_both c.test '<h1>c two</h1>' '<h1>c three</h1>' 30
 echo "== a proxy that is taken out gets no further file, and keeps what it has"
 "$azproxy" network remove two 2>&1 | tee "$base/remove-two.log"
 has 'network main: two is out of it, 1 server' "$base/remove-two.log"
-has 'two keeps these sites and still answers with them' "$base/remove-two.log"
-has 'azproxy site remove HOST --proxy two' "$base/remove-two.log"
+has 'From the network before:' "$base/remove-two.log"
+for host in a.test b.test c.test; do has "two: visitors of $host get the copy from the network before" "$base/remove-two.log"; done
+has 'azproxy site remove HOST --from-before --proxy two' "$base/remove-two.log"
 printf '<h1>c four</h1>' > "$base/c/index.html"
 "$azproxy" deploy "$base/c" --network main --site c.test --version 4 2>&1 | tee "$base/deploy-c4.log"
 has 'network main: 1 of 1 proxies took the file' "$base/deploy-c4.log"
@@ -258,7 +259,8 @@ test "$(systemctl is-active azproxy.service)" = active
 "$azproxy" status --long --proxy one | tee "$base/status-one.log"
 has 'sites         3' "$base/status-one.log"
 "$azproxy" status --long --proxy two | tee "$base/status-two.log"
-has 'sites         3' "$base/status-two.log"
+has 'sites         0' "$base/status-two.log"
+has 'from before   a.test, b.test, c.test' "$base/status-two.log"
 has "listens on    127.0.0.1:$port2 (plain HTTP" "$base/status-two.log"
 has 'folder        /var/lib/azproxy-two' "$base/status-two.log"
 has "listens on    127.0.0.1:$port1 (plain HTTP" "$base/status-one.log"

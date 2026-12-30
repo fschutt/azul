@@ -63,14 +63,19 @@ def page(port, host, path="/"):
         ask.close()
 
 
+def room(root):
+    """The folder of the network that the server is in now. Each network has its own, and `now` leads to the one in use."""
+    return os.path.join(root, "now")
+
+
 def state(root):
     """The networks that the server is in by its own files, and the servers it has a link to."""
     try:
-        networks = sorted(name[:-4] for name in os.listdir(os.path.join(root, "network")) if name.endswith(".txt"))
+        networks = sorted(name[:-4] for name in os.listdir(os.path.join(room(root), "network")) if name.endswith(".txt"))
     except FileNotFoundError:
         networks = []
     try:
-        with open(os.path.join(root, "peers.json"), encoding="utf-8") as file:
+        with open(os.path.join(room(root), "peers.json"), encoding="utf-8") as file:
             seen = json.load(file)
     except (FileNotFoundError, ValueError):
         seen = {}
@@ -85,7 +90,7 @@ def state(root):
 def incoming(root, host):
     """The names in the folder into which the files of a site are read."""
     try:
-        return sorted(os.listdir(os.path.join(root, "sites", host, "incoming")))
+        return sorted(os.listdir(os.path.join(room(root), "sites", host, "incoming")))
     except FileNotFoundError:
         return []
 
@@ -107,7 +112,7 @@ def arrived(folder, old):
 def break_in(root, port, host, want, size, seconds, old, strike):
     """Calls `strike` when a part of the file has arrived, and says how much of it was there then. `met`: that was in the middle of it. `came`: the
     version is there, or all of its file was before the strike."""
-    folder, end, look = os.path.join(root, "sites", host, "incoming"), time.monotonic() + seconds, 0.0
+    folder, end, look = os.path.join(room(root), "sites", host, "incoming"), time.monotonic() + seconds, 0.0
     while time.monotonic() < end:
         if arrived(folder, old) >= size // 20:
             strike()
@@ -692,7 +697,8 @@ class Round:
     def comes_back(self, want):
         """The last server was taken out and is put in again. The list names its old key as removed for ever, so it needs another one."""
         was = self.bed.link_id(self.last)
-        self.bed.az("network", "move", self.last, self.blue)
+        self.refused("it shows sites, and nobody was there to say yes", "network", "move", self.last, self.blue)
+        self.bed.az("network", "move", self.last, self.blue, "--yes")
         if self.bed.link_id(self.last) in (None, was):
             raise Fault(f"{self.last} came back with the key that the list names as removed")
         self.serves(self.last, f"{self.blue}.test", want)
@@ -784,16 +790,16 @@ class Round:
             if self.kills:
                 _, held = self.cut()
                 self.bed.away(last, False)
-                self.bed.az("network", "move", last, green, ok=(0, TRY_LATER))
+                self.bed.az("network", "move", last, green, "--yes", ok=(0, TRY_LATER))
                 self.on(last)
             else:
                 held = f"{host} {self.version}"
-                self.bed.az("network", "move", last, green)
+                self.bed.az("network", "move", last, green, "--yes")
             self.linked(green, [last])
             self.is_out(last, stay)
             shown = self.deploy(green, [last])
             want = self.deploy(blue, stay)
-            # A server keeps the pages that it had until the owner takes them away; it gets no new version of them.
+            # A server keeps the pages that it had until the owner takes them away, now as a copy from the network before; it gets no new version of them.
             self.shows_no(last, host, want, held, quiet)
             for name in stay:
                 if self.bed.page(name, f"{green}.test")["mark"] == shown:

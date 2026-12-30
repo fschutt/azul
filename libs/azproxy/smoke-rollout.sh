@@ -78,7 +78,7 @@ status_has() { # text, host, seconds
   done
 }
 versions_of() { # folder of the proxy, host: how many decoded versions of 1, 2 and 3 there are
-  sudo ls "$1/sites/$2/versions" | grep -c '^0000000000000000000[123]-' || true
+  sudo ls "$1/now/sites/$2/versions" | grep -c '^0000000000000000000[123]-' || true
 }
 
 cat > "$base/probe.py" <<'PY'
