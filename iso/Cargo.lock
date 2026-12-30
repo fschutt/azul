@@ -475,6 +475,7 @@ dependencies = [
  "azlin-metasafety",
  "azlin-node-setup",
  "azlin-orders",
+ "azlin-priceview",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
@@ -782,8 +783,11 @@ version = "0.1.0"
 dependencies = [
  "azlin-keys",
  "azlin-proto",
- "serde",
- "serde_json",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-timeguard",
  "thiserror 2.0.21",
 ]
 

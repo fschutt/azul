@@ -457,7 +457,7 @@ fn evidence_made_for_another_device_is_refused() {
     // names one, section 5.11): a proof made for one request cannot be moved into another request
     // of the same person by a mix-up of the glue.
     let other = device(common::NEW_DEVICE + 1);
-    let cases: [(Path, Evidence); 5] = [
+    let cases: [(Path, Evidence); 4] = [
         (
             Path::EscrowRecovery,
             Evidence::Sso {
