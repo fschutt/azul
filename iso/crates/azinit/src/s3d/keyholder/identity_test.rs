@@ -55,6 +55,19 @@ fn the_key_is_the_same_one_after_a_restart_and_goes_when_it_is_in_the_registry()
     );
 }
 
+/// The operator compares the code that this server says with the one that AzCtl shows, and AzCtl makes it from the key as a map has it.
+#[test]
+fn a_key_has_the_same_code_here_and_in_a_map() {
+    use azlin_proto::placement::sign::PublicKeys;
+    let home = tempfile::tempdir().unwrap();
+    let key = Seed::generate().box_key();
+    let shown = Waiting::open(home.path(), &key, 1).public().unwrap();
+    let in_the_map = PublicKeys::from_bytes(shown.keys()).unwrap();
+    assert_eq!(code(&shown), fingerprint(&in_the_map.signer_id()));
+    let groups: Vec<usize> = code(&shown).split('-').map(str::len).collect();
+    assert_eq!(groups, [4; 5]);
+}
+
 /// Another server gets the file, or this one gets a new seed: the key does not open, and a new one takes its place.
 #[test]
 fn the_file_opens_on_the_server_that_made_it_only() {

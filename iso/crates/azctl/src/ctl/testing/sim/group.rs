@@ -6,7 +6,8 @@
 //!
 //! What is real: [`propose`], the way of an entry to whoever leads, with its tries and with what the caller hears; the leader's
 //! check of an entry ([`seal_entry`]); and `meta.db`, of which each server has its own. What is not: the messages between the
-//! servers, openraft and its files on the disk.
+//! servers, openraft and its files on the disk, and the way of a read to the leader. [`Seat::read`] has the tries of the node and
+//! asks the others before it reads, but it is written for the simulation: a fault in the node's own way is not found here.
 //!
 //! The time is the one of a tokio runtime whose clock stands still until everybody waits, and every number comes from the seed.
 //! So one seed is one course of events, on every computer.
@@ -19,7 +20,7 @@ use azinit::s3d::cluster::ClusterError;
 use azinit::s3d::meta::db::MetaDb;
 use azinit::s3d::propose::{self, propose};
 use azinit::s3d::raft::ProposeError;
-use azinit::s3d::{seal_entry, LeaderView, NodeError};
+use azinit::s3d::{seal_entry, LeaderView, NodeError, SealRefusal};
 use azlin_proto::control::{Bucket as Row, ControlSnapshot};
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::rpc::ProposeReply;
@@ -38,6 +39,8 @@ const HEARTBEAT_MS: u64 = 50;
 const SILENCE_MS: (u64, u64) = (300, 700);
 /// How long a message is on its way at most.
 const WAY_MS: u64 = 15;
+/// How long a leader needs at most between the check of an entry and its log.
+const CHECK_TO_LOG_MS: u64 = 5;
 /// How often somebody who waits looks again.
 const LOOK: Duration = Duration::from_millis(5);
 /// How many tries a read has, as in the node.
@@ -149,6 +152,14 @@ impl Server {
             self.log.last().map_or(0, |entry| entry.term),
             self.log.len(),
         )
+    }
+
+    /// The term that it leads in.
+    fn leads(&self) -> Result<u64, ProposeError> {
+        match self.role {
+            Role::Leads => Ok(self.term),
+            Role::Follows(leader) => Err(ProposeError::NotLeader(leader)),
+        }
     }
 
     fn follows(&mut self, term: u64, leader: Option<u64>) {
@@ -358,17 +369,17 @@ impl Group {
     }
 
     async fn beat(&self, me: u64) {
-        let role = {
+        let (role, term) = {
             let world = self.world();
             let server = &world.servers[at(me)];
             match server.role {
                 Role::Follows(_) if server.heard.elapsed() < server.silence => return,
-                role => role,
+                role => (role, server.term),
             }
         };
         match role {
             Role::Leads => {
-                self.spread(me).await;
+                self.spread(me, term).await;
             }
             Role::Follows(_) => self.stands(me),
         }
@@ -435,21 +446,27 @@ impl Group {
         }
     }
 
-    /// Sends the log of a leader to all others, and says how many servers follow it now, itself among them.
-    async fn spread(&self, leader: u64) -> usize {
+    /// Sends the log of the leader of a term to all others, and says how many servers follow it now, itself among them.
+    async fn spread(&self, leader: u64, term: u64) -> usize {
         let others = (1..=self.size()).filter(|&other| other != leader);
-        let all = others.map(|other| self.send(leader, other));
+        let all = others.map(|other| self.send(leader, term, other));
         let follow = futures::future::join_all(all).await;
         1 + follow.into_iter().filter(|follows| *follows).count()
     }
 
     /// Whether the other server has taken the log and follows.
-    async fn send(&self, leader: u64, other: u64) -> bool {
+    ///
+    /// A server that led in `term` and lost its place meanwhile sends no log. It knows the newer term by now, and with that number
+    /// on its old log there would be two leaders in one term.
+    async fn send(&self, leader: u64, term: u64, other: u64) -> bool {
         let sent = {
             let world = self.world();
             let server = &world.servers[at(leader)];
+            if server.role != Role::Leads || server.term != term {
+                return false;
+            }
             Sent {
-                term: server.term,
+                term,
                 leader,
                 log: server.log.clone(),
                 counted: server.counted,
@@ -478,14 +495,14 @@ impl Group {
         let mut world = self.world();
         let server = &mut world.servers[at(leader)];
         match took {
-            Took::Newer(term) => {
-                if term > server.term {
-                    server.follows(term, None);
+            Took::Newer(newer) => {
+                if newer > server.term {
+                    server.follows(newer, None);
                 }
                 false
             }
             Took::Entries(has) => {
-                let still = server.role == Role::Leads && server.term == sent.term;
+                let still = server.role == Role::Leads && server.term == term;
                 if still {
                     let matched = &mut server.matched[at(other)];
                     *matched = has.max(*matched);
@@ -539,7 +556,7 @@ impl Group {
         };
         let end = Instant::now() + Duration::from_secs(1);
         loop {
-            let follow = self.spread(me).await;
+            let follow = self.spread(me, term).await;
             let world = self.world();
             let server = &world.servers[at(me)];
             if server.role != Role::Leads || server.term != term {
@@ -628,26 +645,36 @@ impl Seat {
             me: self.me,
             group_speaks_6: true,
         };
-        let sealed = seal_entry(&view, entry, from, Some(id));
-        sealed.map_err(|why| ProposeError::NotProposed(format!("{why:?}")))
+        seal_entry(&view, entry, from, Some(id)).map_err(|why| match why {
+            SealRefusal::UnknownBucket(why) | SealRefusal::Refused(why) => {
+                ProposeError::NotProposed(why)
+            }
+            SealRefusal::Failed(why) => ProposeError::Fatal(why),
+        })
     }
 
     /// Puts an entry into the log of this server, if it leads, and waits until it counts.
+    ///
+    /// Between the check of the entry and the log some milliseconds go by, as in the node. Meanwhile other entries can count, and
+    /// another server can lead: then the entry was checked against what is not so any more.
     async fn log(
         &self,
         entry: &RaftRequest,
         from: u64,
         id: [u8; 16],
     ) -> Result<RaftResponse, ProposeError> {
+        let request = {
+            let world = self.group.world();
+            let server = &world.servers[at(self.me)];
+            server.leads()?;
+            self.sealed(server, entry, from, id)?
+        };
+        let long = self.group.below(CHECK_TO_LOG_MS + 1);
+        tokio::time::sleep(Duration::from_millis(long)).await;
         let (term, index) = {
             let mut world = self.group.world();
             let server = &mut world.servers[at(self.me)];
-            match server.role {
-                Role::Leads => {}
-                Role::Follows(leader) => return Err(ProposeError::NotLeader(leader)),
-            }
-            let term = server.term;
-            let request = self.sealed(server, entry, from, id)?;
+            let term = server.leads()?;
             server.log.push(Arc::new(Logged {
                 term,
                 leader: self.me,
@@ -656,7 +683,7 @@ impl Seat {
             (term, server.log.len())
         };
         self.group.counts_now(self.me);
-        self.group.spread(self.me).await;
+        self.group.spread(self.me, term).await;
         let end = Instant::now() + PATIENCE;
         loop {
             {
@@ -739,3 +766,7 @@ impl propose::Group for Seat {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "group_test.rs"]
+mod tests;

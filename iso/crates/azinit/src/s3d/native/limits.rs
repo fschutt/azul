@@ -42,6 +42,9 @@ pub const TURN: Duration = Duration::from_secs(5);
 const FOR_A_BODY: ByteSize = ByteSize::mib(64);
 /// One question at the same time for so much memory. Most of them hold a few KiB.
 const FOR_A_QUESTION: ByteSize = ByteSize::mib(4);
+/// What the memory budget keeps for each question. One that holds more, like a change of a team with 256 KiB, takes a
+/// [`Fair::turn`] for it, as an object does.
+pub const HELD_BY_A_QUESTION: ByteSize = ByteSize::kib(64);
 
 /// Whoever keeps his places for hours gets a fifth of them at most, see [`Size::part`].
 const FOR_HOURS: usize = 4;

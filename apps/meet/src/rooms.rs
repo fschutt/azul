@@ -134,6 +134,7 @@ fn parse_link_key(input: &str) -> Option<RoomKey> {
             AzlinText::App(_)
             | AzlinText::Storage(_)
             | AzlinText::Account(_)
+            | AzlinText::Person(_)
             | AzlinText::Invited(_),
         ) => return None,
         // A web address, or a room without anything in front of it.

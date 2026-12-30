@@ -14,8 +14,13 @@
 //! "nothing of it was done" is a promise that the simulation checks. So is the answer to `pack_cancel`: after "it is gone" the
 //! upload never gets the name, also when its commit still lies in the log of a server that is cut off.
 //!
+//! One more device only reads, all the time. What it saw under a name once has to be there from then on, also at the end.
+//!
 //! The servers and the devices are in [`super::site`].
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use azinit::s3d::native::mark::Mark;
@@ -277,10 +282,21 @@ impl<'a> Wish<'a> {
     }
 }
 
-// ---- the end of a course ----
+// ---- who reads ----
 
-/// Whose bytes a server gives out under a name. `None`: it says that there is no such object.
-async fn read(site: &Site, server: u64, name: &ObjectName) -> Result<Option<PackName>, String> {
+/// What a device hears that wants to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sight {
+    /// It got bytes with this hash.
+    Object(PackName),
+    /// The server says that there is no such object.
+    NotThere,
+    /// Too few servers reach each other, or the answer got lost.
+    NoAnswer,
+}
+
+/// Reads a name at one server. An error is a fault of the servers, whatever the network does.
+async fn read(site: &Site, device: usize, server: u64, name: &ObjectName) -> Result<Sight, String> {
     let ask = ObjectGet {
         space: SPACE,
         object: name.clone().into(),
@@ -288,10 +304,12 @@ async fn read(site: &Site, server: u64, name: &ObjectName) -> Result<Option<Pack
         much: HowMuch::ToTheEnd,
     };
     match site
-        .ask::<ObjectGetAnswer>(0, server, ask, Vec::new())
+        .ask::<ObjectGetAnswer>(device, server, ask, Vec::new())
         .await?
     {
-        Heard::Done(answer, body) if pack_name(&body) == answer.hash => Ok(Some(answer.hash)),
+        Heard::Done(answer, body) if pack_name(&body) == answer.hash => {
+            Ok(Sight::Object(answer.hash))
+        }
         Heard::Done(_, _) => Err(format!(
             "server {server} gives out bytes that do not fit to their hash"
         )),
@@ -300,13 +318,64 @@ async fn read(site: &Site, server: u64, name: &ObjectName) -> Result<Option<Pack
                 what: Missing::Object,
             }),
             _,
-        ) => Ok(None),
-        Heard::Refused(other, _) => Err(format!(
-            "server {server} does not read although all is well: {other:?}"
-        )),
-        Heard::Lost => Err("an answer got lost although all is well".to_string()),
+        ) => Ok(Sight::NotThere),
+        Heard::Lost
+        | Heard::Refused(
+            Refusal::RetryAfter(RetryAfter {
+                why: WhyWait::TooFew | WhyWait::Node,
+                ..
+            }),
+            _,
+        ) => Ok(Sight::NoAnswer),
+        Heard::Refused(other, _) => Err(format!("server {server} does not read: {other:?}")),
     }
 }
+
+/// What a device that only reads saw under each name.
+#[derive(Debug, Default)]
+struct Seen(BTreeMap<u64, PackName>);
+
+impl Seen {
+    /// An object never changes and never goes, so what was seen once has to be seen again. No answer says neither.
+    fn sees(&mut self, number: u64, sight: Sight) -> Result<(), String> {
+        let before = self.0.get(&number).copied();
+        match (before, sight) {
+            (_, Sight::NoAnswer) | (None, Sight::NotThere) => Ok(()),
+            (None, Sight::Object(hash)) => {
+                self.0.insert(number, hash);
+                Ok(())
+            }
+            (Some(before), Sight::Object(now)) if before == now => Ok(()),
+            (Some(before), Sight::Object(_) | Sight::NotThere) => Err(format!(
+                "the name {number} had the bytes {before}, and later a server said {sight:?}"
+            )),
+        }
+    }
+}
+
+/// Reads one of the names after the other, in any order and at any server, until the others are done.
+async fn watches(
+    site: &Site,
+    device: usize,
+    names: RangeInclusive<u64>,
+    done: &Cell<bool>,
+) -> Result<Seen, String> {
+    let group = &site.group;
+    let mut seen = Seen::default();
+    while !done.get() {
+        tokio::time::sleep(Duration::from_millis(group.below(100))).await;
+        let number = names.start() + group.below(names.end() - names.start() + 1);
+        let server = site.any_server();
+        let sight = read(site, device, server, &name(number)).await?;
+        if !seen.0.contains_key(&number) && matches!(sight, Sight::Object(_)) {
+            group.note(&format!("the reader sees the name {number}"));
+        }
+        seen.sees(number, sight)?;
+    }
+    Ok(seen)
+}
+
+// ---- the end of a course ----
 
 /// Which bytes have the name after everything. Every server has the same in its own database, and says the same.
 async fn at_the_end(site: &Site, name: &ObjectName) -> Result<Option<PackName>, String> {
@@ -324,9 +393,11 @@ async fn at_the_end(site: &Site, name: &ObjectName) -> Result<Option<PackName>, 
                     .hash,
             ),
         };
-        let says = read(site, server, name).await?;
-        if says != has {
-            return Err(format!("server {server} has {has:?} and says {says:?}"));
+        let says = read(site, 0, server, name).await?;
+        if says != has.map_or(Sight::NotThere, Sight::Object) {
+            return Err(format!(
+                "all is well, and server {server} has {has:?} and says {says:?}"
+            ));
         }
         all.push(has);
     }
@@ -395,9 +466,9 @@ where
     })
 }
 
-/// Two devices want one name while the network is cut and another server becomes the leader.
+/// Two devices want one name while the network is cut and another server becomes the leader. A third one reads.
 fn one_name(seed: u64, counts: Counts) -> Report {
-    with_servers(seed, 2, counts, async |site| {
+    with_servers(seed, 3, counts, async |site| {
         match both_want_it(site).await {
             Ok(winner) => (Some(winner), Vec::new()),
             Err(why) => (None, vec![why]),
@@ -457,8 +528,14 @@ async fn both_want_it(site: &Site) -> Result<usize, String> {
         }
         group.whole();
     };
-    let (laptop, phone, ()) = tokio::join!(laptop, phone, network);
-    let (laptop, phone) = (laptop?, phone?);
+    let done = Cell::new(false);
+    let course = async {
+        let all = tokio::join!(laptop, phone, network);
+        done.set(true);
+        all
+    };
+    let ((laptop, phone, ()), seen) = tokio::join!(course, watches(site, 2, 1..=2, &done));
+    let (laptop, phone, mut seen) = (laptop?, phone?, seen?);
     let winner = match (laptop, phone) {
         (Knows::Mine, Knows::Other(_)) => 0,
         (Knows::Other(_), Knows::Mine) => 1,
@@ -478,6 +555,7 @@ async fn both_want_it(site: &Site) -> Result<usize, String> {
     let there = at_the_end(site, &name(2)).await?;
     was_told_the_truth(0, 2, laptop, there)?;
     was_told_the_truth(1, 2, phone, there)?;
+    seen.sees(2, there.map_or(Sight::NotThere, Sight::Object))?;
     Ok(winner)
 }
 
@@ -485,39 +563,78 @@ async fn both_want_it(site: &Site) -> Result<usize, String> {
 const DEVICES: usize = 3;
 const NAMES: u64 = 12;
 
-/// Three devices want the same twelve names while the network changes for twenty seconds. Each asks once for each name and then
-/// takes its upload back if it does not know more. What it was told has to be so at the end.
+/// Three devices want the same twelve names while the network changes for twenty seconds, and a fourth one reads. Each of the three
+/// asks once for each name and then takes its upload back if it does not know more. When the network is whole again it asks once
+/// more for what it could not find out. What a device was told or saw has to be so at the end.
 fn many_names(seed: u64, counts: Counts) -> Report {
-    with_servers(seed, DEVICES, counts, async |site| {
-        let devices = (0..DEVICES).map(|device| wants_all(site, device));
-        let (told, ()) = tokio::join!(futures::future::join_all(devices), storms(site));
+    with_servers(seed, DEVICES + 1, counts, async |site| {
+        let done = Cell::new(false);
+        let course = async {
+            let devices = (0..DEVICES).map(|device| wants_all(site, device));
+            let (told, ()) = tokio::join!(futures::future::join_all(devices), storms(site));
+            done.set(true);
+            told
+        };
+        let (told, seen) = tokio::join!(course, watches(site, DEVICES, 1..=NAMES, &done));
         tokio::time::sleep(REST).await;
         let mut problems = Vec::new();
-        let mut there = Vec::new();
-        for number in 1..=NAMES {
-            match at_the_end(site, &name(number)).await {
-                Ok(has) => there.push((number, has)),
+        let mut known = Vec::new();
+        for (device, told) in told.into_iter().enumerate() {
+            match finds_out(site, device, told).await {
+                Ok(told) => known.extend(told),
                 Err(why) => problems.push(why),
             }
         }
-        for (device, told) in told.into_iter().enumerate() {
-            let told = match told {
-                Ok(told) => told,
+        tokio::time::sleep(REST).await;
+        let mut seen = seen.unwrap_or_else(|why| {
+            problems.push(why);
+            Seen::default()
+        });
+        for number in 1..=NAMES {
+            let there = match at_the_end(site, &name(number)).await {
+                Ok(there) => there,
                 Err(why) => {
                     problems.push(why);
                     continue;
                 }
             };
-            for (number, knows) in told {
-                let has = there.iter().find(|(of, _)| *of == number);
-                let truth = has.map(|(_, has)| was_told_the_truth(device, number, knows, *has));
-                if let Some(Err(why)) = truth {
-                    problems.push(why);
-                }
-            }
+            let of_this = known.iter().filter(|(_, of, _)| *of == number);
+            let told = of_this
+                .map(|(device, _, knows)| was_told_the_truth(*device, number, *knows, there));
+            problems.extend(told.filter_map(Result::err));
+            let now = there.map_or(Sight::NotThere, Sight::Object);
+            problems.extend(seen.sees(number, now).err());
         }
         (None, problems)
     })
+}
+
+/// What a device knows about each name after it asked once more for those of which it was unsure. The network is whole now, so
+/// somebody has the name when it has asked, and it hears who.
+async fn finds_out(
+    site: &Site,
+    device: usize,
+    told: Result<Vec<(u64, Knows)>, String>,
+) -> Result<Vec<(usize, u64, Knows)>, String> {
+    let mut all = Vec::new();
+    for (number, knows) in told? {
+        let knows = match knows {
+            Knows::Mine | Knows::Other(_) | Knows::NotDone => knows,
+            Knows::Unsure => {
+                let mut wish = Wish::new(site, device, number);
+                match wish.ask(site.any_server()).await? {
+                    now @ (Knows::Mine | Knows::Other(_)) => now,
+                    now @ (Knows::NotDone | Knows::Unsure) => {
+                        return Err(format!(
+                            "all is well, and device {device} hears {now:?} about the name {number}"
+                        ));
+                    }
+                }
+            }
+        };
+        all.push((device, number, knows));
+    }
+    Ok(all)
 }
 
 /// One device asks once for each name, and says what it knows in the end.

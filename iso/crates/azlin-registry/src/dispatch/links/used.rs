@@ -126,7 +126,7 @@ pub(super) fn count(
             said.push(Counted::NotThere);
             continue;
         };
-        let mut record = look::record_of(view, account, &row)?;
+        let mut record = look::record_of(view, entry.checks.teams, account, &row, entry.ctx.now)?;
         let before = record.counters().clone();
         said.push(count_one(&mut record, went, entry));
         let after = record.counters();

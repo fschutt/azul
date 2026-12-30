@@ -11,6 +11,7 @@
 //! draft, and `azctl map apply` tells the servers. What the old key has signed goes on counting: every account keeps its plan.
 
 use azlin_creds::{SeedSigner, Signer};
+use azlin_keycert::SignerRevocation;
 use azlin_keys::OsEntropy;
 use azlin_proto::placement::address::fingerprint;
 use azlin_proto::placement::map::{ClusterMap, PaymentsKey};
@@ -104,16 +105,19 @@ pub(crate) fn own_in(env: &str, map: &ClusterMap, now: i64) -> anyhow::Result<Se
     Ok(key)
 }
 
-/// The payments keys that the servers of `map` believe, and since when.
-pub(crate) fn anchors_of(map: &ClusterMap) -> AnchorSet {
+/// The payments keys that the servers of `map` believe, and since when. `ended` are the words of the operator about stolen keys: the map
+/// goes on naming such a key until its day, and what it signed since the theft counts for nobody.
+pub(crate) fn anchors_of(map: &ClusterMap, ended: &[SignerRevocation]) -> AnchorSet {
     let at = |second: i64| LeaderTime::from_secs(u64::try_from(second).unwrap_or(0));
     // one that cannot be read signs for nobody
     let window = |one: &PaymentsKey| {
+        let public = SignerPublic::new(SUITE_STRONG_1024, &one.key.to_bytes()).ok()?;
+        let ends = ended.iter().filter(|end| end.key == public.id());
         Some(KeyWindow {
-            public: SignerPublic::new(SUITE_STRONG_1024, &one.key.to_bytes()).ok()?,
             not_before: at(one.from),
             not_after: one.until.map(at),
-            revoked_from: None,
+            revoked_from: ends.map(|end| at(end.from.get())).min(),
+            public,
         })
     };
     AnchorSet {
