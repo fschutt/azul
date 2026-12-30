@@ -163,7 +163,7 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
         }
         let known = to.record(&there)?;
         if let Some(record) = done.proxies.iter_mut().find(|record| record.bridge_public == known.bridge_public) {
-            if !networks_of(to, &there).is_empty() {
+            if !networks_of(to, &there)?.is_empty() {
                 return Err(Failure::new(exit::REFUSED, "name-taken", format!("the proxy {} of the folder is called {there:?} here, in a network: nothing was imported", record.name)));
             }
             keep_known(record, known);

@@ -222,10 +222,9 @@ else:
 PY
 
 echo "== two proxies on one server and a network of them"
-"$azproxy" install --ssh "$login" --key "$base/key" --name one --port "$port1" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install1.log"
-"$azproxy" install --ssh "$login" --key "$base/key" --name two --instance two --port "$port2" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install2.log"
-"$azproxy" network add main two 2>&1 | tee "$base/network.log"
-has 'network main: added two. 2 proxies now, epoch 0.' "$base/network.log"
+"$azproxy" install --ssh "$login" --key "$base/key" --name one --network main --port "$port1" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install1.log"
+"$azproxy" install --ssh "$login" --key "$base/key" --name two --instance two --network main --port "$port2" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install2.log"
+has 'network main: two joined, the network has 2 servers' "$base/install2.log"
 for proxy in one two; do
   "$azproxy" set poll-seconds=5 --proxy "$proxy" 2>&1 | tee "$base/set-$proxy.log"
   has 'the proxy was restarted and reads the new settings' "$base/set-$proxy.log"

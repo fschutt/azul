@@ -8,10 +8,10 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use azlin_mesh::door::{Begun, Door};
 use azlin_mesh::me::{Members, NoMe};
-use azlin_mesh::{Id, Me, Member};
+use azlin_mesh::{Id, Me, Member, NetworkKind};
 use azlin_proto::keys::Seed;
 
-/// The name of the network in the proofs: a proof for another program of the same owner is none here.
+/// The name of the network in the proofs. The kind, [`NetworkKind::Storage`], keeps a proof for another program of the same owner from counting here.
 pub const NETWORK: &str = "azlin-storage";
 
 /// Why this server can make no links at all.
@@ -140,9 +140,9 @@ impl Net {
     /// The system gave no randomness, or the TLS library lacks what a link needs.
     pub fn new(seed: &Seed) -> Result<Net, NoLinks> {
         let nodes = Arc::new(Nodes::default());
-        let members: Members = {
+        let members = {
             let nodes = Arc::clone(&nodes);
-            Arc::new(move |network: &str, id: &Id| {
+            Members::new(NetworkKind::Storage, move |network, id| {
                 if network == NETWORK {
                     nodes.member(id)
                 } else {
@@ -151,7 +151,7 @@ impl Net {
             })
         };
         let provider = Arc::new(super::tls::hybrid_provider());
-        let me = Me::new(seed.mesh_keys(), provider, Arc::clone(&members)).map_err(NoLinks)?;
+        let me = Me::new(seed.mesh_keys(), provider, members.clone()).map_err(NoLinks)?;
         Ok(Net {
             me: Arc::new(me),
             nodes,
@@ -171,7 +171,7 @@ impl Net {
         };
         let begun = Begun::by_itself(
             NETWORK,
-            Arc::clone(&self.members),
+            self.members.clone(),
             Arc::new(move |address| nodes.server_at(address)),
             1,
             answered,

@@ -275,47 +275,41 @@ fn need_ssh() -> Result<(), Failure> {
     Err(no_ssh())
 }
 
-/// The servers that a command is for when it was not told.
-enum Whose {
-    Network(String),
-    /// The only server of this computer, which is in no network.
-    Server(String),
-}
-
-/// Which servers `command` is for, when neither `--network`, `--proxy` nor `--root` said it: the network that the site `host` was deployed to, else the
-/// only network there is, else the only server.
+/// The network that `command` is for, when neither `--network`, `--proxy` nor `--root` said it: the one that the site `host` was deployed to, else
+/// `default`. It never guesses: with the networks `apps` and `shop` and no `default` it names them and stops, also when there is only one.
 ///
 /// # Errors
 ///
-/// A usage failure (64) with the names to choose from, or with the command that installs the first server.
-fn whose(command: &str, home: &Home, host: Option<&str>) -> Result<Whose, Failure> {
+/// A usage failure (64) with the names to choose from, or with the command that makes the first server or network.
+fn network_for(command: &str, home: &Home, host: Option<&str>) -> Result<String, Failure> {
     if home.names().is_empty() {
         return Err(Failure::usage(format!("{command}: there is no server yet. Next: azproxy install USER@HOST")));
     }
     if let Some(binding) = host.map(|host| folders::read(home, host)).transpose()?.flatten() {
-        return Ok(Whose::Network(binding.network));
+        return Ok(binding.network);
     }
-    match (home.network_names().as_slice(), home.names().as_slice()) {
-        ([one], _) => Ok(Whose::Network(one.clone())),
-        ([], [one]) => Ok(Whose::Server(one.clone())),
-        ([], many) => Err(Failure::usage(format!("{command}: say which server: --proxy NAME ({}), or put them into one network: azproxy network create main {}", many.join(", "), many.join(" ")))),
-        (many, _) => Err(Failure::usage(format!("{command}: say which network: --network NAME (the networks: {})", many.join(", ")))),
+    let known = home.network_names();
+    if known.iter().any(|name| name == networks::DEFAULT) {
+        return Ok(networks::DEFAULT.to_string());
     }
+    Err(Failure::usage(if known.is_empty() {
+        let servers = home.names();
+        format!("{command}: no server is in a network yet ({}). Next: azproxy network create {} {}", servers.join(", "), networks::DEFAULT, servers.join(" "))
+    } else {
+        format!("{command}: say which network: --network NAME (the networks: {})", known.join(", "))
+    }))
 }
 
-/// The words of a command with the servers that it is for ([`whose`]), when it did not say them.
+/// The words of a command with the network that it is for ([`network_for`]), when it did not say one.
 fn placed(command: &str, parsed: &Parsed, home: &Home, host: Option<&str>) -> Result<Parsed, Failure> {
     if parsed.has("network") || parsed.has("proxy") || parsed.has("root") {
         return Ok(parsed.clone());
     }
-    Ok(match whose(command, home, host)? {
-        Whose::Network(network) => parsed.with("network", &network),
-        Whose::Server(name) => parsed.with("proxy", &name),
-    })
+    Ok(parsed.with("network", &network_for(command, home, host)?))
 }
 
 /// Where a deploy of `host` goes: what `--network`, `--proxy` or `--root` said, else the network that is remembered for the site,
-/// else the only network there is. The flags are in the returned words, so that the listing and the records that follow reach the
+/// else `default`. The flags are in the returned words, so that the listing and the records that follow reach the
 /// same servers. Also what is remembered for the site, when it is the same network.
 fn deploy_scope(home: &Home, parsed: &Parsed, host: &str) -> Result<(Parsed, Option<folders::Binding>), Failure> {
     if [parsed.has("network"), parsed.has("proxy"), parsed.has("root")].iter().filter(|given| **given).count() > 1 {
@@ -1332,7 +1326,15 @@ fn site_gone(env: &Env, home: &Home, parsed: &Parsed, host: &str, err: &mut dyn 
         if parsed.value("out").is_some() {
             return;
         }
-        for network in parsed.value("proxy").map(|name| machines::networks_of(home, name)).unwrap_or_default() {
+        let networks = match parsed.value("proxy").map(|name| machines::networks_of(home, name)) {
+            Some(Ok(networks)) => networks,
+            Some(Err(failure)) => {
+                let _ = writeln!(err, "azproxy: the notes of {host} stay: {}", failure.message);
+                return;
+            }
+            None => Vec::new(),
+        };
+        for network in networks {
             if let Err(failure) = crate::netsite::forget_last(home, &network, host) {
                 let _ = writeln!(err, "azproxy: the note of {host} for the network {network} stays: {}", failure.message);
             }
@@ -1870,7 +1872,7 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
         How::Forget => home.record(name)?,
         How::TakeAway => farewell::find(&home, name)?,
     };
-    let networks = still_in(&home, name);
+    let networks = still_in(&home, name)?;
     let json = parsed.has("json");
     let found = match how {
         How::Forget => None,
@@ -1988,10 +1990,10 @@ static NO_DNS: &str = "network-dns";
 
 /// The networks that `name` is in: by the files here, by the list that was signed last, and by the note of a removal that did not end. A list
 /// that could not be signed after the server was taken out still names it, and the servers that stay go by that list. A list that is damaged
-/// counts as one that names it: the next one that is signed takes its place.
+/// counts as one that names it: the next one that is signed takes its place. A network whose file is damaged is a failure.
 #[cfg(feature = "install")]
-fn still_in(home: &Home, name: &str) -> Vec<String> {
-    let mut networks = machines::networks_of(home, name);
+fn still_in(home: &Home, name: &str) -> Result<Vec<String>, Failure> {
+    let mut networks = machines::networks_of(home, name)?;
     let known = home.network_names();
     let left = std::fs::read_to_string(leaving_file(home, name)).unwrap_or_default();
     networks.extend(left.lines().filter(|network| known.iter().any(|one| one == network)).map(str::to_string));
@@ -2007,7 +2009,7 @@ fn still_in(home: &Home, name: &str) -> Vec<String> {
     }
     networks.sort();
     networks.dedup();
-    networks
+    Ok(networks)
 }
 
 #[cfg(feature = "install")]
@@ -2194,7 +2196,7 @@ impl azworkspace_core::ssh::SshTransport for CliSsh {
 #[cfg(feature = "install")]
 fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let mesh_request = crate::mesh::Request::read(parsed, &home)?.or_the_first_network(&home);
+    let mesh_request = crate::mesh::Request::read(parsed, &home)?;
     let token = dns_token(parsed, env)?;
     if token.is_some() {
         let Some(network) = &mesh_request.network else {
@@ -2270,6 +2272,8 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let mut report = Vec::new();
     let installed = crate::install::run(&ssh, &home, &args, env.exe_dir.as_deref(), &mut |key| crate::remote::ask_on_terminal(&label, key), &mut azul_crypto::rng::OsRng, &mut report, err)?;
     let text = String::from_utf8_lossy(&report).into_owned();
+    // Only now is it known what the server is called, and so whether it is in a network already.
+    let mesh_request = mesh_request.or_default(&home, &installed.name)?;
     // The network says what comes next, so the line of the install itself is left out.
     say(out, if mesh_request.network.is_some() { crate::mesh::without_next(&text) } else { &text })?;
     // Before the server is put into the network here: another computer may have put more servers in, or this very one.
@@ -2281,7 +2285,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let Some((network, caught)) = joins else {
         // It may have another key, address, port or place than before.
         let mut status = exit::OK;
-        for name in machines::networks_of(&home, &installed.name) {
+        for name in machines::networks_of(&home, &installed.name)? {
             let done = crate::proxylist::renew(&ssh, &home, &name, &installed.name, env.resolve.unwrap_or(crate::mesh::system_resolve), env.now, &mut azul_crypto::rng::OsRng, out, err);
             match &done {
                 Renewed::Same => {}
@@ -2525,7 +2529,7 @@ fn leave_out_gone(home: &Home, listing: &mut sitelist::Listing, network: &str, n
     for proxy in listing.proxies.iter_mut().filter(|proxy| proxy.proxy != new) {
         let name = &proxy.proxy;
         // a network whose note says that the site is there, or cannot be read
-        let other = |host: &str| machines::networks_of(home, name).into_iter().filter(|other| other != network).find(|other| crate::netsite::last(home, other, host).map_or(true, |last| last.is_some_and(|text| !text.gone)));
+        let other = |host: &str| machines::networks_shown(home, name).into_iter().filter(|other| other != network).find(|other| crate::netsite::last(home, other, host).map_or(true, |last| last.is_some_and(|text| !text.gone)));
         let Ok(sites) = proxy.sites.as_mut() else { continue };
         sites.retain(|site| {
             let host = &site.host;
@@ -2693,7 +2697,24 @@ fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, e
 /// it to those that are in: a server that was taken out is refused by the others from then on, and one that was added is asked by them.
 #[cfg(feature = "install")]
 fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    if parsed.positionals.is_empty() {
+        return network_overview(&CliSsh::of(env), parsed, env, out);
+    }
     network_command_with(&CliSsh::of(env), parsed, env, out, err)
+}
+
+/// `azproxy network`: every network with its servers, and whether each one answers ([`crate::network_overview`]). Exit status 75 when one does not.
+#[cfg(feature = "install")]
+fn network_overview(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    use crate::network_overview::{Overview, Reach};
+    let home = home_of(env)?;
+    let listing = sitelist::listing_of(ssh, &home, &home.names(), None);
+    let shown = Overview::of(&home, &listing, &|name| networks::without_login(&home, &home.network(name)?));
+    say(out, &if parsed.has("json") { crate::json::pretty(&shown.to_json()) } else { shown.text() })?;
+    Ok(match shown.reach() {
+        Reach::All => exit::OK,
+        Reach::NotAll => exit::TRY_LATER,
+    })
 }
 
 #[cfg(feature = "install")]
@@ -2759,6 +2780,9 @@ fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &
 
 #[cfg(not(feature = "install"))]
 fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    if parsed.positionals.is_empty() {
+        return Err(no_ssh());
+    }
     networks::run(parsed, &home_of(env)?, out)
 }
 
@@ -3540,7 +3564,7 @@ fn percent_of(text: &str) -> Result<u8, Failure> {
 
 /// What a command that signs a rollout, a preview or a way back was not told, found out from the folder it is run in and from
 /// the networks of this computer: the site (the one this folder was deployed as) and which servers (the network of that site,
-/// else the only network there is). A command that says it itself is not changed. Nothing is asked of a server here.
+/// else `default`). A command that says it itself is not changed. Nothing is asked of a server here.
 fn pointed(command: &str, parsed: &Parsed, home: &Home) -> Result<Parsed, Failure> {
     let mut found = parsed.clone();
     let mut host = parsed.value("site").map(|site| host_of_site(command, site).map(str::to_string)).transpose()?;
@@ -4225,14 +4249,11 @@ fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
 fn check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let host = parsed.value("site").ok_or_else(|| Failure::usage("check: say which site: azproxy check --site HOST"))?;
     let home = home_of(env)?;
-    let place = match parsed.value("network") {
-        Some(network) => Whose::Network(network.to_string()),
-        None => whose("check", &home, Some(host))?,
+    let network = match parsed.value("network") {
+        Some(network) => network.to_string(),
+        None => network_for("check", &home, Some(host))?,
     };
-    let (network, members, scope) = match place {
-        Whose::Network(network) => (network.clone(), networks::members_of(&home, &network)?.members, sitelist::Scope::Network(network)),
-        Whose::Server(name) => (name.clone(), vec![name.clone()], sitelist::Scope::Proxy(name)),
-    };
+    let (members, scope) = (networks::members_of(&home, &network)?.members, sitelist::Scope::Network(network.clone()));
     let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
     let mut servers = Vec::with_capacity(members.len());
     for name in &members {

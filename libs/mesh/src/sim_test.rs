@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use azul_crypto::sig::{SigningKeys, VerifyKeys};
 
 use crate::{
-    help::{id, keys, list, server, signed},
+    help::{id, keys, list, server, signed, KIND},
     list::{judge, tell, Known, List, News, Removed, Signed, Stand, TakenOut, Told},
     Digest, Id,
 };
@@ -79,7 +79,7 @@ impl Signings {
             text.replacen("serial 5", "serial 500", 1),
             text[..text.len() / 2].to_string(),
             String::new(),
-            "azlin-servers 1\nnetwork main\nserial 18446744073709551615\n".to_string(),
+            "azlin-servers 2\nkind proxy\nnetwork main\nserial 18446744073709551615\n".to_string(),
         ];
         Signings { owner, twin: signed(twin, &secret), lists, lies }
     }
@@ -143,7 +143,7 @@ impl World<'_> {
             }
             Message::List(text) => {
                 let before = self.held[to].clone();
-                match judge(Some(&before), &text, "main", &self.signings.owner) {
+                match judge(Some(&before), &text, KIND, "main", &self.signings.owner) {
                     Ok(taken) if taken.news == News::Same => assert_eq!(taken.held, before),
                     Ok(taken) if matches!(taken.news, News::Conflict { .. }) => {
                         assert_eq!(taken.held, before);
@@ -200,7 +200,7 @@ fn all_honest_servers_hold_the_last_list_in_the_end_whatever_the_network_and_the
             world.signed = next.list().serial;
             // The owner gives the new list to one server, or to two; the other side of a split hears nothing.
             let first = 1 + world.dice.below(4) as usize;
-            let give = |held: &mut Known| *held = judge(Some(held), next.text(), "main", &signings.owner).unwrap().held;
+            let give = |held: &mut Known| *held = judge(Some(held), next.text(), KIND, "main", &signings.owner).unwrap().held;
             give(&mut world.held[first]);
             if next.list().serial == 4 {
                 // A server joins with the list that names it.

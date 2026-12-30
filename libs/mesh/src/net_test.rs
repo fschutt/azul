@@ -8,8 +8,9 @@ use azul_crypto::{rng::OsRng, sig::SigningKeys};
 
 use super::*;
 use crate::{
-    help::{keys, Folder, NOW},
+    help::{keys, Folder, KIND, NOW},
     door::Door,
+    files::May,
     kept::{Agreement, Held, Made, Stored},
     link::answer,
     list::{List, Server, TakenOut},
@@ -28,14 +29,14 @@ struct Machine {
 
 impl Machine {
     fn new(folder: &Folder, name: &str, owner: &azul_crypto::sig::VerifyKeys) -> Machine {
-        let kept = Arc::new(Kept::new(&folder.path().join(name), "main", owner.clone()));
+        let kept = Arc::new(Kept::new(&folder.path().join(name), KIND, "main", owner.clone()));
         Machine::start(keys().1.to_bytes().to_vec(), kept)
     }
 
     fn start(keys: Vec<u8>, kept: Arc<Kept>) -> Machine {
-        let me = Me::new(SigningKeys::from_bytes(SUITE, &keys).unwrap(), Arc::new(azlin_tls::strict_provider()), kept.members()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let (net, begun) = Net::start(Arc::new(me), kept);
+        let signing = SigningKeys::from_bytes(SUITE, &keys).unwrap();
+        let (net, begun) = Net::start(signing, Arc::new(azlin_tls::strict_provider()), kept, Box::new(|_, _, _| May::Have)).unwrap();
         let door = Door::new(vec![begun.clone()]);
         let machine = Machine { net: Arc::new(net), address: listener.local_addr().unwrap(), begun, keys };
         let net = Arc::clone(&machine.net);
@@ -161,7 +162,7 @@ fn a_server_that_starts_asks_the_others_before_it_answers() {
     a.change(&secret, &|list| assert!(matches!(list.take_out("c"), TakenOut::Server(_))));
     assert_eq!(b.compare(&a).unwrap(), News::Newer);
     // The machine b comes back with a backup of its disk.
-    let kept = Arc::new(Kept::new(&folder.path().join("back"), "main", secret.verify_keys()));
+    let kept = Arc::new(Kept::new(&folder.path().join("back"), KIND, "main", secret.verify_keys()));
     assert_eq!(kept.offer(&old).unwrap().taken.news, News::Newer);
     assert_eq!(kept.held().member(c.net.me().id()), Member::Yes);
     let back = Machine::start(b.keys.clone(), kept);
@@ -181,14 +182,46 @@ fn a_large_file_comes_from_all_that_have_it_and_can_be_given_on() {
     fs::write(&from, &content).unwrap();
     let id = a.net.shelf.put("main", &from).unwrap();
     let end = || Instant::now() + 2 * LONG;
-    let nobody = b.net.fetch(&[7; 48], &to_b, &b.net.peers(), end());
+    let size = content.len() as u64;
+    let nobody = b.net.fetch(&[7; 48], &to_b, size, &b.net.peers(), end());
     assert!(matches!(&nobody, Err(NotFetched::From(why)) if why.len() == 2 && why.iter().all(|(_, why)| matches!(why, NoSource::HasNot))), "{nobody:?}");
-    assert!(matches!(b.net.fetch(&id, &to_b, &[], end()), Err(NotFetched::From(why)) if why.is_empty()));
-    assert!(matches!(b.net.fetch(&id, &to_b, &b.net.peers(), end()).unwrap(), Finished::Safe));
+    assert!(matches!(b.net.fetch(&id, &to_b, size, &[], end()), Err(NotFetched::From(why)) if why.is_empty()));
+    let large = b.net.fetch(&id, &to_b, size - 1, &b.net.peers(), end());
+    assert!(matches!(large, Err(NotFetched::TooLarge { size: has, most }) if (has, most) == (size, size - 1)));
+    assert_eq!(fs::read_dir(folder.path()).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("to_b")).count(), 0);
+    assert!(matches!(b.net.fetch(&id, &to_b, size, &b.net.peers(), end()).unwrap(), Finished::Safe));
     assert!(fs::read(&to_b).unwrap() == content);
     // Now without the first one.
     a.net.shelf.take_off("main", &id);
-    assert!(matches!(c.net.fetch(&id, &to_c, &c.net.peers(), end()).unwrap(), Finished::Safe));
+    assert!(matches!(c.net.fetch(&id, &to_c, size, &c.net.peers(), end()).unwrap(), Finished::Safe));
     assert!(fs::read(&to_c).unwrap() == content);
     assert!(c.net.shelf.ids("main").contains(&id));
+}
+
+/// Whoever waits for a server that says nothing would keep the network until the time of his question is over.
+#[test]
+fn a_network_that_goes_ends_a_question_to_a_silent_server() {
+    let folder = Folder::new("goes");
+    let (public, secret) = keys();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let kept = Arc::new(Kept::new(&folder.path().join("a"), KIND, "main", public.clone()));
+    let machine = Machine::new(&folder, "a", &public);
+    let listed = Server { name: "silent".to_string(), id: crate::help::id(7), addresses: vec![silent.local_addr().unwrap()], note: String::new() };
+    let own = machine.server("a");
+    machine.change(&secret, &move |list| {
+        list.put(own.clone());
+        list.put(listed.clone());
+    });
+    let keys = SigningKeys::from_bytes(SUITE, &machine.keys).unwrap();
+    // The time to begin is over before the time of the question is.
+    let (net, begun) = Net::start(keys, Arc::new(azlin_tls::strict_provider()), kept, Box::new(|_, _, _| May::Have)).unwrap();
+    assert_eq!((begun.asked, begun.answered), (1, 0));
+    let peer = net.peers().remove(0);
+    assert!(Arc::strong_count(&peer) > 2, "the question is still on its way");
+    drop(net);
+    let since = Instant::now();
+    while Arc::strong_count(&peer) > 1 {
+        assert!(since.elapsed() < Duration::from_secs(3), "the thread with the question goes on");
+        thread::sleep(Duration::from_millis(10));
+    }
 }

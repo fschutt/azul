@@ -1720,11 +1720,11 @@ fn a_removal_that_the_others_do_not_hear_of_stops_before_the_server_and_can_be_s
         let err = format!("{}{}", String::from_utf8(err).unwrap(), failure.message);
         assert!(err.contains("still runs as before") && err.contains("Next: azproxy remove web   (the same command again"), "{err}");
         assert_eq!(home.names(), ["eu", "web"], "the server stays in the list of this computer");
-        assert_eq!(still_in(&home, "web"), ["main"], "the network is tried again, though the file here does not name it any more");
+        assert_eq!(still_in(&home, "web").unwrap(), ["main"], "the network is tried again, though the file here does not name it any more");
     }
     // a removal that did not end is known by its note, and a list that cannot be read counts as one that names the server
     note_leaving(&home, "eu", &["main".to_string(), "gone".to_string()]).unwrap();
-    assert_eq!(still_in(&home, "eu"), ["main"]);
+    assert_eq!(still_in(&home, "eu").unwrap(), ["main"]);
     note_leaving(&home, "eu", &[]).unwrap();
     // the machine is gone: its record goes, and the command says that the others do not know
     let (code, _, err) = go(&env, "remove web --forget --yes");
@@ -1845,14 +1845,13 @@ fn scope_of(env: &Env, home: &Home, line: &str) -> Result<(Parsed, Option<folder
 }
 
 #[test]
-fn a_deploy_finds_its_network_from_what_was_said_then_what_is_remembered_then_the_only_network() {
+fn a_deploy_finds_its_network_from_what_was_said_then_what_is_remembered_then_default() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
-    let (home, site) = deploy_bench(&dir, &env, &["main"]);
-    // the only network there is
+    let (home, site) = deploy_bench(&dir, &env, &["default", "main"]);
     let (scoped, binding) = scope_of(&env, &home, "").unwrap();
-    assert_eq!((scoped.value("network"), binding), (Some("main"), None));
-    // what is remembered for the site wins over the only network, and what was said wins over both
+    assert_eq!((scoped.value("network"), binding), (Some("default"), None));
+    // what is remembered for the site wins over default, and what was said wins over both
     let remembered = folders::Binding { host: "pages.test".to_string(), network: "west".to_string(), folder: folders::normal(&site), staging: folders::Staging::Staged };
     folders::write(&home, &remembered).unwrap();
     let (scoped, binding) = scope_of(&env, &home, "").unwrap();
@@ -1873,14 +1872,14 @@ fn a_deploy_says_what_is_missing_when_it_cannot_find_out_for_itself() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (home, _site) = deploy_bench(&dir, &env, &[]);
-    let (alone, _) = scope_of(&env, &home, "").unwrap();
-    assert_eq!((alone.value("proxy"), alone.value("network")), (Some("web"), None), "the only server needs no network");
+    let error = scope_of(&env, &home, "").unwrap_err();
+    assert!(error.message.contains("no server is in a network yet (web). Next: azproxy network create default web"), "{}", error.message);
     let mut second = home.record("web").unwrap();
     second.name = "web2".to_string();
     home.save_record(&second).unwrap();
     let error = scope_of(&env, &home, "").unwrap_err();
     assert_eq!(error.exit, 64);
-    assert!(error.message.contains("say which server: --proxy NAME (web, web2), or put them into one network: azproxy network create main web web2"), "{}", error.message);
+    assert!(error.message.contains("no server is in a network yet (web, web2). Next: azproxy network create default web web2"), "{}", error.message);
     let none = Home::new(dir.path().join("nobody"));
     assert!(scope_of(&env, &none, "").unwrap_err().message.contains("there is no server yet. Next: azproxy install USER@HOST"));
 
@@ -1891,6 +1890,32 @@ fn a_deploy_says_what_is_missing_when_it_cannot_find_out_for_itself() {
     assert_eq!(error.exit, 64);
     assert!(error.message.contains("say which network: --network NAME (the networks: east, west)"), "{}", error.message);
     assert!(scope_of(&env, &home, "--network west").is_ok());
+
+    // One other network is no guess either: it is named, and the owner says it.
+    let dir = TempDir::new("azproxy-cli");
+    let env = self::env(&dir);
+    let (home, _site) = deploy_bench(&dir, &env, &["shop"]);
+    let error = scope_of(&env, &home, "").unwrap_err();
+    assert!(error.message.contains("say which network: --network NAME (the networks: shop)"), "{}", error.message);
+}
+
+#[test]
+fn network_alone_shows_the_networks_and_ends_with_75_when_a_server_does_not_answer() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let _bench = deploy_bench(&dir, &env, &["default"]);
+    for (line, starts) in [("network", "default: 1 server\n  web   does not answer   "), ("network --json", "{")] {
+        let parsed = args::parse(help::find("network").unwrap(), &words(line.strip_prefix("network").unwrap())).unwrap();
+        let mut out = Vec::new();
+        // A server whose answer cannot be read counts as one that does not answer.
+        let status = network_overview(&Scripted::new(1).answering(vec![output(1, "", "nobody is there")]), &parsed, &env, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with(starts), "{out}");
+        assert_eq!(status, 75, "{out}");
+    }
+    let (code, _, err) = go(&env, "network list --json");
+    assert_eq!(code, 64, "{err}");
+    assert!(err.contains("--json goes with azproxy network alone"), "{err}");
 }
 
 #[test]
@@ -2945,10 +2970,10 @@ fn the_dns_token_comes_on_the_standard_input_and_is_checked_before_anything_is_d
     let with = Env { stdin: Some(Input::new(token_in)), ..plain.clone() };
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --token -");
     assert_eq!(code, 64);
-    assert!(err.contains("the network main has no DNS name yet: give it once with --dns NAME"), "the first server makes the network: {err}");
+    assert!(err.contains("give --network NAME") && !err.contains("tok-very"), "which network the server is in is known only after the install: {err}");
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --network main --token -");
     assert_eq!(code, 64);
-    assert!(err.contains("has no DNS name yet"), "{err}");
+    assert!(err.contains("the network main has no DNS name yet: give it once with --dns NAME"), "{err}");
     // A program that calls run itself (AzWorkspace) hands over the token it holds in memory: no file, no argument, no variable.
     let held = b"tok-in-memory\n".to_vec();
     let memory = Env { stdin: Some(Input::new(move |cap| Ok(held.iter().copied().take(cap).collect()))), ..plain.clone() };

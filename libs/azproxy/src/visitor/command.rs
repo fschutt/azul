@@ -36,7 +36,7 @@ fn access_servers(parsed: &Parsed, home: &Home) -> Result<Vec<String>, Failure> 
 pub(crate) fn site_servers(command: &str, what: &str, parsed: &Parsed, home: &Home) -> Result<Vec<String>, Failure> {
     match (parsed.value("proxy"), parsed.value("network")) {
         (Some(name), None) => {
-            if let Some(network) = machines::networks_of(home, name).into_iter().find(|network| home.network(network).is_ok_and(|one| one.members.len() > 1)) {
+            if let Some(network) = machines::networks_of(home, name)?.into_iter().find(|network| home.network(network).is_ok_and(|one| one.members.len() > 1)) {
                 return Err(Failure::usage(format!("{command}: {name} is a server of the network {network}, and every server of a site has {what}: say --network {network}")));
             }
             Ok(vec![name.to_string()])

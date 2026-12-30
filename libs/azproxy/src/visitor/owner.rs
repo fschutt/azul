@@ -213,7 +213,7 @@ mod remote {
     use super::{next, read_check_line, refused, Change, Found, Part};
     use crate::{
         home::{split_login, Home},
-        machines::networks_of,
+        machines::{networks_of, networks_shown},
         outcome::{self, Answer, Answers, Cause, End, Reason},
         records::fingerprint,
         remote::{script_failure, trust_host, Remote, SCRIPT_SECONDS},
@@ -445,8 +445,8 @@ mod remote {
     /// The words of a command line that name where `servers` are.
     fn place_of(home: &Home, servers: &[String]) -> String {
         match servers {
-            [one] if networks_of(home, one).is_empty() => format!("--proxy {one}"),
-            _ => servers.first().and_then(|name| networks_of(home, name).into_iter().next()).map_or_else(|| "--network NAME".to_string(), |network| format!("--network {network}")),
+            [one] if networks_shown(home, one).is_empty() => format!("--proxy {one}"),
+            _ => servers.first().and_then(|name| networks_shown(home, name).into_iter().next()).map_or_else(|| "--network NAME".to_string(), |network| format!("--network {network}")),
         }
     }
 
@@ -642,7 +642,7 @@ mod remote {
     pub fn before_push(ssh: &dyn SshTransport, home: &Home, name: &str, site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
         let known = known::of(home, site)?;
         let mut members: Vec<String> = Vec::new();
-        for network in networks_of(home, name) {
+        for network in networks_of(home, name)? {
             for member in home.network(&network)?.members {
                 if member != name && !members.contains(&member) {
                     members.push(member);
@@ -670,7 +670,7 @@ mod remote {
             Err(failure) => return Err(failure),
         }
         // A server of a network is not changed alone.
-        let place = networks_of(home, name).into_iter().next().filter(|_| !members.is_empty()).map_or_else(|| format!("--proxy {name}"), |network| format!("--network {network}"));
+        let place = networks_of(home, name)?.into_iter().next().filter(|_| !members.is_empty()).map_or_else(|| format!("--proxy {name}"), |network| format!("--network {network}"));
         let missing = |mode: Mode| {
             Failure::new(
                 exit::REFUSED,
@@ -784,7 +784,7 @@ mod remote {
     /// failures of [`read`] and [`change`].
     #[allow(clippy::too_many_arguments)]
     pub fn sign_in_first(ssh: &dyn SshTransport, home: &Home, name: &str, site: &str, hosts: &[String], rule: &Rule, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
-        let network = networks_of(home, name).into_iter().next();
+        let network = networks_of(home, name)?.into_iter().next();
         let (servers, place) = match &network {
             Some(network) => (home.network(network)?.members, format!("--network {network}")),
             None => (vec![name.to_string()], format!("--proxy {name}")),

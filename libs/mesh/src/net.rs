@@ -12,14 +12,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azul_crypto::sig::SigningKeys;
+use rustls::crypto::CryptoProvider;
+
 use crate::{
     door::{Begun, BEGIN_TIME},
     fault::Fault,
-    files::{self, Came, Finished, Getting, NoSource, NotFetched, Shelf, Source, Step, Unfinished},
+    files::{self, Came, Finished, Getting, NoSource, NotFetched, Rule, Shelf, Source, Step, Unfinished},
     kept::{news_of_both, Kept, Next, NotCompared, Theirs, MOST_ANSWER},
     link::Link,
     list::{Known, News},
-    me::Me,
+    me::{Me, NoMe},
     peer::{lock, Peer, Question},
     Digest, Id,
 };
@@ -58,11 +61,18 @@ pub struct Net {
 }
 
 impl Net {
-    /// The network of the list `kept`, in which `me` is this server. Every other server is asked for a newer list first, for at most [`BEGIN_TIME`]: this one may
-    /// have missed that somebody was taken out. When nobody answers it goes on with its own list, and [`Kept::agreement`] says so until the first contact.
-    #[must_use]
-    pub fn start(me: Arc<Me>, kept: Arc<Kept>) -> (Net, Begun) {
-        let net = Net { me, kept, shelf: Shelf::default(), roster: Mutex::default() };
+    /// The network of the list `kept`, in which this server has the signing keys `keys`; `provider` does the TLS. The links are of the kind of that list and let
+    /// in whom it names. `rule` says who may have which file of the [`Net::shelf`].
+    ///
+    /// Every other server is asked for a newer list first, for at most [`BEGIN_TIME`]: this one may have missed that somebody was taken out. When nobody answers
+    /// it goes on with its own list, and [`Kept::agreement`] says so until the first contact.
+    ///
+    /// # Errors
+    ///
+    /// [`NoMe`].
+    pub fn start(keys: SigningKeys, provider: Arc<CryptoProvider>, kept: Arc<Kept>, rule: Rule) -> Result<(Net, Begun), NoMe> {
+        let me = Arc::new(Me::new(keys, provider, kept.members())?);
+        let net = Net { me, kept, shelf: Shelf::new(rule), roster: Mutex::default() };
         let (peers, end) = (net.peers(), Instant::now() + BEGIN_TIME);
         let (says, said) = mpsc::channel();
         for peer in &peers {
@@ -79,7 +89,7 @@ impl Net {
             answered += usize::from(compared.is_ok());
         }
         let begun = Begun::with(&net.kept, peers.len(), answered);
-        (net, begun)
+        Ok((net, begun))
     }
 
     #[must_use]
@@ -152,7 +162,7 @@ impl Net {
             }
             return Some(answer);
         }
-        self.shelf.answer(self.network(), question)
+        self.shelf.answer(self.network(), from, question)
     }
 
     /// Asks another server which list it has, takes a newer one, and gives it the one that is here when it is behind. The program does it with every server now
@@ -165,13 +175,13 @@ impl Net {
         compare(&self.me, &self.kept, peer)
     }
 
-    /// Fetches the file `id` to the place `to`, from every server of `from` at the same time, until `deadline` at the latest. The servers that fetch it as well
+    /// Fetches the file `id` of at most `most` bytes to the place `to`, from every server of `from` at the same time, until `deadline` at the latest. The servers that fetch it as well
     /// get the pieces that are here meanwhile. Stopped or failed, it goes on from where it was with the next call.
     ///
     /// # Errors
     ///
-    /// Why it is not there: a reason of each server, or the disk.
-    pub fn fetch(&self, id: &Digest, to: &Path, from: &[Arc<Peer>], deadline: Instant) -> Result<Finished, NotFetched> {
+    /// Why it is not there: a reason of each server, its size, or the disk.
+    pub fn fetch(&self, id: &Digest, to: &Path, most: u64, from: &[Arc<Peer>], deadline: Instant) -> Result<Finished, NotFetched> {
         let mut reasons = Reasons::default();
         let sheet = from.iter().find_map(|peer| {
             let question = Question { words: &files::ask_sheet(id), most: files::MOST_SHEET, wait: SHORT, may_repeat: true };
@@ -179,6 +189,9 @@ impl Net {
             sheet.map_err(|why| reasons.note(&peer.name, why)).ok()
         });
         let Some(sheet) = sheet else { return Err(NotFetched::From(reasons.0)) };
+        if sheet.size() > most {
+            return Err(NotFetched::TooLarge { size: sheet.size(), most });
+        }
         let getting = Arc::new(Getting::new(sheet, to, self.me.id()).map_err(|error| NotFetched::Disk(to.to_path_buf(), error))?);
         self.shelf.put_coming(self.network(), &getting);
         let ends: Vec<Result<(), NotFetched>> = thread::scope(|threads| {
@@ -199,7 +212,7 @@ impl Net {
         for end in ends {
             match end {
                 Ok(()) => {}
-                Err(disk @ NotFetched::Disk(..)) => return Err(disk),
+                Err(own @ (NotFetched::Disk(..) | NotFetched::TooLarge { .. })) => return Err(own),
                 Err(NotFetched::From(more)) => more.into_iter().for_each(|(name, why)| reasons.note(&name, why)),
             }
         }
@@ -229,6 +242,13 @@ impl Net {
                 Step::Leave(why) => return Err(leave(why)),
             };
         }
+    }
+}
+
+/// The links end with the network, also under a question to a server that says nothing: whoever waits there would keep it for as long as the question may take.
+impl Drop for Net {
+    fn drop(&mut self) {
+        lock(&self.roster).peers.values().for_each(|peer| peer.dismiss());
     }
 }
 

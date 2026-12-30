@@ -1,7 +1,7 @@
 use azul_crypto::rng::OsRng;
 
 use super::*;
-use crate::help::{id, keys, list, server, signed, NOW};
+use crate::help::{id, keys, list, server, signed, KIND, NOW};
 
 fn full() -> List {
     let mut second = server("sfo1", id(2));
@@ -17,11 +17,11 @@ fn full() -> List {
 fn a_signed_list_reads_back_as_it_was() {
     let (public, secret) = keys();
     let signed = signed(full(), &secret);
-    assert!(signed.text().starts_with("azlin-servers 1\nnetwork main\nserial 4\nissued 1800000000\norigin 07070707070707070707070707070707\nbefore 1111"), "{}", signed.text());
+    assert!(signed.text().starts_with("azlin-servers 2\nkind proxy\nnetwork main\nserial 4\nissued 1800000000\norigin 07070707070707070707070707070707\nbefore 1111"), "{}", signed.text());
     let read = Signed::open(signed.text(), &public).unwrap();
     assert_eq!(read, signed);
     assert_eq!(read.list(), &full());
-    assert_eq!(said_serial(signed.text()), Some(4));
+    assert_eq!((said_serial(signed.text()), said_network(signed.text())), (Some(4), Some("main")));
     assert_eq!(read.list().server(&id(2)).unwrap().addresses.len(), 2);
     assert!(read.list().server(&id(9)).is_none());
 }
@@ -67,7 +67,9 @@ fn a_list_that_the_owner_signed_but_no_list_should_look_like_is_refused() {
         (good.replace("before 1111", "before 111"), Wrong::NoDigest),
         (good.replace("before", &format!("before{}", format!(" {}", "33".repeat(48)).repeat(7))), Wrong::ManyBefore),
         (good.replace("network main", "network ../main"), Wrong::NetworkName(name("../main"))),
-        (good.replace("azlin-servers 1", "azlin-servers 2"), Wrong::Header),
+        (good.replace("azlin-servers 2", "azlin-servers 1"), Wrong::Header),
+        (good.replace("kind proxy\n", ""), Wrong::NoLine("kind")),
+        (good.replace("kind proxy", "kind Proxy"), Wrong::Kind(name("Proxy"))),
         (good.replace('\n', "\r\n"), Wrong::OtherWriting),
         (good.replace(&first, &format!("{first}{first}")), Wrong::Order),
         (good.replace("server fra1", "server fra1 "), Wrong::ServerId(name("fra1"))),
@@ -137,7 +139,7 @@ fn only_a_newer_list_of_this_network_is_taken() {
     let with = |serial, servers: &[Server]| signed(list(serial, servers), &secret);
     let (one, two) = (server("a", id(1)), server("b", id(2)));
     let held = Known::alone(with(4, &[one.clone(), two.clone()]));
-    let judged = |offered: &Signed| judge(Some(&held), offered.text(), "main", &public);
+    let judged = |offered: &Signed| judge(Some(&held), offered.text(), KIND, "main", &public);
     let taken = |held: &Known, news| Ok(Taken { held: held.clone(), news, theirs: held.stand() });
 
     assert_eq!(judged(held.newest()), taken(&held, News::Same));
@@ -151,16 +153,39 @@ fn only_a_newer_list_of_this_network_is_taken() {
     assert_eq!(judged(&foreign), Err(Refused::OtherOrigin));
     let again = signed(List { origin: [9; 16], ..list(1, &[one.clone()]) }, &secret);
     assert_eq!(judged(&again), Err(Refused::OtherOrigin), "a network that was founded again is another one and not an older one");
-    assert_eq!(judge(None, &held.text(), "main", &public), taken(&held, News::Newer));
-    assert_eq!(judge(None, &held.text(), "other", &public), Err(Refused::OtherNetwork("main".to_string())));
+    assert_eq!(judge(None, &held.text(), KIND, "main", &public), taken(&held, News::Newer));
+    assert_eq!(judge(None, &held.text(), KIND, "other", &public), Err(Refused::OtherNetwork("main".to_string())));
     // The clock of the owner was a year ahead, or this one is behind: that is no reason to stay with an older list.
     let future = signed(List { issued: NOW * 2, before: vec![held.list().digest()], ..list(5, &[one]) }, &secret);
     assert_eq!(judged(&future).unwrap().news, News::Newer);
 }
 
+/// The owner, the name, the servers and the origin are the same: only the kind is another. No number is high enough.
+#[test]
+fn a_list_of_one_kind_of_network_is_none_for_another_kind() {
+    let (public, secret) = keys();
+    let of = |kind, serial| Known::alone(signed(List { kind, ..list(serial, &[server("a", id(1))]) }, &secret));
+    for held in NetworkKind::ALL {
+        for offered in NetworkKind::ALL {
+            for have in [None, Some(of(held, 4))] {
+                let judged = judge(have.as_ref(), &of(offered, 5).text(), held, "main", &public);
+                if held == offered {
+                    assert!(judged.is_ok(), "{held}");
+                } else {
+                    assert_eq!(judged, Err(Refused::OtherKind(offered)), "{offered} offered to {held}");
+                }
+            }
+            if held != offered {
+                let renamed = of(offered, 5).text().replacen(&format!("kind {offered}"), &format!("kind {held}"), 1);
+                assert_eq!(judge(None, &renamed, held, "main", &public), Err(Refused::NotSigned), "{offered} written as {held}");
+            }
+        }
+    }
+}
+
 /// The next list of the owner who knows `held`.
 fn next(held: &Known, servers: &[Server], secret: &sig::SigningKeys) -> Known {
-    let mut wanted = List::new("main");
+    let mut wanted = List::new(KIND, "main");
     servers.iter().for_each(|server| wanted.put(server.clone()));
     Known::alone(signed(List::follow(Some(held), wanted, NOW).unwrap(), secret))
 }
@@ -180,7 +205,7 @@ fn whoever_was_taken_out_stays_out_whatever_order_the_lists_come_in() {
     for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2], [2, 0, 3, 1], [3, 1, 0, 2], [1, 0, 2, 3]] {
         let mut held: Option<Known> = None;
         for at in order {
-            match judge(held.as_ref(), &all[at].text(), "main", &public) {
+            match judge(held.as_ref(), &all[at].text(), KIND, "main", &public) {
                 Ok(taken) => held = Some(taken.held),
                 Err(why) => assert!(matches!(why, Refused::Older { .. }), "{why:?}"),
             }
@@ -197,16 +222,16 @@ fn whoever_was_taken_out_stays_out_whatever_order_the_lists_come_in() {
     // Whoever knows less gets all of it in one text, and says then that it knows the same.
     let held = &ends[0];
     let Told::List(text) = tell(Some(held), later.stand()) else { panic!() };
-    let taken = judge(Some(&later), &text, "main", &public).unwrap();
+    let taken = judge(Some(&later), &text, KIND, "main", &public).unwrap();
     assert_eq!((taken.news, taken.held.stand(), taken.theirs), (News::Removal, held.stand(), held.stand()));
-    assert_eq!(judge(None, &text, "main", &public).unwrap().held.stand(), held.stand());
-    let behind = judge(Some(held), &later.text(), "main", &public).unwrap();
+    assert_eq!(judge(None, &text, KIND, "main", &public).unwrap().held.stand(), held.stand());
+    let behind = judge(Some(held), &later.text(), KIND, "main", &public).unwrap();
     assert_eq!((behind.news, behind.theirs), (News::Same, later.stand()), "the other one is behind, and that is seen");
     // The next list of the owner has it all in one, and nobody who was taken out can be named again.
     let healed = next(held, &held.list().servers, &secret);
-    assert_eq!(judge(Some(held), &healed.text(), "main", &public).unwrap().held, healed);
+    assert_eq!(judge(Some(held), &healed.text(), KIND, "main", &public).unwrap().held, healed);
     assert_eq!(healed.list().removed.len(), 2);
-    let back = List::follow(Some(&healed), List { servers: vec![a, b], ..List::new("main") }, NOW).unwrap();
+    let back = List::follow(Some(&healed), List { servers: vec![a, b], ..List::new(KIND, "main") }, NOW).unwrap();
     assert_eq!(Signed::sign(back, &secret, &mut OsRng), Err(Refused::Malformed(Wrong::WasRemoved("s2".to_string()))));
 }
 
@@ -222,7 +247,7 @@ fn a_text_of_several_lists_is_taken_whole_or_not() {
         (one.text().repeat(MOST_FORKS + 2), Wrong::TooLong.into()),
         (String::new(), Wrong::NoEnd.into()),
     ] {
-        assert_eq!(judge(None, &text, "main", &public), Err(wrong));
+        assert_eq!(judge(None, &text, KIND, "main", &public), Err(wrong));
     }
 }
 
@@ -239,7 +264,7 @@ fn a_change_that_got_lost_is_noticed_by_whoever_had_it() {
     let four = signed(list(4, &both), &secret);
     let (without, other) = (next(&four, &[good]), next(&four, &both));
     let six = next(&other, &both);
-    let news = |held: &Signed, offered: &Signed| judge(Some(&Known::alone(held.clone())), offered.text(), "main", &public).unwrap().news;
+    let news = |held: &Signed, offered: &Signed| judge(Some(&Known::alone(held.clone())), offered.text(), KIND, "main", &public).unwrap().news;
     assert_eq!(news(&without, &six), News::LostChange);
     assert_eq!(news(&other, &six), News::Newer);
     assert_eq!(news(&four, &six), News::Newer);
