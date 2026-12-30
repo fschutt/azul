@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use std::ops::ControlFlow;
 
 use azlin_chain::{LastEntry, SpaceHead, SpaceLog};
-use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
+use azlin_regbase::{AccountId, LeaderTime, Place, RequestId, SpaceId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
 use azlin_space_log::EntryRef;
 use azlin_spaces::{
@@ -106,6 +106,12 @@ impl MayFetch {
     /// Whether he may have the key of the space himself, and not only the address of a file request.
     pub(super) fn has_the_key(&self) -> bool {
         !self.reads.is_empty()
+    }
+
+    /// Whether he may send files to this request.
+    pub(super) fn sends_to(&self, list: &SpaceState, request: &RequestId) -> bool {
+        let mut roles = self.sends.iter().filter_map(|to| list.grant(to));
+        roles.any(|grant| grant.role == GrantRole::Uploader { request: *request })
     }
 
     /// Whether he may seal this older key to the newest one: he may change the key of the space, and by the list he may read that far back himself.
@@ -352,6 +358,9 @@ pub(super) fn has(
 /// The most entries of a member list in one answer.
 pub const LIST_PART: u64 = 256;
 
+/// The most bytes of them. One entry can have the signatures of 16 administrators, and 256 of these would be 40 megabytes.
+const LIST_BYTES: usize = 4 << 20;
+
 /// Which entries of a member list go into one answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entries {
@@ -394,7 +403,8 @@ pub struct ListPart {
     pub rest: Rest,
 }
 
-/// The entries of a member list from `from` on, at most `most` and at most [`LIST_PART`], with the times at which they came.
+/// The entries of a member list from `from` on, at most `most`, with the times at which they came. A part ends early when it gets too long, and says
+/// so.
 ///
 /// # Errors
 ///
@@ -420,10 +430,16 @@ pub fn list_part(
     };
     let log = LogOf::Space(*space);
     let mut part = Vec::new();
+    let mut bytes = 0_usize;
     for seq in first.get()..=last.get() {
         let seq = ChainSeq::new(seq);
         let row = rows.log_entry(account, &EntryKey { log, seq })?;
         let row = row.ok_or(StoreError::Corrupt("a member list with a gap"))?;
+        bytes = bytes.saturating_add(row.entry.len());
+        if bytes > LIST_BYTES && !part.is_empty() {
+            let rest = Rest::More;
+            return Ok(ListPart { rows: part, rest });
+        }
         part.push(ListedEntry {
             seq,
             time: row.time,
