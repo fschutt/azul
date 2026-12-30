@@ -897,7 +897,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     and what still needs an object.
   - **`object_restore`** brings deleted objects back as long as they are kept (5.8). Whoever may delete may do it.
 - **0x02 space**: `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`,
-  `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`.
+  `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`,
+  `space_list`.
   - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
     none, also for a space without a head. The number counts for the space: one that was made after a restore stands in
     no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
@@ -914,6 +915,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     wrap. A wrap that is there is never replaced. Who has none yet says `space_key_get`. Older keys of a person or a
     space can be sealed to the newest one again, by an own device or a manager. A bad wrap of an old key therefore costs
     nobody the past.
+  - `space_list` names the spaces in which somebody has a role now, also those of other accounts. Example: Anna loses her
+    only laptop and comes back with the printed code. She has her account and her key again, and learns here which
+    spaces are hers. It is the word of a server: the device reads the list of the members of each space and goes by that.
+    A server that cannot read its rows says `retry_after` and never gives an empty list, because a program would take
+    that for "she has no files".
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
   `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `member_get`.

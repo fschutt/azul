@@ -342,6 +342,8 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.primeorder]
 opt-level = 2
+[profile.dev.package.p256]
+opt-level = 2
 [profile.dev.package.primefield]
 opt-level = 2
 [profile.dev.package.elliptic-curve]

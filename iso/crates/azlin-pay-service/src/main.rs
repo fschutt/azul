@@ -1,5 +1,10 @@
-//! In the sandbox: the functions of the site. On a computer: `azlin-pay check azproxy.json` says whether a site gives each
-//! function what it needs, and no more.
+//! In the sandbox: the functions of the site. On a computer, before the site is there:
+//!
+//! ```text
+//! azlin-pay check azproxy.json        whether a site gives each function what it needs, and no more
+//! azlin-pay create-key payments.key   makes the key that signs entitlements, and prints its public half
+//! azlin-pay public-key payments.key   prints the public half once more
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -12,17 +17,46 @@ fn main() {
 
 #[cfg(not(target_family = "wasm"))]
 fn main() -> std::process::ExitCode {
+    use std::path::Path;
     use std::process::ExitCode;
 
+    use azlin_pay_service::new_key;
+
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [check, file] = args.as_slice() else {
-        eprintln!("azlin-pay check azproxy.json");
-        return ExitCode::from(2);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (file, key) = match args[..] {
+        ["check", file] => return check(file),
+        ["create-key", file] => (file, new_key::create(Path::new(file))),
+        ["public-key", file] => (file, new_key::public_of(Path::new(file))),
+        _ => {
+            eprintln!(
+                "azlin-pay check azproxy.json\nazlin-pay create-key payments.key > payments.pub\nazlin-pay public-key payments.key > payments.pub"
+            );
+            return ExitCode::from(2);
+        }
     };
-    if check != "check" {
-        eprintln!("azlin-pay has only the command check, not {check}");
-        return ExitCode::from(2);
+    match key {
+        Ok(key) => {
+            // Only the key goes to the output, so that `>` makes the file for `azctl map payments-key set --file`.
+            println!("{}", key.key);
+            eprintln!(
+                "The code of this key is {}. azctl shows the same one when it names the key.",
+                key.code
+            );
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("{file}: {why}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+/// Whether the site in `file` gives each function what it needs, and no more.
+#[cfg(not(target_family = "wasm"))]
+fn check(file: &str) -> std::process::ExitCode {
+    use std::process::ExitCode;
+
     let read = std::fs::read_to_string(file).map_err(|why| why.to_string());
     let site = read.and_then(|text| serde_json::from_str(&text).map_err(|why| why.to_string()));
     let site: serde_json::Value = match site {

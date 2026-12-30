@@ -30,7 +30,7 @@ pub mod kernel;
 pub mod linearizability;
 pub mod load;
 pub mod money;
-#[cfg(feature = "dev")]
+#[cfg(all(feature = "dev", feature = "native-test"))]
 pub mod native_e2e;
 pub mod overflow;
 pub mod proof;

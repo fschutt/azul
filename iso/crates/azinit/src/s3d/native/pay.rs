@@ -13,6 +13,9 @@
 //! order. Somebody who sends a thousand forged papers keeps one server busy with a thousand signatures, and the metadata
 //! group hears nothing of it.
 //!
+//! A good paper that changes nothing becomes no order either ([`Brought::here`]). Anna has her own entitlement, and could
+//! bring it a thousand times. This server reads the row of her account and says that the storage has it already.
+//!
 //! Whether the paper counts is decided when the order applies, on every server of the group and with the keys that the
 //! registry has then ([`Entitlements`]). So a key that was revoked a second ago is refused, and no server lets one in by
 //! itself.
@@ -28,19 +31,21 @@ use std::sync::Arc;
 use azlin_creds::{verify_entitlement, EntitlementClaims, EntitlementFor, SignedEntitlement};
 use azlin_known::Read;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
-use azlin_regbase::{AccountId, AnchorSet, LeaderTime, SignedBytes};
+use azlin_regbase::{AccountId, AnchorSet, LeaderTime, LogIndex, MetaGroupId, SignedBytes};
 use azlin_registry::account::{
-    AccountOutcome, AccountRefusal, AccountWrite, EntitlementError, EntitlementFacts,
-    EntitlementPut as TakeThis, EntitlementVerifier, InvitationOutcome, InvitationPut,
+    apply_entitlement, apply_invitation, AccountOutcome, AccountRefusal, AccountWrite,
+    EntitlementError, EntitlementFacts, EntitlementPut as TakeThis, EntitlementVerifier,
+    InvitationOutcome, InvitationPut, PolicyDefaults,
 };
-use azlin_registry::dispatch::{Answer, Command};
-use azlin_registry::RegistryRead;
+use azlin_registry::dispatch::{Answer, Checks, Command};
+use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
 use azlin_seams::Hash48;
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{EntitlementNumber, PricesNumber};
 use azlin_wire::limits::DOCUMENT_MOST;
 use azlin_wire::verbs::{
     EntitlementPut, EntitlementPutAnswer, EntitlementTaken, PriceListAnswer, PriceTable, SignUp,
+    WhyNever,
 };
 use bytes::Bytes;
 
@@ -76,6 +81,16 @@ enum Taken {
     Already,
     Older { newest: u64 },
     AnotherWithThisNumber,
+    Never(WhyNever),
+}
+
+/// Whether a paper needs the metadata group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Here {
+    /// It would change something, and only the group can do that.
+    NeedsTheGroup,
+    /// It would change nothing. This is what the group would say to it.
+    ChangesNothing(Result<Taken, Refused>),
 }
 
 /// The body is no entitlement that counts today.
@@ -96,10 +111,10 @@ impl Brought {
         })
     }
 
-    /// Whether the group would take it by the keys in `anchors`. The group checks it again.
+    /// Whether a payments key in `anchors` has signed it, for today. The group checks it again.
     ///
     /// # Errors
-    /// It would not.
+    /// None has, or it is no entitlement yet.
     fn check(&self, anchors: &AnchorSet, now: LeaderTime) -> Result<(), Refused> {
         let verdict = match &self.whom {
             EntitlementFor::Account(account) => {
@@ -109,15 +124,68 @@ impl Brought {
                 Entitlements.invitation(&self.signed, hash, anchors, now)
             }
         };
-        verdict.map(drop).map_err(|why| match why {
-            EntitlementError::BadSignature
-            | EntitlementError::UnknownKey
-            | EntitlementError::KeyWindow
-            | EntitlementError::KeyRevoked => Refused::NotProven,
-            EntitlementError::Malformed
-            | EntitlementError::NotYetIssued
-            | EntitlementError::ForSomebodyElse
-            | EntitlementError::Over => no_entitlement(),
+        match verdict {
+            // An invitation is over: the paper is good, and its answer is a word of its own.
+            Ok(_) | Err(EntitlementError::Over) => Ok(()),
+            Err(
+                EntitlementError::BadSignature
+                | EntitlementError::UnknownKey
+                | EntitlementError::KeyWindow
+                | EntitlementError::KeyRevoked,
+            ) => Err(Refused::NotProven),
+            Err(
+                EntitlementError::Malformed
+                | EntitlementError::NotYetIssued
+                | EntitlementError::ForSomebodyElse,
+            ) => Err(no_entitlement()),
+        }
+    }
+
+    /// Whether the group has to hear of it. The registry's own code answers, with the rows of this server, and what it
+    /// would write is thrown away.
+    ///
+    /// The rows can be some entries behind the group. An account only ever gets a higher number and a larger kind, so
+    /// what changes nothing here changes nothing there. *Example:* this server has number 3 and the group has number 5.
+    /// To a paper with number 2 both say that it is older.
+    /// Only after a theft of the payments key can the number fall. A server that has not read of it yet says for some
+    /// seconds that the account has the number of the thief.
+    ///
+    /// # Errors
+    /// The rows cannot be read now.
+    fn here(
+        &self,
+        rows: &dyn RegistryRead,
+        papers: &dyn EntitlementVerifier,
+        policies: &dyn PolicyDefaults,
+        now: LeaderTime,
+    ) -> Result<Here, StoreError> {
+        // They stand only in what would be written.
+        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), now);
+        let signed = self.signed.clone();
+        let failed = |why| match why {
+            ApplyError::Store(why) => why,
+            ApplyError::Invariant(_) => StoreError::Corrupt("the row of an account"),
+        };
+        let (changes, said) = match self.whom {
+            EntitlementFor::Account(account) => {
+                let order = TakeThis { account, signed };
+                let done = apply_entitlement(&rows, papers, policies, &ctx, &order);
+                let done = done.map_err(failed)?;
+                (done.changes, taken(&done.reply))
+            }
+            EntitlementFor::FirstWhoShows(secret_hash) => {
+                let order = InvitationPut {
+                    secret_hash,
+                    signed,
+                };
+                let done = apply_invitation(&rows, papers, &ctx, &order).map_err(failed)?;
+                (done.changes, written_down(done.reply))
+            }
+        };
+        Ok(if changes.is_empty() {
+            Here::ChangesNothing(said)
+        } else {
+            Here::NeedsTheGroup
         })
     }
 }
@@ -178,13 +246,11 @@ fn refused(why: AccountRefusal) -> Result<Taken, Refused> {
             log::error!(target: "azlin::pay", "somebody brought an entitlement that a revoked payments key signed");
             Refused::NotProven
         }
-        // a smaller kind too: a business does not become a team by a payment, and its next version would say the same
-        AccountRefusal::WrongAccount
-        | AccountRefusal::IssuedInTheFuture
-        | AccountRefusal::KindGoesDown
-        | AccountRefusal::InvitationOver
-        // nor does another paper bring back an account that was erased
-        | AccountRefusal::Erased => no_entitlement(),
+        // These stay as they are however often the paper comes, so whoever brings it hears that it is no use.
+        AccountRefusal::Erased => return Ok(Taken::Never(WhyNever::Erased)),
+        AccountRefusal::KindGoesDown => return Ok(Taken::Never(WhyNever::SmallerKind)),
+        AccountRefusal::InvitationOver => return Ok(Taken::Never(WhyNever::Over)),
+        AccountRefusal::WrongAccount | AccountRefusal::IssuedInTheFuture => no_entitlement(),
         // they are the answers to other orders
         AccountRefusal::BadOperatorRow
         | AccountRefusal::GraceTooLong
@@ -210,8 +276,18 @@ pub(super) async fn entitlement_put<S: Store>(
     let anchors = allowed
         .look(|rows: &dyn RegistryRead| rows.anchors())
         .await?;
-    brought.check(&anchors, allowed.free().now())?;
-    let outcome = match allowed.order(brought).await? {
+    let now = allowed.free().now();
+    // This comes first: a forged paper never makes the server hold its rows for as long as a signature takes.
+    brought.check(&anchors, now)?;
+    let paper = brought.clone();
+    let here = allowed.look_with(move |rows: &dyn RegistryRead, checks: &Checks<'_>| {
+        paper.here(rows, checks.entitlement, checks.defaults, now)
+    });
+    let taken = match here.await? {
+        Here::ChangesNothing(said) => said?,
+        Here::NeedsTheGroup => allowed.order(brought).await?,
+    };
+    let outcome = match taken {
         Taken::Now => EntitlementTaken::Now { number },
         Taken::Already => EntitlementTaken::Already,
         Taken::Older { newest } => EntitlementTaken::Older {
@@ -219,6 +295,7 @@ pub(super) async fn entitlement_put<S: Store>(
             newest: EntitlementNumber::new(newest).ok_or(Refused::NotReadable)?,
         },
         Taken::AnotherWithThisNumber => EntitlementTaken::AnotherWithThisNumber,
+        Taken::Never(why) => EntitlementTaken::Never { why },
     };
     Reply::header(EntitlementPutAnswer { outcome })
 }

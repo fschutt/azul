@@ -80,7 +80,8 @@ pub enum Stage {
 
 /// How far the deletion of one account is. The registry keeps it as a row until the account is gone.
 ///
-/// Only [`begin`] makes the first one, and that needs the order. The registry makes the others out of its own rows.
+/// Only [`begin`] and [`begin_again`] make the first one. The one needs the order, the other the line that the order has left. The registry
+/// makes the others out of its own rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Erasing {
     /// The account.
@@ -183,12 +184,74 @@ pub fn begin<S: Store>(
     };
     let before = store.line(&account).map_err(NotBegun::Store)?;
     let line = with_paper(account, before, paper, now);
-    store.write_line(&line).map_err(NotBegun::Store)?;
+    starts(store, &line).map_err(NotBegun::Store)
+}
+
+/// Why a deletion does not begin once more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotAgain<F> {
+    /// The journal has no line for the account, or one with another day. An account that was never erased goes by its own order only.
+    #[error("the journal does not say that this account was erased from that day on")]
+    NotErased,
+    /// It is under way.
+    #[error("the deletion is under way")]
+    UnderWay,
+    /// The account is gone.
+    #[error("there is no such account")]
+    Gone,
+    /// An operator has closed the account in the restored copy. While that holds, all of it stays.
+    #[error("the account is closed by an operator, so it stays")]
+    Banned,
+    /// The registry failed.
+    #[error("the registry: {0}")]
+    Store(#[source] F),
+}
+
+/// Begins the deletion of an account once more that came back with a restored copy, `Standing::SetAside` in the journal's words. `day` is
+/// the day in its line.
+///
+/// Whoever calls it has checked that the operator signed this account and this day. It needs no [`DueOrder`]: the first deletion had one, and
+/// the line is what is left of it. In the restored copy the order can be missing, because it came later than the copy.
+///
+/// Example: the servers were set back to Monday, and Anna's order counted on Tuesday. She does not have to ask for it a second time, and
+/// nobody asks her devices, which have thrown everything away.
+///
+/// # Errors
+///
+/// [`NotAgain`].
+pub fn begin_again<S: Store>(
+    store: &mut S,
+    account: AccountId,
+    day: DayStart,
+    now: LeaderTime,
+) -> Result<Erasing, NotAgain<S::Fault>> {
+    let line = store
+        .line(&account)
+        .map_err(NotAgain::Store)?
+        .filter(|line| line.day == day)
+        .ok_or(NotAgain::NotErased)?;
+    if store.erasing(&account).map_err(NotAgain::Store)?.is_some() {
+        return Err(NotAgain::UnderWay);
+    }
+    let paper = match store.account(&account, now).map_err(NotAgain::Store)? {
+        AccountNow::Missing => return Err(NotAgain::Gone),
+        AccountNow::There { is, paper } => match is {
+            AccountIs::Banned => return Err(NotAgain::Banned),
+            AccountIs::InUse | AccountIs::Deleting => paper,
+        },
+    };
+    let line = with_paper(account, Some(line), paper, now);
+    starts(store, &line).map_err(NotAgain::Store)
+}
+
+/// Writes the line and the first step.
+fn starts<S: Store>(store: &mut S, line: &Erased) -> Result<Erasing, S::Fault> {
+    store.write_line(line)?;
     let erasing = Erasing {
-        account,
+        account: line.account,
         stage: Stage::Once(OncePart::FIRST),
     };
-    store.write_erasing(&erasing).map_err(NotBegun::Store)?;
+    store.write_erasing(&erasing)?;
     Ok(erasing)
 }
 

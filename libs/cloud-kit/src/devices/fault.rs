@@ -89,7 +89,11 @@ impl Fault {
             | Fault::Waits { .. }
             | Fault::NoCredential(_)
             | Fault::BadCredential(
-                NotTaken::Unreadable | NotTaken::Older | NotTaken::OlderList | NotTaken::GivenUp,
+                NotTaken::Unreadable
+                | NotTaken::NotGivenOut(_)
+                | NotTaken::Older
+                | NotTaken::OlderList
+                | NotTaken::GivenUp,
             )
             | Fault::Busy
             | Fault::NoAnswer(_)
@@ -280,7 +284,8 @@ impl From<Fault> for DriveError {
             | Fault::Busy
             | Fault::InUse
             | Fault::TooManyTries
-            | Fault::NoPersonKey(NoPersonKey::NotGiven) => DriveError::Transport(says),
+            | Fault::NoPersonKey(NoPersonKey::NotGiven)
+            | Fault::NotOpened(NoEntry::LogOld) => DriveError::Transport(says),
             Fault::BadList { ref why, .. } if !why.is_alarm() => DriveError::Transport(says),
             Fault::Computer(_) | Fault::Keychain(_) => DriveError::Io(says),
             Fault::BadList { .. }
