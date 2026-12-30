@@ -30,6 +30,7 @@ use azlin_keys::{ChainError, CommitKind, Commitment, SpaceChainView};
 use azlin_seams::{mutant, AccountId, ChainSeq, DeviceId, Epoch, KeyId, MemberId, SpaceId};
 
 use crate::kind::HistoryMode;
+use crate::ops::TableName;
 use crate::state::{Actor, SpaceState};
 
 /// What a signed chain entry committed for one epoch: the key id, the position and the device of the
@@ -55,6 +56,12 @@ pub struct EpochRecord {
     /// Whether the previous epoch's key was wrapped under this one (a rotation in `full` history mode).
     /// Epoch 1 has none.
     pub chained: bool,
+    /// The table with the end of each log at which the key before this one stopped; `None` when no log had a
+    /// record under it.
+    pub ends: Option<TableName>,
+    /// The table with the place up to which the author had read the log of each guest's account; `None`
+    /// without guests.
+    pub guests: Option<TableName>,
 }
 
 impl SpaceState {

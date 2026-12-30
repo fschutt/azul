@@ -1379,7 +1379,7 @@ enum Backing {
     Local(Arc<dyn Drive>),
 }
 
-/// The drive the bridge serves for `backing`, and the hook that files the drops an Azlin drive's mail Worker left (none for a
+/// The drive the bridge serves for `backing`, and the hook that files the drops an Azlin drive's mail server left (none for a
 /// drive of this computer). An `Azlin` has ONE way on: the encryption's gate (the mail's `wrap_auto`) - or, in a build without
 /// the encryption, the mail's drive that refuses every call, because the bare account drive would serve the mail and the
 /// WebDAV files in the clear (X-DELTA-AZDRIVE-KEYS-23). There is no arm that hands the account's bytes out as they are
@@ -1663,7 +1663,7 @@ fn prepare(
     // An Azlin drive goes through the encryption, as AzMail's does (azlin-mail-core's mail_drive:
     // AutoEncrypted with the drive index, its copy in the state folder; the drive key from the
     // bridge's keyring; a drive that is not encrypted is neither read nor written), and the drops
-    // the mail Worker leaves are filed before a folder is listed. IMAP, SMTP, WebDAV, CalDAV and
+    // the mail server leaves are filed before a folder is listed. IMAP, SMTP, WebDAV, CalDAV and
     // CardDAV all use this drive. The settings of its index are the process's and are made before
     // the gate is (`served_drive`: no arm of it returns the account's bytes - an `Azlin` is wrapped
     // or refused, whatever else it holds: X-DELTA-STRUCT4-6).

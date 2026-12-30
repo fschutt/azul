@@ -916,6 +916,7 @@ azctl-mapedit-field-formats = version of the formats
 azctl-mapedit-field-placement = version of the placement
 azctl-mapedit-field-group-bits = placement groups as a power of two
 azctl-mapedit-field-votes = number of votes
+azctl-mapedit-field-receipts = servers that confirm a file
 azctl-mapedit-field-pieces = pieces with data + spare
 azctl-mapedit-field-every-dc = even share for each datacenter
 azctl-mapedit-field-every-server = even share for each server

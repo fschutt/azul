@@ -18,8 +18,9 @@ use crate::{
     testdir::TestDir,
     time::FixedClock,
     tools::{
-        self, perm,
-        ping::Pinger,
+        self,
+        backup_report::Pinger,
+        perm,
         platform::{Account, Os, Platform, RootIs},
         proc::{Captured, ExitInfo, Feeding, ProcSpec, Runner, Running},
         started::StartsFor,

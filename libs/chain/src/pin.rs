@@ -28,14 +28,22 @@
 //! its position, and the floor does not move until the record arrives. A device born after a
 //! restore starts at the current epoch ([`HeadPin::starting_at`]) so that an old announcement
 //! never excuses a later unannounced rollback.
+//!
+//! THE TWO NEW HEADS ([`HeadPin::offer_team`], [`HeadPin::offer_space`]) go by one stricter rule: numbers and
+//! hashes are compared only when both heads know the same newest restore. An example. The storage was set back
+//! from entry 10 to entry 6, and four people have written since. The head says 10 again, with another hash. That
+//! is no fork: the device has not seen the record of the restore yet, asks for it, and moves when it is there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_seams::{mutant, ChainSeq, RestoreEpoch};
+use azlin_regbase::{Beside, Place};
+use azlin_seams::{mutant, AccountId, ChainSeq, RestoreEpoch, SpaceId, Stamp};
 
 use crate::entry::{Alarm, ChainId, Head, HeadVerifier, SignedHead};
+use crate::heads::{SpaceHead, TeamHead};
 use crate::link::RefusalClass;
 use crate::restore::RestoreRecord;
+use crate::signed::{DocumentRefusal, DocumentVerifier, Signed};
 
 /// The most chains one pin follows unless it is given another bound (a device follows its
 /// account's team log and its spaces: the limit of watched spaces is 20,000).
@@ -50,15 +58,50 @@ pub const MAX_PINNED_CHAINS: usize = 100_000;
 enum Pinned {
     /// The newest validly signed head offered.
     Signed(SignedHead),
-    /// A position a signed restore record set: no signed head of it is held.
-    Anchored(Head),
+    /// The newest head of a team log.
+    Team(Signed<TeamHead>),
+    /// The newest head of a space.
+    Space(Signed<SpaceHead>),
+    /// A position that the signed record of the restore with this number set: no signed head of it is held.
+    Anchored(Head, RestoreEpoch),
 }
 
 impl Pinned {
     fn head(&self) -> Head {
         match self {
             Pinned::Signed(signed) => signed.head,
-            Pinned::Anchored(head) => *head,
+            Pinned::Team(signed) => signed.says.head(),
+            Pinned::Space(signed) => signed.says.head(),
+            Pinned::Anchored(head, _) => *head,
+        }
+    }
+
+    /// The newest restore that whoever set this position knew.
+    fn restores(&self) -> RestoreEpoch {
+        match self {
+            Pinned::Signed(signed) => signed.epoch,
+            Pinned::Team(signed) => signed.says.place.restores,
+            Pinned::Space(signed) => signed.says.place.restores,
+            Pinned::Anchored(_, restores) => *restores,
+        }
+    }
+
+    /// When the metadata group signed it; `None` for a position that a restore set.
+    fn signed_at(&self) -> Option<Stamp> {
+        match self {
+            Pinned::Signed(signed) => Some(signed.signed_at),
+            Pinned::Team(signed) => Some(signed.says.signed),
+            Pinned::Space(signed) => Some(signed.says.signed),
+            Pinned::Anchored(..) => None,
+        }
+    }
+
+    fn place(&self) -> Place {
+        let head = self.head();
+        Place {
+            seq: head.seq,
+            hash: head.hash,
+            restores: self.restores(),
         }
     }
 }
@@ -100,23 +143,38 @@ pub enum HeadRefusal {
         /// The newest restore epoch this device accepted.
         floor: RestoreEpoch,
     },
+    /// The head knows a restore that this device has read no record of, or no row of it for this chain.
+    /// Whether the head is right cannot be said yet, so nobody is accused. The device asks for the signed
+    /// record and offers the head again.
+    #[error("the head knows the restore {head}, and this device only {known}")]
+    RestoreNotSeen {
+        /// The newest restore that the head knows.
+        head: RestoreEpoch,
+        /// The newest restore that this device knows for the chain.
+        known: RestoreEpoch,
+    },
 }
 
 impl HeadRefusal {
     /// What to do about the refusal: a head of the lost timeline offered after the device accepted
-    /// the restore is a replay of what the restore removed: an `Alarm`.
+    /// the restore is a replay of what the restore removed: an `Alarm`. A restore that this device has not
+    /// seen yet is none.
     pub fn class(&self) -> RefusalClass {
-        // The only refusal there is: a head of the lost timeline. A new variant decides its own.
-        RefusalClass::Alarm
+        match self {
+            HeadRefusal::BelowRestoreEpoch { .. } => RefusalClass::Alarm,
+            HeadRefusal::RestoreNotSeen { .. } => RefusalClass::Refuse,
+        }
     }
 
-    /// The alarm to raise for this refusal on `chain`.
-    pub fn alarm(&self, chain: ChainId) -> Alarm {
-        let HeadRefusal::BelowRestoreEpoch { head, floor } = *self;
-        Alarm::BelowRestoreEpoch {
-            chain,
-            got: head,
-            floor,
+    /// The alarm to raise for this refusal on `chain`, if it is one.
+    pub fn alarm(&self, chain: ChainId) -> Option<Alarm> {
+        match *self {
+            HeadRefusal::BelowRestoreEpoch { head, floor } => Some(Alarm::BelowRestoreEpoch {
+                chain,
+                got: head,
+                floor,
+            }),
+            HeadRefusal::RestoreNotSeen { .. } => None,
         }
     }
 }
@@ -143,8 +201,10 @@ pub enum PinVerdict {
     Fork(Alarm),
     /// The head's signature does not verify (or the verifier cannot check it): refused, ignored.
     BadSignature,
-    /// The head is refused for its restore epoch (the lost timeline): refused and alarmed, the pin
-    /// stays.
+    /// The head is about another account or space than the one that was asked for: refused, ignored.
+    OtherList,
+    /// The head is refused for its restore epoch: the lost timeline, or a restore that this device has not
+    /// seen. The pin stays.
     Refused(HeadRefusal),
     /// The pin follows as many chains as it may and this head is of another one.
     Full,
@@ -156,7 +216,7 @@ impl PinVerdict {
     pub fn alarm(&self, chain: &ChainId) -> Option<Alarm> {
         match self {
             PinVerdict::Fork(alarm) => Some(*alarm),
-            PinVerdict::Refused(refusal) => Some(refusal.alarm(*chain)),
+            PinVerdict::Refused(refusal) => refusal.alarm(*chain),
             _ => None,
         }
     }
@@ -170,6 +230,9 @@ impl PinVerdict {
 /// Implements planning/architecture.md section 5.9 ("each device remembers the newest head it has
 /// seen and refuses an older one"), section 5.13 (a head never goes backwards) and section 6.10 V3
 /// (a restore is announced).
+///
+/// One pin follows the chains of one metadata group. The number of a restore belongs to that group: a guest
+/// whose own account lies with another group keeps a second pin for the spaces that he visits there.
 ///
 /// Caller: the device's sync and team-log clients (CHAIN-GLUE), `compare_peer`, `reanchor`.
 #[derive(Clone, Debug)]
@@ -258,10 +321,95 @@ impl HeadPin {
         }
         // The same head again. A position a restore record set gains its signed copy; the pinned
         // position is unchanged either way.
-        if matches!(current, Pinned::Anchored(_)) && h.head.hash == have.hash {
+        if matches!(current, Pinned::Anchored(..)) && h.head.hash == have.hash {
             self.pinned.insert(chain, Pinned::Signed(h));
         }
         PinVerdict::Unchanged
+    }
+
+    /// Offers the head of the log of a team, the one of `account`: first whether it is about this account and
+    /// signed, then the number of the newest restore, then its position (see the module).
+    pub fn offer_team(
+        &mut self,
+        account: AccountId,
+        head: Signed<TeamHead>,
+        by: &dyn DocumentVerifier,
+    ) -> PinVerdict {
+        match head
+            .check(account, by)
+            .map(|says| (says.chain(), says.place))
+        {
+            Ok((chain, place)) => self.offer_place(chain, place, Pinned::Team(head)),
+            Err(refusal) => refused(refusal),
+        }
+    }
+
+    /// Offers the head of a space, as [`HeadPin::offer_team`]. Only the member list is pinned here. How far the
+    /// files are is compared with the last entry that the device took, in libs/space-log.
+    pub fn offer_space(
+        &mut self,
+        account: AccountId,
+        space: SpaceId,
+        head: Signed<SpaceHead>,
+        by: &dyn DocumentVerifier,
+    ) -> PinVerdict {
+        match head
+            .check(account, space, by)
+            .map(|says| (says.chain(), says.place))
+        {
+            Ok((chain, place)) => self.offer_place(chain, place, Pinned::Space(head)),
+            Err(refusal) => refused(refusal),
+        }
+    }
+
+    /// A head whose signature was checked, against what is pinned.
+    fn offer_place(&mut self, chain: ChainId, offered: Place, head: Pinned) -> PinVerdict {
+        // A head from before a restore that this device has accepted. It holds for a chain that is not pinned yet
+        // as well.
+        if offered.restores < self.restore_epoch && !mutant!("chain_pin_place_floor_off") {
+            return PinVerdict::Refused(HeadRefusal::BelowRestoreEpoch {
+                head: offered.restores,
+                floor: self.restore_epoch,
+            });
+        }
+        let Some(pinned) = self.pinned.get(&chain) else {
+            if self.pinned.len() >= self.max_chains {
+                return PinVerdict::Full;
+            }
+            self.pinned.insert(chain, head);
+            return PinVerdict::Advanced;
+        };
+        let have = pinned.place();
+        let newer = head.signed_at() >= pinned.signed_at();
+        match offered.beside(&have) {
+            Beside::After => {
+                self.pinned.insert(chain, head);
+                PinVerdict::Advanced
+            }
+            Beside::Same => {
+                // A position that a restore set gets its signed head now. Of two heads of one position the
+                // later one stays: the head of a space says how far the files are, too.
+                if newer {
+                    self.pinned.insert(chain, head);
+                }
+                PinVerdict::Unchanged
+            }
+            Beside::Before => PinVerdict::RefusedOlder { newest: have.seq },
+            Beside::OtherHash => PinVerdict::Fork(Alarm::Fork {
+                chain,
+                seq: have.seq,
+                have: have.hash,
+                got: offered.hash,
+            }),
+            Beside::EarlierRestore => PinVerdict::Refused(HeadRefusal::BelowRestoreEpoch {
+                head: offered.restores,
+                floor: have.restores,
+            }),
+            Beside::LaterRestore => PinVerdict::Refused(HeadRefusal::RestoreNotSeen {
+                head: offered.restores,
+                known: have.restores,
+            }),
+        }
     }
 
     /// The pinned head of `chain`.
@@ -279,7 +427,37 @@ impl HeadPin {
     pub fn signed_head(&self, chain: &ChainId) -> Option<&SignedHead> {
         match self.pinned.get(chain) {
             Some(Pinned::Signed(signed)) => Some(signed),
-            Some(Pinned::Anchored(_)) | None => None,
+            Some(Pinned::Team(_) | Pinned::Space(_) | Pinned::Anchored(..)) | None => None,
+        }
+    }
+
+    /// The pinned place of `chain`: its position, and the newest restore that whoever set it knew.
+    pub fn place(&self, chain: &ChainId) -> Option<Place> {
+        self.pinned.get(chain).map(Pinned::place)
+    }
+
+    /// The newest signed head of the log of this team, to hand to another device of the account.
+    pub fn team_head(&self, account: AccountId) -> Option<&Signed<TeamHead>> {
+        match self.pinned.get(&ChainId::team_log(account)) {
+            Some(Pinned::Team(signed)) => Some(signed),
+            Some(Pinned::Signed(_) | Pinned::Space(_) | Pinned::Anchored(..)) | None => None,
+        }
+    }
+
+    /// The newest signed head of this space, to hand to another device of the account.
+    pub fn space_head(&self, space: SpaceId) -> Option<&Signed<SpaceHead>> {
+        match self.pinned.get(&ChainId::space(space)) {
+            Some(Pinned::Space(signed)) => Some(signed),
+            Some(Pinned::Signed(_) | Pinned::Team(_) | Pinned::Anchored(..)) | None => None,
+        }
+    }
+
+    /// The position of `chain` and the newest restore that its signed head knew; `None` when nothing is pinned
+    /// or a restore set the position.
+    pub(crate) fn signed_position(&self, chain: &ChainId) -> Option<(Head, RestoreEpoch)> {
+        match self.pinned.get(chain) {
+            Some(Pinned::Anchored(..)) | None => None,
+            Some(pinned) => Some((pinned.head(), pinned.restores())),
         }
     }
 
@@ -288,7 +466,7 @@ impl HeadPin {
     pub fn signed_heads(&self) -> impl Iterator<Item = &SignedHead> {
         self.pinned.values().filter_map(|pinned| match pinned {
             Pinned::Signed(signed) => Some(signed),
-            Pinned::Anchored(_) => None,
+            Pinned::Team(_) | Pinned::Space(_) | Pinned::Anchored(..) => None,
         })
     }
 
@@ -313,8 +491,9 @@ impl HeadPin {
     }
 
     /// Sets the position of a chain from a signed restore record (the one way a pin goes back).
-    pub(crate) fn anchor(&mut self, head: Head) {
-        self.pinned.insert(head.chain, Pinned::Anchored(head));
+    pub(crate) fn anchor(&mut self, head: Head, restore: RestoreEpoch) {
+        self.pinned
+            .insert(head.chain, Pinned::Anchored(head, restore));
     }
 
     /// The restore that raised the floor to where it is.
@@ -339,5 +518,12 @@ impl HeadPin {
             record: record.clone(),
             chains: all,
         });
+    }
+}
+
+fn refused(why: DocumentRefusal) -> PinVerdict {
+    match why {
+        DocumentRefusal::OtherList => PinVerdict::OtherList,
+        DocumentRefusal::BadSignature(_) => PinVerdict::BadSignature,
     }
 }

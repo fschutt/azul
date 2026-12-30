@@ -26,6 +26,7 @@ every driver to its Kconfig symbols. The profiles today:
 | `qemu-x86-v1-virtio` | the x86 test VM on Linux | confirmed |
 | `kvm-x86-v3-virtio` | the overflow block's virtual servers (KVM, virtio, x86-64-v3) | draft |
 | `t640-x86-v4-xfs12disk` | the stage-0 rented Dell T640 | draft |
+| `dedicated-x86-v3-nvme` | rented dedicated servers of any provider, one entry for each network card they are sold with (igb, e1000e, igc, r8169) | draft |
 
 A slug describes the hardware (the model or the hypervisor, the arch level, the disks), never who rents
 it out; `kvm-x86-v3-virtio` carried its provider's name until 2026-10-29.

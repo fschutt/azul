@@ -16,7 +16,7 @@
 use azlin_seams::{AccountId, ByteCount, ChainSeq, GroupId, Hash32, MemberId, Secret, Stamp};
 use azul_crypto::kdf::Blake3Derive;
 
-use crate::role::{role_caps, Caps, SpaceRole};
+use crate::role::{role_caps, Caps, GrantRole};
 
 /// Who a grant is for.
 ///
@@ -129,6 +129,25 @@ words!(
     [Active => "active", Revoked => "revoked"]
 );
 
+/// How much the grantee may delete in a day.
+///
+/// Implements planning/architecture.md section 5.8 (a large deletion waits for a person).
+///
+/// Caller: `Grant::deletes`; the node, when somebody deletes (SYNC-APPLY).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Deletes {
+    /// As much as the limits for a person allow. It is the rule for apps too.
+    WithinTheLimits,
+    /// As much as the app wants (`may_clear`). Only a grant that says so gives it, and only to an app.
+    WithoutLimits,
+}
+
+words!(
+    Deletes,
+    "limit for deleting",
+    [WithinTheLimits => "within_the_limits", WithoutLimits => "without_limits"]
+);
+
 /// One `reg_grant` row of a space.
 ///
 /// `cap_bytes` is the cap the owner set per share (what this grantee may write into the space in all);
@@ -145,11 +164,13 @@ pub struct Grant {
     /// Who the grant is for.
     pub grantee: Grantee,
     /// The role.
-    pub role: SpaceRole,
+    pub role: GrantRole,
     /// The cap the owner set for this grantee's writes into the space; `None`: no cap.
     pub cap_bytes: Option<ByteCount>,
     /// Whose quota the grantee's writes count against.
     pub payer: Payer,
+    /// Whether the limits for deleting hold for the grantee.
+    pub deletes: Deletes,
     /// What made the grant.
     pub source: Source,
     /// Whether the grant is in force.
@@ -170,7 +191,7 @@ impl Grant {
     /// revoke.
     pub fn caps(&self) -> Caps {
         if self.is_active() {
-            role_caps(self.role)
+            role_caps(self.role.word())
         } else {
             Caps::NONE
         }
@@ -179,7 +200,7 @@ impl Grant {
     /// Whether the grant, while in force, lets its grantee read (and so holds the space key through a
     /// wrap).
     pub fn reads(&self) -> bool {
-        role_caps(self.role).can_read()
+        role_caps(self.role.word()).can_read()
     }
 }
 

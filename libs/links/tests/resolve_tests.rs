@@ -110,7 +110,7 @@ fn same_key(r: &LinkRecord) -> KeyBound {
         audience: r.options().audience.clone(),
         kind: r.kind(),
         subfolders: r.options().subfolders,
-        manifest_object: *r.manifest_object(),
+        manifest_object: r.manifest_object().clone(),
         grants: r.grants().clone(),
         opaque_record: r.opaque_record().cloned(),
         wraps: r.wraps().cloned().collect(),
@@ -1099,11 +1099,16 @@ fn oracle(link: &LinkRecord, c: &ResolveCtx<'_>, blocked: bool) -> Want {
                 Want::SignIn
             }
         }
-        Audience::Members { groups } => match &c.caller {
+        Audience::Members => match &c.caller {
+            Caller::Anonymous => Want::SignIn,
+            Caller::SignedIn { .. } => Want::NotAllowed,
+            Caller::Member { .. } => Want::Opens,
+        },
+        Audience::Groups { groups } => match &c.caller {
             Caller::Anonymous => Want::SignIn,
             Caller::SignedIn { .. } => Want::NotAllowed,
             Caller::Member { groups: mine, .. } => {
-                if groups.is_empty() || groups.iter().any(|g| mine.contains(g)) {
+                if groups.iter().any(|g| mine.contains(g)) {
                     Want::Opens
                 } else {
                     Want::NotAllowed

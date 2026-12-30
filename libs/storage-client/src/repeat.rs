@@ -22,12 +22,13 @@ use std::time::Duration;
 
 use azlin_contract::native::{Status, Verb};
 use azlin_wire::{
-    refuse::{Forbidden, Refusal, WhyForbidden, WhyWait},
+    refuse::{Forbidden, Refusal, RetryAfter, WhyForbidden, WhyWait},
     values::Wait,
 };
 use azul_crypto::Rng;
 
 use crate::{
+    claimed::Claimed,
     fault::{Lost, NoLink, NotDone},
     settings::Limits,
 };
@@ -85,31 +86,28 @@ impl Attempts {
 
     /// After an attempt that never left this device.
     pub(crate) fn no_link(&mut self, why: NoLink, rng: &mut dyn Rng) -> Next {
-        // The node has judged who we are, by the same statuses as for a question.
-        let judged = match &why {
-            NoLink::Refused(refusal) => Some((place_for(refusal), wait_of(refusal))),
-            NoLink::TurnedAway(status) => Some((place_after(*status), None)),
-            _ => None,
-        };
-        if let Some((at, asked)) = judged {
-            return match at {
-                Some(at) => self.again(at, asked, NotDone::NoNode(why), rng),
-                None => self.end(NotDone::NoNode(why)),
-            };
-        }
-        match why {
+        let (at, asked) = match &why {
+            // The node has judged who we are, by the same statuses as for a question.
+            NoLink::Refused(refusal) => {
+                let refusal = refusal.to_ask_next();
+                (place_for(refusal), wait_of(refusal))
+            }
+            NoLink::TurnedAway(status) => (place_after(*status), None),
             // No other node changes that.
-            NoLink::NoCredential | NoLink::NoneKnown => self.end(NotDone::NoNode(why)),
+            NoLink::NoCredential | NoLink::NoneKnown => (None, None),
             NoLink::OtherNode
             | NoLink::NoProof(_)
             | NoLink::Silent
             | NoLink::Full
             | NoLink::OtherVersion
             | NoLink::Ended
-            | NoLink::Refused(_)
-            | NoLink::TurnedAway(_)
             | NoLink::Network(_)
-            | NoLink::BadAddress => self.again(At::NextAddress, None, NotDone::NoNode(why), rng),
+            | NoLink::BadAddress => (Some(At::NextAddress), None),
+        };
+        let why = NotDone::NoNode(why);
+        match at {
+            Some(at) => self.again(at, asked, why, rng),
+            None => self.end(why),
         }
     }
 
@@ -160,11 +158,9 @@ impl Attempts {
 
     /// After an answer that is a refusal.
     pub(crate) fn refused(&mut self, verb: Verb, why: Refusal, rng: &mut dyn Rng) -> Next {
-        let waits_for = match &why {
-            Refusal::RetryAfter(why) => Some(why.why),
-            _ => None,
-        };
-        if waits_for == Some(WhyWait::Node) && !verb.only_reads() {
+        let is_the_node = |wait: &RetryAfter| wait.why == WhyWait::Node;
+        let node_waits = matches!(&why, Refusal::RetryAfter(wait) if is_the_node(wait));
+        if node_waits && !verb.only_reads() {
             self.lost = Some(Lost::NotSaid);
             if !verb.repeats_without_reading() {
                 self.made += 1;
@@ -178,10 +174,11 @@ impl Attempts {
             return self.end(NotDone::NoRightAnyMore);
         }
         let Some(at) = place_for(&why) else {
-            return self.end(NotDone::Refused(why));
+            return self.end(NotDone::Refused(Claimed::new(why)));
         };
         let asked = wait_of(&why);
         let after = asked.unwrap_or(SHORTEST);
+        let why = Claimed::new(why);
         self.again(at, asked, NotDone::Later { why, after }, rng)
     }
 
@@ -229,7 +226,7 @@ impl Attempts {
         let doubled = SHORTEST.saturating_mul(1u32 << self.made.saturating_sub(1).min(8));
         let whole = doubled.min(LONGEST).min(self.longest);
         let mut byte = [u8::MAX];
-        // Without randomness the wait is the whole one.
+        // drop: without randomness the wait is the whole one
         let _ = rng.fill(&mut byte);
         whole / 2 + (whole / 2).mul_f64(f64::from(byte[0]) / 255.0)
     }
@@ -275,7 +272,19 @@ fn wait_of(why: &Refusal) -> Option<Duration> {
     match why {
         Refusal::RetryAfter(why) => of(why.wait),
         Refusal::NotReady(why) => of(why.wait),
-        _ => None,
+        Refusal::Conflict(_)
+        | Refusal::MapStale(_)
+        | Refusal::Overloaded(_)
+        | Refusal::Lagging(_)
+        | Refusal::NotFound(_)
+        | Refusal::Forbidden(_)
+        | Refusal::UnsupportedVerb(_)
+        | Refusal::BadRequest(_)
+        | Refusal::NotSealed(_)
+        | Refusal::Revoked(_)
+        | Refusal::QuotaExceeded(_)
+        | Refusal::Locked(_)
+        | Refusal::ClientTooOld(_) => None,
     }
 }
 

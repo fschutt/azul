@@ -11,7 +11,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use azlin_links::{
-    pause, repoint, revoke, rotate, unpause, update, Actor, Audience, Change, Counters,
+    pause, repoint, revoke, rotate, rotate_to, unpause, update, update_all, Actor, Audience, Change, Counters,
     DeviceToken, KeyBound, LinkKind, LinkOptions, LinkRecord, Notify, OptionError, OptionName,
     PausedBy, Pauses, PolicyViolation, PublicLinkId, RecordError, RequestId, Rights,
     RotationReason, Slug, UpdateRefusal,
@@ -67,7 +67,7 @@ fn same_key(r: &LinkRecord) -> KeyBound {
         audience: r.options().audience.clone(),
         kind: r.kind(),
         subfolders: r.options().subfolders,
-        manifest_object: *r.manifest_object(),
+        manifest_object: r.manifest_object().clone(),
         grants: r.grants().clone(),
         opaque_record: r.opaque_record().cloned(),
         wraps: r.wraps().cloned().collect(),
@@ -344,6 +344,79 @@ fn a_server_option_that_breaks_a_rule_is_refused_with_the_rule() {
     assert_eq!(dated.options().expires_at, Some(days(2)));
 }
 
+/// A link that ends in two days is moved to next week: it opens on day 5 and ends on day 9. The first
+/// change alone would leave a link that is never open. The order in which they are written does not
+/// matter.
+#[test]
+fn several_options_are_judged_together() {
+    let mut base = signed_in_link();
+    apply(&mut base, Change::ExpiresAt(Some(days(2)))).expect("it ends in two days");
+    let opens = Change::NotBefore(Some(days(5)));
+    let ends = Change::ExpiresAt(Some(days(9)));
+    assert!(apply(&mut base.clone(), opens.clone()).is_err());
+    for changes in [
+        vec![opens.clone(), ends.clone()],
+        vec![ends.clone(), opens.clone()],
+    ] {
+        let mut r = base.clone();
+        update_all(&mut r, changes, &creator(), &open(), NOW).expect("both together");
+        assert_eq!(r.options().not_before, Some(days(5)));
+        assert_eq!(r.options().expires_at, Some(days(9)));
+    }
+    // Comments and the log that they need come together too.
+    let mut r = base.clone();
+    let comments = vec![Change::Comment(true), Change::PairCommentLog(log(8))];
+    update_all(&mut r, comments, &creator(), &open(), NOW).expect("comments with their log");
+    assert!(r.options().comment);
+}
+
+/// Three changes, and the last one is not allowed: the first two are not made either.
+#[test]
+fn one_refused_option_leaves_all_of_them_out() {
+    let base = signed_in_link();
+    let mut r = base.clone();
+    let changes = vec![
+        Change::OneTime(true),
+        Change::Watermark(true),
+        Change::MaxDownloads(Some(0)),
+    ];
+    assert!(matches!(
+        update_all(&mut r, changes, &creator(), &open(), NOW),
+        Err(UpdateRefusal::Invalid(_))
+    ));
+    assert_eq!(r, base);
+    // the policy of the account is asked for each option that changes
+    let mut policy = open();
+    policy.uploads = false;
+    let changes = vec![
+        Change::Watermark(true),
+        Change::PairRequest(request(3)),
+        Change::AllowUpload(true),
+    ];
+    assert_eq!(
+        update_all(&mut r, changes, &creator(), &policy, NOW),
+        Err(UpdateRefusal::Policy(vec![PolicyViolation::UploadsNotAllowed]))
+    );
+    assert_eq!(r, base);
+}
+
+/// The one who asks draws the new id. All servers that apply the change come to this id, and he knows
+/// it also when the answer is lost.
+#[test]
+fn a_rotation_takes_the_id_that_it_is_given() {
+    let base = people_link();
+    let mut r = base.clone();
+    let key = same_key(&r);
+    let to = link_id(4_711);
+    let rotated = rotate_to(&mut r, to, key, &creator(), &open(), later(1)).expect("rotated");
+    assert_eq!((rotated.old, rotated.new), (*base.id(), to));
+    assert!(r.answers_to(&to) && !r.answers_to(base.id()));
+    // the id that the link has is none
+    let key = same_key(&r);
+    let same = rotate_to(&mut r, to, key, &creator(), &open(), later(2));
+    assert_eq!(same, Err(UpdateRefusal::SameId));
+}
+
 #[test]
 fn pairings_are_added_once() {
     let mut r = people_link();
@@ -370,6 +443,7 @@ fn changing_audience_across_key_strength_requires_rotation() {
     let audiences = [
         Audience::Anyone,
         Audience::SignedIn,
+        Audience::Members,
         groups(&[1, 2]),
         groups(&[3]),
         people(&[10, 11]),
@@ -1196,7 +1270,7 @@ fn repoint_only_for_folder_live_by_a_writer() {
         assert_eq!(r.manifest_object(), &object(70));
         assert_eq!(r.grants(), &grants(3));
         let mut row = r.row().clone();
-        row.manifest_object = *live.manifest_object();
+        row.manifest_object = live.manifest_object().clone();
         row.grants = live.grants().clone();
         assert_eq!(&row, live.row(), "{actor:?}");
         assert_eq!(r.check(), Ok(()));
@@ -1639,9 +1713,10 @@ fn random_change(rng: &mut Rng) -> Change {
         20 => Change::PairRequest(request(below(rng, 4) as u8)),
         21 => Change::PairCommentLog(log(below(rng, 4) as u8)),
         22 => Change::AddWrap(wrap(10 + below(rng, 6) as u8)),
-        23 => Change::Audience(match below(rng, 6) {
+        23 => Change::Audience(match below(rng, 7) {
             0 => Audience::Anyone,
             1 => Audience::SignedIn,
+            5 => Audience::Members,
             2 => groups(&[1, 2][..below(rng, 3) as usize]),
             3 => people(&[10, 11, 12][..1 + below(rng, 3) as usize]),
             4 => people(&[10]),
