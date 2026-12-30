@@ -309,7 +309,7 @@ if [ "$(systemctl is-active {service} 2>/dev/null || true)" != active ]; then
 fi
 echo "VERSION=$("$BIN" version | head -n 1)"
 # a watch that runs already knows neither the runner nor the group that may ask it: it starts again
-if [ "$CHANGED" = 1 ]; then $SUDO systemctl try-restart {watch_service} 2>/dev/null || true; fi
+if [ "$CHANGED" = 1 ]; then $SUDO systemctl try-restart {watch_service} 2>/dev/null || true; fi # drop: a server without a watch has no such service, and the runner is installed either way
 if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
 "#,
         stage = sh_quote(stage),

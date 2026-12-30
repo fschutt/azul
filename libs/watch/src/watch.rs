@@ -636,7 +636,7 @@ impl Watch {
         // the folder above says that the file is replaced or made; a program is followed to its file
         for path in [Some(place.path.clone()), fs::canonicalize(&place.path).ok()].into_iter().flatten() {
             if let (Some(above), Some(name)) = (path.parent(), path.file_name()) {
-                // drop: the same
+                // drop: a folder that the kernel does not tell of is seen with the next look, by the stamp of the file
                 let _ = notice.listen(above, Some(name), at);
             }
         }
