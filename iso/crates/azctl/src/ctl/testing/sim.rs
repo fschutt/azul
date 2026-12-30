@@ -10,13 +10,14 @@
 //! everything above the consensus core (the ordering of conditional writes, catch-up, repair, the read
 //! path under missing and corrupt pieces) is what the simulation exercises.
 //!
-//! What a device sees while the leader changes is in [`heads`]: there the questions of `azlin/1` go to the handlers of
-//! several servers, and the servers choose new leaders ([`group`]). What a customer gets while another one asks for more than the
-//! servers can do is in [`share`].
+//! What a device sees while the leader changes is in [`names`]: there the questions of `azlin/1` go to the handlers of
+//! several servers ([`site`]), and the servers choose new leaders ([`group`]). What a customer gets while another one asks for more
+//! than the servers can do is in [`share`].
 
 mod group;
-mod heads;
+mod names;
 mod share;
+mod site;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1263,7 +1264,7 @@ pub fn run(o: &SimOpts) -> Suite {
             started,
             if r.ok { Ok(detail) } else { Err(detail) },
         );
-        heads_of(seed, o.verbose, &mut suite);
+        devices_of(seed, o.verbose, &mut suite);
     }
     suite
 }
@@ -1271,11 +1272,11 @@ pub fn run(o: &SimOpts) -> Suite {
 /// One seed in so many also runs the course with ninety connections. It is much longer than the others.
 const SHARE_EVERY: u64 = 10;
 
-/// The heads of a space while the leader changes, with the same seed, and now and then two customers on full servers.
-fn heads_of(seed: u64, verbose: bool, suite: &mut Suite) {
+/// What devices see while the leader changes, with the same seed, and now and then two customers on full servers.
+fn devices_of(seed: u64, verbose: bool, suite: &mut Suite) {
     let started = std::time::Instant::now();
     let course = crate::ctx::spawn_thread(std::thread::Builder::new(), move || {
-        let mut reports = heads::run(seed);
+        let mut reports = names::run(seed);
         if seed % SHARE_EVERY == 1 {
             reports.extend(share::run(seed));
         }
@@ -1284,7 +1285,7 @@ fn heads_of(seed: u64, verbose: bool, suite: &mut Suite) {
     let reports = match course.expect("thread").join() {
         Ok(reports) => reports,
         Err(_) => {
-            let name = format!("seed {seed}, heads");
+            let name = format!("seed {seed}, devices");
             suite.add(&name, started, Err("panicked".to_string()));
             return;
         }
