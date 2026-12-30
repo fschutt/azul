@@ -706,7 +706,7 @@ fn pair(host: &str) -> (ClientConnection, rustls::ServerConnection) {
 
 /// The price of each part of an answer, without a socket.
 fn parts(root: &str, host: &str, path: &str) {
-    let store = Store::new(Path::new(root)).site(host).expect("a site");
+    let store = Store::open(Path::new(root)).expect("the folder of the sites").site(host).expect("a site");
     let folder = store.current().expect("a version").expect("a live version");
     let site = Arc::new(Site::load(&folder).expect("the version loads"));
     let (shared, sites, now) = (Arc::new(Shared::new(None)), Sites::new(), azproxy::clock::now());
