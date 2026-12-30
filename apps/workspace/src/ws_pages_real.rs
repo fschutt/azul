@@ -802,6 +802,10 @@ impl PagesBackend for AzproxyPages {
             MemberChange::Left(server) if !is_in(server) && !azproxy::machines::networks_shown(&home, server).is_empty() => {}
             MemberChange::Left(server) => call(&["remove", server], &|| !is_in(server))?,
         }
+        // A server that does not answer is not put in, and "try it later" is no change that waits.
+        if matches!(change, MemberChange::Joined(server) if !is_in(server)) {
+            return Err(PagesError::Unreachable.with_notes(notes));
+        }
         let late = azproxy::serverlist::undelivered(&home, &sync.name);
         let (missed, done): (Vec<String>, Vec<String>) = self.members(&sync.name)?.into_iter().partition(|name| late.contains(name));
         Ok(Synced { delivery: Delivery { done, missed, notes, unsure: Vec::new() }, learned: Learned::of(&sync.members, &azproxy::serverlist::members(&home, &sync.name)) })
