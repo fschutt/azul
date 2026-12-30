@@ -130,6 +130,28 @@ fn the_uploads_come_over_and_the_old_ones_stay_as_they_are() {
     next.shutdown();
 }
 
+/// RED when the folders are put under an app that runs in the new network: the owner said meanwhile that the site begins without them.
+#[test]
+fn no_files_come_to_a_site_that_runs_already_and_none_starts_while_they_come() {
+    let rig = rig(test_limits());
+    let networks = networks(&rig);
+    let (old, new) = (network(1), network(2));
+    starts(&networks, &rig, &old, 1);
+    write(&folder(&rig, &old, "db").join("a.png"), "old");
+    starts(&networks, &rig, &new, 1);
+    let said = brought(&networks, &new, &old);
+    assert!(matches!(&said, Brings::Failed { why } if why.contains("runs in this network")), "{said:?}");
+    assert!(networks.of(&old).unwrap().lookup("blog.test", None).is_ok(), "the old app was not stopped for it");
+    assert!(!folder(&rig, &new, "db").join("a.png").exists());
+    let third = networks.of(&network(3)).unwrap();
+    assert!(third.keeps_out("blog.test"));
+    assert_eq!(third.add(plan_full(&rig, 1, Mode::Live, "memory_mb = 64", "", "")).unwrap_err().status, 409);
+    third.stays("blog.test");
+    starts(&networks, &rig, &network(3), 1);
+    assert!(!third.keeps_out("blog.test"));
+    networks.shutdown();
+}
+
 #[test]
 fn a_site_with_files_of_its_own_keeps_them_and_the_old_app_goes_on() {
     let rig = rig(test_limits());

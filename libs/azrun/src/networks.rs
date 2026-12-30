@@ -141,6 +141,11 @@ impl Networks {
         let started = thread::Builder::new().name("azrun-bring".to_string()).spawn(move || {
             let mut ended = Brings::Failed { why: "a fault of the runner ended the copy, and its log says where".to_string() };
             crate::fault::hold("azrun", &Wall::new(), format_args!("the copy of the files of {name}"), || ended = bring::bring(&old, &new, &from, &name));
+            new.stays(&name);
+            // A fault after the last step changes nothing about the files: they are here.
+            if let Ok(Some(done @ Brings::Done { .. })) = bring::stands(&new.context().home, &from, &name) {
+                ended = done;
+            }
             if !matches!(ended, Brings::Done { .. }) {
                 // The site goes on where it was.
                 old.stays(&name);

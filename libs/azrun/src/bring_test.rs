@@ -42,3 +42,23 @@ fn folders_go_and_a_file_that_came_meanwhile_stays() {
     assert!(remove_empty(&folder).unwrap_err().contains("came while"));
     assert_eq!(fs::read_to_string(folder.join("a/x")).unwrap(), "came");
 }
+
+/// RED when the old app is stopped for a copy that the disk has no room for: the site would lose its app at every new try.
+#[test]
+fn what_comes_over_is_counted_before_anything_is_stopped() {
+    let scratch = Scratch::new("source");
+    let home = scratch.path();
+    assert!(Source::of(home, "blog.test").unwrap().folders.is_empty(), "a site without an app");
+    let site = home.join("mounts/blog.test");
+    fs::create_dir_all(site.join("db/2026")).unwrap();
+    fs::create_dir_all(site.join("cache@v4")).unwrap();
+    fs::write(site.join("db/2026/a.png"), "12345").unwrap();
+    fs::write(site.join("cache@v4/x"), "of one version").unwrap();
+    std::os::unix::fs::symlink("a.png", site.join("db/2026/b.png")).unwrap();
+    let source = Source::of(home, "blog.test").unwrap();
+    assert_eq!((source.folders.as_slice(), source.bytes, source.files, source.skipped), ([site.join("db")].as_slice(), 5, 1, 1), "the link is named in the log");
+    assert!(source.fits(home, |_| Some(KEEP_FREE + 5)).is_ok() && source.fits(home, |_| None).is_ok());
+    assert!(source.fits(home, |_| Some(KEEP_FREE + 4)).unwrap_err().contains("no room"));
+    let nothing = Source { folders: Vec::new(), bytes: 0, files: 0, skipped: 0 };
+    assert!(nothing.fits(home, |_| Some(0)).is_ok(), "there is nothing to copy");
+}

@@ -277,7 +277,7 @@ impl Runner {
         let limits = &self.ctx.limits;
         let mut sites = locked(&self.sites);
         if locked(&self.leaving).contains(&plan.site) {
-            return Err(ApiError::new(409, format!("the files of {} are being copied to another network, so none of its versions starts here", plan.site)));
+            return Err(ApiError::new(409, format!("the files of {} are being copied from one network to another, so none of its versions starts here", plan.site)));
         }
         let site = match sites.get_mut(&plan.site) {
             Some(site) => site,
@@ -514,7 +514,17 @@ impl Runner {
         ending.iter().all(|instance| instance.wait_ended(wait))
     }
 
-    /// The site goes on in this network after all.
+    /// Lets no version of a site start until [`Runner::stays`]. False, and nothing is changed, when one runs or ends just now.
+    pub(crate) fn keeps_out(&self, site_name: &str) -> bool {
+        let sites = locked(&self.sites);
+        let is_empty = sites.get(site_name).is_none_or(|site| site.versions.values().all(|version| version.wait_ended(Duration::ZERO)));
+        if is_empty {
+            locked(&self.leaving).insert(site_name.to_string());
+        }
+        is_empty
+    }
+
+    /// The versions of the site may start here again.
     pub(crate) fn stays(&self, site_name: &str) {
         locked(&self.leaving).remove(site_name);
     }
