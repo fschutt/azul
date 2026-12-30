@@ -20,7 +20,8 @@
 //! rollout cohort is drawn once and kept there. The engine's calls (look at the list of a channel,
 //! stage, verify) go through [`UpdateEngine`]: [`engine::ListEngine`] over azul's HTTP client
 //! ([`AzulEngine`], feature `azul`), a fake in the tests. [`background_round`] is one app's
-//! check-and-stage, the same in the app and in the manager. [`install`] puts a version in place.
+//! check-and-stage, the same in the app and in the manager. [`install`] puts a version in place, and
+//! [`trial`] takes it back when it does not start.
 //!
 //! Inside an app, `app` (feature `azul`) is the kit: the registration at the start, the periodic
 //! check, the banner over the window and its "Update now".
@@ -45,6 +46,7 @@ use crate::{
 
 pub mod engine;
 pub mod install;
+pub mod trial;
 /// The update kit inside an app: registration, the periodic check, the banner, "Update now".
 #[cfg(feature = "azul")]
 pub mod app;
@@ -742,6 +744,8 @@ pub enum RoundOutcome {
     Staged(Staged),
     /// The newer release is the one the user skips.
     Skipped(String),
+    /// The newer release was installed here once and did not start ([`trial`]). A higher one is offered.
+    DidNotStart(String),
     Failed(String),
 }
 
@@ -766,6 +770,9 @@ pub fn background_round(engine: &dyn UpdateEngine, round: &Round, now_unix: u64)
     };
     if round.skip_version.as_deref() == Some(release.version.as_str()) {
         return RoundOutcome::Skipped(release.version);
+    }
+    if trial::failed_here(&round.paths, &release.version) {
+        return RoundOutcome::DidNotStart(release.version);
     }
     // Where this release is kept is BUILT from the app and the version, never read from a file.
     let Some(kept) = round.paths.staged_file(&release.version) else {

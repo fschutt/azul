@@ -351,6 +351,8 @@ kit-update-skip = Skip this version
 kit-update-failed = The update could not be started: { $reason }
 kit-update-no-manager = Azlin Workspace was not found. Close the app and open Azlin Workspace to finish the update.
 kit-update-banner-elsewhere = { $app } { $version } is available through your package manager.
+kit-update-came-back = { $app } { $version } did not start on this computer. { $back } is back.
+kit-update-came-back-hole = { $app } { $version } did not start on this computer. { $back } is back. { $back } has a known security hole.
 
 ## Why an update is refused (update::engine)
 kit-update-refused-no-key = This version cannot check updates. Download the app again from azlin.io.
