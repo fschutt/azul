@@ -31,7 +31,8 @@ fn an_engine_asks_no_service_and_starts_no_program() {
     let (text, _) = profile(Path::new("/bin/cat"), &Reach::nothing(Lock::Mac)).unwrap();
     assert_eq!(checked(&text), Ok(()));
     assert_eq!(open_as_a_whole(&text), ["mach-bootstrap", "dynamic-code-generation"]);
-    for word in ["mach-lookup", "mach-register", "process-fork", "network-", "kern.proc", "/private/var/run/syslog"] {
+    assert!(text.ends_with("(deny process-fork)\n(deny file-write-setugid)\n") && !text.contains("(allow process-fork"), "{text}");
+    for word in ["mach-lookup", "mach-register", "network-", "kern.proc", "/private/var/run/syslog"] {
         assert!(!text.contains(word), "{word}: {text}");
     }
 }

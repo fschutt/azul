@@ -77,7 +77,7 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
             text.push_str("(allow network-outbound (remote udp \"*:53\") (literal \"/private/var/run/mDNSResponder\"))\n");
         }
     }
-    text.push_str("(deny file-write-setugid)\n");
+    text.push_str("(deny process-fork)\n(deny file-write-setugid)\n");
     Ok((text, named))
 }
 
