@@ -58,6 +58,9 @@ mod bed_tests;
 #[path = "registry_entries_test.rs"]
 mod entries_tests;
 #[cfg(test)]
+#[path = "registry_leader_test.rs"]
+pub(crate) mod leader_tests;
+#[cfg(test)]
 #[path = "registry_order_test.rs"]
 mod order_tests;
 #[cfg(test)]

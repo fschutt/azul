@@ -28,7 +28,7 @@ use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
 use tokio::time::MissedTickBehavior;
 
 use super::issue::Leads;
-use super::order;
+use crate::s3d::keyholder::ask::the_others;
 use crate::s3d::keyholder::{Keys, NoStep, Step};
 use crate::s3d::{Node, NodeError};
 
@@ -107,31 +107,33 @@ const fn in_words(need: OperatorNeed) -> &'static str {
 pub async fn run(node: Arc<Node>) {
     let mut looks = tokio::time::interval(LOOK);
     looks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut last = Report::default();
+    // what the last looks found: the same fault is not told every five seconds
+    let mut keys = Report::default();
+    let mut due: Vec<String> = Vec::new();
     let mut number: u32 = 0;
     loop {
         looks.tick().await;
         if !node.raft.is_leader().await {
             hand_over_identity(&node).await;
-            last = Report::default();
+            keys = Report::default();
+            due.clear();
             number = 0;
             continue;
         }
+        // each voter shows its box key once, before something is sealed to it
+        let not_shown = the_others(&*node, &node.keys).await;
         let mut report = look_after_keys(&*node, &node.keys).await;
+        report.faults.extend(not_shown);
+        report.say(&keys);
+        keys = report;
         if number % LOOKS_TO_WHAT_IS_DUE == 0 {
-            report.faults.extend(do_what_is_due(&*node).await);
-        } else {
-            // the faults of the last such look still stand, so they are not said again in the next one
-            let old = last
-                .faults
-                .iter()
-                .filter(|old| !report.faults.contains(old));
-            let old: Vec<String> = old.cloned().collect();
-            report.faults.extend(old);
+            let faults = do_what_is_due(&*node).await;
+            for fault in faults.iter().filter(|fault| !due.contains(fault)) {
+                crate::event!(log::Level::Error, "meta_corrupt", "{fault}");
+            }
+            due = faults;
         }
         number = number.wrapping_add(1);
-        report.say(&last);
-        last = report;
     }
 }
 
@@ -271,6 +273,9 @@ async fn hand_over_identity(node: &Node) {
     if !plan.needs.iter().any(|need| wants_an_identity(*need)) {
         return;
     }
+    for why in the_others(node, &node.keys).await {
+        log::debug!(target: "azlin::group_keys", "{why}");
+    }
     let cmd = match node.keys.step(Step::Identity, node.now()).await {
         Ok(cmd) => cmd,
         Err(NoStep::NotNamed) => return,
@@ -315,41 +320,42 @@ struct Due {
     contradictions: Vec<String>,
 }
 
-/// Does what is due because time went by, and gives a line for each part of the registry that contradicts itself.
+/// Does what is due because time went by, and gives a line for each part that did not go, for example because two rows contradict each
+/// other.
 ///
 /// The leader first asks his own rows whether there is something to do. A cluster in which nobody does anything writes no entry a minute.
 pub async fn do_what_is_due(leader: &impl Leads) -> Vec<String> {
     let order = TickCmd {
         limit: PageLimit::MAX,
     };
-    let mut contradictions = Vec::new();
+    let mut faults = Vec::new();
     for _ in 0..PAGES_MOST {
         let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), leader.now());
-        let due = match leader.look(move |view| would_do(view, &ctx, &order)).await {
+        let due = leader.look(move |view| would_do(view, &ctx, &order)).await;
+        let due = match due {
             Ok(due) => due,
-            Err(why) => {
-                return vec![format!(
-                    "what is due in the registry could not be read: {why}"
-                )]
-            }
+            Err(why) => return vec![format!("what is due in the registry was not read: {why}")],
         };
-        contradictions = due.contradictions;
+        faults = due.contradictions;
         if !due.changes {
             break;
         }
         match leader.log(&Command::Tick(order)).await {
-            Ok(Answer::Tick(ticked)) => contradictions = contradictions_of(&ticked),
+            Ok(Answer::Tick(ticked)) => faults = contradictions_of(&ticked),
             Ok(other) => {
-                order::another(&other);
+                faults.push(format!(
+                    "the registry gave the answer to another order: {other:?}"
+                ));
                 break;
             }
+            // another server leads now, or most of them are away: the next look tries again
             Err(why) => {
-                contradictions.push(format!("what is due in the registry was not logged: {why}"));
+                log::warn!(target: "azlin::registry", "what is due in the registry was not logged: {why}");
                 break;
             }
         }
     }
-    contradictions
+    faults
 }
 
 fn would_do(view: &dyn RegistryRead, ctx: &ApplyCtx, order: &TickCmd) -> Result<Due, StoreError> {
