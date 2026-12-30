@@ -216,52 +216,108 @@ pub struct PassReport {
 pub struct Short {
     /// All of them.
     pub all: u64,
-    /// Those whose other shards may lie on a disk that is only away ([`View::may_come_back`]), or on one that did
-    /// not answer in this look.
-    pub may_come_back: u64,
+    /// Those that have 4 shards again when disks that are quiet for a short time answer ([`Healed::away`]).
+    pub away: u64,
+    /// Those that need a disk for it that is quiet for long ([`Healed::long_away`]).
+    pub long_away: u64,
+    /// Those of which nobody can say it yet, because a disk that is there did not answer ([`Healed::not_asked`]).
+    pub not_asked: u64,
+}
+
+/// How long a group may go on without an answer of all its disks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Patience {
+    /// The next pass asks again.
+    Waits,
+    /// It asked [`UNANSWERED_PASSES`] times. What nobody could be asked about counts as lost now.
+    Over,
+}
+
+/// So many passes in a row a disk may leave a question about a short chunk without an answer. After that the chunk
+/// counts as lost.
+const UNANSWERED_PASSES: u32 = 5;
+
+/// How loudly the operator hears of the short chunks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ring {
+    /// They come back by themselves, or the next pass knows more.
+    Warning,
+    /// Something is lost, or stays away until somebody does something: `piece_lost`, which rings.
+    Alarm,
 }
 
 impl Short {
-    /// The chunks of group `pg` that `healed` found, counted to the others.
-    fn add(&mut self, view: &View, pg: u32, healed: &Healed) {
+    /// Counts what `healed` found in one group to the others.
+    fn add(&mut self, healed: &Healed, patience: Patience) {
         self.all = self.all.saturating_add(healed.lost);
-        if view.may_come_back(pg) || !healed.errors.is_empty() {
-            self.may_come_back = self.may_come_back.saturating_add(healed.lost);
+        self.away = self.away.saturating_add(healed.away);
+        self.long_away = self.long_away.saturating_add(healed.long_away);
+        match patience {
+            Patience::Waits => self.not_asked = self.not_asked.saturating_add(healed.not_asked),
+            Patience::Over => {}
         }
     }
 
-    /// The higher count of two looks at the same groups.
-    fn max(self, other: Short) -> Short {
-        if self.all >= other.all {
+    /// Those that nobody has any more.
+    fn lost(self) -> u64 {
+        let others = self.away.saturating_add(self.long_away);
+        self.all
+            .saturating_sub(others.saturating_add(self.not_asked))
+    }
+
+    /// The worse of two looks at the same groups. One example: the first finds 10 that are all only away, the second
+    /// finds 3 that nobody has. The second one counts.
+    fn worse(self, other: Short) -> Short {
+        let weight = |short: Short| (short.lost(), short.long_away, short.all);
+        if weight(self) >= weight(other) {
             self
         } else {
             other
         }
     }
 
-    /// Whether all of them may come back with the disks that are away.
-    fn only_away(self) -> bool {
-        self.may_come_back >= self.all
+    fn ring(self) -> Ring {
+        if self.lost() > 0 || self.long_away > 0 {
+            Ring::Alarm
+        } else {
+            Ring::Warning
+        }
     }
 
     /// What the operator reads. He must not fetch from the off-site copy, or give up, what comes back by itself.
     fn words(self) -> String {
-        let Short { all, may_come_back } = self;
-        let what =
-            format!("{all} chunks have fewer than 4 shards in the groups this server acts for; ");
-        let rest = all.saturating_sub(may_come_back);
-        let what_now = if may_come_back == 0 {
-            "they need the off-site copy".to_string()
-        } else if self.only_away() {
-            "the others may lie on disks that are only away: bring their server back with its disks"
-                .to_string()
-        } else {
-            format!(
-                "of {may_come_back} the others may lie on disks that are only away (bring their server \
-                 back with its disks), {rest} need the off-site copy"
-            )
+        let mut parts = Vec::new();
+        let mut part = |count: u64, what: String| {
+            if count > 0 {
+                parts.push(format!("{count} {what}"));
+            }
         };
-        what + &what_now
+        part(
+            self.lost(),
+            "need the off-site copy: no disk has enough of them".into(),
+        );
+        part(
+            self.long_away,
+            format!(
+                "lie on disks that do not answer for more than {} minutes: bring their server back with its disks",
+                azlin_proto::placement::liveness::SERVER_OUT_SECS.to_i64() / 60
+            ),
+        );
+        part(
+            self.away,
+            "come back with disks that do not answer now: bring their server back with its disks"
+                .into(),
+        );
+        part(
+            self.not_asked,
+            "are not known yet: a disk did not say what it has, and the next pass asks again"
+                .into(),
+        );
+        format!(
+            "{} chunks have fewer than 4 shards in the groups this server acts for; {}",
+            self.all,
+            parts.join("; ")
+        )
     }
 }
 
@@ -272,6 +328,8 @@ struct Counted {
     in_flight: u64,
     /// Chunks with fewer than 4 shards that are neither in flight nor being deleted.
     short: Short,
+    /// The groups with a chunk that counts in [`Short::not_asked`].
+    not_answered: BTreeSet<u32>,
     /// The first of them by group, for the off-site repair.
     lost_chunks: Vec<(u32, [u8; 16])>,
 }
@@ -316,6 +374,8 @@ pub struct PgEngine {
     /// In how many passes more the shards written around a disk that was away go home first. A server that has just
     /// started may answer and not take a shard yet, so one look is not enough.
     homecoming: Volatile<AtomicU32>,
+    /// The groups with a short chunk about which a disk did not answer, and in how many passes in a row.
+    unanswered: Volatile<Mutex<BTreeMap<u32, u32>>>,
     /// Set while a pass runs when the view changed under it; the pass stops early.
     stop: Volatile<AtomicBool>,
     /// Where [`MAPS_FILE`] is; none in tests that keep nothing.
@@ -396,6 +456,7 @@ impl PgEngine {
             away_changes: Volatile(AtomicU64::new(0)),
             away_looked: Volatile(AtomicU64::new(0)),
             homecoming: Volatile(AtomicU32::new(0)),
+            unanswered: Volatile(Mutex::new(BTreeMap::new())),
             stop: Volatile(AtomicBool::new(false)),
             maps_file,
             drain_advised: Mutex::new(BTreeSet::new()),
@@ -675,6 +736,27 @@ impl PgEngine {
         h
     }
 
+    /// Whether the short chunks of group `pg` still wait for an answer that a disk owes.
+    fn patience(&self, pg: u32) -> Patience {
+        let unanswered = self.unanswered.lock().unwrap_or_else(|p| p.into_inner());
+        match unanswered.get(&pg) {
+            Some(passes) if *passes >= UNANSWERED_PASSES => Patience::Over,
+            Some(_) | None => Patience::Waits,
+        }
+    }
+
+    /// A pass is over, and in `groups` a disk did not answer about a short chunk. Every other group has its answers
+    /// and begins anew.
+    fn not_answered(&self, groups: &BTreeSet<u32>) {
+        let mut unanswered = self.unanswered.lock().unwrap_or_else(|p| p.into_inner());
+        let next = groups.iter().map(|pg| {
+            let before = unanswered.get(pg).copied().unwrap_or(0);
+            (*pg, before.saturating_add(1))
+        });
+        let next = next.collect();
+        *unanswered = next;
+    }
+
     /// Tells a running pass that the view changed (a disk failed): it stops early and the next
     /// one plans again.
     pub fn interrupt(&self) {
@@ -859,7 +941,10 @@ impl PgEngine {
                 continue;
             };
             out.in_flight = out.in_flight.saturating_add(h.in_flight);
-            out.short.add(view, g.pg, h);
+            out.short.add(h, self.patience(g.pg));
+            if h.not_asked > 0 {
+                out.not_answered.insert(g.pg);
+            }
             out.lost_chunks
                 .extend(h.lost_chunks.iter().map(|c| (g.pg, *c)));
             if h.listed {
@@ -938,6 +1023,7 @@ impl PgEngine {
         let (came_home, look_again) = self.bring_home(members, &view, &groups, now).await;
         let counted = self.count_short(members, &view, now, &mut groups).await;
         let mut lost_named = counted.lost_chunks.clone();
+        let mut not_answered = counted.not_answered;
         let mut histogram = Histogram::default();
         for g in &groups {
             histogram.add(g.estimate);
@@ -1070,7 +1156,10 @@ impl PgEngine {
                         }
                     }
                     self.count_bytes(now, h.bytes);
-                    short.add(&view, pg, &h);
+                    short.add(&h, self.patience(pg));
+                    if h.not_asked > 0 {
+                        not_answered.insert(pg);
+                    }
                     lost_named.extend(h.lost_chunks.iter().map(|c| (pg, *c)));
                     note(&mut errors, &h.errors, h.errors_more);
                     report.healed.push((pg, h));
@@ -1114,7 +1203,8 @@ impl PgEngine {
                 .flat_map(|(d, p)| p.unreadable.iter().map(move |k| (*d, *k)))
                 .collect();
         }
-        let short = short.max(counted.short);
+        self.not_answered(&not_answered);
+        let short = short.worse(counted.short);
         let lost = short.all;
         self.lost.store(lost, Ordering::Relaxed);
         lost_named.sort_unstable();
@@ -1123,11 +1213,13 @@ impl PgEngine {
         report.lost = lost_named;
         report.short = short;
         if lost > 0 {
-            // the watcher rings for `piece_lost` with the words "data was lost", so not for what comes back
-            if short.only_away() {
-                crate::event!(log::Level::Warn, "pg_repair", "{}", short.words());
-            } else {
-                crate::event!(log::Level::Error, "piece_lost", "{}", short.words());
+            match short.ring() {
+                Ring::Warning => {
+                    crate::event!(log::Level::Warn, "pg_repair", "{}", short.words());
+                }
+                Ring::Alarm => {
+                    crate::event!(log::Level::Error, "piece_lost", "{}", short.words());
+                }
             }
         }
         if !errors.is_empty() {
@@ -1955,6 +2047,9 @@ mod tests;
 
 #[cfg(test)]
 mod outcome_tests;
+
+#[cfg(test)]
+mod short_test;
 
 #[cfg(test)]
 #[path = "../review27/pg.rs"]

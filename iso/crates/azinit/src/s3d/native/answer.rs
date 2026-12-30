@@ -64,6 +64,8 @@ pub enum Refused {
     /// Too few servers of a group are there, or none leads it, and nothing of the question was done. One example:
     /// a pack comes while so many servers are away that only 3 of its 6 pieces find a disk. Another: a head is read
     /// while the server that holds the missing pieces starts again.
+    ///
+    /// It speaks of this question only. When the one before it got no answer, that one may still have been done.
     TooFew,
     /// This account asks more of the node than its share.
     TooFast {

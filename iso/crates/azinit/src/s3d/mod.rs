@@ -28,6 +28,7 @@ pub mod owner;
 pub mod pg;
 pub mod placed;
 pub mod platform;
+mod propose;
 pub mod raft;
 pub mod release_floor;
 pub mod remote;
@@ -291,32 +292,6 @@ pub(crate) fn forwarded(answer: Result<ProposeReply, cluster::ClusterError>) -> 
             "the leader did not answer ({e}); it may still apply"
         )))),
         Err(e) => Forwarded::Again(Some(e.to_string())),
-    }
-}
-
-/// Whether an entry was handed to a server that led the group and does not any more.
-///
-/// Such a server answers "not the leader" in two cases that look the same: it never led, or it wrote the entry into
-/// its log and took it out again when the next leader had another one in its place. In the second case a third server
-/// may still hold the entry and bring it back when it leads. One example: five servers vote, the entry is on two of
-/// them, a third becomes leader and stops at once, and then the second of the two is elected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Handed {
-    /// Nobody took it.
-    ToNobody,
-    /// A server took it or not, and said that it does not lead.
-    ToOneThatDoesNotLead,
-}
-
-impl Handed {
-    /// What the caller hears of a proposal that ends in `why`: "nothing was logged" only when that is certain.
-    pub(crate) fn ends(self, why: NodeError) -> NodeError {
-        match (self, why) {
-            (Handed::ToOneThatDoesNotLead, NodeError::Unavailable(why)) => NodeError::MaybeApplied(
-                format!("{why}; before that the leader changed, so it may still apply"),
-            ),
-            (Handed::ToNobody | Handed::ToOneThatDoesNotLead, why) => why,
-        }
     }
 }
 
@@ -935,7 +910,6 @@ impl Node {
     /// [`Node::propose`] under request id `id`: the same entry proposed again under the same id
     /// (after an answer that never came, or by a new leader for the same operator's order) gets
     /// the first answer, and nothing applies twice (RF4).
-    #[allow(clippy::match_single_binding)] // the answer named once, where its arms read it
     pub async fn propose_with_id(
         &self,
         req: RaftRequest,
@@ -945,55 +919,7 @@ impl Node {
         if !raft::entry_fits(&req) {
             return Err(NodeError::TooLarge);
         }
-        let mut last = String::new();
-        let mut handed = Handed::ToNobody;
-        let mut wait = LEADER_WAIT;
-        for attempt in 0..PROPOSE_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
-            }
-            let Some(leader) = self.leader_or_wait(&mut wait).await else {
-                last = "no leader".into();
-                continue;
-            };
-            if leader == self.node_id {
-                match self
-                    .propose_local(req.clone(), self.node_id, Some(id))
-                    .await
-                {
-                    Ok(r) => return Ok(r),
-                    Err(ProposeError::NotLeader(_)) => {
-                        handed = Handed::ToOneThatDoesNotLead;
-                        continue;
-                    }
-                    Err(ProposeError::NotProposed(e)) => {
-                        return Err(handed.ends(NodeError::Unavailable(e)))
-                    }
-                    Err(ProposeError::MaybeApplied(e)) => return Err(NodeError::MaybeApplied(e)),
-                    Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
-                }
-            }
-            match self
-                .cluster
-                // the request, then its id (rpc::Propose::encode_with_id): a leader of the
-                // release before reads the request alone
-                .post::<_, ProposeReply>(
-                    leader,
-                    "/rpc/propose",
-                    &(&req, id),
-                    Duration::from_secs(30),
-                )
-                .await
-            {
-                answer => match forwarded(answer) {
-                    Forwarded::Done(r) => return r.map_err(|why| handed.ends(why)),
-                    // not sent
-                    Forwarded::Again(Some(why)) => last = why,
-                    Forwarded::Again(None) => handed = Handed::ToOneThatDoesNotLead,
-                },
-            }
-        }
-        Err(handed.ends(NodeError::Unavailable(format!("no majority: {last}"))))
+        propose::propose(self, &req, id).await
     }
 
     async fn at_leader<T, F, Fut>(
@@ -4133,6 +4059,36 @@ const PROPOSE_ATTEMPTS: u32 = 4;
 /// instead of waiting again on every retry.
 const LEADER_WAIT: Duration = Duration::from_secs(3);
 
+impl propose::Group for Node {
+    fn me(&self) -> u64 {
+        self.node_id
+    }
+
+    async fn leader(&self, wait: &mut Duration) -> Option<u64> {
+        self.leader_or_wait(wait).await
+    }
+
+    async fn here(&self, entry: &RaftRequest, id: [u8; 16]) -> Result<RaftResponse, ProposeError> {
+        self.propose_local(entry.clone(), self.node_id, Some(id))
+            .await
+    }
+
+    async fn there(
+        &self,
+        leader: u64,
+        entry: &RaftRequest,
+        id: [u8; 16],
+    ) -> Result<ProposeReply, cluster::ClusterError> {
+        // the request, then its id (rpc::Propose::encode_with_id): a leader of the release before reads the
+        // request alone
+        let body = (entry, id);
+        let limit = Duration::from_secs(30);
+        self.cluster
+            .post::<_, ProposeReply>(leader, "/rpc/propose", &body, limit)
+            .await
+    }
+}
+
 /// `leader()` once one is known, waiting for it out of `budget` and taking the time waited off it.
 async fn wait_for_leader<F, Fut>(mut leader: F, budget: &mut Duration) -> Option<u64>
 where
@@ -4402,27 +4358,6 @@ mod tests {
             forwarded(Err(ClusterError::Remote(403, "not yours".into()))),
             Forwarded::Done(Err(NodeError::Internal(_)))
         ));
-    }
-
-    /// A proposal that a server took and gave back with "not the leader" may lie in the log of a third one. RED when
-    /// it then ends as "nothing was logged": a device is told that its change was not made, and later it is there.
-    #[test]
-    fn after_a_change_of_the_leader_nobody_says_that_nothing_was_logged() {
-        let no_leader = || NodeError::Unavailable("no majority: no leader".into());
-        let ends = |handed: Handed, why| handed.ends(why);
-        assert!(matches!(
-            ends(Handed::ToNobody, no_leader()),
-            NodeError::Unavailable(_)
-        ));
-        assert!(matches!(
-            ends(Handed::ToOneThatDoesNotLead, no_leader()),
-            NodeError::MaybeApplied(_)
-        ));
-        // what is judged for good stays as it is
-        for handed in [Handed::ToNobody, Handed::ToOneThatDoesNotLead] {
-            let why = ends(handed, NodeError::QuotaExceeded);
-            assert!(matches!(why, NodeError::QuotaExceeded), "{why:?}");
-        }
     }
 
     /// K6: the new answer comes last on the wire, so a node from before decodes every answer it

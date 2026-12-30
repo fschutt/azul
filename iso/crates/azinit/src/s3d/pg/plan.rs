@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use azlin_proto::pghealth::Priority;
-use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
+use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject, SERVER_OUT_SECS};
 use azlin_proto::placement::{
     map::Disk, ClusterMap, DiskId, DiskState, Placement, Placer, ServerId, PG_COUNT, SHARDS,
 };
@@ -42,15 +42,61 @@ pub struct View {
     pub earlier: Vec<Vec<Option<Placement>>>,
     /// Disks that cannot be read or written now: out, down or in maintenance.
     pub away: BTreeSet<DiskId>,
-    /// Disks that do not answer now, or are in maintenance, and that nobody counts out: their server restarts, for
-    /// example. What lies on them comes back with them. In the first minutes in which a whole datacenter is dark
-    /// its disks are here and not yet in `away`, because the writers do not go around it yet.
-    returning: BTreeSet<DiskId>,
+    /// Disks that do not answer now, or are in maintenance, and that did not report an error: their server restarts,
+    /// or has no power. What lies on them comes back with them. In the first minutes in which a whole datacenter is
+    /// dark its disks are here and not yet in `away`, because the writers do not go around it yet.
+    quiet: BTreeMap<DiskId, Quiet>,
+    /// Where the map puts every group when nobody is counted out: the seats that the quiet disks had. `None`: that
+    /// is the same as `homes`.
+    seats: Option<Vec<Option<Placement>>>,
     /// Which server each disk is on.
     owner: HashMap<DiskId, ServerId>,
     /// A fingerprint of the epoch, the placements and the away set: when it changes, the work
     /// planned under the old view is stale.
     pub key: [u8; 32],
+}
+
+/// Since when a disk is quiet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quiet {
+    /// By the clock of the leader that wrote it down.
+    Since(i64),
+    /// It is in maintenance, and nobody wrote down when that began. It ends at a time that is known.
+    Planned,
+}
+
+impl Quiet {
+    fn of(live: Liveness, now: i64) -> Option<Quiet> {
+        match live {
+            Liveness::Up => None,
+            Liveness::Down { since, .. } => Some(Quiet::Since(since)),
+            Liveness::Maintenance { until } if now < until => Some(Quiet::Planned),
+            // the work should be over, and the disk is still not there
+            Liveness::Maintenance { until } => Some(Quiet::Since(until)),
+        }
+    }
+
+    /// Of two reasons the one that began first, as far as that is known.
+    fn first(self, other: Quiet) -> Quiet {
+        match (self, other) {
+            (Quiet::Since(a), Quiet::Since(b)) => Quiet::Since(a.min(b)),
+            (Quiet::Since(at), Quiet::Planned) | (Quiet::Planned, Quiet::Since(at)) => {
+                Quiet::Since(at)
+            }
+            (Quiet::Planned, Quiet::Planned) => Quiet::Planned,
+        }
+    }
+}
+
+/// Whether a shard that nobody has now can still lie on a disk that is only quiet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    /// Its disks answer and do not have it, or are broken, or were quiet already when the chunk was written.
+    Nobody,
+    /// Its disk is quiet for less than [`liveness::SERVER_OUT_SECS`].
+    Quiet,
+    /// Its disk is quiet for longer than a server needs to start again. Somebody has to look.
+    LongQuiet,
 }
 
 /// Whether `set` has disk `d` of `map`: the disk, its server or its datacenter.
@@ -116,31 +162,39 @@ impl View {
         }
         let owner: HashMap<DiskId, ServerId> = map.disks.iter().map(|d| (d.id, d.server)).collect();
         let mut away = BTreeSet::new();
-        let mut returning = BTreeSet::new();
-        let silent: Vec<Subject> = entries
-            .iter()
-            .filter(|(_, live)| *live != Liveness::Up)
-            .map(|(subject, _)| *subject)
-            .collect();
+        let mut quiet = BTreeMap::new();
         for d in &map.disks {
             let server_dc = map.server(d.server).map(|s| s.dc);
             let gone = |set: &OutSet| within(set, &map, d);
-            if gone(&out) || d.state == DiskState::Out {
-                away.insert(d.id);
-                continue;
-            }
-            if gone(&skip) {
+            if gone(&out) || gone(&skip) || d.state == DiskState::Out {
                 away.insert(d.id);
             }
-            let quiet = silent.iter().any(|subject| match subject {
+            let its = |subject: &Subject| match subject {
                 Subject::Disk(id) => *id == d.id,
                 Subject::Server(id) => *id == d.server,
                 Subject::Dc(id) => server_dc == Some(*id),
+            };
+            // what lies on a broken disk does not come back when its server does
+            let broken = entries.iter().any(|(subject, live)| {
+                *subject == Subject::Disk(d.id)
+                    && matches!(
+                        live,
+                        Liveness::Down {
+                            io_errors: true,
+                            ..
+                        }
+                    )
             });
-            if quiet || gone(&skip) {
-                returning.insert(d.id);
+            if broken || d.state == DiskState::Out {
+                continue;
+            }
+            let reasons = entries.iter().filter(|(subject, _)| its(subject));
+            let reasons = reasons.filter_map(|(_, live)| Quiet::of(*live, now));
+            if let Some(since) = reasons.reduce(Quiet::first) {
+                quiet.insert(d.id, since);
             }
         }
+        let seats = (!out.is_empty() && !quiet.is_empty()).then(|| layout(&Placer::new(&map)));
         let mut h = blake3::Hasher::new();
         h.update(&map.epoch.to_le_bytes());
         for p in &homes {
@@ -165,7 +219,8 @@ impl View {
             homes,
             earlier: layouts,
             away,
-            returning,
+            quiet,
+            seats,
             owner,
             key: *h.finalize().as_bytes(),
         }
@@ -200,23 +255,39 @@ impl View {
             .collect()
     }
 
+    /// Whether shard `pos` of a chunk of `pg`, which no disk that answers has, may lie on a quiet one. `written_at`
+    /// is when the chunk was written: the writers went around every disk that was quiet by then. One example: a
+    /// server is dead for a day. A chunk of last week has two shards there, a chunk of this morning has none.
+    ///
+    /// Only the disk where the map wants the shard counts, now or under an earlier map. A substitute may have it
+    /// too, and with that guess a chunk would count as "comes back" that nobody has any more.
+    pub fn behind(&self, pg: u32, pos: usize, written_at: i64, now: i64) -> Behind {
+        let layouts = [self.seats.as_ref().unwrap_or(&self.homes)];
+        let layouts = layouts.into_iter().chain(&self.earlier);
+        let seats = layouts.filter_map(|layout| {
+            let placed = layout.get(pg as usize)?.as_ref()?;
+            self.quiet.get(placed.disks.get(pos)?)
+        });
+        let mut found = Behind::Nobody;
+        for quiet in seats {
+            match quiet {
+                Quiet::Planned => return Behind::Quiet,
+                Quiet::Since(at) if *at < written_at => {}
+                Quiet::Since(at) if now.saturating_sub(*at) < SERVER_OUT_SECS.to_i64() => {
+                    return Behind::Quiet;
+                }
+                Quiet::Since(_) => found = Behind::LongQuiet,
+            }
+        }
+        found
+    }
+
     /// The disks that may hold shards of `pg` and can be reached: its homes, the disks of the
     /// earlier layouts, and the substitutes of each position. The homes come first, by position.
     pub fn holders(&self, pg: u32) -> Vec<DiskId> {
-        self.seats(pg, |d| !self.away.contains(&d))
-    }
-
-    /// Whether shards of `pg` may lie on a disk that is only away and comes back with them. One example: a server
-    /// restarts, and of a chunk written a moment ago it holds three shards.
-    pub fn may_come_back(&self, pg: u32) -> bool {
-        !self.seats(pg, |d| self.returning.contains(&d)).is_empty()
-    }
-
-    /// The disks that may hold shards of `pg`, those of them that `counts` takes.
-    fn seats(&self, pg: u32, counts: impl Fn(DiskId) -> bool) -> Vec<DiskId> {
         let mut out: Vec<DiskId> = Vec::new();
         let add = |d: DiskId, out: &mut Vec<DiskId>| {
-            if counts(d) && !out.contains(&d) && out.len() < MAX_HOLDERS {
+            if !self.away.contains(&d) && !out.contains(&d) && out.len() < MAX_HOLDERS {
                 out.push(d);
             }
         };
