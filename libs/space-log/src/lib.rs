@@ -83,6 +83,8 @@ mod cuts;
 pub mod entry;
 mod guests;
 mod history;
+/// The kinds of an entry as the next form has them, with what an entry takes away. `body::Kind` is the form that is written today.
+pub mod kind;
 mod look_back;
 pub mod names;
 pub mod new_key;
@@ -101,6 +103,7 @@ pub use check::{
     check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown, MOST_LEFT_OUT,
 };
 pub use entry::{MakeError, Written, ENTRY_V1};
+pub use kind::{Losses, PathHash, Row};
 pub use look_back::LookBack;
 pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
 pub use new_key::{

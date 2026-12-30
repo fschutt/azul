@@ -15,7 +15,7 @@ fn key() -> MapKey {
 /// The operator's root vouches for [`key`].
 fn trust() -> MapTrust {
     key_trust(
-        Some(&fixture::root().id()),
+        Some(&fixture::issuer()),
         &[],
         &[fixture::vouched(&key(), T0 - 1)],
     )
@@ -60,7 +60,7 @@ fn the_app_checks_the_bytes_the_operator_signed() {
         assert_eq!(
             check_signature(
                 &trust(),
-                Purpose::Document,
+                Purpose::Prices,
                 wire.key_gen,
                 &read.canonical(),
                 &wire.sig,
@@ -140,7 +140,7 @@ fn a_refused_row_is_not_handed_on() {
     let key = key();
     let trust = trust();
     let good = prices::sign_ladder(&key, &ladders()[0], T0).unwrap();
-    let stranger = MapKey::generate(4, fixture::root().id()).unwrap();
+    let stranger = MapKey::generate(4, fixture::issuer()).unwrap();
     let mut second = ladders()[0].clone();
     second.version = 2;
     let forged = prices::sign_ladder(&stranger, &second, T0).unwrap();

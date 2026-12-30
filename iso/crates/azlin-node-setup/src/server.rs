@@ -10,6 +10,8 @@ mod look;
 mod settings;
 pub mod system;
 mod table;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(any(test, feature = "trial"))]
 pub mod trial;
 mod write;

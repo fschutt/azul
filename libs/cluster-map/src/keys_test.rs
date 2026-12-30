@@ -300,7 +300,7 @@ fn the_word_of_the_root_key_is_the_written_one() {
 
 #[test]
 fn what_a_key_may_sign_has_one_spelling() {
-    assert_eq!(Uses::ALL.to_string(), "map,seeds,prices,restores");
+    assert_eq!(Uses::ALL.to_string(), "map,seeds,prices,restores,skips");
     let two = Uses::of(&[Use::Restores, Use::Seeds]);
     assert_eq!(two.to_string(), "seeds,restores");
     assert_eq!(Uses::parse("seeds,restores"), Ok(two));
@@ -380,5 +380,39 @@ fn a_restore_by_a_key_for_prices_is_refused() {
     assert_eq!(
         trust(&[row]).check_restore(&name, RECORD, &signed_restore(&key), T0),
         Err(RestoreSigRefusal::NotItsUse { key_gen: 0 })
+    );
+}
+
+/// The word that the group passes over an entry is a purpose of its own: the signature of a restore is none, a key for prices cannot give
+/// it, and neither can a key that was replaced.
+#[test]
+fn only_a_key_that_may_skip_makes_the_group_pass_over_an_entry() {
+    let (key, next) = (map_key(0), map_key(1));
+    let name = key.public().map_key_id();
+    let word = b"group 0, entry 7";
+    let signature = key.sign_skip(word).expect("signs");
+    let judge = |rows: &[KeyRow], signature: &[u8]| {
+        trust(rows).check_skip(&name, word, signature, T0 + 3600)
+    };
+    let row = vouched(&key, T0);
+    assert_eq!(judge(std::slice::from_ref(&row), &signature), Ok(()));
+    let of_a_restore = key.sign_restore(word).expect("signs");
+    assert_eq!(
+        judge(std::slice::from_ref(&row), &of_a_restore),
+        Err(RestoreSigRefusal::BadSignature { key_gen: 0 })
+    );
+    let for_prices = root()
+        .vouch(&key, Uses::of(&[Use::Prices]), 0, T0)
+        .expect("a vouch");
+    assert_eq!(
+        judge(&[for_prices], &signature),
+        Err(RestoreSigRefusal::NotItsUse { key_gen: 0 })
+    );
+    let ends_it = root()
+        .vouch(&next, Uses::ALL, 1, T0 + 3600)
+        .expect("a vouch");
+    assert_eq!(
+        judge(&[row, ends_it], &signature),
+        Err(RestoreSigRefusal::RetiredKey { key_gen: 0 })
     );
 }

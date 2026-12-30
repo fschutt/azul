@@ -12,6 +12,8 @@ description = "Azlin escalate E1: the independent reference model of the team lo
 publish = false
 
 [dependencies]
+# The numbers and names that a log uses.
+azlin-regbase = { path = "../regbase" }
 azlin-seams = { path = "../seams" }
 azlin-policy = { path = "../policy" }
 azlin-chain = { path = "../chain" }
