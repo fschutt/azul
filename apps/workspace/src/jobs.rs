@@ -39,6 +39,8 @@ pub(crate) enum Job {
         apps: Vec<(Installed, Option<Release>)>,
     },
     Revert { entry: &'static AppEntry },
+    /// Put the version before back in place of the one that did not open.
+    GoBack { entry: &'static AppEntry },
     Uninstall { entry: &'static AppEntry },
     /// The apps' waiting "Update now": install the version each said yes to once its process
     /// is gone, then start it again and see whether it comes up.
@@ -161,6 +163,8 @@ pub(crate) enum Progress {
         key: String,
         result: Result<Registration, String>,
     },
+    /// The apps whose new version was started and did not open, by key.
+    DidNotOpen { apps: Vec<(String, Trial)> },
     /// The new version of an app did not start: the version before it is back, or why it is not.
     WentBack {
         key: String,
@@ -336,6 +340,22 @@ pub(crate) fn run(
             let result = model::revert(&fetching.places, entry, unix_now());
             send(Progress::Reverted { key, result });
         }
+        Job::GoBack { entry } => {
+            let paths = fetching.places.app(entry.key);
+            // The window may have come since the button was drawn. Then the version stays, and the next poll takes the line away.
+            if let Some(trial) = trial::did_not_open(&paths, unix_now(), model::process_alive) {
+                let key = entry.key.to_string();
+                send(Progress::Started { key: key.clone() });
+                let result = model::go_back(&fetching.places, entry, &trial, unix_now());
+                if let Ok((record, _)) = &result {
+                    // The person did it, so the app does not tell it again.
+                    if let Err(e) = trial::told(&paths, record) {
+                        eprintln!("[workspace] {key}: {e}");
+                    }
+                }
+                send(Progress::WentBack { key, trial, result });
+            }
+        }
         Job::Uninstall { entry } => {
             let key = entry.key.to_string();
             send(Progress::Started { key: key.clone() });
@@ -422,6 +442,7 @@ struct OnTrial {
 /// it is up ([`trial`]). A request that comes in the meantime does not wait for that. An app that does not come up gets the version
 /// before back.
 fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, programs: &mut dyn Programs, send: &mut dyn FnMut(Progress)) {
+    send(Progress::DidNotOpen { apps: did_not_open(fetching) });
     let mut on_trial = left_open(fetching, programs, send);
     loop {
         carry_out_requests(engine, fetching, programs, &mut on_trial, send);
@@ -442,6 +463,12 @@ fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, programs: &mut dyn P
             Pause::Stop => return,
         }
     }
+}
+
+/// The apps that were updated from the list, and did not open when the person started them.
+fn did_not_open(fetching: &Fetching) -> Vec<(String, Trial)> {
+    let look = |entry: &AppEntry| trial::did_not_open(&fetching.places.app(entry.key), unix_now(), model::process_alive);
+    model::APPS.iter().filter_map(|entry| Some((entry.key.to_string(), look(entry)?))).collect()
 }
 
 /// The trials that an AzWorkspace before this one did not see to their end: the apps are started once more.
@@ -491,8 +518,10 @@ fn start_on_trial(
 /// The new version did not come up: the one before it goes back in place and is started.
 fn take_back(fetching: &Fetching, entry: &'static AppEntry, trial: &Trial, programs: &mut dyn Programs, send: &mut dyn FnMut(Progress)) {
     let result = model::go_back(&fetching.places, entry, trial, unix_now());
-    if let Ok((_, registration)) = &result {
-        start_again(Path::new(&registration.binary), programs);
+    match &result {
+        Ok((_, registration)) => start_again(Path::new(&registration.binary), programs),
+        // Or the next look would start the version again that does not come up.
+        Err(_) => trial::close(&fetching.places.app(entry.key)),
     }
     send(Progress::WentBack { key: entry.key.to_string(), trial: trial.clone(), result });
 }

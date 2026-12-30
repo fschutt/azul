@@ -196,7 +196,12 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
     }
 
     let came_back = managed.then(|| trial::came_back(&paths, version)).flatten();
-    let trial = if managed && !trial::is_accepted(&paths, version) { InApp::NoWindow } else { InApp::Over };
+    let trial = if managed && !trial::is_accepted(&paths, version) {
+        trial::started(&paths, version, unix_now());
+        InApp::NoWindow
+    } else {
+        InApp::Over
+    };
 
     k.updates = Some(AppUpdates {
         key,

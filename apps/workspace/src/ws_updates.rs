@@ -144,7 +144,12 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
             if matches!(a.status, Status::Available(_) | Status::Staged(_) | Status::Skipped(_)) {
                 buttons.push(button(&t("azworkspace-update"), &format!("workspace-update-{key}"), apps::row_ref(app, key), apps::on_update, ButtonType::Primary, &held));
             }
-            if let Some(previous) = a.previous.as_ref().filter(|_| !a.entry.is_retired()) {
+            let failed = m.did_not_open.iter().find(|(other, trial)| other == key && trial.version == a.registration.version);
+            if let Some((_, trial)) = failed {
+                lines.push(plain(&t_args("azworkspace-app-did-not-open", &[("version", Arg::from(trial.version.as_str()))])));
+                let label = t_args("azworkspace-go-back-to", &[("version", Arg::from(trial.before.as_str()))]);
+                buttons.push(button(&label, &format!("workspace-go-back-{key}"), apps::row_ref(app, key), apps::on_go_back, ButtonType::Default, &held));
+            } else if let Some(previous) = a.previous.as_ref().filter(|_| !a.entry.is_retired()) {
                 let label = t_args("azworkspace-revert-to", &[("version", Arg::from(previous.as_str()))]);
                 buttons.push(button(&label, &format!("workspace-revert-{key}"), apps::row_ref(app, key), apps::on_revert, ButtonType::Default, &held));
             }

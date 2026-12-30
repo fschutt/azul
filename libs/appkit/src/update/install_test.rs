@@ -302,7 +302,7 @@ fn a_version_that_did_not_start_goes_back_and_is_not_offered_again() {
 }
 
 #[test]
-fn a_way_back_that_is_refused_leaves_the_new_version_and_ends_the_trial() {
+fn a_way_back_that_is_refused_leaves_the_new_version() {
     let bed = Bed::new("install-no-way-back");
     bed.install("1.0.0", "0", 10);
     let second = bed.install("1.1.0", "1.0.0", 20);
@@ -310,8 +310,10 @@ fn a_way_back_that_is_refused_leaves_the_new_version_and_ends_the_trial() {
     std::fs::write(bed.paths.prev().join("share/words.txt"), "other words").unwrap();
     assert_eq!(key(trial::go_back(&bed.paths, "AzWriter", &on_trial, 30)), "kit-update-refused-changed");
     assert_eq!((says(&bed.registered()), bed.registered()), ("AzWriter 1.1.0".into(), second));
-    assert_eq!(trial::open(&bed.paths), None);
     assert!(!trial::failed_here(&bed.paths, "1.1.0"));
+    assert_eq!(trial::open(&bed.paths), Some(on_trial), "the person can try it again");
+    trial::close(&bed.paths);
+    assert_eq!(trial::open(&bed.paths), None);
 }
 
 #[test]

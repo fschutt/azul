@@ -276,3 +276,53 @@ fn how_a_program_ended_is_read_from_the_system() {
         (Ended::Crashed, Ended::Crashed, Ended::Crashed)
     );
 }
+
+/// After an update from the list the person starts the app, and AzWorkspace only looks at what the app wrote.
+#[test]
+fn an_app_that_did_not_open_after_an_update_from_the_list_is_named() {
+    let (_dir, paths) = updated("trial-list");
+    let named = |now, runs: bool| did_not_open(&paths, now, |_| runs).map(|trial| trial.version);
+    assert_eq!(
+        named(1_000, false),
+        None,
+        "nobody has started it yet, however long ago the update was"
+    );
+    started(&paths, "1.1.0", 1_000);
+    assert_eq!(named(1_060, true), None, "its window may still come");
+    assert_eq!(named(1_061, true).as_deref(), Some("1.1.0"), "it hangs");
+    assert_eq!(
+        named(1_001, false).as_deref(),
+        Some("1.1.0"),
+        "it has ended"
+    );
+    assert_eq!(named(900, true), None, "a clock that was set back");
+    assert!(
+        !is_accepted(&paths, "1.1.0") && !failed_here(&paths, "1.1.0"),
+        "the version is not marked yet"
+    );
+
+    // It opens at the next try: the line goes.
+    started(&paths, "1.1.0", 2_000);
+    let _up = InApp::NoWindow.look(&paths, "1.1.0", 1);
+    assert_eq!(named(9_000, false), None);
+}
+
+/// The trial that AzWorkspace watches itself after an "Update now" is not named beside it.
+#[test]
+fn an_app_that_azworkspace_has_started_is_not_named() {
+    let (_dir, paths) = updated("trial-not-named");
+    note(
+        &paths,
+        &open(&paths).unwrap(),
+        Began::ByAzWorkspace { pid: 7 },
+    );
+    started(&paths, "1.1.0", 1_000);
+    assert_eq!(did_not_open(&paths, 9_000, |_| false), None);
+    let own = std::process::id();
+    assert_eq!(
+        unwatched(&paths, |pid| pid == own),
+        None,
+        "the person has started it since, and it runs"
+    );
+    assert!(unwatched(&paths, |_| false).is_some());
+}

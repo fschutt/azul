@@ -490,6 +490,8 @@ pub(crate) struct Manager {
     pub(crate) busy: bool,
     /// The poll of the apps' requests runs (it never holds the buttons).
     pub(crate) polling: bool,
+    /// The apps whose new version was started and did not open, by key.
+    pub(crate) did_not_open: Vec<(String, azul_appkit::update::trial::Trial)>,
     /// The last thing to tell the user, under the table (empty: nothing).
     pub(crate) notice: String,
     /// Why the update source last typed was not kept (not a web address), shown under its
@@ -554,6 +556,7 @@ impl Manager {
             apps: Vec::new(),
             busy: false,
             polling: false,
+            did_not_open: Vec::new(),
             notice: String::new(),
             source_problem: String::new(),
             storage: model::StorageAnswer::default(),
@@ -769,8 +772,15 @@ pub(crate) extern "C" fn on_progress(
             apps::reverted(m, &key, result);
             m.ws.updates_ready = apps::updatable_count(m);
         }
+        Progress::DidNotOpen { apps } => {
+            // It comes with every poll.
+            if m.did_not_open == apps {
+                return Update::DoNothing;
+            }
+            m.did_not_open = apps;
+        }
         Progress::WentBack { key, trial, result } => {
-            m.apps_failed = true;
+            m.apps_failed |= result.is_err();
             apps::went_back(m, &key, &trial, result);
             m.ws.updates_ready = apps::updatable_count(m);
         }
@@ -1186,6 +1196,7 @@ pub fn start() {
         apps,
         busy: false,
         polling: false,
+        did_not_open: Vec::new(),
         notice: String::new(),
         source_problem: String::new(),
         storage,

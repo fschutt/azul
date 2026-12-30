@@ -2,11 +2,14 @@
 //!
 //! [`install::place`] opens the trial when it puts a version over another one (`trial.json`). Two look at it:
 //!
-//! - The app. When its first window was drawn it writes that down (`trial-up.json`), and 60 seconds later it closes the trial
+//! - The app. It writes down that it was started and that its first window was drawn (`trial-app.json`), and 60 seconds later it closes the trial
 //!   ([`InApp`]). From then on [`is_accepted`] is true.
 //! - AzWorkspace, when it started the app after an "Update now" ([`Watch`]). When no window comes in 60 seconds, or the program
 //!   crashes, the version before goes back in place ([`go_back`]) and is started. A person who closes the app in that time ends the
 //!   trial as well: the program ended by itself with the code 0, and that is no failure.
+//!
+//! After an update from the list in AzWorkspace nobody starts the app but the person, whenever that is. When its window did not come then,
+//! AzWorkspace says so beside the app and offers the way back ([`did_not_open`]). It opens nothing, and the person decides.
 //!
 //! The version that did not start is written down (`did-not-start.json`). It is not offered to this computer again, a higher one is,
 //! and the version that came back says what happened.
@@ -27,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use super::{install, read_json, write_json, AppPaths, Registration, Release, RELEASE_FILE};
 
 const TRIAL_FILE: &str = "trial.json";
-const UP_FILE: &str = "trial-up.json";
+const APP_FILE: &str = "trial-app.json";
 const DID_NOT_START_FILE: &str = "did-not-start.json";
 
 /// How often both sides look.
@@ -55,10 +58,22 @@ pub enum Began {
     ByAzWorkspace { pid: u32 },
 }
 
-/// `trial-up.json`: the first window of this version was drawn.
+/// `trial-app.json`: what the app itself writes when it starts and when its first window was drawn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Up {
+struct Said {
     version: String,
+    pid: u32,
+    window: Window,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Window {
+    /// The app was started at this time, in seconds since 1970.
+    NotYet {
+        since_unix: u64,
+    },
+    Drawn,
 }
 
 /// `did-not-start.json`: a version that was taken back because it did not start here.
@@ -98,13 +113,13 @@ fn remove(path: &Path) {
 /// The files of this module in the folder of an app: an uninstall takes them along.
 #[must_use]
 pub fn files(paths: &AppPaths) -> [PathBuf; 3] {
-    [TRIAL_FILE, UP_FILE, DID_NOT_START_FILE].map(|name| paths.registry.join(name))
+    [TRIAL_FILE, APP_FILE, DID_NOT_START_FILE].map(|name| paths.registry.join(name))
 }
 
 /// Ends the trial, however it went.
-pub(super) fn close(paths: &AppPaths) {
+pub fn close(paths: &AppPaths) {
     remove(&paths.registry.join(TRIAL_FILE));
-    remove(&paths.registry.join(UP_FILE));
+    remove(&paths.registry.join(APP_FILE));
 }
 
 /// Opens the trial of `version` before it is put in place of `before`. Without a version before there is no way back, so there is
@@ -149,9 +164,39 @@ pub fn is_accepted(paths: &AppPaths, version: &str) -> bool {
     open(paths).is_none_or(|trial| trial.version != version)
 }
 
+/// What the app has written about the last start of `version`.
+fn said(paths: &AppPaths, version: &str) -> Option<Said> {
+    read_json::<Said>(&paths.registry.join(APP_FILE)).filter(|said| said.version == version)
+}
+
+fn say(paths: &AppPaths, version: &str, window: Window) -> std::io::Result<()> {
+    let said = Said {
+        version: version.to_string(),
+        pid: std::process::id(),
+        window,
+    };
+    write_json(&paths.registry.join(APP_FILE), &said)
+}
+
 /// Whether the app has written that its first window was drawn.
 fn is_up(paths: &AppPaths, version: &str) -> bool {
-    read_json::<Up>(&paths.registry.join(UP_FILE)).is_some_and(|up| up.version == version)
+    said(paths, version).is_some_and(|said| said.window == Window::Drawn)
+}
+
+/// The running `version` was started. Until its window is drawn ([`InApp`]) this is all that AzWorkspace knows of it.
+pub fn started(paths: &AppPaths, version: &str, now_unix: u64) {
+    if is_accepted(paths, version) {
+        return;
+    }
+    if let Err(e) = say(
+        paths,
+        version,
+        Window::NotYet {
+            since_unix: now_unix,
+        },
+    ) {
+        eprintln!("[update] {}: {}: {e}", paths.key, paths.registry.display());
+    }
 }
 
 /// Ends the trial of `version` well. What did not start before it is of no interest any more.
@@ -201,12 +246,7 @@ impl InApp {
         }
         match self {
             InApp::NoWindow if frames == 0 => InApp::NoWindow,
-            InApp::NoWindow => match write_json(
-                &paths.registry.join(UP_FILE),
-                &Up {
-                    version: version.to_string(),
-                },
-            ) {
+            InApp::NoWindow => match say(paths, version, Window::Drawn) {
                 Ok(()) => InApp::Up(0),
                 Err(e) => {
                     // AzWorkspace would take a version back that runs, so the next step tries it again.
@@ -335,7 +375,7 @@ impl Watch {
         start: impl FnOnce() -> Result<Box<dyn Started>, String>,
     ) -> Result<Watch, String> {
         // The word of an earlier run says nothing about this one.
-        remove(&paths.registry.join(UP_FILE));
+        remove(&paths.registry.join(APP_FILE));
         let app = start()?;
         note(paths, trial, Began::ByAzWorkspace { pid: app.pid() });
         Ok(Watch {
@@ -366,7 +406,7 @@ impl Watch {
                 }
             }
             Verdict::Open => {
-                remove(&paths.registry.join(UP_FILE));
+                remove(&paths.registry.join(APP_FILE));
                 note(paths, &self.trial, Began::ByNobody);
             }
         }
@@ -423,9 +463,31 @@ pub fn unwatched(paths: &AppPaths, is_running: impl FnOnce(u32) -> bool) -> Opti
     match trial.began {
         Began::ByNobody => None,
         Began::ByAzWorkspace { pid } => {
+            // The person may have started it since: then that one counts.
+            let pid = said(paths, &trial.version).map_or(pid, |said| said.pid);
             (!is_up(paths, &trial.version) && !is_running(pid)).then_some(trial)
         }
     }
+}
+
+/// The version that the person has started after an update from the list, when no window came: 60 seconds have passed since the last start,
+/// or the program has ended. A person who closed it before its window came is told as well, and that does no harm.
+#[must_use]
+pub fn did_not_open(
+    paths: &AppPaths,
+    now_unix: u64,
+    is_running: impl FnOnce(u32) -> bool,
+) -> Option<Trial> {
+    let trial = open(paths)?;
+    let said = said(paths, &trial.version)?;
+    let is_late = match (trial.began, said.window) {
+        // `Watch` and `unwatched` look at that one.
+        (Began::ByAzWorkspace { .. }, _) | (Began::ByNobody, Window::Drawn) => false,
+        (Began::ByNobody, Window::NotYet { since_unix }) => {
+            now_unix.saturating_sub(since_unix) > 60 || !is_running(said.pid)
+        }
+    };
+    is_late.then_some(trial)
 }
 
 /// Puts the version before `trial` back in place, writes down that the other one did not start here, and ends the trial. It goes back
@@ -433,7 +495,8 @@ pub fn unwatched(paths: &AppPaths, is_running: impl FnOnce(u32) -> bool) -> Opti
 ///
 /// # Errors
 ///
-/// The text of a refusal; the new version is still there, and the trial is over all the same, or it would start for ever.
+/// The text of a refusal; the new version is still there and on trial. A caller that starts it by itself has to [`close`] the trial, or it
+/// would start for ever.
 pub fn go_back(
     paths: &AppPaths,
     name: &str,
@@ -452,9 +515,7 @@ pub fn go_back(
     if let Err(e) = write_json(&file, &record) {
         eprintln!("[update] {}: {e}", file.display());
     }
-    let back = install::revert(paths, name, now_unix);
-    close(paths);
-    match back {
+    match install::revert(paths, name, now_unix) {
         Ok((_, registration)) => Ok((record, registration)),
         Err(why) => {
             remove(&file);

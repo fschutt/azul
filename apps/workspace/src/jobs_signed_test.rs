@@ -387,11 +387,45 @@ fn the_next_azworkspace_goes_on_with_a_trial_that_was_left() {
     assert_eq!(programs.started, ["program 1.1.0", "program 1.0.0"]);
     // and then there is nothing left to do
     let mut programs = asked.programs(Plays::Hangs);
-    assert!(done_with(Job::Requests, &asked.f, &mut programs).is_empty() && programs.started.is_empty());
+    let steps = done_with(Job::Requests, &asked.f, &mut programs);
+    assert!(matches!(steps.as_slice(), [Progress::DidNotOpen { apps }] if apps.is_empty()), "{steps:?}");
+    assert!(programs.started.is_empty());
 
     let entry = model::entry("azwriter").unwrap();
     let steps = done(Job::Uninstall { entry }, &asked.f);
     assert!(steps.iter().any(|s| matches!(s, Progress::Uninstalled { result: Ok(()), .. })), "{steps:?}");
     let left = trial::files(&asked.f.places.app("azwriter"));
     assert!(left.iter().all(|file| !file.exists()), "an uninstall takes the records along");
+}
+
+#[test]
+fn an_app_that_did_not_open_after_an_update_from_the_list_goes_back_when_the_person_says_so() {
+    let asked = Asked::new("jobs-list");
+    let (paths, entry) = (asked.f.places.app("azwriter"), model::entry("azwriter").unwrap());
+    model::spend_request(&paths);
+    let steps = done(Job::Update { apps: vec![(writer(&asked.f), None)] }, &asked.f);
+    assert!(steps.iter().any(|s| matches!(s, Progress::Updated { result: Ok(r), .. } if r.version == "1.1.0")), "{steps:?}");
+    let named = |f: &Fetching| {
+        let mut programs = Played::default();
+        let steps = done_with(Job::Requests, f, &mut programs);
+        assert!(programs.started.is_empty(), "AzWorkspace opens nothing by itself: {:?}", programs.started);
+        steps.into_iter().find_map(|s| match s {
+            Progress::DidNotOpen { apps } => Some(apps.into_iter().map(|(key, trial)| (key, trial.version)).collect::<Vec<_>>()),
+            _ => None,
+        })
+    };
+    assert_eq!(named(&asked.f), Some(Vec::new()), "nobody has started it");
+    assert!(done(Job::GoBack { entry }, &asked.f).is_empty(), "there is nothing to take back");
+
+    trial::started(&paths, "1.1.0", unix_now() - 61);
+    assert_eq!(named(&asked.f), Some(vec![("azwriter".to_string(), "1.1.0".to_string())]));
+    assert!(!trial::failed_here(&paths, "1.1.0"), "it is marked only when the person goes back");
+    assert_eq!(program(&asked.f), "program 1.1.0");
+
+    let steps = done(Job::GoBack { entry }, &asked.f);
+    assert!(steps.iter().any(|s| matches!(s, Progress::WentBack { result: Ok((_, r)), .. } if r.version == "1.0.0")), "{steps:?}");
+    assert_eq!(program(&asked.f), "program 1.0.0");
+    assert_eq!(asked.checked(), Status::DidNotStart("1.1.0".into()));
+    assert_eq!(trial::came_back(&paths, "1.0.0"), None, "the person knows it already");
+    assert_eq!(named(&asked.f), Some(Vec::new()));
 }

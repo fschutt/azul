@@ -181,6 +181,27 @@ pub(crate) extern "C" fn on_revert(mut data: RefAny, mut info: CallbackInfo) -> 
     Update::RefreshDom
 }
 
+/// The version before goes back in place of the one that did not open.
+pub(crate) extern "C" fn on_go_back(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, entry)) = row_target(&mut data) else {
+        return Update::DoNothing;
+    };
+    let app_ref = app.clone();
+    let Some(mut m) = app.downcast_mut::<Manager>() else {
+        return Update::DoNothing;
+    };
+    if m.busy {
+        return Update::DoNothing;
+    }
+    m.busy = true;
+    m.changing = true;
+    m.apps_failed = false;
+    m.notice.clear();
+    let fetching = m.fetching();
+    jobs::spawn(&mut info, &app_ref, Job::GoBack { entry }, fetching);
+    Update::RefreshDom
+}
+
 pub(crate) extern "C" fn on_ask_uninstall(mut data: RefAny, _info: CallbackInfo) -> Update {
     let Some((mut app, entry)) = row_target(&mut data) else {
         return Update::DoNothing;
@@ -339,6 +360,7 @@ pub(crate) fn went_back(m: &mut Manager, key: &str, trial: &Trial, result: Resul
         Ok((record, registration)) => {
             println!("AZWORKSPACE_WENT_BACK {key} {} {}", record.version, record.back);
             m.notice = said_came_back(name, &record);
+            m.did_not_open.retain(|(other, _)| other != key);
             if let Some(a) = find(m, key) {
                 a.previous = None;
                 a.registration = registration;
