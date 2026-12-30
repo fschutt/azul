@@ -17,6 +17,8 @@ pub struct TreeLimits {
     pub max_members_per_group: usize,
     /// The deepest group. Never above [`MAX_DEPTH`].
     pub max_depth: usize,
+    /// The most keys that the log names, old ones too.
+    pub max_keys: usize,
     /// The most wraps one tree holds.
     pub max_wraps: usize,
     /// The most wraps one `reconcile` makes. A removal in a big company is one wrap per member
@@ -30,6 +32,7 @@ impl Default for TreeLimits {
             max_groups: 20_000,
             max_members_per_group: 100_000,
             max_depth: MAX_DEPTH,
+            max_keys: 200_000,
             max_wraps: 1_000_000,
             max_plan_wraps: 200_000,
         }

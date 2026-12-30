@@ -137,6 +137,15 @@ impl Sheet {
         }
     }
 
+    /// The sheet that a person typed, or whose codes a phone read. The window asks before it lets go of the field: whoever mistyped the
+    /// ninth line does not begin again with the first.
+    ///
+    /// # Errors
+    /// Which line is wrong or missing. No error repeats what was typed.
+    pub fn read(typed: &str) -> Result<Sheet, KitError> {
+        RecoveryKit::read(typed).map(|kit| Sheet::of(&kit))
+    }
+
     /// The text that a person can type in again.
     #[must_use]
     pub fn text(&self) -> &str {

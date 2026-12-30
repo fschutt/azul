@@ -743,9 +743,11 @@ dependencies = [
 name = "azlin-entitle"
 version = "0.1.0"
 dependencies = [
- "azlin-keycert",
+ "azlin-creds",
  "azlin-keys",
  "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
  "thiserror 2.0.21",
 ]
 
