@@ -11,7 +11,7 @@ use std::io;
 
 use crate::{
     answer, begun,
-    linux::{here, install, put},
+    linux::{here, install, put_on_all},
     number_of, when, Internet, Local, Machine, Signals, Sockets, Step, ToItself, Who, NOT_THERE, OPEN,
 };
 
@@ -43,9 +43,9 @@ pub fn shut(signals: Signals) -> io::Result<()> {
     let machine = here()?;
     if signals == Signals::ByFilter {
         let alone = ToItself::new(machine).ok_or(io::ErrorKind::Unsupported)?;
-        put(&alone.of(std::process::id()), 0)?;
+        put_on_all(&alone.of(std::process::id()), 0)?;
     }
-    put(&closed(machine), 0)?;
+    put_on_all(&closed(machine), 0)?;
     // the last one: it closes the call that puts a filter on
     install(Who::CiEngine(Sockets { local: Local::Closed, internet: Internet::Closed }))?;
     try_it()

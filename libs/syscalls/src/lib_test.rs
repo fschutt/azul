@@ -21,6 +21,7 @@ pub(crate) fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -
             ABOVE => at += jump(held >= step.k),
             ANY_BIT => at += jump(held & step.k != 0),
             AND => held &= step.k,
+            JUMP => at += step.k as usize,
             ANSWER => return step.k,
             other => panic!("{other}"),
         }
@@ -33,6 +34,19 @@ fn number(machine: Machine, name: &str) -> u32 {
 
 fn job(machine: Machine, bound: bool) -> Vec<Step> {
     compiled(machine, Who::Job { bound }, Told::Nobody)
+}
+
+/// One step more than a comparison can jump over, and a few sizes around it.
+#[test]
+fn a_long_rule_is_jumped_over_whole() {
+    let machine = Machine::X86_64;
+    for length in [1, 254, 255, 256, 257, 1000] {
+        // steps that change nothing, and the answer
+        let mut then = vec![Step { code: AND, yes: 0, no: 0, k: u32::MAX }; length - 1];
+        then.push(answer(OPEN));
+        let filter = [begun(machine), when(7, &then), when(8, &[answer(REFUSED)]), vec![answer(NOT_THERE)]].concat();
+        assert_eq!([7, 8, 9].map(|number| run(&filter, machine.way(), number, [0; 6])), [OPEN, REFUSED, NOT_THERE], "{length} steps");
+    }
 }
 
 #[test]

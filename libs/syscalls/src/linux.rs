@@ -15,6 +15,8 @@ use std::{
 use crate::{compiled, last, Machine, Refused, Signals, Step, ToItself, Told, Who};
 
 const SET_FILTER: libc::c_ulong = 1;
+/// The filter stands over every thread of the process or over none (`SECCOMP_FILTER_FLAG_TSYNC`).
+const ALL_THREADS: libc::c_ulong = 1;
 /// Linux before 5.16 otherwise switches off a guess of the processor (Speculative Store Bypass) for every process with a filter, and PHP gets slower.
 /// The filter is no wall against such guesses, and without it they were allowed too.
 const KEEP_SPEED: libc::c_ulong = 4;
@@ -29,11 +31,20 @@ pub(crate) fn put(filter: &[Step], flags: libc::c_ulong) -> io::Result<libc::c_l
     if done < 0 { Err(io::Error::last_os_error()) } else { Ok(done) }
 }
 
+/// [`put`] over all threads of this process. Without it a thread that runs already, for example one of a library, keeps every call of the system.
+pub(crate) fn put_on_all(filter: &[Step], flags: libc::c_ulong) -> io::Result<()> {
+    match put(filter, flags | ALL_THREADS)? {
+        0 => Ok(()),
+        // the kernel answers with the number of a thread that has a filter which this one has not, and has changed nothing
+        thread => Err(io::Error::other(format!("the thread {thread} of this process has a filter of its own"))),
+    }
+}
+
 pub(crate) fn here() -> io::Result<Machine> {
     Machine::here().ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 
-/// The filter of `who` over this process, and nobody hears of what it refuses.
+/// The filter of `who` over all threads of this process, and nobody hears of what it refuses.
 ///
 /// # Errors
 ///
@@ -43,7 +54,7 @@ pub fn install(who: Who) -> io::Result<()> {
         Who::Job { .. } => 0,
         Who::Engine | Who::Host | Who::CiEngine(_) => KEEP_SPEED,
     };
-    put(&compiled(here()?, who, Told::Nobody), flags).map(|_| ())
+    put_on_all(&compiled(here()?, who, Told::Nobody), flags)
 }
 
 /// Closes in this process, a sandbox of the server functions, what only its host needed ([`last`]), and with [`Signals::ByFilter`] the signals to others.
@@ -55,9 +66,9 @@ pub fn install_last(signals: Signals) -> io::Result<()> {
     let machine = here()?;
     if signals == Signals::ByFilter {
         // before the other one: that closes the call which puts a filter on
-        put(&to_itself(machine)?.of(std::process::id()), KEEP_SPEED)?;
+        put_on_all(&to_itself(machine)?.of(std::process::id()), KEEP_SPEED)?;
     }
-    put(&last(machine), KEEP_SPEED).map(|_| ())
+    put_on_all(&last(machine), KEEP_SPEED)
 }
 
 fn to_itself(machine: Machine) -> io::Result<ToItself> {
