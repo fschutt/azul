@@ -804,7 +804,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 - **Raft is not Byzantine-tolerant**[^byzantine]: a malicious voter can destroy metadata. Voters are chosen by the
   operator.
 - **Entitlements come in signed**: the payments service (or the cluster itself for `free` signup, or AzCtl for `invite`)
-  submits `azlin-entitlement-v2` to the account's metadata group through the protocol. The group verifies the payments
+  submits `azlin-entitlement-v3` to the account's metadata group through the protocol. The group verifies the payments
   key and applies it to `reg_account`.
 - **Failure behaviour**:
   - payments down: new payments wait to be confirmed; every existing device keeps working;
@@ -3991,13 +3991,13 @@ the smallest value. How long a new device waits is no rule of the account: the w
 
 ### 5.11 Access: entitlements, credentials, assertions, attestations
 
-- **Entitlement v2** (`azlin-entitlement-v2`)[^entitlement] is signed[^digital-signature] by the payments key and
+- **Entitlement v3** (`azlin-entitlement-v3`)[^entitlement] is signed[^digital-signature] by the payments key and
   submitted with `entitlement_put`. Its fields are `account`, `kind`, `seats`, `quota_bytes`, `retention_days`,
   `features` (team, sso, lock, audit, residency_choice, escrow, requests...), `period_until`, `state`, `regions_allowed`
   and `issued_at`. For an invitation it names the hash of a secret in place of the account, and counts once, for the
   first account that shows the secret. Consumer entitlements stay unlinkable to their payer. Business entitlements are
   linkable by design, because invoices name the company.
-- **Credential v2** (`azlin-credential-v2`) is signed by the metadata group's credential key. Every signature of this
+- **Credential v3** (`azlin-credential-v3`) is signed by the metadata group's credential key. Every signature of this
   section is a set of two, Ed25519[^ed25519] and ML-DSA-87[^ml-dsa] (suite 3, 5.5): a document with one of the two is
   refused. Its fields are:
   - **`account`, `member`, `device`**: who the credential is for.
