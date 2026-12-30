@@ -13,7 +13,7 @@ use azlin_client::{
         BadNote, DeviceNote, Foreknown, Inside, NewAccount, NewApp, NewDevice, NewWays, NoEntry,
         NoKeys, NoLock, NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper,
         Renewed, SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack,
-        WayStanding, Whom, CODE_LIFE, IN_TIME,
+        WayStanding, Whom, WithKey, CODE_LIFE, IN_TIME,
     },
     first::{AccountAddress, AzlinText},
     signed_in::TeamLog,
@@ -190,10 +190,10 @@ impl Server {
     }
 
     /// What a device does with the log that it has read at this moment.
-    fn inside<'a>(&self, me: &'a OwnDevice, person: &'a KeyBundle, now: Stamp) -> Inside<'a> {
+    fn inside<'a>(&self, me: &'a OwnDevice, person: &'a KeyBundle, now: Stamp) -> WithKey<'a> {
         let mut read = self.read.clone();
         read.take(&[], now).unwrap();
-        Inside::of(&read, me, person, NOTHING, now).unwrap()
+        WithKey::of(&read, me, person, NOTHING, now).unwrap()
     }
 
     fn key_of(&self, me: &OwnDevice, now: Stamp) -> Result<KeyBundle, NoPersonKey> {
@@ -643,7 +643,7 @@ fn a_phone_that_has_not_read_the_stop_gives_the_tablet_no_key() {
 
     // What the phone has read is five minutes old, and that is good for a key. But it counts as of the time when it was
     // read, and then the tablet still had to wait.
-    let inside = |now| Inside::of(&read, phone, anna.person(), NOTHING, now);
+    let inside = |now| WithKey::of(&read, phone, anna.person(), NOTHING, now);
     let now = inside(at(over + 180)).unwrap();
     let wraps = missing_wraps(&now, &[missing], &mut drawn(9));
     assert_eq!(wraps.unwrap(), None);
@@ -657,7 +657,7 @@ fn a_phone_that_has_not_read_the_stop_gives_the_tablet_no_key() {
 fn a_device_signs_nothing_behind_a_log_that_it_did_not_read_just_now() {
     let (new, server) = anna();
     let phone = new.first_device();
-    let inside = |read: &TeamLog, now| Inside::of(read, phone, new.person(), NOTHING, now).err();
+    let inside = |read: &TeamLog, now| WithKey::of(read, phone, new.person(), NOTHING, now).err();
     assert_eq!(inside(&server.read, at(600)), None);
     assert_eq!(inside(&server.read, at(3600)), Some(NoEntry::LogOld));
     let nothing_read = TeamLog::new(new.account(), TrustedKeys::none());
@@ -667,7 +667,7 @@ fn a_device_signs_nothing_behind_a_log_that_it_did_not_read_just_now() {
     // kept a removal back.
     let mut read = server.read.clone();
     read.take(&[], at(100)).unwrap();
-    let now = Inside::of(&read, phone, new.person(), NOTHING, at(400)).unwrap();
+    let now = WithKey::of(&read, phone, new.person(), NOTHING, at(400)).unwrap();
     let renewed = Renewed::make(&now, NewWays::AsBefore, &mut drawn(41)).unwrap();
     assert_eq!(first_entry(renewed.change()).at, at(400));
 }
@@ -836,7 +836,10 @@ fn a_device_that_signs_out_keeps_its_keys_until_its_entry_is_in_the_log() {
     let (new, mut server) = anna();
     let laptop = laptop(Instant::now());
     let_in(&mut server, &new, &laptop, at(60));
-    let inside = server.inside(laptop.own(), new.person(), at(120));
+    let mut read = server.read.clone();
+    read.take(&[], at(120)).unwrap();
+    // It needs no key of Anna for it, so a laptop that never got hers can sign out too.
+    let inside = Inside::of(&read, laptop.own(), at(120)).unwrap();
     let out = SignOut::make(&inside, Wipe::Keep, &mut drawn(6)).unwrap();
     // It would know the next key of the person, so it makes none.
     assert_eq!(out.change().entries.as_slice().len(), 1);
