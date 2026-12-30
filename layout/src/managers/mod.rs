@@ -70,6 +70,8 @@ pub mod notification;
 /// What the system asks the app to open (a file shared to it, "Open with", a link of a declared scheme): the held requests, the
 /// app's handler and the request a delivery runs for.
 pub mod open_files;
+/// What becomes of the fingerprint prompts and keyring requests of a window that closes.
+pub mod open_prompts;
 pub mod permission;
 pub mod scroll_into_view;
 pub mod scroll_registration;

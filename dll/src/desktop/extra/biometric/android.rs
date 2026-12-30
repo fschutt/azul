@@ -2,31 +2,28 @@
 //!
 //! - `request` invokes `com.azul.biometric.AzulBiometric.authenticate(Activity, long, String,
 //!   String, boolean)`, which delegates to AndroidX `BiometricPrompt` and reports back via
-//!   `nativeOnBiometricResult` into `BiometricChannels::results` (accessed via `process_app`).
+//!   `nativeOnBiometricResult` into the `BiometricChannels::results` of the window that asked.
 //! - `probe_availability` calls `canAuthenticate(Activity) -> int`, combining
 //!   `BiometricManager.canAuthenticate(BIOMETRIC_STRONG)` with `PackageManager` sensor features.
 //!
 //! Requires `AzulBiometric.java` and `USE_BIOMETRIC` in the manifest; until present,
 //! `find_class` fails so `request` yields `Unavailable` and `probe` yields `NotAvailable`.
 
-#[cfg(target_os = "android")]
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use azul_core::biometric::{BiometricKind, BiometricPrompt, BiometricResult};
 use azul_layout::managers::shared_queue::SharedQueue;
+
+#[cfg(target_os = "android")]
+use crate::desktop::extra::live_request::LiveRequest;
 
 // One request is in flight at a time. A nonzero handle lets a late result
 // from a superseded request be dropped instead of applied (the user could
 // dismiss + re-tap unlock before the first prompt's callback fires).
 #[cfg(target_os = "android")]
-static REQUEST_HANDLE: AtomicU64 = AtomicU64::new(0);
-#[cfg(target_os = "android")]
-static HANDLE_COUNTER: AtomicU64 = AtomicU64::new(1);
+static LIVE: LiveRequest<BiometricResult> = LiveRequest::new();
 
 #[cfg(target_os = "android")]
 pub fn request(prompt: &BiometricPrompt, results: &SharedQueue<BiometricResult>) {
-    let handle = HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    REQUEST_HANDLE.store(handle, Ordering::Relaxed);
+    let handle = LIVE.start(results);
     let ok = attach(|env, activity| {
         use jni::objects::JValue;
         let class = crate::desktop::extra::find_app_class(
@@ -53,8 +50,7 @@ pub fn request(prompt: &BiometricPrompt, results: &SharedQueue<BiometricResult>)
     });
     if ok.is_none() {
         // No JNI / Java helper -- resolve the round-trip rather than hang.
-        REQUEST_HANDLE.store(0, Ordering::Relaxed);
-        results.push(BiometricResult::Error);
+        let _ = LIVE.answer(handle, BiometricResult::Error);
     }
 }
 
@@ -149,14 +145,7 @@ pub unsafe extern "system" fn Java_com_azul_biometric_AzulBiometric_nativeOnBiom
     handle: jni::sys::jlong,
     result_code: jni::sys::jint,
 ) {
-    if (handle as u64) != REQUEST_HANDLE.load(Ordering::Relaxed) {
-        return;
-    }
-    REQUEST_HANDLE.store(0, Ordering::Relaxed);
-    // The JNI entry has no context: the App's services are where `App::run` put them.
-    if let Some(services) = crate::desktop::process_app::services() {
-        services.biometric.results.push(map_result(result_code));
-    }
+    let _ = LIVE.answer(handle as u64, map_result(result_code));
 }
 
 #[cfg(test)]

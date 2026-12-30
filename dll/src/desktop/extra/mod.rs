@@ -38,6 +38,9 @@ pub mod info_plist;
 /// Peer-to-peer QUIC connections (`IrohEndpoint`) and forwarder selection; requires the `iroh` feature.
 pub mod iroh;
 pub mod keyring;
+/// Which window waits for the answer of a Java helper.
+#[cfg(any(target_os = "android", test))]
+mod live_request;
 /// MVT tile decoding and projection for `MapWidget`; requires the `map-tiles` feature.
 pub mod map;
 pub mod media_keys;

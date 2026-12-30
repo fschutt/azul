@@ -5,16 +5,13 @@
 //!
 //! Entry points:
 //! - [`request`]: asynchronous UI actions; Java replies via `nativeOnKeyringResult` on the UI
-//!   thread and parks results in `KeyringChannels::results`.
+//!   thread and parks results in the `KeyringChannels::results` of the window that asked.
 //! - [`blocking`]: synchronous worker calls (`Keyring::get_blocking`, quiet ops) that never show
 //!   a prompt; protected items or prompt-requiring ops return `WouldPrompt` (or `Invalidated`).
 //! - [`needs_prompt`] and [`support`]: synchronous capability probes.
 //! - Result codes (`result_of`): 0 Stored, 1 Deleted, 2 Retrieved, 3 NotFound, 4 Denied,
 //!   5 Unavailable, 6 Error, 7 Cancelled, 8 Failed, 9 LockedOut, 10 NotEnrolled, 11 Invalidated,
 //!   12 WouldPrompt.
-
-#[cfg(target_os = "android")]
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use azul_core::keyring::{KeyringRequest, KeyringResult};
 #[cfg(any(target_os = "android", test))]
@@ -23,13 +20,13 @@ use azul_layout::managers::shared_queue::SharedQueue;
 
 #[cfg(target_os = "android")]
 use super::Interaction;
+#[cfg(target_os = "android")]
+use crate::desktop::extra::live_request::LiveRequest;
 
 // One op in flight at a time; a nonzero handle drops a late result from a superseded op (the user could re-tap before
 // the first prompt resolves).
 #[cfg(target_os = "android")]
-static REQUEST_HANDLE: AtomicU64 = AtomicU64::new(0);
-#[cfg(target_os = "android")]
-static HANDLE_COUNTER: AtomicU64 = AtomicU64::new(1);
+static LIVE: LiveRequest<KeyringResult> = LiveRequest::new();
 
 /// The result a code of the Java helper stands for.
 #[must_use]
@@ -93,8 +90,7 @@ pub(super) const fn level_of(protection: KeyringProtection) -> i32 {
 
 #[cfg(target_os = "android")]
 pub fn request(req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
-    let handle = HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    REQUEST_HANDLE.store(handle, Ordering::Relaxed);
+    let handle = LIVE.start(results);
     let ok = attach(|env, activity| {
         use jni::objects::JValue;
         let class = crate::desktop::extra::find_app_class(env, &activity, "com/azul/keyring/AzulKeyring")?;
@@ -169,8 +165,7 @@ pub fn request(req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
     if ok.is_none() {
         // No Java helper, no activity: answer rather than hang.
         crate::plog_warn!("[keyring] android: no answer from the helper; the request is answered Unavailable");
-        REQUEST_HANDLE.store(0, Ordering::Relaxed);
-        results.push(KeyringResult::Unavailable);
+        let _ = LIVE.answer(handle, KeyringResult::Unavailable);
     }
 }
 
@@ -327,12 +322,6 @@ pub unsafe extern "system" fn Java_com_azul_keyring_AzulKeyring_nativeOnKeyringR
     code: jni::sys::jint,
     secret_or_null: jni::sys::jstring,
 ) {
-    if (handle as u64) != REQUEST_HANDLE.load(Ordering::Relaxed) {
-        crate::plog_warn!("[keyring] android: an answer (code {code}) of a request that is not the live one is dropped");
-        return;
-    }
-    REQUEST_HANDLE.store(0, Ordering::Relaxed);
-
     let secret: Option<String> = if raw_env.is_null() || secret_or_null.is_null() {
         None
     } else if let Ok(mut env) = jni::JNIEnv::from_raw(raw_env) {
@@ -342,12 +331,10 @@ pub unsafe extern "system" fn Java_com_azul_keyring_AzulKeyring_nativeOnKeyringR
     } else {
         None
     };
-    // The JNI entry has no context: the App's services are where `App::run` put them.
-    if let Some(services) = crate::desktop::process_app::services() {
+    if LIVE.answer(handle as u64, result_of(code, secret)) {
         crate::plog_info!("[keyring] android: the helper answered with code {code}");
-        services.keyring.results.push(result_of(code, secret));
     } else {
-        crate::plog_warn!("[keyring] android: an answer (code {code}) came before the app registered its services");
+        crate::plog_warn!("[keyring] android: an answer (code {code}) of a request that is not the live one is dropped");
     }
 }
 

@@ -1121,7 +1121,7 @@ impl HeadlessWindow {
         // The threads of a child that closed go on (or wind down) in this window, as every
         // shell hands them to a window that stays open (`common::thread_handover`).
         let mut inherited = Vec::new();
-        let mut inherited_keyring_ops = 0_u32;
+        let mut inherited_prompts = Vec::new();
         let mut closed = Vec::new();
         // With the root closed, its first open child pumps what belongs to the process (the
         // notifications, the global hotkeys), as the root did.
@@ -1141,20 +1141,23 @@ impl HeadlessWindow {
                 closed.push(child.serial);
                 if let Some(lw) = child.common.layout_window.as_mut() {
                     inherited.append(&mut lw.take_threads_for_heir());
-                    inherited_keyring_ops += core::mem::take(&mut lw.keyring_manager.in_flight);
+                    inherited_prompts.push(lw.take_prompts_for_heir());
                 }
             }
             open
         });
         let poll_was_needed = PlatformWindow::thread_poll_needed(self);
+        let mut prompts_open = false;
         let adopted = self.common.layout_window.as_mut().is_some_and(|lw| {
-            lw.keyring_manager.mark_requests_dispatched(inherited_keyring_ops);
+            for prompts in inherited_prompts {
+                prompts_open |= lw.adopt_prompts(prompts);
+            }
             lw.adopt_handed_over_threads(inherited)
         });
         if adopted {
             PlatformWindow::sync_thread_poll_timer(self, poll_was_needed);
         }
-        if inherited_keyring_ops > 0 {
+        if prompts_open {
             PlatformWindow::sync_capability_pump_timer(self);
         }
         // Dismissing one menu window closes the entire open menu chain, including submenus.
@@ -1253,7 +1256,7 @@ impl HeadlessWindow {
         }
     }
 
-    /// Transfers app lifetime work (threads and keyring state) from the closed root window to the
+    /// Transfers app lifetime work (threads and open prompts) from the closed root window to the
     /// first remaining non-menu window after closing the root's menus and owned windows; returns
     /// whether any window remains.
     fn hand_over_from_closed_root(&mut self) -> bool {
@@ -1264,15 +1267,16 @@ impl HeadlessWindow {
         };
         if let Some(lw) = self.common.layout_window.as_mut() {
             let threads = lw.take_threads_for_heir();
-            let keyring_ops = core::mem::take(&mut lw.keyring_manager.in_flight);
+            let prompts = lw.take_prompts_for_heir();
+            let mut prompts_open = false;
             let poll_was_needed = PlatformWindow::thread_poll_needed(heir);
             if let Some(heir_lw) = heir.common.layout_window.as_mut() {
-                heir_lw.keyring_manager.mark_requests_dispatched(keyring_ops);
+                prompts_open = heir_lw.adopt_prompts(prompts);
                 if heir_lw.adopt_handed_over_threads(threads) {
                     PlatformWindow::sync_thread_poll_timer(heir, poll_was_needed);
                 }
             }
-            if keyring_ops > 0 {
+            if prompts_open {
                 PlatformWindow::sync_capability_pump_timer(heir);
             }
         }
@@ -16738,6 +16742,46 @@ mod child_window_tests {
         root.pump_children();
         assert!(root.children.is_empty());
         assert!(!root.hand_over_from_closed_root(), "no window is left");
+    }
+
+    /// A window closes while a fingerprint prompt it opened is still on the screen. The person
+    /// answers it then, and the window that is left hears the answer.
+    #[test]
+    fn the_answer_to_a_prompt_of_a_closed_window_reaches_the_window_that_is_left() {
+        use azul_core::biometric::BiometricResult;
+
+        fn open_a_prompt(
+            window: &mut HeadlessWindow,
+        ) -> azul_layout::managers::shared_queue::SharedQueue<BiometricResult> {
+            let lw = window.common.layout_window.as_mut().unwrap();
+            lw.biometric_manager.mark_requests_dispatched(1);
+            lw.app_services.biometric.results.clone()
+        }
+        fn heard(window: &mut HeadlessWindow) -> Option<BiometricResult> {
+            let lw = window.common.layout_window.as_mut().unwrap();
+            crate::desktop::shell2::common::capability_pump::pump(lw);
+            lw.biometric_manager.last_result()
+        }
+
+        let mut root = root();
+        root.queue_window_create(window(root_layout, "compose"));
+        root.queue_window_create(window(root_layout, "contacts"));
+        root.pump_children();
+
+        // A child closes: the root hears it.
+        let sheet = open_a_prompt(&mut root.children[1]);
+        root.children[1].close();
+        root.pump_children();
+        assert_eq!(child_ids(&root), vec!["compose".to_string()]);
+        sheet.push(BiometricResult::Cancelled);
+        assert_eq!(heard(&mut root), Some(BiometricResult::Cancelled));
+
+        // The root closes: the child hears it.
+        let sheet = open_a_prompt(&mut root);
+        root.close();
+        assert!(root.hand_over_from_closed_root());
+        sheet.push(BiometricResult::Authenticated);
+        assert_eq!(heard(&mut root.children[0]), Some(BiometricResult::Authenticated));
     }
 }
 

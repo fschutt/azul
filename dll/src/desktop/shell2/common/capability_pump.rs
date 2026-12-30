@@ -170,7 +170,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
             &lw.app_services.biometric.user,
         );
     }
-    for result in lw.app_services.biometric.results.drain() {
+    let awaited = lw.biometric_manager.in_flight;
+    for result in lw.app_services.biometric.take_answers(awaited) {
         lw.biometric_manager.set_last_result(result);
         lw.app_services.session.question_closes();
         changed = true;
@@ -191,9 +192,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
             &lw.app_services.biometric.user,
         );
     }
-    // Only the answers this window waits for: another window's pass leaves them for it.
-    let awaited = usize::try_from(lw.keyring_manager.in_flight).unwrap_or(usize::MAX);
-    for result in lw.app_services.keyring.drain_results_up_to(awaited) {
+    let awaited = lw.keyring_manager.in_flight;
+    for result in lw.app_services.keyring.take_answers(awaited) {
         crate::plog_info!("[keyring] the window takes an answer ({awaited} in flight)");
         lw.keyring_manager.set_last_result(result);
         changed = true;

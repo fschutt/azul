@@ -41,9 +41,9 @@ use crate::{documents::DocumentsSlot, request_registry::RequestRegistry, window:
 /// set; [`AppServices::new`] (or `default`) builds a set of its own.
 #[derive(Debug, Clone, Default)]
 pub struct AppServices {
-    /// The platform's biometric prompt.
+    /// The platform's biometric prompt. Each window has queues of its own for it.
     pub biometric: BiometricChannels,
-    /// The platform's keyring.
+    /// The platform's keyring. Each window has queues of its own for it.
     pub keyring: KeyringChannels,
     /// The screen eyedropper (the picks in flight and their answers).
     pub eyedropper: EyedropperChannel,
@@ -106,7 +106,7 @@ impl AppServices {
 
 impl LayoutWindow {
     /// Make this window one of the app behind `services`: it uses the app's queues from now
-    /// on instead of its own, and takes its place in the app's global hotkeys. Whatever the
+    /// on instead of its own (its prompts for the fingerprint and the keyring stay its own), and takes its place in the app's global hotkeys. Whatever the
     /// window queued before is dropped, so a window joins before any callback of it runs (the
     /// shells call it when they create the window).
     pub fn join_app(&mut self, services: &AppServices) {
@@ -114,7 +114,11 @@ impl LayoutWindow {
         self.global_hotkeys = WindowHotkeys::new(services.hotkeys.clone());
         self.sound_manager.use_config(&services.sounds);
         self.device_inbox = services.device_inboxes.open();
-        self.app_services = services.clone();
+        self.app_services = AppServices {
+            biometric: services.biometric.for_window(),
+            keyring: services.keyring.for_window(),
+            ..services.clone()
+        };
     }
 }
 
