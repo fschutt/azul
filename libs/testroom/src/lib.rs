@@ -9,6 +9,7 @@
 //! - [`on_free_port`]: for a program that has to be told its port. A server inside the test binds port 0 and is asked for its address.
 //! - [`child`], [`stand_in`], [`stand_in_for_rustc`]: a child process that waits, talks or fails, as a test needs it. No test asks the computer for `sh`,
 //!   `sleep`, `cat` or `ps`: a small container has not all of them, and they differ between systems.
+//! - [`thread_time`]: how long this thread has computed. A test of speed asks for it, because the time on the wall depends on what else runs.
 //! - [`named_pipe`], [`signal`], [`runs`] (Unix): what the programs `mkfifo`, `kill` and `ps` would do, by the system call.
 
 use std::{
@@ -20,10 +21,12 @@ use std::{
 };
 
 mod child;
+mod clock;
 #[cfg(unix)]
 mod system;
 
 pub use child::{child, stand_in, stand_in_for_rustc};
+pub use clock::thread_time;
 #[cfg(unix)]
 pub use system::{named_pipe, runs, signal};
 

@@ -104,7 +104,7 @@ fn words_of_a_stand_in(file: &Path) -> io::Result<Option<Vec<OsString>>> {
     let mut text = vec![0; usize::try_from(length).map_err(io::Error::other)?];
     file.read_exact(&mut text)?;
     let text = String::from_utf8(text).map_err(io::Error::other)?;
-    Ok(Some(text.split('\0').map(OsString::from).collect()))
+    Ok(Some(if text.is_empty() { Vec::new() } else { text.split('\0').map(OsString::from).collect() }))
 }
 
 /// Copies this program and puts `words` at the end. This process alone has the new file open for writing. A test that wrote it itself could start another
@@ -230,6 +230,11 @@ impl Doing {
                 "args" => {
                     let file = self.path();
                     fs::write(file, self.args.iter().map(|word| format!("{}\n", word.to_string_lossy())).collect::<String>())?;
+                }
+                // look PATH FILE: `there` or `not there` in the file, for example for `/dev/fd/9`
+                "look" => {
+                    let (path, file) = (self.path(), self.path());
+                    fs::write(file, if path.exists() { "there\n" } else { "not there\n" })?;
                 }
                 // wait NUMBER: so many thousandths of a second. until FILE: until the file is there, at most two minutes
                 "wait" => std::thread::sleep(self.time()),

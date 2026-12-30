@@ -100,12 +100,27 @@ fn a_child_does_what_its_words_say_one_after_the_other() {
 }
 
 #[test]
+fn the_time_of_a_thread_goes_on_while_it_computes_and_belongs_to_it_alone() {
+    let began = std::time::Instant::now();
+    let before = thread_time();
+    let mut number = 1_u64;
+    while thread_time() - before < std::time::Duration::from_millis(50) {
+        number = std::hint::black_box(number.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
+        assert!(began.elapsed() < std::time::Duration::from_secs(120), "the time stands still");
+    }
+    let of_a_new_one = thread::spawn(thread_time).join().unwrap();
+    assert!(of_a_new_one < thread_time(), "{of_a_new_one:?}");
+}
+
+#[test]
 fn a_child_reads_and_writes_files() {
     let room = Room::new("child-files");
     let (file, other) = (room.join("a file"), room.join("other"));
     let (at, other_at) = (file.to_str().unwrap(), other.to_str().unwrap());
     assert_eq!(said(&["write", at, "one", "append", at, "two", "until", at, "cat", at]).1, "one\ntwo\n");
     assert!(said(&["cat", other_at]).0 == Some(1), "a file that is not there");
+    let looked = |path: &str| said(&["look", path, at, "cat", at]).1;
+    assert_eq!((looked(at), looked(other_at)), ("there\n".to_string(), "not there\n".to_string()));
     let mut keeps = std::process::Command::new(child()).args(["keep", other_at]).stdin(std::process::Stdio::piped()).spawn().unwrap();
     io::Write::write_all(&mut keeps.stdin.take().unwrap(), b"its input").unwrap();
     assert!(keeps.wait().unwrap().success());
@@ -130,6 +145,8 @@ fn a_stand_in_does_its_own_words_and_notes_the_ones_that_it_is_given() {
             });
         }
     });
+    let quiet = std::process::Command::new(stand_in(&room, "quiet", &[])).args(["code", "3"]).output().unwrap();
+    assert_eq!((quiet.status.code(), quiet.stdout), (Some(0), Vec::new()), "a stand-in without words does nothing, whatever it is given");
     let list = stand_in(&room, "tests", &["asked", "--list", "out", "alpha: test"]);
     let of = |word: &str| std::process::Command::new(&list).arg(word).output().unwrap().stdout;
     assert_eq!((of("--list"), of("--other")), (b"alpha: test\n".to_vec(), Vec::new()));
