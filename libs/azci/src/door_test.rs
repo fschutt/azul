@@ -615,6 +615,9 @@ fn a_program_without_tls_asks_on_the_loopback_and_the_rules_are_the_same() {
     // what a step left there that was killed is no hindrance
     drop(std::os::unix::net::UnixListener::bind(folder.join(LOOPBACK_PORT.to_string())).unwrap());
     bed.door.on_the_loopback(&folder, &mut pass).unwrap();
+    // the engine takes this lock before it gives the port to a program that listens there
+    let port = || crate::fsio::lock_file(&folder.join("1~")).unwrap();
+    assert!(port().is_none(), "a program of the job could stand in the place of the door");
     let request = |method: &str, target: &str, host: &str, more: &str| format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n");
     let asked = |text: &str| ask_on_the_loopback(&folder, text).unwrap();
 
@@ -650,7 +653,7 @@ fn a_program_without_tls_asks_on_the_loopback_and_the_rules_are_the_same() {
     assert!(!format!("{said:?}").to_ascii_lowercase().contains(&KEY.to_ascii_lowercase()), "the report does not say the secret: {said:?}");
     assert!(ask_on_the_loopback(&folder, &two).is_none_or(|said| said.is_empty()), "the step has ended");
     drop(pass);
-    assert_eq!(std::fs::read_dir(&*folder).unwrap().count(), 0, "the port goes with the pass");
+    assert!(!folder.join("1").exists() && port().is_some(), "the port goes with the pass");
 }
 
 #[test]

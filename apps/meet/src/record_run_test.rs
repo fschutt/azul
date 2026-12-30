@@ -215,6 +215,32 @@ fn a_recording_of_a_killed_program_gets_its_end_when_the_page_lists_it() {
     assert_eq!(again, noted, "once");
 }
 
+/// The disk is full after two seconds, and three more waited for it: Ben is in the sound for one second, and not for four.
+#[test]
+fn a_recording_that_ended_by_itself_names_no_time_after_its_sound() {
+    let _words = crate::l10n::in_english();
+    let room = azul_storage::testing::TempDir::new("meet-full");
+    let sound = room.path().join("1.wav");
+    let (mut on_the_disk, turns) = Tape::new();
+    assert!((0..100).all(|_| on_the_disk.turn([])));
+    drop(on_the_disk);
+    drop(write(&sound, &turns, &mut || {}).expect("written"));
+
+    let (mut s, ben) = in_a_call();
+    s.recordings.start(1, 1_000, [(ben, String::from("Ben"))]);
+    s.recordings.heard(ben, Word::Yes(1), 0);
+    let (mut tape, _waiting) = Tape::new();
+    assert!((0..250).all(|_| tape.turn([])));
+    s.play_audio = false;
+    lock(s.playout.get_or_insert_with(|| start_playout(false, None))).tape = Some(tape);
+    let done = Arc::new(Mutex::new(Some(End::DiskFull)));
+    s.writing = Some(Writing { file: sound.clone(), about: Arc::default(), note: Arc::default(), done, told: (OwnState::Runs, 0) });
+    assert!(pump(&mut s));
+    let beside = std::fs::read_to_string(sound.with_extension("json")).expect("the file beside it");
+    let about: serde_json::Value = serde_json::from_str(&beside).expect("JSON");
+    assert_eq!(about["voices"][0]["in"], serde_json::json!([[1_000, 2_000]]), "ms of the sound");
+}
+
 /// The disk is slow: the last seconds and the note were missing when somebody closed the window twice.
 #[test]
 fn a_second_wish_to_close_waits_for_the_recording_but_not_for_the_service() {

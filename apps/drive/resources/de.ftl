@@ -16,6 +16,10 @@ azdrive-transfer-left = { $count ->
        *[other] { $count } Ordner (zum Beispiel „{ $name }“) bleiben, weil sie nicht leer sind.
     }
 azdrive-transfer-git-settings = Einstellungen und Hooks des Git-Repositorys bleiben auf dem Laufwerk.
+azdrive-transfer-unmarked = { $count ->
+        [one] „{ $name }“ öffnet sich ohne Sicherheitsabfrage, weil der Datenträger die Herkunft nicht speichern kann.
+       *[other] { $count } Dateien (zum Beispiel „{ $name }“) öffnen sich ohne Sicherheitsabfrage, weil der Datenträger die Herkunft nicht speichern kann.
+    }
 
 ## Menüband und Datei-Menü
 azdrive-file-about = Info zu AzDrive
@@ -1296,6 +1300,7 @@ azdrive-bridge-not-running = Die Azlin-Brücke ist eingerichtet, läuft aber nic
 azdrive-bridge-start-failed = Die Brücke ist nicht gestartet: { $why }
 azdrive-bridge-port-taken = Ein anderes Programm benutzt Port { $port } dieses Computers. Die Brücke kann nicht starten und bekommt beim nächsten Start ein neues Passwort.
 azdrive-bridge-renewed = Die Brücke hat ein neues Passwort. Tragen Sie es in Ihren anderen Programmen ein.
+azdrive-bridge-readable = Ihre anderen Programme können den Zugang der Brücke zum Laufwerk lesen, weil der Schlüsselbund des Systems nicht geantwortet hat. Entsperren Sie den Schlüsselbund, und starten Sie die Brücke neu.
 azdrive-bridge-new-port = Ein anderes Programm benutzt Port { $before }. Die Brücke hat jetzt Port { $port }: Ändern Sie ihn zuerst in Ihren anderen Programmen.
 azdrive-bridge-mail-waits = { $n ->
     [one] Eine E-Mail ist noch nicht gesendet.
@@ -2947,6 +2952,7 @@ azdrive-ribbon-package-page = Als Website verpacken
 azdrive-group-pages = Websites
 azdrive-bar-deploy = Ordner als Website bereitstellen
 azdrive-why-page-local = Eine Website lässt sich nur aus einem Ordner auf diesem Computer erstellen.
+azdrive-why-page-gone = Dieser Ordner oder diese Datei wurde umbenannt oder gelöscht.
 azdrive-why-page-root = Öffnen oder wählen Sie den Ordner der Website. Ein ganzes Laufwerk ist keine Website.
 azdrive-page-packaging = „{ $name }“ wird als Website verpackt ...
 azdrive-page-made = { $files ->
@@ -3034,6 +3040,7 @@ azdrive-send-statements = Datenbankanweisungen: { $file }
 azdrive-send-no-admin = Auf Ihren offenen Laufwerken nimmt kein Admin Websites an. Öffnen Sie das Laufwerk, das Sie mit Ihrem Admin teilen, und versuchen Sie es erneut.
 azdrive-send-admin = Admin
 azdrive-send-admin-code = Code des Admins: { $code }
+azdrive-send-code-compared = Der Admin hat mir diesen Code genannt
 azdrive-send-name = Ihr Name
 azdrive-send-message = Notiz
 azdrive-send-expires = Läuft ab nach
@@ -3045,6 +3052,7 @@ azdrive-send-go = Senden
 azdrive-send-sending = Wird gesendet ...
 azdrive-send-done = Die Website wurde an { $name } gesendet.
 azdrive-send-err-name = Geben Sie Ihren Namen ein
+azdrive-send-err-code = Fragen Sie den Admin nach dem Code. Ist es dieser, haken Sie das Kästchen an.
 azdrive-send-err-other-key = Diese Website wurde auf einem anderen Computer verpackt. Verpacken Sie den Ordner auf diesem Computer und senden Sie ihn erneut.
 azdrive-send-err-package = Die Website kann nicht gesendet werden: { $detail }
 azdrive-send-err-statements = Die Datenbankanweisungen sind nicht lesbar: { $detail }

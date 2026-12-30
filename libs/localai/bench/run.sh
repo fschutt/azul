@@ -14,7 +14,9 @@ llama_bins() {
   [ -x "$M/llama/llama-bench" ] && return 0
   mkdir -p "$M/llama" "$M/llama-x"
   TAG=b13099   # pinned: the build of 2026-12-09 (releases/latest points to a v1.x tag without binaries)
+  SUM=d828abdba8981fcc06b38001a682f7521c86580f0d9a5a246bb3853910654d90
   curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$M/llama.tgz" "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/llama-$TAG-bin-ubuntu-x64.tar.gz" || return 1
+  echo "$SUM  $M/llama.tgz" | sha256sum -c - || return 1
   echo "llama.cpp $TAG ubuntu-x64: $(sha256sum "$M/llama.tgz")" | tee -a "$OUT/fetched.jsonl"
   tar -xzf "$M/llama.tgz" -C "$M/llama-x" || return 1
   d=$(dirname "$(find "$M/llama-x" -name llama-bench -type f | head -1)"); cp -a "$d"/. "$M/llama/"; chmod +x "$M/llama/"*

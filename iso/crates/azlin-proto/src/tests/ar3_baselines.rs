@@ -296,7 +296,7 @@ pub const DECISION_READS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/setup.rs",
         "a defaulted read",
-        3,
+        1,
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
     ),
     Allow::exactly(

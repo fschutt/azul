@@ -509,6 +509,7 @@ fn every_field_of_the_state_is_on_one_of_the_three_lists() {
         period_tokens: _,
         sign_in_settings: _,
         // The start value: not part of a scene.
+        copying: _,
         history: _,
         recent: _,
         listing_failed: _,

@@ -914,6 +914,8 @@ pub(crate) struct Ws {
     pub(crate) holds: bool,
     /// The last thing to tell the user, in words.
     pub(crate) notice: Option<Words>,
+    /// What the clipboard answered to the last copy; `None`: nothing yet. The sheet with the lines of a domain says it.
+    pub(crate) copy_answer: Option<azul::dom::CopyAnswer>,
     /// How many apps have an update waiting (the manager's table).
     pub(crate) updates_ready: usize,
     /// The onboarding is on its pages (before the frame).
@@ -1328,6 +1330,7 @@ impl Ws {
             answers_for: None,
             holds: false,
             notice: None,
+            copy_answer: None,
             updates_ready: 0,
             onboard: crate::ws_onboard::Transient::default(),
             groups_ui: crate::ws_groups::GroupsUi::default(),

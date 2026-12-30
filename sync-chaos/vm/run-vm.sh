@@ -14,7 +14,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 HARNESS="$(cd "$HERE/.." && pwd)"
-CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/azlin/sync-chaos"
+# shellcheck source=guest-image.sh
+. "$HERE/guest-image.sh"
 OUT="${SYNCCHAOS_VM_OUT:-$HARNESS/../target/sync-chaos/vm}"
 MEM="${SYNCCHAOS_VM_MEMORY_MB:-4096}"
 
@@ -42,8 +43,8 @@ esac
 
 arch="$(uname -m)"
 case "$arch" in
-  x86_64) img=debian-12-genericcloud-amd64.qcow2; qemu=qemu-system-x86_64; machine=(-machine q35,accel=kvm -cpu host) ;;
-  aarch64) img=debian-12-genericcloud-arm64.qcow2; qemu=qemu-system-aarch64; machine=(-machine virt,accel=kvm -cpu host -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd) ;;
+  x86_64) qemu=qemu-system-x86_64; machine=(-machine q35,accel=kvm -cpu host) ;;
+  aarch64) qemu=qemu-system-aarch64; machine=(-machine virt,accel=kvm -cpu host -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd) ;;
   *) echo "no guest image for $arch" >&2; exit 2 ;;
 esac
 for t in "$qemu" cloud-localds curl sha512sum; do
@@ -51,20 +52,12 @@ for t in "$qemu" cloud-localds curl sha512sum; do
 done
 [ -w /dev/kvm ] || { echo "needs KVM (/dev/kvm writable)" >&2; exit 2; }
 
-mkdir -p "$CACHE" "$OUT"
-base="https://cloud.debian.org/images/cloud/bookworm/latest"
-if [ ! -f "$CACHE/$img" ]; then
-  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -A 'azul-supply-chain-gate (+https://github.com/fschutt/azul)' -o "$CACHE/$img.part" "$base/$img"
-  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -A 'azul-supply-chain-gate (+https://github.com/fschutt/azul)' -o "$CACHE/SHA512SUMS" "$base/SHA512SUMS"
-  want="$(grep " $img\$" "$CACHE/SHA512SUMS" | cut -d' ' -f1)"
-  got="$(sha512sum "$CACHE/$img.part" | cut -d' ' -f1)"
-  [ -n "$want" ] && [ "$want" = "$got" ] || { echo "the image's SHA-512 does not match SHA512SUMS" >&2; exit 1; }
-  mv "$CACHE/$img.part" "$CACHE/$img"
-fi
+mkdir -p "$OUT"
+img="$(guest_image "$arch")"
 
 run="$(mktemp -d "$OUT/run.XXXXXX")"
 trap 'rm -rf "$run"' EXIT
-qemu-img create -q -f qcow2 -F qcow2 -b "$CACHE/$img" "$run/root.qcow2" 20G
+qemu-img create -q -f qcow2 -F qcow2 -b "$img" "$run/root.qcow2" 20G
 for fs in ext4 xfs btrfs; do truncate -s 3G "$run/$fs.img"; done
 printf '%s\n' "$@" >"$OUT/args.txt"
 sed "s|@ARGS_FILE@|/mnt/results/args.txt|" "$HERE/user-data.yaml" >"$run/user-data"

@@ -32,6 +32,8 @@ use super::sealed_to::{self, Accepted, Knows, Standing};
 use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 
+pub(super) mod files;
+
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
 
 /// The keychain entry that says the recovery key of the identity there was not handed over yet
@@ -539,22 +541,20 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<SecretsInit> {
 /// README and the empty files of [`TEMPLATES`]. What is there already stays. In a repo of other
 /// computers no file is made: they have made them, and their list does not count here yet.
 pub fn lay_out(repo: &Path, pubkey: &str, knows: &Knows) -> anyhow::Result<Standing> {
-    for sub in ["trial", "live"] {
-        std::fs::create_dir_all(repo.join(sub))?;
-    }
+    files::make_folders(repo)?;
     let list = sealed_to::join(repo, pubkey, knows)?;
     if !look::entry(&repo.join("README.md"))? {
-        replace(&repo.join("README.md"), b"# azlin secrets\n\nEncrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: cloudflare.yaml, token-server.yaml, watcher.yaml, discord.yaml, release.yaml, and provider-<name>.yaml per provider (`azctl providers add`).\n")?;
+        files::write(repo, "README.md", b"# azlin secrets\n\nEncrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: cloudflare.yaml, token-server.yaml, watcher.yaml, discord.yaml, release.yaml, and provider-<name>.yaml per provider (`azctl providers add`).\n")?;
     }
     let Standing::Counts(to) = &list else {
         return Ok(list);
     };
     for (sub, name, template) in TEMPLATES {
-        let p = repo.join(sub).join(format!("{name}.age"));
+        let file = files::sealed_name(&format!("{sub}/{name}"));
         // a file that cannot be looked at is not "not made yet": the template would replace the
         // secrets it holds (ARCH30-3)
-        if !look::entry(&p)? {
-            replace(&p, &to.seal(template.as_bytes())?)?;
+        if !look::entry(&repo.join(&file))? {
+            files::write(repo, &file, &to.seal(template.as_bytes())?)?;
         }
     }
     Ok(list)
@@ -569,9 +569,9 @@ pub const TEMPLATES: [(&str, &str, &str); 5] = [
     ("trial", "release.yaml", "r2_access_key: \"\"\nr2_secret_key: \"\"\nr2_endpoint: \"\"\nsigning_key: \"\"   # the CI key's copy for `release sign --offline` (D60)\n"),
 ];
 
+#[cfg(test)]
 fn file_path(repo: &Path, name: &str) -> PathBuf {
-    let name = name.trim_end_matches(".age");
-    repo.join(format!("{name}.age"))
+    repo.join(files::sealed_name(name))
 }
 
 /// A YAML value by path: `trial/cloudflare.token` -> file `trial/cloudflare.yaml.age`, key `token`.
@@ -580,8 +580,8 @@ pub fn get(cfg: &CtlConfig, path: &str) -> anyhow::Result<String> {
     let (file, key) = path
         .rsplit_once('.')
         .ok_or_else(|| anyhow::anyhow!("secret paths look like trial/cloudflare.token"))?;
-    let data = std::fs::read(file_path(&repo, &format!("{file}.yaml")))
-        .map_err(|e| anyhow::anyhow!("{file}.yaml.age: {e}"))?;
+    let data = files::read(&repo, &files::sealed_name(&format!("{file}.yaml")))?
+        .ok_or_else(|| anyhow::anyhow!("{file}.yaml.age: is not in the secrets repo"))?;
     let plain = decrypt(&data)?;
     yaml_get(&String::from_utf8_lossy(&plain), key)
         .ok_or_else(|| anyhow::anyhow!("no `{key}` in {file}.yaml"))
@@ -781,10 +781,10 @@ fn put(
     let (file, key) = path
         .rsplit_once('.')
         .ok_or_else(|| anyhow::anyhow!("secret paths look like trial/cloudflare.token"))?;
-    let p = file_path(&repo, &format!("{file}.yaml"));
+    let name = files::sealed_name(&format!("{file}.yaml"));
     // none only for a file the file system says is not there: a stat that fails would be "no secrets
     // yet", and the file would be written again with this one key (ARCH30-3)
-    let plain = match look::read_if_there(&p)? {
+    let plain = match files::read(&repo, &name)? {
         Some(raw) => String::from_utf8_lossy(&decrypt(&raw)?).to_string(),
         None => String::new(),
     };
@@ -793,13 +793,8 @@ fn put(
     };
     // an environment's first secret makes its folder (CHAOSBLOCK28 cli: `providers add` in dev
     // failed with "secrets/dev/provider-dedicated.yaml.age: No such file or directory")
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    replace(
-        &p,
-        &encrypt(&repo, yaml_set(&plain, key, &value).as_bytes())?,
-    )?;
+    let sealed = encrypt(&repo, yaml_set(&plain, key, &value).as_bytes())?;
+    files::write(&repo, &name, &sealed)?;
     commit_and_push(cfg, &repo, &format!("secrets: set {path}"))?;
     Ok(true)
 }
@@ -827,8 +822,8 @@ pub fn fill(
     }
     let mut changed = false;
     for (file, keys) in files {
-        let p = file_path(&repo, &format!("{env}/{file}.yaml"));
-        let before = match look::read_if_there(&p)? {
+        let name = files::sealed_name(&format!("{env}/{file}.yaml"));
+        let before = match files::read(&repo, &name)? {
             Some(raw) => String::from_utf8_lossy(&decrypt(&raw)?).to_string(),
             None => String::new(),
         };
@@ -839,10 +834,7 @@ pub fn fill(
             }
         }
         if text != before {
-            if let Some(dir) = p.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            replace(&p, &encrypt(&repo, text.as_bytes())?)?;
+            files::write(&repo, &name, &encrypt(&repo, text.as_bytes())?)?;
             changed = true;
         }
     }
@@ -865,8 +857,8 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
     let repo = repo(cfg, true)?;
     // before the editor opens: what a person typed is not lost to a list that does not count
     let to = Accepted::of(&repo, &Knows::here()?)?;
-    let p = file_path(&repo, file);
-    let plain = match look::read_if_there(&p)? {
+    let name = files::sealed_name(file);
+    let plain = match files::read(&repo, &name)? {
         Some(raw) => decrypt(&raw)?,
         None => Vec::new(),
     };
@@ -896,16 +888,8 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
         say!("unchanged");
         return Ok(());
     }
-    replace(&p, &to.seal(&edited)?)?;
+    files::write(&repo, &name, &to.seal(&edited)?)?;
     commit_and_push(cfg, &repo, &format!("secrets: edit {file}"))
-}
-
-/// Replaces a file of the store whole (written beside it, synced, renamed, the folder synced): an
-/// interrupted write never leaves a torn encrypted file for the next commit to take.
-pub(super) fn replace(p: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
-    azinit::util::durable::DurableFile::new(p)
-        .replace(bytes)
-        .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))
 }
 
 pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
@@ -918,19 +902,36 @@ pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Every sealed file of the store, opened by `open`: its name and its plain text.
+///
+/// # Errors
+/// One of them does not read or does not open.
+fn open_all(
+    repo: &Path,
+    open: impl Fn(&[u8]) -> anyhow::Result<Vec<u8>>,
+) -> anyhow::Result<Vec<(String, zeroize::Zeroizing<Vec<u8>>)>> {
+    let mut opened = Vec::new();
+    for name in files::sealed(repo)? {
+        let data = files::read(repo, &name)?
+            .ok_or_else(|| anyhow::anyhow!("{name}: is gone; nothing was changed"))?;
+        let plain = open(&data).map_err(|e| {
+            let file = repo.join(&name);
+            anyhow::anyhow!("{}: {e:#}; nothing was changed", file.display())
+        })?;
+        opened.push((name, zeroize::Zeroizing::new(plain)));
+    }
+    Ok(opened)
+}
+
 /// Every file of the store sealed for `to`, which becomes the repo's list; how many there are. Every
-/// file opens before anything is written: one that does not leaves the repo as it was.
+/// file opens before anything is written: one that does not leaves the repo as it was, and so does a
+/// link in the place of a file ([`files`]).
 fn seal_again(cfg: &CtlConfig, repo: &Path, to: &Accepted, msg: &str) -> anyhow::Result<usize> {
     let own = identity()?;
-    let mut opened = Vec::new();
-    for entry in walk(repo) {
-        let plain = decrypt_with(&own, &std::fs::read(&entry)?)
-            .map_err(|e| anyhow::anyhow!("{}: {e:#}; nothing was changed", entry.display()))?;
-        opened.push((entry, zeroize::Zeroizing::new(plain)));
-    }
+    let opened = open_all(repo, |data| decrypt_with(&own, data))?;
     to.keep(repo)?;
-    for (entry, plain) in &opened {
-        replace(entry, &to.seal(plain)?)?;
+    for (name, plain) in &opened {
+        files::write(repo, name, &to.seal(plain)?)?;
     }
     let n = opened.len();
     commit_and_push(cfg, repo, &format!("{msg} ({n} files sealed again)"))?;
@@ -1026,10 +1027,7 @@ pub fn rotate_identity(
     let question = "change this computer's identity?";
     anyhow::ensure!(config::confirm(question, yes)?, "cancelled");
     // the new key is kept only when every file opens: `seal_again` opens them again for the new list
-    for entry in walk(&repo) {
-        decrypt_with(&own, &std::fs::read(&entry)?)
-            .map_err(|e| anyhow::anyhow!("{}: {e:#}; nothing was changed", entry.display()))?;
-    }
+    open_all(&repo, |data| decrypt_with(&own, data))?;
     let id = if own.strong.is_some() {
         own
     } else {
@@ -1079,21 +1077,6 @@ pub async fn publish_recipients(
     ctl.node_config_set(azinit::s3d::turso_export::RECIPIENTS_KEY, &row)
         .await?;
     Ok(row)
-}
-
-fn walk(repo: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for sub in ["trial", "live"] {
-        if let Ok(rd) = std::fs::read_dir(repo.join(sub)) {
-            out.extend(
-                rd.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().map(|x| x == "age").unwrap_or(false)),
-            );
-        }
-    }
-    out.sort();
-    out
 }
 
 /// The Worker secrets `secrets push token-server` installs: `(key in <env>/token-server.yaml,
@@ -1351,8 +1334,9 @@ pub async fn push(
     let script = worker_script(target.worker, env)?;
     let repo = repo(cfg, true)?;
     let read = |file: &str| -> anyhow::Result<String> {
-        let data = std::fs::read(file_path(&repo, &format!("{env}/{file}.yaml")))
-            .map_err(|e| anyhow::anyhow!("{env}/{file}.yaml.age: {e}"))?;
+        let name = files::sealed_name(&format!("{env}/{file}.yaml"));
+        let data = files::read(&repo, &name)?
+            .ok_or_else(|| anyhow::anyhow!("{name}: is not in the secrets repo"))?;
         Ok(String::from_utf8_lossy(&decrypt(&data)?).to_string())
     };
     let plain = read(target.file)?;
@@ -1448,12 +1432,11 @@ pub struct RepoFile {
 
 /// The store's encrypted files with when each last changed, and why the history could not be
 /// read when it could not (the files are listed all the same, without their dates).
-fn repo_files(repo: &Path) -> (Vec<RepoFile>, Option<String>) {
-    let rels: Vec<PathBuf> = walk(repo)
-        .into_iter()
-        .map(|p| p.strip_prefix(repo).unwrap_or(&p).to_path_buf())
-        .collect();
-    let names: Vec<String> = rels.iter().map(|r| git::to_slashes(r)).collect();
+///
+/// # Errors
+/// A folder of the store does not read, or holds a link in the place of a file ([`files`]).
+fn repo_files(repo: &Path) -> anyhow::Result<(Vec<RepoFile>, Option<String>)> {
+    let names = files::sealed(repo)?;
     let (changes, error) = match git::last_changes(repo, &names) {
         Ok(c) => (c, None),
         Err(e) => (
@@ -1463,25 +1446,20 @@ fn repo_files(repo: &Path) -> (Vec<RepoFile>, Option<String>) {
             )),
         ),
     };
-    let files = rels
-        .iter()
-        .zip(&names)
-        .map(|(rel, name)| RepoFile {
-            path: rel.display().to_string(),
-            env: rel
-                .components()
-                .next()
-                .map(|c| c.as_os_str().to_string_lossy().to_string())
-                .unwrap_or_default(),
-            changed_at: changes.get(name).copied(),
+    let files = names
+        .into_iter()
+        .map(|path| RepoFile {
+            env: path.split('/').next().unwrap_or_default().to_string(),
+            changed_at: changes.get(&path).copied(),
+            path,
         })
         .collect();
-    (files, error)
+    Ok((files, error))
 }
 
 pub fn list_doc(cfg: &CtlConfig) -> anyhow::Result<ListDoc> {
     let repo = repo(cfg, false)?;
-    let (files, history_error) = repo_files(&repo);
+    let (files, history_error) = repo_files(&repo)?;
     Ok(ListDoc {
         repo: repo.display().to_string(),
         files,
@@ -1508,8 +1486,8 @@ pub fn list_text(doc: &ListDoc) -> String {
 pub struct StatusDoc {
     pub keychain: String,
     pub repo: Option<String>,
-    /// Why there is no repo; beside a repo, why its history could not be read (the files then
-    /// have no `changed_at`).
+    /// Why there is no repo; beside a repo, why its files could not be listed, or why its history
+    /// could not be read (the files then have no `changed_at`).
     pub repo_error: Option<String>,
     pub token_master: TokenMaster,
     /// Why no server and no cluster is listed: this computer has no token master to check their rows
@@ -1824,9 +1802,11 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
     // the local environment's own repo comes through `REPO_ENV`, which its callers set first
     let (repo_dir, repo_error, files) = match repo(cfg, false) {
         Ok(r) => {
-            // a history that does not read leaves the repo shown, with the reason beside it
-            let (files, history_error) = repo_files(&r);
-            (Some(r.display().to_string()), history_error, files)
+            // a history or a folder that does not read leaves the repo shown, with the reason
+            // beside it
+            let (files, error) =
+                repo_files(&r).unwrap_or_else(|e| (Vec::new(), Some(format!("{e:#}"))));
+            (Some(r.display().to_string()), error, files)
         }
         Err(e) => (None, Some(e.to_string()), Vec::new()),
     };

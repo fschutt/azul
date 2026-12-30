@@ -70,7 +70,7 @@ use crate::{
     secrets::{self, KeyringChoice, KeyringStore, PASSWORD_ENTRY},
     sender::{AzMailSubmitter, Which, REPORTS_DIR},
     sent::SentRegistry,
-    single::{self, Asked, Now, Sent, Waiting},
+    single::{self, AllSent, Asked, Now, Sent, Waiting},
     smtp::{self, Smtp},
     store::{DriveMailStore, MailStore},
     uids::{UidMaps, UIDS_DIR},
@@ -1112,6 +1112,15 @@ pub fn turn_off(options: &Options, with: OffWith) -> Result<Off, String> {
     Ok(if left.mails == 0 { Off::Off } else { Off::OffWithMail(left) })
 }
 
+/// "Send first, then off" taken back ([`Off::StillSending`]): the bridge stays on.
+///
+/// # Errors
+///
+/// It cannot be told.
+pub fn stay_on(options: &Options) -> Result<(), String> {
+    single::go_on(&state_of(options)?)
+}
+
 /// The bridge ends, and no login starts it.
 fn end(options: &Options, state: &Path) -> Result<(), String> {
     single::stop(state)?;
@@ -1119,14 +1128,10 @@ fn end(options: &Options, state: &Path) -> Result<(), String> {
     // macOS keeps a job it loaded at the login until it is told, and would start it again after a crash.
     #[cfg(target_os = "macos")]
     {
+        use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
         let launchctl = |word: &str| {
-            std::process::Command::new("/bin/launchctl")
-                .args([word, autostart::LABEL])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|code| code.success())
-                .map_err(|e| format!("launchctl: {e}"))
+            let limit = Time::AtMost(std::time::Duration::from_secs(20));
+            Run::new(Program::file("/bin/launchctl"), [word, autostart::LABEL], Env::ours(&[SYSTEM]), limit).run().map(|ran| ran.went_well()).map_err(|e| e.to_string())
         };
         // `list` answers 0 for a job that is loaded; `remove` ends one a moment after it returned.
         if launchctl("list")? {
@@ -1516,7 +1521,7 @@ fn wait(state: &Path, account: &str, time: Duration) -> Wait {
     let end = std::time::Instant::now() + time;
     while std::time::Instant::now() < end {
         match single::take_stop(state) {
-            Ok(Asked::Nothing) => std::thread::sleep(Duration::from_millis(500)),
+            Ok(Asked::Nothing | Asked::GoOn) => std::thread::sleep(Duration::from_millis(500)),
             Ok(Asked::Stop) => return Wait::Told,
             // It does not serve, so it does not send.
             Ok(Asked::SendThenStop) => {
@@ -1798,12 +1803,15 @@ impl Ready {
 fn until_told(state: &Path, account: &str, submitter: &AzMailSubmitter) {
     loop {
         match single::take_stop(state) {
-            Ok(Asked::Nothing) => std::thread::sleep(Duration::from_secs(2)),
+            Ok(Asked::Nothing | Asked::GoOn) => std::thread::sleep(Duration::from_secs(2)),
             Ok(Asked::Stop) => return,
             Ok(Asked::SendThenStop) => {
                 submitter.retry(Which::All);
                 match waiting_of(state, account) {
-                    Ok(left) if left.mails == 0 => return,
+                    Ok(left) if left.mails == 0 => match single::all_sent(state) {
+                        AllSent::End => return,
+                        AllSent::GoOn => {}
+                    },
                     Ok(left) => {
                         if let Err(why) = single::say_left(state, &left) {
                             eprintln!("azul-bridge: {why}");

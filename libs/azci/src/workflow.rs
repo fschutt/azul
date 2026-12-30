@@ -456,6 +456,11 @@ fn pairs(yaml: &Yaml) -> Cell {
         .collect()
 }
 
+/// Whether GitHub takes this for the key of a job.
+fn is_key_of_a_job(key: &str) -> bool {
+    key.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_') && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 fn expand_matrix(matrix: &Yaml) -> Matrix {
     let mut out = Matrix { cells: Vec::new(), dynamic: false, partial: Vec::new(), error: None };
     let Some(map) = matrix.as_mapping() else {
@@ -494,6 +499,12 @@ fn expand_matrix(matrix: &Yaml) -> Matrix {
         out.error = Some(format!(
             "the matrix has {size} cells before include, GitHub allows {MOST_CELLS}"
         ));
+        return out;
+    }
+    // looked at before a cell is made: each has a copy of its values, and of all that `include` adds to it
+    let of_a_cell = axes.iter().map(|(key, values)| key.len() + values.iter().map(weight).max().unwrap_or(0)).sum::<usize>() + include.iter().map(weight).sum::<usize>();
+    if !axes.is_empty() && size.saturating_mul(of_a_cell) > MOST_BYTES {
+        out.error = Some(format!("the matrix is too large: {size} cells with up to {} each", crate::textfmt::size(of_a_cell as u64)));
         return out;
     }
     let mut combos: Vec<Cell> = Vec::new();
@@ -1204,11 +1215,11 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     // (key, needs as written) for each expanded job
     let mut needs: Vec<(usize, Vec<String>)> = Vec::new();
     for (key, job) in jobs {
-        let Some(key) = key.as_str() else { continue };
-        // the jobs of a called file have such names: the key of the caller, and theirs
-        if key.contains(" / ") {
-            return Err(format!("{file}: a job has letters, digits, - and _ in its key: {}", crate::textfmt::cut(key, 100)));
-        }
+        // the key is a word of the command that runs the job, and GitHub takes no other ones. The jobs of a called file have names of two keys: `call / build`
+        let Some(key) = key.as_str().filter(|key| is_key_of_a_job(key)) else {
+            let key = serde_yaml::to_string(key).unwrap_or_default();
+            return Err(format!("{file}: a job has letters, digits, - and _ in its key, and a letter or _ first: {}", crate::textfmt::cut(key.trim(), 100)));
+        };
         let matrix = get(job, "strategy").and_then(|s| get(s, "matrix"));
         let expanded = match matrix {
             Some(matrix) if weight(matrix) > LARGEST_MATRIX => return Err(format!("{file}: the matrix of job {key} is too large")),
@@ -1432,11 +1443,34 @@ fn unique_id(jobs: &[Job], id: String) -> String {
     }
 }
 
-/// Whether the name `path` stands in the checkout `root`, and the file behind it does not. Example: `.github/workflows/ci.yml -> /home/me/.netrc`,
-/// whose lines would come back in the message that says why it is no workflow.
-fn leads_out(root: &Path, path: &Path) -> bool {
-    let (Ok(root), Ok(real)) = (root.canonicalize(), path.canonicalize()) else { return false };
-    in_its_folder(path).starts_with(&root) && !real.starts_with(&root)
+/// Whether the file at `path`, which was found in a folder below `root`, is outside of it: the file is a link, or a folder above it is one. One that
+/// cannot be looked up is outside.
+fn is_outside(root: &Path, path: &Path) -> bool {
+    let (Ok(root), Ok(real)) = (root.canonicalize(), path.canonicalize()) else { return true };
+    !real.starts_with(&root)
+}
+
+/// The way from the checkout `root` to a path that is written as one of its files; `None`: the path begins elsewhere. No link behind the checkout is
+/// followed for it: `.github` can be one that leads out.
+fn way_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let whole = std::path::absolute(path).ok()?;
+    let above = whole.ancestors().skip(1).find(|above| above.canonicalize().is_ok_and(|above| above == root))?;
+    let way = whole.strip_prefix(above).ok()?;
+    way.components().all(|part| matches!(part, Component::Normal(_))).then(|| way.to_path_buf())
+}
+
+/// The text of a workflow file. One of the checkout `root` is opened below its folder, and what is open is what is read: `.github/workflows/ci.yml ->
+/// /home/me/.netrc` would bring the lines of that file into the message that says why it is no workflow. A file elsewhere is one that a person named.
+pub(crate) fn text_in(root: Option<&Path>, path: &Path, name: &str) -> Result<String, String> {
+    let Some((root, way)) = root.and_then(|root| Some((root, way_in(root, path)?))) else { return crate::fsio::read_text_capped_as(path, name, LARGEST_FILE) };
+    let failed = |why: std::io::Error| format!("{name}: {why}");
+    let root = root.canonicalize().map_err(failed)?;
+    let real = root.join(way).canonicalize().map_err(failed)?;
+    let below = real.strip_prefix(&root).map_err(|_| format!("{name}: a link that leads out of the checkout is no workflow of it"))?;
+    let below = below.to_str().ok_or_else(|| format!("{name}: its name is not UTF-8"))?.replace('\\', "/");
+    // a link that was put there since then is refused here
+    crate::step_read::file(&root, &below)?.text(LARGEST_FILE)
 }
 
 /// The path with the links of its folders followed, and not the one that may stand at its end.
@@ -1455,10 +1489,7 @@ pub fn read_file(path: &Path, options: &Options) -> Result<Workflow, String> {
 
 fn read_path(path: &Path, options: &Options, top: bool) -> Result<Workflow, String> {
     let name = path.display().to_string();
-    if options.root.as_deref().is_some_and(|root| leads_out(root, path)) {
-        return Err(format!("{name}: a link that leads out of the checkout is no workflow of it"));
-    }
-    let text = crate::fsio::read_text_capped_as(path, &name, LARGEST_FILE)?;
+    let text = text_in(options.root.as_deref(), path, &name)?;
     let short = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
     read_inner(&text, &short, options, top)
 }
@@ -1476,7 +1507,7 @@ pub fn is_workflow_path(path: &str) -> bool {
 pub fn find(root: &Path) -> Vec<std::path::PathBuf> {
     let within = |folder: &&str| {
         let files = fs::read_dir(root.join(folder)).into_iter().flatten().flatten().map(|entry| entry.path());
-        let mut found: Vec<std::path::PathBuf> = files.filter(|path| path.extension().is_some_and(|end| end == "yml" || end == "yaml") && !leads_out(root, path)).collect();
+        let mut found: Vec<std::path::PathBuf> = files.filter(|path| path.extension().is_some_and(|end| end == "yml" || end == "yaml") && !is_outside(root, path)).collect();
         found.sort();
         found
     };
@@ -1613,6 +1644,8 @@ impl Workflow {
             } else {
                 Err(format!("{path}: a called workflow must be a file inside the checkout"))
             };
+            // GitHub refuses a file without a job; taken for one with nothing to do, what waits for it would start
+            let read_it = read_it.and_then(|called| if called.defined_jobs == 0 { Err(format!("{path}: a workflow has one job or more")) } else { Ok(called) });
             let mut called = match read_it {
                 Ok(called) => called,
                 Err(why) => {

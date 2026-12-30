@@ -70,16 +70,23 @@ fn clipboard() -> Option<MutexGuard<'static, Option<Clipboard>>> {
     static CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
     let mut held = CLIPBOARD.lock().ok()?;
     if held.is_none() {
-        match Clipboard::new() {
-            Ok(clipboard) => *held = Some(clipboard),
-            // Not a warning: a Wayland session without XWayland comes by here with every paste of an empty clipboard.
-            Err(why) => log_debug!(
-                LogCategory::Resources,
-                "[X11] no connection for the clipboard: {why}"
-            ),
-        }
+        *held = connect();
     }
     Some(held)
+}
+
+fn connect() -> Option<Clipboard> {
+    match Clipboard::new() {
+        Ok(clipboard) => Some(clipboard),
+        // Not a warning: a Wayland session without XWayland comes by here with every paste of an empty clipboard.
+        Err(why) => {
+            log_debug!(
+                LogCategory::Resources,
+                "[X11] no connection for the clipboard: {why}"
+            );
+            None
+        }
+    }
 }
 
 /// Last text copied by this process; used as fallback in [`get_clipboard_content`] when an
@@ -267,7 +274,7 @@ fn after_claim<E: std::fmt::Display>(claimed: Result<(), E>) -> Published {
     }
 }
 
-/// What to do with the connection to the X server after a claim.
+/// What to do with the connection to the X server after a claim or a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Connection {
     Keep,
@@ -281,6 +288,42 @@ fn connection_after(claimed: &Result<(), x11_clipboard::error::Error>) -> Connec
         Ok(()) | Err(x11_clipboard::error::Error::Owner) => Connection::Keep,
         Err(_) => Connection::Renew,
     }
+}
+
+/// A read fails for many reasons that say nothing about the server: the owner of the selection is slow, or answers with another
+/// type. Then the connection stays, for a copy of our own may be offered on it. Only an end of the connection itself renews it.
+fn connection_after_read<T>(read: &Result<T, x11_clipboard::error::Error>) -> Connection {
+    use x11_clipboard::error::Error;
+    use x11rb::errors::{ReplyError, ReplyOrIdError};
+    match read {
+        Err(
+            Error::XcbConnection(_)
+            | Error::XcbReply(ReplyError::ConnectionError(_))
+            | Error::XcbReplyOrId(ReplyOrIdError::ConnectionError(_)),
+        ) => Connection::Renew,
+        Ok(_) | Err(_) => Connection::Keep,
+    }
+}
+
+/// Reads with the connection of `held`. When it ends during the read, `connect` makes a new one and the read runs once more, so
+/// that the paste itself gets the text and not only the next one.
+fn read_with<C, R>(
+    held: &mut Option<C>,
+    connect: impl FnOnce() -> Option<C>,
+    read: impl Fn(&C) -> (Option<R>, Connection),
+) -> Option<R> {
+    let (got, after) = read(held.as_ref()?);
+    match after {
+        Connection::Keep => return got,
+        Connection::Renew => *held = connect(),
+    }
+    let (got, after) = read(held.as_ref()?);
+    match after {
+        Connection::Keep => {}
+        // The next use connects again.
+        Connection::Renew => *held = None,
+    }
+    got
 }
 
 /// Worker-thread copy into CLIPBOARD (blocking; never call on UI thread).
@@ -306,32 +349,38 @@ fn store_clipboard(text: &str) -> Published {
 
 /// Worker-thread side of a PRIMARY claim.
 fn claim_primary(text: &str) {
-    let Some(guard) = clipboard() else {
+    let Some(mut held) = clipboard() else {
         return;
     };
-    let Some(clipboard) = guard.as_ref() else {
+    let Some(clipboard) = held.as_ref() else {
         return;
     };
-    if clipboard
-        .store(
-            clipboard.setter.atoms.primary,
-            clipboard.setter.atoms.utf8_string,
-            text.as_bytes(),
-        )
-        .is_err()
-    {
+    let claimed = clipboard.store(
+        clipboard.setter.atoms.primary,
+        clipboard.setter.atoms.utf8_string,
+        text.as_bytes(),
+    );
+    match connection_after(&claimed) {
+        Connection::Keep => {}
+        // The next use connects again.
+        Connection::Renew => *held = None,
+    }
+    if let Err(why) = claimed {
         log_warn!(
             LogCategory::Resources,
-            "[X11] failed to claim the PRIMARY selection"
+            "[X11] failed to claim the PRIMARY selection: {why}"
         );
     }
 }
 
 /// Worker-thread selection read (blocking; never call on UI thread).
 fn load_selection(kind: SelectionKind) -> Option<String> {
-    let guard = clipboard()?;
-    let clipboard = guard.as_ref()?;
+    read_with(&mut *clipboard()?, connect, |clipboard| {
+        load_text(clipboard, kind)
+    })
+}
 
+fn load_text(clipboard: &Clipboard, kind: SelectionKind) -> (Option<String>, Connection) {
     // Try CLIPBOARD first, then PRIMARY within a single request deadline.
     let targets = match kind {
         SelectionKind::Clipboard => vec![
@@ -342,22 +391,27 @@ fn load_selection(kind: SelectionKind) -> Option<String> {
     };
 
     for selection in targets {
-        let Ok(data) = clipboard.load(
+        let loaded = clipboard.load(
             selection,
             clipboard.getter.atoms.utf8_string,
             clipboard.getter.atoms.property,
             SELECTION_LOAD_TIMEOUT,
-        ) else {
+        );
+        match connection_after_read(&loaded) {
+            Connection::Keep => {}
+            Connection::Renew => return (None, Connection::Renew),
+        }
+        let Ok(data) = loaded else {
             continue;
         };
         if let Ok(s) = String::from_utf8(data) {
             if !s.is_empty() {
-                return Some(s);
+                return (Some(s), Connection::Keep);
             }
         }
     }
 
-    None
+    (None, Connection::Keep)
 }
 
 /// Worker-thread multi-flavor read (blocking; never call on UI thread).
@@ -365,9 +419,10 @@ fn load_selection(kind: SelectionKind) -> Option<String> {
 /// Probes [`PROBE_TARGETS`] in order and aborts remaining probes on the first error/timeout so a
 /// wedged owner does not multiply [`SELECTION_LOAD_TIMEOUT`] across all targets.
 fn load_selection_payload() -> Option<ClipboardPayload> {
-    let guard = clipboard()?;
-    let clipboard = guard.as_ref()?;
+    read_with(&mut *clipboard()?, connect, load_flavors)
+}
 
+fn load_flavors(clipboard: &Clipboard) -> (Option<ClipboardPayload>, Connection) {
     let mut payload = ClipboardPayload::new(Platform::Unix);
     let mut seen: Vec<Flavor<'static>> = Vec::new();
 
@@ -378,7 +433,12 @@ fn load_selection_payload() -> Option<ClipboardPayload> {
         if seen.contains(&flavor) {
             continue;
         }
-        let Ok(atom) = clipboard.getter.get_atom(target) else {
+        let atom = clipboard.getter.get_atom(target);
+        match connection_after_read(&atom) {
+            Connection::Keep => {}
+            Connection::Renew => return (None, Connection::Renew),
+        }
+        let Ok(atom) = atom else {
             continue;
         };
         let loaded = clipboard.load(
@@ -387,6 +447,10 @@ fn load_selection_payload() -> Option<ClipboardPayload> {
             clipboard.getter.atoms.property,
             SELECTION_LOAD_TIMEOUT,
         );
+        match connection_after_read(&loaded) {
+            Connection::Keep => {}
+            Connection::Renew => return (None, Connection::Renew),
+        }
         let bytes = match loaded {
             Ok(bytes) => bytes,
             Err(_) => {
@@ -419,7 +483,7 @@ fn load_selection_payload() -> Option<ClipboardPayload> {
         payload.push(ClipboardItem::new(*target, bytes));
     }
 
-    (!payload.is_empty()).then_some(payload)
+    ((!payload.is_empty()).then_some(payload), Connection::Keep)
 }
 
 /// Reads all supported flavors from CLIPBOARD off the UI thread (bounded by [`PASTE_UI_DEADLINE`]),
@@ -526,9 +590,9 @@ mod tests {
     };
 
     use super::{
-        after_claim, await_selection_reply, commit_copy, connection_after, job_for, resolve_paste,
-        secret_owner::SecretError, ClipboardJob, Connection, COPY_UI_DEADLINE, PASTE_UI_DEADLINE,
-        SELECTION_LOAD_TIMEOUT,
+        after_claim, await_selection_reply, commit_copy, connection_after, connection_after_read,
+        job_for, read_with, resolve_paste, secret_owner::SecretError, ClipboardJob, Connection,
+        COPY_UI_DEADLINE, PASTE_UI_DEADLINE, SELECTION_LOAD_TIMEOUT,
     };
     use crate::desktop::shell2::common::clipboard::{ClipboardCopy, Published};
 
@@ -540,6 +604,56 @@ mod tests {
             ..Default::default()
         })
         .expect("a text can be copied")
+    }
+
+    /// XWayland was started again. The read of the old connection fails, and the same paste gets the text on a new one. The
+    /// connection stayed until the next copy, and every paste until then was empty.
+    ///
+    /// Mutation: `connection_after_read` says `Keep` for each error.
+    #[test]
+    fn a_paste_after_the_x_server_was_started_again_gets_the_text() {
+        use x11_clipboard::error::Error;
+        use x11rb::errors::{ConnectionError, ReplyError};
+        const OLD: u32 = 1;
+        const NEW: u32 = 2;
+        let read = |server: &u32| {
+            let loaded = match *server {
+                NEW => Ok("text"),
+                _old => Err(Error::XcbReply(ReplyError::ConnectionError(
+                    ConnectionError::UnknownError,
+                ))),
+            };
+            let after = connection_after_read(&loaded);
+            (loaded.ok(), after)
+        };
+        let mut held = Some(OLD);
+        assert_eq!(read_with(&mut held, || Some(NEW), read), Some("text"));
+        assert_eq!(held, Some(NEW));
+
+        // The server is not there yet: the next paste connects.
+        let mut held = Some(OLD);
+        assert_eq!(read_with(&mut held, || Some(OLD), read), None);
+        assert_eq!(held, None);
+        let mut held = Some(OLD);
+        assert_eq!(read_with(&mut held, || None, read), None);
+        assert_eq!(held, None);
+    }
+
+    /// A slow owner or one that answers with another type: the server lives, and a copy of our own may be offered on this
+    /// connection.
+    #[test]
+    fn a_slow_owner_does_not_cost_the_connection() {
+        use x11_clipboard::error::Error;
+        use x11rb::errors::ConnectionError;
+        let after = |error| connection_after_read(&Err::<(), _>(error));
+        assert_eq!(after(Error::Timeout), Connection::Keep);
+        assert_eq!(after(Error::UnexpectedType(1)), Connection::Keep);
+        assert_eq!(after(Error::Owner), Connection::Keep);
+        assert_eq!(
+            after(Error::XcbConnection(ConnectionError::UnknownError)),
+            Connection::Renew
+        );
+        assert_eq!(connection_after_read(&Ok(())), Connection::Keep);
     }
 
     /// `x11-clipboard` can say nothing beside the text, so a secret must never go its way: a history would keep the password.

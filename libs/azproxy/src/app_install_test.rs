@@ -106,6 +106,7 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
         "AZ-ERROR=link",
         "systemctl restart azproxy.service",
         "SOCKET=present",
+        "if [ \"$CHANGED\" = 1 ]; then $SUDO systemctl try-restart alert-azproxy.service",
     ] {
         assert!(script.contains(line), "{line}\n{script}");
     }
@@ -117,7 +118,7 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
     let bare = runner_script("/tmp/stage", &"11".repeat(32), &"22".repeat(32), &[], None, &blog, &blog_names);
     parses(&bare);
     assert!(bare.contains("id -nG azproxy-blog | tr ' ' '\\n' | grep -qx azrun-blog") && bare.contains("$SUDO usermod -aG azrun-blog azproxy-blog"), "the user of each instance joins the group of its own runner\n{bare}");
-    for line in ["RHOME=/var/lib/azrun-blog", "UNIT=/etc/systemd/system/azrun-blog.service", "DROPIN_DIR=/etc/systemd/system/azproxy-blog.service.d", "print-unit --instance blog --engine \"$ENGINE\"", "/run/azrun-blog/azrun.sock"] {
+    for line in ["RHOME=/var/lib/azrun-blog", "UNIT=/etc/systemd/system/azrun-blog.service", "DROPIN_DIR=/etc/systemd/system/azproxy-blog.service.d", "print-unit --instance blog --engine \"$ENGINE\"", "/run/azrun-blog/azrun.sock", "try-restart alert-azproxy-blog.service"] {
         assert!(bare.contains(line), "{line}\n{bare}");
     }
     assert!(!bare.contains("memory-percent"), "the server keeps the share it has");

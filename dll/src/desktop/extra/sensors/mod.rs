@@ -133,10 +133,15 @@ pub fn sync(channel: &std::sync::Arc<azul_layout::managers::sensors::SensorChann
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     {
         use azul_core::sensors::SensorKind;
+        // Another window of the app, in which nobody listens, asks here too, and stopped the sensors
+        // of this one. So a window that listens takes the lease of a reader.
+        if listeners {
+            MOTION_KINDS.iter().for_each(|kind| channel.want(*kind));
+        }
         apple::sync(
             channel,
             apple::Wanted {
-                motion: listeners || channel.wanted_any(MOTION_KINDS),
+                motion: channel.wanted_any(MOTION_KINDS),
                 barometer: channel.wanted_any(&[SensorKind::Barometer]),
                 steps: channel.wanted_any(&[SensorKind::StepCounter]),
                 proximity: channel.wanted_any(&[SensorKind::Proximity]),

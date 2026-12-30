@@ -13,7 +13,7 @@ use azlin_syscalls::profile_mac::{ENGINE, SOCKETS, START, other_names, rule_of_a
 
 use super::{By, Lock, Net, Reach, Refusal};
 
-static PROGRAM: &str = "/usr/bin/sandbox-exec";
+pub(crate) static PROGRAM: &str = "/usr/bin/sandbox-exec";
 
 pub fn lock() -> Result<Lock, Refusal> {
     if Path::new(PROGRAM).is_file() { Ok(Lock::Mac) } else { Err(Refusal::NoSandboxExec) }

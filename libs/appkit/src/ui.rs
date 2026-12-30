@@ -145,6 +145,8 @@ pub struct Kit {
     /// The typefaces the app ships, each as (what, its license): the About's Fonts row
     /// ([`add_font_credit`]); none, no row.
     pub font_credits: Vec<(String, String)>,
+    /// The lists of others the app brings, each as (what, its license): the About's Data row ([`add_data_credit`]); none, no row.
+    pub data_credits: Vec<(String, String)>,
     /// Whose style files change how the app looks ([`look_changed_by`]); empty: nobody's.
     pub look: String,
     /// The spelling of the app ([`crate::spelling::create`] puts it here): the About names the licences of the installed dictionaries.
@@ -423,6 +425,7 @@ pub fn create_kit_in(
         at_login_found: None,
         updates: None,
         font_credits: Vec::new(),
+        data_credits: Vec::new(),
         look: String::new(),
         spelling: None,
         background: azul::app::ServiceSupport::NotNeeded,
@@ -440,6 +443,24 @@ pub fn add_font_credit(kit_ref: &RefAny, what: &str, license: &str) {
     if let Some(mut k) = kit.downcast_mut::<Kit>() {
         k.font_credits.push((what.to_string(), license.to_string()));
     };
+}
+
+/// Credits a list the app brings and did not make (`what`, its `license`): the About says it in a Data row. Call it after [`create_kit`].
+pub fn add_data_credit(kit_ref: &RefAny, what: &str, license: &str) {
+    let mut kit = kit_ref.clone();
+    if let Some(mut k) = kit.downcast_mut::<Kit>() {
+        k.data_credits.push((what.to_string(), license.to_string()));
+    };
+}
+
+/// The rows of the About: [`about_rows_with_fonts`], and the lists of others in the app.
+fn rows_of_about(k: &Kit) -> Vec<(String, String)> {
+    let mut rows = about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits, &k.look);
+    if !k.data_credits.is_empty() {
+        let lists: Vec<String> = k.data_credits.iter().map(|(what, license)| format!("{what}, {license}")).collect();
+        rows.push((String::from("kit-about-data"), lists.join("; ")));
+    }
+    rows
 }
 
 /// Pins the app's theme: the app always shows `theme` (AzWriter flora,
@@ -1515,7 +1536,7 @@ fn about_section(k: &Kit, kit_ref: &RefAny) -> Dom {
             .with_child(text(k.about.name)),
         note(&l10n::app_word(k.about.name, "about-summary", k.about.summary)),
     ];
-    for (label, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits, &k.look) {
+    for (label, value) in rows_of_about(k) {
         children.push(row(
             &label,
             Dom::create_div()
@@ -1574,7 +1595,7 @@ fn about_modal(k: &Kit, kit_ref: &RefAny) -> Dom {
         .with_description(l10n::app_word(k.about.name, "about-summary", k.about.summary))
         .with_copyright(format!("{} - {}", k.about.name, k.about.license))
         .with_on_event(kit_ref.clone(), on_about_event);
-    for (name, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits, &k.look) {
+    for (name, value) in rows_of_about(k) {
         dialog = dialog.with_credit(t_label(&name), value);
     }
     Modal::create(dialog.dom())

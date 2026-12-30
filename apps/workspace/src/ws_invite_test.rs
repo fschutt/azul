@@ -274,3 +274,13 @@ fn the_lock_leaves_no_invitation() {
     ws_team::locked(&mut anna);
     assert!(anna.team.code.is_none() && !anna.flows.is_begun(Flow::Invite) && anna.invite.person.is_none());
 }
+
+/// On Windows a look at `\\host\share` sends that computer a proof of the person's password. A link of a stranger can name one.
+#[test]
+fn a_folder_on_another_computer_is_not_taken_from_a_link() {
+    for path in [r"\\files.example\team", "//files.example/team", r"\??\UNC\files.example\team"] {
+        assert_eq!(folder_of_link(path, true), "", "{path}");
+    }
+    assert_eq!(folder_of_link(r"D:\Team", true), r"D:\Team");
+    assert_eq!(folder_of_link("/Volumes/Team", false), "/Volumes/Team");
+}

@@ -15,7 +15,7 @@ use azul_appkit::{
     l10n::{date_text, t, t_args, Arg, DateStyle},
     look::{row, section},
     pieces,
-    update::seen::Hole,
+    update::seen::{Hole, Weight},
 };
 
 use crate::{
@@ -148,8 +148,17 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
     let held = if busy { t("azworkspace-busy") } else { String::new() };
     let mut buttons = Vec::new();
     let mut lines = vec![plain(&versions(a)), muted(&facts(a))];
+    if let Status::Available(release) | Status::Staged(release) = &a.status {
+        match release.weight(key, &a.registration.version) {
+            Weight::Security => lines.push(plain(&t_args("azworkspace-closes-hole", &[("version", Arg::from(release.version.as_str()))]))),
+            Weight::Ordinary => {}
+        }
+    }
     match &a.owner {
         Owner::Manager => {
+            if !a.autoupdate && !a.entry.is_retired() {
+                lines.push(muted(&t("azworkspace-autoupdate-off")));
+            }
             if matches!(a.status, Status::Available(_) | Status::Staged(_) | Status::Skipped(_)) {
                 buttons.push(button(&t("azworkspace-update"), &format!("workspace-update-{key}"), apps::row_ref(app, key), apps::on_update, ButtonType::Primary, &held));
             }

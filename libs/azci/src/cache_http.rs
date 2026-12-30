@@ -56,7 +56,7 @@ pub const PRESSURE_QUIET_S: u64 = 600;
 const MOST_ENTRIES_BYTES: u64 = 4 << 20;
 /// The most bytes of one page of the list of entries (`/v2/index`, at most 1000 rows).
 const MOST_INDEX_BYTES: u64 = 8 << 20;
-/// The snapshot of the list of entries is fetched again when it is older than this many seconds (the Worker keeps a page for a minute).
+/// The snapshot of the list of entries is fetched again when it is older than this many seconds (the Worker keeps a page for as long).
 pub const INDEX_REFRESH_S: u64 = 300;
 /// After an attempt to fetch the list, no process makes another for this many seconds; the snapshot of before serves until it is
 /// [`INDEX_STALE_S`] old.
@@ -65,7 +65,7 @@ pub const INDEX_RETRY_S: u64 = 60;
 pub const INDEX_STALE_S: u64 = 3600;
 /// The snapshot holds at most this many pages of [`INDEX_PAGE_ROWS`] rows; a pool with more entries makes a partial snapshot.
 pub const MOST_INDEX_PAGES: usize = 20;
-/// The rows of one page of the list that a snapshot asks for (the most the Worker gives).
+/// The most rows of one page of the list.
 pub const INDEX_PAGE_ROWS: usize = 1000;
 /// The first line of the file of a snapshot.
 const INDEX_HEAD: &str = "azci-index 1";
@@ -399,10 +399,10 @@ impl HttpStore {
     }
 
     /// One page of the list of entries: the text the host sent after the entry `after` (the `next` of the page before; the first page when
-    /// it is `None`), at most `limit` rows. `None` when the host has no such route.
-    pub fn index_text(&self, after: Option<&str>, limit: usize) -> Result<Option<Vec<u8>>, String> {
-        let cursor = after.map(|a| format!("&after={a}")).unwrap_or_default();
-        let result = self.get(&format!("/v2/index?limit={limit}{cursor}"), MOST_INDEX_BYTES);
+    /// it is `None`), at most [`INDEX_PAGE_ROWS`] rows. `None` when the host has no such route.
+    pub fn index_text(&self, after: Option<&str>) -> Result<Option<Vec<u8>>, String> {
+        let cursor = after.map(|a| format!("?after={a}")).unwrap_or_default();
+        let result = self.get(&format!("/v2/index{cursor}"), MOST_INDEX_BYTES);
         let reply = self.soft(result)?;
         Ok(reply.map(|r| r.body))
     }
@@ -413,7 +413,7 @@ impl HttpStore {
         let mut index = Index { fetched_at: self.now(), complete: false, rows: HashMap::new() };
         let mut after: Option<String> = None;
         for _ in 0..MOST_INDEX_PAGES {
-            let text = self.index_text(after.as_deref(), INDEX_PAGE_ROWS).ok()??;
+            let text = self.index_text(after.as_deref()).ok()??;
             match index.add_page(&text).ok()? {
                 Some(next) => after = Some(next),
                 None => {

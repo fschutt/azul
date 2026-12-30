@@ -129,3 +129,15 @@ fn a_server_does_not_start_with_a_key_that_is_none() {
     assert!(why.contains(super::DEBUG_KEY_VAR), "{why}");
     assert!(matches!(super::debug_server_address(), azul_css::OptionString::None), "and nobody gets a link to it");
 }
+
+/// A callback of the app starts the server: it takes the key of the app's start, and an unusable one refuses there too instead of being passed
+/// over for a key that the script does not know. A running app does not end over it: the answer is an error.
+#[cfg(feature = "debug-server")]
+#[test]
+fn a_server_that_a_callback_starts_takes_the_key_of_the_apps_start() {
+    let mut settings = crate::desktop::app_settings::AppSettings::default();
+    settings.layout.e2e.debug_key = super::DebugKey::Unusable;
+    let app = crate::desktop::shell2::common::app_shared::AppShared::with_settings(&azul_core::resources::AppConfig::default(), settings);
+    let why = super::start_by_the_app(0, &app).err().expect("not started");
+    assert!(why.contains(super::DEBUG_KEY_VAR), "{why}");
+}

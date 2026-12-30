@@ -77,6 +77,8 @@ pub enum BoardsError {
     TooNew { found: u32 },
     /// It is larger than any index is.
     TooLarge { bytes: usize },
+    /// It is there and the disk did not give it (the system's reason): it may be whole, so it is left as it is.
+    NotRead(String),
 }
 
 impl BoardsError {
@@ -89,6 +91,7 @@ impl BoardsError {
                 "The list of whiteboards of this folder was saved by a newer AzReview (its format is {found}); it is left as it is."
             ),
             Self::TooLarge { bytes } => format!("The list of whiteboards of this folder has {bytes} bytes, far more than a list has."),
+            Self::NotRead(why) => format!("The list of whiteboards of this folder is there and could not be read now: {why}. It is left as it is."),
         }
     }
 
@@ -99,6 +102,7 @@ impl BoardsError {
             Self::NotAnIndex(_) => "azreview-whiteboard-boards-not-an-index",
             Self::TooNew { .. } => "azreview-whiteboard-boards-too-new",
             Self::TooLarge { .. } => "azreview-whiteboard-boards-too-large",
+            Self::NotRead(_) => "azreview-whiteboard-boards-not-read",
         }
     }
 
@@ -106,8 +110,8 @@ impl BoardsError {
     #[must_use]
     pub fn why(&self) -> Option<&str> {
         match self {
-            Self::NotAnIndex(why) => Some(why),
-            _ => None,
+            Self::NotAnIndex(why) | Self::NotRead(why) => Some(why),
+            Self::TooNew { .. } | Self::TooLarge { .. } => None,
         }
     }
 
@@ -115,7 +119,7 @@ impl BoardsError {
     #[must_use]
     pub fn args(&self) -> Vec<(&'static str, u64)> {
         match self {
-            Self::NotAnIndex(_) => Vec::new(),
+            Self::NotAnIndex(_) | Self::NotRead(_) => Vec::new(),
             Self::TooNew { found } => vec![("found", u64::from(*found))],
             Self::TooLarge { bytes } => vec![("bytes", *bytes as u64)],
         }

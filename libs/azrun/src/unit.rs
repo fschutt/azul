@@ -187,6 +187,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectClock=yes
+# No ProtectProc=invisible: the apps of a site run as a user of their own, and the runner reads in /proc how much memory they take and which are left over.
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
 # What only root needs does not exist here. Sockets, namespaces, ptrace and the like are not in this line on purpose: the runner refuses them to

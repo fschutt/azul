@@ -38,6 +38,16 @@ fn the_page_says_that_the_password_is_new() {
     assert_eq!(said(&view).len(), 1);
 }
 
+/// The access lay in a file that every program of the person can read, and only a line of the log could have said so.
+#[test]
+fn the_page_says_that_other_programs_can_read_the_access() {
+    let mut view = BridgeView { now: Now::Serves, at_rest: AtRest::ClosedSoon, ..BridgeView::default() };
+    assert_eq!(said(&view).len(), 1);
+    view.at_rest = AtRest::Readable;
+    let says = said(&view);
+    assert!(says.len() == 2 && says[1].contains("other programs can read"), "{says:?}");
+}
+
 /// A port that changed is said with both numbers: the other programs still go to the old one.
 #[test]
 fn the_page_names_a_port_that_changed() {
@@ -45,6 +55,24 @@ fn the_page_names_a_port_that_changed() {
     let last = LastLook::Was(LastStart { end: StartEnd::Serves, password: PasswordNote::Renewed, new_ports });
     let says = said(&BridgeView { now: Now::Serves, last, ..BridgeView::default() });
     assert!(says.len() == 3 && says[1].contains("1143") && says[1].contains("1144"), "{says:?}");
+}
+
+/// "Copy password" is pressed before the port is typed: its sentence stays on the page, and only the one about the password goes.
+#[test]
+fn the_new_port_is_still_said_after_copy_password() {
+    let new_ports = vec![NewPort { server: Server::Imap, before: 1143, now: 1144 }];
+    let mut last = LastLook::Was(LastStart { end: StartEnd::Serves, password: PasswordNote::Renewed, new_ports });
+    now_known(&mut last);
+    let says = said(&BridgeView { now: Now::Serves, last, ..BridgeView::default() });
+    assert!(says.len() == 2 && says[1].contains("1144"), "{says:?}");
+}
+
+/// The bridge was told to end when the mail is out. "Cancel" tells it to go on; under a question it has heard nothing of, it only closes.
+#[test]
+fn cancel_while_the_bridge_sends_tells_it_to_go_on() {
+    assert_eq!(after_cancel(&Question::StillSending), Some(Press::StayOn));
+    assert_eq!(after_cancel(&Question::MailWaits(2)), None);
+    assert_eq!(after_cancel(&Question::Removes), None);
 }
 
 /// "Off" with mail in the bridge is never said without the mail.

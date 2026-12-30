@@ -36,7 +36,12 @@
 //! [`RETRY_DAYS`] days before its end. The server that orders renews at its place in the window as before, and the command puts the new
 //! certificate on the others.
 
-use std::path::PathBuf;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use azdrive_cli::tools::{exit::{self, Failure}, perm};
 use azlin_sdt::text::{hex, unhex};
@@ -736,7 +741,7 @@ pub fn accounts(proxy: &Store) -> Result<Vec<AccountName>, Failure> {
         .filter_map(|entry| {
             let name = entry.file_name();
             let name = name.to_str()?;
-            AccountName::parse(name.strip_suffix(".key").or_else(|| name.strip_suffix(".thumbprint"))?).ok()
+            AccountName::parse(name.strip_suffix(crate::acme::KEY_ENDING).or_else(|| name.strip_suffix(".thumbprint"))?).ok()
         })
         .collect();
     found.sort_by(|one, other| one.as_str().cmp(other.as_str()));
@@ -946,10 +951,22 @@ pub fn challenge(path: &str) -> Challenge<'_> {
 }
 
 /// What a server answers to an authority.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Responder {
     proxy: Store,
+    named: Mutex<Named>,
 }
+
+/// The further names in the settings of all sites, with the site of each.
+#[derive(Debug, Default)]
+struct Named {
+    read: Option<Instant>,
+    sites: BTreeMap<String, String>,
+}
+
+/// The settings of all sites are read for a further name once in this time. The path of a challenge is public, so anybody can ask for such a name a
+/// thousand times a second. The authority itself asks seconds after the settings were written.
+const NAMED_EVERY: Duration = Duration::from_secs(1);
 
 /// The longest thumbprint file that is read, and the length of a thumbprint (SHA-256 in base64url).
 const THUMBPRINT_FILE_MAX: u64 = 128;
@@ -960,7 +977,7 @@ const NAMED_SITES_MAX: usize = 512;
 impl Responder {
     #[must_use]
     pub fn new(proxy: &Store) -> Responder {
-        Responder { proxy: proxy.clone() }
+        Responder { proxy: proxy.clone(), named: Mutex::default() }
     }
 
     /// The site whose settings stand for `host`: the one of that name, or another one that has it as a further name of its certificate (the
@@ -972,10 +989,23 @@ impl Responder {
         if own.acme_file().is_file() {
             return Some(own);
         }
-        let entries = std::fs::read_dir(proxy.sites_dir()).into_iter().flatten().flatten().take(NAMED_SITES_MAX);
-        entries
-            .filter_map(|entry| proxy.site(entry.file_name().to_str()?).ok())
-            .find(|site| Settings::load(site).is_ok_and(|settings| settings.way == Way::Http && settings.names.iter().any(|name| name == host)))
+        let mut named = self.named.lock().unwrap_or_else(PoisonError::into_inner);
+        if named.read.is_none_or(|read| read.elapsed() >= NAMED_EVERY) {
+            *named = Named { read: Some(Instant::now()), sites: self.further_names() };
+        }
+        proxy.site(named.sites.get(host)?).ok()
+    }
+
+    fn further_names(&self) -> BTreeMap<String, String> {
+        let mut sites = BTreeMap::new();
+        for entry in std::fs::read_dir(self.proxy.sites_dir()).into_iter().flatten().flatten().take(NAMED_SITES_MAX) {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            let Some(settings) = self.proxy.site(&name).ok().and_then(|site| Settings::load(&site).ok()).filter(|settings| settings.way == Way::Http) else { continue };
+            for further in settings.names {
+                sites.entry(further).or_insert_with(|| name.clone());
+            }
+        }
+        sites
     }
 
     /// `TOKEN.THUMBPRINT` for a host that is a site of this proxy with an `acme.txt`, or a name in the one of another site; `None` for any

@@ -100,6 +100,10 @@ impl Fake {
 }
 
 impl Exec for Fake {
+    fn worker(&self) -> Result<Worker, String> {
+        Ok(Worker::locked())
+    }
+
     fn place(&self) -> Place {
         self.place
     }
@@ -132,6 +136,10 @@ impl Exec for Fake {
 struct Boxed(Fake);
 
 impl Exec for Boxed {
+    fn worker(&self) -> Result<Worker, String> {
+        Ok(Worker::locked())
+    }
+
     fn place(&self) -> Place {
         Place::Native
     }
@@ -414,15 +422,15 @@ fn a_collect_copies_files_and_folders_of_the_job_and_refuses_a_link_with_its_nam
     let paths = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
     // files and folders of the job are copied, a folder as one folder
     let into = scratch("collect-links-into");
-    let (state, said) = collect(&into, &work, "good", &paths(&["plain.txt"]), Hidden::LeftOut, Seen::Here);
+    let (state, said) = collect(&Ok(Worker::locked()), &into, &work, "good", &paths(&["plain.txt"]), Hidden::LeftOut, Seen::Here);
     assert_eq!(state, StepEnd::Collected, "{said}");
     assert_eq!(fs::read_to_string(into.join("good/plain.txt")).unwrap(), "plain");
-    let (state, said) = collect(&into, &work, "dir", &paths(&["out/deep/"]), Hidden::LeftOut, Seen::Here);
+    let (state, said) = collect(&Ok(Worker::locked()), &into, &work, "dir", &paths(&["out/deep/"]), Hidden::LeftOut, Seen::Here);
     assert_eq!(state, StepEnd::Collected, "{said}");
     assert_eq!(fs::read_to_string(into.join("dir/b.txt")).unwrap(), "b");
     // a link to a file, a link to a folder, a path through a link and a pattern in a link: each is refused with the link named, and no file is made
     for (name, path, link) in [("one", "leak", "leak"), ("two", "leakdir", "leakdir"), ("three", "leakdir/secret.txt", "leakdir"), ("four", "leakdir/*", "leakdir"), ("five", "out/*", "inside-link")] {
-        let (state, said) = collect(&into, &work, name, &paths(&[path]), Hidden::LeftOut, Seen::Here);
+        let (state, said) = collect(&Ok(Worker::locked()), &into, &work, name, &paths(&[path]), Hidden::LeftOut, Seen::Here);
         assert_eq!(state, StepEnd::CouldNotRun, "{path}: {said}");
         assert!(said.contains("goes through the link") && said.contains(link) && said.contains("let a step copy them"), "{path}: {said}");
         assert!(fs::read_dir(into.join(name)).unwrap().next().is_none(), "{path} left a file");
@@ -555,6 +563,9 @@ fn a_script_that_is_started_many_times_is_read_once() {
 fn a_script_that_an_earlier_step_of_a_native_job_wrote_is_read_when_its_step_begins() {
     struct Writes(Fake);
     impl Exec for Writes {
+        fn worker(&self) -> Result<Worker, String> {
+            Ok(Worker::locked())
+        }
         fn place(&self) -> Place {
             self.0.place()
         }
@@ -1045,8 +1056,8 @@ fn with_map(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String
 fn a_cache_step_has_its_key_worked_out_and_its_paths_below_the_job_folder() {
     let root = cache_scratch("cache-plan");
     fs::write(root.join("lock.txt"), "locked").unwrap();
-    let digest = dircache::Listing::new(&root).hash_files(&["**/lock.txt".to_string()]);
-    let act = cache_act("actions/cache", &with_map(&[("path", "deps\n~/.cargo/registry\n!deps/skip\n/abs\n"), ("key", "deps-${{ hashFiles('**/lock.txt') }}"), ("restore-keys", "deps-\n\nother-")]), &dircache::Listing::new(&root));
+    let digest = Worker::locked().hash_files(&root, &["**/lock.txt".to_string()]).unwrap();
+    let act = cache_act("actions/cache", &with_map(&[("path", "deps\n~/.cargo/registry\n!deps/skip\n/abs\n"), ("key", "deps-${{ hashFiles('**/lock.txt') }}"), ("restore-keys", "deps-\n\nother-")]), &dircache::Listing::new(&root).read_by(&Ok(Worker::locked())));
     let Act::Cache { key, restore_keys, paths, restore, save, left_out } = act else { panic!("{act:?}") };
     assert_eq!(key, format!("deps-{digest}"));
     assert_eq!(restore_keys, ["deps-", "other-"]);
@@ -1412,7 +1423,7 @@ fn a_native_step_gets_the_rustc_wrapper_through_a_link_to_this_program() {
 fn a_native_step_reads_only_the_list_in_its_environment() {
     let work = scratch("native-environment");
     fs::create_dir_all(work.join(WORK)).unwrap();
-    let mut exec = NativeExec::new(work.clone());
+    let mut exec = NativeExec::new(work.clone(), Ok(Worker::locked()));
     let ran = exec.run("env > seen-env.txt", 60).unwrap();
     assert_eq!(ran.exit, Some(0));
     let seen = fs::read_to_string(work.join("seen-env.txt")).unwrap();
@@ -1438,12 +1449,12 @@ fn a_native_step_of_a_third_party_starts_nothing() {
     use crate::landlock::JobOwner;
     let work = scratch("native-third-party");
     fs::create_dir_all(work.join(WORK)).unwrap();
-    let mut exec = NativeExec::new(work.clone()).with_owner(JobOwner::ThirdParty);
+    let mut exec = NativeExec::new(work.clone(), Ok(Worker::locked())).with_owner(JobOwner::ThirdParty);
     let Err(line) = exec.run("echo started > started.txt", 60) else { panic!("the step ran") };
     assert_eq!(line, format!("AzCI: {}", crate::native_policy::takes_others(crate::native_policy::lane_without_a_box()).unwrap_err()));
     assert!(!work.join("started.txt").exists() && fs::read_dir(work.join(WORK)).unwrap().next().is_none());
     // the same step as the owner's runs
-    let mut own = NativeExec::new(work.clone()).with_owner(JobOwner::Own);
+    let mut own = NativeExec::new(work.clone(), Ok(Worker::locked())).with_owner(JobOwner::Own);
     assert_eq!(own.run("echo started > started.txt", 60).unwrap().exit, Some(0));
     assert!(work.join("started.txt").exists());
 }
@@ -1454,10 +1465,10 @@ fn a_native_step_gets_the_pool_only_when_the_job_was_handed_one() {
     let work = scratch("native-jobserver");
     fs::create_dir_all(work.join(WORK)).unwrap();
     // without a pool (the switch off): no variable of make reaches the step from azci
-    let mut plain = NativeExec::new(work.clone());
+    let mut plain = NativeExec::new(work.clone(), Ok(Worker::locked()));
     assert_eq!(plain.run("printf '%s' \"${CARGO_MAKEFLAGS-unset}\" > seen-flags.txt", 60).unwrap().exit, Some(0));
     assert_eq!(fs::read_to_string(work.join("seen-flags.txt")).unwrap(), "unset");
-    let mut pooled = NativeExec::new(work.clone()).with_jobserver(Some("fifo:/var/azci/sched/jobserver.fifo".to_string()));
+    let mut pooled = NativeExec::new(work.clone(), Ok(Worker::locked())).with_jobserver(Some("fifo:/var/azci/sched/jobserver.fifo".to_string()));
     assert_eq!(pooled.run("printf '%s|%s' \"$CARGO_MAKEFLAGS\" \"$MAKEFLAGS\" > seen-flags.txt", 60).unwrap().exit, Some(0));
     let flags = "-j --jobserver-auth=fifo:/var/azci/sched/jobserver.fifo";
     assert_eq!(fs::read_to_string(work.join("seen-flags.txt")).unwrap(), format!("{flags}|{flags}"));
@@ -1475,7 +1486,7 @@ fn the_pool_variables_name_the_fifo() {
 fn a_native_step_that_a_signal_or_the_limit_ends_says_which() {
     let work = scratch("native-stops");
     fs::create_dir_all(work.join(WORK)).unwrap();
-    let mut exec = NativeExec::new(work.to_path_buf());
+    let mut exec = NativeExec::new(work.to_path_buf(), Ok(Worker::locked()));
     let ran = exec.run("kill -9 $$", 60).unwrap();
     assert_eq!((ran.exit, ran.stopped), (None, Some(Stop::Signal(9))));
     let ran = exec.run("exit 3", 60).unwrap();
@@ -1743,11 +1754,11 @@ fn a_link_that_the_checkout_brings_is_never_written_through() {
     fs::create_dir_all(work.join("in")).unwrap();
     std::os::unix::fs::symlink(&*outside, work.join("in/deep")).unwrap();
     for path in ["out", "in"] {
-        let (state, why) = download(&options, &[], &work, &Some("tool".to_string()), &None, path, false);
+        let (state, why) = download(&Ok(Worker::locked()), &options, &[], &work, &Some("tool".to_string()), &None, path, false);
         assert!(state == StepEnd::CouldNotRun && why.contains("is a link"), "{path}: {why}");
     }
     assert_eq!(fs::read_dir(&*outside).unwrap().count(), 0);
-    let (state, _) = download(&options, &[], &work, &Some("tool".to_string()), &None, "plain", false);
+    let (state, _) = download(&Ok(Worker::locked()), &options, &[], &work, &Some("tool".to_string()), &None, "plain", false);
     assert!(state == StepEnd::Assumed && work.join("plain/deep/file").is_file());
 }
 
@@ -1854,7 +1865,7 @@ fn the_log_of_a_native_step_that_failed_is_a_job_of_the_store_and_a_step_that_pa
     let work = scratch("native-log");
     fs::create_dir_all(work.join(WORK)).unwrap();
     let store = Store { root: work.join("store") };
-    let mut exec = NativeExec::new(work.to_path_buf()).with_logs(store.clone());
+    let mut exec = NativeExec::new(work.to_path_buf(), Ok(Worker::locked())).with_logs(store.clone());
     let ran = exec.run("echo one; echo two >&2; exit 3", 60).unwrap();
     assert_eq!(ran.exit, Some(3));
     let code = ran.log.expect("the code of the job that holds the log");
@@ -1867,7 +1878,7 @@ fn the_log_of_a_native_step_that_failed_is_a_job_of_the_store_and_a_step_that_pa
     assert_eq!((ran.exit, ran.log), (Some(0), None));
     assert_eq!(store.jobs().len(), 1);
     // without a store the step runs as before
-    let mut plain = NativeExec::new(work.to_path_buf());
+    let mut plain = NativeExec::new(work.to_path_buf(), Ok(Worker::locked()));
     assert_eq!(plain.run("exit 4", 60).unwrap().log, None);
 }
 
@@ -1880,7 +1891,7 @@ fn an_artifact_is_given_below_the_work_folder_and_never_through_a_link() {
     fs::write(outside.join("authorized_keys"), "mine").unwrap();
     let options = Options { assume: vec![("build".to_string(), art.to_path_buf())], ..Options::default() };
     let app = Some("app".to_string());
-    let (state, said) = download(&options, &[], &work, &app, &None, ".", false);
+    let (state, said) = download(&Ok(Worker::locked()), &options, &[], &work, &app, &None, ".", false);
     assert_eq!(state, StepEnd::Assumed, "{said}");
     assert_eq!(fs::read_to_string(work.join("sub/authorized_keys")).unwrap(), "theirs");
     // a step left links: one in the place of the folder the artifact goes to, one in the place of a folder inside it
@@ -1888,14 +1899,14 @@ fn an_artifact_is_given_below_the_work_folder_and_never_through_a_link() {
     fs::remove_dir_all(work.join("sub")).unwrap();
     std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("sub")).unwrap();
     for path in ["s", "."] {
-        let (state, said) = download(&options, &[], &work, &app, &None, path, false);
+        let (state, said) = download(&Ok(Worker::locked()), &options, &[], &work, &app, &None, path, false);
         assert_eq!(state, StepEnd::CouldNotRun, "{path}: {said}");
     }
     assert_eq!(fs::read_to_string(outside.join("authorized_keys")).unwrap(), "mine");
     assert!(!outside.join("sub").exists());
     // an artifact that holds a link is given to nobody
     std::os::unix::fs::symlink("../../..", art.join("app/up")).unwrap();
-    let (state, said) = download(&options, &[], &work, &app, &None, "fresh", false);
+    let (state, said) = download(&Ok(Worker::locked()), &options, &[], &work, &app, &None, "fresh", false);
     assert!(state == StepEnd::CouldNotRun && said.contains("up is a link"), "{said}");
 }
 
@@ -1906,13 +1917,13 @@ fn a_link_inside_an_uploaded_folder_becomes_the_file_it_points_at_or_is_refused(
     fs::create_dir_all(work.join("out")).unwrap();
     fs::write(work.join("real.txt"), "real").unwrap();
     std::os::unix::fs::symlink("../real.txt", work.join("out/link.txt")).unwrap();
-    let (state, said) = collect(&into, &work, "good", &["out".to_string()], Hidden::LeftOut, Seen::Here);
+    let (state, said) = collect(&Ok(Worker::locked()), &into, &work, "good", &["out".to_string()], Hidden::LeftOut, Seen::Here);
     assert_eq!(state, StepEnd::Collected, "{said}");
     assert!(fs::symlink_metadata(into.join("good/link.txt")).unwrap().is_file());
     assert_eq!(fs::read_to_string(into.join("good/link.txt")).unwrap(), "real");
     fs::write(outside.join("secret"), "x").unwrap();
     std::os::unix::fs::symlink(outside.canonicalize().unwrap().join("secret"), work.join("out/leak")).unwrap();
-    let (state, said) = collect(&into, &work, "bad", &["out".to_string()], Hidden::LeftOut, Seen::Here);
+    let (state, said) = collect(&Ok(Worker::locked()), &into, &work, "bad", &["out".to_string()], Hidden::LeftOut, Seen::Here);
     assert!(state == StepEnd::CouldNotRun && said.contains("leads out of the job's folder"), "{said}");
     assert!(!into.join("bad/leak").exists());
 }
@@ -1925,7 +1936,7 @@ fn an_upload_with_a_link_that_nobody_followed_keeps_its_files_and_is_no_pass() {
     fs::write(work.join("out/a.xml"), "a").unwrap();
     fs::write(outside.join("b.xml"), "b").unwrap();
     std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("out/away")).unwrap();
-    let (state, said) = collect(&into, &work, "cut", &["out/**/*.xml".to_string()], Hidden::LeftOut, Seen::Here);
+    let (state, said) = collect(&Ok(Worker::locked()), &into, &work, "cut", &["out/**/*.xml".to_string()], Hidden::LeftOut, Seen::Here);
     assert_eq!(state, StepEnd::LeftOut(Cause::FilesNotHere), "{said}");
     assert!(said.contains("out/away") && into.join("cut/a.xml").is_file(), "{said}");
     // the whole job: the file that was found is there for the next job, and the job ran in part
@@ -1984,12 +1995,12 @@ fn an_artifact_leaves_the_folders_of_azci_out() {
         fs::write(work.join(file), text).unwrap();
     }
     for (name, paths) in [("whole", vec![".".to_string()]), ("star", vec!["*".to_string()])] {
-        let (state, said) = collect(&into, &work, name, &paths, Hidden::Taken, Seen::Here);
+        let (state, said) = collect(&Ok(Worker::locked()), &into, &work, name, &paths, Hidden::Taken, Seen::Here);
         assert_eq!(state, StepEnd::Collected, "{said}");
         assert!(into.join(name).join("index.html").exists() && into.join(name).join("sub/a").exists() && into.join(name).join(".nojekyll").exists(), "{name}");
         assert!(!into.join(name).join(".azci-job").exists() && !into.join(name).join(".azci-github-env").exists(), "{name}");
     }
-    let (state, said) = collect(&into, &work, "asked", &[".azci-job/home".to_string()], Hidden::Taken, Seen::Here);
+    let (state, said) = collect(&Ok(Worker::locked()), &into, &work, "asked", &[".azci-job/home".to_string()], Hidden::Taken, Seen::Here);
     assert_eq!(state, StepEnd::CouldNotRun);
     assert!(said.contains("outside of the workspace on GitHub"), "{said}");
 }
@@ -2003,6 +2014,9 @@ struct AtTheDoor {
 }
 
 impl Exec for AtTheDoor {
+    fn worker(&self) -> Result<Worker, String> {
+        Ok(Worker::locked())
+    }
     fn place(&self) -> Place {
         Place::Guest
     }
@@ -2220,7 +2234,7 @@ fn a_file_that_changes_while_an_artifact_is_made_neither_holds_azci_nor_leads_it
     let (at, to) = (work.to_path_buf(), into.to_path_buf());
     while_it_changes(&work, &outside, move |turn| {
         // drop: a turn that meets the change is refused, and the next one is looked at
-        let _ = collect(&to, &at, "a", &["in".to_string()], Hidden::Taken, Seen::Here);
+        let _ = collect(&Ok(Worker::locked()), &to, &at, "a", &["in".to_string()], Hidden::Taken, Seen::Here);
         assert!(!has_the_key(&to), "turn {turn}");
     });
 }

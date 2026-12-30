@@ -181,3 +181,39 @@ fn calls_of_functions_that_wait_take_no_place_from_the_pages() {
     assert_eq!(link.stop_functions("shop.test", 1).unwrap()["state"], "stopping");
     assert_eq!(call(serde_json::json!({ "do": "echo" })), Err(Failure::Gone));
 }
+
+/// An app that has started thousands of threads leaves none for the runner. The question of systemd whether the runner works got no answer then, and
+/// the runner was started again with every app of every site.
+#[test]
+fn a_runner_that_gets_no_more_threads_still_answers_whether_it_works() {
+    fn the_first_only(name: &str, work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        if name == "azrun-connection" { Err(io::ErrorKind::WouldBlock.into()) } else { system_threads(name, work) }
+    }
+    let rig = crate::testkit::rig(test_limits());
+    let networks = Networks::new(rig.ctx.in_the_home(rig.ctx.home.clone()), azlin_sdt::sitemeta::Mode::Author);
+    let (known, new) = (crate::testkit::network(1), crate::testkit::network(2));
+    drop(networks.of(&known).unwrap());
+    let socket = rig.scratch.path().join("s");
+    let listener = bind(&socket).unwrap();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let (its_networks, its_stopping) = (Arc::clone(&networks), Arc::clone(&stopping));
+    let door = thread::spawn(move || accept_loop(&its_networks, &listener, &its_stopping, Began::ByHand, the_first_only));
+    for _ in 0..3 {
+        assert_eq!(client::get_of_all(&socket, "/v1/state").unwrap().status, 200);
+        assert_eq!(client::get(&socket, &known, "/v1/state").unwrap().status, 200);
+    }
+    // The runner of a network that begins now would have no thread for its housekeeping, for as long as it is there.
+    assert_eq!(client::get(&socket, &new, "/v1/state").unwrap().status, 503);
+    assert!(!networks.knows(&new));
+    let visitor = client::call(&socket, "GET", "/", &[("X-Azrun-Site", "blog.test"), (crate::network::HEADER, known.as_str())], b"", Duration::from_secs(10)).unwrap();
+    assert_eq!((visitor.status, visitor.header(crate::forward::REFUSAL_HEADER)), (503, Some("not-known")), "another server may be asked: {}", visitor.text());
+    // What may take its time is refused, or the next question would wait behind it.
+    for path in ["/v1/call", "/v1/version"] {
+        assert_eq!(client::post_json(&socket, &known, path, "{}").unwrap().status, 503, "{path}");
+    }
+    assert_eq!(client::get_of_all(&socket, "/v1/health").unwrap().status, 200);
+    stopping.store(true, Ordering::SeqCst);
+    let _ = UnixStream::connect(&socket);
+    door.join().unwrap();
+    networks.shutdown();
+}

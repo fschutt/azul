@@ -28,6 +28,7 @@ use azul_core::{
     },
 };
 use azul_layout::{
+    managers::clipboard::AppCopy,
     placement::{screen_for_anchor, FloatingPlacement, ScreenPoint, ScreenRects, WindowToScreen},
     thread::Thread,
     transient::{OpenTransientWindow, TransientPlacement},
@@ -101,6 +102,9 @@ pub struct TransientWindowData {
     /// Popup -> parent: threads started in this popup (`CallbackInfo::add_thread`) that belong to
     /// the owner and must outlive the popup ([`post_owner_thread`], [`SyncOutcome::threads`]).
     pub owner_threads: Vec<(ThreadId, Thread)>,
+    /// Popup to parent: the last copy a callback in this popup asked for ([`post_app_copy`],
+    /// [`SyncOutcome::app_copy`]).
+    pub app_copy: Option<AppCopy>,
     /// Popup to parent: the last frame this popup painted, for a screenshot of the parent
     /// ([`publish_frame`]). Only a window a script can ask about publishes it.
     pub frame: Option<SurfacePicture>,
@@ -386,6 +390,7 @@ pub fn popup_create_options(
         autofocused: false,
         close_owner: false,
         owner_threads: Vec::new(),
+        app_copy: None,
         frame: None,
         nested: Vec::new(),
         moves: false,
@@ -472,6 +477,7 @@ pub fn toplevel_create_options(
         autofocused: false,
         close_owner: false,
         owner_threads: Vec::new(),
+        app_copy: None,
         frame: None,
         nested: Vec::new(),
         moves: false,
@@ -673,11 +679,18 @@ pub struct SyncOutcome {
     /// Threads callbacks in the popups started ([`post_owner_thread`]): the
     /// shell adds them to the parent.
     pub threads: Vec<(ThreadId, Thread)>,
+    /// The last copy a callback in one of the popups asked for ([`post_app_copy`]): the callbacks of the parent hear its
+    /// answer.
+    pub app_copy: Option<AppCopy>,
 }
 
 impl SyncOutcome {
     fn is_empty(&self) -> bool {
-        self.create.is_empty() && !self.wake_all && !self.close_owner && self.threads.is_empty()
+        self.create.is_empty()
+            && !self.wake_all
+            && !self.close_owner
+            && self.threads.is_empty()
+            && self.app_copy.is_none()
     }
 }
 
@@ -741,6 +754,7 @@ pub fn sync_parent(
                 out.close_owner = true;
             }
             out.threads.extend(take_owner_threads(m));
+            out.app_copy = take_app_copy(m).or(out.app_copy);
         }
     }
 
@@ -787,6 +801,7 @@ pub fn sync_parent(
             // The answer that closed the popup started work (AzPhoto's
             // export sheet): it is the parent's now.
             out.threads.extend(take_owner_threads(&m));
+            out.app_copy = take_app_copy(&m).or(out.app_copy);
             if write(&m, |d| d.closed = true) {
                 out.wake_all = true;
             }
@@ -1318,6 +1333,26 @@ pub fn post_owner_thread(state: &FullWindowState, thread_id: ThreadId, thread: T
 fn take_owner_threads(mailbox: &RefAny) -> Vec<(ThreadId, Thread)> {
     let mut taken = Vec::new();
     write(mailbox, |d| taken = core::mem::take(&mut d.owner_threads));
+    taken
+}
+
+/// Popup side: hands where a copy of this popup's callbacks stands to the owning parent via [`SyncOutcome::app_copy`], whose
+/// callbacks hear the answer also when the popup is closed by then. Returns `false` for non-popups.
+pub fn post_app_copy(state: &FullWindowState, copy: &AppCopy) -> bool {
+    mailbox_of(state).is_some_and(|m| {
+        // Also from a torn-off window: its page is still a part of the parent's, and the app listens at the page of the
+        // parent. The parent has closed it: no pass of the parent reads the mailbox any more.
+        if read(&m, |d| d.closed).unwrap_or(true) {
+            return false;
+        }
+        write(&m, |d| d.app_copy = Some(copy.clone()))
+    })
+}
+
+/// The parent side: the copy a popup posted ([`post_app_copy`]), taken once.
+fn take_app_copy(mailbox: &RefAny) -> Option<AppCopy> {
+    let mut taken = None;
+    write(mailbox, |d| taken = d.app_copy.take());
     taken
 }
 

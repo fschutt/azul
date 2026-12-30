@@ -11,6 +11,7 @@ use azul_appkit::{
     update::{
         install,
         opened::{self, DidNotOpen},
+        seen::{self, Hole},
         unix_now, AzulEngine, Registration, Release, UpdateEngine,
     },
 };
@@ -150,6 +151,8 @@ pub(crate) enum Progress {
     Reverted {
         key: String,
         result: Result<(String, Registration), String>,
+        /// Whether the version gone back to has a security hole.
+        hole: Hole,
     },
     /// The version that did not open and was left, and the registration of the version gone back to.
     WentBack {
@@ -185,7 +188,7 @@ impl Progress {
             Progress::Installed { key, result, problems } => Progress::Installed { key, result: result.map_err(say), problems },
             Progress::Checked { key, status: Status::Failed(why) } => Progress::Checked { key, status: Status::Failed(say(why)) },
             Progress::Updated { key, result } => Progress::Updated { key, result: result.map_err(say) },
-            Progress::Reverted { key, result } => Progress::Reverted { key, result: result.map_err(say) },
+            Progress::Reverted { key, result, hole } => Progress::Reverted { key, result: result.map_err(say), hole },
             Progress::WentBack { key, result } => Progress::WentBack { key, result: result.map_err(say) },
             Progress::Uninstalled { key, result } => Progress::Uninstalled { key, result: result.map_err(say) },
             Progress::Requested { key, result } => Progress::Requested { key, result: result.map_err(say) },
@@ -296,8 +299,11 @@ pub(crate) fn run(
         Job::Revert { entry } => {
             let key = entry.key.to_string();
             send(Progress::Started { key: key.clone() });
+            // Asked before: the list that came with the version that is left goes with it.
+            let paths = fetching.places.app(entry.key);
+            let hole = install::previous_release(&paths).map_or(Hole::NotKnown, |back| seen::hole_of(&paths, &back));
             let result = model::revert(&fetching.places, entry, unix_now());
-            send(Progress::Reverted { key, result });
+            send(Progress::Reverted { key, result, hole });
         }
         Job::GoBack { entry } => {
             let key = entry.key.to_string();

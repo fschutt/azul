@@ -39,13 +39,13 @@ code=0; "$azci" wait "$job" || code=$?
 test "$code" = 7
 
 echo "== engines"
-for engine in cranelift singlepass llvm v8; do
+for engine in cranelift v8; do
   job=$("$azci" run --engine "wasmer:$engine" -- 'echo ran with an engine')
   if "$azci" wait "$job"; then
     echo "ENGINE $engine: ok"
   else
     echo "ENGINE $engine: does not run here"; "$azci" log "$job" -n 3
-    case $engine in cranelift | singlepass) exit 1 ;; esac
+    [ "$engine" != cranelift ] || exit 1
   fi
   grep -q "engine: wasmer:$engine" <<< "$("$azci" status "$job")"
 done

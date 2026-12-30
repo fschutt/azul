@@ -32,12 +32,16 @@ pub fn read_text_capped(path: &Path, most: u64) -> Result<String, String> {
 
 /// [`read_text_capped`] with the name that its errors carry given: a path shown relative to a folder, for example.
 pub fn read_text_capped_as(path: &Path, name: &str, most: u64) -> Result<String, String> {
+    text_of(open_to_read(path).map_err(|e| format!("{name}: {e}"))?, name, most)
+}
+
+/// Opens a file for a reader who then looks at the open file, and not at the name again: a pipe does not hold the opening until somebody writes.
+pub fn open_to_read(path: &Path) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
-    // the open file is looked at, and a pipe does not hold its opening until somebody writes
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | libc::O_NOCTTY);
-    text_of(options.open(path).map_err(|e| format!("{name}: {e}"))?, name, most)
+    options.open(path)
 }
 
 /// The text of an open file, as [`read_text_capped_as`] gives it.

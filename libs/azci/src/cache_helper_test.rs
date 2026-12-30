@@ -483,6 +483,13 @@ fn a_loopback_connection_without_the_token_of_the_helper_is_refused() {
     let (head, _) = read_frame(&mut stranger).unwrap();
     assert!(head["error"].as_str().is_some_and(|e| e.contains("token")), "{head}");
     assert!(head.get("hello").is_none());
+    // a greeting that says that 64 MB follow: the helper takes no memory for it and hangs up
+    let mut large = Stream::Tcp(TcpStream::connect(("127.0.0.1", port)).unwrap());
+    let greeting = serde_json::to_vec(&json!({"hello": {"protocol": PROTOCOL, "token": "not-the-token"}})).unwrap();
+    let length = u32::try_from(greeting.len()).unwrap().to_be_bytes();
+    large.write_all(&[&length[..], &greeting, &(MOST_BODY_BYTES as u64).to_be_bytes()].concat()).unwrap();
+    large.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    assert_eq!(read_frame(&mut large).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     let (stream, _) = connect(&paths, Kind::Loopback).unwrap();
     ask_to_end(stream);
     helper.join().unwrap();

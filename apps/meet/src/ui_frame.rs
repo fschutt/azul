@@ -172,6 +172,7 @@ pub(crate) fn window_of(form: FormFactor, info: &LayoutCallbackInfo) -> Window {
         right: insets.right,
         // The engine keeps the root clear of the bars; a keyboard lies over its lower edge.
         keyboard: bars.inside_root().keyboard,
+        text: info.get_accessibility_preferences().text_scale.into_option().filter(|scale| scale.is_finite()).map_or(1.0, |scale| scale.max(1.0)),
     }
 }
 
@@ -231,6 +232,7 @@ pub(crate) fn window(
             data.clone(),
             actions.permission,
         )
+        .with_callback(EventFilter::Window(WindowEventFilter::CopyAnswered), data.clone(), crate::share::on_copy_answer)
         .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), data.clone(), crate::closing::on_close_requested);
     // Ctrl / Cmd + F, the one key of the search and command bar, from anywhere in the window.
     azul_appkit::command_bar::attach_shortcut::<crate::MeetState>(body, data)

@@ -92,6 +92,11 @@ fn an_app_of_a_cask_lies_in_the_folder_for_apps() {
 fn a_copy_of_winget_is_no_download_by_hand() {
     let (_dir, computer) = linux("");
     let person = r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\Azlin.Docs_Microsoft.Winget.Source_8wekyb3d8bbwe\AzWriter.exe";
+    let link = r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Links\azwriter.exe";
+    assert_eq!(
+        owner(&computer, InstallKind::UserWritable, link),
+        Owner::Winget
+    );
     let everybody = r"C:\Program Files\WinGet\Packages\Azlin.Docs_Microsoft.Winget.Source_8wekyb3d8bbwe\AzWriter.exe";
     assert_eq!(
         owner(&computer, InstallKind::UserWritable, person),
@@ -142,6 +147,36 @@ fn what_azworkspace_installed_is_its_own() {
     );
 }
 
+#[test]
+fn only_a_copy_of_azworkspace_takes_part_in_a_slow_rollout() {
+    let others = [
+        Owner::Homebrew,
+        Owner::Apt,
+        Owner::Dnf,
+        Owner::Pacman,
+        Owner::Flatpak,
+        Owner::Snap,
+        Owner::Winget,
+        Owner::WindowsStore,
+        Owner::System,
+        Owner::Elsewhere,
+        Owner::ReadOnly,
+    ];
+    for owner in others {
+        for channel in Channel::ALL {
+            assert_eq!(owner.audience(channel), Audience::NotifyOnly, "{owner:?}");
+        }
+        assert_eq!(
+            owner.is_of_the_person(),
+            owner == Owner::Elsewhere,
+            "{owner:?}"
+        );
+    }
+    assert_eq!(Owner::Manager.audience(Channel::Stable), Audience::Gated);
+    assert_eq!(Owner::Manager.audience(Channel::Beta), Audience::Tester);
+    assert!(Owner::Manager.is_of_the_person());
+}
+
 /// The person copies the line into a terminal.
 #[test]
 fn a_name_that_is_not_plain_gets_no_command() {
@@ -184,6 +219,6 @@ fn a_name_that_is_not_plain_gets_no_command() {
             "{command}"
         );
     }
-    let apt = "sudo apt update\nsudo apt install --only-upgrade azlin-writer";
+    let apt = "sudo apt update && sudo apt install --only-upgrade azlin-writer";
     assert_eq!(Owner::Apt.update_command(&writer()), apt);
 }

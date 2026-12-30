@@ -16,6 +16,7 @@ use alloc::{
 use crate::{
     css::DynamicCssProperty,
     dynamic_selector::EnvVariable,
+    limits::ContentLimits,
     props::property::{CssProperty, CssPropertyType},
 };
 
@@ -88,8 +89,9 @@ impl CustomPropertyMap {
     ///
     /// Later entries in `own` override earlier ones; `var()` references inside `own` resolve
     /// against the node's own definitions first and then `inherited`. Invalid definitions (cycles,
-    /// unresolved references without fallback, or values exceeding [`MAX_SUBSTITUTED_LEN`]) drop
-    /// the property at this node.
+    /// unresolved references without fallback, values exceeding [`MAX_SUBSTITUTED_LEN`], or one
+    /// for which [`ContentLimits::css_variable_bytes`] has no room left) drop the property at this
+    /// node.
     #[must_use]
     pub fn cascade(inherited: &Self, own: &[(&str, &str)]) -> Self {
         Self::cascade_if_changed(inherited, own).unwrap_or_else(|| inherited.clone())
@@ -113,6 +115,7 @@ impl CustomPropertyMap {
             stack: Vec::new(),
             cyclic: BTreeSet::new(),
             depth: 0,
+            room: ContentLimits::standard().css_variable_bytes,
         };
         let mut out = inherited.clone();
         let mut changed = false;
@@ -158,6 +161,9 @@ struct Substituter<'a, 'm> {
     cyclic: BTreeSet<&'a str>,
     /// Current nesting of [`Self::substitute`].
     depth: usize,
+    /// The bytes that the values of this node may still have together. Each is short
+    /// ([`MAX_SUBSTITUTED_LEN`]), but `--b: var(--a)` is 13 letters and as long as `--a`.
+    room: usize,
 }
 
 impl<'a> Substituter<'a, '_> {
@@ -173,7 +179,14 @@ impl<'a> Substituter<'a, '_> {
         let value = if self.cyclic.contains(name) {
             None
         } else {
-            value
+            // Those before it stand, those behind it that are short enough too.
+            value.filter(|value| match self.room.checked_sub(value.len()) {
+                Some(room) => {
+                    self.room = room;
+                    true
+                }
+                None => false,
+            })
         };
         self.done.insert(name, value.clone());
         value
@@ -397,3 +410,7 @@ fn parse_value(ty: CssPropertyType, raw: &str) -> Option<CssProperty> {
 fn parse_value(_ty: CssPropertyType, _raw: &str) -> Option<CssProperty> {
     None
 }
+
+#[cfg(test)]
+#[path = "custom_properties_test.rs"]
+mod custom_properties_test;

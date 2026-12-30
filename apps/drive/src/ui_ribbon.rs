@@ -66,6 +66,7 @@ use crate::{
     browse::Place,
     ids,
     model::{PaneShows, ViewLayout},
+    page_deploy::PageOf,
     sync_view::SyncAction,
     ui_location, with_state, DriveState,
 };
@@ -396,8 +397,8 @@ fn home_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
 fn page_button(s: &DriveState, app: &RefAny) -> RibbonButton {
     use crate::website_folder::Offer;
     match crate::website_folder::offer(s) {
-        Offer::Deploy => button(s, app, "cloud_upload", "azdrive-menu-deploy-azpages", Action::DeployToAzPages),
-        Offer::DeployOrPackage | Offer::Package => button(s, app, "web", "azdrive-ribbon-package-page", Action::PackageAsPage),
+        Offer::Deploy => button(s, app, "cloud_upload", "azdrive-menu-deploy-azpages", Action::DeployToAzPages(PageOf::Shown)),
+        Offer::DeployOrPackage | Offer::Package => button(s, app, "web", "azdrive-ribbon-package-page", Action::PackageAsPage(PageOf::Shown)),
     }
 }
 
@@ -415,7 +416,7 @@ fn share_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
             "azdrive-group-pages",
             vec![
                 large(page_button(s, app)),
-                large(button(s, app, "how_to_reg", "azdrive-ribbon-send-page", Action::SendPage)),
+                large(button(s, app, "how_to_reg", "azdrive-ribbon-send-page", Action::SendPage(PageOf::Shown))),
                 small(button(s, app, "outbox", "azdrive-ribbon-sent-pages", Action::SentPages)),
             ],
         ))
@@ -424,7 +425,7 @@ fn share_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
             vec![
                 large(button(s, app, "upload", "azdrive-ribbon-upload", Action::Upload)),
                 large(button(s, app, "download", "azdrive-ribbon-download", Action::Download)),
-                large(button(s, app, "link", crate::links::share_words(s), Action::Share)),
+                large(button(s, app, "link", actions::share_words(s), Action::Share)),
             ],
         ))
         .with_group(group(

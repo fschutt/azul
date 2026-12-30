@@ -9,7 +9,11 @@
 //! rights: a folder the user cannot write to is an error that names the package manager instead.
 
 use azlin_app_identity::AppIdentity;
-use std::path::{Path, PathBuf};
+use azlin_run_program::{process::Runs, windows_folder, Cap, Env, Output, Program, Run, Time, SYSTEM};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use azul_appkit::{
     anchors::{self, NoRootKey, UpdatePolicy},
@@ -541,21 +545,25 @@ pub fn shell_words(run: &[String]) -> String {
         .join(" ")
 }
 
+/// A package manager that has printed nothing for so long waits for something that does not come, for example for the lock of another one.
+const SILENT_INSTALL: Duration = Duration::from_secs(20 * 60);
+
 /// Runs one of [`PackageManager::install_runs`]' commands and waits for it (on a worker
 /// thread): its output's lines, or why it failed (its exit and its last line). The package
 /// manager asks for its own rights (pkexec's dialog).
 pub fn run_command(run: &[String]) -> Result<Vec<String>, String> {
-    let Some((program, args)) = run.split_first() else {
+    let Some((name, args)) = run.split_first() else {
         return Ok(Vec::new());
     };
-    let out = azlin_start_mode::no_console_window(&mut std::process::Command::new(program))
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("{program}: {e}"))?;
-    let mut lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .chain(String::from_utf8_lossy(&out.stderr).lines())
+    // Homebrew is not on the `PATH` of an app that was opened in the Finder
+    let program = Program::Usual(name.clone().into());
+    let env = Env::WholeOfThePerson { because: "the person's own settings of the package manager, for example HOMEBREW_NO_AUTO_UPDATE" };
+    let last = || Output::Kept(Cap::last(256 * 1024));
+    let run = Run::new(program, args, env, Time::NoLimit { because: "nobody knows how long the download takes" });
+    let ran = run.quiet(SILENT_INSTALL).out(last()).err(last()).run().map_err(|e| e.to_string())?;
+    let mut lines: Vec<String> = [ran.out.text(), ran.err.text()]
+        .iter()
+        .flat_map(|text| text.lines())
         .map(str::trim_end)
         .filter(|l| !l.is_empty())
         .map(String::from)
@@ -563,14 +571,11 @@ pub fn run_command(run: &[String]) -> Result<Vec<String>, String> {
     if lines.len() > 200 {
         lines.drain(..lines.len() - 200);
     }
-    if out.status.success() {
+    if ran.went_well() {
         Ok(lines)
     } else {
-        let last = lines.last().cloned().unwrap_or_default();
-        Err(match out.status.code() {
-            Some(code) => format!("{program} ended with {code}: {last}"),
-            None => format!("{program} was stopped: {last}"),
-        })
+        let last = lines.last().map_or("", String::as_str);
+        Err(format!("{name} {}: {last}", ran.end))
     }
 }
 
@@ -1068,11 +1073,10 @@ impl Shortcut {
                     quote(path),
                     quote(target)
                 );
-                let status = azlin_start_mode::no_console_window(&mut std::process::Command::new("powershell"))
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                    .status()
-                    .map_err(|e| format!("powershell: {e}"))?;
-                if status.success() {
+                let powershell = windows_folder().join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+                let words = ["-NoProfile", "-NonInteractive", "-Command", &script];
+                let ran = Run::new(Program::file(powershell), words, Env::ours(&[SYSTEM]), Time::AtMost(Duration::from_secs(60))).run().map_err(|e| e.to_string())?;
+                if ran.went_well() {
                     Ok(())
                 } else {
                     Err(format!("powershell could not make {}", path.display()))
@@ -1416,18 +1420,13 @@ pub fn round_for(fetching: &Fetching, app: &Installed) -> Result<Round, String> 
     let proof = fetching.policy().map_err(|e| e.to_string())?;
     let choices = fetching.updates.policy_for(app.entry.key);
     let manifest_url = fetching.manifest(app.entry, choices.channel)?;
-    let kind = if app.is_managed() {
-        InstallKind::UserWritable
-    } else {
-        InstallKind::ReadOnly
-    };
     Ok(Round {
         paths: fetching.places.app(app.entry.key),
         current_version: app.registration.version.clone(),
         manifest_url,
         channel: choices.channel,
         cohort: fetching.cohort,
-        audience: audience_for(kind, choices.channel),
+        audience: app.owner.audience(choices.channel),
         policy: proof,
         autoupdate: choices.autoupdate && app.is_managed(),
         skip_version: choices.skip_version,
@@ -1596,24 +1595,10 @@ pub fn process_alive(pid: u32) -> bool {
     if pid == 0 || pid == std::process::id() {
         return false;
     }
-    #[cfg(target_os = "linux")]
-    {
-        Path::new(&format!("/proc/{pid}")).exists()
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
-    #[cfg(windows)]
-    {
-        azlin_start_mode::no_console_window(&mut std::process::Command::new("tasklist"))
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+    match azlin_run_program::process::Process::of(pid) {
+        Ok(process) => process.runs() != Runs::No,
+        // the system does not say: then the app has not ended yet
+        Err(error) => !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput),
     }
 }
 
@@ -1623,13 +1608,10 @@ pub fn process_alive(pid: u32) -> bool {
 ///
 /// Why it could not be started.
 pub fn launch(binary: &Path) -> Result<(), String> {
-    std::process::Command::new(binary)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("{}: {e}", binary.display()))
+    let env = Env::WholeOfThePerson { because: "the person works in it, as if they had opened it themselves" };
+    let run = Run::new(Program::file(binary), [""; 0], env, Time::NoLimit { because: "the person closes it" });
+    // how it ends is between the person and the app
+    run.leave(|_| ()).map(drop).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------

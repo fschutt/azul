@@ -221,3 +221,16 @@ fn a_window_of_a_running_app_quantizes_the_optical_size_and_its_pages_do_not() {
     AppShared::new(&config).seed_window(&mut tested, &config);
     assert!(!tested.font_manager.settings.quantize_optical_size, "a test app keeps the exact size");
 }
+
+/// A debug server that a callback starts offers the elements of the page: the app keeps the components it was started with.
+#[cfg(feature = "debug-server")]
+#[test]
+fn the_components_of_the_start_are_there_while_the_app_runs() {
+    let config = AppConfig::create();
+    let there = AppShared::new(&config).component_map();
+    let names = |libraries: &azul_core::xml::ComponentLibraryVec| {
+        libraries.as_ref().iter().map(|library| (library.name.as_str().to_string(), library.components.as_ref().len())).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&there.libraries), names(&config.component_libraries));
+    assert!(there.libraries.as_ref().iter().any(|library| library.name.as_str() == "builtin" && !library.components.as_ref().is_empty()));
+}

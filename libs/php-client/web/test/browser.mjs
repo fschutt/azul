@@ -42,7 +42,8 @@ class Cache {
   }
   async put(request, response) {
     const copy = new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers });
-    if (this.browser.full && this.at(request).includes("/_azl/f/")) throw new DOMException("full", "QuotaExceededError");
+    const files = [...this.map.keys()].filter((url) => url.includes("/_azl/f/") && url !== this.at(request)).length;
+    if (files >= this.browser.room && this.at(request).includes("/_azl/f/")) throw new DOMException("full", "QuotaExceededError");
     this.browser.puts.push(this.at(request).slice(ORIGIN.length));
     this.map.set(this.at(request), copy);
   }
@@ -59,7 +60,7 @@ export class Browser {
     this.server = server;
     this.stores = new Map();
     this.puts = [];
-    this.full = false;
+    this.room = Infinity; // how many files of a site fit into the storage
     this.tabs = [];
     this.worker = null;
     this.held = new Set();

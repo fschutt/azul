@@ -29,9 +29,9 @@ fn caret_byte(info: &CallbackInfo, node: DomNodeId, cursor: &TextCursor) -> Opti
     usize::try_from(at).ok()
 }
 
-/// The engine's caret in `node`, as a byte offset into the engine's buffer.
+/// The caret in `node` of the keyboard whose text is heard, as a byte offset into the engine's buffer.
 pub(crate) fn engine_caret(info: &CallbackInfo, node: DomNodeId) -> Option<usize> {
-    let cursor = info.get_node_cursor_position(node)?;
+    let cursor = info.get_layout_window().heard_caret(node)?;
     caret_byte(info, node, &cursor)
 }
 
@@ -44,8 +44,8 @@ pub(crate) fn engine_selected_bytes(
     node: DomNodeId,
     text: &str,
 ) -> Option<(usize, usize)> {
-    let ranges = info.get_node_selection_ranges(node);
-    let range = *ranges.as_ref().first()?;
+    let ranges = info.get_layout_window().heard_selection(node);
+    let range = *ranges.first()?;
     let a = caret_byte(info, node, &range.start)?.min(text.len());
     let b = caret_byte(info, node, &range.end)?.min(text.len());
     let (from, to) = (a.min(b), a.max(b));

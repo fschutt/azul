@@ -397,6 +397,13 @@ impl Desk {
         Ok(Took { name, how })
     }
 
+    /// How many alerts of this server that nobody has seen yet still find a place in this room.
+    #[must_use]
+    pub fn free(&self, room: Room, now_ms: u64) -> usize {
+        let own = self.own();
+        self.numbers(own).free(room, now_ms, &|at| self.is_seen(&name_at(own, at)))
+    }
+
     fn alert_file(&self, name: &str) -> PathBuf {
         self.folder.join("alerts").join(format!("{name}.json"))
     }

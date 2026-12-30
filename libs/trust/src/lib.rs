@@ -169,6 +169,9 @@ fn read_trust(var: Option<&str>, home: Option<&Path>, stamp: &mut Stamp) -> Resu
     };
     let mut config = match object_of(&text) {
         Ok(Some(config)) => config,
+        // An editor empties the file before it writes it, and a full disk leaves it so: the list of blocked authorities was in it a moment ago.
+        // `/dev/null` is no file that anybody saves, and means none.
+        Ok(None) if path.is_file() => return broken(String::from("it is empty, as a save that was cut off leaves it. Write {} into it, or delete it")),
         Ok(None) => return Ok(TrustPems::default()),
         Err(why) => return broken(why),
     };

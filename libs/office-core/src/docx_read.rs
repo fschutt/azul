@@ -48,6 +48,12 @@ pub(crate) fn parse_options() -> ParseOptions {
     options
 }
 
+/// About what the reader holds in memory for the file at `bytes`: eight times its size (an estimate, not measured), and never more than it
+/// is allowed.
+pub(crate) fn holds(bytes: &[u8]) -> u64 {
+    (bytes.len() as u64).saturating_mul(8).min(MEMORY_BYTES)
+}
+
 /// The fonts that are monospace: a run in one is inline code.
 const MONOSPACE: [&str; 12] = [
     "courier", "courier new", "consolas", "menlo", "monaco", "lucida console", "source code pro", "dejavu sans mono", "liberation mono", "fira code", "cascadia code", "sf mono",
@@ -61,14 +67,11 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Read, Refusal> {
     let package = package::open(bytes, limits)?.expect(PackageKind::Docx)?;
     let report = report::docx(bytes, &package, &[]);
     let options = parse_options();
-    // A panic of the reader on a file it did not expect is a refusal where the build unwinds (tests, the e2e profile). The shipped
-    // profile aborts on a panic: there the reader is only as safe as it is tested (`flipped_and_cut_files_never_panic`).
-    let ir = std::panic::catch_unwind(|| {
-        OfficeDocument::from_reader_with(Cursor::new(bytes.to_vec()), DocumentFormat::Docx, &options)
+    let ir = crate::foreign::read(bytes.to_vec(), holds(bytes), move |bytes| {
+        OfficeDocument::from_reader_with(Cursor::new(bytes), DocumentFormat::Docx, &options)
             .map(|opened| opened.to_ir())
             .map_err(|e| e.to_string())
-    })
-    .map_err(|_| Refusal::Unreadable("the reader stopped on this file".to_string()))?
+    })?
     .map_err(Refusal::Unreadable)?;
     let (document, blocks_cut) = convert(&ir);
     Ok(Read { document, report, blocks_cut })

@@ -97,6 +97,12 @@ impl AzBackend {
         val.and_then(render_backend_from_env) == Some(AzBackend::Headless)
     }
 
+    /// Whether the `AZ_BACKEND` value `val` asks for the GPU by name.
+    #[must_use]
+    pub(crate) fn gpu_selected_by(val: Option<&str>) -> bool {
+        val.and_then(render_backend_from_env) == Some(AzBackend::Gpu)
+    }
+
     /// Resolves the backend from `ShellSettings::backend` (`AZ_BACKEND`), then
     /// `WindowCreateOptions.renderer.hw_accel`, defaulting to `AzBackend::Cpu`.
     pub fn resolve(

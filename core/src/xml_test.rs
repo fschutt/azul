@@ -236,6 +236,7 @@ mod tests {
     fn scan_external_resources_deep_nesting_ok() {
         let xml = Xml {
             root: vec![XmlNodeChild::Element(nested_divs(2000))].into(),
+            extent: DocumentExtent::Whole,
         };
         // Must simply return (no stack overflow); no resources in a plain tree.
         drop(xml.scan_external_resources());
@@ -845,6 +846,7 @@ mod autotest_generated {
     fn scan_external_resources_on_empty_document() {
         let xml = Xml {
             root: Vec::new().into(),
+            extent: DocumentExtent::Whole,
         };
         assert_eq!(xml.scan_external_resources().as_ref().len(), 0);
     }
@@ -852,6 +854,7 @@ mod autotest_generated {
     #[test]
     fn scan_external_resources_finds_every_element_kind() {
         let xml = Xml {
+            extent: DocumentExtent::Whole,
             root: vec![
                 elem(node("img", &[("src", "i.png")], vec![])),
                 elem(node(
@@ -2654,6 +2657,30 @@ mod autotest_generated {
             1,
             "only the <path> is part of the drawing"
         );
+    }
+
+    /// A drawing inside a drawing inside a drawing, with one stylesheet in the innermost: it is taken
+    /// once, by the outermost, whose rules reach all of them. Each level read it again, so 500 levels
+    /// parsed it 500 times.
+    ///
+    /// Mutation: the styles collected for an `<svg>` that lies in another one.
+    #[test]
+    fn a_stylesheet_in_nested_drawings_is_read_once() {
+        fn sheets(dom: &Dom) -> usize {
+            dom.css.as_ref().len() + dom.children.as_ref().iter().map(sheets).sum::<usize>()
+        }
+        let style = node("style", &[], vec![txt("path { fill: red; }")]);
+        let innermost = node(
+            "svg",
+            &[],
+            vec![elem(style), elem(node("path", &[], vec![]))],
+        );
+        let middle = node("svg", &[], vec![elem(innermost)]);
+        let outermost = node("svg", &[], vec![elem(middle)]);
+        let map = ComponentMap::default();
+        let dom = xml_node_to_dom_fast(&outermost, &map, false, None, 0).expect("ok");
+        assert_eq!(dom.css.as_ref().len(), 1, "the outermost has it");
+        assert_eq!(sheets(&dom), 1);
     }
 
     /// A prefix is not by itself foreign: `<svg:path>` is the same element as

@@ -13,12 +13,13 @@
 //! when AzWorkspace was started with the folder.
 
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
     sync::mpsc::{channel, Receiver, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
+use azlin_run_program::{Env, NotStarted, Program, Run, Time};
 use azlin_sdt::{
     framework::Framework,
     recognise::{recognise, Recognised},
@@ -32,11 +33,11 @@ use azul_appkit::{
 };
 
 use crate::{
-    actions::{page_source, Action},
+    actions::{page_folder, page_source},
     jobs::Job,
     offers,
     other_app::{azlin_dir, OtherApp},
-    page_deploy::PageJob,
+    page_deploy::{PageJob, PageOf},
     spawn, ui_git, DriveState,
 };
 
@@ -324,16 +325,6 @@ pub(crate) enum Offer {
     Package,
 }
 
-impl Offer {
-    pub(crate) fn actions(self) -> Vec<Action> {
-        match self {
-            Offer::Deploy => vec![Action::DeployToAzPages],
-            Offer::DeployOrPackage => vec![Action::DeployToAzPages, Action::PackageAsPage],
-            Offer::Package => vec![Action::PackageAsPage],
-        }
-    }
-}
-
 /// What stands in the menus for the folder.
 pub(crate) fn offer(s: &DriveState) -> Offer {
     match of(s).look() {
@@ -347,7 +338,7 @@ pub(crate) fn offer(s: &DriveState) -> Offer {
 /// Whether `/deploy` without a server's name goes to AzWorkspace. A folder that nobody could look at yet goes there too: AzWorkspace looks itself.
 pub(crate) fn is_for_azworkspace(s: &DriveState) -> bool {
     match of(s).look() {
-        Some(Look::Site(_) | Look::Unnamed) | None => STARTS_PROGRAMS && to_start(s).is_ok(),
+        Some(Look::Site(_) | Look::Unnamed) | None => STARTS_PROGRAMS && why_not(s, &PageOf::Shown).is_none(),
         Some(Look::NoWebsite | Look::Unreadable) => false,
     }
 }
@@ -388,21 +379,19 @@ impl NoDeploy {
     }
 }
 
-/// The folder and the program that takes it.
-fn to_start(s: &DriveState) -> Result<(PathBuf, PathBuf), NoDeploy> {
-    let (folder, _) = page_source(s).map_err(NoDeploy::Folder)?;
-    program().map(|program| (folder, program)).ok_or(NoDeploy::NoAzWorkspace)
-}
-
-/// Why the folder cannot be deployed now.
-pub(crate) fn why_not(s: &DriveState) -> Option<NoDeploy> {
-    to_start(s).err()
+/// Why the folder cannot be deployed now. The item of a menu is looked at when the command runs ([`deploy`]).
+pub(crate) fn why_not(s: &DriveState, of: &PageOf) -> Option<NoDeploy> {
+    let no_folder = match of {
+        PageOf::Shown => page_source(s).err().map(NoDeploy::Folder),
+        PageOf::Item { .. } => None,
+    };
+    no_folder.or_else(|| program().is_none().then_some(NoDeploy::NoAzWorkspace))
 }
 
 /// AzWorkspace that was started with a folder. A worker waits for its end.
 #[derive(Debug)]
 pub(crate) struct Started {
-    child: Child,
+    ended: Receiver<azlin_run_program::End>,
     folder: PathBuf,
     since: Instant,
 }
@@ -424,20 +413,31 @@ pub(crate) enum End {
 }
 
 impl Started {
+    /// Starts `program` with these words. It stays open when AzDrive ends.
+    fn of(program: Program, words: &[&OsStr], folder: PathBuf) -> Result<Started, NotStarted> {
+        let (tell, ended) = channel();
+        let env = Env::WholeOfThePerson { because: "the person works in it, as if they had opened it themselves" };
+        let run = Run::new(program, words, env, Time::NoLimit { because: "the person closes it" });
+        // drop: nobody waits for its end any more
+        run.leave(move |end| drop(tell.send(end)))?;
+        Ok(Started { ended, folder, since: Instant::now() })
+    }
+
     /// Waits until AzWorkspace ends: at once when its window was open already, else when that window is closed.
-    pub(crate) fn wait(mut self) -> End {
-        match self.child.wait() {
-            Ok(status) => end_of(status, self.since.elapsed(), &self.folder),
+    pub(crate) fn wait(self) -> End {
+        match self.ended.recv() {
+            Ok(end) => end_of(end, self.since.elapsed(), &self.folder),
             Err(_) => End::Failed(None),
         }
     }
 }
 
-fn end_of(status: ExitStatus, ran: Duration, folder: &Path) -> End {
+fn end_of(end: azlin_run_program::End, ran: Duration, folder: &Path) -> End {
     if ran > AT_ONCE {
         return End::Closed;
     }
-    match status.code() {
+    let code = if let azlin_run_program::End::Code(code) = end { Some(code) } else { None };
+    match code {
         Some(0) => End::Took,
         // `azul_appkit::one_program`: the window does not answer
         Some(1) => End::NoAnswer,
@@ -469,10 +469,10 @@ impl Task {
 }
 
 /// "Deploy to AzPages": AzWorkspace opens its form with the folder.
-pub(crate) fn deploy(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    match to_start(s) {
-        Ok((folder, program)) => start(info, app, s, Task::Deploy, folder, program),
-        Err(why) => s.error(Text::key(why.key())),
+pub(crate) fn deploy(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, of: &PageOf) {
+    match page_folder(s, of) {
+        Ok((folder, _)) => hand_over(info, app, s, Task::Deploy, folder),
+        Err(why) => s.warn(Text::key(why)),
     }
 }
 
@@ -485,11 +485,11 @@ pub(crate) fn hand_over(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveStat
 }
 
 fn start(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, task: Task, folder: PathBuf, program: PathBuf) {
-    match Command::new(program).arg(task.switch()).arg(&folder).stdin(Stdio::null()).spawn() {
-        Ok(child) => {
+    match Started::of(Program::file(program), &[OsStr::new(task.switch()), folder.as_os_str()], folder.clone()) {
+        Ok(started) => {
             println!("AZDRIVE_ASKED {} {}", task.switch().trim_start_matches('-'), folder.display());
             s.info(Text::key("azdrive-azworkspace-opens"));
-            spawn(info, app, s, Job::Page(PageJob::AzWorkspace(Started { child, folder, since: Instant::now() })));
+            spawn(info, app, s, Job::Page(PageJob::AzWorkspace(started)));
         }
         Err(error) => s.error(Phrase::new("azdrive-azworkspace-failed").arg("detail", error.to_string())),
     }

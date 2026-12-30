@@ -14,7 +14,9 @@ use azul_layout::e2e::links::Secret;
 #[cfg(feature = "debug-server")]
 use azul_layout::{e2e::links::Links, settings::{DebugKey, DEBUG_KEY_VAR}};
 
-use super::{caller, guard::{Access, Guard}};
+use azlin_run_program::peer;
+
+use super::guard::{Access, Guard};
 #[cfg(feature = "debug-server")]
 use super::guard::Opener;
 
@@ -29,37 +31,25 @@ use azul_layout::e2e::{
     LogCategory, LogLevel, LogMessageJson, ResponseData,
 };
 
-/// Initialize and start the debug server on `port`, returning the shared handle and receiver.
-///
-/// Binds `127.0.0.1:port` (exiting if taken), starts the HTTP server thread, registers `DEBUG_SERVER`,
-/// and blocks until ready. Called once from `run()` when `AZ_DEBUG=<port>` is set; subsequent calls
-/// return the existing handle without a new receiver.
-#[cfg(feature = "std")]
-#[cfg(feature = "debug-server")]
-pub fn start_debug_server(port: u16) -> (Arc<DebugServerHandle>, spmc::Receiver<DebugRequest>) {
-    start_debug_server_with_startup(
-        port,
-        Arc::new(crate::desktop::startup_timeline::StartupTimeline::disabled()),
-    )
+/// What a running app gets that starts the debug server from one of its callbacks (`CallbackInfo::start_http_server`): the requests to answer,
+/// and the components it was started with, the built-in ones and its own.
+#[cfg(all(feature = "std", feature = "debug-server"))]
+pub struct StartedByTheApp {
+    pub requests: spmc::Receiver<DebugRequest>,
+    pub components: Arc<Mutex<azul_core::xml::ComponentMap>>,
 }
 
-/// Variant of [`start_debug_server`] exposing `GET /startup` as JSON
-/// ([`crate::desktop::startup_timeline::StartupTimeline::to_json`]) when `AZ_STARTUP=1`.
-/// A port that cannot be bound ends the process, as it always did for `AZ_DEBUG`. The server makes its own key, and the link to it
-/// stands in the terminal.
-#[cfg(feature = "std")]
-#[cfg(feature = "debug-server")]
-pub fn start_debug_server_with_startup(
-    port: u16,
-    startup: Arc<crate::desktop::startup_timeline::StartupTimeline>,
-) -> (Arc<DebugServerHandle>, spmc::Receiver<DebugRequest>) {
-    match start_debug_server_checked(port, &DebugKey::NotGiven, Opener::Terminal, startup) {
-        Ok(started) => started,
-        Err(why) => {
-            eprintln!("{why}");
-            std::process::exit(1);
-        }
-    }
+/// Starts the server for a callback of the app `app`. It listens with the key that the app's own start was given (`AZ_DEBUG_KEY`), as the
+/// server of `AZ_DEBUG=<port>` does: a script that sends its key is let in by both.
+///
+/// # Errors
+///
+/// [`start_debug_server_checked`]'s: the app is running, with work of the person in it, so nothing here ends the process.
+#[cfg(all(feature = "std", feature = "debug-server"))]
+pub fn start_by_the_app(port: u16, app: &crate::desktop::shell2::common::app_shared::AppShared) -> Result<StartedByTheApp, String> {
+    let given = &app.settings().layout.e2e.debug_key;
+    let (_handle, requests) = start_debug_server_checked(port, given, Opener::Terminal, app.startup_handle())?;
+    Ok(StartedByTheApp { requests, components: Arc::new(Mutex::new(app.component_map())) })
 }
 
 /// The key of one run, or the word of one link: random bytes of the system.
@@ -74,7 +64,7 @@ fn fresh_secret() -> Result<Secret, getrandom::Error> {
     Ok(Secret::from_random(bytes))
 }
 
-/// [`start_debug_server_with_startup`] that says why it could not start instead of ending the process.
+/// Starts the debug server on `127.0.0.1:port` and returns when it answers. `GET /startup` gives the marks of `startup`.
 ///
 /// `port` 0 asks the system for a free one. The server answers only requests that carry the key of this
 /// run ([`Guard`]): the one that was `given`, or one it makes. The returned handle has the port, never the
@@ -442,7 +432,7 @@ fn handle_http_connection(
     let path = guard.inside(parts[1]);
 
     // Who may ask: this computer's own names, the server's own page, and only whoever holds the key.
-    let access = guard.judge(method, parts[1], &request, &|| caller::of(stream), std::time::Instant::now());
+    let access = guard.judge(method, parts[1], &request, &|| peer::owner_of(stream), std::time::Instant::now());
     match access {
         Access::Open => {}
         Access::Enter { to } => {

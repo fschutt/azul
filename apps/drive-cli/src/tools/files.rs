@@ -10,6 +10,7 @@ use std::{
 use azlin_drop::stream::StreamMeta;
 use azul_storage::{
     key::local_file_name,
+    shortcuts::{self, FileServers},
     verbs::{
         self,
         stream::{copy_object, open_stream, put_stream, Copied, Opened, StreamOptions, Unopened},
@@ -222,11 +223,15 @@ pub fn get(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let (got, shown_to) = match target {
         Target::Stdout => (read(&mut *cx.io.stdout)?, "-".to_string()),
         Target::File(path) => {
-            let refused = |why: &dyn std::fmt::Display| Failure::new(exit::REFUSED, "git-settings", format!("get: {} is not written: {why}", path.display()));
-            can_come(&path).map_err(|why| refused(&why))?;
+            let refused = |code: &str, why: &dyn std::fmt::Display| Failure::new(exit::REFUSED, code, format!("get: {} is not written: {why}", path.display()));
+            can_come(&path).map_err(|why| refused("git-settings", &why))?;
             let mut part = perm::PartFile::create(&path, 0o600, cx.parsed.has("force"))?;
             let got = read(part.writer())?;
-            part.commit_if(&|folder, name| can_come_into(folder, name).map_err(|why| refused(&why)))?;
+            let mut whole = fs::File::open(part.path()).map_err(|why| Failure::io(&part.path().display().to_string(), &why))?;
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            shortcuts::can_come(&name, &mut whole, &FileServers::default()).map_err(|why| refused("shortcut", &why))?;
+            drop(whole);
+            part.commit_if(&|folder, name| can_come_into(folder, name).map_err(|why| refused("git-settings", &why)))?;
             (got, path.display().to_string())
         }
     };

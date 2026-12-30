@@ -10702,7 +10702,7 @@ fn eval_assert_scroll(
 /// OFF by default, on purpose: a missing reference must be RED, never a silent
 /// "record whatever azul does today and call it expected".
 #[cfg(feature = "std")]
-const fn e2e_record_mode(callback_info: &azul_layout::callbacks::CallbackInfo) -> bool {
+fn e2e_record_mode(callback_info: &azul_layout::callbacks::CallbackInfo) -> bool {
     callback_info
         .get_layout_window()
         .settings
@@ -15854,9 +15854,10 @@ fn fp_clipboard(m: &azul_layout::managers::clipboard::ClipboardManager) -> Manag
     ManagerFingerprint::new(
         usize::from(m.has_paste_content()) + usize::from(m.has_copy_content()),
         format!(
-            "paste={}({paste}) copy={}({copy})",
+            "paste={}({paste}) copy={}({copy}) answer={:?}",
             m.has_paste_content(),
-            m.has_copy_content()
+            m.has_copy_content(),
+            m.copy_answer()
         ),
     )
 }
@@ -27004,6 +27005,15 @@ fn serve_debug_event(
                 };
 
                 let mut map_guard = component_map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let names = super::names::check_library(&map_guard, &lib_name).and_then(|()| {
+                    let new = new_lib.components.as_ref().iter();
+                    new.map(|def| super::names::check_component(&map_guard, &lib_name, def.id.name.as_str())).collect::<Result<(), String>>()
+                });
+                if let Err(e) = names {
+                    drop(map_guard);
+                    send_err(request, e);
+                    return needs_update;
+                }
                 let there = map_guard.libraries.as_ref().iter().find(|l| l.name.as_str() == lib_name);
                 // A file does not put its components in the place of the built-in ones.
                 if there.is_some_and(|l| !l.modifiable) {
@@ -27153,6 +27163,9 @@ fn serve_debug_event(
             {
                 drop(map_guard);
                 send_err(request, format!("Library '{name}' already exists"));
+            } else if let Err(e) = super::names::check_library(&map_guard, name) {
+                drop(map_guard);
+                send_err(request, e);
             } else {
                 let new_lib = ComponentLibrary {
                     name: AzString::from(name.as_str()),
@@ -27219,6 +27232,11 @@ fn serve_debug_event(
             use azul_css::corety::AzString;
 
             let mut map_guard = component_map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(e) = super::names::check_component(&map_guard, library, name) {
+                drop(map_guard);
+                send_err(request, e);
+                return needs_update;
+            }
             let empty_libs = ComponentLibraryVec::from_const_slice(&[]);
             let mut libs =
                 core::mem::replace(&mut map_guard.libraries, empty_libs).into_library_owned_vec();

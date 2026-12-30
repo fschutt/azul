@@ -18,12 +18,12 @@
 //!   `CallbackInfo::get_biometric_result()` and the device capability via the sync availability
 //!   accessor.
 //!
-//! No platform deps (`SUPER_PLAN_2` §0.5). The two queues are [`BiometricChannels`], owned by the
-//! app (`AppServices`) and shared by its windows, not by the process.
+//! No platform deps (`SUPER_PLAN_2` §0.5). The two queues are [`BiometricChannels`]; each window
+//! has its own.
 
 use alloc::vec::Vec;
 
-use super::shared_queue::SharedQueue;
+use super::{open_prompts::take_answers, shared_queue::SharedQueue};
 
 // `BiometricKind` / `BiometricResult` / `BiometricPrompt` live in
 // `azul-core` so the request config can cross the FFI without a cyclic
@@ -180,8 +180,8 @@ impl EventProvider for BiometricManager {
 /// [`BiometricManager::set_last_result`]. A callback (e.g. an unlock button's `on_click`) parks
 /// its prompt in `requests` through `CallbackInfo::request_biometric_auth`; decoupling via a
 /// queue keeps the request callable from any callback without threading the window's backend
-/// handle through `CallbackInfo`, and keeps `azul-layout` platform-free. Every window of an app
-/// holds clones of the app's pair (`LayoutWindow::join_app`).
+/// handle through `CallbackInfo`, and keeps `azul-layout` platform-free. Each window has queues of
+/// its own ([`BiometricChannels::for_window`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BiometricChannels {
     /// Prompts a callback queued, waiting for the dll's layout pass to hand them to the native
@@ -189,6 +189,9 @@ pub struct BiometricChannels {
     pub requests: SharedQueue<BiometricPrompt>,
     /// Outcomes the platform backend parked, in arrival order; the last one applied wins.
     pub results: SharedQueue<BiometricResult>,
+    /// The `results` of windows that closed while an answer was due: this window took their open
+    /// prompts over (`LayoutWindow::adopt_prompts`).
+    pub results_of_closed: Vec<SharedQueue<BiometricResult>>,
     /// The scripted user the STAND-INS answer from (the headless / test keyring and the test
     /// run's biometric gate): what is enrolled and what the user does at each sheet. The e2e
     /// scenarios and the tests script it; a real backend never reads it.
@@ -196,6 +199,26 @@ pub struct BiometricChannels {
 }
 
 impl BiometricChannels {
+    /// The channels of a window that joins the app of `self`: a prompt that this window asks for is
+    /// started by this window, and the answer comes back to it. When two windows shared one queue,
+    /// the one whose pass came first took both.
+    #[must_use]
+    pub fn for_window(&self) -> Self {
+        Self {
+            requests: SharedQueue::default(),
+            results: SharedQueue::default(),
+            results_of_closed: Vec::new(),
+            user: self.user.clone(),
+        }
+    }
+
+    /// Takes the answers for this window, also those it took over from a closed window. `awaited` is
+    /// the number of prompts that have no answer yet.
+    #[must_use]
+    pub fn take_answers(&mut self, awaited: u32) -> Vec<BiometricResult> {
+        take_answers(&self.results, &mut self.results_of_closed, awaited)
+    }
+
     /// MWA-C-biometric: true while requests are parked in the queue but not yet dispatched.
     ///
     /// The capability pump's arming check must count these - `has_pending_async` only sees
