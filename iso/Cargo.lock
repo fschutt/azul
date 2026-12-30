@@ -606,6 +606,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-enroll",
  "azlin-groupkeys",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",

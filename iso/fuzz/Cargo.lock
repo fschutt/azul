@@ -803,6 +803,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-erasure",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-links",

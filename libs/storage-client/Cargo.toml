@@ -37,6 +37,8 @@ azlin-crypto = { path = "../crypto", default-features = false, features = ["os-r
 azlin-enroll = { path = "../enroll" }
 # The keys of the groups in a team.
 azlin-groupkeys = { path = "../groupkeys" }
+# Whether signed entries show that this device is out, or who made a file request.
+azlin-guest-proof = { path = "../guest-proof" }
 azlin-keys = { path = "../keys", default-features = false }
 azlin-known = { path = "../known" }
 # The server proves its key for this one connection.
@@ -64,6 +66,8 @@ tokio = { version = "1", default-features = false, features = ["io-util", "macro
 zeroize = "1.8"
 
 [dev-dependencies]
+# Companies with real keys and real entries.
+azlin-guest-proof = { path = "../guest-proof", features = ["testkit"] }
 azlin-keys = { path = "../keys", default-features = false, features = ["test-support"] }
 # Maps and keys made up for tests.
 azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
