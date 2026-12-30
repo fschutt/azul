@@ -27,6 +27,7 @@
 //! | `access`, `Principal`: what a node checks per connection | [`access`](mod@access) | 2.4, 5.15 M6 |
 //! | `settle`, `settle_stored`: entries that wait for their time | [`waits`] | 7.5 |
 //! | `takes`, `Takes`: what an order needs, before anybody signs it | [`takes`] | 7.5 |
+//! | `fits_the_heads`: no entry is later than its head, or older than a head without it | [`fits_the_heads`] | 5.9 |
 //! | `check_tables`: the tables beside a new key | [`tables`] | 5.9 |
 //! | `Writers`: who could write at an earlier moment, for the check of the space's log | [`writers`] | 5.9, 5.13 |
 //! | `RoleThen`: what an author was at that moment, for orders with a rule of their own | [`standing`](Writers::standing) | 5.9 |
@@ -205,7 +206,7 @@ pub use state::{
     MAX_ENTRIES, MAX_GRANTS, MAX_LOG_ENDS, MAX_REQUESTS, STATE_HASH_DOMAIN,
 };
 pub use tables::check_tables;
-pub use waits::{settle, settle_stored, settle_to_head, MOST_WAITING};
+pub use waits::{fits_the_heads, settle, settle_stored, settle_to_head, MOST_WAITING};
 pub use writers::{Due, DueReason, Writers};
 
 /// The ids of the mutation guards of this crate (`azlin_seams::mutant!`), each at one decision that a
@@ -218,7 +219,7 @@ pub use writers::{Due, DueReason, Writers};
 /// as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16b, S47a (the escalation lane attacks the same rules).
-pub const MUTANT_IDS: [&str; 90] = [
+pub const MUTANT_IDS: [&str; 93] = [
     "spaces_access_archived_writable",
     "spaces_access_external_ignores_account",
     "spaces_access_groups_ignored",
@@ -228,8 +229,10 @@ pub const MUTANT_IDS: [&str; 90] = [
     "spaces_archived_unchecked",
     "spaces_audit_space_unchecked",
     "spaces_capability_any_secret_accepted",
+    "spaces_capability_counts_at_once",
     "spaces_capability_manager_allowed",
     "spaces_capability_paid_by_grantee",
+    "spaces_capability_policy_unchecked",
     "spaces_chain_unchecked",
     "spaces_charge_archived_unchecked",
     "spaces_charge_cap_off_by_one",
@@ -289,6 +292,7 @@ pub const MUTANT_IDS: [&str; 90] = [
     "spaces_revoke_no_stop_serving",
     "spaces_root_anywhere",
     "spaces_second_create_allowed",
+    "spaces_seen_head_unchecked",
     "spaces_signature_unchecked",
     "spaces_signer_window_off_by_one",
     "spaces_signer_window_open_ended",
