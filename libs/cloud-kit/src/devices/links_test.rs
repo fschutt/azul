@@ -1,21 +1,13 @@
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::Mutex,
-};
+use std::sync::MutexGuard;
 
 use azlin_linkkit::{
     testing::{send_to, shared, Packs, Storage, NOON, SPACE},
     visit::{Next, Program, Shown, Visit},
 };
-use azlin_regbase::MemberId;
-use azlin_seams::Secret;
-use azlin_wire::{
-    ids::{Again, LinkRevision},
-    values::Amount,
-    verbs::{LinkGrants, LinkUse},
-};
+use azlin_wire::verbs::LinkGrants;
 
 use super::*;
+use crate::devices::links_memory::{revision, Inside, LinksInMemory};
 
 const BASE: &str = "https://drive.azlin.io";
 const FILES: [(&str, &[u8]); 2] = [
@@ -23,263 +15,21 @@ const FILES: [(&str, &[u8]); 2] = [
     ("Offer/price.txt", b"12 EUR"),
 ];
 
-/// A storage in memory that keeps links, and the keys of the space.
-#[derive(Default)]
-struct Memory {
-    inside: Mutex<Inside>,
-    /// How often the space has got a new key.
-    rekeyed: Mutex<u32>,
-}
-
-#[derive(Default)]
-struct Inside {
-    lists: BTreeMap<PackId, Vec<u8>>,
-    links: BTreeMap<PublicLinkId, Link>,
-    created: Vec<(LinkCreate, LinkParts)>,
-    grants: Option<LinkGrants>,
-    /// So many of the next answers get lost after the work was done.
-    loses: usize,
-    /// What it says to the next question in place of doing it.
-    made: VecDeque<LinkMade>,
-    updated: VecDeque<Result<LinkUpdated, Fault>>,
-    revokes: Vec<usize>,
-    due: Option<RekeyReason>,
-}
-
-impl Inside {
-    fn answers<T>(&mut self, said: T) -> Result<T, Fault> {
-        if self.loses == 0 {
-            return Ok(said);
-        }
-        self.loses -= 1;
-        Err(Fault::NoAnswer(NotDone::Unknown(azlin_client::Lost::Ended)))
-    }
-}
-
-fn revision(number: u64) -> LinkRevision {
-    LinkRevision::new(number).unwrap()
-}
-
-fn row(ask: &LinkCreate, parts: &LinkParts) -> Link {
-    Link {
-        link: ask.link,
-        space: ask.space,
-        by: MemberId::from_bytes([1; 16]),
-        made: NOON,
-        kind: ask.kind,
-        manifest: ask.manifest.clone(),
-        options: ask.options.clone(),
-        password: match parts.password {
-            Setting::Is(_) => Switch::On,
-            Setting::Unset => Switch::Off,
-        },
-        state: LinkState::Open,
-        used: LinkUse {
-            downloads: Amount::of(0),
-            bytes: Amount::of(0),
-            devices: Amount::of(0),
-            first_open: Setting::Unset,
-            last_open: Setting::Unset,
-        },
-        request: ask.request.clone(),
-        comments: ask.comments.clone(),
-        changed: revision(1),
-        own: Setting::Is(parts.own.clone()),
-    }
-}
-
-impl LinkStorage for Memory {
-    fn store(&self, space: SpaceId, list: SealedPack) -> Result<(), Fault> {
-        assert_eq!(space, SPACE);
-        self.inside
-            .lock()
-            .unwrap()
-            .lists
-            .insert(list.id(), list.into_bytes());
-        Ok(())
-    }
-
-    fn read(&self, _space: SpaceId, list: PackId) -> Result<Found<Vec<u8>>, Fault> {
-        let found = self.inside.lock().unwrap().lists.get(&list).cloned();
-        Ok(found.map_or(Found::NotThere, Found::Here))
-    }
-
-    fn is_named(&self, _space: SpaceId, _list: PackId) {}
-
-    fn create(&self, ask: &LinkCreate, parts: &LinkParts) -> Result<LinkMade, Fault> {
-        let mut inside = self.inside.lock().unwrap();
-        let ObjectName::Pack { id } = &ask.manifest else {
-            panic!("{:?}", ask.manifest)
-        };
-        assert!(
-            inside.lists.contains_key(id),
-            "the list goes up before the link"
-        );
-        let was_there = inside.links.contains_key(&ask.link);
-        inside.created.push((ask.clone(), parts.clone()));
-        if let Some(said) = inside.made.pop_front() {
-            return Ok(said);
-        }
-        inside.links.insert(ask.link, row(ask, parts));
-        let again = if was_there {
-            Again::Already
-        } else {
-            Again::Now
-        };
-        inside.answers(LinkMade::Now {
-            again,
-            time: NOON,
-            forced: List::new(vec![LinkOption::Expires]).unwrap(),
-            changed: revision(1),
-        })
-    }
-
-    fn update(&self, ask: &LinkUpdate, beside: Beside<'_>) -> Result<LinkUpdated, Fault> {
-        let mut inside = self.inside.lock().unwrap();
-        if let Some(said) = inside.updated.pop_front() {
-            return said;
-        }
-        match (&ask.change, beside) {
-            (
-                LinkUpdating::Rotate {
-                    to,
-                    manifest,
-                    request,
-                    title,
-                    message,
-                    ..
-                },
-                Beside::Parts(parts),
-            ) => {
-                if let Some(mut link) = inside.links.remove(&ask.link) {
-                    link.link = *to;
-                    link.manifest = manifest.clone();
-                    link.request = request.clone();
-                    link.options.title = title.clone();
-                    link.options.message = message.clone();
-                    link.own = Setting::Is(parts.own.clone());
-                    inside.links.insert(*to, link);
-                }
-                inside.answers(LinkUpdated::Rotated {
-                    again: Again::Now,
-                    changed: revision(2),
-                })
-            }
-            (LinkUpdating::Repoint { manifest }, Beside::Grants(grants)) => {
-                inside.grants = Some(grants.clone());
-                inside.links.get_mut(&ask.link).unwrap().manifest = manifest.clone();
-                inside.answers(now())
-            }
-            (LinkUpdating::Pause, Beside::Nothing) => {
-                let by = List::new(vec![PausedBy::Owner]).unwrap();
-                inside.links.get_mut(&ask.link).unwrap().state = LinkState::Paused { by };
-                inside.answers(now())
-            }
-            (LinkUpdating::Resume, Beside::Nothing) => {
-                inside.links.get_mut(&ask.link).unwrap().state = LinkState::Open;
-                inside.answers(now())
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn revoke(&self, ask: &LinkRevoke) -> Result<Vec<LinkEnded>, Fault> {
-        let mut inside = self.inside.lock().unwrap();
-        let asked = ask.links.as_slice();
-        inside.revokes.push(asked.len());
-        let ended = asked.iter().map(|link| match inside.links.remove(link) {
-            Some(_) => LinkEnded::Now,
-            None => LinkEnded::NotThere,
-        });
-        let ended = ended.collect();
-        inside.answers(ended)
-    }
-
-    /// Two links on a page.
-    fn page(&self, of: LinksOf, after: AfterLink) -> Result<LinkPage, Fault> {
-        let inside = self.inside.lock().unwrap();
-        let asked = |link: &&Link| match of {
-            LinksOf::Everything => panic!("only the links of this space are shown"),
-            LinksOf::Space { space } => link.space == space,
-            LinksOf::One { link: one } => link.link == one,
-        };
-        let behind = inside
-            .links
-            .values()
-            .filter(asked)
-            .filter(|link| match after {
-                AfterLink::Start => true,
-                AfterLink::Link { link: before } => before < link.link,
-            });
-        let mut links: Vec<Link> = behind.take(3).cloned().collect();
-        let more = links.len() == 3;
-        links.truncate(2);
-        let last = links.last().map(|link| AfterLink::Link { link: link.link });
-        Ok(LinkPage {
-            links,
-            next: last.filter(|_| more),
-        })
-    }
-
-    fn key_due(&self, _space: SpaceId) -> Result<Option<RekeyReason>, Fault> {
-        Ok(self.inside.lock().unwrap().due)
-    }
-}
-
-fn now() -> LinkUpdated {
-    LinkUpdated::Now {
-        again: Again::Now,
-        forced: List::new(Vec::new()).unwrap(),
-        changed: revision(2),
-    }
-}
-
-impl Memory {
-    fn newest_epoch(&self) -> Epoch {
-        Epoch::new(1 + *self.rekeyed.lock().unwrap()).unwrap()
-    }
-}
-
-impl Keys for Memory {
-    fn newest(&self) -> Result<SealKey, DriveError> {
-        match self.numbered(self.newest_epoch()) {
-            Read::Known(key) => Ok(key),
-            Read::NotThere | Read::NotKnown(_) => panic!("the newest key is there"),
-        }
-    }
-
-    fn numbered(&self, epoch: Epoch) -> Read<SealKey> {
-        if epoch > self.newest_epoch() {
-            return Read::NotThere;
-        }
-        Read::Known(SealKey {
-            epoch,
-            key: Secret::from_bytes([u8::try_from(epoch.get()).unwrap(); 32]),
-        })
-    }
-}
-
 /// Anna's device, the storage behind it, and the packs of the files of her space.
 struct World {
-    memory: Arc<Memory>,
+    memory: Arc<LinksInMemory>,
     links: SpaceLinks,
 }
 
 impl World {
     fn new() -> World {
-        let memory = Arc::new(Memory::default());
-        World {
-            links: SpaceLinks {
-                storage: Arc::clone(&memory) as Arc<dyn LinkStorage>,
-                keys: Arc::clone(&memory) as Arc<dyn Keys>,
-                space: SPACE,
-            },
-            memory,
-        }
+        let memory = Arc::new(LinksInMemory::default());
+        let links = memory.links();
+        World { memory, links }
     }
 
-    fn inside(&self) -> std::sync::MutexGuard<'_, Inside> {
-        self.memory.inside.lock().unwrap()
+    fn inside(&self) -> MutexGuard<'_, Inside> {
+        self.memory.inside()
     }
 
     fn only(&self) -> Mine {
