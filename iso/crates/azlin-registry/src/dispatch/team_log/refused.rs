@@ -183,6 +183,8 @@ closed_enum! {
         LockWithoutNewKey = 3 => "lock_without_new_key",
         /// A device that goes makes the next key.
         NewKeyFromTheOneWhoGoes = 4 => "new_key_from_the_one_who_goes",
+        /// It names somebody, and the sealed name is not beside it.
+        WithoutItsNames = 5 => "names_missing",
     }
 }
 
@@ -193,6 +195,7 @@ impl From<BadChange> for NotAdded {
             BadChange::NoWayBackIn => Apart::NoWayBackIn,
             BadChange::LockWithoutNewKey => Apart::LockWithoutNewKey,
             BadChange::NewKeyFromTheOneWhoGoes => Apart::NewKeyFromTheOneWhoGoes,
+            BadChange::WithoutItsNames => Apart::WithoutItsNames,
         })
     }
 }

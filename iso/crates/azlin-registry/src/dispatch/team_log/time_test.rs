@@ -9,7 +9,7 @@ use super::state::{team_as_it_stands, team_at};
 use super::{AddsAs, NotAdded};
 use crate::digest::registry_digest;
 use crate::entries::{LogMark, LogOf};
-use crate::store::RegistryRead;
+use crate::store::{Overlay, RegistryRead};
 
 const AN_HOUR: u64 = 3_600;
 
@@ -102,6 +102,29 @@ fn a_stop_without_agreed_time_still_stops() {
     for team in [&*bed.team(later), &*read_anew] {
         assert_eq!(team.waiting().count(), 0);
         assert!(!phone_is_in(team, at(later)));
+    }
+}
+
+/// Alice's laptop has read a signed end of the log before it sends the stop. A device refuses a new entry whose time lies more than a minute before
+/// such an end that it has seen without the entry. So both get their time from the same rule, and not one of them from the clock.
+#[test]
+fn a_stop_after_a_head_without_agreed_time_counts() {
+    let mut bed = Bed::open();
+    let phone = bed.phone_comes_with_the_paper(20);
+    bed.must(AddsAs::Recovering, phone, 20);
+    let (thief, end) = (place(&bed), 20 + 2 * A_DAY);
+    bed.loses_the_time(end - AN_HOUR);
+    for now in [end - 60, end + 3 * AN_HOUR] {
+        let (_, signed) = stands(&bed, now);
+        let stop = says(ALICES_LAPTOP, Op::Stop { entry: thief });
+        let stop = bed.order(AddsAs::Member, bed.change(vec![stop], Vec::new(), now));
+        let applied = bed.applied(&bed.fx.reg, &stop, now);
+        let mut after = Overlay::new(&bed.fx.reg);
+        after.push(&applied.expect("the store answers").changes);
+        let entry = after.log_end(&bed.account, &LogOf::Team);
+        let entry = entry.expect("the store answers").expect("the stop");
+        assert_ne!(entry.hash, thief.hash, "the stop stands there");
+        assert_eq!(entry.time, signed);
     }
 }
 
