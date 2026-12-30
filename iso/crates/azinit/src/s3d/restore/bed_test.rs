@@ -5,16 +5,14 @@ use azlin_proto::raft::{ExemptReason, ObjectMeta, QuotaCheck, RaftRequest};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, AccountKind, LeaderTime, MemberId, SpaceId};
 use azlin_registry::restore::coming::{all_back, ComesBack};
-use azlin_registry::space_rows::{
-    HistoryDays, LockRule, SpaceFact, SpaceKind, SpaceRow, SpaceRowOf,
-};
+use azlin_registry::space_rows::{SpaceFact, SpaceRowOf};
 use azlin_registry::sync_rows::{
     FilesBack, Gone, NewestRestores, ObjectRow, RestoreRow, SyncFact, SyncRow,
 };
 use azlin_registry::testkit::Fixture;
 use azlin_registry::{Change, RegistryStore};
 use azlin_seams::{Hash48, RestoreEpoch};
-use azlin_spaces::HistoryMode;
+use azlin_spaces::{HistoryDays, HistoryMode, LockRule, SpaceKind, SpaceRow};
 use azlin_wire::ids::{Named, ObjectName, RepositoryName};
 
 use crate::s3d::meta::db::moves::{newest, Newest};
