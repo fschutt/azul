@@ -274,6 +274,16 @@ fn c4_every_ctx_constructor_makes_one_canonical_text_that_parses_back() {
             CtxKind::Recovery,
         ),
         (
+            Ctx::recovery(&member, RecoveryMethod::Contacts),
+            format!("recovery/{member}/contacts"),
+            CtxKind::Recovery,
+        ),
+        (
+            Ctx::older_person(&member, e(2)),
+            format!("person/{member}/epoch/2"),
+            CtxKind::Person,
+        ),
+        (
             Ctx::recovery(&member, RecoveryMethod::Prf),
             format!("recovery/{member}/prf"),
             CtxKind::Recovery,
