@@ -158,9 +158,16 @@ impl<S: Store> Inner<S> {
             Ok(Verdict::NotMet) => return Err(other_head(&self.head(&place).await?)),
             Ok(Verdict::Full) => return Err(self.full(&entered.bucket, room).await),
             Ok(Verdict::NoUpload) => return Err(Refused::NotNow),
+            Err(Refused::TooFew) => {
+                // the commit was never logged; the bytes give their room back
+                self.store.forget(&written).await;
+                return Err(Refused::TooFew);
+            }
             // Nobody knows whether it counted. The client could find out, and this node can do it sooner.
             Err(_) => match self.settle(&written, &place, &mark).await? {
                 Fate::Counted(version) => version,
+                // the head there is not this one. It may have counted for a moment, and another device was faster
+                // with the next one than this node with its look
                 Fate::Never => return Err(Refused::NotNow),
             },
         };

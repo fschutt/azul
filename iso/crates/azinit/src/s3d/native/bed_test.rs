@@ -32,7 +32,7 @@ use azlin_seams::Epoch;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{MapEpoch, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
-use azlin_wire::refuse::Refusal;
+use azlin_wire::refuse::{Refusal, WhyWait};
 use azlin_wire::values::{CredentialBytes, ObjectLength, PublicKey, ReadBytes, Signatures};
 use azlin_wire::verbs::{
     Caller, Condition, Covers, HasMap, Hello, HelloBody, HowMuch, Load, ObjectClass, ObjectGet,
@@ -77,6 +77,17 @@ pub(crate) enum Fault {
     LostBefore(&'static str),
     /// The next entry of this kind counts, and its answer gets lost.
     LostAfter(&'static str),
+    /// The group has no leader for every entry of this kind: nothing is logged. It stays so until the test ends it.
+    NoLeaderFor(&'static str),
+    /// The next entry of this kind counts, its answer gets lost, and from then on the group has no leader.
+    LostAfterThenNoLeader(&'static str),
+    /// The group has no leader until the test ends it: no entry is logged and no row is read.
+    NoLeader,
+}
+
+/// What the node says while nobody leads the group: nothing was logged.
+fn no_leader() -> NodeError {
+    NodeError::Unavailable("no majority: no leader (test)".to_string())
 }
 
 /// What the tests change while the node runs.
@@ -183,6 +194,17 @@ impl Desk {
         }
     }
 
+    /// From now on so many disks of the node take no new bytes.
+    pub(crate) fn fill_disks(&self, count: u32) {
+        for disk in 1..=count {
+            let fault = DiskFault {
+                fail_writes: true,
+                ..DiskFault::default()
+            };
+            self.stage.faults.set(&format!("azlin-data{disk}"), fault);
+        }
+    }
+
     /// The entries that the metadata group got, by their kinds.
     pub(crate) fn entries(&self) -> Vec<&'static str> {
         self.group.kinds()
@@ -201,7 +223,14 @@ impl Desk {
     fn unread(&self) -> Result<(), NodeError> {
         match self.around().fault {
             Some(Fault::NoRows) => Err(NodeError::Internal("the disk (test)".to_string())),
-            Some(Fault::LostBefore(_) | Fault::LostAfter(_)) | None => Ok(()),
+            Some(Fault::NoLeader) => Err(no_leader()),
+            Some(
+                Fault::LostBefore(_)
+                | Fault::LostAfter(_)
+                | Fault::NoLeaderFor(_)
+                | Fault::LostAfterThenNoLeader(_),
+            )
+            | None => Ok(()),
         }
     }
 
@@ -209,6 +238,10 @@ impl Desk {
     fn propose_now(&self, mut request: RaftRequest) -> Result<RaftResponse, NodeError> {
         let kind = request.kind();
         let lost = || Err(NodeError::MaybeApplied("no answer (test)".to_string()));
+        let fault = self.around().fault;
+        if fault == Some(Fault::NoLeader) || fault == Some(Fault::NoLeaderFor(kind)) {
+            return Err(no_leader());
+        }
         if self.fails(Fault::LostBefore(kind)) {
             return lost();
         }
@@ -224,6 +257,10 @@ impl Desk {
         }
         let said = self.group.propose(self.sealed(request)?);
         if self.fails(Fault::LostAfter(kind)) {
+            return lost();
+        }
+        if fault == Some(Fault::LostAfterThenNoLeader(kind)) {
+            self.around().fault = Some(Fault::NoLeader);
             return lost();
         }
         said
@@ -657,6 +694,15 @@ impl Got {
         match self.read::<A>() {
             Answered::Done(answer) => answer,
             Answered::Refused(refusal) => panic!("{refusal:?}"),
+        }
+    }
+
+    /// Why the client has to ask again.
+    #[track_caller]
+    pub(crate) fn waits(&self) -> WhyWait {
+        match self.refused() {
+            Refusal::RetryAfter(told) => told.why,
+            other => panic!("{other:?}"),
         }
     }
 

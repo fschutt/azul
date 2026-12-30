@@ -58,8 +58,13 @@ pub enum Refused {
     Missing(Missing),
     /// The node could not read what it needs to know. Whether the object is there is not known.
     NotReadable,
-    /// Not now, and soon perhaps. After a write it may still have happened.
+    /// Not now, and soon perhaps. After a write it may still have happened: the answer of the metadata group
+    /// got lost, for example.
     NotNow,
+    /// Too few servers of a group are there, or none leads it, and nothing of the question was done. One example:
+    /// a pack comes while so many servers are away that only 3 of its 6 pieces find a disk. Another: a head is read
+    /// while the server that holds the missing pieces starts again.
+    TooFew,
     /// This account asks more of the node than its share.
     TooFast {
         seconds: u64,
@@ -131,6 +136,7 @@ impl Refused {
             Refused::Missing(what) => NotFound { what }.into(),
             Refused::NotReadable => again(WHILE, WhyWait::Node),
             Refused::NotNow => again(MOMENT, WhyWait::Node),
+            Refused::TooFew => again(MOMENT, WhyWait::TooFew),
             Refused::TooFast { seconds } => {
                 let wait = Wait::new(seconds.saturating_mul(1_000).max(Wait::LEAST));
                 again(wait.unwrap_or(LONGEST), WhyWait::Questions)
@@ -175,8 +181,10 @@ impl Refused {
     #[must_use]
     pub fn by_store(error: &NodeError, doing: &'static str) -> Refused {
         let refused = match error {
-            // no leader, too few servers, or a write whose answer did not come
-            NodeError::Unavailable(_) | NodeError::MaybeApplied(_) => Refused::NotNow,
+            // no leader, or too few servers: nothing was logged
+            NodeError::Unavailable(_) => Refused::TooFew,
+            // it was logged, and the answer did not come
+            NodeError::MaybeApplied(_) => Refused::NotNow,
             NodeError::Integrity
             | NodeError::Store(_)
             | NodeError::Internal(_)
@@ -191,12 +199,23 @@ impl Refused {
             | NodeError::QuotaExceeded => Refused::NotReadable,
         };
         match refused {
-            Refused::NotNow => {
+            Refused::NotNow | Refused::TooFew => {
                 log::info!(target: "azlin::native", "azlin/1: {doing}: {error}");
             }
             _ => log::warn!(target: "azlin::native", "azlin/1: {doing}: {error}"),
         }
         refused
+    }
+
+    /// The same refusal for a question of which a part may be done already. What fails now did nothing, but the
+    /// step before it may have: so the client hears that he has to look.
+    #[must_use]
+    pub fn after_a_step(self) -> Refused {
+        if self == Refused::TooFew {
+            Refused::NotNow
+        } else {
+            self
+        }
     }
 }
 

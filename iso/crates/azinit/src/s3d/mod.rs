@@ -294,6 +294,32 @@ pub(crate) fn forwarded(answer: Result<ProposeReply, cluster::ClusterError>) -> 
     }
 }
 
+/// Whether an entry was handed to a server that led the group and does not any more.
+///
+/// Such a server answers "not the leader" in two cases that look the same: it never led, or it wrote the entry into
+/// its log and took it out again when the next leader had another one in its place. In the second case a third server
+/// may still hold the entry and bring it back when it leads. One example: five servers vote, the entry is on two of
+/// them, a third becomes leader and stops at once, and then the second of the two is elected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Handed {
+    /// Nobody took it.
+    ToNobody,
+    /// A server took it or not, and said that it does not lead.
+    ToOneThatDoesNotLead,
+}
+
+impl Handed {
+    /// What the caller hears of a proposal that ends in `why`: "nothing was logged" only when that is certain.
+    pub(crate) fn ends(self, why: NodeError) -> NodeError {
+        match (self, why) {
+            (Handed::ToOneThatDoesNotLead, NodeError::Unavailable(why)) => NodeError::MaybeApplied(
+                format!("{why}; before that the leader changed, so it may still apply"),
+            ),
+            (Handed::ToNobody | Handed::ToOneThatDoesNotLead, why) => why,
+        }
+    }
+}
+
 /// The layout a "missing" mark is checked and stamped with (REVIEW28 B5-9): the verified block's.
 /// A node that holds no verified block row (a replayed row, a rekey in the wrong order: the snapshot
 /// drops a row it cannot verify) does not know `k`, and a mark made with the default (2, 1) on a
@@ -920,6 +946,7 @@ impl Node {
             return Err(NodeError::TooLarge);
         }
         let mut last = String::new();
+        let mut handed = Handed::ToNobody;
         let mut wait = LEADER_WAIT;
         for attempt in 0..PROPOSE_ATTEMPTS {
             if attempt > 0 {
@@ -935,8 +962,13 @@ impl Node {
                     .await
                 {
                     Ok(r) => return Ok(r),
-                    Err(ProposeError::NotLeader(_)) => continue,
-                    Err(ProposeError::NotProposed(e)) => return Err(NodeError::Unavailable(e)),
+                    Err(ProposeError::NotLeader(_)) => {
+                        handed = Handed::ToOneThatDoesNotLead;
+                        continue;
+                    }
+                    Err(ProposeError::NotProposed(e)) => {
+                        return Err(handed.ends(NodeError::Unavailable(e)))
+                    }
                     Err(ProposeError::MaybeApplied(e)) => return Err(NodeError::MaybeApplied(e)),
                     Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
                 }
@@ -954,16 +986,14 @@ impl Node {
                 .await
             {
                 answer => match forwarded(answer) {
-                    Forwarded::Done(r) => return r,
-                    Forwarded::Again(why) => {
-                        if let Some(why) = why {
-                            last = why;
-                        }
-                    }
+                    Forwarded::Done(r) => return r.map_err(|why| handed.ends(why)),
+                    // not sent
+                    Forwarded::Again(Some(why)) => last = why,
+                    Forwarded::Again(None) => handed = Handed::ToOneThatDoesNotLead,
                 },
             }
         }
-        Err(NodeError::Unavailable(format!("no majority: {last}")))
+        Err(handed.ends(NodeError::Unavailable(format!("no majority: {last}"))))
     }
 
     async fn at_leader<T, F, Fut>(
@@ -4372,6 +4402,27 @@ mod tests {
             forwarded(Err(ClusterError::Remote(403, "not yours".into()))),
             Forwarded::Done(Err(NodeError::Internal(_)))
         ));
+    }
+
+    /// A proposal that a server took and gave back with "not the leader" may lie in the log of a third one. RED when
+    /// it then ends as "nothing was logged": a device is told that its change was not made, and later it is there.
+    #[test]
+    fn after_a_change_of_the_leader_nobody_says_that_nothing_was_logged() {
+        let no_leader = || NodeError::Unavailable("no majority: no leader".into());
+        let ends = |handed: Handed, why| handed.ends(why);
+        assert!(matches!(
+            ends(Handed::ToNobody, no_leader()),
+            NodeError::Unavailable(_)
+        ));
+        assert!(matches!(
+            ends(Handed::ToOneThatDoesNotLead, no_leader()),
+            NodeError::MaybeApplied(_)
+        ));
+        // what is judged for good stays as it is
+        for handed in [Handed::ToNobody, Handed::ToOneThatDoesNotLead] {
+            let why = ends(handed, NodeError::QuotaExceeded);
+            assert!(matches!(why, NodeError::QuotaExceeded), "{why:?}");
+        }
     }
 
     /// K6: the new answer comes last on the wire, so a node from before decodes every answer it

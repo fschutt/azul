@@ -1104,6 +1104,50 @@ async fn x_delta_testfix_2_a_chunk_written_around_a_skipped_datacenter_breaks_no
     }
 }
 
+/// Three datacenters with one server each, and one of them is dark. In the first 5 minutes the rule stays at two
+/// shards per datacenter, so a chunk finds only 4 places and is not saved: "unavailable", which a client hears as
+/// "too few servers are there, nothing was done". After that the writers go around it, and 3 + 3 count. RED when the
+/// first of the two ends as an error that says something else, for example that the data is broken.
+#[tokio::test(start_paused = true)]
+async fn with_one_datacenter_of_three_dark_a_write_waits_and_then_goes_around_it() {
+    let mut map = three_dcs();
+    // the first server of each datacenter stays
+    map.servers.retain(|s| s.id % 3 == 1);
+    map.disks.retain(|d| d.server % 3 == 1);
+    map.set_rule(Rule::THREE_DCS_ONE_SERVER);
+    let dark = map.servers[0].id;
+    let fail: BTreeMap<u32, Duration> = map
+        .disks
+        .iter()
+        .filter(|d| d.server == dark)
+        .map(|d| (d.id, Duration::from_millis(5)))
+        .collect();
+    let mut skip = OutSet::default();
+    skip.servers.insert(dark);
+    let waits = Arc::new(Placed::new(map.clone(), &OutSet::default()));
+    let around = Arc::new(Placed::with_skip(map, &OutSet::default(), skip));
+    for i in 0..CHUNKS {
+        let id = chunk_id(&NONCE, 0, i);
+        let write = |view: &Arc<Placed>| {
+            let disks = Arc::new(Cluster {
+                fail: fail.clone(),
+                failed: Mutex::new(Vec::new()),
+            });
+            let (view, data) = (view.clone(), Bytes::from(body(CHUNK_LEN)));
+            async move { write_chunk(&disks, &view, bucket_id(BUCKET), id, data).await }
+        };
+        match write(&waits).await {
+            Err(why @ NodeError::Unavailable(_)) => {
+                let told = crate::s3d::native::answer::Refused::by_store(&why, "writing a pack");
+                assert_eq!(told, crate::s3d::native::answer::Refused::TooFew);
+            }
+            other => panic!("chunk {i}: {other:?}"),
+        }
+        let (_, receipts) = write(&around).await.expect("3 + 3 count now");
+        assert!(receipts.len() >= ACK_RECEIPTS, "chunk {i}");
+    }
+}
+
 /// A disk that drains (the disk monitor advised it, or the map says so) still holds its shards
 /// until the PG engine moved them, and readers find them there. A whole-chunk read asks the
 /// positions on other disks first: its fifth, spare read went to the draining disk too and kept

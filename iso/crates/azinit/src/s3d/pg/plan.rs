@@ -42,6 +42,10 @@ pub struct View {
     pub earlier: Vec<Vec<Option<Placement>>>,
     /// Disks that cannot be read or written now: out, down or in maintenance.
     pub away: BTreeSet<DiskId>,
+    /// Disks that do not answer now, or are in maintenance, and that nobody counts out: their server restarts, for
+    /// example. What lies on them comes back with them. In the first minutes in which a whole datacenter is dark
+    /// its disks are here and not yet in `away`, because the writers do not go around it yet.
+    returning: BTreeSet<DiskId>,
     /// Which server each disk is on.
     owner: HashMap<DiskId, ServerId>,
     /// A fingerprint of the epoch, the placements and the away set: when it changes, the work
@@ -91,6 +95,12 @@ impl View {
         }
         let owner: HashMap<DiskId, ServerId> = map.disks.iter().map(|d| (d.id, d.server)).collect();
         let mut away = BTreeSet::new();
+        let mut returning = BTreeSet::new();
+        let silent: Vec<Subject> = entries
+            .iter()
+            .filter(|(_, live)| *live != Liveness::Up)
+            .map(|(subject, _)| *subject)
+            .collect();
         for d in &map.disks {
             let server_dc = map.server(d.server).map(|s| s.dc);
             let gone = |set: &OutSet| {
@@ -98,8 +108,20 @@ impl View {
                     || set.servers.contains(&d.server)
                     || server_dc.is_some_and(|dc| set.dcs.contains(&dc))
             };
-            if gone(&out) || gone(&skip) || d.state == DiskState::Out {
+            if gone(&out) || d.state == DiskState::Out {
                 away.insert(d.id);
+                continue;
+            }
+            if gone(&skip) {
+                away.insert(d.id);
+            }
+            let quiet = silent.iter().any(|subject| match subject {
+                Subject::Disk(id) => *id == d.id,
+                Subject::Server(id) => *id == d.server,
+                Subject::Dc(id) => server_dc == Some(*id),
+            });
+            if quiet || gone(&skip) {
+                returning.insert(d.id);
             }
         }
         let mut h = blake3::Hasher::new();
@@ -126,6 +148,7 @@ impl View {
             homes,
             earlier: layouts,
             away,
+            returning,
             owner,
             key: *h.finalize().as_bytes(),
         }
@@ -163,9 +186,20 @@ impl View {
     /// The disks that may hold shards of `pg` and can be reached: its homes, the disks of the
     /// earlier layouts, and the substitutes of each position. The homes come first, by position.
     pub fn holders(&self, pg: u32) -> Vec<DiskId> {
+        self.seats(pg, |d| !self.away.contains(&d))
+    }
+
+    /// Whether shards of `pg` may lie on a disk that is only away and comes back with them. One example: a server
+    /// restarts, and of a chunk written a moment ago it holds three shards.
+    pub fn may_come_back(&self, pg: u32) -> bool {
+        !self.seats(pg, |d| self.returning.contains(&d)).is_empty()
+    }
+
+    /// The disks that may hold shards of `pg`, those of them that `counts` takes.
+    fn seats(&self, pg: u32, counts: impl Fn(DiskId) -> bool) -> Vec<DiskId> {
         let mut out: Vec<DiskId> = Vec::new();
         let add = |d: DiskId, out: &mut Vec<DiskId>| {
-            if !self.away.contains(&d) && !out.contains(&d) && out.len() < MAX_HOLDERS {
+            if counts(d) && !out.contains(&d) && out.len() < MAX_HOLDERS {
                 out.push(d);
             }
         };

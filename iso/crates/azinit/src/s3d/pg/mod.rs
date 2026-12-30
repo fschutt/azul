@@ -202,8 +202,64 @@ pub struct PassReport {
     /// Work is left (or was cut short): the next pass comes soon.
     pub busy: bool,
     /// Chunks below 4 of 6, neither in flight nor being deleted, by group (at most
-    /// [`LOST_PER_PASS`]): only the off-site copy can bring them back.
+    /// [`LOST_PER_PASS`]). The off-site copy can bring them back, and so can a disk that is only away.
     pub lost: Vec<(u32, [u8; 16])>,
+    /// How many chunks are short of 4 shards.
+    pub short: Short,
+}
+
+/// The chunks with fewer than 4 shards that can be read now, neither in flight nor being deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Short {
+    /// All of them.
+    pub all: u64,
+    /// Those whose other shards may lie on a disk that is only away ([`View::may_come_back`]), or on one that did
+    /// not answer in this look.
+    pub may_come_back: u64,
+}
+
+impl Short {
+    /// The chunks of group `pg` that `healed` found, counted to the others.
+    fn add(&mut self, view: &View, pg: u32, healed: &Healed) {
+        self.all = self.all.saturating_add(healed.lost);
+        if view.may_come_back(pg) || !healed.errors.is_empty() {
+            self.may_come_back = self.may_come_back.saturating_add(healed.lost);
+        }
+    }
+
+    /// The higher count of two looks at the same groups.
+    fn max(self, other: Short) -> Short {
+        if self.all >= other.all {
+            self
+        } else {
+            other
+        }
+    }
+
+    /// Whether all of them may come back with the disks that are away.
+    fn only_away(self) -> bool {
+        self.may_come_back >= self.all
+    }
+
+    /// What the operator reads. He must not fetch from the off-site copy, or give up, what comes back by itself.
+    fn words(self) -> String {
+        let Short { all, may_come_back } = self;
+        let what =
+            format!("{all} chunks have fewer than 4 shards in the groups this server acts for; ");
+        let rest = all.saturating_sub(may_come_back);
+        let what_now = if may_come_back == 0 {
+            "they need the off-site copy".to_string()
+        } else if self.only_away() {
+            "the others may lie on disks that are only away: bring their server back with its disks"
+                .to_string()
+        } else {
+            format!(
+                "of {may_come_back} the others may lie on disks that are only away (bring their server \
+                 back with its disks), {rest} need the off-site copy"
+            )
+        };
+        what + &what_now
+    }
 }
 
 /// What counting the short groups found, over all of them.
@@ -212,7 +268,7 @@ struct Counted {
     /// Chunks still being written.
     in_flight: u64,
     /// Chunks with fewer than 4 shards that are neither in flight nor being deleted.
-    lost: u64,
+    short: Short,
     /// The first of them by group, for the off-site repair.
     lost_chunks: Vec<(u32, [u8; 16])>,
 }
@@ -749,7 +805,7 @@ impl PgEngine {
                 continue;
             };
             out.in_flight = out.in_flight.saturating_add(h.in_flight);
-            out.lost = out.lost.saturating_add(h.lost);
+            out.short.add(view, g.pg, h);
             out.lost_chunks
                 .extend(h.lost_chunks.iter().map(|c| (g.pg, *c)));
             if h.listed {
@@ -819,7 +875,7 @@ impl PgEngine {
             ..PassReport::default()
         };
         let paused = self.paused(now);
-        let mut lost = 0u64;
+        let mut short = Short::default();
         let surveyed_all = survey_errors.is_empty();
         // the problems the pass met, counted; the first ERRORS_SHOWN of them kept for its event
         let mut problems = survey_errors.len() as u64;
@@ -905,7 +961,7 @@ impl PgEngine {
                         }
                     }
                     self.count_bytes(now, h.bytes);
-                    lost = lost.saturating_add(h.lost);
+                    short.add(&view, pg, &h);
                     lost_named.extend(h.lost_chunks.iter().map(|c| (pg, *c)));
                     note(&mut errors, &h.errors, h.errors_more);
                     report.healed.push((pg, h));
@@ -949,19 +1005,21 @@ impl PgEngine {
                 .flat_map(|(d, p)| p.unreadable.iter().map(move |k| (*d, *k)))
                 .collect();
         }
-        let lost = lost.max(counted.lost);
+        let short = short.max(counted.short);
+        let lost = short.all;
         self.lost.store(lost, Ordering::Relaxed);
         lost_named.sort_unstable();
         lost_named.dedup();
         lost_named.truncate(LOST_PER_PASS);
         report.lost = lost_named;
+        report.short = short;
         if lost > 0 {
-            crate::event!(
-                log::Level::Error,
-                "piece_lost",
-                "{lost} chunks have fewer than 4 shards in the groups this server acts for; \
-                 they need the off-site copy"
-            );
+            // the watcher rings for `piece_lost` with the words "data was lost", so not for what comes back
+            if short.only_away() {
+                crate::event!(log::Level::Warn, "pg_repair", "{}", short.words());
+            } else {
+                crate::event!(log::Level::Error, "piece_lost", "{}", short.words());
+            }
         }
         if !errors.is_empty() {
             crate::event!(
