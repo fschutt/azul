@@ -1,7 +1,7 @@
 //! The program that copies the mail into the drive, and how the app gets it for a server.
 //!
 //! The program is one file, `azdrive`, with two sides that run as two services with an account each: the deliver side (`azlin-deliver`) sees the plain
-//! mail and has no key of the storage, the sync side (`azlin-sync`) has the key of the storage and sees only sealed files.
+//! mail and has no key for the storage, the sync side (`azlin-sync`) has the key for the storage and sees only sealed files.
 //!
 //! ```text
 //! pinned list -> the entry for the processor of the server -> download, or a file of this computer -> compared with its hash
@@ -121,14 +121,4 @@ pub fn program(binary: &ServerBinary, list_dir: &Path, http: &dyn Transport) -> 
     // an absolute path stays as it is. One byte more than expected shows that the file is another one
     fs::File::open(list_dir.join(path)).and_then(|file| file.take(binary.size + 1).read_to_end(&mut program)).map_err(|_| bad())?;
     if program.len() as u64 == binary.size && sha256_of(&program) == sha256 { Ok(program) } else { Err(bad()) }
-}
-
-/// The public drop key of the drive (the audit's header: a suite id and the key id).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DropKey {
-    pub suite: u16,
-    /// The first 16 bytes of the SHA-384 of the bundle, 32 hexadecimal digits.
-    pub key_id: String,
-    /// The public bundle, in base64 (1600 bytes for suite 5).
-    pub public: String,
 }
