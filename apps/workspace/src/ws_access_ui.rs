@@ -11,8 +11,8 @@ use azul_appkit::{
 use azworkspace_core::{
     access::{
         audit::Act as LogAct,
-        model::{Entry, Kept, StepState, Stopped, StoppedState},
-        plan::{needs_successor, plan_change, plan_hours, plan_removal, successors, Plan},
+        model::{EndsBy, Entry, Kept, Reading, StepState, Stopped, StoppedState},
+        plan::{is_server_gone, needs_successor, plan_change, plan_hours, plan_removal, successors, Plan},
         Account, AccountUse, Ends, Hand, Job, Names, Phase, Place, Ref, RefKind, Sessions, Step, Stops, Work,
     },
     admin_model::Workspace,
@@ -22,7 +22,7 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Field, Ws},
-    ws_access::{all_places, asked_day, open_steps, strangers_here, unassigned, undecided, AccessAct},
+    ws_access::{all_places, asked_day, open_steps, open_ways, strangers_here, unassigned, undecided, AccessAct},
     ws_actions::Act,
     ws_group_sheets::{matches, said},
     ws_groups::{date_words, date_year_words, group_name, person_name, GroupSheet, PeopleAct},
@@ -125,7 +125,7 @@ fn work_words(ws: &Ws, work: &Work) -> (String, String) {
         Work::Hours { place, hours } => (place_words(ws, place), t_args("azworkspace-access-hours", &[("count", Arg::from(u64::from(*hours)))])),
         Work::Hand(hand) => {
             let at = match hand {
-                Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } | Hand::WroteBack { place, .. } => place_words(ws, place),
+                Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } | Hand::LeftBehind { place, .. } => place_words(ws, place),
                 Hand::MailForwarding { server, .. } => place_words(ws, &Place::Mail { server: server.clone() }),
                 Hand::ServerWays { server, .. } | Hand::ServerPassword { server } | Hand::ServerSettings { server } | Hand::ServerPartial { server } => place_name(ws, &Place::Shell { server: server.clone() }),
                 _ => String::new(),
@@ -370,26 +370,44 @@ fn hours_rows(ws: &Ws, after: &Workspace) -> Vec<Dom> {
 fn step_row(ws: &Ws, app: &RefAny, job: &Job, step: &Step) -> Dom {
     let (title, items) = work_words(ws, &step.work);
     let id = format!("workspace-access-step-{}", step.id);
-    let by_hand = matches!(step.work, Work::Hand(_));
-    let ends = matches!(step.work, Work::Hand(Hand::FileLinks { .. }));
-    let gone = matches!(step.work.place(), Some(Place::Mail { server } | Place::MailAdmin { server } | Place::Shell { server }) if ws.workspace.server(server).is_none());
+    // what ends a step of a person; None for the ones that a worker does
+    let ends = if let Work::Hand(hand) = &step.work { Some(hand.ends()) } else { None };
+    let shown_at = if let Work::Hand(hand) = &step.work { hand.shown_at() } else { step.work.place().cloned() };
+    let is_gone = shown_at.is_some_and(|place| is_server_gone(&ws.workspace, &place));
     let (mark, state, mut below) = match &step.state {
         StepState::Done { proven: true, .. } => (dot(Level::Ok), tag(&t("azworkspace-access-state-done"), GREEN), vec![items]),
-        StepState::Done { .. } => (dot(Level::Ok), tag(&t("azworkspace-access-state-said"), GREY), vec![items]),
+        // nobody could ask it: this one is no success
+        StepState::Done { .. } if is_gone => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, t("azworkspace-access-server-gone")]),
+        StepState::Done { .. } => {
+            let state = if ends == Some(EndsBy::Answer) { "azworkspace-access-log-spared" } else { "azworkspace-access-state-said" };
+            (dot(Level::Ok), tag(&t(state), GREY), vec![items])
+        }
         StepState::Running => (grey_dot(), tag(&t("azworkspace-access-state-running"), GREY), vec![items]),
-        StepState::Waiting if ends => (grey_dot(), tag(&t("azworkspace-access-state-ends"), GREY), vec![items]),
-        StepState::Waiting => (grey_dot(), tag(&t(if by_hand { "azworkspace-access-state-hand" } else { "azworkspace-access-state-waiting" }), YELLOW), vec![items]),
-        _ if gone => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, t("azworkspace-access-server-gone")]),
+        StepState::Waiting => {
+            let (state, color) = match ends {
+                None => ("azworkspace-access-state-waiting", YELLOW),
+                Some(EndsBy::Day) => ("azworkspace-access-state-ends", GREY),
+                Some(EndsBy::System) => ("azworkspace-access-state-open", YELLOW),
+                Some(EndsBy::Answer | EndsBy::Task) => ("azworkspace-access-state-hand", YELLOW),
+            };
+            (grey_dot(), tag(&t(state), color), vec![items])
+        }
         StepState::Open { why, also, .. } => {
             let below = std::iter::once(items).chain(std::iter::once(why).chain(also).map(ws_look::say)).collect();
             (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), below)
         }
     };
     below.extend(ws.workspace.access.stopped_words(step.work.place(), &job.person).as_ref().map(ws_look::say));
-    if let (Work::Hand(Hand::WroteBack { accounts, .. }), false) = (&step.work, step.is_done()) {
-        below.extend(accounts.iter().filter(|a| a.everything().is_some()).flat_map(|a| stops_words(&a.name, &a.stops)));
-    }
     let mut end = vec![state];
+    // a program puts the key back: all programs of the account can be ended
+    if let StepState::Open { back, .. } = &step.state {
+        let accounts: Vec<(&Account, Ref)> = back.iter().filter_map(|account| Some((account, account.everything()?))).collect();
+        below.extend(accounts.iter().flat_map(|(account, _)| stops_words(&account.name, &account.stops)));
+        if !accounts.is_empty() {
+            let label = accounts.iter().map(|(_, all)| item_words(all)).collect::<Vec<_>>().join(", ");
+            end.push(ws_look::danger_text(app, &label, &format!("{id}-take"), go(AccessAct::TakeForeign { job: job.id.clone(), step: step.id })));
+        }
+    }
     let back = matches!(step.work, Work::Hand(Hand::Back { .. }));
     // "Replace these keys?" of a place that answered later
     if matches!(step.work, Work::Hand(Hand::Foreign { place: Place::DeployKeys { .. }, .. })) && !step.is_done() {
@@ -400,17 +418,42 @@ fn step_row(ws: &Ws, app: &RefAny, job: &Job, step: &Step) -> Dom {
     if (back || matches!(step.work, Work::Hand(Hand::Foreign { .. }))) && !step.is_done() {
         end.push(danger(app, "azworkspace-access-foreign-goes", &format!("{id}-take"), go(AccessAct::TakeForeign { job: job.id.clone(), step: step.id })));
     }
-    if let (Work::Hand(Hand::WroteBack { items, .. }), false) = (&step.work, step.is_done()) {
-        let every: Vec<String> = items.iter().filter(|i| i.kind == RefKind::ServerAccount).map(item_words).collect();
-        let label = if every.is_empty() { t("azworkspace-access-foreign-goes") } else { every.join(", ") };
-        end.push(ws_look::danger_text(app, &label, &format!("{id}-take"), go(AccessAct::TakeForeign { job: job.id.clone(), step: step.id })));
-    }
-    // what no further try can prove a person may close: the log keeps why it was open
-    let closable = matches!(step.state, StepState::Open { hand: true, .. });
-    if (by_hand && !ends || gone || closable) && !step.is_done() {
-        end.push(button(app, if back { "azworkspace-access-allow" } else { "azworkspace-access-confirm" }, &format!("{id}-done"), go(AccessAct::Confirm { job: job.id.clone(), step: step.id })));
+    // whether a way in is closed says the system that has it: there is no button for that
+    let answer = match ends {
+        _ if step.is_done() => None,
+        Some(EndsBy::Answer) if back => Some("azworkspace-access-allow"),
+        Some(EndsBy::Answer) => Some("azworkspace-access-foreign-stays"),
+        Some(EndsBy::Task) => Some("azworkspace-access-task-done"),
+        Some(EndsBy::System | EndsBy::Day) | None => None,
+    };
+    if let Some(answer) = answer {
+        end.push(button(app, answer, &format!("{id}-done"), go(AccessAct::Confirm { job: job.id.clone(), step: step.id })));
     }
     row(&id, mark, &title, &below, end)
+}
+
+/// The line over the steps of a job: how much is open, or since when the person is out.
+fn job_line(job: &Job) -> String {
+    match (&job.reading, open_ways(job)) {
+        (Reading::Clean { at }, 0) if job.takes() => t_args("azworkspace-access-out", &[("day", Arg::from(date_words(azworkspace_core::groups::day_of(*at))))]),
+        (_, 0) => t("azworkspace-access-all-done"),
+        (_, open) => t_args("azworkspace-access-line", &[("count", Arg::from(open as u64))]),
+    }
+}
+
+/// The reading at the end of a job: that it runs, or the places that did not say who gets in.
+fn reading_rows(ws: &Ws, job: &Job) -> Vec<Dom> {
+    match &job.reading {
+        Reading::Runs { .. } => vec![muted(&t("azworkspace-access-reading")).with_id("workspace-access-reading")],
+        Reading::Open { unread, .. } => {
+            let one = |(i, unread): (usize, &azworkspace_core::access::model::Unread)| {
+                let state = tag(&t("azworkspace-access-state-open"), YELLOW);
+                row(&format!("workspace-access-unread-{i}"), dot(Level::Warn), &place_words(ws, &unread.place), &[ws_look::say(&unread.why)], vec![state])
+            };
+            unread.iter().enumerate().map(one).collect()
+        }
+        Reading::Due | Reading::Clean { .. } => Vec::new(),
+    }
 }
 
 /// The sheet of one job: every step and how it stands.
@@ -423,13 +466,17 @@ pub(crate) fn job(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
     let name = if job.name.is_empty() { job.person.clone() } else { job.name.clone() };
     rows.push(heading(&name));
     rows.push(muted(&ws_look::say(&azworkspace_core::access::plan::cause_words(&job.cause))));
-    let open = open_steps(job);
-    rows.push(
-        pieces::block("font-size: 14px; font-weight: bold;", pieces::text(if open == 0 { t("azworkspace-access-all-done") } else { t_args("azworkspace-access-line", &[("count", Arg::from(open as u64))]) }))
-            .with_id("workspace-access-open"),
-    );
-    for phase in [Phase::Administration, Phase::Sessions, Phase::Keys, Phase::Memberships, Phase::Rekey, Phase::ByHand] {
-        rows.extend(job.steps.iter().filter(|s| s.work.phase() == phase).map(|s| step_row(ws, app, job, s)));
+    rows.push(pieces::block("font-size: 14px; font-weight: bold;", pieces::text(job_line(job))).with_id("workspace-access-open"));
+    let phases = [Phase::Administration, Phase::Sessions, Phase::Keys, Phase::Memberships, Phase::Rekey, Phase::ByHand];
+    let in_order: Vec<&Step> = phases.iter().flat_map(|phase| job.steps.iter().filter(move |step| step.work.phase() == *phase)).collect();
+    let (tasks, ways): (Vec<&Step>, Vec<&Step>) = in_order.into_iter().partition(|step| step.is_task());
+    rows.extend(ways.into_iter().map(|step| step_row(ws, app, job, step)));
+    rows.extend(reading_rows(ws, job));
+    // no system of the workspace shows these
+    let tasks: Vec<Dom> = tasks.into_iter().map(|step| step_row(ws, app, job, step)).collect();
+    if !tasks.is_empty() {
+        rows.push(heading(&t("azworkspace-access-tasks-title")).with_id("workspace-access-tasks"));
+        rows.extend(tasks);
     }
     rows.push(muted(&t("azworkspace-access-cannot")));
     let mut end = vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)];
@@ -437,7 +484,7 @@ pub(crate) fn job(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
     if job.cause == azworkspace_core::access::Cause::CameBack && job.steps.iter().any(|s| matches!(s.work, Work::Take { .. })) {
         end.push(button(app, "azworkspace-access-allow", "workspace-access-allow", go(AccessAct::Allow(job.id.clone()))));
     }
-    if job.steps.iter().any(|s| matches!(s.state, StepState::Open { .. })) {
+    if matches!(job.reading, Reading::Open { .. }) || job.steps.iter().any(|s| matches!(s.state, StepState::Open { .. })) {
         end.push(primary(app, "azworkspace-access-again", "workspace-access-again", go(AccessAct::Again(job.id.clone()))));
     }
     rows.push(controls(end));
@@ -465,7 +512,8 @@ pub(crate) fn cards(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         let mut rows = vec![heading(&t("azworkspace-access-open-title"))];
         for job in open {
             let name = if job.name.is_empty() { job.person.clone() } else { job.name.clone() };
-            let first = job.open().into_iter().map(|s| work_words(ws, &s.work).0).take(3).collect::<Vec<_>>().join(", ");
+            let unread = job.unread().iter().map(|one| place_words(ws, &one.place));
+            let first = job.open().into_iter().map(|s| work_words(ws, &s.work).0).chain(unread).take(3).collect::<Vec<_>>().join(", ");
             let show = button(app, "azworkspace-access-show", &format!("workspace-access-job-{}", job.id), act(PeopleAct::Sheet(GroupSheet::Access { job: job.id.clone() })));
             let count = tag(&open_steps(job).to_string(), YELLOW);
             rows.push(row(&format!("workspace-access-row-{}", job.id), dot(Level::Warn), &name, &[first], vec![count, show]));
@@ -617,6 +665,7 @@ fn act_words(act: LogAct) -> String {
         LogAct::TakenAway => "azworkspace-access-state-done",
         LogAct::StillOpen => "azworkspace-access-state-open",
         LogAct::SaidDone => "azworkspace-access-state-said",
+        LogAct::Out => "azworkspace-access-log-out",
         LogAct::RanOut => "azworkspace-access-log-ran-out",
         LogAct::CameBack => "azworkspace-access-cause-back",
         LogAct::Assigned => "azworkspace-access-log-assigned",

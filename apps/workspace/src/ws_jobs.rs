@@ -1116,6 +1116,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             let address = format!("{local}@{domain}");
             let mut next = Next::save();
             let log = if ended.is_some() { "azworkspace-password-made-log" } else { "azworkspace-mailbox-made-log" };
+            let ways = ended.clone();
             let made = match result {
                 Ok(Some(secret)) => {
                     // the password is shown once, in the sheet, and kept nowhere; a test mail with it follows
@@ -1155,7 +1156,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             }
             let made_now = made == Mailbox::Yes;
             if made_now {
-                crate::ws_access::mailbox_made(ws, &address);
+                crate::ws_access::mailbox_made(ws, &address, ways.as_deref());
             }
             if let Some(mail) = mail_at(ws, &local, &domain) {
                 mail.mailbox = made;

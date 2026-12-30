@@ -5,7 +5,7 @@
 //! versions by itself without any approval. Both hang on the key that signs the pages. The end of it is a signed record for each site of the
 //! key and each server ([`PagesBackend::ask_again`]): what is live stays live, and each later version needs an approval. The record names no
 //! build, so nothing that a server says is ever signed into an approval. A server that is off is asked again until it took it. Until then it
-//! may take versions of the person: what went live there in that time stays, and the step stays open with its name until a person has looked.
+//! may take versions of the person: what went live there in that time stays, and a person is asked about each by its name.
 
 use std::path::Path;
 
@@ -64,14 +64,20 @@ pub(crate) fn look(dir: &Path, networks: &[String], pages: &dyn PagesBackend) ->
         }
     };
     senders(dir).map_err(Off::refused)?.iter().for_each(|(key, name)| add(key, name));
+    let mut missed: Vec<String> = Vec::new();
     for network in networks {
-        for site in read(pages, network).map_err(|error| off(&error))?.unwrap_or_default().sites {
+        let found = read(pages, network).map_err(|error| off(&error))?.unwrap_or_default();
+        for site in &found.sites {
             if let Some(key) = site.stands() {
                 add(key, "");
             }
         }
+        // a silent server may still take a version of somebody who is on no other one
+        missed.extend(found.silent);
     }
-    Ok(Seen { entries, ..Seen::default() })
+    missed.sort();
+    missed.dedup();
+    Ok(Seen { entries, missed, ..Seen::default() })
 }
 
 /// Ends it for the keys of `take`: here at once, then on every server, and looks again.
@@ -151,7 +157,7 @@ pub(crate) fn take(dir: &Path, networks: &[String], pages: &dyn PagesBackend, ta
         }
     }
     if !after.is_empty() {
-        taken.open = Some(Words::new("azworkspace-access-pages-after").arg("names", after.join(", ")));
+        taken.left_behind = Some(Words::new("azworkspace-access-pages-after").arg("names", after.join(", ")));
     }
     // where nobody could look, nobody can say that a sender is out
     let (left, others): (Vec<Ref>, Vec<Ref>) = take.items.iter().cloned().partition(|item| left.iter().any(|key| item.id.eq_ignore_ascii_case(key)));

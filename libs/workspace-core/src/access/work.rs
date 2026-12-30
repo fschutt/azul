@@ -6,8 +6,8 @@ use crate::{
     access::{
         audit::{Act, Event, MAX_WAITING},
         model::{
-            Account, Aside, Book, Cause, Gone, Hand, Holding, Job, Kept, LeftAccount, Names, Phase, Place, Ref, RefKind, Seen, Step, StepState, Stopped, StoppedState, Work,
-            MAX_FINISHED, MAX_GONE, MAX_HOLDINGS, MAX_OPEN, MAX_STEPS, MAX_STOPPED,
+            wrote_back, Account, Aside, Book, Cause, EndsBy, Gone, Hand, Holding, Job, Kept, LeftAccount, Names, Phase, Place, Reading, Ref, RefKind, Seen, Step, StepState,
+            Stopped, StoppedState, Unread, Work, MAX_FINISHED, MAX_GONE, MAX_HOLDINGS, MAX_OPEN, MAX_STEPS, MAX_STOPPED,
         },
         plan::{self, Choice, Looks},
         seam::{Off, Stuck, Take, Taken},
@@ -23,6 +23,8 @@ pub const MAX_RUNNING: usize = 4;
 const WAITS: [u64; 4] = [60, 300, 900, 3_600];
 /// A try that waits longer than any wait was planned by a clock that was ahead: it is due now.
 const LONGEST_WAIT: u64 = 2 * 3_600;
+/// The wait before the places are read again when every place answered and only a person can close what is open, for example a server that takes passwords.
+const DAY: u64 = 86_400;
 /// The most things that are remembered with a kept mailbox.
 const MAX_WITH: usize = 500;
 /// The most reasons, and the most names of things, that a step says when access is still open.
@@ -67,6 +69,8 @@ pub enum StartWhat {
     /// A look, to plan a place that gave no answer before.
     Look { place: Place },
     Hours { place: Place, hours: u64 },
+    /// One look at each of the places: the end of the job ([`Reading`]). [`Start::step`] is 0, because it belongs to no step.
+    Read { number: u32, places: Vec<Place> },
 }
 
 /// What the worker brought back.
@@ -75,6 +79,13 @@ pub enum Came {
     Take(Result<Taken, Off>),
     Look(Result<Seen, Off>),
     Hours(Result<Vec<String>, Off>),
+    /// The number is the one of [`StartWhat::Read`].
+    Read { number: u32, seen: Vec<(Place, Result<Seen, Off>)> },
+}
+
+/// The wait after the try with this number (from 1).
+fn wait_after(tries: u32) -> u64 {
+    WAITS[usize::try_from(tries.saturating_sub(1)).unwrap_or(usize::MAX).min(WAITS.len() - 1)]
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -121,23 +132,41 @@ impl Book {
         let id = self.next_job_id();
         let steps = works.into_iter().take(MAX_STEPS).zip(1u32..).map(|(work, id)| Step { id, work, state: StepState::Waiting, tries: 0, more: false }).collect();
         self.note(now, by, &who.id, Act::Started, None, Vec::new(), Some(plan::cause_words(&cause)));
-        self.jobs.push(Job { id: id.clone(), cause, person: who.id.clone(), address: who.address.clone(), name: name.to_string(), successor, admin, by: by.to_string(), made_at: now, steps });
+        self.jobs.push(Job {
+            id: id.clone(),
+            cause,
+            person: who.id.clone(),
+            address: who.address.clone(),
+            name: name.to_string(),
+            successor,
+            admin,
+            by: by.to_string(),
+            made_at: now,
+            steps,
+            reading: Reading::Due,
+            readings: 0,
+            locked: Vec::new(),
+        });
         Ok(Some(id))
     }
 
     /// After a start: what a worker had is waiting again.
     pub fn heal(&mut self) {
-        for step in self.jobs.iter_mut().flat_map(|j| &mut j.steps) {
-            if step.state == StepState::Running {
+        for job in &mut self.jobs {
+            for step in job.steps.iter_mut().filter(|step| step.state == StepState::Running) {
                 step.state = StepState::Waiting;
+            }
+            if matches!(job.reading, Reading::Runs { .. }) {
+                job.reading = Reading::Due;
             }
         }
     }
 
-    /// Whether a worker has a step now.
+    /// How many steps and readings the workers have now.
     #[must_use]
     pub fn running(&self) -> usize {
-        self.jobs.iter().flat_map(|j| &j.steps).filter(|s| s.state == StepState::Running).count()
+        let readings = self.jobs.iter().filter(|j| matches!(j.reading, Reading::Runs { .. })).count();
+        self.jobs.iter().flat_map(|j| &j.steps).filter(|s| s.state == StepState::Running).count() + readings
     }
 
     /// The steps to start now, marked as running. Within a job the order holds: a later phase
@@ -186,22 +215,20 @@ impl Book {
     pub fn is_due(&self, now: u64) -> bool {
         self.due_at().is_some_and(|at| at <= now)
             || self.jobs.iter().flat_map(|j| &j.steps).any(|s| matches!(s.state, StepState::Open { next_at, .. } if next_at > now.saturating_add(LONGEST_WAIT)))
+            || self.jobs.iter().any(|j| j.read_at().is_some_and(|at| is_read_due(at, now)))
     }
 
     /// When something is due next (seconds since 1970). `None`: nothing waits for a time.
     #[must_use]
     pub fn due_at(&self) -> Option<u64> {
-        self.jobs
-            .iter()
-            .flat_map(|j| &j.steps)
-            .filter_map(|s| match (&s.state, &s.work) {
-                (StepState::Done { .. } | StepState::Running, _) => None,
-                (_, Work::Hand(Hand::FileLinks { until })) => Some(*until),
-                (_, Work::Hand(_)) => None,
-                (StepState::Waiting, _) => Some(0),
-                (StepState::Open { next_at, .. }, _) => (*next_at > 0).then_some(*next_at),
-            })
-            .min()
+        let steps = self.jobs.iter().flat_map(|j| &j.steps).filter_map(|s| match (&s.state, &s.work) {
+            (StepState::Done { .. } | StepState::Running, _) => None,
+            (_, Work::Hand(Hand::FileLinks { until })) => Some(*until),
+            (_, Work::Hand(_)) => None,
+            (StepState::Waiting, _) => Some(0),
+            (StepState::Open { next_at, .. }, _) => (*next_at > 0).then_some(*next_at),
+        });
+        steps.chain(self.jobs.iter().filter_map(Job::read_at)).min()
     }
 
     /// Links that ended by themselves are done.
@@ -220,12 +247,14 @@ impl Book {
         }
     }
 
-    /// Asks for every open step again, now.
+    /// "Check again" was pressed: every open step is tried now, and then the places are read.
     pub fn again(&mut self, job: &str) {
-        for step in self.jobs.iter_mut().filter(|j| j.id == job).flat_map(|j| &mut j.steps) {
-            if matches!(step.state, StepState::Open { .. }) {
-                step.state = StepState::Waiting;
-            }
+        let Some(job) = self.jobs.iter_mut().find(|j| j.id == job) else { return };
+        for step in job.steps.iter_mut().filter(|step| matches!(step.state, StepState::Open { .. })) {
+            step.state = StepState::Waiting;
+        }
+        if matches!(job.reading, Reading::Open { .. }) {
+            job.reading = Reading::Due;
         }
     }
 
@@ -246,9 +275,8 @@ impl Book {
         }
     }
 
-    /// Takes in what a worker brought back. A step that is not running any more (a person said it is
-    /// done, the job went) is left alone. A step is done only when nothing is left and no machine
-    /// missed it.
+    /// Takes in what a worker brought back. A step that is not running any more (the job went) is left alone. A step is done only when nothing is left and
+    /// no machine missed it. The job is over when the places were read after it ([`Workspace::finish_access`]).
     pub fn finish(&mut self, job: &str, step: u32, mut came: Came, now: u64) {
         let Some(found) = self.jobs.iter().find(|j| j.id == job) else { return };
         let (by, person, name, lost) = (found.by.clone(), found.who(), found.name.clone(), matches!(found.cause, Cause::Device(_)));
@@ -260,60 +288,43 @@ impl Book {
         entry.tries = entry.tries.saturating_add(1);
         // more was added while it ran: this answer does not speak of it
         let more = std::mem::take(&mut entry.more);
-        let wait = WAITS[usize::try_from(entry.tries - 1).unwrap_or(usize::MAX).min(WAITS.len() - 1)];
         let place = entry.work.place().cloned();
-        let retry = now.saturating_add(wait);
+        let retry = now.saturating_add(wait_after(entry.tries));
         let missed_words = |missed: &[String]| Words::new("azworkspace-access-open-missed").arg("names", missed.join(", "));
         let mut gone = Vec::new();
         let mut marks = Vec::new();
-        let wrote_back = match (&came, &entry.work) {
-            (Came::Take(Ok(taken)), Work::Take { place, items, .. }) if !taken.back.is_empty() => {
-                let keys = items.iter().filter(|i| i.kind != RefKind::ServerAccount).cloned();
-                let everything = taken.back.iter().filter_map(Account::everything);
-                Some(Hand::WroteBack { place: place.clone(), items: keys.chain(everything).collect(), accounts: taken.back.clone() })
-            }
-            _ => None,
-        };
-        // the reason, what else is to be said, when it is tried again, and whether a person may say that it is done
-        let open: Option<(Words, Vec<Words>, u64, bool)> = match came {
+        let mut left_behind = None;
+        // what was read before says nothing about a place where something was taken away since
+        let is_stale = matches!(came, Came::Take(_));
+        // the reason, what else is to be said, when it is tried again, and the accounts that put a key back
+        let open: Option<(Words, Vec<Words>, u64, Vec<Account>)> = match came {
             Came::Take(Ok(taken)) => {
-                let again = !taken.missed.is_empty() || !taken.left.is_empty() || taken.stuck.iter().any(|stuck| stuck.off.again);
+                let again = !taken.missed.is_empty() || !taken.left.is_empty() || !taken.back.is_empty() || taken.open.is_some() || taken.stuck.iter().any(|stuck| stuck.off.again);
                 let names: Vec<&str> = taken.not_gone().map(|r| if r.label.is_empty() { r.id.as_str() } else { r.label.as_str() }).collect();
                 // what a next try can change is said before what waits for a person
                 let (passes, waits): (Vec<&Stuck>, Vec<&Stuck>) = taken.stuck.iter().partition(|stuck| stuck.off.again);
-                let mut whys: Vec<Words> = (!taken.missed.is_empty()).then(|| missed_words(&taken.missed)).into_iter().collect();
+                // the one that a person can do something about stands first
+                let mut whys: Vec<Words> = (!taken.back.is_empty()).then(|| wrote_back(&taken.back)).into_iter().collect();
+                whys.extend((!taken.missed.is_empty()).then(|| missed_words(&taken.missed)));
                 whys.extend(passes.into_iter().chain(waits).map(|stuck| stuck.off.why.clone()).take(MAX_WHYS));
                 if !names.is_empty() {
                     let some = names.iter().take(MAX_LEFT_NAMES).copied().collect::<Vec<&str>>().join(", ");
                     whys.push(Words::new("azworkspace-access-open-left").arg("count", names.len()).arg("names", some));
                 }
+                whys.extend(taken.open);
                 gone = taken.gone;
                 marks = taken.marks;
+                left_behind = taken.left_behind;
                 let mut whys = whys.into_iter();
-                match whys.next() {
-                    // the things themselves are gone; what is left no try can tell apart
-                    None => taken.open.map(|why| (why, Vec::new(), retry, true)),
-                    // a refusal waits for a person, who may also say that it is done
-                    Some(why) => {
-                        let next_at = if again || taken.open.is_some() { retry } else { 0 };
-                        Some((why, whys.chain(taken.open).collect(), next_at, !again))
-                    }
-                }
+                // a refusal waits for a person, who changes something and has it checked again
+                whys.next().map(|why| (why, whys.collect(), if again { retry } else { 0 }, taken.back))
             }
-            Came::Hours(Ok(missed)) => (!missed.is_empty()).then(|| (missed_words(&missed), Vec::new(), retry, false)),
-            // planned by `Workspace::finish_access`: an answer without a plan is asked for again
-            Came::Look(Ok(_)) => Some((Words::new("azworkspace-access-state-waiting"), Vec::new(), retry, false)),
-            Came::Take(Err(off)) | Came::Look(Err(off)) | Came::Hours(Err(off)) => Some((off.why, Vec::new(), if off.again { retry } else { 0 }, !off.again)),
+            Came::Hours(Ok(missed)) => (!missed.is_empty()).then(|| (missed_words(&missed), Vec::new(), retry, Vec::new())),
+            // both are taken in by `Workspace::finish_access`: an answer without a plan is asked for again
+            Came::Look(Ok(_)) | Came::Read { .. } => Some((Words::new("azworkspace-access-state-waiting"), Vec::new(), retry, Vec::new())),
+            Came::Take(Err(off)) | Came::Look(Err(off)) | Came::Hours(Err(off)) => Some((off.why, Vec::new(), if off.again { retry } else { 0 }, Vec::new())),
         };
         let first_time = entry.tries == 1;
-        // a program restores the key: the step becomes a question to a person, who can end all programs of the account
-        if let (Some(hand), Some(place)) = (wrote_back, &place) {
-            let why = hand.words();
-            entry.work = Work::Hand(hand);
-            entry.state = StepState::Waiting;
-            self.note(now, &by, &person.id, Act::StillOpen, Some(place.clone()), Vec::new(), Some(why));
-            return;
-        }
         match open {
             None if more => entry.state = StepState::Waiting,
             None => {
@@ -321,13 +332,25 @@ impl Book {
                 let stopped = self.stopped_words(place.as_ref(), &person.id);
                 self.note(now, &by, &person.id, Act::TakenAway, place.clone(), gone.clone(), stopped);
             }
-            Some((why, also, next_at, hand)) => {
+            Some((why, also, next_at, back)) => {
                 let new = !matches!(&entry.state, StepState::Open { why: old, .. } if *old == why);
-                entry.state = StepState::Open { why: why.clone(), also, next_at, hand };
+                entry.state = StepState::Open { why: why.clone(), also, next_at, back };
                 // a server that is off for a week is one entry, not two hundred
                 if first_time || (new && next_at == 0) || !gone.is_empty() {
                     self.note(now, &by, &person.id, Act::StillOpen, place.clone(), gone.clone(), Some(why));
                 }
+            }
+        }
+        if let Some(entry) = self.jobs.iter_mut().find(|j| j.id == job) {
+            if is_stale {
+                entry.reading = Reading::Due;
+            }
+            if let (Some(place), Some(what)) = (&place, left_behind) {
+                show(entry, Hand::LeftBehind { place: place.clone(), what });
+            }
+            for (address, mark) in &marks {
+                entry.locked.retain(|(known, _)| !same(known, address));
+                entry.locked.push((address.clone(), mark.clone()));
             }
         }
         if let Some(place) = place {
@@ -344,22 +367,21 @@ impl Book {
         }
     }
 
-    /// A person says that a step for a person is done.
+    /// The answer of a person: a thing stays where it is, or a task at a system that nobody here can read was done.
     ///
     /// # Errors
     ///
-    /// The step is not one of those: what a system can prove is not said by hand, unless the system is
-    /// `gone` from the workspace.
-    pub fn confirm(&mut self, job: &str, step: u32, gone: bool, by: &str, now: u64) -> Outcome<()> {
+    /// The step is about a way in. Whether that is closed says the system that has it, and never a person.
+    pub fn confirm(&mut self, job: &str, step: u32, by: &str, now: u64) -> Outcome<()> {
         let person = self.job(job).map(|j| j.person.clone()).unwrap_or_default();
         let unknown = || Words::new("azworkspace-model-unknown").arg("what", job);
         let entry = self.step_mut(job, step).ok_or_else(unknown)?;
-        let words = match (&entry.work, &entry.state) {
-            (Work::Hand(hand), _) => hand.words(),
-            // no further try can prove it: a person looked, and the log keeps what was open
-            (_, StepState::Open { why, hand: true, .. }) => why.clone(),
-            _ if gone => Words::new("azworkspace-access-server-gone"),
-            _ => return Err(Words::new("azworkspace-access-not-by-hand")),
+        let by_hand = || Words::new("azworkspace-access-not-by-hand");
+        let Work::Hand(hand) = &entry.work else { return Err(by_hand()) };
+        let (words, act) = match hand.ends() {
+            EndsBy::Answer => (hand.words(), Act::Spared),
+            EndsBy::Task => (hand.words(), Act::SaidDone),
+            EndsBy::System | EndsBy::Day => return Err(by_hand()),
         };
         let place = entry.work.place().cloned();
         // "it is allowed": from now on it does not count as something that came back
@@ -370,9 +392,28 @@ impl Book {
         let Some(entry) = self.step_mut(job, step) else { return Ok(()) };
         if !entry.is_done() {
             entry.state = StepState::Done { at: now, proven: false };
-            self.note(now, by, &person, Act::SaidDone, place, Vec::new(), Some(words));
+            self.note(now, by, &person, act, place, Vec::new(), Some(words));
+        }
+        // it may have been the last thing that was open: the places say so
+        if let Some(entry) = self.jobs.iter_mut().find(|j| j.id == job && matches!(j.reading, Reading::Open { .. })) {
+            entry.reading = Reading::Due;
         }
         Ok(())
+    }
+
+    /// The mailbox got a new password that ended every sign-in: a lost device opens it no more.
+    pub fn sign_ins_ended(&mut self, address: &str, by: &str, now: u64) {
+        let mut over = Vec::new();
+        for job in &mut self.jobs {
+            for step in job.steps.iter_mut().filter(|step| !step.is_done() && matches!(&step.work, Work::Hand(Hand::DeviceMail { address: of }) if same(of, address))) {
+                step.state = StepState::Done { at: now, proven: true };
+                over.push((job.person.clone(), step.work.clone()));
+            }
+        }
+        for (person, work) in over {
+            let why = if let Work::Hand(hand) = &work { Some(hand.words()) } else { None };
+            self.note(now, by, &person, Act::TakenAway, None, Vec::new(), why);
+        }
     }
 
     /// Says whose a thing is (an empty person: nobody's any more). When that person has left, or is
@@ -398,7 +439,7 @@ impl Book {
             // a mailbox is locked and not deleted: the successor gets it
             if let (RefKind::Mailbox, Place::Mail { server }, Some(to)) = (item.kind, place, job.successor.clone()) {
                 if !self.kept.iter().any(|k| same(&k.address, &item.id)) {
-                    self.kept.push(Kept { address: item.id.clone(), name: item.id.clone(), server: server.clone(), successor: to, since: now, mark: String::new(), with: Vec::new() });
+                    self.kept.push(Kept { address: item.id.clone(), name: item.id.clone(), server: server.clone(), successor: to, since: now, mark: String::new(), is_handed_over: false, with: Vec::new() });
                 }
             }
             add_items(job, place, vec![item]);
@@ -440,7 +481,7 @@ impl Book {
         let mut opened = false;
         for (person, name, items) in back {
             // a job that works on it now is enough
-            let busy = self.jobs.iter().filter(|j| j.person == person.id).flat_map(|j| &j.steps).any(|s| !s.is_done() && matches!(&s.work, Work::Take { place: p, .. } | Work::Hand(Hand::Back { place: p, .. } | Hand::WroteBack { place: p, .. }) if p == place));
+            let busy = self.jobs.iter().filter(|j| j.person == person.id).flat_map(|j| &j.steps).any(|s| !s.is_done() && matches!(&s.work, Work::Take { place: p, .. } | Work::Hand(Hand::Back { place: p, .. }) if p == place));
             if busy {
                 continue;
             }
@@ -477,7 +518,8 @@ impl Book {
 
     /// The successor got a new password for a kept mailbox. Its mark stays.
     pub fn handed_over(&mut self, address: &str, by: &str, now: u64) {
-        let Some(kept) = self.kept(address) else { return };
+        let Some(kept) = self.kept.iter_mut().find(|kept| same(&kept.address, address)) else { return };
+        kept.is_handed_over = true;
         let (server, address) = (kept.server.clone(), kept.address.clone());
         self.note(now, by, &address, Act::HandedOver, Some(Place::Mail { server }), Vec::new(), None);
     }
@@ -512,7 +554,7 @@ impl Book {
     pub fn may_start(&self) -> Vec<&Stopped> {
         let is_open = |server: &str| {
             self.jobs.iter().flat_map(|j| &j.steps).filter(|s| !s.is_done()).any(|s| match &s.work {
-                Work::Take { place, .. } | Work::Look { place, .. } | Work::Hand(Hand::WroteBack { place, .. }) => matches!(place, Place::Shell { server: at } if at == server),
+                Work::Take { place, .. } | Work::Look { place, .. } => matches!(place, Place::Shell { server: at } if at == server),
                 Work::Hours { .. } | Work::Hand(_) => false,
             })
         };
@@ -564,6 +606,7 @@ fn add_items(job: &mut Job, place: &Place, new: Vec<Ref>) {
     for step in &mut job.steps {
         if let Work::Take { place: p, items, .. } | Work::Look { place: p, items } = &mut step.work {
             if p == place {
+                let new: Vec<Ref> = new.into_iter().filter(|item| !items.iter().any(|known| known.same(item))).collect();
                 items.extend(new);
                 if step.state == StepState::Running {
                     step.more = true;
@@ -576,6 +619,31 @@ fn add_items(job: &mut Job, place: &Place, new: Vec<Ref>) {
     }
     let id = job.steps.iter().map(|s| s.id).max().unwrap_or(0) + 1;
     job.steps.push(Step { id, work: Work::Take { place: place.clone(), items: new, whole: true }, state: StepState::Waiting, tries: 0, more: false });
+}
+
+/// Puts a question or a task on the list of a job. An open one of the same kind says the newest state. One that was answered is asked again only when there
+/// is something new.
+fn show(job: &mut Job, hand: Hand) {
+    let is_same = |step: &Step| matches!(&step.work, Work::Hand(asked) if asked.is_about_the_same(&hand));
+    if let Some(step) = job.steps.iter_mut().find(|step| is_same(step) && !step.is_done()) {
+        step.work = Work::Hand(hand);
+        return;
+    }
+    let by_system = hand.ends() == EndsBy::System;
+    match job.steps.iter_mut().find(|step| matches!(&step.work, Work::Hand(asked) if asked.covers(&hand))) {
+        // a server that takes passwords again
+        Some(step) if by_system => step.state = StepState::Waiting,
+        Some(_) => {}
+        None => {
+            let id = job.steps.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+            job.steps.push(Step { id, work: Work::Hand(hand), state: StepState::Waiting, tries: 0, more: false });
+        }
+    }
+}
+
+/// Whether a reading that waits until `at` is due. One that waits for longer than any wait was planned by a clock that was ahead.
+fn is_read_due(at: u64, now: u64) -> bool {
+    at <= now || at > now.saturating_add(DAY + LONGEST_WAIT)
 }
 
 /// What the sheet of a removal says.
@@ -609,21 +677,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// A person says that a step is done: one that only a person can do, or one at a server that is
-    /// not in the workspace any more.
-    ///
-    /// # Errors
-    ///
-    /// As [`Book::confirm`].
-    pub fn confirm_access(&mut self, job: &str, step: u32, by: &str, now: u64) -> Outcome<()> {
-        let place = self.access.job(job).and_then(|j| j.steps.iter().find(|s| s.id == step)).and_then(|s| s.work.place().cloned());
-        let gone = match &place {
-            Some(Place::Mail { server } | Place::MailAdmin { server } | Place::Shell { server }) => self.server(server).is_none(),
-            _ => false,
-        };
-        self.access.confirm(job, step, gone, by, now)
-    }
-
     /// Whether an address is not free for a new person: its mailbox is kept for somebody, or the
     /// access of the person who had it is still being taken away.
     #[must_use]
@@ -632,7 +685,12 @@ impl Workspace {
             let name = self.person(&kept.successor).map_or(kept.successor.as_str(), |person| person.name.as_str());
             return Some(Words::new("azworkspace-access-address-kept").arg("address", &kept.address).arg("name", name));
         }
-        let leaving = self.access.jobs.iter().any(|j| j.cause != Cause::Changed && j.who().is(address) && j.steps.iter().any(|s| !s.is_done() && matches!(s.work, Work::Take { .. } | Work::Look { .. })));
+        // until the places were read, a new person with the address would hide what is left of the one who had it
+        let is_open = |j: &Job| {
+            let is_unread = j.takes() && matches!(j.reading, Reading::Due | Reading::Runs { .. });
+            is_unread || !j.unread().is_empty() || j.steps.iter().any(|s| s.takes() && !s.is_done())
+        };
+        let leaving = self.access.jobs.iter().any(|j| j.cause != Cause::Changed && j.who().is(address) && is_open(j));
         ((leaving || self.access.is_locking(address)) && self.person(address).is_none()).then(|| Words::new("azworkspace-access-address-leaving").arg("address", address))
     }
 
@@ -669,7 +727,7 @@ impl Workspace {
         let mailbox = person.mail.as_ref().filter(|mail| mail.mailbox != Mailbox::No);
         if let (Some(to), Some(address), Some(server)) = (&successor, mailbox.and_then(PersonMail::address), mailbox.and_then(|mail| plan::mail_server(self, mail.domain.name()?))) {
             next.access.kept.retain(|k| !same(&k.address, &address));
-            next.access.kept.push(Kept { address, name: person.name.clone(), server, successor: to.clone(), since: now, mark: String::new(), with: Vec::new() });
+            next.access.kept.push(Kept { address, name: person.name.clone(), server, successor: to.clone(), since: now, mark: String::new(), is_handed_over: false, with: Vec::new() });
         }
         // the mailboxes they took care of go on to the successor, with a new lock
         for server in self.servers.iter().map(|s| s.id.clone()) {
@@ -677,7 +735,7 @@ impl Workspace {
                 let Some(to) = &successor else { continue };
                 let before = next.access.kept.iter().position(|k| same(&k.address, &shared.id)).map(|at| next.access.kept.remove(at));
                 let name = before.map_or_else(|| shared.id.clone(), |k| k.name);
-                next.access.kept.push(Kept { address: shared.id.clone(), name, server: server.clone(), successor: to.clone(), since: now, mark: String::new(), with: Vec::new() });
+                next.access.kept.push(Kept { address: shared.id.clone(), name, server: server.clone(), successor: to.clone(), since: now, mark: String::new(), is_handed_over: false, with: Vec::new() });
             }
         }
         for (place, entry) in made.foreign.iter().filter(|(_, e)| removal.choice.spare.iter().any(|s| s.same(&e.item))) {
@@ -783,9 +841,10 @@ impl Workspace {
     /// Takes in what a worker brought back. A place that gave no answer when the job was planned is planned
     /// now that it did: what is theirs there goes, and what a person has to do there comes on the list.
     pub fn finish_access(&mut self, job: &str, step: u32, came: Came, now: u64) {
-        let Came::Look(Ok(seen)) = came else {
-            self.access.finish(job, step, came, now);
-            return;
+        let seen = match came {
+            Came::Look(Ok(seen)) => seen,
+            Came::Read { number, seen } => return self.finish_reading(job, number, &seen, now),
+            Came::Take(_) | Came::Look(Err(_)) | Came::Hours(_) => return self.access.finish(job, step, came, now),
         };
         let Some(found) = self.access.job(job) else { return };
         let Some(entry) = found.steps.iter().find(|s| s.id == step && s.state == StepState::Running) else { return };
@@ -825,6 +884,76 @@ impl Workspace {
         }
     }
 
+    /// Takes in the one reading of all places that ends a job. The person is out when each place answered with its whole list and nothing of theirs is in
+    /// one. What is there again is taken away once more, and then the places are read again. A place that did not answer is open.
+    fn finish_reading(&mut self, job: &str, number: u32, read: &[(Place, Result<Seen, Off>)], now: u64) {
+        let Some(found) = self.access.job(job).cloned() else { return };
+        // the answer to an earlier one: something was taken away since it began
+        let Reading::Runs { number: runs, day } = found.reading else { return };
+        if runs != number {
+            return;
+        }
+        let (by, who) = (found.by.clone(), found.who());
+        let mut unread: Vec<Unread> = Vec::new();
+        let mut back: Vec<(Place, Vec<Ref>)> = Vec::new();
+        let mut asks: Vec<Hand> = Vec::new();
+        let mut answered: Vec<&Place> = Vec::new();
+        for (place, seen) in read {
+            let seen = match seen {
+                Ok(seen) => seen,
+                Err(off) => {
+                    unread.push(Unread { place: place.clone(), why: off.why.clone() });
+                    continue;
+                }
+            };
+            answered.push(place);
+            unread.extend(seen.unread().into_iter().map(|why| Unread { place: place.clone(), why }));
+            let left = plan::still_there(self, &found, place, seen, day);
+            if found.cause == Cause::Removed {
+                let (works, _) = plan::at_place(self, &self.access, place, seen, plan::Leaver { who: &who, admin: found.admin }, &left);
+                asks.extend(works.into_iter().filter_map(|work| if let Work::Hand(hand) = work { Some(hand) } else { None }).filter(|hand| hand.shown_at().is_some()));
+            }
+            if !left.is_empty() {
+                back.push((place.clone(), left));
+            }
+        }
+        let Some(entry) = self.access.jobs.iter_mut().find(|j| j.id == job) else { return };
+        // what the places do not show any more is over: a server that takes only keys now, an entry that was given to a person
+        for step in entry.steps.iter_mut().filter(|step| !step.is_done()) {
+            let Work::Hand(hand) = &step.work else { continue };
+            let is_over = hand.shown_at().is_some_and(|place| answered.contains(&&place)) && !asks.iter().any(|ask| ask.is_about_the_same(hand));
+            if is_over && found.cause == Cause::Removed {
+                step.state = StepState::Done { at: now, proven: true };
+            }
+        }
+        asks.into_iter().for_each(|hand| show(entry, hand));
+        let is_shown = |step: &Step| matches!(&step.work, Work::Hand(hand) if hand.ends() == EndsBy::System && hand.shown_at().is_some());
+        let waits_for_a_server = entry.steps.iter().any(|step| !step.is_done() && is_shown(step));
+        let is_clean = back.is_empty() && unread.is_empty() && !waits_for_a_server;
+        let next_at = now.saturating_add(if unread.is_empty() { DAY } else { wait_after(number) });
+        entry.reading = if is_clean { Reading::Clean { at: now } } else { Reading::Open { unread, at: now, next_at } };
+        // the first time at once; a thing that is back each time does not keep the workers busy
+        let next_at = if number <= 1 { now } else { now.saturating_add(wait_after(number - 1)) };
+        for (place, items) in &back {
+            if *place == Place::Mesh {
+                // machines are known by a name, and somebody else's may have this one by now
+                show(entry, Hand::Back { place: place.clone(), items: items.clone() });
+                continue;
+            }
+            add_items(entry, place, items.clone());
+            let taken = entry.steps.iter_mut().find(|step| step.takes() && step.work.place() == Some(place) && step.state == StepState::Waiting);
+            if let Some(step) = taken {
+                step.state = StepState::Open { why: Words::new("azworkspace-access-was-back"), also: Vec::new(), next_at, back: Vec::new() };
+            }
+        }
+        for (place, items) in back {
+            self.access.note(now, &by, &who.id, Act::CameBack, Some(place), items, None);
+        }
+        if is_clean {
+            self.access.note(now, &by, &who.id, Act::Out, None, Vec::new(), None);
+        }
+    }
+
     /// A sign-in that a look found to last longer than the rules allow is made shorter: that was decided when
     /// the rule was set. Nobody loses access by it. Returns whether there is something to do.
     ///
@@ -851,9 +980,9 @@ impl Workspace {
         self.access.add_job(Cause::Changed, &who, &name, false, None, by, works, now)
     }
 
-    /// The steps to start now ([`Book::next`]). A step of a change whose person may be there again by now (they
-    /// were put back into the group while the server was off) is over.
-    pub fn next_access(&mut self, today: u32, now: u64) -> Vec<Start> {
+    /// The steps to start now ([`Book::next`]), and the readings of the jobs whose steps have taken everything away. A step of a change whose person may be
+    /// there again by now (they were put back into the group while the server was off) is over. `places` are all of the workspace ([`plan::places`]).
+    pub fn next_access(&mut self, places: &[Place], today: u32, now: u64) -> Vec<Start> {
         let mut over: Vec<(Id, u32, String, Place)> = Vec::new();
         for job in self.access.jobs.iter().filter(|j| j.cause == Cause::Changed && !j.person.is_empty()) {
             for step in job.steps.iter().filter(|s| matches!(s.state, StepState::Waiting | StepState::Open { .. })) {
@@ -870,17 +999,63 @@ impl Workspace {
             }
             self.access.note(now, "", &person, Act::Spared, Some(place), Vec::new(), Some(Words::new("azworkspace-access-regained")));
         }
-        self.access.next(now)
+        self.leave_gone_servers(now);
+        let mut out = self.access.next(now);
+        let free = MAX_RUNNING.saturating_sub(self.access.running());
+        let ready: Vec<Id> = self.access.jobs.iter().filter(|j| j.read_at().is_some_and(|at| is_read_due(at, now))).map(|j| j.id.clone()).take(free).collect();
+        for id in ready {
+            let Some(at) = self.access.job(&id).map(|job| plan::reading_places(self, job, places, today)) else { continue };
+            let Some(job) = self.access.jobs.iter_mut().find(|j| j.id == id) else { continue };
+            if at.is_empty() {
+                // no place of this job has a list
+                job.reading = Reading::Clean { at: now };
+                continue;
+            }
+            job.readings = job.readings.saturating_add(1);
+            job.reading = Reading::Runs { number: job.readings, day: today };
+            out.push(Start { job: id, step: 0, what: StartWhat::Read { number: job.readings, places: at } });
+        }
+        out
+    }
+
+    /// Ends the steps at servers that are not in the workspace any more. Nobody can ask such a server: the step and the log say that access there was not
+    /// taken away.
+    fn leave_gone_servers(&mut self, now: u64) {
+        let place_of = |work: &Work| match work {
+            Work::Hand(hand) => hand.shown_at(),
+            Work::Take { .. } | Work::Look { .. } | Work::Hours { .. } => work.place().cloned(),
+        };
+        let mut over: Vec<(Id, u32, String, String, Place)> = Vec::new();
+        for job in &self.access.jobs {
+            for step in job.steps.iter().filter(|step| !matches!(step.state, StepState::Running | StepState::Done { .. })) {
+                if let Some(place) = place_of(&step.work).filter(|place| plan::is_server_gone(self, place)) {
+                    over.push((job.id.clone(), step.id, job.by.clone(), job.person.clone(), place));
+                }
+            }
+        }
+        for (job, step, by, person, place) in over {
+            if let Some(entry) = self.access.step_mut(&job, step) {
+                entry.state = StepState::Done { at: now, proven: false };
+            }
+            self.access.note(now, &by, &person, Act::StillOpen, Some(place), Vec::new(), Some(Words::new("azworkspace-access-server-gone")));
+        }
     }
 
     /// Takes away what was asked about: what a place that answered later showed as maybe made by the person for
-    /// others, or what was there again. For a key that a program restored, this also ends all programs of that account.
+    /// others, or what was there again. For a key that a program puts back, this also ends all programs of that account.
     pub fn take_foreign(&mut self, job: &str, step: u32) {
-        if let Some(entry) = self.access.step_mut(job, step).filter(|s| !s.is_done()) {
-            if let Work::Hand(Hand::Foreign { place, items } | Hand::Back { place, items } | Hand::WroteBack { place, items, .. }) = &entry.work {
+        let Some(entry) = self.access.step_mut(job, step).filter(|s| !matches!(s.state, StepState::Running | StepState::Done { .. })) else { return };
+        match (&mut entry.work, &entry.state) {
+            (Work::Hand(Hand::Foreign { place, items } | Hand::Back { place, items }), _) => {
                 entry.work = Work::Take { place: place.clone(), items: items.clone(), whole: false };
                 entry.state = StepState::Waiting;
             }
+            (Work::Take { items, .. }, StepState::Open { back, .. }) if !back.is_empty() => {
+                let new: Vec<Ref> = back.iter().filter_map(Account::everything).filter(|account| !items.iter().any(|item| item.same(account))).collect();
+                items.extend(new);
+                entry.state = StepState::Waiting;
+            }
+            _ => {}
         }
     }
 

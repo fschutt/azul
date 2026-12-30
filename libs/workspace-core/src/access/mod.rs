@@ -10,11 +10,16 @@
 //!    the change of the lists: one file, one rename, so a crash never loses the one without the other.
 //! 4. [`work`] hands out the steps in order, each runs on a worker and is tried again until the
 //!    system says that nothing is left. A step that could not run stays open and visible.
-//! 5. Every step is an entry of the [`audit`] log.
+//! 5. When everything is taken away, all places are read once more ([`model::Reading`]). The person is out when that one reading shows nothing of theirs.
+//!    What is there again, for example a key that a program writes back, is taken away again, and the places are read again.
+//! 6. Every step is an entry of the [`audit`] log.
 //!
-//! What a system can prove, it proves: a step is done only when a second look finds nothing. What no
-//! program can take away (a password somebody knows, a link somebody copied) is a [`model::Hand`]
-//! step: it stays open until a person says it is done, and the log says that a person said so.
+//! Whether a way in is closed says the system that has it, and never a person: there is no "mark as done" for it, only "check again". A place that gives no
+//! answer, or shows only a part of its list, counts as open.
+//!
+//! A person answers two kinds of questions ([`model::EndsBy`]). Whether a named thing stays: an app password on somebody else's mailbox, an entry that
+//! belongs to nobody. And whether a task is done at a system that the workspace cannot read: the password of a database, the login at the company that
+//! keeps the names of a domain. The page shows these tasks by themselves, and they say nothing about the ways in.
 //!
 //! | System | What gives access | Taken away by |
 //! |---|---|---|

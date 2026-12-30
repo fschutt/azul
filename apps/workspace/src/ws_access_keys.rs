@@ -66,7 +66,7 @@ pub(crate) fn look(world: &KeyWorld, host: &str, network: &str, now: u64) -> Res
     };
     // a key that has ended opens nothing
     let entries = seen.keys.iter().filter(|key| key.until > now).map(|key| Entry { item: Ref::new(RefKind::DeployKey, key.id.as_str(), label(key)), person: world.accounts.get(&key.by).cloned(), made_at: None }).collect();
-    Ok(Seen { entries, ..Seen::default() })
+    Ok(Seen { entries, missed: seen.missed, ..Seen::default() })
 }
 
 /// Puts a new key in the place of `key`; the servers that were not told, and where it is now.

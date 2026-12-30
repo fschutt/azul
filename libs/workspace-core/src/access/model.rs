@@ -307,6 +307,19 @@ pub struct Seen {
     /// The accounts on a server that have at least one key.
     pub accounts: Vec<Account>,
     pub sessions: Sessions,
+    /// Machines of the place that gave no answer or have an older list, by name: a server of a site, a member of the runners. They may still let in
+    /// whoever is not in `entries`.
+    pub missed: Vec<String>,
+}
+
+impl Seen {
+    /// Why this look does not show everybody who gets in here. None: it does.
+    #[must_use]
+    pub fn unread(&self) -> Vec<Words> {
+        let part = (self.cut || self.partial).then(|| Words::new("azworkspace-access-read-part"));
+        let missed = (!self.missed.is_empty()).then(|| Words::new("azworkspace-access-open-missed").arg("names", outside_names(self.missed.clone()).join(", ")));
+        part.into_iter().chain(missed).collect()
+    }
 }
 
 /// Something a person holds, when the place itself does not say whose it is.
@@ -390,9 +403,8 @@ pub enum Hand {
     /// Things that were taken away and are there again, where it is not sure that they should go: the person is
     /// here, or somebody else has a machine of that name now.
     Back { place: Place, items: Vec<Ref> },
-    /// A removed key was back in the file a few seconds later, because a program of the account restored it. `accounts` are the affected
-    /// accounts, with the names of what stops. `items` are the keys, plus one [`RefKind::ServerAccount`] for each account whose programs can be ended.
-    WroteBack { place: Place, items: Vec<Ref>, accounts: Vec<Account> },
+    /// Something that the person left and that lets nobody in: the versions of a page that went live before a server knew that the person is out.
+    LeftBehind { place: Place, what: Words },
     /// Only one login of a server could be read.
     ServerPartial { server: Id },
     /// The mailbox on a device that is lost.
@@ -405,7 +417,90 @@ pub enum Hand {
     CompanyLogin { host: String },
 }
 
+/// What ends a [`Hand`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndsBy {
+    /// It is a way in, and a system shows whether it is closed. Nobody can say it by hand.
+    System,
+    /// A person says whether named things stay. For example an entry that belongs to nobody: it is not the one who left who has it.
+    Answer,
+    /// A person did something at a system that this workspace cannot read, for example at the company that keeps the names of a domain.
+    Task,
+    /// The day on which it stops working.
+    Day,
+}
+
 impl Hand {
+    /// What ends it.
+    #[must_use]
+    pub fn ends(&self) -> EndsBy {
+        match self {
+            Hand::ServerPassword { .. } | Hand::ServerSettings { .. } | Hand::ServerPartial { .. } | Hand::DeviceMail { .. } => EndsBy::System,
+            // the server listed nothing by name, and somebody has to look there
+            Hand::MailForwarding { found, .. } if found.is_empty() => EndsBy::Task,
+            Hand::Unassigned { .. } | Hand::Foreign { .. } | Hand::Back { .. } | Hand::LeftBehind { .. } | Hand::MailForwarding { .. } | Hand::ServerWays { .. } => EndsBy::Answer,
+            Hand::SigningKeys
+            | Hand::BucketKey { .. }
+            | Hand::Provider { .. }
+            | Hand::Database { .. }
+            | Hand::RunnerSecret { .. }
+            | Hand::SharedPlace
+            | Hand::SiteSignIn { .. }
+            | Hand::Rooms
+            | Hand::DriveKey { .. }
+            | Hand::Devices { .. }
+            | Hand::CompanyLogin { .. } => EndsBy::Task,
+            Hand::FileLinks { .. } => EndsBy::Day,
+        }
+    }
+
+    /// The place whose look shows it, so that the next look says how it stands.
+    #[must_use]
+    pub fn shown_at(&self) -> Option<Place> {
+        match self {
+            Hand::Unassigned { place, .. } => Some(place.clone()),
+            Hand::ServerPassword { server } | Hand::ServerSettings { server } | Hand::ServerPartial { server } | Hand::ServerWays { server, .. } => Some(Place::Shell { server: server.clone() }),
+            Hand::MailForwarding { server, .. } => Some(Place::Mail { server: server.clone() }),
+            Hand::SigningKeys
+            | Hand::BucketKey { .. }
+            | Hand::Provider { .. }
+            | Hand::Database { .. }
+            | Hand::RunnerSecret { .. }
+            | Hand::SharedPlace
+            | Hand::SiteSignIn { .. }
+            | Hand::Rooms
+            | Hand::FileLinks { .. }
+            | Hand::DriveKey { .. }
+            | Hand::Foreign { .. }
+            | Hand::Back { .. }
+            | Hand::LeftBehind { .. }
+            | Hand::DeviceMail { .. }
+            | Hand::Devices { .. }
+            | Hand::CompanyLogin { .. } => None,
+        }
+    }
+
+    /// Whether both say the same kind of thing of one place, for example what else lets somebody in at the server `web1`.
+    #[must_use]
+    pub fn is_about_the_same(&self, other: &Hand) -> bool {
+        match (self, other) {
+            (Hand::LeftBehind { place, .. }, Hand::LeftBehind { place: at, .. }) => place == at,
+            (one, other) => one.shown_at().is_some() && one.shown_at() == other.shown_at() && std::mem::discriminant(one) == std::mem::discriminant(other),
+        }
+    }
+
+    /// Whether the answer to this one is an answer to `new` too: it names nothing that this one did not.
+    #[must_use]
+    pub fn covers(&self, new: &Hand) -> bool {
+        match (self, new) {
+            (Hand::Unassigned { count, .. }, Hand::Unassigned { count: now, .. }) => self.is_about_the_same(new) && now <= count,
+            (Hand::ServerWays { found, .. }, Hand::ServerWays { found: now, .. }) | (Hand::MailForwarding { found, .. }, Hand::MailForwarding { found: now, .. }) => {
+                self.is_about_the_same(new) && now.iter().all(|name| found.contains(name))
+            }
+            (one, other) => one == other,
+        }
+    }
+
     /// What to do, in words.
     #[must_use]
     pub fn words(&self) -> Words {
@@ -428,7 +523,7 @@ impl Hand {
             Hand::Foreign { place: Place::DeployKeys { .. }, .. } => Words::new("azworkspace-access-keys-ask"),
             Hand::Foreign { items, .. } => Words::new("azworkspace-access-hand-foreign").arg("count", items.len()),
             Hand::Back { items, .. } => Words::new("azworkspace-access-hand-back").arg("count", items.len()),
-            Hand::WroteBack { accounts, .. } => Words::new("azworkspace-access-hand-wrote-back").arg("names", outside_name(&accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))),
+            Hand::LeftBehind { what, .. } => what.clone(),
             Hand::ServerPartial { .. } => Words::new("azworkspace-access-hand-partial"),
             Hand::DeviceMail { address } => Words::new("azworkspace-access-hand-device-mail").arg("address", address),
             Hand::Devices { count, max } => Words::new("azworkspace-access-hand-devices").arg("count", count).arg("max", max),
@@ -466,7 +561,7 @@ impl Work {
     #[must_use]
     pub fn place(&self) -> Option<&Place> {
         match self {
-            Work::Take { place, .. } | Work::Look { place, .. } | Work::Hours { place, .. } | Work::Hand(Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } | Hand::WroteBack { place, .. }) => Some(place),
+            Work::Take { place, .. } | Work::Look { place, .. } | Work::Hours { place, .. } | Work::Hand(Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } | Hand::LeftBehind { place, .. }) => Some(place),
             Work::Hand(_) => None,
         }
     }
@@ -494,20 +589,57 @@ pub enum StepState {
     Waiting,
     /// A worker has it. After a restart it is waiting again.
     Running,
-    /// Tried, and access is still open. It is tried again at `next_at` (0: only when a person asks). `hand`: no
-    /// further try can prove it, so a person may close it.
+    /// Tried, and access is still open. It is tried again at `next_at` (0: only when a person asks). It stays open until a try closes it: nobody can say
+    /// by hand that a way in is closed.
     Open {
         why: Words,
         /// The other reasons, and what is still there by name.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         also: Vec<Words>,
         next_at: u64,
-        #[serde(default)]
-        hand: bool,
+        /// The accounts of a server where a key was back in its file a few seconds after it was taken out, because a program of the account writes it
+        /// again. A person may end all programs of such an account.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        back: Vec<Account>,
     },
-    /// Nothing is left. `proven`: a second look found nothing; else a person said so, or it ended by
-    /// itself.
+    /// Nothing is left. `proven`: a second look found nothing. Else a person answered a question or did a task, or it ended by itself, or its server is
+    /// not in the workspace any more.
     Done { at: u64, proven: bool },
+}
+
+/// The words for accounts whose programs write a key back.
+#[must_use]
+pub fn wrote_back(accounts: &[Account]) -> Words {
+    Words::new("azworkspace-access-hand-wrote-back").arg("names", outside_name(&accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")))
+}
+
+/// The end of a job that takes access away: one reading of all places, which begins after the last thing was taken away. The person is out when it shows
+/// nothing of theirs. Each step looks at its own place right after its work; only this says that nothing came back in the meantime, for example a key that
+/// a program puts into its file again every minute.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reading {
+    /// Something was taken away since the last one, or there was none.
+    #[default]
+    Due,
+    /// A worker reads. `number` tells it from an earlier one whose answer comes late. `day`: the day by which the lists of the workspace are judged.
+    Runs { number: u32, day: u32 },
+    /// Something was there. What can be taken away is in the steps again. `unread` are the places where nobody can say who gets in: they count as open. It
+    /// is done again at `next_at` (0: only when a person asks).
+    Open {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unread: Vec<Unread>,
+        at: u64,
+        next_at: u64,
+    },
+    /// No place has a way in for the person.
+    Clean { at: u64 },
+}
+
+/// A place that a [`Reading`] could not read, or only in part.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unread {
+    pub place: Place,
+    pub why: Words,
 }
 
 /// One step of a job.
@@ -561,6 +693,19 @@ impl Step {
     pub fn is_done(&self) -> bool {
         matches!(self.state, StepState::Done { .. })
     }
+
+    /// Whether it takes something away at a place, or looks there to do so.
+    #[must_use]
+    pub fn takes(&self) -> bool {
+        matches!(self.work, Work::Take { .. } | Work::Look { .. })
+    }
+
+    /// Something for a person to do at a system that the workspace does not read, or a thing that stops working on a day. It says nothing about the ways
+    /// in at the places of the workspace.
+    #[must_use]
+    pub fn is_task(&self) -> bool {
+        matches!(&self.work, Work::Hand(hand) if matches!(hand.ends(), EndsBy::Task | EndsBy::Day))
+    }
 }
 
 /// Access that is being taken away from one person.
@@ -586,6 +731,14 @@ pub struct Job {
     pub by: String,
     pub made_at: u64,
     pub steps: Vec<Step>,
+    #[serde(default)]
+    pub reading: Reading,
+    /// How many readings were begun: the number of the next one.
+    #[serde(default)]
+    pub readings: u32,
+    /// The mailboxes that were locked, each with the mark of its lock. One without its mark is an old copy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<(String, String)>,
 }
 
 impl Job {
@@ -595,9 +748,42 @@ impl Job {
         Who { id: self.person.clone(), address: self.address.clone() }
     }
 
+    /// Whether it takes something away at a place: then the places are read at the end.
+    #[must_use]
+    pub fn takes(&self) -> bool {
+        self.steps.iter().any(Step::takes)
+    }
+
+    /// Whether the last reading showed nothing of the person. A job that only asks a person to do something has none.
+    #[must_use]
+    pub fn is_read(&self) -> bool {
+        !self.takes() || matches!(self.reading, Reading::Clean { .. })
+    }
+
     #[must_use]
     pub fn is_done(&self) -> bool {
-        self.steps.iter().all(Step::is_done)
+        self.steps.iter().all(Step::is_done) && self.is_read()
+    }
+
+    /// The places that the last reading could not read.
+    #[must_use]
+    pub fn unread(&self) -> &[Unread] {
+        match &self.reading {
+            Reading::Open { unread, .. } => unread,
+            Reading::Due | Reading::Runs { .. } | Reading::Clean { .. } => &[],
+        }
+    }
+
+    /// When the places are to be read (0: now). `None`: something is still to be taken away first, it runs, or nothing is left to read.
+    pub(crate) fn read_at(&self) -> Option<u64> {
+        if !self.takes() || self.steps.iter().any(|step| step.takes() && !step.is_done()) {
+            return None;
+        }
+        match self.reading {
+            Reading::Due => Some(0),
+            Reading::Open { next_at, .. } => (next_at > 0).then_some(next_at),
+            Reading::Runs { .. } | Reading::Clean { .. } => None,
+        }
     }
 
     /// The steps where access is still open.
@@ -619,6 +805,9 @@ pub struct Kept {
     /// locked yet.
     #[serde(default)]
     pub mark: String,
+    /// The successor got a password for it. From then on what is made in it is the successor's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_handed_over: bool,
     /// Keys and apps on other mailboxes that went with it. They come back with an old copy of the server, and
     /// their ids say nothing by themselves: the server uses them again for new ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

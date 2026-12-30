@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     access::{
-        model::{AccountUse, Book, Cause, Entry, Hand, Passwords, Place, Ref, RefKind, Seen, Work, MAX_STEPS},
+        model::{AccountUse, Book, Cause, Entry, Hand, Job, Passwords, Place, Ref, RefKind, Seen, Sessions, Work, MAX_STEPS},
         seam::Off,
     },
     admin_model::{Action, Mailbox, Person, Role, ServerRole, Who, Workspace},
@@ -207,6 +207,91 @@ pub fn at_place(ws: &Workspace, book: &Book, place: &Place, seen: &Seen, leaver:
         _ => {}
     }
     (out, foreign)
+}
+
+/// Whether the place is at a server that is not in the workspace any more: nobody can ask it.
+#[must_use]
+pub fn is_server_gone(ws: &Workspace, place: &Place) -> bool {
+    match place {
+        Place::Mail { server } | Place::MailAdmin { server } | Place::Shell { server } => ws.server(server).is_none(),
+        Place::Site { .. } | Place::Previews { .. } | Place::Mesh | Place::Drive { .. } | Place::Pages | Place::DeployKeys { .. } => false,
+    }
+}
+
+/// The places that the last reading of a job reads: every place of the workspace when the person left, otherwise the ones where the job took something
+/// away. `places` are all of the workspace ([`places`]).
+#[must_use]
+pub fn reading_places(ws: &Workspace, job: &Job, places: &[Place], today: u32) -> Vec<Place> {
+    let who = job.who();
+    let taken = job.steps.iter().filter_map(|step| match &step.work {
+        Work::Take { place, .. } | Work::Look { place, .. } => Some(place),
+        Work::Hours { .. } | Work::Hand(_) => None,
+    });
+    let all: BTreeSet<&Place> = match job.cause {
+        Cause::Removed => taken.chain(places).collect(),
+        Cause::Device(_) | Cause::CameBack => taken.collect(),
+        // whoever is in the group again may be there
+        Cause::Changed => taken.filter(|place| !wanted_who(ws, &ws.access, &who, place, today)).collect(),
+    };
+    // the password of an administrator and the links of a preview are in no list: they are closed by a new one
+    let is_listed = |place: &&Place| !matches!(place, Place::MailAdmin { .. } | Place::Previews { .. });
+    all.into_iter().filter(is_listed).filter(|place| !is_server_gone(ws, place)).cloned().collect()
+}
+
+/// Whether the mailbox has the mark that the last lock wrote into it. The mark of a kept mailbox counts first: its next owner may have left too, and then
+/// it was locked again.
+fn is_locked(book: &Book, job: &Job, mailbox: &Ref) -> bool {
+    let kept = book.kept(&mailbox.id).map(|kept| kept.mark.as_str());
+    let mark = kept.or_else(|| job.locked.iter().rev().find(|(address, _)| address.eq_ignore_ascii_case(&mailbox.id)).map(|(_, mark)| mark.as_str()));
+    mark.is_some_and(|mark| !mark.is_empty() && mark == mailbox.label)
+}
+
+/// What a place still has of the person of `job`, by a look that began after everything was taken away. For example the key of somebody who left, which a
+/// backup put back into the file of the server.
+#[must_use]
+pub fn still_there(ws: &Workspace, job: &Job, place: &Place, seen: &Seen, today: u32) -> Vec<Ref> {
+    let (book, who) = (&ws.access, job.who());
+    let is_wanted = wanted_who(ws, book, &who, place, today);
+    // with a lost device only its own things went: the person has the rest
+    let everything = !is_wanted && matches!(job.cause, Cause::Removed | Cause::Changed);
+    let asked: Vec<&Ref> = job.steps.iter().filter_map(|step| if let Work::Take { place: at, items, .. } = &step.work { (at == place).then_some(items) } else { None }).flatten().collect();
+    let was_taken = |item: &Ref, owner: Option<&String>| {
+        let is_his = |owner: &String| who.is(owner);
+        book.gone.iter().any(|gone| gone.place == *place && gone.item.same(item) && gone.person == job.person && owner.is_none_or(is_his) && (gone.lost || !is_wanted))
+    };
+    // the successor got a password for the mailbox: what is new in it is the successor's, unless the whole server is an old copy
+    let is_handed_over = |address: &str| {
+        let mailbox = seen.entries.iter().find(|entry| entry.item.kind == RefKind::Mailbox && entry.item.id.eq_ignore_ascii_case(address));
+        book.kept(address).is_some_and(|kept| kept.is_handed_over) && mailbox.is_some_and(|entry| is_locked(book, job, &entry.item))
+    };
+    let is_left = |entry: &Entry| {
+        let (item, owner) = (&entry.item, book.owner_of(place, entry));
+        let is_theirs = everything && owner.as_ref().is_some_and(|owner| who.is(owner));
+        match item.kind {
+            // it stays where it is, locked
+            RefKind::Mailbox => (is_theirs || asked.iter().any(|one| one.same(item))) && !is_locked(book, job, item),
+            // somebody decided for each key whether it goes
+            RefKind::DeployKey => asked.iter().any(|one| one.same(item)),
+            // a mail server gives the number of one that went to a new one, which has another name
+            RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp | RefKind::MailGrant => {
+                (is_theirs && !entry.person.as_deref().is_some_and(is_handed_over)) || asked.contains(&item)
+            }
+            RefKind::SshKey | RefKind::OrderKey | RefKind::SiteMember | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender => is_theirs || was_taken(item, owner.as_ref()),
+            // no place lists these
+            RefKind::AdminPassword | RefKind::PreviewLinks | RefKind::ServerAccount => false,
+        }
+    };
+    let mut left: Vec<Ref> = seen.entries.iter().filter(|entry| is_left(entry)).map(|entry| entry.item.clone()).collect();
+    // a key that is in no file any more can still have a session that it opened
+    if let Sessions::Of(open) = &seen.sessions {
+        let of_theirs = book.gone.iter().filter(|gone| gone.place == *place && gone.item.kind == RefKind::SshKey && open.contains(&gone.item.id) && was_taken(&gone.item, None));
+        for gone in of_theirs {
+            if !left.iter().any(|item| item.same(&gone.item)) {
+                left.push(gone.item.clone());
+            }
+        }
+    }
+    left
 }
 
 struct Builder<'a> {

@@ -22,7 +22,7 @@ use azworkspace_core::{
     checks::Level,
     groups::GroupCtx,
     networks::NetworkKind,
-    server_orders::mail::Others,
+    server_orders::mail::{EndedSignIns, Others},
     words::Words,
 };
 
@@ -70,9 +70,9 @@ pub(crate) enum AccessAct {
     Remove(String),
     /// Does the change that waits on the sheet.
     GoOn,
-    /// Tries the open steps of a job again.
+    /// Tries the open steps of a job again, and then reads every place.
     Again(String),
-    /// "Done" of a step only a person can do.
+    /// The answer to a question ("Keep"), or that a task outside the workspace is done.
     Confirm { job: String, step: u32 },
     /// Opens the sheet that says whose a thing is.
     AskOwner { place: Place, item: Ref },
@@ -234,33 +234,45 @@ pub(crate) enum Answer {
     LogRead(Result<LogPage, Words>),
 }
 
+/// Looks at the places, a few at the same time. `each` gets the answers as they come.
+fn look_at(systems: &Systems, places: Vec<Place>, each: &mut dyn FnMut(Place, Result<Seen, Off>)) {
+    let queue = Mutex::new(places);
+    std::thread::scope(|scope| {
+        let (tell, hear) = mpsc::channel();
+        for _ in 0..LOOKERS {
+            let (tell, queue, systems) = (tell.clone(), &queue, &systems.ask);
+            scope.spawn(move || loop {
+                let next = queue.lock().unwrap_or_else(PoisonError::into_inner).pop();
+                let Some(place) = next else { break };
+                let seen = systems.look(&place);
+                if tell.send((place, seen)).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(tell);
+        for (place, seen) in hear {
+            each(place, seen);
+        }
+    });
+}
+
 pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
     match job {
         Job::Look { systems, places } => {
-            let queue = Mutex::new(places);
-            std::thread::scope(|scope| {
-                let (tell, hear) = mpsc::channel();
-                for _ in 0..LOOKERS {
-                    let (tell, queue, systems) = (tell.clone(), &queue, &systems.ask);
-                    scope.spawn(move || loop {
-                        let next = queue.lock().unwrap_or_else(PoisonError::into_inner).pop();
-                        let Some(place) = next else { break };
-                        let seen = systems.look(&place);
-                        if tell.send((place, seen)).is_err() {
-                            break;
-                        }
-                    });
-                }
-                drop(tell);
-                for (place, seen) in hear {
-                    systems.tell(emit);
-                    emit(Answer::Looked { place, seen });
-                }
+            look_at(&systems, places, &mut |place, seen| {
+                systems.tell(emit);
+                emit(Answer::Looked { place, seen });
             });
             Answer::LooksDone
         }
         Job::Step { systems, start } => {
             let came = match &start.what {
+                StartWhat::Read { number, places } => {
+                    let mut seen = Vec::with_capacity(places.len());
+                    look_at(&systems, places.clone(), &mut |place, found| seen.push((place, found)));
+                    Came::Read { number: *number, seen }
+                }
                 StartWhat::Take(take) => Came::Take(systems.ask.take(take)),
                 StartWhat::Look { place } => Came::Look(systems.ask.look(place)),
                 StartWhat::Hours { place, hours } => Came::Hours(systems.ask.limit_hours(place, *hours)),
@@ -340,15 +352,20 @@ pub(crate) fn all_places(ws: &Ws) -> Vec<Place> {
     places(&ws.workspace, &ws.workspace.access, &drives)
 }
 
+/// Reads the list of the drives of this computer, once. Without it [`all_places`] misses them.
+fn know_drives(ws: &mut Ws) {
+    if ws.access_ui.drives.is_none() && ws.services.sample_dns.is_none() {
+        ws.access_ui.drives = Some(drives_here());
+    }
+}
+
 /// Asks the places, unless they are being asked or were a moment ago.
 pub(crate) fn look(ws: &mut Ws, again: bool, out: &mut Vec<Effect>) {
     let now = ws.clock();
     if ws.access_ui.looking > 0 || (!again && now.saturating_sub(ws.access_ui.looked_at) < FRESH_SECS) {
         return;
     }
-    if ws.access_ui.drives.is_none() && ws.services.sample_dns.is_none() {
-        ws.access_ui.drives = Some(drives_here());
-    }
+    know_drives(ws);
     let places = all_places(ws);
     if places.is_empty() {
         return;
@@ -386,7 +403,11 @@ fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.access_ui.last_save != LastSave::Kept || ws.saving || ws.unreadable.is_some() || ws.login.shown() {
         return;
     }
-    let started = ws.workspace.next_access(sure_day(ws), now);
+    if ws.workspace.access.is_due(now) {
+        know_drives(ws);
+    }
+    let (places, day) = (all_places(ws), sure_day(ws));
+    let started = ws.workspace.next_access(&places, day, now);
     if !started.is_empty() {
         let systems = systems(ws);
         for start in started {
@@ -474,6 +495,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             if let (Some(place), Came::Look(Ok(seen))) = (&place, &came) {
                 ws.access_ui.looks.insert(place.clone(), Ok(seen.clone()));
+            }
+            if let Came::Read { seen, .. } = &came {
+                ws.access_ui.looks.extend(seen.iter().cloned());
             }
             ws.workspace.finish_access(&job, step, came, now);
             write(ws, &mut out);
@@ -669,7 +693,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
             ws.workspace.access.again(&job);
             write(ws, out);
         }
-        AccessAct::Confirm { job, step } => match ws.workspace.confirm_access(&job, step, &actor, now) {
+        AccessAct::Confirm { job, step } => match ws.workspace.access.confirm(&job, step, &actor, now) {
             Ok(()) => write(ws, out),
             Err(words) => ws.notice = Some(words),
         },
@@ -779,10 +803,15 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
     }
 }
 
-/// A mailbox got a new password: when it is a kept one, the successor has it now.
-pub(crate) fn mailbox_made(ws: &mut Ws, address: &str) {
+/// A mailbox got a new password: when it is a kept one, the successor has it now. `ended`: what ended with the old password, for a mailbox that was there
+/// before.
+pub(crate) fn mailbox_made(ws: &mut Ws, address: &str, ended: Option<&EndedSignIns>) {
     let (actor, now) = (ws.actor(), ws.clock());
     ws.workspace.access.handed_over(address, &actor, now);
+    // a lost device can have one of the sign-ins that stayed
+    if ended.is_some_and(|ended| ended.kept == 0 && !ended.unsure && ended.open.is_empty()) {
+        ws.workspace.access.sign_ins_ended(address, &actor, now);
+    }
 }
 
 /// Whether something of the plan that may have been made for others was not decided on yet.
@@ -800,10 +829,26 @@ pub(crate) fn strangers_here(ws: &Ws) -> Vec<(String, Place)> {
         .collect()
 }
 
-/// The steps of a job where access is still open, without those that end by themselves.
-pub(crate) fn open_steps(job: &azworkspace_core::access::Job) -> usize {
+/// Where the person of a job may still get in: the steps that are open, and the places that nobody could read at the end. A job whose places are not read
+/// yet has one more, however many of its steps are done. The tasks outside the workspace are not among them ([`open_tasks`]).
+pub(crate) fn open_ways(job: &azworkspace_core::access::Job) -> usize {
+    let steps = job.open().iter().filter(|step| !step.is_task()).count() + job.unread().len();
+    if steps == 0 && !job.is_read() {
+        1
+    } else {
+        steps
+    }
+}
+
+/// The tasks of a job that a person has to do at systems outside the workspace, without what ends by itself.
+pub(crate) fn open_tasks(job: &azworkspace_core::access::Job) -> usize {
     use azworkspace_core::access::{Hand, Work};
-    job.open().iter().filter(|s| !matches!(s.work, Work::Hand(Hand::FileLinks { .. }))).count()
+    job.open().iter().filter(|step| step.is_task() && !matches!(step.work, Work::Hand(Hand::FileLinks { .. }))).count()
+}
+
+/// How much of a job is open: [`open_ways`] and [`open_tasks`].
+pub(crate) fn open_steps(job: &azworkspace_core::access::Job) -> usize {
+    open_ways(job) + open_tasks(job)
 }
 
 /// The lines for the overview: the question about the day, and one per person whose access is still open somewhere.

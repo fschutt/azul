@@ -234,7 +234,7 @@ fn a_removed_sender_gets_no_version_live_on_any_server_also_on_one_that_was_off(
     bench.servers.switch("two", true);
     assert!(bench.look().unwrap().entries.iter().any(|entry| entry.item.id == key), "it is there until the last server closed it");
     let taken = bench.take(&key);
-    assert_eq!((taken.missed.len(), taken.left.len(), taken.open.is_none()), (0, 0, true));
+    assert_eq!((taken.missed.len(), taken.left.len(), taken.open.is_none(), taken.left_behind.is_none()), (0, 0, true, true));
     assert!(!bench.takes("two", &two, SHOP));
     let entries = bench.look().unwrap().entries;
     assert!(entries.iter().all(|entry| entry.item.id != key));
@@ -288,14 +288,15 @@ fn a_version_that_went_live_on_a_server_that_was_off_is_named_until_it_is_gone()
     let key = hex(&sam.publisher());
     bench.servers.switch("two", false);
     assert_eq!(bench.take(&key).missed, ["two"]);
+    assert_eq!(bench.look().unwrap().missed, ["two"], "a look says it too: the silent server may take a version");
     // nobody reaches it, and it takes what comes over its link
     assert!(bench.takes("two", &bench.page(&sam, SHOP, 2), SHOP) && bench.takes("two", &bench.page(&sam, SHOP, 3), SHOP));
     bench.servers.switch("two", true);
     for _ in 0..2 {
         let taken = bench.take(&key);
-        assert!(taken.missed.is_empty() && taken.left.is_empty());
-        let open = taken.open.unwrap();
-        assert_eq!((open.key.as_str(), open.args[0].1.as_str()), ("azworkspace-access-pages-after", "shop.example.org 3 (two)"), "the step stays open with it");
+        assert!(taken.missed.is_empty() && taken.left.is_empty() && taken.open.is_none(), "nothing of theirs gets in any more");
+        let left = taken.left_behind.unwrap();
+        assert_eq!((left.key.as_str(), left.args[0].1.as_str()), ("azworkspace-access-pages-after", "shop.example.org 3 (two)"), "somebody is asked about it");
     }
     assert!(!bench.takes("two", &bench.page(&sam, SHOP, 4), SHOP), "from now on nothing comes");
     // the admin puts another page there: nothing is left to look at
@@ -303,7 +304,7 @@ fn a_version_that_went_live_on_a_server_that_was_off_is_named_until_it_is_gone()
     let file = bench.page(&own, SHOP, 9);
     assert_eq!(bench.servers.run(&bench.servers.root("two"), &["site", "approve", SHOP, &file]).status, 0);
     assert!(bench.takes("two", &file, SHOP));
-    assert!(bench.take(&key).open.is_none());
+    assert!(bench.take(&key).left_behind.is_none());
 }
 
 #[test]

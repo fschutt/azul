@@ -155,7 +155,7 @@ impl AccessSystems for FakeSystems {
         let stops = |programs: &[String]| Stops { services: of(programs), jobs: of(&[]), root_jobs: of(&[]), sites: of(&[]) };
         let account = |(name, programs): (&String, &Vec<String>)| Account { name: name.clone(), usage: AccountUse::Shared, keys: keys.clone(), stops: stops(programs) };
         let accounts = system.programs.iter().map(account).collect();
-        Ok(Seen { entries, accounts, cut: false, hours: system.hours, open_mode: system.open_mode.clone(), passwords: if system.passwords { Passwords::Taken } else { Passwords::KeysOnly }, partial: false, outside: Vec::new(), ..Seen::default() })
+        Ok(Seen { entries, accounts, cut: false, hours: system.hours, open_mode: system.open_mode.clone(), passwords: if system.passwords { Passwords::Taken } else { Passwords::KeysOnly }, partial: false, outside: Vec::new(), missed: system.behind.keys().cloned().collect(), ..Seen::default() })
     }
 
     fn take(&self, take: &Take) -> Result<Taken, Off> {

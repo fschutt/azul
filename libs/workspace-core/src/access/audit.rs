@@ -38,8 +38,10 @@ pub enum Act {
     TakenAway,
     /// Tried, and still open.
     StillOpen,
-    /// A person said that it is done.
+    /// A person said that a task at a system outside the workspace is done.
     SaidDone,
+    /// All places were read after the last thing was taken away, and none has a way in for the person.
+    Out,
     /// It ended by itself.
     RanOut,
     /// Something that was taken away was there again.
@@ -52,7 +54,7 @@ pub enum Act {
     Released,
     /// Programs that were stopped with an account of a server were started again.
     StartedAgain,
-    /// A thing on somebody else's mailbox was left there on purpose.
+    /// A thing was left where it is on purpose, for example an app password on somebody else's mailbox.
     Spared,
     /// The one at this computer said that a workspace of an earlier version is his, and is its owner since.
     BecameOwner,

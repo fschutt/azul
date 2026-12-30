@@ -11,7 +11,7 @@ fn window(name: &str) -> Ws {
     ws
 }
 
-fn open(ws: &Ws) -> Dom {
+fn open_sheet(ws: &Ws) -> Dom {
     let Sheet::Groups(sheet) = &ws.sheet else { panic!("no sheet of the people: {:?}", ws.sheet) };
     crate::ws_group_sheets::sheet(ws, &RefAny::new(()), sheet).1
 }
@@ -25,7 +25,7 @@ fn the_removal_waits_for_the_looks_and_a_successor() {
     let _words = crate::l10n::in_english();
     let mut ws = window("sheet-offboard");
     let app = RefAny::new(());
-    assert!(has_id(&open(&ws), "workspace-access-successors") && has_id(&open(&ws), "workspace-access-foreign-0"));
+    assert!(has_id(&open_sheet(&ws), "workspace-access-successors") && has_id(&open_sheet(&ws), "workspace-access-foreign-0"));
     let ben = ws.groups_ui.person.clone().expect("a person");
     let text = |ws: &Ws| format!("{:?}", column(offboard(ws, &app, &ben)));
     assert!(text(&ws).contains("Choose what is removed and what stays"));
@@ -52,10 +52,10 @@ fn the_deploy_keys_of_a_person_need_a_yes_or_a_no_before_anything_goes_on() {
         let mut ws = window(name);
         let ben = ws.groups_ui.person.clone().expect("a person");
         for id in ["workspace-access-keys-all-yes", "workspace-access-keys-all-no", "workspace-access-key-0", "workspace-access-key-1-no"] {
-            assert!(has_id(&open(&ws), id), "{name}: {id}");
+            assert!(has_id(&open_sheet(&ws), id), "{name}: {id}");
         }
         assert!(ws.access_ui.decided.iter().all(|item| item.kind != RefKind::DeployKey), "{name}: nothing is chosen beforehand");
-        assert!(!format!("{:?}", open(&ws)).contains("Deploy keys: "), "{name}: and nothing says that they end");
+        assert!(!format!("{:?}", open_sheet(&ws)).contains("Deploy keys: "), "{name}: and nothing says that they end");
         let press = crate::ws_e2e::press;
         let go_on = |ws: &mut Ws| press(ws, if name == "sheet-offboard" { act(PeopleAct::Offboard(ben.clone())) } else { go(AccessAct::Lost { person: ben.clone(), device: "Laptop".to_string() }) });
         let jobs = |ws: &Ws| ws.workspace.access.jobs.len();
@@ -104,24 +104,60 @@ fn stopped_programs_have_a_button_until_somebody_pressed_it() {
 }
 
 #[test]
-fn the_sheet_of_a_job_offers_done_only_where_a_person_has_to_do_it() {
+fn the_sheet_of_a_job_has_a_button_for_an_answer_and_for_a_task_and_none_for_a_way_in() {
     let _words = crate::l10n::in_english();
     let ws = window("sheet-access");
-    let dom = open(&ws);
+    let dom = open_sheet(&ws);
     let Sheet::Groups(GroupSheet::Access { job }) = &ws.sheet else { panic!("the job is shown") };
     let job = ws.workspace.access.job(job).expect("a job");
     for step in &job.steps {
-        let by_hand = matches!(&step.work, Work::Hand(hand) if !matches!(hand, Hand::FileLinks { .. }));
-        assert_eq!(has_id(&dom, &format!("workspace-access-step-{}-done", step.id)), by_hand && !step.is_done(), "{step:?}");
+        let by_person = matches!(&step.work, Work::Hand(hand) if matches!(hand.ends(), EndsBy::Answer | EndsBy::Task));
+        assert_eq!(has_id(&dom, &format!("workspace-access-step-{}-done", step.id)), by_person && !step.is_done(), "{step:?}");
     }
-    assert!(has_id(&dom, "workspace-access-again"));
+    assert!(has_id(&dom, "workspace-access-again") && has_id(&dom, "workspace-access-tasks"));
+    let text = format!("{dom:?}");
+    assert!(text.contains("Check again") && !text.contains("Mark as done"));
+}
+
+/// A server that takes passwords, a key that a program writes back, and a place that did not answer at the end: none has a button that says it is closed.
+#[test]
+fn nobody_can_say_by_hand_that_a_way_in_is_closed() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window("sheet-access");
+    let Sheet::Groups(GroupSheet::Access { job }) = ws.sheet.clone() else { panic!("the job is shown") };
+    let place = Place::Shell { server: ws.workspace.servers[0].id.clone() };
+    let Place::Shell { server } = &place else { unreachable!() };
+    let found = ws.workspace.access.jobs.iter_mut().find(|one| one.id == job).expect("a job");
+    let step = |id: u32, work: Work, state: StepState| Step { id, work, state, tries: 1, more: false };
+    let deploy = Account { name: "deploy".to_string(), usage: AccountUse::Shared, keys: Vec::new(), stops: Stops::default() };
+    let open = StepState::Open { why: azworkspace_core::words::Words::new("azworkspace-access-was-back"), also: Vec::new(), next_at: 0, back: vec![deploy] };
+    found.steps = vec![
+        step(1, Work::Hand(Hand::ServerPassword { server: server.clone() }), StepState::Waiting),
+        step(2, Work::Take { place: place.clone(), items: vec![Ref::new(RefKind::SshKey, "SHA256:x", "deploy: Ben")], whole: true }, open),
+    ];
+    found.reading = Reading::Open { unread: vec![azworkspace_core::access::model::Unread { place, why: azworkspace_core::words::Words::new("azworkspace-access-read-part") }], at: 0, next_at: 0 };
+    let dom = open_sheet(&ws);
+    for id in ["workspace-access-step-1-done", "workspace-access-step-2-done"] {
+        assert!(!has_id(&dom, id), "{id}");
+    }
+    for id in ["workspace-access-step-2-take", "workspace-access-unread-0", "workspace-access-again"] {
+        assert!(has_id(&dom, id), "{id}");
+    }
+    let text = format!("{dom:?}");
+    assert!(text.contains("Removing access: 3 steps left") && text.contains("Ends all programs of deploy"), "{text}");
+    // the places were read, and none has anything of the person
+    let found = ws.workspace.access.jobs.iter_mut().find(|one| one.id == job).expect("a job");
+    found.steps.iter_mut().for_each(|step| step.state = StepState::Done { at: 0, proven: true });
+    found.reading = Reading::Clean { at: 1_800_000_000 };
+    let dom = open_sheet(&ws);
+    assert!(!has_id(&dom, "workspace-access-again") && format!("{dom:?}").contains("No access left, checked on"));
 }
 
 #[test]
 fn every_sheet_has_a_way_out_and_words() {
     let _words = crate::l10n::in_english();
     for name in ["sheet-offboard", "sheet-access", "sheet-access-owner", "sheet-access-lost", "sheet-access-change"] {
-        let dom = open(&window(name));
+        let dom = open_sheet(&window(name));
         assert!(has_id(&dom, "workspace-sheet-cancel") || has_id(&dom, "workspace-sheet-close"), "{name}");
         assert!(!format!("{dom:?}").contains("azworkspace-access-"), "{name}: a key without words");
     }

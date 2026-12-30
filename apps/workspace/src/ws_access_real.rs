@@ -207,7 +207,9 @@ impl RealSystems {
                 entries.push(Entry { item, person: None, made_at: None });
             }
         }
-        Ok(Seen { entries, cut: machines.missing.is_some(), ..Seen::default() })
+        // a machine that is silent may have the old list, and takes whoever was in that
+        let missed = machines.list.iter().filter(|m| is_silent(m)).map(|m| m.name.clone()).collect();
+        Ok(Seen { entries, cut: machines.missing.is_some(), missed, ..Seen::default() })
     }
 
     fn take_mesh(&self, take: &Take) -> Result<Taken, Off> {
@@ -226,9 +228,8 @@ impl RealSystems {
         // the look hands the new list to every member that answers; one that is silent has the old list and still takes the
         // removed machine
         let after = self.mesh.machines().map_err(|e| mesh_off(&e))?;
-        let silent = |m: &&Machine| m.kind == MachineKind::Member && matches!(m.state, MachineState::Silent(_));
         // a list that names some machines and not others proves nothing about those
-        let mut taken = Taken { missed: after.list.iter().filter(silent).map(|m| m.name.clone()).collect(), open: after.missing.clone(), ..Taken::default() };
+        let mut taken = Taken { missed: after.list.iter().filter(|m| is_silent(m)).map(|m| m.name.clone()).collect(), open: after.missing.clone(), ..Taken::default() };
         for item in &take.items {
             let is_there = after.list.iter().any(|m| m.whole_name().eq_ignore_ascii_case(&item.id));
             match refused.iter().find(|(of, _)| *of == item) {
@@ -295,6 +296,11 @@ impl RealSystems {
     }
 }
 
+/// A member of the mesh that gave no answer.
+fn is_silent(machine: &Machine) -> bool {
+    machine.kind == MachineKind::Member && matches!(machine.state, MachineState::Silent(_))
+}
+
 fn text<'v>(value: &'v Value, key: &str) -> &'v str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
@@ -316,6 +322,7 @@ fn seen_site(site: &Site) -> Seen {
         entries: if mode == "team" { team.iter().map(|m| Entry { item: member_ref(m), person: person_of(m), made_at: None }).collect() } else { Vec::new() },
         hours: (mode != "anonymous" && site.serial > 0).then(|| site.settings.get("session_hours").and_then(Value::as_u64)).flatten(),
         open_mode: (!matches!(mode, "" | "anonymous" | "team")).then(|| mode.to_string()),
+        missed: site.behind.clone(),
         ..Seen::default()
     }
 }

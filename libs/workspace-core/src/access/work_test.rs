@@ -1,6 +1,8 @@
 //! The removed person against the systems: every old password, key, token and device is tried again
 //! after each step, also after a server came back with old data.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::{
     access::{fake::FakeSystems, seam::AccessSystems},
@@ -93,18 +95,48 @@ impl World {
         self.ws.remove_with_access(&c, &removal, &looks, &self.places, self.now)
     }
 
+    /// Does what a worker does with one start.
+    fn work(&mut self, start: &Start) {
+        let came = match &start.what {
+            StartWhat::Take(take) => Came::Take(self.systems.take(take)),
+            StartWhat::Look { place } => Came::Look(self.systems.look(place)),
+            StartWhat::Hours { place, hours } => Came::Hours(self.systems.limit_hours(place, *hours)),
+            StartWhat::Read { number, places } => Came::Read { number: *number, seen: places.iter().map(|place| (place.clone(), self.systems.look(place))).collect() },
+        };
+        self.ws.finish_access(&start.job, start.step, came, self.now);
+    }
+
     /// One round of the workers.
     fn round(&mut self) -> usize {
-        let started = self.ws.next_access(TODAY, self.now);
+        let started = self.ws.next_access(&self.places, TODAY, self.now);
         for start in &started {
-            let came = match &start.what {
-                StartWhat::Take(take) => Came::Take(self.systems.take(take)),
-                StartWhat::Look { place } => Came::Look(self.systems.look(place)),
-                StartWhat::Hours { place, hours } => Came::Hours(self.systems.limit_hours(place, *hours)),
-            };
-            self.ws.finish_access(&start.job, start.step, came, self.now);
+            self.work(start);
         }
         started.len()
+    }
+
+    /// Works until `is_it` starts. That one has begun, and nobody has done it yet.
+    fn until(&mut self, is_it: impl Fn(&StartWhat) -> bool) -> Start {
+        loop {
+            let started = self.ws.next_access(&self.places, TODAY, self.now);
+            assert!(!started.is_empty(), "it never started");
+            let mut found = None;
+            for start in started {
+                if found.is_none() && is_it(&start.what) {
+                    found = Some(start);
+                } else {
+                    self.work(&start);
+                }
+            }
+            if let Some(found) = found {
+                return found;
+            }
+        }
+    }
+
+    /// Works until the places are read at the end of the job.
+    fn until_the_reading(&mut self) -> Start {
+        self.until(|what| matches!(what, StartWhat::Read { .. }))
     }
 
     fn settle(&mut self) {
@@ -192,7 +224,7 @@ fn a_step_says_why_something_stays_and_goes_on_trying() {
     world.systems.switch(&shell(1), false);
     world.settle();
     world.now = world.ws.access.due_at().unwrap();
-    let start = world.ws.next_access(TODAY, world.now).remove(0);
+    let start = world.ws.next_access(&world.places, TODAY, world.now).remove(0);
     assert!(matches!(&start.what, StartWhat::Take(take) if take.place == shell(1)), "{start:?}");
     let left = vec![Ref::new(RefKind::OrderKey, "0c1a", "Clara, laptop")];
     let owner = Words::new("azworkspace-orders-only-owner").arg("host", "x");
@@ -205,22 +237,27 @@ fn a_step_says_why_something_stays_and_goes_on_trying() {
     let step = world.ws.access.job(&start.job).unwrap().steps.iter().find(|step| step.id == start.step).unwrap();
     let names = Words::new("azworkspace-access-open-left").arg("count", 2).arg("names", "root: Clara, Clara, laptop");
     let others = [Words::new("azworkspace-access-shell-own"), names];
-    assert!(matches!(&step.state, StepState::Open { why, also, next_at, hand: false } if *why == owner && *also == others && *next_at > world.now), "{:?}", step.state);
-    assert!(world.ws.access.confirm(&start.job, start.step, false, "person-1", world.now).is_err());
+    assert!(matches!(&step.state, StepState::Open { why, also, next_at, .. } if *why == owner && *also == others && *next_at > world.now), "{:?}", step.state);
+    assert_eq!(world.ws.access.confirm(&start.job, start.step, "person-1", world.now).unwrap_err().key, "azworkspace-access-not-by-hand");
 }
 
-/// What no next try can change waits for a person, and only that.
+/// What no next try can change waits until a person changed something and asks. Nobody can say that it is closed: the key is still in the file.
 #[test]
-fn a_refusal_is_not_tried_again_and_a_person_may_close_it() {
+fn a_refusal_waits_for_check_again_and_nobody_closes_it_by_hand() {
     let mut world = World::new();
     world.remove("clara").unwrap();
-    let start = world.ws.next_access(TODAY, world.now).remove(0);
+    let start = world.ws.next_access(&world.places, TODAY, world.now).remove(0);
     let mut taken = Taken::default();
     taken.stuck_with([Ref::new(RefKind::SshKey, "SHA256:x", "root: Anna")], Off::refused(Words::new("azworkspace-access-shell-own")));
     world.ws.finish_access(&start.job, start.step, Came::Take(Ok(taken)), world.now);
     let step = world.ws.access.job(&start.job).unwrap().steps.iter().find(|step| step.id == start.step).unwrap();
-    assert!(matches!(&step.state, StepState::Open { next_at: 0, hand: true, .. }), "{:?}", step.state);
-    world.ws.access.confirm(&start.job, start.step, false, "person-1", world.now).unwrap();
+    assert!(matches!(&step.state, StepState::Open { next_at: 0, .. }), "{:?}", step.state);
+    assert_eq!(world.ws.access.confirm(&start.job, start.step, "person-1", world.now).unwrap_err().key, "azworkspace-access-not-by-hand");
+    let again = |world: &mut World| world.ws.next_access(&world.places, TODAY, world.now).iter().any(|one| one.step == start.step);
+    world.now += 30 * 86_400;
+    assert!(!again(&mut world), "not by itself");
+    world.ws.access.again(&start.job);
+    assert!(again(&mut world));
 }
 
 #[test]
@@ -435,18 +472,23 @@ fn a_key_found_to_be_theirs_later_goes_too_also_while_the_step_runs() {
     assert!(!world.systems.opens(&shell(1), "clara second key"));
 }
 
+/// A task at a system that the workspace cannot read. Links to files stop on their day, whatever somebody says.
 #[test]
-fn what_only_a_person_can_do_stays_open_until_they_say_so() {
+fn a_task_outside_the_workspace_stays_open_until_a_person_did_it() {
     let mut world = World::new();
     let job = world.remove("clara").unwrap().unwrap();
     world.settle();
-    let open: Vec<u32> = world.ws.access.job(&job).unwrap().open().iter().map(|s| s.id).collect();
-    assert!(!open.is_empty(), "the links of the rooms, at least");
+    let (links, open): (Vec<Step>, Vec<Step>) = world.ws.access.job(&job).unwrap().open().into_iter().cloned().partition(|step| matches!(step.work, Work::Hand(Hand::FileLinks { .. })));
+    assert!(!open.is_empty() && open.iter().all(Step::is_task), "the links of the rooms, at least: {open:?}");
     let done = world.ws.access.job(&job).unwrap().steps.iter().find(|s| matches!(s.work, Work::Take { .. })).unwrap().id;
-    assert_eq!(world.ws.confirm_access(&job, done, "anna", NOW).unwrap_err().key, "azworkspace-access-not-by-hand");
-    for step in open {
-        world.ws.confirm_access(&job, step, "anna", NOW).unwrap();
+    for step in links.iter().map(|step| step.id).chain([done]) {
+        assert_eq!(world.ws.access.confirm(&job, step, "anna", NOW).unwrap_err().key, "azworkspace-access-not-by-hand");
     }
+    for step in open {
+        world.ws.access.confirm(&job, step.id, "anna", NOW).unwrap();
+    }
+    world.now += plan::FILE_LINK_SECONDS;
+    world.settle();
     assert!(world.ws.access.job(&job).unwrap().is_done());
     assert!(world.ws.access.log.iter().any(|e| e.act == Act::SaidDone));
 }
@@ -595,7 +637,7 @@ fn a_thing_of_somebody_who_is_here_that_comes_back_is_asked_about() {
     world.systems.door(&shell(1), Ref::new(RefKind::SshKey, "SHA256:clara", ""), None, "clara key");
     assert!(look(&mut world));
     let job = world.ws.access.jobs.last().unwrap().id.clone();
-    world.ws.confirm_access(&job, 1, &anna, world.now).unwrap();
+    world.ws.access.confirm(&job, 1, &anna, world.now).unwrap();
     for _ in 0..3 {
         assert!(!look(&mut world));
         world.settle();
@@ -735,8 +777,9 @@ fn the_saved_file_stays_below_its_limit_whatever_is_open() {
         book.remember_gone(&place(person), vec![item(person)], &Who { id: item(person).id, address: None }, "Somebody With A Long Name", false);
     }
     assert!(refused, "more than fits is refused and said");
-    for step in book.jobs.iter_mut().flat_map(|j| &mut j.steps) {
-        step.state = StepState::Done { at: NOW, proven: true };
+    for job in &mut book.jobs {
+        job.steps.iter_mut().for_each(|step| step.state = StepState::Done { at: NOW, proven: true });
+        job.reading = Reading::Clean { at: NOW };
     }
     let full = serde_json::to_vec_pretty(&book).unwrap().len();
     assert!(full * 5 < limits.saved_file_bytes * 4, "{full}: room for the rest of the workspace");
@@ -834,16 +877,22 @@ fn a_server_that_leaves_the_workspace_takes_its_stopped_programs_along() {
     assert_eq!(world.ws.access.stopped.iter().map(|one| one.server.as_str()).collect::<Vec<_>>(), ["srv-2"]);
 }
 
+/// Nobody can ask a server that is not in the workspace any more. Its steps end, and the log says that access there was not taken away.
 #[test]
-fn a_refused_step_may_be_closed_by_a_person_and_the_log_keeps_the_reason() {
+fn a_server_that_left_the_workspace_ends_its_steps_and_the_log_says_that_access_stayed() {
     let mut world = World::new();
+    world.systems.switch(&shell(1), false);
     let job = world.remove("clara").unwrap().unwrap();
-    let start = world.ws.access.next(world.now).remove(0);
-    let why = Words::new("azworkspace-access-server-unknown");
-    world.ws.finish_access(&start.job, start.step, Came::Take(Err(Off::refused(why.clone()))), world.now);
-    world.ws.confirm_access(&job, start.step, "anna", world.now).unwrap();
-    let said = world.ws.access.log.iter().find(|e| e.act == Act::SaidDone).unwrap();
-    assert_eq!(said.why, Some(why));
+    world.settle();
+    assert_eq!(world.open_places(), [shell(1)]);
+    assert!(world.ws.remove_server("srv-1"));
+    world.settle();
+    assert_eq!(world.open_places(), []);
+    let found = world.ws.access.job(&job).unwrap();
+    let step = found.steps.iter().find(|step| step.work.place() == Some(&shell(1))).unwrap();
+    assert!(matches!(step.state, StepState::Done { proven: false, .. }) && matches!(found.reading, Reading::Clean { .. }), "{found:?}");
+    let said = world.ws.access.log.iter().rfind(|entry| entry.act == Act::StillOpen).unwrap();
+    assert_eq!((said.place.clone(), said.why.clone().map(|why| why.key)), (Some(shell(1)), Some("azworkspace-access-server-gone".to_string())));
 }
 
 #[test]
@@ -901,36 +950,203 @@ fn a_day_far_ahead_is_a_question_when_somebody_would_lose_access_and_none_when_n
     assert_eq!(ws.day_step(&Looks::new(), &places, end + DAYS_UNASKED), DayStep::Follow, "the first comparison ever");
 }
 
+fn deploy() -> Account {
+    Account { name: "deploy".into(), usage: crate::access::model::AccountUse::Shared, keys: vec!["SHA256:clara".into()], stops: crate::access::model::Stops::default() }
+}
+
+/// Clara may give orders to a server, and a program there writes her SSH key back into its file. The server does not take her out of the list of those who
+/// give orders, so one answer has both. The step says both, it goes on trying, and nobody can say by hand that she is out.
 #[test]
-fn a_key_that_is_written_back_waits_for_a_person_who_may_end_the_whole_account() {
+fn a_key_for_orders_that_stays_is_said_beside_a_key_that_is_written_back() {
     let mut world = World::new();
     world.remove("clara").unwrap();
-    let started = world.ws.next_access(TODAY, world.now);
-    // run the earlier steps until the step of the server starts
-    let mut round = started;
-    let start = loop {
-        if let Some(found) = round.iter().find(|s| matches!(&s.what, StartWhat::Take(take) if take.place == shell(1))) {
-            break found.clone();
-        }
-        assert!(!round.is_empty(), "the server has its turn");
-        for start in &round {
-            let came = match &start.what {
-                StartWhat::Take(take) => Came::Take(world.systems.take(take)),
-                StartWhat::Look { place } => Came::Look(world.systems.look(place)),
-                StartWhat::Hours { place, hours } => Came::Hours(world.systems.limit_hours(place, *hours)),
-            };
-            world.ws.finish_access(&start.job, start.step, came, world.now);
-        }
-        round = world.ws.next_access(TODAY, world.now);
+    let start = world.until(|what| matches!(what, StartWhat::Take(take) if take.place == shell(1)));
+    let owner = Words::new("azworkspace-orders-only-owner").arg("host", "x");
+    let mut taken = Taken { left: vec![Ref::new(RefKind::SshKey, "SHA256:clara", "deploy: Clara")], back: vec![deploy()], ..Taken::default() };
+    taken.stuck_with([Ref::new(RefKind::OrderKey, "0c1a", "Clara, laptop")], Off::unreachable(owner.clone()));
+    world.ws.finish_access(&start.job, start.step, Came::Take(Ok(taken)), world.now);
+    let step = |world: &World| world.ws.access.job(&start.job).unwrap().steps.iter().find(|step| step.id == start.step).unwrap().clone();
+    let found = step(&world);
+    let StepState::Open { why, also, next_at, back } = &found.state else { panic!("{found:?}") };
+    assert_eq!((why.key.as_str(), also.contains(&owner), back.len()), ("azworkspace-access-hand-wrote-back", true, 1), "{found:?}");
+    assert!(*next_at > world.now, "it goes on by itself");
+    assert!(world.ws.access.confirm(&start.job, start.step, "anna", world.now).is_err());
+    // the next try still has the key for orders, also when somebody chose to end the programs of the account
+    let asked = |world: &mut World| {
+        let start = world.until(|what| matches!(what, StartWhat::Take(take) if take.place == shell(1)));
+        let StartWhat::Take(take) = start.what else { unreachable!() };
+        take.items
     };
+    world.ws.take_foreign(&start.job, start.step);
+    let items = asked(&mut world);
+    assert!(items.iter().any(|item| item.kind == RefKind::SshKey) && items.iter().any(|item| item.kind == RefKind::ServerAccount && item.id == "deploy"), "{items:?}");
+}
+
+#[test]
+fn a_key_that_is_written_back_is_tried_again_and_a_person_may_end_the_whole_account() {
+    let mut world = World::new();
+    world.remove("clara").unwrap();
+    let start = world.until(|what| matches!(what, StartWhat::Take(take) if take.place == shell(1)));
     let StartWhat::Take(take) = &start.what else { unreachable!() };
-    let deploy = Account { name: "deploy".into(), usage: crate::access::model::AccountUse::Shared, keys: vec!["SHA256:clara".into()], stops: crate::access::model::Stops::default() };
-    let taken = crate::access::seam::Taken { gone: take.items.clone(), back: vec![deploy], ..Default::default() };
+    let taken = Taken { gone: take.items.clone(), back: vec![deploy()], ..Taken::default() };
     world.ws.finish_access(&start.job, start.step, Came::Take(Ok(taken)), world.now);
     let step = |world: &World| world.ws.access.job(&start.job).unwrap().steps.iter().find(|s| s.id == start.step).unwrap().clone();
-    assert!(matches!(step(&world), Step { work: Work::Hand(Hand::WroteBack { .. }), state: StepState::Waiting, .. }), "no success, and no further try by itself: {:?}", step(&world));
+    assert!(matches!(step(&world), Step { work: Work::Take { .. }, state: StepState::Open { next_at, .. }, .. } if next_at > world.now), "no success: {:?}", step(&world));
     world.ws.take_foreign(&start.job, start.step);
     let Work::Take { items, .. } = step(&world).work else { panic!("{:?}", step(&world)) };
     let ends: Vec<_> = items.iter().filter_map(crate::access::model::Ends::of).collect();
     assert_eq!(ends, [crate::access::model::Ends::SessionsOfKey, crate::access::model::Ends::EverythingOf("deploy".into())]);
+    assert_eq!(step(&world).state, StepState::Waiting);
+}
+
+/// Each way in is put back once after everything was taken away and before the places are read: by a program, by a backup, by somebody at the server. The
+/// person is not out then.
+#[test]
+fn a_key_that_comes_back_keeps_the_removal_open() {
+    for place in [mail(), shell(1), shell(2), site(), Place::Mesh, drive(), Place::Pages] {
+        let mut world = World::new();
+        let (orders, clara) = (Ref::new(RefKind::OrderKey, "0c1a", "Clara, laptop"), world.who("clara"));
+        world.systems.door(&shell(1), orders.clone(), None, "clara signs orders");
+        world.ws.access.hold(&shell(1), orders, &clara);
+        let old = world.systems.copy(&place);
+        let job = world.remove("clara").unwrap().unwrap();
+        let reading = world.until_the_reading();
+        assert_eq!(world.still_in("clara"), [], "{place:?}: every step is done");
+        world.systems.bring_back(&place, old);
+        world.work(&reading);
+        let found = world.ws.access.job(&job).unwrap();
+        assert!(!found.is_read() && !found.is_done(), "{place:?}: {found:?}");
+        if place == Place::Mesh {
+            // another machine may have the name now: it is asked about
+            let asks = found.open().into_iter().find(|step| matches!(step.work, Work::Hand(Hand::Back { .. }))).unwrap().id;
+            world.settle();
+            assert_eq!(world.still_in("clara"), [Place::Mesh]);
+            assert!(!world.ws.access.job(&job).unwrap().is_read());
+            world.ws.take_foreign(&job, asks);
+        } else {
+            assert_eq!(world.open_places(), [place.clone()], "it is open where it came back");
+        }
+        let back = world.ws.access.log.iter().find(|entry| entry.act == Act::CameBack).unwrap();
+        assert_eq!(back.place, Some(place.clone()));
+        if place == shell(1) {
+            assert_eq!(back.items.iter().map(|item| item.kind).collect::<BTreeSet<_>>(), [RefKind::SshKey, RefKind::OrderKey].into());
+        }
+        world.settle();
+        assert_eq!(world.still_in("clara"), [], "{place:?}: it goes again by itself");
+        assert!(!world.systems.opens(&shell(1), "clara signs orders"));
+        assert!(matches!(world.ws.access.job(&job).unwrap().reading, Reading::Clean { .. }));
+        assert_eq!(world.ws.access.log.iter().filter(|entry| entry.act == Act::Out).count(), 1, "the person is out once");
+        assert_eq!(world.still_in("ben").len(), 7, "{place:?}: nothing of Ben was touched");
+    }
+}
+
+/// A program that writes the key back each minute does not keep the workers busy, and the removal is not over by it.
+#[test]
+fn a_key_that_comes_back_each_time_is_taken_away_with_growing_waits() {
+    let mut world = World::new();
+    let job = world.remove("clara").unwrap().unwrap();
+    for _ in 0..6 {
+        let reading = world.until_the_reading();
+        world.systems.door(&shell(1), Ref::new(RefKind::SshKey, "SHA256:clara", ""), None, "clara key");
+        world.work(&reading);
+        assert!(!world.ws.access.job(&job).unwrap().is_read());
+        world.now = world.now.max(world.ws.access.due_at().unwrap());
+    }
+    assert!(world.now >= NOW + 60 + 300 + 900 + 3_600, "{}", world.now - NOW);
+}
+
+#[test]
+fn a_place_that_cannot_be_read_at_the_end_counts_as_open() {
+    let mut world = World::new();
+    let job = world.remove("clara").unwrap().unwrap();
+    let reading = world.until_the_reading();
+    world.systems.switch(&site(), false);
+    world.work(&reading);
+    let unread = |world: &World| world.ws.access.job(&job).unwrap().unread().iter().map(|one| one.place.clone()).collect::<Vec<_>>();
+    assert_eq!((unread(&world), world.ws.access.job(&job).unwrap().is_read()), (vec![site()], false));
+    assert_eq!(world.ws.address_held(&world.mail_of("clara")).map(|why| why.key), Some("azworkspace-access-address-kept".to_string()));
+    // a server that has older settings than the others, and a list that is not whole
+    world.systems.switch(&site(), true);
+    world.systems.behind(&site(), "web2", true);
+    world.ws.access.again(&job);
+    world.settle();
+    assert_eq!(unread(&world), [site()]);
+    world.systems.behind(&site(), "web2", false);
+    world.ws.access.again(&job);
+    let reading = world.until_the_reading();
+    let StartWhat::Read { number, places } = &reading.what else { unreachable!() };
+    let seen = places.iter().map(|place| (place.clone(), world.systems.look(place).map(|seen| Seen { cut: *place == shell(2), ..seen }))).collect();
+    world.ws.finish_access(&job, reading.step, Came::Read { number: *number, seen }, world.now);
+    assert_eq!(unread(&world), [shell(2)]);
+    world.ws.access.again(&job);
+    world.settle();
+    assert!(world.ws.access.job(&job).unwrap().is_read());
+}
+
+/// Somebody says of a second key that it was Clara's, while the places are read. The reading began before that key was taken away: it proves nothing.
+#[test]
+fn a_reading_counts_only_when_it_began_after_the_last_thing_was_taken_away() {
+    let mut world = World::new();
+    let clara = world.who("clara");
+    let second = Ref::new(RefKind::SshKey, "SHA256:second", "");
+    world.systems.door(&shell(1), second.clone(), None, "clara second key");
+    let job = world.remove("clara").unwrap().unwrap();
+    let reading = world.until_the_reading();
+    world.ws.access.assign(&shell(1), second, &clara, "", "", world.now).unwrap();
+    let take = world.until(|what| matches!(what, StartWhat::Take(_)));
+    world.work(&take);
+    // the answer of the first one comes late
+    world.work(&reading);
+    assert!(!world.ws.access.job(&job).unwrap().is_read());
+    world.settle();
+    let found = world.ws.access.job(&job).unwrap();
+    assert!(found.is_read() && found.readings == 2 && !world.systems.opens(&shell(1), "clara second key"), "{found:?}");
+}
+
+/// An administrator who leaves may know a password of the server. The server says when it takes only keys, and until then nobody can close it.
+#[test]
+fn a_server_that_takes_passwords_stays_open_until_it_takes_only_keys() {
+    let mut world = World::new();
+    let clara = world.who("clara");
+    world.ws.set_role(&clara, Role::Admin).unwrap();
+    world.systems.set(&shell(1), None, None, true);
+    let job = world.remove("clara").unwrap().unwrap();
+    world.settle();
+    let step = |world: &World| world.ws.access.job(&job).unwrap().steps.iter().find(|step| matches!(&step.work, Work::Hand(Hand::ServerPassword { server }) if server == "srv-1")).unwrap().clone();
+    assert!(!step(&world).is_done() && !world.ws.access.job(&job).unwrap().is_read());
+    assert_eq!(world.ws.access.confirm(&job, step(&world).id, "anna", world.now).unwrap_err().key, "azworkspace-access-not-by-hand");
+    world.systems.set(&shell(1), None, None, false);
+    world.ws.access.again(&job);
+    world.settle();
+    assert!(matches!(step(&world).state, StepState::Done { proven: true, .. }) && world.ws.access.job(&job).unwrap().is_read());
+}
+
+/// The successor reads the mailbox while another server is off. What the successor made in it is not Clara's.
+#[test]
+fn what_the_successor_makes_in_a_kept_mailbox_stays() {
+    let mut world = World::new();
+    world.systems.switch(&shell(2), false);
+    let job = world.remove("clara").unwrap().unwrap();
+    world.settle();
+    let clara = world.mail_of("clara");
+    world.ws.access.handed_over(&clara, "anna", world.now);
+    world.systems.door(&mail(), Ref::new(RefKind::AppPassword, "clara/1", "tablet"), Some(&clara), "successor app password");
+    world.systems.switch(&shell(2), true);
+    world.ws.access.again(&job);
+    world.settle();
+    assert!(world.ws.access.job(&job).unwrap().is_read() && world.systems.opens(&mail(), "successor app password"));
+}
+
+#[test]
+fn a_new_password_closes_the_mailbox_on_a_lost_device() {
+    let mut world = World::new();
+    let (anna, clara) = (world.who("anna"), world.who("clara"));
+    let limits = world.limits.clone();
+    let job = world.ws.lose_device(&GroupCtx { actor: &anna, today: TODAY, limits: &limits }, &clara, "Fridge", world.now).unwrap().unwrap();
+    let step = world.ws.access.job(&job).unwrap().steps[0].clone();
+    assert!(world.ws.access.confirm(&job, step.id, &anna, world.now).is_err(), "whoever has the device reads the mail until then");
+    world.ws.access.sign_ins_ended(&world.mail_of("ben"), &anna, world.now);
+    assert!(!world.ws.access.job(&job).unwrap().is_done());
+    world.ws.access.sign_ins_ended(&world.mail_of("clara"), &anna, world.now);
+    assert!(world.ws.access.job(&job).unwrap().is_done());
 }

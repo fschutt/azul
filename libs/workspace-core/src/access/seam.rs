@@ -68,6 +68,8 @@ pub struct Taken {
     pub missed: Vec<String>,
     /// Why access may still be open although nothing of `left` is there: the step stays open with it.
     pub open: Option<Words>,
+    /// What the person left behind that lets nobody in, for example versions of a page: a person is asked whether it stays.
+    pub left_behind: Option<Words>,
     /// The accounts on a server where a removed key was back in the file when it was read again. The step then stays open.
     pub back: Vec<Account>,
     /// What was stopped with the accounts that ended.
