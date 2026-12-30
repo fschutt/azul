@@ -785,7 +785,8 @@ fn packed_from<V: RegistryRead>(
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_) => None,
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => None,
     }))
 }
 

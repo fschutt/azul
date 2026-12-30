@@ -127,7 +127,8 @@ fn one<V: RegistryRead>(
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_) => Err(OTHER_ROW.into()),
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => Err(OTHER_ROW.into()),
     };
     match done {
         Ok(()) => Ok(step.end(())),
@@ -167,7 +168,8 @@ fn at(fact: SyncFact, time: LeaderTime) -> SyncFact {
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_)) => fact,
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_)) => fact,
     }
 }
 
