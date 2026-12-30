@@ -19,7 +19,7 @@ use azlin_regbase::{AccountId, DropId, LeaderTime, RequestId, Sent, SignatureSet
 use azlin_requests::{receive, Coming, Counted, DropRow, Full, Known, Received, Refused};
 use azlin_spaces::RequestRow;
 
-use super::links::look::{record_of, request, under_id, UnderId};
+use super::links::look::{record_of, request, under_id, when_locked, UnderId};
 use super::team_log::TeamStates;
 use super::{AccountNeeds, Entry, Kind, Order, Reply};
 use crate::apply::{Applied, Code, Refusal};
@@ -215,6 +215,12 @@ pub fn take<R: RegistryRead + ?Sized>(
         Received::Already { row: _ } => return Ok(Err(NotTaken::ThereAlready)),
         Received::Refused(why) => return Ok(Err(why.into())),
     };
+    // Whoever set the request last has locked all his other devices since. Nobody knows then whether it was he or the thief with his phone.
+    let set = &row.row;
+    let locked = when_locked(view, teams, &set.by.account, &set.by.member, now)?;
+    if locked.is_some_and(|locked| locked >= set.set_at) {
+        return Ok(Err(NotTaken::Over));
+    }
     if let Some(link) = &row.link {
         if link_is_over(view, teams, account, link, now)? {
             return Ok(Err(NotTaken::Over));

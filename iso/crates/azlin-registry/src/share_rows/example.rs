@@ -9,7 +9,7 @@ use azlin_regbase::{
 };
 use azlin_requests::Coming;
 use azlin_seams::{ByteCount, KeyId};
-use azlin_spaces::{FileRequest, RequestRow};
+use azlin_spaces::{Actor, FileRequest, RequestRow};
 use azlin_wire::values::{
     BytesLimit, CountLimit, DevicesLimit, Envelope, List, PasswordRecord, ReadBytes, ReadLength,
     SealedLinkKey, SealedMessage, SealedRequestKey, SealedTitle, Seconds, Setting, Switch,
@@ -201,6 +201,11 @@ pub fn request_row(until: u64) -> RequestRow {
             most_bytes: ByteCount::mib(10),
         },
         made_at: at(1),
+        by: Actor {
+            account: AccountId::from_bytes([1; 16]),
+            member: MemberId::from_bytes([4; 16]),
+        },
+        set_at: at(1),
         ended_at: None,
     }
 }

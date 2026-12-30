@@ -35,7 +35,7 @@ use azlin_regbase::{
 };
 use azlin_requests::{Coming, Counted, Counts, DropRow};
 use azlin_seams::ByteCount;
-use azlin_spaces::{FileRequest, RequestRow};
+use azlin_spaces::{Actor, FileRequest, RequestRow};
 use azlin_wire::limits::SIGNATURES_MOST;
 use azlin_wire::verbs::{LinkCreate, LinkParts};
 
@@ -553,6 +553,9 @@ impl Canon for RequestNow {
         w.raw(self.space.as_bytes());
         self.row.request.put(w);
         self.row.made_at.put(w);
+        self.row.by.account.put(w);
+        self.row.by.member.put(w);
+        self.row.set_at.put(w);
         self.row.ended_at.put(w);
         w.u32(self.counted.files);
         self.counted.bytes.put(w);
@@ -565,6 +568,11 @@ impl Canon for RequestNow {
             row: RequestRow {
                 request: FileRequest::get(r)?,
                 made_at: LeaderTime::get(r)?,
+                by: Actor {
+                    account: AccountId::get(r)?,
+                    member: MemberId::get(r)?,
+                },
+                set_at: LeaderTime::get(r)?,
                 ended_at: Option::<LeaderTime>::get(r)?,
             },
             counted: Counted {

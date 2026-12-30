@@ -8,7 +8,7 @@ use azlin_links::{ChangeMark, Changed, PausedBy, Pauses, PublicLinkId};
 use azlin_regbase::{DropId, LeaderTime, LogName, MemberId, ObjectName, RequestId, SpaceId};
 use azlin_requests::Counted;
 use azlin_seams::ByteCount;
-use azlin_spaces::{FileRequest, GrantRole, GrantState, RequestRow};
+use azlin_spaces::{Actor, FileRequest, GrantRole, GrantState, RequestRow};
 use azlin_wire::values::{List, ReadBytes, ReadLength, SealedLinkKey, Setting, Switch};
 use azlin_wire::verbs::{
     Audience, LinkCreate, LinkGrant, LinkKind, LinkOptions, LinkParts, Notify, PartOfObject, Rights,
@@ -335,6 +335,11 @@ fn whoever_knows_the_address_of_a_file_request_sends_to_it() {
                 most_bytes: ByteCount::new(1_000),
             },
             made_at: at(0),
+            by: Actor {
+                account: account(),
+                member: ANNA,
+            },
+            set_at: at(0),
             ended_at,
         },
         counted: Counted {
