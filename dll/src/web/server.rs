@@ -27,7 +27,8 @@ use azul_core::{
     callbacks::{CoreCallback, LayoutCallback},
     local_host::names_this_computer,
     refany::RefAny,
-    resources::AppConfig,
+    resources::{AppConfig, RouteMatch},
+    window::StringPairVec,
 };
 use azul_layout::window_state::FullWindowState;
 use rust_fontconfig::{registry::FcFontRegistry, FcFontCache};
@@ -82,7 +83,7 @@ pub struct WebServerState {
     pub layout_wasms: Vec<LayoutWasm>,
     /// Per-boundary-function wasm modules served under `/az/fn/` (empty when sharding is disabled).
     pub boundary_wasms: Vec<BoundaryWasm>,
-    /// Default layout callback used by `re_render_body`.
+    /// The layout of the window, for `re_render_body` in an app without routes.
     pub layout_callback: LayoutCallback,
     /// Pre-rendered routes keyed by route pattern.
     pub rendered_routes: HashMap<String, RenderedRoute>,
@@ -672,7 +673,7 @@ fn answer<'a>(shared: &'a Shared, request: &Request) -> Response<'a> {
                 }
             }
 
-            let html = re_render_body(state);
+            let html = re_render_body(state, &route_pattern);
             page(html.into_bytes())
         }
 
@@ -707,16 +708,23 @@ fn answer<'a>(shared: &'a Shared, request: &Request) -> Response<'a> {
     }
 }
 
-/// Re-render the page body by calling the layout callback again.
-fn re_render_body(state: &WebServerState) -> String {
+/// Renders the page of the route `pattern` again, as it was made at the start: with the pattern and without the parameters of
+/// the address. An app without routes has one page, the layout of its window.
+fn re_render_body(state: &WebServerState, pattern: &str) -> String {
+    let routed = !state.config.routes.as_ref().is_empty();
+    let route = state.rendered_routes.get(pattern).filter(|_| routed);
+    let active = route.map(|route| RouteMatch {
+        pattern: route.pattern.clone().into(),
+        params: StringPairVec::from_const_slice(&[]),
+    });
     let app_data = state.app_data.lock().unwrap_or_else(|e| e.into_inner());
     super::html_render::render_page_again(
         &app_data,
-        &state.layout_callback,
+        route.map_or(&state.layout_callback, |route| &route.layout_callback),
         &state.window_state,
         &state.fc_cache,
         &state.mini_wasm,
-        None,
+        active.as_ref(),
         state.config.bundled_fonts.as_ref(),
         &state.images,
         &state.fonts,

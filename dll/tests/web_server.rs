@@ -1013,6 +1013,31 @@ fn the_page_after_a_press_shows_its_own_pictures_and_the_new_one() {
     assert!(page.contains(&format!("url(\"/az/font/{}\")", served.1)), "the font has the address of the server");
 }
 
+/// The answer was the first page of the app, whichever page the press came from.
+#[test]
+fn a_press_is_answered_with_the_page_that_it_came_from() {
+    let mut state = state(parse_web_config("web://127.0.0.1:0?auth_token=s3cr3t").unwrap(), None, Limits::default());
+    for (pattern, layout) in [("/", layout_of_two_pictures as Layout), ("/more", layout_of_twelve_pictures as Layout)] {
+        state.config.add_route(pattern, callback(layout));
+        let route = RenderedRoute {
+            pattern: pattern.to_string(),
+            html: PAGE.to_string(),
+            layout_callback: callback(layout),
+            callback_index: HashMap::new(),
+        };
+        state.rendered_routes.insert(pattern.to_string(), route);
+    }
+    state.layout_callback = callback(layout_of_two_pictures);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, state).unwrap());
+    for (path, count) in [("/", 2), ("/more", 12)] {
+        let press = format!("POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nReferer: http://localhost{path}\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 0\r\n\r\n");
+        let page = String::from_utf8(ask(&mut connect(address), &press).1).unwrap();
+        assert_eq!(pictures(&page).len(), count, "{path}");
+    }
+}
+
 /// A browser keeps a file for a year, so a picture that changed needs another address.
 #[test]
 fn a_picture_has_the_address_of_its_content() {
