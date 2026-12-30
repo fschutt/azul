@@ -426,6 +426,8 @@ COUNTRY_METHODS = {
     'MX': ['card', 'oxxo'],
     '*': ['card', 'paypal'],
 }
+# The number of the price list on sale. An order names it with the price that its buyer was shown.
+LIST_NUMBER = 1
 # Each country's currency where the stack's signed ladder has a row in it; every other country
 # pays in euros.
 COUNTRY_CURRENCY = {'PL': 'PLN', 'CH': 'CHF', 'LI': 'CHF', 'GB': 'GBP', 'US': 'USD', 'JP': 'JPY',
@@ -609,7 +611,25 @@ def tier_list(cash=False, country=''):
                                     'each month; the first debit follows the free month.',
             'small_amount_invoice': True,
         },
+        'ladder': {'version': LIST_NUMBER},
     }
+
+
+def check_shown(body, amount, currency):
+    """An order names the price that its buyer was shown (azlin-contract's `ShownPrice`): the list on
+    sale with this price, or for a renewal under a price lock at least this price. Any other order is
+    refused with the price now, and nothing is made."""
+    now = {'amount': amount, 'currency': currency}
+    shown = body.get('shown') or {}
+    if body.get('renews'):
+        most = shown.get('price') or {}
+        agreed = (shown.get('of') == 'at_most' and most.get('currency') == currency
+                  and isinstance(most.get('amount'), int) and amount <= most['amount'])
+    else:
+        agreed = shown == {'of': 'list', 'list': LIST_NUMBER, 'price': now}
+    if not agreed:
+        raise ApiError(409, 'price_changed',
+                       'the order does not name what it costs now; no order was made', {'now': now})
 
 
 def price_cents(tier, months, currency='EUR'):
@@ -985,6 +1005,7 @@ class TokenState:
             raise ApiError(400, 'bad_claim_key', str(e))
         amount = price_cents(tier, months, currency)
         renewal = self.renewal_of(body, tier)
+        check_shown(body, amount, currency)
         with self.lock:
             checkout_id = random_id('ck_')
             provider_ref = random_id('pr_')
@@ -1073,6 +1094,7 @@ class TokenState:
             raise ApiError(400, 'bad_claim_key', str(e))
         amount = price_cents(tier, months)
         renewal = self.renewal_of(body, tier)
+        check_shown(body, amount, 'EUR')
         with self.lock:
             checkout_id = random_id('ck_')
             code = azlin_cash.activation_code(checkout_id, amount, 'EUR', self.cash_key)
