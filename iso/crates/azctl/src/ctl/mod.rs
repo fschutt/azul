@@ -39,6 +39,7 @@ pub mod connections;
 pub mod control;
 pub mod daily;
 pub mod dbcheck;
+pub mod dbmove;
 pub mod dbsetup;
 pub mod dev;
 pub mod devenv;
@@ -2681,6 +2682,25 @@ pub enum DbCmd {
     CheckScope,
     /// Make the databases the environment lacks, apply each its schema, check every token and probe the group: ONE verdict line and the GROUP-REVOKE line.
     Setup,
+    /// The tokens that open the databases.
+    Token {
+        #[command(subcommand)]
+        cmd: DbTokenCmd,
+    },
+    /// Give a database an address of its own. The rows are copied first, and the old tables go when every server has said that it uses the new address. Run it again until it is done.
+    Move {
+        #[command(flatten)]
+        args: dbmove::MoveDatabase,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DbTokenCmd {
+    /// New tokens of the databases for every server, sealed to it, in a list that the map key signs. With --stolen the old tokens end at once, those of azctl, the payments service and the watcher too.
+    Rotate {
+        #[command(flatten)]
+        args: dbmove::RotateTokens,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4866,6 +4886,30 @@ async fn run(
             if !outcome.check.good() {
                 return Ok(1);
             }
+        }
+        Cmd::Db {
+            cmd: DbCmd::Token {
+                cmd: DbTokenCmd::Rotate { args },
+            },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            // not `ctl_for`, which asks the database first: after `--stolen` azctl's own token may have ended in a run that was cut off
+            let ctl = Ctl::connect(&cfg, &e)?;
+            let mut cfg = cfg.clone();
+            let (cluster, renew) = (&args.cluster, args.renew());
+            let a =
+                dbmove::rotate_tokens(&mut cfg, &ctl, cluster, renew, yes, args.dry_run).await?;
+            out::emit(&a, |a| action_text(a, dbmove::done_text))?;
+        }
+        Cmd::Db {
+            cmd: DbCmd::Move { args },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            let ctl = ctl_for(&cfg, &e).await?;
+            let mut cfg = cfg.clone();
+            let (cluster, db) = (&args.cluster, args.database);
+            let a = dbmove::move_database(&mut cfg, &ctl, cluster, db, yes, args.dry_run).await?;
+            out::emit(&a, |a| action_text(a, dbmove::done_text))?;
         }
         Cmd::Block { cmd } => {
             let e = env_of(&cfg, &env)?;

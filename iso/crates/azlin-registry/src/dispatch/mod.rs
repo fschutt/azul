@@ -333,7 +333,7 @@ pub(crate) fn apply(
                 let stopped = Answer::Stopped(Stopped::AnotherKeyIsActive);
                 return Ok(Applied::nothing(stopped));
             }
-            Ok(apply_refresh(view, ctx, cmd)?.map(Answer::Refresh))
+            Ok(apply_refresh(view, entry.checks.teams, ctx, cmd)?.map(Answer::Refresh))
         }
         Command::Enroll(cmd) => order(view, entry, cmd, Answer::Enroll),
         Command::TeamLog(cmd) => order(view, entry, cmd, Answer::TeamLog),
