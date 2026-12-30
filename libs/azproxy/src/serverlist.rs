@@ -289,6 +289,29 @@ pub fn mine(store: &Store) -> Result<Option<ServerList>, Failure> {
     }
 }
 
+/// The file with the list of the network that the server is in.
+///
+/// # Errors
+///
+/// As [`joined`].
+pub fn file_of_mine(store: &Store) -> Result<Option<PathBuf>, Failure> {
+    Ok(match joined(store)? {
+        Joined::NoNetwork => None,
+        Joined::In(network) => Some(file(store, &network)),
+    })
+}
+
+/// [`mine`], and how many servers were ever taken out of the network. That number only rises: a list names each of them for ever.
+///
+/// # Errors
+///
+/// As [`mine`].
+pub fn mine_with_removals(store: &Store) -> Result<Option<(ServerList, usize)>, Failure> {
+    let Some(list) = mine(store)? else { return Ok(None) };
+    let known = kept(store, &list.network)?.read().map_err(|trouble| unread(&file(store, &list.network), &trouble))?;
+    Ok(known.map(|known| (list, known.list().removed.len())))
+}
+
 /// This server and the network that it is in: what a text that is signed for one server has to name.
 ///
 /// # Errors

@@ -94,8 +94,8 @@ struct Seen {
 }
 
 /// The way from the main loop to the thread that writes those files. The loop does not wait until they are written: systemd starts a program anew
-/// whose loop stands still, and a disk that takes no writes for two minutes would then take every site away. The loop itself still reads the folder of
-/// this server once a second, to see new versions.
+/// whose loop stands still, and a disk that takes no writes for two minutes would then take every site away. What is read has a thread as well
+/// ([`look_at_folders`]).
 struct ToTheDisk {
     way: mpsc::SyncSender<Seen>,
     late: Trouble,
@@ -125,6 +125,65 @@ fn write_what_was_seen(store: &Store, seen: &mpsc::Receiver<Seen>, telemetry: &m
         if let Some(line) = telemetry.note(written.map_err(|failure| failure.message)) {
             log(&line);
         }
+    }
+}
+
+/// What the thread that looks at the folders says to the main loop.
+enum Look {
+    /// The sites that came and the ones that went since the last look, and all that run now.
+    Done { added: Vec<Arc<SiteRun>>, gone: Vec<Arc<SiteRun>>, runs: Vec<Arc<SiteRun>> },
+    /// A command moved this server to another network, or out of its own. No look comes after it: a new start opens the folder of that one, and
+    /// nothing of this one is carried over in the memory.
+    Moved,
+}
+
+/// Looks at the folders of the sites until `stop` is set: at once when one comes or goes, and once a second. This has a thread of its own, because a disk
+/// can take minutes for an answer, and the main loop goes on meanwhile.
+fn look_at_folders(fleet: &mut Fleet, store: &Store, stop: &AtomicBool, says: &mpsc::Sender<Look>, log: &mut dyn FnMut(&str)) {
+    let mut ticks = 0u32;
+    while !stop.load(Ordering::SeqCst) {
+        let second = ticks.is_multiple_of(10);
+        if second && matches!(rooms::counts(store), Ok(false)) {
+            // drop: the main loop is over already, and that is what this look says as well
+            let _ = says.send(Look::Moved);
+            return;
+        }
+        if second || fleet.has_news() {
+            let (added, gone) = fleet.scan(log);
+            if says.send(Look::Done { added, gone, runs: fleet.runs.values().cloned().collect() }).is_err() {
+                return;
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+        ticks = ticks.wrapping_add(1);
+    }
+}
+
+/// How long the main loop waits for a look at the folders before it says so in the log.
+const LOOK_IS_LATE: Duration = Duration::from_secs(60);
+
+/// When the last look at the folders was over, so that the log says it once when the disk does not answer, and once when it does again.
+struct Looks {
+    last: Instant,
+    late: bool,
+}
+
+impl Looks {
+    fn new(now: Instant) -> Looks {
+        Looks { last: now, late: false }
+    }
+
+    /// A look is over. The line for the log when the one before took long.
+    fn over(&mut self, now: Instant) -> Option<String> {
+        self.last = now;
+        std::mem::replace(&mut self.late, false).then(|| "the folders of the sites are looked at again".to_string())
+    }
+
+    /// The line for the log when the look that runs begins to take long.
+    fn wait(&mut self, now: Instant) -> Option<String> {
+        let begins = !self.late && now.saturating_duration_since(self.last) >= LOOK_IS_LATE;
+        self.late |= begins;
+        begins.then(|| format!("the disk has not answered for {} s: the sites that run are served, and new sites and new versions wait (said once, until it answers)", LOOK_IS_LATE.as_secs()))
     }
 }
 
@@ -487,22 +546,21 @@ pub struct Started {
     threads: Vec<JoinHandle<()>>,
 }
 
-impl Started {
-    /// The connections that every listener has open at `now`: how many, and the addresses that hold the most.
-    #[must_use]
-    pub fn connections(&self, now: u64) -> Connections {
-        let mut held: BTreeMap<String, usize> = BTreeMap::new();
-        for watch in &self.watches {
-            for (address, count) in watch.addresses() {
-                *held.entry(address).or_insert(0) += count;
-            }
+/// The connections that the listeners have open at `now`: how many, and the addresses that hold the most.
+fn connections(watches: &[Watch], now: u64) -> Connections {
+    let mut held: BTreeMap<String, usize> = BTreeMap::new();
+    for watch in watches {
+        for (address, count) in watch.addresses() {
+            *held.entry(address).or_insert(0) += count;
         }
-        let mut addresses: Vec<(String, usize)> = held.into_iter().collect();
-        addresses.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        addresses.truncate(MOST_ADDRESSES);
-        Connections { checked: now, open: self.watches.iter().map(Watch::open).sum(), addresses }
     }
+    let mut addresses: Vec<(String, usize)> = held.into_iter().collect();
+    addresses.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    addresses.truncate(MOST_ADDRESSES);
+    Connections { checked: now, open: watches.iter().map(Watch::open).sum(), addresses }
+}
 
+impl Started {
     /// Stops the listeners and waits for them.
     pub fn stop(self) {
         for stop in &self.stops {
@@ -654,8 +712,8 @@ fn follow(stop: &AtomicBool, looks: &mut dyn FnMut(&mut dyn FnMut(&str)), log: &
     }
 }
 
-/// Serves until `stop` is set: the listeners in threads, one thread for each site that follows its place, and this
-/// one, which looks at the folders of the sites when one comes or goes, and once a second, and says what the sites say.
+/// Serves until `stop` is set: the listeners in threads, one thread for each site that follows its place, one that looks at the folders of the sites
+/// ([`look_at_folders`]), and this one, which starts and ends the threads of the sites and writes what all of them say to the log. It waits for no disk.
 ///
 /// # Errors
 ///
@@ -787,8 +845,22 @@ pub fn serve(room: &NetworkRoom, config: &Config, limits: &Limits, opener: &(dyn
         let mut flags: BTreeMap<String, (Arc<AtomicBool>, thread::ScopedJoinHandle<'_, ()>)> = BTreeMap::new();
         // The threads that were told to end.
         let mut leaving: BTreeMap<String, thread::ScopedJoinHandle<'_, ()>> = BTreeMap::new();
-        let mut pending: Vec<Arc<SiteRun>> = started.fleet.runs.values().cloned().collect();
+        let mut runs: Vec<Arc<SiteRun>> = started.fleet.runs.values().cloned().collect();
+        let mut pending = runs.clone();
+        let sites = Arc::clone(&started.fleet.sites);
+        let watches = &started.watches;
         let mut ticks = 0u32;
+        let (says, looks) = mpsc::channel();
+        scope.spawn({
+            let (fleet, flag, tx) = (&mut started.fleet, Arc::clone(&control_stop), tx.clone());
+            move || {
+                look_at_folders(fleet, store, &flag, &says, &mut |line| {
+                    // drop: nobody reads the log only when the program ends
+                    let _ = tx.send(line.to_string());
+                });
+            }
+        });
+        let mut waits = Looks::new(Instant::now());
         let (mut to_the_disk, seen) = ToTheDisk::new();
         scope.spawn({
             let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
@@ -804,7 +876,7 @@ pub fn serve(room: &NetworkRoom, config: &Config, limits: &Limits, opener: &(dyn
         });
         loop {
             for run in pending.drain(..) {
-                if let Some(hub) = started.fleet.sites.hub() {
+                if let Some(hub) = sites.hub() {
                     run.shared.set_hub(Arc::clone(hub));
                 }
                 let flag = Arc::new(AtomicBool::new(false));
@@ -835,34 +907,48 @@ pub fn serve(room: &NetworkRoom, config: &Config, limits: &Limits, opener: &(dyn
                 anew = Some("its settings were changed");
                 break;
             }
-            // A command moved this server to another network: a new start opens the folder of that one, and nothing of this one is carried over in the memory.
-            if ticks.is_multiple_of(10) && matches!(rooms::counts(store), Ok(false)) {
-                anew = Some("this server was moved into another network or out of its own");
-                break;
-            }
             thread::sleep(Duration::from_millis(100));
             ticks = ticks.wrapping_add(1);
             turns.fetch_add(1, Ordering::SeqCst);
             // What `azproxy status` shows of the connections and memory pool, every five seconds.
             if ticks.is_multiple_of(50) {
                 let now = clock();
-                let seen = Seen { now, connections: started.connections(now), memory: started.fleet.sites.memory().snapshot(now), runs: started.fleet.runs.values().cloned().collect() };
+                let seen = Seen { now, connections: connections(watches, now), memory: sites.memory().snapshot(now), runs: runs.clone() };
                 if let Some(line) = to_the_disk.hand(seen) {
                     log(&line);
                 }
             }
-            if ticks.is_multiple_of(10) || started.fleet.has_news() {
-                for line in started.fleet.sites.uploads().take_notes() {
+            if ticks.is_multiple_of(10) {
+                for line in sites.uploads().take_notes() {
                     log(&line);
                 }
-                let (added, gone) = started.fleet.scan(log);
-                for run in gone {
-                    if let Some((flag, follows)) = flags.remove(&run.host) {
-                        flag.store(true, Ordering::SeqCst);
-                        leaving.insert(run.host.clone(), follows);
+            }
+            // One look in each turn: the threads of what one brought are started before the next one can end them.
+            let line = match looks.try_recv() {
+                Ok(Look::Done { added, gone, runs: all }) => {
+                    for run in gone {
+                        if let Some((flag, follows)) = flags.remove(&run.host) {
+                            flag.store(true, Ordering::SeqCst);
+                            leaving.insert(run.host.clone(), follows);
+                        }
                     }
+                    pending.extend(added);
+                    runs = all;
+                    waits.over(Instant::now())
                 }
-                pending.extend(added);
+                Ok(Look::Moved) => {
+                    anew = Some("this server was moved into another network or out of its own");
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => waits.wait(Instant::now()),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // A panic ended that thread. It ends this program as one of this loop does, when all threads are over.
+                    anew = Some("a fault of this program ended the look at the folders of the sites");
+                    break;
+                }
+            };
+            if let Some(line) = line {
+                log(&line);
             }
         }
         for (flag, _) in flags.values() {

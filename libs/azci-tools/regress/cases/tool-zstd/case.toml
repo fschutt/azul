@@ -10,7 +10,7 @@ tools = ["zstd"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_ZSTD\" --entrypoint zstd -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_ZSTD\" --entrypoint zstd -- --version"
 timeout = 180
 
 [pass]

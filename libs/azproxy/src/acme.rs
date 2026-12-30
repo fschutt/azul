@@ -538,6 +538,7 @@ struct Directory {
     new_nonce: String,
     new_account: String,
     new_order: String,
+    revoke: Option<String>,
     terms: Option<String>,
     renewal_info: Option<String>,
 }
@@ -600,6 +601,15 @@ pub enum Ended {
     Before,
     /// The authority has no account with this key. It never had one, or somebody gave the account another key (RFC 8555, section 7.3.5).
     NeverThere,
+}
+
+/// How a certificate was taken back.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Revoked {
+    Now,
+    /// It was taken back before, for example by another server.
+    Before,
 }
 
 /// One session with an authority: its directory, the nonce it gave last, the account.
@@ -729,6 +739,7 @@ impl<'a> Client<'a> {
             new_nonce: member("newNonce")?,
             new_account: member("newAccount")?,
             new_order: member("newOrder")?,
+            revoke: value.get("revokeCert").and_then(Value::as_str).filter(|text| url_ok(text)).map(str::to_string),
             terms: value.get("meta").and_then(|meta| meta.get("termsOfService")).and_then(Value::as_str).map(words),
             renewal_info: value.get("renewalInfo").and_then(Value::as_str).filter(|text| url_ok(text)).map(str::to_string),
         };
@@ -838,6 +849,27 @@ impl<'a> Client<'a> {
         match value.get("status").and_then(Value::as_str) {
             Some("deactivated") => Ok(Ended::Now),
             other => Err(fail(exit::FAILED, "acme-answer", format!("the authority was asked to end the account and says that it is {:?}", words(other.unwrap_or(""))))),
+        }
+    }
+
+    /// Has the authority take back the first certificate of `chain`, PEM text, because somebody else has its key. The key of this client is the one of the certificate and
+    /// not of an account (RFC 8555, section 7.6): who has the key may always say that it is out.
+    ///
+    /// # Errors
+    ///
+    /// The failures of a request; (1) for a chain without a certificate and an authority that takes none back.
+    pub fn revoke(&mut self, chain: &[u8]) -> Result<Revoked, Failure> {
+        let certificate = std::str::from_utf8(chain).ok().and_then(|text| pem_der(text, "CERTIFICATE")).ok_or_else(|| fail(exit::FAILED, "acme-certificate", "there is no certificate in the text"))?;
+        let url = self.directory()?.revoke.ok_or_else(|| fail(exit::FAILED, "acme-directory", format!("{} takes no certificate back", host_of(&self.settings.directory))))?;
+        // 1 is keyCompromise (RFC 5280, section 5.3.1).
+        let payload = format!("{{\"certificate\":\"{}\",\"reason\":1}}", base64url(&certificate));
+        let reply = self.post(&url, Some(&payload), self.json_limits(), "application/json", "the end of the certificate")?;
+        if reply.status == 200 {
+            return Ok(Revoked::Now);
+        }
+        match Self::problem_name(&reply).rsplit(':').next() {
+            Some("alreadyRevoked") => Ok(Revoked::Before),
+            Some(_) | None => Err(self.problem(&reply, "the request to take the certificate back")),
         }
     }
 

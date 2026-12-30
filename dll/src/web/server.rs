@@ -27,7 +27,8 @@ use azul_core::{
     callbacks::{CoreCallback, LayoutCallback},
     local_host::names_this_computer,
     refany::RefAny,
-    resources::AppConfig,
+    resources::{AppConfig, RouteMatch},
+    window::StringPairVec,
 };
 use azul_layout::window_state::FullWindowState;
 use rust_fontconfig::{registry::FcFontRegistry, FcFontCache};
@@ -82,7 +83,7 @@ pub struct WebServerState {
     pub layout_wasms: Vec<LayoutWasm>,
     /// Per-boundary-function wasm modules served under `/az/fn/` (empty when sharding is disabled).
     pub boundary_wasms: Vec<BoundaryWasm>,
-    /// Default layout callback used by `re_render_body`.
+    /// The layout of the window, for `re_render_body` in an app without routes.
     pub layout_callback: LayoutCallback,
     /// Pre-rendered routes keyed by route pattern.
     pub rendered_routes: HashMap<String, RenderedRoute>,
@@ -672,55 +673,60 @@ fn answer<'a>(shared: &'a Shared, request: &Request) -> Response<'a> {
                 }
             }
 
-            let html = re_render_body(state);
+            let html = re_render_body(state, &route_pattern);
             page(html.into_bytes())
         }
 
         ("GET", "/favicon.ico") => Response::text(204, ""),
 
         // Route matching
-        ("GET", path) => {
-            // Try to match against registered routes
-            if let Some(route) = state.rendered_routes.get(path) {
-                page(route.html.as_bytes())
-            } else {
-                // Try parameterized route matching
-                for route in state.rendered_routes.values() {
-                    if azul_core::resources::match_route(&route.pattern, path).is_some() {
-                        // For parameterized routes, we'd need to re-render with params.
-                        // For now, serve the template HTML (Phase 0 limitation).
-                        return page(route.html.as_bytes());
-                    }
-                }
-                // Fall back to root route
-                if let Some(root) = state.rendered_routes.get("/") {
-                    page(root.html.as_bytes())
-                } else if let Some(first) = state.rendered_routes.values().next() {
-                    page(first.html.as_bytes())
-                } else {
-                    Response::text(404, "No routes configured")
-                }
-            }
-        }
+        // For parameterized routes, we'd need to re-render with params.
+        // For now, serve the template HTML (Phase 0 limitation).
+        ("GET", path) => match route_for(state, path).or_else(|| first_route(state)) {
+            Some(route) => page(route.html.as_bytes()),
+            None => Response::text(404, "No routes configured"),
+        },
 
         _ => Response::text(404, "Not Found"),
     }
 }
 
-/// Re-render the page body by calling the layout callback again.
-fn re_render_body(state: &WebServerState) -> String {
+/// Renders the page of the route `pattern` again, as it was made at the start: with the pattern and without the parameters of
+/// the address. An app without routes has one page, the layout of its window.
+fn re_render_body(state: &WebServerState, pattern: &str) -> String {
+    let routed = !state.config.routes.as_ref().is_empty();
+    let route = state.rendered_routes.get(pattern).filter(|_| routed);
+    let active = route.map(|route| RouteMatch {
+        pattern: route.pattern.clone().into(),
+        params: StringPairVec::from_const_slice(&[]),
+    });
     let app_data = state.app_data.lock().unwrap_or_else(|e| e.into_inner());
-    let output = super::html_render::render_initial_page(
+    super::html_render::render_page_again(
         &app_data,
-        &state.layout_callback,
+        route.map_or(&state.layout_callback, |route| &route.layout_callback),
         &state.window_state,
         &state.fc_cache,
-        state.font_registry.as_ref().map(|r| r.as_ref()),
         &state.mini_wasm,
-        None,
+        active.as_ref(),
         state.config.bundled_fonts.as_ref(),
-    );
-    output.html
+        &state.images,
+        &state.fonts,
+    )
+}
+
+/// The route of the page `path`. When several patterns fit, for example `/:kind/:id` and `/note/:id` for `/note/7`, the app's
+/// own choice.
+fn route_for<'s>(state: &'s WebServerState, path: &str) -> Option<&'s RenderedRoute> {
+    let routes = &state.rendered_routes;
+    let by_pattern = || state.config.match_route_for_path(path).and_then(|(route, _)| routes.get(route.pattern.as_str()));
+    routes.get(path).or_else(by_pattern)
+}
+
+/// The page for whoever names none that is there: `/`, or the route that the app registered first.
+fn first_route(state: &WebServerState) -> Option<&RenderedRoute> {
+    let routes = &state.rendered_routes;
+    let registered = || state.config.routes.as_ref().iter().find_map(|route| routes.get(route.pattern.as_str()));
+    routes.get("/").or_else(registered)
 }
 
 /// Resolves the source route from the `Referer` header, falling back to `/` or the first route.
@@ -736,25 +742,12 @@ fn referer_route(state: &WebServerState, referer: Option<&str>) -> String {
                     .unwrap_or_else(|| "/".to_string())
             })
             .unwrap_or_else(|| r.to_string());
-        let path = path.split(['?', '#']).next().unwrap_or("/").to_string();
-        if state.rendered_routes.contains_key(&path) {
-            return path;
-        }
-        for route in state.rendered_routes.values() {
-            if azul_core::resources::match_route(&route.pattern, &path).is_some() {
-                return route.pattern.clone();
-            }
+        let path = path.split(['?', '#']).next().unwrap_or("/");
+        if let Some(route) = route_for(state, path) {
+            return route.pattern.clone();
         }
     }
-    if state.rendered_routes.contains_key("/") {
-        return "/".to_string();
-    }
-    state
-        .rendered_routes
-        .keys()
-        .next()
-        .cloned()
-        .unwrap_or_else(|| "/".to_string())
+    first_route(state).map_or_else(|| "/".to_string(), |route| route.pattern.clone())
 }
 
 /// Invokes a callback server-side inside `catch_unwind` using a transient `LayoutWindow`

@@ -40,8 +40,10 @@ fn bad_key(code: &str, path: &Path) -> Failure {
 ///
 /// # Errors
 ///
-/// A failure (2 for a file that is not there, 78 for one that is not a public key).
+/// A failure (2 for a file that is not there, 78 for one that others can change and for one that is not a public key).
 pub fn load_recipient(path: &Path) -> Result<DropPublic, Failure> {
+    // Whoever can put a key of his own there reads every backup from then on.
+    perm::check_not_writable(path, "backups are sealed to the key in it")?;
     let bytes = perm::read_capped(path, dropfile::MAX_FILE_BYTES as u64)?;
     dropfile::load_drop(&bytes).map(|drop| drop.key).map_err(|code| bad_key(&code, path))
 }

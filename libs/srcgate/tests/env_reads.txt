@@ -38,7 +38,7 @@
 1 apps/mail/src/sample_crypt.rs
 1 apps/mail/src/sample_fraud.rs
 1 apps/mail/src/ui_bridge.rs
-6 apps/maps/src/lib.rs
+5 apps/maps/src/lib.rs
 1 apps/meet/src/args.rs
 1 apps/meet/src/data_tree.rs
 5 apps/meet/src/lib.rs

@@ -52,33 +52,6 @@ impl BorrowMode {
             BorrowMode::Value => "value",
         }
     }
-
-    /// Convert to Rust syntax
-    pub fn to_rust_self(&self) -> &'static str {
-        match self {
-            BorrowMode::Ref => "&self",
-            BorrowMode::RefMut => "&mut self",
-            BorrowMode::Value => "self",
-        }
-    }
-
-    /// Convert to Rust reference prefix for a type
-    pub fn to_rust_ref_prefix(&self) -> &'static str {
-        match self {
-            BorrowMode::Ref => "&",
-            BorrowMode::RefMut => "&mut ",
-            BorrowMode::Value => "",
-        }
-    }
-
-    /// Convert to C-compatible representation
-    pub fn to_c_pointer(&self, type_name: &str) -> String {
-        match self {
-            BorrowMode::Ref => format!("const {}*", type_name),
-            BorrowMode::RefMut => format!("{}*", type_name),
-            BorrowMode::Value => type_name.to_string(),
-        }
-    }
 }
 
 
@@ -235,13 +208,6 @@ impl ParsedFnArgs {
     /// Check if function takes self
     pub fn has_self(&self) -> bool {
         self.self_param.is_some()
-    }
-
-    /// Check if function takes mutable self
-    pub fn has_mut_self(&self) -> bool {
-        self.self_param
-            .as_ref()
-            .is_some_and(|s| s.borrow_mode == BorrowMode::RefMut)
     }
 }
 

@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::{
     api::{ApiData, ClassData, FunctionData},
-    patch::{locatesource, parser},
+    patch::locatesource,
 };
 
 /// Handle the "print" subcommand for API discovery
@@ -427,24 +427,6 @@ pub fn print_function_detail(func_data: &FunctionData, is_constructor: bool) {
 
     let separator_end = "─".repeat(60);
     println!("\n{}", separator_end);
-}
-
-pub fn validate_class_definition(
-    project_root: &Path,
-    external_path: &str,
-    _class_data: &ClassData,
-) -> Result<bool> {
-    // Try to parse the actual source and compare
-    match parser::parse_directory(project_root) {
-        Ok(symbols) => {
-            if symbols.contains_key(external_path) {
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        }
-        Err(e) => Err(anyhow::anyhow!("Failed to parse source: {}", e)),
-    }
 }
 
 pub fn match_function_with_source(

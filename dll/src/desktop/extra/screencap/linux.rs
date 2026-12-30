@@ -935,7 +935,7 @@ pub fn open(_request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     else {
         scd!(debug, "portal handshake FAILED");
         return Err(DeviceClosed::refused(
-            "the desktop shares no screen, or the choice was cancelled (AZ_SCREENCAP_DEBUG=1 traces it)",
+            "the desktop shares no screen, or the choice was cancelled (AZ_DEV=screencap-debug traces it)",
         ));
     };
     scd!(debug, "portal OK: node={} session={}", node_id, session_path);

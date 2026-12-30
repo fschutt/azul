@@ -880,19 +880,22 @@ pub fn desktop_exec_quote(text: &str) -> String {
     out
 }
 
-/// `text` as the inside of a PowerShell single-quoted string: every character PowerShell takes
-/// for a single quote is doubled - the ASCII `'` and also U+2018, U+2019, U+201A and U+201B,
-/// which its parser treats the same way (doubling only the ASCII one let a path end the string).
-#[must_use]
-pub fn ps_quote(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        out.push(c);
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
-            out.push(c);
-        }
-    }
-    out
+/// The script that makes an entry of the start menu. It reads both paths from its environment: a folder of the person named `a'; calc; '` is a
+/// path there, and in the text of the script it would be a command.
+static START_MENU_SCRIPT: &str = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SHORTCUT_FILE); \
+                                  $s.TargetPath = $env:SHORTCUT_TARGET; $s.Save()";
+
+/// What that script reads.
+fn paths_of_a_start_menu_entry<'a>(path: &'a Path, target: &'a Path) -> [(&'static str, &'a Path); 2] {
+    [("SHORTCUT_FILE", path), ("SHORTCUT_TARGET", target)]
+}
+
+/// The PowerShell that makes the entry `path` of the start menu, which starts `target`.
+fn make_start_menu_entry(path: &Path, target: &Path) -> Run {
+    let powershell = windows_folder().join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    let words = ["-NoProfile", "-NonInteractive", "-Command", START_MENU_SCRIPT];
+    let run = Run::new(Program::file(powershell), words, Env::ours(&[SYSTEM]), Time::AtMost(Duration::from_secs(60)));
+    paths_of_a_start_menu_entry(path, target).into_iter().fold(run, |run, (name, value)| run.variable(name, value))
 }
 
 /// Whether `text` holds a control character (a new line, a NUL): no quoting carries one into a
@@ -1066,16 +1069,7 @@ impl Shortcut {
             }
             Shortcut::StartMenu { path, target } => {
                 mkdir(path)?;
-                let quote = |p: &Path| ps_quote(&p.display().to_string());
-                let script = format!(
-                    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); \
-                     $s.TargetPath = '{}'; $s.Save()",
-                    quote(path),
-                    quote(target)
-                );
-                let powershell = windows_folder().join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-                let words = ["-NoProfile", "-NonInteractive", "-Command", &script];
-                let ran = Run::new(Program::file(powershell), words, Env::ours(&[SYSTEM]), Time::AtMost(Duration::from_secs(60))).run().map_err(|e| e.to_string())?;
+                let ran = make_start_menu_entry(path, target).run().map_err(|e| e.to_string())?;
                 if ran.went_well() {
                     Ok(())
                 } else {
@@ -3042,14 +3036,12 @@ mod model_tests {
         );
     }
 
+    /// The script is one text for every path, so what it needs has to come through these two variables.
     #[test]
-    fn y9_powershell_quotes_double_every_quote_it_knows() {
-        assert_eq!(ps_quote("C:\\a b\\x"), "C:\\a b\\x");
-        assert_eq!(ps_quote("it's"), "it''s");
-        assert_eq!(
-            ps_quote("a\u{2018}b\u{2019}c\u{201A}d\u{201B}e"),
-            "a\u{2018}\u{2018}b\u{2019}\u{2019}c\u{201A}\u{201A}d\u{201B}\u{201B}e"
-        );
+    fn the_paths_of_a_start_menu_entry_are_no_part_of_the_script() {
+        let (file, target) = (Path::new("C:\\it's\\\u{2019}; calc; \u{2019}\\Az.lnk"), Path::new("C:\\$(calc)\\az.exe"));
+        assert_eq!(paths_of_a_start_menu_entry(file, target), [("SHORTCUT_FILE", file), ("SHORTCUT_TARGET", target)]);
+        assert!(START_MENU_SCRIPT.contains("CreateShortcut($env:SHORTCUT_FILE)") && START_MENU_SCRIPT.contains("= $env:SHORTCUT_TARGET;"));
     }
 
     #[test]

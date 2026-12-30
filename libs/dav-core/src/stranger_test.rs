@@ -6,7 +6,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use azul_storage::testing::TempDir;
@@ -33,7 +33,7 @@ const BERLIN: Tz = Tz::Europe__Berlin;
 
 /// `work` in the time a person would wait (an unoptimised build on a busy computer is ten times slower than the app).
 fn soon<T>(what: &str, work: impl FnOnce() -> T) -> T {
-    let begin = Instant::now();
+    let begin = azul_storage::testing::Worked::new();
     let out = work();
     assert!(begin.elapsed() < Duration::from_secs(30), "{what}: {:?}", begin.elapsed());
     out

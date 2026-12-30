@@ -205,3 +205,35 @@ fn a_certificate_that_cannot_be_read_is_not_replaced() {
     assert!(take(&b, HOST, &crate::fixtures::no_servers("main"), &given, &limits, NOW).is_err());
     assert_eq!(std::fs::read(site.bundle_file()).unwrap(), b"damaged");
 }
+
+/// Both show the same certificate, and then `a` has a new one because the key of the old one went with a server. RED when `b` keeps the old one, which is good for
+/// weeks, or when the old one comes back from a server that was off.
+#[test]
+fn a_certificate_whose_key_went_gives_way_at_once_and_does_not_come_back() {
+    let dir = TempDir::new("azproxy-certshare");
+    let (limits, list) = (Limits::default(), crate::fixtures::no_servers("main"));
+    let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
+    // An own authority of the company, so that the new one is as good as the old one.
+    let old = pki::make(&[HOST], (pki::LONG.0, NOW + 80 * 86_400), 1);
+    put(&a, HOST, &old);
+    put(&b, HOST, &old);
+    let site = b.site(HOST).unwrap();
+    for removals in [0, 1] {
+        let _lines = cert_out::look(&site, HOST, removals, &limits, NOW).unwrap();
+    }
+    let shown = look(&b, HOST).sha256.unwrap();
+    assert_eq!(out_line(&b, HOST, &list).as_deref().map(str::trim_end).and_then(read_out_line), Some((HOST, shown)));
+    assert!(out_line(&a, HOST, &list).is_none() && out_line(&b, HOST, &crate::fixtures::no_servers("other")).is_none());
+    let (new, end) = ("cd".repeat(32), NOW + 70 * 86_400);
+    assert!(wants(&b, HOST, &list, &new, end, NOW) && !wants(&b, HOST, &list, &hex(&shown), end, NOW));
+    look(&a, HOST);
+    assert!(!wants(&a, HOST, &list, &new, end, NOW), "nobody told a that its key is out");
+    // A second server goes and has the key of the second certificate: a server that was off offers the first one, which ends later and is out as well.
+    put(&b, HOST, &pki::make(&[HOST], (pki::LONG.0, end), 2));
+    for removals in [1, 2] {
+        let _lines = cert_out::look(&site, HOST, removals, &limits, NOW).unwrap();
+    }
+    let second = look(&b, HOST).sha256.unwrap();
+    assert!(second != shown && cert_out::is_out(&site, &second) && wants(&b, HOST, &list, &new, end, NOW));
+    assert!(!wants(&b, HOST, &list, &hex(&shown), NOW + 80 * 86_400, NOW), "the first one came back");
+}

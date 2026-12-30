@@ -31,10 +31,10 @@ engine_features = []                # "napi": the engine must know --experimenta
 skip = ""                           # a reason: the case is not run on purpose (gives SKIP with this text, not a gap)
 
 [run]
-setup = ""                          # shell, in {work}, before the command; optional
-command = "true"                    # shell (bash -c), in {work}. Placeholders: {wasmer} {work} {case} {tool:<name>}; the same in $AZCI_WASMER, $AZCI_WORK, $AZCI_CASE
+setup = ""                          # shell, in $AZCI_WORK, before the command; optional
+command = "true"                    # shell (bash -c), in $AZCI_WORK. It finds the engine and the folders in $AZCI_WASMER, $AZCI_WORK, $AZCI_CASE and $AZCI_TOOL_<NAME>: write "$AZCI_CASE/a.c", with the quotes
 timeout = 300                       # seconds; the process group is killed
-# env = { NAME = "value" }          # optional; the same placeholders
+# env = { NAME = "value" }          # optional; {wasmer} {work} {case} {tool:<name>} stand for the same values here, and here only: this text does not go to a shell
 # The command prints these lines when it has them:
 #   NOTE <text>                     shown for a human; never a verdict
 #   MEASURE <name> <number>         a measure for [[pass.measure]] (seconds is always there: the wall time of the command)
@@ -44,7 +44,7 @@ timeout = 300                       # seconds; the process group is killed
 exit = 0                            # the exit code of the command
 stdout_has = ["text"]               # each text is part of a line of the output (stdout and stderr)
 stdout_not = ["text"]               # none of these is part of a line
-[[pass.file]]                       # files below {work} after the run
+[[pass.file]]                       # files below $AZCI_WORK after the run
 path = "app/second.txt"
 content = "content"                 # compared after trimming; or absent = true
 [[pass.measure]]

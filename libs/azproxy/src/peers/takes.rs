@@ -515,6 +515,10 @@ impl Takes<'_> {
         let mut lines = Vec::new();
         let mut offers: Vec<(&str, u64, &dyn Partner)> = Vec::new();
         for told in heard {
+            for (host, leaf) in told.told.iter().take(MOST_SITES_TOLD).filter_map(|line| certshare::read_out_line(line)).filter(|(host, _)| valid_site_name(host) && self.is_shared(host)) {
+                let noted = self.store.site(host).and_then(|site| crate::cert_out::hear(&site, &leaf));
+                lines.extend(noted.err().map(|failure| format!("{host}: what {} says about the key of the certificate is not written down: {}", told.peer.name(), failure.message)));
+            }
             let named = told.told.iter().take(MOST_SITES_TOLD).filter_map(|line| certshare::read_line(line));
             offers.extend(named.filter(|(host, digest, end)| valid_site_name(host) && self.is_shared(host) && certshare::wants(self.store, host, self.list, digest, *end, now)).map(|(host, _, end)| (host, end, told.peer)));
         }

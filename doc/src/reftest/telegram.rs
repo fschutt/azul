@@ -303,13 +303,6 @@ impl UserInput {
             UserInput::Local(s) | UserInput::Remote(s) => s,
         }
     }
-
-    pub fn source_label(&self) -> &'static str {
-        match self {
-            UserInput::Local(_) => "stdin",
-            UserInput::Remote(_) => "telegram",
-        }
-    }
 }
 
 pub struct InputChannel {

@@ -26,7 +26,7 @@ use azul_core::{
     callbacks::{CoreCallback, LayoutCallback, LayoutCallbackInfo, Update},
     dom::{AttributeNameValue, AttributeType, Dom, NodeType},
     refany::{OptionRefAny, RefAny},
-    resources::AppConfig,
+    resources::{AppConfig, ImageRef, NamedFont, RawImage, RawImageData, RawImageFormat},
 };
 use azul_layout::callbacks::CallbackInfo;
 use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, StreamOwned};
@@ -641,6 +641,56 @@ fn the_app() {
     azul::desktop::app::App::create(data, AppConfig::create()).run(window);
 }
 
+/// A picture of one pixel; `shade` tells it from the others.
+fn picture(shade: u8) -> Dom {
+    let raw = RawImage {
+        pixels: RawImageData::U8(vec![shade, 0, 0, 255].into()),
+        width: 1,
+        height: 1,
+        premultiplied_alpha: false,
+        data_format: RawImageFormat::RGBA8,
+        tag: Vec::new().into(),
+    };
+    Dom::create_image(ImageRef::new_rawimage(raw).unwrap())
+}
+
+/// A page with these pictures.
+fn gallery(shades: impl Iterator<Item = u8>) -> Dom {
+    shades.fold(Dom::create_body(), |page, shade| page.with_child(picture(shade)))
+}
+
+extern "C" fn layout_of_two_pictures(_: RefAny, _: LayoutCallbackInfo) -> Dom {
+    gallery(1..3)
+}
+
+/// More than ten: the address of the second picture began like that of the eleventh.
+extern "C" fn layout_of_twelve_pictures(_: RefAny, _: LayoutCallbackInfo) -> Dom {
+    gallery(100..112)
+}
+
+type Layout = extern "C" fn(RefAny, LayoutCallbackInfo) -> Dom;
+
+fn callback(layout: Layout) -> LayoutCallback {
+    LayoutCallback::create(layout as azul_core::callbacks::LayoutCallbackType)
+}
+
+/// No test, as [`the_app`], with two pages.
+#[test]
+fn the_app_of_two_pages() {
+    if std::env::var_os(IS_THE_APP).is_none() {
+        return;
+    }
+    let mut data = RefAny::new(0u32);
+    data.set_serialize_fn(state_as_json as usize);
+    let mut config = AppConfig::create();
+    config.add_route("/", callback(layout_of_two_pictures));
+    config.add_route("/more", callback(layout_of_twelve_pictures));
+    let window = azul_layout::window_state::WindowCreateOptions::create(
+        layout_of_two_pictures as azul_core::callbacks::LayoutCallbackType,
+    );
+    azul::desktop::app::App::create(data, config).run(window);
+}
+
 /// The process of [`the_app`], ended with the test.
 struct App(Child);
 
@@ -651,8 +701,13 @@ impl App {
 
     /// `log` is the value of `AZ_LOG`.
     fn start_with(address: &str, log: &str) -> Self {
+        Self::start_as("the_app", address, log)
+    }
+
+    /// `app` is the name of the function that is the app.
+    fn start_as(app: &str, address: &str, log: &str) -> Self {
         let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "the_app", "--nocapture"])
+            .args(["--exact", app, "--nocapture"])
             .env(IS_THE_APP, "1")
             .env("AZ_BACKEND", address)
             .env("AZ_LOG", log)
@@ -883,6 +938,151 @@ fn a_text_of_the_app_is_never_a_script_of_its_page() {
     let state: serde_json::Value = serde_json::from_str(block).unwrap();
     assert_eq!(state["json"], "</script><script>steal()</script>");
     assert!(!mail.contains("abababab"), "the page shows the memory of the state: {block}");
+}
+
+/// Where the pictures of a page are, in the order of the page.
+fn pictures(page: &str) -> Vec<String> {
+    let of = |rest: &str| rest.split_once("src=\"").and_then(|(_, rest)| rest.split_once('"')).unwrap().0.to_string();
+    page.split("<img ").skip(1).map(of).collect()
+}
+
+/// The pictures that this page of an app has to show, in the order of the page.
+fn shown_by(layout: Layout, data: &RefAny) -> Vec<Vec<u8>> {
+    let page = render_initial_page(data, &callback(layout), &Default::default(), &Arc::default(), None, &[], None, &[]);
+    let of = |address: &String| page.images.iter().find(|image| *address == format!("/az/img/{}", image.id)).unwrap().data.clone();
+    pictures(&page.html).iter().map(of).collect()
+}
+
+fn get_from(address: SocketAddr, path: &str) -> (String, Vec<u8>) {
+    ask(&mut connect(address), &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+}
+
+/// The numbers of the second page are moved behind those of the first one. A picture that was moved twice was one of another page.
+#[test]
+fn each_page_of_an_app_shows_its_own_pictures() {
+    let at = free_port();
+    let mut app = App::start_as("the_app_of_two_pages", &format!("web://{at}"), "error");
+    let said = app.said("Listening on");
+    assert!(said.contains("Listening on"), "{said}");
+    let answers = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        TcpStream::connect(at).is_ok()
+    });
+    assert!(answers, "the server answers");
+    let data = RefAny::new(0u32);
+    for (path, layout, count) in [("/", layout_of_two_pictures as Layout, 2), ("/more", layout_of_twelve_pictures as Layout, 12)] {
+        let page = String::from_utf8(get_from(at, path).1).unwrap();
+        let shown: Vec<Vec<u8>> = pictures(&page).iter().map(|address| get_from(at, address).1).collect();
+        assert_eq!(shown.len(), count, "{path}");
+        assert!(shown == shown_by(layout, &data), "{path} shows the pictures of another page: {:?}", pictures(&page));
+    }
+}
+
+/// How often the button was pressed, as a picture, and one that stays.
+extern "C" fn layout_of_a_counter(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
+    let presses = *data.downcast_ref::<u32>().unwrap();
+    gallery([presses as u8, 200].into_iter())
+}
+
+#[test]
+fn the_page_after_a_press_shows_its_own_pictures_and_the_new_one() {
+    let token = "?auth_token=s3cr3t";
+    let mut state = state(parse_web_config(&format!("web://127.0.0.1:0{token}")).unwrap(), None, Limits::default());
+    let font = NamedFont::new("Own".into(), vec![1u8, 2, 3].into());
+    state.layout_callback = callback(layout_of_a_counter);
+    let first = render_initial_page(&RefAny::new(0u32), &state.layout_callback, &Default::default(), &Arc::default(), None, &[], None, &[font.clone()]);
+    // the server has the files of another page before these, so it moved their numbers by one
+    state.images = first.images.clone();
+    state.fonts = first.fonts.clone();
+    state.images.iter_mut().for_each(|image| image.id += 1);
+    state.fonts.iter_mut().for_each(|font| font.id += 1);
+    state.config.bundled_fonts = vec![font].into();
+    let button = CoreCallback { cb: count as usize, ctx: OptionRefAny::None };
+    state.rendered_routes.get_mut("/").unwrap().callback_index.insert(1, button);
+    let served = (state.images[1].clone(), state.fonts[0].id);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, state).unwrap());
+
+    let press = "POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 0\r\n\r\n";
+    let page = String::from_utf8(ask(&mut connect(address), press).1).unwrap();
+    let wanted = shown_by(layout_of_a_counter, &RefAny::new(1u32));
+    let new = format!("data:{};base64,{}", served.0.content_type, azul_layout::callbacks::base64_encode(&wanted[0]));
+    assert_eq!(pictures(&page), [new, format!("/az/img/{}", served.0.id)]);
+    assert!(served.0.data == wanted[1]);
+    assert!(page.contains(&format!("url(\"/az/font/{}\")", served.1)), "the font has the address of the server");
+}
+
+/// The answer was the first page of the app, whichever page the press came from.
+#[test]
+fn a_press_is_answered_with_the_page_that_it_came_from() {
+    let mut state = state(parse_web_config("web://127.0.0.1:0?auth_token=s3cr3t").unwrap(), None, Limits::default());
+    for (pattern, layout) in [("/", layout_of_two_pictures as Layout), ("/more", layout_of_twelve_pictures as Layout)] {
+        state.config.add_route(pattern, callback(layout));
+        let route = RenderedRoute {
+            pattern: pattern.to_string(),
+            html: PAGE.to_string(),
+            layout_callback: callback(layout),
+            callback_index: HashMap::new(),
+        };
+        state.rendered_routes.insert(pattern.to_string(), route);
+    }
+    state.layout_callback = callback(layout_of_two_pictures);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, state).unwrap());
+    for (path, count) in [("/", 2), ("/more", 12)] {
+        let press = format!("POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nReferer: http://localhost{path}\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 0\r\n\r\n");
+        let page = String::from_utf8(ask(&mut connect(address), &press).1).unwrap();
+        assert_eq!(pictures(&page).len(), count, "{path}");
+    }
+}
+
+/// Which page came was a matter of chance, another one after each start of the server.
+#[test]
+fn an_app_without_a_start_page_shows_its_first_one() {
+    let mut state = state(parse_web_config("web://127.0.0.1:0?auth_token=s3cr3t").unwrap(), None, Limits::default());
+    state.rendered_routes.clear();
+    let others = (0..20).map(|number| format!("/other/{number}"));
+    for pattern in ["/more".to_string(), "/:kind/:id".to_string(), "/note/:id".to_string()].into_iter().chain(others) {
+        let layout = if pattern == "/more" { layout_of_twelve_pictures as Layout } else { layout_of_two_pictures as Layout };
+        state.config.add_route(pattern.clone(), callback(layout));
+        let route = RenderedRoute {
+            pattern: pattern.clone(),
+            html: format!("the page of {pattern}"),
+            layout_callback: callback(layout),
+            callback_index: HashMap::new(),
+        };
+        state.rendered_routes.insert(pattern, route);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, state).unwrap());
+    let read = |request: &str| String::from_utf8(ask(&mut connect(address), request).1).unwrap();
+    let get = |path: &str| read(&format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\n\r\n"));
+    assert_eq!(get("/"), "the page of /more");
+    assert_eq!(get("/other/7"), "the page of /other/7");
+    // the more exact pattern
+    assert_eq!(get("/note/7"), "the page of /note/:id");
+    let page = read("POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 0\r\n\r\n");
+    assert_eq!(pictures(&page).len(), 12, "no Referer");
+}
+
+/// A browser keeps a file for a year, so a picture that changed needs another address.
+#[test]
+fn a_picture_has_the_address_of_its_content() {
+    let addresses = |presses: u32| {
+        let page = render_initial_page(&RefAny::new(presses), &callback(layout_of_a_counter), &Default::default(), &Arc::default(), None, &[], None, &[]);
+        (pictures(&page.html), page.images.len())
+    };
+    let ((one, _), (two, _)) = (addresses(1), addresses(2));
+    assert!(one[0] != two[0] && one[1] == two[1], "{one:?} {two:?}");
+    // the same picture twice is one file
+    let (same, files) = addresses(200);
+    assert_eq!((&same[0], files), (&same[1], 1));
+    // all are of one length, and moving one never makes it another one
+    let number = |address: &str| address.strip_prefix("/az/img/").unwrap().parse::<usize>().unwrap();
+    assert!(one.iter().chain(&two).all(|address| address.len() == "/az/img/".len() + 18 && number(address) % 1_000_000 == 0), "{one:?}");
 }
 
 /// `tls_key=$KEY` with the key in KEY and not a path: the message about the path must not print it.

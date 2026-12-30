@@ -13,7 +13,7 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-command = 'bash "{case}/run.sh"'
+command = 'bash "$AZCI_CASE/run.sh"'
 timeout = 300
 
 [pass]
