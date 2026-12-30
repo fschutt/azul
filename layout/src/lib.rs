@@ -444,6 +444,9 @@ mod http_retry;
 /// The requests that reach the public internet only: the check of a server's addresses before a connection is made.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 mod http_reach;
+/// Where an answer sends a request, and which of its headers go along.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+mod http_redirect;
 /// The TLS layer of the engine's HTTP agents: one client configuration per agent, and the memory of
 /// the key exchange group each host took.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]

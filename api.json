@@ -18521,7 +18521,10 @@
                                 "follow_redirects": {
                                     "type": "bool",
                                     "doc": [
-                                        "Whether to automatically follow HTTP redirects (default: `true`, up to 10 hops); `false` returns the raw `3xx` response and `Location` header directly."
+                                        "Whether to automatically follow HTTP redirects (default: `true`, up to 10 hops); `false` returns the raw `3xx` response and `Location` header directly.",
+                                        "",
+                                        "- A redirect to another host or port takes along only headers that say nothing about the app (`Accept`, `Range`, `If-None-Match` and the like), so a key in a header of your own stays with the server you named. `Authorization` and `Cookie` never go along.",
+                                        "- A redirect from `https` to `http` is an error."
                                     ]
                                 }
                             }
