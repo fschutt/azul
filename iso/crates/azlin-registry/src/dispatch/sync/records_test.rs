@@ -6,7 +6,7 @@ use azlin_regbase::{AccountId, Again, LogName, Named, RecordNumber, RecordPlace}
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, Span};
 use azlin_sync_node::{
     write_pack, BeforeRecord, LogId, LoggedRecord, Order, RecordAuthor, SignedRecord, TidyUp, What,
-    WhichLog, LOG_CAP,
+    WhichLog,
 };
 use azlin_wire::limits::LOG_ENDS_MOST;
 use azlin_wire::verbs as wire;
@@ -16,6 +16,7 @@ use super::bed::{in_order, read_again, signed, signed_again, Bed, Who, With, SPA
 use super::read::LogRead;
 use super::records::{page, PackRead};
 use super::refused::{BadRecord, NoSync, NotHis};
+use super::shares::LOGS_OF_ALL;
 use super::{Appended, LogAppend, OrderWay};
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::sync_rows::{
@@ -24,7 +25,7 @@ use crate::sync_rows::{
 use crate::testkit::filler_signer;
 use Who::{Anna, Bob, Carol, Mallory};
 
-const CHAT: LogName = LogName::from_bytes([0x61; 16]);
+pub(super) const CHAT: LogName = LogName::from_bytes([0x61; 16]);
 const NAMED: WhichLog = WhichLog::Named { log: CHAT };
 const THE_LOG: LogId = LogId {
     space: SPACE,
@@ -41,14 +42,14 @@ fn number(n: u64) -> RecordNumber {
 
 /// A pack with records of the conversation, and the word about it.
 #[derive(Clone)]
-struct Packed {
-    bytes: Vec<u8>,
-    word: TidyUp,
+pub(super) struct Packed {
+    pub bytes: Vec<u8>,
+    pub word: TidyUp,
 }
 
 impl Packed {
     /// These records, all in their order, as an honest laptop packs them.
-    fn of(records: &[LoggedRecord]) -> Packed {
+    pub fn of(records: &[LoggedRecord]) -> Packed {
         let bytes = write_pack(BeforeRecord::First, records).expect("no record is missing");
         let word = TidyUp {
             pack: pack_name(&bytes),
@@ -77,7 +78,11 @@ impl Bed {
     }
 
     /// Bob's laptop sends the pack and says what is in it.
-    fn puts_away(&mut self, pack: &Packed, older: Option<u64>) -> Result<Appended, NoSync> {
+    pub(super) fn puts_away(
+        &mut self,
+        pack: &Packed,
+        older: Option<u64>,
+    ) -> Result<Appended, NoSync> {
         self.sends_pack(&pack.bytes);
         self.tidies(Bob, CHAT, pack.word, pack.read(older))
     }
@@ -109,7 +114,7 @@ impl Bed {
         }
     }
 
-    fn has_fact(&mut self, fact: SyncFact) {
+    pub(super) fn has_fact(&mut self, fact: SyncFact) {
         let account = self.account.account;
         self.commits(&[Change::PutSyncRow(SyncRow { account, fact })]);
     }
@@ -245,16 +250,15 @@ fn a_space_has_as_many_logs_as_a_new_key_can_name() {
 #[test]
 fn a_full_log_still_takes_a_stop() {
     let mut bed = Bed::new();
-    bed.talks(4);
-    let pack = Packed::of(&bed.logged(CHAT));
     let file = bed.sends_pack(b"the letters");
     let names = in_order(&[file.clone()]);
     bed.tells(Anna, With::Finger, OrderWay::Lock, Order::Erase { names })
         .expect("she may");
-    bed.has_fact(SyncFact::Account(AccountLogs { bytes: LOG_CAP }));
+    let full = LOGS_OF_ALL;
+    bed.has_fact(SyncFact::Account(AccountLogs { bytes: full }));
 
     let message = bed.message(Bob, CHAT, b"one more");
-    let (used, most) = (LOG_CAP, LOG_CAP);
+    let (used, most) = (full, full);
     assert_eq!(bed.appends(message), Err(NoSync::LogsFull { used, most }));
     let BeforeRecord::At { place: order } = bed.end_of(WhichLog::Orders) else {
         panic!("the order to erase stands there");
@@ -262,12 +266,6 @@ fn a_full_log_still_takes_a_stop() {
     let stopped = bed.tells(Anna, With::Device, OrderWay::Lock, Order::Stop { order });
     assert_eq!(stopped, Ok(vec![Ordered::Now]));
     assert!(bed.is_served(&file));
-
-    // The word that the old messages are in a pack is taken too: that is how there will be room again.
-    bed.puts_away(&pack, None).expect("a pack that has them");
-    bed.later(Span::days(30));
-    bed.works();
-    bed.says(Bob, CHAT, b"one more");
 }
 
 // ---- after a restore of the whole storage ----
@@ -499,6 +497,52 @@ fn a_larger_pack_takes_the_place_of_the_older_one() {
     assert!(bed.has_bytes(&of(&large)));
 }
 
+/// Bob's laptop makes the first pack larger, and then begins a new one. RED when the records of the first pack stay in the registry for ever, because the
+/// newest pack does not have them.
+#[test]
+fn records_of_an_older_pack_leave_the_registry_too() {
+    let mut bed = Bed::new();
+    bed.talks(6);
+    let all = bed.logged(CHAT);
+    let first = Packed::of(&all[..2]);
+    bed.puts_away(&first, None).expect("a pack that has them");
+    let larger = Packed::of(&all[..4]);
+    let larger = Packed {
+        word: TidyUp {
+            instead_of: Some(first.word.pack),
+            ..larger.word
+        },
+        ..larger
+    };
+    bed.puts_away(&larger, Some(2)).expect("the larger one");
+    let place = all[3].place();
+    let from = BeforeRecord::At { place };
+    let bytes = write_pack(from, &all[4..]).expect("no record is missing");
+    let word = TidyUp {
+        pack: pack_name(&bytes),
+        from,
+        through: all[5].place(),
+        count: 2,
+        instead_of: None,
+    };
+    bed.puts_away(&Packed { bytes, word }, None)
+        .expect("the next records");
+    bed.later(Span::days(20));
+    let hash = first.word.pack;
+    let name = crate::sync_rows::pack_object(&hash);
+    let gone = bed.deletes(Bob, &[Named { name, hash }]);
+    assert_eq!(gone, Ok(vec![Deleted::Gone]));
+
+    bed.later(Span::days(40));
+    bed.works();
+    assert_eq!(bed.rows_in(NAMED), [7, 8, 9], "only the words about packs");
+    assert_eq!(bed.reads(NAMED, 1), in_a_pack(6));
+    // Only the newest row about a pack is needed for the next one.
+    let row = |first| bed.row(SyncPart::Packed(NAMED, number(first)));
+    assert_eq!((row(1), row(3)), (None, None));
+    assert!(row(5).is_some());
+}
+
 /// A visitor of a link writes comments, and Carol reads. Neither says where the messages of the others are.
 #[test]
 fn only_whoever_writes_files_tidies_up() {
@@ -622,7 +666,7 @@ fn hello() -> What {
 
 // ---- what the bytes cost ----
 
-/// All logs of an account together have a limit, and what a pack took out counts no more.
+/// All logs of an account together have a limit. What a pack has counts no more from the word on, although its rows stay for a while.
 #[test]
 fn the_bytes_of_the_logs_are_counted_and_given_back() {
     let mut bed = Bed::new();
@@ -635,7 +679,8 @@ fn the_bytes_of_the_logs_are_counted_and_given_back() {
             Some(other) => panic!("another row: {other:?}"),
         }
     };
-    let rows = |bed: &Bed| {
+    // The records behind this one.
+    let rows = |bed: &Bed, packed: u64| {
         let account = &bed.account.account;
         let space = bed.space.space;
         let rows = page(
@@ -647,20 +692,23 @@ fn the_bytes_of_the_logs_are_counted_and_given_back() {
             PageLimit::MAX,
         );
         let rows = rows.expect("rows that fit").into_iter();
+        let rows = rows.filter(|row| row.place.number.get() > packed);
         rows.fold(azlin_seams::ByteCount::ZERO, |sum, row| {
             sum.saturating_add(row.size())
         })
     };
     bed.talks(5);
     assert!(used(&bed) > azlin_seams::ByteCount::ZERO);
-    assert_eq!(used(&bed), rows(&bed));
-    let pack = Packed::of(&bed.logged(CHAT));
-    bed.puts_away(&pack, None).expect("a pack that has them");
-    assert_eq!(used(&bed), rows(&bed));
+    assert_eq!(used(&bed), rows(&bed, 0));
+    let logged = bed.logged(CHAT);
+    bed.puts_away(&Packed::of(&logged[..1]), None)
+        .expect("a pack that has the first one");
+    assert_eq!(bed.rows_in(NAMED), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(used(&bed), rows(&bed, 1));
     bed.later(Span::days(30));
     bed.works();
-    assert_eq!(bed.rows_in(NAMED), [6]);
-    assert_eq!(used(&bed), rows(&bed));
+    assert_eq!(bed.rows_in(NAMED), [2, 3, 4, 5, 6]);
+    assert_eq!(used(&bed), rows(&bed, 1));
     // An order is no message. It costs the account no room, and needs none.
     let before = used(&bed);
     let file = bed.sends_pack(b"a letter");

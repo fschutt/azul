@@ -1,0 +1,14 @@
+# row: C1
+# why: the account is closed, and a guest from another company still reads who is in its spaces
+# killers: azinit:s3d::native::spaces::tests::a_closed_account_shows_its_people_to_no_guest
+# replay: iso/scripts/mutants.sh --patch iso/mutants/people-of-a-closed-account.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/spaces.rs
++++ b/iso/crates/azinit/src/s3d/native/spaces.rs
+@@ -237,7 +237,6 @@
+     allowed: Allowed<S, may::Read>,
+     ask: SpaceChainGet,
+ ) -> Result<Reply<S>, Refused> {
+-    allowed.lets_see_people()?;
+     let (account, space) = (allowed.account(), allowed.space());
+     // Before this server reads on: at that time the list was at least as new as what is read then.
+     let now = allowed.free().now();

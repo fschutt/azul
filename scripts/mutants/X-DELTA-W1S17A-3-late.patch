@@ -6,12 +6,12 @@
 # guard: a chain whose pinned signed head is of the record's restore epoch or a later one is KEPT (listed in `Reanchored::kept`, its pin untouched) and the floor is raised anyway; the committed guard is `chain_restore_late_record_check_off`. The killer applies a record that arrives after such a head: that chain must be kept, the other one moved.
 --- a/libs/chain/src/restore.rs
 +++ b/libs/chain/src/restore.rs
-@@ -650,7 +650,7 @@
+@@ -846,7 +846,7 @@
              // restored timeline: a record that arrives late does not take it back behind that
              // progress. A head of an older epoch is of the lost timeline, whatever its stamp says.
-             if let Some(signed) = pin.signed_head(&head.chain) {
--                if signed.epoch >= epoch && !mutant!("chain_restore_late_record_check_off") {
-+                if signed.epoch >= epoch && false {
+             if let Some((pinned, knows)) = pin.signed_position(&head.chain) {
+-                if knows >= epoch && !mutant!("chain_restore_late_record_check_off") {
++                if knows >= epoch && false {
                      kept.push(Kept {
                          chain: head.chain,
-                         pinned: signed.head,
+                         pinned,

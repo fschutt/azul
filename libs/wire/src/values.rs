@@ -297,7 +297,7 @@ carried! {
     SessionToken = SESSION_TOKEN_MOST;
     /// The value of a head.
     HeadBytes = HEAD_MOST as u32;
-    /// A key wrapped to somebody, `azlin_keys::envelope`. The server keeps it and cannot open it.
+    /// A key wrapped to somebody, `azlin_keys::strong::StrongEnvelope`. The server keeps it and cannot open it.
     Envelope = ENVELOPE_MOST;
     /// The signed bytes of a record of a log, `azlin_sync_node::record::RecordText`. What a message says in them is sealed; an order is open.
     RecordBytes = RECORD_TEXT_MOST;

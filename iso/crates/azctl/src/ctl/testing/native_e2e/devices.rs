@@ -45,7 +45,7 @@ pub const DONE_WITHIN: Duration = Duration::from_secs(300);
 /// The pause between two tries.
 const AGAIN: Duration = Duration::from_secs(2);
 /// How long the file is that a removed device must not get. What a refusal costs on the line is far less.
-const SECRET: ByteSize = ByteSize::mb(3);
+pub const SECRET: ByteSize = ByteSize::mb(3);
 
 /// The lines from the computers to the nodes. The signed map leads to them and to nothing else, so all that a
 /// computer says to the storage over `azlin/1` is counted here.
@@ -433,7 +433,12 @@ pub async fn round(bench: &mut Bench<'_>, program: &Path, round: u32) -> Result<
 
     not_let_in(&house, &laptop, &lines, &line).await?;
 
-    laptop.does("lockdown", &["--yes"]).await?;
+    let said = laptop.does("lockdown", &["--yes", "--erase"]).await?;
+    if said["files_go_from"].as_str().is_none() {
+        return Err(format!(
+            "the lockdown does not say from when on the phone deletes its files: {said}"
+        ));
+    }
     let before = Tree::of(&phone.folder())?;
     tree::write(&laptop.folder(), "after.bin", SECRET, &text)?;
     house.versions.note(&Tree::of(&laptop.folder())?);
@@ -547,7 +552,7 @@ async fn gets_nothing(
 /// # Errors
 /// A computer that was taken out did what it asked for, heard another reason, or the bytes went to it all the
 /// same.
-fn got_nothing(
+pub fn got_nothing(
     verb: &str,
     came: &Came,
     reasons: &[Why],
@@ -574,7 +579,7 @@ fn got_nothing(
 
 /// # Errors
 /// The command did its work, or it gave another reason.
-fn refused(what: &str, came: &Came, reasons: &[Why]) -> Result<(), String> {
+pub fn refused(what: &str, came: &Came, reasons: &[Why]) -> Result<(), String> {
     match came {
         Came::NotDone { why, .. } if reasons.contains(why) => Ok(()),
         other => Err(format!(

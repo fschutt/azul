@@ -420,6 +420,7 @@ impl TeamState {
                 removed_at: None,
                 out_from: None,
                 out_at: None,
+                away: Vec::new(),
                 locked_at: None,
                 log_seq: ChainSeq::MIN,
             },

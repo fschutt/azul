@@ -14,6 +14,7 @@ mod common;
 use azlin_seams::{AccountKind, AccountRole, MemberKind};
 use azlin_spaces::{
     admit, Authority, HistoryMode, SpaceKind, SpaceOp, SpaceOpName, SpaceRefusal, SpaceRole,
+    WrapNeed,
 };
 use common::*;
 
@@ -419,6 +420,35 @@ fn admin_override_needs_the_admin_quorum() {
         .expect("a team's quorum is one person");
     assert_eq!(admitted.authority(), Authority::AdminOverride);
     assert!(admitted.cosigners().is_empty());
+}
+
+/// Greta alone managed "Plans", and she has left the company. Bob, an administrator, never was in the space. He gives it to
+/// Carol, who comes from outside too. He has no key that he could seal for her, so nobody asks him for one.
+#[test]
+fn an_admin_names_a_manager_without_the_key() {
+    let mut w = World::new(AccountKind::Team);
+    w.do_by(1, create_op(SpaceKind::Shared, HistoryMode::Full, 7, 1));
+    w.do_by(7, grant_op(m(9), SpaceRole::Viewer));
+    w.account.suspend(7);
+    let effects = w.do_by(2, grant_op(m(8), SpaceRole::Manager));
+    let need = WrapNeed {
+        to: m(8),
+        epoch: epoch(1),
+    };
+    assert!(w.state.grant(&m(8)).is_some_and(|grant| grant.is_active()));
+    assert_eq!(effects.wraps, []);
+    assert_eq!(effects.later.wraps, [need]);
+
+    // A manager has the key. When he lets somebody in he brings it along.
+    let effects = w.do_by(8, grant_op(m(10), SpaceRole::Viewer));
+    let own = WrapNeed { to: m(10), ..need };
+    assert_eq!(effects.wraps, [own]);
+    assert_eq!(effects.later.wraps, []);
+
+    // Dave (9) reads in the space already and has the key. For him nobody has to bring one.
+    w.account.suspend(8);
+    let effects = w.do_by(2, grant_op(m(9), SpaceRole::Manager));
+    assert_eq!((effects.wraps, effects.later.wraps), (vec![], vec![]));
 }
 
 #[test]

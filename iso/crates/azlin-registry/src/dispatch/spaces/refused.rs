@@ -153,7 +153,7 @@ const A_MOMENT: Wait = match Wait::new(1_000) {
 };
 
 /// What a client waits before it asks again when the servers are not sure of the time. They ask the time servers again by themselves.
-const A_MINUTE: Wait = match Wait::new(60_000) {
+pub(crate) const A_MINUTE: Wait = match Wait::new(60_000) {
     Some(wait) => wait,
     None => panic!("a minute is a wait that the protocol has"),
 };
@@ -182,6 +182,7 @@ impl Refused {
                 KeyRefused::NotNeeded { .. }
                 | KeyRefused::OfSomethingElse { .. }
                 | KeyRefused::NoPublicKey(_)
+                | KeyRefused::NobodyOpens { .. }
                 | KeyRefused::NotAnyMore(_),
             )
             | Refused::List(ListSays::NoEntry) => wrong(),

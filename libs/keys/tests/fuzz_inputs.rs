@@ -1,5 +1,5 @@
-//! C1, the text parsers on inputs that need no fuzzer: the entry function of
-//! `fuzz/fuzz_targets/id_text.rs` (which includes `tests/common/fuzz_entry.rs` by path) runs on
+//! The parsers on inputs that need no fuzzer. What the strong lane reads is at the end. The text parsers of the ids: the
+//! entry function of `fuzz/fuzz_targets/id_text.rs` (which includes `tests/common/fuzz_entry.rs` by path) runs on
 //! the empty input, every 1- and 2-byte input, 20,000 seeded random inputs, and 15,000 valid
 //! texts of the three forms (16-byte id, key id, epoch) with one to three random edits. A panic
 //! is a failed test here and an abort in the shipped profile (`panic = "abort"`); a text a parser
@@ -7,13 +7,17 @@
 
 mod common;
 
-use azlin_keys::{Epoch, KeyId, SpaceId};
+use azlin_keys::strong::recovery::{split, ContactsSecret, StrongCode};
+use azlin_keys::strong::{wrap, Ctx, Holds, KeyBundle, Signer, StrongKeys, Target};
+use azlin_keys::{DeviceId, Entropy, EntropyError, Epoch, KeyId, MemberId, SpaceId};
+use azul_crypto::policy::Policy;
 use common::fuzz_entry::id_text_entry;
+use common::strong_entry::{strong_bytes_entry, way_text_entry};
 use common::SplitMix64;
 
 /// The characters an edit draws from: the digits and letters of the forms, their uppercase twins,
 /// and the characters a lenient parser might let through.
-const ALPHABET: &[u8] = b"0123456789abcdefABCDEFgGxX +-_.\t\n\0";
+const ALPHABET: &[u8] = b"0123456789abcdefABCDEFgGxX +-_.\t\n\0:OoIiLlUuZz";
 
 fn pick(rng: &mut SplitMix64) -> u8 {
     let at = rng.below(ALPHABET.len() as u64) as usize;
@@ -104,4 +108,65 @@ fn c1_the_fuzz_oracle_sees_accepted_and_refused_texts() {
         .parse::<SpaceId>()
         .is_err());
     id_text_entry(&upper);
+}
+
+/// The random numbers of the tests as the source of keys.
+struct Dice(SplitMix64);
+
+impl Entropy for Dice {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        out.copy_from_slice(&self.0.bytes(out.len()));
+        Ok(())
+    }
+}
+
+/// Runs `read` on the empty input, on every input of one and of two bytes, on random ones, and on the good ones, each with
+/// one to three random edits `edits` times.
+fn around(good: &[Vec<u8>], edits: usize, rng: &mut SplitMix64, read: fn(&[u8])) {
+    read(&[]);
+    for a in 0..=255u8 {
+        read(&[a]);
+        for b in 0..=255u8 {
+            read(&[a, b]);
+        }
+    }
+    for _ in 0..5_000 {
+        let len = rng.below(300) as usize;
+        read(&rng.bytes(len));
+    }
+    for one in good {
+        read(one);
+        for _ in 0..edits {
+            let mut bytes = one.clone();
+            for _ in 0..1 + rng.below(3) {
+                edit(&mut bytes, rng);
+            }
+            read(&bytes);
+        }
+    }
+}
+
+/// A server is not trusted: it can answer with any bytes instead of an envelope or a key.
+#[test]
+fn no_bytes_stop_a_program_that_reads_an_envelope() {
+    let ent = &mut Dice(SplitMix64::new(0x57));
+    let keys = StrongKeys::from_bundle(&KeyBundle::generate(ent).expect("a bundle")).expect("keys");
+    let public = keys.public().expect("public halves");
+    let of = Holds::Person(MemberId::from_bytes([7; 16]));
+    let ctx = Ctx { of, epoch: Epoch::FIRST, key: KeyId::from_bytes([6; 32]) };
+    let signer = Signer { device: &DeviceId::from_bytes([1; 16]), keys: &keys };
+    let sealed = wrap(&Policy::strongest(), &Target { to: &public.kem, ctx: &ctx }, b"a key", &signer, ent);
+    let share = split(&ContactsSecret::generate(ent).expect("a secret"), 2, 3, ent).expect("shares").remove(0);
+    let good = [sealed.expect("sealed").to_bytes(), public.to_bytes(), share.to_bytes().to_vec()];
+    around(&good, 1_000, &mut SplitMix64::new(0xE1), strong_bytes_entry);
+}
+
+/// Anna types the code from the paper, and what stands on the cards of two friends.
+#[test]
+fn no_text_stops_the_recovery_screen() {
+    let ent = &mut Dice(SplitMix64::new(0x58));
+    let code = StrongCode::generate(ent).expect("a code").to_text();
+    let shares = split(&ContactsSecret::generate(ent).expect("a secret"), 2, 3, ent).expect("shares");
+    let good = [code.as_bytes().to_vec(), shares[1].to_card().as_bytes().to_vec()];
+    around(&good, 5_000, &mut SplitMix64::new(0xE2), way_text_entry);
 }

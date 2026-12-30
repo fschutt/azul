@@ -134,7 +134,7 @@ impl Account {
     fn takes(&mut self, change: &TeamChange, time: Stamp) -> Result<(), BadList> {
         let before = self.team.len();
         for entry in change.entries.as_slice() {
-            let seq = ChainSeq::new(self.team.len() as u64 + 1);
+            let seq = ChainSeq::new(self.team.len() as u64);
             let entry = entry.clone();
             self.team.push(TeamRow { seq, time, entry });
         }
@@ -302,7 +302,7 @@ impl Account {
             let why = Why::Due(due.first().expect("a key is due").reason);
             NextSpaceKey::make(lists, &keys, why, &NO_FILES, &mut drawn(15)).unwrap()
         });
-        let seq = ChainSeq::new(self.space.len() as u64 + 1);
+        let seq = ChainSeq::new(self.space.len() as u64);
         let entry = next.change().entry.clone();
         self.space.push(SpaceRow {
             seq,

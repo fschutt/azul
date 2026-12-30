@@ -323,6 +323,7 @@ fn refused(why: NotAdded) -> Refused {
         }
         NotAdded::Rules(rule) => by_a_rule(rule),
         NotAdded::TimeNotAgreed => Refused::TimeNotKnown,
+        NotAdded::SofterRules { kind } => nobody_opens(WhyNoAccount::SofterRules { kind }),
     }
 }
 
@@ -338,9 +339,11 @@ fn by_a_rule(rule: RuleSays) -> Refused {
         | RuleSays::SignerNotActive
         | RuleSays::SignerRevoked
         | RuleSays::KeyWasRefused => forbidden(WhyForbidden::EntrySignature),
-        RuleSays::Role | RuleSays::RoleTooNew | RuleSays::OutOfScope | RuleSays::Delegation => {
-            forbidden(WhyForbidden::Role)
-        }
+        RuleSays::Role
+        | RuleSays::RoleTooNew
+        | RuleSays::OutOfScope
+        | RuleSays::Delegation
+        | RuleSays::WayIsBarred => forbidden(WhyForbidden::Role),
         RuleSays::QuorumShort | RuleSays::ConsentMissing => forbidden(WhyForbidden::Quorum),
         RuleSays::Passkey | RuleSays::PersonMissing => Refused::NoPerson,
         RuleSays::Policy => forbidden(WhyForbidden::Policy),

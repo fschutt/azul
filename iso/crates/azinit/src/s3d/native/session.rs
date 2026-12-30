@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use azlin_creds::{Holder, VerifiedCredential};
 use azlin_known::Read;
+use azlin_orders::server::{kernel, Moment};
 use azlin_regbase::{ClientVersion, Exporter, Features, Place};
 use azlin_wire::ids::MapMark;
 use azlin_wire::limits::HELLO_BODY_MOST;
@@ -55,6 +56,8 @@ impl Holds {
 /// What the node remembers of one connection.
 pub struct Guest {
     link: Link,
+    /// When the connection began. A yes of the operator to a new firewall counts only over one that began after the change.
+    began: Read<Moment>,
     /// The version of the program at the other end, as it said it in `hello`.
     client: Mutex<Option<ClientVersion>>,
     session: Mutex<Option<Arc<Session>>>,
@@ -65,6 +68,7 @@ impl Guest {
     pub fn new(link: Link) -> Guest {
         Guest {
             link,
+            began: kernel::now(),
             client: Mutex::new(None),
             session: Mutex::new(None),
         }
@@ -80,6 +84,11 @@ impl Guest {
     #[must_use]
     pub const fn exporter(&self) -> Exporter {
         Exporter::from_bytes(self.link.exporter)
+    }
+
+    #[must_use]
+    pub const fn began(&self) -> Read<Moment> {
+        self.began
     }
 
     /// The network that the connection comes from.
@@ -143,8 +152,8 @@ impl<S: Store> Inner<S> {
         if Holds::of(credential) == Holds::Nothing {
             return Ok(Setting::Unset);
         }
-        let account = credential.account();
-        let read = self.free.stand(&account);
+        let known = Known::of(credential);
+        let read = self.free.stand(&known);
         let read = in_time(self.rules.answer, Refused::TooFew, async { Ok(read.await) }).await?;
         match read {
             Read::Known(place) => Ok(Setting::Is(place)),
@@ -208,6 +217,9 @@ impl<S: Store> Inner<S> {
 
     /// The signed map, with all servers in it. A stranger and somebody with a link get the short list of the servers that
     /// they can ask, and nobody finds out from a link how a company has set up its storage.
+    ///
+    /// Whoever was taken out gets the map until his credential ends, an hour later at most. He has had it before, and it says nothing about a
+    /// customer.
     pub(super) fn map_get(&self, guest: &Guest, ask: MapGet) -> Result<Reply<S>, Refused> {
         let (signed, body) = match guest.session() {
             Some(session) => {

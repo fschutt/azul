@@ -1,0 +1,15 @@
+# row: C1
+# why: a proof is given out again although the log of the company has moved
+# killers: azinit:s3d::native::proofs::tests::a_log_that_has_moved_needs_a_new_proof, azinit:s3d::native::proofs::tests::a_proof_of_a_key_that_was_taken_back_is_not_given_out
+# replay: iso/scripts/mutants.sh --patch iso/mutants/proof-of-an-old-log.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/proofs.rs
++++ b/iso/crates/azinit/src/s3d/native/proofs.rs
+@@ -287,7 +287,7 @@
+             let from = MadeFrom::read(rows, &whose)?;
+             let kept = held(&self.kept);
+             let kept = kept.get(&whose);
+-            if let Some(kept) = kept.filter(|kept| kept.is_young(now) && kept.from == from) {
++            if let Some(kept) = kept.filter(|kept| kept.is_young(now) && kept.from.files_go == from.files_go) {
+                 return Ok(Some(kept.found.clone()));
+             }
+         }

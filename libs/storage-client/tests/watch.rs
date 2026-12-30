@@ -9,8 +9,8 @@ use azlin_contract::native::Verb;
 use azlin_seams::SpaceId;
 use azlin_wire::{
     ids::HeadNumber,
-    refuse::{ProofSent, Revoked, WhatRevoked},
-    verbs::{Ended, Level, News},
+    refuse::{Forbidden, ProofSent, Revoked, WhatRevoked, WhyForbidden},
+    verbs::{Ended, KeysAt, Level, News},
 };
 use azul_testroom::Room;
 use common::{
@@ -111,6 +111,31 @@ async fn a_device_that_slept_misses_no_change() {
     assert_eq!((named(&storage, 0), named(&storage, 1)), (None, Some(5)));
 }
 
+/// While the laptop slept, somebody sealed it a key of the space, and somebody else waits for a key of the account. The program hears of both, each with
+/// its place, because what it has to do is not the same. RED when the client swallows one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_hears_that_a_key_came_and_that_somebody_waits_for_one() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let words = [
+        News::KeyArrived {
+            at: KeysAt::Space { space: SPACE },
+        },
+        News::KeyAwaited {
+            at: KeysAt::Account { account: ACCOUNT },
+        },
+    ];
+    let told = (3..).zip(words.clone());
+    let told = told.map(|(place, what)| Tell::News(news(place, what)));
+    storage.state().scripts.push_back(told.collect());
+
+    let mut program = Program::start(&storage, &folder).await;
+    assert_eq!(program.takes().await, Heard::ReadAgain);
+    for word in words {
+        assert_eq!(program.takes().await, Heard::News(word));
+    }
+}
+
 /// The program has heard of a change, and the power goes before the files are written. The place on the disk is the one before the
 /// change, so the program hears of it again. RED when the place is written when the change is heard.
 #[tokio::test(flavor = "multi_thread")]
@@ -179,14 +204,14 @@ async fn a_removed_person_hears_that_it_is_over() {
     assert_eq!(storage.state().count(Verb::Watch), 2);
 }
 
-/// A credential that was taken back is another case: somebody signs in again, and the next try goes to a server.
+/// A credential that is too old takes nobody out: the device gets a new one, and the next try goes to a server.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_credential_that_was_taken_back_is_not_the_end() {
+async fn a_credential_that_is_too_old_is_not_the_end() {
     let storage = Storage::start(1);
     let folder = Room::new("client");
-    storage
-        .state()
-        .fate(Verb::Watch, revoked(WhatRevoked::Credential));
+    let why = WhyForbidden::Expired;
+    let too_old = Fate::Refused(Forbidden { why }.into());
+    storage.state().fate(Verb::Watch, too_old);
     let mut program = Program::start(&storage, &folder).await;
     let stands = program.hears().await;
     assert!(

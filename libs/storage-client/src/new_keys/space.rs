@@ -421,18 +421,16 @@ pub(crate) fn signed(
 
 /// The list as it stands when the servers take this entry now.
 ///
-/// They stamp it with their time, and never earlier than the entry before it. The lists go by the older one of their two
-/// signed heads. Example: the head of the team log is from 12:00:00, and Ben wrote into the member list at 12:00:03. If the own
-/// entry stood there with 12:00:00, it would run backwards, and the rules would refuse it.
+/// They stamp it with their time, and never earlier than what they have written or signed before. The lists go by the older
+/// one of their two signed heads. Example: the head of the team log is from 12:00:00, and Ben wrote into the member list at
+/// 12:00:03. If the own entry stood there with 12:00:00, it would run backwards, and the rules would refuse it.
 pub(crate) fn with(
     lists: &JustRead<'_>,
     text: &EntryText,
     entry: &SpaceEntry,
 ) -> Result<MemberList, NoNewKey> {
     let mut after = lists.who.list().clone();
-    let known = lists.who.now();
-    let last = after.state().chain().tip().last_at();
-    let time = last.map_or(known, |last| last.max(known));
+    let time = after.time_of_the_next(lists.who.now());
     let row = SpaceRow {
         seq: text.seq,
         time,

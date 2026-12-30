@@ -21,4 +21,6 @@ pub enum Job {
     LinkCounts,
     /// The signed map: the leader sends one that is newer than that of the registry.
     Map,
+    /// A storage that comes back from its copy: the leader writes the files back, and says when a space has all of them.
+    Restore,
 }

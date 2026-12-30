@@ -14,6 +14,7 @@
     )
 )]
 
+mod ahead;
 mod batch;
 pub mod clock;
 pub mod group;
@@ -35,12 +36,14 @@ use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
 use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
-use openraft::{BasicNode, ChangeMembers, Config, EntryPayload, Raft, RaftMetrics};
+use openraft::storage::RaftLogReader;
+use openraft::{BasicNode, ChangeMembers, Config, Raft, RaftMetrics};
 use serde::{Deserialize, Serialize};
 
+use self::ahead::{Meets, Sent, Timed};
 use self::clock::gate::{deletes, Deletes};
 use self::clock::stamps::{Leads, NoStamp, NotSigned};
-use self::clock::{Ahead, TimeKeeper};
+use self::clock::TimeKeeper;
 pub use self::group::{Group, OwnCopy};
 use super::meta::{LogStore, StateMachine};
 
@@ -126,6 +129,9 @@ pub enum NotAppended {
         /// By so much, by the clock of this server.
         secs: u64,
     },
+    /// An entry lies in the future by the clock of this server, and it cannot find out whether the log has been there already.
+    #[error("the time of the last entry cannot be read: {0}")]
+    LogNotRead(String),
 }
 
 impl From<RaftError<u64>> for NotAppended {
@@ -1970,7 +1976,7 @@ impl RaftNode {
             let stopped: RaftError<u64> = RaftError::Fatal(openraft::error::Fatal::Stopped);
             return Err(stopped.into());
         };
-        self.times_have_come(&req)?;
+        self.times_have_come(&raft, &req).await?;
         let term = req.vote.leader_id().term;
         let committed = req.leader_commit.filter(|at| at.leader_id.term == term);
         let answer = raft.append_entries(req).await?;
@@ -1992,35 +1998,49 @@ impl RaftNode {
         })
     }
 
-    /// Whether the times in the entries of `req` have come. The entries that count already are not asked: most voters have them.
-    fn times_have_come(&self, req: &AppendEntriesRequest<TypeConfig>) -> Result<(), NotAppended> {
-        let counts = req.leader_commit.map(|at| at.index);
-        let new = |entry: &&openraft::Entry<TypeConfig>| {
-            counts.is_none_or(|counts| entry.log_id.index > counts)
+    /// Whether the times in the entries of `req` have come, or bring the log no further than it is ([`ahead`]). Nearly always the first look
+    /// is enough, and that one reads the clock only.
+    async fn times_have_come(
+        &self,
+        raft: &Raft<TypeConfig>,
+        req: &AppendEntriesRequest<TypeConfig>,
+    ) -> Result<(), NotAppended> {
+        let sent = Sent::of(req);
+        let Some((entry, by)) = sent.furthest(|time| self.time.is_ahead(time)) else {
+            return Ok(());
         };
-        for entry in req.entries.iter().filter(new) {
-            let EntryPayload::Normal(request) = &entry.payload else {
-                continue;
-            };
-            let time = request.time().and_then(|time| u64::try_from(time).ok());
-            let Some(time) = time.map(LeaderTime::from_secs) else {
-                continue;
-            };
-            if let Ahead::By(by) = self.time.is_ahead(time) {
-                let index = entry.log_id.index;
-                let why = NotAppended::Ahead {
-                    index,
-                    leader: req.vote.leader_id().voted_for().unwrap_or_default(),
-                    secs: by.whole_secs().get(),
-                };
-                // the leader sends it again and again
-                if self.refused_entry.swap(index, Ordering::Relaxed) != index {
-                    log::error!(target: "azlin::time", "{why}");
-                }
-                return Err(why);
-            }
+        if entry.time <= sent.counted() {
+            return Ok(());
         }
-        Ok(())
+        let applied = self.sm.read(|db| db.leader_time()).await;
+        let applied = applied.map_err(|why| NotAppended::LogNotRead(why.to_string()))?;
+        if entry.time <= LeaderTime::from_secs(u64::try_from(applied).unwrap_or(0)) {
+            return Ok(());
+        }
+        let committed = raft.with_raft_state(|state| state.committed).await;
+        let committed = committed.map_err(|why| {
+            let stopped: RaftError<u64> = RaftError::Fatal(why);
+            NotAppended::from(stopped)
+        })?;
+        let own = self.log.clone().try_get_log_entries(sent.numbers()).await;
+        let own = own.map_err(|why| NotAppended::LogNotRead(why.to_string()))?;
+        let own: Vec<Timed> = own.iter().map(Timed::of).collect();
+        match sent.meets(committed, &own) {
+            Meets::Nowhere => return Ok(()),
+            Meets::UpTo(time) if entry.time <= time => return Ok(()),
+            Meets::UpTo(_) => {}
+        }
+        let index = entry.id.index;
+        let why = NotAppended::Ahead {
+            index,
+            leader: req.vote.leader_id().voted_for().unwrap_or_default(),
+            secs: by.whole_secs().get(),
+        };
+        // the leader sends it again and again
+        if self.refused_entry.swap(index, Ordering::Relaxed) != index {
+            log::error!(target: "azlin::time", "{why}");
+        }
+        Err(why)
     }
 
     /// How far this server's copy of the metadata is.

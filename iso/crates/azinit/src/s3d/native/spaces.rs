@@ -48,6 +48,7 @@ use super::allowed::orders::{Entry, Order};
 use super::allowed::{may, About, Allowed, Asked, Kind};
 use super::answer::Refused;
 use super::between::Body;
+use super::proofs::certificate_of;
 use super::reply::{document, ours, Reply};
 use super::store::Store;
 use crate::s3d::meta::registry::order;
@@ -236,6 +237,7 @@ pub(super) async fn space_chain_get<S: Store>(
     allowed: Allowed<S, may::Read>,
     ask: SpaceChainGet,
 ) -> Result<Reply<S>, Refused> {
+    allowed.lets_see_people()?;
     let (account, space) = (allowed.account(), allowed.space());
     // Before this server reads on: at that time the list was at least as new as what is read then.
     let now = allowed.free().now();
@@ -307,7 +309,7 @@ fn find(
 ///
 /// "There is no key for you" is said only when this server has read as far as the leader. Example: Anna lets Bob in, and his phone asks another
 /// server a moment later. That one reads on first. While nobody leads the group it cannot, and then Bob gets the keys that lie here, and hears
-/// "ask again" when there is none.
+/// "ask again" when there is none. Whoever only sends files hears "ask again" at once: his answer has the signed ends of the lists.
 pub(super) async fn space_key_get<S: Store>(
     allowed: Allowed<S, may::Own>,
     ask: SpaceKeyGet,
@@ -337,7 +339,12 @@ pub(super) async fn space_key_get<S: Store>(
             let answer = SpaceKeyGetAnswer { rest: Rest::End };
             Reply::bytes(answer, Bytes::from(note.as_bytes().to_vec()))
         }
-        Found::Request(shown) => proof_of_a_request(&allowed, shown).await,
+        Found::Request(shown) => {
+            // The group signs "here the list ends, as of now" for this answer. On a server that is behind, somebody may have ended the request a
+            // minute ago, and the device would take his entry for one that was put in later.
+            has_read_on?;
+            proof_of_a_request(&allowed, shown).await
+        }
         Found::Not(why) => {
             has_read_on?;
             Err(not_given(why))
@@ -346,7 +353,8 @@ pub(super) async fn space_key_get<S: Store>(
 }
 
 /// The entry that made a file request, with everything that a device needs to check it. Whoever only sends files cannot read the list of the space, and
-/// takes the key for his files from here.
+/// takes the key for his files from here. The certificate says whose key signed the ends of the lists: a scan station that was off for two months does not
+/// know this key yet.
 async fn proof_of_a_request<S: Store>(
     allowed: &Allowed<S, may::Own>,
     shown: Shown,
@@ -369,8 +377,11 @@ async fn proof_of_a_request<S: Store>(
             Read::NotThere | Read::NotKnown(_) => return Err(Refused::NotReadable),
         },
     };
-    // A list can have grown since the rows were read. The next question gets a head and entries that fit.
-    let proof = unsigned.signed(team, space).ok_or(Refused::NotReadable)?;
+    let key = team.signer();
+    let certificate = allowed.look(move |rows| certificate_of(rows, &key)).await?;
+    // A list can have grown since the rows were read, and the key of the group can have changed. The next question gets a head and entries that fit.
+    let proof = unsigned.signed(team, space, &certificate);
+    let proof = proof.ok_or(Refused::NotReadable)?;
     let answer = SpaceKeyGetAnswer { rest: Rest::End };
     Reply::checked(answer, "the proof of a file request", &proof)
 }
@@ -487,6 +498,9 @@ impl Order<may::Own> for NewKeys {
     }
 }
 
+#[cfg(test)]
+#[path = "spaces_request_test.rs"]
+mod request_tests;
 #[cfg(test)]
 #[path = "spaces_test.rs"]
 mod tests;
