@@ -314,7 +314,7 @@ pub fn apply(
             Ok(applied.map(Answer::KeyRevocation))
         }
         Command::GroupKey(cmd) => Ok(apply_key(view, ctx, cmd)?.map(Answer::GroupKey)),
-        Command::Tick(cmd) => Ok(tick::tick(view, ctx, cmd)?.map(Answer::Tick)),
+        Command::Tick(cmd) => Ok(tick::tick(view, entry, cmd)?.map(Answer::Tick)),
     }
 }
 

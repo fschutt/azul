@@ -59,6 +59,11 @@ pub use limits::{
 };
 pub use refusal::DeviceRefusal;
 
+// The team log takes devices and people out with the same steps.
+pub(crate) use revoke::{
+    device_event, device_revoked_events, log_change, revoke_device, revoke_member,
+};
+
 /// The operation word of the `log_appended` notice of an approval: the team log's `device_add`.
 const OP_DEVICE_ADD: &str = "device_add";
 

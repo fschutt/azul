@@ -20,6 +20,7 @@ use crate::account::{
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
 use crate::devices;
+use crate::dispatch::team_log::due::TeamsSettled;
 use crate::dispatch::tick::{TickCmd, Ticked};
 use crate::dispatch::{Answer, Broken, Command, Refresh, Stopped};
 use crate::error::Invariant;
@@ -257,6 +258,11 @@ fn answers() -> Vec<Answer> {
         Answer::GroupKey(KeyOutcome::Stale),
         Answer::GroupKey(KeyOutcome::Refused(KeyRefusal::NoSuchEpoch)),
         Answer::Tick(Ticked {
+            teams: Ok(TeamsSettled {
+                settled: 9,
+                contradictions: 10,
+                more: true,
+            }),
             holds: Ok(devices::SweepReport {
                 activated: 1,
                 expired: 2,
