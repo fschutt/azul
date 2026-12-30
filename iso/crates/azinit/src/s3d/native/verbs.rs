@@ -30,7 +30,7 @@ use super::uploads::{Keep, Uploads};
 use super::log as space_logs;
 use super::{
     guests, heads, links, object_restore, objects, operator, packs, pay, refresh, requests,
-    retention, space_list, spaces, team_log, watch,
+    restores, retention, space_list, spaces, team_log, watch,
 };
 use crate::s3d::placed::BodyWritten;
 
@@ -177,6 +177,9 @@ impl<S: Store> Inner<S> {
             Question::Hello(_) | Question::Watch(_) => Err(Refused::SecondCaller),
             Question::Ping(ask) => self.ping(guest, ask).await,
             Question::MapGet(ask) => self.map_get(guest, ask),
+            Question::RestoreGet(ask) => {
+                restores::restore_get(self.enter(guest, &ask).await?, ask).await
+            }
             Question::PackPut(ask) => {
                 packs::pack_put(self.enter(guest, &ask).await?, ask, body).await
             }
@@ -376,7 +379,6 @@ impl<S: Store> Inner<S> {
             Question::InboxList(ask) => requests::inbox_list(self, guest, ask).await,
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
             Question::DeviceEnrollBegin(_)
-            | Question::RestoreGet(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)

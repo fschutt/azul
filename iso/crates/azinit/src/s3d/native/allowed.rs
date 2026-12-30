@@ -74,9 +74,11 @@ use azlin_registry::check::SignedWith;
 use azlin_registry::dispatch::Checks;
 use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
+use azlin_seams::RestoreEpoch;
 use azlin_wire::question::Ask;
 use azlin_wire::refuse::{Leader, Missing, WhyForbidden, WhyNoAccount};
-use azlin_wire::verbs::Load;
+use azlin_wire::values::Setting;
+use azlin_wire::verbs::{Load, SignedRestore};
 
 use super::account::{Account, Whose};
 use super::answer::Refused;
@@ -86,6 +88,7 @@ use super::limits::Share;
 use super::names::Bucket;
 use super::operator::Desks;
 use super::pay::Prices;
+use super::restores::record_for;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
 use super::uploads::{Upload, Uploads};
@@ -856,6 +859,19 @@ impl<S: Store> Allowed<S, may::Anybody> {
     pub(super) async fn visit(&self, asked: AskedVisit) -> Result<Visited, Refused> {
         let said = self.inner.free.store.visit(asked).await;
         said.map_err(|why| Refused::by_store(&why, "opening a link"))
+    }
+
+    /// The signed record of a restore of the whole storage, as whoever asks may see it ([`record_for`]).
+    ///
+    /// # Errors
+    /// The rows cannot be read now.
+    pub(super) async fn restore(
+        &self,
+        number: Setting<RestoreEpoch>,
+    ) -> Result<Option<SignedRestore>, Refused> {
+        let (asker, now) = (self.whether.asker.clone(), self.free().now());
+        self.look_with(move |rows, checks| record_for(rows, checks.teams, &asker, number, now))
+            .await
     }
 }
 
