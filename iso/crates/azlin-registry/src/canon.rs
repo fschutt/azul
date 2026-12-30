@@ -38,7 +38,7 @@ use azlin_regbase::{
     SealPublic, SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns,
     TokenHash, UsedHashes, VoterId, SMALL_TEXT_MAX, USED_HASHES_KEPT,
 };
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, Hash48};
 
 use crate::error::CanonError;
 

@@ -879,7 +879,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 **Verbs** (the only verb table; numbers per range). There are eight ranges:
 - **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`,
-  `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
+  `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
   `device_remove` whose signed entry says `AllBut` (5.9).
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
