@@ -46,7 +46,7 @@ fn a_value_that_is_none_names_its_field() {
         let key = |key_id: &str, public: &str| seal_to(&DropKey { suite: 5, key_id: key_id.to_string(), public: public.to_string() });
         assert_eq!(key(hostile, "QUJD").unwrap_err().get("field"), Some("drop.key_id"), "{hostile:?}");
         assert_eq!(key(&public().key_id, hostile).unwrap_err().get("field"), Some("drop.public"), "{hostile:?}");
-        assert!(rules([(*hostile, Then::Stays)]).is_err(), "{hostile:?}");
+        assert!(rules([(hostile, Then::Stays)]).is_err(), "{hostile:?}");
     }
     assert_eq!(key("a b", "secret").unwrap_err().get("field"), Some("id"));
     assert_eq!(key("AKIA1", "").unwrap_err().get("field"), Some("secret"));
