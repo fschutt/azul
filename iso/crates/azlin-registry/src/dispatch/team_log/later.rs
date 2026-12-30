@@ -5,12 +5,13 @@
 //! | an admin has let Bob's new laptop in, and Bob's phone was off | the phone seals Bob's key for the laptop as soon as it is on |
 //! | Carl has made a new key, and "Sales" is not sealed to it yet | somebody of "Sales" seals the key of the group to Carl's new key |
 //! | the company has a new recovery key | each device of somebody whose files it may open seals his key to it |
+//! | Bob has joined, and knows his colleagues only by their numbers | a device of somebody who works here seals the key of the names to Bob |
 //! | whoever had Anna's phone sealed rubbish as "key 1" to key 2 | her laptop has key 1 and seals it to key 3 |
 //!
 //! It gives nobody a right: the one for whom a wrap is meant has to have a claim to the key already, and so has the one who brings it. A wrap
 //! that lies there stays, or somebody with a stolen device could replace the only good one with rubbish.
 
-use azlin_keys::KeyId;
+use azlin_keys::{Epoch, KeyId};
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId, UserGroupId};
 use azlin_teamlog::{Claim, KeysNow, NewestKey, SealsTo, TeamState};
 use azlin_wire::verbs::{WrapAdded, WrapKind, WrapPlace, WrappedKey};
@@ -46,17 +47,17 @@ pub(crate) fn one(
         .filter(|device| device.state.is_active_at(now))
         .map(|device| device.member);
     let place = wrap.place();
+    let keys_now = || {
+        let keys = team.keys_now(now);
+        keys.map_err(|_| StoreError::Corrupt("the state of a team without its past"))
+    };
     let claims = match (of, brings) {
         (_, None) => Err(WrapAdded::NoClaim),
         (TeamKeyOf::Member(member), Some(brings)) => of_person(team, &member, &brings, &place, now),
         (TeamKeyOf::Group(group), Some(brings)) => {
-            let keys = team
-                .keys_now(now)
-                .map_err(|_| StoreError::Corrupt("the state of a team without its past"))?;
-            of_group(team, &keys, &group, &brings, &place)
+            of_group(team, &keys_now()?, &group, &brings, &place)
         }
-        // no envelope says "the key of the names" yet
-        (TeamKeyOf::Names, Some(_)) => Err(WrapAdded::NotNewest),
+        (TeamKeyOf::Names, Some(brings)) => of_names(team, &keys_now()?, &brings, &place),
     };
     if let Err(why) = claims {
         return Ok((why, None));
@@ -143,10 +144,36 @@ fn of_group(
     if place.kind != WrapKind::GroupKey || newest != Some(place.epoch) {
         return Err(WrapAdded::NotNewest);
     }
-    let receivers = keys.receivers_of_group(group);
+    may_get_it(team, keys, keys.receivers_of_group(group), place)
+}
+
+/// The key of the names in the log is brought by anybody who works here, for anybody else who does.
+fn of_names(
+    team: &TeamState,
+    keys: &KeysNow<'_>,
+    brings: &MemberId,
+    place: &WrapPlace,
+) -> Result<(), WrapAdded> {
+    if keys.claim_to_names(brings) == Claim::No {
+        return Err(WrapAdded::NoClaim);
+    }
+    if place.kind != WrapKind::Names || place.epoch != Epoch::FIRST {
+        return Err(WrapAdded::NotNewest);
+    }
+    let receivers = keys.receivers_of_names().map(SealsTo::Member);
+    may_get_it(team, keys, receivers, place)
+}
+
+/// Whether the wrap is for one of these, and he has a key to which something may be sealed now.
+fn may_get_it(
+    team: &TeamState,
+    keys: &KeysNow<'_>,
+    receivers: impl IntoIterator<Item = SealsTo>,
+    place: &WrapPlace,
+) -> Result<(), WrapAdded> {
     let is_his = |whom: &SealsTo| last_key(team, whom) == Some(place.recipient);
-    let whom = receivers.iter().find(|whom| is_his(whom));
-    match whom.map(|whom| keys.of(*whom)) {
+    let whom = receivers.into_iter().find(is_his);
+    match whom.map(|whom| keys.of(whom)) {
         Some(NewestKey::Good { .. }) => Ok(()),
         Some(NewestKey::Due) => Err(WrapAdded::KeyDue),
         Some(NewestKey::NoneYet | NewestKey::Nobody) | None => Err(WrapAdded::NoClaim),

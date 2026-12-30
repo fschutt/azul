@@ -77,10 +77,10 @@ pub struct SpaceHead {
 pub enum SpaceLog {
     /// There is no entry. A new laptop begins with an empty folder only when a fresh signed head says so,
     /// because the word of one server could hide the files.
+    ///
+    /// The first entry of an empty space always gets the number 1, also in a space that a restore set back to
+    /// empty. So this case names no number.
     Never {
-        /// The number that the next entry gets. It is above 1 for a space that a restore set back to
-        /// empty: the numbers go on.
-        next: NonZeroU64,
         /// The newest restore of the space, 0 for none.
         restores: RestoreEpoch,
     },
@@ -111,15 +111,15 @@ impl SpaceLog {
     #[must_use]
     pub fn restores(&self) -> RestoreEpoch {
         match self {
-            SpaceLog::Never { restores, .. } | SpaceLog::At { restores, .. } => *restores,
+            SpaceLog::Never { restores } | SpaceLog::At { restores, .. } => *restores,
         }
     }
 
     /// How these files lie to the ones that this device knows. The number of the restore is compared first.
     ///
-    /// Between two restores a space never becomes empty, and it has one number for its first entry. So "there is
-    /// no entry" after an entry is another history, and not an earlier or a later state. Example: a new laptop
-    /// believes that a folder is empty, and the telephone has a head of the same day with entry 900.
+    /// Between two restores a space never becomes empty again. So "there is no entry" is the state before every
+    /// entry with the same number of the restore. Example: the telephone has seen entry 900, and a server says
+    /// that the folder is empty. That is an older state, and the telephone keeps its own.
     #[must_use]
     pub fn beside(&self, known: &SpaceLog) -> Beside {
         match self.restores().cmp(&known.restores()) {
@@ -139,27 +139,9 @@ impl SpaceLog {
                     Ordering::Equal => Beside::OtherHash,
                 }
             }
-            (SpaceLog::At { entry, .. }, SpaceLog::Never { next, .. }) => {
-                if entry.number >= *next {
-                    Beside::After
-                } else {
-                    Beside::OtherHash
-                }
-            }
-            (SpaceLog::Never { next, .. }, SpaceLog::At { entry, .. }) => {
-                if entry.number >= *next {
-                    Beside::Before
-                } else {
-                    Beside::OtherHash
-                }
-            }
-            (SpaceLog::Never { next: here, .. }, SpaceLog::Never { next: there, .. }) => {
-                if here == there {
-                    Beside::Same
-                } else {
-                    Beside::OtherHash
-                }
-            }
+            (SpaceLog::At { .. }, SpaceLog::Never { .. }) => Beside::After,
+            (SpaceLog::Never { .. }, SpaceLog::At { .. }) => Beside::Before,
+            (SpaceLog::Never { .. }, SpaceLog::Never { .. }) => Beside::Same,
         }
     }
 
@@ -253,30 +235,31 @@ impl Document for SpaceHead {
     }
 }
 
-/// `[1, next, restores]` or `[2, entry, restores]`.
+/// `[1, restores]` or `[2, entry, restores]`.
 impl Written for SpaceLog {
     fn to_value(&self) -> Value {
         match self {
-            SpaceLog::Never { next, restores } => {
-                case(1, [Value::Uint(next.get()), restores.to_value()])
-            }
+            SpaceLog::Never { restores } => case(1, [restores.to_value()]),
             SpaceLog::At { entry, restores } => case(2, [entry.to_value(), restores.to_value()]),
         }
     }
 
     fn from_value(value: &Value) -> Result<SpaceLog, NotRead> {
         let (which, rest) = case_of(value)?;
-        let [first, restores] = parts(rest)?;
-        let restores = RestoreEpoch::from_value(restores)?;
         match which {
-            1 => Ok(SpaceLog::Never {
-                next: text::counted(first)?,
-                restores,
-            }),
-            2 => Ok(SpaceLog::At {
-                entry: LastEntry::from_value(first)?,
-                restores,
-            }),
+            1 => {
+                let [restores] = parts(rest)?;
+                Ok(SpaceLog::Never {
+                    restores: RestoreEpoch::from_value(restores)?,
+                })
+            }
+            2 => {
+                let [entry, restores] = parts(rest)?;
+                Ok(SpaceLog::At {
+                    entry: LastEntry::from_value(entry)?,
+                    restores: RestoreEpoch::from_value(restores)?,
+                })
+            }
             _ => Err(NotRead::UnknownCase),
         }
     }

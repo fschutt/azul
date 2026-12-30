@@ -1,17 +1,18 @@
-//! `azctl payments case <account key> [--order <order>]`: what we know when a customer writes and wants money back. He
-//! sends the key of his account (AzDrive, "Copy account key") and the number of the order on his receipt. The payer and
-//! the drive are in two books that do not know of each other (D37), so the two halves are found by what he sent, and
-//! nothing here finds one by the other.
+//! `azctl payments case --month <number> --order <order>`: what we know when a customer writes and wants money back. He sends the
+//! number of the order on his receipt and the numbers of the months that his app put on his account. The payer and the account are
+//! in two books that do not know of each other (D37), so the two halves are found by what he sent, and nothing here finds one by the
+//! other. Somebody with a drive on the old servers sends the key of his account (AzDrive, "Copy account key") in place of the months.
 //!
-//! Looking changes nothing. Money goes back with `payments refund` or `payments cash refund`, whose `--account` ends the
-//! months of the order on this drive ([`ending`]).
+//! Looking changes nothing. Money goes back with `payments refund` or `payments cash refund`, whose `--month` or `--account` says
+//! where the months of the order end ([`ending`]).
 
 use azinit::util::human_bytes;
 use azlin_proto::args;
 use azlin_proto::fill::{Fill, Hours, COMPLETE};
 use azlin_proto::rowsig;
 use azlin_proto::units::{ByteSize, NodeClock, UnixSecs, WorkerClock};
-use azlin_token::ending::{self, Order, Refused, Settled};
+use azlin_token::ending::{self, On, Order, Refused, Settled};
+use azlin_token::ending_months::MonthNumber;
 use serde::Serialize;
 
 use super::control::Ctl;
@@ -20,6 +21,64 @@ use super::payments::{dashboard_url, money, EventBrief};
 
 /// What `--account` takes when nobody can say where the months of an order are.
 pub const NOBODY: &str = "none";
+
+/// Where the months of an order are, as the operator typed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said<'a> {
+    /// He did not say it.
+    Nothing,
+    /// `--account none`: nobody knows it.
+    Nobody,
+    /// `--account <key>`: on the drive that has this account key.
+    Key(&'a str),
+    /// `--month <number>`, once for each month.
+    Months(&'a [MonthNumber]),
+}
+
+impl<'a> Said<'a> {
+    /// The two options of the command line, which never come together.
+    #[must_use]
+    pub fn of(account: Option<&'a str>, months: &'a [MonthNumber]) -> Said<'a> {
+        match account.map(str::trim) {
+            Some(NOBODY) => Said::Nobody,
+            Some(key) => Said::Key(key),
+            None if months.is_empty() => Said::Nothing,
+            None => Said::Months(months),
+        }
+    }
+
+    /// The same as options, for a command that is shown.
+    fn options(self) -> String {
+        match self {
+            Said::Nothing => String::new(),
+            Said::Nobody => format!(" --account {NOBODY}"),
+            Said::Key(key) => format!(" --account {key}"),
+            Said::Months(months) => months
+                .iter()
+                .map(|month| format!(" --month {}", month.as_str()))
+                .collect(),
+        }
+    }
+}
+
+/// Where the months of an order are, after a look into the books.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// Nobody can say: they count as used.
+    Nobody,
+    Drive(String),
+    Months(Vec<MonthNumber>),
+}
+
+impl Held {
+    fn on(&self) -> On<'_> {
+        match self {
+            Held::Nobody => On::Nobody,
+            Held::Drive(id) => On::Drive(id),
+            Held::Months(months) => On::Months(months),
+        }
+    }
+}
 /// The days of bytes the text shows.
 const SHOWN: usize = 31;
 
@@ -30,7 +89,7 @@ pub struct DayBytes {
     pub bytes: ByteSize,
 }
 
-/// The account: one drive.
+/// The account of the old servers: one drive.
 #[derive(Debug, Clone, Serialize)]
 pub struct Account {
     pub drive: String,
@@ -69,7 +128,8 @@ pub struct OrderDoc {
 /// `payments case --json`.
 #[derive(Debug, Clone, Serialize)]
 pub struct CaseDoc {
-    pub account: Account,
+    /// The drive of an account key. A month is looked up in the books of the payments, which do not know what is stored.
+    pub account: Option<Account>,
     pub order: Option<OrderDoc>,
     /// What the end of the order comes to now, or came to when it was ended.
     pub settled: Option<Settled>,
@@ -326,38 +386,35 @@ async fn order_doc(ctl: &Ctl, order: &Order) -> anyhow::Result<(OrderDoc, bool)>
     Ok((doc, cash))
 }
 
-/// The token masters, the one in use first, where a drive is read and written; an order without one needs none.
-fn masters(ctl: &Ctl, drive: Option<&str>) -> anyhow::Result<Vec<azlin_proto::master::MasterKey>> {
-    match drive {
-        Some(_) => ctl.token_masters(),
-        None => Ok(Vec::new()),
+/// The token masters, the one in use first, where a drive or an account is read and written; an order without one needs none.
+fn masters(ctl: &Ctl, at: &Held) -> anyhow::Result<Vec<azlin_proto::master::MasterKey>> {
+    match at {
+        Held::Drive(_) | Held::Months(_) => ctl.token_masters(),
+        Held::Nobody => Ok(Vec::new()),
     }
 }
 
-/// The drive of `account`; none for [`NOBODY`].
-pub(crate) async fn named(ctl: &Ctl, account: &str) -> anyhow::Result<Option<String>> {
-    match account.trim() {
-        NOBODY => Ok(None),
-        key => find(ctl, key).await.map(Some),
+/// Where the months are that the operator named. The months themselves are looked up by [`plan`].
+pub(crate) async fn named(ctl: &Ctl, said: Said<'_>) -> anyhow::Result<Held> {
+    match said {
+        Said::Nothing | Said::Nobody => Ok(Held::Nobody),
+        Said::Key(key) => find(ctl, key).await.map(Held::Drive),
+        Said::Months(months) => Ok(Held::Months(months.to_vec())),
     }
 }
 
-/// What ending `order` on `drive` comes to; what it came to when it is ended.
-pub(crate) async fn plan(
-    ctl: &Ctl,
-    order: &str,
-    drive: Option<&str>,
-) -> anyhow::Result<(Fill, Settled)> {
-    let fill = match drive {
-        Some(id) => fill_of(ctl, id).await?,
-        None => Fill::default(),
+/// What ending `order` with its months at `at` comes to; what it came to when it is ended.
+pub(crate) async fn plan(ctl: &Ctl, order: &str, at: &Held) -> anyhow::Result<(Fill, Settled)> {
+    let fill = match at {
+        Held::Drive(id) => fill_of(ctl, id).await?,
+        Held::Nobody | Held::Months(_) => Fill::default(),
     };
-    let held = masters(ctl, drive)?;
+    let held = masters(ctl, at)?;
     let settled = ending::plan(
         books(ctl),
         ctl.drive_macs(&held)?,
         order,
-        drive,
+        at.on(),
         &fill,
         clock(ctl).await?,
     )
@@ -366,21 +423,21 @@ pub(crate) async fn plan(
     Ok((fill, settled))
 }
 
-/// Ends `order` on `drive`; `agreed` is the sum the operator gave by hand. What it came to may be another sum than
+/// Ends `order` with its months at `at`; `agreed` is the sum the operator gave by hand. What it came to may be another sum than
 /// [`plan`]'s: a month was handed out or put on the drive in between.
 pub(crate) async fn end(
     ctl: &Ctl,
     order: &str,
-    drive: Option<&str>,
+    at: &Held,
     fill: &Fill,
     agreed: Option<i64>,
 ) -> anyhow::Result<Settled> {
-    let held = masters(ctl, drive)?;
+    let held = masters(ctl, at)?;
     ending::end(
         books(ctl),
         ctl.drive_macs(&held)?,
         order,
-        drive,
+        at.on(),
         fill,
         agreed,
         clock(ctl).await?,
@@ -391,37 +448,66 @@ pub(crate) async fn end(
 
 fn refused(why: Refused) -> anyhow::Error {
     match why {
-        Refused::NoOrder | Refused::NoDrive => out::err(out::NOT_FOUND, why.to_string()),
+        Refused::NoOrder | Refused::NoDrive | Refused::NoMonth => {
+            out::err(out::NOT_FOUND, why.to_string())
+        }
         Refused::Db(e) => e.into(),
         _ => out::err(out::REFUSED, why.to_string()),
     }
 }
 
 /// The steps of a refund that ends its order, in words.
-pub(crate) fn steps(order: &str, drive: Option<&str>, s: &Settled) -> Vec<String> {
+pub(crate) fn steps(order: &str, at: &Held, s: &Settled) -> Vec<String> {
     let mut out = vec![format!(
         "end order {order}: it gives no month any more, and a monthly plan is ended at its provider"
     )];
-    out.push(match (drive, s.drive_until) {
-        (Some(d), Some(until)) if until.get() <= azinit::util::now() => format!(
+    out.push(match (at, s.drive_until) {
+        (Held::Drive(d), Some(until)) if until.get() <= azinit::util::now() => format!(
             "take {} paid hour(s) and what is left of a free month off drive {d}: it has no time left and is read-only from now on; nothing on it is erased",
             s.back_hours
         ),
-        (Some(d), Some(until)) => format!(
+        (Held::Drive(d), Some(until)) => format!(
             "take {} paid hour(s) and what is left of a free month off drive {d}: it is paid until {} then",
             s.back_hours,
             ymd(until.get())
         ),
-        (Some(d), None) => format!("drive {d} stays as it is: it has no time that this order can give back"),
-        (None, _) => "no drive is named: the months it gave count as used".to_string(),
+        (Held::Drive(d), None) => format!("drive {d} stays as it is: it has no time that this order can give back"),
+        (Held::Months(_), Some(until)) => format!(
+            "take {} day(s) off the account that has the {} month(s): it is paid until {} then, and it gets a new entitlement with the next `azctl pay deliver`; nothing in it is erased",
+            s.back_hours / 24,
+            months_shown(at),
+            ymd(until.get())
+        ),
+        (Held::Months(_), None) if s.back_hours > 0 => {
+            format!("{} day(s) are off the account already", s.back_hours / 24)
+        }
+        (Held::Months(_), None) => {
+            "the account stays as it is: no day of these months is left on it".to_string()
+        }
+        // the order was ended before, with the months where they were named then
+        (Held::Nobody, _) if s.back_hours > 0 => {
+            format!("{} hour(s) of its months are taken back already", s.back_hours)
+        }
+        (Held::Nobody, _) => "nobody says where its months are: they count as used".to_string(),
     });
     out
 }
 
-/// `payments case`.
-pub async fn doc(ctl: &Ctl, key: &str, order: Option<&str>) -> anyhow::Result<CaseDoc> {
-    let drive = find(ctl, key).await?;
-    let account = account(ctl, &drive, clock(ctl).await?).await?;
+/// How many months the customer has shown.
+fn months_shown(at: &Held) -> usize {
+    match at {
+        Held::Months(months) => months.len(),
+        Held::Nobody | Held::Drive(_) => 0,
+    }
+}
+
+/// `payments case` for what the customer sent, `said`, and the number of his order.
+pub async fn doc(ctl: &Ctl, said: Said<'_>, order: Option<&str>) -> anyhow::Result<CaseDoc> {
+    let at = named(ctl, said).await?;
+    let account = match &at {
+        Held::Drive(drive) => Some(account(ctl, drive, clock(ctl).await?).await?),
+        Held::Nobody | Held::Months(_) => None,
+    };
     let Some(id) = order.map(str::trim) else {
         return Ok(CaseDoc {
             account,
@@ -434,12 +520,12 @@ pub async fn doc(ctl: &Ctl, key: &str, order: Option<&str>) -> anyhow::Result<Ca
         .await?
         .ok_or_else(|| out::err(out::NOT_FOUND, format!("no order {id}")))?;
     let (doc, cash) = order_doc(ctl, &found).await?;
-    let (_, settled) = plan(ctl, id, Some(&drive)).await?;
-    let key = key.trim();
+    let (_, settled) = plan(ctl, id, &at).await?;
+    let at = said.options();
     let mut commands = Vec::new();
     if settled.due_cents > 0 && cash {
         commands.push(format!(
-            "azctl payments cash refund <the activation code> --account {key}"
+            "azctl payments cash refund <the activation code>{at}"
         ));
     } else if settled.due_cents > 0 {
         commands.extend(
@@ -448,7 +534,7 @@ pub async fn doc(ctl: &Ctl, key: &str, order: Option<&str>) -> anyhow::Result<Ca
                 .rev()
                 .filter(|e| e.kind == "paid")
                 .take(1)
-                .map(|e| format!("azctl payments refund {} --account {key}", e.id)),
+                .map(|e| format!("azctl payments refund {}{at}", e.id)),
         );
     }
     Ok(CaseDoc {
@@ -492,8 +578,8 @@ pub fn open_text(doc: &OpenDoc) -> String {
         .collect()
 }
 
-pub fn text(doc: &CaseDoc) -> String {
-    let a = &doc.account;
+/// The drive of an account key, in words.
+fn account_text(a: &Account) -> String {
     let or = |t: &Option<String>| t.clone().unwrap_or_else(|| "-".into());
     let mut out = format!(
         "drive {}: {}, {}, made {}, paid until {}\n  stored: {} hour(s) since then, first upload {}, empty since {}\n",
@@ -515,6 +601,11 @@ pub fn text(doc: &CaseDoc) -> String {
     for d in a.days.iter().skip(a.days.len().saturating_sub(SHOWN)) {
         out.push_str(&format!("  {}  {}\n", d.day, human_bytes(d.bytes.get())));
     }
+    out
+}
+
+pub fn text(doc: &CaseDoc) -> String {
+    let mut out = doc.account.as_ref().map(account_text).unwrap_or_default();
     let (Some(o), Some(s)) = (&doc.order, &doc.settled) else {
         return out;
     };
@@ -546,7 +637,17 @@ pub fn text(doc: &CaseDoc) -> String {
         sum(o.back_cents),
         sum(s.due_cents),
     ));
-    if a.tier != o.tier {
+    if doc.account.is_none() {
+        out.push_str(&match s.drive_until {
+            Some(until) => format!(
+                "  {} day(s) go off the account that has these months; it is paid until {} then\n",
+                s.back_hours / 24,
+                ymd(until.get())
+            ),
+            None => format!("  {} day(s) of these months go back\n", s.back_hours / 24),
+        });
+    }
+    if doc.account.as_ref().is_some_and(|a| a.tier != o.tier) {
         out.push_str("  the drive has another size than the order, so the months of the order are not found on it\n");
     }
     for c in &doc.commands {

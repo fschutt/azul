@@ -220,6 +220,19 @@ pub enum ToAsk {
     },
 }
 
+impl ToAsk {
+    /// The account about which somebody has to be asked.
+    #[must_use]
+    pub const fn account(&self) -> AccountId {
+        match self {
+            ToAsk::Device { account, .. }
+            | ToAsk::InGroup { account, .. }
+            | ToAsk::Member { account, .. }
+            | ToAsk::HowFar { account } => *account,
+        }
+    }
+}
+
 /// The guests of a space who do not belong to their own account any more.
 ///
 /// Implements planning/architecture.md section 5.6 ("When a new key is due").

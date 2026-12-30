@@ -10,7 +10,6 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use azlin_chain::{
@@ -623,7 +622,6 @@ impl Space {
                 restores: RestoreEpoch::new(0),
             },
             log: SpaceLog::Never {
-                next: NonZeroU64::MIN,
                 restores: RestoreEpoch::new(0),
             },
             signed: company.now(),

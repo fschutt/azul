@@ -66,6 +66,7 @@
 //! | `clock`, `group`, `never` | the time and other words that the metadata group has signed, and whether a space is really empty |
 //! | `question`, `rows` | when a person is asked before files go, and what a changed file does on this disk |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
+//! | `teller` | which server tells a caller something, and the ones that he doubts |
 //! | `restored` | the signed notice that the storage was set back to a copy |
 //! | [`enroll`] | opening an account, letting a device in and taking one out |
 //! | [`signed_in`] | who is in the team, who may do what in a space, and the keys that open it |
@@ -108,6 +109,7 @@ pub mod signed_in;
 mod signs;
 mod stored;
 mod tasks;
+mod teller;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 mod tls;
@@ -128,7 +130,7 @@ pub use azlin_wire::{
 };
 pub use calls::{
     AddsToSpace, Assertion, Beside, Handed, LeftNote, LinkPage, LogPart, OlderHeads, Prices,
-    Renewal, Renewed, SpaceEnds, SpacePart, Spaces, TeamPart, WhoIsThere,
+    Renewal, Renewed, SpaceEnds, SpacePart, Spaces, TeamPart, WhoIsThere, WrapsLeft,
 };
 pub use changes::{Changes, Differing, Places, Reads, Told};
 pub use client::{Client, NoStart};
@@ -154,6 +156,7 @@ pub use rows::{on_this_disk, Compared, Done, First, Todo, Where};
 pub use settings::{BadLimit, ClientSettings, Limits};
 pub use signs::{Board, Boards, Listener, Looked, Share, Sign, Standing};
 pub use stored::{NotProved, Stored, TooFewReceipts, PAPER_MOST};
+pub use teller::Teller;
 pub use tls::NoTls;
 pub use unneeded::{DeleteOrder, Instead, OtherOrder, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};

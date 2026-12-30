@@ -78,8 +78,9 @@ fn who_has_said_who_he_is_makes_room_for_the_next_stranger() {
 
 #[test]
 fn an_address_counts_for_whoever_has_it() {
-    let same =
-        |one: &str, two: &str| counted(one.parse().unwrap()) == counted(two.parse().unwrap());
+    let same = |one: &str, two: &str| {
+        ComesFrom::of(one.parse().unwrap()) == ComesFrom::of(two.parse().unwrap())
+    };
     assert!(same("192.0.2.1", "::ffff:192.0.2.1"));
     assert!(same("2001:db8:1:2::1", "2001:db8:1:2:ffff::9"));
     assert!(!same("2001:db8:1:2::1", "2001:db8:1:3::1"));

@@ -141,6 +141,7 @@ fn shape(request: &RaftRequest) -> Option<(AccountKey, Option<Target>)> {
             order: bytes,
             objects,
             at: _,
+            sure: _,
         } => match (from, objects) {
             (OrderFrom::Somebody, Some(objects)) => shape(objects),
             // Without an account it is alone. In one line with the orders of all servers, whoever sends a lot of them would

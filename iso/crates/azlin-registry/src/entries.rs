@@ -327,7 +327,7 @@ where
 /// The hash over all entries of an account and the marks of its logs, or nothing when it has none. Two servers of the metadata group
 /// compare it: a server that kept another signature under the same entry is found.
 ///
-/// It is not a part of [`account_digest`](crate::digest::account_digest), because the entries move to another group in parts of their own.
+/// It is not a part of [`account_digest`](crate::digest::account_digest), so an account without entries keeps the hash that it had.
 ///
 /// The mark of a log without an entry is not in it. There is one only while an account is erased: the entries of a folder go in one step and
 /// their mark in a later one. How far that work has come is a row of its own, and that one is hashed.

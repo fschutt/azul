@@ -18,7 +18,7 @@ use super::{checked, most_of, row};
 use crate::{
     client::{unwritable, Client, Unanswered},
     fault::NotDone,
-    nodes::Whom,
+    teller::Teller,
 };
 
 /// How many entries one question asks for, see `team.rs`.
@@ -85,27 +85,59 @@ impl Client {
         space: SpaceId,
         from: ChainSeq,
     ) -> Result<SpacePart, NotDone> {
-        let most = EntryCount::new(ENTRIES).ok_or_else(unwritable)?;
-        let make = |_| Ok(SpaceChainGet { space, from, most });
+        self.space_chain_by(account, space, from, &mut Teller::default())
+            .await
+    }
+
+    /// The same for a caller who finds out only now whether the answer is right, and who asks another server when it is not
+    /// ([`Teller::doubt`]).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Client::space_chain`].
+    pub async fn space_chain_by(
+        &self,
+        account: AccountId,
+        space: SpaceId,
+        from: ChainSeq,
+        teller: &mut Teller,
+    ) -> Result<SpacePart, NotDone> {
         self.until_stopped(Box::pin(async {
-            let length = most_of::<SpaceRow>(ENTRIES);
-            let answer = self
-                .ask(make, Bytes::new(), length, Whom::Anybody)
-                .await
-                .map_err(Unanswered::into_not_done)?;
-            let said = answer.said.to_check();
-            let rows = row::<SpaceRow>(&answer.body, said.rows)?;
-            let head = self
-                .says(account, said.head, move |head, by| {
-                    head.check(account, space, by).map(|says| *says.says())
-                })
-                .await?;
-            Ok(SpacePart {
-                head,
-                rows,
-                rest: said.rest,
-            })
+            loop {
+                let asked = Box::pin(self.space_part(account, space, from, teller)).await;
+                match asked {
+                    Err(why) if teller.asks_another(&why) => {}
+                    done => return done,
+                }
+            }
         }))
         .await
+    }
+
+    async fn space_part(
+        &self,
+        account: AccountId,
+        space: SpaceId,
+        from: ChainSeq,
+        teller: &mut Teller,
+    ) -> Result<SpacePart, NotDone> {
+        let most = EntryCount::new(ENTRIES).ok_or_else(unwritable)?;
+        let make = |_| Ok(SpaceChainGet { space, from, most });
+        let length = most_of::<SpaceRow>(ENTRIES);
+        let answer = self.ask(make, Bytes::new(), length, teller.whom()).await;
+        let answer = answer.map_err(Unanswered::into_not_done)?;
+        teller.has_answered(answer.from);
+        let said = answer.said.to_check();
+        let rows = row::<SpaceRow>(&answer.body, said.rows)?;
+        let head = self
+            .says(account, said.head, move |head, by| {
+                head.check(account, space, by).map(|says| *says.says())
+            })
+            .await?;
+        Ok(SpacePart {
+            head,
+            rows,
+            rest: said.rest,
+        })
     }
 }

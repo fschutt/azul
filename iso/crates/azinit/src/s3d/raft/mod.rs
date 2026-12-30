@@ -230,6 +230,8 @@ pub struct RaftNode {
     time: Arc<TimeKeeper>,
     /// The last entry that was not taken because its time lies in the future. It stands in the log of this program once.
     refused_entry: AtomicU64,
+    /// Whether this server waits for another one to lead ([`Silence`]).
+    silent: AtomicBool,
 }
 
 /// How long a proposal waits for its entry to commit and apply: a leader cut off from its
@@ -946,6 +948,7 @@ impl RaftNode {
             turn: tokio::sync::Mutex::new(()),
             time,
             refused_entry: AtomicU64::new(0),
+            silent: AtomicBool::new(false),
             words,
             asker,
             no_votes_until,
@@ -1102,6 +1105,8 @@ impl RaftNode {
     #[allow(deprecated)]
     pub async fn is_leader(&self) -> bool {
         match self.handle() {
+            // the question itself would keep the lead ([`Silence`])
+            Some(_) if self.silent.load(Ordering::Acquire) => false,
             Some(raft) => raft.is_leader().await.is_ok(),
             None => false,
         }
@@ -1276,7 +1281,7 @@ impl RaftNode {
             return HandedOver::Not;
         };
         log::warn!(target: "azlin::time", "server {} leads no longer, because of its clock ({why}). Server {to} has a good one", self.id);
-        raft.runtime_config().heartbeat(false);
+        let silence = Silence::begin(&raft, &self.silent);
         // the others stand for election when they have heard no leader for that long
         let long = Duration::from_millis(self.config.election_timeout_max.saturating_mul(4));
         let another = |m: &Metrics| m.current_leader != Some(self.id);
@@ -1284,7 +1289,7 @@ impl RaftNode {
             .wait(Some(long))
             .metrics(another, "another server leads")
             .await;
-        raft.runtime_config().heartbeat(true);
+        drop(silence);
         match led {
             Ok(_) => HandedOver::Done,
             Err(why) => {
@@ -1702,6 +1707,10 @@ impl RaftNode {
         let Some(raft) = self.handle() else {
             return Err(ProposeError::NotLeader(None));
         };
+        if self.silent.load(Ordering::Acquire) {
+            // the reader asks again in a moment, and by then another server leads
+            return Err(ProposeError::NotLeader(None));
+        }
         match raft.ensure_linearizable().await {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(CheckIsLeaderError::ForwardToLeader(f))) => {
@@ -2083,6 +2092,30 @@ enum HandedOver {
     Done,
     /// This server stopped its heartbeats and no other one took the lead, so it goes on.
     NobodyCame,
+}
+
+/// While this lives, a leader says no word to the others, so that they elect another one.
+///
+/// It is more than the heartbeats. For each read that has to see the newest state the leader asks the others whether it still leads, and
+/// that keeps the lead as well: nobody stands for election who has just heard the leader. So these reads wait too.
+struct Silence<'a> {
+    raft: &'a Raft<TypeConfig>,
+    word: &'a AtomicBool,
+}
+
+impl<'a> Silence<'a> {
+    fn begin(raft: &'a Raft<TypeConfig>, word: &'a AtomicBool) -> Silence<'a> {
+        word.store(true, Ordering::Release);
+        raft.runtime_config().heartbeat(false);
+        Silence { raft, word }
+    }
+}
+
+impl Drop for Silence<'_> {
+    fn drop(&mut self) {
+        self.raft.runtime_config().heartbeat(true);
+        self.word.store(false, Ordering::Release);
+    }
 }
 
 /// Looks every [`LOOK_EVERY`] at the clock of the leader. Ends with the server.
