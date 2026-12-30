@@ -1300,6 +1300,7 @@ azdrive-bridge-not-running = Die Azlin-Brücke ist eingerichtet, läuft aber nic
 azdrive-bridge-start-failed = Die Brücke ist nicht gestartet: { $why }
 azdrive-bridge-port-taken = Ein anderes Programm benutzt Port { $port } dieses Computers. Die Brücke kann nicht starten und bekommt beim nächsten Start ein neues Passwort.
 azdrive-bridge-renewed = Die Brücke hat ein neues Passwort. Tragen Sie es in Ihren anderen Programmen ein.
+azdrive-bridge-readable = Ihre anderen Programme können den Zugang der Brücke zum Laufwerk lesen, weil der Schlüsselbund des Systems nicht geantwortet hat. Entsperren Sie den Schlüsselbund, und starten Sie die Brücke neu.
 azdrive-bridge-new-port = Ein anderes Programm benutzt Port { $before }. Die Brücke hat jetzt Port { $port }: Ändern Sie ihn zuerst in Ihren anderen Programmen.
 azdrive-bridge-mail-waits = { $n ->
     [one] Eine E-Mail ist noch nicht gesendet.

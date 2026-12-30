@@ -1302,6 +1302,7 @@ azdrive-bridge-not-running = The Azlin Bridge is set up but not running.
 azdrive-bridge-start-failed = The bridge did not start: { $why }
 azdrive-bridge-port-taken = Another program uses port { $port } of this computer. The bridge cannot start, and gets a new password at its next start.
 azdrive-bridge-renewed = The bridge has a new password. Copy it into your other programs.
+azdrive-bridge-readable = Your other programs can read the bridge's access to the drive, because the system's keyring did not answer. Unlock the keyring and start the bridge again.
 azdrive-bridge-new-port = Another program uses port { $before }. The bridge now has port { $port }: change it in your other programs first.
 azdrive-bridge-mail-waits = { $n ->
     [one] One email is not sent yet.
