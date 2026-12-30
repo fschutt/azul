@@ -251,7 +251,7 @@ pub enum UpdatesNo {
 
 impl OrderSet for Order {
     const NAME: &'static str = "azlin-root";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     const RELEASE: Release = Release::read(env!("CARGO_PKG_VERSION")).unwrap();
     type Done = Done;
     type No = No;
