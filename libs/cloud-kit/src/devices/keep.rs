@@ -62,6 +62,8 @@ pub enum SpaceKeyNow {
     OthersHaveIt(NextKeyBy),
     /// As [`KeysNow::NoSignedTime`]. Whether a new key is due, nobody can say now. A program writes on and says it.
     NoSignedTime,
+    /// The space belongs to another account, and this person is a guest there. The devices of that account make the keys. A program writes on.
+    OfAnotherAccount,
 }
 
 /// Who makes the next key of a space.
@@ -154,6 +156,9 @@ impl ThisDevice {
         for _ in 0..TRIES {
             let seen = self.space(space, how)?;
             how = HowNew::Anew;
+            if seen.list.account() != seen.team.account() {
+                return Ok(SpaceKeyNow::OfAnotherAccount);
+            }
             let restores = Arc::new(Restores::new());
             let now = self.now()?;
             let lists = JustRead::of(&seen.team, &seen.list, restores, self.own(), now);
