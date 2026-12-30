@@ -323,6 +323,7 @@ fn refused(why: NotAdded) -> Refused {
         }
         NotAdded::Rules(rule) => by_a_rule(rule),
         NotAdded::TimeNotAgreed => Refused::TimeNotKnown,
+        NotAdded::SofterRules { kind } => nobody_opens(WhyNoAccount::SofterRules { kind }),
     }
 }
 
