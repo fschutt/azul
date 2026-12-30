@@ -19,8 +19,6 @@ use crate::{
     record_tape::{add_note, finish, sound_ms, write, End, Tape},
 };
 
-/// The folder of the direct calls: no room has this name (a room's begins with a letter or a digit).
-const DIRECT: &str = "_direct-calls";
 /// How long a recording is silent from its beginning before the window says so, ms.
 const SILENT_FOR_MS: u64 = 5_000;
 /// How long a question stands before a yes counts, ms: a click that was meant for the one before it says nothing about this one.
@@ -166,7 +164,7 @@ impl Shelf {
     /// The recordings of the direct calls.
     #[must_use]
     pub(crate) fn of_direct_calls(&self) -> Vec<Kept> {
-        self.of(DIRECT)
+        self.of(store::DIRECT_CALLS)
     }
 }
 
@@ -247,7 +245,7 @@ fn end_if_cut(sound: &Path, now: SystemTime) -> std::io::Result<()> {
 
 /// Reads the recordings when another room's page, or the page of the direct calls, was opened. True when the window changes.
 pub(crate) fn look(s: &mut MeetState) -> bool {
-    let shown = if ui_screen(s) == ui::UiScreen::Direct { Some(String::from(DIRECT)) } else { s.open_room.clone() };
+    let shown = data_tree::shown_folder(s);
     if s.shelf.room == shown {
         return false;
     }
@@ -451,9 +449,7 @@ fn start(s: &mut MeetState) -> Result<(), Text> {
     if s.writing.is_some() {
         return Err(Text::key("azmeet-record-finishing"));
     }
-    let direct = s.room.as_ref().is_some_and(|room| room.direct);
-    let room = if direct { String::from(DIRECT) } else { data_tree::meeting_name(s) };
-    let Some(dir) = folder(&room) else {
+    let Some(dir) = folder(&data_tree::call_folder(s)) else {
         return Err(Text::key("azmeet-record-no-files"));
     };
     let failed = |e: std::io::Error| Text::from(Phrase::new("azmeet-record-failed").arg("why", e.to_string()));

@@ -1,4 +1,4 @@
-//! "Write notes" in a room's view: `meet/<meeting>/transcript.jsonl` and `chat.jsonl` are read on a thread, the key sentences are
+//! "Write notes" in a room's view and on the page of the direct calls (`meet/_direct-calls/`): `meet/<meeting>/transcript.jsonl` and `chat.jsonl` are read on a thread, the key sentences are
 //! picked there (`notes::write` with [`Writer::KeySentences`]: cue words, no model, nothing invented), and `notes.md` is written on
 //! the save thread. The window only shows how it went and the notes' first lines.
 //!
@@ -517,14 +517,14 @@ fn answer(sender: &mut ThreadSender, done: Done) {
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_done, RefAny::new(done))));
 }
 
-/// The button: the notes of the room on screen are written. Nothing while another run goes on or a call is live.
+/// The button: the notes of the room on screen, or of the direct calls, are written. Nothing while another run goes on or a call is live.
 pub(crate) extern "C" fn on_write(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
     let s = &mut *guard;
-    let Some(room) = s.open_room.clone() else {
+    let Some(room) = data_tree::shown_folder(s) else {
         return Update::DoNothing;
     };
     let inputs = data_tree::files_root().map(|root| Inputs::Files { root: root.to_path_buf(), waiting: s.files.waiting_of(&room) });
@@ -549,7 +549,11 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
         s.notes.end(room, Text::key("azmeet-notes-no-folder"), Vec::new());
         return;
     };
-    let title = s.chats.get(room).map_or_else(|| room.to_string(), |chat| room_title(chat.kind, &chat.code));
+    let title = match s.chats.get(room) {
+        Some(chat) => room_title(chat.kind, &chat.code),
+        None if room == store::DIRECT_CALLS => t("azmeet-direct-title"),
+        None => room.to_string(),
+    };
     s.notes.begin(room);
     let stop = Arc::new(AtomicBool::new(false));
     s.notes.hold(stop.clone());

@@ -23,7 +23,7 @@ use azul::{
 use azul_localai::{limits::Limits, summary::parse_transcript};
 
 use super::*;
-use crate::direct::VoiceAnswer;
+use crate::direct::{EarlierText, VoiceAnswer};
 use crate::transcript::{Appended, Consent, Recorder, Utterance};
 
 /// How long a pause ends an utterance, ms: German prose is better at 800 and more (the stream's default is 600).
@@ -879,6 +879,10 @@ const POLL_EVERY_MS: u64 = 100;
 /// the lines are written. True when the window changes.
 pub(crate) fn pump_all(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) -> bool {
     sync_consent(s);
+    if direct_text_is_missing(s) {
+        s.direct.earlier_text = EarlierText::Asked;
+        data_tree::read_history(s, info, app.clone(), store::DIRECT_CALLS);
+    }
     let now = now_ms(s);
     let mut changed = false;
     if s.transcription.is_due(now, POLL_EVERY_MS) {
@@ -886,6 +890,11 @@ pub(crate) fn pump_all(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny)
     }
     flush(s, info, app);
     changed
+}
+
+/// A direct call began, and what the ones before left in their transcript is not asked for yet. (A room's is read when it is entered.)
+fn direct_text_is_missing(s: &MeetState) -> bool {
+    s.direct.in_call && s.direct.earlier_text == EarlierText::NotRead
 }
 
 /// Writes `transcript.jsonl` as it is when lines were added: the whole file, on the save thread (the next write replaces one that
@@ -916,18 +925,23 @@ pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Upd
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
-    let s = &mut *guard;
+    toggle(&mut guard);
+    Update::RefreshDom
+}
+
+/// Starts or stops, once the lines of the earlier visit are here.
+fn toggle(s: &mut MeetState) {
     s.call.popup = None;
-    let meeting = data_tree::meeting_name(s);
+    let meeting = data_tree::call_folder(s);
     if s.blocked.has_room(&meeting) {
         // the line of the window says which file does not read
         eprintln!("[azmeet] {}: the transcript of the earlier visit does not read", s.name);
-        return Update::RefreshDom;
+        return;
     }
-    if s.reading_history.contains(&meeting) {
+    if direct_text_is_missing(s) || s.reading_history.contains(&meeting) {
         // The lines of the earlier visit are on their way: the new ones follow them, so the button waits a moment.
         eprintln!("[azmeet] {}: the transcript of the earlier visit is being read; try again in a moment", s.name);
-        return Update::RefreshDom;
+        return;
     }
     s.transcription.toggle(&meeting, data_tree::wall_ms());
     eprintln!(
@@ -936,7 +950,6 @@ pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Upd
         if s.transcription.wants() { "on" } else { "off" },
         s.transcription.lines()
     );
-    Update::RefreshDom
 }
 
 /// "Allow" under the question: the room's voices may be transcribed on the others' devices, here and in the calls that follow.

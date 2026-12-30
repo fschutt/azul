@@ -99,6 +99,22 @@ pub(crate) fn meeting_name(s: &MeetState) -> String {
         .unwrap_or_default()
 }
 
+/// The folder name of the call this side is in: its room's id, or the one folder of all direct calls. Empty outside a call.
+pub(crate) fn call_folder(s: &MeetState) -> String {
+    match &s.room {
+        Some(room) if room.direct => store::DIRECT_CALLS.to_string(),
+        Some(_) | None => meeting_name(s),
+    }
+}
+
+/// The folder name of the page that shows: the direct calls', or the open room's.
+pub(crate) fn shown_folder(s: &MeetState) -> Option<String> {
+    match ui_screen(s) {
+        ui::UiScreen::Direct => Some(store::DIRECT_CALLS.to_string()),
+        _ => s.open_room.clone(),
+    }
+}
+
 /// The record of the meeting just entered (`meeting.json`): this side first. Its link is the bare
 /// one: the invite secret stays out of the plain files (`meet/rooms.json` keeps it sealed).
 pub(crate) fn enter_record(s: &mut MeetState) {
@@ -471,7 +487,7 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
             }
         }
     }
-    let here = meeting_name(s) == meeting;
+    let here = call_folder(s) == meeting;
     let mut people = record
         .text()
         .map(|text| store::record_people(&text))

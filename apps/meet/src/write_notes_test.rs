@@ -74,7 +74,7 @@ fn a_transcript_with_no_line_writes_no_file_and_says_nothing_was_said() {
     let done = finished("room-1", Ok(Output { markdown: "# t\n".to_string(), source: Source::Extractive, sent: None, empty: true }), true);
     assert_eq!(done.file, None);
     assert!(done.excerpt.is_empty());
-    assert_eq!(t_text(&done.status), "Nothing was transcribed in this meeting, so there are no notes.");
+    assert_eq!(t_text(&done.status), "Nothing was transcribed, so there are no notes.");
 }
 
 #[test]
@@ -173,6 +173,23 @@ fn the_notes_are_written_after_a_call_so_a_live_call_turns_the_button_off() {
     }
     assert_eq!(t("azmeet-write-notes"), "Write notes");
     assert_eq!(t("azmeet-notes-after-call"), "Written after the call, in the room.");
+}
+
+/// The transcript of the direct calls lay in its folder, and no page had a button for it.
+#[test]
+fn the_page_of_the_direct_calls_writes_the_notes_of_the_direct_calls() {
+    let _words = crate::l10n::in_english();
+    let mut s = in_stage(Stage::Start);
+    s.open_room = Some(String::from("room-1"));
+    assert_eq!(data_tree::shown_folder(&s).as_deref(), Some("room-1"));
+    s.direct.open = true;
+    let shown = data_tree::shown_folder(&s).expect("a page with notes");
+    assert_eq!(shown, store::DIRECT_CALLS);
+    let (key, _) = finished(&shown, Ok(output("# Notes\n")), true).file.expect("a file");
+    assert!(key.ends_with("meet/_direct-calls/notes.md"), "{key}");
+    s.notes.end(&shown, Text::from(String::from("done")), Vec::new());
+    assert_eq!(direct_call::view(&s).notes.status, "done");
+    assert!(view(&s, "room-1").status.is_empty());
 }
 
 #[test]

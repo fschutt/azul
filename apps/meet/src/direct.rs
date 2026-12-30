@@ -577,6 +577,15 @@ pub enum VoiceAnswer {
     Refused,
 }
 
+/// The transcript of the direct calls before this one: its lines come first in the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EarlierText {
+    #[default]
+    NotRead,
+    /// It is being read, or was.
+    Asked,
+}
+
 /// This device's direct calls.
 #[derive(Debug, Clone, Default)]
 pub struct DirectState {
@@ -601,6 +610,8 @@ pub struct DirectState {
     /// Whether the others in this call may transcribe this side's voice. A room's answer is kept with the settings, this one ends with the
     /// call.
     pub voice: VoiceAnswer,
+    /// Whether this call has asked for the transcript of the ones before.
+    pub earlier_text: EarlierText,
     /// The others in the call: their connection and who they are.
     pub people: Vec<(u64, Person)>,
     /// Whom the others in the call want to bring in, and what this side's person said to it.
@@ -715,6 +726,7 @@ impl DirectState {
     pub fn end_call(&mut self) {
         self.in_call = false;
         self.voice = VoiceAnswer::NotAsked;
+        self.earlier_text = EarlierText::NotRead;
         self.people.clear();
         self.newcomers.clear();
     }

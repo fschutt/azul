@@ -433,6 +433,39 @@ fn a_direct_call_takes_the_answer_for_itself_and_the_next_one_asks_again() {
     assert!(kit_prefs(&s.kit).transcribe_asked.is_empty(), "it is the answer to no room");
 }
 
+/// The button did nothing in a direct call: it has no room, so the lines had no file.
+#[test]
+fn a_direct_call_is_written_behind_the_ones_before_it_and_only_with_the_voices_that_said_yes() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(RoomSession::new(String::new(), rooms::Relay::Default));
+    s.room.as_mut().expect("a room").enter_direct();
+    s.direct.in_call = true;
+    s.remotes.push(Remote::new(2, String::from("node-ben")));
+    let ben = s.remotes[0].key;
+    toggle(&mut s);
+    assert!(!s.transcription.wants(), "the file is written whole: the lines of the calls before have to be here first");
+    s.direct.earlier_text = EarlierText::Asked;
+    let before = "{\"t0_us\":0,\"t1_us\":1000000,\"speaker\":\"Carl\",\"text\":\"the call before\"}\n";
+    earlier_read(&mut s, store::DIRECT_CALLS, Some(before));
+
+    toggle(&mut s);
+    assert!(s.transcription.wants());
+    assert!(!s.transcription.takes(Voice::Remote(ben)) && !s.transcription.takes(Voice::Me), "nobody said yes yet");
+    on_consent(&mut s, ben, ON);
+    assert!(s.transcription.takes(Voice::Remote(ben)) && !s.transcription.takes(Voice::Me));
+    let now = data_tree::wall_ms();
+    s.transcription.take_said(&said("Ben", "hello", now, 0, 100));
+    let text = s.transcription.take_unsaved().expect("a line was added");
+    assert_eq!(lines_of(&text).iter().map(|line| line["text"].clone()).collect::<Vec<_>>(), ["the call before", "hello"]);
+    let key = crate::notes::transcript_key(s.transcription.meeting()).expect("a file");
+    assert!(key.ends_with("meet/_direct-calls/transcript.jsonl"), "{key}");
+
+    let _ = leave_meeting(&mut s);
+    assert!(!s.transcription.wants() && !s.transcription.consent().any(), "the yes was for this call");
+    assert_eq!(s.direct.earlier_text, EarlierText::NotRead, "the next call reads what this one wrote");
+}
+
 /// Whoever looked something up in the settings during a call was missing from the transcript for as long.
 #[test]
 fn the_settings_over_a_call_take_no_permission_back() {

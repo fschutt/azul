@@ -757,6 +757,7 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
         status,
         recents,
         recordings: s.shelf.of_direct_calls(),
+        notes: write_notes::view(s, store::DIRECT_CALLS),
     }
 }
 
