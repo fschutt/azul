@@ -16,23 +16,22 @@ pub struct Status {
     pub updated: u64,
     pub started: u64,
     pub pid: u32,
-    /// `running`, or `waiting` when the link or the credentials are not usable (see `waiting`).
+    /// `running`, or `waiting` when the link or the storage cannot be used (see `waiting`).
     pub state: String,
     pub waiting: Option<String>,
-    pub drive: String,
+    /// The space that the mails go to, as its id. Empty as long as no link says it.
+    pub space: String,
     /// Sealed files without an ack, and their bytes.
     pub pending_files: u64,
     pub pending_bytes: u64,
     /// How long the oldest of them has waited, in seconds.
     pub oldest_pending_age: Option<u64>,
-    /// Since the program started: uploads that went through, and acks written.
-    pub uploaded: u64,
+    /// Files that the storage has taken since the program started, by the receipts of its servers.
     pub acked: u64,
     /// Files with a note of why they are not done.
     pub failed_files: u64,
     /// Since when nothing reaches the storage (seconds since 1970); `None` when it answers.
     pub unreachable_since: Option<u64>,
-    pub credentials_expire: Option<u64>,
     pub last_error: Option<String>,
 }
 
@@ -40,21 +39,19 @@ impl Status {
     #[must_use]
     pub fn new(now: u64, started: u64, pid: u32) -> Status {
         Status {
-            version: 1,
+            version: 2,
             updated: now,
             started,
             pid,
             state: "running".to_string(),
             waiting: None,
-            drive: String::new(),
+            space: String::new(),
             pending_files: 0,
             pending_bytes: 0,
             oldest_pending_age: None,
-            uploaded: 0,
             acked: 0,
             failed_files: 0,
             unreachable_since: None,
-            credentials_expire: None,
             last_error: None,
         }
     }

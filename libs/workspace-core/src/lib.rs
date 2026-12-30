@@ -137,6 +137,7 @@ pub mod groups_directory;
 pub mod groups_ops;
 pub mod groups_settings;
 pub mod half;
+pub mod leaving;
 pub mod key_store;
 pub mod databases;
 pub mod databases_backend;

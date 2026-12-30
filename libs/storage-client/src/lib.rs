@@ -109,6 +109,7 @@ mod uploads;
 pub use account::{Account, HelloNeeds, Holder, Introduction, NoCredential};
 pub use azlin_cluster_map::open::{Anchors, Refused as NoMap, Seen};
 pub use azlin_regbase::ClientVersion;
+pub use azlin_sync_node::Served;
 pub use azlin_wire::{
     claimed::Claimed,
     ids::Named,
@@ -141,5 +142,5 @@ pub use settings::{BadLimit, ClientSettings, Limits};
 pub use signs::{Board, Boards, Listener, Looked, Share, Sign, Standing};
 pub use stored::{NotProved, Stored, TooFewReceipts, PAPER_MOST};
 pub use tls::NoTls;
-pub use unneeded::{Instead, StillNeeded, Unneeded};
+pub use unneeded::{DeleteOrder, Instead, OtherOrder, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};

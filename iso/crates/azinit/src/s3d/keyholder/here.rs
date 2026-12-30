@@ -37,6 +37,7 @@ use futures::future::BoxFuture;
 
 use super::holder::Holder;
 use super::identity::Waiting;
+use super::others::{NotItsKey, Others};
 use super::pins::{Before, NotKept, Pins};
 use crate::s3d::map::MapState;
 use crate::s3d::meta::registry::issue::{NotSigned, Signs};
@@ -155,7 +156,7 @@ impl Keys {
         maps: Arc<MapState>,
         sm: StateMachine,
     ) -> Keys {
-        let holder = Holder::new(seed, me, maps.clone());
+        let holder = Holder::new(seed, me, Others::open(home), maps.clone());
         let identity = Waiting::open(home, holder.key(), me);
         let held = Held {
             holder,
@@ -223,6 +224,31 @@ impl Keys {
         let made = tokio::task::spawn_blocking(move || held.identity.public());
         let made = made.await.map_err(|why| NoStep::Fault(why.to_string()))?;
         made.map_err(NoStep::Fault)
+    }
+
+    /// The public half of this server's box key, which another voter asks for before it seals a key of the group to this one.
+    pub fn box_key(&self) -> String {
+        self.held.holder.key().public_b64()
+    }
+
+    /// The other voters to which nothing can be sealed before they have shown their box key.
+    ///
+    /// # Errors
+    /// The database does not answer.
+    pub async fn to_ask(&self) -> Result<Vec<ServerId>, NoStep> {
+        self.with_rows(|held, view| Ok(Ok(held.holder.to_ask(view.voters()?.as_slice()))))
+            .await
+    }
+
+    /// Keeps the box key that `server` has shown, when it is the one that the newest signed map names.
+    ///
+    /// # Errors
+    /// It is not.
+    pub async fn showed(&self, server: ServerId, key: String) -> Result<(), NotItsKey> {
+        let held = self.held.clone();
+        // it writes a file
+        let kept = tokio::task::spawn_blocking(move || held.holder.showed(server, &key));
+        kept.await.unwrap_or(Err(NotItsKey::NotKept))
     }
 
     /// Runs `ask` with rows of one state of the database, on a thread that may wait for a disk.

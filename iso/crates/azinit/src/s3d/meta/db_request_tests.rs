@@ -15,7 +15,7 @@ const LEADER: u64 = 1;
 /// Applies `req` as leader `leader` logged it at `index`.
 fn apply_by(db: &mut MetaDb, index: u64, leader: u64, req: &RaftRequest) -> RaftResponse {
     let tx = db.conn.transaction().unwrap();
-    let r = MetaDb::apply_logged(&tx, index, Some(leader), req).unwrap();
+    let r = MetaDb::apply_logged(&tx, index, Some(leader), req, &db.checker).unwrap();
     tx.commit().unwrap();
     r
 }

@@ -3,7 +3,10 @@
 use azlin_proto::contract4::native::Status;
 use azlin_proto::units::ByteSize;
 use azlin_wire::bad::{Bad, NotWritten};
+use azlin_wire::head::Header;
 use azlin_wire::question::{Answer, Answered};
+use azlin_wire::values::List;
+use azlin_wire::verbs::{PackReceipt, PackReceipts};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
@@ -74,6 +77,53 @@ impl<S: Store> Reply<S> {
     }
 }
 
+impl<S: Store> Reply<S> {
+    /// An answer with a document behind it. `what` is for the log: "a list of objects".
+    ///
+    /// # Errors
+    /// The document or the header cannot be written.
+    pub fn document<A: Answer>(
+        answer: A,
+        what: &'static str,
+        document: &impl Header,
+    ) -> Result<Reply<S>, Refused> {
+        let written = document.encode().map_err(|why| ours(what, &why))?;
+        Reply::bytes(answer, Bytes::from(written))
+    }
+
+    /// The same for a document whose fields say something about each other. The client refuses one in which they do not
+    /// fit together, so this node does not send it.
+    ///
+    /// # Errors
+    /// See [`Reply::document`].
+    pub fn checked<A: Answer>(
+        answer: A,
+        what: &'static str,
+        document: &impl azlin_wire::body::Body,
+    ) -> Result<Reply<S>, Refused> {
+        let written = document.write().map_err(|why| ours(what, &why))?;
+        Reply::bytes(answer, Bytes::from(written))
+    }
+}
+
+/// The receipts of the servers for one object, in the order of the servers and one for each. `None`: no server has given
+/// one.
+///
+/// # Errors
+/// There are more than an answer can carry.
+pub fn receipts(mut all: Vec<PackReceipt>) -> Result<Option<PackReceipts>, Refused> {
+    all.sort_by(|one, next| one.text.node.cmp(&next.text.node));
+    all.dedup_by(|next, one| next.text.node == one.text.node);
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let receipts = List::new(all).ok_or_else(|| {
+        log::error!(target: "azlin::native", "azlin/1: more servers gave a receipt than an answer can carry");
+        Refused::NotReadable
+    })?;
+    Ok(Some(PackReceipts { receipts }))
+}
+
 /// The first bytes of an answer.
 ///
 /// # Errors
@@ -85,8 +135,12 @@ fn start<A: Answer>(answer: A) -> Result<Start, Refused> {
 /// Something that this node made itself is wrong.
 #[must_use]
 pub fn ours(what: &'static str, why: &NotWritten) -> Refused {
-    log::error!(target: "azlin::native", "azlin/1: {what} cannot be written: {why}");
+    not_written(what, why);
     Refused::NotReadable
+}
+
+fn not_written(what: &'static str, why: &NotWritten) {
+    log::error!(target: "azlin::native", "azlin/1: {what} cannot be written: {why}");
 }
 
 /// Sends what came of a question, and says with which status.
@@ -104,8 +158,8 @@ pub async fn tell<S: Store>(
             Told::Nothing => return Err(Gone::Left),
             Told::Refusal(refusal, body) => {
                 let start = Start::refusal(refusal).map_err(|why| {
-                    // that is for the log; without an answer the stream ends with "try again"
-                    let _ = ours("a refusal", &why);
+                    // without an answer the stream ends, and the client tries again
+                    not_written("a refusal", &why);
                     Gone::Left
                 })?;
                 let rest = Rest::Bytes(body);
@@ -167,6 +221,24 @@ async fn pour<S: Store>(
         return Err(Gone::Left);
     }
     Ok(())
+}
+
+/// Reads the document behind a header.
+///
+/// # Errors
+/// It is longer than it may be, broke off, or says something that its fields do not allow.
+pub async fn document<T: azlin_wire::body::Body>(body: &mut impl Body) -> Result<T, Refused> {
+    let bytes = whole(body, T::MOST).await?;
+    Ok(T::read(&bytes)?)
+}
+
+/// The same for a document whose fields say nothing about each other.
+///
+/// # Errors
+/// See [`document`].
+pub async fn read<T: Header>(body: &mut impl Body, most: u64) -> Result<T, Refused> {
+    let bytes = whole(body, most).await?;
+    Ok(T::decode(&bytes)?)
 }
 
 /// Reads a small body whole.

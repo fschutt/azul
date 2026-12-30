@@ -20,7 +20,7 @@ impl Computer {
     }
 
     fn job(&self, place: &TempDir, call: Call, file: Option<TeamFile>, send: Vec<Change>, now: u64) -> Job {
-        Job { call, place: Place::Folder(place.path().display().to_string()), file, send, service: None, keyring: self.keys.clone(), dir: self.dir.path().to_path_buf(), drives: None, now }
+        Job { call, place: Place::Folder(place.path().display().to_string()), file, send, service: None, keyring: self.keys.clone(), dir: self.dir.path().to_path_buf(), drives: None, now, shows_log: false }
     }
 }
 

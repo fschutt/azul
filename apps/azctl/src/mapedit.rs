@@ -659,6 +659,7 @@ fn field_words(field: MapField) -> String {
         MapField::Datacenter => t("azctl-mapedit-field-dc"),
         MapField::Key => t("azctl-mapedit-field-key"),
         MapField::LinkKey => t("azctl-mapedit-field-link-key"),
+        MapField::BoxKey => t("azctl-mapedit-field-box-key"),
         MapField::Address => t("azctl-mapedit-field-address"),
         MapField::AppAddress => t("azctl-mapedit-field-app-address"),
         MapField::Server => t("azctl-mapedit-field-server"),
@@ -777,6 +778,7 @@ pub fn change_words(c: &Change) -> String {
             bytes,
             key,
             link,
+            seal,
             address,
             apps,
         } => {
@@ -794,6 +796,7 @@ pub fn change_words(c: &Change) -> String {
                 &[
                     ("key", Arg::from(key)),
                     ("link", Arg::from(link)),
+                    ("seal", Arg::from(seal)),
                     ("address", Arg::from(address)),
                     ("apps", Arg::from(apps)),
                 ],

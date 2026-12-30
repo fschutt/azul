@@ -441,7 +441,16 @@ impl ObjectCache {
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. }
             | RaftRequest::Proposed { inner, .. } => self.on_applied(inner),
+            RaftRequest::Registry { objects, .. } => {
+                if let Some(objects) = objects {
+                    self.on_applied(objects);
+                }
+            }
+            RaftRequest::Batch { requests } => {
+                requests.iter().for_each(|req| self.on_applied(req));
+            }
             RaftRequest::Put { bucket, key, .. }
             | RaftRequest::Commit { bucket, key, .. }
             | RaftRequest::Delete { bucket, key, .. }
