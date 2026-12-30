@@ -14,7 +14,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use azcloud_kit::{operators::OperatorProblem, AzlinSession, SharedKeyring, TokenError, TokenServer, Zeroizing};
+use azcloud_kit::{
+    operators::OperatorProblem, prices::SeenSigners, AzlinSession, SharedKeyring, TokenError, TokenServer, Zeroizing,
+};
 use azul_appkit::l10n::{t_text, Phrase, Text};
 use azul_storage::{
     config::{keyring_key, OPERATOR_PREFIX},
@@ -99,6 +101,8 @@ fn agrees(drive_id: &str, place: &str, keyring: &SharedKeyring, without: Without
 pub(crate) struct Way {
     url: String,
     transport: AzulTransport,
+    /// Which map key signed the last prices of a service, in the keyring of this computer.
+    signers: SeenSigners,
 }
 
 impl Way {
@@ -110,10 +114,14 @@ impl Way {
     /// The operator is not on this computer, or its card is not the confirmed one any more.
     pub(crate) fn to(place: &str, keyring: &SharedKeyring) -> Result<Way, TokenError> {
         let Some(id) = operator_of(place) else {
-            return Ok(Way { url: place.to_string(), transport: AzulTransport::azlin(USER_AGENT) });
+            return Ok(Way {
+                url: place.to_string(),
+                transport: AzulTransport::azlin(USER_AGENT),
+                signers: keyring.signers(),
+            });
         };
         let operator = keyring.operators().get(id).map_err(|why| TokenError::Config(t_text(&problem_text(&why))))?;
-        Ok(Way::of(operator.trust()))
+        Ok(Way::of(operator.trust(), keyring))
     }
 
     /// The way for what belongs to the drive `drive_id` and does not say by itself whose it is: the issue key of its payment,
@@ -132,8 +140,12 @@ impl Way {
         Way::to(place, keyring)
     }
 
-    fn of(operator: &OperatorTrust) -> Way {
-        Way { url: operator.token_server().to_string(), transport: AzulTransport::operator(USER_AGENT, operator) }
+    fn of(operator: &OperatorTrust, keyring: &SharedKeyring) -> Way {
+        Way {
+            url: operator.token_server().to_string(),
+            transport: AzulTransport::operator(USER_AGENT, operator),
+            signers: keyring.signers(),
+        }
     }
 
     /// The token server.
@@ -142,7 +154,7 @@ impl Way {
     ///
     /// An address that no token server has.
     pub(crate) fn server(&self) -> Result<TokenServer<'_>, TokenError> {
-        TokenServer::new(&self.url, &self.transport)
+        TokenServer::new(&self.url, &self.transport).map(|server| server.with_signers(self.signers.clone()))
     }
 
     /// What carries the requests.
@@ -207,7 +219,7 @@ impl KnownOperators {
             None => Way::to(place, keyring),
             Some(id) => self
                 .read(id, keyring)
-                .map(|operator| Way::of(&operator))
+                .map(|operator| Way::of(&operator, keyring))
                 .map_err(|why| TokenError::Config(t_text(&problem_text(&why)))),
         }
     }

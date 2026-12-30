@@ -527,7 +527,7 @@ mod tests {
 
         let hosts = [String::from(".s3.nordlicht.example")];
         let id = "0".repeat(64);
-        let card = OperatorTrust::new(&id, "Nordlicht", "https://token.nordlicht.example", &hosts, false, Vec::new());
+        let card = OperatorTrust::new(&id, "Nordlicht", "https://token.nordlicht.example", &hosts, false, None);
         let card = card.unwrap();
         for test_build in [true, false] {
             let transport = AzulTransport::operator("ua", &card).with_test_build(test_build);
@@ -544,7 +544,7 @@ mod tests {
         for host in ["localhost", "127.0.0.1", "token.azlin.io", "b1.s3.other.example"] {
             assert!(!own.fallback_addresses(host, &[String::from("192.0.2.7")]), "{host}");
         }
-        let test = OperatorTrust::new(&id, "Test", "http://localhost:8081", &[], true, Vec::new()).unwrap();
+        let test = OperatorTrust::new(&id, "Test", "http://localhost:8081", &[], true, None).unwrap();
         assert!(!AzulTransport::operator("ua", &test).fallback_addresses("localhost", &[String::from("192.0.2.7")]));
         assert_eq!(proxy_in_the_way(&|_| false), None);
         assert_eq!(proxy_in_the_way(&|name| name == "https_proxy"), Some("https_proxy"));

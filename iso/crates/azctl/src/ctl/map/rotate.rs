@@ -268,11 +268,11 @@ async fn sign_again(
         list.sign_again(ctl, key).await?;
         signed.lists.push(list.name());
     }
-    // the lists first: an app that has the new card finds them under the key that the card names
+    // the lists first: the new card lets no list by the old key count
     match operator_card::renew(ctl, env).await? {
         Renewed::NoCard | Renewed::Card { .. } => {}
         Renewed::OtherComputer => signed.warnings.push(
-            "the operator's card still names the old key, and this computer has no key to sign the card with: copy the new map key to the computer that has it, and run `azctl operator-card publish` there".to_string(),
+            "whoever adds the operator's card from now on still takes prices by the old key, because this computer has no key to sign a new card with: run `azctl operator-card publish` on the computer that has it".to_string(),
         ),
         Renewed::NotOwn => signed.warnings.push(operator_card::NOT_OWN.to_string()),
     }
