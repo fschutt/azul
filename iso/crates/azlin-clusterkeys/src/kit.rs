@@ -14,9 +14,8 @@
 
 use std::fmt;
 
-use azlin_proto::placement::map::cluster_name_ok;
-use azlin_proto::placement::names::RootId;
-use azlin_proto::placement::sign::{MapTrust, PublicKeys, RootKey};
+use azlin_proto::placement::names::{ClusterName, RootId};
+use azlin_proto::placement::sign::{Issuer, MapTrust, PublicKeys, RootKey};
 use azlin_proto::time::{day_start, days_from_civil, ymd};
 use azlin_proto::units::UnixSecs;
 use azul_crypto::kdf::{kdf, Context};
@@ -100,8 +99,6 @@ pub enum KitError {
     Unexpected(Part),
     #[error("a line is missing, or lines of two sheets are mixed: the last line does not fit the ones above it")]
     NotWhole,
-    #[error("a cluster has a name of 1 to 32 small letters, digits and `-`")]
-    BadCluster,
     #[error("`{}` is empty", .0.name())]
     Empty(Part),
     #[error("this login of the off-site copy can also write: whoever finds the sheet could delete the copy. Make a login at the provider that can only read")]
@@ -252,7 +249,7 @@ impl fmt::Debug for ExportKey {
 /// What a kit is made from, beside the keys.
 #[derive(Debug)]
 pub struct About {
-    pub cluster: String,
+    pub cluster: ClusterName,
     pub made: UnixSecs,
     pub copy: OffSite,
     pub export: ExportKey,
@@ -260,7 +257,7 @@ pub struct About {
 
 /// The kit itself. It is wiped from memory when it goes, and `{:?}` shows the names of the cluster and the root key only.
 pub struct RecoveryKit {
-    cluster: String,
+    cluster: ClusterName,
     /// The first second of the day.
     made: UnixSecs,
     root: RootKey,
@@ -285,7 +282,7 @@ impl RecoveryKit {
     /// A kit for a cluster whose root key is at hand: at the founding, or again, when the off-site copy has moved.
     ///
     /// # Errors
-    /// The name is none of a cluster, a value is empty, the kit gets too long for a sheet, or the random source fails.
+    /// A value is empty, the kit gets too long for a sheet, or the random source fails.
     pub fn make(about: About, root: RootKey, rng: &mut dyn Rng) -> Result<RecoveryKit, KitError> {
         let kit = RecoveryKit {
             cluster: about.cluster,
@@ -300,9 +297,6 @@ impl RecoveryKit {
     }
 
     fn checked(self) -> Result<RecoveryKit, KitError> {
-        if !cluster_name_ok(&self.cluster) {
-            return Err(KitError::BadCluster);
-        }
         match &self.copy {
             OffSite::None => {}
             OffSite::At(copy) => {
@@ -319,8 +313,17 @@ impl RecoveryKit {
     }
 
     #[must_use]
-    pub fn cluster(&self) -> &str {
-        &self.cluster
+    pub const fn cluster(&self) -> ClusterName {
+        self.cluster
+    }
+
+    /// The name of the root key with that of the cluster: whom a reader of maps believes.
+    #[must_use]
+    pub fn issuer(&self) -> Issuer {
+        Issuer {
+            root: self.root(),
+            cluster: self.cluster,
+        }
     }
 
     /// The first second of the day on which it was made.
@@ -381,7 +384,7 @@ impl RecoveryKit {
     #[must_use]
     pub fn to_text(&self) -> Zeroizing<String> {
         let mut lines: Lines = vec![
-            (Part::Cluster, letters(&self.cluster)),
+            (Part::Cluster, letters(self.cluster.as_str())),
             (Part::Made, letters(&ymd(self.made.get()))),
             (Part::Root, code(self.root.seed())),
             (Part::NextMapKey, code(self.next_map_key.expose())),
@@ -439,7 +442,7 @@ impl RecoveryKit {
             return Err(KitError::Unexpected(*part));
         }
         RecoveryKit {
-            cluster: cluster.to_string(),
+            cluster: ClusterName::parse(&cluster).map_err(|_| KitError::Mistyped(Part::Cluster))?,
             made: day_of(&made).ok_or(KitError::Mistyped(Part::Made))?,
             root: RootKey::from_seed(root.expose())?,
             next_map_key,
@@ -618,7 +621,7 @@ fn take_code(lines: &mut Lines, part: Part) -> Result<Secret<32>, KitError> {
 /// The cluster as it is now, against which a kit in a safe is held once in a while.
 #[derive(Debug)]
 pub struct Now<'a> {
-    pub cluster: &'a str,
+    pub issuer: Issuer,
     /// The map keys that the root key vouches for, as the operator's computer believes them.
     pub map_keys: &'a MapTrust,
     pub copy: CopyNow<'a>,
@@ -654,8 +657,8 @@ pub enum ExportNow {
     NotTried,
 }
 
-/// Why a kit would not bring the cluster back as it is today. For each of them a new kit is made and the old sheet burnt, except for the
-/// two that only could not be checked.
+/// Why a kit would not bring the cluster back as it is today. For each of them a new kit is made and the old sheet burnt, except for those
+/// that only could not be checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Misfit {
     #[error("the kit is of another cluster")]
@@ -665,6 +668,8 @@ pub enum Misfit {
     /// It still brings the cluster back, with a map key made on the day.
     #[error("the map key of the kit is in use already")]
     MapKeyUsed,
+    #[error("no map key of the cluster could be read, so whether the one of the kit is in use is not known")]
+    MapKeysNotRead,
     #[error("the kit names no off-site copy, and the cluster has one")]
     CopyNotNamed,
     #[error("the cluster keeps no off-site copy any more, and the kit names one")]
@@ -689,13 +694,15 @@ impl RecoveryKit {
     #[must_use]
     pub fn misfits(&self, now: &Now<'_>) -> Vec<Misfit> {
         let mut out = Vec::new();
-        if self.cluster != now.cluster {
+        if self.cluster != now.issuer.cluster {
             out.push(Misfit::OtherCluster);
         }
-        if now.map_keys.root() != Some(&self.root()) {
+        if self.root() != now.issuer.root {
             out.push(Misfit::OtherRoot);
         }
-        if self.next_is_used(now.map_keys) {
+        if now.map_keys.newest().is_none() {
+            out.push(Misfit::MapKeysNotRead);
+        } else if self.next_is_used(now.map_keys) {
             out.push(Misfit::MapKeyUsed);
         }
         match (&self.copy, &now.copy) {

@@ -1,11 +1,10 @@
 //! The founding of a cluster, and the replacement of its map key by the root key.
 //!
 //! An example: the laptop with the map key is stolen. The operator types the kit into another one. The root key in it vouches for map
-//! key 1, from now on. Every server and every app takes the word of the root, whose name they know from the beginning, and key 0 signs
-//! for one more day at most. No connection text changes.
+//! key 1, and says that no key below 1 signs any more. Every server and every app takes the word of the root, whose name they know from
+//! the beginning. No connection text changes.
 
-use azlin_proto::placement::names::RootId;
-use azlin_proto::placement::sign::{key_trust, KeyRow, MapKey, MapTrust, RootKey};
+use azlin_proto::placement::sign::{key_trust, Issuer, KeyRow, MapKey, MapTrust, RootKey, Uses};
 use azlin_proto::units::UnixSecs;
 use azul_crypto::Rng;
 
@@ -14,7 +13,8 @@ use crate::kit::{About, KitError, RecoveryKit};
 /// What the operator's computer keeps of a cluster that was just founded. The root key is not among it: its only place is the kit.
 #[derive(Debug)]
 pub struct Founded {
-    pub root: RootId,
+    /// The name of the root key and of the cluster: what every connection text and every node.toml names.
+    pub issuer: Issuer,
     /// Map key 0, for the keychain.
     pub map_key: MapKey,
     /// The word of the root for it, for the table `map_keys`.
@@ -28,14 +28,28 @@ pub struct Founded {
 pub fn found(about: About, rng: &mut dyn Rng) -> Result<(Founded, RecoveryKit), KitError> {
     let begins = about.made.get();
     let root = RootKey::from_seed(crate::kit::random_seed(rng)?.expose())?;
-    let map_key = MapKey::from_seed(0, root.id(), crate::kit::random_seed(rng)?.expose())?;
-    let row = root.vouch(&map_key, begins)?;
-    let founded = Founded {
+    let issuer = Issuer {
         root: root.id(),
+        cluster: about.cluster,
+    };
+    let map_key = MapKey::from_seed(0, issuer, crate::kit::random_seed(rng)?.expose())?;
+    let row = root.vouch(&map_key, Uses::ALL, 0, begins)?;
+    let founded = Founded {
+        issuer,
         map_key,
         row,
     };
     Ok((founded, RecoveryKit::make(about, root, rng)?))
+}
+
+/// What happened to the last map key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    /// It burnt with the computer: nobody has it. In a running cluster what it signed counts for one more day, in which `azctl` signs it
+    /// again.
+    Lost,
+    /// Somebody else may have it. It ends at once, with every key before it.
+    Stolen,
 }
 
 /// What is known of the map keys before the next one is made.
@@ -74,7 +88,7 @@ pub struct NewMapKey {
 impl RecoveryKit {
     pub(crate) fn next_is_used(&self, known: &MapTrust) -> bool {
         // the number is not part of the name of a key, so any number gives the name
-        MapKey::from_seed(0, self.root(), self.next_map_key().expose()).is_ok_and(|next| {
+        MapKey::from_seed(0, self.issuer(), self.next_map_key().expose()).is_ok_and(|next| {
             let next = next.public().map_key_id();
             known
                 .trusted()
@@ -83,7 +97,7 @@ impl RecoveryKit {
         })
     }
 
-    /// The next map key, with the word of the root for it: it signs from `now` on, and the one before for a day more.
+    /// The next map key, with the word of the root for it: it signs from `now` on.
     ///
     /// Only rows that this root vouches for count, so a row that somebody wrote into the database moves no number.
     ///
@@ -93,13 +107,14 @@ impl RecoveryKit {
     pub fn new_map_key(
         &self,
         known: KnownKeys<'_>,
+        gone: Gone,
         now: UnixSecs,
         rng: &mut dyn Rng,
     ) -> Result<NewMapKey, KitError> {
         let (trust, gap) = match known {
-            KnownKeys::Running(rows) => (key_trust(Some(&self.root()), &[], rows), 1),
+            KnownKeys::Running(rows) => (key_trust(Some(&self.issuer()), &[], rows), 1),
             KnownKeys::FromACopy(rows) => {
-                (key_trust(Some(&self.root()), &[], rows), GAP_AFTER_A_COPY)
+                (key_trust(Some(&self.issuer()), &[], rows), GAP_AFTER_A_COPY)
             }
             KnownKeys::HighestSeen(_) => (MapTrust::default(), GAP_AFTER_A_COPY),
         };
@@ -121,11 +136,18 @@ impl RecoveryKit {
         } else {
             (crate::kit::random_seed(rng)?, MadeFrom::Now)
         };
-        let key = MapKey::from_seed(gen, self.root(), seed.expose())?;
+        let key = MapKey::from_seed(gen, self.issuer(), seed.expose())?;
         // a clock that is behind must not let the new key begin before the last one
         let last_began = trust.trusted().iter().map(|pin| pin.activated_at).max();
         let begins = now.get().max(last_began.unwrap_or(i64::MIN));
-        let row = self.root_key().vouch(&key, begins)?;
+        let lowest = match (gone, known) {
+            // what the root has ended stays ended
+            (Gone::Lost, KnownKeys::Running(_)) => trust.lowest(),
+            // the copy cannot say which keys were ended after it, so no key before this one signs beside it
+            (Gone::Lost, KnownKeys::FromACopy(_) | KnownKeys::HighestSeen(_))
+            | (Gone::Stolen, _) => gen,
+        };
+        let row = self.root_key().vouch(&key, Uses::ALL, lowest, begins)?;
         Ok(NewMapKey { key, row, from })
     }
 }

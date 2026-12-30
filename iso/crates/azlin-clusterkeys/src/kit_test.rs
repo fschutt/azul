@@ -4,6 +4,7 @@ use azul_crypto::rng::testing::SeqRng;
 use azul_crypto::rng::OsRng;
 
 use super::*;
+use crate::root::{Gone, KnownKeys};
 
 /// Made up, like every key here: 58 letters that no program has made.
 const EXPORT: &str = "AGE-SECRET-KEY-1QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE";
@@ -21,7 +22,7 @@ fn copy() -> OffsiteCopy {
 
 fn about(copy: OffSite) -> About {
     About {
-        cluster: "eu1".to_string(),
+        cluster: ClusterName::parse(fixture::CLUSTER).unwrap(),
         made: UnixSecs::new(DAY + 3_600),
         copy,
         export: ExportKey::parse(EXPORT).unwrap(),
@@ -303,9 +304,6 @@ fn each_kit_has_keys_of_its_own() {
 #[test]
 fn a_name_or_a_value_that_does_not_fit_the_sheet_is_refused() {
     let make = |about| RecoveryKit::make(about, fixture::root(), &mut SeqRng::counting(1, 64));
-    let mut other = about(OffSite::None);
-    other.cluster = "EU 1".to_string();
-    assert_eq!(make(other).unwrap_err(), KitError::BadCluster);
     let mut long = copy();
     long.roots = vec!["x".repeat(20_000)];
     let long = about(OffSite::At(Box::new(long)));
@@ -326,40 +324,50 @@ fn a_name_or_a_value_that_does_not_fit_the_sheet_is_refused() {
 fn an_old_kit_is_told_from_one_that_still_fits() {
     let kit = kit();
     let row = fixture::vouched(&fixture::map_key(0), DAY);
-    let trust = key_trust(Some(&fixture::root().id()), &[], std::slice::from_ref(&row));
+    let issuer = fixture::issuer();
+    let trust = key_trust(Some(&issuer), &[], std::slice::from_ref(&row));
     let seal = Secret::new([7; 32]);
     let url = "https://dav.example.net/azlin/";
-    let at = |url, seal, login| CopyNow::At { url, seal, login };
-    let misfits = |cluster, map_keys, copy, export| {
-        kit.misfits(&Now {
-            cluster,
-            map_keys,
-            copy,
-            export,
-        })
+    let good = Now {
+        issuer,
+        map_keys: &trust,
+        copy: CopyNow::At {
+            url,
+            seal: &seal,
+            login: LoginNow::Reads,
+        },
+        export: ExportNow::Opens,
     };
-    let good = misfits(
-        "eu1",
-        &trust,
-        at(url, &seal, LoginNow::Reads),
-        ExportNow::Opens,
-    );
-    assert!(good.is_empty(), "{good:?}");
+    let none = kit.misfits(&good);
+    assert!(none.is_empty(), "{none:?}");
+    let without = kit_with(OffSite::None).misfits(&good);
+    assert_eq!(without, [Misfit::CopyNotNamed]);
 
     let next = kit
         .new_map_key(
-            crate::root::KnownKeys::Running(std::slice::from_ref(&row)),
+            KnownKeys::Running(std::slice::from_ref(&row)),
+            Gone::Lost,
             UnixSecs::new(DAY),
             &mut OsRng,
         )
         .unwrap();
-    let used = key_trust(Some(&fixture::root().id()), &[row], &[next.row]);
+    let used = key_trust(Some(&issuer), &[row], &[next.row]);
     let other_seal = Secret::new([8; 32]);
-    let moved = at("https://other.example.net/", &other_seal, LoginNow::Refused);
+    let changed = Now {
+        issuer: fixture::issuer_for(&fixture::root_of(2), "eu2"),
+        map_keys: &used,
+        copy: CopyNow::At {
+            url: "https://other.example.net/",
+            seal: &other_seal,
+            login: LoginNow::Refused,
+        },
+        export: ExportNow::StaysClosed,
+    };
     assert_eq!(
-        misfits("eu2", &used, moved, ExportNow::StaysClosed),
+        kit.misfits(&changed),
         [
             Misfit::OtherCluster,
+            Misfit::OtherRoot,
             Misfit::MapKeyUsed,
             Misfit::CopyMoved,
             Misfit::OtherSeal,
@@ -368,24 +376,29 @@ fn an_old_kit_is_told_from_one_that_still_fits() {
         ]
     );
     let nobody = MapTrust::default();
-    let silent = at(url, &seal, LoginNow::NoAnswer);
+    let silent = Now {
+        issuer,
+        map_keys: &nobody,
+        copy: CopyNow::At {
+            url,
+            seal: &seal,
+            login: LoginNow::NoAnswer,
+        },
+        export: ExportNow::NotTried,
+    };
     assert_eq!(
-        misfits("eu1", &nobody, silent, ExportNow::NotTried),
+        kit.misfits(&silent),
         [
-            Misfit::OtherRoot,
+            Misfit::MapKeysNotRead,
             Misfit::LoginNotTried,
             Misfit::ExportNotTried
         ]
     );
-    assert_eq!(
-        misfits("eu1", &trust, CopyNow::None, ExportNow::Opens),
-        [Misfit::CopyGone]
-    );
-    let without = kit_with(OffSite::None).misfits(&Now {
-        cluster: "eu1",
+    let gone = Now {
+        issuer,
         map_keys: &trust,
-        copy: at(url, &seal, LoginNow::Reads),
+        copy: CopyNow::None,
         export: ExportNow::Opens,
-    });
-    assert_eq!(without, [Misfit::CopyNotNamed]);
+    };
+    assert_eq!(kit.misfits(&gone), [Misfit::CopyGone]);
 }
