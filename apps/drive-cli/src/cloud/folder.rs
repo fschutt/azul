@@ -14,13 +14,14 @@
 //! drive is in the folder. Otherwise `left` says what waits, and the program ends with 1.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
 };
 
 use anyhow::{anyhow, bail, Result};
 use azcloud_kit::{
     settings::Settings,
+    state::StateDir,
     sync::{
         session::{AutoDownload, SyncSession, SyncSetup},
         SyncReport,
@@ -34,33 +35,42 @@ use super::{
     Net, Output, Why,
 };
 
-pub(super) fn cmd_sync(settings: &Settings, net: &Net, args: &Args) -> Result<Output> {
+/// The folder that the command names.
+pub(super) fn folder_to_sync(state: &StateDir, args: &Args) -> Result<PathBuf> {
     let [folder] = args.rest() else {
         bail!("azdrive cloud sync <folder>");
     };
     let folder = std::path::absolute(folder)?;
-    let account = encrypted_account(settings, net, args)?;
-    let state = account.state();
     if state.overlaps(&folder) {
         bail!(
             "{} holds the state folder of this device or lies in it: its keys would go to the drive",
             folder.display()
         );
     }
+    Ok(folder)
+}
+
+pub(super) fn cmd_sync(settings: &Settings, net: &Net, args: &Args) -> Result<Output> {
+    let account = encrypted_account(settings, net, args)?;
+    let state = account.state();
+    let folder = folder_to_sync(state, args)?;
     let record = account.record();
     let mut setup = SyncSetup::new(&record.id, "", &folder);
     setup.auto_download = AutoDownload::Everything;
     let (pairing, restore) = (setup.state_dir(&state.sync_dir()), record.restore.clone());
     let device = state.device(args.value("--device-name"))?.name;
     let drive = Arc::new(drive_of(&account, args)?);
-    let pass = SyncSession::named(setup, pairing, &device, drive)
-        .with_restore(restore)
-        .pass(&AtomicBool::new(false), &mut |_| {})?;
+    one_pass(SyncSession::named(setup, pairing, &device, drive).with_restore(restore), &folder)
+}
+
+/// Runs one pass, and says what it has done and what is left.
+pub(super) fn one_pass(session: SyncSession, folder: &Path) -> Result<Output> {
+    let pass = session.pass(&AtomicBool::new(false), &mut |_| {})?;
     let report = pass
         .report
         .as_ref()
         .ok_or_else(|| anyhow!("the pass gave no report"))?;
-    Ok(said(&folder, report, &left(&pass.held, report)))
+    Ok(said(folder, report, &left(&pass.held, report)))
 }
 
 /// Everything that the pass did not do, one line for each. `held`: the files that wait for another network
