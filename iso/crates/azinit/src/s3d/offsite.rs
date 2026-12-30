@@ -3515,8 +3515,9 @@ const RESTORE_PARALLEL: usize = 8;
 /// [`RESTORE_PARALLEL`] objects at once (R44). Progress goes into `/admin/offsite` (writing at the
 /// start of each bucket directory and every 100 objects); returns the totals.
 pub async fn restore(node: Arc<Node>) -> Result<RestoreReport, String> {
+    // The first request reads. The login in the recovery kit of the operator can only read, so a check that writes a file would stop a
+    // restore although the whole copy is there.
     let root = client(&node).ok_or("no [offsite] url")?;
-    root.ready().await.map_err(dav_err)?;
     let progress = |v: RestoreState| node.offsite.set_restore(v);
     let from = node.cfg.offsite.restore_from.clone();
     let dir = node.meta_paths.dir.clone();
@@ -3751,6 +3752,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     // the earliest last round of the groups that hold objects: what the report's "whole" line measures its
     // bound from (X-DELTA-OFFSITE4-2)
     let mut last_round: Option<i64> = None;
+    let mut is_a_copy = false;
     for (i, g) in groups.iter().enumerate() {
         let dav = root.at(&g.dir);
         let local = local_dir.join(format!("restore-snapshot-{i}.db"));
@@ -3767,6 +3769,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         // what the copy says of its own last round and snapshot: a snapshot the copy names and
         // does not list, or one far behind its last round, is not a snapshot to trust
         let copy = load_remote_state(&dav).await?;
+        is_a_copy |= copy.is_some() || !listed.is_empty();
         if let (Some(c), false) = (copy.as_ref(), listed.is_empty()) {
             last_round = Some(last_round.map_or(c.updated_at, |r| r.min(c.updated_at)));
         }
@@ -3833,6 +3836,13 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
             snapshot,
             check,
         });
+    }
+    // A folder that is not there lists nothing, like an empty one. Without this a wrong address would end as a restore of everything there is.
+    if !is_a_copy {
+        return Err(format!(
+            "there is no copy at {}: no state of a copier, and no object. Is it the right address?",
+            shown_url(root.target())
+        ));
     }
     // the buckets each group's snapshot has live objects in, by the directory they have in the
     // copy (REVIEW28 B4-4)

@@ -178,7 +178,7 @@ impl Anna {
     }
 
     fn pass(&mut self, inbox: &InMemory) -> Result<TakenIn, DriveError> {
-        self.program.pass(inbox, &request(), &[key(1).1], &self.drive)
+        self.program.pass(inbox, &request(), Some(&key(1).1), &self.drive)
     }
 
     /// The mails in a folder.
@@ -294,7 +294,7 @@ fn a_mail_that_the_mail_server_did_not_sign_is_in_no_folder() {
     // A request for everybody is for files. Whoever knows its address could write mails in anybody's name.
     let mut open_to_all = request();
     open_to_all.request.writer = None;
-    let taken = anna.program.pass(&inbox, &open_to_all, &[key(1).1], &anna.drive).unwrap();
+    let taken = anna.program.pass(&inbox, &open_to_all, Some(&key(1).1), &anna.drive).unwrap();
     assert_eq!((taken.delivered, whys(&taken)), (0, vec![Stays::NoSender; 2]));
 }
 
@@ -373,22 +373,37 @@ fn other_bytes_than_the_signed_ones_are_no_mail() {
     assert_eq!(anna.pass(&inbox).unwrap().delivered, 1);
 }
 
-/// The request got a new key while a mail was on its way.
+/// A new phone gets the key of the space a moment after it comes in. Until then the mails wait.
 #[test]
-fn a_mail_to_the_key_before_opens_with_that_key() {
-    let (inbox, mut anna) = (InMemory::default(), Anna::new("mail-in-older-key"));
+fn without_the_key_of_the_request_everything_stays_until_it_comes() {
+    let (inbox, mut anna) = (InMemory::default(), Anna::new("mail-in-no-key"));
+    inbox.mail(1, plain(), b"Subject: one\r\n\r\n");
+
+    let taken = anna.program.pass(&inbox, &request(), None, &anna.drive).unwrap();
+    assert_eq!(whys(&taken), [Stays::NotOpened]);
+    assert_eq!(inbox.drops(), [drop_id(1)]);
+
+    assert_eq!(anna.pass(&inbox).unwrap().delivered, 1);
+}
+
+/// Somebody has given the mail server a key of his own. Anna does not hear of a broken file: she hears that this server was given a false key.
+#[test]
+fn a_file_for_a_false_key_is_an_alarm() {
+    let (inbox, mut anna) = (InMemory::default(), Anna::new("mail-in-false-key"));
     let head = Head::First {
         what: What::Mail(plain()),
         more: None,
     };
     inbox.put(1, None, &sender(1), &key(2).0, &head, b"Subject: one\r\n\r\n");
 
-    assert_eq!(whys(&anna.pass(&inbox).unwrap()), [Stays::NotOpened]);
+    // each pass says it again, and nothing is thrown away
+    for _ in 0..2 {
+        let taken = anna.pass(&inbox).unwrap();
+        assert_eq!(taken.delivered, 0);
+        assert_eq!(whys(&taken), [Stays::FalseKey]);
+        assert_eq!(taken.stay[0].sender, Some(sender(1).public().id()));
+    }
     assert_eq!(inbox.drops(), [drop_id(1)]);
-
-    let both = [key(1).1, key(2).1];
-    let taken = anna.program.pass(&inbox, &request(), &both, &anna.drive).unwrap();
-    assert_eq!(taken.delivered, 1);
 }
 
 /// Anna's phone takes a mail in while her computer does the same.
@@ -417,10 +432,4 @@ fn a_file_is_no_mail() {
 
     assert_eq!(whys(&anna.pass(&inbox).unwrap()), [Stays::NoMail]);
     assert_eq!(inbox.drops(), [drop_id(1)]);
-}
-
-#[test]
-fn the_secret_half_belongs_to_the_key_in_the_list() {
-    assert!(is_the_key_of(&request().request.key, &key(1).1));
-    assert!(!is_the_key_of(&request().request.key, &key(2).1));
 }

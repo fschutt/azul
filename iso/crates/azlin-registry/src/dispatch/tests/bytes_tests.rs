@@ -17,15 +17,17 @@ use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use super::support::TODAY;
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationOutcome, InvitationPut, InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome,
+    KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
 use crate::devices;
 use crate::dispatch::map::{MapCmd, MapRefused, MapReply, SentMap};
-use crate::dispatch::team_log::due::TeamsSettled;
+use crate::dispatch::team_log::due::{Contradicts, TeamsSettled};
 use crate::dispatch::tick::{TickCmd, Ticked};
 use crate::dispatch::{Answer, Broken, Command, Refresh, Stopped};
+use crate::entries::LogOf;
 use crate::error::Invariant;
 use crate::keys::{EpochPin, KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
 use crate::rows::{AccountState, Holds, KeyFailure, KeyKind, RevokeReason};
@@ -110,6 +112,10 @@ fn orders() -> Vec<Command> {
         Command::Entitlement(EntitlementPut {
             account: fx.account,
             signed: signed("paid until June"),
+        }),
+        Command::Invitation(InvitationPut {
+            secret_hash: Hash48::from_bytes([7; 48]),
+            signed: signed("for the first who shows it"),
         }),
         Command::Operator(OperatorRowCmd {
             signed: signed("lock this account"),
@@ -272,6 +278,14 @@ fn answers() -> Vec<Answer> {
             .map(Answer::Map),
     );
     answers.extend(accounts.into_iter().map(Answer::Account));
+    answers.extend(
+        [
+            InvitationOutcome::Open,
+            InvitationOutcome::Already,
+            InvitationOutcome::Refused(AccountRefusal::InvitationOver),
+        ]
+        .map(Answer::Invitation),
+    );
     answers.extend([
         Answer::KeyRevocation(KeyRevocationOutcome::Done(KeyRevocationReply {
             key: filler_signer(1).id(),
@@ -284,7 +298,11 @@ fn answers() -> Vec<Answer> {
         Answer::Tick(Ticked {
             teams: Ok(TeamsSettled {
                 settled: 9,
-                contradictions: 10,
+                contradictions: vec![Contradicts {
+                    account: fx.account,
+                    log: LogOf::Team,
+                    broken: broken.clone(),
+                }],
                 more: true,
             }),
             holds: Ok(devices::SweepReport {
@@ -300,6 +318,10 @@ fn answers() -> Vec<Answer> {
                 more: false,
             }),
             revocations: Err(broken),
+            invitations: Ok(InvitationSweep {
+                gone: 11,
+                more: true,
+            }),
             accounts: Ok(AccountSweep {
                 stepped: 7,
                 purge_due: vec![fx.account],

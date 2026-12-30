@@ -18,10 +18,14 @@
 
 use azlin_proto::contract4::native::Verb;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
+use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
+use azlin_registry::dispatch::{Answer, Command};
 
-use super::{may, About, Allowed, Kind};
+use super::{may, About, Allowed, Kind, NotDone};
+use crate::s3d::meta::registry::order;
 use crate::s3d::native::answer::Refused;
 use crate::s3d::native::store::Store;
+use crate::s3d::NodeError;
 
 /// A right under which rows can be written without a signature in the body. [`may::Read`] is one of them, because
 /// whoever reads in a space may make a link to it. The rights that take a signed entry are not: they have
@@ -94,13 +98,59 @@ pub trait Entry: Send {
     fn taken(said: RaftResponse) -> Result<Self::Taken, Refused>;
 }
 
+/// The orders about files, logs, locks and holds. Which of them somebody may give with which right says the registry
+/// once more, when it applies the order: a lock is not set with the message that adds to a log.
+macro_rules! gives_sync_orders {
+    ($($right:ident)+) => {
+        $(impl Order<may::$right> for SyncCmd {
+            type Done = SyncReply;
+
+            const DOING: &'static str = "changing the files or the logs of a space";
+
+            fn request(self) -> Result<RaftRequest, Refused> {
+                Ok(order::request(&Command::Sync(self)))
+            }
+
+            fn done(said: RaftResponse) -> Result<SyncReply, Refused> {
+                match order::answer(said)? {
+                    Answer::Sync(SyncReply::No(why)) => Err(why.into()),
+                    Answer::Sync(done) => Ok(done),
+                    Answer::Stopped(why) => Err(why.into()),
+                    other => Err(order::another(&other)),
+                }
+            }
+        })+
+    };
+}
+
+gives_sync_orders!(Change Append Service);
+
+/// The registry has done an order about files, and its answer belongs to another one. That is a fault of the program.
+#[must_use]
+pub fn other_reply(said: &SyncReply) -> Refused {
+    log::error!(target: "azlin::native", "azlin/1: the registry gave the answer to another order: {said:?}");
+    Refused::NotReadable
+}
+
+impl<S: Store, R: Kind> Allowed<S, R> {
+    /// Asks for a change, and answers in the time that a client waits. A change that takes longer may still be made, and that
+    /// is what the client hears then.
+    async fn in_time(&self, change: RaftRequest) -> Result<RaftResponse, NotDone> {
+        let said = tokio::time::timeout(self.rules().answer, self.propose(change)).await;
+        said.unwrap_or_else(|_| {
+            let late = "no answer in the time that a client waits".to_string();
+            Err(NotDone::Store(NodeError::MaybeApplied(late)))
+        })
+    }
+}
+
 impl<S: Store, R: Gives> Allowed<S, R> {
     /// Gives an order to the metadata group.
     ///
     /// # Errors
     /// The right has ended, the group refused the order, or it cannot take it now.
     pub async fn order<O: Order<R>>(&self, order: O) -> Result<O::Done, Refused> {
-        let said = self.propose(order.request()?).await;
+        let said = self.in_time(order.request()?).await;
         O::done(said.map_err(|why| why.told(O::DOING))?)
     }
 }
@@ -112,7 +162,7 @@ impl<S: Store, R: TakesEntries> Allowed<S, R> {
     /// The entry is not the one that the message says, the group refused it, or it cannot take it now.
     pub async fn take<E: Entry>(&self, entry: E) -> Result<E::Taken, Refused> {
         entry.is_what_was_asked(self.verb, self.about())?;
-        let said = self.propose(entry.request()?).await;
+        let said = self.in_time(entry.request()?).await;
         E::taken(said.map_err(|why| why.told(E::DOING))?)
     }
 }

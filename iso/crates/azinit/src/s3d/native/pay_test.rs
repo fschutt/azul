@@ -6,12 +6,13 @@ use azlin_proto::contract4::native::Status;
 use azlin_regbase::{
     AccountKind, DayStart, EntitlementState, Features, KeyWindow, LogIndex, MetaGroupId, RegionSet,
 };
-use azlin_registry::account::{apply_entitlement, files, Files, PolicyDefaults};
+use azlin_registry::account::{apply_entitlement, apply_invitation, files, Files, PolicyDefaults};
 use azlin_registry::testkit::{from_map, Fixture};
 use azlin_registry::{
     AccountPolicy, AccountRow, ApplyCtx, Change, MemRegistry, RegistryRead, RegistryStore,
 };
 use azlin_seams::ByteCount;
+use azlin_wire::refuse::{Forbidden, WhyForbidden};
 
 use super::super::reply::tell;
 use super::super::test_bed::*;
@@ -63,6 +64,19 @@ fn plan(version: u64, gb: u64) -> EntitlementClaims {
     }
 }
 
+/// The secret in the link that the operator sends.
+fn link() -> Secret<32> {
+    Secret::from_bytes([7; 32])
+}
+
+/// A plan for whoever shows this secret first.
+fn invitation(secret: &Secret<32>, gb: u64) -> EntitlementClaims {
+    EntitlementClaims {
+        whom: EntitlementFor::who_shows(secret),
+        ..plan(1, gb)
+    }
+}
+
 fn signed(by: &SeedSigner, claims: EntitlementClaims) -> Vec<u8> {
     sign_entitlement(by, claims, &mut Counts(9))
         .unwrap()
@@ -102,19 +116,43 @@ impl Group {
         }
     }
 
-    /// Somebody brings these bytes, and the group applies the order.
+    /// Somebody brings these bytes to a server of the group.
     fn put(&mut self, body: Vec<u8>) -> Result<Taken, Refused> {
         let brought = Brought::read(body)?;
+        brought.check(&self.registry.anchors().unwrap(), TODAY)?;
+        self.apply(brought)
+    }
+
+    /// The same, when that server has old keys and lets everything through.
+    fn put_unseen(&mut self, body: Vec<u8>) -> Result<Taken, Refused> {
+        self.apply(Brought::read(body)?)
+    }
+
+    /// The group applies the order of a server.
+    fn apply(&mut self, brought: Brought) -> Result<Taken, Refused> {
         self.entries += 1;
         let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(self.entries), TODAY);
-        let order = TakeThis {
-            account: brought.account,
-            signed: brought.signed,
+        let Brought { whom, signed, .. } = brought;
+        let (changes, reply) = match whom {
+            EntitlementFor::Account(account) => {
+                let order = TakeThis { account, signed };
+                let applied =
+                    apply_entitlement(&self.registry, &Entitlements, &Policies, &ctx, &order)
+                        .unwrap();
+                (applied.changes, taken(&applied.reply))
+            }
+            EntitlementFor::FirstWhoShows(secret_hash) => {
+                let order = InvitationPut {
+                    secret_hash,
+                    signed,
+                };
+                let applied =
+                    apply_invitation(&self.registry, &Entitlements, &ctx, &order).unwrap();
+                (applied.changes, written_down(applied.reply))
+            }
         };
-        let applied =
-            apply_entitlement(&self.registry, &Entitlements, &Policies, &ctx, &order).unwrap();
-        self.registry.commit(&applied.changes).unwrap();
-        taken(&applied.reply)
+        self.registry.commit(&changes).unwrap();
+        reply
     }
 
     fn alice(&self) -> AccountRow {
@@ -164,44 +202,92 @@ fn a_plan_that_is_smaller_than_what_she_holds_stops_the_files_in_the_same_step()
     assert_eq!(after.held, Some(holds));
 }
 
-/// RED when a key that is none of the payments service gives storage away.
+/// RED when a key that is none of the payments service gives storage away, also when the server in front has old keys.
 #[test]
 fn only_a_payments_key_that_still_counts_gives_storage() {
     let (pay, operator) = (key(1), key(2));
-    let mut group = Group::new(trusted(&pay), trusted(&operator));
-    for by in [&operator, &key(3)] {
-        assert_eq!(
-            group.put(signed(by, plan(1, 1_000))),
-            Err(Refused::NotProven)
-        );
-    }
     // one changed byte of the signature
     let mut changed = signed(&pay, plan(1, 1_000));
     let last = changed.len() - 1;
     changed[last] ^= 1;
-    assert_eq!(group.put(changed), Err(Refused::NotProven));
-    // stolen today
-    let revoked = KeyWindow {
+    let stolen_today = KeyWindow {
         revoked_from: Some(DayStart::of(TODAY).start()),
         ..trusted(&pay)
     };
-    let mut group = Group::new(revoked, trusted(&operator));
-    assert_eq!(
-        group.put(signed(&pay, plan(1, 1_000))),
-        Err(Refused::NotProven)
-    );
-    assert_eq!(group.registry.account(&ALICE), Ok(None));
+    let guest = invitation(&link(), 1_000);
+    for (what, key_now, body) in [
+        (
+            "the operator's key",
+            trusted(&pay),
+            signed(&operator, plan(1, 1_000)),
+        ),
+        (
+            "nobody's key",
+            trusted(&pay),
+            signed(&key(3), plan(1, 1_000)),
+        ),
+        (
+            "an invitation by nobody's key",
+            trusted(&pay),
+            signed(&key(3), guest.clone()),
+        ),
+        ("a changed byte", trusted(&pay), changed),
+        (
+            "a stolen key",
+            stolen_today.clone(),
+            signed(&pay, plan(1, 1_000)),
+        ),
+        (
+            "an invitation by a stolen key",
+            stolen_today,
+            signed(&pay, guest),
+        ),
+    ] {
+        for put in [Group::put, Group::put_unseen] {
+            let mut group = Group::new(key_now.clone(), trusted(&operator));
+            assert_eq!(
+                put(&mut group, body.clone()),
+                Err(Refused::NotProven),
+                "{what}"
+            );
+            assert_eq!(group.registry.account(&ALICE), Ok(None), "{what}");
+        }
+    }
 }
 
-/// RED when an invitation, which is for one person, can be made out to an account by whoever brings it.
+/// RED when somebody without an account can keep the metadata group busy with papers that he wrote himself.
+#[tokio::test]
+async fn a_stranger_with_a_forged_paper_costs_the_group_nothing() {
+    let mut group = Group::new(trusted(&key(1)), trusted(&key(2)));
+    let forged = [
+        signed(&key(3), plan(1, 1_000)),
+        signed(&key(3), invitation(&link(), 1_000)),
+        b"1000 GB, please".to_vec(),
+    ];
+    for body in &forged {
+        assert!(group.put(body.clone()).is_err());
+    }
+    assert_eq!(group.entries, 0);
+    // the good one needs an entry, whoever brings it
+    group.put(signed(&key(1), plan(1, 1_000))).unwrap();
+    assert_eq!(group.entries, 1);
+
+    // the same over a connection on which nobody has said who he is
+    let bed = Bed::new();
+    let (guest, _) = bed.stranger();
+    let why = WhyForbidden::NotProven;
+    for body in &forged[..2] {
+        let got = bed.ask(&guest, EntitlementPut {}, body).await;
+        assert_eq!(got.refused(), Forbidden { why }.into());
+    }
+    assert!(bed.desk.entries().is_empty(), "{:?}", bed.desk.entries());
+}
+
+/// RED when a paper of tomorrow, a paper with another byte or a piece of one becomes a plan.
 #[test]
-fn only_an_entitlement_of_an_account_is_taken() {
+fn only_a_whole_entitlement_of_today_is_taken() {
     let pay = key(1);
     let mut group = Group::new(trusted(&pay), trusted(&key(2)));
-    let invitation = EntitlementClaims {
-        whom: EntitlementFor::who_shows(&Secret::from_bytes([7; 32])),
-        ..plan(1, 1_000)
-    };
     let tomorrow = EntitlementClaims {
         issued_at: DayStart::of(TODAY).plus_days(Span::days(2)).unwrap(),
         ..plan(1, 1_000)
@@ -210,7 +296,6 @@ fn only_an_entitlement_of_an_account_is_taken() {
     let cut = whole[..whole.len() - 1].to_vec();
     let longer = [whole, vec![0]].concat();
     for body in [
-        signed(&pay, invitation),
         signed(&pay, tomorrow),
         signed(&pay, plan(0, 1_000)),
         cut,
@@ -221,6 +306,50 @@ fn only_an_entitlement_of_an_account_is_taken() {
         assert_eq!(group.put(body), Err(no_entitlement()));
     }
     assert_eq!(group.registry.account(&ALICE), Ok(None));
+    assert_eq!(group.entries, 0);
+}
+
+/// RED when an invitation is written down twice, when a second one takes its place, or when one opens an account before
+/// anybody has shown the secret.
+#[test]
+fn an_invitation_waits_in_the_registry_for_its_secret() {
+    let pay = key(1);
+    let mut group = Group::new(trusted(&pay), trusted(&key(2)));
+    let first = signed(&pay, invitation(&link(), 1_000));
+    assert_eq!(group.put(first.clone()), Ok(Taken::Now));
+    let EntitlementFor::FirstWhoShows(hash) = EntitlementFor::who_shows(&link()) else {
+        panic!("it is for whoever shows the secret");
+    };
+    let row = group.registry.invitation(&hash).unwrap().unwrap();
+    assert_eq!((row.used_by, row.signed.as_bytes()), (None, &first[..]));
+    assert_eq!(group.registry.account(&ALICE), Ok(None));
+    // the operator heard no answer and brings it again
+    assert_eq!(group.put(first), Ok(Taken::Already));
+    // a bigger plan with the same secret
+    assert_eq!(
+        group.put(signed(&pay, invitation(&link(), 9_000))),
+        Ok(Taken::AnotherWithThisNumber)
+    );
+}
+
+/// RED when a letter that somebody finds after years still opens an account.
+#[test]
+fn an_invitation_ends_with_its_last_day() {
+    let pay = key(1);
+    let today = DayStart::of(TODAY);
+    for (last_day, wanted) in [
+        (Some(today), Err(no_entitlement())),
+        (today.plus_days(Span::days(1)), Ok(Taken::Now)),
+    ] {
+        for put in [Group::put, Group::put_unseen] {
+            let mut group = Group::new(trusted(&pay), trusted(&key(2)));
+            let claims = EntitlementClaims {
+                period_until: last_day,
+                ..invitation(&link(), 1_000)
+            };
+            assert_eq!(put(&mut group, signed(&pay, claims)), wanted);
+        }
+    }
 }
 
 /// What a stranger hears when he asks for the prices.

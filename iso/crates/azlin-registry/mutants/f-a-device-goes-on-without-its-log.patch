@@ -1,0 +1,16 @@
+# row: f-a-device-goes-on-without-its-log
+# why: a new device begins to count although nobody has looked into the log of its team yet
+# killers: azlin-registry:a_hold_that_the_log_has_not_settled_does_not_end_by_the_clock
+diff --git a/iso/crates/azlin-registry/src/devices/hold.rs b/iso/crates/azlin-registry/src/devices/hold.rs
+--- a/iso/crates/azlin-registry/src/devices/hold.rs
++++ b/iso/crates/azlin-registry/src/devices/hold.rs
+@@ -123,7 +123,8 @@
+     let mark = view.log_mark(&row.account, &LogOf::Team)?;
+     Ok(match (mark, row.hold_until) {
+         (Some(mark), Some(until)) => until <= mark.settled,
+-        (Some(_), None) | (None, Some(_) | None) => false,
++        (Some(_), None) => false,
++        (None, Some(_) | None) => true,
+     })
+ }
+ 

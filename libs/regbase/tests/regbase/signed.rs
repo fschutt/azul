@@ -53,6 +53,7 @@ fn the_text_of_an_address_is_pinned() {
         Ok(())
     );
     assert_eq!(address(NOW).device(), DeviceId::from_bytes([2; 16]));
+    assert_eq!(address(NOW).until(), at(NOW));
 }
 
 /// The server says that Anna's phone is at an address of its own. It has no signature of the phone for that, and

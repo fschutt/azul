@@ -7,6 +7,7 @@ use std::time::Duration;
 use azlin_proto::hrana::{Call, Stmt};
 use azlin_proto::Secret;
 
+use super::places::{Change, Changed};
 use super::program::{hear, Answer, Answers, Offer, Question, Taken, Then, TokenFrom};
 use super::statement::{Refused, Step, Texts};
 use super::talk::{self, Opens};
@@ -81,7 +82,9 @@ impl Way {
         match self.ask(Question::Rows { call, steps }).await? {
             Answer::Said { status, body } => Ok((status, body)),
             Answer::NoAnswer(why) | Answer::Refused(why) => Err(why),
-            answer @ (Answer::Token(_) | Answer::TokenEnds(_)) => Err(another(&answer)),
+            answer @ (Answer::Token(_) | Answer::TokenEnds(_) | Answer::Places(_)) => {
+                Err(another(&answer))
+            }
         }
     }
 
@@ -98,7 +101,9 @@ impl Way {
         match self.ask(Question::Token(offer)).await? {
             Answer::Token(taken) => Ok(taken),
             Answer::NoAnswer(why) | Answer::Refused(why) => Err(why),
-            answer @ (Answer::Said { .. } | Answer::TokenEnds(_)) => Err(another(&answer)),
+            answer @ (Answer::Said { .. } | Answer::TokenEnds(_) | Answer::Places(_)) => {
+                Err(another(&answer))
+            }
         }
     }
 
@@ -110,7 +115,23 @@ impl Way {
         match self.ask(Question::TokenEnds).await? {
             Answer::TokenEnds(ends) => Ok(ends),
             Answer::NoAnswer(why) | Answer::Refused(why) => Err(why),
-            answer @ (Answer::Said { .. } | Answer::Token(_)) => Err(another(&answer)),
+            answer @ (Answer::Said { .. } | Answer::Token(_) | Answer::Places(_)) => {
+                Err(another(&answer))
+            }
+        }
+    }
+
+    /// Has the program ask the databases of another list from now on.
+    ///
+    /// # Errors
+    /// The program did not answer.
+    pub async fn change(&self, change: Change) -> Result<Changed, String> {
+        match self.ask(Question::Places(Box::new(change))).await? {
+            Answer::Places(changed) => Ok(changed),
+            Answer::NoAnswer(why) | Answer::Refused(why) => Err(why),
+            answer @ (Answer::Said { .. } | Answer::Token(_) | Answer::TokenEnds(_)) => {
+                Err(another(&answer))
+            }
         }
     }
 }
@@ -121,6 +142,7 @@ fn another(answer: &Answer) -> String {
         Answer::Said { .. } => "rows",
         Answer::Token(_) => "what became of a token",
         Answer::TokenEnds(_) => "the end of a token",
+        Answer::Places(_) => "what became of a list of databases",
         Answer::NoAnswer(_) | Answer::Refused(_) => "an error",
     };
     format!("the program that asks the control database answered {what} to another question")

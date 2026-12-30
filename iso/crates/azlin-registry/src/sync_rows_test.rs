@@ -102,6 +102,7 @@ fn keys() -> Vec<SyncRowKey> {
     );
     keys.push(SyncRowKey::Restores);
     keys.push(SyncRowKey::Signed(RestoreEpoch::new(1)));
+    keys.push(SyncRowKey::OfTeam(RestoreEpoch::new(1)));
     keys
 }
 
@@ -335,6 +336,10 @@ fn facts() -> Vec<SyncFact> {
             number: RestoreEpoch::new(4),
             document: b"signed".to_vec(),
         }),
+        SyncFact::OfTeam(SignedRow {
+            number: RestoreEpoch::new(4),
+            document: b"signed".to_vec(),
+        }),
         SyncFact::Ends(
             s,
             EndsRow {
@@ -515,7 +520,7 @@ fn a_strict_lock_for_a_year_leaves_the_softer_one_for_ten_years_soft() {
         kind,
         until: at(until),
     };
-    let locks = Locks::default()
+    let locks = Locks::NONE
         .and(lock(LockKind::Governance, 10))
         .and(lock(LockKind::Compliance, 1));
     assert_eq!(locks.until(at(0)), Some(at(10)));

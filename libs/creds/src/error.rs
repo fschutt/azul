@@ -414,8 +414,8 @@ pub enum EntitlementError {
     /// The payments key's signature over the claims does not verify.
     #[error("the entitlement's signature does not verify")]
     BadSignature,
-    /// The signature verified, but a window of the payments key says it is REVOKED from a second at or
-    /// before the day the entitlement was issued (`KeyWindow::revoked_from`): a stolen key cannot
+    /// The signature verified, but a window of the payments key says it is REVOKED from the day the
+    /// entitlement was issued or from an earlier one (`KeyWindow::revoked_from`): a stolen key cannot
     /// back-date an entitlement into its revocation (drift row X-DELTA-W1S9E-5, decision D-W1S9E3).
     /// One window that says so is enough, whatever the other windows of the key say. An ALARM.
     #[error("the payments key is revoked from the day the entitlement was issued")]
@@ -426,6 +426,9 @@ pub enum EntitlementError {
     /// The signature is good, and the paper is made out for another account or for another secret.
     #[error("the entitlement is made out for somebody else")]
     ForSomebodyElse,
+    /// It is an invitation, the secret is the right one, and the last day of the paper is over.
+    #[error("the last day of the invitation is over")]
+    Over,
     /// `sign_entitlement` only: the payments key's holder refused or could not sign.
     #[error("the payments key's holder could not sign: {0}")]
     Sign(SignError),

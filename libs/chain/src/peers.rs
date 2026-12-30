@@ -177,7 +177,7 @@ pub fn compare_peer_team(
     local: &HeadPin,
     account: AccountId,
     peer: &Signed<TeamHead>,
-    by: &dyn DocumentVerifier,
+    by: DocumentVerifier<'_>,
 ) -> PeerVerdict {
     match peer.check(account, by) {
         Ok(says) => compare_place(local, says.chain(), says.place),
@@ -196,7 +196,7 @@ pub fn compare_peer_space(
     local: &HeadPin,
     account: AccountId,
     peer: &Signed<SpaceHead>,
-    by: &dyn DocumentVerifier,
+    by: DocumentVerifier<'_>,
 ) -> PeerVerdict {
     // A device follows many spaces. Which one it is about is what the head says.
     let space = peer.told().space;
@@ -236,7 +236,7 @@ pub fn compare_peer_space(
 fn refused(why: DocumentRefusal) -> PeerVerdict {
     match why {
         DocumentRefusal::OtherList => PeerVerdict::OtherList,
-        DocumentRefusal::BadSignature(_) => PeerVerdict::BadSignature,
+        DocumentRefusal::NotSigned(_) => PeerVerdict::BadSignature,
     }
 }
 

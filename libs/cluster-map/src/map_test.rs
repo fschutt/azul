@@ -277,3 +277,29 @@ fn a_secret_is_sealed_only_to_the_key_that_the_map_names() {
     server.state = ServerState::Removed;
     assert_eq!(server.takes_secrets_by(&key(7)), Err(NoSeal::Removed));
 }
+
+/// The operator gives a small account to whoever asks. RED when a map counts whose free account has no room or takes nobody, when the kind
+/// of the account is no word that this program knows, or when a new cluster gives storage away before the operator said so.
+#[test]
+fn a_free_account_has_room_and_a_kind() {
+    let mut m = grid(1, 2, 3, Rule::ONE_SERVER, even);
+    assert_eq!(m.sign_up, SignUp::Invited);
+    let free = FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 1,
+        seats: 1,
+    };
+    for (account, good) in [
+        (free, true),
+        (FreeAccount { bytes: 0, ..free }, false),
+        (FreeAccount { seats: 0, ..free }, false),
+    ] {
+        m.sign_up = SignUp::Free(account);
+        assert_eq!(m.validate().is_ok(), good, "{account:?}");
+    }
+    let read = |text: &str| serde_json::from_str::<SignUp>(text).ok();
+    let written = r#"{"free":{"kind":"personal","bytes":1,"seats":1}}"#;
+    assert_eq!(read(written), Some(SignUp::Free(free)));
+    assert_eq!(read(&written.replace("personal", "Personal")), None);
+    assert_eq!(read(&written.replace("personal", "company")), None);
+}

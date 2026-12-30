@@ -30,14 +30,14 @@
 mod author;
 mod bytes;
 pub mod due;
-mod heads;
+pub(crate) mod heads;
 pub mod objects;
 mod orders;
 pub mod read;
 pub mod records;
 pub mod refused;
 pub mod restore;
-mod step;
+pub(crate) mod step;
 
 #[cfg(test)]
 #[path = "sync/bed_test.rs"]
@@ -124,6 +124,18 @@ pub enum OrderWay {
     Lock,
     /// `hold_set`: a hold, its end, stopping.
     Hold,
+}
+
+impl GivenOrder {
+    /// Whether the record is an order, for the space of the message, and of the kind that this message carries. A server asks this before it asks the
+    /// group, and a device before it signs. Who signed it and what he may do is decided by the group.
+    ///
+    /// # Errors
+    ///
+    /// It is another record.
+    pub fn is_what_was_asked(&self) -> Result<(), NoSync> {
+        orders::opened(self).map(drop)
+    }
 }
 
 /// The files of a space are to be again what they were, or a known restore brings one more signature.
