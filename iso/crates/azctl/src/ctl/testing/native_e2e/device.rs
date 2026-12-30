@@ -506,9 +506,11 @@ fn tried<T>(why: &NotDone) -> Try<T> {
             Try::Never(failure(FailureKind::Refused(status)))
         }
         NotDone::NoRightAnyMore => Try::Never(failure(FailureKind::NoRightAnyMore)),
-        NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::Unknown(_) | NotDone::NoMapYet => {
-            Try::Again(failure(FailureKind::NoAnswer))
-        }
+        NotDone::NoNode(_)
+        | NotDone::Later { .. }
+        | NotDone::NoAnswer(_)
+        | NotDone::Unknown(_)
+        | NotDone::NoMapYet => Try::Again(failure(FailureKind::NoAnswer)),
         NotDone::Map(_) | NotDone::Stopped | NotDone::Disk(_) => {
             Try::Never(failure(FailureKind::Other))
         }

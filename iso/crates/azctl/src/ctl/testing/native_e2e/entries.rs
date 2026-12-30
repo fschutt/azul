@@ -287,6 +287,7 @@ pub fn no_entry(why: &NotDone) -> Read<Vec<u8>> {
         NotDone::Refused(_) | NotDone::NoRightAnyMore => Read::NotKnown(Why::Refused),
         NotDone::NoNode(_)
         | NotDone::Later { .. }
+        | NotDone::NoAnswer(_)
         | NotDone::Unknown(_)
         | NotDone::NoMapYet
         | NotDone::Map(_)
