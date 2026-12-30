@@ -38,7 +38,10 @@ use azlin_wire::{
     ids::DeviceToken,
     question::Answered,
     refuse::Refusal,
-    verbs::{LinkLogin, LinkLoginAnswer, LinkResolveAnswer, LoginStep, ObjectGetAnswer},
+    verbs::{
+        Dropped, LinkLogin, LinkLoginAnswer, LinkResolveAnswer, LoginStep, ObjectGetAnswer,
+        RequestUpload,
+    },
 };
 use azul_crypto::Policy;
 use azul_storage::{crypto::Zeroizing, runtime::block_on_until};
@@ -127,8 +130,12 @@ impl From<Fault> for NoFile {
 }
 
 /// What carries the questions of a visit to the storage.
-trait Carries: Send {
+pub(super) trait Carries: Send {
     fn ask(&mut self, question: &Question, hear: &mut dyn FnMut(Heard<'_>));
+
+    /// Puts a sealed piece into the file request of a link, as somebody without a name. A lost answer is asked for again in here, with the
+    /// same bytes.
+    fn send(&mut self, ask: RequestUpload, sealed: Vec<u8>) -> Result<Dropped, NotDone>;
 }
 
 /// A visit to a link.
@@ -169,7 +176,7 @@ impl LinkVisit {
         LinkVisit::over(Box::new(ways), link, number, stop)
     }
 
-    fn over(
+    pub(super) fn over(
         ways: Box<dyn Carries>,
         link: LinkUrl,
         number: Option<DeviceToken>,
@@ -263,6 +270,14 @@ impl LinkVisit {
     }
 
     // ---- inside ----
+
+    pub(super) fn ways(&mut self) -> &mut dyn Carries {
+        self.ways.as_mut()
+    }
+
+    pub(super) fn stop_sign(&self) -> &AtomicBool {
+        &self.stop
+    }
 
     fn run(&mut self) -> Result<(), Fault> {
         loop {
@@ -382,6 +397,15 @@ impl Carries for Ways {
             Ok(Some(Err(why))) => hear(silence(&question.asks, why)),
             // The person has closed the window, or this computer cannot start the threads of the network.
             Ok(None) | Err(_) => hear(Heard::Lost),
+        }
+    }
+
+    fn send(&mut self, ask: RequestUpload, sealed: Vec<u8>) -> Result<Dropped, NotDone> {
+        let sent = self.client.upload_as_nobody(ask, sealed.into());
+        match block_on_until(sent, &self.stop) {
+            // The visitor gets no receipt from this server: that the file is there is its word.
+            Ok(Some(said)) => said.map(|said| *said.to_show()),
+            Ok(None) | Err(_) => Err(NotDone::Stopped),
         }
     }
 }

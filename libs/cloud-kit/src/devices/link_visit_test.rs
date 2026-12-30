@@ -34,6 +34,10 @@ impl Carries for Near {
         let answer = self.storage.answer(question);
         hear(Heard::read(&question.asks, &answer));
     }
+
+    fn send(&mut self, ask: RequestUpload, _sealed: Vec<u8>) -> Result<Dropped, NotDone> {
+        panic!("these visits send no file: {ask:?}")
+    }
 }
 
 fn near(storage: Storage) -> Near {
