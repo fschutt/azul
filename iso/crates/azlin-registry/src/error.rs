@@ -28,6 +28,10 @@ pub enum StoreError {
     /// A list is longer than its bound: the word names which list. Never truncated.
     #[error("{0} is larger than its bound")]
     TooLarge(&'static str),
+    /// An entry of a signed log does not have the number that comes next in its log. Nothing is written: an entry that stands is never
+    /// replaced, and no log gets a gap.
+    #[error("an entry does not have the next number of its log")]
+    NotNext,
 }
 
 /// A broken invariant of the registry (planning/architecture.md section 1.4 rule 11: "A broken

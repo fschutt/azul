@@ -7,9 +7,11 @@
 #![allow(dead_code)]
 
 use azlin_chain::{
-    ChainEntry, ChainId, Head, HeadVerifier, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows,
-    RestoreSig, RestoreSigVerifier, RestoreSigner, SignedHead, RESTORE_RECORD_V1,
+    ChainEntry, ChainId, Document, DocumentVerifier, Head, HeadVerifier, RestoreNotice,
+    RestoreRecord, RestoreRow, RestoreRows, RestoreSig, RestoreSigVerifier, RestoreSigner, Signed,
+    SignedEnds, SignedHead, SignedTime, SpaceHead, TeamHead, RESTORE_RECORD_V1,
 };
+use azlin_regbase::SignerId;
 use azlin_seams::sim::Rng;
 use azlin_seams::{
     hash48, signing_input, AccountId, ChainSeq, Domain, FakeScheme, Hash48, KeyId, RestoreEpoch,
@@ -360,6 +362,61 @@ pub struct UnsupportedHeadVerifier;
 impl HeadVerifier for UnsupportedHeadVerifier {
     fn verify_head(&self, _h: &SignedHead) -> Result<(), VerifyError> {
         Err(VerifyError::Unsupported(SigAlg::MlDsa65))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the metadata group signs: the two heads, the time, the ends of the logs
+// ---------------------------------------------------------------------------------------------
+
+/// `says`, signed by the group key under the name of its document.
+pub fn group_signs<T: Document>(says: T) -> Signed<T> {
+    let mut signed = Signed {
+        says,
+        signer: signer_of(&group_key()),
+        signatures: Vec::new(),
+    };
+    let bytes = signed.signed_bytes().expect("a small document");
+    signed.signatures = FakeScheme::sign(&group_key(), &bytes);
+    signed
+}
+
+pub fn signer_of(key: &KeyId) -> SignerId {
+    SignerId::from_bytes(*name_of(key).as_bytes())
+}
+
+/// The verifier of the tests over `FakeScheme`: it trusts the group key.
+pub struct FakeDocuments;
+
+impl FakeDocuments {
+    fn check<T: Document>(document: &Signed<T>) -> Result<(), VerifyError> {
+        if document.signer != signer_of(&group_key()) {
+            return Err(VerifyError::BadKey);
+        }
+        FakeScheme.verify(
+            SigAlg::Ed25519,
+            &FakeScheme::public_key(&group_key()),
+            &document.signed_bytes().expect("a document of the tests"),
+            &document.signatures,
+        )
+    }
+}
+
+impl DocumentVerifier for FakeDocuments {
+    fn verify_team_head(&self, head: &Signed<TeamHead>) -> Result<(), VerifyError> {
+        FakeDocuments::check(head)
+    }
+
+    fn verify_space_head(&self, head: &Signed<SpaceHead>) -> Result<(), VerifyError> {
+        FakeDocuments::check(head)
+    }
+
+    fn verify_time(&self, time: &Signed<SignedTime>) -> Result<(), VerifyError> {
+        FakeDocuments::check(time)
+    }
+
+    fn verify_ends(&self, ends: &Signed<SignedEnds>) -> Result<(), VerifyError> {
+        FakeDocuments::check(ends)
     }
 }
 
