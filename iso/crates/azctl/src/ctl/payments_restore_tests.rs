@@ -103,7 +103,10 @@ fn x_delta_money2_1_restore_undoes_a_wrong_reversal_through_the_command() {
         );
         assert_eq!(row.opt_str("vat_country").as_deref(), Some("DE"));
         // the books: sale, reversal, sale - the net is the money that never went back
-        azlin_token::tax::post(&ctl.client, 5 * DAY).await.unwrap();
+        let trust = crate::ctl::finance::tests::no_settings(&ctl).await;
+        azlin_token::tax::post(&ctl.client, &trust, 5 * DAY)
+            .await
+            .unwrap();
         let journal = ctl
             .client
             .query(

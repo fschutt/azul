@@ -4,17 +4,18 @@
 //! `object_get`. Only a signed order makes the other region the home: two regions that both write would have two truths.
 
 use azlin_content::PackName;
-use azlin_contract::native::Verb;
+use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{
     AccountId, DeviceId, Domain, LeaderTime, LogIndex, MetaGroupEpoch, MetaGroupId, RegionId,
     SpaceId,
 };
 
 use crate::{
-    body::BodyLength,
+    bad::Bad,
+    body::{Body, BodyLength},
     head::Header,
-    ids::{HeadHash, HeadNumber, ObjectName, ObjectVersion},
-    limits::REPLICAS_MOST,
+    ids::{Again, HeadHash, HeadNumber, ObjectName, ObjectVersion, PasskeyProof, Place},
+    limits::{COSIGNERS_MOST, REPLICAS_MOST},
     question::{Answer, Ask},
     values::{Behind, HeadBytes, List, ObjectLength, Segment, Signatures},
     verbs::space::{Expected, Newest},
@@ -78,6 +79,10 @@ header! {
 impl Ask for ReplicateStream {
     const VERB: Verb = Verb::ReplicateStream;
     type Answer = ReplicateStreamAnswer;
+
+    fn right(&self) -> Right {
+        Right::OtherNode
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::Frames {
@@ -145,6 +150,10 @@ header! {
 impl Ask for ReplicaStatus {
     const VERB: Verb = Verb::ReplicaStatus;
     type Answer = ReplicaStatusAnswer;
+
+    fn right(&self) -> Right {
+        Right::Read
+    }
 }
 
 impl Answer for ReplicaStatusAnswer {}
@@ -162,11 +171,11 @@ choice! {
 }
 
 /// What is signed in front of the bytes of a [`PromoteOrder`].
-pub const PROMOTE_ORDER_V1: Domain = Domain::new("azlin-promote-order-v1");
+pub const PROMOTE_ORDER_V2: Domain = Domain::new("azlin-promote-order-v2");
 
 header! {
     /// Makes another region the home of a space. The bytes of this order, as [`Header::encode`] writes them, are what the signatures sign, under
-    /// [`PROMOTE_ORDER_V1`].
+    /// [`PROMOTE_ORDER_V2`].
     PromoteOrder {
         1 must space: SpaceId,
         /// The region that writes until now. The order counts only while it does, so nobody can use an old order a second time.
@@ -176,28 +185,61 @@ header! {
         /// The head that the one who signs has seen there. When the region is further by now, it answers `conflict`.
         4 must head: Expected,
         5 must by: OrderedBy,
+        /// How far the one who signs had read the team log. Somebody who is no admin any more cannot date an order back.
+        6 must team: Place,
+        7 must time: LeaderTime,
     }
 }
 
 header! {
-    /// Makes the region that is asked the home of a space, when the old one is gone.
+    /// Makes the region that is asked the home of a space, when the old one is gone. The body is a [`SignedPromote`].
     SpacePromote {
+        1 must space: SpaceId,
+    }
+}
+
+header! {
+    /// The body of `space_promote`.
+    SignedPromote {
         1 must order: PromoteOrder,
         2 must signatures: Signatures,
+        /// An admin needs one: a program on his computer alone cannot move a space. The operator has none.
+        3 must passkeys: List<PasskeyProof, 0, COSIGNERS_MOST>,
+    }
+}
+
+impl Body for SignedPromote {
+    fn check(&self) -> Result<(), Bad> {
+        let passkeys = self.passkeys.as_slice().len();
+        match self.order.by {
+            OrderedBy::Admin { .. } if passkeys == 0 => Err(Bad::Missing { field: "passkeys" }),
+            OrderedBy::Operator if passkeys > 0 => Err(Bad::NotAllowed { field: "passkeys" }),
+            OrderedBy::Admin { .. } | OrderedBy::Operator => Ok(()),
+        }
     }
 }
 
 header! {
     /// The region writes from now on, and goes on after this head.
     SpacePromoteAnswer {
-        1 must head: Newest,
-        2 must time: LeaderTime,
+        /// `Already` when it was the home by this same order.
+        1 must again: Again,
+        2 must head: Newest,
+        3 must time: LeaderTime,
     }
 }
 
 impl Ask for SpacePromote {
     const VERB: Verb = Verb::SpacePromote;
     type Answer = SpacePromoteAnswer;
+
+    fn right(&self) -> Right {
+        Right::Signed
+    }
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(SignedPromote::MOST)
+    }
 }
 
 impl Answer for SpacePromoteAnswer {}

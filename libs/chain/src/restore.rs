@@ -677,11 +677,11 @@ impl VerifiedRestore {
             // A pin whose signed head is of this restore epoch (or a later one) already follows the
             // restored timeline: a record that arrives late does not take it back behind that
             // progress. A head of an older epoch is of the lost timeline, whatever its stamp says.
-            if let Some(signed) = pin.signed_head(&head.chain) {
-                if signed.epoch >= epoch && !mutant!("chain_restore_late_record_check_off") {
+            if let Some((pinned, knows)) = pin.signed_position(&head.chain) {
+                if knows >= epoch && !mutant!("chain_restore_late_record_check_off") {
                     kept.push(Kept {
                         chain: head.chain,
-                        pinned: signed.head,
+                        pinned,
                         listed: *head,
                     });
                     continue;
@@ -692,7 +692,7 @@ impl VerifiedRestore {
                 before: pin.head(&head.chain),
                 after: *head,
             });
-            pin.anchor(*head);
+            pin.anchor(*head, epoch);
         }
         pin.follow(&self.record, news.iter().map(|head| head.chain));
         Ok(Reanchored { epoch, moved, kept })

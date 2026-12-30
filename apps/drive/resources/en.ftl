@@ -1001,6 +1001,15 @@ azdrive-status-pins = { $count ->
        *[other] { $count } pinned folders
     }
 azdrive-status-loading = Loading…
+azdrive-server-silent = Storage server { $server } ({ $address }) is silent
+azdrive-server-no-proof = Storage server { $server } ({ $address }) does not prove who it is
+azdrive-server-back = Storage server { $server } ({ $address }) answers again
+azdrive-servers-silent = { $count ->
+        [one] one storage server is silent
+       *[other] { $count } storage servers are silent
+    }
+azdrive-servers-none = No storage server answers this computer
+azdrive-servers-again = The storage answers again
 azdrive-status-selected-of = { $n } of { $shown } selected
 azdrive-status-available = { $size } available
 azdrive-status-clipboard = { $count } on the clipboard
@@ -1601,7 +1610,7 @@ azdrive-enc-migrated = { $count ->
 azdrive-enc-migrated-changed = Some files changed in the meantime. Choose “Encrypt” again to encrypt them too.
 azdrive-enc-migrate-stopped = Encrypting files for “{ $name }” paused: { $why }. It will resume from here next time.
 azdrive-enc-rotated = “{ $name }” is locked down and has new keys. Removed: { $members } other devices and invites, { $codes } recovery codes, { $links } share links. The shares of your trusted contacts no longer work: add the contacts again.
-azdrive-enc-rotated-mail = Incoming mail has a new drop key: give it to your mail Worker (AzMail, or azdrive cloud mail-drop).
+azdrive-enc-rotated-mail = Your mail server needs the drive's new key. The command azdrive cloud mail-key shows it.
 azdrive-enc-not-rotated = The new keys are not finished
 azdrive-enc-not-rotated-why = { $why }. Try again on this computer: the key change continues where it stopped. Until it is done, do not rely on the old recovery code. Keep the code shown at the end.
 azdrive-enc-rotated-left-over = The new keys are in place. Some leftovers of the change could not be deleted. They do no harm, and the next key change deletes them: { $what }

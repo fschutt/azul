@@ -8,13 +8,13 @@ use azlin_seams::Hash48;
 use crate::canon::{from_slice, to_vec};
 use crate::digest::registry_digest;
 use crate::entries::{
-    each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogOf, ENTRIES_PAGE_MOST,
-    ENTRY_LENGTH_MOST,
+    each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogMark, LogOf,
+    ENTRIES_PAGE_MOST, ENTRY_LENGTH_MOST,
 };
 use crate::rows::DeviceState;
 use crate::store::{Overlay, RegistryStore};
 use crate::testkit::{FaultyRead, Fixture};
-use crate::{Change, MemRegistry, RegistryRead, StoreError};
+use crate::{Change, MemRegistry, PageLimit, RegistryRead, StoreError};
 
 const FOLDER: SpaceId = SpaceId::from_bytes([5; 16]);
 
@@ -287,4 +287,69 @@ fn the_last_number_has_no_next_one() {
         EntryKey::first_of(LogOf::Team).next(),
         Some(entry(account(1), LogOf::Team, 1).key)
     );
+}
+
+/// Each entry and its time go into the mark, and so does what stood before.
+#[test]
+fn the_mark_of_a_log_covers_all_entries_and_their_times() {
+    let a = account(1);
+    let run = |rows: &[EntryRow]| {
+        rows.iter().fold(None, |before: Option<LogMark>, row| {
+            Some(LogMark::after(before.as_ref(), row, None))
+        })
+    };
+    let rows: Vec<EntryRow> = (0..3).map(|seq| entry(a, LogOf::Team, seq)).collect();
+    let right = run(&rows).unwrap();
+    assert_eq!(right.settled, rows[2].time);
+    for changed in 0..3 {
+        let mut time = rows.clone();
+        time[changed].time = UnixTime::from_secs(7);
+        assert_ne!(run(&time).unwrap().run, right.run);
+        let mut hash = rows.clone();
+        hash[changed].hash = Hash48::from_bytes([0xee; 48]);
+        assert_ne!(run(&hash).unwrap().run, right.run);
+    }
+    assert_ne!(run(&rows[1..]).unwrap().run, right.run);
+    assert_eq!(from_slice::<LogMark>(&to_vec(&right)).unwrap(), right);
+}
+
+/// The regular work gets the logs in which something begins to count, the oldest first, in the store and in a dry run over it.
+#[test]
+fn the_logs_that_are_due_come_oldest_first() {
+    let mark = |account: AccountId, log: LogOf, due: Option<u64>| LogMark {
+        due: due.map(UnixTime::from_secs),
+        ..LogMark::after(None, &entry(account, log, 0), None)
+    };
+    let (a, b) = (account(1), account(2));
+    let first = [
+        mark(a, LogOf::Team, Some(300)),
+        mark(a, LogOf::Space(FOLDER), Some(100)),
+        mark(b, LogOf::Team, Some(200)),
+        mark(b, LogOf::Space(FOLDER), None),
+    ];
+    let later = [
+        // it waits no longer, and another one begins to wait
+        mark(a, LogOf::Space(FOLDER), None),
+        mark(b, LogOf::Space(FOLDER), Some(200)),
+    ];
+    let mut reg = MemRegistry::new();
+    reg.commit(&first.map(Change::PutLogMark)).unwrap();
+    let folder_a = (a, LogOf::Space(FOLDER));
+    let folder_b = (b, LogOf::Space(FOLDER));
+    assert!(due(&reg, 99, 10).is_empty());
+    assert_eq!(
+        due(&reg, 300, 10),
+        [folder_a, (b, LogOf::Team), (a, LogOf::Team)]
+    );
+    assert_eq!(due(&reg, 300, 1), [folder_a]);
+
+    let mut overlay = Overlay::new(&reg);
+    overlay.push(&later.map(Change::PutLogMark));
+    assert_eq!(due(&overlay, 299, 10), [(b, LogOf::Team), folder_b]);
+    assert_eq!(due(&overlay, 299, 1), [(b, LogOf::Team)]);
+}
+
+fn due(r: &impl RegistryRead, now: u64, limit: usize) -> Vec<(AccountId, LogOf)> {
+    r.logs_due(UnixTime::from_secs(now), PageLimit::new(limit).unwrap())
+        .unwrap()
 }

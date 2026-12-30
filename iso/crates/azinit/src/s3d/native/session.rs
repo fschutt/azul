@@ -1,11 +1,10 @@
-//! Who is on a connection, and what he may do: `hello`, and the questions that come before every verb about a
-//! space.
+//! Who is on a connection: `hello`, `ping` and `map_get`. What he may do is in [`super::allowed`].
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use azlin_creds::{AppPerms, Holder, ScopedOp, VerifiedCredential};
+use azlin_creds::{Holder, VerifiedCredential};
 use azlin_known::Read;
-use azlin_regbase::{AccountId, Challenge, DeviceId, Features, MemberId, SpaceId};
+use azlin_regbase::{AccountId, Challenge, DeviceId, Features, MemberId};
 use azlin_wire::ids::MapEpoch;
 use azlin_wire::values::NodeTime;
 use azlin_wire::verbs::{
@@ -14,14 +13,13 @@ use azlin_wire::verbs::{
 use azlin_wire::verbs::{NodeLimits, NodeSays, PingAnswer};
 use azlin_wire::{head::Header, limits::HELLO_BODY_MOST};
 
-use super::account::Account;
+use super::allowed::{hangs_on, Asker, HangsOn, Known, Reach, Right};
 use super::answer::Refused;
 use super::between::{Body, Link};
 use super::counts::Counted;
 use super::limit::in_time;
-use super::names::Bucket;
 use super::reply::{whole, Reply};
-use super::store::{Moves, Standing, Store, TooFast};
+use super::store::Store;
 use super::verbs::Inner;
 use crate::s3d::map::Signed;
 
@@ -88,22 +86,6 @@ impl Guest {
     }
 }
 
-/// What a verb needs of a space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Need {
-    Read,
-    Write,
-}
-
-/// A question about a space whose caller may ask it.
-pub struct Entered<S: Store> {
-    pub who: Who,
-    pub bucket: Bucket,
-    pub account: Account,
-    /// The question counts until its answer is sent.
-    pub seat: S::Seat,
-}
-
 impl<S: Store> Inner<S> {
     pub(super) async fn hello(
         &self,
@@ -115,13 +97,13 @@ impl<S: Store> Inner<S> {
         if ask.client < smallest {
             return Err(Refused::TooOld { smallest });
         }
-        let map = epoch(self.store.map())?;
+        let map = epoch(self.free.map())?;
         match ask.caller {
             Caller::Known => {
                 let body = whole(body, HELLO_BODY_MOST).await?;
                 let shown = HelloBody::decode(&body)?;
                 // the look into the control database is several questions, and each may take 20 seconds by itself
-                let judged = self.judge.check(&self.store, &guest.link, shown);
+                let judged = self.judge.check(&self.free, &guest.link, shown);
                 let credential = in_time(self.rules.answer, Refused::TooFew, judged).await?;
                 self.known_from_now(guest, credential)?;
             }
@@ -129,14 +111,14 @@ impl<S: Store> Inner<S> {
             Caller::Stranger if guest.session().is_some() => return Err(Refused::SecondCaller),
             Caller::Stranger => {}
         }
-        let now = self.store.now().as_secs();
+        let now = self.free.now().as_secs();
         Reply::header(HelloAnswer {
             // this node has none beyond the protocol itself
             features: Features::empty(),
             limits: NodeLimits::of_the_contract(),
             map,
             time: NodeTime::new(now).ok_or(Refused::NotReadable)?,
-            load: self.store.load(),
+            load: self.free.load(),
             smallest,
             challenge: guest.challenge,
         })
@@ -174,7 +156,7 @@ impl<S: Store> Inner<S> {
 
     pub(super) fn ping(&self) -> Result<Reply<S>, Refused> {
         Reply::header(PingAnswer {
-            load: self.store.load(),
+            load: self.free.load(),
             says: NodeSays::Alive,
         })
     }
@@ -183,9 +165,9 @@ impl<S: Store> Inner<S> {
         let (signed, body) = match guest.session() {
             Some(session) => {
                 self.not_expired(&session)?;
-                (self.store.map(), MapBody::Map)
+                (self.free.map(), MapBody::Map)
             }
-            None => (self.store.seeds(), MapBody::Seeds),
+            None => (self.free.seeds(), MapBody::Seeds),
         };
         let signed = there(signed)?;
         let epoch = number(&signed)?;
@@ -198,65 +180,34 @@ impl<S: Store> Inner<S> {
         Reply::bytes(MapGetAnswer { epoch, body }, signed.bytes.clone())
     }
 
-    /// The caller of a question that is about no space.
-    pub(super) fn caller(&self, guest: &Guest) -> Result<Arc<Session>, Refused> {
+    /// The one whose credential this connection has shown.
+    fn caller(&self, guest: &Guest) -> Result<Arc<Session>, Refused> {
         let session = guest.session().ok_or(Refused::Stranger)?;
         self.not_expired(&session)?;
         Ok(session)
     }
 
-    /// Whether the caller may do this in this space, now. Every verb that names a space begins here.
-    ///
-    /// The bucket is made of the account in the credential. So the id of another account's space leads to a
-    /// place in the caller's own bucket, where nothing is, even if a credential named it.
-    pub(super) fn enter(
-        &self,
-        guest: &Guest,
-        space: &SpaceId,
-        need: Need,
-        moves: Moves,
-    ) -> Result<Entered<S>, Refused> {
-        let session = self.caller(guest)?;
-        let need_perms = match need {
-            Need::Read => AppPerms::READ,
-            Need::Write => AppPerms::WRITE,
+    /// Who asks a question that needs this right. For a right that hangs on something else than a credential, somebody
+    /// whose credential ran out is a stranger: he comes with the address of a file request, or for a new credential.
+    pub(super) fn asker(&self, guest: &Guest, right: Right) -> Result<Asker, Refused> {
+        let session = match (hangs_on(right), self.caller(guest)) {
+            (_, Ok(session)) => session,
+            (HangsOn::TheCredential, Err(refused)) => return Err(refused),
+            (HangsOn::SomethingElse, Err(_)) => return Ok(Asker::Stranger),
         };
-        let op = ScopedOp::App {
-            space: *space,
-            need: need_perms,
-        };
-        // Only an app has a scope on a space. A device's credential has no scopes: who it is stands in it, and what
-        // it may do in the registry. The scope of a link or a file request names the link or the request, and not
-        // what is behind it. This node has neither the registry nor the links yet, so it refuses them all.
-        let scopes = session.credential.scopes();
-        if !scopes.is_some_and(|scopes| scopes.allows(&op)) {
-            return Err(Refused::OutOfScope);
-        }
-        match (self.store.standing(), need) {
-            (Standing::Works, _) | (Standing::Draining | Standing::RowsTooOld, Need::Read) => {}
-            (Standing::Left, _) | (Standing::Draining, Need::Write) => return Err(Refused::Busy),
-            (Standing::RowsTooOld, Need::Write) => return Err(Refused::NotNow),
-        }
-        let bucket = Bucket::of(&session.who.account);
-        let account = match self.store.account(&bucket) {
-            Read::Known(account) => account,
-            // this node has no row for it, for example because the account is on another cluster now. That it was closed
-            // is said only by its row
-            Read::NotThere => return Err(Refused::Busy),
-            Read::NotKnown(_) => return Err(Refused::NotReadable),
-        };
-        let seat = self.store.enter(&bucket, moves);
-        let seat = seat.map_err(|TooFast { seconds }| Refused::TooFast { seconds })?;
-        Ok(Entered {
+        let credential = &session.credential;
+        Ok(Asker::Known(Known {
             who: session.who,
-            bucket,
-            account,
-            seat,
-        })
+            reach: match credential.scopes() {
+                Some(scopes) => Reach::Only(scopes.clone()),
+                None => Reach::AllOfThePerson,
+            },
+            until: credential.expires_at(),
+        }))
     }
 
     fn not_expired(&self, session: &Session) -> Result<(), Refused> {
-        if self.store.now() < session.credential.expires_at() {
+        if self.free.now() < session.credential.expires_at() {
             Ok(())
         } else {
             Err(Refused::Expired)
