@@ -16,9 +16,10 @@
 
 use core::fmt;
 
+use azlin_chain::{Document, NoDocument};
 use azlin_regbase::{
     signing_input, AccountId, CredentialNonce, Domain, KeyEpoch, LeaderTime, MemberId, MetaGroupId,
-    PolicyEpoch,
+    Place, PolicyEpoch, SpaceId,
 };
 
 use crate::canon::{domain_of, Canonical, Short};
@@ -72,6 +73,38 @@ pub enum SignFor {
         /// The number of the key.
         epoch: KeyEpoch,
     },
+    /// The head of a team log.
+    TeamHead {
+        /// The account that the log belongs to.
+        account: AccountId,
+        /// The newest entry: it only goes back after a restore, and then the number of the restore is higher.
+        place: Place,
+    },
+    /// The head of a space.
+    SpaceHead {
+        /// The account that the space belongs to.
+        account: AccountId,
+        /// The space.
+        space: SpaceId,
+        /// The newest entry of its member list.
+        place: Place,
+    },
+    /// The time.
+    Time {
+        /// The metadata group that says it.
+        group: MetaGroupId,
+        /// The leader's time.
+        time: LeaderTime,
+    },
+    /// The ends of the logs of a space.
+    LogEnds {
+        /// The account that the space belongs to.
+        account: AccountId,
+        /// The space.
+        space: SpaceId,
+        /// The leader's time. The ends have no other number.
+        at: LeaderTime,
+    },
 }
 
 /// The ids as four bytes and `..`.
@@ -106,13 +139,38 @@ impl fmt::Debug for SignFor {
             SignFor::Probe { of, group, epoch } => {
                 write!(f, "Probe({of:?}, {group:?}, {epoch:?})")
             }
+            SignFor::TeamHead { account, place } => write!(
+                f,
+                "TeamHead({:?}, {:?})",
+                Short(account.as_bytes()),
+                place.seq
+            ),
+            SignFor::SpaceHead {
+                account,
+                space,
+                place,
+            } => write!(
+                f,
+                "SpaceHead({:?}, {:?}, {:?})",
+                Short(account.as_bytes()),
+                Short(space.as_bytes()),
+                place.seq
+            ),
+            SignFor::Time { group, time } => write!(f, "Time({group:?}, {time:?})"),
+            SignFor::LogEnds { account, space, at } => write!(
+                f,
+                "LogEnds({:?}, {:?}, {at:?})",
+                Short(account.as_bytes()),
+                Short(space.as_bytes())
+            ),
         }
     }
 }
 
 /// One document to sign: what it is, and its canonical bytes.
 ///
-/// Caller: `Signer::sign`; made by `certify`, `sign_entitlement`, `sign_probe` and the issuers.
+/// Caller: `Signer::sign`; made by `certify`, `sign_entitlement`, `sign_probe`, the issuers and the four
+/// functions of [`crate::documents`].
 pub struct SignOrder {
     what: SignFor,
     domain: Domain,
@@ -126,6 +184,18 @@ impl SignOrder {
             what: document.signs(),
             domain: domain_of::<T>(),
             payload: document.canonical_bytes()?,
+        })
+    }
+
+    /// The order of one of the four documents of azlin-chain. [`crate::documents`] names what it is for.
+    pub(crate) fn of_document<D: Document>(
+        what: SignFor,
+        document: &D,
+    ) -> Result<SignOrder, NoDocument> {
+        Ok(SignOrder {
+            what,
+            domain: D::DOMAIN,
+            payload: document.text()?,
         })
     }
 

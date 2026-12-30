@@ -4,19 +4,20 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use azlin_client::{Found, HeadStep, Instead, Named, StillNeeded, Unneeded};
+use azlin_client::{Found, HeadStep, Instead, Named, OtherOrder, StillNeeded, Unneeded};
 use azlin_content::{pack::SealedPack, PackId};
 use azlin_contract::native::Verb;
+use azlin_sync_node::Order;
 use azlin_wire::{
-    ids::ObjectName,
+    ids::{ObjectName, RepositoryName},
     limits::NAMES_MOST,
-    verbs::{After, Deleted, ObjectClass, Rest},
+    verbs::{After, Deleted, ObjectClass, Returned, WhichObjects},
 };
 use common::{
     device::{Device, Shared},
     seal::sealed,
     storage::Storage,
-    SPACE,
+    OTHER_SPACE, SPACE,
 };
 
 const ANNA: u8 = 1;
@@ -50,33 +51,80 @@ fn id_of(object: &Named) -> PackId {
     }
 }
 
+/// What is deleted is hidden first. It stands in the list of the hidden ones, and another signed order brings it back.
 #[tokio::test(flavor = "multi_thread")]
-async fn what_is_stored_is_listed_and_what_is_deleted_is_gone() {
+async fn what_is_stored_is_listed_and_what_is_deleted_can_come_back() {
     let storage = Storage::start(1);
     let (anna, packs) = anna_with(&storage, &[b"one", b"two", b"six"]).await;
     let names: Vec<ObjectName> = packs.iter().map(|pack| pack.name.clone()).collect();
-    let list = |after| anna.client.list(SPACE, ObjectClass::Pack, after);
-    let page = list(After::Start).await.unwrap();
-    let page = page.to_show();
+    let list_of = |which, after| {
+        let list = anna.client.list(SPACE, ObjectClass::Pack, which, after);
+        async move { list.await.unwrap().to_show().clone() }
+    };
+    let list = |after| list_of(WhichObjects::There, after);
+    let page = list(After::Start).await;
     let listed: Vec<ObjectName> = page.objects.iter().map(|it| it.name.clone()).collect();
-    assert_eq!((&listed, page.rest), (&names, Rest::End));
+    assert_eq!((&listed, page.next), (&names, None));
     let after = After::Name {
         name: names[0].clone(),
     };
-    assert_eq!(list(after).await.unwrap().to_show().objects.len(), 2);
+    assert_eq!(list(after).await.objects.len(), 2);
 
     let base = anna.stands().await;
     let gone = Unneeded::after(&base, packs[..2].to_vec(), Instead::NothingWasNeeded).unwrap();
-    let became = anna.client.delete(&gone).await.unwrap();
-    assert_eq!(
-        became.to_show()[..],
-        [
-            (names[0].clone(), Deleted::Gone),
-            (names[1].clone(), Deleted::Gone)
-        ]
-    );
-    let left = list(After::Start).await.unwrap();
-    assert_eq!(left.to_show().objects.len(), 1);
+    let order = anna.orders(gone.order());
+    let gone = gone.ordered(order).unwrap();
+    let is_gone = |object: &Named| (object.clone(), Deleted::Gone);
+    let all_gone: Vec<_> = packs[..2].iter().map(is_gone).collect();
+    // The same order once more, as after a lost answer, has the same answer.
+    for _ in 0..2 {
+        let became = anna.client.delete(&gone).await.unwrap();
+        assert_eq!(became.to_show(), &all_gone);
+    }
+    assert_eq!(storage.state().orders, [gone.record().clone()]);
+    assert_eq!(list(After::Start).await.objects.len(), 1);
+    let id = id_of(&packs[0]);
+    assert_eq!(anna.client.pack(SPACE, id).await.unwrap(), Found::NotThere);
+    let hidden = list_of(WhichObjects::Hidden, After::Start).await;
+    let hidden: Vec<ObjectName> = hidden.objects.iter().map(|it| it.name.clone()).collect();
+    assert_eq!(hidden, names[..2]);
+
+    let back = vec![packs[0].clone()];
+    let order = anna.orders(Order::Back {
+        names: back.clone(),
+    });
+    let returned = anna.client.restore(&order).await.unwrap();
+    assert_eq!(returned.to_show()[..], [(back[0].clone(), Returned::There)]);
+    let found = anna.client.pack(SPACE, id).await.unwrap();
+    assert!(matches!(found, Found::Here(_)), "{found:?}");
+}
+
+/// The person signs an order for one pack, and the program has worked out two others by then. What stands in the log of orders later is
+/// what was deleted, so the two do not go together.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_about_something_else_deletes_nothing() {
+    let storage = Storage::start(1);
+    let (mut anna, packs) = anna_with(&storage, &[b"one", b"two"]).await;
+    let base = anna.stands().await;
+    let of = |packs: &[Named]| {
+        Unneeded::after(&base, packs.to_vec(), Instead::NothingWasNeeded).unwrap()
+    };
+    let names = packs.clone();
+    let others = [
+        anna.orders(of(&packs[..1]).order()),
+        // It brings them back.
+        anna.orders(Order::Back { names }),
+        {
+            anna.space = OTHER_SPACE;
+            anna.orders(of(&packs).order())
+        },
+    ];
+    for order in others {
+        assert_eq!(of(&packs).ordered(order), Err(OtherOrder));
+    }
+    anna.space = SPACE;
+    let order = anna.orders(of(&packs).order());
+    assert!(of(&packs).ordered(order).is_ok());
 }
 
 /// The storage has all three packs, and its list lacks the second one. Whoever takes that for "gone"
@@ -166,10 +214,29 @@ async fn an_order_that_cannot_be_right_is_none() {
         ..packs[0].clone()
     };
     let name = other.name.clone();
+    let numbered = |number| Named {
+        name: ObjectName::Repository {
+            name: RepositoryName::parse(&format!("log/{number}")).unwrap(),
+        },
+        hash: packs[0].hash,
+    };
+    let too_many: Vec<Named> = (0..=NAMES_MOST).map(numbered).collect();
+    let entry = numbered(1);
+    let with_another_hash = Named {
+        hash: packs[1].hash,
+        ..entry.clone()
+    };
+    let same_name = entry.name.clone();
     let cases = [
         (vec![], nothing, StillNeeded::Count { count: 0 }),
+        // Nobody can say which of the two is meant.
         (
-            vec![packs[0].clone(); NAMES_MOST as usize + 1],
+            vec![entry, with_another_hash],
+            nothing,
+            StillNeeded::OtherHash { name: same_name },
+        ),
+        (
+            too_many,
             nothing,
             StillNeeded::Count {
                 count: NAMES_MOST as usize + 1,
@@ -186,5 +253,7 @@ async fn an_order_that_cannot_be_right_is_none() {
     for (objects, instead, why) in cases {
         assert_eq!(order(objects, instead), Err(why));
     }
-    assert!(order(packs.clone(), nothing).is_ok());
+    // Whoever names one twice means it once.
+    let twice = [&packs[..], &packs[..]].concat();
+    assert_eq!(order(twice, nothing).unwrap().objects(), packs);
 }

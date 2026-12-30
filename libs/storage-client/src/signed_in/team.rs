@@ -12,7 +12,6 @@ use azlin_teamlog::{
     apply_stored, read_entry, replay, settle, EntryCodec, NotAnEntry, Op, RawEntry, SentEntry,
     TeamState, TrustedKeys,
 };
-use azlin_webauthn::{says_yes, Assertion, Party};
 use azlin_wire::{
     values::Setting,
     verbs::{TeamEntry, TeamRow},
@@ -122,13 +121,13 @@ impl TeamLog {
         self.lines.get(found).map(Arc::as_ref)
     }
 
-    /// Checks the entries that a server has sent, and adds them. They follow the last one that was read. `now` is the
-    /// time that the metadata group has signed: an entry that is said to come from next week is an alarm.
+    /// Checks the entries that a server has sent, and adds them. They follow the last one that was read. `head` is the
+    /// time of the signed head that came with them: an entry that is said to be later is an alarm.
     ///
     /// # Errors
     ///
     /// One of them does not count. Then none of them is added.
-    pub fn take(&mut self, rows: &[TeamRow], now: Stamp) -> Result<(), BadList> {
+    pub fn take(&mut self, rows: &[TeamRow], head: Stamp) -> Result<(), BadList> {
         let mut entries = Vec::with_capacity(rows.len());
         let mut times = Vec::with_capacity(rows.len());
         for row in rows {
@@ -148,7 +147,7 @@ impl TeamLog {
             &self.trusted,
             &EntryCodec,
             &times,
-            now,
+            head,
         );
         self.state = state.map_err(|(index, why)| BadList::Entry {
             // `replay` names one of the entries that it got.
@@ -215,19 +214,9 @@ impl TeamLog {
         let Some(party) = self.trusted.party() else {
             return PersonSays::NotKnown;
         };
-        let party = Party {
-            rp_id: &party.name,
-            origins: &party.origins,
-        };
         let said_yes = answers.iter().any(|answer| {
-            let assertion = Assertion {
-                auth_data: answer.authenticator_data.as_bytes(),
-                client_data_json: answer.client_data.as_bytes(),
-                signature_der: answer.signature.as_bytes(),
-            };
-            member.passkeys.get(&answer.passkey).is_some_and(|key| {
-                says_yes(key.as_bytes(), &assertion, entry.as_bytes(), &party).is_ok()
-            })
+            let key = member.passkeys.get(&answer.passkey);
+            key.is_some_and(|key| key.said_yes(answer, entry.as_bytes(), party).is_ok())
         });
         if said_yes {
             PersonSays::Yes

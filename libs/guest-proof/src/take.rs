@@ -69,7 +69,7 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// [`NoProof`]: the answer shows nothing, and this account is as it was before. Whoever was asked about
+    /// [`NoProof`]: the answer is not taken, and this account is as it was before. Whoever was asked about
     /// stays "not known". [`NoProof::who_is_wrong`] says whether to ask again.
     ///
     /// Implements planning/architecture.md section 5.12.
@@ -196,7 +196,7 @@ impl Account {
             if !goes_up || place > head.place.seq || entry.epoch > head.place.restores {
                 return Err(NoProof::OutOfOrder { place });
             }
-            // A place that was named before the newest restore may be lost, so it says nothing here.
+            // A place that was named before the newest restore may be lost, so it does not count here.
             let least = self
                 .least
                 .filter(|least| least.restores == head.place.restores);
@@ -324,18 +324,18 @@ impl Account {
         Ok(())
     }
 
-    /// Whoever signed an entry was there before it.
+    /// Whoever signed an entry was there when it came.
+    ///
+    /// An order that takes him out and had to wait counts before the entry whose place it names. The entry with
+    /// which he goes himself has the same place and is not among these.
     fn was_there(&self, hand: &Hand, head: &TeamHead) -> Result<(), NoProof> {
         let place = hand.place;
         let not_shown = NoProof::SignerNotShown { place };
-        let Some(before) = place.get().checked_sub(1) else {
-            return Err(not_shown);
-        };
         let Some(device) = self.devices.get(&hand.device) else {
             return Err(not_shown);
         };
         let at = Moment {
-            place: ChainSeq::new(before),
+            place,
             time: hand.at,
             now: head.signed,
         };

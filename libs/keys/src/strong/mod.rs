@@ -1,32 +1,31 @@
-//! The strong lane: envelopes and signatures of the strong suite (planning/architecture.md section
-//! 5.5 "Envelope v2"; crypto audit 2026-12-09, rows CRYPTO-30 to 34 and 13b).
+//! The strong lane: envelopes and signatures of the strong suite (planning/architecture.md section 5.5).
 //!
-//! The envelopes of algorithm 1 and 2 (`envelope`) stay readable for as long as a file holds one,
-//! and they stay what the existing stored bytes and tests pin. They are the suite-1 and suite-2
-//! reading. New writes use this module instead.
+//! A [`StrongEnvelope`] has four parts:
 //!
-//! A [`StrongEnvelope`] is three parts:
-//!
-//! * the sealed body, an `AZX` envelope of azlin-crypto (`seal::seal_to`) under suite 3 (P-384 and
-//!   ML-KEM-1024, XChaCha20-Poly1305). The context of the key is bound into it;
 //! * the signer, a device id;
-//! * a signature set of suite 3 (Ed25519 and ML-DSA-87) over `signer || context || sealed body`,
-//!   under the domain `azlin-strong-envelope-v1`.
+//! * the context ([`Ctx`]): whose key is inside, its number and its id. The owner of the envelope is asked for the
+//!   same three, so an envelope opens only as the key that it says;
+//! * the sealed body, an `AZX` envelope of azlin-crypto (`seal::seal_to`) under suite 3 (P-384 and ML-KEM-1024,
+//!   XChaCha20-Poly1305). The context is bound into it;
+//! * a signature set of suite 3 (Ed25519 and ML-DSA-87) over the first three, under the domain
+//!   `azlin-strong-envelope-v1`.
 //!
-//! The keys come from the seeds a member already has (`KeyBundle`), so no new secret is stored:
-//! the Ed25519 key of the strong signer IS the key of the classic signer, the ML-DSA-87 seed and
-//! the KEM seed are derived from the old seeds under their own contexts. A strong public key
-//! ([`StrongPublic`], 4,291 bytes) is what a registry has to carry beside the old columns.
+//! **Who asks what.** The server asks the signature, the context and the recipient before it stores one
+//! ([`StrongEnvelope::check`]). Whoever opens one compares the key inside with the one that the signed log or list
+//! names. So nobody has to ask whether the device that made it is still in the log.
 //!
-//! Nothing here names a primitive crate. A weaker suite is written only through
-//! [`wrap_for_peer`], for a named peer with an active rule of the policy (visible, logged and
-//! expiring). The suites a reader accepts are the policy's list: an unknown suite is an error.
+//! The keys come from the seeds that a member already has (`KeyBundle`), so there is no second secret to store: the
+//! Ed25519 key is made from the signing seed, and the seed of ML-DSA-87 and that of the KEM are derived from the
+//! seeds under contexts of their own. A strong public key ([`StrongPublic`]) has 4,291 bytes.
 //!
-//! Sizes with a 32-byte plaintext: the sealed body is 1,765 bytes, the signature set 4,765 bytes,
-//! the whole envelope about 6,600 bytes. The classic envelope of algorithm 1 is a few hundred.
+//! Nothing here names a primitive crate. A weaker suite is written only through [`wrap_for_peer`], for a named peer
+//! with an active rule of the policy (visible, logged and expiring). The suites that a reader accepts are the
+//! policy's list: an unknown suite is an error.
 //!
-//! Caller: INT-S15-1 (every new wrap of a member, group or space key), S15c1 (through
-//! `to_plaintext` of the keys), the upgrade of an old envelope on first unlock ([`upgrade`]).
+//! Sizes with a 32-byte plaintext: the sealed body has 1,765 bytes, the signature set 4,765 bytes, the whole
+//! envelope about 6,700 bytes.
+//!
+//! Caller: [`person`], [`space`], [`hierarchy`], and through them everybody who makes or opens a wrapped key.
 
 use core::fmt;
 
@@ -41,31 +40,27 @@ use azul_crypto::rng::Rng;
 use azul_crypto::seal;
 use azul_crypto::sig::{self, sig_public_len, Reason, SigSet, SigningKeys, Verdict, VerifyKeys};
 use azul_crypto::{KeyId as AzxKeyId, SuiteId};
-#[cfg(any(test, feature = "test-support"))]
-use std::collections::BTreeMap;
-
 use zeroize::Zeroizing;
 
-use crate::envelope::{open as open_classic, Envelope, OpenError, RecipientSecret, MAX_CTX_LEN};
-use crate::error::{DirectoryError, EntropyError};
-use crate::ids::{DeviceId, SpaceId};
+use crate::envelope::RecipientSecret;
+use crate::error::EntropyError;
+use crate::ids::{DeviceId, KeyId};
 use crate::recovery::RecoveryError;
 use crate::seam::Entropy;
 use crate::secret::Secret;
-use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
-use crate::space::{check_link_pair, SpaceKey};
+use crate::sign::SignKeypair;
 
-/// Which key an envelope holds. It is signed with the envelope and bound to what is sealed.
-pub use crate::envelope::{Ctx, CtxKind};
+pub use ctx::{Ctx, Holds, KeyWrap, WrapName};
 /// The seeds of a person or a device, and why a key was refused.
 pub use crate::member::{KeyBundle, KeyError};
 
 pub mod check;
+mod ctx;
 pub mod hierarchy;
 pub mod person;
 pub mod recovery;
+mod ring;
 pub mod space;
-pub mod texts;
 
 /// The suite of the strong lane: P-384 and ML-KEM-1024 to seal, Ed25519 and ML-DSA-87 to sign.
 ///
@@ -101,19 +96,20 @@ pub enum StrongError {
     Entropy(EntropyError),
     /// The bytes are not a strong envelope or a strong public key (the field says where).
     Malformed(&'static str),
-    /// The envelope is for another context than the caller expects. Checked before anything else.
+    /// The envelope says that it holds another key than the one that is asked for. Checked before anything else.
     CtxMismatch,
+    /// The public key to which something is to be sealed is no key. The app looks up whose it is and can say
+    /// "take this tablet out".
+    BadReceiver {
+        /// Its id ([`KeyId::of_kem`]).
+        to: KeyId,
+    },
     /// Another device signed the envelope than the one that signed the entry beside it.
     OtherSigner,
     /// The envelope is wrapped to another key than the one that the row names.
     OtherRecipient,
-    /// The device directory refused: an unknown signer, a key not active yet, a revoked key, a
-    /// directory that cannot answer.
-    Directory(DirectoryError),
     /// The signature set did not verify, and why.
     Unverified(Reason),
-    /// The old envelope of an upgrade could not be opened.
-    Classic(OpenError),
     /// A key refused: another space, a number that is not the next, another key than the one that the log names.
     Key(KeyError),
     /// The recovery code or a share of it refused: a bad text, a split that cannot be made, a
@@ -129,12 +125,11 @@ impl fmt::Display for StrongError {
             StrongError::Crypto(e) => write!(f, "{e}"),
             StrongError::Entropy(e) => write!(f, "{e}"),
             StrongError::Malformed(field) => write!(f, "the strong envelope is malformed: {field}"),
-            StrongError::CtxMismatch => f.write_str("the envelope is for another context"),
+            StrongError::CtxMismatch => f.write_str("the envelope holds another key"),
+            StrongError::BadReceiver { to } => write!(f, "the public key {to} is no key"),
             StrongError::OtherSigner => f.write_str("another device signed the envelope"),
             StrongError::OtherRecipient => f.write_str("the envelope is wrapped to another key"),
-            StrongError::Directory(e) => write!(f, "{e}"),
             StrongError::Unverified(reason) => write!(f, "the signature set did not verify: {reason:?}"),
-            StrongError::Classic(e) => write!(f, "the old envelope did not open: {e}"),
             StrongError::Key(e) => write!(f, "{e}"),
             StrongError::Code(e) => write!(f, "{e}"),
             StrongError::Ways(e) => write!(f, "{e}"),
@@ -311,89 +306,23 @@ impl fmt::Debug for StrongKeys {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The directory seam
-// ---------------------------------------------------------------------------------------------
-
-/// The seam through which a verifier finds the strong public keys of a device ("which signature
-/// keys were valid for `device` at `at`"). There is no default: every refusal of the directory
-/// stops the verification with its own error.
-///
-/// Seam: the registry (S9) and the team log (S17) answer it; `open` calls it.
-pub trait StrongDirectory {
-    /// The signature keys of `device` at `at`.
-    fn verify_keys(&self, device: &DeviceId, at: VerifyAt) -> Result<VerifyKeys, DirectoryError>;
-}
-
-/// A [`StrongDirectory`] a test fills by hand: a device is active, revoked or absent, and the
-/// whole directory can be switched off.
-///
-/// Under the feature `test-support`.
-///
-/// Seam: tests of every lane that opens a strong envelope.
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Debug, Default)]
-pub struct MapStrongDirectory {
-    entries: BTreeMap<DeviceId, (VerifyKeys, bool)>,
-    unavailable: bool,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl MapStrongDirectory {
-    /// An empty directory.
-    pub fn new() -> MapStrongDirectory {
-        MapStrongDirectory::default()
-    }
-
-    /// Adds a device whose keys are valid at every time and position.
-    pub fn insert_active(&mut self, device: DeviceId, keys: VerifyKeys) {
-        self.entries.insert(device, (keys, false));
-    }
-
-    /// Marks a device as revoked (at every point asked about).
-    pub fn revoke(&mut self, device: &DeviceId) {
-        if let Some(entry) = self.entries.get_mut(device) {
-            entry.1 = true;
-        }
-    }
-
-    /// While `unavailable` is true every question is answered `Unavailable`.
-    pub fn set_unavailable(&mut self, unavailable: bool) {
-        self.unavailable = unavailable;
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl StrongDirectory for MapStrongDirectory {
-    fn verify_keys(&self, device: &DeviceId, _at: VerifyAt) -> Result<VerifyKeys, DirectoryError> {
-        if self.unavailable {
-            return Err(DirectoryError::Unavailable);
-        }
-        match self.entries.get(device) {
-            None => Err(DirectoryError::Unknown),
-            Some((_, true)) => Err(DirectoryError::Revoked),
-            Some((keys, false)) => Ok(keys.clone()),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
 // The envelope
 // ---------------------------------------------------------------------------------------------
 
 /// Where a wrap goes: the recipient's KEM key and the context the key is bound to.
 ///
-/// Caller: `wrap`, `wrap_for_peer`, `upgrade`.
+/// Caller: `wrap`, `wrap_for_peer`.
 #[derive(Clone, Copy, Debug)]
 pub struct Target<'a> {
     /// The recipient's KEM public key.
     pub to: &'a KemPublic,
-    /// The context of the key (`space/<id>/<epoch>` and so on).
+    /// Which key it is.
     pub ctx: &'a Ctx,
 }
 
 /// Who signs a wrap: the device and its strong keys.
 ///
-/// Caller: `wrap`, `wrap_for_peer`, `upgrade`.
+/// Caller: `wrap`, `wrap_for_peer`.
 #[derive(Clone, Copy, Debug)]
 pub struct Signer<'a> {
     /// The signing device.
@@ -415,11 +344,11 @@ pub struct StrongEnvelope {
 
 /// The bytes a signature set covers: the signer, the context and the sealed body, each framed.
 fn signed_message(signer: &DeviceId, ctx: &Ctx, sealed: &[u8]) -> Vec<u8> {
-    let text = ctx.as_str().as_bytes();
+    let text = ctx.to_string();
     let mut out = Vec::with_capacity(16 + 2 + text.len() + sealed.len());
     out.extend_from_slice(signer.as_bytes());
     out.extend_from_slice(&u16::try_from(text.len()).unwrap_or(u16::MAX).to_be_bytes());
-    out.extend_from_slice(text);
+    out.extend_from_slice(text.as_bytes());
     out.extend_from_slice(sealed);
     out
 }
@@ -432,9 +361,9 @@ impl StrongEnvelope {
         &self.signer
     }
 
-    /// The context the key is bound to.
+    /// Which key it says it holds.
     ///
-    /// Caller: INT-S15-1.
+    /// Caller: `azlin_groupkeys::Wrap::fits_its_place`, a server.
     pub fn ctx(&self) -> &Ctx {
         &self.ctx
     }
@@ -472,14 +401,14 @@ impl StrongEnvelope {
     ///
     /// Caller: INT-S15-1.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let text = self.ctx.as_str().as_bytes();
+        let text = self.ctx.to_string();
         let sigs = self.sigs.to_bytes();
         let mut out = Vec::with_capacity(4 + 1 + 16 + 2 + text.len() + 4 + self.sealed.len() + 4 + sigs.len());
         out.extend_from_slice(&MAGIC);
         out.push(FMT_VER);
         out.extend_from_slice(self.signer.as_bytes());
         out.extend_from_slice(&u16::try_from(text.len()).unwrap_or(u16::MAX).to_be_bytes());
-        out.extend_from_slice(text);
+        out.extend_from_slice(text.as_bytes());
         out.extend_from_slice(&u32::try_from(self.sealed.len()).unwrap_or(u32::MAX).to_be_bytes());
         out.extend_from_slice(&self.sealed);
         out.extend_from_slice(&u32::try_from(sigs.len()).unwrap_or(u32::MAX).to_be_bytes());
@@ -504,9 +433,9 @@ impl StrongEnvelope {
         }
         let signer = DeviceId::from_bytes(reader.array::<16>("strong-signer")?);
         let ctx_len = usize::from(reader.u16("strong-ctx-length")?);
-        cap("context", ctx_len, MAX_CTX_LEN)?;
+        cap("context", ctx_len, ctx::CTX_MOST)?;
         let text = core::str::from_utf8(reader.take(ctx_len, "strong-ctx")?).map_err(|_| StrongError::Malformed("strong-ctx"))?;
-        let ctx = Ctx::parse(text).map_err(|_| StrongError::Malformed("strong-ctx"))?;
+        let ctx = Ctx::parse(text).ok_or(StrongError::Malformed("strong-ctx"))?;
         let sealed_len = reader.u32("strong-sealed-length")?;
         let sealed = reader.take(sealed_len as usize, "strong-sealed")?.to_vec();
         let sigs_len = reader.u32("strong-sigs-length")?;
@@ -568,23 +497,23 @@ fn seal_and_sign(
     ent: &mut dyn Entropy,
 ) -> Result<(StrongEnvelope, Option<RuleUse>), StrongError> {
     let mut rng = EntropyRng::new(ent);
-    let context = target.ctx.as_str().as_bytes();
-    let (sealed, weaker_by) = match peer {
-        Some(peer) => match seal::seal_to_peer(policy, peer, target.to, context, plaintext, &mut rng) {
-            Ok(sealed) => (sealed.bytes, sealed.weaker_by),
-            Err(error) => return Err(rng.explain(error)),
-        },
-        None => match seal::seal_to(policy, target.to, context, plaintext, &mut rng) {
-            Ok(bytes) => (bytes, None),
-            Err(error) => return Err(rng.explain(error)),
-        },
+    let text = target.ctx.to_string();
+    let context = text.as_bytes();
+    let sealed = match peer {
+        Some(peer) => seal::seal_to_peer(policy, peer, target.to, context, plaintext, &mut rng).map(|sealed| (sealed.bytes, sealed.weaker_by)),
+        None => seal::seal_to(policy, target.to, context, plaintext, &mut rng).map(|bytes| (bytes, None)),
+    };
+    let (sealed, weaker_by) = match sealed {
+        Ok(sealed) => sealed,
+        Err(CryptoError::BadKey(_)) => return Err(StrongError::BadReceiver { to: KeyId::of_kem(target.to) }),
+        Err(error) => return Err(rng.explain(error)),
     };
     let message = signed_message(signer.device, target.ctx, &sealed);
     let sigs = match sig::sign(policy, &signer.keys.sign, STRONG_ENVELOPE_DOMAIN, &message, &mut rng) {
         Ok(sigs) => sigs,
         Err(error) => return Err(rng.explain(error)),
     };
-    let envelope = StrongEnvelope { signer: *signer.device, ctx: target.ctx.clone(), sealed, sigs };
+    let envelope = StrongEnvelope { signer: *signer.device, ctx: *target.ctx, sealed, sigs };
     Ok((envelope, weaker_by))
 }
 
@@ -622,61 +551,18 @@ pub fn wrap_for_peer(
     seal_and_sign(policy, Some(peer), target, plaintext, signer, ent)
 }
 
-/// Opens a strong envelope with the recipient's keys.
+/// Opens an envelope with `me`, if it says that it holds `expect`. Whoever calls this compares what is inside
+/// with the id in `expect`. The signature is not asked here, a server asks it ([`StrongEnvelope::check`]).
 ///
-/// The checks run in this order, and each failure stops the call with its own error: that the
-/// context is `expect` (`CtxMismatch`: before anything else), that the sealed body is an `AZX`
-/// envelope, the signer's keys through `dir` at `at` (the directory errors), the signature set
-/// (`Unverified` with the reason), and last the key exchange and the cipher (`Crypto`, with the
-/// policy deciding which suites are read; an unknown suite is `UnknownSuite`). Nothing is
-/// decrypted before the signature has verified.
+/// # Errors
 ///
-/// `at` is where the signer's key is asked for. A recovery passes the point of the write.
-///
-/// Caller: INT-S15-1 (every open of a new wrap).
-pub fn open(
-    policy: &Policy,
-    envelope: &StrongEnvelope,
-    keys: &StrongKeys,
-    expect: &Ctx,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<Zeroizing<Vec<u8>>, StrongError> {
-    open_with(policy, envelope, &keys.kem, expect, dir, at)
-}
-
-/// As [`open`], with the KEM secret alone: for a recipient that has no signing keys of its own,
-/// a group key or an epoch of a space.
-///
-/// Caller: `open`, `person::open_older`.
-pub fn open_with(
-    policy: &Policy,
-    envelope: &StrongEnvelope,
-    kem: &KemSecret,
-    expect: &Ctx,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<Zeroizing<Vec<u8>>, StrongError> {
-    verify_envelope(policy, envelope, expect, dir, at)?;
-    seal::open(policy, kem, expect.as_str().as_bytes(), &envelope.sealed).map_err(StrongError::Crypto)
-}
-
-/// The checks of [`open_with`] that need no secret: the context, the header of the sealed body,
-/// the signer's keys and the signature set. A caller that has to pay for its KEM key (a key made
-/// from a password) runs these first.
-fn verify_envelope(
-    policy: &Policy,
-    envelope: &StrongEnvelope,
-    expect: &Ctx,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<(), StrongError> {
+/// `CtxMismatch`: it says that it holds another key. `Crypto`: `me` does not open it, a byte was changed, or
+/// the policy does not read this suite.
+fn unseal(policy: &Policy, envelope: &StrongEnvelope, expect: &Ctx, me: &KemSecret) -> Result<Zeroizing<Vec<u8>>, StrongError> {
     if envelope.ctx != *expect {
         return Err(StrongError::CtxMismatch);
     }
-    let _header = envelope.header()?;
-    let verify_keys = dir.verify_keys(&envelope.signer, at).map_err(StrongError::Directory)?;
-    verify_with(policy, envelope, &verify_keys)
+    seal::open(policy, me, expect.to_string().as_bytes(), &envelope.sealed).map_err(StrongError::Crypto)
 }
 
 /// Whether these keys signed the envelope as it is.
@@ -686,70 +572,6 @@ fn verify_with(policy: &Policy, envelope: &StrongEnvelope, keys: &VerifyKeys) ->
         Verdict::Verified(_) => Ok(()),
         Verdict::Unverified(failure) => Err(StrongError::Unverified(failure.reason)),
     }
-}
-
-/// The old envelope an upgrade reads: an envelope of algorithm 1 or 2, the recipient secret that
-/// opens it, the context it was made for, and the directory that knows its signer.
-///
-/// Caller: `upgrade`.
-#[derive(Clone, Copy)]
-pub struct ClassicSource<'a> {
-    /// The old envelope.
-    pub envelope: &'a Envelope,
-    /// The secret that opens it.
-    pub me: &'a RecipientSecret,
-    /// The context the old envelope was made for.
-    pub ctx: &'a Ctx,
-    /// The directory of the old signing keys.
-    pub dir: &'a dyn DeviceDirectory,
-    /// Where the old signer's key is asked for.
-    pub at: VerifyAt,
-}
-
-/// Opens an old envelope of algorithm 1 or 2 and wraps the same plaintext under suite 3: the
-/// rewrap of a key on first unlock. The old envelope is read as suite 1 (or 2) and never written
-/// again. The caller stores the new one beside or in place of the old.
-///
-/// Caller: INT-S15-1 (the first unlock of an account that holds old wraps).
-pub fn upgrade(
-    policy: &Policy,
-    source: &ClassicSource<'_>,
-    target: &Target<'_>,
-    signer: &Signer<'_>,
-    ent: &mut dyn Entropy,
-) -> Result<StrongEnvelope, StrongError> {
-    let plaintext = open_classic(source.envelope, source.me, source.ctx, source.dir, source.at).map_err(StrongError::Classic)?;
-    wrap(policy, target, &plaintext, signer, ent)
-}
-
-// ---------------------------------------------------------------------------------------------
-// The epoch chain
-// ---------------------------------------------------------------------------------------------
-
-/// Seals epoch `older` under epoch `newer`: a chain link of the strong lane. The link is a strong
-/// envelope for the context `chain/<space>/epoch/<n>` (n the older epoch), sealed to the suite-3
-/// key pair that `newer` derives from its own seal seed and signed by the strong keys of `signer`.
-/// The holder of the newest key reads every older epoch ([`space::SpaceRing::open`]).
-///
-/// The derived pair is never published: the registry holds the key id of a bundle, and the public
-/// half exists only in the memory of a holder of the seal seed. `newer` must follow `older` by
-/// exactly one epoch in the same space, with dedup material that fits a rotation: refused before
-/// anything is drawn.
-///
-/// Caller: [`space::make_missing`].
-pub fn chain_wrap(
-    policy: &Policy,
-    older: &SpaceKey,
-    newer: &SpaceKey,
-    space: &SpaceId,
-    signer: &Signer<'_>,
-    ent: &mut dyn Entropy,
-) -> Result<StrongEnvelope, StrongError> {
-    check_link_pair(older, newer, space).map_err(StrongError::Key)?;
-    let (public, _secret) = kem_of(&newer.chain_secret())?;
-    let plaintext = older.to_plaintext();
-    let ctx = Ctx::chain(space, older.epoch);
-    wrap(policy, &Target { to: &public, ctx: &ctx }, plaintext.expose(), signer, ent)
 }
 
 #[cfg(test)]
@@ -781,5 +603,5 @@ mod person_test;
 mod space_test;
 
 #[cfg(test)]
-#[path = "texts_test.rs"]
-mod texts_test;
+#[path = "ctx_test.rs"]
+mod ctx_test;

@@ -63,13 +63,12 @@ fn s9a_entitlement_state_is_active_or_lapsed_and_strict() {
     assert_eq!(EntitlementState::Active.to_string(), "active");
 }
 
-/// The words of S9b's `RefreshRefusal` (its brief, section 4): exactly these eleven, lower-case
+/// The words of S9b's `RefreshRefusal` (its brief, section 4): exactly these ten, lower-case
 /// snake case, unique, and each round-trips.
 #[test]
-fn s9a_refusal_words_are_the_eleven_words_of_the_refresh_refusals() {
+fn s9a_refusal_words_are_the_ten_words_of_the_refresh_refusals() {
     let listed = [
         "unauthorized",
-        "token_reuse",
         "credentials_revoked",
         "device_pending",
         "account_locked",
@@ -98,10 +97,11 @@ fn s9a_refusal_words_are_the_eleven_words_of_the_refresh_refusals() {
         "banned",
         "archived",
         "locked",
-        "TOKEN_REUSE",
-        "token reuse",
+        "token_reuse",
+        "SSO_STALE",
+        "sso stale",
         "",
-        "token_reuse ",
+        "sso_stale ",
     ] {
         assert_eq!(
             bad.parse::<RefusalWord>(),

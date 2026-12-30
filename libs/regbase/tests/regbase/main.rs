@@ -12,6 +12,7 @@ mod document;
 mod enums;
 mod hardware;
 mod ids;
+mod outside;
 mod places;
 mod proof;
 mod signed;

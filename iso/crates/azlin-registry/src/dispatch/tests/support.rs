@@ -3,8 +3,8 @@
 
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AccountKind, AnchorSet, ClientVersion, CredentialNonce, KeyEpoch, LeaderTime, MetaGroupId,
-    SignedBytes, SignerId, TokenHash,
+    AccountId, AccountKind, AnchorSet, ClientVersion, CredentialNonce, KeyEpoch, LeaderTime,
+    MetaGroupId, SignedBytes, SignerId, TokenHash,
 };
 use azlin_seams::{SigAlg, SignatureVerifier, VerifyError};
 use azlin_teamlog::PasskeyParty;
@@ -13,6 +13,7 @@ use crate::account::{
     EntitlementError, EntitlementFacts, EntitlementVerifier, KeyRevocationFacts,
     KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier, PolicyDefaults,
 };
+use crate::dispatch::spaces::NoMemory;
 use crate::dispatch::team_log::RecentTeams;
 use crate::dispatch::{Checks, Command, Entry, Refresh};
 use crate::policy::AccountPolicy;
@@ -31,6 +32,7 @@ impl EntitlementVerifier for SaysNo {
     fn verify(
         &self,
         _signed: &SignedBytes,
+        _account: &AccountId,
         _anchors: &AnchorSet,
         _now: LeaderTime,
     ) -> Result<EntitlementFacts, EntitlementError> {
@@ -88,6 +90,7 @@ pub static CHECKS: Checks<'static> = Checks {
     signatures: &SaysNo,
     passkeys: &NOBODY,
     teams: &TEAMS,
+    spaces: &NoMemory,
 };
 
 /// A memory for one team.

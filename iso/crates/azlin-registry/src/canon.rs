@@ -29,14 +29,14 @@
 //! names and (under `testkit`) its one-field mutations; `registry_tables!` the tables of section 5.3
 //! with their columns; `closed_enum!` a closed set of words with tags.
 
-use azlin_keys::{Epoch, Span, UnixTime};
+use azlin_keys::{ChainSeq, Epoch, Span, UnixTime};
 use azlin_regbase::{
     strong_columns_len_max, AccountId, AccountKind, AccountRole, AnchorSet, AnchorsFrom,
-    ClientVersion, CredentialNonce, DayStart, DeviceId, FamilyId, Features, Generation, GroupId,
-    HardwareChip, HardwareKey, HardwareKind, KeyEpoch, KeyWindow, LogIndex, MapEpoch, MapHash,
-    MapMark, MemberId, MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, RegionId, RegionSet,
-    SealPublic, SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns,
-    TokenHash, UsedHashes, VoterId, SMALL_TEXT_MAX, USED_HASHES_KEPT,
+    ClientVersion, CredentialNonce, DayStart, DeviceId, Features, GroupId, HardwareChip,
+    HardwareKey, HardwareKind, KeyEpoch, KeyWindow, LogIndex, MapEpoch, MapHash, MapMark, MemberId,
+    MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealPublic,
+    SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns, VoterId,
+    SMALL_TEXT_MAX,
 };
 use azlin_seams::{ByteCount, Hash48};
 
@@ -343,9 +343,7 @@ canon_id!(AccountId, 16);
 canon_id!(MemberId, 16);
 canon_id!(DeviceId, 16);
 canon_id!(GroupId, 16);
-canon_id!(FamilyId, 16);
 canon_id!(CredentialNonce, 16);
-canon_id!(TokenHash, 32);
 canon_id!(SignerId, 48);
 canon_id!(Hash48, 48);
 
@@ -368,8 +366,8 @@ canon_counter!(MetaGroupId, u16);
 canon_counter!(MetaGroupEpoch, u64);
 canon_counter!(LogIndex, u64);
 canon_counter!(KeyEpoch, u32);
-canon_counter!(Generation, u32);
 canon_counter!(PolicyEpoch, u32);
+canon_counter!(ChainSeq, u64);
 canon_counter!(RegionId, u16);
 
 impl Canon for Epoch {
@@ -484,20 +482,6 @@ impl Canon for RegionSet {
             return Err(CanonError::BadValue("RegionSet"));
         }
         Ok(set)
-    }
-}
-
-impl Canon for UsedHashes {
-    fn put(&self, w: &mut Writer) {
-        self.as_slice().to_vec().put(w);
-    }
-
-    fn get(r: &mut Reader<'_>) -> Result<UsedHashes, CanonError> {
-        let hashes = Vec::<TokenHash>::get(r)?;
-        if hashes.len() > USED_HASHES_KEPT {
-            return Err(CanonError::BadValue("UsedHashes"));
-        }
-        UsedHashes::new(hashes).map_err(|_| CanonError::BadValue("UsedHashes"))
     }
 }
 

@@ -1,13 +1,36 @@
-//! Links for the browser test (test/run.mjs): an encrypted drive in memory, links to its files, and what lies in its
-//! bucket written to a folder that a small server hands out.
+//! Links for the browser test (test/run.mjs), of both kinds.
 //!
 //!     cargo run -p azlin-link-page --example links -- FOLDER http://127.0.0.1:PORT
 //!
-//! FOLDER/bucket/ gets the objects, FOLDER/links.json the links by name (`#...`, the part behind the page).
+//! An encrypted drive in memory, links to its files, and what lies in its bucket written to a folder that a small server
+//! hands out. FOLDER/bucket/ gets the objects, FOLDER/links.json the links by name (`#...`, the part behind the page).
+//!
+//!     cargo run -p azlin-link-page --example links -- answer
+//!
+//! Stands in for a storage with one link. It reads lines of JSON and answers each one with a line:
+//!
+//! ```text
+//! {"begin": "password", "base": "http://127.0.0.1:4000"}   {"link": "http://127.0.0.1:4000/l/ab...#...", "big": "5f0c..."}
+//! {"connection": 1, "frame": "0a4c..."}                    {"answer": "0a4c..."}
+//! {"does": "sleep"}                                        {}
+//! ```
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    io::{BufRead as _, Write as _},
+    path::Path,
+    sync::Arc,
+};
 
-use azcloud_kit::page_links::{make, stop, LinkTicket, Signs, Wish};
+use azcloud_kit::page_links::{make, stop, Signs, Wish};
+use azlin_keys::SeededEntropy;
+use azlin_linkkit::testing::{manifest, Connection, Storage, NOON};
+use azlin_wire::{
+    ids::RequestId,
+    values::{Setting, Switch},
+    verbs::{Guesses, LinkOpened, LoginOutcome, Rights},
+};
 use azul_storage::{
     crypto::DriveKey,
     encrypted::{EncryptedDrive, MemoryIndex},
@@ -17,6 +40,7 @@ use azul_storage::{
     time::now_unix,
     Drive, DriveError,
 };
+use serde_json::{json, Value};
 
 struct Bucket(String);
 
@@ -76,9 +100,102 @@ const PNG: &[u8] = &[
     0xb0, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
 ];
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    hex(&azul_crypto::compat::sha256(bytes))
+}
+
+fn unhex(text: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    let byte = |pair: &[u8]| -> Result<u8, Box<dyn Error>> { Ok(u8::from_str_radix(std::str::from_utf8(pair)?, 16)?) };
+    text.as_bytes().chunks(2).map(byte).collect()
+}
+
+/// The length of the pieces of a file: the large one has a dozen.
+const PIECE: usize = 256 << 10;
+
+/// The storage before a visit begins. The name says what is special about its link.
+fn scene(name: &str) -> Result<Storage, Box<dyn Error>> {
+    let big = noise(3_000_000);
+    let files: [(&str, &[u8]); 3] =
+        [("Offer/letter.txt", "Grüße aus Köln\n".as_bytes()), ("Offer/red.png", PNG), ("Offer/deep/big.bin", &big)];
+    let one = &files[1..2];
+    let password = matches!(name, "password" | "tries" | "tries_of_all").then_some("apfel baum");
+    let shown = if name == "look" { one } else { &files[..] };
+    let mut storage = Storage::new(shown, password, None, PIECE, &mut SeededEntropy::from_u64(1));
+    let too_many = |whose| LoginOutcome::TooMany { whose, until: NOON };
+    match name {
+        "folder" | "password" => {}
+        "devices" => storage.counts_devices = true,
+        "look" => {
+            storage.open.rights = Rights::PreviewOnly;
+            storage.open.watermark = Switch::On;
+        }
+        "takes files" => storage.open.request = Setting::Is(RequestId::from_bytes([3; 16])),
+        "app" => storage.face.app_only = Switch::On,
+        "named" => storage.face.open_log = Switch::On,
+        "ended" => storage.says.push_back(LinkOpened::Ended),
+        "tries" => storage.login_says.push_back(too_many(Guesses::Yours)),
+        "tries_of_all" => storage.login_says.push_back(too_many(Guesses::Everybodys)),
+        other => return Err(format!("there is no link {other:?}").into()),
+    }
+    Ok(storage)
+}
+
+/// The links of a storage, one after the other: each `begin` ends the one before.
+fn answer() -> Result<(), Box<dyn Error>> {
+    let mut storage = scene("folder")?;
+    let mut connections: BTreeMap<u64, Connection> = BTreeMap::new();
+    for line in std::io::stdin().lock().lines() {
+        let said: Value = serde_json::from_str(&line?)?;
+        let word = |key: &str| said[key].as_str().unwrap_or_default();
+        let answer = if let Some(name) = said["begin"].as_str() {
+            storage = scene(name)?;
+            connections.clear();
+            json!({ "link": Storage::link(word("base")).to_text().as_str(), "big": sha256(&noise(3_000_000)) })
+        } else if let Some(number) = said["connection"].as_u64() {
+            let connection = connections.entry(number).or_default();
+            json!({ "answer": hex(&storage.answer_on(connection, &unhex(word("frame"))?)) })
+        } else {
+            match word("does") {
+                // The time of every credential is over.
+                "sleep" => storage.credentials += 1,
+                // A file came into the folder, and the others went.
+                "newer" => {
+                    let mut entropy = SeededEntropy::from_u64(9);
+                    let newer = Storage::new(&[("new.txt", b"new"), ("newer.txt", b"newer")], None, None, PIECE, &mut entropy);
+                    storage.packs.extend(newer.packs);
+                    storage.list = newer.list;
+                    storage.open.manifest = manifest(2);
+                    storage.credentials += 1;
+                }
+                "end" => {
+                    storage.says.push_back(LinkOpened::Ended);
+                    storage.credentials += 1;
+                }
+                other => return Err(format!("the storage cannot do {other:?}").into()),
+            }
+            json!({})
+        };
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{answer}")?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [folder, address] = &args[..] else { return Err("usage: links FOLDER ADDRESS".into()) };
+    match &args[..] {
+        [word] if word == "answer" => answer(),
+        [folder, address] => of_a_bucket(folder, address),
+        _ => Err("usage: links FOLDER ADDRESS | links answer".into()),
+    }
+}
+
+fn of_a_bucket(folder: &str, address: &str) -> Result<(), Box<dyn Error>> {
     let bucket: Arc<dyn Drive> = Arc::new(MemoryBucket::new());
     let drive = EncryptedDrive::new(Arc::clone(&bucket), DriveKey::generate()?, Arc::new(MemoryIndex::new()));
     // When one of these runs it asks the bucket, which writes it down.
@@ -110,9 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("{name} is stored as it is: the test would show nothing").into());
         }
     }
-    let signs = Bucket(address.clone());
-    // The page test stands in for the token server too: a ticket is the id of the list there.
-    let ticket = |list: &str| Ok(LinkTicket::new(format!("{address}/l/{list}"), [7; 32]));
+    let signs = Bucket(address.to_string());
     let mut links = BTreeMap::new();
     for (name, path, password) in [
         ("file", "one/letter.txt", None),
@@ -124,11 +239,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("page", "folder/page.html", None),
         ("stopped", "one/letter.txt", None),
         ("damaged", "folder/deep/big.bin", None),
-        ("served", "folder/", Some("apfel baum")),
-        ("served many", "many/", None),
     ] {
-        let (by, days) = if name.starts_with("served") { (Signs::Server(&ticket), 300) } else { (Signs::Storage(&signs), 1) };
-        let made = make(&drive, by, "x:", &Wish { paths: &[path], ends: now_unix() + days * 86_400, password, signer: None })?;
+        let wish = Wish { paths: &[path], ends: now_unix() + 86_400, password, signer: None };
+        let made = make(&drive, Signs::Storage(&signs), "x:", &wish)?;
         if name == "stopped" {
             stop(bucket.as_ref(), &made.id)?;
         }
@@ -142,7 +255,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let digests: BTreeMap<&str, String> = files
         .iter()
         .filter(|(path, _)| !path.starts_with("many/"))
-        .map(|(path, bytes)| (path.as_str(), azul_crypto::compat::sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()))
+        .map(|(path, bytes)| (path.as_str(), sha256(bytes)))
         .collect();
     std::fs::write(Path::new(folder).join("links.json"), serde_json::to_vec_pretty(&links)?)?;
     std::fs::write(Path::new(folder).join("files.json"), serde_json::to_vec_pretty(&digests)?)?;

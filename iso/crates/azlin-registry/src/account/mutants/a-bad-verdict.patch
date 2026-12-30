@@ -5,13 +5,12 @@
 diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
 --- a/iso/crates/azlin-registry/src/account/entitlement.rs
 +++ b/iso/crates/azlin-registry/src/account/entitlement.rs
-@@ -271,7 +271,19 @@
-             return Ok(refused(AccountRefusal::IssuedInTheFuture));
-         }
-         Err(EntitlementError::KeyRevoked) => return Ok(refused(AccountRefusal::KeyRevoked)),
--        Err(_) => return Ok(refused(AccountRefusal::BadEntitlement)),
-+        Err(_) => EntitlementFacts {
-+            whom: EntitlementFor::Account(cmd.account),
+@@ -282,7 +282,18 @@
+             | EntitlementError::UnknownKey
+             | EntitlementError::KeyWindow
+             | EntitlementError::BadSignature,
+-        ) => return Ok(refused(AccountRefusal::BadEntitlement)),
++        ) => EntitlementFacts {
 +            kind: AccountKind::Personal,
 +            seats: 1,
 +            quota: ByteCount::ZERO,
@@ -24,5 +23,5 @@ diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/a
 +            version: u64::MAX,
 +        },
      };
-     // One that is made out for the first who shows a secret comes in with the first entry of a team log, which
-     // brings the secret, and not in this way.
+     if issued_too_late(facts.issued_at, ctx.now) {
+         return Ok(refused(AccountRefusal::IssuedInTheFuture));

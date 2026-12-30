@@ -7,7 +7,7 @@ use azlin_regbase::{
     AccountKind, DayStart, EntitlementState, Features, KeyWindow, LogIndex, MetaGroupId, RegionSet,
 };
 use azlin_registry::account::{apply_entitlement, files, Files, PolicyDefaults};
-use azlin_registry::testkit::Fixture;
+use azlin_registry::testkit::{from_map, Fixture};
 use azlin_registry::{
     AccountPolicy, AccountRow, ApplyCtx, Change, MemRegistry, RegistryRead, RegistryStore,
 };
@@ -92,6 +92,7 @@ impl Group {
         let anchors = AnchorSet {
             payments: vec![payments],
             operator: vec![operator],
+            from: from_map(1),
             ..AnchorSet::empty()
         };
         registry.commit(&[Change::PutAnchors(anchors)]).unwrap();

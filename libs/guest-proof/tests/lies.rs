@@ -337,7 +337,7 @@ fn only_the_two_rows_beside_it_show_that_somebody_is_not_there() {
     let stood = phone.knows.device(&device(9), &member(9), &at);
     assert_eq!(stood, Read::NotThere);
 
-    // The neighbours of device 9 say nothing about device 3, which is there.
+    // The neighbours of device 9 are not those of device 3, which is there.
     let (head, about_nine) = theirs.answers(&servers, &whose(9));
     let mut other = Phone::of(&servers, &theirs);
     let taken = other.takes(&whose(3), &head, &about_nine, theirs.now());
@@ -364,7 +364,7 @@ fn somebody_who_has_no_row_any_more_is_a_lie() {
     assert_eq!(taken, Err(NoProof::RowIsGone));
 }
 
-/// One byte of a signature is another one, two entries change places, or one comes from a place behind the head.
+/// One byte of a signature is another one, an entry comes a second time, or one comes from behind the head.
 #[test]
 fn entries_that_were_changed_are_refused() {
     let servers = Servers::default();
@@ -391,9 +391,9 @@ fn entries_that_were_changed_are_refused() {
         "{refused:?}"
     );
 
-    let mut turned = sent.clone();
-    turned.swap(1, 2);
-    let refused = says(with(turned));
+    let mut twice = sent.clone();
+    twice.push(sent[1].clone());
+    let refused = says(with(twice));
     assert!(
         matches!(refused, Err(NoProof::OutOfOrder { .. })),
         "{refused:?}"
@@ -428,7 +428,7 @@ fn two_histories_of_a_log_are_noticed() {
 
 /// After an answer that was refused the phone knows what it knew before.
 #[test]
-fn a_refused_answer_changes_nothing() {
+fn a_refused_answer_leaves_all_as_it_was() {
     let servers = Servers::default();
     let theirs = company();
     let mut phone = Phone::of(&servers, &theirs);

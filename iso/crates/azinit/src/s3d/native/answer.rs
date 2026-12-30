@@ -7,6 +7,7 @@
 use azlin_content::pack::NotSealed as WhyNot;
 use azlin_content::PackName;
 use azlin_known::Read;
+use azlin_proto::control::ReadOnlyWhy;
 use azlin_regbase::ClientVersion;
 use azlin_registry::check::AccountSays;
 use azlin_registry::dispatch::Stopped;
@@ -17,8 +18,9 @@ use azlin_wire::ids::{MapMark, ObjectName};
 use azlin_wire::limits::NEEDS_MOST;
 use azlin_wire::refuse::{
     BadRequest, ClientTooOld, Conflict, Forbidden, HowEnded, Lagging, Leader, Lost, MapStale,
-    Missing, NotFound, NotReady, NotSealed, ObjectNames, Overloaded, QuotaExceeded, QuotaLine,
-    Refusal, RetryAfter, Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden, WhyWait,
+    Missing, NotFound, NotReady, NotSealed, ObjectNames, Overloaded, ProofSent, QuotaExceeded,
+    QuotaLine, Refusal, RetryAfter, Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden,
+    WhyWait,
 };
 use azlin_wire::values::{Amount, List, Wait};
 use azlin_wire::verbs::HeadNow;
@@ -195,14 +197,19 @@ impl Refused {
             }
             // that the right ended is not said without the entry that ended it
             Refused::Ended(Read::NotThere | Read::NotKnown(_)) => again(WHILE, WhyWait::Node),
-            Refused::Revoked(what, proof) => {
-                let proof = match proof {
-                    Read::Known(Ended { how: _, proof }) => proof,
-                    // the device stops here and keeps what it has, until it hears the reason from another server
-                    Read::NotThere | Read::NotKnown(_) => Bytes::new(),
+            Refused::Revoked(what, Read::Known(Ended { how: _, proof })) if !proof.is_empty() => {
+                let revoked = Revoked {
+                    what,
+                    proof: ProofSent::Follows,
                 };
-                return Told::Refusal(Revoked { what }.into(), proof);
+                return Told::Refusal(revoked.into(), proof);
             }
+            // the device stops here and keeps what it has, until it hears the reason from another server
+            Refused::Revoked(what, _) => Revoked {
+                what,
+                proof: ProofSent::NotHere,
+            }
+            .into(),
             Refused::NoPerson => forbidden(WhyForbidden::NoPerson),
             Refused::NotYet => forbidden(WhyForbidden::NotYet),
             Refused::Forbidden(why) => forbidden(why),
@@ -211,6 +218,7 @@ impl Refused {
             Refused::ReadOnly => forbidden(WhyForbidden::ReadOnly),
             Refused::Shut => Revoked {
                 what: WhatRevoked::Account,
+                proof: ProofSent::NotHere,
             }
             .into(),
             Refused::Missing(what) => NotFound { what }.into(),

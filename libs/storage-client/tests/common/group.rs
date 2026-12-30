@@ -10,8 +10,7 @@ use azlin_creds::{
 };
 use azlin_merkle::LeafIndex;
 use azlin_regbase::{
-    CredentialNonce, DocumentKey, FamilyId, KeyEpoch, MemberId, MetaGroupId, Place, PolicyEpoch,
-    SignerId,
+    CredentialNonce, DocumentKey, KeyEpoch, MemberId, MetaGroupId, Place, PolicyEpoch, SignerId,
 };
 use azlin_seams::{hash48, ChainSeq, RestoreEpoch, SpaceId, Span, Stamp};
 
@@ -112,7 +111,6 @@ impl Group {
             account: ACCOUNT,
             member: MemberId::from_bytes([3; 16]),
             device: Some(DEVICE),
-            family: Some(FamilyId::generate(&mut Random).unwrap()),
             policy_epoch: PolicyEpoch::new(1),
             scopes: None,
             issued_at: NOW,
@@ -133,7 +131,7 @@ impl Group {
 }
 
 /// The first entry of a signed list.
-fn first_entry() -> Place {
+pub fn first_entry() -> Place {
     Place {
         seq: ChainSeq::new(1),
         hash: hash48("azlin-test-v1", &[b"the first entry"]),

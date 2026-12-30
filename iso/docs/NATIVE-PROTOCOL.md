@@ -200,7 +200,6 @@ taken once. In some rows, such as `azlin-receipt-v1`, a line end or nothing stan
 | `azlin-log-record-v1` | an append-log record's signature (5.13): `author_device` | proposed (X-DELTA-W1S5-9) |
 | `azlin-log-record-v2` | a record of a log (5.13): a message, the word that a pack has a part of the log, or an order such as `object_delete` | proposed (X-DELTA-W1S5-9) |
 | `azlin-refresh-v2` | a device shows its key to renew its credential (2.4) | proposed (X-DELTA-W1S5-9) |
-| `azlin-enroll-finish-v2` | a new device shows its keys to get its first credential (5.3) | proposed (X-DELTA-W1S5-9) |
 | `azlin-app-refresh-v2` | an app shows its key to renew its credential (5.3) | proposed (X-DELTA-W1S5-9) |
 | `azlin-recovery-v1` | somebody without a working device shows a way back into his account, the code on the paper or two contacts, over the exporter of the connection (5.5) | proposed (X-DELTA-W1S5-9) |
 | `azlin-hello-v1` | a device shows its key on a new connection, over the exporter of the connection (2.5) | proposed (X-DELTA-W1S5-9) |

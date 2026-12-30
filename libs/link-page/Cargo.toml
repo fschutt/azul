@@ -15,16 +15,25 @@ publish = false
 [dependencies]
 # The formats: the list of a share (AZS1) and the objects of a drive (AZL1).
 azlin-storage = { path = "../storage", features = ["encryption"] }
-# The link and its password.
-azlin-linkkit = { path = "../linkkit" }
+# The link, its password, and the way of a visitor.
+azlin-linkkit = { path = "../linkkit", features = ["unpack"] }
 azlin-crypto = { path = "../crypto", default-features = false }
+# The packs of a storage, and the questions to it.
+azlin-content = { path = "../content" }
+azlin-contract = { path = "../contract" }
+azlin-regbase = { path = "../regbase" }
+azlin-wire = { path = "../wire" }
 serde_json = "1"
+zeroize = "1.8"
 
 # The module has no random source. The crate below that asks for one gets an error in its place (`no_random_bytes` in lib.rs).
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.2", features = ["custom"] }
 
 [dev-dependencies]
+# Random bytes that are the same in every run.
+azlin-keys = { path = "../keys", default-features = false, features = ["test-support"] }
+azlin-linkkit = { path = "../linkkit", features = ["testing", "unpack"] }
 azlin-storage = { path = "../storage", features = ["encryption", "testing"] }
 azlin-cloud-kit = { path = "../cloud-kit", features = ["encryption"] }
 
