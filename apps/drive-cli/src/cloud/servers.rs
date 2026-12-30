@@ -1,5 +1,5 @@
 //! `azdrive cloud` for an account on Azlin servers that speak azlin/1: `signup --storage`, `join`, `invite`, `lockdown`, `refresh`, `status`,
-//! `up`, `down`, `ls`, `rm`, and in test builds `sync`.
+//! `mail-server`, `up`, `down`, `ls`, `rm`, and in test builds `sync`.
 //!
 //! The first command of an account names the storage by its `azlin://` line. From then on the state folder says whose it is, and every other
 //! command of the same folder goes to these servers ([`takes`]). No token server and no S3 is asked.
@@ -32,7 +32,7 @@ use azlin_regbase::DayStart;
 use azul_storage::{ctl::Quiet, ByteRange, Drive, DriveError, Precondition};
 use serde_json::{json, Value};
 
-use super::{account::open_state, args::Args, files, Output};
+use super::{account::open_state, args::Args, files, mail_server::mail_server, Output};
 use crate::this_program;
 
 /// The longest code or line that is read. A code has about 6 KB.
@@ -76,6 +76,7 @@ pub(super) fn run(command: &str, settings: &Settings, args: &Args) -> Result<Out
         "refresh" => with_device(settings, args, refresh),
         "status" => status(settings, args),
         "devices" => with_device(settings, args, devices),
+        "mail-server" => with_device(settings, args, |device| mail_server(device, args)),
         "up" => with_drive(settings, args, |drive| up(drive, args)),
         "down" => {
             let (key, file) = files::down_words(args)?;
@@ -281,7 +282,7 @@ fn same_words(said: &str, shown: &str) -> bool {
 }
 
 /// The text of a file, or of standard input for `-`.
-fn text_in(file: &Path) -> Result<String> {
+pub(super) fn text_in(file: &Path) -> Result<String> {
     let mut text = String::new();
     let read = if file == Path::new("-") {
         std::io::stdin().lock().take(MOST_TEXT).read_to_string(&mut text)

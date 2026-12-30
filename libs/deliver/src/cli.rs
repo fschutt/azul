@@ -14,7 +14,6 @@ use std::{
 
 use azlin_drop::{Entropy, OsEntropy};
 use azlin_regbase::new_key_suite;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 use crate::{
@@ -287,7 +286,7 @@ pub fn execute(command: &Command, parts: Parts) -> Output {
 /// `key`: the app writes this public key into the request that takes the mails in, as its only sender.
 fn key_output(flags: &Flags, mut parts: Parts) -> Output {
     match letter::sender(&flags.paths().state, &mut *parts.entropy) {
-        Ok(key) => out(0, format!("SENDER={}\n", STANDARD.encode(key.public().to_bytes()))),
+        Ok(key) => out(0, letter::sender_line(key.public())),
         Err(why) => out(1, error_line(why.code())),
     }
 }

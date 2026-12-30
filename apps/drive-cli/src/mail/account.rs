@@ -80,9 +80,9 @@ impl fmt::Debug for ServerKey {
 }
 
 impl ServerKey {
-    /// The text of the file. Whoever has it can sign in as this server.
+    /// The key in digits, as the file has it.
     #[must_use]
-    pub fn to_text(&self) -> Zeroizing<String> {
+    pub fn digits(&self) -> Zeroizing<String> {
         let secret = self.key.secret();
         // As long as it gets, from the beginning: a text that grows leaves its older bytes in the memory.
         let mut key = Zeroizing::new(String::with_capacity(2 * secret.len()));
@@ -91,6 +91,13 @@ impl ServerKey {
                 key.extend(char::from_digit(digit.into(), 16));
             }
         }
+        key
+    }
+
+    /// The text of the file. Whoever has it can sign in as this server.
+    #[must_use]
+    pub fn to_text(&self) -> Zeroizing<String> {
+        let key = self.digits();
         let (account, member) = (self.account, self.member);
         let mut text = Zeroizing::new(String::with_capacity(key.len() + 200));
         text.push_str(&format!(r#"{{"version":{KEY_VERSION},"account":"{account}","member":"{member}","key":""#));
