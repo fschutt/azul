@@ -724,10 +724,12 @@ impl Node {
             }
             let st = self.control.get();
             let until = st.bucket(bucket).and_then(|b| b.lockdown_until);
+            // the pause is a wait: it ends at a time that the servers agree on
+            let agreed = self.raft.agreed_now().await?;
             if let Some(why) = delete_pause_refusal(
                 self.control.is_fresh(),
                 until,
-                azlin_proto::units::UnixSecs::new(now()),
+                azlin_proto::units::UnixSecs::new(raft::clock::stamps::in_an_entry(agreed)),
             ) {
                 return Err(ProposeError::NotProposed(why));
             }
@@ -811,12 +813,15 @@ impl Node {
         }
         // the rest is the leader's own seal over its state machine and control rows (seal_entry)
         let speaks = self.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await;
-        let sealed = self.seal(req.clone(), from, id, speaks).await;
+        // the time comes from the clocks of the group and not from this server's own: a leader whose clock jumps
+        // ahead would end every wait at once
+        let stamp = self.raft.stamp().await?;
+        let sealed = self.seal(req.clone(), from, id, speaks, &stamp).await;
         let sealed = match sealed {
             Err(SealRefusal::UnknownBucket(_)) => {
                 // a bucket made a moment ago may be newer than this leader's last poll
                 self.control.refresh_now().await;
-                self.seal(req, from, id, speaks).await
+                self.seal(req, from, id, speaks, &stamp).await
             }
             other => other,
         };
@@ -829,46 +834,32 @@ impl Node {
         self.raft.propose_to_log(req).await
     }
 
-    /// [`seal_entry`] over this node's state machine and control rows, at its clock.
+    /// [`seal_entry`] over this node's state machine and control rows, with the time of the group.
     async fn seal(
         &self,
         req: RaftRequest,
         from: u64,
         id: Option<[u8; 16]>,
         group_speaks_6: bool,
+        stamp: &azlin_timeguard::Stamp,
     ) -> Result<RaftRequest, SealRefusal> {
         let st = self.control.get();
         let me = self.node_id;
+        let (now, sure) = (raft::clock::stamps::in_an_entry(stamp.time), stamp.sure);
         self.sm
             .read(move |db| {
                 let view = LeaderView {
                     db,
                     snap: &st.snap,
                     frozen_bytes: &st.frozen_bytes,
-                    now: now(),
+                    now,
+                    sure,
                     me,
                     group_speaks_6,
                 };
                 seal_entry(&view, req, from, id)
             })
             .await
-    }
-
-    /// The time this leader stamps into an entry (K8-8): its clock, but no earlier than the
-    /// latest time the group's applied entries carry, so a leader whose clock is a little behind
-    /// never stamps a write before one already applied (a restore "as of" would then take the
-    /// older version for the newer). A floor that does not read leaves the clock's time, as
-    /// before the floor.
-    pub async fn leader_now(&self) -> i64 {
-        let clock = now();
-        match self
-            .sm
-            .read(move |db| Read::Found(leader_now_over(db, clock)))
-            .await
-        {
-            Read::Found(n) => n,
-            Read::Absent | Read::Failed(_) => clock,
-        }
     }
 
     /// At the leader, before a `PieceRelocated { locator: None }`: no other mark of the chunk
@@ -1002,8 +993,9 @@ impl Node {
         .await
     }
 
-    /// The time of the metadata group: the clock of the server that leads it now, and never less than the time of an entry
-    /// that counts. So a device that hears it finds no entry of the future in a list.
+    /// The time of the metadata group: what the server that leads it would write into an entry now. So a device that hears it finds no
+    /// entry of the future in a list. While the servers do not agree on the time nobody gets one: a device that waits for the end of its
+    /// 48 hours would take a false one for the end.
     pub async fn group_time(&self) -> Result<azlin_regbase::LeaderTime, NodeError> {
         let seconds: u64 = self
             .at_leader("/rpc/registry/time", &(), || self.time_here())
@@ -1013,10 +1005,14 @@ impl Node {
 
     /// What this server says while it leads the group.
     async fn time_here(&self) -> Result<u64, NodeError> {
-        let newest = self.sm.read(|db| db.leader_time()).await;
-        let newest = newest.map_err(|e| NodeError::Internal(e.to_string()))?;
-        u64::try_from(newest.max(crate::util::now()))
-            .map_err(|_| NodeError::Internal("the clock stands before 1970".into()))
+        let stamp = self.raft.stamp().await;
+        let stamp = stamp.map_err(|why| NodeError::Unavailable(why.to_string()))?;
+        match stamp.sure {
+            Sure::Agreed => Ok(stamp.time.as_secs()),
+            Sure::NotAgreed => Err(NodeError::Unavailable(
+                "the servers do not agree on the time now".into(),
+            )),
+        }
     }
 
     /// Linearizable read of an object's metadata.
@@ -2675,6 +2671,16 @@ async fn start_beside(
     // its group it speaks only the base protocol, so no entry of a newer format is logged in that
     // window either (X-DELTA-NODE2-4). Without init (process mode) nothing is ever pending.
     raft.set_upgrade_pending(!platform.is_process());
+    // the time servers stand in the settings of the cluster. They are looked up for every round, so a change needs no restart
+    raft.time().begin(raft::clock::ask::SignedServers::new(
+        {
+            let (control, kind) = (control.clone(), a.kind);
+            move || {
+                raft::clock::servers::listed(control.get().config(raft::clock::servers::KEY), kind)
+            }
+        },
+        dns.clone(),
+    ));
 
     status::start_step("building the node");
     let admin_hash = cfg.admin_token_sha256.clone();
@@ -4113,14 +4119,17 @@ pub fn share_write_fits(
 }
 
 /// What the leader reads while it makes a proposed entry ready for its log ([`seal_entry`]): its
-/// state machine, its control rows, its clock, who it is, and whether every node of the group
-/// reads protocol 6. The node builds it in `propose_local`; a test builds it over a MetaDb.
+/// state machine, its control rows, the time of the group, who it is, and whether every node of
+/// the group reads protocol 6. The node builds it in `propose_local`; a test builds it over a MetaDb.
 pub struct LeaderView<'a> {
     pub db: &'a meta::db::MetaDb,
     pub snap: &'a azlin_proto::control::ControlSnapshot,
     /// The read-only buckets' bytes at their freeze, as unsealed ([`control::Unsealed`]).
     pub frozen_bytes: &'a std::collections::HashMap<String, u64>,
+    /// The time that every entry gets ([`raft::RaftNode::stamp`]).
     pub now: i64,
+    /// Whether the servers agree on it. No wait begins or ends with an entry whose time they do not agree on.
+    pub sure: Sure,
     pub me: u64,
     pub group_speaks_6: bool,
 }
@@ -4173,12 +4182,6 @@ impl<T> meta::sm::Unread for Result<T, SealRefusal> {
     fn unread(why: String) -> Self {
         Err(SealRefusal::Failed(why))
     }
-}
-
-/// The time a leader stamps over `db` at clock `now` (K8-8): no earlier than the group's leader
-/// time ([`azlin_proto::raft::leader_stamp`]); a floor that does not read leaves the clock's.
-pub fn leader_now_over(db: &meta::db::MetaDb, now: i64) -> i64 {
-    azlin_proto::raft::leader_stamp(now, db.leader_time().unwrap_or(0))
 }
 
 /// What `bucket` holds against its owner's quota: the owner's stored bytes, the parts of its
@@ -4253,7 +4256,8 @@ pub fn used_in(
 /// are checked:
 /// - an upload session uses at most one entry's chunk ids, under a nonce no other write holds
 ///   (K2-2);
-/// - every time in it is the leader's, no earlier than the group's leader time (K8-8);
+/// - every time in it is the group's, with the word whether the servers agree on it
+///   ([`raft::RaftNode::stamp`]);
 /// - a share's write stays in its grant's bucket and prefix, a part by its upload's key, and
 ///   gets the grant's cap (K12-1);
 /// - a write that adds bytes gets its bucket's quota; only the leader's own keeps an
@@ -4296,9 +4300,8 @@ pub fn seal_entry(
             ));
         }
     }
-    let at = leader_now_over(v.db, v.now);
-    // the clocks of the voters are not asked here yet: until they are, no order of the registry begins or ends a wait
-    req.stamp(at, Sure::NotAgreed);
+    let at = v.now;
+    req.stamp(at, v.sure);
     // a write through a share fits the cap its signed grant names; a share revoked or
     // read-only meanwhile writes nothing (S14)
     if let RaftRequest::Charged {

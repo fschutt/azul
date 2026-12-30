@@ -213,7 +213,8 @@ impl Operator {
         news.notices
     }
 
-    /// One table, page by page.
+    /// One table, page by page, and from its first row each time. AzCtl can put a new text into an old row: a key was stolen two days earlier than
+    /// the operator thought. The row keeps its place then, so a look that goes on behind the last place would miss it.
     async fn read(
         &mut self,
         leader: &impl Leads,
@@ -421,10 +422,17 @@ const fn takes_away(does: Does) -> bool {
     match does {
         Does::Lock
         | Does::Ban { .. }
+        | Does::Close
         | Does::LinksOff
+        | Does::BlockLink { .. }
         | Does::Archive
         | Does::EraseAgain { .. } => true,
-        Does::Unlock | Does::Unban | Does::LinksOn | Does::Unarchive => false,
+        Does::Unlock
+        | Does::Unban
+        | Does::Reopen
+        | Does::LinksOn
+        | Does::UnblockLink { .. }
+        | Does::Unarchive => false,
     }
 }
 

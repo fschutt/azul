@@ -279,6 +279,7 @@ impl AccountDump {
                         ShareFact::Request(request) => has(&request.space),
                         // They name no space. A store takes them only behind the row of their link or request.
                         ShareFact::Used(..)
+                        | ShareFact::Block(_)
                         | ShareFact::Replaced(_)
                         | ShareFact::Name(_)
                         | ShareFact::Here(_)
