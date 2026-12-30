@@ -86,7 +86,7 @@ fn the_majority_clock_is_the_median_when_all_are_heard() {
         let mut sorted = clocks.clone();
         sorted.sort_unstable();
         assert_eq!(
-            all.majority_clock(steady(0), &RULES),
+            all.majority_clock(Whose::Compared, steady(0), &RULES),
             MajorityClock::Reached(sorted[count / 2])
         );
     }
@@ -99,12 +99,14 @@ fn voters_that_are_down_never_make_it_later() {
         let mut clocks: Vec<Option<WallTime>> = (0..5)
             .map(|_| Some(NOON.later(ms(dice.below(20_000)))))
             .collect();
-        let MajorityClock::Reached(all) = heard(&clocks).majority_clock(steady(0), &RULES) else {
+        let MajorityClock::Reached(all) =
+            heard(&clocks).majority_clock(Whose::Compared, steady(0), &RULES)
+        else {
             panic!("all five were heard");
         };
         clocks[dice.below(5) as usize] = None;
         clocks[dice.below(5) as usize] = None;
-        match heard(&clocks).majority_clock(steady(0), &RULES) {
+        match heard(&clocks).majority_clock(Whose::Compared, steady(0), &RULES) {
             MajorityClock::Reached(fewer) => assert!(fewer <= all),
             MajorityClock::TooFewHeard { .. } => panic!("three of five were heard"),
         }
@@ -116,12 +118,12 @@ fn an_old_heartbeat_does_not_count() {
     let all = heard(&[Some(NOON), Some(NOON), Some(NOON)]);
     let last_moment = SteadyTime::after_start(RULES.reading_lasts());
     assert_eq!(
-        all.majority_clock(last_moment, &RULES),
+        all.majority_clock(Whose::Compared, last_moment, &RULES),
         MajorityClock::Reached(NOON)
     );
     let too_late = last_moment.later(ms(1));
     assert_eq!(
-        all.majority_clock(too_late, &RULES),
+        all.majority_clock(Whose::Compared, too_late, &RULES),
         MajorityClock::TooFewHeard {
             heard: 0,
             needed: 2
@@ -147,6 +149,56 @@ fn a_voter_that_does_not_trust_its_clock_agrees_to_no_time() {
             needed: 2
         }
     );
+}
+
+/// Every voter shows a time behind the target, and more than half of them could not ask the signed time servers. RED when the wait ends:
+/// whoever cuts the servers off from them and answers the NTP questions himself would have ended it.
+#[test]
+fn without_signed_time_no_wait_ends() {
+    let late = NOON.later(HOUR);
+    let word = |compared: bool| {
+        if compared {
+            VoterSays::Clock(late)
+        } else {
+            VoterSays::NotCompared(late)
+        }
+    };
+    let ask = |compared: &[bool]| {
+        let mut all = VoterClocks::new(&voters(compared.len() as u64)).unwrap();
+        for (number, compared) in (1..).zip(compared) {
+            let noted = all.note(voter(number), word(*compared), steady(0));
+            assert_eq!(noted, Noted::Taken);
+        }
+        // For the time of an entry all of them count.
+        assert_eq!(
+            all.majority_clock(Whose::NotWrong, steady(0), &RULES),
+            MajorityClock::Reached(late)
+        );
+        time_has_passed(TARGET, &all, steady(0), &RULES)
+    };
+    let unknown = |heard, needed| Passed::Unknown { heard, needed };
+    assert_eq!(ask(&[false]), unknown(0, 1));
+    assert_eq!(ask(&[false, false, false]), unknown(0, 2));
+    assert_eq!(ask(&[true, false, false]), unknown(1, 2));
+    assert_eq!(ask(&[true, true, false]), Passed::Yes);
+    assert_eq!(ask(&[true]), Passed::Yes);
+}
+
+#[test]
+fn a_voter_that_has_compared_its_clock_leads_before_one_that_has_not() {
+    let mut all = VoterClocks::new(&voters(4)).unwrap();
+    let me = voter(1);
+    let next = |all: &VoterClocks| all.other_with_a_clock(me, steady(0), &RULES);
+    assert_eq!(next(&all), None);
+    for (number, says, wanted) in [
+        (1, VoterSays::Clock(NOON), None),
+        (2, VoterSays::NoTrustedClock, None),
+        (3, VoterSays::NotCompared(NOON), Some(voter(3))),
+        (4, VoterSays::Clock(NOON), Some(voter(4))),
+    ] {
+        assert_eq!(all.note(voter(number), says, steady(0)), Noted::Taken);
+        assert_eq!(next(&all), wanted, "{number}");
+    }
 }
 
 #[test]
@@ -181,7 +233,7 @@ fn heartbeats_that_overtake_each_other_leave_the_later_one() {
         Noted::OlderThanKnown
     );
     assert_eq!(
-        all.majority_clock(steady(1_000), &RULES),
+        all.majority_clock(Whose::Compared, steady(1_000), &RULES),
         MajorityClock::Reached(NOON.later(SECOND))
     );
 }

@@ -1,0 +1,15 @@
+# row: W1S9I-a-only-the-key-of-the-map
+# why: a map is checked with the key that came with it, and the registry forgets that this key was replaced
+# killers: azlin-registry:a_replaced_map_key_brings_no_payments_key
+diff --git a/iso/crates/azlin-registry/src/dispatch/map.rs b/iso/crates/azlin-registry/src/dispatch/map.rs
+--- a/iso/crates/azlin-registry/src/dispatch/map.rs
++++ b/iso/crates/azlin-registry/src/dispatch/map.rs
+@@ -219,7 +219,7 @@
+         return Ok(refused(MapRefused::TooManyKeys));
+     }
+     let held = view.map_keys()?;
+-    let trust = key_trust(Some(&issuer), &held, keys);
++    let trust = key_trust(Some(&issuer), &[], keys);
+     if trust
+         .refused()
+         .iter()
