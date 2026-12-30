@@ -3,7 +3,7 @@
 //!
 //! - **Starts:** the engine, once. It cannot split itself in two, so no program of an app is there when the app has gone.
 //! - **Files:** those of [`Walls`], and the libraries of the system.
-//! - **Ports:** it connects to its doors on this machine, and listens on its own port. a profile cannot tell 127.0.0.1 from all addresses (`0.0.0.0`):
+//! - **Ports:** it connects to its doors on this machine, and listens on its own port. A profile cannot tell 127.0.0.1 from all addresses (`0.0.0.0`):
 //!   of four forms of the rule, tried on 15.5, one opens both and three open neither. So the port of an app that asks for all of them is open
 //!   to the network, and the wall there is the engine: it takes connections from the ports of the runner on 127.0.0.1, and hangs up on every other
 //!   visitor ([`crate::ways`]). An engine that somebody has taken over would answer him. The command of an app should say 127.0.0.1, for example
