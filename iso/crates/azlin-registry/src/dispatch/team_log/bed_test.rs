@@ -24,7 +24,7 @@ use azlin_seams::{
 };
 use azlin_teamlog::{
     account_number, canonical_of, entry_bytes, entry_hash, invite_hash, AccountRandom,
-    DecodedEntry, InviteSecret, NextMemberKeys, Op, PasskeyParty, PublicKeys, Role, Signer,
+    DecodedEntry, InviteSecret, NextMemberKeys, Op, OpName, PasskeyParty, PublicKeys, Role, Signer,
     TeamState, WayKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::ids::Voucher;
@@ -79,6 +79,8 @@ pub const COMPANY: u8 = 31;
 pub const SALES: u8 = 41;
 /// The key of the group "europe".
 pub const EUROPE: u8 = 42;
+/// The key of a program that signs for the account, when somebody has let it in with a `delegate` entry.
+pub const A_PROGRAM: u8 = 51;
 
 const RANDOM: AccountRandom = AccountRandom::from_bytes([0x5a; AccountRandom::LEN]);
 
@@ -164,6 +166,15 @@ pub fn alice_says(op: Op) -> Says {
     Says {
         finger: Finger::Alices,
         ..says(ALICES_LAPTOP, op)
+    }
+}
+
+/// Who signs beside the signer: a device, or whoever has the paper in his hand.
+fn beside(by: u8) -> CosignedBy {
+    match signer(by) {
+        Signer::Device(device) => CosignedBy::Device { device },
+        Signer::Recovery { member, way } => CosignedBy::Recovery { member, way },
+        other => panic!("nobody signs along like that: {other:?}"),
     }
 }
 
@@ -300,6 +311,7 @@ impl Bed {
             COMPANY,
             SALES,
             EUROPE,
+            A_PROGRAM,
         ];
         let keys: BTreeMap<u8, Keys> = all.map(|number| (number, Keys::of(number))).into();
         let mut fx = Fixture::new();
@@ -745,6 +757,41 @@ impl Bed {
         }
     }
 
+    fn signs_as(&self, by: u8) -> Signer {
+        match by {
+            A_PROGRAM => Signer::DelegateKey(self.public(by).signer().id()),
+            _ => signer(by),
+        }
+    }
+
+    /// A program may give these orders for the account. Without one it may do nothing any more.
+    pub fn program_may(&self, ops: &[OpName]) -> Op {
+        Op::Delegate {
+            key: self.public(A_PROGRAM).signer().clone(),
+            ops: ops.iter().copied().collect(),
+            expires: None,
+        }
+    }
+
+    /// A second paper for Alice, with her key for it. She signs with her laptop.
+    pub fn alice_prints_another_paper(&self, along: &[u8], now: u64) -> TeamChange {
+        let order = Says {
+            along: along.to_vec(),
+            ..says(
+                ALICES_LAPTOP,
+                self.ways_numbered(2, ALICE, ALICES_NEW_PAPER),
+            )
+        };
+        let for_it = self.wrap(
+            ALICES_LAPTOP,
+            ALICE,
+            WrapKind::Recovery,
+            1,
+            ALICES_NEW_PAPER,
+        );
+        self.change(vec![order], vec![for_it], now)
+    }
+
     /// One entry behind `end`, with its number and its hash.
     pub fn entry(
         &self,
@@ -763,7 +810,7 @@ impl Bed {
             prev,
             at: at(signed),
             epoch: self.restores,
-            signer: signer(says.by),
+            signer: self.signs_as(says.by),
             op: says.op.clone(),
             names: None,
         });
@@ -775,9 +822,7 @@ impl Bed {
             set.expect("a signature")
         };
         let along = says.along.iter().map(|by| Cosigner {
-            by: CosignedBy::Device {
-                device: device(*by),
-            },
+            by: beside(*by),
             signatures: sign(*by),
         });
         let signatures = sign(says.by).as_bytes().to_vec();

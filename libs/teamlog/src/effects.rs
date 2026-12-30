@@ -92,6 +92,7 @@ pub struct Notice {
 /// Caller: `apply.rs` (the notice of every applied entry).
 pub fn subject_of(op: &Op) -> (Subject, Audience) {
     let subject = match op {
+        Op::OrderCarry { order } => return subject_of(&order.says().op),
         Op::Genesis { owner, .. } => Subject::Member(*owner),
         Op::DeviceAdd { device, .. }
         | Op::DeviceRefuse { device, .. }

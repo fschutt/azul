@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use azlin_chain::{ChainRefusal, Restores, SeenHead};
+use azlin_chain::{ChainId, ChainRefusal, Restores, SeenHead};
 use azlin_guest_proof::KeyNow;
 use azlin_known::{Read, Why};
 use azlin_regbase::{
@@ -21,6 +21,7 @@ use azlin_teamlog::{Heads, TeamState};
 use azlin_wire::verbs::{SpaceEntry as SentEntry, SpaceRow};
 
 use super::{
+    after_restore::History,
     bad::{BadList, WhyNot},
     others::Others,
     team::{check_end, check_times, TeamLog, Walk},
@@ -43,6 +44,8 @@ pub struct MemberList {
     seen: Option<SeenHead>,
     /// What this device was shown of the accounts of the guests, and for a guest also of the one of the space.
     others: Others,
+    /// Where the restores of the storage have cut it.
+    history: History,
 }
 
 impl MemberList {
@@ -55,6 +58,7 @@ impl MemberList {
             signed: None,
             seen: None,
             others: Others::default(),
+            history: History::new(ChainId::space(space)),
         }
     }
 
@@ -72,7 +76,40 @@ impl MemberList {
             signed: None,
             seen: None,
             others,
+            history: History::new(ChainId::space(space)),
         }
+    }
+
+    /// The same list from its beginning, by the signed records of the restores that this device has read now. See
+    /// [`TeamLog::by`].
+    ///
+    /// # Errors
+    ///
+    /// The number of a restore whose record is missing.
+    pub(super) fn by(&self, restores: Arc<Restores>) -> Result<MemberList, RestoreEpoch> {
+        let space = self.space();
+        let mut others = self.others.clone();
+        others.go_by(Arc::clone(&restores));
+        Ok(MemberList {
+            state: SpaceState::new(space, self.account()),
+            times: Vec::new(),
+            signed: None,
+            seen: self.seen,
+            others,
+            history: History::by(ChainId::space(space), restores)?,
+        })
+    }
+
+    /// See [`TeamLog::restores`]. These have the rows of the space with them, and for a member of its account also the row of
+    /// the team log.
+    #[must_use]
+    pub const fn restores(&self) -> &Arc<Restores> {
+        self.history.restores()
+    }
+
+    /// See [`History::knows_restore_of`].
+    pub(super) fn knows_restore_of(&self, head: &Place) -> Result<(), BadList> {
+        self.history.knows_restore_of(head)
     }
 
     #[must_use]
@@ -109,7 +146,7 @@ impl MemberList {
         Some(Place {
             seq: head.seq,
             hash: head.hash,
-            restores: self.state.chain().epoch(),
+            restores: self.history.newest(),
         })
     }
 
@@ -205,6 +242,13 @@ impl MemberList {
             now: head,
         };
         fits_the_heads(&entry.text, row.time, heads).map_err(|why| refused(at, why))?;
+        // Who names a restore that never was would lift the list above every honest entry. One that names none is from the
+        // time before a restore, which has taken it away.
+        let (got, floor) = (entry.text.epoch, self.history.number_at(at));
+        if got != floor {
+            let other = ChainRefusal::BelowRestoreEpoch { got, floor };
+            return Err(refused(at, SpaceRefusal::Chain(other)));
+        }
         match by {
             JudgedBy::TheLog(past) => {
                 let then = past.go_to(row.time, entry.text.team.seq)?;
@@ -219,7 +263,10 @@ impl MemberList {
         if let Some(guest) = guest {
             self.others.has_come(&guest);
         }
-        Ok(())
+        match self.state.chain_head() {
+            Some(end) => self.history.is_cut_at(&end),
+            None => Ok(()),
+        }
     }
 
     /// `then` is the team as it was at `time`, when the servers took the entry.
@@ -434,7 +481,7 @@ impl MemberList {
 
 impl ReadList for MemberList {
     fn restores(&self) -> RestoreEpoch {
-        self.state.chain().epoch()
+        self.history.newest()
     }
 
     fn entry(&self, seq: ChainSeq) -> EntryRead {
@@ -444,9 +491,8 @@ impl ReadList for MemberList {
         }
     }
 
-    /// Only the signed notices of the restores say it, and they are not read here yet.
-    fn kept_since(&self, _restores: RestoreEpoch) -> Kept {
-        Kept::NotKnown
+    fn kept_since(&self, restores: RestoreEpoch) -> Kept {
+        self.history.kept_since(restores)
     }
 }
 

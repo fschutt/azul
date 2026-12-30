@@ -741,6 +741,38 @@ fn a_right_that_ended_does_not_come_back_with_an_old_clock() {
     assert_eq!(wrong.said_at, team.said_at);
 }
 
+/// Carla is an admin of a project that ends. She writes the lines of her window herself, so they are judged and not only her buttons.
+#[test]
+fn an_admin_of_a_project_does_not_write_its_end_away() {
+    let (mut workspace, _, team) = shared_by_anna();
+    let (limits, today) = (Limits::default(), day_of(AT));
+    let c = GroupCtx { actor: ANNA_ID, today, limits: &limits };
+    let project = workspace.create_group(&c, "Release", GroupKind::Project, None).unwrap().id;
+    workspace.add_member(&c, &project, CARLA_ID, GroupRole::Admin, None).unwrap();
+    workspace.set_project_end(&c, &project, Some(today + 5)).unwrap();
+    let team = counts(&team, ANNA, &team.changes(&workspace)).unwrap();
+    let says = |change: &dyn Fn(&mut Value)| set(&team, Kind::Group, &project, |value| change(value));
+    let rename = says(&|value| value["name"] = "Mine".into());
+    assert!(counts(&team, CARLA, &[rename.clone()]).is_ok());
+    let ways = [says(&|value| value["ends_on"] = Value::Null), says(&|value| value["ends_on"] = (today + 500).into()), says(&|value| value["kind"] = "Team".into())];
+    for way in &ways {
+        assert_eq!(counts(&team, CARLA, &[way.clone()]).map(|_| ()), Err("azworkspace-groups-not-allowed".to_string()), "{way:?}");
+        assert!(counts(&team, ANNA, &[way.clone()]).is_ok(), "{way:?}");
+    }
+    // The day comes, and she sets her clock back.
+    let later = AT + 6 * 86_400;
+    assert!(!team.is_behind(AT + 4 * 86_400) && team.is_behind(later));
+    let mut told = team.clone();
+    told.take(&Said { number: team.read + 1, member: BEN, at: later, text: "" });
+    assert!(!told.is_behind(later));
+    assert!(counts(&told, CARLA, &[rename]).is_err());
+    // Nobody new comes in, whoever writes it, until an owner moves the day.
+    let one = Membership { group: project.clone(), person: EMIL_ID.to_string(), role: GroupRole::Member, added_by: ANNA_ID.to_string(), added_on: today, expires_on: None };
+    let comes_in = Change { kind: Kind::Membership, id: format!("{project}|{EMIL_ID}"), value: Some(value_of(&one)) };
+    assert_eq!(counts(&told, ANNA, &[comes_in.clone()]).map(|_| ()), Err("azworkspace-groups-project-over".to_string()));
+    assert!(counts(&told, ANNA, &[ways[1].clone(), comes_in]).is_ok());
+}
+
 /// A name can be there twice, an address cannot: a mail server and a site know people by it.
 #[test]
 fn two_people_have_the_same_name_and_never_the_same_address() {

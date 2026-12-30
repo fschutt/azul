@@ -38,7 +38,7 @@ pub mod state;
 use std::sync::Arc;
 
 use azlin_regbase::{AccountId, Again, LeaderTime, MemberId};
-use azlin_seams::{ChainSeq, Hash48};
+use azlin_seams::{ChainSeq, Epoch, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{
     admit, apply, check_change, next_end, verify_signatures, EntryCodec, Op, RawEntry, Signer,
@@ -220,13 +220,17 @@ impl TeamLogCmd {
     }
 }
 
-const fn takes_out(op: &Op) -> bool {
+fn takes_out(op: &Op) -> bool {
     match op {
         Op::DeviceRemove { .. }
         | Op::DeviceRefuse { .. }
         | Op::MemberRemove { .. }
         // it can stop a new device that waits
         | Op::Stop { .. } => true,
+        // A second set of ways back: the paper of the first one opens nothing any more.
+        Op::RecoverySet { number, .. } => *number > Epoch::FIRST,
+        // Without an order in it the key is out.
+        Op::Delegate { ops, .. } => ops.is_empty(),
         // The files of an erased account go two weeks later, and its line is written then.
         Op::AccountDelete
         | Op::Genesis { .. }
@@ -245,7 +249,6 @@ const fn takes_out(op: &Op) -> bool {
         | Op::AuditKeySet { .. }
         | Op::AdminQuorumSet { .. }
         | Op::EscrowOpen { .. }
-        | Op::Delegate { .. }
         | Op::Entitlement { .. }
         | Op::App { .. }
         | Op::GroupKind { .. }
@@ -254,8 +257,7 @@ const fn takes_out(op: &Op) -> bool {
         | Op::GroupRole { .. }
         | Op::MemberRekey { .. }
         | Op::GroupRekey { .. }
-        | Op::PasskeysSet { .. }
-        | Op::RecoverySet { .. } => false,
+        | Op::PasskeysSet { .. } => false,
     }
 }
 
@@ -631,6 +633,7 @@ fn append(
         let cause = Cause::Entry {
             seq: raw.seq,
             by: raw.signer,
+            restore: raw.epoch,
         };
         let waits = state.waiting().any(|waiting| waiting.place.seq == raw.seq);
         if waits || !state::since_when_above(&state).is_subset(&roles) {

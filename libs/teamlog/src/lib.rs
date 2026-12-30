@@ -100,6 +100,7 @@ pub mod waiting;
 // The check (lane W1-S17c2): declared here with the rest, so that no file is an orphan.
 pub mod admit;
 pub mod authority;
+pub mod carry;
 pub mod change;
 pub mod decode;
 pub mod delegate;
@@ -111,11 +112,12 @@ pub mod verify;
 
 pub use account::{account_number, AccountRandom, ACCOUNT_DOMAIN};
 pub use admit::{
-    admit, CrossDepartmentAdd, Invalid, PolicyReason, Refusal, CROSS_DEPARTMENT_ADD, MAX_AHEAD,
-    MUTANT_IDS,
+    admit, if_sent, CrossDepartmentAdd, Goes, IfSent, Invalid, PolicyReason, Refusal,
+    CROSS_DEPARTMENT_ADD, MAX_AHEAD, MUTANT_IDS,
 };
 pub use apply::{apply, Actor, Admitted};
 pub use authority::{Gives, Person, PersonFacts, PersonRule};
+pub use carry::{CarriedOrder, OrderInIt};
 pub use change::{check_change, BadChange, MOST_ENTRIES_OF_A_CHANGE};
 pub use codec::{entry_bytes, read_entry, EntryCodec, SentEntry, TooLong};
 pub use decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
@@ -181,6 +183,7 @@ mod tests {
 
     mod admit_tests;
     mod barred_tests;
+    mod carry_tests;
     mod delegate_tests;
     mod determinism_tests;
     mod directory_tests;
