@@ -54,6 +54,7 @@ use super::words::Said;
 pub mod changes;
 pub mod held;
 pub mod keys;
+pub mod restored;
 pub mod root;
 pub mod rotate;
 pub mod rows;
