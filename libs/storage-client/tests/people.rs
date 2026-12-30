@@ -111,7 +111,7 @@ impl Account {
     /// Takes a change that the rules allow.
     fn takes(&mut self, change: &TeamChange, time: Stamp) {
         for entry in change.entries.as_slice() {
-            let seq = ChainSeq::new(self.team.len() as u64 + 1);
+            let seq = ChainSeq::new(self.team.len() as u64);
             let entry = entry.clone();
             self.team.push(TeamRow { seq, time, entry });
         }

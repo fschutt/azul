@@ -179,9 +179,13 @@ pub async fn competitor_tables(
 
 /// The quota sold now, as the token server counts it.
 async fn sold(ctl: &Ctl) -> anyhow::Result<Sold> {
-    let drives = price_rows(ctl, azlin_token::tiers::SOLD_SQL, vec![]).await?;
-    let pool = price_rows(ctl, azlin_token::tiers::SLOTS_SQL, vec![]).await?;
-    Ok(azlin_token::tiers::sold_from(&drives, &pool).0)
+    match azlin_token::tiers::sold_in(&ctl.client, now()).await {
+        Ok((sold, _)) => Ok(sold),
+        Err(e) => Err(super::schema::hint(
+            e,
+            "the tables of the accounts are missing",
+        )),
+    }
 }
 
 /// What the newest signed map of the cluster says about its room.

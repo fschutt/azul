@@ -61,7 +61,7 @@ use std::sync::Arc;
 use azlin_chain::{
     Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
 };
-use azlin_creds::Scope;
+use azlin_creds::{Scope, ScopedOp};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Verb;
 use azlin_proto::placement::sign::MapTrust;
@@ -361,9 +361,29 @@ impl<S: Store> Free<S> {
         self.store.catch_up().await
     }
 
-    /// How far this server has read the team log of an account.
-    pub async fn stand(&self, account: &AccountId) -> Read<Place> {
-        self.store.stand(account).await
+    /// How far this server has read the team log of the account whose credential somebody has shown. `NotThere`: the log has no entry yet, or he was
+    /// taken out. How far it goes now is then no longer his business, and why he is out he hears at his next question.
+    pub async fn stand(&self, known: &Known) -> Read<Place> {
+        let right = match &known.reach {
+            Reach::Only(scopes) if scopes.allows(&ScopedOp::Recovering) => Right::Recovering,
+            Reach::Only(_) | Reach::AllOfThePerson => Right::Own,
+        };
+        let whether = Whether {
+            asker: Asker::Known(Box::new(known.clone())),
+            right,
+            about: About::Account,
+        };
+        // The right after the log: so he hears of no entry that is newer than the one that took him out.
+        let stand = self.store.stand(&known.who.account).await;
+        match self.store.may(&whether).await {
+            // a server that is behind says how far it is, and the device goes to another one
+            Read::Known(May::Yes(_) | May::Behind) => stand,
+            Read::Known(
+                May::Never | May::Smaller | May::Ended | May::Expired | May::Revoked(_),
+            ) => Read::NotThere,
+            Read::NotThere => Read::NotKnown(Why::NoAnswer),
+            Read::NotKnown(why) => Read::NotKnown(why),
+        }
     }
 
     /// The time, as the metadata group signs it for whoever asks.

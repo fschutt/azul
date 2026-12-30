@@ -180,6 +180,7 @@ mod tests {
     mod state_tests;
 
     mod admit_tests;
+    mod barred_tests;
     mod delegate_tests;
     mod determinism_tests;
     mod directory_tests;
@@ -192,6 +193,7 @@ mod tests {
     mod passkeys_tests;
     mod person_tests;
     mod replay_tests;
+    mod resume_tests;
     mod sealed_format_tests;
     mod sealed_tests;
     mod strong_tests;

@@ -4,17 +4,22 @@ use azlin_regbase::{AccountId, DeviceId, MemberId};
 
 use super::*;
 use crate::testkit_test::{
-    at, claims, credential, key, laptop, nonce, TakesAll, LIFE, MEMBER, SERVER_NOW,
+    at, claims, credential, key, laptop, nonce, own, TakesAll, LIFE, MEMBER, SERVER_NOW,
 };
 
 fn grant() -> Grant {
-    Grant::sent(credential(claims(0)), at(40), &laptop(), &TakesAll).unwrap()
+    Grant::sent(credential(claims(0)), None, at(40), &laptop(), &TakesAll).unwrap()
 }
 
 #[test]
 fn a_record_comes_back_as_it_was_written() {
-    let read = Grant::from_record(&grant().to_record(), &laptop()).unwrap();
+    let notice = Some(AccountNotice::Banned {
+        closes_on: own()[0].last_seen,
+    });
+    let written = Grant { notice, ..grant() }.to_record().unwrap();
+    let read = Grant::from_record(&written, &laptop()).unwrap();
     assert_eq!(read.credential.to_vec(), credential(claims(0)));
+    assert_eq!(read.notice, notice);
     assert_eq!(read.issued, UnixTime::from_secs(SERVER_NOW));
     assert_eq!(read.life, Span::secs(LIFE));
     assert_eq!(read.came, at(40));
@@ -24,7 +29,7 @@ fn a_record_comes_back_as_it_was_written() {
 
 #[test]
 fn a_record_that_was_cut_off_is_damaged() {
-    let whole = grant().to_record();
+    let whole = grant().to_record().unwrap();
     for length in 0..whole.len() {
         let read = Grant::from_record(&whole[..length], &laptop());
         assert_eq!(read.unwrap_err(), Damaged, "{length} bytes");
@@ -37,8 +42,8 @@ fn a_record_that_was_cut_off_is_damaged() {
 /// A later version of the program may write another record, and an older program finds it.
 #[test]
 fn a_record_with_another_mark_is_damaged() {
-    let mut other = grant().to_record();
-    other[3] = b'2';
+    let mut other = grant().to_record().unwrap();
+    other[3] = b'9';
     let read = Grant::from_record(&other, &laptop());
     assert_eq!(read.unwrap_err(), Damaged);
 }
@@ -56,7 +61,7 @@ fn the_record_of_somebody_else_is_not_taken() {
         },
         ..laptop()
     };
-    let read = Grant::from_record(&grant().to_record(), &other);
+    let read = Grant::from_record(&grant().to_record().unwrap(), &other);
     assert_eq!(read.unwrap_err(), Damaged);
 }
 
@@ -89,7 +94,7 @@ fn a_credential_for_somebody_else_is_not_taken() {
         ("key", other_key),
         ("no key", of_nobody),
     ] {
-        let said = Grant::sent(credential(claims), at(0), &laptop(), &TakesAll);
+        let said = Grant::sent(credential(claims), None, at(0), &laptop(), &TakesAll);
         assert_eq!(said.unwrap_err(), NotTaken::ForSomebodyElse, "{what}");
     }
 }
@@ -111,11 +116,11 @@ fn an_app_takes_its_own_credential_only() {
         ..claims(0)
     };
     let mine = credential(mine);
-    assert!(Grant::sent(mine.clone(), at(0), &me(MEMBER), &TakesAll).is_ok());
+    assert!(Grant::sent(mine.clone(), None, at(0), &me(MEMBER), &TakesAll).is_ok());
     let other = MemberId::from_bytes([99; 16]);
-    let said = Grant::sent(mine, at(0), &me(other), &TakesAll);
+    let said = Grant::sent(mine, None, at(0), &me(other), &TakesAll);
     assert_eq!(said.unwrap_err(), NotTaken::ForSomebodyElse);
-    let of_a_device = Grant::sent(credential(claims(0)), at(0), &me(MEMBER), &TakesAll);
+    let of_a_device = Grant::sent(credential(claims(0)), None, at(0), &me(MEMBER), &TakesAll);
     assert_eq!(of_a_device.unwrap_err(), NotTaken::ForSomebodyElse);
 }
 
@@ -134,7 +139,7 @@ fn a_credential_that_is_none_is_not_taken() {
         credential(ends_at_once),
         credential(ended_before),
     ] {
-        let said = Grant::sent(bytes, at(0), &laptop(), &TakesAll);
+        let said = Grant::sent(bytes, None, at(0), &laptop(), &TakesAll);
         assert_eq!(said.unwrap_err(), NotTaken::Unreadable);
     }
 }

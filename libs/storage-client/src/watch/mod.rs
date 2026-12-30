@@ -11,6 +11,15 @@
 //! - **"Read everything again"** ([`Heard::ReadAgain`]) and **"you were taken out"** ([`Heard::TakenOut`]) are answers of their
 //!   own, so that no program takes them for "no change" or for "no network".
 //!
+//! Two pieces of news are about sealed keys. Both name an account or a space ([`KeysAt`](azlin_wire::verbs::KeysAt)) and neither a key nor a person:
+//!
+//! | news | what the program does |
+//! |---|---|
+//! | [`News::KeyArrived`]: a key has come for this person | it asks for its keys there, and opens and checks them as always |
+//! | [`News::KeyAwaited`]: somebody waits for a key that this person may give | it waits for [`wait_first`](crate::new_keys::wait_first), and then calls [`keep_groups`](crate::new_keys::keep_groups) for an account or [`keep_space`](crate::new_keys::keep_space) for a space |
+//!
+//! They are hints, and a server leaves one out when it cannot keep up. So a program goes on asking by itself, once a day.
+//!
 //! ```no_run
 //! # use std::sync::Arc;
 //! # use azlin_client::{Client, Heard, NotDone};

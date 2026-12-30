@@ -401,7 +401,7 @@ async fn a_credential_that_a_server_made_up_is_not_kept() {
     let person = storage.person();
     client.sign_in(Arc::new(person.clone()));
     let made_up = Group::default().credential(person.key_id());
-    let answer = RefreshAnswerWire::granted(made_up, Vec::new(), Vec::new());
+    let answer = RefreshAnswerWire::granted(made_up, None, Vec::new());
     let says = Fate::says_with(SessionRefreshAnswer {}, &answer.encode().unwrap());
     storage.state().fate(Verb::SessionRefresh, says);
     let answer = client.refresh(Renews::of(person)).await.unwrap();

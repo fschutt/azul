@@ -328,6 +328,8 @@ pub enum Waits {
     Update,
     /// They are not what the mail server signed, or no mail.
     Damaged,
+    /// Pieces of them are missing, and no other one has come for an hour.
+    Pieces,
 }
 
 impl Waits {
@@ -340,6 +342,7 @@ impl Waits {
             Waits::NoKey => "azmail-space-waits-key",
             Waits::Update => "azmail-space-waits-update",
             Waits::Damaged => "azmail-space-waits-damaged",
+            Waits::Pieces => "azmail-space-waits-pieces",
         }
     }
 }

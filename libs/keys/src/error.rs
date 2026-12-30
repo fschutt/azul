@@ -12,8 +12,8 @@ use core::fmt;
 /// Why a text is not an id, a key or an epoch. Parsing is strict: the exact length, lowercase hex
 /// digits and nothing else; an epoch is plain decimal without sign or leading zero.
 ///
-/// Caller: every lane that reads an id from text (the `ctx` grammar of S15b, the text forms of
-/// S15d, the registry's columns at S9 integration).
+/// Caller: every lane that reads an id from text (`strong::Ctx`, the text forms of `strong::recovery`,
+/// the registry's columns at S9 integration).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IdError {
     /// The text is not exactly as long as the form (32 digits for a 16-byte id, 64 for a 32-byte
@@ -87,7 +87,7 @@ impl std::error::Error for ClockError {}
 /// Why a [`crate::DeviceDirectory`] has no key for a device at a point of time or of a chain.
 ///
 /// Caller: the directories (the registry at S9 integration, the team log at S17, `MapDirectory`
-/// in tests) answer with it; `sign::verify_with` and S15b/S15c2 map it to their own errors.
+/// in tests) answer with it; `sign::verify_with` maps it to its own error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DirectoryError {
     /// No such device.
@@ -121,8 +121,7 @@ impl std::error::Error for DirectoryError {}
 /// variants are the directory's answers, kept distinct because a caller reacts to them
 /// differently (a revoked signer is not an unknown one).
 ///
-/// Caller: S15b (envelope signatures), S14d (pointers), S16/S17 (log records, chain entries) and
-/// the registry's `reg_wrap` validation.
+/// Caller: S14d (pointers), S16/S17 (log records, chain entries).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SignError {
     /// The signature does not verify.
@@ -165,8 +164,7 @@ impl From<DirectoryError> for SignError {
 /// Why a [`crate::SpaceChainView`] cannot answer. `Ok(None)` ("the chain has no commitment") and
 /// an error are different answers: an unreadable chain is Unknown, never "not authorized".
 ///
-/// Caller: S16b's verified space chains implement the view; S15c2's `authorize_epoch` and
-/// `RekeyPlan::is_stale` map it to their refusals.
+/// Caller: S16b's verified space chains implement the view and answer with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChainError {
     /// The chain cannot be read (a store or transport failure).

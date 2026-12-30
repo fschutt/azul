@@ -11,6 +11,7 @@ use azlin_regbase::{DeviceId, MemberId, PeerAddress, PeerId, PolicyEpoch, SmallT
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::check::AccountSays;
 use azlin_registry::dispatch::{Command, Stopped};
+use azlin_registry::events::keys::KeyPeople;
 use azlin_registry::events::{Audience, EventKind, EventSubject, LogSubject};
 use azlin_registry::testkit::{signing_key, SeededEntropy};
 use azlin_seams::ChainSeq;
@@ -18,12 +19,12 @@ use azlin_wire::ids::{HeadNumber, RequestId};
 use azlin_wire::question::Question;
 use azlin_wire::refuse::{Missing, Refusal, WhyWait};
 use azlin_wire::values::Amount;
-use azlin_wire::verbs::{KeyOwner, Level, SpaceSpan, Subject, WantedSpace};
+use azlin_wire::verbs::{KeyOwner, KeysAt, Level, SpaceSpan, Subject, WantedSpace};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
 use super::*;
-use crate::s3d::feed::test_source::{device, Memory};
+use crate::s3d::feed::test_source::{device, may_all, Memory};
 use crate::s3d::feed::Feed;
 use crate::s3d::native::allowed::May;
 use crate::s3d::native::between::{Behind, Broke, Gone};
@@ -660,6 +661,51 @@ async fn whoever_leaves_one_space_goes_on_hearing_of_the_others() {
     has_all(&line.up_to(last).await, &[head(S1, 2)]);
 }
 
+/// Two people have S1 on the screen when somebody calls a key of it damaged. The laptop of Alice's company may bring another key and hears that
+/// somebody waits for one. The phone belongs to a guest, who cannot, and it hears of the space and nothing of this word.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_may_not_give_the_key_hears_nothing_of_whoever_waits() {
+    let bed = node().await;
+    let group = group(&bed);
+    let (laptop, phone) = (Phone::new(&bed, 1).await, Phone::new(&bed, 2).await);
+    let guest = may_all(BOB);
+    bed.desk.around().rights.insert(phone.who.member, guest);
+    let mut laptop = laptop.watches(&bed, None, &LIVE).await;
+    let mut phone = phone.watches(&bed, None, &LIVE).await;
+    let at = KeysAt::Space { space: S1 };
+    let everybody = Audience::AllDevicesOfAccount;
+    for from in [KeyPeople::Readers(S1), KeyPeople::Managers(S1)] {
+        let waits = EventSubject::KeyAwaited { at, from };
+        group.says(ALICE, EventKind::KeyAwaited, waits, everybody);
+    }
+    let last = group.head(ALICE, S1, 1);
+    let heard = laptop.up_to(last).await;
+    has_all(&heard, &[News::KeyAwaited { at }, head(S1, 1)]);
+    let heard = phone.up_to(last).await;
+    has_all(&heard, &[head(S1, 1)]);
+}
+
+/// Bob's laptop sleeps while somebody seals him the key that he missed. RED when it has to ask by itself to find the key.
+#[tokio::test(start_paused = true)]
+async fn a_key_that_came_in_the_night_is_told_in_the_morning_and_to_nobody_else() {
+    let bed = node().await;
+    let group = group(&bed);
+    let (laptop, other) = (Phone::new(&bed, 1).await, Phone::new(&bed, 2).await);
+    let mut line = laptop.watches(&bed, None, &LIVE).await;
+    let mut others = other.watches(&bed, None, &LIVE).await;
+    line.up_to(group.applied()).await;
+    let place = line.place;
+    drop(line);
+    let at = KeysAt::Account { account: ALICE };
+    let to = KeyPeople::Person(laptop.who.member);
+    let comes = EventSubject::KeyArrived { at, to };
+    let last = group.says(ALICE, EventKind::KeyArrived, comes, to.audience());
+    let mut line = laptop.watches(&bed, place, &LIVE).await;
+    let heard = line.up_to(last).await;
+    has_all(&heard, &[News::KeyArrived { at }]);
+    has_all(&others.up_to(last).await, &[]);
+}
+
 /// The credential of a device counts for some hours. Then the line ends in the ordinary way, and nothing was missed.
 #[tokio::test(start_paused = true)]
 async fn a_credential_that_runs_out_ends_the_line_in_the_ordinary_way() {
@@ -999,22 +1045,23 @@ async fn one_customer_does_not_take_all_streams_of_news() {
     assert!(bed.desk.fair.watch(&share).is_ok());
 }
 
+/// A mail server is an app, and it watches the spaces that it was let into. Whoever has shown no credential hears nothing.
 #[tokio::test(start_paused = true)]
-async fn a_stranger_and_an_app_do_not_watch() {
+async fn an_app_watches_and_a_stranger_does_not() {
     let bed = node().await;
-    let app = Phone {
-        who: Phone::new(&bed, 1).await.who,
-        guest: Arc::new(bed.alice().await),
-    };
+    let who = Phone::new(&bed, 1).await.who;
     let stranger = Phone {
-        who: app.who,
+        who,
         guest: Arc::new(bed.stranger().0),
     };
-    for phone in [app, stranger] {
-        let refused = phone.asks(&bed, &[], 0).await.err();
-        assert!(matches!(refused, Some(Refusal::Forbidden(_))));
-    }
+    let refused = stranger.asks(&bed, &[], 0).await.err();
+    assert!(matches!(refused, Some(Refusal::Forbidden(_))));
     assert_eq!(bed.desk.feed.holds(), (0, 0));
+    let app = Phone {
+        who,
+        guest: Arc::new(bed.alice().await),
+    };
+    assert!(app.asks(&bed, &[], 0).await.is_ok());
 }
 
 // ---- push_register ----

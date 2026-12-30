@@ -656,10 +656,21 @@ fn join_account(
     state_dir: &StateDir,
     secrets: &Arc<dyn KeyringStore>,
 ) -> Result<(), String> {
-    let joined = crate::space::join(state_dir, secrets, |shown| {
+    use azmail_core::space_account::Came;
+
+    let came = crate::space::join(state_dir, secrets, |shown| {
         crate::space::ask(shown, options.out.as_deref(), std::io::stdin().lock())
     })
     .map_err(|why| why.to_string())?;
+    let joined = match came {
+        Came::In(joined) => joined,
+        Came::Waits { until } => {
+            let until = until.map(|until| azul_storage::time::iso8601(until.as_secs()));
+            say(&format!("AZUL_BRIDGE_ACCOUNT waits_until={}", until.as_deref().unwrap_or("unknown")));
+            say("The bridge is let in, and it counts from then on. The next join or serve after that goes on by itself.");
+            return Ok(());
+        }
+    };
     say(&format!("AZUL_BRIDGE_ACCOUNT {} device={}", joined.account, joined.device));
     match single::now(state) {
         Now::Free => {}

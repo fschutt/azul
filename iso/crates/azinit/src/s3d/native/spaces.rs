@@ -237,6 +237,7 @@ pub(super) async fn space_chain_get<S: Store>(
     allowed: Allowed<S, may::Read>,
     ask: SpaceChainGet,
 ) -> Result<Reply<S>, Refused> {
+    allowed.lets_see_people()?;
     let (account, space) = (allowed.account(), allowed.space());
     // Before this server reads on: at that time the list was at least as new as what is read then.
     let now = allowed.free().now();
@@ -308,7 +309,7 @@ fn find(
 ///
 /// "There is no key for you" is said only when this server has read as far as the leader. Example: Anna lets Bob in, and his phone asks another
 /// server a moment later. That one reads on first. While nobody leads the group it cannot, and then Bob gets the keys that lie here, and hears
-/// "ask again" when there is none.
+/// "ask again" when there is none. Whoever only sends files hears "ask again" at once: his answer has the signed ends of the lists.
 pub(super) async fn space_key_get<S: Store>(
     allowed: Allowed<S, may::Own>,
     ask: SpaceKeyGet,
@@ -338,7 +339,12 @@ pub(super) async fn space_key_get<S: Store>(
             let answer = SpaceKeyGetAnswer { rest: Rest::End };
             Reply::bytes(answer, Bytes::from(note.as_bytes().to_vec()))
         }
-        Found::Request(shown) => proof_of_a_request(&allowed, shown).await,
+        Found::Request(shown) => {
+            // The group signs "here the list ends, as of now" for this answer. On a server that is behind, somebody may have ended the request a
+            // minute ago, and the device would take his entry for one that was put in later.
+            has_read_on?;
+            proof_of_a_request(&allowed, shown).await
+        }
         Found::Not(why) => {
             has_read_on?;
             Err(not_given(why))
