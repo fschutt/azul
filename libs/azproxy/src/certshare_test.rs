@@ -267,3 +267,50 @@ fn a_server_that_was_off_hears_that_its_certificate_is_out_and_takes_the_new_one
     assert!(matches!(take(&b, HOST, &list, &given, &limits, NOW).unwrap(), Shared::Taken(_)));
     assert_eq!(look(&b, HOST).sha256, Some(second));
 }
+
+/// The certificate of `b` ends in ten days. `a` was off, and still shows the one of before, which ends in eighty: `b` knows that a server that went has its key. Gives
+/// `a`, `b` and the digest of the one that `a` shows.
+fn one_that_is_out_ends_later(dir: &TempDir) -> (Store, Store, String) {
+    let limits = Limits::default();
+    let (a, b) = (server(dir, "a", &[HOST]), server(dir, "b", &[HOST]));
+    let site = b.site(HOST).unwrap();
+    let before = pki::make_with(&[HOST], (pki::LONG.0, NOW + 80 * 86_400), 1, 2);
+    put(&a, HOST, &before);
+    put(&b, HOST, &before);
+    for removals in [0, 1] {
+        let _lines = cert_out::look(&site, HOST, removals, &limits, NOW).unwrap();
+    }
+    put(&b, HOST, &pki::make_with(&[HOST], (pki::LONG.0, NOW + 10 * 86_400), 1, 3));
+    let _lines = cert_out::look(&site, HOST, 1, &limits, NOW).unwrap();
+    let (theirs, ours) = (look(&a, HOST).sha256.unwrap(), look(&b, HOST).sha256.unwrap());
+    assert!(cert_out::is_out(&site, &theirs) && !cert_out::is_out(&site, &ours));
+    (a, b, hex(&theirs))
+}
+
+/// RED when the later end alone counts: `b` would ask for the certificate that it exchanged because of its key.
+#[test]
+fn a_certificate_that_is_out_is_not_asked_for_when_ours_ends_soon() {
+    let dir = TempDir::new("azproxy-certshare");
+    let list = crate::fixtures::no_servers("main");
+    let (_a, b, theirs) = one_that_is_out_ends_later(&dir);
+    let end = NOW + 80 * 86_400;
+    assert!(!wants(&b, HOST, &list, &theirs, end, NOW));
+    assert!(wants(&b, HOST, &list, &"cd".repeat(32), end, NOW), "another one that ends later is asked for");
+}
+
+/// RED when the later end alone counts: the answer to the question for a certificate can hold another one than the one that was named.
+#[test]
+fn a_certificate_that_is_out_is_not_taken_when_ours_ends_soon() {
+    let dir = TempDir::new("azproxy-certshare");
+    let (limits, list) = (Limits::default(), crate::fixtures::no_servers("main"));
+    let (a, b, _) = one_that_is_out_ends_later(&dir);
+    let ours = look(&b, HOST).sha256;
+    let given = export(&a, HOST, &list, None, &limits, NOW).unwrap();
+    assert_eq!(take(&b, HOST, &list, &given, &limits, NOW).unwrap(), Shared::OursIsAsGood);
+    assert_eq!(look(&b, HOST).sha256, ours);
+    put(&a, HOST, &pki::make_with(&[HOST], (pki::LONG.0, NOW + 80 * 86_400), 1, 4));
+    let another = look(&a, HOST).sha256;
+    let given = export(&a, HOST, &list, None, &limits, NOW).unwrap();
+    assert!(matches!(take(&b, HOST, &list, &given, &limits, NOW).unwrap(), Shared::Taken(_)), "another one that ends later is taken");
+    assert_eq!(look(&b, HOST).sha256, another);
+}

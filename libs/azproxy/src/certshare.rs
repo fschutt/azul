@@ -5,7 +5,8 @@
 //!   servers all serve the site, so each of them needs the key of the certificate.
 //! * A server says in its list of live versions which certificate it shows and when that one ends. The others ask for it when they have none,
 //!   or one that ends within [`SOON`] and earlier. A certificate that was exchanged before its time, because its key got out, is not put back by a
-//!   server that was off meanwhile. One whose key a server has that was taken out of the network gives way at once ([`crate::cert_out`]).
+//!   server that was off meanwhile. One whose key a server has that was taken out of the network gives way at once ([`crate::cert_out`]), and never takes the place
+//!   of another one, however soon that one ends.
 //! * A server that a stranger took over could hand out a certificate that no browser trusts and that ends in ten years. So where browsers trust
 //!   the one that is here, they must trust the other one too; one of a company's own authority gives way only to one of the same authority; and
 //!   one that is its own issuer never takes the place of any.
@@ -102,7 +103,7 @@ pub fn read_line(line: &str) -> Option<(&str, &str, u64)> {
 }
 
 /// Whether this server asks for a certificate of that digest and end: it serves HTTPS, and has none that a person or an authority gave, or one
-/// that ends soon and earlier.
+/// that ends soon and earlier. In place of one that is here it asks for none whose key a server has that went.
 #[must_use]
 pub fn wants(proxy: &Store, host: &str, list: &ServerList, digest: &str, end: u64, now: u64) -> bool {
     if end <= now || !of_network(proxy, host, list) {
@@ -113,7 +114,11 @@ pub fn wants(proxy: &Store, host: &str, list: &ServerList, digest: &str, end: u6
     let Ok(Some(status)) = CertStatus::load(&site) else { return false };
     match (status.state, status.sha256) {
         (State::None | State::SelfSigned, _) | (_, None) => true,
-        (State::Serving | State::Kept, Some(ours)) => hex(&ours) != digest && (end > status.not_after && status.not_after <= now.saturating_add(SOON) || is_better(&site, &ours, unhex::<32>(digest))),
+        (State::Serving | State::Kept, Some(ours)) => {
+            let theirs = unhex::<32>(digest);
+            let is_later = end > status.not_after && status.not_after <= now.saturating_add(SOON) && !theirs.is_some_and(|theirs| cert_out::is_out(&site, &theirs));
+            hex(&ours) != digest && (is_later || is_better(&site, &ours, theirs))
+        }
     }
 }
 
@@ -163,7 +168,7 @@ fn as_good(ours: &Loaded, theirs: &Loaded, host: &str, now: u64) -> bool {
 pub enum Shared {
     /// It is the one of the site now, with the line for the log.
     Taken(String),
-    /// The one that is here is the same, ends as late, or does not end soon.
+    /// The one that is here is the same, ends as late, or does not end soon, or a server that went has the key of the other one.
     OursIsAsGood,
 }
 
@@ -194,7 +199,7 @@ pub fn take(proxy: &Store, host: &str, list: &ServerList, bytes: &[u8], limits: 
     let site = proxy.site(host)?;
     let ours = held(&site, host, limits, now)?;
     if let Some(ours) = &ours {
-        let is_later = ours.facts.not_after < theirs.facts.not_after && ours.facts.not_after <= now.saturating_add(SOON);
+        let is_later = ours.facts.not_after < theirs.facts.not_after && ours.facts.not_after <= now.saturating_add(SOON) && !cert_out::is_out(&site, &theirs.leaf_sha256);
         if ours.leaf_sha256 == theirs.leaf_sha256 || !(is_later || is_better(&site, &ours.leaf_sha256, Some(theirs.leaf_sha256))) {
             return Ok(Shared::OursIsAsGood);
         }
