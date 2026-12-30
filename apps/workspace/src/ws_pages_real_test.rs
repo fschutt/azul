@@ -79,7 +79,7 @@ fn bench_with(name: &str, proxies: &[&str], servers: Option<Lists>) -> (TempDir,
                 port: 8080,
                 // a list with one key for two servers is refused
                 bridge_public: vec![nr; 32],
-                link: azproxy::proxylist::LinkId::parse(&format!("{nr:02x}").repeat(48)).expect("96 digits"),
+                link: azproxy::serverlist::LinkId::parse(&format!("{nr:02x}").repeat(48)).expect("96 digits"),
                 version: "v".to_string(),
                 object: None,
                 drive: None,
@@ -143,6 +143,19 @@ fn a_change_of_a_network_is_made_in_the_home_of_azproxy_and_nothing_else_is() {
     pages.sync_network(&sync("main", &["web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("out as before");
     assert!(!home.join("lists/main.txt").exists(), "no list was signed while no server answered");
     assert_eq!(pages.sync_network(&sync("other", &["nobody"]), &joined("nobody")), Err(PagesError::Unreachable), "this computer has no login for it");
+}
+
+/// `network remove` takes a server out of the network where it is. A window that still shows `web1` in `main`, when a terminal moved it to `shop`, must not take
+/// it out of `shop`.
+#[test]
+fn a_server_that_was_moved_to_another_network_stays_there_when_the_window_takes_it_out_of_the_old_one() {
+    let (_dir, home, _keyring, pages) = bench("pages-real-moved", &["web1", "web2"]);
+    for (network, server) in [("main", "web2"), ("shop", "web1")] {
+        Home::new(home.clone()).save_network(&Network { name: network.to_string(), epoch: 0, members: names(&[server]) }).unwrap();
+    }
+    let done = pages.sync_network(&sync("main", &["web2"]), &MemberChange::Left("web1".to_string())).expect("it is out already");
+    assert_eq!((done.delivery.notes, done.learned), (Vec::new(), Learned::default()), "no command ran");
+    assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2"]), sync("shop", &["web1"])]);
 }
 
 #[test]

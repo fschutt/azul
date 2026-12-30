@@ -200,11 +200,11 @@ fn what_a_network_should_be_names_the_machines_by_their_programs_and_says_the_te
     }
     let sync = ws.network_sync(&net).expect("what it should be");
     assert_eq!((sync.name.as_str(), sync.kind, sync.members.clone()), ("main", NetworkKind::Pages, vec!["proxy-1".to_string(), "proxy-2".to_string()]));
-    assert_eq!(sync.create_command().as_deref(), Some("azproxy network create main proxy-1 proxy-2"));
-    assert_eq!(sync.add_command(&["proxy-3"]).as_deref(), Some("azproxy network add main proxy-3"));
-    assert_eq!(sync.remove_command(&["proxy-2"]).as_deref(), Some("azproxy network remove main proxy-2"));
+    assert_eq!(sync.show_command().as_deref(), Some("azproxy network"));
+    assert_eq!(sync.create_command().as_deref(), Some("azproxy network create main"));
+    assert_eq!(sync.remove_command("proxy-2").as_deref(), Some("azproxy network remove proxy-2"));
     let mesh = NetworkSync { name: "main".to_string(), kind: NetworkKind::Runners, members: Vec::new() };
-    assert_eq!(mesh.create_command(), None, "azci has no such verb yet");
+    assert_eq!((mesh.show_command(), mesh.create_command(), mesh.remove_command("proxy-2")), (None, None, None), "azci has no such verb yet");
     assert_eq!(key(ws.network_sync("net-99")), "azworkspace-networks-unknown");
 }
 
