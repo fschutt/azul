@@ -66,6 +66,10 @@ fn the_host_of_the_api_is_taken_from_its_address() {
 struct Ends(PathBuf, Heard);
 
 impl Exec for Ends {
+    fn worker(&self) -> Result<Worker, String> {
+        Ok(Worker::locked())
+    }
+
     fn place(&self) -> Place {
         Place::Guest
     }

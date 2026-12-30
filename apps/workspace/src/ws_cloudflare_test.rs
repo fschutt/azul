@@ -344,7 +344,7 @@ fn a_key_is_sent_only_for_the_domain_and_to_the_company_it_was_pasted_for() {
     // its names moved to another company while the key was in the field
     ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain").provider = Some("Hetzner".to_string());
     assert_eq!(company_of(&ws, CASE_NO_TEMPLATE), Some(Company::Other(ProviderId::Hetzner)));
-    assert!(token(&ws, CASE_NO_TEMPLATE).is_err(), "Hetzner does not get the key of Gandi");
+    assert!(matches!(token(&ws, CASE_NO_TEMPLATE), Ok((Company::Other(ProviderId::Hetzner), KeyFrom::Saved(_)))), "Hetzner does not get the key of Gandi");
     assert!(reduce(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), in_the_way: InTheWay::Replace }).is_empty());
 }
 
@@ -561,4 +561,66 @@ fn a_move_of_the_mail_that_did_not_get_through_is_offered_again() {
     assert_eq!(mail_arrives_at(), [THEIRS]);
     press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Replace });
     assert_eq!(mail_arrives_at(), [azworkspace_core::dns_records::mail_host(CASE_CONNECT)]);
+}
+
+/// "Save" on the card of the mail: the website of the same domain and "Advanced" find the token, and the card goes on without the field.
+#[test]
+fn s1043_a_token_saved_for_the_mail_is_found_for_the_website_too() {
+    let mut ws = window();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    let keep = Act::CfKeep(CASE_CONNECT.to_string());
+    assert!(reduce(&mut ws, keep.clone()).is_empty(), "a key that was not checked is not saved");
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    let keyring = ws.services.keyring.clone();
+    assert!(matches!(ws_zone::load(keyring.as_ref(), CASE_CONNECT), Ok(LoadEnd::Nothing)), "a check alone saves nothing");
+    press(&mut ws, keep);
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-cf-key-saved"));
+    assert!(ws.drafts.cf_token.text().is_empty());
+    assert!(matches!(ws_zone::load(keyring.as_ref(), CASE_CONNECT), Ok(LoadEnd::Found(kept)) if kept.token.expose() == SAMPLE_CF_TOKEN));
+    assert!(ws.domain_view_of(CASE_CONNECT).is_some_and(may_write), "it is the key that was checked");
+    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Leave });
+    assert!(matches!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Done(_)), "the lines are written with the saved one");
+}
+
+/// The same with the key of another company: the website page reads this entry (`SavedKey`), and what it saved is used here.
+#[test]
+fn s1043_a_saved_key_of_another_company_is_used_when_the_field_is_empty() {
+    let mut ws = at("Gandi");
+    ws.services.http = Arc::new(Gandi::default());
+    let keyring = ws.services.keyring.clone();
+    press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
+    assert!(matches!(&ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Problem(words) if words.key == "azworkspace-pageconnect-no-provider-key"));
+    paste(&mut ws, CASE_NO_TEMPLATE, GANDI_KEY);
+    press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
+    press(&mut ws, Act::CfKeep(CASE_NO_TEMPLATE.to_string()));
+    let saved = SavedKey::load(ProviderId::Gandi, keyring.as_ref()).expect("readable").expect("a saved key");
+    assert_eq!(saved.fields.iter().map(|(_, value)| value.as_str()).collect::<Vec<_>>(), [GANDI_KEY]);
+    // a later visit with the empty field
+    ws.domain_view(CASE_NO_TEMPLATE).cf_key = KeyCheck::Open;
+    press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
+    assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::ReadyAt { company: ProviderId::Gandi });
+    assert!(ws.domain_view_of(CASE_NO_TEMPLATE).is_some_and(may_write));
+}
+
+/// The key stopped working between the check and "Save", or another one was typed meanwhile: the saved key that works stays, and what is in
+/// the field is not taken for checked.
+#[test]
+fn s1043_only_a_key_that_works_takes_the_place_of_the_saved_one() {
+    let mut ws = at("Gandi");
+    ws.services.http = Arc::new(Gandi::default());
+    let keyring = ws.services.keyring.clone();
+    SavedKey::new(ProviderId::Gandi, &pasted_fields(ProviderId::Gandi, GANDI_KEY).expect("its fields")).expect("a key").save(keyring.as_ref()).expect("the keyring of the sample");
+    let company = Company::Other(ProviderId::Gandi);
+    let refused = keep(ws.services.http.as_ref(), keyring.as_ref(), &Limits::default(), CASE_NO_TEMPLATE, company, &Secret::new("a-key-that-ended"));
+    assert!(refused.is_err());
+    let saved = SavedKey::load(ProviderId::Gandi, keyring.as_ref()).expect("readable").expect("a saved key");
+    assert_eq!(saved.fields.iter().map(|(_, value)| value.as_str()).collect::<Vec<_>>(), [GANDI_KEY]);
+
+    paste(&mut ws, CASE_NO_TEMPLATE, GANDI_KEY);
+    press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
+    paste(&mut ws, CASE_NO_TEMPLATE, "typed-while-it-was-saved");
+    let late = ws_jobs::WsResult::CfKept { domain: CASE_NO_TEMPLATE.to_string(), company, typed: Secret::new(GANDI_KEY), result: Ok(()) };
+    ws_jobs::apply(&mut ws, late);
+    assert_eq!(ws.drafts.cf_token.text(), "typed-while-it-was-saved");
+    assert!(!ws.domain_view_of(CASE_NO_TEMPLATE).is_some_and(may_write));
 }

@@ -36,7 +36,7 @@ fn asleep<P: Send + 'static, T: Send + 'static>(
         kept,
         most: 3 * SMALLEST,
     };
-    run_as(After::Sleep, memory, work, take)
+    run_as(After::Sleep, memory, STACK, work, take)
 }
 
 fn place(fault: Result<u32, Fault>) -> String {
@@ -65,6 +65,22 @@ fn a_panic_is_an_error_that_names_the_file_and_no_folder() {
     let empty: Vec<u32> = Vec::new();
     let place = place(run(move |_: &Parts<()>| empty[7], |()| true));
     assert!(place.starts_with("lib_test.rs:"), "{place}");
+}
+
+#[test]
+fn a_work_that_recurses_deep_has_the_stack_it_asked_for() {
+    /// A kilobyte and more for each step.
+    fn deep(steps: u32) -> u32 {
+        let here = std::hint::black_box([steps as u8; 1024]);
+        if steps == 0 {
+            0
+        } else {
+            deep(steps - 1) + 1 + u32::from(here[1023] != steps as u8)
+        }
+    }
+    // 16 MiB at least: four times what the thread of `run` has
+    let depth = run_with_stack(64 << 20, |_: &Parts<()>| deep(16 << 10), |()| true);
+    assert_eq!(depth, Ok(16 << 10));
 }
 
 #[test]
@@ -210,6 +226,22 @@ fn work_without_a_thread_of_its_own_gets_the_answers_it_waits_for() {
         |n| answer.send(n * 10).is_ok(),
     );
     assert_eq!(value, Ok(Some(30)));
+}
+
+/// A shipped program aborts at a panic. Without a thread to put to sleep the work is not begun there.
+#[test]
+fn a_program_that_aborts_begins_no_work_without_a_thread_for_it() {
+    assert_eq!(without_a_thread(After::Sleep), Err(Fault::NoThread));
+    assert_eq!(without_a_thread(After::Unwind), Ok(()));
+}
+
+#[test]
+fn a_server_goes_on_after_a_panic_in_work_without_a_thread_of_its_own() {
+    let ended = as_a_server("a_server_goes_on_after_a_panic_in_work_without_a_thread_of_its_own", || {
+        let result = run_here(|_: &Parts<()>| -> u32 { panic!("as planned") }, |()| true);
+        assert!(place(result).starts_with("lib_test.rs:"));
+    });
+    assert!(ended.success(), "{ended}");
 }
 
 /// The review of F-01: sixteen files of 16 KB kept 4.9 GB, because threads were counted and not what

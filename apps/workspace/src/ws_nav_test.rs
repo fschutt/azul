@@ -38,12 +38,14 @@ fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
     for def in &SECTIONS {
         assert!(rows.iter().any(|row| row.dom_id == def.id), "{} has a row", def.id);
     }
+    // the records are the page of a domain, opened from the list of the domains
+    assert!(rows.iter().all(|row| row.label != "names"));
     // the keys are opened from the settings and from a server
     assert!(rows.iter().all(|row| row.label != "keys"));
     assert!(rows.iter().all(|row| row.disclosure.is_none()));
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
     assert_eq!(labels[..3], ["overview", "graphs", "alerts"]);
-    for word in ["versions", "names", "mailboxes", "groups", "permissions", "secrets", "links", "apps", "general", "account", "notices", "channel", "storage", "advanced"] {
+    for word in ["mailboxes", "groups", "permissions", "secrets", "links", "apps", "general", "account", "notices", "channel", "storage", "advanced"] {
         assert!(labels.contains(&word), "{word} has a row");
     }
 }
@@ -59,7 +61,7 @@ fn a_first_view_of_another_name_has_a_row_of_its_own() {
 /// The owner's complaint: a press on "Mail" threw him to the mailboxes. The name of an area opens the page of the area.
 #[test]
 fn the_name_of_an_area_opens_its_own_page() {
-    for (section, first_below) in [(Section::Mail, "mailboxes"), (Section::Updates, "apps"), (Section::Domains, "names")] {
+    for (section, first_below) in [(Section::Mail, "mailboxes"), (Section::Updates, "apps")] {
         let rows = plan((section, 0), false);
         let at = rows.iter().position(|row| row.dom_id == section.def().id).unwrap_or(usize::MAX);
         assert!(rows[at].selected, "{}", section.name());
@@ -142,6 +144,19 @@ fn the_areas_stand_in_the_order_in_which_one_sets_things_up() {
     assert_eq!(Section::Pages.views(), &[View::Pages, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys]);
 }
 
+/// The page of the runners was a row "CI" below the area "CI", so nobody saw what it is. Only the first page of an area may have its name: it has no row of
+/// its own.
+#[test]
+fn no_row_below_an_area_has_the_name_of_the_area() {
+    let _words = crate::l10n::in_english();
+    for def in &SECTIONS {
+        for view in &def.views[1..] {
+            assert_ne!(azul_appkit::l10n::t(view.name()), azul_appkit::l10n::t(def.name), "{view:?}");
+        }
+    }
+    assert_eq!(azul_appkit::l10n::t(View::Runners.name()), "Runners");
+}
+
 #[test]
 fn the_graphs_stand_once() {
     let with_graphs: Vec<Section> = Section::all().filter(|section| section.views().contains(&View::Graphs)).collect();
@@ -207,6 +222,19 @@ fn every_section_has_a_view_for_everybody() {
     }
 }
 
+/// Seven rows of the sidebar were about one website, and each asked first which one.
+#[test]
+fn the_pages_of_one_website_have_no_row_in_the_sidebar() {
+    let with_a_row: Vec<View> = Section::Pages.views().iter().copied().filter(|view| view.has_row()).collect();
+    assert_eq!(with_a_row, [View::Pages, View::Links, View::Requests]);
+    // each of them is a tab, and none stands under two
+    use crate::ws_site_ui::SiteTab;
+    let of_tabs: Vec<View> = SiteTab::ALL.iter().flat_map(|tab| tab.views()).copied().filter(|view| *view != View::Pages).collect();
+    for view in Section::Pages.views().iter().filter(|view| view.is_of_a_website()) {
+        assert_eq!(of_tabs.iter().filter(|one| *one == view).count(), 1, "{view:?}");
+    }
+}
+
 /// What a shop has in its sidebar, view by view.
 #[test]
 fn a_shop_and_a_team_see_no_view_of_an_administrator() {
@@ -216,7 +244,7 @@ fn a_shop_and_a_team_see_no_view_of_an_administrator() {
         Section::all().filter(|section| section.is_for().fits(&wants)).flat_map(of).collect::<Vec<View>>()
     };
     assert_eq!(views(&[Want::Office]), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Sync, View::People, View::Groups, View::General, View::Account, View::Notices, View::Channel]);
-    assert_eq!(views(&[Want::Website]), [View::Overview, View::Domains, View::Pages, View::SiteVisitors, View::General, View::Account, View::Notices, View::Channel]);
+    assert_eq!(views(&[Want::Website]), [View::Overview, View::Domains, View::Pages, View::General, View::Account, View::Notices, View::Channel]);
 }
 
 #[test]

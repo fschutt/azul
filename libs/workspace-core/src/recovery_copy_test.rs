@@ -166,10 +166,73 @@ fn a_workspace_with_one_key_and_an_order_that_runs_are_not_taken_for_nothing() {
     for order in STAYS {
         let to = TempDir::new("copy-order");
         std::fs::write(to.path().join(order), "an order").unwrap();
-        let key = if order == "team.json" { "azworkspace-copy-not-empty" } else { "azworkspace-copy-order-here" };
+        let key = match order {
+            "team.json" => "azworkspace-copy-not-empty",
+            KEY_THAT_WAITS => "azworkspace-copy-key-here",
+            _ => "azworkspace-copy-order-here",
+        };
         assert_eq!(copy.unpack(&code, ACCOUNT, to.path(), 11, &|| true).unwrap_err().key, key, "{order}");
         assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 1, "{order}");
     }
+}
+
+/// Somebody ordered a server here a year ago and deleted it, and looked at the guide for a server and left it. Nobody waits for either of them.
+#[test]
+fn an_order_that_is_over_holds_no_copy_up() {
+    use crate::{registrar, vm::{model::ProviderId, ordered::{VmIntent, VmJournalFile, VmState}}};
+
+    let (from, code, copies) = lab();
+    let copy = copy_of(&from, &copies);
+    let server = |state| {
+        let order = VmIntent { seq: 1, provider: ProviderId::Hetzner, name: "azlin-1".to_string(), region: "fsn1".to_string(), size: "cx22".to_string(), price: registrar::Money::from_units(4), currency: "EUR".to_string(), at: 5, state, server_id: Some("7".to_string()), key_id: None, ipv4: None, delete_lost: false };
+        serde_json::to_vec(&VmJournalFile { intents: vec![order], ..VmJournalFile::new() }).unwrap()
+    };
+    for (state, is_needed) in [(VmState::Deleted, false), (VmState::Failed, false), (VmState::Dismissed, false), (VmState::Ready, true), (VmState::Deleting, true), (VmState::Unknown, true)] {
+        let to = TempDir::new("copy-over");
+        std::fs::write(to.path().join("vm-orders.json"), server(state)).unwrap();
+        std::fs::write(to.path().join("registrar-epik.json"), serde_json::to_vec(&registrar::JournalFile::new()).unwrap()).unwrap();
+        std::fs::write(to.path().join(KEY_THAT_WAITS), br#"{"key":{},"role":"any","at":"nowhere"}"#).unwrap();
+        let came = copy.unpack(&code, ACCOUNT, to.path(), 11, &|| true);
+        if is_needed {
+            assert_eq!(came.unwrap_err().key, "azworkspace-copy-order-here", "{state:?}");
+        } else {
+            let aside = ["registrar-epik.json", "vm-orders.json", KEY_THAT_WAITS].map(|name| format!("kept-until-11-{name}")).to_vec();
+            assert_eq!(came, Ok(Unpacked::There(Back { stays: Vec::new(), aside })), "{state:?}");
+        }
+    }
+    assert_eq!(needed(KEY_THAT_WAITS, br#"{"at":{"vendor":"buyvm"}}"#), Needed::Key);
+}
+
+/// The first try put a file aside, and then the disk was full. The second one finds it done and names it all the same.
+#[test]
+fn what_an_earlier_try_put_aside_is_named_too() {
+    let (from, code, copies) = lab();
+    let copy = copy_of(&from, &copies);
+    let to = TempDir::new("copy-again");
+    std::fs::write(to.path().join("kept-until-10-known_hosts"), "a key of this computer").unwrap();
+    assert_eq!(copy.unpack(&code, ACCOUNT, to.path(), 11, &|| true), Ok(Unpacked::There(Back { stays: Vec::new(), aside: vec!["kept-until-10-known_hosts".to_string()] })));
+}
+
+/// AzCI moves a secret out of the file beside its database while the backup is read.
+#[test]
+fn files_that_change_while_they_are_read_are_read_again() {
+    use std::cell::Cell;
+
+    let (time, reads) = (Cell::new(0), Cell::new(0));
+    let read_until = |quiet_at: usize| {
+        time.set(0);
+        reads.set(0);
+        unmoved(MOST_READS, &|| Ok(time.get()), &|| {
+            reads.set(reads.get() + 1);
+            if reads.get() < quiet_at {
+                time.set(time.get() + 1);
+            }
+            Ok(reads.get())
+        })
+    };
+    assert_eq!(read_until(1), Ok(1));
+    assert_eq!(read_until(3), Ok(3));
+    assert_eq!(read_until(MOST_READS + 1).unwrap_err().key, "azworkspace-copy-moves");
 }
 
 /// Somebody read the copy and puts one of his own in its place: his account, sealed to the public half that is in it.
@@ -258,6 +321,9 @@ fn a_copy_of_a_shared_workspace_is_the_one_of_the_person_who_made_it() {
     for (person, member) in workspace.people.iter_mut().zip(["aa", "bb"]) {
         (person.member, person.account) = (Some(member.repeat(16)), Some("of the first computer".to_string()));
     }
+    // Anna is no owner of the shared workspace, and Ben used her computer and her account before.
+    workspace.people[0].role = admin_model::Role::Member;
+    workspace.people[1].account = Some(account.clone());
     let anna = workspace.people[0].id.clone();
     admin_model::save(from.path(), &workspace, &Limits::default()).unwrap();
     let mut team = TeamFile::new(Place::Folder("/srv/space".to_string()), &"aa".repeat(16), &account);
@@ -272,7 +338,8 @@ fn a_copy_of_a_shared_workspace_is_the_one_of_the_person_who_made_it() {
     assert!(matches!(made.copy.unpack(&code, ACCOUNT, to.path(), 11, &|| true), Ok(Unpacked::There(_))));
     let back = admin_model::look(to.path(), &Limits::default()).unwrap();
     assert!(back.people.iter().all(|person| person.member.is_none()) && !to.path().join("team.json").exists());
-    assert_eq!(back.people.iter().filter(|person| person.account.as_ref() == Some(&account)).map(|person| person.id.clone()).collect::<Vec<_>>(), [anna]);
+    assert_eq!(back.people.iter().filter(|person| person.account.as_ref() == Some(&account)).map(|person| person.id.clone()).collect::<Vec<_>>(), [anna.clone()]);
+    assert!(back.people.iter().any(|person| person.id == anna && person.role == admin_model::Role::Owner), "nobody else can sign in there");
     let refused = |team: TeamFile| {
         write(&team);
         make().map(|made| made.shared).unwrap_err().key
@@ -281,5 +348,5 @@ fn a_copy_of_a_shared_workspace_is_the_one_of_the_person_who_made_it() {
         assert_eq!(refused(TeamFile { standing, ..team.clone() }), "azworkspace-team-ended");
     }
     assert_eq!(refused(TeamFile { account: "another".to_string(), ..team.clone() }), "azworkspace-team-other-account");
-    assert_eq!(refused(TeamFile { member: "cc".repeat(16), ..team }), "azworkspace-copy-no-workspace");
+    assert_eq!(refused(TeamFile { member: "cc".repeat(16), ..team }), "azworkspace-copy-not-in-yet");
 }

@@ -196,6 +196,8 @@ mod files_tests;
 mod opened;
 /// The window's close while transfers, sync passes or an encryption run.
 mod closing;
+/// What is said about a copy when the clipboard has answered.
+mod copying;
 /// When a drive's keys are read from the keychain (lazily, quietly, in rounds) and wiped.
 mod keyrings;
 #[cfg(test)]
@@ -1531,6 +1533,8 @@ pub(crate) struct DriveState {
     /// The Azlin Bridge's settings (Options > Drives), read when the Options open.
     pub(crate) bridge: ui_bridge::BridgeView,
     pub clipboard: Option<ClipboardItems>,
+    /// The copy that the clipboard has not answered yet.
+    pub(crate) copying: azul_appkit::copying::Copying<copying::Copied>,
     /// A close was held while work ran (`closing`): the window closes once it ended, and a
     /// second close stops it.
     pub closing: bool,
@@ -4483,6 +4487,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             EventFilter::Window(WindowEventFilter::CloseRequested),
             app.clone(),
             closing::on_close_requested,
+        )
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::CopyAnswered),
+            app.clone(),
+            copying::on_answer,
         );
     body = azul_appkit::suspend::after(body, suspend::AWAY_SECONDS, app.clone(), suspend::on_away);
     if s.column_drag.is_some() {
@@ -4822,6 +4831,7 @@ impl DriveState {
             settings_found: None,
             bridge,
             clipboard: None,
+            copying: azul_appkit::copying::Copying::default(),
             closing: false,
             lock_when_encrypted: false,
             queue: TransferQueue::default(),

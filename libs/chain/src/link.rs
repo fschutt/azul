@@ -6,8 +6,8 @@
 //! announced"; build unit S17, lane W1-S17a).
 //!
 //! - [`Tip`] is the small state of a chain that the checks need: the chain id, the head, the stamp
-//!   of the newest entry, and the restore epoch the next entry must have at least. It stores no
-//!   entry. A state machine that keeps the chain head in its own state (S17c's `TeamState`) holds a
+//!   of the newest entry, one hash over the stamps of all entries ([`Tip::times`]), and the restore
+//!   epoch the next entry must have at least. It stores no entry. A state machine that keeps the chain head in its own state (S17c's `TeamState`) holds a
 //!   `Tip`; it checks an entry with `Tip::check` without mutating anything, and moves with
 //!   `Tip::advance`.
 //! - [`Chain`] is a `Tip` that also keeps the entries it admitted (a bounded, verified, in-memory
@@ -32,6 +32,7 @@ use core::cmp::Ordering;
 use azlin_seams::{mutant, ChainSeq, Hash48, RestoreEpoch, Stamp};
 
 use crate::entry::{Alarm, ChainEntry, ChainId, Head};
+use crate::heads::list_times;
 
 /// What to do about a refused entry.
 ///
@@ -310,7 +311,8 @@ fn place<E: ChainEntry>(
 }
 
 /// The state of a chain that the link checks need: the chain, its head, the stamp of its newest
-/// entry, and the restore epoch the next entry must have at least. It stores no entry, so it can only
+/// entry, one hash over all stamps, and the restore epoch the next entry must have at least. It
+/// stores no entry, so it can only
 /// tell a fork at the head's own position (it holds one hash); `Chain` keeps entries and tells a fork
 /// at any position it holds.
 ///
@@ -324,7 +326,30 @@ pub struct Tip {
     chain: ChainId,
     head: Option<Head>,
     last_at: Option<Stamp>,
+    times: Times,
     epoch: RestoreEpoch,
+}
+
+/// The stamps of the entries of a chain, in one hash ([`list_times`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Times {
+    /// There is no entry.
+    NoEntry,
+    /// The value up to the newest entry.
+    UpToHere(Hash48),
+    /// The chain was taken up at a head without this value. Nobody can work it out from there.
+    NotKnown,
+}
+
+impl Times {
+    /// The value after one more entry.
+    fn after(self, seq: ChainSeq, entry: &Hash48, at: Stamp) -> Times {
+        match self {
+            Times::NoEntry => Times::UpToHere(list_times(None, seq, entry, at)),
+            Times::UpToHere(before) => Times::UpToHere(list_times(Some(&before), seq, entry, at)),
+            Times::NotKnown => Times::NotKnown,
+        }
+    }
 }
 
 impl Tip {
@@ -335,6 +360,7 @@ impl Tip {
             chain,
             head: None,
             last_at: None,
+            times: Times::NoEntry,
             epoch: RestoreEpoch::ZERO,
         }
     }
@@ -345,12 +371,26 @@ impl Tip {
     /// the survivor of a restore passes the epoch of that restore (the entries of the lost timeline
     /// that chain correctly from the survivor carry an older one). The head a registry persisted
     /// passes the epoch it stored with it.
+    ///
+    /// The stamps of the entries before are not known here: whoever has their value adds it with
+    /// [`Tip::with_times`].
     pub const fn resume(head: Head, last_at: Stamp, epoch: RestoreEpoch) -> Tip {
         Tip {
             chain: head.chain,
             head: Some(head),
             last_at: Some(last_at),
+            times: Times::NotKnown,
             epoch,
+        }
+    }
+
+    /// The same state, with the value of [`list_times`] up to its head. Somebody has worked it out, or
+    /// read it in a signed head.
+    #[must_use]
+    pub const fn with_times(self, times: Hash48) -> Tip {
+        Tip {
+            times: Times::UpToHere(times),
+            ..self
         }
     }
 
@@ -367,6 +407,16 @@ impl Tip {
     /// The stamp of the newest entry; `None` for an empty chain.
     pub const fn last_at(&self) -> Option<Stamp> {
         self.last_at
+    }
+
+    /// The stamps of all entries up to the head, as [`list_times`] adds them up: what the metadata group
+    /// signs in a head, and what a device compares with it ([`crate::SeenHead::check_times`]). `None` for
+    /// an empty chain, and for one that was taken up at a head without this value.
+    pub const fn times(&self) -> Option<Hash48> {
+        match self.times {
+            Times::UpToHere(times) => Some(times),
+            Times::NoEntry | Times::NotKnown => None,
+        }
     }
 
     /// The restore epoch the next entry must have at least.
@@ -405,18 +455,24 @@ impl Tip {
     pub fn advance<E: ChainEntry>(&mut self, e: &E) -> Result<Admitted, ChainRefusal> {
         match self.check(e)? {
             Placement::Held { head } => Ok(Admitted::AlreadyHeld { head }),
-            Placement::Next => {
-                let head = Head {
-                    chain: self.chain,
-                    seq: e.seq(),
-                    hash: e.hash(),
-                };
-                self.head = Some(head);
-                self.last_at = Some(e.at());
-                self.epoch = e.epoch();
-                Ok(Admitted::Appended { head })
-            }
+            Placement::Next => Ok(Admitted::Appended {
+                head: self.moves_to(e),
+            }),
         }
+    }
+
+    /// Moves the state to the next entry, which was checked.
+    fn moves_to<E: ChainEntry>(&mut self, e: &E) -> Head {
+        let head = Head {
+            chain: self.chain,
+            seq: e.seq(),
+            hash: e.hash(),
+        };
+        self.times = self.times.after(head.seq, &head.hash, e.at());
+        self.head = Some(head);
+        self.last_at = Some(e.at());
+        self.epoch = e.epoch();
+        head
     }
 }
 
@@ -541,14 +597,7 @@ impl<E: ChainEntry> Chain<E> {
         match self.check(&e)? {
             Placement::Held { head } => Ok(Admitted::AlreadyHeld { head }),
             Placement::Next => {
-                let head = Head {
-                    chain: self.tip.chain,
-                    seq: e.seq(),
-                    hash: e.hash(),
-                };
-                self.tip.head = Some(head);
-                self.tip.last_at = Some(e.at());
-                self.tip.epoch = e.epoch();
+                let head = self.tip.moves_to(&e);
                 self.entries.push(e);
                 Ok(Admitted::Appended { head })
             }

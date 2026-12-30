@@ -10,7 +10,7 @@ tools = ["wild"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_WILD\" --entrypoint ld -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_WILD\" --entrypoint ld -- --version"
 timeout = 180
 
 [pass]

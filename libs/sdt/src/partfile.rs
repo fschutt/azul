@@ -6,7 +6,7 @@
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -19,6 +19,15 @@ use crate::{
 
 /// How many random names are tried before the folder is called not writable.
 const TRIES: usize = 8;
+
+/// Who may read the file, on a system that has modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Readers {
+    /// Whom the mask of the process lets in.
+    AsUsual,
+    /// The person alone (mode 0600).
+    TheOwner,
+}
 
 /// A file that is written under a part name and becomes the target at [`PartFile::commit`].
 #[derive(Debug)]
@@ -37,6 +46,19 @@ impl PartFile {
     /// `sdt-out-folder` when the folder of `target` does not exist or cannot be written, `sdt-out-kind` when `target` is a folder, `sdt-rng`
     /// when the random source fails, `sdt-io` for the disk.
     pub fn create(target: &Path, rng: &mut dyn Rng) -> Result<PartFile> {
+        PartFile::create_for(target, Readers::AsUsual, rng)
+    }
+
+    /// [`PartFile::create`] for a file that only its owner reads (mode 0600 where the system has modes).
+    ///
+    /// # Errors
+    ///
+    /// As [`PartFile::create`].
+    pub fn create_private(target: &Path, rng: &mut dyn Rng) -> Result<PartFile> {
+        PartFile::create_for(target, Readers::TheOwner, rng)
+    }
+
+    fn create_for(target: &Path, readers: Readers, rng: &mut dyn Rng) -> Result<PartFile> {
         let name = target.file_name().map(|name| name.to_string_lossy().to_string()).ok_or_else(|| SdtError::input("sdt-out-kind", format!("{} is no file name", target.display())))?;
         if let Ok(meta) = fs::symlink_metadata(target) {
             if meta.is_dir() {
@@ -53,6 +75,16 @@ impl PartFile {
             let part = folder.join(format!(".{name}.part-{}", hex(&random)));
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
+            #[cfg(unix)]
+            match readers {
+                Readers::AsUsual => {}
+                Readers::TheOwner => {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = readers;
             match options.open(&part) {
                 Ok(file) => return Ok(PartFile { file: Some(file), part, target: target.to_path_buf(), done: false }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -122,6 +154,15 @@ impl Write for PartFile {
         match self.file.as_mut() {
             Some(file) => file.flush(),
             None => Ok(()),
+        }
+    }
+}
+
+impl Seek for PartFile {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        match self.file.as_mut() {
+            Some(file) => file.seek(to),
+            None => Err(std::io::Error::other("the part file is closed")),
         }
     }
 }

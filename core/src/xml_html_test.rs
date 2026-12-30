@@ -5,6 +5,7 @@
 //! the simplified tree construction differs.
 
 use super::*;
+use crate::xml::{DocumentExtent, Xml};
 
 /// The node named `tag`, depth first.
 fn find_element<'a>(nodes: &'a [XmlNodeChild], tag: &str) -> Option<&'a XmlNode> {
@@ -1061,6 +1062,54 @@ fn attribute_encoding_also_escapes_both_quotes() {
     );
 }
 
+/// The text of a note ends no script and no style sheet of a page, and the page still reads the same text.
+#[test]
+fn a_text_does_not_end_the_script_or_the_style_it_stands_in() {
+    let json = r#"{"title":"</script><script>steal('a&b')</script>"}"#;
+    let encoded = encode_script_json(json);
+    assert_eq!(
+        encoded,
+        r#"{"title":"\u003c/script\u003e\u003cscript\u003esteal('a\u0026b')\u003c/script\u003e"}"#
+    );
+    assert_eq!(encode_script_json(r#"[1,{"a":null}]"#), r#"[1,{"a":null}]"#);
+    assert_eq!(
+        encode_style("a { content: \"</style><script>\"; }"),
+        "a { content: \"\\3c /style>\\3c script>\"; }"
+    );
+}
+
+#[test]
+fn a_link_leads_to_a_page_and_runs_no_script() {
+    for href in ["/a", "a/b?c=d:e", "#top", " https://example.org/ ", "MAILTO:a@example.org", "tel:1", "//example.org/a"] {
+        assert_eq!(link_target(href), Some(href.trim()), "{href}");
+    }
+    for href in ["", "javascript:alert(1)", " JavaScript:alert(1)", "java\nscript:alert(1)", "\u{1}javascript:alert(1)", "data:text/html,<script>", "vbscript:x", "file:///etc/passwd", "\\\\server\\x"] {
+        assert_eq!(link_target(href), None, "{href:?}");
+    }
+}
+
+#[test]
+fn an_attribute_that_runs_a_script_stays_out_of_a_page() {
+    for (name, value) in [("title", "javascript: a word"), ("data-id", "<b>"), ("aria-label", ""), ("href", "/a"), ("src", "a.png"), ("viewBox", "0 0 1 1")] {
+        assert_eq!(page_attribute(name, value), Some(value), "{name}");
+    }
+    for (name, value) in [
+        ("onclick", "alert(1)"),
+        ("ONLOAD", "alert(1)"),
+        ("srcdoc", "<script>"),
+        ("style", "position:fixed"),
+        ("href", "javascript:alert(1)"),
+        ("xlink:href", "javascript:alert(1)"),
+        ("formaction", "javascript:alert(1)"),
+        ("x><script>alert(1)</script><a", "1"),
+        ("a onclick", "alert(1)"),
+        ("a=1 onclick", "alert(1)"),
+        ("", "1"),
+    ] {
+        assert_eq!(page_attribute(name, value), None, "{name}");
+    }
+}
+
 /// XML 1.0 has no way to write the C0 controls other than tab, line feed
 /// and carriage return, nor U+FFFE / U+FFFF - not even as a reference - so
 /// the encoder leaves them out instead of writing a document a strict
@@ -1176,4 +1225,25 @@ fn a_document_over_a_limit_ends_there_and_says_so() {
     let (nodes, extent) = parse_html_nodes_within(page, &limits);
     assert_eq!(outline(&nodes, true), "html{head body{p{\"a\"}}}");
     assert_eq!(extent, Extent::Cut(Limit::InputBytes));
+}
+
+/// The app gets the same word from the tree it is given: a letter that ends early can say so, and
+/// one whose text is all there does not.
+#[test]
+fn a_tree_says_whether_its_document_was_read_to_the_end() {
+    let extent = |html: String| Xml::create_from_html(html.into()).extent;
+    assert_eq!(extent("<p>a<p>b".into()), DocumentExtent::Whole);
+
+    let many_attributes: String = (0..300).map(|n| format!(" a{n}=1")).collect();
+    assert_eq!(
+        extent(format!("<p{many_attributes}>a")),
+        DocumentExtent::AttributesLeftOut
+    );
+    let too_long = "<br>".repeat(ContentLimits::standard().nodes);
+    assert_eq!(extent(too_long.clone()), DocumentExtent::RestLeftOut);
+    assert_eq!(
+        extent(format!("<p{many_attributes}>a{too_long}")),
+        DocumentExtent::RestLeftOut,
+        "text that is missing counts more than an attribute"
+    );
 }

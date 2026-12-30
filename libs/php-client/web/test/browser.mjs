@@ -32,19 +32,22 @@ export const closeAll = () => {
 class Cache {
   constructor(browser) {
     this.browser = browser;
-    this.map = new Map();
+    this.map = new Map(); // address: the bytes and the rest of an answer
   }
   at(request) {
     return new URL(typeof request === "string" ? request : request.url, ORIGIN).href;
   }
   async match(request) {
-    return this.map.get(this.at(request))?.clone();
+    // An answer of its own for each question. In Node 20 a kept Response ends together with its first copy, when the memory of that copy is taken back.
+    const kept = this.map.get(this.at(request));
+    return kept && new Response(kept.bytes, { status: kept.status, headers: kept.headers });
   }
   async put(request, response) {
-    const copy = new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers });
-    if (this.browser.full && this.at(request).includes("/_azl/f/")) throw new DOMException("full", "QuotaExceededError");
+    const kept = { bytes: await response.arrayBuffer(), status: response.status, headers: [...response.headers] };
+    const files = [...this.map.keys()].filter((url) => url.includes("/_azl/f/") && url !== this.at(request)).length;
+    if (files >= this.browser.room && this.at(request).includes("/_azl/f/")) throw new DOMException("full", "QuotaExceededError");
     this.browser.puts.push(this.at(request).slice(ORIGIN.length));
-    this.map.set(this.at(request), copy);
+    this.map.set(this.at(request), kept);
   }
   async delete(request) {
     return this.map.delete(this.at(request));
@@ -59,7 +62,7 @@ export class Browser {
     this.server = server;
     this.stores = new Map();
     this.puts = [];
-    this.full = false;
+    this.room = Infinity; // how many files of a site fit into the storage
     this.tabs = [];
     this.worker = null;
     this.held = new Set();
@@ -84,7 +87,7 @@ export class Browser {
   /** The number of bytes that lie in the caches. */
   async stored() {
     let bytes = 0;
-    for (const cache of this.stores.values()) for (const answer of cache.map.values()) bytes += (await answer.clone().arrayBuffer()).byteLength;
+    for (const cache of this.stores.values()) for (const kept of cache.map.values()) bytes += kept.bytes.byteLength;
     return bytes;
   }
 

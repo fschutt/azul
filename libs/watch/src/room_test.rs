@@ -17,7 +17,6 @@ fn what_an_app_in_its_box_can_cause_is_of_any_program() {
     let of_app = [
         What::Child { service: "azrun".into(), program: "sh".into(), process: 7 },
         What::Refused { wall: Wall::Runner, count: 1 },
-        What::Connected { service: "azrun".into(), address: "203.0.113.5".into(), port: 443 },
         added(Kind::Port, Mark::Open { by: 990 }),
         What::PortsOfJob { name: "12".into() },
         added(Kind::Setuid, file(990)),

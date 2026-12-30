@@ -1,6 +1,6 @@
 use azlin_orders::{
-    frame::{CameTo, Done, Facts, Last, No, Undo},
-    send::{Door, Reached},
+    frame::{BuiltFor, CameTo, Done, Facts, Last, No, Undo},
+    send::{Door, Processor, Reached},
     Ended, Number, OrderSet, OsRng, Refusal,
 };
 use azul_crypto::sig::{default_suite, sig_keygen};
@@ -85,7 +85,7 @@ fn looked(admins: &[&str]) -> Looked {
     let keys = list(admins);
     let by = keys.entries().last().unwrap().signer();
     let last = LastOrder::Was(Last { number: Number::new(3), order: "open-port".into(), by, came_to: CameTo::Done });
-    let program = Facts { name: Order::NAME.into(), orders: Order::VERSION, version: Order::RELEASE, sha384: Digest::of(b"program") };
+    let program = Facts { name: Order::NAME.into(), orders: Order::VERSION, version: Order::RELEASE, sha384: Digest::of(b"program"), built_for: BuiltFor::Linux(Processor::X86_64) };
     Looked { program, keys, last, undo: Undo::Quiet }
 }
 

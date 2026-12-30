@@ -113,7 +113,7 @@ Options of `azci run`:
 
 - `--use PKG`: add a Wasmer package, a file such as `./NAME.webc`.
 - `--tool NAME`: add a program of the tool store.
-- `--engine E`: `wasmer:cranelift` (the default), `wasmer:singlepass`, `wasmer:llvm` or `wasmer:v8`.
+- `--engine E`: `wasmer:cranelift` (the default) or `wasmer:v8`.
 - `--node NAME`: run on that machine of your network.
 - `-n NAME`: the network the job runs in.
 - `--secret NAME`: give the job a secret.

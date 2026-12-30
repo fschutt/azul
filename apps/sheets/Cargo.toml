@@ -30,6 +30,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # IronCalc's own CSV reader parses `paste_csv_string`; the same crate writes it.
 csv = "1.4"
+# The engine reads a stranger's file behind it: a panic is an error of that file, also in a build that aborts. std only.
+azlin-contain = { path = "../../libs/contain" }
 # Package limits and the list of what an Excel file has that the app does not keep: no libazul in it.
 azlin-office-core = { path = "../../libs/office-core", features = ["crypto", "calamine"] }
 

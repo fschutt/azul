@@ -114,6 +114,17 @@ fn the_config_gets_one_include_and_undo_takes_it_out() {
     assert!(!fresh.exists(&dir.join("config.azlin-5")));
 }
 
+/// Two keys are moved one after the other. The hosts of the first one still sign in through the agent.
+#[test]
+fn a_second_key_keeps_the_hosts_of_the_first_one() {
+    let (fs, dir) = (MemFs::default(), PathBuf::from("/home/a/.ssh"));
+    let write = |hosts: &[&str], now| write_config(&fs, &dir, Path::new("/s.sock"), &hosts.iter().map(|host| (*host).to_string()).collect::<Vec<_>>(), now).unwrap();
+    write(&["build", "*.example.com"], 1);
+    write(&["mail", "build"], 2);
+    let conf = String::from_utf8(fs.read(&dir.join("azlin.conf"), MAX_CONFIG).unwrap()).unwrap();
+    assert!(conf.contains("Host build *.example.com mail\n"), "{conf}");
+}
+
 #[test]
 fn the_file_is_deleted_only_after_every_step() {
     let mut p = Progress::default();

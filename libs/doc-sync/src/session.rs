@@ -6,7 +6,7 @@
 //! them; the log is read to its end before a line is added; a snapshot is stored before the line that names
 //! it. Whatever is missing after a crash is done again, and what is there twice counts once.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azul_crypto::{
     hash::{hash_role, Digest, HashRole},
@@ -14,13 +14,14 @@ use azul_crypto::{
 };
 
 use crate::{
-    gate::{Entry, Rights, Stop},
+    gate::{youngest_floor, Entry, Rights, Stop},
     id::{Id, Person},
     model::{read, Node},
-    op::{Line, Owner},
+    op::{Line, Owner, LEVEL},
     presence::{Message, Roster, Spot},
     replica::{Origin, Own, Replica},
     state::{Role, State},
+    wire::MAX_N,
 };
 
 /// How often a session writes, and how long it waits. Times are milliseconds.
@@ -32,7 +33,7 @@ pub struct Pace {
     /// A snapshot is made after so many lines.
     pub snapshot_every: u64,
     /// How long removed text and older values are kept for devices that were away. A device that comes back
-    /// later merges too, by what stands around its steps instead of by ids.
+    /// later merges too, by what stands around its steps instead of by ids. The last [`HISTORY`](crate::HISTORY) lines stay longer, however old they are.
     pub keep: u64,
     /// How long a peer's steps show that do not come in the log.
     pub patience: u64,
@@ -311,7 +312,7 @@ fn snapshot_name(covers: u64, digest: &Digest) -> String {
 
 fn read_name(name: &str) -> Option<(u64, Digest)> {
     let mut parts = name.split('-');
-    let covers = parts.next()?.parse().ok()?;
+    let covers = parts.next()?.parse::<u64>().ok().filter(|covers| *covers <= MAX_N)?;
     let alg = AlgId(parts.next()?.parse().ok()?);
     let hex = parts.next()?;
     let bytes = (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok());
@@ -448,9 +449,15 @@ impl Session {
                 }
                 return;
             }
-            // A line that cannot be judged yet, because the list of members is on its way: it goes on from there.
-            if state.fold(entry, links.rights).is_err() {
-                break;
+            match state.fold(entry, links.rights) {
+                Ok(_) => {}
+                // A line that cannot be judged yet, because the list of members is on its way: it goes on from there.
+                Err(Stop::Members(_) | Stop::Order) => break,
+                // Whoever knows this level makes snapshots that this program cannot open. So this one is not what the log says.
+                Err(Stop::Newer(_)) => {
+                    self.read_exchanged();
+                    return;
+                }
             }
         }
         self.comparing = Some((digest, state));
@@ -486,11 +493,20 @@ impl Session {
         };
         self.replica.set_role(role);
 
+        // A manager raised the document to a level that nobody had released. Now there is a program for it, or this is one: the log is read again, and the line
+        // counts this time.
+        let known = LEVEL.max(links.rights.released_level());
+        if !self.start_over && self.replica.settled().unjudged.is_some_and(|level| level <= known) {
+            self.read_anew();
+        }
         // (Not the end of the log first when it is to be read again: a log that comes in pieces is asked for one place at a time.)
         let mut read = if self.start_over { Ok(()) } else { self.read_log(links, &mut changed) };
         if self.start_over && read.is_ok() {
+            let stop = self.anew_stop;
             read = self.read_again(links);
-            changed = true;
+            // Until all lines are read again the document stays as it is. Example: a line needs a newer program. The reading waits before it until the person
+            // updates, perhaps for days, and a window that compared the whole document at each tick would be busy all that time.
+            changed |= !self.start_over || self.anew_stop != stop;
         }
         if read.is_ok() && links.log.added() == Added::SaysNothing && self.tried.is_some() && self.tried == self.replica.first_waiting() {
             self.said_nothing = self.said_nothing.once_more();
@@ -614,6 +630,10 @@ impl Session {
     }
 
     fn from_snapshot(&mut self, links: &mut Links<'_>) -> Result<bool, LinkError> {
+        // Who passed a raise over signs no snapshot, and those of a newer program do not open here: one that does would be a false one.
+        if self.replica.settled().unjudged.is_some() {
+            return Ok(false);
+        }
         let after = self.replica.line() + self.pace.page as u64 / 2;
         // (One that was looked at in vain is not looked at again: the lines are read then.)
         let is_new = |n: &(u64, Digest)| n.0 > after && !self.vain.contains(n);
@@ -672,6 +692,9 @@ impl Session {
                     // It goes on from here when the list of members or the program is a newer one.
                     Err(stop @ (Stop::Newer(_) | Stop::Members(_))) => {
                         self.anew_stop = Some(stop);
+                        if matches!(stop, Stop::Newer(_)) {
+                            self.replica.stop(stop);
+                        }
                         self.anew = Some((state, origin));
                         return Ok(());
                     }
@@ -709,43 +732,54 @@ impl Session {
     /// The newest snapshot after the line `after` that can be believed. The line right behind what it covers
     /// names it: then everybody who read the log has compared it with their own state. Who signed that line
     /// may write, then and now, and nobody who may write has rejected it.
+    ///
+    /// The lines are looked at first, and a file is opened only when they name it. Example: somebody who may write into the folder of the space, and not
+    /// into this document, puts a file there that is called like a snapshot. No line names it, so its bytes are never read.
     fn snapshot_after(&mut self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Origin)>, LinkError> {
         let mut names: Vec<(u64, Digest)> = links.store.list()?.iter().filter_map(|n| read_name(n)).collect();
         names.retain(|n| n.0 > after && !self.vain.contains(n));
         names.sort_unstable();
+        // What the lines from `heard_from` to the end say of snapshots. Older names go further back in the log, and no line is read two times: with a
+        // thousand files that no line names, too, it is the log once.
+        let mut heard_from = u64::MAX;
+        let mut named: BTreeMap<(u64, Digest), Person> = BTreeMap::new();
+        let mut rejected: BTreeSet<Digest> = BTreeSet::new();
         while let Some((covers, digest)) = names.pop() {
-            let bytes = links.store.get(&snapshot_name(covers, &digest))?;
-            let bytes = bytes.filter(|bytes| hash_role(HashRole::Content, bytes) == digest);
-            let state = bytes.and_then(|bytes| State::decode(&bytes).ok()).filter(|state| state.line == covers);
-            let Some(state) = state else {
-                self.vain.insert((covers, digest));
-                continue;
-            };
-            let (mut named, mut rejected, mut from) = (None, false, covers + 1);
-            loop {
-                let page = links.log.read(from, self.pace.page)?;
+            let mut from = covers + 1;
+            while from < heard_from {
+                let most = usize::try_from(heard_from - from).unwrap_or(usize::MAX).min(self.pace.page);
+                let page = links.log.read(from, most)?;
                 for entry in &page {
                     let edits = |at| links.rights.role(entry.by, at).is_some_and(|r| r >= Role::Edit);
-                    let may = edits(entry.rights) && edits(links.rights.latest());
+                    if !(edits(entry.rights) && edits(links.rights.latest())) {
+                        continue;
+                    }
                     match Line::decode(&entry.body) {
-                        Ok(Line::Mark { covers: c, digest: d, .. })
-                            if may && c == covers && entry.number == covers + 1 && d == digest =>
-                        {
-                            named = Some(entry.by);
+                        Ok(Line::Mark { covers, digest, .. }) if entry.number == covers + 1 => {
+                            named.insert((covers, digest), entry.by);
                         }
-                        Ok(Line::Reject { digest: d }) if may && d == digest => rejected = true,
+                        Ok(Line::Reject { digest }) => {
+                            rejected.insert(digest);
+                        }
                         _ => {}
                     }
                 }
                 from += page.len() as u64;
-                if page.len() < self.pace.page {
+                if page.len() < most {
                     break;
                 }
             }
-            if let Some(by) = named.filter(|_| !rejected) {
-                return Ok(Some((state, Origin { digest, by })));
+            heard_from = heard_from.min(covers + 1);
+            let name = (covers, digest);
+            if let Some(by) = named.get(&name).filter(|_| !rejected.contains(&name.1)) {
+                let bytes = links.store.get(&snapshot_name(covers, &name.1))?;
+                let bytes = bytes.filter(|bytes| hash_role(HashRole::Content, bytes) == name.1);
+                let state = bytes.and_then(|bytes| State::decode(&bytes).ok()).filter(|state| state.line == covers && state.unjudged.is_none());
+                if let Some(state) = state {
+                    return Ok(Some((state, Origin { digest: name.1, by: *by })));
+                }
             }
-            self.vain.insert((covers, digest));
+            self.vain.insert(name);
         }
         Ok(None)
     }
@@ -868,12 +902,13 @@ impl Session {
             links.log.add(&Line::Reject { digest }.encode())?;
         }
         let settled = self.replica.settled();
-        if settled.line < self.marked + self.pace.snapshot_every {
+        if settled.unjudged.is_some() || settled.line < self.marked + self.pace.snapshot_every {
             return Ok(());
         }
         let bytes = settled.encode();
         let digest = hash_role(HashRole::Content, &bytes);
-        let (covers, floor) = (settled.line, settled.line_before(now, self.pace.keep));
+        let covers = settled.line;
+        let floor = settled.line_before(now, self.pace.keep).min(youngest_floor(covers, links.rights));
         links.store.put(&snapshot_name(covers, &digest), &bytes)?;
         links.log.add(&Line::Mark { covers, digest, floor }.encode())?;
         self.marked = covers;

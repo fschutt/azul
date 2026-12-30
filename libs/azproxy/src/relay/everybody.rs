@@ -45,6 +45,8 @@ const MOST_WORKERS: usize = 4;
 /// How long the next round waits after one that gave way, and after one in which the database did not answer.
 const AFTER_A_ROUND: Duration = Duration::from_millis(20);
 const AFTER_NO_ANSWER: Duration = Duration::from_secs(1);
+/// How often it is looked whether something is old, when nobody writes.
+const LOOK_FOR_OLD: Duration = Duration::from_millis(500);
 /// The most tables that something stands behind.
 const MOST_NAMES: usize = 20_000;
 /// How long an answer in the background is waited for, and when a database that did not say what stands behind its tables is asked again.
@@ -791,10 +793,12 @@ pub(super) fn attend(target: &Arc<Target>) {
     let weak = Arc::downgrade(target);
     let mut reading = Reading::new();
     let mut watch = Watch::default();
+    let mut gave_way = 0_u32;
     let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || crate::fault::again("the fresh answers of one database", &|| weak.strong_count() == 0, &mut || loop {
-        answers.wait(Duration::from_millis(500));
+        answers.wait(wait_after(gave_way));
         let Some(target) = weak.upgrade() else { return };
         if answers.is_down() {
+            gave_way = 0;
             continue;
         }
         reading.look(&target, &answers, Instant::now());
@@ -805,6 +809,10 @@ pub(super) fn attend(target: &Arc<Target>) {
             target.wrote_past(&[crate::refresh::SOMETHING.to_string()]);
         }
         drop(target);
+        gave_way = match ended {
+            Round::GaveWay => gave_way.saturating_add(1),
+            Round::Over | Round::NoAnswer => 0,
+        };
         thread::sleep(match ended {
             // A write of many statements comes as one round.
             Round::Over | Round::GaveWay => AFTER_A_ROUND,
@@ -812,6 +820,15 @@ pub(super) fn attend(target: &Arc<Target>) {
         });
     }));
     drop(started);
+}
+
+/// How long the next round waits for a write, after `gave_way` rounds in a row that gave way. Such a round left something old behind, so the next one comes
+/// soon. Each one after it waits twice as long: where the pages need every connection for long, it is not tried fifty times a second.
+fn wait_after(gave_way: u32) -> Duration {
+    match gave_way {
+        0 => LOOK_FOR_OLD,
+        rounds => AFTER_A_ROUND.saturating_mul(1 << (rounds - 1).min(8)).min(LOOK_FOR_OLD),
+    }
 }
 
 /// Asks what the page is going to ask once more.

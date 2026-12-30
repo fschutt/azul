@@ -7,13 +7,12 @@
 diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
 --- a/iso/crates/azlin-registry/src/session/refresh.rs
 +++ b/iso/crates/azlin-registry/src/session/refresh.rs
-@@ -537,9 +537,6 @@
-     let Account { row: account, left } = account;
-     // `ban_until` is the end of the grace (DRIFT X-DELTA-W1S9B-3): reads until then, nothing after
-     let grace = match account.ban_until {
--        Some(until) if ctx.now >= until.start() => {
--            return Err(RefreshRefusal::AccountBanned { until }.into())
--        }
-         other => other,
-     };
-     let access = match (access(account, ctx.now), left) {
+@@ -560,7 +560,7 @@
+         (DriveAccess::Closed, Left::All) if ends_it(&cmd.subject, role) => DriveAccess::Closed,
+         (DriveAccess::Closed, _) => {
+             return Err(match over {
+-                Some(until) => RefreshRefusal::AccountBanned { until },
++                Some(_) => RefreshRefusal::AccountLocked,
+                 None => RefreshRefusal::AccountLocked,
+             }
+             .into())

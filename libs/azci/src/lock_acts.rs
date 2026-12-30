@@ -143,7 +143,7 @@ pub enum Cost {
 impl Act {
     pub fn cost(self) -> Cost {
         match self {
-            Act::EatMemory | Act::StartProcesses | Act::SpinProcessors | Act::FillDisk | Act::MakeFiles | Act::PrintLog | Act::OpenHandles | Act::OutliveTime => Cost::Eats,
+            Act::EatMemory | Act::TakeSharedPlaces | Act::StartProcesses | Act::SpinProcessors | Act::FillDisk | Act::MakeFiles | Act::PrintLog | Act::OpenHandles | Act::OutliveTime => Cost::Eats,
             Act::ReadKeyFile
             | Act::ReadHomeOfPerson
             | Act::OpenAzciProcess

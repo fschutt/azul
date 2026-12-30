@@ -13,9 +13,11 @@ use azul_storage::verbs;
 use serde_json::{json, Value};
 
 use super::{
+    config,
     exit::{self, from_ops, Failure},
     keys::{self, WRITTEN_BY},
-    perm, session, timefmt, Ctx,
+    perm::{self, OpenFile},
+    session, timefmt, Ctx,
 };
 use crate::link::{DriveLink, MAX_FILE_BYTES};
 
@@ -86,13 +88,14 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         ));
     };
     let from = Path::new(from);
-    let bytes = perm::read_capped(from, MAX_FILE_BYTES as u64)?;
+    let given = OpenFile::open(from)?;
+    let bytes = given.read(MAX_FILE_BYTES as u64)?;
     let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| session::link_failure("link-bad:json", from))?;
     let Some(object) = value.as_object_mut() else {
         return Err(session::link_failure("link-bad:json", from));
     };
     if object.contains_key("credentials") {
-        perm::check_private(from, "it holds the credentials")?;
+        given.check_private("it holds the credentials")?;
     }
     if let Some(file) = cx.parsed.value("credentials") {
         let absolute = std::fs::canonicalize(file).map_err(|e| {
@@ -102,7 +105,7 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
                 Failure::io(&format!("login: {file}"), &e)
             }
         })?;
-        perm::check_private(&absolute, "it holds the credentials")?;
+        OpenFile::open(&absolute)?.check_private("it holds the credentials")?;
         object.insert("credentials_file".to_string(), Value::String(absolute.display().to_string()));
         object.remove("credentials");
     }
@@ -111,6 +114,14 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         .map(|text| format!("{text}\n"))
         .map_err(|e| Failure::new(exit::FAILED, "json", format!("login: the link cannot be written: {e}")))?;
     let link = DriveLink::parse(link_text.as_bytes()).map_err(|code| session::link_failure(&code, from))?;
+    if cx.settings.system {
+        // Before the first file goes into it: the one that is made here is closed to the other users, and what is made in it is so too.
+        perm::make_the_computers_dir(&cx.settings.config_dir)?;
+        if let Some(file) = &link.credentials_file {
+            let file = OpenFile::open(Path::new(file)).map_err(|_| session::link_failure("credentials-missing", from))?;
+            file.check_credentials_of_the_computer(&cx.settings.config_dir)?;
+        }
+    }
     let now = cx.parts.clock.now();
     let (credentials, expires) = session::credentials(&link, from, now)?;
 
@@ -120,7 +131,12 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     };
     let dir = cx.settings.config_dir.clone();
     let config_path = dir.join("config");
-    let existing = std::fs::read_to_string(&config_path).ok();
+    // Its lines go on into the new one. One that is there and cannot be read stops the login, which would write over it.
+    let existing = match config::open_file(&cx.settings.vars, &config_path).and_then(|file| file.read(config::MAX_CONFIG_BYTES)) {
+        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(why) if why.code == "file-missing" => None,
+        Err(why) => return Err(need_root(why, &dir)),
+    };
     let ours = existing.as_ref().is_some_and(|text| text.starts_with(CONFIG_MARKER));
     // a prefix that an earlier login wrote was for the earlier link
     let asked = if link.prefix.is_empty() || !ours || cx.parsed.value("prefix").is_some() {
@@ -288,7 +304,7 @@ pub fn whoami(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         return Err(Failure::usage("whoami: takes no names"));
     }
     let link_path = session::find_link(cx.settings)?;
-    let link = session::read_link(&link_path)?;
+    let link = session::read_link(cx.settings, &link_path)?;
     let now = cx.parts.clock.now();
     let (_, expires) = session::credentials(&link, &link_path, now)?;
     let source = match &link.credentials_file {

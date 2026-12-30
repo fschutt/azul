@@ -37,7 +37,11 @@ pub(crate) fn protection_of_comment(comment: Option<&str>) -> KeyringProtection 
         return KeyringProtection::DeviceUnlocked;
     };
     match text.strip_prefix(COMMENT_PREFIX) {
-        Some(number) => number
+        // behind the number may stand where the rest of a long secret is (`parts.rs`)
+        Some(said) => said
+            .split(';')
+            .next()
+            .unwrap_or_default()
             .trim()
             .parse::<u8>()
             .ok()

@@ -86,6 +86,19 @@ pub struct ClipboardContent {
     pub concealed: bool,
 }
 
+impl ClipboardContent {
+    /// Whether there is nothing in it: a copy of it empties the clipboard.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.plain_text.as_str().is_empty()
+            && self.styled_runs.as_slice().is_empty()
+            && self.html.as_ref().is_none_or(|html| html.as_str().is_empty())
+            && self.files.as_ref().is_empty()
+            && self.image.is_none()
+            && self.link.is_none()
+    }
+}
+
 impl_option!(
     ClipboardContent,
     OptionClipboardContent,

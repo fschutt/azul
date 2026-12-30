@@ -20,6 +20,7 @@
 # while a job of the queue runs on one of the three (MESH_BED_BESIDE=yes for a try of the scripts). Nothing of the live
 # services (azproxy.service, azrun.service, azci-listener.service) is read or changed.
 set -euo pipefail
+export LC_ALL=C   # `[0-9]` below is the ten digits only; in en_US.UTF-8 bash takes the digits of other writings too
 read -r -a HOSTS <<< "${MESH_BED_HOSTS:-azbuild-vps1 azbuild-vps2 azbuild-vps4}" # three names of the ssh configuration; the third plays the owner's computer, builds the programs, and has no live site
 IPS=()
 for h in "${HOSTS[@]}"; do IPS+=("$(ssh -G "$h" 2> /dev/null | awk '$1 == "hostname" { print $2; exit }')"); done

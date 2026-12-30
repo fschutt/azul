@@ -140,7 +140,11 @@ fn an_open_code_is_shown_as_text_with_its_picture_and_the_keys_that_copy_and_clo
     assert_eq!(has_id(&block, &ids::COMPANION_QR), has_qr, "a picture when the code is short enough for one");
     assert!(texts(&block).contains(&text), "the code as text, to copy");
     assert!(!texts(&block).iter().any(|t| t == "Copied. It leaves the clipboard after a minute."));
-    s.companion.borrow_mut().mark_copied();
+    {
+        let mut g = s.companion.borrow_mut();
+        g.copy_offer().expect("a code to copy");
+        assert!(g.copy_answered(|copying| copying.answered(azul::dom::CopyAnswer::Accepted)));
+    }
     let copied = phones_block(&s, &any()).expect("listening");
     assert!(texts(&copied).iter().any(|t| t == "Copied. It leaves the clipboard after a minute."), "{:?}", texts(&copied));
 }

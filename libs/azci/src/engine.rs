@@ -4,7 +4,7 @@
 //! and nothing else of AzCI changes: the supervisor still has a process to watch, to kill and to measure, and the relays still read
 //! its two streams.
 //!
-//! The name of the trait is not `Engine`: that is the choice of backend of a job (`job::Engine`, Cranelift, Singlepass, LLVM, V8).
+//! The name of the trait is not `Engine`: that is the choice of backend of a job (`job::Engine`, Cranelift or V8).
 
 use std::path::{Path, PathBuf};
 
@@ -157,17 +157,17 @@ impl Choice {
 }
 
 /// The engine for a job on `backend`. `wasmer` is the binary of the tool store, which stays the engine of everything the embedded one
-/// cannot run: an LLVM or a V8 job. A choice of `embedded` that this build cannot serve is an error, never a silent fall back.
+/// cannot run: a V8 job. A choice of `embedded` that this build cannot serve is an error, never a silent fall back.
 pub fn select(choice: Choice, backend: Backend, wasmer: PathBuf) -> Result<Box<dyn Runtime>, String> {
     if choice == Choice::Embedded {
         let engine = WasmerEmbedded::new()?;
-        if matches!(backend, Backend::Cranelift | Backend::Singlepass) {
-            return Ok(Box::new(engine));
+        match backend {
+            Backend::Cranelift => return Ok(Box::new(engine)),
+            Backend::V8 => eprintln!(
+                "AzCI: the Wasmer inside AzCI has Cranelift only, this job runs on {}: the Wasmer of the tool store runs it",
+                backend.name()
+            ),
         }
-        eprintln!(
-            "AzCI: the Wasmer inside AzCI has Cranelift and Singlepass, this job runs on {}: the Wasmer of the tool store runs it",
-            backend.name()
-        );
     }
     Ok(Box::new(WasmerChild::new(wasmer)))
 }

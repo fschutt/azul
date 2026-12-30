@@ -10,6 +10,8 @@ use azul_layout::window::LayoutWindow;
 
 /// Poll cadence while a `GamepadInput` listener exists (~60 Hz; pad input is latency-sensitive).
 pub const GAMEPAD_INTERVAL_MS: u64 = 16;
+/// Poll cadence while a `HidReport` listener exists: a steering wheel or a flight stick is input like a pad.
+pub const HID_INTERVAL_MS: u64 = GAMEPAD_INTERVAL_MS;
 /// Poll cadence while a `SensorChanged` listener exists (20Hz is plenty for
 /// UI-driving motion sensors).
 pub const SENSOR_INTERVAL_MS: u64 = 50;
@@ -38,9 +40,6 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
         crate::desktop::extra::gamepad::ensure_started();
         crate::desktop::extra::gamepad::poll(&lw.app_services.gamepad);
     }
-    for state in lw.app_services.gamepad.drain() {
-        changed |= lw.gamepad_manager.set_state(state);
-    }
 
     // Start sensors on demand (`SensorChanged` listeners or active `get_sensor_reading` leases) and
     // poll only while active.
@@ -50,12 +49,6 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
         if listeners || crate::desktop::extra::sensors::needs_pump(&lw.app_services.sensors) {
             crate::desktop::extra::sensors::poll(&lw.app_services.sensors);
         }
-    }
-    for reading in lw.app_services.sensors.drain_readings() {
-        changed |= lw.sensor_manager.set_reading(reading);
-    }
-    if let Some(proximity) = lw.app_services.sensors.take_proximity() {
-        changed |= lw.sensor_manager.set_proximity(proximity);
     }
 
     // Generic HID: enumerate once on first use (listeners or `get_hid_devices`/`get_hid_reports`),
@@ -67,14 +60,28 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
         }
         crate::desktop::extra::hid::poll(&lw.app_services.hid);
     }
+
+    // The channels belong to the app: each of its windows gets the new reports, also the ones that do
+    // not run a pass now. This window reads its own.
+    lw.app_services.hand_out_device_reports();
+    let reports = lw.device_inbox.take();
+    for state in reports.gamepads {
+        changed |= lw.gamepad_manager.set_state(state);
+    }
+    for reading in reports.readings {
+        changed |= lw.sensor_manager.set_reading(reading);
+    }
+    if let Some(proximity) = reports.proximity {
+        changed |= lw.sensor_manager.set_proximity(proximity);
+    }
     // `None` means unchanged rather than empty; keep the previous device list.
-    if let Some(devices) = lw.app_services.hid.take_devices() {
+    if let Some(devices) = reports.hid_devices {
         lw.hid_manager.set_devices(devices);
         changed = true;
     }
     // Retain only the current pass's HID reports for `get_hid_reports` and controller parsers.
     drop(lw.hid_manager.take_reports());
-    for report in lw.app_services.hid.drain_reports() {
+    for report in reports.hid_reports {
         lw.hid_manager.push_report(report);
         changed = true;
     }
@@ -87,16 +94,16 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
     // Geolocation: fixes / errors are pushed by the native subscription's
     // OS-thread callbacks; folding raises the manager's pending flags
     // (GeolocationFix / GeolocationError provider events).
-    for fix in lw.app_services.geolocation.drain_fixes() {
+    for fix in reports.fixes {
         changed |= lw.geolocation_manager.set_latest_fix(fix);
     }
-    for error in lw.app_services.geolocation.drain_errors() {
+    for error in reports.location_errors {
         lw.geolocation_manager.set_last_error(error);
         changed = true;
     }
 
     // Permission: async prompt outcomes parked by OS completion handlers.
-    for (capability, state) in lw.app_services.permission.drain() {
+    for (capability, state) in reports.permissions {
         changed |= lw.permission_manager.set_status(capability, state);
     }
     // Quietly re-probe used capabilities (without prompting) to catch external OS settings changes;
@@ -163,7 +170,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
             &lw.app_services.biometric.user,
         );
     }
-    for result in lw.app_services.biometric.results.drain() {
+    let awaited = lw.biometric_manager.in_flight;
+    for result in lw.app_services.biometric.take_answers(awaited) {
         lw.biometric_manager.set_last_result(result);
         lw.app_services.session.question_closes();
         changed = true;
@@ -184,9 +192,8 @@ pub fn pump(lw: &mut LayoutWindow) -> bool {
             &lw.app_services.biometric.user,
         );
     }
-    // Only the answers this window waits for: another window's pass leaves them for it.
-    let awaited = usize::try_from(lw.keyring_manager.in_flight).unwrap_or(usize::MAX);
-    for result in lw.app_services.keyring.drain_results_up_to(awaited) {
+    let awaited = lw.keyring_manager.in_flight;
+    for result in lw.app_services.keyring.take_answers(awaited) {
         crate::plog_info!("[keyring] the window takes an answer ({awaited} in flight)");
         lw.keyring_manager.set_last_result(result);
         changed = true;
@@ -236,6 +243,9 @@ pub fn desired_interval_ms(lw: &LayoutWindow) -> Option<u64> {
     if lw.gamepad_manager.has_listeners() {
         want(GAMEPAD_INTERVAL_MS);
     }
+    if lw.hid_manager.has_listeners() {
+        want(HID_INTERVAL_MS);
+    }
     // A `SensorChanged` node, or an app that keeps reading a sensor (a read wants its kind for a lease) and the
     // backend groups that run until the pump has stopped them.
     if lw.sensor_manager.has_listeners() || crate::desktop::extra::sensors::needs_pump(&lw.app_services.sensors) {
@@ -262,6 +272,8 @@ pub fn desired_interval_ms(lw: &LayoutWindow) -> Option<u64> {
         // must come even when nothing else wakes an idle app.
         || lw.keyring_manager.pending_event
         || lw.biometric_manager.pending_event
+        // A copy of the app: the system has not answered it, or the app has not heard the answer.
+        || lw.clipboard_manager.has_pending_copy()
     {
         want(ASYNC_RESULT_INTERVAL_MS);
     }

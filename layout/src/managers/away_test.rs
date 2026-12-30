@@ -1,16 +1,18 @@
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use super::*;
+use crate::managers::suspend::Steady;
 
 /// The clocks of a test: seconds after its start.
 struct Clock {
     wall: SystemTime,
-    steady: Instant,
+    steady: Steady,
 }
 
 impl Clock {
     fn new() -> Self {
-        Clock { wall: SystemTime::now(), steady: Instant::now() }
+        let now = Moment::now();
+        Clock { wall: now.wall, steady: now.steady }
     }
 
     fn at(&self, seconds: u64) -> Moment {

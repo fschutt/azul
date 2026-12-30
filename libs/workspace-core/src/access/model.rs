@@ -127,6 +127,9 @@ pub enum RefKind {
     /// All programs and services of an account on a server ([`Ends::EverythingOf`]). The id is the account name, for example `deploy`.
     /// It is listed next to the ssh keys that are removed.
     ServerAccount,
+    /// A key that may give orders to a server: to the program there that runs as root. The id is the short form of the key, the label the name that the
+    /// computer with the key gave itself, for example `Clara, laptop`.
+    OrderKey,
 }
 
 /// What is ended on a server when an ssh key is removed from the `authorized_keys` file of an account.
@@ -156,7 +159,8 @@ impl Ends {
             | RefKind::Machine
             | RefKind::DriveMember
             | RefKind::PageSender
-            | RefKind::DeployKey => None,
+            | RefKind::DeployKey
+            | RefKind::OrderKey => None,
         }
     }
 }
@@ -494,6 +498,9 @@ pub enum StepState {
     /// further try can prove it, so a person may close it.
     Open {
         why: Words,
+        /// The other reasons, and what is still there by name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<Words>,
         next_at: u64,
         #[serde(default)]
         hand: bool,
@@ -816,6 +823,11 @@ impl Book {
         }
         self.gone.retain(|g| !(g.place == *place && g.item.same(&item)));
         self.holdings.push(Holding { person: person.to_string(), place: place.clone(), item, device: String::new() });
+    }
+
+    /// Forgets who held the things of this kind that the place does not list any more. A computer with a new key has only that one in the list of a server.
+    pub fn forget_unlisted(&mut self, place: &Place, kind: RefKind, listed: &[Ref]) {
+        self.holdings.retain(|held| held.place != *place || held.item.kind != kind || listed.iter().any(|item| item.same(&held.item)));
     }
 
     /// The group a place is for, when it is for one.

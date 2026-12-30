@@ -255,6 +255,28 @@ fn build_dll_is_dist_plus_the_two_engines_and_nothing_of_the_test_hooks() {
     );
 }
 
+/// A variable stays open in the library that ships when the code that reads it is not in there (`Why::Feature`). The reason has to be true:
+/// the feature exists, and `dist` does not switch it on.
+#[test]
+fn a_variable_that_is_open_for_the_sake_of_a_feature_names_one_that_never_ships() {
+    use azul::dev_switches::{Why, OPEN};
+    let table = dll_features();
+    let mut shipped = closure(&table, "dist").0;
+    shipped.extend(closure(&table, "default").0);
+    let mut seen = 0;
+    for open in OPEN {
+        match open.why {
+            Why::Feature(feature) => {
+                seen += 1;
+                assert!(table.contains_key(feature), "{}: there is no feature `{feature}`", open.name);
+                assert!(!shipped.contains(feature), "{}: `{feature}` ships", open.name);
+            }
+            Why::Choice | Why::Report | Why::HandedOver => {}
+        }
+    }
+    assert!(seen > 10, "{seen}");
+}
+
 /// The mutant of the gate: a door written into `dist` is found, directly or through an implication.
 #[test]
 fn the_gate_sees_a_door_named_in_the_list_or_reached_through_another_feature() {

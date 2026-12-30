@@ -376,7 +376,7 @@ pub fn version_dir(rig: &Rig, version: u64, limits_toml: &str, run_extra: &str, 
 
 /// The runner of a rig (its sites are read in the author's form).
 pub fn runner(rig: &Rig) -> Arc<Runner> {
-    Runner::start(Arc::clone(&rig.ctx), SdtMode::Author)
+    Runner::start(Arc::clone(&rig.ctx), SdtMode::Author).unwrap()
 }
 
 /// The command of a job that does what `mode` says (see `fake_job_entry`).

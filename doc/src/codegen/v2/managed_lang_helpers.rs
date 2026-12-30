@@ -48,20 +48,6 @@ pub fn has_callback_arg(func: &FunctionDef) -> bool {
     func.args.iter().any(|a| a.callback_info.is_some())
 }
 
-/// Return the C-ABI typename for a callback arg (e.g. `"AzCallbackType"`).
-///
-/// This is the name the host-language cast helper (LuaJIT `ffi.cast`,
-/// Ruby `FFI::Function.new` via the `callback :name, ...` lookup,
-/// Perl `FFI::Platypus->closure`, …) needs to associate the host closure
-/// with the right C signature.
-///
-/// `prefix` is the per-language type prefix, usually `"Az"`.
-pub fn callback_typedef_c_name(arg: &FunctionArg, prefix: &str) -> Option<String> {
-    arg.callback_info
-        .as_ref()
-        .map(|info| format!("{}{}", prefix, info.callback_typedef_name))
-}
-
 /// True if `func`'s receiver is the implicit `self`.
 ///
 /// Adapters use this to decide whether to emit `function T:method(...)`

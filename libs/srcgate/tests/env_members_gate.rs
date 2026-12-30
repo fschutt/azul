@@ -37,7 +37,6 @@ static LEFT_OUT: &[(&str, &str)] = &[
     ("libs/localai/bench", "a measurement that a person starts by hand"),
     ("scripts/site_screens/samples/", "text that a picture shows"),
     ("tests", "tests only"),
-    ("webrender/swgl", "no package uses it, and it does not compile: its list of shaders names files that are not in the tree"),
 ];
 
 static INSTEAD: &str = "What a person chooses is a flag or a line in the settings of the program, where it can be seen. What another program hands \

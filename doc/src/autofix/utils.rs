@@ -47,21 +47,6 @@ pub fn split_generic_args(args: &str) -> Vec<String> {
     result
 }
 
-/// Get the normalized type name from GenericTypeInfo
-pub fn get_generic_type_name(info: &GenericTypeInfo) -> String {
-    match info {
-        GenericTypeInfo::Vec {
-            normalized_name, ..
-        } => normalized_name.clone(),
-        GenericTypeInfo::Option {
-            normalized_name, ..
-        } => normalized_name.clone(),
-        GenericTypeInfo::Result {
-            normalized_name, ..
-        } => normalized_name.clone(),
-    }
-}
-
 /// Information about a detected generic type
 #[derive(Debug, Clone)]
 pub enum GenericTypeInfo {
@@ -259,30 +244,6 @@ pub fn normalize_generic_type(type_str: &str) -> (String, Option<GenericTypeInfo
     // Don't normalize Az prefix here - it should only be done for types from azul_dll
     // and that's handled separately in workspace.rs with path context
     (type_str.to_string(), None)
-}
-
-/// Remove the "Az" prefix from a type name if present.
-/// This is needed because some types in the source code already have the "Az" prefix
-/// (e.g., `AzDuration` in azul_dll), but when stored in api.json they should not have it
-/// since the code generator will add the prefix when generating FFI code.
-///
-/// IMPORTANT: This should ONLY be called for types from azul_dll module, not for types
-/// like AzString from azul_core which intentionally have "Az" in their name.
-pub fn normalize_az_prefix(type_name: &str) -> String {
-    // Only strip "Az" prefix if the remaining part starts with uppercase
-    // This prevents stripping from types like "Azure" where "Az" is part of the name
-    if type_name.starts_with("Az") && type_name.len() > 2 {
-        let rest = &type_name[2..];
-        if rest
-            .chars()
-            .next()
-            .map(|c| c.is_uppercase())
-            .unwrap_or(false)
-        {
-            return rest.to_string();
-        }
-    }
-    type_name.to_string()
 }
 
 /// Check if a type name has an "Az" prefix that should be normalized.

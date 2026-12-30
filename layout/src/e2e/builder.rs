@@ -56,6 +56,8 @@ use azul_core::{
 };
 use azul_css::{css::Css, AzString};
 
+use super::names::{self, LibraryName};
+
 /// First line of a builder template in `ComponentDef::render_fn_source`.
 pub(super) const TEMPLATE_MARKER: &str = "<!-- azul-builder-template -->";
 
@@ -273,17 +275,13 @@ impl BuilderNode {
             }
             "component" => {
                 let library = obj.get("library").and_then(Value::as_str).unwrap_or("");
-                if !is_valid_library_name(library) || library == "builtin" {
+                if LibraryName::of(library) != LibraryName::Own {
                     return Err(format!(
                         "{library:?} is not a component library (an instance names a \
                          non-builtin library)"
                     ));
                 }
-                if tag.is_empty()
-                    || !tag
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                {
+                if !names::is_component_name(tag) {
                     return Err(format!("{tag:?} is not a valid component name"));
                 }
                 BuilderNodeKind::Component {
@@ -1271,21 +1269,14 @@ impl BuilderSession {
         display_name: Option<&str>,
         replace: bool,
     ) -> Result<BuilderReply, String> {
-        if !is_valid_library_name(library) {
-            return Err(format!(
-                "{library:?} is not a valid library name (letters, digits, '-' and '_', starting \
-                 with a letter)"
-            ));
-        }
-        if library == "builtin" {
-            return Err("the builtin library is not modifiable".to_string());
-        }
+        names::check_library(map, library)?;
         if !is_valid_component_name(name) {
             return Err(format!(
                 "{name:?} is not a valid component name (lowercase letters, digits, '-' and '_', \
                  starting with a letter)"
             ));
         }
+        names::check_component(map, library, name)?;
         if node == ROOT_UID {
             return Err("the document root cannot become a component".to_string());
         }
@@ -2492,7 +2483,7 @@ fn node_from_render_json(v: &serde_json::Value, depth: usize) -> Result<BuilderN
             .and_then(serde_json::Value::as_str)
             .unwrap_or(tag);
         if !(library.is_empty() || library == "builtin") {
-            if !is_valid_library_name(library) || component.is_empty() {
+            if LibraryName::of(library) != LibraryName::Own || component.is_empty() {
                 return Err(format!(
                     "{library}:{component} is not a valid component reference"
                 ));
@@ -2724,12 +2715,6 @@ fn is_valid_component_name(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-}
-
-fn is_valid_library_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn is_param_name(name: &str) -> bool {

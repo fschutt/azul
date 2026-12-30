@@ -32,7 +32,9 @@ use crate::{
     ci_secrets,
     end::{Basis, HadBegun, Judged, Silent},
     fsio::io_error,
+    file_worker::Worker,
     job::{Job, Spec, State, Status, Store},
+    known_files::Known,
     plan::{self, NodeReport},
     remote::{self, Record},
     retention,
@@ -154,6 +156,8 @@ impl Member {
 /// The checkout of a run, as every machine gets it. It is copied when the first job goes away.
 pub struct Snapshot {
     pub root: PathBuf,
+    known: Known,
+    worker: Worker,
     /// The files git knows in it.
     pub names: BTreeSet<String>,
     pub dir: PathBuf,
@@ -163,9 +167,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn new(root: &Path, dir: &Path, is_copy: bool) -> Result<Snapshot, String> {
-        let names = runner::checkout_files(root)?.into_iter().filter(|name| !name.starts_with(ci_ask::GIVEN)).collect();
-        Ok(Snapshot { root: root.to_path_buf(), names, dir: dir.to_path_buf(), is_copy, ready: RefCell::new(None) })
+    pub fn new(worker: Worker, root: &Path, dir: &Path, is_copy: bool) -> Result<Snapshot, String> {
+        let known = Known::of(root)?.without(ci_ask::GIVEN);
+        let names = known.files().iter().cloned().collect();
+        Ok(Snapshot { root: root.to_path_buf(), known, worker, names, dir: dir.to_path_buf(), is_copy, ready: RefCell::new(None) })
     }
 
     fn src(&self) -> PathBuf {
@@ -186,9 +191,9 @@ impl Snapshot {
             let names: Vec<String> = self.names.iter().cloned().collect();
             if !self.is_copy {
                 fs::create_dir_all(self.src()).map_err(|e| io_error(&self.src(), &e))?;
-                runner::copy_files(&self.root, &self.src(), &names)?;
+                self.worker.copy_in(&self.known, &self.src())?;
             }
-            index(&self.src(), &names, &self.index())
+            index(self.worker, &self.src(), &names, &self.index())
         })();
         *ready = Some(done.clone());
         done
@@ -204,12 +209,13 @@ impl Snapshot {
 }
 
 /// Writes the list of the files of the checkout with their digests.
-fn index(src: &Path, names: &[String], to: &Path) -> Result<(), String> {
+fn index(worker: Worker, src: &Path, names: &[String], to: &Path) -> Result<(), String> {
     #[cfg(feature = "mesh")]
-    return crate::mesh::net::ci_net::write_index(src, names, to);
+    return crate::mesh::net::ci_net::write_index(worker, src, names, to);
     #[cfg(not(feature = "mesh"))]
     {
-        let _ = (src, names, to);
+        // drop: only a build with the mesh sends files
+        let _ = (worker, src, names, to);
         Err("this build of azci has no mesh".to_string())
     }
 }

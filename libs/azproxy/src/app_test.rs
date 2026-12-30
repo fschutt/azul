@@ -1,8 +1,17 @@
 use std::{
     io::{BufReader, Read, Write},
-    net::{SocketAddr, TcpStream},
-    os::unix::{fs::PermissionsExt, net::UnixListener},
-    sync::{Arc, Mutex},
+    net::{Shutdown, SocketAddr, TcpStream},
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+    },
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc, Mutex,
+    },
     thread,
     time::Duration,
 };
@@ -63,6 +72,22 @@ struct Fake {
     state: Arc<Mutex<(u16, String)>>,
     /// The version that the answers come from; 0: they do not say.
     from: Arc<std::sync::atomic::AtomicU64>,
+    /// Set when it ends.
+    is_over: Arc<AtomicBool>,
+    /// Its listener, under the type that can be shut down, and the file of the socket.
+    listens: UnixStream,
+    socket: PathBuf,
+}
+
+/// Its thread waits for the next call for ever, and holds the socket open. Linux ends that wait when the listener is shut down, a Mac only with a call.
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.is_over.store(true, SeqCst);
+        // drop: a Mac refuses this for a listener
+        drop(self.listens.shutdown(Shutdown::Both));
+        // drop: Linux refuses this after the line above, and a test may have taken the file away
+        drop(UnixStream::connect(&self.socket));
+    }
 }
 
 impl Fake {
@@ -76,11 +101,16 @@ impl Fake {
 }
 
 fn fake_runner(socket: &Path) -> Fake {
-    let fake = Fake { seen: Arc::new(Mutex::new(Vec::new())), state: Arc::new(Mutex::new((404, r#"{"error":"none is announced"}"#.to_string()))), from: Arc::default() };
     let listener = UnixListener::bind(socket).unwrap();
+    let listens = UnixStream::from(OwnedFd::from(listener.try_clone().unwrap()));
+    let fake = Fake { seen: Arc::new(Mutex::new(Vec::new())), state: Arc::new(Mutex::new((404, r#"{"error":"none is announced"}"#.to_string()))), from: Arc::default(), is_over: Arc::default(), listens, socket: socket.to_path_buf() };
     let (seen, state, from) = (Arc::clone(&fake.seen), Arc::clone(&fake.state), Arc::clone(&fake.from));
+    let is_over = Arc::clone(&fake.is_over);
     thread::spawn(move || {
         for stream in listener.incoming() {
+            if is_over.load(SeqCst) {
+                return;
+            }
             let Ok(mut stream) = stream else { continue };
             let (seen, state, from) = (Arc::clone(&seen), Arc::clone(&state), Arc::clone(&from));
             // One that waits for a body holds up no other.
@@ -150,6 +180,21 @@ fn fake_runner(socket: &Path) -> Fake {
         }
     });
     fake
+}
+
+#[test]
+fn a_fake_runner_ends_with_its_test() {
+    let dir = TempDir::new("app-fake");
+    let socket = dir.path().join("s");
+    let fake = fake_runner(&socket);
+    let is_over = Arc::downgrade(&fake.is_over);
+    assert!(UnixStream::connect(&socket).is_ok());
+    drop(fake);
+    let ends = (0..1_000).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        is_over.strong_count() == 0
+    });
+    assert!(ends, "its thread still waits for a call");
 }
 
 fn talk(addr: SocketAddr, raw_request: impl AsRef<[u8]>) -> String {

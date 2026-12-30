@@ -20,6 +20,8 @@
 
 mod details;
 pub mod kernel;
+/// The beginning of the sandbox profiles on a Mac. It is a text, so it is read and tested on every system.
+pub mod profile_mac;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod node;
@@ -30,6 +32,14 @@ pub mod reach;
 mod reach_linux;
 #[cfg(target_os = "linux")]
 pub mod ways;
+#[cfg(target_os = "linux")]
+pub mod worker;
+
+mod once;
+#[cfg(target_os = "linux")]
+pub mod once_linux;
+
+pub use once::{compiled_once, Word};
 
 /// One instruction: `struct sock_filter`.
 #[repr(C)]
@@ -274,8 +284,14 @@ pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> 
     }
 }
 
+/// `then` for the number `k`, and what stands behind it for every other one. A comparison jumps over 255 steps at most. A longer `then` has a jump of its own
+/// in front, which has 32 bits for the way: cut to 255, the comparison would lead into the middle of the rule of another call.
 fn when(k: u32, then: &[Step]) -> Vec<Step> {
-    let mut out = vec![Step { code: EQUAL, yes: 0, no: u8::try_from(then.len()).unwrap_or(u8::MAX), k }];
+    let mut out = match u8::try_from(then.len()) {
+        Ok(over) => vec![Step { code: EQUAL, yes: 0, no: over, k }],
+        // a length past 32 bits leads behind the end of the filter, and the kernel takes none that does
+        Err(_) => vec![Step { code: EQUAL, yes: 1, no: 0, k }, Step { code: JUMP, yes: 0, no: 0, k: u32::try_from(then.len()).unwrap_or(u32::MAX) }],
+    };
     out.extend_from_slice(then);
     out
 }

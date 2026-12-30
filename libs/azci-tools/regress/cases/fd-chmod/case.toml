@@ -7,7 +7,7 @@ engine_patch = true
 
 [run]
 setup = "mkdir -p app"
-command = '"{wasmer}" run "{case}/fd-chmod.wat" --volume "{work}/app:/app" && ls -l app/out'
+command = '"$AZCI_WASMER" run "$AZCI_CASE/fd-chmod.wat" --volume "$AZCI_WORK/app:/app" && ls -l app/out'
 timeout = 60
 
 [pass]

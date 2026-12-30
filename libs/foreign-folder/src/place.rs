@@ -102,9 +102,10 @@ fn real(path: &Path) -> Result<PathBuf, NoPlace> {
     std::fs::canonicalize(path).map(plain).map_err(|e| NoPlace::Fault(Fault::Disk { at: path.to_path_buf(), why: e.to_string() }))
 }
 
-/// Whether a path that a repository names leads to another computer. Windows opens a connection for `\\host\share`, also when it is only asked whether the
-/// path is there.
-pub(crate) fn is_on_another_computer(text: &str, is_windows: bool) -> bool {
+/// Whether a path that somebody else wrote, for example in a repository or in an invitation, leads to another computer. Windows
+/// opens a connection for `\\host\share`, also when it is only asked whether the path is there.
+#[must_use]
+pub fn is_on_another_computer(text: &str, is_windows: bool) -> bool {
     let is_slash = |sign: Option<char>| matches!(sign, Some('/' | '\\'));
     let mut signs = text.trim_start().chars();
     // `\??\UNC\host` is a third way to write it

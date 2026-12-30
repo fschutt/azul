@@ -163,11 +163,22 @@ fn by_password(terminal: &mut Terminal, asked: &Asked, passwords: &dyn Passwords
             Typed::NoAnswer => return End::NoAnswer,
             Typed::Broken => return End::CannotAsk,
         };
-        match passwords.check(&password) {
+        // What became of a question that has no answer. Without one the computer did not check the password.
+        let mut unanswered = End::CannotAsk;
+        let mut more = |question: &str| {
+            unanswered = match terminal.ask_hidden(&format!("{question} "), PATIENCE) {
+                Typed::Password(answer) => return Some(answer),
+                Typed::Closed => End::SaidNo,
+                Typed::NoAnswer => End::NoAnswer,
+                Typed::Broken => End::CannotAsk,
+            };
+            None
+        };
+        match passwords.check(&password, &mut more) {
             Checked::Right => return End::Given,
             Checked::Wrong => {}
             Checked::LockedOut => return End::NotHim,
-            Checked::NotChecked(_) => return End::CannotAsk,
+            Checked::NotChecked(_) => return unanswered,
         }
     }
     End::NotHim

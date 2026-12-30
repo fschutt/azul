@@ -29,7 +29,7 @@ fn outputs_saved_by_one_run_come_back_in_a_run_with_the_same_files() {
     let run = run_in(&work);
 
     // the first run misses, the step writes its output, and the save keeps it
-    let mut first = Adapter::open(&cache, Some(&key), Vec::new()).unwrap();
+    let mut first = Adapter::open(Ok(Worker::locked()), &cache, Some(&key), Vec::new()).unwrap();
     let got = first.restore(&spec(), &run, &base.join("into1"));
     assert!(!got.hit, "{}", got.line);
     fs::create_dir_all(work.join("out")).unwrap();
@@ -38,7 +38,7 @@ fn outputs_saved_by_one_run_come_back_in_a_run_with_the_same_files() {
     assert!(saved, "{line}");
 
     // another process with the same files hits, and the output is below `into`
-    let mut second = Adapter::open(&cache, Some(&key), Vec::new()).unwrap();
+    let mut second = Adapter::open(Ok(Worker::locked()), &cache, Some(&key), Vec::new()).unwrap();
     let (would, said) = second.would_restore(&spec(), &run);
     assert!(would, "{said}");
     let got = second.restore(&spec(), &run, &base.join("into2"));
@@ -63,7 +63,7 @@ fn a_keyless_machine_reads_the_entries_and_declines_to_save() {
     fs::create_dir_all(&work).unwrap();
     fs::write(work.join("api.json"), "one").unwrap();
     let run = run_in(&work);
-    let mut adapter = Adapter::open(&cache, None, Vec::new()).unwrap();
+    let mut adapter = Adapter::open(Ok(Worker::locked()), &cache, None, Vec::new()).unwrap();
     let got = adapter.restore(&spec(), &run, &base.join("into"));
     assert!(!got.hit);
     fs::create_dir_all(work.join("out")).unwrap();
@@ -76,7 +76,7 @@ fn a_keyless_machine_reads_the_entries_and_declines_to_save() {
 #[test]
 fn a_save_reads_the_record_of_a_restore_of_this_job() {
     let base = folder("other-job");
-    let mut adapter = Adapter::open(&base.join("cache"), None, Vec::new()).unwrap();
+    let mut adapter = Adapter::open(Ok(Worker::locked()), &base.join("cache"), None, Vec::new()).unwrap();
     let why = adapter.save("codegen", &run_in(&base)).unwrap_err();
     assert!(why.contains("belongs to another job"), "{why}");
 }

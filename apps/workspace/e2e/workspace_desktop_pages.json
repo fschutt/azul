@@ -61,7 +61,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-add"
+        "selector": "#workspace-website-new"
       },
       {
         "op": "assert_exists",
@@ -417,7 +417,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-add"
+        "selector": "#workspace-website-new"
       },
       {
         "op": "assert_exists",

@@ -10,7 +10,7 @@ tools = ["7zz"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_7ZZ\" --entrypoint 7zz --"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_7ZZ\" --entrypoint 7zz --"
 timeout = 180
 
 [pass]

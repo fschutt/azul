@@ -5,7 +5,6 @@
 1 libs/azci-tools/experiments/dry-run-summary.py
 1 libs/azci-tools/experiments/registry-survey.py
 1 libs/azci-tools/experiments/regress-compare.sh
-1 libs/azci-tools/experiments/store-proof.sh
 1 libs/azci-tools/experiments/webc-cache.py
 1 scripts/android/setup_sdk.sh | a person starts it once on a new build machine
 1 scripts/azbridge_e2e.py
@@ -54,7 +53,6 @@
 1 scripts/ci/stalwart_job.sh
 1 scripts/ci/subset_tool_job.sh
 1 scripts/ci/tabs_pictures.sh
-1 scripts/ci/used_programs.py
 1 scripts/ci/wp_a_phone_call_job.sh
 1 scripts/ci/wp_a_phone_job.sh
 1 scripts/ci/wp_e2_android.sh
@@ -69,13 +67,10 @@
 1 scripts/gh_runs_cached.sh
 1 scripts/l10n_identity_full.sh
 1 scripts/meet_contract_v2.mjs
-1 scripts/mesh_bed/test_shared.sh | a person starts it beside the mesh of test machines
 1 scripts/refci/fetch_mail_corpus.py | fetches the mails that a test compares with
 1 scripts/rewrite_api_docs.py
 1 scripts/run_autofix.sh | a person starts it
 1 scripts/site_style/fix_italic.py | makes the italic font of the site
-1 scripts/site_style/test_tiles.py | needs numpy, which no job installs
-1 scripts/test_all_e2e.sh
 1 scripts/web_relift_win.sh | part of the lifter of the web build, which stays as it is
 1 scripts/wp_e2_code_scenarios.py | makes the scenarios in apps/code/e2e
 1 scripts/wp_e2_maps_scenarios.py | makes the scenarios in apps/maps/e2e

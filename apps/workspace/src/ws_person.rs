@@ -24,14 +24,16 @@ use azul::{
 };
 use azul_storage::keyring::KeyringError;
 use azworkspace_core::{
-    local_account::{Checked, Nobody, OfTheSystem, Passwords, Way as PasswordWay},
+    local_account::{Cause, Checked, Nobody, OfTheSystem, Passwords, Way as PasswordWay},
     secret_stores::{CheckError, Zeroizing},
     words::Words,
 };
 
 use crate::{
     ws_login::{Person, Refusal},
-    ws_look, Manager,
+    ws_look,
+    ws_person_ui::PasswordDraft,
+    Manager,
 };
 
 /// How long the work waits for the person. The dialog of the system closes by itself before that.
@@ -60,6 +62,8 @@ struct Typing {
     /// When the field came, or the last wrong password.
     since: Instant,
     wrong: u8,
+    /// The computer asked for more than the password: a wrong answer can be either.
+    has_more: bool,
     field: PasswordField,
 }
 
@@ -70,14 +74,39 @@ pub(crate) enum PasswordField {
     Waits,
     /// The password before was a wrong one, and it waits again.
     WasWrong,
-    /// The password is being checked.
+    /// The password or the answer after it was a wrong one, and it waits for the password again.
+    OneWasWrong,
+    /// It waits for the answer to a further question of the computer ([`SystemCheck::further_question`]).
+    WaitsForMore,
+    /// What was typed is being checked.
     Checks,
 }
 
+impl PasswordField {
+    /// Whether the person can type now.
+    const fn takes(self) -> bool {
+        match self {
+            PasswordField::Waits | PasswordField::WasWrong | PasswordField::OneWasWrong | PasswordField::WaitsForMore => true,
+            PasswordField::Checks => false,
+        }
+    }
+}
+
+/// What the computer asks for besides the password: the code of a phone, for example.
+#[derive(Debug, Default)]
+enum Further {
+    #[default]
+    None,
+    /// Its question, in its own words.
+    Asked(String),
+    /// What the person typed. The check takes it.
+    Typed(PasswordDraft),
+}
 
 #[derive(Debug, Default)]
 struct Slot {
     dialog: Dialog,
+    further: Further,
     /// The number of the last question.
     last: u64,
 }
@@ -105,9 +134,10 @@ pub(crate) struct PasswordJob {
     password: Zeroizing<String>,
 }
 
-/// Checks the password, and puts what the computer said to it into the question it was typed for.
-pub(crate) fn check_password(job: &PasswordJob) {
-    let checked = job.system.passwords.check(&job.password);
+/// Checks the password, and puts what the computer said to it into the question it was typed for. `shows` draws the page anew while the check goes on:
+/// the computer has a further question.
+pub(crate) fn check_password(job: &PasswordJob, shows: &mut dyn FnMut()) {
+    let checked = job.system.passwords.check(&job.password, &mut |question| job.system.further(job.number, question, shows));
     job.system.checked(job.number, &checked);
 }
 
@@ -217,6 +247,8 @@ impl Question {
                 Err(CheckError::Cancelled) => Said::No(Refusal::Closed),
                 Err(CheckError::Denied) => Said::No(Refusal::WrongPassword),
                 Err(CheckError::NotNow) => Said::No(Refusal::NotAsked),
+                Err(CheckError::NoPassword) => Said::No(Refusal::NoPassword),
+                Err(CheckError::NotChecked) => Said::No(Refusal::NotChecked),
             },
         }
     }
@@ -303,7 +335,7 @@ impl SystemCheck {
             Dialog::Closed | Dialog::Typing(..) | Dialog::Answered(..) => return,
         };
         if has_password {
-            slot.dialog = Dialog::Typing(number, Typing { since: Instant::now(), wrong: 0, field: PasswordField::Waits });
+            slot.dialog = Dialog::Typing(number, Typing { since: Instant::now(), wrong: 0, has_more: false, field: PasswordField::Waits });
             drop(slot);
             // the work has the whole time again
             self.said.notify_all();
@@ -326,12 +358,60 @@ impl SystemCheck {
         }
     }
 
-    /// The person typed `password`: the work that checks it. `None`: nobody asks for one now, or the one before is being checked.
+    /// What the computer asks for besides the password, when the field waits for the answer.
+    pub(crate) fn further_question(&self) -> Option<String> {
+        let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        match (slot.dialog, &slot.further) {
+            (Dialog::Typing(_, typing), Further::Asked(question)) if typing.field == PasswordField::WaitsForMore => Some(question.clone()),
+            (_, Further::Asked(_) | Further::None | Further::Typed(_)) => None,
+        }
+    }
+
+    /// Puts a further question of the computer into the field, for the password of question `number`, and waits for the answer. Blocking. `None`: the person
+    /// closed the field, or nobody typed.
+    fn further(&self, number: u64, question: &str, shows: &mut dyn FnMut()) -> Option<Zeroizing<String>> {
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let Dialog::Typing(of, typing) = slot.dialog else { return None };
+        if of != number || typing.field != PasswordField::Checks {
+            return None;
+        }
+        let since = Instant::now();
+        slot.dialog = Dialog::Typing(number, Typing { since, has_more: true, field: PasswordField::WaitsForMore, ..typing });
+        slot.further = Further::Asked(question.to_string());
+        drop(slot);
+        // the work that waits for the yes has the whole time again
+        self.said.notify_all();
+        shows();
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let left = (since + PATIENCE).saturating_duration_since(Instant::now());
+            match (slot.dialog, std::mem::take(&mut slot.further)) {
+                (Dialog::Typing(of, _), Further::Typed(answer)) if of == number => return Some(answer.taken()),
+                (Dialog::Typing(of, _), asked @ Further::Asked(_)) if of == number && !left.is_zero() => slot.further = asked,
+                // the field is gone or belongs to another question by now: what is in it stays there
+                (Dialog::Typing(of, _), other) if of != number => {
+                    slot.further = other;
+                    return None;
+                }
+                (Dialog::Typing(..) | Dialog::Closed | Dialog::Open(_) | Dialog::Left | Dialog::Answered(..), _) => return None,
+            }
+            slot = self.said.wait_timeout(slot, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// The person typed `password`: the work that checks it. `None`: nobody asks for one now, the one before is being checked, or it is the answer to a
+    /// further question, which the check that asked it takes.
     pub(crate) fn typed(system: &Arc<SystemCheck>, password: Zeroizing<String>) -> Option<PasswordJob> {
         let mut slot = system.slot.lock().unwrap_or_else(PoisonError::into_inner);
         match slot.dialog {
-            Dialog::Typing(number, typing) if typing.field != PasswordField::Checks && !password.is_empty() => {
+            Dialog::Typing(number, typing) if typing.field.takes() && !password.is_empty() => {
                 slot.dialog = Dialog::Typing(number, Typing { field: PasswordField::Checks, ..typing });
+                if typing.field == PasswordField::WaitsForMore {
+                    slot.further = Further::Typed(PasswordDraft::of(&password));
+                    drop(slot);
+                    system.said.notify_all();
+                    return None;
+                }
                 Some(PasswordJob { system: system.clone(), number, password })
             }
             Dialog::Typing(..) | Dialog::Closed | Dialog::Open(_) | Dialog::Left | Dialog::Answered(..) => None,
@@ -348,7 +428,8 @@ impl SystemCheck {
         let answer = match checked {
             Checked::Right => Ok(()),
             Checked::Wrong if typing.wrong + 1 < MOST_TRIES => {
-                slot.dialog = Dialog::Typing(number, Typing { since: Instant::now(), wrong: typing.wrong + 1, field: PasswordField::WasWrong });
+                let field = if typing.has_more { PasswordField::OneWasWrong } else { PasswordField::WasWrong };
+                slot.dialog = Dialog::Typing(number, Typing { since: Instant::now(), wrong: typing.wrong + 1, field, ..typing });
                 drop(slot);
                 self.said.notify_all();
                 return;
@@ -356,7 +437,11 @@ impl SystemCheck {
             Checked::Wrong | Checked::LockedOut => Err(CheckError::Denied),
             Checked::NotChecked(cause) => {
                 eprintln!("[workspace] the password of the local account was not checked: {cause:?}");
-                Err(CheckError::Unavailable)
+                Err(match cause {
+                    Cause::NoWay | Cause::NoName => CheckError::Unavailable,
+                    Cause::NoPassword => CheckError::NoPassword,
+                    Cause::NotAskedForIt | Cause::AskedForMore | Cause::OtherAccount | Cause::Failed(_) => CheckError::NotChecked,
+                })
             }
         };
         self.has_answer(slot, number, answer);
@@ -379,6 +464,9 @@ impl SystemCheck {
             Dialog::Typing(of, _) | Dialog::Answered(of, _) if of == number => Dialog::Closed,
             other @ (Dialog::Open(_) | Dialog::Typing(..) | Dialog::Answered(..) | Dialog::Closed | Dialog::Left) => other,
         };
+        drop(slot);
+        // a check may wait for the answer to a further question
+        self.said.notify_all();
     }
 
     /// Waits for the answer to question `number`; one answer is good for one value.

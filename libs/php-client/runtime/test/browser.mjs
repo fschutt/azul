@@ -103,7 +103,7 @@ if (wanted("start")) {
     }
   }
 }
-for (const suite of ["scripts", "crash", "many", "streams", ...(wp ? ["wordpress"] : [])]) {
+for (const suite of ["scripts", "crash", "ahead", "many", "streams", ...(wp ? ["wordpress"] : [])]) {
   if (!wanted(suite)) continue;
   for (const where of ["page", "worker", "service"]) count(await run(suite, where));
   count(await run(suite, "worker", { waiting: "again" }));

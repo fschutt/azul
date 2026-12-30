@@ -191,10 +191,11 @@ fn a_menu_keeps_to_the_folder_that_it_was_opened_for() {
 #[test]
 fn an_azworkspace_that_ends_at_once_without_the_folder_is_said() {
     let dir = TempDir::new("azdrive-site-asked");
-    let ends = |words: &[&str], folder: &Path| {
-        let child = Command::new(azul_testroom::child()).args(words).spawn().unwrap();
-        Started { child, folder: folder.to_path_buf(), since: Instant::now() }.wait()
+    let started = |words: &[&str], folder: &Path| {
+        let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        Started::of(Program::file(azul_testroom::child()), &words, folder.to_path_buf()).unwrap()
     };
+    let ends = |words: &[&str], folder: &Path| started(words, folder).wait();
     let gone = dir.path().join("gone");
     assert_eq!(ends(&["code", "0"], dir.path()), End::Took);
     assert_eq!(ends(&["code", "1"], dir.path()), End::NoAnswer);
@@ -202,9 +203,8 @@ fn an_azworkspace_that_ends_at_once_without_the_folder_is_said() {
     assert_eq!(ends(&["code", "2"], dir.path()), End::Failed(Some(2)));
     assert_eq!(ends(&["signal", "9"], dir.path()), End::Failed(None));
     // its window was open for a while: how that one ends is no matter of the folder
-    let child = Command::new(azul_testroom::child()).args(["code", "3"]).spawn().unwrap();
     let since = Instant::now().checked_sub(AT_ONCE + Duration::from_secs(1)).unwrap();
-    assert_eq!(Started { child, folder: gone, since }.wait(), End::Closed);
+    assert_eq!(Started { since, ..started(&["code", "3"], &gone) }.wait(), End::Closed);
     for end in [End::NoAnswer, End::FolderGone, End::Failed(Some(2)), End::Failed(None)] {
         assert!(trouble(end).is_some(), "{end:?}");
     }

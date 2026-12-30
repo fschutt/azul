@@ -28,6 +28,8 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 # The shared app skeleton (switches, data root, settings, About) and the update protocol the apps
 # and the manager share (`update`: current.json, staged.json, request.json, the engine calls).
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# Runs the package manager and starts an app again after its update: caps, and the end of what a program started.
+azlin-run-program = { path = "../../libs/run-program" }
 # The start rule of every Azlin program with a window and a command line: -h and --help print the help on stdout.
 azlin-start-mode = { path = "../../libs/start-mode" }
 # The same features azul-layout and AzDashboard build chrono with (the local date picks the art of the login).
@@ -50,6 +52,8 @@ azlin-storage = { path = "../../libs/storage" }
 azlin-storage-azul = { path = "../../libs/storage-azul" }
 # A workspace that several people have (`ws_team_work`): a space with members, keys, join codes and a signed log.
 azlin-space-kit = { path = "../../libs/space-kit" }
+# Whether the folder of an invitation is on another computer.
+azlin-foreign-folder = { path = "../../libs/foreign-folder" }
 # The members of an Azlin drive: who leaves is taken out at the token server (`ws_access_real`), with the calls AzDrive uses. In
 # the tree already (azproxy, through azdrive).
 azlin-cloud-kit = { path = "../../libs/cloud-kit" }

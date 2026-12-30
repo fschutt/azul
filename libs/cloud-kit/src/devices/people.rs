@@ -24,8 +24,9 @@ use std::{
 use azlin_chain::Restores;
 use azlin_client::{
     enroll::{
-        remove_member, set_role, suspend_member, withdraw, AdminOrder, Compared, GivenRole, Inside,
-        InvitationStands, InvitedAs, Needs, NewInvitation, NoEntry, NotOrdered, SeenAnswer,
+        remove_member, resume_member, set_role, suspend_member, withdraw, AdminOrder, Compared,
+        GivenRole, Inside, InvitationStands, InvitedAs, Needs, NewInvitation, NoEntry, NotOrdered,
+        SeenAnswer,
     },
     first::PersonAddress,
     new_keys::{names::Name, JustRead, NoNewKey},
@@ -252,14 +253,23 @@ impl ThisDevice {
         self.decides(|inside| remove_member(&member, inside, &mut OsEntropy))
     }
 
-    /// Stops everything that the devices of a person sign, and leaves her in the list. No order ends it: whoever is suspended can only be removed.
-    /// A program says that before it asks.
+    /// Stops everything that the devices of a person sign, and leaves her in the list. [`ThisDevice::resume_person`] ends it.
     ///
     /// # Errors
     ///
     /// As for [`ThisDevice::remove_person`].
     pub fn suspend_person(&self, member: MemberId) -> Result<Decided, Fault> {
         self.decides(|inside| suspend_member(&member, inside, &mut OsEntropy))
+    }
+
+    /// Lets a person go on who was suspended, with the devices, groups and rights that she had. Only an owner or an administrator of the whole account
+    /// does this.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ThisDevice::remove_person`].
+    pub fn resume_person(&self, member: MemberId) -> Result<Decided, Fault> {
+        self.decides(|inside| resume_member(&member, inside, &mut OsEntropy))
     }
 
     /// Gives a person another role.

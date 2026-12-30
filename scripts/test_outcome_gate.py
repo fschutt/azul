@@ -44,6 +44,20 @@ class Since(unittest.TestCase):
         self.assertIn("only the last commit is judged", said)
         self.assertEqual(self.note.read_text().strip(), head)
 
+    def test_the_first_time_on_a_branch_every_commit_of_it_is_judged(self):
+        self.git(self.repo, "update-ref", "refs/remotes/origin/master", self.first)
+        self.commit("old.sh", BAD)
+        self.commit("new.sh", GOOD)
+        code, said = self.gate()
+        self.assertEqual(code, 1, said)
+        self.assertIn("old.sh:2: or-true", said)
+        self.assertFalse(self.note.exists())
+
+    def test_the_first_time_on_master_only_the_last_commit_is_judged(self):
+        self.commit("old.sh", BAD)
+        self.git(self.repo, "update-ref", "refs/remotes/origin/master", self.commit("new.sh", GOOD))
+        self.assertEqual(self.gate()[0], 0)
+
     def test_a_red_place_stays_red_until_it_is_fixed(self):
         self.commit("a.sh", GOOD)
         self.assertEqual(self.gate()[0], 0)

@@ -517,10 +517,10 @@ pub(crate) enum Answer {
 }
 
 impl Answer {
-    /// Whether the token of a zone in the keychain may be another one after this. A refusal counts: nobody knows how far it came.
+    /// Whether a key for DNS records in the keychain may be another one after this. A refusal counts: nobody knows how far it came.
     pub(crate) fn touched_keychain(&self) -> bool {
         match self {
-            Answer::Token(Ok((_, Kept::Saved | Kept::Refused(_)))) => true,
+            Answer::Token(Ok((_, Kept::Saved | Kept::Refused(_)))) | Answer::KeySaved(_) => true,
             Answer::Token(Ok((_, Kept::AsBefore)) | Err(_))
             | Answer::Found { .. }
             | Answer::Servers(_)
@@ -530,7 +530,6 @@ impl Answer {
             | Answer::Resolves(_)
             | Answer::Registered(_)
             | Answer::Certificate(_)
-            | Answer::KeySaved(_)
             | Answer::KeyImported(_) => false,
         }
     }

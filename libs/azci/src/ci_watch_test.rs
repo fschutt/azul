@@ -1542,6 +1542,34 @@ fn two_workflows_that_are_one_on_this_disk_are_told_and_neither_is_left_out_with
     }
 }
 
+/// git keeps one file once, also under five hundred names: written out it can be 50 GB.
+#[test]
+fn a_commit_with_too_much_text_for_its_workflows_is_refused_by_name_before_a_file_is_written() {
+    let (root, work) = remote_with_workflows("large-workflows");
+    let at = RunRef::parse("refs/heads/master").unwrap();
+    let real = RealGit::new(work.clone(), root.join("scratch"));
+    let commit = |names: usize, bytes: usize| {
+        let start = "on: push\njobs: {}\n";
+        fs::write(root.join("text"), format!("{start}{}", "#".repeat(bytes - start.len()))).unwrap();
+        let id = git(&work, &["hash-object", "-w", &root.join("text").display().to_string()]);
+        git(&work, &["read-tree", "HEAD"]);
+        for number in 0..names {
+            git(&work, &["update-index", "--add", "--cacheinfo", &format!("100644,{id},.github/workflows/z{number:02}.yml")]);
+        }
+        git(&work, &["commit-tree", &git(&work, &["write-tree"]), "-m", "large"])
+    };
+    assert_eq!(real.workflows(&commit(1, 1000), "push", &at).unwrap().unwrap().started.len(), 2);
+    for (names, bytes, said) in [(1, (4 << 20) + 1, "z00.yml: it is 4.0 MiB"), (5, 4 << 20, "z03.yml: the workflow files up to this one")] {
+        let id = commit(names, bytes);
+        let why = real.workflows(&id, "push", &at).unwrap_err();
+        assert!(why.contains(said), "{why}");
+        let folder = root.join("run");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(ci_run::checkout_of(&work, &id, &folder).unwrap_err(), why);
+        assert!(!folder.join("tree").exists());
+    }
+}
+
 #[test]
 fn a_pull_request_of_a_fork_is_told_its_base() {
     let (root, work) = remote_with_workflows("fork");

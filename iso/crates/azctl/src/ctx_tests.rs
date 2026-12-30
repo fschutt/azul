@@ -122,6 +122,78 @@ fn a_child_of_the_run_gets_the_runs_variables() {
     assert_eq!(String::from_utf8_lossy(&o.stdout), "handed-down");
 }
 
+/// What a child sees of `name`: `Some(value)` handed to it, `None` when it does not see it.
+/// `inherited` names what the process has beside the run.
+#[cfg(feature = "host")]
+fn seen(c: &std::process::Command, inherited: &[&str], name: &str) -> Option<String> {
+    let changed = c.get_envs().find(|(k, _)| *k == OsStr::new(name));
+    match changed {
+        Some((_, value)) => value.map(|v| v.to_string_lossy().into_owned()),
+        None if inherited.contains(&name) => Some("the process's".to_string()),
+        None => None,
+    }
+}
+
+/// The window hands a run its secrets as variables of the run (a server's IPMI password, a token),
+/// and the run starts programs: none of them finds a secret in its environment, whether the run
+/// or the process has it. A server of the local stack, which is azctl again, does not either.
+#[cfg(feature = "host")]
+#[test]
+fn a_secret_of_the_run_or_of_the_process_reaches_no_child() {
+    const SECRETS: [&str; 5] = [
+        "AZLIN_IPMI_PASSWORD",
+        "AZLIN_SETUP_SECRET",
+        "AZCTL_ELSTER_PIN",
+        "AZLIN_TURSO_TOKEN",
+        "AZLIN_SECRET_TRIAL_CLOUDFLARE_TOKEN",
+    ];
+    const WEBHOOK: &str = "AZLIN_DISCORD_WEBHOOK";
+    const SETTING: &str = "AZLIN_TOKEN_URL";
+    let (mut io, _out, _err) = io();
+    for name in SECRETS
+        .iter()
+        .chain(&[WEBHOOK, SETTING, KEY_STORE_PASSPHRASE])
+    {
+        io = io.with_var(*name, "the run's");
+    }
+    let (_run, entered) = begin(io);
+    let commands = [command("git"), self_command()];
+    drop(entered);
+    let [git, azctl] = commands;
+    for name in SECRETS {
+        assert_eq!(seen(&git, &[], name), None, "git sees {name}");
+        assert_eq!(seen(&azctl, &[], name), None, "azctl again sees {name}");
+    }
+    assert_eq!(seen(&git, &[], WEBHOOK), None);
+    assert_eq!(seen(&git, &[], KEY_STORE_PASSPHRASE), None);
+    // what is no secret arrives, and azctl again opens the same key store
+    for (c, name) in [
+        (&git, SETTING),
+        (&azctl, SETTING),
+        (&azctl, WEBHOOK),
+        (&azctl, KEY_STORE_PASSPHRASE),
+    ] {
+        assert_eq!(seen(c, &[], name).as_deref(), Some("the run's"), "{name}");
+    }
+
+    // the same names in the process's environment, which a child inherits
+    let mut names: Vec<&str> = SECRETS.to_vec();
+    names.extend([WEBHOOK, SETTING, KEY_STORE_PASSPHRASE]);
+    let inherited = || names.iter().map(OsString::from);
+    let (io, _out, _err) = self::io();
+    let (_run, entered) = begin(io);
+    let git = child("git", inherited(), Reader::is_any_program);
+    let azctl = child("azctl", inherited(), Reader::is_azctl_again);
+    drop(entered);
+    for name in SECRETS {
+        assert_eq!(seen(&git, &names, name), None, "git inherits {name}");
+        assert_eq!(seen(&azctl, &names, name), None, "azctl inherits {name}");
+    }
+    assert_eq!(seen(&git, &names, KEY_STORE_PASSPHRASE), None);
+    assert!(seen(&git, &names, SETTING).is_some());
+    assert!(seen(&azctl, &names, KEY_STORE_PASSPHRASE).is_some());
+}
+
 #[test]
 fn azctl_again_is_the_self_command_with_its_prefix() {
     let (io, _out, _err) = io();

@@ -927,6 +927,63 @@ fn masked_deletion(real: &str, masked_after: usize, caret: usize) -> Option<Stri
     Some(next)
 }
 
+/// What a grapheme of the line holds beside its bullet (a combining character typed behind it); `None` is no bullet.
+fn behind_the_bullet(glyph: &str) -> Option<&str> {
+    glyph.strip_prefix(PASSWORD_MASK_CHAR)
+}
+
+/// The real value when a text landed on a masked line and the field had not heard of it before (the second letter of a
+/// pass, a text the app or a screen reader put in): the characters stand among the bullets. The bullets stand for the
+/// value in its order; were some deleted with it, those before the first character are its beginning and the others its
+/// end. With it the byte of the value that `caret`, a grapheme of the line, stands at. `None`: there are only bullets.
+fn unmasked(real: &str, line: &str, caret: usize) -> Option<(String, usize)> {
+    let shown: Vec<&str> = line.graphemes(true).collect();
+    if shown
+        .iter()
+        .all(|glyph| behind_the_bullet(glyph) == Some(""))
+    {
+        return None;
+    }
+    let value: Vec<&str> = real.graphemes(true).collect();
+    let bullets = shown
+        .iter()
+        .filter(|glyph| behind_the_bullet(glyph).is_some())
+        .count();
+    let beginning = shown
+        .iter()
+        .take_while(|glyph| behind_the_bullet(glyph).is_some())
+        .count();
+    let mut next = String::with_capacity(real.len() + line.len());
+    let (mut bullet, mut cursor) = (0, 0);
+    for (index, glyph) in shown.iter().enumerate() {
+        if index == caret {
+            cursor = next.len();
+        }
+        let typed = if let Some(joined) = behind_the_bullet(glyph) {
+            let of_the_value = if bullet < beginning {
+                Some(bullet)
+            } else {
+                (value.len() + bullet).checked_sub(bullets)
+            };
+            next.push_str(
+                of_the_value
+                    .and_then(|at| value.get(at))
+                    .copied()
+                    .unwrap_or_default(),
+            );
+            bullet += 1;
+            joined
+        } else {
+            *glyph
+        };
+        next.extend(typed.chars().filter(|c| !matches!(c, '\n' | '\r')));
+    }
+    if caret >= shown.len() {
+        cursor = next.len();
+    }
+    Some((next, cursor))
+}
+
 /// `s` as the widget's scalar buffer.
 fn to_units(s: &str) -> U32Vec {
     s.chars().map(|c| c as u32).collect::<Vec<_>>().into()
@@ -1654,8 +1711,8 @@ fn engine_selection(
     node: DomNodeId,
     len: usize,
 ) -> Option<TextInputSelection> {
-    let ranges = info.get_node_selection_ranges(node);
-    let range = *ranges.as_ref().first()?;
+    let ranges = info.get_layout_window().heard_selection(node);
+    let range = *ranges.first()?;
     let dir_from = range.start.cluster_id.start_byte_in_run as usize;
     let dir_to = range.end.cluster_id.start_byte_in_run as usize;
     if len != 0 && dir_from == 0 && dir_to >= len {
@@ -2067,14 +2124,37 @@ fn masked_insertion(
 
 /// A post-edit notification on a PASSWORD field: the engine already deleted
 /// bullets (Backspace, Delete, a cut selection) and the real value has to lose
-/// the same graphemes. See [`masked_deletion`].
+/// the same graphemes. See [`masked_deletion`]. Or a text stands there that this field was not asked about: it goes into
+/// the value, and bullets take its place on the line ([`unmasked`]); `max_len` and the hook can still refuse it.
 fn masked_notification(
     wrapper: &mut TextInputStateWrapper,
-    info: CallbackInfo,
+    mut info: CallbackInfo,
     container: DomNodeId,
 ) -> Option<Update> {
     let masked = info.get_node_text_content(container)?;
     let masked_after = grapheme_count(&masked);
+    if let Some((next, cursor)) = unmasked(
+        &wrapper.inner.get_text(),
+        &masked,
+        grapheme_of_caret(&info, container, &masked),
+    ) {
+        let mut preview = wrapper.inner.clone();
+        preview.set_text_units(to_units(&next));
+        preview.cursor_pos = cursor;
+        preview.selection = None.into();
+        preview.validity = validity_of(&preview);
+        let (before, after) = (wrapper.inner.text.len(), preview.text.len());
+        let mut update = Update::DoNothing;
+        if after <= before || after <= wrapper.inner.max_len {
+            let result = run_text_input_hook(wrapper, info, preview.clone());
+            update = result.update;
+            if result.valid == TextInputValid::Yes {
+                wrapper.inner = preview;
+            }
+        }
+        replace_engine_line(&mut info, container, &display_text(&wrapper.inner));
+        return Some(update);
+    }
     let caret = engine_caret(&info, container).map_or(masked_after, |c| c / MASK_LEN);
     let next = masked_deletion(&wrapper.inner.get_text(), masked_after, caret)?;
 
@@ -2087,6 +2167,14 @@ fn masked_notification(
     // Already applied: the hook is told, but cannot veto.
     let preview = wrapper.inner.clone();
     Some(run_text_input_hook(wrapper, info, preview).update)
+}
+
+/// The grapheme of `line` that the caret stands in front of; at its end without one.
+fn grapheme_of_caret(info: &CallbackInfo, container: DomNodeId, line: &str) -> usize {
+    let at = engine_caret(info, container).unwrap_or(line.len());
+    line.grapheme_indices(true)
+        .take_while(|(byte, _)| *byte < at)
+        .count()
 }
 
 #[must_use]
@@ -5063,6 +5151,42 @@ mod autotest_generated {
             // The line GREW without characters (an undo): the real text cannot
             // be reconstructed from bullets, so the mirror is left alone.
             assert_eq!(masked_deletion("abc", 4, 1), None);
+        }
+
+        #[test]
+        fn characters_among_the_bullets_go_into_the_real_text() {
+            let taken = |real: &str, line: &str, caret: usize| {
+                unmasked(real, &line.replace('*', BULLET), caret)
+            };
+            let value = |text: &str, cursor: usize| Some((text.to_string(), cursor));
+            assert_eq!(
+                taken("a", "*b", 2),
+                value("ab", 2),
+                "the second letter of a pass"
+            );
+            assert_eq!(taken("abcd", "**x**", 3), value("abxcd", 3));
+            assert_eq!(taken("abcd", "*x*y**", 4), value("axbycd", 4), "two people");
+            assert_eq!(
+                taken("abcdef", "**x*", 3),
+                value("abxf", 3),
+                "over a selection"
+            );
+            assert_eq!(taken("abc", "geheim", 6), value("geheim", 6), "all of it");
+            assert_eq!(
+                taken("ae", "**\u{301}", 2),
+                value("ae\u{301}", 4),
+                "an accent"
+            );
+            assert_eq!(
+                taken("a", "*b\n", 3),
+                value("ab", 2),
+                "a line end is none of its characters"
+            );
+            assert_eq!(
+                (taken("abc", "**", 1), taken("", "", 0)),
+                (None, None),
+                "only bullets"
+            );
         }
 
         #[test]

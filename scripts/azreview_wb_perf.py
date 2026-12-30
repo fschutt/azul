@@ -4,7 +4,7 @@
     python3 scripts/azreview_wb_perf.py --bin target/release/AzReview [--window cpu|gpu|default] [--out DIR]
         (a real window: announce it first, it is the user's screen)
 
-Runs ONE AzReview (`AZREVIEW_PROFILE=1`, `AZ_DEBUG_DAMAGE=1`) on a folder of three pages and reports, in order:
+Runs ONE AzReview (`AZREVIEW_PROFILE=1`, `AZ_DEV=debug-damage`) on a folder of three pages and reports, in order:
 
   idle      the process's CPU (percent of one core) over five seconds with nothing armed, and the frames painted
   armed     the same over five seconds with a loop that waits (its ring runs out ten times a second: the layer of loops of the
@@ -47,7 +47,7 @@ def body(args, logs, out):
     # a loop waits 30 s here: the measures need the time
     with open(os.path.join(data_dir, "review", "settings.json"), "w", encoding="utf-8") as f:
         json.dump({"values": {"whiteboard-armed-seconds": "30", "whiteboard-tip-seen": "1"}}, f)
-    env = {"AZREVIEW_PROFILE": "1", "AZ_DEBUG_DAMAGE": "1"}
+    env = {"AZREVIEW_PROFILE": "1", "AZ_DEV": "debug-damage"}
     app = e2e.App("wb-perf", binary,
                   [folder, "--data-dir", data_dir, "--size", "%dx%d" % (WIDTH, HEIGHT), "--language", "en",
                    "--dwell-input", "off", "--standby", "off", "--agent", "mock", "--agent-auto", "off"],

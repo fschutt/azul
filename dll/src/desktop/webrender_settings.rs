@@ -4,6 +4,7 @@
 //! without reading process globals directly. [`WebRenderSettings::default`] reflects an
 //! empty environment (opt-out switches enabled, numeric budgets at defaults).
 
+use azul_core::window::DebugState;
 use azul_css::env::EnvSource;
 
 /// `AZ_WR_HIT_TEST=1`: hand the hit-test areas of a display list to WebRender.
@@ -67,6 +68,8 @@ pub struct WebRenderSettings {
     pub sync_scene: bool,
     /// `AZ_WR_HIT_TESTER` is set (to anything): WebRender's hit tester is created with the window.
     pub hit_tester: bool,
+    /// `AZ_OVERLAY`: what is drawn over every window, beside what the window itself asks for.
+    pub overlay: DebugState,
 }
 
 /// A switch that is on when the variable is set to something that is not empty and not `0`.
@@ -88,6 +91,13 @@ fn megabytes(env: &dyn EnvSource, name: &str, default: usize) -> usize {
 }
 
 impl WebRenderSettings {
+    /// The settings of this process, read once. The translation of a display list runs far below a window and has no settings at
+    /// hand; it asks here instead of reading single variables with rules of its own.
+    pub(crate) fn of_the_process() -> &'static Self {
+        static SETTINGS: std::sync::OnceLock<WebRenderSettings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(|| Self::from_lookup(&crate::env::ProcessEnv::new()))
+    }
+
     /// Parses settings from `env` (an empty environment uses all defaults).
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
@@ -106,6 +116,7 @@ impl WebRenderSettings {
             walk_gpu_values: flag(env, WALK_GPU_VALUES),
             sync_scene: flag(env, SYNC_SCENE),
             hit_tester: env.is_set(HIT_TESTER),
+            overlay: DebugState::from_lookup(env),
         }
     }
 }

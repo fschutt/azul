@@ -438,8 +438,11 @@ impl<'a> Reader<'a> {
         let own = self.own_until(ends);
         let seen = |own: OwnLog<'a>| {
             let place = own_place(own.team)?;
-            let signed = own.signed;
-            Some(SeenHead { place, signed })
+            Some(SeenHead {
+                place,
+                times: own.team.tip().times(),
+                signed: own.signed,
+            })
         };
         Orders {
             own: own.and_then(|own| Some((own.team, own.team.head()?.seq))),

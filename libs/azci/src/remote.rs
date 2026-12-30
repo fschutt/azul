@@ -18,7 +18,9 @@
 use std::{fs, io, path::Path};
 
 use crate::{
+    file_worker::Worker,
     job::{Job, Spec, State, Status, Store},
+    known_files::Known,
     runner,
     textfmt::{one_line, record_line},
 };
@@ -164,9 +166,9 @@ pub struct Goes<'a> {
 /// A job folder for a job that runs on a member: a copy of the checkout, the list of its files and the record. `out` is a folder
 /// for the files the job writes, besides the work folder.
 pub fn prepare(store: &Store, goes: Goes, spec: &Spec, out: Option<&Path>, checkout: &Path) -> Result<Job, String> {
-    let names = runner::checkout_files(checkout)?;
-    let job = runner::prepare(store, spec, crate::rights::Asked::Elsewhere, |work| runner::copy_files(checkout, work, &names))?;
-    let list: String = names.iter().map(|name| format!("{name}\0")).collect();
+    let known = Known::of(checkout)?;
+    let job = runner::prepare(store, spec, crate::rights::Asked::Elsewhere, |work| Worker::of(store)?.copy_in(&known, work))?;
+    let list: String = known.files().iter().map(|name| format!("{name}\0")).collect();
     let out = out.map(|dir| std::path::absolute(dir).map(|dir| dir.display().to_string())).transpose().map_err(|e| format!("--out: {e}"))?;
     let kept = fs::write(job.dir.join("sent"), list).and_then(|()| write(&job, &Record { node: goes.node.to_string(), next: goes.next.map(str::to_string), out, ..Record::default() }));
     match kept {

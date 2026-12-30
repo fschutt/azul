@@ -7,6 +7,9 @@
 //!
 //! A text that was pasted, or came or went with undo and redo, stood in the field and the app heard nothing: "Paste the
 //! key first.", with the key in the field. A password that was pasted stood there readable.
+//!
+//! So did a password that a second person's keyboard pasted, that the app or a screen reader put in, and every letter of
+//! one pass but the first, which was lost to the app too: "aa" came for "ab".
 
 use azul_core::{callbacks::Update, events::SystemChange, window::VirtualKeyCode};
 use azul_layout::{
@@ -358,4 +361,191 @@ fn two_texts_of_one_pass_are_both_heard() {
     let result = window.process_window_events(0);
     window.service_frame(result);
     assert_eq!((shown(&window).as_str(), last_heard(&state).as_deref()), ("ab", Some("ab")));
+}
+
+/// The line holds `length` dots and no letter.
+fn assert_dots(line: &str, length: usize, what: &str) {
+    assert!(
+        line.chars().count() == length && !line.contains(char::is_alphanumeric),
+        "{what}: {line}"
+    );
+}
+
+#[test]
+fn the_letters_of_one_pass_all_reach_a_password() {
+    let (mut window, state) = in_the_field("password", form, "__azul-native-text-input-container");
+    window.snapshot_window_state_baseline("test.three");
+    for text in ["a", "b", "c"] {
+        let lw = window.common.layout_window.as_mut().expect("laid out");
+        assert!(!lw.record_text_input(text).is_empty());
+    }
+    let result = window.process_window_events(0);
+    assert_dots(&shown(&window), 3, "before the next frame");
+    window.service_frame(result);
+    assert_eq!(last_heard(&state).as_deref(), Some("abc"));
+    type_line(&mut window, "d");
+    assert_eq!(last_heard(&state).as_deref(), Some("abcd"));
+    assert_dots(&shown(&window), 4, "after the next letter");
+}
+
+#[test]
+fn an_app_hears_a_text_that_a_callback_puts_in() {
+    for (kind, dots) in [("", false), ("password", true)] {
+        let (mut window, state) = in_the_field(kind, form, "__azul-native-text-input-container");
+        for (text, whole) in [("geheim", "geheim"), ("er", "geheimer")] {
+            let field = window
+                .common
+                .layout_window
+                .as_ref()
+                .and_then(|lw| lw.focus_manager.get_focused_node().copied());
+            let field = field.expect("the field has the focus");
+            let insert = CallbackChange::InsertText {
+                dom_id: field.dom,
+                node_id: field.node.into_crate_internal().expect("a node"),
+                text: text.into(),
+            };
+            window.snapshot_window_state_baseline("test.insert");
+            let result = window.apply_user_change(&insert);
+            let result = window.finish_text_input(result);
+            window.service_frame(result);
+            assert_eq!(last_heard(&state).as_deref(), Some(whole), "{kind}");
+            if dots {
+                assert_dots(&shown(&window), whole.len(), "put in by the app");
+            } else {
+                assert_eq!(shown(&window), whole);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "a11y")]
+#[test]
+fn a_password_that_a_screen_reader_sets_reaches_the_app_and_stands_there_as_dots() {
+    use azul_core::dom::AccessibilityAction::SetValue;
+
+    let (mut window, state) = in_the_field("password", form, "__azul-native-text-input-container");
+    let field = window
+        .common
+        .layout_window
+        .as_ref()
+        .and_then(|lw| lw.focus_manager.get_focused_node().copied());
+    let field = field.expect("the field has the focus");
+    let node = field.node.into_crate_internal().expect("a node");
+    for text in ["geheim", "sesam"] {
+        assert!(window.dispatch_accessibility_actions(vec![(
+            field.dom,
+            node,
+            SetValue(text.into())
+        )]));
+        assert_eq!(last_heard(&state).as_deref(), Some(text));
+        assert_dots(&shown(&window), text.len(), text);
+    }
+}
+
+/// The app of two fields: a name, and a password that a second person fills in.
+extern "C" fn two_fields(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+    let notes = data
+        .downcast_ref::<TwoNotes>()
+        .map(|notes| (notes.name.clone(), notes.password.clone()));
+    let (names, passwords) = notes.expect("the notes");
+    let hears = on_line as TextInputOnTextInputCallbackType;
+    Dom::create_body()
+        .with_css("padding: 20px;")
+        .with_child(TextInput::create().with_on_text_input(names, hears).dom())
+        .with_child(
+            TextInput::create_password()
+                .with_on_text_input(passwords, hears)
+                .dom(),
+        )
+}
+
+struct TwoNotes {
+    name: RefAny,
+    password: RefAny,
+}
+
+/// A second keyboard pastes a password while the first one's person is in another field: the password's own callbacks hear
+/// it, and what it selected there is what goes.
+#[test]
+fn a_password_of_a_second_keyboard_reaches_its_own_field() {
+    use azul_core::events::KeyboardShortcut::{Paste, SelectAll};
+    const SECOND: u64 = 5;
+
+    let note = || {
+        RefAny::new(Note {
+            text: String::new(),
+            heard: Vec::new(),
+        })
+    };
+    let (name, password) = (note(), note());
+    let notes = TwoNotes {
+        name: name.clone(),
+        password: password.clone(),
+    };
+    let state = Arc::new(RefCell::new(RefAny::new(notes)));
+    let mut window = make_window_sized(&state, two_fields, 400.0, 300.0);
+    window.regenerate_layout().expect("the first page");
+    let fields = rects_by_class(&window, "__azul-native-text-input-container");
+    let focus_of = |window: &mut HeadlessWindow, field: usize| {
+        let at = fields[field];
+        click_at(
+            window,
+            at.origin.x + at.size.width - 5.0,
+            at.origin.y + at.size.height / 2.0,
+        );
+        let lw = window.common.layout_window.as_ref().expect("laid out");
+        lw.focus_manager
+            .get_focused_node()
+            .copied()
+            .expect("the field has the focus")
+    };
+    let target = focus_of(&mut window, 1);
+    let first = focus_of(&mut window, 0);
+    assert_ne!(first, target);
+    let lw = window.common.layout_window.as_mut().expect("laid out");
+    lw.focus_manager.set_focused_node_for(SECOND, Some(target));
+
+    let heard = |note: &RefAny| {
+        let mut note = note.clone();
+        let last = note
+            .downcast_ref::<Note>()
+            .and_then(|note| note.heard.last().cloned());
+        last
+    };
+    for text in ["geheim", "sesam"] {
+        let content = ClipboardContent {
+            plain_text: text.into(),
+            ..ClipboardContent::default()
+        };
+        assert_eq!(
+            window.write_clipboard_copy(&ClipboardCopy::of(&content).expect("a copy")),
+            Published::Done
+        );
+        for shortcut in [SelectAll, Paste] {
+            let result = window.apply_system_change(&SystemChange::SeatShortcut {
+                seat_id: SECOND,
+                target,
+                shortcut,
+            });
+            window.service_frame(result);
+        }
+        let lw = window.common.layout_window.as_mut().expect("laid out");
+        let landed = lw.apply_pending_text_and_reveal();
+        let result = window.finish_text_input(landed.event_result());
+        window.service_frame(result);
+        assert_eq!(
+            (heard(&password).as_deref(), heard(&name)),
+            (Some(text), None)
+        );
+        let lw = window.common.layout_window.as_ref().expect("laid out");
+        let line = lw.get_text_before_textinput(
+            target.dom,
+            target.node.into_crate_internal().expect("a node"),
+        );
+        assert_dots(
+            &lw.extract_text_from_inline_content(&line),
+            text.len(),
+            text,
+        );
+    }
 }

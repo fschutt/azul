@@ -9,7 +9,7 @@ engine_patch = false
 
 [run]
 setup = 'mkdir -p w/sub && echo a > w/sub/a.txt'
-command = '"{wasmer}" run --cranelift --volume "{work}/w:/w" --cwd /w/sub "{case}/stat.wat"'
+command = '"$AZCI_WASMER" run --cranelift --volume "$AZCI_WORK/w:/w" --cwd /w/sub "$AZCI_CASE/stat.wat"'
 timeout = 120
 
 [pass]
