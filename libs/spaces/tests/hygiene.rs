@@ -667,6 +667,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "revoke_by_the_grantee_is_leave_and_allowed",
     ),
     (
+        "spaces_lost_manager_needs_no_key",
+        "who_was_a_manager_through_a_group_puts_nothing_into_the_list_afterwards",
+    ),
+    (
         "spaces_member_active_unchecked",
         "suspended_or_removed_member_signs_nothing",
     ),

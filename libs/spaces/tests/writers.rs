@@ -6,8 +6,8 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_chain::{
-    verify_record, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows,
-    RestoreTrust, Restores,
+    verify_record, ChainRefusal, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow,
+    RestoreRows, RestoreTrust, Restores,
 };
 use azlin_known::{Read, Why};
 use azlin_regbase::{CosignedBy, DocumentKey, StrongColumns};
@@ -21,8 +21,9 @@ use azlin_space_log::{
     Versions, WithTheKey, Writer,
 };
 use azlin_spaces::{
-    access, Due, DueReason, GrantRole, GrantTo, Grantee, HistoryMode, Obligation, Payer, Principal,
-    RekeyReason, SpaceKind, SpaceOp, SpaceRole, SpaceState, TakenOut, Writers,
+    access, admit, Due, DueReason, GrantRole, GrantTo, Grantee, HistoryMode, Obligation, Payer,
+    Principal, RekeyReason, SpaceKind, SpaceOp, SpaceRefusal, SpaceRole, SpaceState, TakenOut,
+    Writers,
 };
 use azlin_teamlog::{
     entry_bytes, read_entry, DecodedEntry, DeviceState, EntryCodec, GroupKind, GroupRole,
@@ -1151,6 +1152,47 @@ fn a_key_whose_author_missed_the_loss_is_followed_by_another_one() {
     }
 }
 
+/// Eve (5) managed the space through the group "leads" (2) and is an editor in her own name. She leaves the
+/// group, and the member list says nothing about it. A hacked server takes a grant from her and gives it a time
+/// at which she was in the group. The new key ends that: no entry after it can have such a time.
+#[test]
+fn who_was_a_manager_through_a_group_puts_nothing_into_the_list_afterwards() {
+    for is_set_back in [false, true] {
+        let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+        let mut team = Team::new(1);
+        team.has_group(2, None, 1_000);
+        team.lets_in(5, 1_000);
+        team.puts(5, 2, true, 1_000);
+        w.do_by(1, grant_op(g(2), SpaceRole::Manager));
+        w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+        if is_set_back {
+            loses_two_entries(&mut w, &mut team);
+        }
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+        team.puts(5, 2, false, 2_000);
+        let eve = lost_since(at(2_000), 1, 5);
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(vec![eve]));
+        w.clock = 3_000;
+        gets_a_key(&mut w, &team, 2);
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+
+        let hers = w.build(device(5), grant_op(m(7), SpaceRole::Manager), &[]);
+        let proposal = w.verify(&hers).expect("she signed it");
+        let mut admitted_at = |now, groups: &[u8]| {
+            w.account.put_in_groups(5, groups);
+            admit(&w.state, &proposal, &w.facts(device(5)), &w.account, now)
+        };
+        assert!(matches!(
+            refusal_of(admitted_at(at(1_900), &[2])),
+            SpaceRefusal::Chain(ChainRefusal::StampBackwards)
+        ));
+        assert!(matches!(
+            refusal_of(admitted_at(LATER, &[])),
+            SpaceRefusal::NotAManager { .. }
+        ));
+    }
+}
+
 /// The member list of the space says by itself that a key is due. That is one of the reasons, and an
 /// archived space has none.
 #[test]
@@ -1183,8 +1225,8 @@ fn the_reasons_of_the_member_list_are_among_them() {
     assert_eq!(due(&w, &[&team], LATER), Read::NotKnown(Why::NoAnswer));
 }
 
-/// Anything can happen in the two lists, and days come on which something ends. Whoever could read or make
-/// entries a moment before and no longer can is there, with the right second, and nobody else is.
+/// Anything can happen in the two lists, and days come on which something ends. Whoever could read, make entries
+/// or manage a moment before and no longer can is there, with the right second, and nobody else is.
 #[test]
 fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
     const PEOPLE: [u8; 3] = [5, 7, 8];
@@ -1195,11 +1237,12 @@ fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
             groups: team.state.effective_groups(&member(n), now),
         };
         let caps = access(&w.state, &who, now);
-        [caps.can_read(), caps.can_read() && caps.can_write()]
+        let makes_entries = caps.can_read() && caps.can_write();
+        [caps.can_read(), makes_entries, caps.can_manage()]
     };
-    let lost = |before: [bool; 2], after: [bool; 2]| {
-        let mut rights = before.into_iter().zip(after);
-        rights.any(|(before, after)| before && !after)
+    let lost = |before: &[bool], after: &[bool]| {
+        let mut rights = before.iter().zip(after);
+        rights.any(|(before, after)| *before && !*after)
     };
     let mut rng = azlin_seams::sim::Rng::new(11);
     let mut by_the_list = 0;
@@ -1215,7 +1258,7 @@ fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
             let day = at(now.as_secs() - 5);
             for n in PEOPLE {
                 let before = had(&w, &team, n, a_second_before(day));
-                if lost(before, had(&w, &team, n, day)) {
+                if lost(&before, &had(&w, &team, n, day)) {
                     expected.insert(lost_since(day, 1, n));
                 }
             }
@@ -1252,7 +1295,11 @@ fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
                 panic!("both lists are at hand");
             };
             for (n, before) in PEOPLE.into_iter().zip(before) {
-                if !lost(before, had(&w, &team, n, now)) {
+                let after = had(&w, &team, n, now);
+                // An entry of the member list that ends the right to manage and no other one is the last word
+                // about it by itself: a grant of hers that comes later stands after it.
+                let rights = if is_of_the_list { 2 } else { 3 };
+                if !lost(&before[..rights], &after[..rights]) {
                     continue;
                 }
                 if is_of_the_list {

@@ -54,6 +54,11 @@
 //! that Bob's right has ended since the last key, and makes a new one. An entry that Bob makes on Sunday and
 //! that names a place from Thursday is refused.
 //!
+//! The end of a right to manage makes a new key due as well, also when the person goes on reading and writing.
+//! Example: Eve managed the space through the group "leads" and is an editor now. The log of the team says so,
+//! and the member list says nothing. A hacked server could take a grant from her with a time of last week. After
+//! the new key no entry can have such a time.
+//!
 //! ## What was not read
 //!
 //! A place that these copies have not come to gives "not known" and never "no". The same goes for the log
@@ -325,7 +330,7 @@ impl<'a> Writers<'a> {
 
     /// Why the space needs a new key, the first reason first. Empty when it needs none.
     ///
-    /// Somebody who had the key lost the right to read or the right to write since the newest one. He still
+    /// Somebody who had the key lost the right to read, to write or to manage since the newest one. He still
     /// has it, and under a place from before that his entries would count for ever. An end that lies ahead
     /// is no reason yet, and an archived space needs no key, because nobody writes there any more.
     ///
@@ -484,7 +489,7 @@ pub enum DueReason {
         /// older.
         reason: RekeyReason,
     },
-    /// This member lost the right to read or the right to write by an entry of the log of its team, or on
+    /// This member lost the right to read, to write or to manage by an entry of the log of its team, or on
     /// a day on which its membership, or the project that it was in, came to its end.
     Member {
         /// The account of the member.
@@ -504,10 +509,11 @@ pub enum DueReason {
     },
 }
 
-/// Whether the right to read or the right to write is gone.
+/// Whether the right to read, to write or to manage is gone.
 fn lost_a_right(before: Caps, after: Caps) -> bool {
     let lost = |right: fn(Caps) -> bool| right(before) && !right(after);
-    lost(Caps::can_read) || lost(Caps::can_make_entries)
+    let managed = lost(Caps::can_manage) && !mutant!("spaces_lost_manager_needs_no_key");
+    lost(Caps::can_read) || lost(Caps::can_make_entries) || managed
 }
 
 /// The places of this team log that the entries of the member list name, each one that is later than all
