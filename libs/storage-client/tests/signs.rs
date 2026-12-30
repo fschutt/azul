@@ -3,19 +3,28 @@
 mod common;
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        mpsc::{channel, Receiver},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
-use azlin_client::{Client, ClientSettings, Limits, Listener, Looked, NodeAt, NotDone, Share};
+use azlin_client::{
+    Account, Client, ClientSettings, HelloNeeds, Introduction, Limits, Listener, Looked,
+    NoCredential, NodeAt, NotDone, Share,
+};
 use azlin_contract::{
     native::Verb,
     silent::{Heard, Miss, Network, News, Pace, Verdict},
 };
+use azlin_creds::refresh::RefreshRequest;
+use azlin_regbase::{Challenge, Exporter};
 use azlin_wire::refuse::{Refusal, Revoked, WhatRevoked};
 use azul_testroom::Room;
 use common::{
     device::settings,
+    person::Person,
     storage::{Fate, Proving, Storage},
     LIMITS,
 };
@@ -123,6 +132,90 @@ async fn a_server_that_hangs_does_not_hold_up_the_round() {
         [Some(Heard::Nothing)]
     );
     assert!(began.elapsed() < LONGEST, "{:?}", began.elapsed());
+    client.stop().await;
+}
+
+/// An account whose keychain closes in front of the first question. The person is away, so whoever asks waits.
+struct Keychain {
+    person: Person,
+    needs: Mutex<HelloNeeds>,
+    /// Closed when the test drops its end.
+    person_is_back: Mutex<Receiver<()>>,
+}
+
+impl Account for Keychain {
+    fn hello_needs(&self) -> HelloNeeds {
+        *self.needs.lock().unwrap()
+    }
+
+    fn hello(&self, exporter: &Exporter) -> Result<Introduction, NoCredential> {
+        *self.needs.lock().unwrap() = HelloNeeds::APerson;
+        // drop: whatever ends the wait, the person is back
+        let _ = self.person_is_back.lock().unwrap().recv();
+        self.person.hello(exporter)
+    }
+
+    fn renewal(&self, challenge: &Challenge) -> Result<RefreshRequest, NoCredential> {
+        self.person.renewal(challenge)
+    }
+}
+
+/// Four servers, and a keychain that is open or closes at the worst moment. The person is asked at most once, whatever the
+/// number of servers and rounds, and still it is seen which servers are there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_keychain_is_not_asked_for_again_and_again() {
+    for (needs, asked) in [(HelloNeeds::APerson, 0), (HelloNeeds::Nothing, 1)] {
+        let storage = Storage::start(4);
+        let folder = Room::new("client");
+        let (back, person_is_back) = channel();
+        let keychain = Arc::new(Keychain {
+            person: storage.person().clone(),
+            needs: Mutex::new(needs),
+            person_is_back: Mutex::new(person_is_back),
+        });
+        let client = Client::start(short(&storage, &folder)).await.unwrap();
+        client.sign_in(Arc::clone(&keychain) as Arc<dyn Account>);
+        for round in 0..3 {
+            let heard = heard(&client, &storage.nodes()).await;
+            let count = |what| heard.iter().filter(|one| **one == Some(what)).count();
+            // Three are asked by a stranger. The first round with the open keychain has lost its first server to the wait.
+            let is_first = round == 0 && asked == 1;
+            assert_eq!(count(Heard::Answer), 3, "round {round}: {heard:?}");
+            assert_eq!(count(Heard::Nothing), usize::from(is_first), "{heard:?}");
+            assert_eq!(count(Heard::NotAsked), usize::from(!is_first), "{heard:?}");
+        }
+        drop(back);
+        client.stop().await;
+        assert_eq!(keychain.person.was_asked(), asked);
+    }
+}
+
+/// The keychain has closed, and the connections of before are still there. All four servers are asked over them. Without them
+/// only three would be asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connections_that_are_there_need_no_keychain() {
+    let storage = Storage::start(4);
+    let folder = Room::new("client");
+    let (back, person_is_back) = channel();
+    // The person is there the whole time.
+    drop(back);
+    let keychain = Arc::new(Keychain {
+        person: storage.person().clone(),
+        needs: Mutex::new(HelloNeeds::Nothing),
+        person_is_back: Mutex::new(person_is_back),
+    });
+    let client = Client::start(short(&storage, &folder)).await.unwrap();
+    client.sign_in(Arc::clone(&keychain) as Arc<dyn Account>);
+    // The first round makes one connection and the second one the other three.
+    for connections in [1, 4] {
+        *keychain.needs.lock().unwrap() = HelloNeeds::Nothing;
+        heard(&client, &storage.nodes()).await;
+        assert_eq!(keychain.person.was_asked(), connections);
+    }
+    *keychain.needs.lock().unwrap() = HelloNeeds::APerson;
+    let answer = Some(Heard::Answer);
+    assert_eq!(heard(&client, &storage.nodes()).await, [answer; 4]);
+    assert_eq!(keychain.person.was_asked(), 4);
     client.stop().await;
 }
 
