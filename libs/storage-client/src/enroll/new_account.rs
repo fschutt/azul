@@ -17,7 +17,7 @@ use azlin_keys::strong::{
     KeyBundle, Signer as SealedBy,
 };
 use azlin_policy::Policy as Rules;
-use azlin_seams::{AccountId, AccountKind, ChainSeq, Entropy, Epoch, MemberId, Stamp};
+use azlin_seams::{AccountId, AccountKind, Entropy, Epoch, MemberId, Stamp};
 use azlin_teamlog::{
     account_number, canonical_of, AccountRandom, DecodedEntry, EntryCodec, EntryDecoder, Op,
     PublicKeys, Signer, TooLong,
@@ -215,13 +215,14 @@ impl NewAccount {
             key: PersonKey {
                 epoch: Epoch::FIRST,
                 keys: strong_of(&self.person_public)?,
-                since: ChainSeq::MIN,
             },
             devices: vec![PersonDevice {
                 device: self.first.id(),
                 kem: strong_of(self.first.public())?.kem,
             }],
             ways: StandingWays::new(first, Vec::new())?,
+            // A new account has no recovery key of a company yet.
+            company: None,
         })
     }
 

@@ -9,12 +9,13 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use azlin_proto::dbs::databases_of;
 use azlin_proto::hrana::{jwt_exp, Call, Client, HttpPost, Stmt};
 use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::places::{Change, Changed, Places};
+use super::places::{Change, Changed, Listed, Places};
 use super::statement::{Refused, Step, Tests, Texts};
 use super::talk;
 use crate::s3d::node_token::{keeps_current, takes};
@@ -118,10 +119,27 @@ pub trait Answers: Send + Sync + 'static {
     fn answer(&self, question: Question) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>>;
 }
 
+/// Whom the program asks.
+enum Asks<H> {
+    /// One address, with the token of node.toml, which the token server renews.
+    One(Client<H>),
+    /// The databases of the newest list that the operator signed, each with a token of its own.
+    Listed(Arc<Listed<H>>),
+}
+
+impl<H> Clone for Asks<H> {
+    fn clone(&self) -> Self {
+        match self {
+            Asks::One(client) => Asks::One(client.clone()),
+            Asks::Listed(databases) => Asks::Listed(Arc::clone(databases)),
+        }
+    }
+}
+
 /// The program, with the transport `H` to the database.
 pub struct Program<H> {
-    /// The database that is asked now. A question on its way keeps the one it began with.
-    client: RwLock<Client<H>>,
+    /// The databases that are asked now. A question on its way keeps the ones it began with.
+    asks: RwLock<Asks<H>>,
     /// How it finds another one. None: this server knows no root key, so no list counts for it.
     places: Option<Places<H>>,
     node_id: u64,
@@ -134,7 +152,7 @@ impl<H: HttpPost + Clone> Program<H> {
     #[must_use]
     pub fn new(client: Client<H>, node_id: u64, tests: Tests) -> Program<H> {
         Program {
-            client: RwLock::new(client),
+            asks: RwLock::new(Asks::One(client)),
             places: None,
             node_id,
             texts: Texts::new(),
@@ -149,11 +167,8 @@ impl<H: HttpPost + Clone> Program<H> {
         self
     }
 
-    fn client(&self) -> Client<H> {
-        self.client
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+    fn asks(&self) -> Asks<H> {
+        self.asks.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     async fn change(&self, change: &Change) -> Changed {
@@ -162,7 +177,8 @@ impl<H: HttpPost + Clone> Program<H> {
         };
         match places.find(self.node_id, change).await {
             Ok(found) => {
-                *self.client.write().unwrap_or_else(|p| p.into_inner()) = found.control;
+                let listed = Asks::Listed(Arc::new(found.databases));
+                *self.asks.write().unwrap_or_else(|p| p.into_inner()) = listed;
                 Changed::Now {
                     number: found.number,
                 }
@@ -180,15 +196,24 @@ impl<H: HttpPost + Clone> Program<H> {
             Ok(stmts) => stmts,
             Err(why) => return Answer::Refused(why.to_string()),
         };
-        match self.client().send(call, &stmts).await {
+        let client = match self.asks() {
+            Asks::One(client) => client,
+            Asks::Listed(databases) => {
+                let about = stmts.iter().flat_map(|stmt| databases_of(&stmt.sql));
+                match databases.client(&about.collect()) {
+                    Ok(client) => client,
+                    Err(why) => return Answer::Refused(why),
+                }
+            }
+        };
+        match client.send(call, &stmts).await {
             Ok((status, body)) => Answer::Said { status, body },
             Err(why) => Answer::NoAnswer(why),
         }
     }
 
-    /// Whether the database answers to `token`.
-    async fn answers_to(&self, token: &str) -> Result<(), String> {
-        let now = self.client();
+    /// Whether the database of `now` answers to `token`.
+    async fn answers_to(&self, now: &Client<H>, token: &str) -> Result<(), String> {
         let with_it = Client::new(now.http().clone(), now.base_url(), Some(token.to_string()));
         with_it
             .query("select 1", Vec::new())
@@ -198,7 +223,14 @@ impl<H: HttpPost + Clone> Program<H> {
     }
 
     async fn token(&self, offer: Offer) -> Taken {
-        let client = self.client();
+        let client = match self.asks() {
+            Asks::One(client) => client,
+            Asks::Listed(_) => {
+                return Taken::Kept(
+                    "the tokens come with the list that the operator signs".to_string(),
+                )
+            }
+        };
         let current = client.token().unwrap_or_default();
         let token = offer.token.expose();
         let ends = jwt_exp(token);
@@ -207,15 +239,15 @@ impl<H: HttpPost + Clone> Program<H> {
                 if *token == current || !takes(&current, ends) {
                     return Taken::Kept("the token in use lasts as long or longer".to_string());
                 }
-                if let Err(why) = self.answers_to(token).await {
+                if let Err(why) = self.answers_to(&client, token).await {
                     return Taken::NoAnswer(why);
                 }
             }
             TokenFrom::Given => {
-                if let Err(why) = self.answers_to(token).await {
+                if let Err(why) = self.answers_to(&client, token).await {
                     return Taken::NoAnswer(why);
                 }
-                let current_answers = || async { self.answers_to(&current).await.is_ok() };
+                let current_answers = || async { self.answers_to(&client, &current).await.is_ok() };
                 if let Some(why) = keeps_current(&current, token, ends, current_answers).await {
                     return Taken::Kept(why);
                 }
@@ -236,7 +268,11 @@ impl<H: HttpPost + Clone> Answers for Program<H> {
                 Question::Rows { call, steps } => self.rows(call, &steps).await,
                 Question::Token(offer) => Answer::Token(self.token(offer).await),
                 Question::TokenEnds => {
-                    Answer::TokenEnds(self.client().token().as_deref().and_then(jwt_exp))
+                    let ends = match self.asks() {
+                        Asks::One(client) => client.token().as_deref().and_then(jwt_exp),
+                        Asks::Listed(databases) => databases.end(),
+                    };
+                    Answer::TokenEnds(ends)
                 }
                 Question::Places(change) => Answer::Places(self.change(&change).await),
             }
