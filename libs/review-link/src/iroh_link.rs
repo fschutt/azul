@@ -220,6 +220,11 @@ pub fn link_event(event: &IrohEvent) -> Option<LinkEvent> {
         IrohEventKind::Message => LinkEvent::Received { peer: event.peer, bytes: event.data.as_ref().to_vec(), delivery: Delivery::Reliable },
         // Somebody else knocked and was turned away: that is no failure of a dial of ours, or a stranger could end every one of them.
         IrohEventKind::Error if is_about_a_stranger(event.text.as_str()) => return None,
+        // the engine names the ticket of a dial that failed in the data
+        IrohEventKind::Error if !event.data.as_ref().is_empty() => LinkEvent::DialFailed {
+            ticket: String::from_utf8_lossy(event.data.as_ref()).into_owned(),
+            text: failure_text(event.text.as_str()),
+        },
         IrohEventKind::Error => LinkEvent::Failed { text: failure_text(event.text.as_str()) },
         _ => return None,
     })
@@ -237,6 +242,10 @@ impl Link for IrohLink {
 
     fn ticket(&self) -> String {
         self.endpoint.ticket().as_str().to_string()
+    }
+
+    fn id_in_ticket(&self, ticket: &str) -> String {
+        self.endpoint.id_in_ticket(ticket).as_str().to_string()
     }
 
     fn connect(&mut self, _now: Millis, ticket: &str) -> Result<(), String> {

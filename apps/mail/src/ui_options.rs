@@ -115,6 +115,11 @@ extern "C" fn layout_options(mut data: RefAny, info: LayoutCallbackInfo) -> Dom 
             on_options_key,
         )
         .with_callback(
+            EventFilter::Window(WindowEventFilter::CopyAnswered),
+            app.clone(),
+            crate::ui_bridge::on_copy_answer,
+        )
+        .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
             app.clone(),
             on_options_close_requested,

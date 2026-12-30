@@ -205,6 +205,32 @@ fn a_copy_for_a_preview_takes_no_file_of_another_site_along() {
     assert_eq!(std::fs::read_to_string(to.join("2026/a")).unwrap(), "of this site");
 }
 
+/// The app of `blog.test` puts a link to the folder of another site in the place of its own one.
+#[test]
+fn a_link_in_the_place_of_a_folder_of_an_app_ends_its_start_and_leads_nobody_out() {
+    let scratch = Scratch::new("mounts-replaced");
+    let plan = plan(&scratch, Mode::Live, PreviewMode::Copy);
+    let own = home(&scratch).join("mounts/blog.test/db");
+    let other = home(&scratch).join("mounts/bank.test/db");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("secret"), "x").unwrap();
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&other, &own).unwrap();
+    let why = prepare(&home(&scratch), &plan, false, 1000).unwrap_err();
+    assert!(why.contains("mounts/blog.test/db: it is a link") && why.ends_with("so the app does not get it"), "{why}");
+    assert!(matches!(of_app(&own), Err(Refused::Another)));
+    assert!(has_files(&own, 1000).is_err() && copy_tree(&own, &scratch.path().join("copy"), 1000, 1000).is_err());
+    assert_eq!(crate::quota::usage(&own, 1000).files, 0);
+    assert!(crate::files::open(&own, "secret").is_none() && crate::files::open(&other, "secret").is_some());
+    // The administrator moves the folders of a site to a larger disk by a link further up.
+    fs::remove_file(&own).unwrap();
+    let larger = scratch.path().join("larger");
+    fs::rename(own.parent().unwrap(), &larger).unwrap();
+    std::os::unix::fs::symlink(&larger, own.parent().unwrap()).unwrap();
+    prepare(&home(&scratch), &plan, false, 1000).unwrap();
+    assert!(larger.join("db").is_dir());
+}
+
 /// The runner looks for the databases of a site before and after a job.
 #[test]
 fn a_named_pipe_beside_a_database_holds_no_job() {

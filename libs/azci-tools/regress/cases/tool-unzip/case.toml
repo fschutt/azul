@@ -10,7 +10,7 @@ tools = ["unzip"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_UNZIP\" --entrypoint unzip -- -v"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_UNZIP\" --entrypoint unzip -- -v"
 timeout = 180
 
 [pass]

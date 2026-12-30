@@ -15,6 +15,7 @@
 )]
 
 
+use crate::desktop::shell2::common::gpu_trial::Verdict;
 use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMenu, WindowMove};
 use crate::impl_platform_window_getters;
 
@@ -123,6 +124,7 @@ use crate::{
     desktop::{
         shell2::common::{
             event::{self, PlatformWindow},
+            finger_pan::EventTime,
             first_finger::{self, Contact, MouseAfter, TouchPhase, Toucher},
             WindowError,
         },
@@ -2052,6 +2054,7 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                 on_screen: win.to_logical_pos(ev.root_x as f32, ev.root_y as f32),
                 is: toucher_of(ev.flags),
                 mouse_after: MouseAfter::IsGone,
+                time: EventTime::System(ev.time as f64),
             };
             if of.phase == TouchPhase::Began && of.is == Toucher::Finger {
                 // The server marks a touch only while no other is down. What this window still has is from before: a grab took
@@ -2082,6 +2085,7 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                     on_screen: win.to_logical_pos(ev.root_x as f32, ev.root_y as f32),
                     is: Toucher::Finger,
                     mouse_after: MouseAfter::IsGone,
+                    time: EventTime::System(ev.time as f64),
                 }),
                 FingerCopy::PressedAlready => {}
             }
@@ -3036,7 +3040,7 @@ impl X11Window {
             ),
             crate::desktop::shell2::common::compositor::AzBackend::Cpu
                 | crate::desktop::shell2::common::compositor::AzBackend::Headless
-        );
+        ) || resources.app_shared.may_try_the_gpu() == Verdict::DrawOnTheCpu;
         // EGL is optional; without it windows fall back to the CPU renderer.
         let egl = if force_cpu {
             None
@@ -4506,12 +4510,10 @@ impl X11Window {
                             f.mode, f.detail
                         );
                     }
+                    // The state diff emits `MouseUp` for a release that goes elsewhere.
+                    first_finger::buttons_go_with_the_focus(&mut self.common);
                     self.common.update_unsynced_state(|ws| {
                         ws.window_focused = false;
-                        // Clear mouse button flags on focus loss so state diffs emit MouseUp for releases sent elsewhere.
-                        ws.mouse_state.left_down = false;
-                        ws.mouse_state.right_down = false;
-                        ws.mouse_state.middle_down = false;
                         // Clear held keys on focus loss because key-up events go to the newly focused window.
                         ws.keyboard_state.current_virtual_keycode =
                             azul_core::window::OptionVirtualKeyCode::None;
@@ -5931,6 +5933,7 @@ impl X11Window {
 
             // The startup timeline (`AZ_STARTUP=1`): the first frame is on its way to the screen.
             self.common.app.startup().mark_first_present(|| String::from("x11 cpu"));
+            self.common.app.gpu_did_not_end_the_app();
 
             // CI testing: Exit successfully after first frame render if env var is set
             if self.common.app.settings().shell.exit_after_first_frame {
@@ -6166,6 +6169,7 @@ impl X11Window {
 
         // The startup timeline (`AZ_STARTUP=1`): the first frame is on its way to the screen.
         self.common.app.startup().mark_first_present(|| String::from("x11 gpu"));
+        self.common.app.gpu_did_not_end_the_app();
 
         // CI testing: Exit successfully after first frame render if env var is set
         if self.common.app.settings().shell.exit_after_first_frame {

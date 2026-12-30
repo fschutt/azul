@@ -176,13 +176,6 @@ pub fn algol_mode_name(name: &str) -> String {
     out
 }
 
-/// The C-ABI type symbol for a given IR type (`Dom` -> `AzDom`). This is
-/// the verbatim name used in the linker / shared-object symbol table —
-/// never mangled.
-pub fn ffi_type_symbol(name: &str) -> String {
-    format!("{}{}", PREFIX, name)
-}
-
 /// Convert a method name to an Algol 68 PROC identifier.
 ///
 /// a68g identifiers are case-sensitive but keywords are case-insensitive.

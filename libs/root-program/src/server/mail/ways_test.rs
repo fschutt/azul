@@ -111,6 +111,16 @@ impl Large {
             "x:MtaHook/get" | "x:MtaMilter/get" => json!({ "list": [] }),
             "x:WebHook/get" => json!({ "list": [{ "id": "w1", "url": "https://hook.example/1" }] }),
             "x:SieveSystemScript/get" => json!({ "list": [{ "id": "s1", "name": "all mail" }] }),
+            "x:MtaRoute/get" => {
+                assert!(!asked["properties"].as_array().unwrap().contains(&json!("auth")), "the password of a relay stays where it is");
+                json!({ "list": [
+                    { "id": "o1", "@type": "Local", "name": "local", "description": "Local delivery" },
+                    { "id": "o2", "@type": "Mx", "name": "mx", "description": "MX delivery" },
+                    { "id": "o3", "@type": "Relay", "name": "relay-01-0", "description": "Azlin Workspace: the mail of one.example through smtp.relay.example", "host": "smtp.relay.example" },
+                    { "id": "o4", "@type": "Relay", "name": "by-hand", "host": "mail.elsewhere.example" },
+                    { "id": "o5", "@type": "NewKind", "name": "nobody knows it" },
+                ] })
+            }
             set => {
                 self.changed.set(self.changed.get() + 1);
                 let gone: Vec<&str> = asked["destroy"].as_array().unwrap().iter().map(|id| id.as_str().unwrap()).collect();
@@ -323,8 +333,15 @@ fn the_whole_server_is_listed_by_kind() {
         (Kind::Milter, Seen::Known(Vec::new())),
         (Kind::WebHook, sender("w1", &["https://hook.example/1"])),
         (Kind::Script, sender("all mail", &[])),
+        (Kind::Relay, Seen::Known(vec![
+            Sender { name: "Azlin Workspace: the mail of one.example through smtp.relay.example".into(), to: vec!["smtp.relay.example".into()] },
+            Sender { name: "by-hand".into(), to: vec!["mail.elsewhere.example".into()] },
+            Sender { name: "nobody knows it".into(), to: Vec::new() },
+        ])),
+        (Kind::Copy, Seen::Known(Vec::new())),
     ]);
     assert_eq!(sends, all);
+    assert!(sends.keys().eq(&Kind::ALL), "a kind that no answer has looks like one that nobody looked at");
     assert_eq!(whole(Fails::Hooks).sends[&Kind::Hook], Seen::NotKnown);
 }
 

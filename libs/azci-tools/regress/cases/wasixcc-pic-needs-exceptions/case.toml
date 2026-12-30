@@ -12,7 +12,7 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-setup = "cp \"{case}/hello.c\" ."
+setup = "cp \"$AZCI_CASE/hello.c\" ."
 command = '''
 wasixcc -fPIC -c hello.c -o pic.o; echo "-fPIC alone: exit $?"
 out="$(wasixcc -fPIC -fno-exceptions -c hello.c -o both.o 2>&1)"; code=$?

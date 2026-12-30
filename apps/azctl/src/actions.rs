@@ -342,6 +342,9 @@ fn required<'a>(value: &'a str, what: &str) -> Result<&'a str, String> {
     let v = value.trim();
     if v.is_empty() {
         Err(t_args("azctl-form-missing", &[("what", Arg::from(t(what)))]))
+    } else if v.starts_with('-') {
+        // The names of servers, disks and drives come out of answers of the servers, and most stand alone in the command: `--yes` would be a switch there.
+        Err(t_args("azctl-form-is-a-switch", &[("what", Arg::from(t(what))), ("value", Arg::from(v))]))
     } else {
         Ok(v)
     }

@@ -84,6 +84,13 @@ const ALLOWED: &[Allow] = &[
         "TestHooks::from_env: the names of AZ_BACKEND (as a stand-in), AZ_E2E_TEST, AZ_KEYRING, \
          AZ_KEYRING_FILE and AZ_AUTH_SESSION_REDIRECT, read only behind the cargo feature test-hooks",
     ),
+    Allow::exactly(
+        "dll/src/dev_switches.rs",
+        READ,
+        5,
+        "a table of names, it reads none of them: which variables a library that ships listens to, and that AZ_E2E_TEST, AZ_KEYRING, \
+         AZ_KEYRING_FILE and AZ_AUTH_SESSION_REDIRECT need a cargo feature that no such library has",
+    ),
     // ---- B. an app's own switch, behind its own cargo feature test-hooks ----
     Allow::exactly(
         "apps/builder/src/lib.rs",

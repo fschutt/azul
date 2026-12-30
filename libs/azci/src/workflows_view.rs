@@ -29,6 +29,7 @@ use crate::{
     door_guest::{self, Feature},
     door_reach::Reach,
     export::Unknown,
+    expr::{self, Tri},
     job::Store,
     job_run::{self, Act, Planned},
     mesh,
@@ -435,19 +436,34 @@ fn in_order(workflow: &Workflow) -> Vec<&Job> {
     out
 }
 
-/// What a job of this computer reaches: what `azci.json` opens, or the hosts that its workflow names, when its engine has a door.
-fn reach_of(path: &Path, root: &Path) -> Result<Reach, String> {
+/// What a run here hands to its jobs.
+struct Given {
+    /// What a job of this computer reaches: what `azci.json` opens, or the hosts that its workflow names, when its engine has a door.
+    reach: Reach,
+    /// The secrets that the approved `azci.json` takes from a store.
+    secrets: BTreeSet<String>,
+}
+
+impl Given {
+    fn nothing() -> Given {
+        Given { reach: Reach::none(), secrets: BTreeSet::new() }
+    }
+}
+
+fn given_to(path: &Path, root: &Path) -> Result<Given, String> {
     // a store that is not there yet is not made for a look
     let store = Store { root: Store::default_root()? };
-    if !door_guest::machine_has(&store, Feature::Door, false).in_a_run() {
-        return Ok(Reach::none());
-    }
     let mut opened = crate::azci_approve::load(&store.root, root, None)?;
+    let secrets = opened.rules.from_stores().into_iter().map(|(name, ..)| name).filter(|name| !opened.rules.keys.contains(name)).collect();
+    if !door_guest::machine_has(&store, Feature::Door, false).in_a_run() {
+        return Ok(Given { reach: Reach::none(), secrets });
+    }
     if opened.takes_derived() {
         opened.rules.derived = crate::azci_derive::of_run(&store.root, root, &[path.to_path_buf()], None).hosts;
     }
     let pages = opened.rules.deploy().is_some();
-    Ok(Reach::new(opened.rules, name_of_workflow(root, path)).with_services(door_guest::machine_has(&store, Feature::Loopback, false).in_a_run()).with_pages(pages))
+    let reach = Reach::new(opened.rules, name_of_workflow(root, path)).with_services(door_guest::machine_has(&store, Feature::Loopback, false).in_a_run()).with_pages(pages);
+    Ok(Given { reach, secrets })
 }
 
 /// The list of the tools: the one of the store, else the copy that this computer keeps, else the one in this program.
@@ -562,23 +578,24 @@ fn judge_by(path: &Path, sources: Sources, stop: &Stop, tools: impl FnOnce() -> 
         Ok(found) => found,
         Err(why) => return Judged { row: row_of(path, &Err(why)), jobs: Jobs::Broken },
     };
-    let reach = match (sources, root.as_deref()) {
-        (Sources::Asked, Some(root)) => reach_of(path, root),
+    let given = match (sources, root.as_deref()) {
+        (Sources::Asked, Some(root)) => given_to(path, root),
         // what is kept says the same on every computer
-        (Sources::Kept, _) | (_, None) => Ok(Reach::none()),
+        (Sources::Kept, _) | (_, None) => Ok(Given::nothing()),
     };
     let source: &dyn Source = match sources {
         Sources::Asked => &Patient::new(stop),
         Sources::Kept => &Nobody,
     };
-    let jobs = match (tools(), reach) {
-        (Ok(tools), Ok(reach)) => places_of(&workflow, root.as_deref(), &tools, reach, source),
+    let jobs = match (tools(), given) {
+        (Ok(tools), Ok(given)) => places_of(&workflow, root.as_deref(), &tools, given, source),
         (Err(why), _) | (_, Err(why)) => Jobs::Failed(short(&why)),
     };
     Judged { row: row_of(path, &Ok(workflow)), jobs }
 }
 
-fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach: Reach, source: &dyn Source) -> Jobs {
+fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, given: Given, source: &dyn Source) -> Jobs {
+    let Given { reach, secrets } = given;
     // azci answers for GitHub where the jobs have a door: a step that writes there runs then
     let has_gh = tools.get("gh").is_some_and(|tool| tool.state == crate::catalogue::State::Built);
     let listing = root.map_or_else(Listing::none, Listing::new).answering(reach.has_a_door(), has_gh).with_pages(reach.has_pages());
@@ -586,6 +603,7 @@ fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach:
     if report.is_cut {
         return Jobs::Failed("too large for a check".to_string());
     }
+    ci_run::without_what_is_given(workflow, &mut report, &|name| secrets.contains(name));
     ci_run::without_what_stays_out(workflow, &mut report, &listing);
     // the indexes of the packages are not fetched for a look: the table judges them, as it does for a run
     let verdicts = verdict::judge(workflow, &report, &apt::Table::builtin(), tools, None);
@@ -619,12 +637,18 @@ fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach:
     Jobs::Placed(places)
 }
 
-/// The place of a job that runs: here, with the steps that stay out.
+/// The place of a job that runs: here, and the names of the steps that stay out.
 fn here(workflow: &Workflow, job: &Job, listing: &Listing) -> Place {
     // the pages of a run that has a site for them go there after the jobs
     let goes_later = |step: &Planned| listing.has_pages() && matches!(step.act, Act::LeftOut(crate::end::Cause::DeploysPages, _));
+    // no run knows a variable of the server, so it leaves the step out; what an `if:` asks of an earlier step is known by then
+    let asks_the_server = |step: &Planned| {
+        let condition = step.source.as_ref().filter(|step| step.condition == Tri::Unknown).and_then(|step| step.condition_source.as_deref());
+        condition.is_some_and(|text| expr::unknown_in_condition(text, &job.known.0).iter().any(|name| name.to_ascii_lowercase().starts_with("vars.")))
+    };
+    let is_out = |step: &Planned| (ci_run::stays_out(&step.act, listing) && !goes_later(step)) || asks_the_server(step);
     let plan = job_run::plan_with(workflow, job, Unknown::Skip, listing);
-    let out: Vec<String> = plan.iter().flat_map(|plan| &plan.steps).filter(|step| ci_run::stays_out(&step.act, listing) && !goes_later(step)).take(MOST_NAMES).map(|step| short(&step.label)).collect();
+    let out: Vec<String> = plan.iter().flat_map(|plan| &plan.steps).filter(|step| is_out(step)).take(MOST_NAMES).map(|step| short(&step.label)).collect();
     if out.is_empty() { Place::Here } else { Place::Part(out) }
 }
 

@@ -257,14 +257,6 @@ pub(crate) fn union_payload_layout(name: &str, ir: &CodegenIR) -> Option<UnionPa
     }
 }
 
-/// Shorthand for an emitter that writes one variant struct at a time:
-/// [`UnionPayloadLayout::padding`] of `variant` in the union `union_name`
-/// (0 when the union's layout is unknown). An emitter looping over all
-/// variants of a union should call [`union_payload_layout`] once instead.
-pub(crate) fn variant_payload_padding(union_name: &str, variant: &str, ir: &CodegenIR) -> usize {
-    union_payload_layout(union_name, ir).map_or(0, |u| u.padding(variant))
-}
-
 /// One scalar of a type, as the System V x86-64 classification sees it:
 /// where it sits, how many bytes it takes and whether it is a float.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

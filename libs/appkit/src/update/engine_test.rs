@@ -8,6 +8,7 @@ use crate::{
     anchors::UpdatePolicy,
     azlin_config::Channel,
     update::{
+        released_document_level,
         testkit::{roots, Publish, Web, DAY, LIST, NOW},
         AppPaths,
     },
@@ -99,6 +100,48 @@ fn failed(check: Check) -> String {
 fn key_of(refused: Result<Verified, String>) -> String {
     let why = refused.expect_err("it passed");
     refusal_key(&why).map_or(why, str::to_string)
+}
+
+/// A list says that a released app knows the level 2. Each app on this computer hears of it, the one that checked and the one that starts later, and a
+/// list without a level takes it back from none of them.
+#[test]
+fn the_level_of_documents_in_a_list_is_kept_for_every_app() {
+    let bed = Bed::new("engine-level");
+    let of_notes = AppPaths {
+        key: "aznotes".to_string(),
+        registry: bed.paths.registry.with_file_name("aznotes"),
+        install: bed.paths.install.with_file_name("aznotes"),
+    }
+    .marks(Channel::Stable);
+    let of_writer = bed.paths.marks(Channel::Stable);
+    bed.web.publish(&Publish::stable("1.0.0"), &["AzWriter"]);
+    bed.offer("0");
+    assert_eq!(released_document_level(&of_writer), 0);
+
+    bed.forget();
+    let raised = Publish {
+        issued: NOW - DAY + 1,
+        document_level: 2,
+        ..Publish::stable("1.0.1")
+    };
+    bed.web.publish(&raised, &["AzWriter"]);
+    // The app that runs is the newest one already: there is no update to offer, and the level counts all the same.
+    assert_eq!(bed.check("1.0.1"), Check::UpToDate);
+    assert_eq!(released_document_level(&of_writer), 2);
+    assert_eq!(released_document_level(&of_notes), 2);
+
+    bed.forget();
+    let next = Publish {
+        issued: NOW - DAY + 2,
+        ..Publish::stable("1.0.2")
+    };
+    bed.web.publish(&next, &["AzWriter"]);
+    bed.offer("1.0.1");
+    assert_eq!(released_document_level(&of_writer), 2);
+
+    // marks that cannot be read name no level: nobody is told to update because of a damaged file
+    std::fs::write(of_writer.list_file(), b"{").unwrap();
+    assert_eq!(released_document_level(&of_writer), 0);
 }
 
 #[test]

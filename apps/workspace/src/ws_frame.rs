@@ -247,6 +247,8 @@ fn place(ws: &Ws) -> String {
             .and_then(|id| ws.workspace.server(id))
             .map_or_else(|| t(ws.section.def().name), |server| server.name.clone()),
         (_, View::Keys) => crate::ws_keys_ui::open_name(ws).unwrap_or_else(|| t(ws.view().name())),
+        // the tabs of a website stand under its name
+        (_, view) if view.is_of_a_website() => ws.site_ui.shown(&ws.workspace).map_or_else(|| t(view.name()), |site| site.name),
         (section, View::Mail | View::Servers | View::Domains | View::Updates) => t(section.def().name),
         (_, view) => t(view.name()),
     }

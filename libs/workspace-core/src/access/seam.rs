@@ -44,13 +44,26 @@ pub struct Take {
     pub whole: bool,
 }
 
+/// Things that could not be taken away, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stuck {
+    /// Empty when the place did not say which things there are.
+    pub items: Vec<Ref>,
+    pub off: Off,
+}
+
 /// What came of it, as a second look at the place says.
+///
+/// Every thing is taken away by itself. When a server does not take the change of who may give it orders, the SSH keys of the person go all the same, and
+/// the keys for orders are in `stuck` with the reason.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Taken {
     /// What is gone.
     pub gone: Vec<Ref>,
     /// What is still there.
     pub left: Vec<Ref>,
+    /// What could not be taken away, or not be looked at again. The step stays open while something is here.
+    pub stuck: Vec<Stuck>,
     /// The machines that did not take it, by name: access is still open there.
     pub missed: Vec<String>,
     /// Why access may still be open although nothing of `left` is there: the step stays open with it.
@@ -61,6 +74,21 @@ pub struct Taken {
     pub kept: Vec<Aside>,
     /// How to tell the locked mailboxes from ones that came back from an old copy: address and mark.
     pub marks: Vec<(String, String)>,
+}
+
+impl Taken {
+    /// These could not be taken away, because of `off`. The work goes on with the next ones.
+    pub fn stuck_with(&mut self, items: impl IntoIterator<Item = Ref>, off: Off) {
+        match self.stuck.iter_mut().find(|stuck| stuck.off == off) {
+            Some(stuck) => stuck.items.extend(items),
+            None => self.stuck.push(Stuck { items: items.into_iter().collect(), off }),
+        }
+    }
+
+    /// Everything that is not gone, for the names on the page.
+    pub fn not_gone(&self) -> impl Iterator<Item = &Ref> {
+        self.left.iter().chain(self.stuck.iter().flat_map(|stuck| &stuck.items))
+    }
 }
 
 /// The systems of a workspace.

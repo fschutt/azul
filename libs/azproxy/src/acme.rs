@@ -29,14 +29,14 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
+use azlin_run_program::{Cap, End, Env, Output, Program, Run, Time};
 use azlin_sdt::text::base64url;
 use azul_crypto::{
     compat::{es256_signature_to_der, sha256, Es256Key, ES256_PUBLIC_LEN, ES256_SECRET_LEN},
@@ -416,8 +416,9 @@ pub trait DnsHook {
 /// The command the person gave with `--dns-hook`: `COMMAND present HOST VALUE` and `COMMAND cleanup HOST VALUE`. The command is a path
 /// (a name without a slash is never looked up in `PATH`), started as it is, without a shell; HOST and VALUE are two words of its
 /// argument list (HOST was checked to be a host name, VALUE is base64url text that this program made). It gets the variables that
-/// `--dns-hook-env` names and a short `PATH`, and no other variable of the environment of this program. It runs in a group of its own
-/// and has `timeout` to end; when it does not, the whole group is stopped, so that a program that the script started goes with it.
+/// `--dns-hook-env` names and a short `PATH`, and no other variable of the environment of this program. On Windows it gets our `PATH` and the
+/// folders of the system too ([`azlin_run_program::SYSTEM`]): most programs do not start there without them. It has `timeout` to end; when it
+/// does not, it is stopped with every program that it started.
 #[derive(Debug, Clone)]
 pub struct CommandHook {
     pub program: PathBuf,
@@ -428,9 +429,6 @@ pub struct CommandHook {
 
 /// The `PATH` of a command that `--dns-hook-env PATH` does not give another.
 pub static HOOK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
-/// What ends the group of a command: the shell that every system has, and its words. The number of the group is the word after them.
-static SHELL: &str = "/bin/sh";
-static END_GROUP: &str = "kill -9 -$0";
 /// The most variables `--dns-hook-env` names, and the longest name.
 pub const HOOK_VARS_MAX: usize = 32;
 pub const HOOK_VAR_NAME_MAX: usize = 64;
@@ -478,34 +476,31 @@ impl CommandHook {
         if !has_folder(&self.program) {
             return Err(fail(exit::FAILED, "dns-hook-start", format!("the command {shown} is a bare name and is not looked up in PATH: give the path of the program with --dns-hook")));
         }
-        let mut command = Command::new(&self.program);
-        command.arg(action).arg(host).arg(value).env_clear().env("PATH", HOOK_PATH).stdin(Stdio::null()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
-        for (name, text) in &self.vars {
-            command.env(name, text);
+        let words = [action, host, value];
+        // What it prints is for the person, and our own output can be an answer that a program reads.
+        let to_the_person = |_, piece: &[u8]| {
+            // drop: nobody reads our messages
+            let _ = std::io::stderr().write_all(piece);
+        };
+        let around = if cfg!(windows) { Env::ours(&[azlin_run_program::SYSTEM]) } else { Env::Empty };
+        let mut run = Run::new(Program::file(&self.program), words, around, Time::AtMost(self.timeout)).out(Output::Kept(Cap::first(0))).err(Output::Kept(Cap::first(0))).heard(to_the_person);
+        if cfg!(unix) {
+            run = run.variable("PATH", HOOK_PATH);
         }
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command
-            .spawn()
-            .map_err(|error| fail(exit::FAILED, "dns-hook-start", format!("the command {shown} did not start: {error}. It is the one given with --dns-hook; it is run as: {shown} {action} {host} VALUE")))?;
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(status)) => {
-                    let how = status.code().map_or_else(|| "was ended by a signal".to_string(), |code| format!("ended with status {code}"));
-                    return Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} {action} {host} VALUE {how}: the record {} was not {}", record_name(host), if action == "present" { "put in the zone" } else { "taken away" })));
-                }
-                Ok(None) if start.elapsed() >= self.timeout => {
-                    stop_group(&mut child);
-                    return Err(fail(
-                        exit::TRY_LATER,
-                        "dns-hook-timeout",
-                        format!("the command {shown} {action} {host} VALUE did not end in {} seconds and was stopped with the programs it started. It must return when the record is in the zone", self.timeout.as_secs()),
-                    ));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(error) => return Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} could not be waited for: {error}"))),
+        for (name, text) in &self.vars {
+            run = run.variable(name, text);
+        }
+        // A program that the command leaves behind on purpose goes on.
+        let ran = run.what_it_leaves_may_stay().run().map_err(|why| fail(exit::FAILED, "dns-hook-start", format!("the command of --dns-hook did not start: {why}. It is run as: {shown} {action} {host} VALUE")))?;
+        match ran.end {
+            End::Code(0) => Ok(()),
+            End::OverTime(_) => Err(fail(
+                exit::TRY_LATER,
+                "dns-hook-timeout",
+                format!("the command {shown} {action} {host} VALUE did not end in {} seconds and was stopped with the programs it started. It must return when the record is in the zone", self.timeout.as_secs()),
+            )),
+            how @ (End::Code(_) | End::Signal(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_)) => {
+                Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} {action} {host} VALUE {how}: the record {} was not {}", record_name(host), if action == "present" { "put in the zone" } else { "taken away" })))
             }
         }
     }
@@ -519,31 +514,9 @@ pub fn runs_hook(words: &str, program: &Path) -> bool {
     ["present", "cleanup"].iter().any(|action| words.split_once(&format!("{} {action} ", program.display())).is_some_and(|(before, _)| is_start(before)))
 }
 
-/// Whether these are the words of the shell that ends a command which took too long ([`stop_group`]).
-#[must_use]
-pub fn ends_hook(words: &str) -> bool {
-    let mut rest = Some(words);
-    for word in [SHELL, "-c", END_GROUP] {
-        rest = rest.and_then(|rest| rest.strip_prefix(word)?.strip_prefix(' '));
-    }
-    rest.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
 /// Whether a path has a folder part: `./hook`, `bin/hook` and `/opt/hook` do, `hook` does not.
 fn has_folder(path: &Path) -> bool {
     path.parent().is_some_and(|parent| !parent.as_os_str().is_empty())
-}
-
-/// Ends the child and the group of programs that it started (it was made the leader of a group): `kill -9 -PGID` of the shell that
-/// every system has, and the child itself when that did not work.
-fn stop_group(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        // drop: the command itself is ended below; without a shell only the programs that it started may stay
-        let _ = Command::new(SHELL).arg("-c").arg(END_GROUP).arg(child.id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 impl DnsHook for CommandHook {
@@ -565,6 +538,7 @@ struct Directory {
     new_nonce: String,
     new_account: String,
     new_order: String,
+    revoke: Option<String>,
     terms: Option<String>,
     renewal_info: Option<String>,
 }
@@ -627,6 +601,15 @@ pub enum Ended {
     Before,
     /// The authority has no account with this key. It never had one, or somebody gave the account another key (RFC 8555, section 7.3.5).
     NeverThere,
+}
+
+/// How a certificate was taken back.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Revoked {
+    Now,
+    /// It was taken back before, for example by another server.
+    Before,
 }
 
 /// One session with an authority: its directory, the nonce it gave last, the account.
@@ -756,6 +739,7 @@ impl<'a> Client<'a> {
             new_nonce: member("newNonce")?,
             new_account: member("newAccount")?,
             new_order: member("newOrder")?,
+            revoke: value.get("revokeCert").and_then(Value::as_str).filter(|text| url_ok(text)).map(str::to_string),
             terms: value.get("meta").and_then(|meta| meta.get("termsOfService")).and_then(Value::as_str).map(words),
             renewal_info: value.get("renewalInfo").and_then(Value::as_str).filter(|text| url_ok(text)).map(str::to_string),
         };
@@ -865,6 +849,27 @@ impl<'a> Client<'a> {
         match value.get("status").and_then(Value::as_str) {
             Some("deactivated") => Ok(Ended::Now),
             other => Err(fail(exit::FAILED, "acme-answer", format!("the authority was asked to end the account and says that it is {:?}", words(other.unwrap_or(""))))),
+        }
+    }
+
+    /// Has the authority take back the first certificate of `chain`, PEM text, because somebody else has its key. The key of this client is the one of the certificate and
+    /// not of an account (RFC 8555, section 7.6): who has the key may always say that it is out.
+    ///
+    /// # Errors
+    ///
+    /// The failures of a request; (1) for a chain without a certificate and an authority that takes none back.
+    pub fn revoke(&mut self, chain: &[u8]) -> Result<Revoked, Failure> {
+        let certificate = std::str::from_utf8(chain).ok().and_then(|text| pem_der(text, "CERTIFICATE")).ok_or_else(|| fail(exit::FAILED, "acme-certificate", "there is no certificate in the text"))?;
+        let url = self.directory()?.revoke.ok_or_else(|| fail(exit::FAILED, "acme-directory", format!("{} takes no certificate back", host_of(&self.settings.directory))))?;
+        // 1 is keyCompromise (RFC 5280, section 5.3.1).
+        let payload = format!("{{\"certificate\":\"{}\",\"reason\":1}}", base64url(&certificate));
+        let reply = self.post(&url, Some(&payload), self.json_limits(), "application/json", "the end of the certificate")?;
+        if reply.status == 200 {
+            return Ok(Revoked::Now);
+        }
+        match Self::problem_name(&reply).rsplit(':').next() {
+            Some("alreadyRevoked") => Ok(Revoked::Before),
+            Some(_) | None => Err(self.problem(&reply, "the request to take the certificate back")),
         }
     }
 
@@ -1172,6 +1177,15 @@ impl AccountName {
     }
 }
 
+/// How the name of a file with the key of an account ends, on this computer and on a server.
+pub(crate) static KEY_ENDING: &str = ".key";
+
+/// The file with the key `stem` in `folder`: `stem` is the name of an account ([`AccountName`]), or that name with the thumbprint of an earlier key behind it.
+#[must_use]
+pub(crate) fn key_in(folder: &Path, stem: &str) -> PathBuf {
+    folder.join(format!("{stem}{KEY_ENDING}"))
+}
+
 /// The file of the account key for a scope ([`Holder::scope`]) and an authority:
 /// `<home>/acme/account-SCOPE-AUTHORITY.key`.
 ///
@@ -1179,7 +1193,7 @@ impl AccountName {
 ///
 /// A usage failure (64) for a scope that is no name, or a directory URL whose host is not a name.
 pub fn account_file(home: &Home, scope: &str, directory: &str) -> Result<PathBuf, Failure> {
-    Ok(acme_dir(home).join(format!("{}.key", AccountName::of(scope, directory)?.as_str())))
+    Ok(key_in(&acme_dir(home), AccountName::of(scope, directory)?.as_str()))
 }
 
 /// The file that keeps the last certificate and its key for a host (the chain, then the key, mode 0600): what is put on the servers, and

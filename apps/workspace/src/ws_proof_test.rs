@@ -230,6 +230,7 @@ fn no_secret_is_touched_without_a_proof() {
         Act::MakeMailbox(id()),
         Act::NewSite(NewAct::NewPassword(id())),
         Act::Fleet(FleetAct::DeleteKeys),
+        Act::CfKeep(id()),
         Act::CfForget(id()),
         Act::Ci(CiAct::Allow),
         Act::Ci(CiAct::Server(CiServerAct::Start)),

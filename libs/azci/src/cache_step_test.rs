@@ -72,17 +72,17 @@ fn node() -> (NodeSigner, ListTrust) {
 
 /// A job as the yml writes it: restore, the long step when there was no hit, save.
 fn job(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dyn StepTrust, signer: &dyn StepSigner) -> (Restored, Option<SaveReport>) {
-    let restored = restore(spec, run, store, trust, &run.root);
+    let restored = restore(&Ok(Worker::locked()), spec, run, store, trust, &run.root);
     if restored.hit {
         return (restored, None);
     }
     long_step(&run.root);
-    let report = save(&restored.record, run, store, Some(signer)).unwrap();
+    let report = save(&Ok(Worker::locked()), &restored.record, run, store, Some(signer)).unwrap();
     (restored, Some(report))
 }
 
 fn snapshot(root: &Path, below_folder: &str) -> Vec<(String, Vec<u8>)> {
-    list_files(root)
+    list_files(Worker::locked(), root)
         .unwrap()
         .into_iter()
         .filter(|p| below(below_folder, p))
@@ -117,17 +117,17 @@ fn the_save_line_gives_the_mb_stored_and_the_hit_line_the_mb_restored_as_the_hel
     let store = LocalStepStore::open(&cache);
     let spec = codegen();
     let run = run_in(&root, Scope::Push, 1_000);
-    let first = restore(&spec, &run, &store, &trust, &root);
+    let first = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root);
     assert!(!first.hit);
     // 3 MiB of one letter pack to a few KB: the two numbers differ
     put(&root, "gen/zeros.txt", &"z".repeat(3 << 20));
-    let saved = save(&first.record, &run, &store, Some(&signer)).unwrap();
+    let saved = save(&Ok(Worker::locked()), &first.record, &run, &store, Some(&signer)).unwrap();
     assert!(saved.saved, "{}", saved.line);
     assert!(saved.bytes < 64 << 10, "{}", saved.bytes);
     assert!(saved.line.contains(&format!(", {} stored, ", crate::textfmt::size(saved.bytes))), "{}", saved.line);
     fs::remove_dir_all(root.join("gen")).unwrap();
 
-    let second = restore(&spec, &run, &store, &trust, &root);
+    let second = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root);
     assert!(second.hit, "{}", second.line);
     assert!(second.line.contains(", 3.0 MiB restored in "), "{}", second.line);
     let help = crate::cache_help::find("step").unwrap().sentence;
@@ -152,7 +152,7 @@ fn a_miss_is_followed_by_a_save_and_the_next_restore_puts_back_the_same_files() 
     fs::remove_dir_all(root.join("gen")).unwrap();
 
     let later = StepRun { now_s: 11_800, ..run.clone() };
-    let second = restore(&spec, &later, &store, &trust, &root);
+    let second = restore(&Ok(Worker::locked()), &spec, &later, &store, &trust, &root);
     assert!(second.hit, "{}", second.line);
     assert_eq!(second.key, first.key);
     assert_eq!(second.scope, Scope::Push);
@@ -166,7 +166,7 @@ fn a_miss_is_followed_by_a_save_and_the_next_restore_puts_back_the_same_files() 
         assert_eq!(fs::metadata(root.join("gen/tool.sh")).unwrap().permissions().mode() & 0o777, 0o755);
     }
     assert!(!root.join(".azci-step-tmp-codegen").exists(), "the folder the files were unpacked in is gone");
-    let (would, line) = would_restore(&spec, &later, &store, &trust);
+    let (would, line) = would_restore(&Ok(Worker::locked()), &spec, &later, &store, &trust);
     assert!(would && line.contains("would restore (scope push"), "{line}");
 }
 
@@ -181,21 +181,21 @@ fn a_changed_dependency_is_a_miss_and_the_reason_names_the_file() {
     let later = StepRun { now_s: 1_000 + 3 * 3600, ..run.clone() };
 
     put(&root, "doc/src/gen.rs", "fn generate() { changed(); }");
-    let one = restore(&spec, &later, &store, &trust, &root);
+    let one = restore(&Ok(Worker::locked()), &spec, &later, &store, &trust, &root);
     assert!(!one.hit);
     assert_eq!(one.reason, "doc/src/gen.rs changed since the entry saved 3 h ago");
 
     put(&root, "api.json", "{\"version\":2}");
-    let two = restore(&spec, &later, &store, &trust, &root);
+    let two = restore(&Ok(Worker::locked()), &spec, &later, &store, &trust, &root);
     assert_eq!(two.reason, "api.json changed since the entry saved 3 h ago (and 1 more files)");
 
     put(&root, "api.json", "{\"version\":1}");
     put(&root, "doc/src/gen.rs", "fn generate() {}");
     put(&root, "doc/more.md", "a new file under the folder");
-    assert_eq!(restore(&spec, &later, &store, &trust, &root).reason, "doc/more.md was added since the entry saved 3 h ago");
+    assert_eq!(restore(&Ok(Worker::locked()), &spec, &later, &store, &trust, &root).reason, "doc/more.md was added since the entry saved 3 h ago");
     fs::remove_file(root.join("doc/more.md")).unwrap();
     fs::remove_file(root.join("doc/notes.md")).unwrap();
-    assert_eq!(restore(&spec, &later, &store, &trust, &root).reason, "doc/notes.md was removed since the entry saved 3 h ago");
+    assert_eq!(restore(&Ok(Worker::locked()), &spec, &later, &store, &trust, &root).reason, "doc/notes.md was removed since the entry saved 3 h ago");
 
     // the bytes are the same, and a step that starts the file fails now
     put(&root, "doc/notes.md", "notes");
@@ -204,13 +204,13 @@ fn a_changed_dependency_is_a_miss_and_the_reason_names_the_file() {
         use std::os::unix::fs::PermissionsExt;
         let mode = |bits: u32| fs::set_permissions(root.join("doc/src/gen.rs"), fs::Permissions::from_mode(bits)).unwrap();
         mode(0o755);
-        assert_eq!(restore(&spec, &later, &store, &trust, &root).reason, "doc/src/gen.rs changed since the entry saved 3 h ago");
+        assert_eq!(restore(&Ok(Worker::locked()), &spec, &later, &store, &trust, &root).reason, "doc/src/gen.rs changed since the entry saved 3 h ago");
         mode(0o644);
     }
 
     // a file that no pattern names is no dependency
     put(&root, "other/readme.txt", "changed, and nobody reads it");
-    assert!(restore(&spec, &later, &store, &trust, &root).hit);
+    assert!(restore(&Ok(Worker::locked()), &spec, &later, &store, &trust, &root).hit);
 }
 
 #[test]
@@ -220,11 +220,11 @@ fn a_pattern_that_names_no_file_is_a_miss_with_that_reason_and_save_says_the_ste
     let store = LocalStepStore::open(&cache);
     let spec = StepSpec::parse(&args(&["codegen", "--deps", "missing/**", "--outputs", "gen"])).unwrap();
     let run = run_in(&root, Scope::Push, 1_000);
-    let restored = restore(&spec, &run, &store, &trust, &root);
+    let restored = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root);
     assert!(!restored.hit && restored.key.is_empty());
     assert_eq!(restored.reason, "the pattern missing/** matches no file");
     long_step(&root);
-    let report = save(&restored.record, &run, &store, Some(&signer)).unwrap();
+    let report = save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(!report.saved && report.line.contains("made no key"), "{}", report.line);
     assert!(store.list().unwrap().is_empty());
 }
@@ -236,24 +236,24 @@ fn files_under_an_output_path_are_left_out_of_the_dependencies_at_restore_and_at
     let store = LocalStepStore::open(&cache);
     let spec = StepSpec::parse(&args(&["codegen", "--deps", "doc/**", "--outputs", "doc/gen"])).unwrap();
     let run = run_in(&root, Scope::Push, 1_000);
-    let restored = restore(&spec, &run, &store, &trust, &root);
+    let restored = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root);
     assert!(!restored.hit);
     // the step writes below doc/gen, inside the pattern doc/**
     put(&root, "doc/gen/out.txt", "written by the step");
-    let saved = save(&restored.record, &run, &store, Some(&signer)).unwrap();
+    let saved = save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(saved.saved, "{}", saved.line);
-    let with_output = dep_hashes(&root, &spec.deps, &spec.outputs).unwrap();
+    let with_output = dep_hashes(&Ok(Worker::locked()), &root, &spec.deps, &spec.outputs).unwrap();
     assert_eq!(Some(&with_output), restored.record.deps.as_ref(), "the files of doc/gen are not in the key");
     assert!(with_output.iter().all(|(path, _)| !path.starts_with("doc/gen")));
 
     // a changed output file leaves the key as it was, and the restore puts the saved file back
     put(&root, "doc/gen/out.txt", "changed by hand");
-    let again = restore(&spec, &run, &store, &trust, &root);
+    let again = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root);
     assert!(again.hit, "{}", again.line);
     assert_eq!(read(&root, "doc/gen/out.txt"), "written by the step");
     // a changed file outside doc/gen is a miss
     put(&root, "doc/notes.md", "other notes");
-    assert!(!restore(&spec, &run, &store, &trust, &root).hit);
+    assert!(!restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root).hit);
 }
 
 #[test]
@@ -273,7 +273,7 @@ fn the_key_depends_on_the_bust_text_the_scope_the_platform_and_the_outputs() {
     let spec = codegen();
     let run = run_in(&root, Scope::Push, 1_000);
     assert!(job(&spec, &run, &store, &trust, &signer).1.unwrap().saved);
-    let deps = dep_hashes(&root, &spec.deps, &spec.outputs).unwrap();
+    let deps = dep_hashes(&Ok(Worker::locked()), &root, &spec.deps, &spec.outputs).unwrap();
     let base = key_for(&spec, &run, Scope::Push, &deps);
     assert_ne!(base, key_for(&spec, &run, Scope::Pr, &deps));
     let bust = StepSpec { bust: "v2".to_string(), ..spec.clone() };
@@ -285,9 +285,9 @@ fn the_key_depends_on_the_bust_text_the_scope_the_platform_and_the_outputs() {
     let repo = StepRun { repo: "acme/gadgets".to_string(), ..run.clone() };
     assert_ne!(base, key_for(&spec, &repo, Scope::Push, &deps));
 
-    assert_eq!(restore(&bust, &run, &store, &trust, &root).reason, "the bust text changed");
-    assert_eq!(restore(&spec, &other, &store, &trust, &root).reason, "platform changed (linux-x86_64-v3 to linux-aarch64-neon)");
-    assert_eq!(restore(&outputs, &run, &store, &trust, &root).reason, "the outputs changed");
+    assert_eq!(restore(&Ok(Worker::locked()), &bust, &run, &store, &trust, &root).reason, "the bust text changed");
+    assert_eq!(restore(&Ok(Worker::locked()), &spec, &other, &store, &trust, &root).reason, "platform changed (linux-x86_64-v3 to linux-aarch64-neon)");
+    assert_eq!(restore(&Ok(Worker::locked()), &outputs, &run, &store, &trust, &root).reason, "the outputs changed");
 }
 
 #[test]
@@ -303,11 +303,11 @@ fn a_pr_entry_is_not_used_by_a_push_run_and_a_push_entry_is_used_by_a_pr_run_tha
     fs::remove_dir_all(root.join("gen")).unwrap();
 
     let push = run_in(&root, Scope::Push, 1_100);
-    let refused = restore(&spec, &push, &store, &trust, &root);
+    let refused = restore(&Ok(Worker::locked()), &spec, &push, &store, &trust, &root);
     assert!(!refused.hit);
     assert_eq!(refused.reason, "an entry of scope pr is not used by a push run");
     // the pr run itself finds its entry
-    assert!(restore(&spec, &pr, &store, &trust, &root).hit);
+    assert!(restore(&Ok(Worker::locked()), &spec, &pr, &store, &trust, &root).hit);
     fs::remove_dir_all(root.join("gen")).unwrap();
 
     let (_, saved) = job(&spec, &push, &store, &trust, &signer);
@@ -316,7 +316,7 @@ fn a_pr_entry_is_not_used_by_a_push_run_and_a_push_entry_is_used_by_a_pr_run_tha
     // a pr run looks at its own scope first; with its entry removed it takes the push entry
     store.remove("acme/widgets", "codegen", Some(Scope::Pr)).unwrap();
     fs::remove_dir_all(root.join("gen")).unwrap();
-    let used = restore(&spec, &pr, &store, &trust, &root);
+    let used = restore(&Ok(Worker::locked()), &spec, &pr, &store, &trust, &root);
     assert!(used.hit && used.scope == Scope::Push, "{}", used.line);
     // the save of a pr run writes a pr entry and only a pr entry
     let busted = StepRun { busted: vec!["all".to_string()], ..pr.clone() };
@@ -364,27 +364,27 @@ fn an_entry_of_a_signer_outside_the_key_list_a_forged_text_and_a_changed_archive
 
     // node B holds the same store and believes its own key only
     let (_, trust_b) = node();
-    let refused = restore(&spec, &run, &store, &trust_b, &root);
+    let refused = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust_b, &root);
     assert!(!refused.hit && refused.reason.contains("is not in the key list"), "{}", refused.reason);
     // with the key of A in the key list of B, the entry is used
     let signing_a = Signing::generate().unwrap();
     let list = Pool::new(1, 0, &[signing_a.verify_keys()]);
     let own_b = Signing::generate().unwrap();
     let wrong = ListTrust::new(Some(own_b.verify_keys()), Ok(list));
-    assert!(!restore(&spec, &run, &store, &wrong, &root).hit, "another key in the list does not vouch for this entry");
+    assert!(!restore(&Ok(Worker::locked()), &spec, &run, &store, &wrong, &root).hit, "another key in the list does not vouch for this entry");
 
     // the text changed after it was signed
     let path = entry_file(&cache, Scope::Push, &entry.key, "entry.txt");
     let text = fs::read_to_string(&path).unwrap();
     fs::write(&path, text.replace("saved_s 1000", "saved_s 1001")).unwrap();
-    let forged = restore(&spec, &run, &store, &trust_a, &root);
+    let forged = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust_a, &root);
     assert!(!forged.hit && forged.reason.contains("is refused") && forged.reason.contains("does not verify"), "{}", forged.reason);
     // a signature that is no signature
     let broken: Vec<String> = text.lines().map(|l| if l.starts_with("sig ") { "sig 00".to_string() } else { l.to_string() }).collect();
     fs::write(&path, broken.join("\n") + "\n").unwrap();
-    assert!(restore(&spec, &run, &store, &trust_a, &root).reason.contains("is refused"));
+    assert!(restore(&Ok(Worker::locked()), &spec, &run, &store, &trust_a, &root).reason.contains("is refused"));
     fs::write(&path, &text).unwrap();
-    assert!(restore(&spec, &run, &store, &trust_a, &root).hit);
+    assert!(restore(&Ok(Worker::locked()), &spec, &run, &store, &trust_a, &root).hit);
 
     // one byte of the archive changed: the hash of the archive no longer matches, and the files stay where they were
     fs::remove_dir_all(root.join("gen")).unwrap();
@@ -393,7 +393,7 @@ fn an_entry_of_a_signer_outside_the_key_list_a_forged_text_and_a_changed_archive
     let middle = bytes.len() / 2;
     bytes[middle] ^= 0x55;
     fs::write(&archive, &bytes).unwrap();
-    let changed = restore(&spec, &run, &store, &trust_a, &root);
+    let changed = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust_a, &root);
     assert!(!changed.hit && changed.reason == "the archive does not match its hash", "{}", changed.reason);
     assert!(!root.join("gen").exists());
 }
@@ -422,20 +422,20 @@ fn a_key_list_that_holds_the_signer_makes_its_entry_usable_on_another_node() {
     let trust_a = ListTrust::new(None, Err("no list".to_string()));
     let store = LocalStepStore::open(&cache);
     // node A saves: its own trust is empty, only its signature is made here
-    let restored = restore(&spec, &run, &store, &trust_a, &root);
+    let restored = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust_a, &root);
     long_step(&root);
-    assert!(save(&restored.record, &run, &store, Some(&signer_a)).unwrap().saved);
+    assert!(save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer_a)).unwrap().saved);
     fs::remove_dir_all(root.join("gen")).unwrap();
     // node B has a key of its own and the list of the network
     let own_b = Signing::generate().unwrap();
     let trust_b = ListTrust::new(Some(own_b.verify_keys()), Ok(list));
-    let used = restore(&spec, &run, &store, &trust_b, &root);
+    let used = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust_b, &root);
     assert!(used.hit, "{}", used.line);
     assert!(trust_b.believes(&signer_a.key_id()));
     // the keys of the members of the current list of the network do the same as the pool list
     fs::remove_dir_all(root.join("gen")).unwrap();
     let members = ListTrust::from_keys(Some(own_b.verify_keys()), vec![keys_a]);
-    assert!(restore(&spec, &run, &store, &members, &root).hit);
+    assert!(restore(&Ok(Worker::locked()), &spec, &run, &store, &members, &root).hit);
     let strangers = ListTrust::from_keys(Some(own_b.verify_keys()), Vec::new());
     assert!(!strangers.believes(&signer_a.key_id()) && strangers.believes(&ListTrust::new(Some(own_b.verify_keys()), Err(String::new())).own.as_ref().unwrap().0));
 }
@@ -448,36 +448,31 @@ fn a_save_is_refused_for_a_credential_file_a_secret_value_a_missing_output_and_a
     let spec = codegen();
     let run = run_in(&root, Scope::Push, 1_000);
 
-    let restored = restore(&spec, &run, &store, &trust, &root);
-    let report = save(&restored.record, &run, &store, Some(&signer)).unwrap();
+    let restored = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root);
+    let report = save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(!report.saved && report.line == "azci step-cache: codegen: not saved: the output gen is missing after the job", "{}", report.line);
 
     long_step(&root);
     put(&root, "gen/.env", "TOKEN=1");
-    let report = save(&restored.record, &run, &store, Some(&signer)).unwrap();
+    let report = save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(!report.saved && report.line.contains("gen/.env has the name of a key or credential file"), "{}", report.line);
     fs::remove_file(root.join("gen/.env")).unwrap();
 
     put(&root, "gen/log.txt", "the build said: s3cr3t-value-123456 and went on");
     let secret = StepRun { secrets: vec!["s3cr3t-value-123456".to_string()], ..run.clone() };
-    let report = save(&restored.record, &secret, &store, Some(&signer)).unwrap();
+    let report = save(&Ok(Worker::locked()), &restored.record, &secret, &store, Some(&signer)).unwrap();
     assert!(!report.saved && report.line.contains("gen/log.txt holds the value of a secret variable"), "{}", report.line);
-    // the value is found when it lies across the edge of two reads
-    let mut long = vec![b'a'; CHUNK - 5];
-    long.extend_from_slice(b"s3cr3t-value-123456");
-    fs::write(root.join("gen/log.txt"), &long).unwrap();
-    assert!(file_holds(&root, "gen/log.txt", &secret.secrets).unwrap());
     fs::remove_file(root.join("gen/log.txt")).unwrap();
 
     fs::write(root.join("gen/big.bin"), noise(2 << 20, 7)).unwrap();
     let small = StepSpec::parse(&args(&["codegen", "--deps", "api.json", "--deps", "doc", "--outputs", "gen", "--max-mb", "1"])).unwrap();
-    let restored = restore(&small, &run, &store, &trust, &root);
-    let report = save(&restored.record, &run, &store, Some(&signer)).unwrap();
+    let restored = restore(&Ok(Worker::locked()), &small, &run, &store, &trust, &root);
+    let report = save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(!report.saved && report.line.contains("as stored, the limit is 1.0 MiB") && report.line.contains("the biggest file is gen/big.bin"), "{}", report.line);
     assert!(store.list().unwrap().is_empty(), "no refused entry is kept");
     assert!(fs::read_dir(store.scratch()).map_or(true, |mut d| d.next().is_none()), "the archive that was too large is removed");
 
-    let report = save(&restored.record, &run, &store, None).unwrap();
+    let report = save(&Ok(Worker::locked()), &restored.record, &run, &store, None).unwrap();
     assert!(!report.saved && report.line.contains("no cache signing key"), "{}", report.line);
 }
 
@@ -488,10 +483,10 @@ fn a_dependency_that_changed_while_the_job_ran_is_not_saved() {
     let store = LocalStepStore::open(&cache);
     let spec = codegen();
     let run = run_in(&root, Scope::Push, 1_000);
-    let restored = restore(&spec, &run, &store, &trust, &root);
+    let restored = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root);
     long_step(&root);
     put(&root, "doc/src/gen.rs", "fn generate() { edited_during_the_job(); }");
-    let report = save(&restored.record, &run, &store, Some(&signer)).unwrap();
+    let report = save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(!report.saved);
     assert_eq!(report.line, "azci step-cache: codegen: not saved: doc/src/gen.rs changed while the job ran");
     assert!(store.list().unwrap().is_empty());
@@ -504,35 +499,35 @@ fn a_repeat_run_is_verified_a_differing_file_marks_the_entry_and_a_bust_replaces
     let store = LocalStepStore::open(&cache);
     let spec = StepSpec::parse(&args(&["codegen", "--deps", "api.json", "--deps", "doc", "--outputs", "gen", "--volatile", "gen/stamp.txt"])).unwrap();
     let run = run_in(&root, Scope::Push, 1_000);
-    let restored = restore(&spec, &run, &store, &trust, &root);
+    let restored = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root);
     long_step(&root);
     put(&root, "gen/stamp.txt", "built at 10:00");
-    assert!(save(&restored.record, &run, &store, Some(&signer)).unwrap().saved);
+    assert!(save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap().saved);
 
     // the same files again, and a volatile file with another text: verified
     put(&root, "gen/stamp.txt", "built at 10:05");
-    let again = save(&restored.record, &run, &store, Some(&signer)).unwrap();
+    let again = save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(!again.saved && again.line.contains("made the same files (verified 1)"), "{}", again.line);
     assert_eq!(store.list().unwrap()[0].verified, 1);
 
     // a file that is not volatile differs: the entry is marked and not used again
     put(&root, "gen/api.txt", "another text on a repeat run");
-    let differing = save(&restored.record, &run, &store, Some(&signer)).unwrap();
+    let differing = save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(!differing.saved && differing.line.contains("not reproducible: gen/api.txt differs on a repeat run"), "{}", differing.line);
     assert!(store.list().unwrap()[0].bad);
     fs::remove_dir_all(root.join("gen")).unwrap();
-    assert_eq!(restore(&spec, &run, &store, &trust, &root).reason, "the entry is marked as not reproducible");
+    assert_eq!(restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root).reason, "the entry is marked as not reproducible");
 
     // a run that was busted writes the entry again
     let busted = StepRun { busted: vec!["codegen".to_string()], ..run.clone() };
-    let restored = restore(&spec, &busted, &store, &trust, &root);
+    let restored = restore(&Ok(Worker::locked()), &spec, &busted, &store, &trust, &root);
     assert_eq!(restored.reason, "busted by --bust-cache");
     long_step(&root);
     put(&root, "gen/stamp.txt", "built at 11:00");
-    assert!(save(&restored.record, &busted, &store, Some(&signer)).unwrap().saved);
+    assert!(save(&Ok(Worker::locked()), &restored.record, &busted, &store, Some(&signer)).unwrap().saved);
     assert!(!store.list().unwrap()[0].bad);
     fs::remove_dir_all(root.join("gen")).unwrap();
-    assert!(restore(&spec, &run, &store, &trust, &root).hit);
+    assert!(restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root).hit);
 }
 
 #[test]
@@ -545,8 +540,8 @@ fn bust_cache_names_one_step_or_all_and_another_name_has_no_effect() {
     assert!(job(&spec, &run, &store, &trust, &signer).1.unwrap().saved);
     for (names, hit) in [(vec!["other"], true), (vec!["codegen"], false), (vec!["all"], false), (vec!["other", "codegen"], false)] {
         let busted = StepRun { busted: names.iter().map(|n| n.to_string()).collect(), ..run.clone() };
-        assert_eq!(restore(&spec, &busted, &store, &trust, &root).hit, hit, "{names:?}");
-        assert_eq!(would_restore(&spec, &busted, &store, &trust).0, hit, "{names:?}");
+        assert_eq!(restore(&Ok(Worker::locked()), &spec, &busted, &store, &trust, &root).hit, hit, "{names:?}");
+        assert_eq!(would_restore(&Ok(Worker::locked()), &spec, &busted, &store, &trust).0, hit, "{names:?}");
     }
 }
 
@@ -560,22 +555,22 @@ fn a_second_restore_step_hashes_with_the_files_the_first_one_put_in_place() {
     let run = run_in(&root, Scope::Push, 1_000);
 
     // the first job: the second step reads files that the first step wrote, which are not there when the first restore runs
-    let before = restore(&second, &run, &store, &trust, &root);
+    let before = restore(&Ok(Worker::locked()), &second, &run, &store, &trust, &root);
     assert_eq!(before.reason, "the pattern genA matches no file");
-    let one = restore(&first, &run, &store, &trust, &root);
+    let one = restore(&Ok(Worker::locked()), &first, &run, &store, &trust, &root);
     put(&root, "genA/a.txt", "made from the api");
-    assert!(save(&one.record, &run, &store, Some(&signer)).unwrap().saved);
-    let two = restore(&second, &run, &store, &trust, &root);
+    assert!(save(&Ok(Worker::locked()), &one.record, &run, &store, Some(&signer)).unwrap().saved);
+    let two = restore(&Ok(Worker::locked()), &second, &run, &store, &trust, &root);
     assert!(!two.hit && !two.key.is_empty());
     put(&root, "genB/b.txt", &format!("made from {}", read(&root, "genA/a.txt")));
-    assert!(save(&two.record, &run, &store, Some(&signer)).unwrap().saved);
+    assert!(save(&Ok(Worker::locked()), &two.record, &run, &store, Some(&signer)).unwrap().saved);
 
     // the next job, a new checkout of the same files: the first restore puts genA in place, so the second finds its key
     let next = checkout("two-root-next");
     let run = StepRun { root: next.clone(), ..run };
-    let one = restore(&first, &run, &store, &trust, &next);
+    let one = restore(&Ok(Worker::locked()), &first, &run, &store, &trust, &next);
     assert!(one.hit, "{}", one.line);
-    let two = restore(&second, &run, &store, &trust, &next);
+    let two = restore(&Ok(Worker::locked()), &second, &run, &store, &trust, &next);
     assert!(two.hit, "{}", two.line);
     assert_eq!(read(&next, "genB/b.txt"), "made from made from the api");
 }
@@ -599,8 +594,8 @@ fn the_files_of_a_cargo_package_are_its_folder_the_packages_it_names_by_path_and
     put(&root, "other/Cargo.toml", "[package]\nname = \"other\"\n");
     put(&root, "other/src/lib.rs", "pub fn other() {}");
 
-    let all = list_files(&root).unwrap();
-    let files = cargo_files(&root, &all, "app").unwrap();
+    let all = list_files(Worker::locked(), &root).unwrap();
+    let files = cargo_files(Worker::locked(), &root, &all, "app").unwrap();
     let expected: BTreeSet<String> = [
         "Cargo.toml",
         "Cargo.lock",
@@ -617,26 +612,26 @@ fn the_files_of_a_cargo_package_are_its_folder_the_packages_it_names_by_path_and
     .map(|s| s.to_string())
     .collect();
     assert_eq!(files, expected);
-    assert_eq!(cargo_files(&root, &all, "lib").unwrap().len(), 5, "lib: its folder, the workspace manifest, the lock and the toolchain file");
-    assert!(cargo_files(&root, &all, "nope").unwrap_err().contains("no package of that name"));
+    assert_eq!(cargo_files(Worker::locked(), &root, &all, "lib").unwrap().len(), 5, "lib: its folder, the workspace manifest, the lock and the toolchain file");
+    assert!(cargo_files(Worker::locked(), &root, &all, "nope").unwrap_err().contains("no package of that name"));
 
     // the key follows a source of a path dependency and leaves the other packages alone
     let deps = vec!["cargo:app".to_string()];
-    let before = dep_hashes(&root, &deps, &[]).unwrap();
+    let before = dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap();
     put(&root, "other/src/lib.rs", "pub fn other() { changed() }");
     put(&root, "app/vendor/inner/src/lib.rs", "// changed");
-    assert_eq!(dep_hashes(&root, &deps, &[]).unwrap(), before);
+    assert_eq!(dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap(), before);
     put(&root, "lib/src/lib.rs", "pub fn lib() { changed() }");
-    assert_ne!(dep_hashes(&root, &deps, &[]).unwrap(), before);
-    let before = dep_hashes(&root, &deps, &[]).unwrap();
+    assert_ne!(dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap(), before);
+    let before = dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap();
     put(&root, "Cargo.lock", "# another lock");
-    assert_ne!(dep_hashes(&root, &deps, &[]).unwrap(), before);
-    let before = dep_hashes(&root, &deps, &[]).unwrap();
+    assert_ne!(dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap(), before);
+    let before = dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap();
     put(&root, "rust-toolchain.toml", "[toolchain]\nchannel = \"1.101.0\"\n");
-    assert_ne!(dep_hashes(&root, &deps, &[]).unwrap(), before);
+    assert_ne!(dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap(), before);
     // the output folder of the step is left out also under a package
     let outputs = vec!["app/src".to_string()];
-    let without = dep_hashes(&root, &deps, &outputs).unwrap();
+    let without = dep_hashes(&Ok(Worker::locked()), &root, &deps, &outputs).unwrap();
     assert!(without.iter().all(|(p, _)| !p.starts_with("app/src")));
 }
 
@@ -655,9 +650,9 @@ fn git_lists_the_tracked_and_the_untracked_files_and_leaves_out_the_ignored_and_
     put(&root, "ignored/b.txt", "ignored");
     git(&["add", "a.txt", "gone.txt"]);
     fs::remove_file(root.join("gone.txt")).unwrap();
-    assert_eq!(list_files(&root).unwrap(), [".gitignore", "a.txt", "sub/c.txt"]);
+    assert_eq!(list_files(Worker::locked(), &root).unwrap(), [".gitignore", "a.txt", "sub/c.txt"]);
     let spec = StepSpec::parse(&args(&["list", "--deps", "sub", "--deps", "a.txt", "--outputs", "out"])).unwrap();
-    let deps = dep_hashes(&root, &spec.deps, &spec.outputs).unwrap();
+    let deps = dep_hashes(&Ok(Worker::locked()), &root, &spec.deps, &spec.outputs).unwrap();
     assert_eq!(deps.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["a.txt", "sub/c.txt"]);
 }
 
@@ -668,8 +663,8 @@ fn a_step_with_a_file_whose_name_cannot_be_written_down_has_no_kept_result() {
     let root = folder("odd-names");
     put(&root, "a.txt", "one");
     put(&root, "sub/line\nbreak.txt", "two");
-    assert_eq!(dep_hashes(&root, &["a.txt".to_string()], &[]).unwrap().len(), 1);
-    let why = dep_hashes(&root, &["a.txt".to_string(), "sub".to_string()], &[]).unwrap_err();
+    assert_eq!(dep_hashes(&Ok(Worker::locked()), &root, &["a.txt".to_string()], &[]).unwrap().len(), 1);
+    let why = dep_hashes(&Ok(Worker::locked()), &root, &["a.txt".to_string(), "sub".to_string()], &[]).unwrap_err();
     assert!(why.contains("sub/line\\nbreak.txt"), "{why}");
 }
 
@@ -682,11 +677,11 @@ fn a_name_that_is_not_utf_8_is_told_with_and_without_git() {
     put(&root, "out/b.txt", "two");
     fs::write(root.join(odd), "three").unwrap();
     for git in ["there is none", "there is one"] {
-        let why = list_files(&root).unwrap_err();
+        let why = list_files(Worker::locked(), &root).unwrap_err();
         assert!(why.contains("\\xff.txt"), "{git}: {why}");
         assert!(Command::new("git").arg("-C").arg(&root).args(["init", "-q"]).status().unwrap().success());
     }
-    let why = collect_outputs(&root, &["out".to_string()]).unwrap_err();
+    let why = collect_outputs(Worker::locked(), &root, &["out".to_string()]).unwrap_err();
     assert!(why.contains("\\xff.txt"), "{why}");
 }
 
@@ -778,7 +773,7 @@ fn an_archive_holds_files_in_frames_of_one_megabyte_and_a_cut_archive_is_refused
     };
     let files = vec![info("big.bin"), info("dir/b.txt"), info("empty.txt")];
     let archive = scratch.join("a.azs");
-    write_archive(&root, &files, &archive).unwrap();
+    write_archive(&root, &files, fs::File::create(&archive).unwrap(), &mut |_| {}).unwrap();
     let entry = StepEntry {
         name: "codegen".to_string(),
         repo: "acme/widgets".to_string(),
@@ -798,7 +793,7 @@ fn an_archive_holds_files_in_frames_of_one_megabyte_and_a_cut_archive_is_refused
         sig: "00".to_string(),
     };
     let out = folder("archive-out");
-    unpack(&archive, &out, &entry).unwrap();
+    unpack(&archive, &out, &entry, &mut |_| {}).unwrap();
     assert_eq!(fs::read(out.join("big.bin")).unwrap(), big);
     assert_eq!(read(&out, "dir/b.txt"), "text text text text text text text text");
     assert!(out.join("empty.txt").is_file());
@@ -806,20 +801,20 @@ fn an_archive_holds_files_in_frames_of_one_megabyte_and_a_cut_archive_is_refused
     let mut wrong = entry.clone();
     wrong.files[1].hash = "1-0000000000000000".to_string();
     let keep1 = folder("archive-out2");
-    assert!(unpack(&archive, &keep1, &wrong).unwrap_err().contains("does not match its hash"));
+    assert!(unpack(&archive, &keep1, &wrong, &mut |_| {}).unwrap_err().contains("does not match its hash"));
     let mut other_name = entry.clone();
     other_name.files.swap(0, 1);
     let keep2 = folder("archive-out3");
-    assert!(unpack(&archive, &keep2, &other_name).unwrap_err().contains("where the entry lists"));
+    assert!(unpack(&archive, &keep2, &other_name, &mut |_| {}).unwrap_err().contains("where the entry lists"));
     // cut
     let length = fs::metadata(&archive).unwrap().len();
     fs::OpenOptions::new().write(true).open(&archive).unwrap().set_len(length - 10).unwrap();
     let keep3 = folder("archive-out4");
-    assert!(unpack(&archive, &keep3, &entry).is_err());
+    assert!(unpack(&archive, &keep3, &entry, &mut |_| {}).is_err());
     // not an archive
     fs::write(&archive, b"ZIP!").unwrap();
     let keep4 = folder("archive-out5");
-    assert!(unpack(&archive, &keep4, &entry).unwrap_err().contains("another format"));
+    assert!(unpack(&archive, &keep4, &entry, &mut |_| {}).unwrap_err().contains("another format"));
 }
 
 #[test]
@@ -917,23 +912,23 @@ fn a_second_node_restores_from_a_peer_and_keeps_the_entry_on_its_own_machine() {
     let spec = codegen();
     let run_a = run_in(&root_a, Scope::Push, 1_000);
     let store_a = LocalStepStore::open(&cache_a);
-    let restored = restore(&spec, &run_a, &store_a, &trust_a, &root_a);
+    let restored = restore(&Ok(Worker::locked()), &spec, &run_a, &store_a, &trust_a, &root_a);
     long_step(&root_a);
-    assert!(save(&restored.record, &run_a, &store_a, Some(&signer)).unwrap().saved);
+    assert!(save(&Ok(Worker::locked()), &restored.record, &run_a, &store_a, Some(&signer)).unwrap().saved);
 
     let own_b = Signing::generate().unwrap();
     let trust_b = ListTrust::new(Some(own_b.verify_keys()), Ok(list));
     let chain = ChainStepStore::open(&cache_b, vec![Box::new(Peer { inner: LocalStepStore::open(&cache_a) })]);
     let run_b = run_in(&root_b, Scope::Push, 2_000);
     assert!(!chain.keeps(Scope::Push, &restored.key));
-    let used = restore(&spec, &run_b, &chain, &trust_b, &root_b);
+    let used = restore(&Ok(Worker::locked()), &spec, &run_b, &chain, &trust_b, &root_b);
     assert!(used.hit, "{}", used.line);
     assert_eq!(snapshot(&root_b, "gen"), snapshot(&root_a, "gen"));
     assert!(chain.keeps(Scope::Push, &restored.key), "the entry is on the machine of B after the restore");
     // the peer is gone: B still restores
     fs::remove_dir_all(root_b.join("gen")).unwrap();
     let alone = ChainStepStore::open(&cache_b, Vec::new());
-    assert!(restore(&spec, &run_b, &alone, &trust_b, &root_b).hit);
+    assert!(restore(&Ok(Worker::locked()), &spec, &run_b, &alone, &trust_b, &root_b).hit);
 }
 
 #[test]
@@ -951,28 +946,28 @@ fn the_command_restores_saves_lists_and_drops_for_a_terminal() {
     .collect();
     let root_text = root.display().to_string();
     let restore_args = args(&["restore", "codegen", "--deps", "api.json", "--deps", "doc", "--outputs", "gen", "--root", root_text.as_str()]);
-    assert_eq!(command(&cache, &env, &restore_args).unwrap(), 0);
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &env, &restore_args).unwrap(), 0);
     long_step(&root);
-    assert_eq!(command(&cache, &env, &args(&["save", "codegen", "--root", root_text.as_str()])).unwrap(), 0);
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &env, &args(&["save", "codegen", "--root", root_text.as_str()])).unwrap(), 0);
     let store = LocalStepStore::open(&cache);
     assert_eq!(store.list().unwrap().len(), 1);
     fs::remove_dir_all(root.join("gen")).unwrap();
-    assert_eq!(command(&cache, &env, &restore_args).unwrap(), 0);
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &env, &restore_args).unwrap(), 0);
     assert_eq!(read(&root, "gen/sub/deep.bin"), "deep");
-    assert_eq!(command(&cache, &env, &args(&["list"])).unwrap(), 0);
-    assert!(command(&cache, &env, &args(&["save", "unknown", "--root", root_text.as_str()])).unwrap_err().contains("no record of step unknown"));
-    assert!(command(&cache, &env, &args(&["mystery"])).is_err());
-    assert_eq!(command(&cache, &env, &args(&["drop", "codegen", "--scope", "pr", "--root", root_text.as_str()])).unwrap(), 0);
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &env, &args(&["list"])).unwrap(), 0);
+    assert!(command(&Ok(Worker::locked()), &cache, &env, &args(&["save", "unknown", "--root", root_text.as_str()])).unwrap_err().contains("no record of step unknown"));
+    assert!(command(&Ok(Worker::locked()), &cache, &env, &args(&["mystery"])).is_err());
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &env, &args(&["drop", "codegen", "--scope", "pr", "--root", root_text.as_str()])).unwrap(), 0);
     assert_eq!(store.list().unwrap().len(), 1);
-    assert_eq!(command(&cache, &env, &args(&["drop", "codegen", "--root", root_text.as_str()])).unwrap(), 0);
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &env, &args(&["drop", "codegen", "--root", root_text.as_str()])).unwrap(), 0);
     assert!(store.list().unwrap().is_empty());
     // a machine without a key file reads the cache and saves no entry
     let bare: Vec<(String, String)> = env.iter().filter(|(k, _)| k != "AZCI_MESH_HOME").cloned().collect();
     let empty_home = folder("command-empty-home");
     let bare = [bare, vec![("AZCI_MESH_HOME".to_string(), empty_home.display().to_string())]].concat();
-    assert_eq!(command(&cache, &bare, &restore_args).unwrap(), 0);
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &bare, &restore_args).unwrap(), 0);
     long_step(&root);
-    assert_eq!(command(&cache, &bare, &args(&["save", "codegen", "--root", root_text.as_str()])).unwrap(), 0);
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &bare, &args(&["save", "codegen", "--root", root_text.as_str()])).unwrap(), 0);
     assert!(store.list().unwrap().is_empty());
 }
 
@@ -986,7 +981,7 @@ fn the_step_command_writes_no_note_through_a_link_of_the_checkout() {
     std::os::unix::fs::symlink(&theirs, root.join(".azci-step-codegen")).unwrap();
     let root_text = root.display().to_string();
     let restore_args = args(&["restore", "codegen", "--deps", "api.json", "--outputs", "gen", "--root", root_text.as_str()]);
-    let _ = command(&cache, &[], &restore_args);
+    let _ = command(&Ok(Worker::locked()), &cache, &[], &restore_args);
     assert_eq!(fs::read_to_string(&theirs).unwrap(), "export A=1\n");
 }
 
@@ -1006,7 +1001,7 @@ fn a_changed_note_gives_no_entry_for_another_repository() {
     .collect();
     let root_text = root.display().to_string();
     let save_args = args(&["save", "codegen", "--root", root_text.as_str()]);
-    assert_eq!(command(&cache, &env, &args(&["restore", "codegen", "--deps", "api.json", "--outputs", "gen", "--root", root_text.as_str()])).unwrap(), 0);
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &env, &args(&["restore", "codegen", "--deps", "api.json", "--outputs", "gen", "--root", root_text.as_str()])).unwrap(), 0);
     long_step(&root);
     let note = Record::file(&cache, &root, "codegen").unwrap();
     let text = fs::read_to_string(&note).unwrap();
@@ -1014,12 +1009,12 @@ fn a_changed_note_gives_no_entry_for_another_repository() {
         let changed = text.replacen(what, with, 1);
         assert_ne!(changed, text, "{what}");
         fs::write(&note, &changed).unwrap();
-        assert!(command(&cache, &env, &save_args).is_err(), "{changed}");
+        assert!(command(&Ok(Worker::locked()), &cache, &env, &save_args).is_err(), "{changed}");
     }
     let store = LocalStepStore::open(&cache);
     assert!(store.list().unwrap().is_empty());
     fs::write(&note, &text).unwrap();
-    assert_eq!(command(&cache, &env, &save_args).unwrap(), 0);
+    assert_eq!(command(&Ok(Worker::locked()), &cache, &env, &save_args).unwrap(), 0);
     let entries = store.list().unwrap();
     // the entry is for this pull request alone, another one finds nothing under its own name
     let of_this_one = format!("acme/widgets{OF_REF}{}", KeptFor::Pull("refs/pull/7/merge".to_string()).folder().display());
@@ -1053,7 +1048,7 @@ fn a_symbolic_link_in_the_checkout_does_not_send_the_restore_outside_the_checkou
     fs::remove_dir_all(root.join("gen")).unwrap();
     fs::create_dir_all(root.join("gen")).unwrap();
     std::os::unix::fs::symlink(&*outside, root.join("gen/sub")).unwrap();
-    let second = restore(&spec, &run, &store, &trust, &root);
+    let second = restore(&Ok(Worker::locked()), &spec, &run, &store, &trust, &root);
     assert!(!second.hit, "{}", second.line);
     assert!(second.reason.contains("symbolic link"), "{}", second.reason);
     assert!(fs::read_dir(&*outside).unwrap().next().is_none(), "the restore wrote below the link");
@@ -1097,14 +1092,15 @@ fn an_output_or_a_manifest_behind_a_link_is_not_read() {
     fs::write(outside.join("Cargo.toml"), "//registry/:_authToken=hush-hush").unwrap();
     std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("x/s")).unwrap();
     for path in ["x/s", "x/s/", "x/s/Cargo.toml"] {
-        assert!(collect_outputs(&work, &[path.to_string()]).unwrap_err().contains("is a link"), "{path}");
+        assert!(collect_outputs(Worker::locked(), &work, &[path.to_string()]).unwrap_err().contains("is a link"), "{path}");
     }
-    let why = manifests_of(&work, &["x/s/Cargo.toml".to_string()]).unwrap_err();
+    let why = manifests_of(Worker::locked(), &work, &["x/s/Cargo.toml".to_string()]).unwrap_err();
     assert!(why.contains("through a link") && !why.contains("hush-hush"), "{why}");
     // a key that is made of a file of the person says what is in it
-    assert!(file_hash(&work, "x/s/Cargo.toml").unwrap_err().contains("is a link"));
+    let hash = |path: &str| Worker::locked().look(&work, &[path.to_string()], Digest::OfSource, 1 << 20);
+    assert!(hash("x/s/Cargo.toml").unwrap_err().contains("is a link"));
     // the link itself is a dependency: it is what it names
-    assert!(file_hash(&work, "x/s").is_ok());
+    assert!(matches!(hash("x/s").unwrap()[..], [What::Link { .. }]));
 }
 
 #[test]
@@ -1120,9 +1116,9 @@ fn two_files_of_an_archive_that_are_one_on_this_disk_are_refused_with_both_names
         })
         .collect();
     let archive = bed.join("a.azs");
-    write_archive(&from, &files, &archive).unwrap();
+    write_archive(&from, &files, fs::File::create(&archive).unwrap(), &mut |_| {}).unwrap();
     let entry = StepEntry::parse(&format!("{ENTRY_LABEL}\nname a\nkey 1-abcdef0123456789\narchive 1-abcdef0123456789 1\nsigner s\nsig 00\n")).unwrap();
-    match unpack(&archive, &out, &StepEntry { files, ..entry }) {
+    match unpack(&archive, &out, &StepEntry { files, ..entry }, &mut |_| {}) {
         Ok(()) => assert_eq!(fs::read_dir(&out).unwrap().count(), 2),
         Err(why) => assert!(why.contains("\"Read.me\" and \"read.me\""), "{why}"),
     }

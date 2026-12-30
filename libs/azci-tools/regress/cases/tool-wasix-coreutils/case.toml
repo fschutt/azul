@@ -10,7 +10,7 @@ tools = ["wasix-coreutils"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_WASIX_COREUTILS\" --entrypoint ls -- -1 /coreutils/bin"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_WASIX_COREUTILS\" --entrypoint ls -- -1 /coreutils/bin"
 timeout = 180
 
 [pass]

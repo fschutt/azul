@@ -51,3 +51,18 @@ fn no_command_puts_a_repository_on_a_list_of_this_machine() {
     }
     assert!(!native_linux::list_path(&store.root).exists());
 }
+
+#[test]
+fn a_yes_holds_for_the_repository_that_it_names() {
+    let mut list = native_linux::List::default();
+    assert_eq!(said_for(&list, Some("alice/shop")), Yes::NotSaid);
+    list.run_as_me.insert(native_linux::repo_name("Alice/Shop").unwrap());
+    let list = native_linux::List::parse(&native_linux::List { macos: Some(Allowed { busy_load: 1.0, free_memory: 5 }), ..list }.to_text());
+    assert_eq!((said_for(&list, Some("alice/shop")), said_for(&list, Some("ALICE/shop"))), (Yes::Said, Yes::Said));
+    for other in [Some("alice/shop2"), Some("bob/shop"), Some("alice"), None] {
+        assert_eq!(said_for(&list, other), Yes::NotSaid, "{other:?}");
+    }
+    for no_name in ["", "/", "a/", "/b", "a/b/c", "a b/c", "a/b\nmacos"] {
+        assert_eq!(native_linux::repo_name(no_name), None, "{no_name:?}");
+    }
+}

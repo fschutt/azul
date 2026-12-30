@@ -182,10 +182,10 @@ pub fn network_site_id(home: &Path, network: &str, site: &str, rng: &mut dyn Rng
     if !plain_part(network) {
         return Err(SdtError::input("sdt-name", format!("{network:?} cannot name a network")));
     }
-    if !(valid_host(site) && site.len() + network.len() < 250) {
+    if !(valid_host(site) && site.len() + network.len() <= proxy::SITE_FILE_BYTES) {
         return Err(SdtError::input(
             "sdt-site-name",
-            format!("{site:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the network", 249 - network.len()),
+            format!("{site:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the network", proxy::SITE_FILE_BYTES.saturating_sub(network.len())),
         ));
     }
     proxy::site_id_in(&home.join("network-sites"), &format!("{network}@{site}"), rng)

@@ -45,9 +45,16 @@ fn the_mail_server_runs_with_few_rights() {
     assert!(!unit.contains("root\n") && !unit.contains("ReadWritePaths"));
 }
 
-/// The list that is open comes first: systemd takes the kind of the first line for the whole.
 #[test]
-fn some_calls_of_the_kernel_are_taken_out_of_the_open_list() {
+fn the_service_has_every_wall_and_takes_these_calls_out() {
+    let unit = unit(version("1.4.0"));
+    for wall in WALLS {
+        assert_eq!(unit.lines().filter(|found| *found == wall).count(), 1, "{wall}");
+    }
+    for wall in ["RestrictNamespaces=true", "ProtectProc=invisible", "ProtectSystem=strict", "SystemCallErrorNumber=ENOSYS", "TasksMax=4096"] {
+        assert!(WALLS.contains(&wall), "{wall}");
+    }
+    // The list that is open comes first: systemd takes the kind of the first line for the whole.
     let at = |start: &str| WALLS.iter().position(|wall| wall.starts_with(start)).unwrap();
     let (open, taken) = (at("SystemCallFilter=@system-service"), at("SystemCallFilter=~"));
     assert!(open < taken);

@@ -3,7 +3,7 @@ use azul_css::env::{EnvSource, MapEnv, NoEnv};
 use super::*;
 
 /// Every variable of the snapshot, so the tests below cannot forget one.
-const NAMES: [&str; 29] = [
+const NAMES: [&str; 30] = [
     "DISPLAY",
     "WAYLAND_DISPLAY",
     "WAYLAND_DISPLAY_WIDTH",
@@ -18,6 +18,7 @@ const NAMES: [&str; 29] = [
     "I3SOCK",
     "DBUS_SESSION_BUS_ADDRESS",
     "FLATPAK_ID",
+    "SNAP",
     "LANGUAGE",
     "LANG",
     "LC_ALL",

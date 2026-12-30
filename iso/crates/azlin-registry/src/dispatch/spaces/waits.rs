@@ -13,6 +13,7 @@ use azlin_spaces::{settle, SpaceState};
 
 use super::account::{Account, RootSpace};
 use super::lists;
+use super::take::Stop;
 use super::writes::{self, next_due};
 use crate::apply::{settles_to, Applied};
 use crate::dispatch::team_log::{team_now, NoTeam};
@@ -61,7 +62,12 @@ pub fn end_waits(
         due: next_due(&state),
         ..before
     };
-    let mut changes = writes::follows(view, &state, &effects)?;
+    let changes = writes::follows(view, &state, &effects);
+    let mut changes = changes.map_err(|stop| match stop {
+        Stop::Failed(why) => why,
+        // A new file request counts at once, so no wait ends with one.
+        Stop::Refused(_) => Invariant::new("end_of_a_wait_refused").into(),
+    })?;
     changes.push(Change::PutLogMark(mark.clone()));
     // Whoever has a right from now on hears it by his row. The others hear that the list says something new, although it has no new entry: a device
     // of a manager looks who has no key yet (`space_key_get`, `Missing`).

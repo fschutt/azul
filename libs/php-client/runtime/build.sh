@@ -25,7 +25,7 @@ case $cpu in
   aarch64) node_name=node-v22.24.0-linux-arm64 em_file=wasm-binaries-arm64-7.0.5.tar.xz ;;
   *) echo "[build] no tools for the processor $cpu, only for x86_64 and aarch64" >&2; exit 1 ;;
 esac
-node=$WORK/tc/$node_name/bin/node
+export NODE_OF_BUILD=$WORK/tc/$node_name/bin/node
 
 # -Oz: the download counts more than the run time (numbers in STATE). The new wasm exceptions carry setjmp/longjmp, because a
 # JavaScript frame between PHP and its caller would forbid to suspend (JSPI).
@@ -66,10 +66,12 @@ unpack() { # unpack FILE FOLDER: once for each file
 tools() {
   unpack "$em_file" "$WORK/tc"
   unpack "$node_name.tar.xz" "$WORK/tc"
-  cat > "$WORK/tc/emconfig.py" <<END
-LLVM_ROOT = '$WORK/tc/install/bin'
-BINARYEN_ROOT = '$WORK/tc/install'
-NODE_JS = '$node'
+  # Emscripten runs this file as Python. The folders come from the environment, so no path is a part of the program.
+  cat > "$EM_CONFIG" <<'END'
+import os
+LLVM_ROOT = os.path.join(os.path.dirname(os.environ['EM_CONFIG']), 'install', 'bin')
+BINARYEN_ROOT = os.path.join(os.path.dirname(os.environ['EM_CONFIG']), 'install')
+NODE_JS = os.environ['NODE_OF_BUILD']
 END
   [ -d "$EM_CACHE" ] || cp -a "$em/cache" "$EM_CACHE"
 }
@@ -188,7 +190,7 @@ link() {
   ls -l "$WORK/out/${OUT:-php.wasm}"
 }
 
-pack() { "$node" --experimental-wasm-exnref "$here/pack.mjs" "$WORK/out" "$WORK"; }
+pack() { "$NODE_OF_BUILD" --experimental-wasm-exnref "$here/pack.mjs" "$WORK/out" "$WORK"; }
 
 for stage in "${@:-all}"; do
   case $stage in

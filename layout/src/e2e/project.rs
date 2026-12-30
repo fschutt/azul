@@ -52,11 +52,12 @@ use serde_json::{json, Value};
 
 use super::{
     builder::{self, BuilderDocument, BuilderReply, BuilderSession, Remount},
+    names,
     replace::{put_all, save_all, Content, NewFile, Outcome, Replace, SavedFile, ASIDE},
 };
 use crate::{
     settings::PlatformEnv,
-    zip::{components_below, PathRefusal, ZipReadConfig, ZipReadError},
+    zip::{components_below, names_a_file_on_windows, PathRefusal, ZipReadConfig, ZipReadError},
 };
 
 /// The manifest file at the project root.
@@ -575,7 +576,7 @@ impl ProjectSession {
                 ))
             }
         };
-        write_bytes(&path, &norm, &bytes)?;
+        write_bytes(&path, &norm, &bytes, Over::TheOldFile)?;
         Ok((norm, bytes.len()))
     }
 
@@ -590,7 +591,7 @@ impl ProjectSession {
         if directory {
             std::fs::create_dir_all(&path).map_err(|e| format!("cannot create {norm:?}: {e}"))?;
         } else {
-            write_bytes(&path, &norm, content.unwrap_or("").as_bytes())?;
+            write_bytes(&path, &norm, content.unwrap_or("").as_bytes(), Over::NoFile)?;
         }
         Ok(json!({ "path": norm, "kind": if directory { "dir" } else { "file" } }))
     }
@@ -970,10 +971,6 @@ impl ProjectSession {
         if parts.iter().any(|part| is_skipped(part)) {
             return Ok(Place::Skipped);
         }
-        // (there it names a second stream of a file, or a folder in another way)
-        if cfg!(windows) && parts.iter().any(|part| part.contains(':')) {
-            return Err("a file name has no ':' on Windows".to_string());
-        }
         for part in &mut parts {
             if let Some(name) = disk.name_in(&dir, part) {
                 *part = name;
@@ -1134,6 +1131,9 @@ pub(super) fn rel_components(rel: &str) -> Result<Vec<String>, String> {
         Err(PathRefusal::LeavesTheFolder) => Err(format!(
             "{rel:?} contains '..'; a path may not leave the root folder it is read under"
         )),
+        Err(PathRefusal::NoFileOnWindows) => Err(format!(
+            "{rel:?} has a name that Windows keeps for a device or for a second content of a file"
+        )),
     }
 }
 
@@ -1157,9 +1157,15 @@ pub(super) fn ensure_inside(root: &Path, path: &Path, rel: &str) -> Result<PathB
     }
 }
 
-/// A library or component name that is one plain path segment.
+/// A library or component name that is one plain path segment. On Windows it is also no name of a device: a component
+/// called `aux` there is said to be not saved, and the others are saved.
 fn is_safe_segment(s: &str) -> bool {
-    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0', ':'])
+    is_safe_segment_on(s, cfg!(windows))
+}
+
+fn is_safe_segment_on(s: &str, on_windows: bool) -> bool {
+    let is_plain = !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0', ':']);
+    is_plain && (!on_windows || names_a_file_on_windows(s))
 }
 
 fn expand_home(p: &str, platform: &PlatformEnv) -> PathBuf {
@@ -1175,7 +1181,17 @@ fn folder_name(p: &Path) -> String {
     p.file_name().map_or_else(|| "project".to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-fn write_bytes(path: &Path, norm: &str, bytes: &[u8]) -> Result<(), String> {
+/// Whether [`write_bytes`] may write over a file that is there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Over {
+    /// The new content takes the place of the old one.
+    TheOldFile,
+    /// The file must be new. The system says so in the same step that makes it, so a file that another
+    /// program made a moment ago is kept.
+    NoFile,
+}
+
+fn write_bytes(path: &Path, norm: &str, bytes: &[u8], over: Over) -> Result<(), String> {
     if bytes.len() > MAX_WRITE {
         return Err(format!("{norm:?} is larger than {MAX_WRITE} bytes"));
     }
@@ -1183,7 +1199,14 @@ fn write_bytes(path: &Path, norm: &str, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create the folder for {norm:?}: {e}"))?;
     }
-    std::fs::write(path, bytes).map_err(|e| format!("cannot write {norm:?}: {e}"))
+    let written = match over {
+        Over::TheOldFile => std::fs::write(path, bytes),
+        Over::NoFile => std::fs::File::create_new(path).and_then(|mut file| std::io::Write::write_all(&mut file, bytes)),
+    };
+    written.map_err(|e| match (over, e.kind()) {
+        (Over::NoFile, std::io::ErrorKind::AlreadyExists) => format!("{norm:?} already exists"),
+        _ => format!("cannot write {norm:?}: {e}"),
+    })
 }
 
 fn read_json(path: &Path) -> Result<(Value, Content), String> {
@@ -1671,6 +1694,8 @@ pub(super) fn upsert_component(
     library: &str,
     def: ComponentDef,
 ) -> Result<(), String> {
+    names::check_library(map, library)?;
+    names::check_component(map, library, def.id.name.as_str())?;
     let empty = ComponentLibraryVec::from_const_slice(&[]);
     let mut libs = core::mem::replace(&mut map.libraries, empty).into_library_owned_vec();
     let name = def.id.name.as_str().to_string();
@@ -1747,6 +1772,17 @@ mod tests {
         for s in ["", ".", "..", "a/b", "a\\b", "c:", "a\0"] {
             assert!(!is_safe_segment(s), "{s:?}");
         }
+    }
+
+    /// A project from a Mac can have a component called `aux`. On Windows one such name must not stop the others from
+    /// being saved, so it is sorted out by its name and does not come as far as its path.
+    #[test]
+    fn a_device_of_windows_is_no_safe_segment_there() {
+        for s in ["aux", "con", "NUL", "com1"] {
+            assert!(!is_safe_segment_on(s, true), "{s:?}");
+            assert!(is_safe_segment_on(s, false), "{s:?}");
+        }
+        assert!(is_safe_segment_on("auxiliary", true));
     }
 
     #[test]
@@ -1937,3 +1973,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "project_files_test.rs"]
+mod project_files_test;

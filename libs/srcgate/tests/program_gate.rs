@@ -51,7 +51,6 @@ static LEFT_OUT: &[(&str, &str)] = &[
     ("libs/localai/bench", "a measurement that a person starts by hand"),
     ("scripts/site_screens/samples/", "text that a picture shows"),
     ("tests", "tests only"),
-    ("webrender/swgl", "a draft that is not built: some of its modules have no file"),
 ];
 
 /// The functions of the system that start a program or become it.

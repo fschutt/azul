@@ -163,6 +163,7 @@ azctl-what-year = das Jahr
 azctl-what-slot = der Platz
 azctl-what-count = die Anzahl
 azctl-form-missing = { $what } fehlt
+azctl-form-is-a-switch = { $what } „{ $value }“ beginnt mit „-“
 azctl-form-not-positive = { $what } „{ $id }“ ist keine Zahl über null
 azctl-form-not-number = { $what }: „{ $text }“ ist keine Zahl
 azctl-form-not-whole = { $what }: „{ $text }“ ist keine ganze Zahl

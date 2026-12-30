@@ -26,6 +26,16 @@ fn model() -> Workspace {
 }
 
 #[test]
+fn a_new_website_is_asked_first_where_it_comes_from() {
+    let _words = crate::l10n::in_english();
+    let (stage, model) = (Stage::new("account:me"), model());
+    let first = sheet(&NewUi::default(), &model, &stage.facts(), &app(), &NewSheet::From).1;
+    for id in ["workspace-newsite-open", "workspace-page-open-file", "workspace-page-add", "workspace-sheet-cancel"] {
+        assert!(has_id(&first, id), "{id}");
+    }
+}
+
+#[test]
 fn the_form_is_one_page_with_the_databases_that_are_free() {
     let _words = crate::l10n::in_english();
     let (stage, model) = (Stage::new("account:me"), model());

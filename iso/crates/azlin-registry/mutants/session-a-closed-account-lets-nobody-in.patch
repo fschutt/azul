@@ -1,0 +1,18 @@
+# row: session-a-closed-account-lets-nobody-in
+# why: the owner of an archived account can neither delete it nor stop a deletion, because he gets no credential
+# killers: azlin-registry:a_closed_account_lets_those_in_who_may_end_it,
+#   azlin-registry:the_paper_of_an_owner_opens_an_archived_account_for_its_deletion
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -557,7 +557,9 @@
+         other => (other, None),
+     };
+     let access = match (access(account, ctx.now), left) {
+-        (DriveAccess::Closed, Left::All) if ends_it(&cmd.subject, role) => DriveAccess::Closed,
++        (DriveAccess::Closed, Left::All) if false && ends_it(&cmd.subject, role) => {
++            DriveAccess::Closed
++        }
+         (DriveAccess::Closed, _) => {
+             return Err(match over {
+                 Some(until) => RefreshRefusal::AccountBanned { until },

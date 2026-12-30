@@ -59,12 +59,12 @@ impl Said {
 /// The word of the owner about the files and the secrets from before.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(feature = "install"), allow(dead_code))]
 pub(super) enum Chosen {
     Empty,
     /// The site takes over what this server has.
     FromBefore(String),
-    /// What he said before, for a server that did not hear it.
+    /// What he said before, for a server that did not hear it. Only a program that signs has it.
+    #[cfg(feature = "install")]
     AsSigned(netsite::Start),
 }
 
@@ -211,7 +211,7 @@ pub(super) fn decide(question: &Question<'_>, ask: &mut dyn FnMut(&str) -> bool,
 /// # Errors
 ///
 /// A refusal (2, `said-in-the-network`) for a flag that says something else.
-#[cfg_attr(not(feature = "install"), allow(dead_code))]
+#[cfg(feature = "install")]
 pub(super) fn once_more(listing: &Listing, host: &str, network: &str, signed: &netsite::Start, said: &Said) -> Result<Option<Word>, Failure> {
     match (signed, said.answer) {
         (netsite::Start::Empty, Some(answer @ Answer::FromBefore)) | (netsite::Start::FromBefore(_), Some(answer @ Answer::Empty)) => {
@@ -242,6 +242,7 @@ pub(super) fn who_knows(listing: &Listing, host: &str, word: &Word) -> String {
             return format!("{host}: begins without what {} may have of it from the network before. It stays there: when the server is there again, azproxy site list names it\n", silent.join(", "));
         }
         Chosen::Empty => return format!("{host}: begins without the files from the network before. They stay on {}\n", word.waiting.join(", ")),
+        #[cfg(feature = "install")]
         Chosen::AsSigned(_) => return format!("{host}: {} gets the answer about the files from the network before that was given already\n", word.waiting.join(", ")),
     };
     let keys: Vec<String> = that_ask(listing, host).into_iter().filter(|(name, _)| name == server).flat_map(|(_, former)| former.keys.clone()).collect();
@@ -286,8 +287,12 @@ fn note(store: &Store, env: &Env, host: &str, answer: Answer) -> Result<String, 
 /// The word of a deploy to the state folder `store`.
 pub(super) fn note_here(store: &Store, env: &Env, host: &str, chosen: &Chosen) -> Result<(), Failure> {
     let answer = match chosen {
-        Chosen::Empty | Chosen::AsSigned(netsite::Start::Empty) => Answer::Empty,
-        Chosen::FromBefore(_) | Chosen::AsSigned(netsite::Start::FromBefore(_)) => Answer::FromBefore,
+        Chosen::Empty => Answer::Empty,
+        Chosen::FromBefore(_) => Answer::FromBefore,
+        #[cfg(feature = "install")]
+        Chosen::AsSigned(netsite::Start::Empty) => Answer::Empty,
+        #[cfg(feature = "install")]
+        Chosen::AsSigned(netsite::Start::FromBefore(_)) => Answer::FromBefore,
     };
     note(store, env, host, answer).map(|_line| ())
 }

@@ -17,16 +17,18 @@ use std::{
 use azlin_tls_server::pki::{self, Pki};
 use azul::web::{
     config::{parse_web_config, WebConfig, WebConfigError},
+    html_render::render_initial_page,
     http1::*,
     server::{room_for, serve, Limits, RenderedRoute, WebServerState, SPARE_FILES},
     tls::{unix_now, Refresh, WebTls},
 };
 use azul_core::{
-    callbacks::{LayoutCallback, LayoutCallbackInfo},
-    dom::Dom,
-    refany::RefAny,
-    resources::AppConfig,
+    callbacks::{CoreCallback, LayoutCallback, LayoutCallbackInfo, Update},
+    dom::{AttributeNameValue, AttributeType, Dom, NodeType},
+    refany::{OptionRefAny, RefAny},
+    resources::{AppConfig, ImageRef, NamedFont, RawImage, RawImageData, RawImageFormat},
 };
+use azul_layout::callbacks::CallbackInfo;
 use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, StreamOwned};
 
 #[path = "../src/web/http1_test.rs"]
@@ -399,7 +401,7 @@ fn a_clear_server_stays_one_and_keeps_connections() {
     let address = start_clear("");
     let mut stream = connect(address);
     // Two requests in one write are two answers, in order.
-    let two = format!("{}{}", get("a.test"), "HEAD / HTTP/1.1\r\nHost: a.test\r\n\r\n");
+    let two = format!("{}{}", get("localhost"), "HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n");
     stream.write_all(two.as_bytes()).unwrap();
     let (head, body) = read_answer(&mut stream, true);
     assert_eq!(body, PAGE.as_bytes());
@@ -407,23 +409,23 @@ fn a_clear_server_stays_one_and_keeps_connections() {
     let (head, _) = read_answer(&mut stream, false);
     assert!(head.starts_with("HTTP/1.1 200") && head.contains(&format!("Content-Length: {}", PAGE.len())), "{head}");
     // A HEAD has no body, so the next answer begins right after the head.
-    let (head, _) = ask(&mut stream, "GET /favicon.ico HTTP/1.1\r\nHost: a.test\r\n\r\n");
+    let (head, _) = ask(&mut stream, "GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n");
     assert!(head.starts_with("HTTP/1.1 204"), "{head}");
-    let (head, body) = ask(&mut stream, "GET /az/mini.0.wasm HTTP/1.1\r\nHost: a.test\r\nAccept-Encoding: br\r\n\r\n");
+    let (head, body) = ask(&mut stream, "GET /az/mini.0.wasm HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\n\r\n");
     assert!(head.contains("Content-Encoding: br") && head.contains("Vary: Accept-Encoding"), "{head}");
     assert!(body.len() < 5000);
-    let (head, _) = ask(&mut stream, "GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n");
+    let (head, _) = ask(&mut stream, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     assert!(head.contains("Connection: close"), "{head}");
     assert!(is_closed(&mut stream));
 }
 
 #[test]
 fn a_body_is_never_read_as_the_next_request() {
-    let address = start_clear("?max_body=1000");
-    let inner = get("a.test");
+    let address = start_clear("?max_body=1000&auth_token=s3cr3t");
+    let inner = get("localhost");
     let sent = |first: &str| {
         let mut stream = connect(address);
-        stream.write_all(format!("{first}\r\nHost: a.test\r\n\r\n{inner}").as_bytes()).unwrap();
+        stream.write_all(format!("{first}\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\n\r\n{inner}").as_bytes()).unwrap();
         let (head, _) = read_answer(&mut stream, true);
         (head, stream)
     };
@@ -431,7 +433,7 @@ fn a_body_is_never_read_as_the_next_request() {
     let (head, mut stream) =
         sent(&format!("POST /az/exec/1 HTTP/1.1\r\nContent-Length: {}", inner.len()));
     assert!(head.starts_with("HTTP/1.1 200") && head.contains("keep-alive"), "{head}");
-    let (_, body) = ask(&mut stream, &get("a.test"));
+    let (_, body) = ask(&mut stream, &get("localhost"));
     assert_eq!(body, PAGE.as_bytes());
     for (first, status) in [
         (format!("GET / HTTP/1.1\r\nContent-Length: {}", inner.len()), 404),
@@ -451,7 +453,7 @@ fn a_body_is_never_read_as_the_next_request() {
 fn a_head_over_the_cap_is_refused() {
     let address = start_clear("");
     let mut stream = connect(address);
-    let big = format!("GET / HTTP/1.1\r\nHost: a.test\r\nX: {}\r\n\r\n", "x".repeat(MAX_HEAD_BYTES));
+    let big = format!("GET / HTTP/1.1\r\nHost: localhost\r\nX: {}\r\n\r\n", "x".repeat(MAX_HEAD_BYTES));
     let (head, _) = ask(&mut stream, &big);
     assert!(head.starts_with("HTTP/1.1 431 "), "{head}");
 }
@@ -460,13 +462,13 @@ fn a_head_over_the_cap_is_refused() {
 fn one_connection_over_the_limit_is_told_so() {
     let address = start_clear("?max_connections=1");
     let mut first = connect(address);
-    ask(&mut first, &get("a.test"));
-    let (head, _) = ask(&mut connect(address), &get("a.test"));
+    ask(&mut first, &get("localhost"));
+    let (head, _) = ask(&mut connect(address), &get("localhost"));
     assert!(head.starts_with("HTTP/1.1 503 "), "{head}");
     drop(first);
     for _ in 0..200 {
         std::thread::sleep(Duration::from_millis(20));
-        if ask(&mut connect(address), &get("a.test")).0.starts_with("HTTP/1.1 200") {
+        if ask(&mut connect(address), &get("localhost")).0.starts_with("HTTP/1.1 200") {
             return;
         }
     }
@@ -496,15 +498,15 @@ fn a_client_that_does_nothing_loses_its_place() {
     let files = Files::new("silent");
     files.put(&long(&["example.test"], 1));
     let (over_tls, _tls) = start_tls_with(&files, "", short());
-    let clear = start_clear_with("", short());
-    let body = "POST /az/exec/1 HTTP/1.1\r\nHost: a.test\r\nContent-Length: 16777216\r\n\r\n";
+    let clear = start_clear_with("?auth_token=s3cr3t", short());
+    let body = "POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 16777216\r\n\r\n";
     for (address, sent, what) in [
         (over_tls, "", "nothing on the HTTPS port"),
         (over_tls, "\u{16}\u{3}\u{1}", "the beginning of a handshake"),
         (over_tls, "GET / HT", "half a clear request on the HTTPS port"),
         (clear, "", "nothing"),
         (clear, "GET / HT", "half a request"),
-        (clear, get("a.test").as_str(), "nothing after an answer"),
+        (clear, get("localhost").as_str(), "nothing after an answer"),
         (clear, body, "a big body that does not come"),
     ] {
         let held = held(address, sent);
@@ -518,9 +520,9 @@ fn a_client_that_does_nothing_loses_its_place() {
 
 #[test]
 fn a_body_that_comes_in_drops_gets_no_more_than_the_time_of_its_bytes() {
-    let address = start_clear_with("", short());
+    let address = start_clear_with("?auth_token=s3cr3t", short());
     let mut stream = connect(address);
-    let head = "POST /az/exec/1 HTTP/1.1\r\nHost: a.test\r\nContent-Length: 16777216\r\n\r\n";
+    let head = "POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 16777216\r\n\r\n";
     stream.write_all(head.as_bytes()).unwrap();
     let since = Instant::now();
     // Each byte comes in time for `stall`, and all of them stand for no second of their own.
@@ -534,21 +536,21 @@ fn a_body_that_comes_in_drops_gets_no_more_than_the_time_of_its_bytes() {
 fn an_old_connection_ends_with_its_next_answer() {
     let limits = Limits { age: Duration::ZERO, ..Limits::default() };
     let mut stream = connect(start_clear_with("", limits));
-    let (head, body) = ask(&mut stream, &get("a.test"));
+    let (head, body) = ask(&mut stream, &get("localhost"));
     assert!(head.contains("Connection: close") && body == PAGE.as_bytes(), "{head}");
     assert!(is_closed(&mut stream));
     let limits = Limits { requests: 2, ..Limits::default() };
     let mut stream = connect(start_clear_with("", limits));
-    assert!(ask(&mut stream, &get("a.test")).0.contains("keep-alive"));
-    assert!(ask(&mut stream, &get("a.test")).0.contains("Connection: close"));
+    assert!(ask(&mut stream, &get("localhost")).0.contains("keep-alive"));
+    assert!(ask(&mut stream, &get("localhost")).0.contains("Connection: close"));
     assert!(is_closed(&mut stream));
 }
 
 #[test]
 fn a_client_that_waits_for_a_word_before_its_body_gets_it() {
-    let mut stream = connect(start_clear("?max_body=1000"));
+    let mut stream = connect(start_clear("?max_body=1000&auth_token=s3cr3t"));
     let post = |length: usize| {
-        format!("POST /az/exec/1 HTTP/1.1\r\nHost: a.test\r\nExpect: 100-continue\r\nContent-Length: {length}\r\n\r\n")
+        format!("POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\nExpect: 100-continue\r\nContent-Length: {length}\r\n\r\n")
     };
     let (head, _) = ask(&mut stream, &post(3));
     assert_eq!(head, "HTTP/1.1 100 Continue\r\n\r\n");
@@ -639,6 +641,56 @@ fn the_app() {
     azul::desktop::app::App::create(data, AppConfig::create()).run(window);
 }
 
+/// A picture of one pixel; `shade` tells it from the others.
+fn picture(shade: u8) -> Dom {
+    let raw = RawImage {
+        pixels: RawImageData::U8(vec![shade, 0, 0, 255].into()),
+        width: 1,
+        height: 1,
+        premultiplied_alpha: false,
+        data_format: RawImageFormat::RGBA8,
+        tag: Vec::new().into(),
+    };
+    Dom::create_image(ImageRef::new_rawimage(raw).unwrap())
+}
+
+/// A page with these pictures.
+fn gallery(shades: impl Iterator<Item = u8>) -> Dom {
+    shades.fold(Dom::create_body(), |page, shade| page.with_child(picture(shade)))
+}
+
+extern "C" fn layout_of_two_pictures(_: RefAny, _: LayoutCallbackInfo) -> Dom {
+    gallery(1..3)
+}
+
+/// More than ten: the address of the second picture began like that of the eleventh.
+extern "C" fn layout_of_twelve_pictures(_: RefAny, _: LayoutCallbackInfo) -> Dom {
+    gallery(100..112)
+}
+
+type Layout = extern "C" fn(RefAny, LayoutCallbackInfo) -> Dom;
+
+fn callback(layout: Layout) -> LayoutCallback {
+    LayoutCallback::create(layout as azul_core::callbacks::LayoutCallbackType)
+}
+
+/// No test, as [`the_app`], with two pages.
+#[test]
+fn the_app_of_two_pages() {
+    if std::env::var_os(IS_THE_APP).is_none() {
+        return;
+    }
+    let mut data = RefAny::new(0u32);
+    data.set_serialize_fn(state_as_json as usize);
+    let mut config = AppConfig::create();
+    config.add_route("/", callback(layout_of_two_pictures));
+    config.add_route("/more", callback(layout_of_twelve_pictures));
+    let window = azul_layout::window_state::WindowCreateOptions::create(
+        layout_of_two_pictures as azul_core::callbacks::LayoutCallbackType,
+    );
+    azul::desktop::app::App::create(data, config).run(window);
+}
+
 /// The process of [`the_app`], ended with the test.
 struct App(Child);
 
@@ -649,8 +701,13 @@ impl App {
 
     /// `log` is the value of `AZ_LOG`.
     fn start_with(address: &str, log: &str) -> Self {
+        Self::start_as("the_app", address, log)
+    }
+
+    /// `app` is the name of the function that is the app.
+    fn start_as(app: &str, address: &str, log: &str) -> Self {
         let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "the_app", "--nocapture"])
+            .args(["--exact", app, "--nocapture"])
             .env(IS_THE_APP, "1")
             .env("AZ_BACKEND", address)
             .env("AZ_LOG", log)
@@ -777,7 +834,7 @@ fn a_server_whose_port_is_taken_says_so_and_ends_with_an_error() {
 fn the_right_token_is_let_in_and_a_near_one_is_not() {
     let mut stream = connect(start_clear("?auth_token=s3cr3t"));
     let mut post = |authorization: &str| {
-        let request = format!("POST /az/exec/1 HTTP/1.1\r\nHost: a.test\r\n{authorization}Content-Length: 0\r\n\r\n");
+        let request = format!("POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Length: 0\r\n\r\n");
         ask(&mut stream, &request).0
     };
     for (authorization, status) in [
@@ -791,6 +848,241 @@ fn the_right_token_is_let_in_and_a_near_one_is_not() {
         let head = post(authorization);
         assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{authorization:?}: {head}");
     }
+}
+
+/// A callback of the app that counts how often it ran.
+extern "C" fn count(mut data: RefAny, _: CallbackInfo) -> Update {
+    if let Some(mut presses) = data.downcast_mut::<u32>() {
+        *presses += 1;
+    }
+    Update::DoNothing
+}
+
+/// A web page that the person looks at sends a form to the port of the app: a browser asks nobody before it does. Another account of this
+/// computer needs no browser for it. Neither has the token, and without a token of the server nobody presses its buttons.
+#[test]
+fn a_page_of_another_site_presses_no_button() {
+    let presses = |more: &str, headers: &str| {
+        let mut state = state(parse_web_config(&format!("web://127.0.0.1:0{more}")).unwrap(), None, Limits::default());
+        let button = CoreCallback { cb: count as usize, ctx: OptionRefAny::None };
+        state.rendered_routes.get_mut("/").unwrap().callback_index.insert(1, button);
+        let data = Arc::clone(&state.app_data);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || serve(&listener, state).unwrap());
+        let (head, _) = ask(&mut connect(address), &format!("POST /az/exec/1 HTTP/1.1\r\n{headers}Content-Length: 0\r\n\r\n"));
+        let ran = *data.lock().unwrap().downcast_ref::<u32>().unwrap();
+        (head.split(' ').nth(1).unwrap().to_string(), ran)
+    };
+    let refused = |status: &str| (status.to_string(), 0);
+    assert_eq!(presses("", "Host: 127.0.0.1\r\nOrigin: https://evil.example\r\n"), refused("403"));
+    assert_eq!(presses("", "Host: 127.0.0.1\r\n"), refused("403"));
+    assert_eq!(presses("?auth_token=s3cr3t", "Host: 127.0.0.1\r\nOrigin: https://evil.example\r\n"), refused("401"));
+    assert_eq!(presses("?auth_token=s3cr3t", "Host: evil.example\r\n"), refused("403"));
+    // whoever has the token does
+    assert_eq!(presses("?auth_token=s3cr3t", "Host: 127.0.0.1\r\nAuthorization: Bearer s3cr3t\r\n"), ("200".to_string(), 1));
+}
+
+/// The owner of a site lets its name point to 127.0.0.1. For the browser his page and the app are then one site, and his page could read
+/// the state of the app.
+#[test]
+fn a_site_whose_name_points_here_reads_nothing() {
+    let mut stream = connect(start_clear(""));
+    let (head, body) = ask(&mut stream, &get("evil.example:8080"));
+    assert!(head.starts_with("HTTP/1.1 403 ") && body != PAGE.as_bytes(), "{head}");
+    for host in ["localhost:8080", "127.0.0.1:8080", "[::1]:8080"] {
+        assert_eq!(ask(&mut stream, &get(host)).1, PAGE.as_bytes(), "{host}");
+    }
+}
+
+/// A state with a text from someone else, for example the title of a shared calendar entry.
+extern "C" fn note_as_json(_: RefAny) -> azul_core::json::Json {
+    azul_core::json::Json::string("</script><script>steal()</script>")
+}
+
+/// A mail that an app shows: its elements and its attributes come from the sender.
+extern "C" fn layout_of_a_mail(_: RefAny, _: LayoutCallbackInfo) -> Dom {
+    let custom = |name: &str, value: &str| AttributeType::Custom(AttributeNameValue { attr_name: name.into(), value: value.into() });
+    let text = |tag: NodeType, text: &str| Dom::create_node(tag).with_child(Dom::create_text_do_not_use_without_block_level_wrapper(text));
+    Dom::create_body()
+        .with_child(text(NodeType::P, "<script>steal()</script>"))
+        .with_child(text(NodeType::Script, "steal()"))
+        .with_child(Dom::create_node(NodeType::Base).with_attribute(AttributeType::Href("https://evil.example/".into())))
+        .with_child(Dom::create_node(NodeType::A).with_attribute(AttributeType::Href("javascript:steal()".into())))
+        .with_child(Dom::create_node(NodeType::A).with_attribute(AttributeType::Href("https://example.org/a".into())))
+        .with_child(Dom::create_node(NodeType::Div).with_attribute(custom("onclick", "steal()")))
+        .with_child(Dom::create_node(NodeType::Div).with_attribute(custom("x><script>steal()</script><b", "1")))
+        .with_child(Dom::create_node(NodeType::Div).with_attribute(custom("data-az-cb", "0")))
+}
+
+#[test]
+fn a_text_of_the_app_is_never_a_script_of_its_page() {
+    let page = |make: extern "C" fn(RefAny, LayoutCallbackInfo) -> Dom, data: &RefAny| {
+        let layout = LayoutCallback::create(make as azul_core::callbacks::LayoutCallbackType);
+        render_initial_page(data, &layout, &Default::default(), &Arc::default(), None, &[], None, &[]).html
+    };
+    let mut data = RefAny::new([0xabu8; 32]);
+    data.set_serialize_fn(note_as_json as usize);
+    let empty = page(layout, &data);
+    let mail = page(layout_of_a_mail, &data);
+    // the state and the loader, which the library writes itself
+    assert_eq!((empty.matches("<script").count(), empty.matches("</script").count()), (2, 2), "{empty}");
+    assert_eq!((mail.matches("<script").count(), mail.matches("</script").count()), (2, 2), "{mail}");
+    for harm in ["javascript:", "onclick=\"steal", "<base", "data-az-cb"] {
+        let (there, already) = (mail.matches(harm).count(), empty.matches(harm).count());
+        assert_eq!(there, already, "{harm}: {mail}");
+    }
+    assert!(mail.contains("href=\"https://example.org/a\""), "{mail}");
+    // The client reads the text as the app wrote it, and nothing of the memory behind it.
+    let block = mail.split_once("type=\"application/json\">").unwrap().1.split_once("</script>").unwrap().0;
+    let state: serde_json::Value = serde_json::from_str(block).unwrap();
+    assert_eq!(state["json"], "</script><script>steal()</script>");
+    assert!(!mail.contains("abababab"), "the page shows the memory of the state: {block}");
+}
+
+/// Where the pictures of a page are, in the order of the page.
+fn pictures(page: &str) -> Vec<String> {
+    let of = |rest: &str| rest.split_once("src=\"").and_then(|(_, rest)| rest.split_once('"')).unwrap().0.to_string();
+    page.split("<img ").skip(1).map(of).collect()
+}
+
+/// The pictures that this page of an app has to show, in the order of the page.
+fn shown_by(layout: Layout, data: &RefAny) -> Vec<Vec<u8>> {
+    let page = render_initial_page(data, &callback(layout), &Default::default(), &Arc::default(), None, &[], None, &[]);
+    let of = |address: &String| page.images.iter().find(|image| *address == format!("/az/img/{}", image.id)).unwrap().data.clone();
+    pictures(&page.html).iter().map(of).collect()
+}
+
+fn get_from(address: SocketAddr, path: &str) -> (String, Vec<u8>) {
+    ask(&mut connect(address), &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+}
+
+/// The numbers of the second page are moved behind those of the first one. A picture that was moved twice was one of another page.
+#[test]
+fn each_page_of_an_app_shows_its_own_pictures() {
+    let at = free_port();
+    let mut app = App::start_as("the_app_of_two_pages", &format!("web://{at}"), "error");
+    let said = app.said("Listening on");
+    assert!(said.contains("Listening on"), "{said}");
+    let answers = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        TcpStream::connect(at).is_ok()
+    });
+    assert!(answers, "the server answers");
+    let data = RefAny::new(0u32);
+    for (path, layout, count) in [("/", layout_of_two_pictures as Layout, 2), ("/more", layout_of_twelve_pictures as Layout, 12)] {
+        let page = String::from_utf8(get_from(at, path).1).unwrap();
+        let shown: Vec<Vec<u8>> = pictures(&page).iter().map(|address| get_from(at, address).1).collect();
+        assert_eq!(shown.len(), count, "{path}");
+        assert!(shown == shown_by(layout, &data), "{path} shows the pictures of another page: {:?}", pictures(&page));
+    }
+}
+
+/// How often the button was pressed, as a picture, and one that stays.
+extern "C" fn layout_of_a_counter(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
+    let presses = *data.downcast_ref::<u32>().unwrap();
+    gallery([presses as u8, 200].into_iter())
+}
+
+#[test]
+fn the_page_after_a_press_shows_its_own_pictures_and_the_new_one() {
+    let token = "?auth_token=s3cr3t";
+    let mut state = state(parse_web_config(&format!("web://127.0.0.1:0{token}")).unwrap(), None, Limits::default());
+    let font = NamedFont::new("Own".into(), vec![1u8, 2, 3].into());
+    state.layout_callback = callback(layout_of_a_counter);
+    let first = render_initial_page(&RefAny::new(0u32), &state.layout_callback, &Default::default(), &Arc::default(), None, &[], None, &[font.clone()]);
+    // the server has the files of another page before these, so it moved their numbers by one
+    state.images = first.images.clone();
+    state.fonts = first.fonts.clone();
+    state.images.iter_mut().for_each(|image| image.id += 1);
+    state.fonts.iter_mut().for_each(|font| font.id += 1);
+    state.config.bundled_fonts = vec![font].into();
+    let button = CoreCallback { cb: count as usize, ctx: OptionRefAny::None };
+    state.rendered_routes.get_mut("/").unwrap().callback_index.insert(1, button);
+    let served = (state.images[1].clone(), state.fonts[0].id);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, state).unwrap());
+
+    let press = "POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 0\r\n\r\n";
+    let page = String::from_utf8(ask(&mut connect(address), press).1).unwrap();
+    let wanted = shown_by(layout_of_a_counter, &RefAny::new(1u32));
+    let new = format!("data:{};base64,{}", served.0.content_type, azul_layout::callbacks::base64_encode(&wanted[0]));
+    assert_eq!(pictures(&page), [new, format!("/az/img/{}", served.0.id)]);
+    assert!(served.0.data == wanted[1]);
+    assert!(page.contains(&format!("url(\"/az/font/{}\")", served.1)), "the font has the address of the server");
+}
+
+/// The answer was the first page of the app, whichever page the press came from.
+#[test]
+fn a_press_is_answered_with_the_page_that_it_came_from() {
+    let mut state = state(parse_web_config("web://127.0.0.1:0?auth_token=s3cr3t").unwrap(), None, Limits::default());
+    for (pattern, layout) in [("/", layout_of_two_pictures as Layout), ("/more", layout_of_twelve_pictures as Layout)] {
+        state.config.add_route(pattern, callback(layout));
+        let route = RenderedRoute {
+            pattern: pattern.to_string(),
+            html: PAGE.to_string(),
+            layout_callback: callback(layout),
+            callback_index: HashMap::new(),
+        };
+        state.rendered_routes.insert(pattern.to_string(), route);
+    }
+    state.layout_callback = callback(layout_of_two_pictures);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, state).unwrap());
+    for (path, count) in [("/", 2), ("/more", 12)] {
+        let press = format!("POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nReferer: http://localhost{path}\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 0\r\n\r\n");
+        let page = String::from_utf8(ask(&mut connect(address), &press).1).unwrap();
+        assert_eq!(pictures(&page).len(), count, "{path}");
+    }
+}
+
+/// Which page came was a matter of chance, another one after each start of the server.
+#[test]
+fn an_app_without_a_start_page_shows_its_first_one() {
+    let mut state = state(parse_web_config("web://127.0.0.1:0?auth_token=s3cr3t").unwrap(), None, Limits::default());
+    state.rendered_routes.clear();
+    let others = (0..20).map(|number| format!("/other/{number}"));
+    for pattern in ["/more".to_string(), "/:kind/:id".to_string(), "/note/:id".to_string()].into_iter().chain(others) {
+        let layout = if pattern == "/more" { layout_of_twelve_pictures as Layout } else { layout_of_two_pictures as Layout };
+        state.config.add_route(pattern.clone(), callback(layout));
+        let route = RenderedRoute {
+            pattern: pattern.clone(),
+            html: format!("the page of {pattern}"),
+            layout_callback: callback(layout),
+            callback_index: HashMap::new(),
+        };
+        state.rendered_routes.insert(pattern, route);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, state).unwrap());
+    let read = |request: &str| String::from_utf8(ask(&mut connect(address), request).1).unwrap();
+    let get = |path: &str| read(&format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\n\r\n"));
+    assert_eq!(get("/"), "the page of /more");
+    assert_eq!(get("/other/7"), "the page of /other/7");
+    // the more exact pattern
+    assert_eq!(get("/note/7"), "the page of /note/:id");
+    let page = read("POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 0\r\n\r\n");
+    assert_eq!(pictures(&page).len(), 12, "no Referer");
+}
+
+/// A browser keeps a file for a year, so a picture that changed needs another address.
+#[test]
+fn a_picture_has_the_address_of_its_content() {
+    let addresses = |presses: u32| {
+        let page = render_initial_page(&RefAny::new(presses), &callback(layout_of_a_counter), &Default::default(), &Arc::default(), None, &[], None, &[]);
+        (pictures(&page.html), page.images.len())
+    };
+    let ((one, _), (two, _)) = (addresses(1), addresses(2));
+    assert!(one[0] != two[0] && one[1] == two[1], "{one:?} {two:?}");
+    // the same picture twice is one file
+    let (same, files) = addresses(200);
+    assert_eq!((&same[0], files), (&same[1], 1));
+    // all are of one length, and moving one never makes it another one
+    let number = |address: &str| address.strip_prefix("/az/img/").unwrap().parse::<usize>().unwrap();
+    assert!(one.iter().chain(&two).all(|address| address.len() == "/az/img/".len() + 18 && number(address) % 1_000_000 == 0), "{one:?}");
 }
 
 /// `tls_key=$KEY` with the key in KEY and not a path: the message about the path must not print it.

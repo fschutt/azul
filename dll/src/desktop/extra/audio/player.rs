@@ -14,6 +14,8 @@ use super::playback::{
     apply_gain, chunk_peaks, remix, LevelHistory, LinearResampler, Rechunker, TrackClock,
 };
 
+use crate::desktop::extra::shared_handle;
+
 pub use azul_core::audio::AudioPlayerState;
 
 /// Decoded audio the player plays: a file, or (in tests) a made-up signal.
@@ -452,10 +454,10 @@ pub struct AudioPlayer {
 
 impl Clone for AudioPlayer {
     fn clone(&self) -> Self {
-        // Non-owning shallow copy (the FFI handle convention): only the original stops it.
         AudioPlayer {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<PlayerInner>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -765,11 +767,11 @@ impl AudioPlayer {
             }
         };
         AudioPlayer {
-            ptr: Box::into_raw(Box::new(PlayerInner {
+            ptr: shared_handle::owned(PlayerInner {
                 shared,
                 thread,
                 next_id: std::sync::atomic::AtomicU64::new(1),
-            })) as *mut core::ffi::c_void,
+            }),
             run_destructor: true,
         }
     }
@@ -960,11 +962,13 @@ impl AudioPlayer {
     /// Stops playback and ends the player's thread. (Dropping the handle does this too.)
     pub fn close(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            let mut inner = unsafe { Box::from_raw(self.ptr as *mut PlayerInner) };
-            lock(&inner.shared).quit = true;
-            inner.shared.1.notify_all();
-            if let Some(thread) = inner.thread.take() {
-                let _ = thread.join();
+            // SAFETY: the handle owns `ptr` and forgets it below. The player ends with its last handle.
+            if let Some(mut inner) = unsafe { shared_handle::release::<PlayerInner>(self.ptr) } {
+                lock(&inner.shared).quit = true;
+                inner.shared.1.notify_all();
+                if let Some(thread) = inner.thread.take() {
+                    let _ = thread.join(); // drop: a player whose thread ended by a fault is over as well
+                }
             }
         }
         self.ptr = core::ptr::null_mut();

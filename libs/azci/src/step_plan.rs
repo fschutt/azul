@@ -28,6 +28,7 @@ use crate::{
     cache_step::{self, valid_name},
     dircache,
     export::Unknown,
+    file_worker::Worker,
     end::StepEnd,
     job_run::{self, Act, Plan, Report},
     speculate,
@@ -150,9 +151,9 @@ pub fn bust_names(text: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The step cache of this machine.
-pub fn open_cache() -> Box<dyn Cache> {
-    match crate::step_adapter::Adapter::open_default() {
+/// The step cache of this machine. `worker` opens the files that a key is made of, lays the files of an entry and reads the ones to keep.
+pub fn open_cache(worker: Result<Worker, String>) -> Box<dyn Cache> {
+    match crate::step_adapter::Adapter::open_default(worker) {
         Ok(adapter) => Box::new(adapter),
         Err(why) => Box::new(Closed(why)),
     }
@@ -171,7 +172,7 @@ pub fn restores_of(plan: &Plan) -> Vec<(usize, Option<&str>, &StepSpec)> {
 
 /// Runs the restore steps of the plan in their order. Each one restores into `staging/NAME`, and the files go into `run.root` right
 /// after it, so that a later restore reads its deps with the outputs of the restores that ran first in place.
-pub fn restore_all(plan: &Plan, cache: &mut dyn Cache, run: &Run, staging: &Path) -> Vec<Done> {
+pub fn restore_all(worker: &Result<Worker, String>, plan: &Plan, cache: &mut dyn Cache, run: &Run, staging: &Path) -> Vec<Done> {
     let mut done = Vec::new();
     for (number, id, step) in restores_of(plan) {
         let into = staging.join(&step.name);
@@ -182,7 +183,7 @@ pub fn restore_all(plan: &Plan, cache: &mut dyn Cache, run: &Run, staging: &Path
                 Outcome { hit: false, key: String::new(), scope: run.scope, line: format!("azci step-cache: {}: miss: {reason}", step.name), reason }
             }
         };
-        if let Err(why) = into_work(&into, &run.root) {
+        if let Err(why) = into_work(worker, &into, &run.root) {
             let reason = format!("copying the restored files failed: {why}");
             outcome = Outcome { hit: false, key: outcome.key, scope: outcome.scope, line: format!("azci step-cache: {}: miss: {reason}", step.name), reason };
         }
@@ -221,16 +222,14 @@ pub fn miss_facts(plan: &Plan, scope: Scope) -> Vec<(String, String)> {
 }
 
 /// What a restore put into its staging folder goes into the work copy. The staging folder is removed.
-pub fn into_work(staging: &Path, work: &Path) -> Result<(), String> {
+pub fn into_work(worker: &Result<Worker, String>, staging: &Path, work: &Path) -> Result<(), String> {
     if staging.is_dir() {
         // a link committed into the work copy would send a copied file to the folder it names
         for path in speculate::scan(staging).keys() {
             crate::cache_step::real_folders_below(work, path)?;
         }
-        // the copy goes through open folders: a link made after the check above is refused there as well
-        for path in speculate::scan(staging).keys() {
-            crate::step_place::copy_below(work, path, &staging.join(path), crate::step_place::Whose::Azci)?;
-        }
+        // the move goes through open folders: a link made after the check above is refused there as well
+        worker.clone()?.move_into(staging, work, "", crate::step_place::Whose::Azci)?;
         fs::remove_dir_all(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     }
     Ok(())

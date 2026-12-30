@@ -7,18 +7,31 @@ fn the_json_holds_the_programs_by_language() {
         programs: vec![("rust".to_string(), "fn main() {}".to_string())],
     };
     let json = examples_json(&[example]);
-    let value: serde_json::Value = serde_json::from_str(&json.replace("<\\/", "</")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["first"]["code_rust"], "fn main() {}");
     assert!(value["first"].get("code_python").is_none(), "no program is made up for another language");
 }
 
 #[test]
-fn a_closing_tag_in_a_program_cannot_end_the_script() {
+fn a_closing_tag_in_the_data_cannot_end_the_script() {
     let example = Example {
         id: "x".to_string(),
         programs: vec![("rust".to_string(), "</script><b>".to_string())],
     };
-    assert!(!examples_json(&[example]).contains("</"));
+    let html = script_html(&examples_json(&[example]), r#"{"version":"<!--</SCRIPT>"}"#);
+    let plain = script_html("{}", "{}");
+    for tag in ["</script", "</SCRIPT", "<!--"] {
+        assert_eq!(html.matches(tag).count(), plain.matches(tag).count(), "{tag} from the data: {html}");
+    }
+}
+
+#[test]
+fn json_in_a_script_means_the_same_as_before() {
+    let json = r#"{"a":"</script> \\ < <!--"}"#;
+    let safe = in_script(json);
+    assert!(!safe.contains('<'), "{safe}");
+    let value = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert_eq!(value(&safe), value(json));
 }
 
 #[test]

@@ -20,6 +20,8 @@ pub mod retained;
 mod scratch;
 mod shape;
 mod svg;
+#[cfg(all(feature = "std", feature = "xml"))]
+mod svg_budget;
 mod text_halo;
 pub mod text_raster;
 #[cfg(all(feature = "std", feature = "text_layout", feature = "font_loading"))]

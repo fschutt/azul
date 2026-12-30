@@ -25,6 +25,7 @@
 //! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `leaving`, `git-remote` |
 //! | `people` (feature `encryption`) | `people`, `share`: who is in an account on storage servers, and with whom its files are shared |
 //! | `new_key` (feature `encryption`) | `new-key`: the key of a person whom a colleague has let in again |
+//! | `notice` (feature `encryption`) | the line with which every command says that the paid time of the account ends |
 //! | `mail_server` (feature `encryption`) | `mail-server`: lets a mail server of the person store a copy of each mail |
 //! | [`https`] | the transport of the kit: HTTPS with the trusted roots of the shared config |
 //!
@@ -54,6 +55,8 @@ mod keys;
 mod mail_server;
 #[cfg(feature = "encryption")]
 mod new_key;
+#[cfg(feature = "encryption")]
+mod notice;
 mod operator;
 #[cfg(feature = "encryption")]
 mod people;

@@ -333,6 +333,7 @@ impl App {
 
         // Read process environment once and propagate via AppShared; lower crates do not read env vars.
         let env = crate::env::ProcessEnv::new();
+        env.tell_without_effect();
         // The windows of this app are screens: they draw a variable face at the steps of its optical
         // sizes, not at every size (`AZ_OPTICAL_SIZE_STEPS=0` turns that off).
         let settings = AppSettings::from_lookup(&env).for_screens(&env).for_server(&app_config.remote_control);
@@ -818,9 +819,12 @@ impl App {
             eprintln!("[azul] application error: {:?}", e);
             // Best-effort GUI dialog on desktop (only shows if a dialog backend
             // like zenity/kdialog is present; the stderr line above is the
-            // guaranteed channel).
+            // guaranteed channel). On Windows it waits for a click, so not
+            // where nobody can give one.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            crate::desktop::dialogs::msg_box(&format!("Error: {:?}", e));
+            if !settings.shell.unattended() {
+                crate::desktop::dialogs::msg_box(&format!("Error: {:?}", e));
+            }
             debug_server::log(
                 debug_server::LogLevel::Error,
                 debug_server::LogCategory::EventLoop,

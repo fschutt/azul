@@ -36,6 +36,19 @@ fn job(machine: Machine, bound: bool) -> Vec<Step> {
     compiled(machine, Who::Job { bound }, Told::Nobody)
 }
 
+/// One step more than a comparison can jump over, and a few sizes around it.
+#[test]
+fn a_long_rule_is_jumped_over_whole() {
+    let machine = Machine::X86_64;
+    for length in [1, 254, 255, 256, 257, 1000] {
+        // steps that change nothing, and the answer
+        let mut then = vec![Step { code: AND, yes: 0, no: 0, k: u32::MAX }; length - 1];
+        then.push(answer(OPEN));
+        let filter = [begun(machine), when(7, &then), when(8, &[answer(REFUSED)]), vec![answer(NOT_THERE)]].concat();
+        assert_eq!([7, 8, 9].map(|number| run(&filter, machine.way(), number, [0; 6])), [OPEN, REFUSED, NOT_THERE], "{length} steps");
+    }
+}
+
 #[test]
 fn what_the_list_names_is_open_and_everything_else_is_not_there() {
     for machine in [Machine::X86_64, Machine::Arm64] {

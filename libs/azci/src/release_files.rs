@@ -15,7 +15,7 @@
 //! `libs/azci-tools/release_files.py` makes the same check against the live store.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
 };
 
@@ -28,6 +28,7 @@ use azul_crypto::{
 use crate::{
     cache_trust,
     encoding::Encoding,
+    program_source::DEFAULT_SOURCE,
     replicate::{self, field, Row, Stored, ToolSource},
     tools_list,
 };
@@ -111,14 +112,36 @@ impl Write for Both<'_> {
 
 /// The two kinds of signed texts that name the files of a release.
 enum Kind {
-    /// `file <platform> <name> <sha256> <size>`
+    /// `file <platform> <name> <sha256> <size>`, and a processor level behind it for a file that needs one
     Install,
-    /// `file server <cpu> <sha256> <size> <address>`, and `source <sha256> <size> <address>`
+    /// `file server <cpu> <sha256> <size> <address>...`, and `source <sha256> <size> <address>...`. An address in our store says which row it is.
     MailServer,
 }
 
-/// The SHA-256 and the size of each file that the manifest of `program` with `serial` names.
-fn named(text: &[u8], program: &str, serial: &str) -> Result<BTreeSet<(String, u64)>, String> {
+/// The target of the row for a platform of a manifest: `server-x86_64-linux` is `server-x86_64-unknown-linux-musl`, `licences` is `licences`.
+/// `TARGETS` in `libs/azci-tools/worker/install-names.mjs` has the same names.
+fn target_of(platform: &str, level: Option<&str>) -> String {
+    let (part, machine) = match platform.rsplit_once('-') {
+        Some((before, system)) => match before.rsplit_once('-') {
+            Some((part, cpu)) => (Some(part), Some((cpu, system))),
+            None => (None, Some((before, system))),
+        },
+        None => (None, None),
+    };
+    let system = match machine {
+        // the engine has V8 in it, which needs the C library of the system
+        Some((_, "linux")) if part == Some("engine") => "unknown-linux-gnu",
+        Some((_, "linux")) => "unknown-linux-musl",
+        Some((_, "macos")) => "apple-darwin",
+        Some((_, "windows")) => "pc-windows-gnu",
+        Some(_) | None => return [Some(platform), level].into_iter().flatten().collect::<Vec<_>>().join("-"),
+    };
+    let cpu = machine.map(|(cpu, _)| cpu);
+    [part, cpu, Some(system), level].into_iter().flatten().collect::<Vec<_>>().join("-")
+}
+
+/// The file for each target that the manifest of `program` with `serial` names: its SHA-256 and its size.
+fn named(text: &[u8], program: &str, serial: &str) -> Result<BTreeMap<String, (String, u64)>, String> {
     let text = std::str::from_utf8(text).map_err(|_| "it is not text")?;
     let kind = match text.lines().next() {
         Some("azlin-install-manifest 1" | "azlin-install-manifest 2") => Kind::Install,
@@ -130,16 +153,26 @@ fn named(text: &[u8], program: &str, serial: &str) -> Result<BTreeSet<(String, u
             return Err(format!("it is not the manifest of {word} {value}"));
         }
     }
-    let mut files = BTreeSet::new();
+    let ours = format!("{DEFAULT_SOURCE}/{program}/{program}-");
+    let mut files = BTreeMap::new();
     for line in text.lines() {
         let words: Vec<&str> = line.split(' ').collect();
-        let file = match (&kind, words.as_slice()) {
-            (Kind::Install | Kind::MailServer, ["file", rest @ ..]) => rest.get(2..4),
-            (Kind::MailServer, ["source", rest @ ..]) => rest.get(..2),
+        let unread = || format!("this line cannot be read: {line}");
+        let (sha256, size, targets) = match (&kind, words.as_slice()) {
+            (Kind::Install, ["file", platform, _, sha256, size]) => (sha256, size, vec![target_of(platform, None)]),
+            (Kind::Install, ["file", platform, _, sha256, size, level]) => (sha256, size, vec![target_of(platform, Some(level))]),
+            (Kind::MailServer, ["file", _, _, sha256, size, addresses @ ..]) | (Kind::MailServer, ["source", sha256, size, addresses @ ..]) => {
+                (sha256, size, addresses.iter().filter_map(|address| address.strip_prefix(&ours)).map(|platform| target_of(platform, None)).collect())
+            }
+            (Kind::Install, ["file", ..]) | (Kind::MailServer, ["file" | "source", ..]) => return Err(unread()),
             (Kind::Install | Kind::MailServer, _) => continue,
         };
-        let read = file.and_then(|words| Some((words[0].to_string(), words[1].parse().ok()?)));
-        files.insert(read.ok_or_else(|| format!("this line cannot be read: {line}"))?);
+        let size: u64 = size.parse().map_err(|_| unread())?;
+        for target in targets {
+            if files.insert(target.clone(), (sha256.to_string(), size)).is_some() {
+                return Err(format!("it names two files for {target}"));
+            }
+        }
     }
     Ok(files)
 }
@@ -185,13 +218,15 @@ pub fn signed_by_their_release(store: &dyn ToolSource, rows: &[Row], release: &V
         };
         let at = |why: String| format!("the manifest of {name} {version}: {why}");
         let text = small(manifest).map_err(at)?;
-        cache_trust::verify_release_text("manifest", &text, &small(signature).map_err(at)?, release, MOST_MANIFEST_BYTES as usize).map_err(at)?;
+        cache_trust::verify_release_text(cache_trust::SignedText::Manifest, &text, &small(signature).map_err(at)?, release, MOST_MANIFEST_BYTES as usize).map_err(at)?;
         let files = named(&text, &name, &version).map_err(at)?;
         let size = row.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0);
         let mut sum = Sha256(Hasher::new(HashAlg::Sha256));
         read(store, rows, row, size, &mut sum).map_err(|why| format!("{name} {version} ({target}): {why}"))?;
-        if !files.contains(&(encode_hex(&sum.0.finalize().bytes), size)) {
-            return Err(format!("{name} {version} ({target}): the signed manifest of this version names other files"));
+        match files.get(&target) {
+            Some(file) if *file == (encode_hex(&sum.0.finalize().bytes), size) => {}
+            Some(_) => return Err(format!("{name} {version} ({target}): the signed manifest of this version names another file for this target")),
+            None => return Err(format!("{name} {version} ({target}): the signed manifest of this version names no file for this target")),
         }
         found.files.insert((name, version, target));
     }

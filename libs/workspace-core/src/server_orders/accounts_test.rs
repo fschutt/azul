@@ -290,8 +290,10 @@ fn a_file_that_cannot_be_read_and_a_line_that_is_no_key_stay_open() {
     let mut after = without_clara();
     after.accounts[1].unread = vec!["/home/deploy/.ssh/authorized_keys2".into()];
     let answers = vec![done(Done::Accounts(all())), took(vec![], Read::Known(vec![])), done(Done::Accounts(after))];
-    let off = take(&[key(CLARA)], answers).unwrap_err();
-    assert_eq!((why(&off), off.why.get("names")), (("azworkspace-access-shell-unread", true), Some("deploy: /home/deploy/.ssh/authorized_keys2")));
+    let taken = take(&[key(CLARA)], answers).unwrap();
+    let off = &taken.stuck[0].off;
+    assert_eq!((why(off), off.why.get("names")), (("azworkspace-access-shell-unread", true), Some("deploy: /home/deploy/.ssh/authorized_keys2")));
+    assert_eq!((taken.gone, &taken.stuck[0].items[..]), (vec![], &[key(CLARA)][..]));
     // the settings of sshd can name other key files
     let mut after = without_clara();
     after.other_ways = Read::NotKnown;
@@ -306,14 +308,32 @@ fn a_file_that_cannot_be_read_and_a_line_that_is_no_key_stay_open() {
 
 #[test]
 fn the_way_of_this_computer_into_the_server_stays() {
-    // these are refused without a word to the server
-    assert_eq!(why(&take(&[key(CLARA), key(APP)], vec![]).unwrap_err()), ("azworkspace-access-shell-own", false));
-    assert_eq!(why(&take(&[everything("../x")], vec![]).unwrap_err()), ("azworkspace-model-unknown", false));
-    // and this one before anything is changed
-    let ours = take(&[key(CLARA), everything("clara"), everything("root")], vec![done(Done::Accounts(all()))]).unwrap_err();
-    assert_eq!(why(&ours), ("azworkspace-access-shell-ours", false));
-    let kept = take(&[key(CLARA)], vec![done(Done::Accounts(all())), no(No::NotKept)]).unwrap_err();
-    assert_eq!(why(&kept), ("azworkspace-access-shell-keep", false));
+    let stays = |taken: &Taken| {
+        let [stuck] = &taken.stuck[..] else { panic!("{taken:?}") };
+        (stuck.items.clone(), stuck.off.why.key.clone(), stuck.off.again)
+    };
+    // no order names the own key or an account of the server, and Clara goes all the same
+    let taken = take(&[key(CLARA), key(APP)], vec![done(Done::Accounts(all())), took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))]).unwrap();
+    assert_eq!((&taken.gone, stays(&taken)), (&vec![key(CLARA)], (vec![key(APP)], "azworkspace-access-shell-own".to_string(), false)));
+    let answers = vec![done(Done::Accounts(all())), ended(&[], &[]), took(vec![], Read::Known(vec![])), ended(&[], &[]), done(Done::Accounts(without_clara()))];
+    let taken = take(&[key(CLARA), everything("clara"), everything("root")], answers).unwrap();
+    assert_eq!((taken.gone.len(), stays(&taken)), (2, (vec![everything("root")], "azworkspace-access-shell-ours".to_string(), false)));
+    // a name that is none
+    let taken = take(&[everything("../x")], vec![done(Done::Accounts(all()))]).unwrap();
+    assert_eq!((taken.gone.len(), stays(&taken)), (0, (vec![everything("../x")], "azworkspace-model-unknown".to_string(), false)));
+    let taken = take(&[key(CLARA)], vec![done(Done::Accounts(all())), no(No::NotKept), done(Done::Accounts(all()))]).unwrap();
+    assert_eq!((taken.gone.len(), stays(&taken)), (0, (vec![key(CLARA)], "azworkspace-access-shell-keep".to_string(), false)));
+}
+
+/// The server does not end one of two accounts. The other one ends, and the key goes.
+#[test]
+fn an_account_that_does_not_end_does_not_keep_the_next_one() {
+    let items = [everything("clara"), everything("build"), key(CLARA)];
+    let round = || [no(No::NotWritten), ended(&[], &[])];
+    let answers = std::iter::once(done(Done::Accounts(all()))).chain(round()).chain([took(vec![], Read::Known(vec![]))]).chain(round()).chain([done(Done::Accounts(without_clara()))]);
+    let taken = take(&items, answers.collect()).unwrap();
+    assert_eq!((&taken.gone[..], &taken.stuck[0].items[..], taken.stuck.len()), (&items[1..], &items[..1], 1));
+    assert!(taken.stuck[0].off.again, "it is tried again: {taken:?}");
 }
 
 #[test]

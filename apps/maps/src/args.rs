@@ -8,9 +8,9 @@ use azul_appkit::{args::help, AppArgs};
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Args {
     /// `--stats` (else `AZMAPS_STATS=1`): the map's counters on stdout -
-    /// `AZ_MAP_TILES` / `AZ_MAP_RENDER` from the map widget, `AZ_MAP_TILE`
-    /// from its tile worker, `AZMAPS_LAYOUT` for every window rebuild and
-    /// `AZMAPS_PAN` for every step of a pan.
+    /// `AZMAPS_LAYOUT` for every window rebuild and `AZMAPS_PAN` for every
+    /// step of a pan. The map widget has counters of its own (`AZ_MAP_TILES`),
+    /// which `AZ_DEV=map-stats` switches on in a library for developers.
     pub stats: bool,
     /// `--tiles <url template>`: the tile server for this run (see [`tile_template`]).
     pub tiles: Option<String>,
@@ -108,12 +108,11 @@ pub fn tile_template(
 pub fn usage() -> String {
     let mut text = help(&crate::SPEC);
     text.push_str(
-        "\nAZMAPS:\n    --stats                  Print the map's counters on stdout: AZ_MAP_TILES \
-         (tiles\n                             by state), AZ_MAP_RENDER (each render of the \
-         tiles),\n                             AZ_MAP_TILE (each tile's fetch / decode / draw \
-         ms),\n                             AZMAPS_LAYOUT (each window rebuild, us), \
-         AZMAPS_PAN\n                             (each step of a pan: map, move or \
-         rebuild, us).\n                             Also AZMAPS_STATS=1\n    --tiles <URL>            The tile server's URL template \
+        "\nAZMAPS:\n    --stats                  Print the map's counters on stdout: AZMAPS_LAYOUT (each\n                             \
+         window rebuild, us), AZMAPS_PAN (each step of a pan: map,\n                             move or rebuild, us). Also \
+         AZMAPS_STATS=1.\n                             AZ_DEV=map-stats adds the counters of the map widget in a\n                             \
+         library for developers: AZ_MAP_TILES (tiles by state),\n                             AZ_MAP_RENDER (each render of the \
+         tiles), AZ_MAP_TILE\n                             (each tile's fetch / decode / draw ms).\n    --tiles <URL>            The tile server's URL template \
          ({z}/{x}/{y}) for this run; else\n                             AZMAPS_TILES, else \
          endpoints.tiles of the shared Azlin config,\n                             else \
          OpenFreeMap's public tiles\n    --routing <URL|PATH>     The routing tiles: their manifest's URL, a manifest.json\n                             or its folder (a {z}/{x}/{y} template works too); else \

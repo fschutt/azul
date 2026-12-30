@@ -624,6 +624,14 @@ unsafe extern "C" fn on_frame_failed(data: *mut c_void, _: *mut c_void, reason: 
 
 // Capture entry point
 
+/// The bytes of a row and of the whole buffer for a picture of `w` x `h` pixels, four bytes each. `None` for one that the protocol,
+/// which counts in `i32`, cannot name: the size comes from the compositor.
+fn buffer_size(w: u32, h: u32) -> Option<(i32, i32)> {
+    let stride = i32::try_from(w).ok()?.checked_mul(4)?;
+    let size = stride.checked_mul(i32::try_from(h).ok()?)?;
+    Some((stride, size))
+}
+
 /// Captures the composited toplevel matching `title` (including decorations) as PNG bytes.
 ///
 /// Opens a dedicated `wl_display_connect` so blocking round-trips do not re-enter the
@@ -791,8 +799,11 @@ pub fn capture_toplevel(title: &str) -> Result<Vec<u8>, AzString> {
         })?;
 
         // Destination buffer
-        let stride = (w * 4) as i32;
-        let size = stride * h as i32;
+        let Some((stride, size)) = buffer_size(w, h) else {
+            return Err(AzString::from(alloc::format!(
+                "capture session announced a picture of {w} x {h} pixels, which no buffer holds"
+            )));
+        };
         // The one shm allocator (shm.rs: sealed memfd, shm_open fallback).
         let fd = super::shm::create_shm_file("azul-capture", size as usize)
             .map_err(AzString::from)?;
@@ -902,3 +913,7 @@ pub fn capture_toplevel(title: &str) -> Result<Vec<u8>, AzString> {
         outcome
     }
 }
+
+#[cfg(test)]
+#[path = "screencopy_test.rs"]
+mod screencopy_test;

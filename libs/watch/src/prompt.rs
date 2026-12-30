@@ -56,7 +56,7 @@ const fn task(what: &What) -> &'static str {
         What::Silent { .. } | What::HearsNobody { .. } | What::HeardAgain { .. } | What::AlertsMissing { .. } => {
             "Find out why the signs of life of the server stopped: a fault of the line, a fault of our program, or somebody who stopped the watch. If it is a fault of our program, fix it."
         }
-        What::Refused { .. } | What::Child { .. } | What::Connected { .. } => "Find the hole in our program through which this could happen, and fix it. Look first at what reaches that program from outside.",
+        What::Refused { .. } | What::Child { .. } => "Find the hole in our program through which this could happen, and fix it. Look first at what reaches that program from outside.",
         What::Hole { .. } => "Nobody broke in yet: a program of others that is used here has a hole. Find every place where we install that program or build it in, write the change to the version without the hole, and run our tests against it. Say whether the hole can be reached in the way we use the program.",
         What::NotLooked { .. } => "Nobody broke in: a list of advisories does not answer. Find out whether its address or its form changed, and fix our side.",
         What::Left { .. } | What::LeftNoMore { .. } | What::LeftNotRead { .. } => "Nobody broke in: an update did not end well. Find out why neither way worked, fix our update, and write down for the owner how the part comes back.",
@@ -115,7 +115,6 @@ pub(crate) fn text(kept: &Kept, others: &[Kept], mark: Option<&str>) -> String {
         | What::LeftNoMore { .. }
         | What::LeftNotRead { .. }
         | What::Touched { .. }
-        | What::Connected { .. }
         | What::SignIn { .. }
         | What::SignInNotRead { .. }
         | What::BeganAgain { .. }

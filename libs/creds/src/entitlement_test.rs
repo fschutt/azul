@@ -61,7 +61,6 @@ fn a_stolen_payments_key_cannot_back_date_an_entitlement() {
             not_after: Some(at(200 * DAY)),
             revoked_from: revoked_from_day.map(|d| at(d * DAY)),
         }],
-        operator: Vec::new(),
         identity: Vec::new(),
         from: AnchorsFrom::NoMap,
     };

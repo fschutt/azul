@@ -32,10 +32,12 @@ use azul::{
 };
 
 use super::{
-    audience_for, background_round, install_dir, machine_cohort, manifest_url_for, read_json,
+    background_round, install_dir, machine_cohort, manifest_url_for, read_json,
     opened::{self, Report},
-    register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, Audience, AzulEngine,
-    InstallKind, Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
+    owner::{Computer, Owner, Packages},
+    seen::Weight,
+    register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, AzulEngine,
+    Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
 };
 use crate::{
     anchors,
@@ -77,8 +79,8 @@ pub struct AppUpdates {
     /// The running program is the manager's install: "Update now" goes through the manager,
     /// and only then is anything staged for it.
     managed: bool,
-    /// Somebody else installs this copy (a package manager): the banner only tells.
-    told: bool,
+    /// Who installed this copy, as the last check found it.
+    owner: Owner,
     /// Whether AzWorkspace still has to hear that the window was drawn.
     window: Report,
     /// What the banner offers (`None`: no banner).
@@ -96,7 +98,7 @@ pub struct AppUpdates {
 impl AppUpdates {
     /// The background round of now, under the policy the config says now (`None`: no update
     /// source is configured, or this build cannot prove an update and checks for none).
-    fn round(&self) -> Option<Round> {
+    fn round(&self) -> Option<(Round, Owner)> {
         let (shared, _) = AzlinConfig::load(&self.config);
         let updates = shared.updates;
         // collapse-ok: start() said once why a build has no way to prove an update.
@@ -108,23 +110,26 @@ impl AppUpdates {
         if let Some(problem) = problem {
             eprintln!("[{}] {problem}", self.key);
         }
-        let kind = if self.managed {
-            InstallKind::UserWritable
+        let owner = if self.managed {
+            Owner::Manager
         } else {
-            engine.install_kind(&self.binary)
+            let kind = engine.install_kind(&self.binary);
+            // only the plain name counts here
+            Computer::this().owner(kind, &self.binary, false, &Packages::of(self.name, ""))
         };
-        Some(Round {
+        let round = Round {
             paths: self.paths.clone(),
             current_version: self.version.to_string(),
             manifest_url,
             channel: policy.channel,
             cohort,
-            audience: audience_for(kind, policy.channel),
+            audience: owner.audience(policy.channel),
             policy: proof,
             autoupdate: policy.autoupdate && self.managed,
             skip_version: policy.skip_version,
             maintenance_window: updates.maintenance_window.clone().unwrap_or_default(),
-        })
+        };
+        Some((round, owner))
     }
 }
 
@@ -173,7 +178,8 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
                 && paths
                     .staged_file(&s.release.version)
                     .is_some_and(|f| f.exists())
-                && policy.skip_version.as_deref() != Some(s.release.version.as_str())
+                && (s.release.weight(key, version) == Weight::Security
+                    || policy.skip_version.as_deref() != Some(s.release.version.as_str()))
         })
         .map(|s| Offer {
             release: s.release,
@@ -202,7 +208,7 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         paths,
         config: config_path,
         managed,
-        told: false,
+        owner: if managed { Owner::Manager } else { Owner::Elsewhere },
         window,
         offer,
         later_until: 0,
@@ -210,6 +216,26 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         last_check: 0,
         note: String::new(),
     });
+}
+
+/// The highest level of a shared document that the signed list of releases named, on the channel that the app `key` (`azwriter`) follows. `kit_ref` is the
+/// app's kit. azlin-together-ui hands it to every document that is open with others. It is read from what this computer has seen, so a check that
+/// AzWorkspace or another app made counts too, and an app that makes no check of its own (AzNotes) hears of it. 0: no list named one.
+#[must_use]
+pub fn released_document_level(kit_ref: &RefAny, key: &str) -> u16 {
+    let mut kit = kit_ref.clone();
+    let config = kit
+        .downcast_ref::<Kit>()
+        .and_then(|k| k.config_path.clone());
+    let Some(config) = config else {
+        return 0;
+    };
+    let updates = AzlinConfig::load(&config).0.updates;
+    let azlin_dir = config
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let paths = AppPaths::new(&azlin_dir, &install_dir(&azlin_dir, &updates), key);
+    super::released_document_level(&paths.marks(updates.policy_for(key).channel))
 }
 
 /// Arms the periodic check (the kit's window-created callback calls it when [`start`] ran).
@@ -260,11 +286,11 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         return TimerCallbackReturn::continue_unchanged();
     }
     u.last_check = now;
-    let Some(round) = u.round() else {
+    let Some((round, owner)) = u.round() else {
         return TimerCallbackReturn::continue_unchanged();
     };
     u.checking = true;
-    u.told = round.audience == Audience::NotifyOnly;
+    u.owner = owner;
     drop(k);
     info.callback_info.add_thread(
         ThreadId::unique(),
@@ -348,12 +374,14 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
     if unix_now() < u.later_until {
         return None;
     }
+    let weight = offer.release.weight(u.key, u.version);
     let line = if u.note.is_empty() {
         t_args(
-            if u.told {
-                "kit-update-banner-elsewhere"
-            } else {
-                "kit-update-banner"
+            match (weight, u.owner.is_of_the_person()) {
+                (Weight::Security, false) => "kit-update-banner-fix-elsewhere",
+                (Weight::Security, true) => "kit-update-banner-fix",
+                (Weight::Ordinary, false) => "kit-update-banner-elsewhere",
+                (Weight::Ordinary, true) => "kit-update-banner",
             },
             &[
                 ("app", Arg::from(u.name)),
@@ -376,11 +404,13 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
         Dom::create_icon(AzString::from("system_update_alt")),
         pieces::block("flex-grow: 1;", pieces::text(line)),
     ];
-    if !u.told {
+    if u.owner.is_of_the_person() {
         children.push(button("kit-update-now", "kit-update-now", true, on_update_now));
     }
     children.push(button("kit-update-later", "kit-update-later", false, on_later));
-    children.push(button("kit-update-skip", "kit-update-skip", false, on_skip));
+    if weight == Weight::Ordinary {
+        children.push(button("kit-update-skip", "kit-update-skip", false, on_skip));
+    }
     Some(
         pieces::flex_row(
             "gap: 8px; padding: 4px 10px; flex-shrink: 0; \
@@ -499,3 +529,7 @@ extern "C" fn on_skip(mut data: RefAny, _info: CallbackInfo) -> Update {
     println!("AZLIN_UPDATE_SKIPPED {key} {version}");
     Update::RefreshDom
 }
+
+#[cfg(test)]
+#[path = "app_test.rs"]
+mod tests;

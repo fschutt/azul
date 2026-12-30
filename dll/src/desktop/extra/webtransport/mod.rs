@@ -17,6 +17,8 @@ use std::{
 use azul_core::audio::AudioFrame;
 use azul_css::{AzString, F32Vec, U8Vec};
 
+use crate::desktop::extra::shared_handle;
+
 // POD types (wire-facing API surface)
 
 /// Per-send reliability / quality knob for `WebTransport` sends.
@@ -230,8 +232,9 @@ pub struct WebTransport {
 impl Clone for WebTransport {
     fn clone(&self) -> Self {
         WebTransport {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<WtInner>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -271,15 +274,15 @@ impl WebTransport {
             connected.clone(),
             stats.clone(),
         );
-        let inner = Box::new(WtInner {
+        let inner = WtInner {
             cmd_tx,
             evt_rx: Mutex::new(evt_rx),
             connected,
             stats,
             join: Some(join),
-        });
+        };
         WebTransport {
-            ptr: Box::into_raw(inner) as *mut c_void,
+            ptr: shared_handle::owned(inner),
             run_destructor: true,
         }
     }
@@ -381,9 +384,8 @@ impl WebTransport {
 
     fn drop_inner(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut WtInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<WtInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;

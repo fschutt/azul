@@ -3,7 +3,7 @@
 //   GET /v2/entries/<ecosystem>/<key>  the signed entries kept for one key of one ecosystem (`rust`, `go`, and so on), a JSON array (one
 //                                   for each signer); /v2/entries/pool/<key> is the old name of the path of `rust`
 //   GET /v2/entries/<ecosystem>/<key>?pull=1  the same answer for a cache that copies the entries of this host: the count of the entry stays as it is
-//   GET /v2/index?after=<cursor>&limit=<n>  the entries of the pool, one row for each key and signer, in pages (see `entryIndex`)
+//   GET /v2/index?after=<cursor>  the entries of the pool, one row for each key and signer, in pages (see `entryIndex`)
 //   GET /v2/blobs/<id>/<seq>        one part of a file, at most 1 MiB of plain bytes; the answer says how many parts the file has
 //                                   (x-azci-parts, kept in each part row, so a part is one row read). The body is the part as it is
 //                                   stored: x-azci-encoding is `zstd` (one frame) or `identity`, x-azci-plain-size the bytes it holds
@@ -44,6 +44,7 @@
 // a Worker that lies is refused there.
 
 import { Buffer } from "node:buffer";
+import { timingSafeEqual } from "node:crypto";
 import { overHttp, unknownQuery } from "../../azci-site/door.mjs";
 import { shell } from "../../azci-site/site.mjs";
 
@@ -56,12 +57,11 @@ const FRONT_SECONDS = 300;
 const STATUS_CACHE_SECONDS = 60;
 // How long the Worker keeps the pool list and its signature (the readers keep them for as long, `max-age=60`).
 const POOL_LIST_SECONDS = 60;
-// The list of the entries (`/v2/index`): the page size when none is asked for, the largest page, and how long the Worker keeps a page.
-const INDEX_DEFAULT_ROWS = 500;
-const INDEX_MOST_ROWS = 1000;
-const INDEX_SECONDS = 60;
-// The cursor of a page is the last row of the page before it: the key and the signer, `<key>:<signer>`.
-const CURSOR = new RegExp(`^(${KEY}):([0-9a-f]{1,64})$`);
+// The list of the entries (`/v2/index`): the rows of a page, and how long the Worker keeps one. AzCI asks for the list once in 300 seconds too.
+const INDEX_ROWS = 1000;
+const INDEX_SECONDS = 300;
+// The cursor of a page is the last row of the page before it and our seal on it: `<key>:<signer>:<seal>`.
+const CURSOR = new RegExp(`^(${KEY}):([0-9a-f]{1,64}):([0-9a-f]{32})$`);
 // The trigger of the keep-warm read (the same text is in wrangler.toml).
 const WARM_CRON = "*/5 * * * *";
 const MOST_CRATES_SHOWN = 20;
@@ -114,7 +114,7 @@ async function handle(request, env, ctx) {
   if (!(await env.LIMITER.limit({ key: caller })).success) {
     return tooMany();
   }
-  const strange = unknownQuery(request.url, pathname === "/v2/index" ? ["limit", "after"] : ENTRY.test(pathname) ? ["pull"] : []);
+  const strange = unknownQuery(request.url, pathname === "/v2/index" ? ["after"] : ENTRY.test(pathname) ? ["pull"] : []);
   if (strange) return strange;
   let answer;
   try {
@@ -190,12 +190,15 @@ async function entries(request, env, ctx, ecosystem, key) {
 }
 
 // The entries of the pool as a list, for a cache that copies them: one row for each key and signer (crate, version, bytes, compile time, the
-// second the entry was added and the ecosystem the entry belongs to), in pages. `limit` is the size of a page (500 when it is not given, a number outside 1 to 1000 is set to the nearest
-// of the two), `after` the `next` of the page before (the first page when it is not given). A page is read with ONE statement that seeks on the
-// primary key, so a page costs the same at the end of the list as at its start, and it asks for one row more than the page holds to see whether
-// more follow: `next` is the cursor of the last row of the page, or null on the last page. The answer is kept in the cache of the Worker for a
-// minute under the page that was asked for (the defaults filled in, the limit set into its range), carries an etag and answers 304. A page
-// leaves the counts of the entries as they are.
+// second the entry was added and the ecosystem the entry belongs to), in pages of INDEX_ROWS. `after` is the `next` of the page before (the first
+// page when it is not given). A page is read with ONE statement that seeks on the primary key, so a page costs the same at the end of the list as
+// at its start, and it asks for one row more than the page holds to see whether more follow: `next` is the cursor of the last row of the page, or
+// null on the last page. The answer is kept in the cache of the Worker for INDEX_SECONDS, carries an etag and answers 304. A page leaves the
+// counts of the entries as they are.
+//
+// The database costs money for each row that is read, and a page reads up to 1001. So the list has only the pages that we gave out: a cursor that
+// somebody made up (33-00000001:00, 33-00000002:00, and so on) has no seal of ours and is a 400 before the database. Then a whole day of requests
+// reads the list 288 times at most in one place of the edge, however many cursors are tried.
 const INDEX_SQL = "SELECT key, signer, crate, version, bytes, compile_ms, inserted_at, ecosystem FROM entries WHERE namespace = 'pool'";
 // A database of before the ecosystem column holds rust entries only: the rows are read without the column and every row says rust.
 const INDEX_SQL_BEFORE_COLUMN = "SELECT key, signer, crate, version, bytes, compile_ms, inserted_at FROM entries WHERE namespace = 'pool'";
@@ -213,26 +216,30 @@ async function indexRows(env, cursor, limit) {
   }
 }
 
-function pageRows(text) {
-  if (text === null) return INDEX_DEFAULT_ROWS;
-  if (!/^-?[0-9]{1,9}$/.test(text)) return null;
-  return Math.min(INDEX_MOST_ROWS, Math.max(1, Number(text)));
+// Our seal on a cursor, 32 hex digits: a keyed hash (HMAC-SHA-256). The key is the token of the database, which every Worker of this host has and
+// nobody else. With a new token the cursors of before end, and a reader begins at the first page.
+async function sealOf(env, place) {
+  const secret = await crypto.subtle.importKey("raw", Buffer.from(env.TURSO_READ_TOKEN, "utf8"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return Buffer.from(await crypto.subtle.sign("HMAC", secret, Buffer.from(`azci-cache index ${place}`, "utf8"))).toString("hex").slice(0, 32);
+}
+
+async function isOurs(env, [, key, signer, seal]) {
+  return timingSafeEqual(Buffer.from(seal, "utf8"), Buffer.from(await sealOf(env, `${key}:${signer}`), "utf8"));
 }
 
 async function entryIndex(request, env, ctx) {
   const params = new URL(request.url).searchParams;
-  const limit = pageRows(params.get("limit"));
-  if (limit === null) return plain(400, `limit is a whole number from 1 to ${INDEX_MOST_ROWS}.`);
+  // the tests have five entries and set pages of two
+  const limit = env.INDEX_ROWS ?? INDEX_ROWS;
   const cursor = params.has("after") ? CURSOR.exec(params.get("after")) : null;
-  if (params.has("after") && !cursor) return plain(400, "after is the next of the page before: <key>:<signer>, the key as 33-<hex digits> and the signer in hex digits.");
-  const copy = new Request(`https://cache.azlin.io/v2/index?limit=${limit}${cursor ? `&after=${cursor[1]}:${cursor[2]}` : ""}`);
+  if (params.has("after") && !(cursor && (await isOurs(env, cursor)))) return plain(400, "after is the next of the page before, as this host wrote it. Begin at the first page: /v2/index");
+  const copy = new Request(`https://cache.azlin.io/v2/index${cursor ? `?after=${cursor[0]}` : ""}`);
   const cached = await caches.default.match(copy);
   if (cached) {
     fromEdge(env);
     return conditional(request, cached);
   }
-  // Everybody can write a cursor that nobody asked for before, and each reads up to 1001 rows. A reader of the whole list asks for a page after the other,
-  // so a small number of new pages a minute is enough for it.
+  // A reader of the whole list asks for a page after the other, so a small number of new pages a minute is enough for it.
   if (!(await env.INDEX_LIMITER.limit({ key: request.headers.get("cf-connecting-ip") ?? "unknown" })).success) return tooMany();
   const rows = await indexRows(env, cursor, limit);
   const page = rows.slice(0, limit);
@@ -240,7 +247,7 @@ async function entryIndex(request, env, ctx) {
   const body = JSON.stringify({
     format: 1,
     count: page.length,
-    next: rows.length > limit ? `${last.key}:${last.signer}` : null,
+    next: rows.length > limit ? `${last.key}:${last.signer}:${await sealOf(env, `${last.key}:${last.signer}`)}` : null,
     entries: page.map((row) => ({ key: row.key, signer: row.signer, crate: row.crate, version: row.version, bytes: row.bytes, compile_ms: row.compile_ms, added: row.inserted_at, ecosystem: row.ecosystem })),
   });
   const response = new Response(body, {
@@ -571,7 +578,7 @@ function page(data, percent) {
 ${rows}
 </table>
 <h2>The list of entries</h2>
-<p><code>/v2/index</code> lists the entries of the pool, one row for each key and signer with the crate, the version, the bytes, the compile time, the second it was added and the ecosystem. A page holds up to 1000 rows (<code>limit</code>), and its <code>next</code> is the <code>after</code> of the page that follows. A request for an entry with <code>?pull=1</code> answers like the entry route and leaves the count of the entry as it is, which is the way for a cache that copies the entries of this host.</p>
+<p><code>/v2/index</code> lists the entries of the pool, one row for each key and signer with the crate, the version, the bytes, the compile time, the second it was added and the ecosystem. A page holds up to 1000 rows, and its <code>next</code> is the <code>after</code> of the page that follows. A request for an entry with <code>?pull=1</code> answers like the entry route and leaves the count of the entry as it is, which is the way for a cache that copies the entries of this host.</p>
 <h2>How to check it</h2>
 <p><code>azci cache stats</code> prints the id of the release key of your AzCI. <code>azci cache pool-list verify FILE SIG</code> checks a pool list. The plain files are at <code>/v2/pool-list</code> and <code>/v2/pool-list.sig</code>. Both answer with an ETag, the SHA-256 of the file, and a request that sends it back in <code>If-None-Match</code> gets a short 304 answer. The host keeps the pair of one serial for a minute, so a new pool list reaches every reader within a minute.</p>`;
   return shell({ host: "cache.azlin.io", about: "the compile cache of AzCI", title: "cache.azlin.io", heading: "The compile cache of AzCI", body, privacy: PRIVACY });

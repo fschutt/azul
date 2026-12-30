@@ -4,8 +4,9 @@
 //! start time runs out), then watches: the process may end, the health check may fail `fail_after` times in a row, the resident
 //! memory may stay over its limit for ten seconds, or a request may have run over its time (the forwarder asks for a restart,
 //! because one thread of PHP cannot be interrupted). Each of these ends the process and starts a new one after 1, 2, 4, 8, 16 and
-//! then 60 seconds; five failures within ten minutes set the state to failed, and it stays there until the runner starts the
-//! version again. A restart that a person ordered ([`Wish::Ordered`]) is no failure: the new process starts at once, however often.
+//! then 60 seconds; five starts within ten minutes that did not come up set the state to failed, and it stays there until the runner
+//! starts the version again. An app that came up and ended later is no failed start: a visitor who opens a page that ends the app five
+//! times would close the site. It starts again after 1, 2 and then 4 seconds, however often. A restart that a person ordered ([`Wish::Ordered`]) is no failure: the new process starts at once, however often.
 //!
 //! A request is let in only while the state is ready. A draining instance lets none in, waits for the requests in flight (at
 //! most the drain time of the site), then ends the process with TERM and, ten seconds later, KILL.
@@ -32,7 +33,7 @@ use crate::{
     cap::{Allowance, AppGroup, Caps, End, Narrowed, Place},
     child::{self, Spawned},
     compiled::Compiled,
-    dbdoor::DbDoor,
+    dbdoor::{Connections, DbDoor},
     engine::{self, Engine, Line, NoLine},
     functions::pool::Together,
     gate::Gate,
@@ -50,6 +51,7 @@ use crate::{
     stands::Stands,
     words::LastRun,
     workers::{Closed, Crews, Hold, WhileItStays, Workers},
+    works::Works,
 };
 
 /// What every instance of a runner shares.
@@ -95,26 +97,68 @@ impl Context {
     }
 }
 
-/// The versions that a runner has started and that are still there, of the sites of all networks.
+/// The versions that a runner has started and that are still there, of the sites of all networks, and the ones that are about to start.
 #[derive(Debug, Default)]
-pub struct Census(Mutex<Vec<Weak<Instance>>>);
+pub struct Census(Mutex<Counted>);
+
+#[derive(Debug, Default)]
+struct Counted {
+    there: Vec<Weak<Instance>>,
+    /// The places that are taken, whose version has not started yet.
+    coming: usize,
+}
+
+/// The place of a version that starts soon. It is free again when this is dropped.
+#[derive(Debug)]
+pub struct Reserved<'a>(&'a Census);
 
 impl Census {
-    /// Starts one more version when fewer than `most` run. Until it stands in the list no other one starts, so two networks do not both take the last place.
+    fn counted(&self) -> std::sync::MutexGuard<'_, Counted> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Takes a place for one more version when fewer than `most` run or are about to. So two networks do not both take the last one, and no folder is
+    /// copied for a version that has none.
     ///
     /// # Errors
     ///
-    /// What `start` says, or what `full` makes of the number of versions that run.
-    pub fn start<E>(&self, most: usize, start: impl FnOnce() -> Result<Arc<Instance>, E>, full: impl FnOnce(usize) -> E) -> Result<Arc<Instance>, E> {
-        let mut all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        all.retain(|one| one.strong_count() > 0);
-        let running = all.iter().filter_map(Weak::upgrade).filter(|one| one.is_running()).count();
-        if running >= most {
-            return Err(full(running));
+    /// What `full` makes of the number of versions.
+    pub fn place<E>(&self, most: usize, full: impl FnOnce(usize) -> E) -> Result<Reserved<'_>, E> {
+        let mut counted = self.counted();
+        counted.there.retain(|one| one.strong_count() > 0);
+        let running = counted.there.iter().filter_map(Weak::upgrade).filter(|one| one.is_running()).count();
+        let taken = running.saturating_add(counted.coming);
+        if taken >= most {
+            return Err(full(taken));
         }
+        counted.coming = counted.coming.saturating_add(1);
+        Ok(Reserved(self))
+    }
+}
+
+impl Reserved<'_> {
+    /// Starts the version. Until it stands in the list the place counts for it, and never both do.
+    ///
+    /// # Errors
+    ///
+    /// What `start` says.
+    pub fn start<E>(self, start: impl FnOnce() -> Result<Arc<Instance>, E>) -> Result<Arc<Instance>, E> {
         let started = start()?;
-        all.push(Arc::downgrade(&started));
+        self.give_back(Some(&started));
+        std::mem::forget(self);
         Ok(started)
+    }
+
+    fn give_back(&self, started: Option<&Arc<Instance>>) {
+        let mut counted = self.0.counted();
+        counted.coming = counted.coming.saturating_sub(1);
+        counted.there.extend(started.map(Arc::downgrade));
+    }
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        self.give_back(None);
     }
 }
 
@@ -126,19 +170,21 @@ pub struct SiteShared {
     connections: Arc<AtomicUsize>,
     /// The bodies of its visitors that still come.
     pub bodies: Arc<Bodies>,
+    /// What works on its folders beside its app.
+    pub works: Arc<Works>,
     versions: Arc<Mutex<Vec<Weak<Instance>>>>,
 }
 
 impl SiteShared {
     #[must_use]
     pub fn new(logs: Arc<Logs>, gate: Arc<Gate>) -> SiteShared {
-        SiteShared { logs, gate, connections: Arc::default(), bodies: Arc::default(), versions: Arc::default() }
+        SiteShared { logs, gate, connections: Arc::default(), bodies: Arc::default(), works: Arc::default(), versions: Arc::default() }
     }
 
     /// The same site with another gate.
     #[must_use]
     pub fn with_gate(&self, gate: Arc<Gate>) -> SiteShared {
-        SiteShared { logs: Arc::clone(&self.logs), gate, connections: Arc::clone(&self.connections), bodies: Arc::clone(&self.bodies), versions: Arc::clone(&self.versions) }
+        SiteShared { logs: Arc::clone(&self.logs), gate, connections: Arc::clone(&self.connections), bodies: Arc::clone(&self.bodies), works: Arc::clone(&self.works), versions: Arc::clone(&self.versions) }
     }
 
     /// One more connection of a visitor; `None` when the site has `most` already.
@@ -228,6 +274,8 @@ struct Live {
     ends_for_memory: u64,
     /// The process that is there has answered its health path.
     healthy: bool,
+    /// Whether this process has answered the health check once.
+    came_up: bool,
     /// [`Instance::start_anew`] is on: the process is about to be another one, and its caller holds the gate until that one is ready.
     anew: bool,
     last_end: String,
@@ -369,25 +417,26 @@ impl Instance {
 
     /// [`Instance::start_as`] with `supervise` as the work of the supervisor.
     fn start_with(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>, many: bool, supervise: impl Fn(Arc<Instance>) + Send + 'static) -> Result<Arc<Instance>, String> {
-        let mut doors = Vec::new();
+        let (mut doors, connections) = (Vec::new(), Connections::default());
         let ways = plan.relay.iter_mut().map(|relay| (&relay.socket, &mut relay.port)).chain(plan.outside.iter_mut().flat_map(Outside::doors).map(|door| (&door.socket, &mut door.port)));
         for (socket, port) in ways {
-            let door = DbDoor::open(&ctx.ports, socket)?;
+            let door = DbDoor::open(&ctx.ports, socket, &connections)?;
             *port = Some(door.port());
             doors.push(door);
         }
         let run_dir = mounts::run_dir(&ctx.home, &plan.site, plan.version);
+        let own = mounts::made_for_app(&mounts::own(&run_dir)).map_err(|error| format!("{}: {error}", mounts::own(&run_dir).display()))?;
         for name in ["tmp", "sessions"] {
-            mounts::make_private_dir(&mounts::own(&run_dir).join(name)).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+            own.folder_made(name, mounts::PRIVATE).map_err(|error| format!("{}: {error}", mounts::own(&run_dir).join(name).display()))?;
         }
         // What this version compiled when it ran before is not taken over: it may be of somebody who broke into it.
-        engine::clear_code(&run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        engine::clear_code(&ctx.home, &run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
         // The visitors of a version with workers wait for its own processes.
         let site = if many { Arc::new(site.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)))) } else { Arc::clone(site) };
         let allowance = ctx.caps.allowance(&plan.run.limits);
         let now = Instant::now();
-        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, cap_mib: None, ends_for_memory: 0, healthy: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
+        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, cap_mib: None, ends_for_memory: 0, healthy: false, came_up: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
         let people = People::new(&plan.run.cookies);
         let instance = Arc::new(Instance {
             plan,
@@ -427,6 +476,7 @@ impl Instance {
     fn is_healthy(self: &Arc<Instance>) {
         let mut live = self.lock();
         live.healthy = true;
+        live.came_up = true;
         if live.state == State::Starting {
             live.state = State::Ready;
             live.since = Instant::now();
@@ -601,7 +651,8 @@ impl Instance {
             }
             State::Unset => Err(Refusal { status: 503, retry_after: Some(30), text: "this site is not set up yet".to_string(), app: Stands::Unset }),
             State::Draining | State::Stopped => Err(Refusal { status: 503, retry_after: Some(5), text: "this version of the app is not serving".to_string(), app: Stands::Stopped }),
-            State::Failed(why) => Err(Refusal { status: 503, retry_after: Some(30), text: format!("the app failed to start: {why}"), app: Stands::Failed }),
+            // Why is for the owner and not for a visitor: it can name a folder of the server.
+            State::Failed(_) => Err(Refusal { status: 503, retry_after: Some(30), text: "the app failed to start: the log of the site says why".to_string(), app: Stands::Failed }),
         }
     }
 
@@ -763,7 +814,7 @@ impl Instance {
         engine::may_start(engine::kept(&self.ctx.engine))?;
         self.linked.call_once(|| {
             if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan) {
-                self.ctx.compiled.give(&self.ctx, &line, &store, &self.run_dir, &self.site.logs);
+                self.ctx.compiled.give(&self.ctx, &line, &store, &self.run_dir, &self.site.logs, &self.allowance, &|| self.is_stopping());
             }
         });
         engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, listens, command)
@@ -1003,6 +1054,7 @@ impl Instance {
             let was_spawned = spawned.is_ok();
             let mut ordered = false;
             let mut over_time = false;
+            let mut fills_the_disk = None;
             let outcome = match spawned {
                 Ok(spawned) => {
                     let mut spawned = spawned.noted_in(&self.run_dir);
@@ -1012,11 +1064,15 @@ impl Instance {
                         live.pid = Some(spawned.pid());
                         live.cap_mib = spawned.place().cap_mib();
                         live.healthy = false;
+                        live.came_up = false;
                         live.health_misses = 0;
                     }
                     let outcome = self.watch(&mut spawned, port);
                     ordered = matches!(outcome, Outcome::Restart(Wish::Ordered));
                     over_time = matches!(outcome, Outcome::Restart(Wish::OverTime));
+                    if let Outcome::Restart(Wish::FillsTheDisk(why)) = &outcome {
+                        fills_the_disk = Some(why.clone());
+                    }
                     match outcome {
                         Outcome::Exited(_) | Outcome::Restart(_) => self.is_out_of_work(),
                         Outcome::Stop => {}
@@ -1050,8 +1106,9 @@ impl Instance {
             drop(lease);
             let was_ready_long = started.elapsed() > Duration::from_secs(limits.ran_well_seconds);
             self.note(&format!("ended: {outcome}"));
-            let anew = {
+            let (anew, came_up) = {
                 let mut live = self.lock();
+                let came_up = std::mem::take(&mut live.came_up);
                 live.port = None;
                 live.pid = None;
                 live.cap_mib = None;
@@ -1063,9 +1120,13 @@ impl Instance {
                     live.state = State::Starting;
                     live.since = Instant::now();
                 }
-                live.anew
+                (live.anew, came_up)
             };
             self.changed.notify_all();
+            if let Some(why) = fills_the_disk {
+                self.fail(why);
+                return;
+            }
             look = !anew;
             if anew {
                 // The app did nothing wrong, and somebody waits for it. What cannot even be started (a full disk) is not tried without a pause.
@@ -1079,11 +1140,11 @@ impl Instance {
                 continue;
             }
             let now = Instant::now();
-            // Only a start that did not come to run for a while counts as a failed start; an app that ran well and was restarted once
+            // Only a start after which the app never answered counts as a failed start; an app that ran well and was restarted once
             // (a request over its time, a memory limit) begins again with a clean list.
             if was_ready_long {
                 failures.clear();
-            } else if !over_time {
+            } else if !over_time && !came_up {
                 failures.push_back(now);
             }
             while failures.front().is_some_and(|at| now.duration_since(*at) > Duration::from_secs(limits.failed_window_seconds)) {
@@ -1094,6 +1155,10 @@ impl Instance {
                 return;
             }
             in_a_row = if was_ready_long || over_time { 1 } else { in_a_row + 1 };
+            if came_up {
+                // Whoever ends the app again and again with one page keeps the others out for a few seconds each time, and not for a minute.
+                in_a_row = in_a_row.min(LONGEST_AFTER_IT_CAME_UP);
+            }
             let wait = limits.restart_wait(in_a_row);
             self.note(&format!("starts again in {wait} seconds"));
             let until = Instant::now() + Duration::from_secs(wait);
@@ -1108,6 +1173,12 @@ impl Instance {
                     Some(Wish::Ordered) => {
                         live.restart_wanted = None;
                         break;
+                    }
+                    Some(Wish::FillsTheDisk(why)) => {
+                        let why = why.clone();
+                        drop(live);
+                        self.fail(why);
+                        return;
                     }
                     Some(Wish::Broken(_) | Wish::OverTime) => {
                         drop(live);
@@ -1299,6 +1370,9 @@ impl Instance {
     }
 }
 
+/// Which of the pauses between two starts is the longest one for an app that had come up: the third, of 4 seconds.
+const LONGEST_AFTER_IT_CAME_UP: usize = 3;
+
 /// How long an app that is up may take for its health page.
 static PROBE: Duration = Duration::from_secs(10);
 
@@ -1317,12 +1391,15 @@ pub enum Wish {
     OverTime,
     /// A person ordered it.
     Ordered,
+    /// No other one: the app writes more than its folder may hold, and the disk is nearly full for all sites. The state is failed then, with these
+    /// words for the owner.
+    FillsTheDisk(String),
 }
 
 impl std::fmt::Display for Wish {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Wish::Broken(why) => f.write_str(why),
+            Wish::Broken(why) | Wish::FillsTheDisk(why) => f.write_str(why),
             Wish::OverTime => crate::workers::Why::RequestOverTime.fmt(f),
             Wish::Ordered => f.write_str("a restart was ordered"),
         }

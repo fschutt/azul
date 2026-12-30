@@ -263,11 +263,16 @@ pub fn audit_export(ssh: &dyn SshTransport, home: &Home, proxy: &str, site: &str
     Err(Failure::new(exit::REFUSED, "audit-too-big", format!("the audit log of {site} is over {} MiB", MAX_PARTS / 2)))
 }
 
+/// Whether the folder of this program on this computer is the one of a server: that one has the key of the server in it.
+fn is_a_server(home: &Home) -> bool {
+    home.dir().join(crate::store::BRIDGE_KEY).exists()
+}
+
 /// The folder of this computer where an earlier version of this program wrote the secrets of sites, when it is not the folder of a proxy.
 fn local_secrets(home: &Home) -> Option<PathBuf> {
     let dir = home.dir().join("secrets");
     let real = fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir());
-    (real && !home.dir().join("bridge.key").exists()).then_some(dir)
+    (real && !is_a_server(home)).then_some(dir)
 }
 
 /// The secrets of sites that an earlier version wrote on this computer, in the clear: the site and the name of each.
@@ -318,7 +323,7 @@ pub fn forget_local(home: &Home, site: &str) -> Result<usize, Failure> {
     if !crate::store::valid_site_name(site) {
         return Err(Failure::usage(format!("{site:?} is not a host name")));
     }
-    if home.dir().join("bridge.key").exists() {
+    if is_a_server(home) {
         return Ok(0);
     }
     let io = |path: &std::path::Path, error: &std::io::Error| Failure::io(&path.display().to_string(), error);

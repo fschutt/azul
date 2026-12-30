@@ -5,6 +5,7 @@
 //! - Surfaces and desktop integration: `xdg_toplevel`, `xdg_popup` menus/tooltips, clipboard/primary selection, KDE blur, and D-Bus inhibit.
 //! - Protocol constraints: client-side key repeat, compositor-controlled placement, and explicit `wl_buffer.release` ownership tracking.
 
+use crate::desktop::shell2::common::gpu_trial::Verdict;
 use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMenu, WindowMove};
 use crate::impl_platform_window_getters;
 
@@ -178,6 +179,7 @@ mod dlopen;
 mod events;
 mod gl;
 pub mod menu;
+mod outgoing;
 pub(crate) mod screencopy;
 mod shm;
 mod tooltip;
@@ -230,6 +232,7 @@ use crate::{
                 self, scrollbar_stops_the_button_event, PlatformWindow,
                 BUTTON_STATE_LEFT, BUTTON_STATE_MIDDLE, BUTTON_STATE_NONE, BUTTON_STATE_RIGHT,
             },
+            finger_pan::EventTime,
             first_finger::{self, Contact, MouseAfter, TouchPhase, Toucher},
             WindowError,
         },
@@ -516,6 +519,8 @@ pub struct WaylandWindow {
     /// What each seat source serves, keyed by the source proxy address (the
     /// `send` callback only gets the source).
     seat_primary_texts: std::collections::BTreeMap<usize, String>,
+    /// What other programs paste from this window just now.
+    outgoing_pastes: outgoing::Outgoing,
     /// Current primary-selection offer per seat (set by `selection` events for middle-click paste).
     seat_primary_offers:
         std::collections::BTreeMap<u64, *mut defines::zwp_primary_selection_offer_v1>,
@@ -2050,6 +2055,7 @@ impl WaylandWindow {
             seat_primary_selection_devices: std::collections::BTreeMap::new(),
             seat_primary_selection_sources: std::collections::BTreeMap::new(),
             seat_primary_texts: std::collections::BTreeMap::new(),
+            outgoing_pastes: outgoing::Outgoing::default(),
             seat_primary_offers: std::collections::BTreeMap::new(),
             seat_cursor_surfaces: std::collections::BTreeMap::new(),
             seat_over_popup: std::collections::BTreeSet::new(),
@@ -2449,7 +2455,8 @@ impl WaylandWindow {
                 .map(|r| r.hw_accel)
                 .or(Some(options.window_state.renderer_options.hw_accel)),
         );
-        let force_cpu = matches!(backend, AzBackend::Cpu | AzBackend::Headless);
+        let force_cpu = matches!(backend, AzBackend::Cpu | AzBackend::Headless)
+            || resources.app_shared.may_try_the_gpu() == Verdict::DrawOnTheCpu;
         let force_gpu = matches!(backend, AzBackend::Gpu);
 
         let render_mode = if force_cpu {
@@ -3486,7 +3493,7 @@ impl WaylandWindow {
         now: azul_core::window::TouchPoint,
     ) {
         if now != before {
-            self.finger(TouchPhase::Moved, now);
+            self.finger(TouchPhase::Moved, now, EventTime::Now);
         }
     }
 
@@ -3498,10 +3505,11 @@ impl WaylandWindow {
         surface: *mut defines::wl_surface,
         id: i32,
         at: LogicalPosition,
+        time: EventTime,
     ) {
         // A finger with this name is down already: nobody told its lift.
         if let Some(stale) = self.finger_that_is_down(seat_id, id) {
-            self.finger(TouchPhase::Cancelled, stale);
+            self.finger(TouchPhase::Cancelled, stale, time);
         }
         if self.is_popup_surface(surface) {
             self.popup_fingers.insert((seat_id, id), surface as usize);
@@ -3532,11 +3540,18 @@ impl WaylandWindow {
                 orientation_rad: 0.0,
                 tool_type: azul_core::window::TouchToolType::Unknown,
             },
+            time,
         );
     }
 
     /// `wl_touch.motion`: a finger that is down moved to `at`, a place in the surface it landed on.
-    pub(super) fn handle_touch_motion(&mut self, seat_id: u64, id: i32, at: LogicalPosition) {
+    pub(super) fn handle_touch_motion(
+        &mut self,
+        seat_id: u64,
+        id: i32,
+        at: LogicalPosition,
+        time: EventTime,
+    ) {
         if let Some(point) = self.finger_that_is_down(seat_id, id) {
             self.finger(
                 TouchPhase::Moved,
@@ -3544,14 +3559,15 @@ impl WaylandWindow {
                     position: at,
                     ..point
                 },
+                time,
             );
         }
     }
 
     /// `wl_touch.up`: it tells no place, the finger lifts where it was last.
-    pub(super) fn handle_touch_up(&mut self, seat_id: u64, id: i32) {
+    pub(super) fn handle_touch_up(&mut self, seat_id: u64, id: i32, time: EventTime) {
         if let Some(point) = self.finger_that_is_down(seat_id, id) {
-            self.finger(TouchPhase::Ended, point);
+            self.finger(TouchPhase::Ended, point, time);
         }
         self.popup_fingers.remove(&(seat_id, id));
     }
@@ -3573,7 +3589,7 @@ impl WaylandWindow {
         );
         for id in ids {
             if let Some(point) = self.finger_that_is_down(seat_id, id) {
-                self.finger(TouchPhase::Cancelled, point);
+                self.finger(TouchPhase::Cancelled, point, EventTime::Now);
             }
             self.popup_fingers.remove(&(seat_id, id));
         }
@@ -3599,13 +3615,14 @@ impl WaylandWindow {
 
     /// Tells the surface a finger landed on what it did (`first_finger::contact`: the touch events, the mouse, the gestures). No
     /// compositor sends a mouse for the finger too: a client that listens to `wl_touch` gets that and nothing else.
-    fn finger(&mut self, phase: TouchPhase, point: azul_core::window::TouchPoint) {
+    fn finger(&mut self, phase: TouchPhase, point: azul_core::window::TouchPoint, time: EventTime) {
         let of = Contact {
             phase,
             point,
             on_screen: point.position,
             is: Toucher::Finger,
             mouse_after: MouseAfter::GoesBack,
+            time,
         };
         let on_popup = self
             .popup_fingers
@@ -5030,13 +5047,10 @@ impl WaylandWindow {
             use crate::desktop::shell2::common::event::PlatformWindow;
             self.release_pointer_lock_on_focus_loss();
         }
+        // The release of a held button goes to the newly focused window instead.
+        first_finger::buttons_go_with_the_focus(&mut self.common);
         self.common.update_unsynced_state(|ws| {
             ws.window_focused = false;
-            // Clear held mouse buttons on focus loss since the release event will go
-            // to the newly focused window instead.
-            ws.mouse_state.left_down = false;
-            ws.mouse_state.right_down = false;
-            ws.mouse_state.middle_down = false;
             // Clear `current_virtual_keycode` because key-up events go to the newly focused window.
             ws.keyboard_state.current_virtual_keycode =
                 azul_core::window::OptionVirtualKeyCode::None;
@@ -7306,6 +7320,7 @@ impl WaylandWindow {
 
         // The startup timeline (`AZ_STARTUP=1`): a buffer reached the compositor, the first present.
         self.common.app.startup().mark_first_present(|| String::from("wayland"));
+        self.common.app.gpu_did_not_end_the_app();
 
         // `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER=1`: request exit once a buffer has
         // actually been attached, damaged, and committed.
@@ -7643,6 +7658,9 @@ impl Drop for WaylandWindow {
             // Hand off owned clipboard data to another open window before closing
             // this connection (Wayland has no ICCCM SAVE_TARGETS).
             clipboard::hand_off_selection(self.surface as u64);
+            // Selected text goes with its window. No `cancelled` can come for it on a closed connection, and a middle click in
+            // another window would give it for ever.
+            clipboard::primary_cancelled(clipboard::SourceId::of(self.primary_selection_source));
             // Destroy any held primary-selection offer while the display is still connected.
             if !self.primary_selection_offer.is_null() {
                 events::destroy_primary_offer(self, self.primary_selection_offer);

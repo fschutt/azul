@@ -112,7 +112,7 @@ struct Written {
 /// takes the password for a line of it.
 #[tokio::test]
 async fn a_program_that_makes_a_sheet_names_the_file_of_the_root_key() {
-    let written = Written::try_parse_from(["make", "--copy-user", READER]);
+    let written = Written::try_parse_from(["make", "--copy-user", READER.0]);
     let sheet = written.expect("what he wrote").sheet;
     let io = Io::new(std::io::sink(), std::io::sink());
     let io = io.with_stdin(std::io::Cursor::new("the password\n"));

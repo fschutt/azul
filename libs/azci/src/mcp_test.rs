@@ -343,6 +343,49 @@ fn the_server_writes_nothing_but_one_line_for_each_answer() {
 // ---------------------------------------------------------------------------------------------------------------
 // azci_run
 
+/// The folder in which the two programs of the next test find each other, and which of them this process is.
+const PLACE: &str = "AZCI_TEST_MCP_PLACE";
+const PLAYS: &str = "AZCI_TEST_MCP_PLAYS";
+/// This test program, started again, runs only the test below.
+static AGAIN: &[&str] = &["mcp::tests::a_program_that_starts_a_job_and_ends", "--exact", "--nocapture", "--test-threads", "1"];
+
+/// Started by the next test, as `azci run`: it starts the job, prints a line and ends. The job answers with the file `still here` when it finds the file
+/// `asked`. Without the variables this does nothing.
+#[test]
+fn a_program_that_starts_a_job_and_ends() {
+    let (Some(place), Ok(plays)) = (std::env::var_os(PLACE).map(PathBuf::from), std::env::var(PLAYS)) else { return };
+    if plays == "azci run" {
+        let mut job = Command::new(std::env::current_exe().unwrap());
+        job.args(AGAIN).env(PLAYS, "the job").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        println!("\nstarted");
+        return;
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    while !place.join("asked").exists() {
+        if Instant::now() > until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(place.join("still here"), "").unwrap();
+}
+
+#[test]
+fn a_job_that_an_agent_starts_runs_on_after_the_answer() {
+    let place = Scratch::for_test("mcp-runs-on");
+    let env = Env::WholeOfThePerson { because: "it is this test program again" };
+    let run = Run::new(Program::File(std::env::current_exe().unwrap()), AGAIN, env, Time::AtMost(Duration::from_secs(60)));
+    let answer = Child::answer(run.variable(PLACE, &*place).variable(PLAYS, "azci run")).unwrap();
+    assert!(answer.lines().any(|line| line == "started"), "{answer}");
+    // a job that ended with the program that started it finds no question
+    fs::write(place.join("asked"), "").unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while !place.join("still here").exists() {
+        assert!(Instant::now() < until, "the job ended with the program that started it");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_job_that_cannot_start_is_an_error_of_the_tool_with_the_reason() {
     let store = store("run-fails");

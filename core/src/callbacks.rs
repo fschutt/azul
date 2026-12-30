@@ -554,6 +554,8 @@ pub struct VirtualViewCallbackInfo {
     measure_dom_ctx: *mut c_void,
     /// Extension for future ABI stability (mutable data)
     _abi_mut: *mut c_void,
+    /// The call this info was handed to (`HostCtxCarrier::set_call_number`), 0 before that.
+    call: u64,
 }
 
 /// Trampoline function pointer signature for `VirtualViewCallbackInfo::measure_dom` and `VirtualViewCallbackInfo::measure_dom_shrink_to_fit`.
@@ -635,6 +637,7 @@ impl VirtualViewCallbackInfo {
             measure_dom_fn: core::ptr::null(),
             measure_dom_ctx: core::ptr::null_mut(),
             _abi_mut: core::ptr::null_mut(),
+            call: 0,
         }
     }
 
@@ -665,6 +668,7 @@ impl VirtualViewCallbackInfo {
         if self.measure_dom_fn.is_null() {
             return LogicalSize::zero();
         }
+        crate::host_invoker::ensure_call_runs(self.call, "VirtualViewCallbackInfo");
         // SAFETY: measure_dom_fn is only ever set via set_measure_dom_fn,
         // which stores a valid MeasureDomFn.
         let f: MeasureDomFn = unsafe { core::mem::transmute(self.measure_dom_fn) };
@@ -692,6 +696,7 @@ impl VirtualViewCallbackInfo {
         if self.measure_dom_fn.is_null() {
             return LogicalSize::zero();
         }
+        crate::host_invoker::ensure_call_runs(self.call, "VirtualViewCallbackInfo");
         // SAFETY: see `measure_dom`.
         let f: MeasureDomFn = unsafe { core::mem::transmute(self.measure_dom_fn) };
         let mut dom = core::mem::ManuallyDrop::new(dom);
@@ -713,6 +718,7 @@ impl VirtualViewCallbackInfo {
         if self.callable_ptr.is_null() {
             OptionRefAny::None
         } else {
+            crate::host_invoker::ensure_call_runs(self.call, "VirtualViewCallbackInfo");
             unsafe { (*self.callable_ptr).clone() }
         }
     }
@@ -728,10 +734,12 @@ impl VirtualViewCallbackInfo {
     }
 
     #[cfg(feature = "system_fonts")]
-    const fn internal_get_system_fonts(&self) -> &FcFontCache {
+    fn internal_get_system_fonts(&self) -> &FcFontCache {
+        crate::host_invoker::ensure_call_runs(self.call, "VirtualViewCallbackInfo");
         unsafe { &*self.system_fonts }
     }
-    const fn internal_get_image_cache(&self) -> &ImageCache {
+    fn internal_get_image_cache(&self) -> &ImageCache {
+        crate::host_invoker::ensure_call_runs(self.call, "VirtualViewCallbackInfo");
         unsafe { &*self.image_cache }
     }
 }
@@ -1006,6 +1014,8 @@ pub struct LayoutCallbackInfo {
     callable_ptr: *const OptionRefAny,
     /// Extension for future ABI stability (mutable data)
     _abi_mut: *mut c_void,
+    /// The call this info was handed to (`HostCtxCarrier::set_call_number`), 0 before that.
+    call: u64,
 }
 
 /// One recorded window-size query made by a `layout()` callback.
@@ -1557,10 +1567,9 @@ impl LayoutCallbackInfo {
     /// The requested locale as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_locale(&self) -> &AzString {
-        unsafe {
-            (*self.ref_data).accessed_locale.set(true);
-            (*self.ref_data).locale
-        }
+        let data = self.live_data();
+        data.accessed_locale.set(true);
+        data.locale
     }
 
     /// Returns whether the active locale uses right-to-left text direction and subscribes this layout callback to direction changes.
@@ -1570,10 +1579,9 @@ impl LayoutCallbackInfo {
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_rtl(&self) -> bool {
-        unsafe {
-            (*self.ref_data).accessed_text_direction.set(true);
-            (*self.ref_data).text_direction == TextDirection::RightToLeft
-        }
+        let data = self.live_data();
+        data.accessed_text_direction.set(true);
+        data.text_direction == TextDirection::RightToLeft
     }
 
     /// Writes a diagnostic log entry at `level` to the application log sink.
@@ -1629,7 +1637,15 @@ impl LayoutCallbackInfo {
             relayout_reason,
             callable_ptr: core::ptr::null(),
             _abi_mut: core::ptr::null_mut(),
+            call: 0,
         }
+    }
+
+    /// What the layout pass knows, as long as the callback runs.
+    fn live_data(&self) -> &LayoutCallbackInfoRefData<'static> {
+        crate::host_invoker::ensure_call_runs(self.call, "LayoutCallbackInfo");
+        // SAFETY: the call runs, so the record on the stack of its caller is alive.
+        unsafe { &*self.ref_data }
     }
 
     /// Returns what triggered the current `layout()` invocation.
@@ -1649,7 +1665,7 @@ impl LayoutCallbackInfo {
     /// The requested window id as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_window_id(&self) -> AzString {
-        unsafe { (*self.ref_data).window_id.clone() }
+        self.live_data().window_id.clone()
     }
 
     /// Returns whether the window's logical viewport width exceeds `width_px` (a recorded query, as
@@ -1673,10 +1689,10 @@ impl LayoutCallbackInfo {
     ///
     /// The requested safe area insets as `SafeAreaInsets` (passed as `SafeAreaInsets`).
     #[must_use]
-    pub const fn get_safe_area_insets(&self) -> azul_css::system::SafeAreaInsets {
+    pub fn get_safe_area_insets(&self) -> azul_css::system::SafeAreaInsets {
         // SAFETY: same contract as `get_monitors` above — `ref_data` is set
         // for the duration of the layout call.
-        unsafe { (*self.ref_data).safe_area }
+        self.live_data().safe_area
     }
 
     /// Returns physical display feature geometries (camera cutouts, notches, rounded corners, system bars, fingerprint sensor) in logical window pixels from top-left.
@@ -1690,7 +1706,7 @@ impl LayoutCallbackInfo {
     #[must_use]
     pub fn get_display_features(&self) -> crate::display_features::DisplayFeatures {
         // SAFETY: same contract as `get_safe_area_insets` above.
-        unsafe { (*self.ref_data).display_features.clone() }
+        self.live_data().display_features.clone()
     }
 
     /// Set the callable pointer for FFI language bindings
@@ -1708,6 +1724,7 @@ impl LayoutCallbackInfo {
         if self.callable_ptr.is_null() {
             OptionRefAny::None
         } else {
+            crate::host_invoker::ensure_call_runs(self.call, "LayoutCallbackInfo");
             unsafe { (*self.callable_ptr).clone() }
         }
     }
@@ -1770,8 +1787,7 @@ impl LayoutCallbackInfo {
         hotkey: crate::global_hotkey::GlobalHotkey,
     ) -> crate::global_hotkey::GlobalHotkeyStatus {
         crate::global_hotkey::record_status_read();
-        // SAFETY: `ref_data` is set for the duration of the layout call.
-        let snapshot = unsafe { &(*self.ref_data).global_hotkeys };
+        let snapshot = &self.live_data().global_hotkeys;
         crate::global_hotkey::status_in(snapshot.as_ref(), &hotkey)
     }
 
@@ -1783,8 +1799,7 @@ impl LayoutCallbackInfo {
     #[must_use]
     pub fn get_global_hotkeys(&self) -> crate::global_hotkey::GlobalHotkeyInfoVec {
         crate::global_hotkey::record_status_read();
-        // SAFETY: `ref_data` is set for the duration of the layout call.
-        unsafe { (*self.ref_data).global_hotkeys.clone() }
+        self.live_data().global_hotkeys.clone()
     }
 
     /// Declares that the DOM built by this layout callback depends on `dep` so unrelated system style changes only trigger a restyle instead of a full DOM rebuild.
@@ -1838,7 +1853,7 @@ impl LayoutCallbackInfo {
     /// The requested system style untracked as `SystemStyle` (passed as `SystemStyle`).
     #[must_use]
     pub fn get_system_style_untracked(&self) -> Arc<SystemStyle> {
-        unsafe { (*self.ref_data).system_style.clone() }
+        self.live_data().system_style.clone()
     }
 
     /// Returns the user's accessibility and display settings (text size, contrast, reduced motion, ...) and declares that `layout()` depends on them.
@@ -1863,7 +1878,7 @@ impl LayoutCallbackInfo {
     /// `MonitorVec` containing the detected monitors.
     #[must_use]
     pub fn get_monitors(&self) -> crate::window::MonitorVec {
-        unsafe { (*self.ref_data).monitors.clone() }
+        self.live_data().monitors.clone()
     }
 
     /// Returns the largest connected monitor size in physical pixels to bound initial virtualized layouts, or `None` if unavailable.
@@ -1873,7 +1888,7 @@ impl LayoutCallbackInfo {
     /// `OptionLayoutSize::Some(LayoutSize)` when available, or `OptionLayoutSize::None` if absent.
     #[must_use]
     pub fn get_max_monitor_size(&self) -> azul_css::props::basic::OptionLayoutSize {
-        let monitors = unsafe { &(*self.ref_data).monitors };
+        let monitors = &self.live_data().monitors;
         let mut best: Option<LayoutSize> = None;
         for m in monitors.as_ref() {
             let s = m.size;
@@ -1885,15 +1900,15 @@ impl LayoutCallbackInfo {
         best.into()
     }
 
-    const fn internal_get_image_cache(&self) -> &ImageCache {
-        unsafe { (*self.ref_data).image_cache }
+    fn internal_get_image_cache(&self) -> &ImageCache {
+        self.live_data().image_cache
     }
     #[cfg(feature = "system_fonts")]
-    const fn internal_get_system_fonts(&self) -> &FcFontCache {
-        unsafe { (*self.ref_data).system_fonts }
+    fn internal_get_system_fonts(&self) -> &FcFontCache {
+        self.live_data().system_fonts
     }
-    const fn internal_get_gl_context(&self) -> &OptionGlContextPtr {
-        unsafe { (*self.ref_data).gl_context }
+    fn internal_get_gl_context(&self) -> &OptionGlContextPtr {
+        self.live_data().gl_context
     }
 
     /// Returns the OpenGL context handle associated with this window if GPU rendering is initialized, or `None` otherwise.
@@ -1939,15 +1954,15 @@ impl LayoutCallbackInfo {
     /// App-registered fonts passed to this layout pass ([`LayoutCallbackInfoRefData::registered_fonts`]),
     /// downcast by `azul-layout` (`FontCacheSnapshot::from_layout_info`), or `None`.
     #[must_use]
-    pub const fn registered_fonts(&self) -> Option<&(dyn core::any::Any + Send + Sync)> {
-        unsafe { (*self.ref_data).registered_fonts }
+    pub fn registered_fonts(&self) -> Option<&(dyn core::any::Any + Send + Sync)> {
+        self.live_data().registered_fonts
     }
 
     /// Window Fluent localizer passed to this layout pass ([`LayoutCallbackInfoRefData::localizer`]),
     /// downcast by `azul-layout` (`fluent_localizer_of`), or `None`.
     #[must_use]
-    pub const fn localizer(&self) -> Option<&(dyn core::any::Any + Send + Sync)> {
-        unsafe { (*self.ref_data).localizer }
+    pub fn localizer(&self) -> Option<&(dyn core::any::Any + Send + Sync)> {
+        self.live_data().localizer
     }
 
     #[must_use]
@@ -1961,8 +1976,8 @@ impl LayoutCallbackInfo {
     ///
     /// Returns `None` if no routes are configured or no route is active.
     #[must_use]
-    pub const fn get_active_route(&self) -> Option<&crate::resources::RouteMatch> {
-        unsafe { (*self.ref_data).active_route }
+    pub fn get_active_route(&self) -> Option<&crate::resources::RouteMatch> {
+        self.live_data().active_route
     }
 
     /// Get a route parameter by key (e.g. `get_route_param("id")` for `/user/:id`).
@@ -2505,10 +2520,18 @@ impl crate::host_invoker::HostCtxCarrier for LayoutCallbackInfo {
         // borrows for the whole call.
         self.set_callable_ptr(ctx);
     }
+
+    fn set_call_number(&mut self, call: u64) {
+        self.call = call;
+    }
 }
 
 impl crate::host_invoker::HostCtxCarrier for VirtualViewCallbackInfo {
     fn install_host_ctx(&mut self, ctx: &OptionRefAny) {
         self.set_callable_ptr(ctx);
+    }
+
+    fn set_call_number(&mut self, call: u64) {
+        self.call = call;
     }
 }

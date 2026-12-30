@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use azcloud_kit::{
-    devices::{Cards, FoundKey, HerPaper, MadeKey, OldDevices, Paper, StillHas, ThisDevice, WhoHasHerKey, Wipe},
+    devices::{Cards, FoundKey, HerPaper, MadeKey, OldDevices, Paper, StillComes, StillHas, ThisDevice, WhoHasHerKey, Wipe},
     state::OutFile,
 };
 use serde_json::{json, Value};
@@ -83,7 +83,7 @@ fn makes(device: &ThisDevice, args: &Args) -> Result<Output> {
     let paper = if new_paper.is_some() { HerPaper::New } else { HerPaper::Stays };
     let file = new_paper.as_ref().map(|file| file.path().display().to_string());
     Ok(match device.makes_her_key(paper, others, print)? {
-        MadeKey::Made { paper, files } => {
+        MadeKey::Made { paper, files, still_come } => {
             let from = paper.and_then(starts_later);
             let mut text = String::from("you have a new key. What others have too opens as soon as one of their computers is on.\n");
             if let Some(file) = &file {
@@ -93,7 +93,7 @@ fn makes(device: &ThisDevice, args: &Args) -> Result<Output> {
                     None => text.push('\n'),
                 }
             }
-            let mut value = json!({"ok": true, "made": true, "recovery_code_file": file, "paper_counts_from": from});
+            let mut value = json!({"ok": true, "made": true, "recovery_code_file": file, "paper_counts_from": from, "still_come": coming(&still_come)});
             match others {
                 OldDevices::Stay => {}
                 OldDevices::Out { wipe } => {
@@ -102,6 +102,13 @@ fn makes(device: &ThisDevice, args: &Args) -> Result<Output> {
                     value["files"] = json!(files);
                     value["files_go_from"] = json!(files_go_from);
                 }
+            }
+            for StillComes { device, until } in still_come {
+                let until = azul_storage::time::iso8601(until.as_secs());
+                text.push_str(&format!(
+                    "Device {device} comes in on {until}, and this computer cannot stop it. When it is not yours, ask an owner of the account to stop it \
+                     before that.\n"
+                ));
             }
             (value, text)
         }
@@ -116,6 +123,12 @@ fn makes(device: &ThisDevice, args: &Args) -> Result<Output> {
     })
 }
 
+/// The devices that wait, for a program.
+fn coming(still_come: &[StillComes]) -> Vec<Value> {
+    let row = |StillComes { device, until }: &StillComes| json!({"device": device.to_string(), "until": azul_storage::time::iso8601(until.as_secs())});
+    still_come.iter().map(row).collect()
+}
+
 fn has_it(who: WhoHasHerKey) -> String {
     match who {
         WhoHasHerKey::ThisComputer => String::from("this computer has your key already"),
@@ -125,7 +138,10 @@ fn has_it(who: WhoHasHerKey) -> String {
         ),
         WhoHasHerKey::OneThatComes { until } => {
             let until = azul_storage::time::iso8601(until.as_secs());
-            format!("a computer comes in with your paper or your cards, and it has your key from {until} on. When it is not yours, run this again with --lock-others")
+            format!(
+                "a computer comes in with your paper or your cards, and it has your key from {until} on. When it is not yours, somebody else has your paper: \
+                 run this again with --lock-others and --recovery-out FILE, for a new one"
+            )
         }
     }
 }

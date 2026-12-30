@@ -260,7 +260,7 @@ fn a_hostile_file_is_refused_in_a_short_sentence() {
     let deep = format!("\"types\": {}1{}", "{\"a\":".repeat(20), "}".repeat(20));
     assert!(parse(&site(&deep), NOW).unwrap_err().detail.contains("nested deeper than 12 levels"));
     let wide = format!("\"cache\": [{}]", vec!["{\"match\":\"/x\",\"ttl\":\"1h\"}"; 20_000].join(","));
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     let _ = parse(&site(&wide), NOW);
     assert!(started.elapsed().as_secs() < 30, "the time grows with the size and not with its square");
     for text in ["{", "{\"format\":3,\"site\":{\"kind\":[\"php\"],\"php\":5}}", "{\"format\":3,\"site\":[],\"pages\":{}}", "{\"format\":3,\"site\":{\"kind\":\"php\",\"php\":[]}}", "{\"format\":3,\"site\":{},\"line\":[{}],\"pages\":[[{}]]}"] {

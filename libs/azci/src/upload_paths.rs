@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::step_place;
 
 /// The most links that lead on to the next one; Linux takes as many.
@@ -22,7 +24,7 @@ static SYSTEM: [&str; 9] = ["/bin", "/dev", "/etc", "/lib", "/lib64", "/proc", "
 const LOCAL: &str = "/usr/local";
 
 /// How the steps of a job see its folder: a link that one of them made can begin with that name.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Seen {
     /// At its place on this machine.
     Here,
@@ -31,7 +33,7 @@ pub enum Seen {
 }
 
 /// What becomes of names that begin with a dot (`include-hidden-files`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Hidden {
     LeftOut,
     Taken,
