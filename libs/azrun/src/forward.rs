@@ -472,6 +472,7 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
         return None;
     }
     let (host, persist) = instance.mounts().iter().find_map(|mount| mount.persist.as_ref().filter(|persist| persist.name == route.mount).map(|persist| (&mount.host, persist)))?;
+    let _as = instance.plan.user.put_on().ok()?;
     // Behind the own folder of a preview is the live one, which its app cannot reach.
     let (base, (mut file, mut opened)) = std::iter::once(host).chain(&persist.behind).find_map(|base| Some((base, files::open(base, relative)?)))?;
     let mut kind = content_type_of(name);

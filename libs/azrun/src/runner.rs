@@ -275,7 +275,8 @@ impl Runner {
     /// # Errors
     ///
     /// As [`Runner::announce`].
-    pub fn add(self: &Arc<Runner>, plan: Plan) -> Result<Value, ApiError> {
+    pub fn add(self: &Arc<Runner>, mut plan: Plan) -> Result<Value, ApiError> {
+        plan.user = self.ctx.users.of(&plan.site).map_err(|why| ApiError::new(500, why))?;
         let limits = &self.ctx.limits;
         let mut sites = locked(&self.sites);
         let running_total: usize = sites.values().map(|site| site.versions.values().filter(|instance| running(instance)).count()).sum();
@@ -318,7 +319,7 @@ impl Runner {
                 return Ok(existing.view());
             }
             if existing.on_own_folders() == Some(true) {
-                mounts::drop_preview(&self.ctx.home, &plan.site, plan.version);
+                mounts::drop_preview(&self.ctx.home, &plan.site, plan.version, plan.user);
             }
             site.versions.remove(&plan.version);
         }
@@ -647,6 +648,8 @@ impl Runner {
             "version": crate::VERSION,
             // What the kernel keeps the apps to ([`Kept::word`]).
             "walls": self.walls().word(),
+            // Whether each site has a user of its own ([`crate::words::Users::word`]).
+            "users": self.ctx.users.word().word(),
             // Whether an app that takes too much ends alone ([`crate::words::Standing::word`]).
             "memory_cap": self.ctx.caps.standing().word(),
             // What the runner and its apps hold and may hold, in MiB; null for a runner that is no service.
@@ -672,7 +675,8 @@ impl Runner {
         if !plain_name(site_name) || !plain_name(folder) {
             return Err(ApiError::new(400, "the call names no folder of a site"));
         }
-        Ok(Folder { path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder), notes: Notes::of(&self.ctx.home, site_name, folder), keep_free: crate::files::KEEP_FREE })
+        let user = self.ctx.users.of(site_name).map_err(|why| ApiError::new(500, why))?;
+        Ok(Folder { user, path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder), notes: Notes::of(&self.ctx.home, site_name, folder), keep_free: crate::files::KEEP_FREE })
     }
 
     /// Whether a persistent folder of a site holds a file. The site need not be announced: a server that joins a network says so of the
@@ -686,8 +690,19 @@ impl Runner {
             return Err(ApiError::new(400, "the call names no folder of a site"));
         }
         let path = mounts::live_folder(&self.ctx.home, site_name, folder, 0, false);
-        let files = mounts::has_files(&path, self.ctx.limits.quota_walk_entries).map_err(|error| ApiError::new(500, format!("{}: {error}", path.display())))?;
+        let files = self.has_files_in(&path, site_name).map_err(|error| ApiError::new(500, format!("{}: {error}", path.display())))?;
         Ok(json!({ "site": site_name, "folder": folder, "files": files }))
+    }
+
+    /// Asks as the owner of the folder: a site that is only asked about gets no user for that.
+    fn has_files_in(&self, path: &std::path::Path, site_name: &str) -> std::io::Result<bool> {
+        if !path.exists() {
+            return Ok(false);
+        }
+        let user = self.ctx.users.of(site_name).map_err(std::io::Error::other)?;
+        user.folder(path).map_err(std::io::Error::other)?;
+        let _as = user.put_on()?;
+        mounts::has_files(path, self.ctx.limits.quota_walk_entries)
     }
 
     /// Pauses every job of a site for `seconds` (0 ends it; at most ten minutes are taken), whether it is announced yet or not.
@@ -790,9 +805,9 @@ impl Runner {
             let ended: Vec<u64> = site.versions.iter().filter(|(number, instance)| instance.state() == State::Stopped && Some(**number) != live).map(|(number, _)| *number).collect();
             for number in ended {
                 if let Some(instance) = site.versions.remove(&number) {
-                    crate::engine::forget(instance.run_dir());
+                    crate::engine::forget(instance.run_dir(), instance.plan.user);
                     if instance.plan.mode == Mode::Preview {
-                        mounts::drop_preview(&self.ctx.home, name, number);
+                        mounts::drop_preview(&self.ctx.home, name, number, instance.plan.user);
                     }
                 }
             }
@@ -801,7 +816,7 @@ impl Runner {
             }
             if check_quotas {
                 if let Some(instance) = site.live.and_then(|number| site.versions.get(&number)) {
-                    for (folder, check) in mounts::check_quotas(&self.ctx.home, name, instance.mounts(), self.ctx.limits.quota_walk_entries) {
+                    for (folder, check) in mounts::check_quotas(&self.ctx.home, name, instance.mounts(), instance.plan.user, self.ctx.limits.quota_walk_entries) {
                         if check.over {
                             site.shared.logs.line("runner", &format!("the folder {folder} holds {} MiB and its quota is over: writes to it are refused until it is below", check.usage.bytes / (1024 * 1024)));
                         }

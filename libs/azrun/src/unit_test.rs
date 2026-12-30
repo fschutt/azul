@@ -18,13 +18,14 @@ fn a_name_that_could_change_a_path_is_refused_with_the_rule() {
 
 #[test]
 fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_needs() {
-    let text = unit_text(&Names::new(None).unwrap(), BINARY_PATH, "/var/lib/azrun/engine/wasmer", 60, Some(16_000)).unwrap();
+    let text = unit_text(&Names::new(None).unwrap(), Users::Each, BINARY_PATH, "/var/lib/azrun/engine/wasmer", 60, Some(16_000)).unwrap();
     for line in [
         "User=azrun",
-        "ExecStart=/usr/local/bin/azrun serve --home /var/lib/azrun --engine /var/lib/azrun/engine/wasmer --socket /run/azrun/azrun.sock",
+        "ExecStart=!/usr/local/bin/azrun as-service azrun serve --home /var/lib/azrun --engine /var/lib/azrun/engine/wasmer --socket /run/azrun/azrun.sock",
         "RuntimeDirectory=azrun",
         "PrivateNetwork=yes",
-        "CapabilityBoundingSet=",
+        "CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_SYS_ADMIN",
+        "AmbientCapabilities=",
         "ProtectKernelTunables=yes",
         "ProtectKernelModules=yes",
         "ProtectKernelLogs=yes",
@@ -58,19 +59,32 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
 
 #[test]
 fn the_unit_of_an_instance_has_its_own_user_runtime_folder_and_proxy_state() {
-    let text = unit_text(&Names::new(Some("shop")).unwrap(), BINARY_PATH, "/var/lib/azrun-shop/engine/wasmer", 40, None).unwrap();
+    let text = unit_text(&Names::new(Some("shop")).unwrap(), Users::Each, BINARY_PATH, "/var/lib/azrun-shop/engine/wasmer", 40, None).unwrap();
     for line in ["User=azrun-shop", "Group=azrun-shop", "RuntimeDirectory=azrun-shop", "ReadOnlyPaths=/var/lib/azproxy-shop", "ReadWritePaths=/var/lib/azrun-shop", "MemoryHigh=36%", "MemoryMax=40%"] {
         assert!(text.lines().any(|have| have == line), "{line}: {text}");
     }
     assert!(text.contains("(instance shop)"));
 }
 
+/// Where the system does not let the program make the range, nothing of it starts as root.
+#[test]
+fn a_server_without_a_range_gets_a_service_without_any_right_of_root() {
+    let text = unit_text(&Names::new(None).unwrap(), Users::One, BINARY_PATH, "/e", 60, None).unwrap();
+    for line in ["User=azrun", "ExecStart=/usr/local/bin/azrun serve --home /var/lib/azrun --engine /e --socket /run/azrun/azrun.sock", "CapabilityBoundingSet=", "AmbientCapabilities="] {
+        assert_eq!(text.lines().filter(|have| *have == line).count(), 1, "{line}: {text}");
+    }
+    assert!(!text.contains("CAP_") && !text.contains("as-service"));
+    let each = unit_text(&Names::new(None).unwrap(), Users::Each, BINARY_PATH, "/e", 60, None).unwrap();
+    assert!(each.contains(&format!("=!{BINARY_PATH} as-service azrun serve ")));
+    assert_eq!([&text, &each].map(|text| users_of(text)), [Users::One, Users::Each]);
+}
+
 #[test]
 fn a_path_with_a_space_or_a_percent_is_refused_before_it_reaches_a_line_of_the_unit() {
     let names = Names::new(None).unwrap();
     for bad in ["relative/azrun", "/opt/my azrun", "/opt/%h/azrun", "/opt/../azrun", "/opt/a;b"] {
-        assert!(unit_text(&names, bad, "/e", 60, None).unwrap_err().contains("must be an absolute path"), "{bad}");
-        assert!(unit_text(&names, BINARY_PATH, bad, 60, None).unwrap_err().contains("must be an absolute path"), "{bad}");
+        assert!(unit_text(&names, Users::Each, bad, "/e", 60, None).unwrap_err().contains("must be an absolute path"), "{bad}");
+        assert!(unit_text(&names, Users::Each, BINARY_PATH, bad, 60, None).unwrap_err().contains("must be an absolute path"), "{bad}");
     }
 }
 

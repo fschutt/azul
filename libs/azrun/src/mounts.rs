@@ -4,8 +4,8 @@
 //! since the engine has no folder that is read only. While no version of the site has been live or is announced as live, a preview uses the live
 //! folders, so that the work of the installer stays.
 //!
-//! The persistent folders are made with mode 0750 and files get 0640 from the umask of the service, so the proxy, which is in the
-//! group of the runner, reads the uploads and nobody else does. The guest has no chmod; the folders are as the host made them.
+//! The persistent folders are made with mode 0750, and files get 0640 from the umask of the service. Where each site has a user of its own they belong to
+//! it, and nobody else reads them; the runner does it as the site ([`crate::users`]).
 
 use std::{
     collections::BTreeMap,
@@ -27,6 +27,7 @@ use crate::{
     notes::{self, Notes},
     plan::{Mode, Plan},
     quota,
+    users::SiteUser,
 };
 
 /// One folder of a version: the path on the machine and the path the guest sees.
@@ -167,15 +168,16 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
                 // Whatever a preview writes or deletes, it is in a folder of its own.
                 let host = if preview_run { preview_folder(home, &plan.site, plan.version, name) } else { live.clone() };
                 let behind = (preview_run && *preview == PreviewMode::ReadOnly).then(|| live.clone());
-                if preview_run && *preview == PreviewMode::Copy {
-                    let _ = fs::remove_dir_all(&host);
-                    if live.is_dir() {
-                        copy_tree(&live, &host, quota_mb.saturating_mul(1024 * 1024), max_entries)?;
-                    }
-                } else if preview_run {
-                    let _ = fs::remove_dir_all(&host);
+                if preview_run {
+                    plan.user.remove(&host).map_err(|error| format!("{}: {error}", host.display()))?;
                 }
-                make_private_dir(&host).map_err(|error| format!("{}: {error}", host.display()))?;
+                plan.user.folder(&host)?;
+                if preview_run && *preview == PreviewMode::Copy && live.is_dir() {
+                    // it may not have belonged to its site yet
+                    plan.user.folder(&live)?;
+                    let _as = plan.user.put_on().map_err(|error| error.to_string())?;
+                    copy_tree(&live, &host, quota_mb.saturating_mul(1024 * 1024), max_entries)?;
+                }
                 paths.push(MountPath { guest: mount.guest.clone(), host, persist: Some(Persist { name: name.clone(), quota_mb: *quota_mb, exclusive: *exclusive, everywhere: *everywhere, live: !preview_run, behind }) });
             }
         }
@@ -183,15 +185,20 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
     // The app reads here which of its folders are full. A folder of a preview has no quota.
     if paths.iter().any(|path| path.persist.as_ref().is_some_and(|persist| persist.live)) {
         let host = notes::full_folder(home, &plan.site);
-        make_private_dir(&host).map_err(|error| format!("{}: {error}", host.display()))?;
+        plan.user.folder(&host)?;
         paths.push(MountPath { guest: notes::GUEST_FULL.to_string(), host, persist: None });
     }
     Ok(paths)
 }
 
 /// Removes what a preview made (its copies and empty folders).
-pub fn drop_preview(home: &Path, site: &str, version: u64) {
-    let _ = fs::remove_dir_all(home.join("previews").join(site).join(format!("v{version}")));
+pub fn drop_preview(home: &Path, site: &str, version: u64, user: SiteUser) {
+    let folder = home.join("previews").join(site).join(format!("v{version}"));
+    for one in fs::read_dir(&folder).into_iter().flatten().flatten() {
+        // drop: what stays here goes when a preview of this number starts again
+        let _ = user.remove(&one.path());
+    }
+    let _ = fs::remove_dir(&folder);
 }
 
 /// Makes the folder of the secrets of a version and writes one 0400 file for each. Returns the folder.
@@ -201,7 +208,9 @@ pub fn drop_preview(home: &Path, site: &str, version: u64) {
 /// A sentence for a folder or a file that cannot be written.
 pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
+    plan.user.folder(&given(run_dir))?;
     let dir = given(run_dir).join("secrets");
+    let _as = plan.user.put_on().map_err(|error| error.to_string())?;
     let _ = fs::remove_dir_all(&dir);
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for (name, value) in &plan.secrets {
@@ -219,7 +228,7 @@ pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
         let _ = fs::remove_file(&file);
         fs::write(&file, value).and_then(|()| fs::set_permissions(&file, fs::Permissions::from_mode(0o400))).map_err(|error| format!("{}: {error}", file.display()))?;
     }
-    // The folder is read by the guest, which runs as the service user: the files are mode 0400 (the guest reads them as the user that owns them) and the folder is not
+    // The folder is read by the guest, which runs as the user of its site: the files are mode 0400 (the guest reads them as the user that owns them) and the folder is not
     // reachable by anybody else.
     Ok(dir)
 }
@@ -230,8 +239,9 @@ pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
 /// a database open and a lock that is here is stale. Only an empty folder `NAME.lock` next to a file `NAME` that starts as a SQLite file goes.
 /// Returns how many folders were removed.
 #[must_use]
-pub fn clear_stale_locks(paths: &[MountPath]) -> usize {
+pub fn clear_stale_locks(paths: &[MountPath], user: SiteUser) -> usize {
     let mut removed = 0;
+    let Ok(_as) = user.put_on() else { return removed };
     for path in paths.iter().filter(|path| path.persist.is_some()) {
         let Ok(folder) = theirs::Folder::open(&path.host) else { continue };
         for name in folder.names(MOST_FILES).map(|found| found.names).unwrap_or_default() {
@@ -247,8 +257,9 @@ pub fn clear_stale_locks(paths: &[MountPath]) -> usize {
 /// The SQLite files in the exclusive folders of a site, each with its length. A process of the engine that has a database open keeps the length
 /// that the file had then: when another process has made it longer, every request of it fails until it starts again.
 #[must_use]
-pub fn databases(paths: &[MountPath]) -> BTreeMap<PathBuf, u64> {
+pub fn databases(paths: &[MountPath], user: SiteUser) -> BTreeMap<PathBuf, u64> {
     let mut found = BTreeMap::new();
+    let Ok(_as) = user.put_on() else { return found };
     for path in paths.iter().filter(|path| path.persist.as_ref().is_some_and(|persist| persist.exclusive)) {
         let Ok(folder) = theirs::Folder::open(&path.host) else { continue };
         for name in folder.names(MOST_FILES).map(|found| found.names).unwrap_or_default() {
@@ -291,7 +302,8 @@ pub fn has_files(folder: &Path, max_entries: usize) -> io::Result<bool> {
 
 /// The quota check of every persistent folder of the live site. Returns what was found for each folder.
 #[must_use]
-pub fn check_quotas(home: &Path, site: &str, paths: &[MountPath], max_entries: usize) -> Vec<(String, quota::Check)> {
+pub fn check_quotas(home: &Path, site: &str, paths: &[MountPath], user: SiteUser, max_entries: usize) -> Vec<(String, quota::Check)> {
+    let Ok(_as) = user.put_on() else { return Vec::new() };
     let live = paths.iter().filter_map(|path| path.persist.as_ref().filter(|persist| persist.live).map(|persist| (path, persist)));
     live.map(|(path, persist)| (persist.name.clone(), quota::check(&path.host, &Notes::of(home, site, &persist.name), persist.quota_mb, max_entries))).collect()
 }

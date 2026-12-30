@@ -4,6 +4,7 @@
 use std::{
     cell::RefCell,
     io::{self, BufRead, BufReader, Read, Write},
+    os::unix::ffi::OsStrExt,
     path::Path,
     process::{Child, ExitStatus, Stdio},
     sync::Arc,
@@ -99,16 +100,12 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
         let mut command = crate::walls::command(program, args, line.walls.as_ref())?;
         let stdin = if talk.is_some() { Stdio::piped() } else { Stdio::null() };
         command.env_clear().envs(line.env.iter().map(|(name, value)| (name, value))).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
-        if let Some(cwd) = &line.cwd {
-            if cwd.is_dir() {
-                command.current_dir(cwd);
-            }
-        }
+        let folder = line.cwd.as_ref().filter(|folder| folder.is_dir()).map(|folder| std::ffi::CString::new(folder.as_os_str().as_bytes())).transpose()?;
         if let Some(group) = group {
             group.enter(&mut command)?;
         }
         let (rules, ear) = line.walls.as_ref().map(|walls| sys::rules(walls, azlin_syscalls::Who::Engine)).transpose()?.unzip();
-        sys::own_group(&mut command, rules);
+        sys::own_group_as(&mut command, rules, line.user, folder);
         let child = command.spawn()?;
         *heard.borrow_mut() = ear;
         Ok(child)
@@ -124,7 +121,7 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
             return Err(io::Error::new(error.kind(), format!("the walls of the app: {error}")));
         }
     };
-    if let Err(error) = crate::room::ends_first(child.id(), crate::room::Mark::OfAnApp) {
+    if let Err(error) = crate::room::ends_first_of(line.user, child.id(), crate::room::Mark::OfAnApp) {
         logs.line("runner", &format!("process {} is not marked as the first that ends when the memory of the server runs out: {error}", child.id()));
     }
     let mut readers = Vec::new();

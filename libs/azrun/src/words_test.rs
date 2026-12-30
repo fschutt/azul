@@ -27,6 +27,15 @@ fn the_word_for_the_state_is_the_one_of_the_kernel() {
 }
 
 #[test]
+fn the_word_about_the_users_is_read_back() {
+    for users in Users::ALL {
+        assert_eq!(Users::of_word(users.word()), Some(users));
+        assert_eq!(users.sentence().starts_with("one user for all sites"), users == Users::One);
+    }
+    assert_eq!(Users::of_word("each"), None);
+}
+
+#[test]
 fn every_stage_has_a_word_of_its_own_and_a_strange_word_is_no_good_end() {
     for (at, stage) in STAGES.iter().enumerate() {
         assert_eq!(Stage::from_word(stage.word()), *stage);

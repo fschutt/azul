@@ -9,8 +9,17 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(feature = "runner")]
-    if let Some(code) = azrun::cli::first(&args) {
-        std::process::exit(code);
+    {
+        // The unit starts this program as root. Here it stops being that, before it does anything else.
+        let (began, args) = azrun::range::begin(&args).unwrap_or_else(|why| {
+            eprintln!("azrun: the service does not start: {why}");
+            std::process::exit(1);
+        });
+        if let Some(code) = azrun::cli::first(args) {
+            std::process::exit(code);
+        }
+        std::process::exit(azrun::cli::run_as(args, began));
     }
+    #[cfg(not(feature = "runner"))]
     std::process::exit(azrun::cli::run(&args));
 }

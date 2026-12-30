@@ -54,6 +54,16 @@ fn a_server_whose_runner_never_kept_a_folder_has_no_files_of_an_app() {
 }
 
 #[test]
+fn the_status_says_whether_each_app_has_a_user_of_its_own() {
+    let read = |word: &str| AppUsers::read(&serde_json::json!({ "users": word }));
+    let one = read("one for all");
+    assert_eq!((one.clone(), one.problem()), (AppUsers::Said(Users::One), None));
+    assert!(one.line().is_some_and(|line| line.starts_with("one user for all sites")));
+    assert_eq!(read("one for each site"), AppUsers::Said(Users::Each));
+    assert!(AppUsers::read(&serde_json::json!({})).problem().is_some(), "a runner that does not say it");
+}
+
+#[test]
 fn the_status_names_a_kernel_that_keeps_no_walls() {
     let read = |word: &str| Walls::read(&serde_json::json!({ "walls": word }));
     for (word, kept) in [("files and ports", Kept::FilesAndPorts), ("files", Kept::Files), ("sandbox of macOS", Kept::Profile)] {

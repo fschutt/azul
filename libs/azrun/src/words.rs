@@ -321,6 +321,44 @@ impl Kept {
     }
 }
 
+/// Whose the processes and the folders of the sites are.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Users {
+    /// The user of the runner has them all.
+    One,
+    /// Each site has a user of its own.
+    Each,
+}
+
+impl Users {
+    pub const ALL: [Users; 2] = [Users::One, Users::Each];
+
+    /// The word in the state of the runner.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Users::One => "one for all",
+            Users::Each => "one for each site",
+        }
+    }
+
+    /// The one with this word; `None` is a word that this version does not know.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Users> {
+        Users::ALL.into_iter().find(|users| users.word() == word)
+    }
+
+    /// The sentence for the log of the runner and the status of the proxy.
+    #[must_use]
+    pub const fn sentence(self) -> &'static str {
+        match self {
+            Users::One => "one user for all sites: the walls alone keep a website out of the files of the others. The service of a Linux server that allows user namespaces gives each site a user of its own",
+            Users::Each => "a user for each site: a website that gets out of its engine and past the walls is still kept out of the files and processes of the others",
+        }
+    }
+}
+
 /// Neither a persistent folder here nor the files of a version at the proxy give such a file as bytes.
 pub use azlin_sdt::path::runs_as_code;
 

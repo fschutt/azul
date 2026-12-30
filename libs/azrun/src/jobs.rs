@@ -94,7 +94,7 @@ pub fn run_with(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cance
         }
     };
     if places_of(instance) == instance.gate().total() {
-        let cleared = mounts::clear_stale_locks(instance.mounts());
+        let cleared = mounts::clear_stale_locks(instance.mounts(), instance.plan.user);
         if cleared > 0 {
             logs.line("job", &format!("{name}: {cleared} lock(s) that an ended process left on a database removed"));
         }
@@ -109,7 +109,7 @@ pub fn run_with(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cance
     let started = Instant::now();
     let secrets = instance.plan.secret_values();
     // A job before a switch works for a version that has answered nobody yet.
-    let databases = (job.when != When::BeforeSwitch).then(|| mounts::databases(instance.mounts()));
+    let databases = (job.when != When::BeforeSwitch).then(|| mounts::databases(instance.mounts(), instance.plan.user));
     let caps = &instance.ctx.caps;
     let place = caps.job(&instance.allowance, &|refused| logs.line("job", &format!("{name}: {refused}")));
     let mut spawned = match child::spawn_with(&line, logs, &secrets, 8192, place, caps, talk) {
@@ -141,7 +141,7 @@ pub fn run_with(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cance
         thread::sleep(Duration::from_millis(20));
     };
     logs.line("job", &format!("{name}: {} after {:.1} seconds", result.note, started.elapsed().as_secs_f32()));
-    if databases.is_some_and(|before| before != mounts::databases(instance.mounts())) {
+    if databases.is_some_and(|before| before != mounts::databases(instance.mounts(), instance.plan.user)) {
         instance.start_anew(&format!("the job {name} changed the length of a database, and the engine goes on with the old one"), NEW_START);
     }
     drop(permit);

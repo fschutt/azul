@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::users::SiteUser;
+
 /// The text that the system gives about a process, such as `/proc/4711/status`. It holds the name of the process, and a process may choose its name:
 /// `prctl(PR_SET_NAME, "\xff")` is allowed and is no UTF-8. Such bytes come out as `U+FFFD`, so that the process cannot hide its other lines this way.
 ///
@@ -179,6 +181,16 @@ impl Mark {
 /// The error of the system: one without this mark has another rule, and a process that has ended already needs none.
 pub fn ends_first(pid: u32, mark: Mark) -> io::Result<()> {
     fs::write(format!("/proc/{pid}/oom_score_adj"), mark.number())
+}
+
+/// As [`ends_first`], for a process of a site: the file in `/proc` belongs to the user of the process.
+///
+/// # Errors
+///
+/// As [`ends_first`].
+pub fn ends_first_of(user: SiteUser, pid: u32, mark: Mark) -> io::Result<()> {
+    let _as = user.put_on()?;
+    ends_first(pid, mark)
 }
 
 /// As [`ends_first`], for a process that another one names: it is marked only when it is a child of `parent`. A host of sandboxes that somebody broke

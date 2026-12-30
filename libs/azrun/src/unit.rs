@@ -8,6 +8,8 @@
 
 use azlin_sdt::proxy::valid_instance;
 
+use crate::words::Users;
+
 /// What started this process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
@@ -140,13 +142,38 @@ fn plain(path: &str) -> bool {
     path.starts_with('/') && path.len() <= 200 && !path.contains("..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
 }
 
+/// Whether the service of this unit gives each site a user of its own.
+#[must_use]
+pub fn users_of(text: &str) -> Users {
+    if text.lines().any(|line| line.starts_with("ExecStart=!")) { Users::Each } else { Users::One }
+}
+
+/// How the service begins, and the rights that it begins with.
+fn start_lines(users: Users, user: &str, command: &str) -> String {
+    match users {
+        Users::Each => format!(
+            "# The exclamation mark: the program begins as root, for a few calls of the system. With them it makes a range of users, one for each site, in which
+# root of this machine does not exist, and becomes the user above for good. It needs these four rights for that and has none of them afterwards.
+ExecStart=!{command_first} as-service {user} {command_rest}
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_SYS_ADMIN",
+            command_first = command.split_once(' ').map_or(command, |(first, _)| first),
+            command_rest = command.split_once(' ').map_or("", |(_, rest)| rest),
+        ),
+        Users::One => format!(
+            "# This server does not let the program make a range of users, so all sites have the user above. The service runs without the rights of root.
+ExecStart={command}
+CapabilityBoundingSet="
+        ),
+    }
+}
+
 /// The unit for a runner that starts the engine `engine` and gives its apps `percent` of the memory ([`memory_lines`]).
 ///
 /// # Errors
 ///
 /// A sentence for a path that is not absolute and plain (it goes into a line of the unit, where a space or a `%` would mean
 /// something else).
-pub fn unit_text(names: &Names, binary: &str, engine: &str, percent: u64, total_mib: Option<u64>) -> Result<String, String> {
+pub fn unit_text(names: &Names, users: Users, binary: &str, engine: &str, percent: u64, total_mib: Option<u64>) -> Result<String, String> {
     for (what, path) in [("the program", binary), ("the engine", engine)] {
         if !plain(path) {
             return Err(format!("print-unit: {what} {path:?} must be an absolute path of letters, digits and . _ - /"));
@@ -165,7 +192,7 @@ StartLimitIntervalSec=0
 Type=simple
 User={user}
 Group={user}
-ExecStart={binary} serve --home {home} --engine {engine} --socket {runtime}/azrun.sock
+{start}
 RuntimeDirectory={runtime_name}
 RuntimeDirectoryMode=0750
 UMask=0027
@@ -179,9 +206,7 @@ ProtectHome=yes
 PrivateTmp=yes
 ReadOnlyPaths={proxy}
 ReadWritePaths={home}
-# The service runs without the rights of root (no capabilities) and cannot change the settings of the kernel. It can write the control groups below:
-# it gives each app a limit for its memory there.
-CapabilityBoundingSet=
+# It cannot change the settings of the kernel. It can write the control groups below: it gives each app a limit for its memory there.
 AmbientCapabilities=
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -224,6 +249,7 @@ NotifyAccess=main
 [Install]
 WantedBy=multi-user.target
 ",
+        start = start_lines(users, &user, &format!("{binary} serve --home {home} --engine {engine} --socket {runtime}/azrun.sock")),
         restart = RESTART_LINES,
         watchdog = WATCHDOG_SECONDS,
         each = FILES_OF_A_CONNECTION,

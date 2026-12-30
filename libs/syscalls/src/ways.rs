@@ -29,7 +29,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{ffi::OsStrExt, fs::PermissionsExt},
+        unix::{ffi::OsStrExt, fs::{MetadataExt, PermissionsExt}},
     },
     path::{Path, PathBuf},
     time::Duration,
@@ -99,9 +99,12 @@ pub fn serve(listener: OwnedFd, child: u32, ways: Ways, mut heard: impl FnMut(Re
     let ways = Ways { local: ways.local.map(|folder| folder.canonicalize()).transpose()?, ..ways };
     let process = handle(child)?;
     tried(&process)?;
+    // the user of the engine: an app of azrun may have another one than the watch
+    let user = std::fs::metadata(format!("/proc/{child}")).map(|meta| (meta.uid(), meta.gid()))?;
     let mut watch = Watch { machine: here()?, listener, child, process, ways, own: VecDeque::new() };
     let mut refusals = 0u32;
     Watching::begin("ways-of-an-engine", move |stopped| {
+        files_as(user);
         while let Some(asked) = receive(&watch.listener, stopped) {
             let said = watch.judged(&asked);
             answer(&watch.listener, asked.id, said, &mut |refused| {
@@ -218,6 +221,16 @@ impl Watch {
         let waiting = libc::c_int::try_from(waiting & 0xFFFF_FFFF).unwrap_or(libc::c_int::MAX);
         // SAFETY: plain numbers.
         Ok(done(unsafe { libc::listen(socket.as_raw_fd(), waiting) })?)
+    }
+}
+
+/// From here on this thread works with files as this user. Only the owner of a file changes its mode, and the files of an app belong to the user of the app.
+/// Without the right to it the thread stays as it is: then the app is told that its `fchmod` is not allowed, and all else goes on.
+fn files_as((user, group): (u32, u32)) {
+    // SAFETY: plain numbers.
+    unsafe {
+        libc::syscall(libc::SYS_setfsgid, group);
+        libc::syscall(libc::SYS_setfsuid, user);
     }
 }
 

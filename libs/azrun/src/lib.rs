@@ -90,6 +90,8 @@ pub mod ports;
 #[cfg(feature = "runner")]
 pub mod quota;
 #[cfg(feature = "runner")]
+pub mod range;
+#[cfg(feature = "runner")]
 pub mod refusals;
 #[cfg(feature = "runner")]
 pub mod room;
@@ -106,6 +108,8 @@ mod sys_mac;
 pub mod unit;
 #[cfg(feature = "runner")]
 pub mod stands;
+#[cfg(feature = "runner")]
+pub mod users;
 #[cfg(feature = "runner")]
 pub mod walls;
 #[cfg(all(feature = "runner", any(test, target_os = "macos")))]

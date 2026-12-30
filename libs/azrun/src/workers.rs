@@ -585,7 +585,7 @@ impl Instance {
             }
         };
         let pid = spawned.pid();
-        if let Err(error) = room::ends_first(pid, room::Mark::OneOfSeveral) {
+        if let Err(error) = room::ends_first_of(self.plan.user, pid, room::Mark::OneOfSeveral) {
             self.note(&format!("worker {id} is not marked to end before the first process of an app when the memory runs out: {error}"));
         }
         self.workers.with(id, |worker| worker.pid = Some(pid));

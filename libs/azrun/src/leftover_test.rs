@@ -17,7 +17,7 @@ use crate::{
 };
 
 fn sh(script: &str) -> Line {
-    Line { argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: None, panic_tag: None, walls: None }
+    Line { user: crate::users::SiteUser::Runner, argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: None, panic_tag: None, walls: None }
 }
 
 fn logs() -> Arc<Logs> {
@@ -55,6 +55,7 @@ fn runner_that_is_killed_entry() {
 fn an_app_ends_when_its_runner_is_killed() {
     let scratch = Scratch::new("killed");
     let line = Line {
+        user: crate::users::SiteUser::Runner,
         argv: vec![std::env::current_exe().unwrap().display().to_string(), "runner_that_is_killed_entry".to_string(), "--nocapture".to_string(), "--test-threads".to_string(), "1".to_string()],
         env: vec![("AZRUN_KILLED_RUNNER_DIR".to_string(), scratch.path().display().to_string()), ("PATH".to_string(), "/usr/bin:/bin".to_string())],
         cwd: None,

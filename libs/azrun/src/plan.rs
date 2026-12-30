@@ -14,7 +14,7 @@ use azlin_sdt::{
     sitemeta_run::{Health, Run},
 };
 
-use crate::outside::Outside;
+use crate::{outside::Outside, users::SiteUser};
 
 /// How a version takes part: it becomes the live one, it waits to be switched, or it is a preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,6 +233,8 @@ pub struct Plan {
     pub outside: Option<Outside>,
     /// As in [`Announce`].
     pub apart: bool,
+    /// The user of the processes and the folders of the site. The runner sets it ([`crate::users::Users::of`]) before anything is made for the version.
+    pub user: SiteUser,
 }
 
 impl Plan {
@@ -298,7 +300,7 @@ impl Plan {
             Source::Tree | Source::Folder(_) => None,
         });
         let statics: Vec<MountRoute> = statics.collect();
-        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics, relay: announce.relay.clone(), outside: announce.outside.clone(), apart: announce.apart })
+        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics, relay: announce.relay.clone(), outside: announce.outside.clone(), apart: announce.apart, user: SiteUser::Runner })
     }
 
     /// The values of the secrets, for the lines of a log to be cleaned of them.

@@ -206,7 +206,7 @@ fn a_job_and_the_server_have_a_file_each() {
     assert_eq!((std::fs::read_to_string(&server).unwrap(), std::fs::read_to_string(&job).unwrap()), ("A=\"1\"\n".to_string(), "A=\"2\"\n".to_string()));
     assert_eq!(std::fs::read_dir(mounts::given(&run)).unwrap().count(), 2, "nothing else is left");
     std::fs::create_dir_all(code_folder(&run).join("compiled")).unwrap();
-    forget(&run);
+    forget(&run, crate::users::SiteUser::Runner);
     assert_eq!([mounts::given(&run), mounts::own(&run)].map(|at| std::fs::read_dir(at).unwrap().count()), [0, 0]);
 }
 
@@ -218,14 +218,14 @@ fn what_an_app_puts_in_the_place_of_its_compiled_code_goes_and_nothing_else() {
     std::fs::create_dir_all(mounts::own(&run)).unwrap();
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("AB.bin"), "of another site").unwrap();
-    clear_code(&run).unwrap();
+    clear_code(&run, crate::users::SiteUser::Runner).unwrap();
     std::fs::write(&own, "a file").unwrap();
-    clear_code(&run).unwrap();
+    clear_code(&run, crate::users::SiteUser::Runner).unwrap();
     std::os::unix::fs::symlink(&other, &own).unwrap();
-    clear_code(&run).unwrap();
+    clear_code(&run, crate::users::SiteUser::Runner).unwrap();
     std::fs::create_dir_all(own.join("compiled")).unwrap();
     std::os::unix::fs::symlink(&other, own.join("compiled/cranelift-v26")).unwrap();
-    clear_code(&run).unwrap();
+    clear_code(&run, crate::users::SiteUser::Runner).unwrap();
     assert!(std::fs::symlink_metadata(&own).is_err());
     assert_eq!(std::fs::read_to_string(other.join("AB.bin")).unwrap(), "of another site");
 }
@@ -269,18 +269,18 @@ fn a_runtime_is_compiled_for_all_sites_by_a_process_that_has_nothing_of_one() {
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: PathBuf::from("/tools"), compiler: "cranelift".to_string(), cache: PathBuf::from("/cache"), kept: crate::words::Kept::FilesAndPorts };
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
     plan.run.command = vec!["php".to_string(), "-S".to_string(), "127.0.0.1:${PORT}".to_string()];
-    let (made, store) = compile_line(&engine, &plan).unwrap();
+    let (made, store) = compile_line(&engine, &plan, crate::users::SiteUser::Runner).unwrap();
     assert_eq!(store, Path::new("/cache/tools"));
     assert_eq!(made.argv.join(" "), format!("/opt/wasmer run --cranelift --offline --net=dns:allow=localhost:0 /tools/{} --entrypoint php -- --version", "ab".repeat(32)));
     assert!(made.env.contains(&("WASMER_CACHE_DIR".to_string(), "/cache/tools".to_string())) && made.env.iter().all(|(_, value)| !value.contains(scratch.path().to_str().unwrap())), "{:?}", made.env);
     assert_eq!(made.walls.unwrap(), Walls { run: vec!["/opt/wasmer".into()], read: vec![package_file(Path::new("/tools"), &"ab".repeat(32))], write: vec![store], bind: vec![], connect: vec![] });
     // A name that the engine could take for a flag, a program that the site brings, and no engine: nothing is compiled for all.
     plan.run.command[0] = "--volume=/:/x".to_string();
-    assert!(compile_line(&engine, &plan).is_none());
+    assert!(compile_line(&engine, &plan, crate::users::SiteUser::Runner).is_none());
     plan.run.command[0] = "php".to_string();
-    assert!(compile_line(&Engine::Direct, &plan).is_none());
+    assert!(compile_line(&Engine::Direct, &plan, crate::users::SiteUser::Runner).is_none());
     plan.run.program = Program::Module("files/app.wasm".to_string());
-    assert!(compile_line(&engine, &plan).is_none());
+    assert!(compile_line(&engine, &plan, crate::users::SiteUser::Runner).is_none());
 }
 
 #[test]

@@ -47,6 +47,7 @@ use crate::{
     ports::PortPool,
     setup::Desk,
     stands::Stands,
+    users::{SiteUser, Users},
     words::LastRun,
     workers::{Closed, Crews, Hold, WhileItStays, Workers},
 };
@@ -67,6 +68,8 @@ pub struct Context {
     pub caps: Arc<Caps>,
     /// The bodies of the visitors of all sites that lie on the disk.
     pub on_disk: Arc<OnDisk>,
+    /// The users of the sites.
+    pub users: Users,
 }
 
 /// What every version of one site shares: its log, its gate and the memory of the site.
@@ -328,11 +331,16 @@ impl Instance {
             doors.push(door);
         }
         let run_dir = mounts::run_dir(&ctx.home, &plan.site, plan.version);
+        if plan.user == SiteUser::Runner && matches!(ctx.users, Users::Each(_)) {
+            return Err(format!("{} has no user of its own, so it does not start", plan.site));
+        }
+        plan.user.folder(&mounts::own(&run_dir))?;
         for name in ["tmp", "sessions"] {
-            mounts::make_private_dir(&mounts::own(&run_dir).join(name)).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+            let made = plan.user.put_on().and_then(|_as| mounts::make_private_dir(&mounts::own(&run_dir).join(name)));
+            made.map_err(|error| format!("{}: {error}", run_dir.display()))?;
         }
         // What this version compiled when it ran before is not taken over: it may be of somebody who broke into it.
-        engine::clear_code(&run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        engine::clear_code(&run_dir, plan.user).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
         // The visitors of a version with workers wait for its own processes.
         let site = if many { Arc::new(site.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)))) } else { Arc::clone(site) };
@@ -707,8 +715,8 @@ impl Instance {
     pub(crate) fn line(&self, listens: Option<&Listens>, command: &[String]) -> Result<Line, NoLine> {
         engine::may_start(engine::kept(&self.ctx.engine))?;
         self.linked.call_once(|| {
-            if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan) {
-                self.ctx.compiled.give(&self.ctx, &line, &store, &self.run_dir, &self.site.logs);
+            if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan, self.ctx.users.compiler()) {
+                self.ctx.compiled.give(&self.ctx, &line, &store, (&self.run_dir, self.plan.user), &self.site.logs);
             }
         });
         engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, listens, command)
@@ -863,7 +871,7 @@ impl Instance {
         let held = self.lock().anew;
         let permit = if held { None } else { self.site.gate.acquire(self.site.gate.total(), 1000, Duration::from_secs(2)).ok() };
         if held || permit.is_some() {
-            let cleared = mounts::clear_stale_locks(&self.mounts);
+            let cleared = mounts::clear_stale_locks(&self.mounts, self.plan.user);
             drop(permit);
             if cleared > 0 {
                 self.note(&format!("{cleared} lock(s) that an ended process left on a database removed"));

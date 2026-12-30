@@ -59,7 +59,7 @@ fn a_preview_copies_the_live_folder_and_the_copy_is_thrown_away() {
     assert!(!preview[1].persist.as_ref().unwrap().live, "a preview's own copy is not checked against the quota");
     fs::write(preview[1].host.join("posts.sqlite"), b"changed in the preview").unwrap();
     assert_eq!(fs::read(live[1].host.join("posts.sqlite")).unwrap(), b"live data", "the live folder is not touched");
-    drop_preview(&home(&scratch), "blog.test", 2);
+    drop_preview(&home(&scratch), "blog.test", 2, crate::users::SiteUser::Runner);
     assert!(!preview[1].host.exists());
 }
 
@@ -75,7 +75,7 @@ fn a_preview_with_empty_or_ro_gets_a_folder_of_its_own_and_never_the_live_one() 
     let behind = |paths: &[MountPath]| paths[1].persist.as_ref().unwrap().behind.clone();
     assert_eq!((behind(&read_only), behind(&empty), behind(&live)), (Some(live[1].host.clone()), None, None), "the static routes read the live folder, and no app is given it");
     fs::write(read_only[1].host.join("b"), b"from the preview").unwrap();
-    drop_preview(&home(&scratch), "blog.test", 2);
+    drop_preview(&home(&scratch), "blog.test", 2, crate::users::SiteUser::Runner);
     assert_eq!(fs::read(live[1].host.join("a")).unwrap(), b"x");
     assert!(!live[1].host.join("b").exists());
 }
@@ -119,7 +119,7 @@ fn the_quota_check_looks_at_the_live_folders_only() {
     let scratch = Scratch::new("mounts7");
     let live = prepare(&home(&scratch), &plan(&scratch, Mode::Live, PreviewMode::Copy), false, 1000).unwrap();
     fs::write(live[1].host.join("big"), vec![0u8; 2 * 1024 * 1024]).unwrap();
-    let found = check_quotas(&home(&scratch), "blog.test", &live, 1000);
+    let found = check_quotas(&home(&scratch), "blog.test", &live, crate::users::SiteUser::Runner, 1000);
     assert_eq!(found.len(), 1);
     assert!(found[0].1.over);
     let full = live.iter().find(|path| path.guest == notes::GUEST_FULL).unwrap();
@@ -147,13 +147,13 @@ fn a_lock_folder_that_an_ended_process_left_next_to_a_sqlite_file_is_the_only_th
     sqlite("file.sqlite");
     fs::write(db.join("file.sqlite.lock"), b"a file").unwrap();
     fs::create_dir(db.join("orphan.sqlite.lock")).unwrap();
-    assert_eq!(clear_stale_locks(&paths), 1);
+    assert_eq!(clear_stale_locks(&paths, crate::users::SiteUser::Runner), 1);
     assert!(!db.join(".ht.sqlite.lock").exists() && db.join(".ht.sqlite").is_file());
     for stays in ["held.sqlite.lock", "notes.txt.lock", "file.sqlite.lock", "orphan.sqlite.lock"] {
         assert!(db.join(stays).exists(), "{stays} stays");
     }
-    assert_eq!(clear_stale_locks(&paths), 0, "a second look finds no lock");
-    assert_eq!(clear_stale_locks(&paths[..1]), 0, "the tree of the version is not looked at");
+    assert_eq!(clear_stale_locks(&paths, crate::users::SiteUser::Runner), 0, "a second look finds no lock");
+    assert_eq!(clear_stale_locks(&paths[..1], crate::users::SiteUser::Runner), 0, "the tree of the version is not looked at");
 }
 
 #[test]
@@ -207,5 +207,5 @@ fn a_named_pipe_beside_a_database_holds_no_job() {
     let home = home(&scratch);
     let paths = prepare(&home, &plan(&scratch, Mode::Live, PreviewMode::Copy), true, 1000).unwrap();
     crate::testkit::pipe(&paths.iter().find(|path| path.persist.is_some()).unwrap().host.join("x.sqlite"));
-    assert!(crate::testkit::ends(move || assert!(databases(&paths).is_empty())));
+    assert!(crate::testkit::ends(move || assert!(databases(&paths, crate::users::SiteUser::Runner).is_empty())));
 }

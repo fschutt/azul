@@ -1,10 +1,10 @@
 //! Who calls the runner. Its socket leads to every site, and it belongs to the user that the apps run as: a guest that got out of its engine is a process
 //! of that user. The filter of the system calls gives an engine no socket for it ([`azlin_syscalls`]), and this is the second wall: a process that the
-//! runner started gets no answer.
+//! runner started gets no answer. Where each site has a user of its own ([`crate::users`]) the user alone tells an app from everybody else.
 
 use std::os::unix::net::UnixStream;
 
-use crate::unit::Began;
+use crate::{unit::Began, users::Users};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
@@ -55,8 +55,11 @@ impl Caller {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn of(stream: &UnixStream, began: Began) -> Caller {
+    pub fn of(stream: &UnixStream, began: Began, users: &Users) -> Caller {
         let Ok(peer) = rustix::net::sockopt::socket_peercred(stream) else { return Caller::NotKnown };
+        if users.is_of_a_site(peer.uid.as_raw()) {
+            return Caller::OfAnApp;
+        }
         let number = |pid: rustix::process::Pid| u32::try_from(pid.as_raw_nonzero().get()).unwrap_or(0);
         let process = |user: rustix::process::Uid, pid: u32| Process { user: user.as_raw(), number: pid, filters: filters(pid) };
         Caller::told_from(process(rustix::process::getuid(), std::process::id()), process(peer.uid, number(peer.pid)), began)
@@ -66,7 +69,7 @@ impl Caller {
     /// it belongs to a person. Example: a shell that a person opened has the terminal above it. A program that an app starts and that lives on after the
     /// app would count as a person's; only an app without walls can start one, and the owner has to allow that first ([`crate::engine::may_start`]).
     #[cfg(target_os = "macos")]
-    pub fn of(stream: &UnixStream, began: Began) -> Caller {
+    pub fn of(stream: &UnixStream, began: Began, _users: &Users) -> Caller {
         let Some(peer) = crate::sys_mac::peer(stream) else { return Caller::NotKnown };
         let own = std::process::id();
         let filters = below(own, peer.number, &crate::sys_mac::parent).map(u32::from);
@@ -75,7 +78,7 @@ impl Caller {
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub fn of(_stream: &UnixStream, _began: Began) -> Caller {
+    pub fn of(_stream: &UnixStream, _began: Began, _users: &Users) -> Caller {
         Caller::NotKnown
     }
 }

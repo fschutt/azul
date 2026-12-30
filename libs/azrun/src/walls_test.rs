@@ -18,7 +18,7 @@ use crate::{
 /// Runs `script` as an app whose engine is the shell, behind `walls`; what it wrote on its standard output.
 fn run(dir: &Path, walls: Walls, script: &str) -> String {
     let logs = Logs::open(None, &Limits::default());
-    let line = Line { argv: ["/bin/sh", "-c", script].map(str::to_string).to_vec(), env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: Some(dir.join("run")), panic_tag: None, walls: Some(walls) };
+    let line = Line { user: crate::users::SiteUser::Runner, argv: ["/bin/sh", "-c", script].map(str::to_string).to_vec(), env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: Some(dir.join("run")), panic_tag: None, walls: Some(walls) };
     let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
     let _ = child.wait_for(Duration::from_secs(20), Duration::from_secs(1));
     logs.tail(100).join("\n")
@@ -173,7 +173,7 @@ fn what_an_engine_never_needs_is_refused_counted_and_said() {
     let walls = Walls { run: vec![own.clone()], read: vec![], write: vec![dir.join("run")], bind: vec![], connect: vec![] };
     let logs = Logs::open(None, &Limits::default());
     let argv = vec![own.display().to_string(), "the_engine_that_tries_calls".to_string(), "--nocapture".to_string()];
-    let line = Line { argv, env: vec![(TRIES.to_string(), "1".to_string())], cwd: Some(dir.join("run")), panic_tag: None, walls: Some(walls) };
+    let line = Line { user: crate::users::SiteUser::Runner, argv, env: vec![(TRIES.to_string(), "1".to_string())], cwd: Some(dir.join("run")), panic_tag: None, walls: Some(walls) };
     let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
     let _ = child.wait_for(Duration::from_secs(20), Duration::from_secs(1));
     let said = logs.tail(100).join("\n");

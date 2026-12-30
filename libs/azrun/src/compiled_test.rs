@@ -9,8 +9,8 @@ fn an_app_reads_the_code_of_the_store_and_changes_only_what_is_its_own() {
     fs::create_dir_all(&kind).unwrap();
     fs::write(kind.join("AB.bin"), "the runtime").unwrap();
     fs::write(kind.join(".tmpX1"), "half").unwrap();
-    link(&store, &one).unwrap();
-    link(&store, &two).unwrap();
+    link(&store, &one, SiteUser::Runner).unwrap();
+    link(&store, &two, SiteUser::Runner).unwrap();
     let kind_of = |run: &Path| engine::code_folder(run).join("compiled/cranelift-v26");
     let of = |run: &Path| kind_of(run).join("AB.bin");
     assert_eq!(fs::read_to_string(of(&one)).unwrap(), "the runtime");
@@ -33,6 +33,6 @@ fn a_link_in_the_folder_for_compiled_code_leads_the_runner_nowhere() {
     fs::create_dir_all(&other).unwrap();
     fs::create_dir_all(mounts::own(&run)).unwrap();
     std::os::unix::fs::symlink(&other, engine::code_folder(&run)).unwrap();
-    assert!(link(&store, &run).is_err());
+    assert!(link(&store, &run, SiteUser::Runner).is_err());
     assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
 }

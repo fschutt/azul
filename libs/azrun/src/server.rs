@@ -124,7 +124,7 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        let caller = Caller::of(&stream, began);
+        let caller = Caller::of(&stream, began, &runner.context().users);
         if !caller.may_ask() {
             // Not a word to it. A process that asks in a loop fills no log.
             turned_away = turned_away.saturating_add(1);

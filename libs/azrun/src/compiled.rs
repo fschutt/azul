@@ -27,6 +27,7 @@ use crate::{
     instance::Context,
     logs::Logs,
     mounts::{self, make_private_dir, PRIVATE},
+    users::SiteUser,
 };
 
 /// The longest that a package may take to compile: a large one needs a minute on a small server.
@@ -56,11 +57,11 @@ pub fn store(cache: &Path) -> PathBuf {
 impl Compiled {
     /// Puts the code of the package that `line` compiles into the folder `run_dir` of a version. The first one that needs a package waits until it is
     /// compiled, and so does whoever needs the same one meanwhile.
-    pub(crate) fn give(&self, ctx: &Context, line: &Line, store: &Path, run_dir: &Path, logs: &Logs) {
+    pub(crate) fn give(&self, ctx: &Context, line: &Line, store: &Path, (run_dir, user): (&Path, SiteUser), logs: &Logs) {
         let package = Arc::clone(self.packages.lock().unwrap_or_else(PoisonError::into_inner).entry(line.argv.clone()).or_default());
         match package.get_or_init(|| compile(ctx, line, store, logs)) {
             Stand::ForAll => {
-                if let Err(error) = link(store, run_dir) {
+                if let Err(error) = link(store, run_dir, user) {
                     logs.line("runner", &format!("the compiled code of the runtime cannot be linked into {}, so the app compiles it for itself: {error}", run_dir.display()));
                 }
             }
@@ -73,7 +74,7 @@ fn compile(ctx: &Context, line: &Line, store: &Path, logs: &Logs) -> Stand {
     let began = Instant::now();
     // What the program says belongs to no site; it is told when something went wrong.
     let said = Logs::open(None, &ctx.limits);
-    let ended = make_private_dir(&store.join("tmp")).and_then(|()| child::spawn(line, &said, &[], ctx.limits.log_line_bytes, Place::NoCaps, &ctx.caps)).map_err(|error| error.to_string()).and_then(|mut process| match process.wait_for(LONGEST, Duration::from_secs(1)) {
+    let ended = tmp_of(store, line.user).and_then(|()| child::spawn(line, &said, &[], ctx.limits.log_line_bytes, Place::NoCaps, &ctx.caps).map_err(|error| error.to_string())).and_then(|mut process| match process.wait_for(LONGEST, Duration::from_secs(1)) {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!("{status}: {}", said.tail(3).join(" "))),
         Err(_) => Err(format!("not ready after {} seconds", LONGEST.as_secs())),
@@ -90,9 +91,16 @@ fn compile(ctx: &Context, line: &Line, store: &Path, logs: &Logs) -> Stand {
     }
 }
 
+/// Gives the folder to the user that compiles, with a folder for temporary files in it.
+fn tmp_of(store: &Path, user: SiteUser) -> Result<(), String> {
+    user.folder(store)?;
+    user.put_on().and_then(|_as| make_private_dir(&store.join("tmp"))).map_err(|error| format!("{}: {error}", store.display()))
+}
+
 /// Links every file of code in `store` into the folder for compiled code of the version in `run_dir`. The app may write in that folder, so each step
 /// starts from the open folder and goes through no link.
-fn link(store: &Path, run_dir: &Path) -> io::Result<()> {
+fn link(store: &Path, run_dir: &Path, user: SiteUser) -> io::Result<()> {
+    let _as = user.put_on()?;
     let own = mounts::own(run_dir);
     make_private_dir(&own)?;
     let code = theirs::Folder::open(&own)?.below_made([engine::CODE, "compiled"], PRIVATE)?;

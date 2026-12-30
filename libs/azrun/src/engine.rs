@@ -28,6 +28,7 @@ use crate::{
     host_panic::{new_tag, TAG_ENV},
     mounts::{self, make_private_dir, MountPath},
     plan::{expand, Plan},
+    users::SiteUser,
     walls::{self, Walls},
     ways,
     words::Kept,
@@ -65,6 +66,8 @@ impl Landlock {
 /// A process to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
+    /// The user of the process.
+    pub user: SiteUser,
     pub argv: Vec<String>,
     /// The whole environment of the process (no variable of the runner's own is passed on).
     pub env: Vec<(String, String)>,
@@ -213,7 +216,8 @@ pub(crate) static CODE: &str = "code";
 /// # Errors
 ///
 /// The error of the file system.
-pub(crate) fn clear_code(run_dir: &Path) -> io::Result<()> {
+pub(crate) fn clear_code(run_dir: &Path, user: SiteUser) -> io::Result<()> {
+    let _as = user.put_on()?;
     let own = code_folder(run_dir);
     let gone = match fs::remove_dir_all(&own) {
         Err(error) if error.kind() == io::ErrorKind::NotADirectory => fs::remove_file(&own),
@@ -238,7 +242,7 @@ fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Res
 
 /// The line of the process that compiles the package of `plan` into the folder for all sites, and that folder: its program says its version, and
 /// nothing of the site is there but the name of the program. `None` for an app that brings its program itself, and for one without an engine.
-pub(crate) fn compile_line(engine: &Engine, plan: &Plan) -> Option<(Line, PathBuf)> {
+pub(crate) fn compile_line(engine: &Engine, plan: &Plan, user: SiteUser) -> Option<(Line, PathBuf)> {
     let (Engine::Wasmer { program, tools, compiler, cache, kept }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
     let name = plan.run.command.first().filter(|name| name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))?;
     let (store, package) = (compiled::store(cache), package_file(tools, sha256));
@@ -247,7 +251,7 @@ pub(crate) fn compile_line(engine: &Engine, plan: &Plan) -> Option<(Line, PathBu
     let mut env = base_env(&store);
     env.push(("WASMER_CACHE_DIR".to_string(), store.display().to_string()));
     let walls = Walls { run: vec![program.clone()], read: vec![package], write: vec![store.clone()], bind: Vec::new(), connect: Vec::new() };
-    Some((Line { argv, env, cwd: Some(store.clone()), panic_tag: None, walls: begun_behind(*kept, walls) }, store))
+    Some((Line { user, argv, env, cwd: Some(store.clone()), panic_tag: None, walls: begun_behind(*kept, walls) }, store))
 }
 
 /// The package file of a runtime: `tools/HEX`.
@@ -356,7 +360,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             let mut env = base_env(run_dir);
             env.extend(plain);
             env.extend(hidden);
-            Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
+            Ok(Line { user: plan.user, argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
         }
         Engine::Wasmer { program, tools, compiler, cache, kept } => {
             let mut argv = first_words(program, compiler, &ways::rules(listens, &ways::doors(plan)), plan.run.program.needs())?;
@@ -373,11 +377,15 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             argv.push("--cwd".to_string());
             argv.push(plan.run.workdir.clone());
             let given = mounts::given(run_dir);
-            make_private_dir(&given).map_err(|error| NoLine::Unwritten(format!("{}: {error}", given.display())))?;
+            plan.user.folder(&given).map_err(NoLine::Unwritten)?;
             if !System::HERE.on_the_line() {
                 hidden.append(&mut plain);
             }
-            argv.extend(guest::words(&plain, &hidden, &env_file(run_dir, port))?);
+            let written = {
+                let _as = plan.user.put_on().map_err(|error| NoLine::Unwritten(error.to_string()))?;
+                guest::words(&plain, &hidden, &env_file(run_dir, port))
+            };
+            argv.extend(written?);
             match &plan.run.program {
                 Program::Package { sha256, .. } => {
                     let file = package_file(tools, sha256);
@@ -402,7 +410,8 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             let mut env = base_env(run_dir);
             let own = code_folder(run_dir);
-            make_private_dir(&own).map_err(|error| NoLine::Unwritten(format!("{}: {error}", own.display())))?;
+            let made = plan.user.put_on().and_then(|_as| make_private_dir(&own));
+            made.map_err(|error| NoLine::Unwritten(format!("{}: {error}", own.display())))?;
             env.push(("WASMER_CACHE_DIR".to_string(), own.display().to_string()));
             // a fresh tag for each process of the engine, in its own environment only: what the guest gets stands on the line and in the file
             let tag = new_tag()?;
@@ -412,7 +421,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
                 Program::Package { .. } => walls.read.push(compiled::store(cache)),
                 Program::Module(_) => {}
             }
-            Ok(Line { argv, env, cwd: Some(mounts::own(run_dir)), panic_tag: Some(tag), walls: begun_behind(*kept, walls) })
+            Ok(Line { user: plan.user, argv, env, cwd: Some(mounts::own(run_dir)), panic_tag: Some(tag), walls: begun_behind(*kept, walls) })
         }
     }
 }
@@ -421,9 +430,10 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
 static ENV_FILES: [&str; 2] = ["env-server", "env-job"];
 
 /// Takes the files with the secrets of an ended version away, and the code that it compiled; its next start makes them again.
-pub fn forget(run_dir: &Path) {
+pub fn forget(run_dir: &Path, user: SiteUser) {
     // drop: what stays here goes before the next start of this version
-    let _ = clear_code(run_dir);
+    let _ = clear_code(run_dir, user);
+    let Ok(_as) = user.put_on() else { return };
     for name in ENV_FILES {
         // drop: a version without secrets has none of them, and one that stays is as closed as it was before
         let _ = std::fs::remove_file(mounts::given(run_dir).join(name));

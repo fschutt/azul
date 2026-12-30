@@ -389,28 +389,125 @@ pub fn enter_group(command: &mut Command, procs: std::fs::File) {
 #[cfg(not(unix))]
 pub fn enter_group(_command: &mut Command, _procs: std::fs::File) {}
 
+/// Changes the user, the group and the groups of this thread, for good: the real, the effective and the kept one of each. Only plain calls of the system,
+/// so it runs between fork and exec too. The call of the C library would change all threads, and here there is one.
+///
+/// # Errors
+///
+/// The error of the system: no right to it, or a user that this namespace does not have.
+#[cfg(target_os = "linux")]
+pub fn become_user(user: u32, group: u32, groups: &[u32]) -> std::io::Result<()> {
+    // SAFETY: plain numbers, and the kernel reads `groups.len()` of them.
+    let done = unsafe {
+        libc::syscall(libc::SYS_setgroups, groups.len(), groups.as_ptr()) == 0 && libc::syscall(libc::SYS_setresgid, group, group, group) == 0 && libc::syscall(libc::SYS_setresuid, user, user, user) == 0
+    };
+    if done { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// Leaves this thread the rights with these numbers of `linux/capability.h`, and no others; it cannot get one back. A program that it starts gets none.
+/// Runs between fork and exec too.
+///
+/// # Errors
+///
+/// The error of the system: one of them is not there.
+#[cfg(target_os = "linux")]
+pub fn rights(kept: &[u32]) -> std::io::Result<()> {
+    /// `struct __user_cap_header_struct` with the version 3, for this thread.
+    #[repr(C)]
+    struct Head {
+        version: u32,
+        thread: i32,
+    }
+    /// `struct __user_cap_data_struct`: 32 rights, the first of the two has the numbers from 0 to 31.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rights {
+        effective: u32,
+        permitted: u32,
+        handed_on: u32,
+    }
+    let mut all = [Rights { effective: 0, permitted: 0, handed_on: 0 }; 2];
+    for right in kept {
+        let (half, bit) = ((right / 32) as usize, 1u32 << (right % 32));
+        let Some(half) = all.get_mut(half) else { return Err(std::io::Error::from_raw_os_error(libc::EINVAL)) };
+        half.effective |= bit;
+        half.permitted |= bit;
+    }
+    let mut head = Head { version: 0x2008_0522, thread: 0 };
+    // SAFETY: the two structures have the layout of the kernel, and both live until the call returns.
+    if unsafe { libc::syscall(libc::SYS_capset, &raw mut head, all.as_ptr()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// From here on this thread opens and makes files as this user, and gives the user and the group from before. Everything else about it stays.
+///
+/// # Errors
+///
+/// `PermissionDenied` without the right to it: the thread is as it was then.
+#[cfg(target_os = "linux")]
+pub fn work_as(user: u32, group: u32) -> std::io::Result<(u32, u32)> {
+    // The kernel answers with the number from before and says no error, so the number is asked for afterwards: -1 is no user and changes nothing.
+    // SAFETY: plain numbers.
+    let set = |call: libc::c_long, number: u32| unsafe { (libc::syscall(call, number) as u32, libc::syscall(call, u32::MAX) as u32) };
+    let (old_group, group_now) = set(libc::SYS_setfsgid, group);
+    let (old_user, user_now) = set(libc::SYS_setfsuid, user);
+    if (user_now, group_now) == (user, group) {
+        return Ok((old_user, old_group));
+    }
+    set(libc::SYS_setfsuid, old_user);
+    set(libc::SYS_setfsgid, old_group);
+    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("azrun has no right to work as the user {user}")))
+}
+
+/// # Errors
+///
+/// Always: the users of the sites are there on Linux only.
+#[cfg(not(target_os = "linux"))]
+pub fn work_as(_user: u32, _group: u32) -> std::io::Result<(u32, u32)> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// Makes the child that `command` starts begin with an empty signal mask and in a process group of its own: the engine then gets
 /// TERM and KILL like any process, although the runner blocks them. It gets no file that this process was started with, and on Linux the
 /// system ends it when the thread that started it is gone (the thread that owns a process waits for it, so that is the end of the runner).
 /// With `rules` it begins behind them.
 #[cfg(unix)]
 pub fn own_group(command: &mut Command, rules: Option<Rules>) {
+    own_group_as(command, rules, crate::users::SiteUser::Runner, None);
+}
+
+/// As [`own_group`], for a process of a site: it begins as `user`, without any right of the runner. The group of the runner stays, because the files of the
+/// versions are for that group. `folder` is where it begins: only the site itself may go into a folder of its own.
+#[cfg(unix)]
+pub fn own_group_as(command: &mut Command, rules: Option<Rules>, user: crate::users::SiteUser, folder: Option<std::ffi::CString>) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
     #[cfg(not(target_os = "linux"))]
-    drop(rules);
+    let _ = (rules, user);
     #[cfg(target_os = "linux")]
     let parent = i32::try_from(std::process::id()).unwrap_or(0);
-    // SAFETY: the closure runs between fork and exec and calls only pthread_sigmask, sigemptyset, prctl, getppid and the calls of
-    // `close_the_rest_at_exec`, which are async-signal-safe, as are the calls of `landlock::enter` and `Ready::enter`; it takes no lock and no new memory.
+    #[cfg(target_os = "linux")]
+    let own_group = rustix::process::getgid().as_raw();
+    // SAFETY: the closure runs between fork and exec and calls only pthread_sigmask, sigemptyset, prctl, getppid, chdir and the calls of
+    // `close_the_rest_at_exec`, which are async-signal-safe, as are the calls of `become_user`, `rights`, `landlock::enter` and `Ready::enter`; it takes no
+    // lock and no new memory.
     unsafe {
         command.pre_exec(move || {
             #[cfg(target_os = "linux")]
             {
+                // Before the signal below: the kernel forgets that one when the user changes.
+                if let crate::users::SiteUser::Own { user, group } = user {
+                    become_user(user, group, &[own_group])?;
+                    rights(&[])?;
+                }
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
                 // The parent may have gone before the line above: then nobody would send the signal.
                 if libc::getppid() != parent {
                     return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+            }
+            if let Some(folder) = &folder {
+                if libc::chdir(folder.as_ptr()) != 0 {
+                    return Err(std::io::Error::last_os_error());
                 }
             }
             close_the_rest_at_exec();

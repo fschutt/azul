@@ -8,7 +8,7 @@ use std::{
 
 use azrun::{
     unit::Names,
-    words::{Kept, Standing},
+    words::{Kept, Standing, Users},
 };
 
 use crate::{config::DEFAULT_ROOT, store::Store};
@@ -124,6 +124,27 @@ impl OfRunner for Kept {
     }
 }
 
+/// Whose the processes and the folders of the apps are.
+impl OfRunner for Users {
+    const KEY: &'static str = "users";
+    const ABOUT: &'static str = "users of the apps";
+
+    fn of_word(word: &str) -> Option<Users> {
+        Users::of_word(word)
+    }
+
+    fn sentence(self) -> &'static str {
+        Users::sentence(self)
+    }
+
+    /// The walls hold with one user too, and on some servers nothing can be done about it: the status says it without calling it broken.
+    fn is_a_problem(self) -> bool {
+        match self {
+            Users::One | Users::Each => false,
+        }
+    }
+}
+
 /// Whether an app that takes too much memory ends alone.
 impl OfRunner for Standing {
     const KEY: &'static str = "memory_cap";
@@ -168,6 +189,8 @@ pub enum Told<T> {
 pub type Walls = Told<Kept>;
 /// The hard cap on the memory of each app.
 pub type MemoryCap = Told<Standing>;
+/// Whether each app has a user of its own.
+pub type AppUsers = Told<Users>;
 
 impl<T: OfRunner> Told<T> {
     /// What the state of a runner says.

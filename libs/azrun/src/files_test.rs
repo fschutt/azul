@@ -6,7 +6,7 @@ use crate::testkit::{ends, pipe, running, test_limits, Scratch, Swapper};
 fn folder(scratch: &Scratch) -> Folder {
     let path = scratch.path().join("uploads");
     fs::create_dir_all(&path).unwrap();
-    Folder { path, old: scratch.path().join("old"), notes: Notes::of(scratch.path(), "blog.test", "uploads"), keep_free: 0 }
+    Folder { path, old: scratch.path().join("old"), notes: Notes::of(scratch.path(), "blog.test", "uploads"), keep_free: 0, user: crate::users::SiteUser::Runner }
 }
 
 fn write(folder: &Folder, path: &str, was: Was, text: &str, date: u64) -> Result<(), ApiError> {

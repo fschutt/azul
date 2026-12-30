@@ -24,9 +24,11 @@ use crate::{
     mounts,
     plan::{Announce, Mode},
     ports::PortPool,
+    range,
     runner::Runner,
     server, sys, unit,
-    words::Kept,
+    users::Users,
+    words::{self, Kept},
     VERSION,
 };
 
@@ -200,6 +202,11 @@ flags
 
 /// Runs the command line and returns the exit code.
 pub fn run(args: &[String]) -> i32 {
+    run_as(args, range::Began::AsOne)
+}
+
+/// As [`run`], for a runner that began with a range of users ([`crate::range::begin`]).
+pub fn run_as(args: &[String], began: range::Began) -> i32 {
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     let Some((command, rest)) = args.split_first() else {
@@ -224,7 +231,7 @@ pub fn run(args: &[String]) -> i32 {
             let _ = writeln!(out, "azrun {VERSION}");
             Ok(())
         }
-        "serve" => serve(rest, &mut out),
+        "serve" => serve(rest, began, &mut out),
         "print-unit" => print_unit(rest, &mut out),
         // Started by the runner itself, and in no help.
         crate::functions::host::HOST_COMMAND_WORD => sandbox_host(rest),
@@ -256,7 +263,7 @@ fn wants_help(command: &str, args: &[String], out: &mut dyn Write) -> bool {
     false
 }
 
-fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
+fn serve(args: &[String], began: range::Began, out: &mut dyn Write) -> Result<(), String> {
     if wants_help("serve", args, out) {
         return Ok(());
     }
@@ -299,6 +306,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     }
     let socket = flags.one("--socket").map_or_else(|| home.join("azrun.sock"), PathBuf::from);
     let _home = leftover::claim(&home).map_err(|why| format!("azrun serve: {why}"))?;
+    let users = Users::open(&home, began).map_err(|why| format!("azrun serve: {why}"))?;
     if let Engine::Wasmer { kept, .. } = &mut engine {
         let asked = if flags.switch("--without-walls") { Landlock::GoWithout } else { Landlock::Needed };
         let (found, says) = engine::kept_here(asked, &home);
@@ -317,7 +325,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let _ = writeln!(out, "azrun: memory cap of the apps: {}{}", caps.standing().sentence(), refused.map_or_else(String::new, |error| format!(": {error}")));
     let ports = PortPool::new(limits.port_first, limits.port_last);
     let callers = Callers::find(&(limits.port_first..=limits.port_last)).ok_or("azrun serve: no row of free ports to call the apps from: other programs listen between 10000 and 32767")?;
-    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps), on_disk: Default::default() });
+    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps), on_disk: Default::default(), users });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
     let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone(), crate::unit::began(&|name| std::env::var(name).ok())));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {
@@ -334,6 +342,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     }
     // drop: a runner whose log is closed still runs its apps, and `azrun state` says the walls too
     let _ = writeln!(out, "azrun: walls of the apps: {}", runner.walls().sentence());
+    let _ = writeln!(out, "azrun: users of the apps: {}", runner.context().users.word().sentence());
     let _ = writeln!(out, "azrun {VERSION} listens on {} with the home {}", socket.display(), home.display());
     let _ = out.flush();
     let ending = {
@@ -386,9 +395,34 @@ fn print_unit(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let engine = flags.one("--engine").map_or_else(|| format!("{}/engine/wasmer", names.home()), str::to_string);
     // A share that cannot be read must not stop an update: the usual one is as good.
     let share = std::fs::read_to_string(names.share_file()).ok().and_then(|text| unit::percent(&text).ok()).unwrap_or(unit::MEMORY_PERCENT);
-    let text = unit::unit_text(&names, flags.one("--binary").unwrap_or(unit::BINARY_PATH), &engine, share, crate::room::total_mib())?;
+    let users = users_of_the_unit(&names)?;
+    let text = unit::unit_text(&names, users, flags.one("--binary").unwrap_or(unit::BINARY_PATH), &engine, share, crate::room::total_mib())?;
     let _ = write!(out, "{text}");
     Ok(())
+}
+
+/// Whether the service gives each site a user of its own. Root writes the unit, on the server that it is for, so the steps are tried there; a server that
+/// does not allow them gets the unit without them. Whoever is not root only reads the unit, and sees the one for this server: the watch of azproxy compares it
+/// with the file that is in place.
+#[cfg(target_os = "linux")]
+fn users_of_the_unit(names: &unit::Names) -> Result<words::Users, String> {
+    if !rustix::process::geteuid().is_root() {
+        let in_place = std::fs::read_to_string(Path::new("/etc/systemd/system").join(names.service()));
+        return Ok(in_place.map_or(words::Users::Each, |text| unit::users_of(&text)));
+    }
+    match range::fits(&names.user()) {
+        Ok(_) => Ok(words::Users::Each),
+        Err(why @ range::NoRange::Forbidden(_)) => {
+            eprintln!("azrun print-unit: one user for all sites, because {why}");
+            Ok(words::Users::One)
+        }
+        Err(why @ range::NoRange::Wrong(_)) => Err(format!("azrun print-unit: {why}")),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn users_of_the_unit(_names: &unit::Names) -> Result<words::Users, String> {
+    Ok(words::Users::Each)
 }
 
 fn socket_of(command: &str, flags: &Flags) -> Result<PathBuf, String> {

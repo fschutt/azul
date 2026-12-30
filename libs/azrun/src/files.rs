@@ -39,6 +39,7 @@ use crate::{
     mounts,
     notes::Notes,
     runner::{ApiError, Runner},
+    users::{PutOn, SiteUser},
 };
 
 /// The most files of a folder that are named.
@@ -66,6 +67,19 @@ pub struct Folder {
     pub notes: Notes,
     /// The bytes that stay free on its disk ([`KEEP_FREE`]).
     pub keep_free: u64,
+    /// Whose folder it is. All work in it is done as this user.
+    pub user: SiteUser,
+}
+
+impl Folder {
+    /// Makes the folder and the one for its old files, and gives both to the site.
+    fn made(&self) -> Result<(), ApiError> {
+        [&self.path, &self.old].into_iter().try_for_each(|path| self.user.folder(path)).map_err(|why| ApiError::new(500, why))
+    }
+
+    fn as_its_user(&self) -> Result<PutOn, ApiError> {
+        self.user.put_on().map_err(|error| ApiError::new(500, error.to_string()))
+    }
 }
 
 /// `text` with every byte that is not plain in an address written as a percent escape; `/` stays.
@@ -100,8 +114,10 @@ fn parts_of(path: &str) -> Option<Vec<&str>> {
 pub fn list(folder: &Folder) -> Result<String, String> {
     let wrong = |at: &Path, error: &dyn Display| format!("{}: {error}", at.display());
     let too_many = || format!("the folder holds more than {MOST_FILES} files, the most that every server can have");
-    let top = theirs::Folder::open(&folder.path).map_err(|refused| wrong(&folder.path, &refused))?;
+    // The notes are the ones of the runner.
     let mut text = format!("mark {}\n", folder.notes.mark(&folder.path).map_err(|error| wrong(&folder.path, &error))?);
+    let _as = folder.user.put_on().map_err(|error| wrong(&folder.path, &error))?;
+    let top = theirs::Folder::open(&folder.path).map_err(|refused| wrong(&folder.path, &refused))?;
     let mut count = 0usize;
     let mut walk = top.walk(2 * MOST_FILES).map_err(|refused| wrong(&folder.path, &refused))?;
     while let Some(step) = walk.step() {
@@ -191,7 +207,6 @@ struct Old<'a> {
 impl<'a> Old<'a> {
     /// Waits for the others. Once a day the ones that are over go, and what is there is counted.
     fn open(folder: &'a Folder) -> io::Result<Old<'a>> {
-        mounts::make_private_dir(&folder.old)?;
         let mut size = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(folder.old.join(SIZE))?;
         size.lock()?;
         let mut text = String::new();
@@ -341,7 +356,8 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
     if length > MOST_BYTES || length > quota_mb.saturating_mul(1024 * 1024) {
         return Err(ApiError::new(413, "the file is over the quota of the folder"));
     }
-    mounts::make_private_dir(&folder.path).map_err(|error| ApiError::new(500, error.to_string()))?;
+    folder.made()?;
+    let _as = folder.as_its_user()?;
     let (at, name) = place(folder, path, Folders::Made)?;
     if !was.holds(&at, name)? {
         return Err(ApiError::new(409, CHANGED));
@@ -388,6 +404,11 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
 ///
 /// 400 for a path that is none, 409 for a folder or a link, or a file that is not the one the caller believes, 500 for a file that stays.
 pub fn remove(folder: &Folder, path: &str, was: Was, quota_mb: u64) -> Result<(), ApiError> {
+    if !folder.path.exists() {
+        return Ok(());
+    }
+    folder.made()?;
+    let _as = folder.as_its_user()?;
     let (at, name) = match place(folder, path, Folders::AsTheyAre) {
         Ok(place) => place,
         Err(error) if error.status == 404 => return Ok(()),
@@ -443,7 +464,7 @@ pub fn answer_for<R: BufRead>(folder: &Folder, request: &Request, reader: &mut R
     let asked = |key: &str| asked(request, key);
     let gone = |_| ApiError::new(500, "the caller went away");
     if request.path() == "/v1/files" {
-        mounts::make_private_dir(&folder.path).map_err(|error| ApiError::new(500, error.to_string()))?;
+        folder.made()?;
         let text = list(folder).map_err(|why| ApiError::new(507, why))?;
         return http::write_answer(writer, 200, &[("Content-Type", "text/plain; charset=utf-8".to_string())], text.as_bytes()).map_err(gone);
     }
@@ -453,7 +474,8 @@ pub fn answer_for<R: BufRead>(folder: &Folder, request: &Request, reader: &mut R
     let number = |key: &str| asked(key)?.parse::<u64>().map_err(|_| ApiError::new(400, format!("{key} is a number")));
     match request.method.as_str() {
         "GET" => {
-            let (mut file, stat) = open(&folder.path, &path).ok_or_else(|| ApiError::new(404, "there is no such file"))?;
+            let opened = folder.as_its_user().map(|_as| open(&folder.path, &path))?;
+            let (mut file, stat) = opened.ok_or_else(|| ApiError::new(404, "there is no such file"))?;
             let headers = [("Content-Type", "application/octet-stream".to_string()), ("Content-Length", stat.size.to_string()), ("X-Modified", stat.mtime_ns.to_string())];
             http::write_head(writer, 200, &headers).map_err(gone)?;
             // A file that shrinks while it is read ends the connection early, and the caller sees that it is not whole.
