@@ -178,6 +178,7 @@ mod dlopen;
 mod events;
 mod gl;
 pub mod menu;
+mod outgoing;
 pub(crate) mod screencopy;
 mod shm;
 mod tooltip;
@@ -516,6 +517,8 @@ pub struct WaylandWindow {
     /// What each seat source serves, keyed by the source proxy address (the
     /// `send` callback only gets the source).
     seat_primary_texts: std::collections::BTreeMap<usize, String>,
+    /// What other programs paste from this window just now.
+    outgoing_pastes: outgoing::Outgoing,
     /// Current primary-selection offer per seat (set by `selection` events for middle-click paste).
     seat_primary_offers:
         std::collections::BTreeMap<u64, *mut defines::zwp_primary_selection_offer_v1>,
@@ -2050,6 +2053,7 @@ impl WaylandWindow {
             seat_primary_selection_devices: std::collections::BTreeMap::new(),
             seat_primary_selection_sources: std::collections::BTreeMap::new(),
             seat_primary_texts: std::collections::BTreeMap::new(),
+            outgoing_pastes: outgoing::Outgoing::default(),
             seat_primary_offers: std::collections::BTreeMap::new(),
             seat_cursor_surfaces: std::collections::BTreeMap::new(),
             seat_over_popup: std::collections::BTreeSet::new(),

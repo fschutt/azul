@@ -2271,8 +2271,10 @@ pub(super) unsafe fn drain_offer_pipe(
 
     let deadline = std::time::Instant::now() + timeout;
     let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    'transfer: loop {
+    // One read a round, so that both limits are asked after each: a source that writes without a pause never leaves the pipe
+    // empty. A pipe holds 64 KB.
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
         if buf.len() as u64 > MAX_FLAVOR_BYTES {
             log_warn!(
                 LogCategory::Platform,
@@ -2317,21 +2319,15 @@ pub(super) unsafe fn drain_offer_pipe(
         }
 
         // `POLLHUP` without pending data still requires `read()` to observe EOF.
-        loop {
-            let n = libc::read(read_fd, chunk.as_mut_ptr() as *mut c_void, chunk.len());
-            if n > 0 {
-                buf.extend_from_slice(&chunk[..n as usize]);
-            } else if n == 0 {
-                break 'transfer;
-            } else {
-                let err = *libc::__errno_location();
-                if err == libc::EINTR {
-                    continue;
-                }
-                if err == libc::EAGAIN || err == libc::EWOULDBLOCK {
-                    continue 'transfer; // drained for now — wait for more
-                }
-                break 'transfer;
+        let n = libc::read(read_fd, chunk.as_mut_ptr() as *mut c_void, chunk.len());
+        if n > 0 {
+            buf.extend_from_slice(&chunk[..n as usize]);
+        } else if n == 0 {
+            break;
+        } else {
+            let err = *libc::__errno_location();
+            if err != libc::EINTR && err != libc::EAGAIN && err != libc::EWOULDBLOCK {
+                break;
             }
         }
     }
@@ -2590,7 +2586,7 @@ extern "C" fn seat_primary_selection_source_send(
         .get(&(source as usize))
         .cloned()
         .unwrap_or_default();
-    write_all_then_close(fd, text.as_bytes());
+    unsafe { serve_paste(window, fd, text.into_bytes()) };
 }
 
 extern "C" fn seat_primary_selection_source_cancelled(
@@ -2676,13 +2672,14 @@ unsafe fn destroy_primary_offer_raw(
 
 /// The compositor (on behalf of the pasting client) pulls our selected text.
 extern "C" fn primary_selection_source_send(
-    _data: *mut c_void,
+    data: *mut c_void,
     source: *mut zwp_primary_selection_source_v1,
     _mime: *const c_char,
     fd: i32,
 ) {
+    let window = unsafe { &*(data as *const WaylandWindow) };
     let text = super::clipboard::native_primary_text_of(SourceId::of(source)).unwrap_or_default();
-    write_all_then_close(fd, text.as_bytes());
+    unsafe { serve_paste(window, fd, text.into_bytes()) };
 }
 
 /// Another client or another window of ours claimed the primary selection: stop serving what this
@@ -2715,7 +2712,7 @@ extern "C" fn data_source_target(
 
 /// The compositor (on behalf of the pasting client) pulls our copy text.
 extern "C" fn data_source_send(
-    _data: *mut c_void,
+    data: *mut c_void,
     source: *mut wl_data_source,
     mime: *const c_char,
     fd: i32,
@@ -2734,31 +2731,26 @@ extern "C" fn data_source_send(
         requested,
         bytes.len()
     );
-    write_all_then_close(fd, &bytes);
+    let window = unsafe { &*(data as *const WaylandWindow) };
+    unsafe { serve_paste(window, fd, bytes) };
 }
 
-/// Writes clipboard data to the peer's pipe `fd` and closes it to signal EOF.
-fn write_all_then_close(fd: i32, bytes: &[u8]) {
-    let mut off = 0usize;
-    while off < bytes.len() {
-        let n = unsafe {
-            libc::write(
-                fd,
-                bytes[off..].as_ptr() as *const c_void,
-                bytes.len() - off,
-            )
-        };
-        if n > 0 {
-            off += n as usize;
-        } else {
-            let err = unsafe { *libc::__errno_location() };
-            if err == libc::EINTR {
-                continue;
-            }
-            break;
-        }
+/// Gives what another program pastes from us to a thread of its own, which writes it into the pipe `fd` and closes it
+/// ([`super::outgoing`]).
+///
+/// # Safety
+/// `fd` must be an owned, open fd (a `send` event hands one over).
+unsafe fn serve_paste(window: &WaylandWindow, fd: i32, bytes: Vec<u8>) {
+    use super::outgoing::Request;
+    let pipe = std::os::fd::OwnedFd::from_raw_fd(fd);
+    match window.outgoing_pastes.serve(pipe, bytes) {
+        Request::Served => {}
+        refused @ (Request::TooMany | Request::NoThread) => log_warn!(
+            LogCategory::Platform,
+            "[Wayland] a paste of another program gets nothing: {:?}",
+            refused
+        ),
     }
-    unsafe { libc::close(fd) };
 }
 
 /// Another client or another window of ours claimed the clipboard: what this source offered is over.
@@ -4457,6 +4449,38 @@ mod tests {
             elapsed >= std::time::Duration::from_millis(100),
             "it must WAIT for the deadline, not spin: {elapsed:?}"
         );
+        unsafe { libc::close(write_fd) };
+    }
+
+    /// A source that writes without a pause and without an end. The time is over all the same, and the limit of bytes too.
+    ///
+    /// Mutation: the pipe is read until it is empty before a limit is asked: with a fast writer this never comes back.
+    #[test]
+    fn a_source_that_never_stops_is_cut_off() {
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        let (read_fd, write_fd) = (fds[0], fds[1]);
+        let writers: Vec<_> = (0..3)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    let much = vec![b'x'; 64 * 1024];
+                    // Ends when the reader closes its end (a Rust program ignores SIGPIPE).
+                    while unsafe { libc::write(write_fd, much.as_ptr().cast(), much.len()) } > 0 {}
+                })
+            })
+            .collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let time = std::time::Duration::from_millis(200);
+            tx.send(unsafe { drain_offer_pipe(read_fd, time, "text/plain") }.len())
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the drain ends while the source still writes");
+        assert!(got as u64 <= MAX_FLAVOR_BYTES + 64 * 1024, "{got} bytes");
+        for writer in writers {
+            writer.join().unwrap();
+        }
         unsafe { libc::close(write_fd) };
     }
 
