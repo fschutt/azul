@@ -3,14 +3,11 @@
 //! 5.9 `device_remove`; section 5.13 events `revoked` and `wipe_requested`; section 2.4 "a stolen
 //! credential stops at revocation"; build unit S9, lane W1-S9c).
 //!
-//! The one primitive is [`revoke_device`]: a device is revoked together with every live family it
-//! holds, and a revocation row records why. Cancel, lockdown, removal and the expiry of a begin
-//! nobody approved all use it, so a revoked device never keeps a live token family. This file also
-//! holds the shared builders of the module's log lines and events.
-//!
-//! The specification of the revocation properties is the token server's `remove_member` and
-//! `revoke_families_in` (`azlin-token` `drives.rs`): a removal revokes the member's families and
-//! credentials at once. What changes: no SQL, no row MACs, a person has many devices of ONE member.
+//! The one primitive is [`revoke_device`]: the row of the device says that it is out, and a revocation row
+//! records why. Cancel, lockdown, removal and the expiry of a begin nobody approved all use it. The nodes
+//! refuse the credentials of a device with such a row, and the next refresh looks at the row of the device,
+//! so its key is worth nothing from this entry on. This file also holds the shared builders of the module's
+//! log lines and events.
 
 use azlin_keys::Span;
 use azlin_regbase::{
@@ -21,7 +18,6 @@ use azlin_regbase::{
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::events::{Audience, DerivedEvent, Effect, EventKind, EventSubject, LogSubject};
-use crate::family;
 use crate::rows::{
     DeviceRow, DeviceState, LogAction, LogActor, LogLine, MemberState, RevocationRow,
     RevocationSubject, RevokeReason,
@@ -141,82 +137,53 @@ pub(crate) fn is_active_device_of(
 
 // ---- the revocation primitive ---------------------------------------------------------------------
 
-/// What [`revoke_device`] wrote.
+/// When a device was revoked.
+///
+/// Caller: [`revoke_device`]; `lockdown`, `revoke_member` count the devices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Cut {
-    /// The device row was not revoked before and is now.
-    pub device: bool,
-    /// At least one live family of the device was revoked.
-    pub families: bool,
+pub(crate) enum Cut {
+    /// By this call: the changes hold its row and the revocation row.
+    Now,
+    /// Before it. The call changes nothing.
+    Before,
 }
 
-impl Cut {
-    /// Whether anything was written.
-    pub(crate) fn any(self) -> bool {
-        self.device || self.families
-    }
-}
-
-/// Revokes the live families of `device`, each with `why` on `today`; whether any was revoked. A
-/// failed read is an error: it is never read as "no families".
+/// Revokes one device: its row and a revocation row that records why. A device that is revoked already
+/// keeps both, so the first reason stays.
 ///
-/// Caller: `revoke_device`.
-fn revoke_families(
-    view: &impl RegistryRead,
-    device: &DeviceId,
-    today: DayStart,
-    why: RevokeReason,
-    changes: &mut Vec<Change>,
-) -> Result<bool, StoreError> {
-    let mut any = false;
-    for row in view.families_of_device(device)? {
-        if row.revoked_at.is_none() {
-            changes.push(Change::PutFamily(family::revoke(&row, today, why)));
-            any = true;
-        }
-    }
-    Ok(any)
-}
-
-/// Revokes one device: every live family of it, its row (when it is not revoked yet) and a
-/// revocation row that records why. A device that is revoked already keeps its row and its
-/// revocation (the first reason stays), but a live family of it is still cut: nothing a revoked
-/// device holds may stay alive.
-///
-/// Implements planning/architecture.md section 5.3 (`reg_revocation`: "subject (family, device,
-/// member, credential nonce), `at`, `reason`") and the old `revoke_families_in`.
+/// Implements planning/architecture.md section 5.3 (`reg_revocation`: "subject (device, member,
+/// credential nonce), `at`, `reason`").
 ///
 /// Caller: `enroll::cancel`, `lockdown::lockdown`, `remove`, `revoke_member`, `hold::sweep_holds`.
 pub(crate) fn revoke_device(
-    view: &impl RegistryRead,
     row: &DeviceRow,
     today: DayStart,
     why: RevokeReason,
     removed_seq: Option<u64>,
     changes: &mut Vec<Change>,
-) -> Result<Cut, StoreError> {
-    let families = revoke_families(view, &row.device, today, why, changes)?;
-    let device = row.state != DeviceState::Revoked;
-    if device {
-        changes.push(Change::PutDevice(DeviceRow {
-            state: DeviceState::Revoked,
-            removed_seq,
-            ..row.clone()
-        }));
-        changes.push(Change::PutRevocation(RevocationRow {
-            subject: RevocationSubject::Device(row.device),
-            at: today,
-            reason: why,
-            prune_after: None,
-        }));
+) -> Cut {
+    match row.state {
+        DeviceState::Revoked => return Cut::Before,
+        DeviceState::Pending | DeviceState::Active => {}
     }
-    Ok(Cut { device, families })
+    changes.push(Change::PutDevice(DeviceRow {
+        state: DeviceState::Revoked,
+        removed_seq,
+        ..row.clone()
+    }));
+    changes.push(Change::PutRevocation(RevocationRow {
+        subject: RevocationSubject::Device(row.device),
+        at: today,
+        reason: why,
+        prune_after: None,
+    }));
+    Cut::Now
 }
 
 // ---- device_remove ---------------------------------------------------------------------------------
 
 /// `device_remove` (planning/architecture.md section 5.9: "`device_add`, `device_remove`: the
-/// member's own device; or a quorum (7.5)"): the device is revoked with its families, a revocation
+/// member's own device; or a quorum (7.5)"): the device is revoked, a revocation
 /// row, a log line, `log_appended` to the admins and the member's devices and `revoked` to them and
 /// to the removed device itself. The signer must be an ACTIVE device of the same member (the device
 /// itself may remove itself) or the entry must carry the quorum. A removal of a device that is
@@ -255,13 +222,12 @@ pub(crate) fn remove(
     let today = DayStart::of(ctx.now);
     let mut changes = Vec::new();
     revoke_device(
-        view,
         &row,
         today,
         RevokeReason::DeviceRemoved,
         Some(facts.entry_seq.get()),
         &mut changes,
-    )?;
+    );
     changes.push(log_change(
         facts.account,
         today,
@@ -292,7 +258,7 @@ pub(crate) fn remove(
 // ---- the consequence of a member's removal ------------------------------------------------------------
 
 /// The consequence of a `member_remove` entry (planning/architecture.md section 5.9) or of an
-/// operator revocation: every device of the member (any state) and every family of it is revoked,
+/// operator revocation: every device of the member (any state) is revoked,
 /// pending enrollments are cancelled with them, the member gets a revocation row and a log line,
 /// the member's links are revoked through an effect, and each revoked device and the admins hear of
 /// it. The member's own row is not changed here: its state and `removed_at` are the team log's
@@ -317,14 +283,14 @@ pub(crate) fn revoke_member(
     let mut changes = Vec::new();
     let mut events = Vec::new();
     let mut revoked = 0usize;
-    let mut touched = false;
     for row in view.devices_of_member(account, member)? {
-        let cut = revoke_device(view, &row, today, reason, None, &mut changes)?;
-        if cut.device {
-            revoked += 1;
-            events.push(device_event(ctx, &row));
+        match revoke_device(&row, today, reason, None, &mut changes) {
+            Cut::Now => {
+                revoked += 1;
+                events.push(device_event(ctx, &row));
+            }
+            Cut::Before => {}
         }
-        touched |= cut.any();
     }
     let subject = RevocationSubject::Member(*account, *member);
     let first = view.revocation(&subject)?.is_none();
@@ -350,7 +316,7 @@ pub(crate) fn revoke_member(
             index: ctx.index,
         });
     }
-    if !first && !touched {
+    if !first && revoked == 0 {
         return Ok(nothing(DeviceReply::Revoked { devices: 0 }));
     }
     Ok(Applied {

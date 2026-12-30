@@ -149,7 +149,8 @@ recvmsg all 2 bits 0x40004062
 sendto all 3 bits 0x4040
 sendmsg all 1 pointer the kernel takes the flags of the call and not those in the message; the files that go with it are open in this program
 sendmsg all 2 bits 0x4040
-shutdown all 1 among 0-2
+# Not the door: init keeps the ends of its lines for the next door, and one that was taken over could shut them for good.
+shutdown store,logs,keys,rows,copy,installer 1 among 0-2
 # TCP, and UDP for the DNS
 socket logs,rows,copy 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17
 socketpair store,logs,keys,rows,copy,installer 0 kinds 1:1:0

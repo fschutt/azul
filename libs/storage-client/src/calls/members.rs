@@ -52,7 +52,9 @@ impl Client {
             let proof = Claimed::<MemberProof>::read(&answer.body).map_err(odd)?;
             let head = answer.said.to_check().head;
             let head = self
-                .says(head, move |head, by| head.check(account, by).copied())
+                .says(account, head, move |head, by| {
+                    head.check(account, by).map(|says| *says.says())
+                })
                 .await?;
             Ok(WhoIsThere { head, proof })
         }))

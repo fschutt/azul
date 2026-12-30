@@ -13,7 +13,7 @@
 //! | `Hash48`, `hash48`, `Hash48Writer` | the hash of something public (an entry, a head, a state): SHA-384, 48 bytes, under a domain string; strict hex | [`hash`] |
 //! | `Hash32`, `hash32` | the hash of a secret: BLAKE3, 32 bytes, under a domain string; strict hex. It is no id | [`hash`] |
 //! | `ByteCount` | the one size type: checked arithmetic, `kib`/`mib`/`gib` | [`bytes`] |
-//! | `SignatureVerifier`, `SigAlg`, `VerifyError`, `Ed25519Verifier`, `SetVerifier`, `sign_set`, `max_sig_len`, `FakeScheme` | the verifier seam over ALREADY FRAMED preimages | [`verify`] |
+//! | `SignatureVerifier`, `SigAlg`, `VerifyError`, `Ed25519Verifier`, `SetVerifier`, `sign_set`, `max_sig_len`, `FakeScheme`, `FakeSets` | the verifier seam over ALREADY FRAMED preimages | [`verify`] |
 //! | `MixedVerifier`, `SignerKey` | the verifier of a composition that reads Ed25519 keys and signature sets of suite 3, and the key a signer signs with | [`mixed`] |
 //! | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch`, `RestoreEpoch` | the shared enums and counters of the registry, policy, team log, spaces and restores | [`vocab`] |
 //! | `mutant!` | the mutation guard: false unless the feature `mutants` is on AND `AZLIN_MUTANT` names the id | [`mutants`] |
@@ -86,8 +86,8 @@ pub use bytes::ByteCount;
 pub use hash::{hash32, hash48, Hash32, Hash48, Hash48Writer};
 pub use mixed::{MixedVerifier, SignerKey};
 pub use verify::{
-    max_sig_len, sign_set, Ed25519Verifier, FakeScheme, SetVerifier, SigAlg, SignatureVerifier,
-    VerifyError, SET_DOMAIN,
+    max_sig_len, sign_set, Ed25519Verifier, FakeScheme, FakeSets, SetVerifier, SigAlg,
+    SignatureVerifier, VerifyError, SET_DOMAIN,
 };
 pub use vocab::{AccountKind, AccountRole, MemberKind, PolicyEpoch, RestoreEpoch, UnknownWord};
 

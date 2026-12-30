@@ -9,15 +9,14 @@ use std::{
     time::Duration,
 };
 
-use azlin_client::{Account, Holder, Introduction, NoCredential};
-use azlin_creds::refresh::{RefreshAnswerWire, RefreshProof, RefreshRequest, RefreshSubject};
+use azlin_client::{Account, HelloNeeds, Holder, Introduction, NoCredential, Renewal};
+use azlin_creds::{RefreshAnswerWire, RefreshFrom, RefreshRequest};
 use azlin_regbase::{
     proof::{
         sign_hello_proof, sign_key_proof, verify_hello_proof, verify_key_proof, HelloFrom,
         HelloProof, ProofKeys, ProofPurpose,
     },
-    AccountId, Challenge, ClientVersion, DeviceId, DocumentKey, Exporter, SignatureSet,
-    SignerPublic,
+    AccountId, ClientVersion, DeviceId, DocumentKey, Exporter, SignatureSet, SignerPublic,
 };
 use azlin_seams::{Entropy, EntropyError};
 use azlin_wire::{
@@ -29,12 +28,10 @@ use azlin_wire::{
 };
 use azul_crypto::{rng::OsRng, Rng};
 
-use super::storage::CHALLENGE;
+use super::group::Group;
 
 pub const ACCOUNT: AccountId = AccountId::from_bytes([1; 16]);
-const DEVICE: DeviceId = DeviceId::from_bytes([2; 16]);
-const CREDENTIAL: &[u8] = b"the credential of this test";
-pub const NEW_CREDENTIAL: &[u8] = b"the next credential of this test";
+pub const DEVICE: DeviceId = DeviceId::from_bytes([2; 16]);
 
 /// The randomness of the system.
 pub struct Random;
@@ -48,6 +45,9 @@ impl Entropy for Random {
 #[derive(Clone)]
 pub struct Person {
     key: Arc<DocumentKey>,
+    credential: Arc<CredentialBytes>,
+    /// What a node gives out for a renewal.
+    next_credential: Arc<Vec<u8>>,
     /// How often this person was asked who he is.
     asked: Arc<AtomicUsize>,
     /// How long this person needs to open the keychain, in milliseconds.
@@ -63,9 +63,14 @@ impl fmt::Debug for Person {
 }
 
 impl Person {
-    pub fn new() -> Person {
+    /// Somebody whose device has got its credential from this group.
+    pub fn new(group: &Group) -> Person {
+        let key = DocumentKey::generate(&mut Random).unwrap();
+        let credential = || group.credential(key.public().id());
         Person {
-            key: Arc::new(DocumentKey::generate(&mut Random).unwrap()),
+            credential: Arc::new(CredentialBytes::new(credential()).unwrap()),
+            next_credential: Arc::new(credential()),
+            key: Arc::new(key),
             asked: Arc::new(AtomicUsize::new(0)),
             needs: Arc::new(AtomicU64::new(0)),
             refuses: Arc::new(AtomicBool::new(false)),
@@ -86,6 +91,10 @@ impl Person {
         self.asked.load(Ordering::SeqCst)
     }
 
+    pub fn next_credential(&self) -> &[u8] {
+        &self.next_credential
+    }
+
     /// Whether this `hello` is from this person's device, and for the connection with this exporter.
     pub fn is_proven(&self, hello: &HelloBody, exporter: &Exporter) -> bool {
         let Proof::Key { public, signatures } = &hello.proof else {
@@ -98,23 +107,23 @@ impl Person {
         };
         let from = HelloFrom::Device(DEVICE);
         let named = self.key.public().id();
-        hello.credential.as_bytes() == CREDENTIAL
+        hello.credential == *self.credential
             && verify_hello_proof(&from, &ACCOUNT, exporter, &named, None, &proof).is_ok()
     }
 
-    /// What a node answers to a `session_refresh`: a new credential for this device and its key.
-    pub fn refresh(&self, body: &[u8]) -> Vec<u8> {
+    /// What a node answers to a `session_refresh` on the connection with this exporter: a new credential for this device and its key.
+    pub fn refresh(&self, body: &[u8], exporter: &Exporter) -> Vec<u8> {
         let request = RefreshRequest::decode(body).expect("a request");
-        let RefreshProof::Key(proof) = &request.proof else {
-            panic!("this device has no token");
+        let RefreshFrom::Device { device, proof, .. } = &request.from else {
+            panic!("this device has a key");
         };
         let keys = ProofKeys {
             public: self.key.public(),
             hardware: None,
         };
-        let subject = DEVICE.as_bytes();
-        let is_ours = proof.challenge == CHALLENGE
-            && verify_key_proof(ProofPurpose::Refresh, &ACCOUNT, subject, &keys, proof).is_ok();
+        let (purpose, subject) = (ProofPurpose::Refresh, device.as_bytes());
+        let checked = verify_key_proof(purpose, &ACCOUNT, subject, exporter, &keys, proof);
+        let is_ours = *device == DEVICE && checked.is_ok();
         let said = if is_ours {
             Answered::Done(SessionRefreshAnswer {})
         } else {
@@ -127,14 +136,19 @@ impl Person {
         };
         let mut bytes = said.start().unwrap();
         if is_ours {
-            let new = RefreshAnswerWire::granted(NEW_CREDENTIAL.to_vec(), None, None, Vec::new());
-            bytes.extend_from_slice(&new.encode().unwrap());
+            let new = self.next_credential.to_vec();
+            let answer = RefreshAnswerWire::granted(new, Vec::new(), Vec::new());
+            bytes.extend_from_slice(&answer.encode().unwrap());
         }
         bytes
     }
 }
 
 impl Account for Person {
+    fn hello_needs(&self) -> HelloNeeds {
+        HelloNeeds::Nothing
+    }
+
     fn hello(&self, exporter: &Exporter) -> Result<Introduction, NoCredential> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(self.needs.load(Ordering::SeqCst)));
@@ -144,27 +158,34 @@ impl Account for Person {
         let from = HelloFrom::Device(DEVICE);
         let proof = sign_hello_proof(&from, &ACCOUNT, exporter, &self.key, &mut Random);
         Ok(Introduction {
-            credential: CredentialBytes::new(CREDENTIAL.to_vec()).unwrap(),
+            credential: CredentialBytes::clone(&self.credential),
             holder: Holder::Key(proof.map_err(|_| NoCredential)?),
         })
     }
+}
 
-    fn renewal(&self, challenge: &Challenge) -> Result<RefreshRequest, NoCredential> {
-        let subject = DEVICE.as_bytes();
-        let purpose = ProofPurpose::Refresh;
-        let proof = sign_key_proof(
-            purpose,
-            &ACCOUNT,
-            subject,
-            challenge,
-            &self.key,
-            &mut Random,
-        );
+/// One renewal of the credential of a person. It gives back what the node has answered.
+pub struct Renews(pub Person);
+
+impl Renewal for Renews {
+    type Answered = RefreshAnswerWire;
+
+    fn question(&self, exporter: &Exporter) -> Result<RefreshRequest, NoCredential> {
+        let (purpose, subject) = (ProofPurpose::Refresh, DEVICE.as_bytes());
+        let key = &self.0.key;
+        let proof = sign_key_proof(purpose, &ACCOUNT, subject, exporter, key, &mut Random);
         Ok(RefreshRequest {
             account: ACCOUNT,
-            subject: RefreshSubject::Device(DEVICE),
-            proof: RefreshProof::Key(proof.map_err(|_| NoCredential)?),
+            from: RefreshFrom::Device {
+                device: DEVICE,
+                proof: proof.map_err(|_| NoCredential)?,
+                last: None,
+            },
             client: ClientVersion::new(1, 0, 0),
         })
+    }
+
+    fn answered(self, answer: RefreshAnswerWire) -> RefreshAnswerWire {
+        answer
     }
 }

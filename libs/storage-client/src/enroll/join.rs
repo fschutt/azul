@@ -6,9 +6,8 @@ use azlin_enroll::{
     join_code::{JoinCode, NoJoinCode},
     OWN_DEVICE_LIFE,
 };
-use azlin_keys::strong::person::{Older, PersonDevice};
 use azlin_regbase::HardwareKey;
-use azlin_seams::{AccountId, Entropy, Epoch, MemberId, Stamp};
+use azlin_seams::{AccountId, Entropy, MemberId, Stamp};
 use azlin_teamlog::{DeviceState, Op, PublicKeys, TeamState};
 use azlin_wire::{values::Setting, verbs::TeamChange};
 use azul_crypto::policy::Policy;
@@ -17,7 +16,7 @@ use super::{
     entry::{Inside, NoEntry},
     note::DeviceNote,
     own_keys::{NoKeys, OwnDevice},
-    person::{change_of, person_in, seal, strong_of},
+    person::{change_of, older_of, person_in, seal, strong_of},
 };
 
 /// How long a new device shows its code. Then it makes new keys and a new code.
@@ -214,26 +213,10 @@ impl Vouched {
             note: Some(hash),
         };
         let signed = inside.sign(vec![order], ent)?;
-        let mut person = person_in(&signed.after, &member, inside.now)?;
-        // Some devices have to wait before they count. Theirs is sealed now too, and the servers give it out when the time
-        // is over: nobody has to open this device again for it.
-        if !person
-            .devices
-            .iter()
-            .any(|known| known.device == self.0.device)
-        {
-            person.devices.push(PersonDevice {
-                device: self.0.device,
-                kem,
-            });
-        }
-        // The link to an older key exists already, or this device never had that key.
-        let older = if person.key.epoch == Epoch::FIRST {
-            Older::First
-        } else {
-            Older::NotHeld
-        };
-        let envelopes = seal(inside, &person, inside.person, older, ent)?;
+        // A device that has to wait is not among them. The first device that is open when the time is over gives it the key
+        // (`missing_wraps`): a server that was broken into would hand the key out before anybody could stop the entry.
+        let person = person_in(&signed.after, &member, inside.now)?;
+        let envelopes = seal(inside, &person, inside.person, older_of(&person), ent)?;
         Ok(change_of(
             signed.entries,
             envelopes,

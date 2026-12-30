@@ -127,7 +127,8 @@ pub const MUTANT_IDS: [&str; 12] = [
 ///
 /// Implements planning/architecture.md section 5.9 and section 7.5.
 ///
-/// Caller: `admit`; the second model of these rules (`azlin-escalate-e1`) compares its own number with it.
+/// Caller: `admit`; the second model of these rules (`azlin-escalate-e1`) compares its own number with it; a client,
+/// for a head against the time that it knows.
 pub const MAX_AHEAD: Span = Span::minutes(10);
 
 /// Why the policy forbids an entry.
@@ -249,6 +250,19 @@ pub enum Refusal {
         signed: Stamp,
         /// The leader's stamp.
         stamp: Stamp,
+    },
+    /// An entry has a later stamp than the signed head that covers it. The servers sign a head after its entries,
+    /// so this one wants a wait to be over that is not. An alarm.
+    #[error(
+        "the server says that the entry came at {} (seconds since 1970), and the head that covers it was signed at {}",
+        .stamp.as_secs(),
+        .head.as_secs()
+    )]
+    StampedAhead {
+        /// The leader's stamp of the entry.
+        stamp: Stamp,
+        /// The time of the head.
+        head: Stamp,
     },
     /// A signature of the entry does not verify, or the entry is not what was signed: its preimage is
     /// not a team-log entry's bytes, or a typed field (the account, the position, the claimed time, the
@@ -373,7 +387,7 @@ impl Refusal {
     pub fn class(&self) -> RefusalClass {
         match self {
             Refusal::Chain(why) => why.class(),
-            Refusal::EpochNotAnnounced { .. } => RefusalClass::Alarm,
+            Refusal::EpochNotAnnounced { .. } | Refusal::StampedAhead { .. } => RefusalClass::Alarm,
             Refusal::BadSignature => RefusalClass::Refetch,
             Refusal::SignedAhead { .. }
             | Refusal::SignerUnknown
@@ -1185,7 +1199,8 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
 }
 
 /// Whether an order whose wait is over is still allowed. Its signers are judged again, and by the rules of
-/// today. Only the length of the wait stays the one from the beginning.
+/// today. It waited as long as it had to when it came; when the roles of today ask for a passkey or for a longer
+/// wait, it does not count.
 ///
 /// Example: an owner makes Carl an admin, without a passkey. Before the 24 hours are over the owner is
 /// removed. Carl becomes no admin.
@@ -1212,8 +1227,7 @@ pub(crate) fn still_allowed(
         who,
     };
     match &waiting.order {
-        // The devices are out already, and the row of the opening says the time.
-        Op::DeviceRemove { .. } | Op::EscrowOpen { .. } => Ok(Vec::new()),
+        Op::DeviceRemove { .. } => orders::still_erases(state, waiting, again),
         Op::RecoverySet { member, number, .. } => {
             orders::set_is_still_allowed(state, waiting, member, *number)
         }
@@ -1221,7 +1235,39 @@ pub(crate) fn still_allowed(
             let who = signer_again(state, waiting, now)?;
             orders::still_lets_in(&again(who), member, device)
         }
-        _ => authorize(&again(signer_again(state, waiting, now)?)),
+        Op::Genesis { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberRole { .. }
+        | Op::MemberSuspend { .. }
+        | Op::MemberRemove { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMember { .. }
+        | Op::GroupMove { .. }
+        | Op::PolicySet { .. }
+        | Op::EscrowSet { .. }
+        | Op::AuditKeySet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::EscrowOpen { .. }
+        | Op::Delegate { .. }
+        | Op::Entitlement { .. }
+        | Op::App { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::PasskeysSet { .. }
+        | Op::Stop { .. }
+        | Op::AccountDelete => {
+            let c = again(signer_again(state, waiting, now)?);
+            let counted = authorize(&c)?;
+            person::waited_long_enough(&c, waiting)?;
+            Ok(counted)
+        }
     }
 }
 
@@ -1930,6 +1976,10 @@ fn group_move(
 /// `policy_set` | admin; group_admin for a group of its subtree [plan 'policies in its scope'] | a
 /// group's policy must tighten (`azlin_policy::check_tightens`); the account's may change anything;
 /// bumps `policy_epoch` | PolicyChange.
+///
+/// One question is the caller's, here and at `genesis`: whether the program that asks fits a new `min_client` itself
+/// (`azlin_policy::min_client_fits`). The log does not know the version of a program. A server that does not ask lets
+/// a program shut out every program, also the one that would take the rule back.
 fn policy_set(
     c: &Ctx<'_>,
     scope: &PolicyScope,
@@ -2042,7 +2092,12 @@ fn escrow_open(
             return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
         }
     }
-    if c.state.pending_escrow_opens().count() >= MAX_PENDING_ESCROW_OPENS {
+    // An opening whose wait is over is asked again, and then its own row is among them.
+    let others = c
+        .state
+        .pending_escrow_opens()
+        .filter(|open| open.seq != c.seq);
+    if others.count() >= MAX_PENDING_ESCROW_OPENS {
         return Err(limit("escrow openings that wait"));
     }
     require(c, row(OpName::EscrowOpen), QuorumFacts::default())

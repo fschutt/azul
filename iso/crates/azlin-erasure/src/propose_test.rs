@@ -83,7 +83,7 @@ fn a_permit_for_something_else_or_an_old_one_gives_none() {
         assert_eq!(said, Err(NotProposed::OtherPermit(kind)));
     }
     let good = permit(MassKind::AccountErase);
-    let minutes = |count| NOW.later(Millis::new(count * 60_000));
+    let minutes = |count: u64| NOW.later(Millis::new(count * 60_000));
     assert!(propose(ask, &good, minutes(9)).is_ok());
     let old = propose(ask, &good, minutes(11));
     assert_eq!(old, Err(NotProposed::PermitTooOld));

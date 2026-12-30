@@ -269,7 +269,7 @@ impl Bed {
         };
         let trusted = TrustedKeys::new(Vec::new());
         let before = team.state.clone();
-        let after = replay(before, &[entry], &Sets, &trusted, &team.decoder, &[at(0)]);
+        let after = replay(before, &[entry], &Sets, &trusted, &team.decoder, &[at(0)], at(0));
         team.state = after.expect("the entry of the team log is right");
         self.fx.reg.seed(&[Change::AddEntry(row)]);
         let mark = self.fx.reg.log_mark(&account, &LogOf::Team);
@@ -358,7 +358,6 @@ impl Bed {
                 member: member(n),
                 device: Some(device(n)),
             },
-            family: None,
             nonce: CredentialNonce::from_bytes([n; 16]),
             rules: PolicyEpoch::new(1),
             place: self.place(account),

@@ -11,7 +11,8 @@
 //! | [`credential`] | [`Credential`], [`VerifiedCredential`], `verify_credential` |
 //! | [`assertion`] | [`Assertion`], [`VerifiedAssertion`], `verify_assertion`: the member assertion services verify |
 //! | [`entitlement`] | [`EntitlementClaims`], [`SignedEntitlement`], `sign_entitlement`, `verify_entitlement` |
-//! | [`refresh`] | [`RefreshRequest`] and [`RefreshAnswerWire`]: the frames of a refresh (a token or a key proof; a grant or a refusal) |
+//! | [`documents`] | `sign_team_head`, `sign_space_head`, `sign_time`, `sign_ends`: the documents of azlin-chain that a metadata group signs |
+//! | [`refresh`] | [`RefreshRequest`] and [`RefreshAnswerWire`]: the frames of a refresh (a signature over the connection; a grant or a refusal) |
 //! | [`scopes`] | [`Scopes`]: what a credential may do at most (only narrows) |
 //! | [`order`] | [`SignOrder`], [`SignFor`]: what a key is asked to sign: a typed document, never loose bytes |
 //! | [`signer`] | [`Signer`], the seam of the key holder; [`SeedSigner`] |
@@ -26,9 +27,8 @@
 //! is read (`azlin_regbase::SignatureSet`). Each signature covers `domain || 0x00 || canonical CBOR`,
 //! framed once by azlin-keys' `signing_input`. A [`Signer`] takes a typed [`SignOrder`] and never loose
 //! bytes. The bytes are written and read with
-//! `azlin-cbor`; a signed structure keeps the exact bytes its signature covers, so a field a newer
-//! issuer adds does not break an older verifier (a reader ignores a key it does not know and refuses one
-//! `crit` lists).
+//! `azlin-cbor`; a signed structure keeps the exact bytes its signature covers. A paper with a field that the
+//! reader does not know is refused: an older server does not skip a "for this space only".
 //!
 //! THE CHAIN (section 2.4): the metadata group's long-lived IDENTITY key (named by the cluster map and
 //! carried in the [`AnchorSet`](azlin_regbase::AnchorSet)) certifies each CREDENTIAL key, and every
@@ -67,6 +67,7 @@ pub mod canon;
 pub mod cert;
 pub mod claims;
 pub mod credential;
+pub mod documents;
 pub mod entitlement;
 pub mod error;
 pub mod groups;
@@ -94,9 +95,10 @@ pub use credential::{
     verify_credential, verify_credential_bytes, verify_credential_with, Credential, Shown,
     VerifiedCredential,
 };
+pub use documents::{sign_ends, sign_space_head, sign_team_head, sign_time, DocumentError};
 pub use entitlement::{
     sign_entitlement, verify_entitlement, verify_entitlement_with, EntitlementClaims,
-    EntitlementFor, SignedEntitlement, VerifiedEntitlement, ISSUE_SKEW,
+    EntitlementFor, GenuineEntitlement, SignedEntitlement, VerifiedEntitlement, ISSUE_SKEW,
 };
 pub use error::{
     AssertError, CanonicalError, CertError, CredError, EntitlementError, IssueError, IssuerError,
@@ -107,12 +109,12 @@ pub use issuer::{AssertionIssuer, CredentialIssuer};
 pub use order::{SignFor, SignOrder};
 pub use probe::{sign_probe, verify_probe, KeyProbe, ProbedKey};
 pub use refresh::{
-    FamilyToken, RefreshAnswerWire, RefreshFrom, RefreshRequest, CREDENTIAL_MAX, MAX_NOTICES,
+    OwnDevice, RefreshAnswerWire, RefreshFrom, RefreshRequest, CREDENTIAL_MAX, MAX_NOTICES, MAX_OWN,
 };
 pub use scopes::{
     AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, ScopedOp, Scopes, ScopesError,
     MAX_SCOPES,
 };
-pub use shown::{sign_shown, HolderProof, ShownPaper, ShownTo};
+pub use shown::{sign_shown, End, HolderProof, ShownPaper, ShownTo};
 pub use signer::{SeedSigner, SignError, Signer};
 pub use verify::{ClockTrust, NodeTime, VerifierNow, VerifyRules};

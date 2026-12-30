@@ -1,0 +1,50 @@
+//! This computer as one of the devices of an account on Azlin servers: opening an account, letting a new computer in, signing in, and
+//! taking a computer out. `azdrive` and the windows of the apps call the same functions.
+//!
+//! Example: Anna opens an account on her laptop ([`SignUp`]) and gets a paper with a code. On her second computer the app shows a code and
+//! six words ([`Joining`]). The laptop reads the code, Anna sees the same six words on both screens, and the laptop lets the computer in
+//! ([`ThisDevice::let_in`]). From then on both open the same drive ([`ThisDevice::drive`]). When the second one is stolen, the laptop takes
+//! it out ([`ThisDevice::take_out`]), and the servers answer it with a refusal.
+//!
+//! What a device signs and what it believes is decided in `azlin_client::enroll` and `azlin_client::signed_in`, and when a credential is
+//! renewed in `azlin_session`. This module puts them together with the disk and the network of one computer.
+//!
+//! | file | what |
+//! |---|---|
+//! | `folder.rs` | the folder of the account on this computer: whose it is, and where the keys are |
+//! | `voice.rs` | how this computer proves on a connection who it is, and gets its next credential |
+//! | `sign_up.rs` | a new account, and its first space |
+//! | `join.rs` | this computer comes into an account |
+//! | `change.rs` | another computer comes in, or goes |
+//! | `reads.rs` | the signed lists and the keys of a space, for its drive |
+//! | `words.rs` | the six words that both screens show |
+//!
+//! Every function here waits for the network or the disk, so none is called from the thread of a window.
+//!
+//! # What does not work yet
+//!
+//! Without a server a drive does not open, for the lists and the keys of its space are read anew at each start. A space that somebody shares
+//! with this person later is not found; only those are known that were there when this computer came in. The records of a restored storage
+//! are not read here.
+
+mod change;
+mod fault;
+mod folder;
+mod join;
+mod reads;
+mod sign_up;
+mod this_device;
+mod voice;
+mod words;
+
+pub use azlin_client::enroll::{SeenCode, Vouched, Whom};
+pub use azlin_client::first::{AccountAddress, AzlinText, StorageAddress, Way};
+pub use azlin_seams::AccountKind;
+pub use azlin_wire::ids::Voucher;
+pub use change::Listed;
+pub use fault::Fault;
+pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
+pub use join::{Joining, Shown};
+pub use sign_up::SignUp;
+pub use this_device::{HowNew, SpaceSeen, ThisDevice};
+pub use words::words;

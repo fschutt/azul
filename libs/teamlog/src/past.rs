@@ -422,7 +422,7 @@ impl Past {
     /// Everything that was lost after `place`, oldest first.
     pub(crate) fn losses_after(&self, place: ChainSeq) -> impl Iterator<Item = &Loss> {
         let from = self.losses.partition_point(|loss| loss.at <= place);
-        self.losses.get(from..).unwrap_or_default().iter()
+        self.losses.get(from..).unwrap_or(&[]).iter()
     }
 
     /// Notes an order that waits, when it is about the state or the role of a member.
@@ -826,7 +826,7 @@ impl<'a> Then<'a> {
     fn facts_of(&self, id: &GroupId) -> GroupFacts {
         let line = self.state.past.facts.get(id);
         let held = line.and_then(|line| line.at(self.place));
-        held.copied().unwrap_or_default()
+        held.map_or_else(GroupFacts::default, |facts| *facts)
     }
 
     /// The group above this one, if the group existed.

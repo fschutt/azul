@@ -31,6 +31,7 @@ use std::{fmt, mem, sync::Arc, time::Duration};
 
 use azlin_contract::native::ResponseFrame;
 use azlin_linkpass::{answer, Answer as PassAnswer, Challenge, PassError};
+use azlin_links::PublicLinkId;
 use azlin_regbase::LeaderTime;
 use azlin_wire::{
     bad::NotWritten,
@@ -227,6 +228,8 @@ pub struct Front {
 /// What is shared.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Files {
+    /// The id of the link, also of one with a readable name: it stands in the writing over a preview.
+    pub link: PublicLinkId,
     /// The title.
     pub title: Option<String>,
     /// The message.
@@ -295,7 +298,7 @@ pub enum Stop {
     TooManyTriesOfAll { until: LeaderTime },
     /// The key behind the `#` does not open the list, or the password belongs to another link.
     Closed,
-    /// A newer program made it.
+    /// This program is too old: a newer one made the link, or the storage talks to newer ones only.
     Newer,
     /// The device has not enough memory to work out the password.
     NoMemory,
@@ -350,6 +353,7 @@ impl Stop {
             Refusal::Overloaded(_) | Refusal::Lagging(_) => Stop::Busy {
                 wait: Duration::ZERO,
             },
+            Refusal::ClientTooOld(_) => Stop::Newer,
             Refusal::NotFound(_)
             | Refusal::Conflict(_)
             | Refusal::MapStale(_)
@@ -359,8 +363,7 @@ impl Stop {
             | Refusal::NotSealed(_)
             | Refusal::Revoked(_)
             | Refusal::QuotaExceeded(_)
-            | Refusal::Locked(_)
-            | Refusal::ClientTooOld(_) => Stop::Odd,
+            | Refusal::Locked(_) => Stop::Odd,
         }
     }
 }
@@ -942,6 +945,7 @@ impl Visit {
         };
         self.list = Some(Arc::clone(&list));
         State::Showing(Shown::Files(Files {
+            link: opened.link,
             title: key
                 .as_deref()
                 .zip(is(&opened.title))

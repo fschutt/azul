@@ -63,13 +63,17 @@ pub struct TeamFile {
     /// What the person here has to know of the changes of the others, and was not told yet: nobody was signed in when they came.
     #[serde(default)]
     pub news: Vec<Words>,
+    /// The number of the last entry of this computer's log of rights that the space has (`crate::access::shared`). What is older than the sharing stays
+    /// on this computer.
+    #[serde(default)]
+    pub access_shared: u64,
 }
 
 impl TeamFile {
     /// Of a member who has read nothing yet.
     #[must_use]
     pub fn new(place: Place, member: &str, account: &str) -> TeamFile {
-        TeamFile { header: Header::plain(RecordKind::File, VERSION), place, member: member.to_string(), account: account.to_string(), state: Team::default(), read_at: 0, standing: Standing::In, news: Vec::new() }
+        TeamFile { header: Header::plain(RecordKind::File, VERSION), place, member: member.to_string(), account: account.to_string(), state: Team::default(), read_at: 0, standing: Standing::In, news: Vec::new(), access_shared: 0 }
     }
 
     /// The person here, as the signed list says: the address (empty for the one who made the space and is no person of it) and the role.

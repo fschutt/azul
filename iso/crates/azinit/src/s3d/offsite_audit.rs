@@ -15,6 +15,8 @@
 //! [`WHOLE_READ_MAX`] is checked by a few of its chunks. Versions waiting for their purge (deleted
 //! or overwritten) are checked by name only: a restore writes the newest live one.
 
+use std::collections::HashSet;
+
 use super::*;
 use azlin_proto::units::{Days, UnixSecs};
 

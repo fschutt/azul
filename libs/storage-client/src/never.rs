@@ -4,10 +4,8 @@
 //! believe that her files are gone. So the word of a server is not enough here. It counts together with a head of the space that the
 //! metadata group has signed in the last ten minutes, and that says the same.
 
-use azlin_chain::{
-    DocumentRefusal, HeadAge, LastEntry, Signed, SpaceHead, SpaceLog, HEAD_AGE_MOST,
-};
-use azlin_seams::{AccountId, RestoreEpoch, SpaceId, Span, Stamp};
+use azlin_chain::{DocumentRefusal, GroupTime, LastEntry, NotFresh, Signed, SpaceHead, SpaceLog};
+use azlin_seams::{AccountId, RestoreEpoch, SpaceId};
 use azlin_space_log::EntryNumber;
 
 use crate::group::{GroupKey, NoGroupKey};
@@ -27,8 +25,9 @@ pub enum NoWord {
     /// This device has no signed time, so it cannot say how old the signed head is.
     #[error("this device does not know the time")]
     NoTime,
-    #[error("the signed head is older than {} minutes", HEAD_AGE_MOST.as_secs() / 60)]
-    TooOld { by: Span },
+    /// It is more than ten minutes old, or it was signed more than ten minutes after the time that the storage has told this device.
+    #[error(transparent)]
+    NotFresh(NotFresh),
     /// The signed head names an entry. The server holds something back, or it has lost it.
     #[error("the metadata group has signed that entry {number} is there")]
     ThereIsOne { number: EntryNumber },
@@ -44,7 +43,7 @@ pub(crate) struct Measure<'a> {
     pub(crate) space: SpaceId,
     pub(crate) key: Result<&'a GroupKey, NoGroupKey>,
     /// The time by a signature.
-    pub(crate) now: Option<Stamp>,
+    pub(crate) now: Option<GroupTime>,
 }
 
 /// Whether the word of a server counts that a space has no head, after `restores` restores. Then this is the number of the first entry
@@ -56,16 +55,18 @@ pub(crate) fn counts(
 ) -> Result<EntryNumber, NoWord> {
     let signed = signed.ok_or(NoWord::NotSigned)?;
     let key = by.key.map_err(NoWord::NoKey)?;
+    key.signs_for(by.account).map_err(NoWord::NoKey)?;
     if !key.is_named_by(signed) {
         return Err(NoWord::OtherKey);
     }
     let head = signed
         .check(by.account, by.space, key)
         .map_err(NoWord::Refused)?;
-    match HeadAge::of(head.signed, by.now.ok_or(NoWord::NoTime)?) {
-        HeadAge::Fresh => {}
-        HeadAge::TooOld { by } => return Err(NoWord::TooOld { by }),
-    }
+    // The clock of another group says nothing about the age of this one.
+    let now = by.now.filter(|now| now.group() == key.group());
+    let head = head
+        .fresh(&now.ok_or(NoWord::NoTime)?)
+        .map_err(NoWord::NotFresh)?;
     match head.log {
         SpaceLog::Never {
             next,

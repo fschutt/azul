@@ -12,8 +12,9 @@
 //!   entry runs in, the policy the defaults of its kind ([`PolicyDefaults`]), `policy_epoch` 0;
 //! - a put with a HIGHER version replaces the plan facts the entitlement owns (kind, seats, quota,
 //!   retention, features, period, regions) and the signed bytes, verbatim, and touches nothing else;
-//! - a LOWER version is `Stale { current }`; the SAME version with the SAME bytes is a repeat that
-//!   changes nothing; the same version with other bytes is `Conflict(entitlement_conflict)`;
+//! - a LOWER version is `Stale { current }`; the SAME version with the SAME claims is a repeat that
+//!   changes nothing; the same version with other claims is `Conflict(entitlement_conflict)`;
+//! - a put that would make the kind of the account smaller is `Conflict(kind_goes_down)`;
 //! - a put that does not verify, names another account than the command, or was issued on a day that
 //!   has not begun changes nothing.
 //!
@@ -47,7 +48,7 @@
 
 use core::cmp::Ordering;
 
-use azlin_creds::EntitlementFor;
+use azlin_creds::SignedEntitlement;
 use azlin_keys::Span;
 use azlin_regbase::{
     AccountId, AccountKind, AnchorSet, DayStart, EntitlementState, Features, LeaderTime,
@@ -70,8 +71,7 @@ use crate::store::{Change, RegistryRead};
 /// machine's clock may run a little ahead of the leader's at midnight).
 const ISSUE_AHEAD: Span = Span::days(1);
 
-/// The plan facts of a verified entitlement (planning/architecture.md section 5.11: `account`,
-/// `kind`, `seats`, `quota_bytes`, `retention_days`, `features`, `period_until`, `state`,
+/// The plan facts of an entitlement that was verified for one account (planning/architecture.md section 5.11: `kind`, `seats`, `quota_bytes`, `retention_days`, `features`, `period_until`, `state`,
 /// `regions_allowed`, `issued_at`; `version` is DRIFT D-9 of the brief and R10 of the lanes' common
 /// rules).
 ///
@@ -82,8 +82,6 @@ const ISSUE_AHEAD: Span = Span::days(1);
 /// read by `apply_entitlement`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntitlementFacts {
-    /// Who may use the entitlement: an account, or the first one that shows a secret.
-    pub whom: EntitlementFor,
     /// The kind of account.
     pub kind: AccountKind,
     /// How many seats (members) the account has.
@@ -107,9 +105,9 @@ pub struct EntitlementFacts {
     pub version: u64,
 }
 
-/// Why an entitlement did not verify: the verifier's answer, which the apply turns into one refusal
-/// (`NotYetIssued` is `issued_in_the_future`, `KeyRevoked` is `key_revoked`, every other is
-/// `bad_entitlement`).
+/// Why an entitlement gives this account no plan: the verifier's answer, which the apply turns into one
+/// refusal (`NotYetIssued` is `issued_in_the_future`, `KeyRevoked` is `key_revoked`, `ForSomebodyElse` is
+/// `wrong_account`, every other is `bad_entitlement`).
 ///
 /// Seam: constructed by the S9i glue from azlin-creds' `EntitlementError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -133,6 +131,10 @@ pub enum EntitlementError {
     /// The signature does not verify.
     #[error("the signature does not verify")]
     BadSignature,
+    /// It is good and made out for another account, or it is an invitation, which counts for the first who
+    /// shows its secret.
+    #[error("the entitlement is for somebody else")]
+    ForSomebodyElse,
 }
 
 /// The seam that verifies a signed entitlement: it decodes the bytes and checks the payments key's
@@ -149,10 +151,11 @@ pub enum EntitlementError {
 /// Seam: implemented by the S9i glue over `azlin_creds::verify_entitlement` (0R of the brief); the
 /// tests of this module use a double.
 pub trait EntitlementVerifier {
-    /// The facts of `signed`, or the reason it does not verify.
+    /// What `signed` gives to `account`, or the reason why it gives nothing.
     fn verify(
         &self,
         signed: &SignedBytes,
+        account: &AccountId,
         anchors: &AnchorSet,
         now: LeaderTime,
     ) -> Result<EntitlementFacts, EntitlementError>;
@@ -242,8 +245,7 @@ fn write_plan(row: &mut AccountRow, facts: &EntitlementFacts, signed: &SignedByt
 ///
 /// The order of the checks: the group's anchors are read; the verifier answers (a failure is
 /// `bad_entitlement`, a revoked key `key_revoked`, a day that has not begun
-/// `issued_in_the_future`); the facts must name the
-/// command's account (`wrong_account`) and a day no more than one day ahead; then the account is read
+/// `issued_in_the_future`, a paper for somebody else `wrong_account`); its day may lie no more than one day ahead; then the account is read
 /// and the versions compared. A failed read is an `Err`, never an absent account. The result commits
 /// at most one row write and the state steps the put caused (a payment lifting a lapse writes an
 /// `unlocked` line); it emits no event (no row of section 5.13 is about it) and no effect.
@@ -266,19 +268,22 @@ where
     D: PolicyDefaults + ?Sized,
 {
     let anchors = view.anchors()?;
-    let facts = match ver.verify(&cmd.signed, &anchors, ctx.now) {
+    let facts = match ver.verify(&cmd.signed, &cmd.account, &anchors, ctx.now) {
         Ok(facts) => facts,
         Err(EntitlementError::NotYetIssued) => {
             return Ok(refused(AccountRefusal::IssuedInTheFuture));
         }
         Err(EntitlementError::KeyRevoked) => return Ok(refused(AccountRefusal::KeyRevoked)),
-        Err(_) => return Ok(refused(AccountRefusal::BadEntitlement)),
+        // An invitation is one too: it comes in with the first entry of a team log, which brings the secret,
+        // and not in this way.
+        Err(EntitlementError::ForSomebodyElse) => return Ok(refused(AccountRefusal::WrongAccount)),
+        Err(
+            EntitlementError::Malformed
+            | EntitlementError::UnknownKey
+            | EntitlementError::KeyWindow
+            | EntitlementError::BadSignature,
+        ) => return Ok(refused(AccountRefusal::BadEntitlement)),
     };
-    // One that is made out for the first who shows a secret comes in with the first entry of a team log, which
-    // brings the secret, and not in this way.
-    if facts.whom != EntitlementFor::Account(cmd.account) {
-        return Ok(refused(AccountRefusal::WrongAccount));
-    }
     if issued_too_late(facts.issued_at, ctx.now) {
         return Ok(refused(AccountRefusal::IssuedInTheFuture));
     }
@@ -349,6 +354,24 @@ fn create<D: PolicyDefaults + ?Sized>(
     })
 }
 
+/// Whether both papers say the same.
+///
+/// *Example:* the payments service signs Anna's version 7, stops before it writes the paper down, and signs
+/// version 7 again after its restart. Each signature has random numbers in it, so the two papers have other
+/// bytes and the same claims. The second one is a repeat and no other plan.
+fn same_claims(one: &SignedBytes, other: &SignedBytes) -> bool {
+    if one == other {
+        return true;
+    }
+    match (
+        SignedEntitlement::decode(one.as_bytes()),
+        SignedEntitlement::decode(other.as_bytes()),
+    ) {
+        (Ok(one), Ok(other)) => one.payload() == other.payload(),
+        (Err(_), _) | (_, Err(_)) => false,
+    }
+}
+
 /// An entitlement for an account that exists: the versions decide.
 fn update<D: PolicyDefaults + ?Sized>(
     view: &impl RegistryRead,
@@ -364,7 +387,7 @@ fn update<D: PolicyDefaults + ?Sized>(
     }
     if facts.version == current {
         match &row.entitlement {
-            Some(held) if *held == cmd.signed => return Ok(unchanged(row)),
+            Some(held) if same_claims(held, &cmd.signed) => return Ok(unchanged(row)),
             Some(_) => return Ok(refused(AccountRefusal::EntitlementConflict)),
             // an account with no entitlement yet (made by another unit) takes its first one
             None => {}
@@ -372,7 +395,7 @@ fn update<D: PolicyDefaults + ?Sized>(
     }
     let mut edited = row.clone();
     match kind_move(row.kind, facts.kind) {
-        KindMove::Down => return Ok(refused(AccountRefusal::EntitlementConflict)),
+        KindMove::Down => return Ok(refused(AccountRefusal::KindGoesDown)),
         KindMove::Up => {
             edited.kind = facts.kind;
             // an admin who never set the policy (epoch 0) gets the defaults of the new kind; the

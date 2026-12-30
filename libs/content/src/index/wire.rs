@@ -11,6 +11,9 @@
 //! chunks-*  { 1: 1, 2: [id of a pack, ...], 3: [[chunk, which of these packs, offset, length], ...] }
 //! ```
 //!
+//! A line of a chunk ends with one more item, the number 1, when a device has found that the pack does not have
+//! the chunk at this place.
+//!
 //! The lines stand in the order of their ids, and each stands once.
 //!
 //! # What is compared
@@ -28,7 +31,9 @@ use azlin_keys::SpaceId;
 use azul_crypto::hash::{HashRole, Hasher};
 
 use super::{
-    model::{ChunkIndex, EntryAt, Lies, PackInfo, PackIs, PackState, Row, MOST_CHUNKS, MOST_GONE},
+    model::{
+        ChunkIndex, EntryAt, Lies, Named, PackInfo, PackIs, PackState, Row, MOST_CHUNKS, MOST_GONE,
+    },
     shard::ShardName,
 };
 use crate::{
@@ -39,6 +44,9 @@ use crate::{
 
 /// The form that this program writes.
 const FORM: u64 = 1;
+
+/// The last item in the line of a place that is false.
+const FALSELY: u64 = 1;
 
 /// The length of the hash over the objects.
 const SUM: usize = 48;
@@ -294,12 +302,17 @@ impl ChunkIndex {
         let place_of: BTreeMap<PackId, u64> = packs.iter().copied().zip(0u64..).collect();
         let mut rows = Vec::new();
         for ((chunk, pack), lies) in lines() {
-            rows.push(Value::Array(vec![
+            let mut row = vec![
                 Value::Bytes(chunk.as_bytes().to_vec()),
                 Value::Uint(*place_of.get(pack).ok_or(NotSaved)?),
                 Value::Uint(u64::from(lies.offset.get())),
                 Value::Uint(u64::from(lies.len.get())),
-            ]));
+            ];
+            match lies.named {
+                Named::AsSaid => {}
+                Named::Falsely => row.push(Value::Uint(FALSELY)),
+            }
+            rows.push(Value::Array(row));
         }
         let packs = packs.iter().map(|id| Value::Bytes(id.as_bytes().to_vec()));
         written(packs.collect(), rows)
@@ -586,12 +599,17 @@ fn gone_row(row: &Value) -> Option<(PackId, EntryAt)> {
 }
 
 fn chunk_row(row: &Value) -> Option<(ChunkId, usize, Lies)> {
-    let [chunk, pack, offset, len] = row.as_array()? else {
-        return None;
+    let (chunk, pack, offset, len, named) = match row.as_array()? {
+        [chunk, pack, offset, len] => (chunk, pack, offset, len, Named::AsSaid),
+        [chunk, pack, offset, len, Value::Uint(FALSELY)] => {
+            (chunk, pack, offset, len, Named::Falsely)
+        }
+        _ => return None,
     };
     let lies = Lies {
         offset: PackOffset::new(short(offset)?),
         len: ChunkLen::new(short(len)?)?,
+        named,
     };
     let pack = usize::try_from(pack.as_uint()?).ok()?;
     Some((ChunkId::from_bytes(sixteen(chunk)?), pack, lies))

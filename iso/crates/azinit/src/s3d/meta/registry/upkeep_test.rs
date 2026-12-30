@@ -1,0 +1,130 @@
+//! The leader's own work: the keys of the group, from the first one to the end of an old one, and what is due because time went by.
+
+use azlin_regbase::{KeyEpoch, LeaderTime};
+use azlin_registry::rows::{DeviceState, KeyKind, KeyState, RevokeReason};
+use azlin_registry::testkit::Fixture;
+use azlin_registry::Change;
+
+use super::super::issue::Signs;
+use super::super::leader_tests::{Leader, DAY, T0};
+use super::super::look::look;
+use super::*;
+
+/// What the row of the credential key with this number says.
+fn state_of(leader: &Leader, number: u32) -> KeyState {
+    let rows = leader.key_rows();
+    let mut rows = rows.of_kind(KeyKind::Credential);
+    let row = rows.find(|row| row.epoch == KeyEpoch::new(number));
+    row.unwrap().state
+}
+
+const QUIET: Report = Report {
+    needs: Vec::new(),
+    faults: Vec::new(),
+};
+
+#[tokio::test]
+async fn a_new_group_can_sign_after_one_look_and_then_logs_no_more() {
+    let mut leader = Leader::new().await;
+    let entries = leader.entries();
+    let report = look_after_keys(&leader, &leader.keys).await;
+    assert_eq!(report.needs, [OperatorNeed::FirstIdentity]);
+    assert_eq!(leader.entries(), entries, "nobody has named a key yet");
+    leader.name_a_new_identity().await;
+    assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
+    leader.keys.open().await.unwrap();
+    let entries = leader.entries();
+    assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
+    assert_eq!(leader.entries(), entries);
+}
+
+#[tokio::test]
+async fn the_next_key_waits_until_the_day_of_the_old_one_is_over() {
+    let mut leader = Leader::new().await;
+    leader.name_a_new_identity().await;
+    look_after_keys(&leader, &leader.keys).await;
+    let old = leader.keys.open().await.unwrap();
+    leader.days_later(24);
+    assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
+    assert_eq!(state_of(&leader, 2), KeyState::Probed);
+    assert_eq!(leader.keys.open().await.unwrap(), old, "the new one waits");
+    leader.days_later(30);
+    assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
+    assert_ne!(leader.keys.open().await.unwrap(), old);
+    // a credential of the old key may still be shown for half a day
+    assert_eq!(state_of(&leader, 1), KeyState::Previous);
+    leader.days_later(31);
+    assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
+    assert_eq!(state_of(&leader, 1), KeyState::Retired);
+}
+
+/// Server 2 made the key that the map names, and server 1 leads. Server 1 has no such key, so server 2 sends it.
+#[tokio::test]
+async fn an_identity_key_of_another_server_comes_in_when_the_map_names_it() {
+    let mut leader = Leader::new().await;
+    leader.name_a_new_identity().await;
+    let made = leader.keys.step(Step::Identity, leader.now()).await;
+    let made = to_vec(&Command::GroupKey(made.unwrap()));
+    let mut not_named = Leader::new().await;
+    let refused = identity_of_a_server(&not_named, &made).await;
+    assert!(refused.is_err(), "the map of this group does not name it");
+    not_named.name_a_new_identity().await;
+    let refused = identity_of_a_server(&not_named, &made).await;
+    assert!(refused.is_err(), "it names another one");
+    identity_of_a_server(&leader, &made).await.unwrap();
+    assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
+    leader.keys.open().await.unwrap();
+}
+
+#[tokio::test]
+async fn another_server_sends_no_other_order_this_way() {
+    let mut leader = Leader::new().await;
+    leader.name_a_new_identity().await;
+    look_after_keys(&leader, &leader.keys).await;
+    let before = leader.entries();
+    let revoke = Command::GroupKey(KeyCmd::Revoke {
+        kind: KeyKind::Credential,
+        epoch: KeyEpoch::new(1),
+        reason: RevokeReason::Lockdown,
+    });
+    let regular = Command::Tick(TickCmd {
+        limit: PageLimit::MAX,
+    });
+    for order in [revoke, regular] {
+        assert!(identity_of_a_server(&leader, &to_vec(&order))
+            .await
+            .is_err());
+    }
+    assert_eq!(leader.entries(), before);
+    leader.keys.open().await.unwrap();
+}
+
+/// A new laptop waits for two days until it counts.
+#[tokio::test]
+async fn what_is_due_is_done_once_and_a_quiet_cluster_logs_no_entry() {
+    let leader = Leader::new().await;
+    let quiet: Vec<String> = Vec::new();
+    let entries = leader.entries();
+    assert_eq!(do_what_is_due(&leader).await, quiet);
+    assert_eq!(leader.entries(), entries);
+    let mut base = Fixture::personal();
+    let laptop = base.add_device(base.account, base.owner, DeviceState::Pending);
+    let mut row = base.reg.device(&laptop).unwrap().unwrap();
+    row.hold_until = Some(LeaderTime::from_secs(T0 + 2 * DAY));
+    let account = base.reg.account(&base.account).unwrap().unwrap();
+    let member = base.reg.member(&base.account, &base.owner).unwrap();
+    leader.commit(&[
+        Change::PutAccount(account),
+        Change::PutMember(member.unwrap()),
+        Change::PutDevice(row),
+    ]);
+    leader.days_later(1);
+    assert_eq!(do_what_is_due(&leader).await, quiet);
+    assert_eq!(leader.entries(), entries, "it waits until tomorrow");
+    leader.days_later(2);
+    assert_eq!(do_what_is_due(&leader).await, quiet);
+    assert_eq!(do_what_is_due(&leader).await, quiet);
+    assert_eq!(leader.entries(), entries + 1);
+    let row = look(&leader.sm, move |view| view.device(&laptop)).await;
+    assert_eq!(row.unwrap().unwrap().state, DeviceState::Active);
+}

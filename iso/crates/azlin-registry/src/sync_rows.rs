@@ -10,7 +10,7 @@
 //! | [`SyncFact::Account`] | - | how many bytes the logs of the account have |
 //! | [`SyncFact::Now`] | space | the newest head, the newest restore, how many holds lie on the whole space |
 //! | [`SyncFact::Head`] | space, number | one head as it was |
-//! | [`SyncFact::Object`] | space, name | who needs an object, its lock, whether it was deleted |
+//! | [`SyncFact::Object`] | space, name | who needs an object, its locks, whether it was deleted |
 //! | [`SyncFact::LogEnd`] | space, log | how far a log goes |
 //! | [`SyncFact::Record`] | space, log, number | one signed record |
 //! | [`SyncFact::Same`] | space, log, hash of a record | its number, so that a record that is sent twice stands there once |
@@ -20,15 +20,23 @@
 //! | [`SyncFact::Restore`] | space, number of the restore | what the operator signed when he set the space back |
 //! | [`SyncFact::Ends`] | space, number of the key | how far each log went when the key was made |
 //!
+//! Two kinds are not about one account. They stand under [`CLUSTER`], which no account can have as its number:
+//!
+//! | row | key | what |
+//! |---|---|---|
+//! | [`SyncFact::Restores`] | - | the number of the newest restore |
+//! | [`SyncFact::Signed`] | number of the restore | the signatures of its record: one record can be about many spaces |
+//!
 //! They are one table, `reg_sync_row`. The bytes of a key sort like the key itself, so the records of one log lie behind each other.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
+use azlin_content::pack::pack_id;
 use azlin_content::{PackId, PackName};
 use azlin_regbase::{
-    AccountId, DeviceId, DropId, LeaderTime, LogIndex, LogName, Named, ObjectName, RecordNumber, RecordPlace,
-    RepositoryName, RequestId, SpaceId,
+    AccountId, DeviceId, DropId, LeaderTime, LogIndex, LogName, Named, ObjectName, RecordNumber,
+    RecordPlace, RepositoryName, RequestId, SpaceId,
 };
 use azlin_seams::{ByteCount, Epoch, Hash48, RestoreEpoch};
 use azlin_sync_node::{
@@ -43,6 +51,12 @@ use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
 use crate::error::{CanonError, StoreError};
 use crate::store::{PageLimit, RegistryRead};
+
+/// The name of a pack among the objects of a space.
+#[must_use]
+pub fn pack_object(pack: &PackName) -> ObjectName {
+    ObjectName::Pack { id: pack_id(pack) }
+}
 
 /// The domain of [`sync_rows_digest`].
 const SYNC_ROWS_DOMAIN: &str = "azlin-account-sync-rows-v1";
@@ -76,7 +90,12 @@ pub enum SyncPart {
 pub enum SyncRowKey {
     Account,
     Of(SpaceId, SyncPart),
+    Restores,
+    Signed(RestoreEpoch),
 }
+
+/// Where the rows stand that are not about one account. The number of an account is drawn with 128 random bits or is a hash, so it is never this.
+pub const CLUSTER: AccountId = AccountId::from_bytes([0; 16]);
 
 /// The BLAKE3 hash of the signed text of a record. Only the registry uses it, to find the same record again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -91,7 +110,9 @@ impl SameHash {
 
 // ---- the rows ----
 
-/// The bytes of all logs of an account. The text of a record counts, and its signatures too.
+/// The bytes of all logs with a name that stand here and not only in a pack. The text of a record counts, and its signatures too.
+///
+/// Orders are not in it. Otherwise somebody fills the logs with messages, and a manager can no longer stop the order to erase everything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountLogs {
     pub bytes: ByteCount,
@@ -119,6 +140,8 @@ pub struct SpaceSync {
     pub heads: Option<KeptHeads>,
     /// The newest restore that touched this space.
     pub restores: RestoreEpoch,
+    /// How often this space came back out of a copy of the storage. The numbers of its logs go on far above the last one of the copy then.
+    pub copies: u32,
     /// How many holds lie on the whole space.
     pub holds: u32,
     /// How many logs with a name the space has.
@@ -130,6 +153,7 @@ impl SpaceSync {
     pub const EMPTY: SpaceSync = SpaceSync {
         heads: None,
         restores: RestoreEpoch::ZERO,
+        copies: 0,
         holds: 0,
         logs: 0,
     };
@@ -163,8 +187,8 @@ pub struct HeadRow {
     pub restores: RestoreEpoch,
     /// The head whose value a restore brought back with this one.
     pub restored: Option<HeadNumber>,
-    /// Until when the rule of the space for new objects locks it.
-    pub locked: Option<LeaderTime>,
+    /// The lock that the rule of the space for new objects gave it.
+    pub locked: Option<Lock>,
     pub stays: HeadStays,
     /// The bytes of the head. The registry cannot read them.
     pub value: Vec<u8>,
@@ -191,6 +215,56 @@ pub struct Lock {
     pub kind: LockKind,
     /// The first moment at which the object may go again.
     pub until: LeaderTime,
+}
+
+/// The locks on one object, one of each kind. A strict lock for a year does not make a softer one for ten years stricter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Locks {
+    pub governance: Option<LeaderTime>,
+    pub compliance: Option<LeaderTime>,
+    /// The newest order that makes the first one shorter, or takes it away, when its time has come. A newer order for a longer lock takes it
+    /// back.
+    pub shorter: Option<RecordNumber>,
+}
+
+impl Locks {
+    /// An object without a lock.
+    pub const NONE: Locks = Locks {
+        governance: None,
+        compliance: None,
+        shorter: None,
+    };
+
+    /// Until when nobody may delete the object. `None`: no lock counts at `now`.
+    #[must_use]
+    pub fn until(&self, now: LeaderTime) -> Option<LeaderTime> {
+        self.governance
+            .max(self.compliance)
+            .filter(|until| *until > now)
+    }
+
+    /// Until when not even an order to erase the object counts.
+    #[must_use]
+    pub fn strict_until(&self, now: LeaderTime) -> Option<LeaderTime> {
+        self.compliance.filter(|until| *until > now)
+    }
+
+    /// The same with one more lock. A lock never makes an older one of its kind shorter.
+    #[must_use]
+    pub fn and(self, lock: Lock) -> Locks {
+        let later = |old: Option<LeaderTime>| old.max(Some(lock.until));
+        match lock.kind {
+            LockKind::Governance => Locks {
+                governance: later(self.governance),
+                shorter: None,
+                ..self
+            },
+            LockKind::Compliance => Locks {
+                compliance: later(self.compliance),
+                ..self
+            },
+        }
+    }
 }
 
 /// Whether somebody has deleted an object.
@@ -226,9 +300,9 @@ pub struct ObjectRow {
     pub by_head: ByHead,
     /// How many links open it.
     pub links: u32,
-    /// How many logs have records in it.
-    pub logs: u32,
-    pub lock: Option<Lock>,
+    /// The log whose records lie in it. The records of two logs are never in one pack: the running hash of a pack begins in one of them.
+    pub log: Option<LogName>,
+    pub locks: Locks,
     /// How many holds lie on it, without the ones on the whole space.
     pub holds: u32,
     pub gone: Gone,
@@ -242,8 +316,8 @@ impl ObjectRow {
             object,
             by_head: ByHead::Never,
             links: 0,
-            logs: 0,
-            lock: None,
+            log: None,
+            locks: Locks::NONE,
             holds: 0,
             gone: Gone::No,
         }
@@ -256,14 +330,18 @@ pub struct LogEndRow {
     pub log: WhichLog,
     pub end: RecordPlace,
     pub time: LeaderTime,
-    /// The newest stretch that lies in a pack. `None`: nobody has tidied up yet.
+    /// [`SpaceSync::copies`] when the last record was written.
+    pub copies: u32,
+    /// The newest pack with records of it. `None`: nobody has tidied up yet.
     pub packed: Option<PackedEnd>,
+    /// The newest record that is only in a pack and no longer here.
+    pub gone: Option<RecordNumber>,
 }
 
-/// The newest stretch of a log that lies in a pack.
+/// The newest pack with records of a log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackedEnd {
-    /// The number of its first record, the key of its [`PackedRow`].
+    /// The key of its [`PackedRow`].
     pub first: RecordNumber,
     /// Its last record. What comes after it stands here.
     pub through: RecordPlace,
@@ -295,19 +373,24 @@ pub struct SameRow {
     pub number: RecordNumber,
 }
 
-/// A stretch of a log that lies in a pack.
+/// Records of a log that lie in a pack.
+///
+/// A device adds the records of this week to the pack of last week by making a new pack with both. Then there are two of these rows: each says
+/// when its own records leave the registry, and the newer one names the pack that has them all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackedRow {
     pub log: WhichLog,
-    /// The number of its first record.
+    /// The number behind the last record of the older pack, or 1. No record from here on was in a pack before.
     pub first: RecordNumber,
-    /// The place before the first record, as the order to tidy up names it.
+    /// The place before the first record in the pack. With the records of an older pack in it, that is long before `first`.
     pub from: BeforeRecord,
     pub through: RecordPlace,
-    pub pack: PackId,
-    /// The sum over the records of the stretch, see [`Sum`].
+    pub pack: PackName,
+    /// How many records are in the pack. Their numbers can have a gap: after a copy of the storage was brought back they go on far above.
+    pub count: u64,
+    /// The sum over all records in the pack, see [`Sum`].
     pub sum: Sum,
-    /// Until when the records are still here too.
+    /// Until when the records from `first` to `through` are still here too.
     pub rows: PackedRows,
 }
 
@@ -379,7 +462,17 @@ pub struct WaitRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreRow {
     pub number: RestoreEpoch,
-    /// The document as every device gets it (`azlin_wire::verbs::SignedRestore`).
+    /// The document as it came (`azlin_wire::verbs::SignedRestore`). Signatures that came later stand in the [`SignedRow`].
+    pub document: Vec<u8>,
+    /// The head that it made. `None`: the whole storage was brought back from a copy, and the heads came with it.
+    pub head: Option<HeadPlace>,
+}
+
+/// The signatures of the record of a restore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedRow {
+    pub number: RestoreEpoch,
+    /// The record without the rows of any space (`azlin_wire::verbs::SignedRestore`, `shown` is empty).
     pub document: Vec<u8>,
 }
 
@@ -406,6 +499,8 @@ pub enum SyncFact {
     Waits(SpaceId, WaitRow),
     Restore(SpaceId, RestoreRow),
     Ends(SpaceId, EndsRow),
+    Restores(RestoreEpoch),
+    Signed(SignedRow),
 }
 
 impl SyncFact {
@@ -413,6 +508,8 @@ impl SyncFact {
     pub fn key(&self) -> SyncRowKey {
         let (space, part) = match self {
             SyncFact::Account(_) => return SyncRowKey::Account,
+            SyncFact::Restores(_) => return SyncRowKey::Restores,
+            SyncFact::Signed(row) => return SyncRowKey::Signed(row.number),
             SyncFact::Now(space, _) => (space, SyncPart::Now),
             SyncFact::Head(space, row) => (space, SyncPart::Head(row.at.number)),
             SyncFact::Object(space, row) => (space, SyncPart::Object(row.object.name.clone())),
@@ -452,7 +549,9 @@ impl SyncFact {
             | SyncFact::Same(..)
             | SyncFact::Hold(..)
             | SyncFact::Restore(..)
-            | SyncFact::Ends(..) => None,
+            | SyncFact::Ends(..)
+            | SyncFact::Restores(_)
+            | SyncFact::Signed(_) => None,
         }
     }
 }
@@ -559,6 +658,16 @@ impl ObjectChange {
 
 fn get_record_number(r: &mut Reader<'_>) -> Result<RecordNumber, CanonError> {
     RecordNumber::new(r.u64()?).ok_or(CanonError::BadValue("RecordNumber"))
+}
+
+fn get_number_or_none(r: &mut Reader<'_>) -> Result<Option<RecordNumber>, CanonError> {
+    match Option::<u64>::get(r)? {
+        None => Ok(None),
+        Some(number) => match RecordNumber::new(number) {
+            Some(number) => Ok(Some(number)),
+            None => Err(CanonError::BadValue("RecordNumber")),
+        },
+    }
 }
 
 fn get_head_number(r: &mut Reader<'_>) -> Result<HeadNumber, CanonError> {
@@ -709,6 +818,11 @@ impl Canon for SyncRowKey {
                 w.raw(space.as_bytes());
                 part.put(w);
             }
+            SyncRowKey::Restores => w.u8(3),
+            SyncRowKey::Signed(number) => {
+                w.u8(4);
+                w.u64(number.get());
+            }
         }
     }
 
@@ -719,6 +833,8 @@ impl Canon for SyncRowKey {
                 SpaceId::from_bytes(r.array::<16>()?),
                 SyncPart::get(r)?,
             )),
+            3 => Ok(SyncRowKey::Restores),
+            4 => Ok(SyncRowKey::Signed(RestoreEpoch::new(r.u64()?))),
             _ => Err(CanonError::BadTag("SyncRowKey")),
         }
     }
@@ -730,12 +846,12 @@ fn get_hash(r: &mut Reader<'_>) -> Result<Hash48, CanonError> {
     Ok(Hash48::from_bytes(r.array::<48>()?))
 }
 
-fn put_place(w: &mut Writer, place: &RecordPlace) {
+pub(crate) fn put_place(w: &mut Writer, place: &RecordPlace) {
     w.u64(place.number.get());
     w.raw(place.running.as_bytes());
 }
 
-fn get_place(r: &mut Reader<'_>) -> Result<RecordPlace, CanonError> {
+pub(crate) fn get_place(r: &mut Reader<'_>) -> Result<RecordPlace, CanonError> {
     Ok(RecordPlace {
         number: get_record_number(r)?,
         running: get_hash(r)?,
@@ -769,13 +885,13 @@ fn get_names(r: &mut Reader<'_>) -> Result<Vec<Named>, CanonError> {
     (0..count).map(|_| get_named(r)).collect()
 }
 
-fn put_head_place(w: &mut Writer, at: &HeadPlace) {
+pub(crate) fn put_head_place(w: &mut Writer, at: &HeadPlace) {
     w.u64(at.number.get());
     w.raw(at.hash.as_bytes());
     at.time.put(w);
 }
 
-fn get_head_place(r: &mut Reader<'_>) -> Result<HeadPlace, CanonError> {
+pub(crate) fn get_head_place(r: &mut Reader<'_>) -> Result<HeadPlace, CanonError> {
     Ok(HeadPlace {
         number: get_head_number(r)?,
         hash: get_hash(r)?,
@@ -814,6 +930,7 @@ impl Canon for SpaceSync {
             }
         }
         w.u64(self.restores.get());
+        w.u32(self.copies);
         w.u32(self.holds);
         w.u32(self.logs);
     }
@@ -830,6 +947,7 @@ impl Canon for SpaceSync {
         Ok(SpaceSync {
             heads,
             restores: RestoreEpoch::new(r.u64()?),
+            copies: r.u32()?,
             holds: r.u32()?,
             logs: r.u32()?,
         })
@@ -849,7 +967,13 @@ impl Canon for HeadRow {
         self.key_epoch.put(w);
         w.u64(self.restores.get());
         self.restored.map(HeadNumber::get).put(w);
-        self.locked.put(w);
+        match &self.locked {
+            None => w.u8(0),
+            Some(lock) => {
+                w.u8(1);
+                put_lock(w, lock);
+            }
+        }
         match self.stays {
             HeadStays::Newest => w.u8(1),
             HeadStays::Until(time) => {
@@ -875,7 +999,11 @@ impl Canon for HeadRow {
                 Some(HeadNumber::new(number).ok_or(CanonError::BadValue("HeadNumber"))?)
             }
         };
-        let locked = Option::<LeaderTime>::get(r)?;
+        let locked = match r.u8()? {
+            0 => None,
+            1 => Some(get_lock(r)?),
+            _ => return Err(CanonError::BadTag("Lock")),
+        };
         let stays = match r.u8()? {
             1 => HeadStays::Newest,
             2 => HeadStays::Until(LeaderTime::get(r)?),
@@ -980,14 +1108,10 @@ impl Canon for ObjectRow {
         put_named(w, &self.object);
         self.by_head.put(w);
         w.u32(self.links);
-        w.u32(self.logs);
-        match &self.lock {
-            None => w.u8(0),
-            Some(lock) => {
-                w.u8(1);
-                put_lock(w, lock);
-            }
-        }
+        self.log.map(|log| *log.as_bytes()).put(w);
+        self.locks.governance.put(w);
+        self.locks.compliance.put(w);
+        self.locks.shorter.map(RecordNumber::get).put(w);
         w.u32(self.holds);
         self.gone.put(w);
     }
@@ -997,11 +1121,11 @@ impl Canon for ObjectRow {
             object: get_named(r)?,
             by_head: ByHead::get(r)?,
             links: r.u32()?,
-            logs: r.u32()?,
-            lock: match r.u8()? {
-                0 => None,
-                1 => Some(get_lock(r)?),
-                _ => return Err(CanonError::BadTag("Lock")),
+            log: Option::<[u8; 16]>::get(r)?.map(LogName::from_bytes),
+            locks: Locks {
+                governance: Option::<LeaderTime>::get(r)?,
+                compliance: Option::<LeaderTime>::get(r)?,
+                shorter: get_number_or_none(r)?,
             },
             holds: r.u32()?,
             gone: Gone::get(r)?,
@@ -1014,6 +1138,7 @@ impl Canon for LogEndRow {
         put_log(w, self.log);
         put_place(w, &self.end);
         self.time.put(w);
+        w.u32(self.copies);
         match &self.packed {
             None => w.u8(0),
             Some(packed) => {
@@ -1022,6 +1147,7 @@ impl Canon for LogEndRow {
                 put_place(w, &packed.through);
             }
         }
+        self.gone.map(RecordNumber::get).put(w);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<LogEndRow, CanonError> {
@@ -1029,6 +1155,7 @@ impl Canon for LogEndRow {
             log: get_log(r)?,
             end: get_place(r)?,
             time: LeaderTime::get(r)?,
+            copies: r.u32()?,
             packed: match r.u8()? {
                 0 => None,
                 1 => Some(PackedEnd {
@@ -1037,6 +1164,7 @@ impl Canon for LogEndRow {
                 }),
                 _ => return Err(CanonError::BadTag("PackedEnd")),
             },
+            gone: get_number_or_none(r)?,
         })
     }
 }
@@ -1075,6 +1203,16 @@ impl Canon for SameRow {
     }
 }
 
+impl Canon for Sum {
+    fn put(&self, w: &mut Writer) {
+        w.raw(&self.0);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Sum, CanonError> {
+        Ok(Sum(r.array::<32>()?))
+    }
+}
+
 impl Canon for PackedRow {
     fn put(&self, w: &mut Writer) {
         put_log(w, self.log);
@@ -1088,7 +1226,8 @@ impl Canon for PackedRow {
         }
         put_place(w, &self.through);
         w.raw(self.pack.as_bytes());
-        w.raw(&self.sum.0);
+        w.u64(self.count);
+        self.sum.put(w);
         match self.rows {
             PackedRows::Until(time) => {
                 w.u8(1);
@@ -1110,8 +1249,9 @@ impl Canon for PackedRow {
                 _ => return Err(CanonError::BadTag("BeforeRecord")),
             },
             through: get_place(r)?,
-            pack: PackId::from_bytes(r.array::<16>()?),
-            sum: Sum(r.array::<32>()?),
+            pack: PackName::from_bytes(r.array::<32>()?),
+            count: r.u64()?,
+            sum: Sum::get(r)?,
             rows: match r.u8()? {
                 1 => PackedRows::Until(LeaderTime::get(r)?),
                 2 => PackedRows::Gone,
@@ -1217,6 +1357,15 @@ impl Canon for SyncFact {
                 w.u8(1);
                 row.bytes.put(w);
             }
+            SyncFact::Restores(newest) => {
+                w.u8(13);
+                w.u64(newest.get());
+            }
+            SyncFact::Signed(row) => {
+                w.u8(14);
+                w.u64(row.number.get());
+                w.blob(&row.document);
+            }
             SyncFact::Now(space, row) => of(2, space, &|w| row.put(w)),
             SyncFact::Head(space, row) => of(3, space, &|w| row.put(w)),
             SyncFact::Object(space, row) => of(4, space, &|w| row.put(w)),
@@ -1229,6 +1378,13 @@ impl Canon for SyncFact {
             SyncFact::Restore(space, row) => of(11, space, &|w| {
                 w.u64(row.number.get());
                 w.blob(&row.document);
+                match &row.head {
+                    None => w.u8(0),
+                    Some(at) => {
+                        w.u8(1);
+                        put_head_place(w, at);
+                    }
+                }
             }),
             SyncFact::Ends(space, row) => of(12, space, &|w| {
                 row.key_epoch.put(w);
@@ -1239,10 +1395,20 @@ impl Canon for SyncFact {
 
     fn get(r: &mut Reader<'_>) -> Result<SyncFact, CanonError> {
         let tag = r.u8()?;
-        if tag == 1 {
-            return Ok(SyncFact::Account(AccountLogs {
-                bytes: <ByteCount as Canon>::get(r)?,
-            }));
+        match tag {
+            1 => {
+                return Ok(SyncFact::Account(AccountLogs {
+                    bytes: <ByteCount as Canon>::get(r)?,
+                }))
+            }
+            13 => return Ok(SyncFact::Restores(RestoreEpoch::new(r.u64()?))),
+            14 => {
+                return Ok(SyncFact::Signed(SignedRow {
+                    number: RestoreEpoch::new(r.u64()?),
+                    document: r.blob(RESTORE_MOST as usize)?.to_vec(),
+                }))
+            }
+            _ => {}
         }
         let space = SpaceId::from_bytes(r.array::<16>()?);
         match tag {
@@ -1260,6 +1426,11 @@ impl Canon for SyncFact {
                 RestoreRow {
                     number: RestoreEpoch::new(r.u64()?),
                     document: r.blob(RESTORE_MOST as usize)?.to_vec(),
+                    head: match r.u8()? {
+                        0 => None,
+                        1 => Some(get_head_place(r)?),
+                        _ => return Err(CanonError::BadTag("HeadPlace")),
+                    },
                 },
             )),
             12 => Ok(SyncFact::Ends(

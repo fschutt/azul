@@ -38,6 +38,10 @@ const ADDITIONS: &[(&str, &str, &str)] = &[
     ("reg_device", "added_seq", "D-3"),
     ("reg_device", "removed_seq", "D-3"),
     ("reg_revocation", "prune_after", "D-3"),
+    ("reg_invitation", "secret_hash", "D-3"),
+    ("reg_invitation", "signed", "D-3"),
+    ("reg_invitation", "used_by", "D-3"),
+    ("reg_invitation", "over_from", "D-3"),
     ("reg_account_log", "account_id", "D-3"),
     ("reg_account_log", "at", "D-3"),
     ("reg_account_log", "action", "D-3"),
@@ -365,13 +369,13 @@ fn s9a_24_refusal_defects_name_what_is_wrong() {
 }
 
 /// `policy_core_has_exactly_the_registry_fields` (0R P-S9a-4, replacing S9A-11): the fields of
-/// `PolicyCore` are the thirteen of the brief in declaration order, and each is a row of the table of
+/// `PolicyCore` are the eleven of the table in declaration order, and each is a row of the table of
 /// section 5.10 (the plan spells the seconds fields with a `_s` suffix). A field added without its
 /// reader and its row fails; the defaults per kind are azlin-policy's, not tested here.
 #[test]
 fn s9a_policy_core_has_exactly_the_registry_fields() {
     // field -> the name of its row in 5.10, and the unit that reads it
-    let fields: [(&str, &str, &str); 13] = [
+    let fields: [(&str, &str, &str); 11] = [
         ("credential_ttl", "credential_ttl_s", "S9b"),
         ("device_approval", "device_approval", "S9c"),
         ("max_devices_per_member", "max_devices_per_member", "S9c"),
@@ -382,12 +386,6 @@ fn s9a_policy_core_has_exactly_the_registry_fields() {
         ),
         ("sso_required", "sso_required", "S9b"),
         ("sso_max_age", "sso_max_age_s", "S9b"),
-        ("enroll_hold", "enroll_hold_s", "S9c"),
-        (
-            "passkey_recovery",
-            "passkey_recovery",
-            "S9-int glue (recovery)",
-        ),
         (
             "escrow_open_wait",
             "escrow_open_wait_s",

@@ -94,12 +94,14 @@ impl Check<'_> {
         checked.is_ok()
     }
 
-    /// The role of a member before the entry at `place`. `None` when his row was never shown.
-    fn role_before(&self, person: &Person, id: &MemberId, place: ChainSeq) -> Option<Role> {
-        let before = ChainSeq::new(place.get().checked_sub(1)?);
+    /// The role with which a member signed the entry at `place`. `None` when his row was never shown.
+    ///
+    /// The entry is not about himself, so a role that he has from this very place on is one that had to wait. It
+    /// counted before the entry came.
+    fn role_at(&self, person: &Person, id: &MemberId, place: ChainSeq) -> Option<Role> {
         let known = || person.row.map(|seen| seen.row);
         let row = self.rows.get(id).copied().or_else(known)?;
-        person.role_after(before, &row)
+        person.role_after(place, &row)
     }
 }
 
@@ -281,7 +283,7 @@ impl Account {
                 };
                 self.direct(*member, *group).changed(place, there);
             }
-            // Orders that say nothing about who belongs to whom. Their signatures were not looked at, so they
+            // Orders that are not about who belongs to whom. Their signatures were not looked at, so they
             // are not kept either.
             //
             // The ones that take somebody out are among them: an order can wait, and only his row says from
@@ -398,7 +400,7 @@ impl Account {
             let is_the_one = match inviter {
                 Some(inviter) => inviter == found.member,
                 None => matches!(
-                    person.and_then(|person| check.role_before(person, &found.member, place)),
+                    person.and_then(|person| check.role_at(person, &found.member, place)),
                     Some(Role::Owner | Role::Admin)
                 ),
             };
@@ -429,7 +431,7 @@ impl Account {
                 let who = By::Member {
                     member: found.member,
                     role: check
-                        .role_before(person, &found.member, place)
+                        .role_at(person, &found.member, place)
                         .ok_or_else(not_shown)?,
                 };
                 (&found.key, who)

@@ -5,18 +5,19 @@
 //! Two digests, both BLAKE3 over the canonical bytes of the rows ([`crate::canon`]) in a fixed
 //! order, so equal states give equal digests whatever order the rows were written in:
 //!
-//! - [`account_digest`] (domain `azlin-account-state-v1`): ONE account: its row, its members,
-//!   devices and families in key order, the revocations tied to them, and its log lines in order
+//! - [`account_digest`] (domain `azlin-account-state-v1`): ONE account: its row, its members
+//!   and devices in key order, the revocations tied to them, and its log lines in order
 //!   (their content, not their positions: a log keeps the newest lines and the position is the
 //!   store's own count). After the log come the account's user groups, their memberships and their
 //!   policy patches, each in key order, behind a marker and only when the account has one of them:
 //!   an account without groups keeps the digest it had before the groups existed. It does not
 //!   change when another account changes. A revocation is tied to an account through its subject:
-//!   a family or device row of the account, or a member of it; a credential nonce or a key epoch
-//!   is tied to none (DRIFT X-DELTA-W1S9A-13: a revocation row of a family or device whose row was
-//!   deleted is not part of its account's digest or dump).
+//!   a device row of the account, or a member of it; a credential nonce or a key epoch is tied to
+//!   none (DRIFT X-DELTA-W1S9A-13: a revocation row of a device whose row was deleted is not part of
+//!   its account's digest or dump).
 //! - [`registry_digest`] (domain `azlin-registry-state-v1`): the whole registry: the digest of
-//!   every account in id order, every revocation, the anchors, the voters and the key epochs. The
+//!   every account in id order, every revocation, the anchors, the voters, the key epochs and the
+//!   invitations (with a marker, and only when there is one). The
 //!   checkpoint's state hash and the divergence check of S40. Behind the digest of an account stands
 //!   the one of its signed log entries ([`crate::entries::entries_digest`]) with a marker of its own,
 //!   and only when it has any. The rows about its spaces follow in the same way
@@ -36,7 +37,7 @@ use crate::canon::{Canon, Writer};
 use crate::entries::entries_digest;
 use crate::error::StoreError;
 use crate::rows::{
-    AccountRow, DeviceRow, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
+    AccountRow, DeviceRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
     RevocationRow, RevocationSubject,
 };
 use crate::share_rows::share_rows_digest;
@@ -81,6 +82,12 @@ const SHARE_ROWS_FOLLOW: u8 = 6;
 
 /// The digest of the rows about the files and logs of the account before it follows (only when it has one).
 const SYNC_ROWS_FOLLOW: u8 = 7;
+
+/// The root key of the cluster and the newest map follow (only when the registry has taken a map).
+const CLUSTER_FOLLOWS: u8 = 8;
+
+/// The invitations follow, behind everything else (only when there is one).
+const INVITATIONS_FOLLOW: u8 = 9;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -138,7 +145,6 @@ pub(crate) struct AccountRows {
     pub(crate) account: Option<AccountRow>,
     pub(crate) members: Vec<MemberRow>,
     pub(crate) devices: Vec<DeviceRow>,
-    pub(crate) families: Vec<FamilyRow>,
     pub(crate) revocations: Vec<RevocationRow>,
     pub(crate) log: Vec<LogLine>,
     pub(crate) groups: Vec<GroupRow>,
@@ -167,16 +173,9 @@ pub(crate) fn collect_account(
         |after, limit| r.devices_page(id, after, limit),
         |row| row.device,
     )?;
-    let families = collect_pages(
-        |after, limit| r.families_page(id, after, limit),
-        |row| row.family,
-    )?;
 
-    // the revocations tied to the account's families, devices and members
+    // the revocations tied to the account's devices and members
     let mut subjects: BTreeSet<RevocationSubject> = BTreeSet::new();
-    for row in &families {
-        subjects.insert(RevocationSubject::Family(row.family));
-    }
     for row in &devices {
         subjects.insert(RevocationSubject::Device(row.device));
     }
@@ -229,7 +228,6 @@ pub(crate) fn collect_account(
         account,
         members,
         devices,
-        families,
         revocations,
         log,
         groups,
@@ -266,7 +264,6 @@ pub(crate) fn write_account(sink: &mut impl Sink, id: &AccountId, rows: &Account
     sink.put(w.as_bytes());
     section(sink, &rows.members);
     section(sink, &rows.devices);
-    section(sink, &rows.families);
     section(sink, &rows.revocations);
     section(sink, &rows.log);
     if rows.has_groups() {
@@ -359,17 +356,31 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
     let mut w = Writer::new();
     r.anchors()?.put(&mut w);
     r.voters()?.put(&mut w);
+    if let Some(issuer) = r.issuer()? {
+        w.u8(CLUSTER_FOLLOWS);
+        issuer.put(&mut w);
+        r.taken_map()?.put(&mut w);
+    }
     sink.put(w.as_bytes());
     let keys = collect_pages(
         |after, limit| r.key_epochs_page(after, limit),
         KeyEpochKey::of,
     )?;
     section(sink, &keys);
+
+    let invitations = collect_pages(
+        |after, limit| r.invitations_page(after, limit),
+        |row| row.secret_hash,
+    )?;
+    if !invitations.is_empty() {
+        sink.put(&[INVITATIONS_FOLLOW]);
+        section(sink, &invitations);
+    }
     Ok(())
 }
 
 /// The digest of the whole registry state: every account's digest in id order, every revocation,
-/// the anchors, the voters and the key epochs, under the domain `azlin-registry-state-v1`.
+/// the anchors, the voters, the key epochs and the invitations, under the domain `azlin-registry-state-v1`.
 ///
 /// Implements planning/architecture.md section 5.9 (the checkpoint's "hash of the registry
 /// state") and section 2.4 (S40's divergence check between voters).

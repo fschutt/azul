@@ -167,6 +167,75 @@ fn a_forged_map_is_refused() {
     );
 }
 
+/// Somebody can write into the database and has no key that may sign maps. Every row that he can make above map 3 is passed over, so map 3
+/// is still the newest one. RED when one of them hides it.
+#[test]
+fn a_row_that_anybody_can_write_does_not_hide_the_newest_map() {
+    let (key, next, trust) = two_generations();
+    let row = chain(&key, 3).remove(2).1;
+    let may_be = |row: &MapRow| may_be_newest(&trust, None, row, T0);
+    assert_eq!(may_be(&row), Ok(()));
+
+    let sig = |sig: String| MapRow { sig, ..row.clone() };
+    let bigger = with_body(&row, row.body.replace("Azlin", "Somebody"));
+    let bad = [
+        sig(String::new()),
+        sig(format!("{}.AAAA", row.sig)),
+        MapRow {
+            epoch: 900,
+            ..row.clone()
+        },
+        MapRow {
+            hash: MapHash::of("x").to_string(),
+            ..row.clone()
+        },
+        MapRow {
+            key_gen: 7,
+            ..row.clone()
+        },
+        MapRow {
+            key_gen: next.gen,
+            ..row.clone()
+        },
+        with_body(&row, " ".repeat(MAX_BODY + 1)),
+        bigger,
+    ];
+    for row in bad {
+        let refusal = verify_row(&trust, &row, T0).expect_err("a bad row");
+        assert_eq!(may_be(&row), Err(refusal));
+    }
+}
+
+/// Passing over a row is for rows that say nothing. RED when a reader goes on to an older map although the operator signed a newer one that
+/// this program is too old for, or although it knows no map key at all, so that it can judge no row.
+#[test]
+fn a_row_that_says_something_is_not_passed_over() {
+    let (key, _, trust) = two_generations();
+    let row = chain(&key, 1).remove(0).1;
+    let later = signed_text(&key, 4, r#"{"form":999,"map":{}}"#);
+    assert!(matches!(
+        verify_row(&trust, &later, T0),
+        Err(Refusal::NewerRelease { .. })
+    ));
+    assert_eq!(may_be_newest(&trust, None, &later, T0), Ok(()));
+    let none = MapTrust::default();
+    assert_eq!(verify_row(&none, &row, T0), Err(Refusal::NoTrustedKey));
+    assert_eq!(may_be_newest(&none, None, &row, T0), Ok(()));
+}
+
+/// The key of the held map has ended since. The row of that map still counts for the reader that has it, and another row of that key does
+/// not.
+#[test]
+fn the_held_map_is_found_after_the_end_of_its_key() {
+    let (key, _, trust) = two_generations();
+    let maps = chain(&key, 2);
+    let held = memory(&maps[0].0);
+    let late = T0 + 3600 + KEY_OVERLAP_SECS;
+    let may_be = |row: &MapRow| may_be_newest(&trust, Some(&held), row, late);
+    assert_eq!(may_be(&maps[0].1), Ok(()));
+    assert_eq!(may_be(&maps[1].1), Err(Refusal::RetiredKey { key_gen: 0 }));
+}
+
 /// The gate of the signature: one of the two is not enough. The Ed25519 half and the ML-DSA half are each taken out, and each is
 /// replaced by the half of another key; every one of the four is refused, and the untouched signature is taken.
 #[test]

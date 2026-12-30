@@ -13,6 +13,7 @@
 mod assertion_tests;
 mod chain;
 mod costs;
+mod documents;
 mod domains;
 mod entitlement_tests;
 mod expiry;

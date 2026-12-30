@@ -538,6 +538,9 @@ extern "C" fn on_period_timer(mut data: RefAny, info: TimerCallbackInfo) -> Time
     }
     // A transient storage problem nobody asked about again notifies once its half hour is up.
     crate::problems::notify_due(&mut callback_info, &mut s);
+    // A server of a storage fell silent, or it is back.
+    #[cfg(feature = "encryption")]
+    crate::server_watch::notify(&mut callback_info, &s.keyrings.accounts().boards());
     if keyring_open {
         // A cash order's daily look (its letter may have arrived).
         crate::cash::look_if_due(&mut callback_info, &app, &mut s);
@@ -547,8 +550,13 @@ extern "C" fn on_period_timer(mut data: RefAny, info: TimerCallbackInfo) -> Time
     }
     // The trash of the local drives, once a day (the start looked at it once).
     crate::trash::look_if_due(&mut callback_info, &app, &mut s);
+    // What is new about the drives of spaces.
+    #[cfg(feature = "encryption")]
+    let news = crate::space_state::tick(&mut callback_info, &app, &mut s);
+    #[cfg(not(feature = "encryption"))]
+    let news = false;
     // A banned drive's banner counts its hours down.
-    if s.bans.is_empty() {
+    if s.bans.is_empty() && !news {
         TimerCallbackReturn::continue_unchanged()
     } else {
         TimerCallbackReturn::continue_and_refresh_dom()

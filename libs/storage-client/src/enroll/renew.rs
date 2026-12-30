@@ -1,20 +1,21 @@
 //! The next key of a person, and a new set of ways back.
 
-use azlin_keys::{
-    member::KeyBundle,
-    strong::{
-        person::Older,
-        recovery::{SetNumber, WayPublic, WaySet},
-    },
+use azlin_keys::strong::{
+    person::Older,
+    recovery::{SetNumber, WayPublic, WaySet},
+    KeyBundle,
 };
 use azlin_seams::{Entropy, Epoch, MemberId};
-use azlin_teamlog::{NextMemberKeys, Op, PublicKeys, TeamState};
-use azlin_wire::{values::Setting, verbs::TeamChange};
+use azlin_teamlog::{NextMemberKeys, Op, PublicKeys, TeamState, TooLong};
+use azlin_wire::{
+    values::{List, Setting},
+    verbs::{MissingWrap, NewWraps, TeamChange},
+};
 
 use super::{
     entry::{Inside, NoEntry},
     own_keys::{public_of, NoKeys},
-    person::{change_of, key_in, person_in, seal, way_for_log},
+    person::{all_wrapped, change_of, key_in, older_of, person_in, seal, way_for_log},
 };
 
 /// The next key of a person, drawn and not named by the log yet.
@@ -143,14 +144,42 @@ pub fn new_ways(
     let member = inside.own()?.member;
     let signed = inside.sign(vec![set_of(inside.log, &member, ways)?], ent)?;
     let person = person_in(&signed.after, &member, inside.now)?;
-    let older = if person.key.epoch == Epoch::FIRST {
-        Older::First
-    } else {
-        // The link to the key before it exists already.
-        Older::NotHeld
-    };
+    let older = older_of(&person);
     let envelopes = seal(inside, &person, inside.person, older, ent)?;
     change_of(signed.entries, envelopes, &person, Setting::Unset)
+}
+
+/// The envelopes that the servers miss (`Client::missing_keys` for the key of the person that counts now). Every device
+/// asks for them after it has read the log. `None`: nobody whom the log names is without one.
+///
+/// Example: a second owner lets Anna's new laptop in, and the laptop has to wait for a day. The next morning Anna opens
+/// her phone, and the phone gives the laptop her key.
+///
+/// The list is the word of the servers, and the log decides: the key goes to no device that does not count.
+///
+/// # Errors
+///
+/// This device is not in the account.
+pub fn missing_wraps(
+    inside: &Inside<'_>,
+    missing: &[MissingWrap],
+    ent: &mut dyn Entropy,
+) -> Result<Option<NewWraps>, NoEntry> {
+    let member = inside.own()?.member;
+    let person = person_in(inside.log, &member, inside.now)?;
+    let envelopes = seal(inside, &person, inside.person, older_of(&person), ent)?;
+    let mut keys = all_wrapped(envelopes, &person)?;
+    keys.retain(|key| {
+        missing.contains(&MissingWrap {
+            kind: key.kind,
+            recipient: key.recipient,
+        })
+    });
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let keys = List::new(keys).ok_or(TooLong)?;
+    Ok(Some(NewWraps { keys }))
 }
 
 /// The order with these ways. Its number follows the one of the set that counts. One that waits does not matter: this set

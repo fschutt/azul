@@ -14,10 +14,10 @@ use azlin_regbase::{new_key_suite, SignerId, SignerPublic};
 
 use crate::support::*;
 
-/// The canonical claims of `claims_of(grant())` with the filler holder: a map of twelve entries, key 0
-/// (what a reader must understand: 13), keys 1 to 5, 7 to 10, 13 (the holder: kind 1, a key's id) and 14
+/// The canonical claims of `claims_of(grant())` with the filler holder: a map of eleven entries, key 0
+/// (what a reader must understand: 13), keys 1 to 3, 5, 7 to 10, 13 (the holder: kind 1, a key's id) and 14
 /// (the place in the team log: entry 58, its hash, two restores).
-const CREDENTIAL_PAYLOAD_HEX: &str = "ac00810d0150111111111111111111111111111111110250222222222222222222222222222222220350333333333333333333333333333333330450444444444444444444444444444444440503071a000186a0081a000194b009070a50555555555555555555555555555555550da201010258307777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770ea301183a025830b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b70302";
+const CREDENTIAL_PAYLOAD_HEX: &str = "ab00810d0150111111111111111111111111111111110250222222222222222222222222222222220350333333333333333333333333333333330503071a000186a0081a000194b009070a50555555555555555555555555555555550da201010258307777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770ea301183a025830b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b70302";
 
 #[test]
 fn s9e_14_the_signing_input_of_a_fixed_credential_is_a_literal() {
@@ -37,7 +37,7 @@ fn s9e_14_the_signing_input_of_a_fixed_credential_is_a_literal() {
     .concat();
     assert_eq!(preimage, expected, "domain || 0x00 || bytes");
     assert_eq!(preimage[19], 0, "the NUL ends the 19 bytes of the domain");
-    assert_eq!(preimage.len(), 20 + 223, "no length byte, no other prefix");
+    assert_eq!(preimage.len(), 20 + 205, "no length byte, no other prefix");
     let f = fixture();
     let credential = signed_credential(&f.cred, &f.cert, claims);
     assert!(holds(

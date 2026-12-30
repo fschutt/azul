@@ -1,17 +1,18 @@
 use std::num::NonZeroU64;
 
-use azlin_chain::{DocumentRefusal, LastEntry, Signed, SpaceHead, SpaceLog, HEAD_AGE_MOST};
-use azlin_regbase::Place;
+use azlin_chain::{
+    DocumentRefusal, GroupTime, LastEntry, NotFresh, Signed, SpaceHead, SpaceLog, HEAD_AGE_MOST,
+};
+use azlin_regbase::{MetaGroupId, Place};
 use azlin_seams::{hash48, AccountId, ChainSeq, RestoreEpoch, SpaceId, Span, Stamp, VerifyError};
 use azlin_space_log::EntryNumber;
 
 use super::{counts, Measure, NoWord};
 use crate::group::{
-    tests::{Group, GROUP, NOW},
+    tests::{changed, Group, ACCOUNT, GROUP, NOW},
     GroupKey, NoGroupKey,
 };
 
-const ACCOUNT: AccountId = AccountId::from_bytes([1; 16]);
 const SPACE: SpaceId = SpaceId::from_bytes([2; 16]);
 
 /// The restores of a new space, as a server tells of them.
@@ -53,7 +54,7 @@ fn weigh(
     told: RestoreEpoch,
     signed: Option<&Signed<SpaceHead>>,
     key: Result<&GroupKey, NoGroupKey>,
-    now: Option<Stamp>,
+    now: Option<GroupTime>,
 ) -> Result<EntryNumber, NoWord> {
     let by = Measure {
         account: ACCOUNT,
@@ -69,14 +70,22 @@ fn weigh(
 fn never_counts_only_with_a_fresh_signed_head_that_says_it_too() {
     let group = Group::new(GROUP, 3);
     let key = group.key();
-    let weigh = |told, head| weigh(told, Some(&group.sign(head)), Ok(&key), Some(NOW));
+    let now = group.says_time(NOW);
+    let weigh = |told, head| weigh(told, Some(&group.sign(head)), Ok(&key), Some(now));
     assert_eq!(weigh(NEW, head(never(1, 0), NOW)), FIRST);
     let oldest = NOW.checked_sub(HEAD_AGE_MOST).unwrap();
     assert_eq!(weigh(NEW, head(never(1, 0), oldest)), FIRST);
     // An hour ago it had none. Since then somebody has put files there.
     let by = Span::hours(1);
     let old = head(never(1, 0), NOW.checked_sub(by).unwrap());
-    assert_eq!(weigh(NEW, old), Err(NoWord::TooOld { by }));
+    let too_old = NoWord::NotFresh(NotFresh::TooOld { by });
+    assert_eq!(weigh(NEW, old), Err(too_old));
+    // The server that signed it is ahead by a year. Its head would be new until then, and hide the files all that time.
+    let newest = NOW.checked_add(HEAD_AGE_MOST).unwrap();
+    assert_eq!(weigh(NEW, head(never(1, 0), newest)), FIRST);
+    let ahead = head(never(1, 0), NOW.checked_add(by).unwrap());
+    let ahead = weigh(NEW, ahead);
+    assert_eq!(ahead, Err(NoWord::NotFresh(NotFresh::Ahead { by })));
     // The server hides entry 40.
     let number = EntryNumber::new(40).unwrap();
     let there = Err(NoWord::ThereIsOne { number });
@@ -100,9 +109,10 @@ fn never_counts_only_with_a_fresh_signed_head_that_says_it_too() {
 fn a_space_that_was_set_back_to_nothing_counts_on() {
     let group = Group::new(GROUP, 3);
     let key = group.key();
+    let now = group.says_time(NOW);
     let weigh = |told, log| {
         let signed = group.sign(head(log, NOW));
-        weigh(RestoreEpoch::new(told), Some(&signed), Ok(&key), Some(NOW))
+        weigh(RestoreEpoch::new(told), Some(&signed), Ok(&key), Some(now))
     };
     // The number comes from the signature. A server could name one that was given out before.
     assert_eq!(weigh(1, never(41, 1)), Ok(EntryNumber::new(41).unwrap()));
@@ -119,27 +129,25 @@ fn a_space_that_was_set_back_to_nothing_counts_on() {
 fn what_cannot_be_checked_is_not_known() {
     let group = Group::new(GROUP, 3);
     let key = group.key();
+    let now = Some(group.says_time(NOW));
     let signed = group.sign(head(never(1, 0), NOW));
     let signed = Some(&signed);
-    assert_eq!(
-        weigh(NEW, None, Ok(&key), Some(NOW)),
-        Err(NoWord::NotSigned)
-    );
+    let nothing = weigh(NEW, None, Ok(&key), now);
+    assert_eq!(nothing, Err(NoWord::NotSigned));
     let no_map = NoGroupKey::NoMap;
-    assert_eq!(
-        weigh(NEW, signed, Err(no_map), Some(NOW)),
-        Err(NoWord::NoKey(no_map))
-    );
+    let without_map = weigh(NEW, signed, Err(no_map), now);
+    assert_eq!(without_map, Err(NoWord::NoKey(no_map)));
     assert_eq!(weigh(NEW, signed, Ok(&key), None), Err(NoWord::NoTime));
+    // The device spoke for another account a moment ago, and knows the time of the group of that one.
+    let other = Group::new(MetaGroupId::new(1), 3).says_time(NOW);
+    let by_another = weigh(NEW, signed, Ok(&key), Some(other));
+    assert_eq!(by_another, Err(NoWord::NoTime));
     let next = Group::new(GROUP, 4);
-    assert_eq!(
-        weigh(NEW, signed, Ok(&next.key()), Some(NOW)),
-        Err(NoWord::OtherKey)
-    );
-    let mut changed = group.sign(head(at(40, 0), NOW));
-    changed.says.log = never(1, 0);
+    let by_the_next = weigh(NEW, signed, Ok(&next.key()), now);
+    assert_eq!(by_the_next, Err(NoWord::OtherKey));
+    let forged = changed(&group.sign(head(at(40, 0), NOW)), head(never(1, 0), NOW));
     let bad = Err(NoWord::Refused(DocumentRefusal::BadSignature(
         VerifyError::BadSignature,
     )));
-    assert_eq!(weigh(NEW, Some(&changed), Ok(&key), Some(NOW)), bad);
+    assert_eq!(weigh(NEW, Some(&forged), Ok(&key), now), bad);
 }

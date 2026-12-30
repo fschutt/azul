@@ -49,7 +49,8 @@ pub enum Path {
     RecoveryCode,
     /// Two of the three contacts release their share; the hold applies.
     ContactShares,
-    /// The passkey wrap (PRF), when the policy's `passkey_recovery` allows it; the hold applies.
+    /// The passkey wrap (PRF). It opens for nobody ([`PolicyGate::Never`]): a passkey that is synced to a phone opens
+    /// with the phone's PIN.
     PasskeyWrap,
     /// A managed member who lost every device (the reason for the path, not a condition the crate
     /// checks): a fresh SSO attestation, escrow opened by the threshold, and the hold.

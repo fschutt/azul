@@ -36,7 +36,7 @@ use serde_json::Value;
 
 use crate::blind::{redeem_refused, scaled, worths, ShownToken};
 use crate::money_seal::{self, Spend};
-use crate::{db_err, log_err, payments, tiers, tx_err, ApiResult, Response, Service};
+use crate::{db_err, error_code, log_err, payments, tiers, tx_err, ApiResult, Response, Service};
 
 /// The days of one month that is paid for.
 const MONTH: u32 = 30;
@@ -706,8 +706,17 @@ pub async fn look<H: HttpPost>(
     }
 }
 
-/// The entitlements that the storage has to get, at most `most`: of each account the newest. One that is not brought today
-/// is in the list again tomorrow, with the same content.
+/// Some of the entitlements that the storage has to get.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwedPage {
+    /// Of each account the newest. One that is not brought today is there again tomorrow, with the same content.
+    pub drafts: Vec<EntitlementDraft>,
+    /// The next page begins behind this account. `None`: that was the last one.
+    pub next: Option<AccountId>,
+}
+
+/// The entitlements that the storage has to get, from at most `most` accounts behind `after`. An account whose entitlement the
+/// storage refuses again and again does not stand in the way of the others.
 ///
 /// # Errors
 ///
@@ -715,43 +724,86 @@ pub async fn look<H: HttpPost>(
 pub async fn owed<H: HttpPost>(
     svc: &Service<H>,
     plans: &Plans,
+    after: Option<&AccountId>,
     most: u32,
     now: UnixSecs<WorkerClock>,
-) -> Result<Vec<EntitlementDraft>, Response> {
+) -> Result<OwedPage, Response> {
     let sql = format!(
-        "select {COLUMNS} from paid_accounts where version > handed_over order by account limit ?"
+        "select {COLUMNS} from paid_accounts where version > handed_over and account > ? order by account limit ?"
     );
+    let after = after.map(AccountId::to_string).unwrap_or_default();
     let rows = svc
         .dbs
         .accounts
-        .query(&sql, args![i64::from(most)])
+        .query(&sql, args![after, i64::from(most)])
         .await
         .map_err(db_err)?;
-    let today = today(now)?;
-    let mut out = Vec::new();
+    let mut page = OwedPage {
+        drafts: Vec::new(),
+        next: None,
+    };
     for r in rows.iter() {
         let (account, state) = checked(svc, &r, now).await?;
-        let read_at = state.rev;
-        let one = OneAccount {
-            account,
-            state: Some(state),
-        };
-        let mut ledger = Ledger::new(one, plans);
-        // for this one account: its newest version again, or a new one when the period ended meanwhile
-        let page = daily_pass(&mut ledger, today, PageToken::START).map_err(not_applied)?;
-        for skipped in &page.skipped {
-            log_err(&format!("an entitlement is not made: {}", skipped.why));
-        }
-        match write(svc, read_at, ledger.store(), Vec::new()).await? {
-            Written::Yes => out.extend(page.drafts),
-            Written::Moved => {}
-        }
+        page.next = Some(account);
+        page.drafts
+            .extend(newest(svc, plans, account, state, now).await?);
     }
-    Ok(out)
+    if rows.len() < most as usize {
+        page.next = None;
+    }
+    Ok(page)
+}
+
+/// The entitlement that the storage has to get for `account`, for its owner who has just paid and brings it himself. `None`:
+/// the storage has the newest one, or nobody paid for this account here.
+///
+/// # Errors
+///
+/// As [`owed`].
+pub async fn owed_to<H: HttpPost>(
+    svc: &Service<H>,
+    plans: &Plans,
+    account: &AccountId,
+    now: UnixSecs<WorkerClock>,
+) -> Result<Option<EntitlementDraft>, Response> {
+    match read(svc, account, now).await? {
+        Some(state) if state.version > state.handed_over => {
+            newest(svc, plans, *account, state, now).await
+        }
+        Some(_) | None => Ok(None),
+    }
+}
+
+/// The newest entitlement of one account that has not got it: the same one again, or a new one when its period ended
+/// meanwhile. `None` when the row changed after it was read, or no entitlement can be made of it.
+async fn newest<H: HttpPost>(
+    svc: &Service<H>,
+    plans: &Plans,
+    account: AccountId,
+    state: AccountState,
+    now: UnixSecs<WorkerClock>,
+) -> Result<Option<EntitlementDraft>, Response> {
+    let read_at = state.rev;
+    let one = OneAccount {
+        account,
+        state: Some(state),
+    };
+    let mut ledger = Ledger::new(one, plans);
+    let mut page = daily_pass(&mut ledger, today(now)?, PageToken::START).map_err(not_applied)?;
+    for skipped in &page.skipped {
+        log_err(&format!("an entitlement is not made: {}", skipped.why));
+    }
+    Ok(
+        match write(svc, read_at, ledger.store(), Vec::new()).await? {
+            Written::Yes => page.drafts.pop(),
+            Written::Moved => None,
+        },
+    )
 }
 
 /// What the storage said to an entitlement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "storage", rename_all = "snake_case")]
 pub enum Delivered {
     /// It has this version now, or had it already.
     Has {
@@ -811,6 +863,65 @@ pub async fn delivered<H: HttpPost>(
         }
     }
     Err(try_again())
+}
+
+/// Accounts that [`again`] has gone through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgainPage {
+    /// So many of them get a new entitlement.
+    pub accounts: u32,
+    /// The next page begins behind this account. `None`: that was the last one.
+    pub next: Option<AccountId>,
+}
+
+/// Every account gets its entitlement once more, with a higher number and the day of today: at most `most` accounts behind
+/// `after`. This is for the day on which somebody stole the payments key. The storage forgets what that key signed since then,
+/// and an account whose own entitlement is older than the theft may have got one from the thief as well. So all of them get a
+/// new one, and the new key signs it.
+///
+/// # Errors
+///
+/// The database does not answer. The same page can be asked for again.
+pub async fn again<H: HttpPost>(
+    svc: &Service<H>,
+    plans: &Plans,
+    after: Option<&AccountId>,
+    most: u32,
+    now: UnixSecs<WorkerClock>,
+) -> Result<AgainPage, Response> {
+    let sql = "select account, version from paid_accounts where version > 0 and account > ? order by account limit ?";
+    let after = after.map(AccountId::to_string).unwrap_or_default();
+    let rows = svc
+        .dbs
+        .accounts
+        .query(sql, args![after, i64::from(most)])
+        .await
+        .map_err(db_err)?;
+    let mut page = AgainPage {
+        accounts: 0,
+        next: None,
+    };
+    for r in rows.iter() {
+        let account: AccountId = r
+            .str("account")
+            .parse()
+            .map_err(|_| unreadable("the account"))?;
+        let newest = u64::try_from(r.i64("version")).map_err(|_| unreadable("version"))?;
+        page.next = Some(account);
+        match delivered(svc, plans, &account, Delivered::HasAnother { newest }, now).await {
+            Ok(()) => page.accounts += 1,
+            // The database or a seal: the page stops, and nobody is left out without a word.
+            Err(why) if why.status >= 500 => return Err(why),
+            Err(why) => log_err(&format!(
+                "an account gets no new entitlement: {}",
+                error_code(&why)
+            )),
+        }
+    }
+    if rows.len() < most as usize {
+        page.next = None;
+    }
+    Ok(page)
 }
 
 #[cfg(test)]

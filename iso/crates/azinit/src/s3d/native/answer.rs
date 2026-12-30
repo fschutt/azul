@@ -7,7 +7,10 @@
 use azlin_content::pack::NotSealed as WhyNot;
 use azlin_content::PackName;
 use azlin_known::Read;
+use azlin_proto::control::ReadOnlyWhy;
 use azlin_regbase::ClientVersion;
+use azlin_registry::check::AccountSays;
+use azlin_registry::dispatch::Stopped;
 use azlin_seams::Epoch;
 use azlin_wire::bad::Bad;
 use azlin_wire::body::Body as _;
@@ -15,8 +18,9 @@ use azlin_wire::ids::{MapMark, ObjectName};
 use azlin_wire::limits::NEEDS_MOST;
 use azlin_wire::refuse::{
     BadRequest, ClientTooOld, Conflict, Forbidden, HowEnded, Lagging, Leader, Lost, MapStale,
-    Missing, NotFound, NotReady, NotSealed, ObjectNames, Overloaded, QuotaExceeded, QuotaLine,
-    Refusal, RetryAfter, Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden, WhyWait,
+    Missing, NotFound, NotReady, NotSealed, ObjectNames, Overloaded, ProofSent, QuotaExceeded,
+    QuotaLine, Refusal, RetryAfter, Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden,
+    WhyWait,
 };
 use azlin_wire::values::{Amount, List, Wait};
 use azlin_wire::verbs::HeadNow;
@@ -136,6 +140,8 @@ pub enum Refused {
     },
     /// Somebody else was faster, in one of the ways that have no body.
     Lost(Lost),
+    /// The registry did not do an order, and it says why in the words of the protocol. The bytes are the body behind it.
+    ByTheRegistry(Refusal, Bytes),
     Full {
         used: u64,
         limit: u64,
@@ -160,7 +166,7 @@ fn names(objects: Vec<ObjectName>) -> Result<Bytes, Refused> {
     let mut objects = objects;
     objects.sort();
     objects.dedup();
-    objects.truncate(NEEDS_MOST);
+    objects.truncate(usize::try_from(NEEDS_MOST).unwrap_or(usize::MAX));
     let names = List::new(objects).ok_or(Refused::NotReadable)?;
     let written = ObjectNames { names }.write();
     written.map(Bytes::from).map_err(|why| {
@@ -191,14 +197,19 @@ impl Refused {
             }
             // that the right ended is not said without the entry that ended it
             Refused::Ended(Read::NotThere | Read::NotKnown(_)) => again(WHILE, WhyWait::Node),
-            Refused::Revoked(what, proof) => {
-                let proof = match proof {
-                    Read::Known(Ended { how: _, proof }) => proof,
-                    // the device stops here and keeps what it has, until it hears the reason from another server
-                    Read::NotThere | Read::NotKnown(_) => Bytes::new(),
+            Refused::Revoked(what, Read::Known(Ended { how: _, proof })) if !proof.is_empty() => {
+                let revoked = Revoked {
+                    what,
+                    proof: ProofSent::Follows,
                 };
-                return Told::Refusal(Revoked { what }.into(), proof);
+                return Told::Refusal(revoked.into(), proof);
             }
+            // the device stops here and keeps what it has, until it hears the reason from another server
+            Refused::Revoked(what, _) => Revoked {
+                what,
+                proof: ProofSent::NotHere,
+            }
+            .into(),
             Refused::NoPerson => forbidden(WhyForbidden::NoPerson),
             Refused::NotYet => forbidden(WhyForbidden::NotYet),
             Refused::Forbidden(why) => forbidden(why),
@@ -207,6 +218,7 @@ impl Refused {
             Refused::ReadOnly => forbidden(WhyForbidden::ReadOnly),
             Refused::Shut => Revoked {
                 what: WhatRevoked::Account,
+                proof: ProofSent::NotHere,
             }
             .into(),
             Refused::Missing(what) => NotFound { what }.into(),
@@ -248,6 +260,7 @@ impl Refused {
                 Conflict { with }.into()
             }
             Refused::Lost(with) => Conflict { with }.into(),
+            Refused::ByTheRegistry(refusal, body) => return Told::Refusal(refusal, body),
             Refused::Full { used, limit } => QuotaExceeded {
                 line: QuotaLine::Storage,
                 used: Amount::of(used),
@@ -327,6 +340,34 @@ impl From<Broke> for Refused {
         match broke {
             Broke::Gone(gone) => gone.into(),
             Broke::Wrong(bad) => Refused::Bad(bad),
+        }
+    }
+}
+
+/// The registry did not come to the order itself: the state of the account forbids it, for example.
+impl From<Stopped> for Refused {
+    fn from(why: Stopped) -> Refused {
+        match why {
+            Stopped::NoSuchAccount => Refused::Missing(Missing::Person),
+            Stopped::Account(says) => match says {
+                AccountSays::ReadOnly(ReadOnlyWhy::Unpaid) => Refused::Unpaid,
+                AccountSays::ReadOnly(
+                    ReadOnlyWhy::LockdownPending
+                    | ReadOnlyWhy::Operator
+                    | ReadOnlyWhy::Archived
+                    | ReadOnlyWhy::Moving
+                    | ReadOnlyWhy::Closing
+                    | ReadOnlyWhy::Unknown,
+                )
+                | AccountSays::Banned => Refused::ReadOnly,
+                AccountSays::Closed => Refused::Shut,
+            },
+            // the leader opens the new key meanwhile
+            Stopped::AnotherKeyIsActive => Refused::NotNow,
+            Stopped::Contradiction(rule) => {
+                log::error!(target: "azlin::native", "azlin/1: an order would have broken a rule of the registry: {}", rule.name());
+                Refused::Bad(Bad::NotAllowed { field: "order" })
+            }
         }
     }
 }

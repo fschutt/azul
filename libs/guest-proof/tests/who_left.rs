@@ -1,0 +1,489 @@
+//! People who left, and what they and the storage try after that.
+
+mod common;
+
+use azlin_chain::{NotFresh, PinVerdict, TeamHead};
+use azlin_guest_proof::testkit::{answer, device, invitation, member, Company, Servers, A_WEEK};
+use azlin_guest_proof::{compare, NoProof, OwnRoot, WhoIsWrong};
+use azlin_known::{Read, Why};
+use azlin_seams::{ChainSeq, Stamp};
+use azlin_space_log::Writer;
+use azlin_spaces::{Belongs, DueReason, OtherTeam, Stood};
+use azlin_teamlog::rows::{Row, RowId, TeamRows};
+use azlin_teamlog::{DecodedEntry, DeviceState, MemberState, Op, Role, Signer};
+use azlin_wire::verbs::TeamEntry;
+
+use common::*;
+
+const MINUTE: u64 = 60;
+
+/// Carol works at another company and writes in a folder of ours. Her company lets her go. From then on her
+/// laptop writes in our folder no more, and the folder needs a new key.
+#[test]
+fn a_guest_who_left_his_company_is_out() {
+    let servers = Servers::default();
+    let ours = Company::new(1);
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let mut folder = Folder::of(&ours);
+    folder.lets_in_guest(&ours, &theirs, 3);
+    let at = folder.place(&ours);
+    let logs = [ours.state()];
+    let mut anna = Phone::of(&servers, &theirs);
+
+    let working = theirs.place().seq;
+    let carol = guest(&theirs, 3, working);
+    let says = |anna: &Phone, author, now| folder.writer(&logs, &[&anna.knows], author, &at, now);
+    // Nobody has shown anything yet. That is no "yes" and no "no".
+    let before = says(&anna, &carol, theirs.now());
+    assert_eq!(before, Read::NotKnown(Why::NoAnswer));
+
+    anna.asks(&theirs, &whose(3)).expect("she belongs to them");
+    assert!(may(&says(&anna, &carol, theirs.now()), &carol));
+
+    theirs.takes_out(3);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    let left = theirs.place().seq;
+    let after = guest(&theirs, 3, left);
+    let now = theirs.now();
+    assert_eq!(says(&anna, &after, now), Read::Known(Writer::MayNot));
+    // What she wrote before that stays.
+    assert!(may(&says(&anna, &carol, now), &carol));
+    // The newest key was made when she was there.
+    let who = folder.who_left(&logs, &[&anna.knows], &[(&theirs, working)], now);
+    assert!(who.not_known.is_empty());
+    let reasons: Vec<DueReason> = who.due.iter().map(|due| due.reason).collect();
+    let carol_left = DueReason::Member {
+        account: theirs.account(),
+        member: member(3),
+    };
+    assert_eq!(reasons, [carol_left]);
+    // And after a key whose author knew it, no other one is due.
+    let who = folder.who_left(&logs, &[&anna.knows], &[(&theirs, left)], now);
+    assert!(who.due.is_empty() && who.not_known.is_empty());
+}
+
+/// Carol and Dora are guests of one company. Carol was asked about first, and then she leaves. The next answer is
+/// about Dora and brings a newer head. Until somebody asks again nobody knows whether Carol is still there, and she
+/// gets no new key meanwhile.
+#[test]
+fn an_answer_about_somebody_else_does_not_keep_a_guest_in() {
+    let servers = Servers::default();
+    let ours = Company::new(1);
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    let mut folder = Folder::of(&ours);
+    folder.lets_in_guest(&ours, &theirs, 3);
+    folder.lets_in_guest(&ours, &theirs, 4);
+    let logs = [ours.state()];
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    assert_eq!(anna.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    let nobody = who(9);
+    anna.asks(&theirs, &nobody).expect("a right answer");
+    assert_eq!(anna.knows.member(&member(9)), Read::NotThere);
+
+    let working = theirs.place().seq;
+    theirs.takes_out(3);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    let not_known = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(anna.knows.member(&member(3)), not_known);
+    assert_eq!(anna.knows.member(&member(9)), not_known);
+    assert_eq!(anna.knows.member(&member(4)), Read::Known(Belongs::Yes));
+    let named = [(&theirs, working)];
+    let who = folder.who_left(&logs, &[&anna.knows], &named, theirs.now());
+    assert_eq!(who.not_known, [(theirs.account(), member(3))]);
+    assert!(who.due.is_empty());
+
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    let who = folder.who_left(&logs, &[&anna.knows], &named, theirs.now());
+    assert_eq!(who.due.len(), 1);
+}
+
+/// The same without a new entry: the order that takes Carol out waited for two days and counts since a minute ago.
+#[test]
+fn somebody_who_was_there_eleven_minutes_ago_is_not_known() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    theirs.waits(9 * MINUTE);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    assert_eq!(anna.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    theirs.waits(2 * MINUTE);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    let not_known = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(anna.knows.member(&member(3)), not_known);
+}
+
+/// A storage that somebody has broken into keeps the answer from yesterday, in which Carol is still there.
+#[test]
+fn an_old_answer_brings_nobody_back() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let (old_head, old_answer) = theirs.answers(&servers, &whose(3));
+    let then = theirs.now();
+    theirs.adds(1, &[], Op::MemberRemove { member: member(3) });
+
+    // Somebody who has seen a later head.
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    let refused = anna.takes(&whose(3), &old_head, &old_answer, then);
+    let newest = theirs.place().seq;
+    assert_eq!(
+        refused,
+        Err(NoProof::Head(PinVerdict::RefusedOlder { newest }))
+    );
+    assert_is_out(&anna, 3);
+
+    // Somebody who has seen none, and has read in an entry of the folder that the log of that company goes on.
+    let mut bob = Phone::of(&servers, &theirs);
+    bob.knows.must_reach(theirs.place());
+    assert!(bob.knows.is_behind());
+    let refused = bob.takes(&whose(3), &old_head, &old_answer, then);
+    let early = NoProof::TooEarly {
+        named: theirs.place(),
+        shown: old_head.told().place,
+    };
+    assert_eq!(refused, Err(early.clone()));
+    assert_eq!(early.who_is_wrong(), WhoIsWrong::AskAgain);
+    assert_eq!(bob.knows.member(&member(3)), Read::NotKnown(Why::NoAnswer));
+
+    // A new phone, eleven minutes later.
+    let mut dave = Phone::of(&servers, &theirs);
+    let later = Stamp::from_secs(then.as_secs() + 11 * MINUTE);
+    let refused = dave.takes(&whose(3), &old_head, &old_answer, later);
+    assert!(matches!(
+        refused,
+        Err(NoProof::NotFresh(NotFresh::TooOld { .. }))
+    ));
+}
+
+fn assert_is_out(phone: &Phone, n: u8) {
+    let belongs = phone.knows.member(&member(n));
+    assert!(
+        matches!(belongs, Read::Known(Belongs::NoMore { .. })),
+        "{belongs:?}"
+    );
+}
+
+/// The servers sign a head in which Carol is there again. Whoever has seen her leave does not take it.
+#[test]
+fn nobody_comes_back_under_the_same_number() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let entries: Vec<TeamEntry> = theirs.entries().cloned().collect();
+    theirs.takes_out(3);
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    theirs.waits(MINUTE);
+    let rows = theirs.each_row().into_iter().map(|row| match row {
+        Row::Member(mut row) if row.id == member(3) => {
+            row.state = MemberState::Active;
+            row.out_from = None;
+            Row::Member(row)
+        }
+        Row::Device(mut row) if row.id == device(3) => {
+            row.state = DeviceState::Active;
+            row.taken_out = None;
+            row.out_from = None;
+            Row::Device(row)
+        }
+        other => other,
+    });
+    let tree = TeamRows::of(rows).expect("a tree");
+    let proof = answer(entries, &tree, &people(&[1, 3]));
+    let head = servers.sign(theirs.head_with(tree.root()));
+    let refused = anna.takes(&whose(3), &head, &proof, theirs.now());
+    assert_eq!(refused, Err(NoProof::CameBack));
+    assert_eq!(NoProof::CameBack.who_is_wrong(), WhoIsWrong::TheStorage);
+    assert_is_out(&anna, 3);
+    // Everybody in her company sees that the servers have signed something else than the log says.
+    let compared = compare(theirs.state(), &head).expect("a tree");
+    assert_eq!(compared, OwnRoot::Lie);
+    let right = compare(theirs.state(), &theirs.head(&servers)).expect("a tree");
+    assert_eq!(right, OwnRoot::Right);
+}
+
+/// The servers let an entry come at a later time than the head that covers it. Orders that wait for two days would
+/// count at once with such a time.
+#[test]
+fn an_entry_from_after_its_own_head_is_noticed() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    let before = theirs.now();
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let root = theirs.settled().rows().expect("a tree").root();
+    let head = servers.sign(TeamHead {
+        signed: before,
+        ..theirs.head_with(root)
+    });
+    let compared = compare(theirs.state(), &head).expect("a tree");
+    assert!(
+        matches!(compared, OwnRoot::LaterThanTheHead(_)),
+        "{compared:?}"
+    );
+}
+
+/// The rows of these members and of their first devices.
+fn people(numbers: &[u8]) -> Vec<RowId> {
+    let each = numbers.iter().flat_map(|n| {
+        let (member, device) = (member(*n), device(*n));
+        [RowId::Member(member), RowId::Device(device)]
+    });
+    each.collect()
+}
+
+/// Dave was an administrator and was let go. He has his old laptop, and he has the servers. He signs an
+/// invitation with it and lets Mallory in.
+#[test]
+fn an_administrator_who_left_brings_nobody_in() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    theirs.gets_role(4, Role::Admin);
+    theirs.takes_out(4);
+    // An order against an administrator waits, and it counts without an entry of its own.
+    let dave = theirs.settled().member_row(&member(4)).expect("a row");
+    assert!(dave.out_from.is_some());
+
+    let mut entries: Vec<TeamEntry> = theirs.entries().cloned().collect();
+    let (_, mallory) = brings_in(&theirs, 4, 5);
+    let place = theirs.place().seq.next().expect("a short log");
+    entries.extend(mallory.entries);
+    let rows = theirs.each_row().into_iter().chain(mallory.rows);
+    let tree = TeamRows::of(rows).expect("a tree");
+    let mut says = theirs.head_with(tree.root());
+    says.place = mallory.head;
+    let head = servers.sign(says);
+    let proof = answer(entries, &tree, &people(&[1, 4, 5]));
+    let mut anna = Phone::of(&servers, &theirs);
+    let refused = anna.takes(&whose(5), &head, &proof, theirs.now());
+    assert_eq!(refused, Err(NoProof::SignerWasOut { place }));
+    let who = NoProof::SignerWasOut { place }.who_is_wrong();
+    assert_eq!(who, WhoIsWrong::TheStorage);
+    let unknown = anna.knows.member(&member(5));
+    assert_eq!(unknown, Read::NotKnown(Why::NoAnswer));
+}
+
+/// Somebody whom a member brings in behind the end of the log, and the rows that the servers make of it.
+struct Forged {
+    entries: Vec<TeamEntry>,
+    rows: Vec<Row>,
+    head: azlin_regbase::Place,
+}
+
+fn brings_in(company: &Company, by: u8, n: u8) -> (ChainSeq, Forged) {
+    let last = company.place();
+    let entry = |seq, prev, signer: u8, op| DecodedEntry {
+        account: company.account(),
+        seq,
+        prev,
+        at: company.now(),
+        epoch: last.restores,
+        signer: Signer::Device(device(signer)),
+        op,
+    };
+    let first = last.seq.next().expect("a short log");
+    let invites = entry(first, last.hash, by, invitation(n, Role::Member, [].into()));
+    let invites = company.signed(&invites, &device(by), &[]);
+    let second = first.next().expect("a short log");
+    let joins = entry(second, hash_of(&invites), n, company.join(n, n));
+    let joins = company.signed(&joins, &device(n), &[device(by)]);
+    let head = azlin_regbase::Place {
+        seq: second,
+        hash: hash_of(&joins),
+        restores: last.restores,
+    };
+    let rows = vec![
+        Row::Member(azlin_teamlog::rows::MemberRow {
+            id: member(n),
+            kind: azlin_seams::MemberKind::Person,
+            role: Role::Member,
+            role_from: first,
+            state: MemberState::Active,
+            ends: None,
+            out_from: None,
+        }),
+        Row::Device(azlin_teamlog::rows::DeviceRow {
+            id: device(n),
+            member: member(n),
+            key: company.signer(&device(n)).id(),
+            state: DeviceState::Active,
+            hold: None,
+            taken_out: None,
+            out_from: None,
+        }),
+    ];
+    let forged = Forged {
+        entries: vec![invites, joins],
+        rows,
+        head,
+    };
+    (first, forged)
+}
+
+fn hash_of(entry: &TeamEntry) -> azlin_seams::Hash48 {
+    azlin_teamlog::entry_hash(entry.entry.as_bytes())
+}
+
+/// The same two entries by somebody who is there are taken, so the test above refuses him for having left.
+#[test]
+fn an_administrator_who_is_there_brings_somebody_in() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    theirs.gets_role(4, Role::Admin);
+    let mut entries: Vec<TeamEntry> = theirs.entries().cloned().collect();
+    let (_, bob) = brings_in(&theirs, 4, 5);
+    entries.extend(bob.entries);
+    let tree = TeamRows::of(theirs.each_row().into_iter().chain(bob.rows)).expect("a tree");
+    let mut says = theirs.head_with(tree.root());
+    says.place = bob.head;
+    let proof = answer(entries, &tree, &people(&[1, 4, 5]));
+    let mut anna = Phone::of(&servers, &theirs);
+    let taken = anna.takes(&whose(5), &servers.sign(says), &proof, theirs.now());
+    assert_eq!(taken, Ok(()));
+    let belongs = anna.knows.member(&member(5));
+    assert_eq!(belongs, Read::Known(Belongs::Yes));
+}
+
+/// Dave lets Bob in and leaves after that. Bob stays.
+#[test]
+fn whom_somebody_brought_in_stays_when_he_leaves() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    theirs.gets_role(4, Role::Admin);
+    theirs.lets_in(4, 5, Role::Member, &[]);
+    theirs.takes_out(4);
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(5)).expect("Bob is there");
+    let belongs = anna.knows.member(&member(5));
+    assert_eq!(belongs, Read::Known(Belongs::Yes));
+    assert_is_out(&anna, 4);
+}
+
+/// The company asks an administrator to go. For a day he can still work, and whom he lets in on this day is
+/// let in.
+#[test]
+fn an_order_that_waits_takes_nobody_out_yet() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    theirs.gets_role(4, Role::Admin);
+    theirs.adds(1, &[], Op::MemberRemove { member: member(4) });
+    theirs.lets_in(4, 5, Role::Member, &[]);
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(4)).expect("he is there");
+    let belongs = anna.knows.member(&member(4));
+    assert_eq!(belongs, Read::Known(Belongs::Yes));
+
+    theirs.waits(A_WEEK);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    assert_is_out(&anna, 4);
+    let mut bob = Phone::of(&servers, &theirs);
+    bob.asks(&theirs, &whose(5)).expect("he came in time");
+    let belongs = bob.knows.member(&member(5));
+    assert_eq!(belongs, Read::Known(Belongs::Yes));
+}
+
+/// Dave is an administrator no more, and still an employee. An entry of his that lets somebody in is refused.
+#[test]
+fn an_administrator_of_yesterday_has_no_right() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    theirs.gets_role(4, Role::Admin);
+    theirs.lets_in(4, 6, Role::Member, &[]);
+    theirs.gets_role(4, Role::Member);
+    let mut entries: Vec<TeamEntry> = theirs.entries().cloned().collect();
+    let (place, mallory) = brings_in(&theirs, 4, 5);
+    entries.extend(mallory.entries);
+    let rows = theirs.each_row().into_iter().chain(mallory.rows);
+    let tree = TeamRows::of(rows).expect("a tree");
+    let mut says = theirs.head_with(tree.root());
+    says.place = mallory.head;
+    let proof = answer(entries, &tree, &people(&[1, 4, 5, 6]));
+    let mut anna = Phone::of(&servers, &theirs);
+    let refused = anna.takes(&whose(5), &servers.sign(says), &proof, theirs.now());
+    assert_eq!(refused, Err(NoProof::NoRight { place }));
+    // Whom he let in when he was one is there.
+    anna.asks(&theirs, &whose(6)).expect("a right answer");
+    let belongs = anna.knows.member(&member(6));
+    assert_eq!(belongs, Read::Known(Belongs::Yes));
+}
+
+/// Carol's old laptop is stolen and she takes it out. What it signed until then counts, and from the entry on
+/// that took it out it signs for nobody.
+#[test]
+fn a_removed_device_does_not_count_after_the_next_entry() {
+    let servers = Servers::default();
+    let ours = Company::new(1);
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    theirs.gets_a_device(3, 33);
+    let mut folder = Folder::of(&ours);
+    folder.lets_in_guest(&ours, &theirs, 3);
+    let at = folder.place(&ours);
+    let with_it = theirs.place().seq;
+    theirs.takes_out_device(3, 33);
+    let without = theirs.place().seq;
+    let mut anna = Phone::of(&servers, &theirs);
+    for n in [3, 33] {
+        anna.asks(&theirs, &whose(n)).expect("a right answer");
+    }
+    let by = |device_number: u8, log| {
+        let mut author = guest(&theirs, 3, log);
+        author.device = device(device_number);
+        author.signer = theirs.signer(&device(device_number)).id();
+        let logs = [ours.state()];
+        let says = folder.writer(&logs, &[&anna.knows], &author, &at, theirs.now());
+        may(&says, &author)
+    };
+    assert!(by(33, with_it));
+    assert!(!by(33, without));
+    // Her other device is not touched by it.
+    assert!(by(3, without));
+}
+
+/// A new device waits for a day, so that somebody can say no. When it is taken out in this time, what it signed
+/// never counts, at no place.
+#[test]
+fn a_device_that_was_taken_out_in_its_hold_never_counts() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    theirs.adds(3, &[], theirs.device_add(3, 33));
+    let came = theirs.place().seq;
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(33)).expect("a right answer");
+    let stood = |phone: &Phone, now| {
+        let at = azlin_spaces::Moment {
+            place: came,
+            time: theirs.now(),
+            now,
+        };
+        phone.knows.device(&device(33), &member(3), &at)
+    };
+    let hold = theirs.settled().device(&device(33)).expect("a device").hold;
+    let until = hold.expect("without a passkey it waits");
+    let waits = stood(&anna, theirs.now());
+    assert_eq!(waits, Read::Known(Stood::NotYet { until }));
+
+    let mut company = theirs.clone();
+    company.takes_out_device(3, 33);
+    let mut bob = Phone::of(&servers, &company);
+    bob.asks(&company, &whose(33)).expect("a right answer");
+    let long_after = Stamp::from_secs(until.as_secs() + A_WEEK);
+    let gone = stood(&bob, long_after);
+    assert!(matches!(gone, Read::Known(Stood::Out { .. })), "{gone:?}");
+    // And one that nobody took out counts from the end of its hold on.
+    let there = stood(&anna, long_after);
+    assert!(matches!(there, Read::Known(Stood::Is(_))), "{there:?}");
+}

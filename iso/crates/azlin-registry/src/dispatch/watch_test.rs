@@ -1,7 +1,8 @@
 //! A device says how it is reached. Each act of somebody else, and each address that must not go on, meets one refusal.
 
 use azlin_keys::UnixTime;
-use azlin_regbase::{DeviceId, MemberId, PeerAddress, PeerId, SealedBlob};
+use azlin_regbase::written::{fields, group};
+use azlin_regbase::{DeviceId, MemberId, PeerAddress, PeerId, SealedBlob, Written};
 
 use super::{NoReach, WatchCmd, WatchReply, Way};
 use crate::apply::{refusal_defects, Applied};
@@ -129,10 +130,10 @@ fn an_address_goes_on_only_when_this_device_signed_it_for_now() {
         is_refused(&fx, 100, &says(&fx, Way::Peer(address)), why);
     }
     // the server gives another address the signature of the real one
-    let forged = PeerAddress {
-        peer: PeerId::from_bytes([0x66; 32]),
-        ..address(fx.device, HERS, 3_600)
-    };
+    let real = address(fx.device, HERS, 3_600).to_value();
+    let [device, _, until, signatures] = fields(&real).unwrap().map(Clone::clone);
+    let other = PeerId::from_bytes([0x66; 32]).to_value();
+    let forged = PeerAddress::from_value(&group([device, other, until, signatures])).unwrap();
     is_refused(&fx, 100, &says(&fx, Way::Peer(forged)), NoReach::NotSigned);
 }
 

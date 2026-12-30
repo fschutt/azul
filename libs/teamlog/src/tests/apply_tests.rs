@@ -11,7 +11,8 @@ use azlin_seams::{
 };
 
 use super::kit::{
-    at, by, device, group, hash, key, keys, member, only_the_chain_moved, secret_hash, Kit,
+    at, by, delegate_key, device, device_add_op, device_remove_op, group, hash, key, keys, member,
+    only_the_chain_moved, secret_hash, Kit,
 };
 use crate::apply::{apply, Actor, Admitted};
 use crate::devices::{DeviceState, EnrolledBy};
@@ -107,15 +108,8 @@ fn script() -> Vec<Step> {
                 admin_scope: None,
             },
         ),
-        step(
-            by(2, 2),
-            Op::DeviceAdd {
-                member: member(2),
-                device: device(7),
-                keys: keys(7),
-            },
-        ),
-        step(by(2, 2), Op::DeviceRemove { device: device(7) }),
+        step(by(2, 2), device_add_op(2, 7)),
+        step(by(2, 2), device_remove_op(7)),
         step(
             by(1, 1),
             Op::GroupMember {
@@ -180,7 +174,7 @@ fn script() -> Vec<Step> {
         step(
             by(1, 1),
             Op::Delegate {
-                key: key(40),
+                key: delegate_key(40),
                 ops: suspend_only,
                 expires: Some(at(9_000_000)),
             },
@@ -558,11 +552,7 @@ fn apply_device_add_by_quorum_is_pending_until_hold_until() {
     let effects = kit.step_with(
         by(1, 1),
         vec![member(3)],
-        Op::DeviceAdd {
-            member: member(2),
-            device: device(9),
-            keys: keys(9),
-        },
+        device_add_op(2, 9),
         Some(vec![7, 7]),
     );
     assert!(effects.applied);
@@ -586,60 +576,19 @@ fn apply_device_add_by_quorum_is_pending_until_hold_until() {
     ));
     assert!(kit.state.device_is_active_at(&device(9), hold_until));
     // The member's own device: no hold.
-    let effects = kit.step(
-        2,
-        2,
-        Op::DeviceAdd {
-            member: member(2),
-            device: device(10),
-            keys: keys(10),
-        },
-    );
+    let effects = kit.step(2, 2, device_add_op(2, 10));
     assert!(effects.applied);
     let own = kit.state.device(&device(10)).expect("the new device");
     assert_eq!(own.state, DeviceState::Active);
     assert_eq!(own.enrolled_by, EnrolledBy::OwnDevice);
     assert_eq!(own.label_sealed, None);
     // A device id is never reused (not even a revoked one's), and an unknown member has no device.
-    assert!(
-        !kit.step(
-            2,
-            2,
-            Op::DeviceAdd {
-                member: member(2),
-                device: device(9),
-                keys: keys(9),
-            },
-        )
-        .applied
-    );
-    assert!(
-        !kit.step(
-            1,
-            1,
-            Op::DeviceAdd {
-                member: member(77),
-                device: device(11),
-                keys: keys(11),
-            },
-        )
-        .applied
-    );
+    assert!(!kit.step(2, 2, device_add_op(2, 9),).applied);
+    assert!(!kit.step(1, 1, device_add_op(77, 11),).applied);
     // A hold that would run past the end of time is not applied.
     kit.set_clock(u64::MAX - 100);
     let before = kit.state.clone();
-    assert!(
-        !kit.step(
-            1,
-            1,
-            Op::DeviceAdd {
-                member: member(2),
-                device: device(12),
-                keys: keys(12),
-            },
-        )
-        .applied
-    );
+    assert!(!kit.step(1, 1, device_add_op(2, 12),).applied);
     assert_eq!(kit.state, before);
 }
 
@@ -648,7 +597,7 @@ fn apply_device_remove_revokes_and_notices() {
     let mut kit = Kit::new(AccountKind::Team);
     kit.enrol(2, Role::Member, &[]);
     let stamp = kit.next_stamp();
-    let effects = kit.step(1, 1, Op::DeviceRemove { device: device(2) });
+    let effects = kit.step(1, 1, device_remove_op(2));
     assert!(effects.applied);
     let row = kit.state.device(&device(2)).expect("still a row").clone();
     assert_eq!(row.state, DeviceState::Revoked);
@@ -679,10 +628,7 @@ fn apply_device_remove_revokes_and_notices() {
         kit.state.member(&member(2)).map(|m| m.state),
         Some(MemberState::Active)
     );
-    assert!(
-        !kit.step(1, 1, Op::DeviceRemove { device: device(2) })
-            .applied
-    );
+    assert!(!kit.step(1, 1, device_remove_op(2)).applied);
 }
 
 #[test]
@@ -692,18 +638,7 @@ fn apply_member_remove_revokes_devices_and_leaves_groups() {
     assert!(kit.make_group(2, None).applied);
     kit.enrol(2, Role::Member, &[1, 2]);
     kit.enrol(3, Role::Member, &[1]);
-    assert!(
-        kit.step(
-            2,
-            2,
-            Op::DeviceAdd {
-                member: member(2),
-                device: device(8),
-                keys: keys(8),
-            },
-        )
-        .applied
-    );
+    assert!(kit.step(2, 2, device_add_op(2, 8),).applied);
     let stamp = kit.next_stamp();
     let effects = kit.step(1, 1, Op::MemberRemove { member: member(2) });
     assert!(effects.applied);
@@ -1192,7 +1127,7 @@ fn apply_delegate_sets_replaces_and_revokes() {
         1,
         1,
         Op::Delegate {
-            key: key(40),
+            key: delegate_key(40),
             ops: ops(&[OpName::MemberSuspend]),
             expires: Some(at(5_000)),
         },
@@ -1220,7 +1155,7 @@ fn apply_delegate_sets_replaces_and_revokes() {
             1,
             1,
             Op::Delegate {
-                key: key(40),
+                key: delegate_key(40),
                 ops: ops(&[OpName::MemberInvite]),
                 expires: None,
             },
@@ -1236,7 +1171,7 @@ fn apply_delegate_sets_replaces_and_revokes() {
         1,
         1,
         Op::Delegate {
-            key: key(40),
+            key: delegate_key(40),
             ops: BTreeSet::new(),
             expires: None,
         },
@@ -1255,7 +1190,7 @@ fn apply_delegate_sets_replaces_and_revokes() {
             1,
             1,
             Op::Delegate {
-                key: key(40),
+                key: delegate_key(40),
                 ops: BTreeSet::new(),
                 expires: None,
             },
@@ -1268,7 +1203,7 @@ fn apply_delegate_sets_replaces_and_revokes() {
             Actor::Delegate(key(41)),
             Vec::new(),
             Op::Delegate {
-                key: key(42),
+                key: delegate_key(42),
                 ops: ops(&[OpName::MemberSuspend]),
                 expires: None,
             },
@@ -1289,7 +1224,7 @@ fn apply_delegations_are_bounded() {
                 1,
                 1,
                 Op::Delegate {
-                    key: key(n as u8 + 1),
+                    key: delegate_key(n as u8 + 1),
                     ops,
                     expires: None,
                 },
@@ -1306,7 +1241,7 @@ fn apply_delegations_are_bounded() {
             1,
             1,
             Op::Delegate {
-                key: key(200),
+                key: delegate_key(200),
                 ops: ops.clone(),
                 expires: None,
             },
@@ -1320,7 +1255,7 @@ fn apply_delegations_are_bounded() {
             1,
             1,
             Op::Delegate {
-                key: key(1),
+                key: delegate_key(1),
                 ops: ops.clone(),
                 expires: Some(at(7)),
             },
@@ -1332,7 +1267,7 @@ fn apply_delegations_are_bounded() {
             1,
             1,
             Op::Delegate {
-                key: key(2),
+                key: delegate_key(2),
                 ops: BTreeSet::new(),
                 expires: None,
             },
@@ -1344,7 +1279,7 @@ fn apply_delegations_are_bounded() {
             1,
             1,
             Op::Delegate {
-                key: key(200),
+                key: delegate_key(200),
                 ops,
                 expires: None,
             },
@@ -1586,7 +1521,7 @@ fn genesis_is_the_first_entry_and_only_the_first_entry() {
     assert!(!kit.step(1, 1, genesis()).applied);
     assert_eq!(kit.state, before);
     // On an empty log nothing but a genesis is applied, even at the right position.
-    let mut empty = crate::state::TeamState::empty(super::kit::account(), AccountKind::Team);
+    let mut empty = crate::state::TeamState::empty(super::kit::account());
     let meta = crate::apply::EntryMeta {
         account: super::kit::account(),
         seq: ChainSeq::MIN,

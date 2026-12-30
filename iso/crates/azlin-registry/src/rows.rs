@@ -10,9 +10,9 @@
 //! |---|---|---|
 //! | [`AccountRow`] | `reg_account` | the account: kind, state, holds, ban, entitlement, quota, policy |
 //! | [`MemberRow`] | `reg_member` | a person or an app in an account (and an app's facts) |
-//! | [`DeviceRow`] | `reg_device` | a device: keys, state, enrollment hold, last seen |
-//! | [`FamilyRow`] | `reg_family` | a rotating token family: current hash, the used hashes, generation |
-//! | [`RevocationRow`] | `reg_revocation` | a revoked family, device, member, credential nonce or key epoch |
+//! | [`DeviceRow`] | `reg_device` | a device: keys, state, enrollment hold, last seen, the credential it got last |
+//! | [`InvitationRow`] | `reg_invitation` | a paid plan that waits for the first who shows its secret |
+//! | [`RevocationRow`] | `reg_revocation` | a revoked device, member, credential nonce or key epoch |
 //! | [`LogLine`] | `reg_account_log` | one line of an account's bounded log (the old lockdown log) |
 //! | [`KeyEpochRow`] | `reg_key_epoch` | a metadata group's identity or credential key, sealed to the voters |
 //! | [`GroupRow`] | `reg_group` | a user group: kind, state, end day, sealed name, key epoch (modelled for the schema list; the team-log glue writes it) |
@@ -38,12 +38,12 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_keys::Span;
 use azlin_regbase::{
     verify_key_proof, AccountId, AccountKind, AccountRole, BoundError, ClientVersion,
-    CredentialNonce, DayStart, DeviceId, Exporter, FamilyId, Features, Generation, HardwareKey,
-    KeyEpoch, KeyProof, LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError,
-    ProofKeys, ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes,
-    SignerPublic, SmallText, StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
+    CredentialNonce, DayStart, DeviceId, Exporter, Features, HardwareKey, KeyEpoch, KeyProof,
+    LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError, ProofKeys,
+    ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerPublic,
+    SmallText, StrongColumns, UserGroupId, VoterId,
 };
-use azlin_seams::{ByteCount, Hash48};
+use azlin_seams::{ByteCount, Hash48, RestoreEpoch};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
@@ -191,33 +191,27 @@ closed_enum! {
 }
 
 closed_enum! {
-    /// Why a family, a device, a member, a credential nonce or a key was revoked (planning/
-    /// architecture.md section 5.3 `reg_family.reason`, `reg_revocation.reason`). A closed set:
+    /// Why a device, a member, a credential nonce or a key was revoked (planning/
+    /// architecture.md section 5.3 `reg_revocation.reason`). A closed set:
     /// DRIFT X-DELTA-W1S9A-8 (the words are the ones the units' briefs use; an addition is a
     /// request to this lane).
     ///
-    /// Caller: `FamilyRow::reason`, `RevocationRow::reason`; S9b, S9c, S9d, S9f.
+    /// Caller: `RevocationRow::reason`; S9c, S9d, S9f.
     RevokeReason, "revoke reason", {
-        /// An old token was presented again: it leaked.
-        Reuse = 0 => "reuse",
-        /// The family was not used for longer than its idle limit.
-        Idle = 1 => "idle",
-        /// A family nobody ever held passed its join deadline.
-        NeverOpened = 2 => "never_opened",
         /// An enrollment nobody approved.
-        NeverApproved = 3 => "never_approved",
+        NeverApproved = 0 => "never_approved",
         /// An enrollment cancelled by an admin or the person's device.
-        Cancelled = 4 => "cancelled",
+        Cancelled = 1 => "cancelled",
         /// A lockdown revoked every other device of the member.
-        Lockdown = 5 => "lockdown",
+        Lockdown = 2 => "lockdown",
         /// The device was removed.
-        DeviceRemoved = 6 => "device_removed",
+        DeviceRemoved = 3 => "device_removed",
         /// The member was removed.
-        MemberRemoved = 7 => "member_removed",
+        MemberRemoved = 4 => "member_removed",
         /// The operator revoked it.
-        Operator = 8 => "operator",
+        Operator = 5 => "operator",
         /// A key is compromised.
-        Compromised = 9 => "compromised",
+        Compromised = 6 => "compromised",
     }
 }
 
@@ -228,44 +222,40 @@ closed_enum! {
     ///
     /// Caller: `LogLine::action`; S9b, S9c, S9d, S9f.
     LogAction, "log action", {
-        /// An old token was reused and its family revoked.
-        TokenReuse = 0 => "token_reuse",
-        /// A family was re-anchored on a device key proof.
-        TokenReanchored = 1 => "token_reanchored",
         /// The account went read-only.
-        ReadOnly = 2 => "read_only",
+        ReadOnly = 0 => "read_only",
         /// The account was locked.
-        Locked = 3 => "locked",
+        Locked = 1 => "locked",
         /// The account was unlocked.
-        Unlocked = 4 => "unlocked",
+        Unlocked = 2 => "unlocked",
         /// The operator banned the account.
-        Ban = 5 => "ban",
+        Ban = 3 => "ban",
         /// A ban's grace ended and the account was locked.
-        BanLocked = 6 => "ban_locked",
+        BanLocked = 4 => "ban_locked",
         /// The ban was lifted.
-        Unban = 7 => "unban",
+        Unban = 5 => "unban",
         /// A device locked down every other device of its member.
-        Lockdown = 8 => "lockdown",
+        Lockdown = 6 => "lockdown",
         /// A recovery lockdown completed.
-        LockdownCompleted = 9 => "lockdown_completed",
+        LockdownCompleted = 7 => "lockdown_completed",
         /// A device was added.
-        DeviceAdd = 10 => "device_add",
+        DeviceAdd = 8 => "device_add",
         /// A device was removed.
-        DeviceRemove = 11 => "device_remove",
+        DeviceRemove = 9 => "device_remove",
         /// A member was removed.
-        MemberRemove = 12 => "member_remove",
+        MemberRemove = 10 => "member_remove",
         /// The account's deletion was requested.
-        DeleteRequested = 13 => "delete_requested",
+        DeleteRequested = 11 => "delete_requested",
         /// The account's deletion was cancelled.
-        DeleteCancelled = 14 => "delete_cancelled",
+        DeleteCancelled = 12 => "delete_cancelled",
         /// The account was archived.
-        Archived = 15 => "archived",
+        Archived = 13 => "archived",
         /// An archived account was restored.
-        ArchiveRestored = 16 => "archive_restored",
+        ArchiveRestored = 14 => "archive_restored",
         /// A key was revoked.
-        KeyRevoked = 17 => "key_revoked",
+        KeyRevoked = 15 => "key_revoked",
         /// The operator set or cleared a hold.
-        OperatorHold = 18 => "operator_hold",
+        OperatorHold = 16 => "operator_hold",
     }
 }
 
@@ -506,14 +496,12 @@ impl Canon for LogActor {
 }
 
 /// What a revocation is about (planning/architecture.md section 5.3 `reg_revocation`: "subject
-/// (family, device, member, credential nonce)", plus a key epoch of a metadata group). Ordered by
-/// kind, then by id: the order of the digest.
+/// (device, member, credential nonce)", plus a key epoch of a metadata group). Ordered by kind, then by
+/// id: the order of the digest.
 ///
-/// Caller: `RevocationRow::subject`, `RegistryRead::revocation`; S9b, S9c, S9f, S9g.
+/// Caller: `RevocationRow::subject`, `RegistryRead::revocation`; S9c, S9f, S9g.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RevocationSubject {
-    /// A token family.
-    Family(FamilyId),
     /// A device.
     Device(DeviceId),
     /// A member of an account.
@@ -527,25 +515,21 @@ pub enum RevocationSubject {
 impl Canon for RevocationSubject {
     fn put(&self, w: &mut Writer) {
         match self {
-            RevocationSubject::Family(family) => {
-                w.u8(0);
-                family.put(w);
-            }
             RevocationSubject::Device(device) => {
-                w.u8(1);
+                w.u8(0);
                 device.put(w);
             }
             RevocationSubject::Member(account, member) => {
-                w.u8(2);
+                w.u8(1);
                 account.put(w);
                 member.put(w);
             }
             RevocationSubject::CredentialNonce(nonce) => {
-                w.u8(3);
+                w.u8(2);
                 nonce.put(w);
             }
             RevocationSubject::KeyEpoch(group, epoch) => {
-                w.u8(4);
+                w.u8(3);
                 group.put(w);
                 epoch.put(w);
             }
@@ -554,14 +538,13 @@ impl Canon for RevocationSubject {
 
     fn get(r: &mut Reader<'_>) -> Result<RevocationSubject, CanonError> {
         match r.u8()? {
-            0 => Ok(RevocationSubject::Family(FamilyId::get(r)?)),
-            1 => Ok(RevocationSubject::Device(DeviceId::get(r)?)),
-            2 => Ok(RevocationSubject::Member(
+            0 => Ok(RevocationSubject::Device(DeviceId::get(r)?)),
+            1 => Ok(RevocationSubject::Member(
                 AccountId::get(r)?,
                 MemberId::get(r)?,
             )),
-            3 => Ok(RevocationSubject::CredentialNonce(CredentialNonce::get(r)?)),
-            4 => Ok(RevocationSubject::KeyEpoch(
+            2 => Ok(RevocationSubject::CredentialNonce(CredentialNonce::get(r)?)),
+            3 => Ok(RevocationSubject::KeyEpoch(
                 <MetaGroupId as Canon>::get(r)?,
                 <KeyEpoch as Canon>::get(r)?,
             )),
@@ -644,6 +627,25 @@ impl Canon for VoterSet {
 }
 
 // ---- the facts of an app principal -------------------------------------------------------------
+
+canon_struct! {
+    /// What a device named when it asked for its last credential, and which one it got. No key, no address
+    /// and no network stands here.
+    ///
+    /// Example: the row says "named 4, gave 5". A question that names 5 comes from the computer that has got
+    /// the answer. One that names 4 comes from a computer that has not got it.
+    ///
+    /// Caller: `DeviceRow::last_given`; `session::last`.
+    pub struct LastGiven {
+        /// The credential that the last question named; `None`: it named none.
+        pub named: Option<CredentialNonce>,
+        /// The credential that was given for it.
+        pub gave: CredentialNonce,
+        /// How often the registry had been restored from a backup by then. After another restore the row says
+        /// nothing about what the device has: the credentials given out since that backup are not in it.
+        pub restores: RestoreEpoch,
+    }
+}
 
 canon_struct! {
     /// The facts only an app principal has (planning/architecture.md section 5.3 `reg_member`:
@@ -809,52 +811,28 @@ registry_tables! {
         pub wipe_requested_at: Option<DayStart> => ["wipe_requested_at" DayStart Time],
         /// `last_seen`: day start.
         pub last_seen: DayStart => ["last_seen" DayStart Time],
+        /// `last_named`, `last_gave`, `last_restores`: the last refresh of the device. See [`LastGiven`].
+        /// `None`: it has not asked for a credential yet.
+        pub last_given: Option<LastGiven> => [
+            "last_named" NotATime Id,
+            "last_gave" NotATime Id,
+            "last_restores" NotATime Count
+        ],
+        /// `twice_on`: the last day on which two computers seemed to ask with the key of this device. The
+        /// person sees it in the list of the devices, and nothing is locked. `None`: never.
+        pub twice_on: Option<DayStart> => ["twice_on" DayStart Time],
         /// ADDITION (D-3): the team-log position of the `device_add` entry (`VerifyAt::ChainSeq`).
         pub added_seq: u64 => ["added_seq" NotATime Count],
         /// ADDITION (D-3): the team-log position of the `device_remove` entry.
         pub removed_seq: Option<u64> => ["removed_seq" NotATime Count],
     }
 
-    /// A row of `reg_family` (planning/architecture.md section 5.3; "today's `drive_tokens`"): a
-    /// rotating token family of a device. DRIFT D-1: the row keeps the used hashes, the generation
-    /// and the `current_used` flag of the code (the specification of the family rules).
+    /// A row of `reg_revocation` (planning/architecture.md section 5.3): a revoked device, member,
+    /// credential nonce or key epoch.
     ///
-    /// Caller: `RegistryRead::family`, `Change::PutFamily`; the `family` rules, S9b, S9c, S9g.
-    table "reg_family", pub struct FamilyRow {
-        /// `family_id`.
-        pub family: FamilyId => ["family_id" NotATime Id],
-        /// `account_id`.
-        pub account: AccountId => ["account_id" NotATime Id],
-        /// `member_id`.
-        pub member: MemberId => ["member_id" NotATime Id],
-        /// `device_id`.
-        pub device: DeviceId => ["device_id" NotATime Id],
-        /// ADDITION (D-1): the hash of the current token ("current ... token hash").
-        pub current: TokenHash => ["current" NotATime Hash],
-        /// ADDITION (D-1): the rotated-away hashes, oldest first, at most 20 ("previous ... token hash").
-        pub used: UsedHashes => ["used" NotATime Hash],
-        /// ADDITION (D-1): how many times the family rotated.
-        pub generation: Generation => ["generation" NotATime Count],
-        /// ADDITION (D-1): whether the current token was presented since it was issued.
-        pub current_used: bool => ["current_used" NotATime Flag],
-        /// ADDITION (D-1): the day the family was made.
-        pub created_at: DayStart => ["created_at" DayStart Time],
-        /// `rotated_at`: the day of the last rotation.
-        pub rotated_at: DayStart => ["rotated_at" DayStart Time],
-        /// ADDITION (D-1): the day of the last use (the idle rule reads it).
-        pub last_used: DayStart => ["last_used" DayStart Time],
-        /// `revoked_at`: the day the family was revoked.
-        pub revoked_at: Option<DayStart> => ["revoked_at" DayStart Time],
-        /// `reason`: why it was revoked.
-        pub reason: Option<RevokeReason> => ["reason" NotATime Word],
-    }
-
-    /// A row of `reg_revocation` (planning/architecture.md section 5.3): a revoked family,
-    /// device, member, credential nonce or key epoch.
-    ///
-    /// Caller: `RegistryRead::revocation`, `Change::PutRevocation`; S9b, S9c, S9f, S9g.
+    /// Caller: `RegistryRead::revocation`, `Change::PutRevocation`; S9c, S9f, S9g.
     table "reg_revocation", pub struct RevocationRow {
-        /// `subject`: family, device, member, credential nonce (or a key epoch).
+        /// `subject`: device, member, credential nonce (or a key epoch).
         pub subject: RevocationSubject => ["subject" NotATime Id],
         /// `at`: the day it was revoked.
         pub at: DayStart => ["at" DayStart Time],
@@ -863,6 +841,29 @@ registry_tables! {
         /// ADDITION (D-3): the day from which the row may be pruned (a revoked credential nonce is
         /// forgotten once the credential has expired); `None`: kept.
         pub prune_after: Option<DayStart> => ["prune_after" DayStart Time],
+    }
+
+    /// A row of `reg_invitation` (DRIFT D-3): a paid plan that waits for the first who shows its secret.
+    ///
+    /// *Example:* somebody orders a team, and the payments service signs a paper with the hash of a secret in
+    /// it. The first entry of the new team log brings the secret, and the account gets its plan in the same
+    /// step.
+    ///
+    /// The paper says what the plan is and until when it can be used. No column repeats a part of it.
+    ///
+    /// Caller: `RegistryRead::invitation`, `Change::PutInvitation`; the order of the first entry.
+    table "reg_invitation", pub struct InvitationRow {
+        /// `secret_hash`: the hash of the secret. The secret itself never comes into a log.
+        pub secret_hash: Hash48 => ["secret_hash" NotATime Hash],
+        /// `signed`: the paper of the payments service. Whoever uses the row checks its signature again, so
+        /// one that was signed with a key that was revoked since then gives no plan.
+        pub signed: SignedBytes => ["signed" NotATime Signed],
+        /// `used_by`: the account that has got the plan. `None`: nobody has shown the secret yet.
+        ///
+        /// A used row stays until its last day, so a second try with the same secret hears that it was used.
+        pub used_by: Option<AccountId> => ["used_by" NotATime Id],
+        /// `over_from`: the first day on which the paper is too old for everybody. The row goes away then.
+        pub over_from: DayStart => ["over_from" DayStart Time],
     }
 
     /// A line of an account's log (planning/architecture.md section 4.1: "Moved out of databases
@@ -990,7 +991,7 @@ registry_tables! {
 /// The one who proves signs over the connection, and the server that has the other end of it writes down
 /// which one it was. So a proof that somebody took from one connection proves nothing on another one.
 ///
-/// Caller: the commands of `session` and `devices`; the server that holds the connection fills in both.
+/// Caller: the commands of `session`; the server that holds the connection fills in both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofOnConnection {
     /// What the two ends of the connection have in common, as the server computed it itself. It never
@@ -1033,9 +1034,9 @@ impl DeviceRow {
     /// of its hardware key when the row names one. The account and the device id in the signed message
     /// are the row's own, so a proof is never checked for one device with the keys of another.
     ///
-    /// Implements planning/architecture.md section 2.4 ("refresh: device key or token").
+    /// Implements planning/architecture.md section 2.4 ("refresh").
     ///
-    /// Caller: `session` (a refresh with the device key), `devices` (the end of an enrollment).
+    /// Caller: `session` (the refresh of a device).
     pub fn check_proof(
         &self,
         purpose: ProofPurpose,

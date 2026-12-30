@@ -165,9 +165,15 @@
 //! <drive id> burst|mass` (asked), `AZDRIVE_SYNC_ANSWERED <drive id> burst mine|mass-delete
 //! delete|mass-delete keep`, `AZDRIVE_SYNC_HACKED <drive id>`, `AZDRIVE_SYNC_RENAMED <drive id>
 //! <key>`, `AZDRIVE_SYNC_FETCHED <drive id>` (cloud-only files a copy, move or download of a
-//! plain drive's own listing waited for).
+//! plain drive's own listing waited for). A storage of an account of azlin/1, by the number of the account:
+//! `AZDRIVE_SERVER_SILENT|BACK <account> <server>`, `AZDRIVE_SERVERS_NONE|AGAIN <account>` (none of its servers
+//! answers, one does again), `AZDRIVE_SPACE_SAYS <drive id> <key of the text>`, `AZDRIVE_SPACE_ANEW <drive id>`.
 //! An Azlin drive is "Read-only (payment due)" when its token server's drive status says so.
 
+#[cfg(feature = "encryption")]
+mod account_devices;
+#[cfg(feature = "encryption")]
+mod accounts;
 mod actions;
 /// One notice per user action that moves files: what it does, then how it went.
 mod transfer_actions;
@@ -197,6 +203,15 @@ mod lifecycle_tests;
 mod unlock;
 #[cfg(test)]
 mod unlock_tests;
+/// What there is to say about the servers of a storage: one is silent, or it is back.
+#[cfg(feature = "encryption")]
+mod server_watch;
+/// What there is to say about the drive of a space: the bar over it, and the notification.
+#[cfg(feature = "encryption")]
+mod space_state;
+/// "Other storage" in Add drive: an account on a storage that somebody else runs.
+#[cfg(feature = "encryption")]
+mod storage_page;
 /// The encrypted drives lock while their user is away; their transfers pause.
 mod suspend;
 #[cfg(test)]
@@ -245,6 +260,10 @@ mod add_flow;
 /// The storage operators beside Azlin: Add drive's page of them, and the way of a drive's requests to its own.
 mod operators;
 mod ui_operators;
+#[cfg(feature = "encryption")]
+mod ui_storage_page;
+#[cfg(feature = "encryption")]
+mod ui_storage_pick;
 mod way;
 /// Cash by post: the two pages, the waiting line, a claim code picked up, the daily look.
 mod cash;
@@ -1264,6 +1283,9 @@ pub(crate) enum Popup {
     /// The versions of a file on an encrypted drive.
     #[cfg(feature = "encryption")]
     Versions(Box<versions::Dialog>),
+    /// The computers of the account of a space.
+    #[cfg(feature = "encryption")]
+    Devices(Box<account_devices::Dialog>),
     /// The folder sync's dialogs: pairing a drive with a folder, a conflict (D52), stopping.
     Sync(sync_view::SyncDialog),
     /// "Restore as of..." of an Azlin drive: the time typed, why not, a restore on its way.
@@ -1600,6 +1622,9 @@ pub(crate) struct DriveState {
     pub redemptions: periods::Schedule,
     /// The drives' storage and token server problems as the user sees them.
     pub problems: problems::Problems,
+    /// What the notifications have told of the drives of spaces.
+    #[cfg(feature = "encryption")]
+    pub space_told: space_state::Told,
     /// The drives with a recovery-key lockdown pending, and until when (seconds since 1970):
     /// the bar with Cancel over the drive in view.
     pub pending_lockdowns: HashMap<String, u64>,
@@ -2783,8 +2808,8 @@ pub(crate) fn unlock(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, 
     }
     let name = s.slots[index].entry.name.clone();
     let reading = Phrase::new("azdrive-keyring-reading").arg("name", name.as_str());
-    if s.slots[index].entry.operator().is_some() {
-        // The card of its storage operator is read too, and that is a worker's: one round at a time.
+    if s.slots[index].entry.operator().is_some() || s.slots[index].entry.space().is_some() {
+        // The card of its storage operator is read too, or its account signs in, and that is a worker's: one round at a time.
         s.unlocks.needs_user(&drive_id);
         s.info(reading);
         if !s.unlocks.after_this_round() {
@@ -3195,7 +3220,8 @@ pub(crate) fn check_secret(entry: &DriveEntry, secret: &str) -> Result<(), Strin
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         }
-        DriveLocation::Local { .. } => Ok(()),
+        // The keyring holds no text for it: a worker opens it with its account ([`accounts`]).
+        DriveLocation::Local { .. } | DriveLocation::Space { .. } => Ok(()),
     }
 }
 
@@ -4271,6 +4297,8 @@ pub(crate) extern "C" fn on_job_done(
             refresh = sync_jobs::on_outcome(&mut info, &handle, s, outcome);
         }
         Outcome::KeysRead(read) => unlock::round_read(&mut info, &handle, s, read),
+        #[cfg(feature = "encryption")]
+        Outcome::BeganAnew { drive_id, done } => space_state::began_anew(&mut info, &handle, s, &drive_id, done),
         Outcome::DriveRestored {
             drive_id,
             as_of,
@@ -4288,6 +4316,10 @@ pub(crate) extern "C" fn on_job_done(
             code,
             result,
         } => add_flow::joined(&mut info, &handle, s, serial, &code, result),
+        #[cfg(feature = "encryption")]
+        Outcome::Storage { serial, done } => add_flow::storage_done(&mut info, &handle, s, serial, done),
+        #[cfg(feature = "encryption")]
+        Outcome::Devices(outcome) => account_devices::done(s, outcome),
         Outcome::Operators { serial, done } => add_flow::operators_done(&mut info, &handle, s, serial, done),
     }
     // A dialog that waited for the one before it (a new drive's recovery sheet, an answer that
@@ -4815,6 +4847,8 @@ impl DriveState {
             outside: outside::Outside::of_this_run(),
             redemptions: periods::Schedule::default(),
             problems: problems::Problems::default(),
+            #[cfg(feature = "encryption")]
+            space_told: space_state::Told::default(),
             pending_lockdowns: HashMap::new(),
             devices: HashMap::new(),
             renewals: HashMap::new(),
@@ -5095,6 +5129,8 @@ pub fn start() {
     // The keyrings, behind ONE closed gate: nothing of the start touches the system's keyring, and
     // the first action of the person that needs a credential opens it (`keyrings.rs`).
     let keyrings = keyrings::Keyrings::closed();
+    #[cfg(feature = "encryption")]
+    let keyrings = keyrings.with_accounts(accounts::Accounts::beside(drives_file.as_deref()));
     // The caches' folder: `--cache-dir`, else AzDrive's in the user's cache folder; none in a
     // `--shot` run without the switch. The drives' index copies (encryption) live there too.
     let cache_dir = match &args.cache_dir {

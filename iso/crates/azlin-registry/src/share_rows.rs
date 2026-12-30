@@ -19,6 +19,9 @@
 
 pub mod forms;
 
+#[cfg(test)]
+pub mod example;
+
 use std::ops::Bound;
 
 use azlin_content::PackName;
@@ -568,14 +571,32 @@ impl Canon for RequestNow {
     }
 }
 
-impl Canon for DropRow {
+impl Canon for Coming {
     fn put(&self, w: &mut Writer) {
-        let Coming { sent, first } = &self.what;
+        let Coming { sent, first } = self;
         w.raw(sent.request.as_bytes());
         w.raw(sent.drop.as_bytes());
         w.u64(sent.length);
         w.raw(sent.hash.as_bytes());
         first.map(|first| *first.as_bytes()).put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Coming, CanonError> {
+        Ok(Coming {
+            sent: Sent {
+                request: get_request(r)?,
+                drop: get_drop(r)?,
+                length: r.u64()?,
+                hash: PackName::from_bytes(r.array::<32>()?),
+            },
+            first: Option::<[u8; 16]>::get(r)?.map(DropId::from_bytes),
+        })
+    }
+}
+
+impl Canon for DropRow {
+    fn put(&self, w: &mut Writer) {
+        self.what.put(w);
         self.at.put(w);
         w.u8(match self.counts {
             Counts::WhileItLies => 1,
@@ -585,15 +606,7 @@ impl Canon for DropRow {
 
     fn get(r: &mut Reader<'_>) -> Result<DropRow, CanonError> {
         Ok(DropRow {
-            what: Coming {
-                sent: Sent {
-                    request: get_request(r)?,
-                    drop: get_drop(r)?,
-                    length: r.u64()?,
-                    hash: PackName::from_bytes(r.array::<32>()?),
-                },
-                first: Option::<[u8; 16]>::get(r)?.map(DropId::from_bytes),
-            },
+            what: Coming::get(r)?,
             at: LeaderTime::get(r)?,
             counts: match r.u8()? {
                 1 => Counts::WhileItLies,

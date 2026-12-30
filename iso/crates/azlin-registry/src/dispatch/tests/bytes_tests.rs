@@ -2,6 +2,8 @@
 
 use std::fmt::Debug;
 
+use azlin_cluster_map::fixture;
+use azlin_cluster_map::map::Rule;
 use azlin_contract::{DriveAccess, ReadOnlyWhy};
 use azlin_creds::{certify, SeedSigner};
 use azlin_keys::UnixTime;
@@ -15,13 +17,16 @@ use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use super::support::TODAY;
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
 use crate::devices;
+use crate::dispatch::map::{MapCmd, MapRefused, MapReply, SentMap};
+use crate::dispatch::team_log::due::{Contradicts, TeamsSettled};
 use crate::dispatch::tick::{TickCmd, Ticked};
 use crate::dispatch::{Answer, Broken, Command, Refresh, Stopped};
+use crate::entries::LogOf;
 use crate::error::Invariant;
 use crate::keys::{EpochPin, KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
 use crate::rows::{AccountState, Holds, KeyFailure, KeyKind, RevokeReason};
@@ -116,8 +121,23 @@ fn orders() -> Vec<Command> {
         Command::Tick(TickCmd {
             limit: PageLimit::MAX,
         }),
+        Command::Map(MapCmd::First {
+            issuer: fixture::issuer(),
+            map: map(),
+        }),
+        Command::Map(MapCmd::Next(map())),
     ]);
     orders
+}
+
+/// A signed map of one server.
+fn map() -> SentMap {
+    let key = fixture::map_key(1);
+    let map = fixture::grid(1, 1, 1, Rule::ONE_SERVER, fixture::even);
+    SentMap {
+        row: key.sign(&map).expect("a signature"),
+        key: fixture::vouched(&key, 5),
+    }
 }
 
 fn key_orders() -> Vec<KeyCmd> {
@@ -246,6 +266,12 @@ fn answers() -> Vec<Answer> {
             .map(|why| Answer::Refresh(RefreshOutcome::Refused(why))),
     );
     answers.extend(stopped.into_iter().map(Answer::Stopped));
+    answers.extend(
+        [MapReply::Taken, MapReply::Settled, MapReply::Same]
+            .into_iter()
+            .chain(MapRefused::VARIANTS.map(MapReply::Refused))
+            .map(Answer::Map),
+    );
     answers.extend(accounts.into_iter().map(Answer::Account));
     answers.extend([
         Answer::KeyRevocation(KeyRevocationOutcome::Done(KeyRevocationReply {
@@ -257,6 +283,15 @@ fn answers() -> Vec<Answer> {
         Answer::GroupKey(KeyOutcome::Stale),
         Answer::GroupKey(KeyOutcome::Refused(KeyRefusal::NoSuchEpoch)),
         Answer::Tick(Ticked {
+            teams: Ok(TeamsSettled {
+                settled: 9,
+                contradictions: vec![Contradicts {
+                    account: fx.account,
+                    log: LogOf::Team,
+                    broken: broken.clone(),
+                }],
+                more: true,
+            }),
             holds: Ok(devices::SweepReport {
                 activated: 1,
                 expired: 2,
@@ -270,6 +305,10 @@ fn answers() -> Vec<Answer> {
                 more: false,
             }),
             revocations: Err(broken),
+            invitations: Ok(InvitationSweep {
+                gone: 11,
+                more: true,
+            }),
             accounts: Ok(AccountSweep {
                 stepped: 7,
                 purge_due: vec![fx.account],
@@ -332,7 +371,7 @@ fn an_order_stands_in_the_log_with_these_bytes() {
     let stopped = Answer::Stopped(Stopped::AnotherKeyIsActive);
     assert_eq!(to_vec(&stopped), [0, 3]);
     assert!(from_slice::<Command>(&[0]).is_err());
-    assert!(from_slice::<Command>(&[15]).is_err());
+    assert!(from_slice::<Command>(&[16]).is_err());
 }
 
 #[test]
