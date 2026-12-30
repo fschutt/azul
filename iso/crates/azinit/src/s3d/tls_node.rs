@@ -204,7 +204,7 @@ pub fn fetch_due(every: i64, fetched_at: Option<i64>, has_own: bool, now: i64) -
 
 /// The node's request row, written.
 async fn publish(node: &Node, csr_pem: &str, names: &[String], at: i64) -> Result<(), String> {
-    let req = TlsRequest::sign(&node.cfg.seed, node.control.node_id, csr_pem, names, at)?;
+    let req = TlsRequest::sign(&node.store_keys, node.control.node_id, csr_pem, names, at)?;
     let c = node
         .control
         .client()

@@ -4,18 +4,25 @@
 //! |---|---|
 //! | `account/account.json` | the line of the storage with the number of the account, and the spaces that this computer knows. No secret. |
 //! | `account/credential` | what the servers gave last. It names a key of this computer and is worth nothing without that key. |
+//! | `account/people.json` | for which people that this person has invited the six words were compared. No secret. |
 //! | `account/client/` | the client: which entries and heads it has seen, and which uploads are on their way |
 //! | `account/spaces/<number>/` | the copy of the index of one space |
+//! | `account-left/` | the same after somebody has signed out here, until it is deleted |
 //! | the keychain ([`AccountFolder::with_keys`]) | the keys of this computer, and a new account or a new person until the servers have it |
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use azlin_client::{
     enroll::{NewAccount, NoEntry, OwnDevice},
     first::{begin, AccountAddress, AccountNumber, AzlinText, Begun, StorageAddress, Way},
     Client, ClientSettings, NoStart, NotDone, Trouble,
 };
-use azlin_seams::SpaceId;
+use azlin_seams::{MemberId, SpaceId};
 use azul_storage::{keyring::KeyringStore, runtime::block_on};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
@@ -28,8 +35,10 @@ use crate::{
 };
 
 const DIR: &str = "account";
+const LEFT: &str = "account-left";
 const RECORD: &str = "account.json";
 const CREDENTIAL: &str = "credential";
+const PEOPLE: &str = "people.json";
 const CLIENT: &str = "client";
 const SPACES: &str = "spaces";
 const LOCKS: &str = "locks";
@@ -53,6 +62,9 @@ pub enum Here {
     Opening(AccountAddress),
     /// Somebody was invited into this account. Her keys are drawn, and whoever invited her has not let her in yet, or nobody knows it.
     Coming(AccountAddress),
+    /// Somebody who is in the account has let this computer in, and it counts when a wait is over. [`ThisDevice::open`](super::ThisDevice::open)
+    /// goes on with it.
+    LetIn(AccountAddress),
     /// Somebody came with the paper or with two cards. This computer was let in with them, and it counts when the wait is over.
     Back(AccountAddress),
     /// This computer is one of the devices of an account. Whether it still is, only the servers know.
@@ -63,6 +75,8 @@ pub enum Here {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub address: AccountAddress,
+    /// The person whose computer this is.
+    pub member: MemberId,
     /// The spaces whose drive this computer can open. The first one came with the account.
     pub spaces: Vec<SpaceId>,
 }
@@ -87,6 +101,11 @@ pub fn here(folder: &AccountFolder) -> Result<Here, Fault> {
             ..
         }) => Here::Coming(address),
         Some(Record {
+            stage: Stage::LetIn,
+            address,
+            ..
+        }) => Here::LetIn(address),
+        Some(Record {
             stage: Stage::Back,
             address,
             ..
@@ -94,9 +113,14 @@ pub fn here(folder: &AccountFolder) -> Result<Here, Fault> {
         Some(Record {
             stage: Stage::In,
             address,
+            member,
             spaces,
             ..
-        }) => Here::In(Account { address, spaces }),
+        }) => Here::In(Account {
+            address,
+            member: member.ok_or_else(|| folder.odd_record())?,
+            spaces,
+        }),
     })
 }
 
@@ -173,6 +197,7 @@ fn not_started(why: NoStart) -> Fault {
 pub(super) enum Stage {
     Opening,
     Coming,
+    LetIn,
     Back,
     In,
 }
@@ -182,6 +207,8 @@ pub(super) enum Stage {
 pub(super) struct Record {
     pub(super) address: AccountAddress,
     pub(super) stage: Stage,
+    /// Known when this computer is in the account.
+    pub(super) member: Option<MemberId>,
     pub(super) spaces: Vec<SpaceId>,
     /// The number of a space that was sent to the servers, without an answer yet.
     pub(super) making: Option<SpaceId>,
@@ -193,6 +220,7 @@ struct Written {
     form: u32,
     line: String,
     stage: Stage,
+    member: Option<String>,
     spaces: Vec<String>,
     making: Option<String>,
 }
@@ -203,6 +231,7 @@ impl Record {
             form: FORM,
             line: self.address.to_string(),
             stage: self.stage,
+            member: self.member.as_ref().map(MemberId::to_string),
             spaces: self.spaces.iter().map(SpaceId::to_string).collect(),
             making: self.making.as_ref().map(SpaceId::to_string),
         }
@@ -221,9 +250,14 @@ impl Record {
             Some(space) => Some(space.parse().ok()?),
             None => None,
         };
+        let member = match &written.member {
+            Some(member) => Some(member.parse().ok()?),
+            None => None,
+        };
         Some(Record {
             address,
             stage: written.stage,
+            member,
             spaces: spaces.collect::<Option<_>>()?,
             making,
         })
@@ -242,13 +276,12 @@ enum Named {
 }
 
 impl Named {
-    fn entry(self, address: &AccountAddress) -> String {
-        let word = match self {
+    fn word(self) -> &'static str {
+        match self {
             Named::New => "new",
             Named::Person => "person",
             Named::Device => "device",
-        };
-        format!("azlin-account/{}/{word}", address.account)
+        }
     }
 }
 
@@ -258,12 +291,14 @@ impl Named {
 pub struct AccountFolder {
     state: StateDir,
     keys: Arc<dyn KeyringStore>,
+    program: Option<&'static str>,
 }
 
 impl std::fmt::Debug for AccountFolder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AccountFolder")
             .field("state", &self.state)
+            .field("program", &self.program)
             .finish_non_exhaustive()
     }
 }
@@ -276,6 +311,7 @@ impl AccountFolder {
         AccountFolder {
             state: state.clone(),
             keys: Arc::new(state.secrets()),
+            program: None,
         }
     }
 
@@ -283,6 +319,28 @@ impl AccountFolder {
     #[must_use]
     pub fn with_keys(self, keys: Arc<dyn KeyringStore>) -> AccountFolder {
         AccountFolder { keys, ..self }
+    }
+
+    /// The keys get the name of this program in the keychain. A program needs that when it shares the keychain with AzDrive and is a device of its
+    /// own. Example: AzDrive and AzMail of one person are two devices in the same account. Under one name, the one that signs in later would write
+    /// its keys over those of the other, and AzDrive would start the next time with the keys of AzMail.
+    ///
+    /// The name stays the same for as long as the program exists: under another one it does not find its keys any more.
+    #[must_use]
+    pub fn of_program(self, program: &'static str) -> AccountFolder {
+        AccountFolder {
+            program: Some(program),
+            ..self
+        }
+    }
+
+    /// The name of a secret in the keychain.
+    fn entry(&self, named: Named, address: &AccountAddress) -> String {
+        let (account, word) = (address.account, named.word());
+        match self.program {
+            Some(program) => format!("azlin-account/{account}/{program}/{word}"),
+            None => format!("azlin-account/{account}/{word}"),
+        }
     }
 
     fn dir(&self) -> PathBuf {
@@ -293,6 +351,10 @@ impl AccountFolder {
         self.dir().join(CREDENTIAL)
     }
 
+    pub(super) fn people(&self) -> PathBuf {
+        self.dir().join(PEOPLE)
+    }
+
     pub(super) fn space(&self, space: SpaceId) -> PathBuf {
         self.dir().join(SPACES).join(space.to_string())
     }
@@ -301,8 +363,8 @@ impl AccountFolder {
         LockDir::new(self.dir().join(LOCKS))
     }
 
-    /// Whoever changes the record or the keys holds this.
-    fn alone(&self) -> Result<HeldLock, Fault> {
+    /// Whoever changes the record, the keys or the file of the people holds this.
+    pub(super) fn alone(&self) -> Result<HeldLock, Fault> {
         let held = self.locks().lock(RECORD, OTHER_WRITES);
         held.map_err(|why| {
             if why.is_busy() {
@@ -315,17 +377,22 @@ impl AccountFolder {
 
     /// What stands in the folder. `None`: there is no account.
     pub(super) fn record(&self) -> Result<Option<Record>, Fault> {
-        let path = self.dir().join(RECORD);
-        let Some(written) = read_json::<Written>(&path)? else {
+        self.record_in(&self.dir())
+    }
+
+    fn record_in(&self, dir: &Path) -> Result<Option<Record>, Fault> {
+        let Some(written) = read_json::<Written>(&dir.join(RECORD))? else {
             return Ok(None);
         };
-        let odd = || {
-            Fault::Computer(format!(
-                "{} was written by another version of this program",
-                path.display()
-            ))
-        };
-        Record::of(&written).ok_or_else(odd).map(Some)
+        let record = Record::of(&written).ok_or_else(|| self.odd_record())?;
+        Ok(Some(record))
+    }
+
+    fn odd_record(&self) -> Fault {
+        Fault::Computer(format!(
+            "{} was written by another version of this program",
+            self.dir().join(RECORD).display()
+        ))
     }
 
     fn write(&self, record: &Record) -> Result<(), Fault> {
@@ -353,10 +420,11 @@ impl AccountFolder {
         storage: &StorageAddress,
         draw: impl FnOnce() -> Result<NewAccount, Fault>,
     ) -> Result<(AccountAddress, NewAccount), Fault> {
-        let _alone = self.alone()?;
+        let alone = self.alone()?;
+        self.clears(&alone)?;
         match self.record()? {
             Some(Record {
-                stage: Stage::In | Stage::Coming | Stage::Back,
+                stage: Stage::In | Stage::Coming | Stage::LetIn | Stage::Back,
                 ..
             }) => Err(Fault::HasAccount),
             Some(Record {
@@ -381,6 +449,7 @@ impl AccountFolder {
                 self.write(&Record {
                     address,
                     stage: Stage::Opening,
+                    member: None,
                     spaces: Vec::new(),
                     making: None,
                 })?;
@@ -412,6 +481,24 @@ impl AccountFolder {
         Ok(OwnDevice::from_secret_bytes(&kept)?)
     }
 
+    /// Keeps the keys of a computer that was let in and has to wait. When this program ends today, the next one goes on with them tomorrow: with
+    /// new keys it would have to wait anew.
+    pub(super) fn waits(&self, address: &AccountAddress, own: &OwnDevice) -> Result<(), Fault> {
+        let mine = own.to_secret_bytes();
+        let kept = self.begin_with(Stage::LetIn, Named::Device, *address, || Ok(mine.clone()))?;
+        if *kept == *mine {
+            Ok(())
+        } else {
+            // An earlier try waits here already, and it is nearer to its end.
+            Err(Fault::HasAccount)
+        }
+    }
+
+    /// Forgets them. Whoever let this computer in has taken it out again, or the person gives up.
+    pub(super) fn forgets_let_in(&self, address: &AccountAddress) -> Result<(), Fault> {
+        self.forgets(Stage::LetIn, Named::Device, address)
+    }
+
     /// Keeps a secret and writes down for which account it is, or gives the one that is there for the same account and the same step.
     fn begin_with(
         &self,
@@ -420,7 +507,8 @@ impl AccountFolder {
         address: AccountAddress,
         draw: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, Fault>,
     ) -> Result<Zeroizing<Vec<u8>>, Fault> {
-        let _alone = self.alone()?;
+        let alone = self.alone()?;
+        self.clears(&alone)?;
         match self.record()? {
             Some(there) if there.stage == stage && there.address.account == address.account => {
                 self.secret(named, &there.address)?.ok_or(Fault::HalfOpened)
@@ -433,6 +521,7 @@ impl AccountFolder {
                 self.write(&Record {
                     address,
                     stage,
+                    member: None,
                     spaces: Vec::new(),
                     making: None,
                 })?;
@@ -463,18 +552,59 @@ impl AccountFolder {
         std::fs::remove_file(self.dir().join(RECORD))
             .map_err(|why| Fault::Computer(why.to_string()))?;
         self.keys
-            .delete(&named.entry(address))
+            .delete(&self.entry(named, address))
             .map_err(Fault::Keychain)
     }
 
-    /// Writes down that this computer is in an account, with its keys.
+    /// Deletes what this computer has of the account: its keys, the credential, what the client has seen, and the copies of the indexes. The
+    /// files of a synced folder lie elsewhere and stay. Nobody has the folder open: the client is stopped.
+    pub(super) fn leaves(&self) -> Result<(), Fault> {
+        self.lays_aside()?;
+        self.clears(&self.alone()?)
+    }
+
+    /// Goes on with [`AccountFolder::leaves`] when the program ended in the middle of it.
+    pub(super) fn finishes_leaving(&self) -> Result<(), Fault> {
+        self.clears(&self.alone()?)
+    }
+
+    /// In one step of the disk the folder belongs to nobody. If the parts were deleted one by one and the program ended in between, there would be an
+    /// account here that has no keys.
+    pub(super) fn lays_aside(&self) -> Result<(), Fault> {
+        self.finishes_leaving()?;
+        std::fs::rename(self.dir(), self.left_behind())
+            .map_err(|why| Fault::Computer(why.to_string()))
+    }
+
+    fn left_behind(&self) -> PathBuf {
+        self.state.path().join(LEFT)
+    }
+
+    /// Deletes what [`AccountFolder::lays_aside`] has left. It is done before new keys are written, also in [`AccountFolder::is_in`]: for the same
+    /// account they have the same names in the keychain, and later this would delete the new ones.
+    fn clears(&self, _alone: &HeldLock) -> Result<(), Fault> {
+        let left = self.left_behind();
+        if let Some(record) = self.record_in(&left)? {
+            for named in [Named::New, Named::Person, Named::Device] {
+                let gone = self.keys.delete(&self.entry(named, &record.address));
+                gone.map_err(Fault::Keychain)?;
+            }
+        }
+        match std::fs::remove_dir_all(&left) {
+            Err(why) if why.kind() != ErrorKind::NotFound => Err(Fault::Computer(why.to_string())),
+            Ok(()) | Err(_) => Ok(()),
+        }
+    }
+
+    /// Writes down that this computer is in an account, with its keys and whose computer it is.
     pub(super) fn is_in(
         &self,
         address: AccountAddress,
-        own: &OwnDevice,
+        (own, member): (&OwnDevice, MemberId),
         spaces: Vec<SpaceId>,
     ) -> Result<(), Fault> {
-        let _alone = self.alone()?;
+        let alone = self.alone()?;
+        self.clears(&alone)?;
         if let Some(Record {
             stage: Stage::In, ..
         }) = self.record()?
@@ -485,6 +615,7 @@ impl AccountFolder {
         self.write(&Record {
             address,
             stage: Stage::In,
+            member: Some(member),
             spaces,
             making: None,
         })?;
@@ -493,7 +624,7 @@ impl AccountFolder {
             .into_iter()
             .try_for_each(|named| {
                 self.keys
-                    .delete(&named.entry(&address))
+                    .delete(&self.entry(named, &address))
                     .map_err(Fault::Keychain)
             })
     }
@@ -514,7 +645,7 @@ impl AccountFolder {
         }
         let text = Zeroizing::new(URL_SAFE_NO_PAD.encode(secret));
         self.keys
-            .set(&named.entry(address), &text)
+            .set(&self.entry(named, address), &text)
             .map_err(Fault::Keychain)
     }
 
@@ -525,7 +656,7 @@ impl AccountFolder {
     ) -> Result<Option<Zeroizing<Vec<u8>>>, Fault> {
         let kept = self
             .keys
-            .get(&named.entry(address))
+            .get(&self.entry(named, address))
             .map_err(Fault::Keychain)?;
         let Some(text) = kept.map(Zeroizing::new) else {
             return Ok(None);
@@ -545,3 +676,7 @@ fn address_of(storage: &StorageAddress, new: &NewAccount) -> AccountAddress {
         account: AccountNumber::from_bytes(*new.account().as_bytes()),
     }
 }
+
+#[cfg(test)]
+#[path = "folder_test.rs"]
+mod tests;

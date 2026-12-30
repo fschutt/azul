@@ -1,0 +1,16 @@
+# row: time-of-the-group
+# why: a server forgets the entries of its log that do not count yet, and refuses the message that says that they count
+# killers: azinit:s3d::raft::members_test::an_entry_that_is_in_the_log_and_does_not_count_yet_lets_the_next_one_in
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-ONLY-WHAT-WAS-APPLIED.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -2018,7 +2018,8 @@
+     ) -> Result<(), NotAppended> {
+         let counts = |index: u64| req.leader_commit.is_some_and(|at| index <= at.index);
+         let taken = *self.taken.lock().unwrap_or_else(|p| p.into_inner());
+-        let (mut ahead, mut reached) = (None, taken.before(sent));
++        let _ = taken.before(sent);
++        let (mut ahead, mut reached) = (None, LeaderTime::from_secs(0));
+         for (entry, time) in sent.entries() {
+             if counts(entry.index) {
+                 reached = reached.max(*time);

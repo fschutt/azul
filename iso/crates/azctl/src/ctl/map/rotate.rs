@@ -242,7 +242,12 @@ async fn sign_words_again(ctl: &Ctl, key: &MapKey, signed: &mut Signed) -> anyho
     if !clusters(ctl).await?.contains(&cluster) {
         return Ok(());
     }
-    let SignedAgain { lists, ends, left } = match dbmove::sign_lists_again(ctl, key).await {
+    let SignedAgain {
+        lists,
+        ends,
+        orders,
+        left,
+    } = match dbmove::sign_lists_again(ctl, key).await {
         Ok(again) => again,
         Err(e) if out::kind_of(&e) == out::REFUSED => {
             signed.warnings.push(format!(
@@ -255,6 +260,9 @@ async fn sign_words_again(ctl: &Ctl, key: &MapKey, signed: &mut Signed) -> anyho
     signed.servers = lists;
     signed.warnings.extend(ends.into_iter().map(|end| {
         format!("signed again: {end}. If nobody here has ended it, somebody else had the old map key, and a new key has to take the place of this one")
+    }));
+    signed.warnings.extend(orders.into_iter().map(|order| {
+        format!("signed again: {order}. If nobody here has ordered it, somebody else had the old map key: take the order back")
     }));
     signed.warnings.extend(left);
     Ok(())

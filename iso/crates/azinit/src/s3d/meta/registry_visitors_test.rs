@@ -5,7 +5,7 @@ use azlin_linkpass::guesses::GUESSES_OF_ONE;
 use azlin_linkpass::{Challenge, CHALLENGE_LEN, COST_LINK};
 use azlin_links::{ChangeMark, Changed, Pauses};
 use azlin_regbase::{DropId, LogIndex, MetaGroupId, RequestId, SpaceId};
-use azlin_registry::check::Who;
+use azlin_registry::check::{SignedWith, Who};
 use azlin_registry::share_rows::{ShareFact, ShareRowOf};
 use azlin_registry::{ApplyCtx, Change};
 use azlin_wire::ids::ObjectName;
@@ -216,6 +216,10 @@ fn with_its_credential(open: &OpenLink) -> Known {
             device: claims.device,
         },
         nonce: claims.nonce,
+        signed_with: SignedWith {
+            group: paper.certificate().group,
+            epoch: claims.key_epoch,
+        },
         rules: claims.policy_epoch,
         place: claims.place,
         reach: Reach::Only(claims.scopes.clone().unwrap()),

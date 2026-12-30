@@ -5,8 +5,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use azlin_cluster_map::fixture::{even, grid, map_key};
+use azlin_cluster_map::fixture::{even, grid, map_key, pay_at};
 use azlin_cluster_map::map::{Rule, SignUp};
+use azlin_escalate_e2::people::{party, Dice, Passkey};
 use azlin_keys::strong::hierarchy::group_ctx;
 use azlin_keys::strong::names::NamesKey;
 use azlin_keys::strong::person::{PersonKey, WrapName};
@@ -23,12 +24,15 @@ use azlin_seams::{
 };
 use azlin_teamlog::{
     account_number, canonical_of, entry_bytes, entry_hash, invite_hash, AccountRandom,
-    DecodedEntry, InviteSecret, NextMemberKeys, Op, PublicKeys, Role, Signer, TeamState, WayKeys,
-    Which, Wipe, TEAM_LOG_DOMAIN,
+    DecodedEntry, InviteSecret, NextMemberKeys, Op, PasskeyParty, PublicKeys, Role, Signer,
+    TeamState, WayKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
-use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapAdded, WrapKind, WrappedKey};
+use azlin_wire::verbs::{
+    CalledDamaged, KeyOf, KeysOf, MissingWrap, SpaceKeyGet, TeamChange, TeamEntry, WrapAdded,
+    WrapKind, WrappedKey,
+};
 use azul_crypto::policy::Policy as SealingRules;
 
 use super::door::{look_at, Stays};
@@ -39,15 +43,17 @@ use super::state::{team_now, TeamStates};
 use super::{AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::account::{EntitlementError, EntitlementFacts, EntitlementVerifier};
 use crate::apply::{Applied, ApplyCtx, Sure};
+use crate::check::Who;
 use crate::cluster_rows::{RevokedKeys, TakenMap};
+use crate::dispatch::spaces::give::{given, Given, NotGiven};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::tick::{tick, TickCmd, Ticked};
 use crate::dispatch::{apply, Answer, Checks, Command, Entry};
 use crate::entries::LogMark;
 use crate::error::ApplyError;
 use crate::rows::InvitationRow;
-use crate::store::{Change, PageLimit, RegistryRead};
-use crate::team_rows::{TeamFact, TeamRowOf};
+use crate::store::{Change, MemRegistry, PageLimit, RegistryRead};
+use crate::team_rows::{TeamFact, TeamKeyOf, TeamRowKey, TeamRowOf};
 use crate::testkit::{Fixture, SeededEntropy};
 
 /// The owner. A key, a device and a person of the tests are named by a number: Alice has the numbers from 1 to 9.
@@ -71,6 +77,8 @@ pub const MALLORY: u8 = 21;
 pub const COMPANY: u8 = 31;
 /// The key of the group "sales".
 pub const SALES: u8 = 41;
+/// The key of the group "europe".
+pub const EUROPE: u8 = 42;
 
 const RANDOM: AccountRandom = AccountRandom::from_bytes([0x5a; AccountRandom::LEN]);
 
@@ -125,11 +133,20 @@ pub fn id(keys: &PublicKeys) -> KeyId {
     KeyId::of_sealing(keys.columns().suite(), keys.columns().kem_pub())
 }
 
+/// Whose finger lies on the passkey while an order is signed.
+#[derive(Clone, Copy)]
+pub enum Finger {
+    /// A program could have sent the order.
+    Nobodys,
+    Alices,
+}
+
 /// An order, who signs it, and which devices sign along.
 #[derive(Clone)]
 pub struct Says {
     pub by: u8,
     pub along: Vec<u8>,
+    pub finger: Finger,
     pub op: Op,
 }
 
@@ -137,7 +154,16 @@ pub fn says(by: u8, op: Op) -> Says {
     Says {
         by,
         along: Vec::new(),
+        finger: Finger::Nobodys,
         op,
+    }
+}
+
+/// The same, and Alice puts her finger on her passkey.
+pub fn alice_says(op: Op) -> Says {
+    Says {
+        finger: Finger::Alices,
+        ..says(ALICES_LAPTOP, op)
     }
 }
 
@@ -233,9 +259,15 @@ pub struct Bed {
     pub restores: RestoreEpoch,
     /// Whether the servers agree how late it is.
     sure: Sure,
+    /// The app draws an account of this kind.
+    pub draws: AccountKind,
     teams: Box<dyn TeamStates>,
     keys: BTreeMap<u8, Keys>,
     signatures: SetVerifier,
+    /// Alice has it, and it counts when it stands in the log ([`Bed::alice_gets_a_passkey`]).
+    passkey: Passkey,
+    /// For whom this passkey is made.
+    apps: PasskeyParty,
     entropy: RefCell<SeededEntropy>,
 }
 
@@ -243,6 +275,13 @@ impl Bed {
     /// An account that has a row and no entry yet.
     pub fn empty() -> Bed {
         Bed::with(Box::new(RecentTeams::new(8)))
+    }
+
+    /// Nobody has paid for the account of Alice, and the storage does not know its number.
+    pub fn without_a_row() -> Bed {
+        let mut bed = Bed::empty();
+        bed.fx.reg = MemRegistry::new();
+        bed
     }
 
     pub fn with(teams: Box<dyn TeamStates>) -> Bed {
@@ -260,6 +299,7 @@ impl Bed {
             MALLORY,
             COMPANY,
             SALES,
+            EUROPE,
         ];
         let keys: BTreeMap<u8, Keys> = all.map(|number| (number, Keys::of(number))).into();
         let mut fx = Fixture::new();
@@ -273,9 +313,12 @@ impl Bed {
             end: None,
             restores: RestoreEpoch::ZERO,
             sure: Sure::Agreed,
+            draws: AccountKind::Team,
             teams,
             keys,
             signatures: document_verifier(),
+            passkey: Passkey::draw(&mut Dice::new(0x7061_7373)).expect("a key of fixed bytes"),
+            apps: party(),
             entropy: RefCell::new(SeededEntropy::new(0x7465_616d)),
         }
     }
@@ -306,6 +349,16 @@ impl Bed {
         self.must(self.invited(), join, now + 1);
     }
 
+    /// Alice puts a passkey into her list. No finger stands behind this order yet, so it counts a day later.
+    pub fn alice_gets_a_passkey(&mut self, now: u64) {
+        let order = Op::PasskeysSet {
+            member: member(ALICE),
+            passkeys: BTreeMap::from([self.passkey.listed().expect("a key of a passkey")]),
+        };
+        let change = self.change(vec![says(ALICES_LAPTOP, order)], Vec::new(), now);
+        self.must(AddsAs::Member, change, now);
+    }
+
     fn known(&self, number: u8) -> &Keys {
         self.keys.get(&number).expect("a key of the tests")
     }
@@ -334,6 +387,7 @@ impl Bed {
     pub fn map_says(&mut self, sign_up: SignUp) {
         let mut map = grid(1, 1, 1, Rule::ONE_SERVER, even);
         map.sign_up = sign_up;
+        map.pay_at = pay_at();
         let row = map_key(1).sign(&map).expect("a signature");
         let taken = TakenMap::of(&row, &map, RevokedKeys::default());
         self.fx.reg.seed(&[Change::PutTakenMap(taken)]);
@@ -377,7 +431,7 @@ impl Bed {
             device_keys: self.public(first),
             random: RANDOM,
             names_key: self.names_key().id(),
-            policy: Policy::defaults(AccountKind::Team),
+            policy: Policy::defaults(self.draws),
         }
     }
 
@@ -727,14 +781,19 @@ impl Bed {
             signatures: sign(*by),
         });
         let signatures = sign(says.by).as_bytes().to_vec();
+        let hash = entry_hash(&bytes);
+        let passkeys = match says.finger {
+            Finger::Nobodys => Vec::new(),
+            Finger::Alices => vec![self.passkey.yes(&hash).expect("the answer of a passkey")],
+        };
         let entry = TeamEntry {
             cosigners: List::new(along.collect()).expect("a few signers"),
             signatures: Signatures::new(signatures).expect("one set of signatures"),
-            passkeys: List::new(Vec::new()).expect("no passkey"),
+            passkeys: List::new(passkeys).expect("one passkey at most"),
             names: Setting::Unset,
             entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
         };
-        (entry, seq, entry_hash(&bytes))
+        (entry, seq, hash)
     }
 
     // ---- what the registry does ----
@@ -788,6 +847,72 @@ impl Bed {
         says
     }
 
+    /// What becomes of the word of a device that the wrap at this place does not open. When it is to be noted, it is.
+    pub fn calls_damaged(&mut self, by: u8, wrap: &WrappedKey, now: u64) -> CalledDamaged {
+        let team = self.team(now);
+        let became = later::damaged(
+            &self.fx.reg,
+            &team,
+            &self.account,
+            &device(by),
+            &wrap.at(),
+            at(now),
+        );
+        let (says, row) = became.expect("the store answers");
+        let account = self.account;
+        let row = row.map(|key| {
+            Change::PutTeamRow(TeamRowOf {
+                account,
+                fact: TeamFact::Key(key),
+            })
+        });
+        self.fx.reg.seed(row.as_slice());
+        says
+    }
+
+    /// What lies at the place of this wrap.
+    pub fn envelope_at(&self, wrap: &WrappedKey) -> Option<Envelope> {
+        let key = TeamRowKey::Key {
+            of: TeamKeyOf::try_from(wrap.of).expect("a key of the team"),
+            place: wrap.place(),
+        };
+        let row = self.fx.reg.team_row(&self.account, &key);
+        match row.expect("the store answers").map(|row| row.fact) {
+            Some(TeamFact::Key(there)) => Some(there.envelope),
+            Some(other) => panic!("another row lies there: {other:?}"),
+            None => None,
+        }
+    }
+
+    /// Whom somebody hears of who asks from his device who has no wrap of the first key of this kind.
+    pub fn hears_who_misses(
+        &self,
+        by: u8,
+        from: u8,
+        of: KeyOf,
+        now: u64,
+    ) -> Result<Vec<MissingWrap>, NotGiven> {
+        let ask = SpaceKeyGet {
+            of: KeysOf::Missing { of },
+            from: Epoch::FIRST,
+            after: Setting::Unset,
+        };
+        let by = Who {
+            account: self.account,
+            member: member(by),
+            device: Some(device(from)),
+        };
+        let given = self.at(now, |entry| {
+            let (rows, now) = (&self.fx.reg, entry.ctx.now);
+            given(rows, entry.checks, &by, &self.account, &ask, now)
+        });
+        match given.expect("the store answers") {
+            Given::Missing { wraps, .. } => Ok(wraps),
+            Given::Not(why) => Err(why),
+            other => panic!("an answer to another question: {other:?}"),
+        }
+    }
+
     fn sent(&self, by: AddsAs, change: TeamChange) -> Append {
         Append {
             account: self.account,
@@ -824,6 +949,7 @@ impl Bed {
         let checks = Checks {
             entitlement: &PaperForTheLink,
             signatures: &self.signatures,
+            passkeys: &self.apps,
             teams: &*self.teams,
             ..CHECKS
         };

@@ -533,6 +533,18 @@ await guest("a link for the apps", "app", async ({ head, drive }) => {
   assert.ok(await drive());
 });
 
+await guest("a link that names its storage opens where the web server asks that storage", "elsewhere", async ({ run, until, press, opened }) => {
+  assert.ok(await run(`location.hash.includes("&at=")`));
+  assert.deepEqual(await opened(), ["deep", "letter.txt", "red.png"]);
+  await press("letter.txt");
+  assert.equal(await until(text), LETTER);
+});
+
+await guest("a link of another storage leads to the app, which can go there", "elsewhere only", async ({ head, drive }) => {
+  await head(say.app);
+  assert.ok(await drive());
+});
+
 await guest("a link that has ended", "ended", ({ head }) => head(say.ended));
 for (const whose of ["tries", "tries_of_all"]) {
   await guest(`too many wrong passwords: ${whose}`, whose, async ({ run, press, head, type }) => {

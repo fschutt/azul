@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
+use azlin_chain::{RefusalClass, SeenHead, StampedBeforeHead};
 use azlin_policy::{AdminQuorum, DeviceApproval, PolicyPatch};
 use azlin_regbase::{Place, Way};
 use azlin_seams::{AccountKind, ChainSeq, FakeSets, Span, Stamp};
@@ -22,19 +23,20 @@ use super::kit::{
 use super::signed::{
     invite_op, join_op, newest, seen_by, sign_as, trusted, unseen, Shape, SignedKit,
 };
-use crate::admit::{Invalid, PolicyReason, Refusal};
+use crate::admit::{Invalid, PolicyReason, Refusal, MAX_AHEAD};
+use crate::authority::Gives;
 use crate::change::{check_change, BadChange};
 use crate::devices::{DeviceState, EnrolledBy};
 use crate::effects::{Effects, RegistryDelta};
-use crate::members::{KeyStands, MemberState};
+use crate::members::{InRole, KeyStands, MemberState};
 use crate::ops::{AppName, EscrowReason, Op, OpName, PolicyScope, Which, Wipe};
-use crate::order::{counts_in_the_order, who_wins, Standing, Wins};
+use crate::order::{counts_in_the_order, who_wins, Standing, Wins, NEW_IN_THE_ROLE};
 use crate::passkeys::PasskeyRefusal;
 use crate::past::{Counts, Past};
 use crate::proposal::{RawEntry, Signer};
-use crate::replay::replay;
+use crate::replay::{replay, Heads};
 use crate::roles::Role;
-use crate::settle::{settle, settle_and_hold, settle_to_head};
+use crate::settle::{next_end, settle, settle_and_hold, settle_to_head};
 use crate::state::{Life, TeamState};
 use crate::waiting::WaitEnd;
 
@@ -1491,6 +1493,101 @@ fn a_time_of_the_leader_in_the_future_ends_no_wait() {
     assert!(!state.device_is_active_at(&device(95), today));
 }
 
+/// The signed head of this log at `signed`, as a device remembers it.
+fn seen_at(kit: &SignedKit, signed: Stamp) -> SeenHead {
+    let newest = kit.state.head().expect("a head");
+    SeenHead {
+        place: Place {
+            seq: newest.seq,
+            hash: newest.hash,
+            restores: kit.state.tip().epoch(),
+        },
+        signed,
+    }
+}
+
+/// What a device makes of one new entry with this stamp.
+fn reads_on(
+    kit: &SignedKit,
+    entry: &RawEntry,
+    stamp: Stamp,
+    heads: Heads,
+) -> Result<TeamState, Refusal> {
+    let read = replay(
+        kit.state.clone(),
+        std::slice::from_ref(entry),
+        &FakeSets,
+        &trusted(),
+        kit.decoder(),
+        &[stamp],
+        heads,
+    );
+    read.map_err(|(_, why)| why)
+}
+
+/// Anna's laptop came in with her paper and waited for two days. She writes with it for a month, then it is taken out.
+/// Servers that somebody has broken into write the second day beside that entry, when the laptop still waited. All that
+/// Anna wrote in the month would count for nobody.
+#[test]
+fn an_old_stamp_on_a_true_removal_is_refused() {
+    let mut kit = in_with(team(), Who::Paper, 90, Span::hours(48));
+    let let_in = kit.state.head().expect("a head").seq;
+    let second_day = kit.stamp().checked_add(Span::hours(30)).expect("a time");
+    kit.advance(Span::days(30).as_secs());
+    let last_night = seen_at(&kit, kit.stamp());
+    kit.advance(Span::hours(10).as_secs());
+    let now = kit.stamp();
+    let out = kit.entry_by(1, &[], device_remove_op(90));
+    let laptop = |state: &TeamState| {
+        let there = state.at_place(let_in).expect("it is read");
+        there.device(&device(90)).expect("the laptop").counts(now)
+    };
+    let seen = Some(last_night);
+    let honest = reads_on(&kit, &out, now, Heads { seen, now }).expect("a true removal");
+    assert_eq!(laptop(&honest), Counts::Yes);
+    let alarm = Refusal::StampedBeforeHead(StampedBeforeHead {
+        stamp: second_day,
+        head: last_night.signed,
+    });
+    assert_eq!(alarm.class(), RefusalClass::Alarm);
+    let hacked = reads_on(&kit, &out, second_day, Heads { seen, now });
+    assert_eq!(hacked.err(), Some(alarm));
+    // A device that has seen no head before cannot know better.
+    let fooled = reads_on(&kit, &out, second_day, now.into()).expect("it fits");
+    assert_eq!(laptop(&fooled), Counts::No);
+}
+
+/// The servers have lost the time. Until they know it again, heads and entries get a time before the end of the first
+/// wait. An admin stops the thief's phone three hours after that end.
+#[test]
+fn a_stop_after_a_head_without_agreed_time_counts() {
+    let kit = in_with(team(), Who::Paper, 90, Span::hours(48));
+    let entry = the_one_that_waits(&kit);
+    let waiting = kit.state.waiting().next().expect("it waits");
+    let stands_still = at(waiting.counts_from.as_secs() - 1);
+    let later = waiting.counts_from.checked_add(Span::hours(3));
+    let later = later.expect("a time");
+    let of_the_true_time = Shape {
+        at: Some(later),
+        ..Shape::default()
+    };
+    let stop = kit.reshape(
+        &entry_of(&kit, Who::Admin, Op::Stop { entry }),
+        of_the_true_time,
+    );
+    let heads = |signed: Stamp| Heads {
+        seen: Some(seen_at(&kit, signed)),
+        now: later,
+    };
+    let stopped = reads_on(&kit, &stop, stands_still, heads(stands_still));
+    let stopped = stopped.expect("the stop is taken");
+    assert!(stopped.waiting().next().is_none());
+    assert!(!stopped.device_is_active_at(&device(90), later));
+    // A head with the true time would turn the honest stop into an alarm. So it says the time that the next entry gets.
+    let refused = reads_on(&kit, &stop, stands_still, heads(later));
+    assert!(matches!(refused, Err(Refusal::StampedBeforeHead(_))));
+}
+
 /// The signer of an entry says an old time. The waits go by the time of the leader.
 #[test]
 fn the_time_that_a_signer_gives_ends_no_wait() {
@@ -1523,7 +1620,7 @@ fn no_wait_ends_after_the_last_agreed_time() {
     let effects = kit.send_unseen(1, no_admin).expect("admitted");
     assert_eq!(waits(&effects), Some(Span::hours(24)));
     let newest = kit.state.head().expect("a head").seq;
-    let after = |hours: u64| {
+    let after = |hours: u32| {
         let time = kit.stamp().checked_add(Span::hours(hours));
         time.expect("a time")
     };
@@ -1578,7 +1675,7 @@ fn nobody_gets_a_right_while_the_time_stands_still() {
         },
     );
     let anna = |state: &TeamState| state.member(&member(ANNA)).expect("Anna").clone();
-    let after = |days: u64| {
+    let after = |days: u32| {
         let time = kit.stamp().checked_add(Span::days(days));
         time.expect("a time")
     };
@@ -1589,6 +1686,20 @@ fn nobody_gets_a_right_while_the_time_stands_still() {
     let missed = |state: &TeamState| anna(state).passkey_missed_until.expect("a time");
     assert!(ready(&kit.state) < after(30));
     assert!(missed(&kit.state) < after(30));
+    // The same three waits are the ones whose end somebody can ask for.
+    let mut ends = Vec::new();
+    let mut until = kit.stamp();
+    while let Some(end) = next_end(&kit.state, until) {
+        ends.push(end);
+        until = end;
+    }
+    let InRole::Since(owner) = anna(&kit.state).in_role else {
+        panic!("Anna became an owner a moment ago");
+    };
+    let old_enough = owner.checked_add(NEW_IN_THE_ROLE).expect("a time");
+    let mut all_three = vec![ready(&kit.state), missed(&kit.state), old_enough];
+    all_three.sort_unstable();
+    assert_eq!(ends, all_three);
     let mut now = kit.state.clone();
     settle_and_hold(&mut now, kit.stamp());
     assert!(ready(&now) > after(30));
@@ -1636,6 +1747,8 @@ fn a_stop_without_agreed_time_still_stops() {
         },
     ] {
         let entry = three_hours_later(&kit, kit.entry_by(1, &[], op.clone()));
+        let admitted = kit.check(&entry).map(|admitted| admitted.gives());
+        assert_eq!(admitted, Ok(Gives::Takes), "{op:?}");
         let effects = kit.push(entry);
         let effects = effects.unwrap_or_else(|why| panic!("{op:?} is refused: {why}"));
         assert_eq!(waits(&effects), None, "{op:?}");
@@ -1676,7 +1789,8 @@ fn a_role_from_the_future_is_refused() {
         let entry = kit.entry_shaped(mine, op.clone(), &[], None, of_the_future);
         assert_eq!(kit.verdict(&entry), refused, "{op:?}");
         let of_now = kit.entry(mine, op.clone(), &[], None);
-        assert_eq!(kit.verdict(&of_now), Ok(()), "{op:?}");
+        let admitted = kit.check(&of_now).map(|admitted| admitted.gives());
+        assert_eq!(admitted, Ok(Gives::Gives), "{op:?}");
     }
     // Nobody was at the keyboard. The laptop would be out at once, and its files go after a day.
     let erase = Op::DeviceRemove {
@@ -1742,6 +1856,34 @@ fn the_entries_of_one_change_need_each_other() {
     );
 }
 
+/// The servers have lost the time at eleven. At three Anna locks her stolen laptop with her phone, and the phone writes
+/// down the true time. The next key has to wait until there is a time again, and until then it is due.
+#[test]
+fn a_lock_comes_alone_while_the_time_stands_still() {
+    let mut kit = team();
+    let signed_after = |kit: &SignedKit, span: Span| {
+        let shape = Shape {
+            at: kit.stamp().checked_add(span),
+            ..Shape::default()
+        };
+        kit.reshape(&kit.entry_by(PHONE, &[], device_remove_op(LAPTOP)), shape)
+    };
+    let check =
+        |entry: &RawEntry| check_change(&kit.state, std::slice::from_ref(entry), kit.stamp());
+    // A clock that is a little fast is no reason to forget the key.
+    let a_little = signed_after(&kit, MAX_AHEAD);
+    assert_eq!(check(&a_little), Err(BadChange::LockWithoutNewKey));
+    let at_three = signed_after(&kit, Span::hours(4));
+    assert_eq!(check(&at_three), Ok(()));
+    kit.push(at_three).expect("the lock is taken");
+    let anna = |kit: &SignedKit| kit.state.member(&member(ANNA)).expect("Anna").key_stands;
+    assert!(matches!(anna(&kit), KeyStands::Due { .. }));
+    // The time is back, and the phone makes the next key.
+    kit.advance(Span::hours(5).as_secs());
+    kit.must(PHONE, rekey_op(ANNA, 2, 64));
+    assert_eq!(anna(&kit), KeyStands::InUse);
+}
+
 /// The entry says which sealed name belongs to it, and the name has to come with it: the device that made it may never
 /// come back, and then nobody could say what the group is called.
 #[test]
@@ -1753,7 +1895,8 @@ fn a_new_entry_brings_the_names_that_it_signs() {
     };
     let signer = Signer::Device(device(PHONE));
     let mut entry = kit.entry(signer, sales, &[], Some(vec![7; 60]));
-    let check = |entry: &RawEntry| check_change(&kit.state, &[entry.clone()], kit.stamp());
+    let check =
+        |entry: &RawEntry| check_change(&kit.state, std::slice::from_ref(entry), kit.stamp());
     assert_eq!(check(&entry), Ok(()));
     entry.sealed = None;
     assert_eq!(check(&entry), Err(BadChange::WithoutItsNames));

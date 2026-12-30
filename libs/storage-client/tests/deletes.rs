@@ -9,7 +9,7 @@ use azlin_content::{pack::SealedPack, PackId};
 use azlin_contract::native::Verb;
 use azlin_sync_node::Order;
 use azlin_wire::{
-    ids::{ObjectName, RepositoryName},
+    ids::{DropId, ObjectName, RepositoryName, RequestId},
     limits::NAMES_MOST,
     verbs::{After, Deleted, ObjectClass, Returned, WhichObjects},
 };
@@ -256,4 +256,32 @@ async fn an_order_that_cannot_be_right_is_none() {
     // Whoever names one twice means it once.
     let twice = [&packs[..], &packs[..]].concat();
     assert_eq!(order(twice, nothing).unwrap().objects(), packs);
+}
+
+/// A program takes a mail out of a file request and then has it deleted. That way asks for no head, because such a file is in no state of the space.
+/// So it is not there for a pack: a device that knows no state of the space could otherwise have the plans of everybody deleted.
+#[test]
+fn only_files_of_a_request_are_taken_in() {
+    let mail = Named {
+        name: ObjectName::Drop {
+            request: RequestId::from_bytes([1; 16]),
+            drop: DropId::from_bytes([2; 16]),
+        },
+        hash: sealed(SPACE, b"a mail").name(),
+    };
+    let takes = |objects| Unneeded::taken_in(SPACE, objects, Instead::NothingWasNeeded);
+    let taken = takes(vec![mail.clone()]).unwrap();
+    assert_eq!(taken.objects(), std::slice::from_ref(&mail));
+    let entry = Named {
+        name: ObjectName::Repository {
+            name: RepositoryName::parse("log/a7-3f9c").unwrap(),
+        },
+        ..mail.clone()
+    };
+    for other in [named(&sealed(SPACE, b"the plans")), entry] {
+        let why = StillNeeded::NoFileOfARequest {
+            name: other.name.clone(),
+        };
+        assert_eq!(takes(vec![mail.clone(), other]), Err(why));
+    }
 }

@@ -30,7 +30,7 @@ pub mod last;
 pub mod prepare;
 pub mod refresh;
 pub mod refusal;
-mod rules;
+pub(crate) mod rules;
 pub mod subject;
 
 #[cfg(test)]

@@ -41,8 +41,8 @@ use azlin_regbase::{AccountId, Again, LeaderTime, MemberId};
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{
-    admit, apply, check_change, verify_signatures, EntryCodec, Op, RawEntry, Signer, TeamState,
-    TrustedKeys,
+    admit, apply, check_change, next_end, verify_signatures, EntryCodec, Op, RawEntry, Signer,
+    TeamState, TrustedKeys,
 };
 use azlin_wire::head::Header;
 use azlin_wire::ids::Voucher;
@@ -590,6 +590,11 @@ fn append(
         account_takes(view, &account, needs_of(&one.raw.op), clock)?;
     }
 
+    if let Some(row) = view.account(&account)? {
+        let first = sent.iter().map(|one| &one.raw.op);
+        new_account::has_the_rules_of(row.kind, first)?;
+    }
+
     let mut mark = view.log_mark(&account, &LogOf::Team)?;
     let mut state = begin(view, entry, &account, mark.as_ref(), end.as_ref())?;
     let mut rows = Rows::new(view, entry.ctx, account);
@@ -597,10 +602,10 @@ fn append(
     // work has not come to this account yet. When one of these orders does not fit to the tables, that says nothing against the change here.
     let until = settles_to(view, clock)?;
     due::catch_up(&mut rows, &mut state, until).map_err(due::of_the_tables)?;
-    // Sometimes the servers cannot agree how late it is. Then this entry gets a time before the end of the first order that waits. Example: a
+    // Sometimes the servers cannot agree how late it is. Then this entry gets a time before the end of the first wait that is open. Example: a
     // thief's phone waits until noon, and at three Alice stops it. The entry says 11:59:59. Every device works out from the times in the log
     // when something counts, so for none of them the phone was in for three hours.
-    let now = entry.ctx.time_in_log(state::first_end(&state));
+    let now = entry.ctx.time_in_log(next_end(&state, until));
     rows.goes_on_at(now);
 
     let raw: Vec<RawEntry> = sent.iter().map(|one| one.raw.clone()).collect();
@@ -615,6 +620,7 @@ fn append(
             verify_signatures(&state, &raw, entry.checks.signatures, &trusted, &EntryCodec)?;
         let admitted = admit(&state, &proposal, now)?;
         let before = waits(&state);
+        let roles = state::since_when_above(&state);
         let effects = apply(&mut state, admitted);
         if !effects.applied {
             return Err(broken("admitted_entry_not_applied").into());
@@ -624,7 +630,7 @@ fn append(
             by: raw.signer,
         };
         let waits = state.waiting().any(|waiting| waiting.place.seq == raw.seq);
-        if waits {
+        if waits || !state::since_when_above(&state).is_subset(&roles) {
             entry.ctx.waits_begin().map_err(NotAdded::from)?;
         }
         rows.take(&effects, &before, &state, cause)?;

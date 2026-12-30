@@ -23,7 +23,9 @@ use crate::{
     ids::{HeadNumber, LogName, MapMark, NodeId, ObjectName, Place, RecordPlace},
     limits::{LOG_ENDS_MOST, PROOF_ENTRIES_MOST, RECEIPTS_MOST, SHARDS_MOST, TIME_PATH_MOST},
     shape::Kind,
-    values::{List, PublicKey, Setting, ShardPlace, Signatures, TreePlace, TreeRows},
+    values::{
+        CertificateBytes, List, PublicKey, Setting, ShardPlace, Signatures, TreePlace, TreeRows,
+    },
     verbs::chain::{SpaceEntry, TeamEntry},
 };
 
@@ -288,6 +290,12 @@ header! {
         2 must space: List<SpaceEntry, 0, PROOF_ENTRIES_MOST>,
         3 must team_head: Signed<TeamHead>,
         4 must space_head: Setting<Signed<SpaceHead>>,
+        /// The certificate of the key that signed the heads, the same one that is in every credential of that time. This key changes every 30 days. A
+        /// laptop that was off for a month knows only the one before it, and it gets no new credential when it is out.
+        ///
+        /// It counts when the identity key in the map of this device has signed it (`azlin_creds::verify_cert`), and only for the metadata group of
+        /// this account.
+        5 must certificate: CertificateBytes,
     }
 }
 

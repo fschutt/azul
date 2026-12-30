@@ -29,14 +29,15 @@ use openraft::raft::AppendEntriesRequest;
 use openraft::{BasicNode, CommittedLeaderId, Entry, EntryPayload, LogId, Vote};
 use tokio::time::Instant;
 
+use super::clock::stamps::NotSigned;
 use super::clock::testing::{
     keeper, tick, wait_until_certain, word_of, Clock, World, DAY, FAR_AHEAD,
 };
 use super::clock::TimeKeeper;
 use super::tests::put;
 use super::{
-    network, Earlier, Group, HandedOver, NotAppended, OwnCopy, ProposeError, RaftNode, Voters,
-    VotersStay,
+    network, Earlier, Group, HandedOver, NotAppended, OwnCopy, ProposeError, RaftNode, TypeConfig,
+    Voters, VotersStay,
 };
 use crate::s3d::cluster::net::id_of;
 use crate::s3d::cluster::{bind, serve, Client, ControlPlane, Net, Peer, RpcHandler};
@@ -115,7 +116,7 @@ struct Server {
     raft: Arc<RaftNode>,
     sm: StateMachine,
     answers: Arc<Answers>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Server {
@@ -126,8 +127,12 @@ impl Server {
 
     /// The same with the clocks of a test.
     async fn with_clocks(id: u64, time: Arc<TimeKeeper>) -> Server {
+        Server::in_folder(id, time, tempfile::tempdir().unwrap()).await
+    }
+
+    /// A server that starts with what lies in `dir`, at an address of its own.
+    async fn in_folder(id: u64, time: Arc<TimeKeeper>, dir: tempfile::TempDir) -> Server {
         crate::util::install_crypto_provider();
-        let dir = tempfile::tempdir().unwrap();
         let seed = Seed::generate();
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -169,7 +174,7 @@ impl Server {
             raft,
             sm,
             answers,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -544,6 +549,12 @@ async fn a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead
     let first = &servers[place].raft;
     let stamp = first.stamp().await.unwrap();
     assert_eq!((stamp.time, stamp.sure), (noon, Sure::NotAgreed));
+    // what ends without an entry of its own does not end either: the pause after a lockdown, in which no file is deleted
+    assert_eq!(first.agreed_now().await.unwrap(), noon);
+    assert!(matches!(
+        first.time_to_sign(),
+        Err(NotSigned::ClockIsWrong(_))
+    ));
     assert_eq!(first.look_who_should_lead().await, HandedOver::Not);
     // what people save goes on
     save(&servers, 1).await;
@@ -576,6 +587,26 @@ async fn a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead
     }
 }
 
+/// What server 2, which leads in term 5, sends: an entry with each of these times, the first one with the number `first`. Those up to
+/// `counts` are on most servers.
+fn from_two(first: u64, times: &[i64], counts: Option<u64>) -> AppendEntriesRequest<TypeConfig> {
+    let of = |index| LogId::new(CommittedLeaderId::new(5, 2), index);
+    let entry = |(index, at): (u64, &i64)| {
+        let mut request = put("k", 0);
+        request.stamp(*at, Sure::Agreed);
+        Entry {
+            log_id: of(index),
+            payload: EntryPayload::Normal(request),
+        }
+    };
+    AppendEntriesRequest {
+        vote: Vote::new_committed(5, 2),
+        prev_log_id: first.checked_sub(1).map(of),
+        entries: (first..).zip(times).map(entry).collect(),
+        leader_commit: counts.map(of),
+    }
+}
+
 /// A leader sends an entry of tomorrow, because its program has a fault. A server that knows what time it is does not write it into its
 /// log, and it takes the next one. RED when it writes it: every wait that ends until tomorrow would be over.
 #[tokio::test]
@@ -585,23 +616,8 @@ async fn an_entry_of_tomorrow_is_not_taken() {
     let server = Server::with_clocks(1, keeper(1, &clock)).await;
     server.raft.time().begin(world.clone());
     wait_until_certain(server.raft.time()).await;
-    // server 2 leads in term 5
-    let from_two = |at: i64, counts: Option<u64>| {
-        let mut request = put("k", 0);
-        request.stamp(at, Sure::Agreed);
-        let of = |index| LogId::new(CommittedLeaderId::new(5, 2), index);
-        AppendEntriesRequest {
-            vote: Vote::new_committed(5, 2),
-            prev_log_id: None,
-            entries: vec![Entry {
-                log_id: of(0),
-                payload: EntryPayload::Normal(request),
-            }],
-            leader_commit: counts.map(of),
-        }
-    };
     let tomorrow = world.secs() + DAY;
-    let answer = server.raft.append(from_two(tomorrow, None)).await;
+    let answer = server.raft.append(from_two(0, &[tomorrow], None)).await;
     assert!(
         matches!(
             answer,
@@ -614,14 +630,74 @@ async fn an_entry_of_tomorrow_is_not_taken() {
         "{answer:?}"
     );
     let in_a_moment = world.secs() + 20;
-    let answer = server.raft.append(from_two(in_a_moment, None)).await;
+    let answer = server.raft.append(from_two(0, &[in_a_moment], None)).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    server.raft.shutdown().await;
+}
+
+/// For a night no time server could be reached, and the clocks of two servers were a day ahead. So the entries that count are of tomorrow.
+/// Now all clocks are right, and each new entry gets the time of the one before it. RED when a server does not take those: nobody could save
+/// a file until tomorrow (iso/mutants/TIME-LOG-AHEAD-STOPS-ALL.patch).
+#[tokio::test]
+async fn while_the_log_is_ahead_files_are_still_saved() {
+    let world = World::at_noon();
+    let clock = world.clock(0);
+    let server = Server::with_clocks(1, keeper(1, &clock)).await;
+    server.raft.time().begin(world.clone());
+    wait_until_certain(server.raft.time()).await;
+    let tomorrow = world.secs() + DAY;
+    // this server was away: one message brings the last entry that counts and the first new one
+    let both = from_two(0, &[tomorrow, tomorrow], Some(0));
+    let answer = server.raft.append(both).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    until("the first one is applied", || async {
+        server.sm.lock().leader_time().unwrap() == tomorrow
+    })
+    .await;
+    let next = from_two(2, &[tomorrow], Some(0));
+    let answer = server.raft.append(next).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    // one second more is news, and it has not come
+    let later = from_two(3, &[tomorrow + 1], Some(0));
+    let answer = server.raft.append(later).await;
+    assert!(
+        matches!(answer, Err(NotAppended::Ahead { index: 3, .. })),
+        "{answer:?}"
+    );
+    server.raft.shutdown().await;
+}
+
+/// A server does not know the time yet and takes an entry of tomorrow, which does not count at that moment. Then it learns the time. RED when
+/// it refuses the next message: with it comes the word that the entry counts, and while the other server is away nobody could write
+/// (iso/mutants/TIME-ONLY-WHAT-WAS-APPLIED.patch).
+#[tokio::test]
+async fn an_entry_that_is_in_the_log_and_does_not_count_yet_lets_the_next_one_in() {
+    let world = World::at_noon();
+    let clock = world.clock(0);
+    let server = Server::with_clocks(1, keeper(1, &clock)).await;
+    let tomorrow = world.secs() + DAY;
+    let first = from_two(0, &[tomorrow], None);
+    let answer = server.raft.append(first).await;
+    assert!(answer.is_ok(), "{answer:?}");
+
+    server.raft.time().begin(world.clone());
+    wait_until_certain(server.raft.time()).await;
+    let later = from_two(1, &[tomorrow + 1], Some(0));
+    let answer = server.raft.append(later).await;
+    assert!(
+        matches!(answer, Err(NotAppended::Ahead { index: 1, .. })),
+        "{answer:?}"
+    );
+    let next = from_two(1, &[tomorrow], Some(0));
+    let answer = server.raft.append(next).await;
     assert!(answer.is_ok(), "{answer:?}");
     server.raft.shutdown().await;
 }
 
 /// The time service of a data center is wrong, and two of three servers believe it. They agree with each other and are the majority, but
-/// the signed time servers contradict them. RED when the voters alone decide (iso/mutants/TIME-VOTERS-NOT-ASKED.patch leaves them out), or
-/// when a server says what its clock shows although it does not trust it (iso/mutants/TIME-WORD-WITHOUT-CHECK.patch).
+/// the signed time servers contradict them. RED when the leader alone decides (iso/mutants/TIME-VOTERS-NOT-ASKED.patch takes its clock for
+/// the one of every voter), or when a server says what its clock shows although it does not trust it
+/// (iso/mutants/TIME-WORD-WITHOUT-CHECK.patch).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
     let world = World::at_noon();
@@ -686,3 +762,6 @@ async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
         server.raft.shutdown().await;
     }
 }
+
+#[path = "restored_test.rs"]
+mod restored_test;

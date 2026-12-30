@@ -28,7 +28,7 @@ use crate::{
     },
     ctl::Quiet,
     encrypted::{
-        open_encrypted, read_shared, AutoEncrypted, EncryptedDrive, IndexProvider, MemoryIndex,
+        open_encrypted, read_shared, AutoEncrypted, Content, EncryptedDrive, IndexProvider, MemoryIndex,
         NameIndex, Recorded, SharedFile,
     },
     keyring::{KeyringError, KeyringStore, MemoryKeyring},
@@ -113,7 +113,7 @@ fn files_of_every_size_round_trip_through_the_drive() {
     let long = text(2 * MIB + 3);
     drive.put("notes/long.txt", &long).unwrap();
     assert_eq!(drive.get("notes/long.txt").unwrap(), long);
-    let object = drive.entry("notes/long.txt").unwrap().object.unwrap();
+    let object = drive.entry("notes/long.txt").unwrap().object().cloned().unwrap();
     assert!(object.compressed);
     assert!(object.stored_size < long.len() as u64 / 10);
     let shown = drive.metadata("notes/long.txt").unwrap();
@@ -150,11 +150,11 @@ fn a_file_whose_object_names_another_size_than_the_index_is_refused_not_returned
         Err(other) => panic!("{other:?}"),
     }
     // The segment reader refuses the length the index does not name just as well.
-    let object = drive.entry("a.txt").unwrap().object.unwrap();
+    let object = drive.entry("a.txt").unwrap().object().cloned().unwrap();
     let mut wrong = object.clone();
     wrong.stored_size += 1;
     let mut entry = drive.entry("a.txt").unwrap();
-    entry.object = Some(wrong);
+    entry.content = Content::Object(wrong);
     drive
         .index()
         .apply(vec![crate::encrypted::IndexChange::Put {
@@ -229,7 +229,7 @@ fn a_ranged_read_fetches_the_header_the_tail_and_only_the_covering_segments() {
     let drive = drive_with(small_segments());
     let plain = noise(6 * SMALL as usize + 50);
     drive.put("big.bin", &plain).unwrap();
-    let object = drive.entry("big.bin").unwrap().object.unwrap();
+    let object = drive.entry("big.bin").unwrap().object().cloned().unwrap();
     let key = object.id.bucket_key();
     let small = u64::from(SMALL);
     let header = HEADER_LEN as u64;
@@ -618,7 +618,7 @@ fn a_tampered_swapped_or_missing_object_reads_as_corrupt() {
     let drive = drive_with(small_segments());
     let plain = noise(3 * SMALL as usize);
     drive.put("a.bin", &plain).unwrap();
-    let a_key = drive.entry("a.bin").unwrap().object.unwrap().id.bucket_key();
+    let a_key = drive.entry("a.bin").unwrap().object().cloned().unwrap().id.bucket_key();
 
     // One flipped byte in segment 1.
     let mut bytes = drive.inner().object(&a_key).unwrap();
@@ -643,7 +643,7 @@ fn a_tampered_swapped_or_missing_object_reads_as_corrupt() {
 
     // Another file's object in its place.
     drive.put("b.bin", &noise(100)).unwrap();
-    let b_key = drive.entry("b.bin").unwrap().object.unwrap().id.bucket_key();
+    let b_key = drive.entry("b.bin").unwrap().object().cloned().unwrap().id.bucket_key();
     drive.inner().set(&a_key, drive.inner().object(&b_key).unwrap());
     drive.forget_opened();
     assert!(matches!(
@@ -702,7 +702,7 @@ fn a_shared_file_opens_with_its_share_key_and_no_other_file_does() {
         b"%PDF-1.7 quarterly numbers"
     );
 
-    let diary = drive.entry("private/diary.txt").unwrap().object.unwrap();
+    let diary = drive.entry("private/diary.txt").unwrap().object().cloned().unwrap();
     // The grant pointed at the diary's object: it names the report.
     let mut moved = grant.clone();
     moved.object = diary.id;
@@ -2241,7 +2241,7 @@ fn a_new_drive_stores_a_jpeg_and_a_pdf_smaller_and_counts_the_stored_bytes() {
     for (path, plain) in [("photos/IMG_0001.jpg", BASELINE_JPEG), ("letters/offer.pdf", &pdf[..])] {
         let entry = drive.entry(path).unwrap();
         assert_eq!(entry.size, plain.len() as u64, "{path}");
-        let object = entry.object.unwrap();
+        let object = entry.object().cloned().unwrap();
         assert!(object.compressed, "{path}");
         // Smaller than the object it would be stored as: a 13 KB JPEG cannot also win back the
         // object's 4 KiB header against its plain length.
@@ -2271,7 +2271,7 @@ fn a_streamed_jpeg_is_stored_as_a_transformed_object() {
     drive
         .write_from("photos/streamed.jpg", &mut body, crate::encrypted::Expect::Any)
         .unwrap();
-    let object = drive.entry("photos/streamed.jpg").unwrap().object.unwrap();
+    let object = drive.entry("photos/streamed.jpg").unwrap().object().cloned().unwrap();
     let in_bucket = drive.inner().get(&object.id.bucket_key()).unwrap();
     let header = crate::crypto::azl1::PublicHeader::parse(&in_bucket).unwrap();
     assert_eq!(header.version, 2, "AZL1 version 2");

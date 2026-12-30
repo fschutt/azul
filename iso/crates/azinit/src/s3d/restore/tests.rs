@@ -1,6 +1,6 @@
 //! What a server says to the order to begin with a copy, before anything is prepared.
 
-use azlin_erasure::{Out, Who};
+use azlin_erasure::{Journal, Out, Who};
 use azlin_regbase::{AccountId, DayStart, DeviceId};
 
 use super::*;
@@ -44,8 +44,9 @@ fn only_an_empty_server_begins_with_a_copy() {
     assert_eq!(has_of_its_own(&db).unwrap(), Some("files"));
     one("insert into reg_account(id, row) values (x'01', x'00')");
     assert_eq!(has_of_its_own(&db).unwrap(), Some("accounts"));
-    let why = Refused::NotEmpty("files");
-    assert_eq!(why.code(), 409);
+    for why in [Refused::NotEmpty("files"), Refused::WrittenSince("files")] {
+        assert_eq!(why.code(), 409);
+    }
 }
 
 /// RED when a second order goes over a database that waits for the next start.
@@ -87,7 +88,7 @@ async fn the_server_begins_with_what_the_operator_has_read() {
     assert_eq!(why.code(), 503, "{why}");
 
     has_list(&in_group, &all, list::SNAPSHOT).await;
-    assert_eq!(fetch(&root, &asked, &to).await.unwrap(), all);
+    assert_eq!(fetch(&root, &asked, &to).await.unwrap().lines, all);
     assert_eq!(
         std::fs::read(&to).unwrap(),
         std::fs::read(&file).unwrap(),
@@ -105,7 +106,7 @@ async fn the_server_begins_with_what_the_operator_has_read() {
     let why = fetch(&root, &asked, &to).await.unwrap_err();
     assert_eq!(why.code(), 400, "{why}");
     asked.journal = name_of(&all);
-    assert_eq!(fetch(&root, &asked, &to).await.unwrap(), all);
+    assert_eq!(fetch(&root, &asked, &to).await.unwrap().lines, all);
 
     let another = RestoreBeginRequest {
         group: "groups/000009-ffff/".into(),
@@ -119,4 +120,47 @@ async fn the_server_begins_with_what_the_operator_has_read() {
     };
     let why = fetch(&root, &older, &to).await.unwrap_err();
     assert_eq!(why.code(), 503, "{why}");
+}
+
+/// RED when the work ends with the request: the operator's connection breaks after the log has ended, and then the store runs on without a log and
+/// answers nobody.
+#[tokio::test]
+async fn a_restore_goes_to_its_end_when_the_operator_hangs_up() {
+    let (goes_on, waits) = tokio::sync::oneshot::channel::<()>();
+    let (begun, has_begun) = tokio::sync::oneshot::channel::<()>();
+    let (ended, ends) = std::sync::mpsc::channel::<()>();
+    let request = tokio::spawn(to_its_end(async move {
+        let _ends = Ends {
+            after: Duration::ZERO,
+            end: Some(move || ended.send(()).unwrap()),
+        };
+        begun.send(()).unwrap();
+        waits.await.unwrap();
+    }));
+    has_begun.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    assert!(ends.try_recv().is_err(), "the work was not done yet");
+
+    goes_on.send(()).expect("the work still waits for this");
+    let ended = tokio::task::spawn_blocking(move || ends.recv_timeout(Duration::from_secs(30)));
+    ended.await.unwrap().expect("the store ends");
+}
+
+/// RED when the store runs on without its log because the work behind the end of the log failed.
+#[tokio::test]
+async fn the_store_ends_also_when_the_work_fails() {
+    let (ended, ends) = std::sync::mpsc::channel::<()>();
+    let done = to_its_end(async move {
+        let _ends = Ends {
+            after: Duration::ZERO,
+            end: Some(move || ended.send(()).unwrap()),
+        };
+        let nobody: Option<()> = None;
+        nobody.expect("the work fails here, and the test wants that");
+    });
+    let why = done.await.unwrap_err();
+    assert_eq!(why.code(), 500, "{why}");
+    let ended = tokio::task::spawn_blocking(move || ends.recv_timeout(Duration::from_secs(30)));
+    ended.await.unwrap().expect("the store ends");
 }

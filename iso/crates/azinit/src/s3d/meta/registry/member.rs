@@ -88,7 +88,7 @@ enum Facts {
 /// Only the leader of the metadata group calls it.
 ///
 /// # Errors
-/// The rows were not read. That is neither a yes nor a no, and the question can be asked again.
+/// The rows were not read, or this server does not know what time it is. That is neither a yes nor a no, and the question can be asked again.
 pub async fn assert_member(leader: &impl Leads, asked: &AskedPaper) -> Result<Paper, NodeError> {
     let known: Known = from_slice(&asked.known).map_err(|why| {
         // the server in between has written it, so this is a fault of that server
@@ -98,7 +98,7 @@ pub async fn assert_member(leader: &impl Leads, asked: &AskedPaper) -> Result<Pa
         Ok(key) => key,
         Err(why) => return Ok(not_now("no credential key", &why)),
     };
-    let now = leader.now();
+    let now = leader.now()?;
     let found = leader.look_with(move |view, checks| facts(view, checks, &known, now));
     let facts = match found.await? {
         Facts::Member(facts) => *facts,

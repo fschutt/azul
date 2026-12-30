@@ -9,6 +9,8 @@
 //!    the servers that voted               this one. The next signed map brings the others in
 //! ```
 //!
+//! This server was the only one that voted in the empty group as well ([`super::alone`]). The others follow it and can choose nobody else.
+//!
 //! The operator has worked the table of the restore out on his computer and signed its root. This server works it out once more, from the snapshot
 //! that it has fetched itself. When the two are not the same, it writes nothing.
 
@@ -28,6 +30,7 @@ use azlin_wire::verbs::SignedRestore;
 use openraft::{BasicNode, CommittedLeaderId, LogId, Membership, StoredMembership};
 use serde::{Deserialize, Serialize};
 
+use super::alone::Place;
 use crate::s3d::meta::db::{MetaDb, MetaError};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::meta::sm::{file_blake3, quick_check_file};
@@ -36,7 +39,7 @@ use crate::util::durable::DurableFile;
 /// The prepared database, in the folder of the restore.
 pub(crate) const PREPARED: &str = "meta.db";
 
-/// The note that the database is whole. It is written last.
+/// The note that the database is whole and that the store begins with it. It is written last ([`Ready::counts`]).
 pub(crate) const READY: &str = "ready.json";
 
 /// How far the log goes on above the highest place that is known. The lost servers have written more after the copy, and a device can know that
@@ -81,10 +84,7 @@ pub struct Here {
     /// The root key and the cluster that its node.toml names.
     pub issuer: Option<Issuer>,
     pub now: LeaderTime,
-    /// The term of the last election that it has heard of.
-    pub term: u64,
-    /// The last entry of its log.
-    pub index: u64,
+    pub place: Place,
 }
 
 /// The note beside a prepared database.
@@ -99,6 +99,17 @@ pub struct Ready {
     pub term: u64,
     /// The BLAKE3 of the database, in hex.
     pub blake3: String,
+}
+
+impl Ready {
+    /// Writes the note. From now on the next start of the store begins with the prepared database in `folder`.
+    ///
+    /// # Errors
+    /// The disk does not take it. Then there is no restore, and the next start is one like every other.
+    pub fn counts(&self, folder: &Path) -> std::io::Result<()> {
+        let note = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+        DurableFile::new(folder.join(READY)).replace(&note)
+    }
 }
 
 /// What was made.
@@ -152,10 +163,10 @@ impl From<rusqlite::Error> for NotPrepared {
 }
 
 /// Makes the database in `folder` out of `snapshot`, which it changes and takes away. `beside` is the list beside the copies: whoever is in it stays
-/// out. The last thing that is written is [`Ready`].
+/// out. The note that comes back is not written yet, so the store does not begin with the database before the caller says so.
 ///
 /// # Errors
-/// See [`NotPrepared`]. There is no note then, so the next start of the store finds nothing to begin with.
+/// See [`NotPrepared`].
 pub fn prepare(
     folder: &Path,
     snapshot: &Path,
@@ -163,7 +174,7 @@ pub fn prepare(
     order: &Order,
     here: &Here,
     keys: &MapKeys,
-) -> Result<Made, NotPrepared> {
+) -> Result<(Made, Ready), NotPrepared> {
     keys.check(&order.record)?;
     let record = RestoreNotice::from(order.record.clone()).record;
     match record.of {
@@ -219,15 +230,14 @@ pub fn prepare(
         term,
         blake3: file_blake3(&prepared)?,
     };
-    let note = serde_json::to_vec(&ready).map_err(std::io::Error::other)?;
-    DurableFile::new(folder.join(READY)).replace(&note)?;
-    Ok(Made {
+    let made = Made {
         number: record.epoch,
         accounts: plan.accounts(),
         spaces: count(plan.spaces().len()),
         left_out: count(plan.left_out().len()),
         stay_out: count(beside.lines().count().saturating_add(beside.outs().count())),
-    })
+    };
+    Ok((made, ready))
 }
 
 fn count(many: usize) -> u64 {
@@ -237,18 +247,19 @@ fn count(many: usize) -> u64 {
 /// Turns the database of a lost group into the one of a group in which this server is alone. The answer is the term of its first election.
 ///
 /// The number of the restore is that term. It is a time in seconds, so it is higher than every term of the lost group and of the empty group in
-/// which the new servers are now: when they meet the restored one, they follow it.
+/// which the new servers are now. That alone does not make them follow: two servers that vote could choose one of themselves with a term that is
+/// higher still. They follow because nobody but this server votes ([`super::alone`]).
 fn begins_alone(db: &MetaDb, here: &Here, number: RestoreEpoch) -> Result<u64, NotPrepared> {
     let last: Option<LogId<u64>> = match db.meta_get("last_applied")? {
         Some(bytes) => postcard::from_bytes(&bytes).map_err(encoding)?,
         None => None,
     };
     let time = db.leader_time()?;
-    let highest = last.map_or(0, |last| last.index).max(here.index);
+    let highest = last.map_or(0, |last| last.index).max(here.place.index);
     let index = highest
         .checked_add(INDEX_STEP)
         .ok_or(NotPrepared::NoPlace)?;
-    let after_ours = here.term.checked_add(1).ok_or(NotPrepared::NoPlace)?;
+    let after_ours = here.place.term.checked_add(1).ok_or(NotPrepared::NoPlace)?;
     let term = number.get().max(after_ours);
 
     let last = Some(LogId::new(CommittedLeaderId::new(term, here.me), index));
@@ -286,4 +297,4 @@ fn encoding(why: postcard::Error) -> MetaError {
 
 #[cfg(test)]
 #[path = "start_test.rs"]
-pub(super) mod tests;
+pub(in crate::s3d) mod tests;

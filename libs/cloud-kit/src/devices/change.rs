@@ -8,12 +8,12 @@ use std::{collections::BTreeSet, time::Duration};
 
 use azlin_client::{
     enroll::{
-        missing_wraps, shown, DeviceNote, NoEntry, NoPersonKey, Shown, SpaceNote, TakeOut, Vouched,
-        Whom, WithKey,
+        lock_without_new_key, missing_wraps, shown, DeviceNote, Inside, NoEntry, NoPersonKey,
+        Shown, SpaceNote, TakeOut, Vouched, Whom, WithKey,
     },
     first::AccountAddress,
     new_keys::names::Names,
-    signed_in::TeamLog,
+    signed_in::{Remembered, TeamLog},
     Client, NotDone,
 };
 use azlin_contract::native::Status;
@@ -56,6 +56,23 @@ pub struct Listed {
     pub twice_on: Option<DayStart>,
 }
 
+/// What came of [`ThisDevice::take_out`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakenOut {
+    /// The devices that are out now.
+    pub devices: Vec<DeviceId>,
+    pub key: NewKey,
+}
+
+/// Whether the person has a new key that the devices which are out do not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewKey {
+    Made,
+    /// The servers do not know the time now, for example because they reach no time server. The devices are out, and no server gives them anything.
+    /// The first device of the person that is awake when the servers know the time again makes the key ([`ThisDevice::keep_keys`]).
+    Later,
+}
+
 impl ThisDevice {
     /// The devices of the person, the oldest first. Those that were taken out are not in it.
     ///
@@ -75,12 +92,7 @@ impl ThisDevice {
         }
         let seen = self.voice().seen().clone();
         let days = |device: &DeviceId| seen.iter().find(|seen| seen.device == *device);
-        let names = match self.names() {
-            Ok(names) => names,
-            Err(alarm) if alarm.is_alarm() => return Err(alarm),
-            // The list is good without the names.
-            Err(_no_names_now) => Names::default(),
-        };
+        let names = self.names_if_known()?;
         let now = self.now()?;
         let log = self.team()?.at(now);
         let member = self.member(&log)?;
@@ -104,6 +116,8 @@ impl ThisDevice {
     /// Lets a new computer into the account of the person. Its code was read, and the person has said that both screens show the same words.
     /// The answer is the line that the new computer has to get.
     ///
+    /// The code can have the name of the new computer with it ([`Vouched::called`]), for example "Anna's phone". It cannot be changed later.
+    ///
     /// The new computer also gets a note of what this one has seen: how long the lists are, and the newest state of each space. With it a
     /// server cannot show the new one an older state.
     ///
@@ -122,20 +136,37 @@ impl ThisDevice {
     ///
     /// Nothing is deleted on them. The servers answer them with a refusal from this moment on.
     ///
+    /// When the servers do not know the time, nobody can seal a new key. Then the devices go alone, and the key comes later ([`NewKey::Later`]).
+    ///
     /// # Errors
     ///
     /// The change was not made, or it cannot be found in the log ([`Fault::NotConfirmed`]).
-    pub fn take_out(&self, whom: Whom) -> Result<Vec<DeviceId>, Fault> {
+    pub fn take_out(&self, whom: Whom) -> Result<TakenOut, Fault> {
         let before = self.devices()?;
-        self.changes(Sends::Away, |inside, _team| {
+        let with_new_key = self.changes(Sends::Away, |inside, _team| {
             Ok(TakeOut::make(inside, whom, Wipe::Keep, &mut OsEntropy)?
                 .change()
                 .clone())
-        })?;
+        });
+        let key = match with_new_key {
+            Ok(()) => NewKey::Made,
+            Err(Fault::NotOpened(NoEntry::LogOld)) => {
+                self.changes_by(Sends::Away, |team| {
+                    let inside = Inside::of(team, self.own(), self.now()?)?;
+                    let locks = lock_without_new_key(&inside, whom, &mut OsEntropy)?;
+                    Ok(Some(locks))
+                })?;
+                NewKey::Later
+            }
+            Err(why) => return Err(why),
+        };
         let after: BTreeSet<DeviceId> =
             self.devices()?.iter().map(|listed| listed.device).collect();
         let gone = before.iter().map(|listed| listed.device);
-        Ok(gone.filter(|device| !after.contains(device)).collect())
+        Ok(TakenOut {
+            devices: gone.filter(|device| !after.contains(device)).collect(),
+            key,
+        })
     }
 
     /// Seals the key of the person for those of her other devices that have none. One that had to wait gets it this way as soon as another one
@@ -164,7 +195,7 @@ impl ThisDevice {
         Ok(())
     }
 
-    fn inside<'a>(
+    pub(super) fn inside<'a>(
         &'a self,
         team: &TeamLog,
         person: &'a [KeyBundle],
@@ -181,9 +212,21 @@ impl ThisDevice {
     fn note(&self, team: &TeamLog) -> Result<DeviceNote, Fault> {
         let mut spaces = Vec::new();
         for space in self.spaces()? {
-            let seen = self.space(space, HowNew::Now)?;
+            let place = match self.space(space, HowNew::Now) {
+                Ok(seen) => seen.list.place(),
+                // The person was taken out of this one, and the new computer cannot read it either.
+                Err(Fault::NoAnswer(why @ NotDone::Refused(_))) if why.is_final() => {
+                    self.leaves_space(space)?;
+                    None
+                }
+                // The new computer gets the place that this one has seen. A server that shows it an older list gives the same alarm there.
+                Err(alarm) if alarm.is_alarm() => {
+                    block_on(Remembered::members(self.client(), space))??
+                }
+                Err(why) => return Err(why),
+            };
             // A space without a first entry is one that this computer has not finished.
-            let Some(chain) = seen.list.place() else {
+            let Some(chain) = place else {
                 continue;
             };
             let files = block_on(self.client().newest_seen(space))??;
@@ -217,6 +260,26 @@ impl ThisDevice {
         person: impl Fn(&TeamLog, Stamp) -> Result<Vec<KeyBundle>, Fault>,
         make: impl Fn(&WithKey<'_>, &TeamLog) -> Result<TeamChange, Fault>,
     ) -> Result<(), Fault> {
+        self.changes_by(sends, |team| {
+            let now = self.now()?;
+            let (person, stored) = (person(team, now)?, BTreeSet::new());
+            let names = match sends {
+                Sends::New => self.names_if_known()?,
+                // A name comes with somebody or something new.
+                Sends::Away => Names::default(),
+            };
+            let inside = self.inside(team, &person, &stored, now)?;
+            make(&inside.with_names(&names), team).map(Some)
+        })
+    }
+
+    /// The core of it: signs behind what was just read, sends, and reads back. `signs` is called again when somebody else was faster. `None`: there is
+    /// nothing left to do, for example because the other one has done the same.
+    pub(super) fn changes_by(
+        &self,
+        sends: Sends,
+        signs: impl Fn(&TeamLog) -> Result<Option<TeamChange>, Fault>,
+    ) -> Result<(), Fault> {
         // Every entry that went out. The answer to one can be lost, and the server that is read next can be behind the one that has it.
         let mut sent = Vec::with_capacity(TRIES);
         let is_in = |team: &TeamLog, sent: &[Hash48]| sent.iter().any(|entry| team.has(entry));
@@ -226,9 +289,9 @@ impl ThisDevice {
             if is_in(&team, &sent) {
                 return Ok(());
             }
-            let now = self.now()?;
-            let (person, stored) = (person(&team, now)?, BTreeSet::new());
-            let change = make(&self.inside(&team, &person, &stored, now)?, &team)?;
+            let Some(change) = signs(&team)? else {
+                return Ok(());
+            };
             let mine = last_of(&change).ok_or(Fault::NotConfirmed)?;
             sent.push(mine);
             match self.send(sends, &change) {
@@ -245,7 +308,7 @@ impl ThisDevice {
         Err(last)
     }
 
-    fn send(&self, sends: Sends, change: &TeamChange) -> Result<EntryAdded, Fault> {
+    pub(super) fn send(&self, sends: Sends, change: &TeamChange) -> Result<EntryAdded, Fault> {
         let mut again = 1;
         loop {
             let sent = self.asked(|| Ok(block_on(sends.send(self.client(), change))??));

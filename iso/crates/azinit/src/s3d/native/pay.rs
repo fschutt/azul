@@ -259,6 +259,7 @@ fn refused(why: AccountRefusal) -> Result<Taken, Refused> {
         | AccountRefusal::NoSuchKey
         | AccountRefusal::NotDeleting
         | AccountRefusal::NotErased
+        | AccountRefusal::NoSuchLink
         | AccountRefusal::NotLocked
         | AccountRefusal::AccountBanned => {
             log::error!(target: "azlin::pay", "the registry refused an entitlement with a word that is not for one: {why:?}");

@@ -20,6 +20,7 @@ pub mod group;
 pub mod network;
 pub mod stops;
 pub mod stops_door;
+mod taken;
 mod trial;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,13 +36,14 @@ use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
 use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
-use openraft::{BasicNode, ChangeMembers, Config, EntryPayload, Raft, RaftMetrics};
+use openraft::{BasicNode, ChangeMembers, Config, Raft, RaftMetrics};
 use serde::{Deserialize, Serialize};
 
 use self::clock::gate::{deletes, Deletes};
-use self::clock::stamps::NoStamp;
+use self::clock::stamps::{Leads, NoStamp, NotSigned};
 use self::clock::{Ahead, TimeKeeper};
 pub use self::group::{Group, OwnCopy};
+use self::taken::{Sent, Taken};
 use super::meta::{LogStore, StateMachine};
 
 openraft::declare_raft_types!(
@@ -126,6 +128,9 @@ pub enum NotAppended {
         /// By so much, by the clock of this server.
         secs: u64,
     },
+    /// An entry lies in the future by the clock of this server, and it cannot find out whether the log has been there already.
+    #[error("the time of the last entry cannot be read: {0}")]
+    LogNotRead(String),
 }
 
 impl From<RaftError<u64>> for NotAppended {
@@ -230,6 +235,8 @@ pub struct RaftNode {
     time: Arc<TimeKeeper>,
     /// The last entry that was not taken because its time lies in the future. It stands in the log of this program once.
     refused_entry: AtomicU64,
+    /// How far the times in its log go.
+    taken: std::sync::Mutex<Taken>,
     /// Whether this server waits for another one to lead ([`Silence`]).
     silent: AtomicBool,
 }
@@ -948,6 +955,7 @@ impl RaftNode {
             turn: tokio::sync::Mutex::new(()),
             time,
             refused_entry: AtomicU64::new(0),
+            taken: std::sync::Mutex::default(),
             silent: AtomicBool::new(false),
             words,
             asker,
@@ -1239,19 +1247,18 @@ impl RaftNode {
         }
     }
 
-    /// What time it is for a server that leads: the time that the next entry would get. Another server says its own clock.
+    /// The time for a paper that this server signs now, and for no other question ([`TimeKeeper::to_sign`]).
     ///
-    /// Whoever signs a paper goes by it, see [`TimeKeeper::about_now`].
-    #[must_use]
-    pub fn time_now(&self) -> LeaderTime {
-        let led = self.term_that_i_lead();
-        let time = led.map(|(term, voters)| self.time.about_now(term, &voters));
-        match time {
-            Ok(Ok(time)) => time,
-            // it cannot log anything now, so what it signs comes to no more than a wrong date
-            Ok(Err(_)) | Err(_) => {
-                LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
-            }
+    /// # Errors
+    ///
+    /// This server signs none now, and whoever wants one asks again.
+    pub fn time_to_sign(&self) -> Result<LeaderTime, NotSigned> {
+        match self.term_that_i_lead() {
+            Ok((term, voters)) => self.time.to_sign(Leads::Me {
+                term,
+                voters: &voters,
+            }),
+            Err(_) => self.time.to_sign(Leads::NotMe),
         }
     }
 
@@ -1971,10 +1978,15 @@ impl RaftNode {
             let stopped: RaftError<u64> = RaftError::Fatal(openraft::error::Fatal::Stopped);
             return Err(stopped.into());
         };
-        self.times_have_come(&req)?;
+        let sent = Sent::of(&req);
+        self.times_have_come(&req, &sent).await?;
         let term = req.vote.leader_id().term;
         let committed = req.leader_commit.filter(|at| at.leader_id.term == term);
         let answer = raft.append_entries(req).await?;
+        {
+            let mut taken = self.taken.lock().unwrap_or_else(|p| p.into_inner());
+            *taken = taken.after(&sent, &answer);
+        }
         match answer {
             AppendEntriesResponse::Success
             | AppendEntriesResponse::PartialSuccess(_)
@@ -1993,35 +2005,53 @@ impl RaftNode {
         })
     }
 
-    /// Whether the times in the entries of `req` have come. The entries that count already are not asked: most voters have them.
-    fn times_have_come(&self, req: &AppendEntriesRequest<TypeConfig>) -> Result<(), NotAppended> {
-        let counts = req.leader_commit.map(|at| at.index);
-        let new = |entry: &&openraft::Entry<TypeConfig>| {
-            counts.is_none_or(|counts| entry.log_id.index > counts)
-        };
-        for entry in req.entries.iter().filter(new) {
-            let EntryPayload::Normal(request) = &entry.payload else {
+    /// Whether the times in the entries of `req` have come, or bring the log no further than it is. The entries that count already are not
+    /// asked: most voters have them.
+    ///
+    /// Example of the second: for a night no time server could be reached, and the clocks of two of three servers were an hour ahead. So the
+    /// log is an hour ahead when they are set right, and for that hour each entry gets the time of the one before it. Files are saved in
+    /// that hour too, so these entries are taken.
+    async fn times_have_come(
+        &self,
+        req: &AppendEntriesRequest<TypeConfig>,
+        sent: &Sent,
+    ) -> Result<(), NotAppended> {
+        let counts = |index: u64| req.leader_commit.is_some_and(|at| index <= at.index);
+        let taken = *self.taken.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut ahead, mut reached) = (None, taken.before(sent));
+        for (entry, time) in sent.entries() {
+            if counts(entry.index) {
+                reached = reached.max(*time);
                 continue;
-            };
-            let time = request.time().and_then(|time| u64::try_from(time).ok());
-            let Some(time) = time.map(LeaderTime::from_secs) else {
-                continue;
-            };
-            if let Ahead::By(by) = self.time.is_ahead(time) {
-                let index = entry.log_id.index;
-                let why = NotAppended::Ahead {
-                    index,
-                    leader: req.vote.leader_id().voted_for().unwrap_or_default(),
-                    secs: by.whole_secs().get(),
-                };
-                // the leader sends it again and again
-                if self.refused_entry.swap(index, Ordering::Relaxed) != index {
-                    log::error!(target: "azlin::time", "{why}");
-                }
-                return Err(why);
+            }
+            match (self.time.is_ahead(*time), ahead) {
+                (Ahead::No, _) => {}
+                (Ahead::By(_), Some((_, latest, _))) if latest >= *time => {}
+                (Ahead::By(by), Some(_) | None) => ahead = Some((entry.index, *time, by)),
             }
         }
-        Ok(())
+        let Some((index, time, by)) = ahead else {
+            return Ok(());
+        };
+        if time <= reached {
+            return Ok(());
+        }
+        // what was written before this program started is known only as far as it was applied
+        let log = self.sm.read(|db| db.leader_time()).await;
+        let log = log.map_err(|why| NotAppended::LogNotRead(why.to_string()))?;
+        if time <= LeaderTime::from_secs(u64::try_from(log).unwrap_or(0)) {
+            return Ok(());
+        }
+        let why = NotAppended::Ahead {
+            index,
+            leader: req.vote.leader_id().voted_for().unwrap_or_default(),
+            secs: by.whole_secs().get(),
+        };
+        // the leader sends it again and again
+        if self.refused_entry.swap(index, Ordering::Relaxed) != index {
+            log::error!(target: "azlin::time", "{why}");
+        }
+        Err(why)
     }
 
     /// How far this server's copy of the metadata is.

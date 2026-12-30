@@ -8,6 +8,9 @@
 //! hours. Then nothing can be checked until the device has a new credential, and [`NoGroupKey::Ended`] or a signature by another key says
 //! so. That is never "the server lies".
 //!
+//! Whoever is out of the account gets no new credential. So the proof that a right has ended brings the certificate of the key that signed it
+//! ([`GroupKeys::of_a_proof`]). Example: Anna's laptop lay in a drawer for two months, and Carl has taken it out. It still learns that it was Carl.
+//!
 //! A storage can have several metadata groups, and each signs for its own accounts. The credential says which one is the group of this
 //! account. Nothing says it for the account of somebody else, so in a storage with several groups a guest cannot check what the group of
 //! his host has signed ([`NoGroupKey::GroupNotKnown`]). A device that took the keys of every group would let one that was broken into speak
@@ -43,6 +46,9 @@ pub enum NoGroupKey {
     /// The client speaks for nobody, or its credential cannot be read.
     #[error("this device has no credential that can be read")]
     NoCredential,
+    /// The certificate that came with a proof cannot be read.
+    #[error("the certificate of the storage cannot be read")]
+    NoCertificate,
     /// No key that the map names has signed the certificate in the credential.
     #[error("nobody vouches for the key of the storage: {0}")]
     NotCertified(CertError),
@@ -52,6 +58,22 @@ pub enum NoGroupKey {
     /// The storage has several metadata groups, and this device does not know which one signs for the account of somebody else.
     #[error("this device does not know which part of the storage answers for that account")]
     GroupNotKnown,
+}
+
+/// The account of this device, and the metadata group that has it. Its credential says both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Home {
+    pub(crate) account: AccountId,
+    pub(crate) group: MetaGroupId,
+}
+
+impl Home {
+    pub(crate) fn of(credential: &Credential) -> Home {
+        Home {
+            account: credential.claims().account,
+            group: credential.certificate().group,
+        }
+    }
 }
 
 impl GroupKeys {
@@ -95,6 +117,23 @@ impl GroupKeys {
     /// The key of the group that signed this credential, for the account of the credential.
     pub(crate) fn of_credential(&self, credential: &Credential) -> Result<GroupKey, NoGroupKey> {
         self.certified(credential.certificate(), credential.claims().account)
+    }
+
+    /// The key that signed a proof about `account`, by the certificate that a server has sent with it. When the storage has several groups, it has to
+    /// be the one that gave this device its credential. Otherwise a group that was broken into could speak for the accounts of all others.
+    pub(crate) fn of_a_proof(
+        &self,
+        certificate: &Certificate,
+        home: Home,
+        account: AccountId,
+    ) -> Result<GroupKey, NoGroupKey> {
+        let key = self.certified(certificate, home.account)?;
+        key.signs_for(account)?;
+        if self.groups == 1 || key.group == home.group {
+            Ok(key)
+        } else {
+            Err(NoGroupKey::GroupNotKnown)
+        }
     }
 
     /// The key that this certificate names, when the map vouches for it. `account` is the one of this device.

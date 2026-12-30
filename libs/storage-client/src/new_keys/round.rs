@@ -1,14 +1,22 @@
 //! One round over a space or over the groups of a team: what is due is made and sent, and whoever misses a key gets it.
+//!
+//! The first step goes by the signed lists alone. *Example.* Bob is out of "Plans" since this morning, and the server that Anna's
+//! laptop asks is hacked and helps him. Whatever it says about people who miss a key, the laptop knows from the lists that key 8
+//! is due, and makes it. A step that fails keeps the round from no other step, and the caller hears of it at the end.
 
-use azlin_seams::Entropy;
-use azlin_space_log::UpTo;
-use azlin_wire::verbs::KeyOf;
+use azlin_seams::{Entropy, Epoch, GroupId};
+use azlin_spaces::SpaceRefusal;
+use azlin_wire::{
+    refuse::Refusal,
+    verbs::{KeyOf, MissingWrap, NewWraps},
+};
 
 use super::{
-    tell_damaged, Files, JustRead, NextGroupKeys, NextSpaceKey, NoNewKey, TeamJustRead, Why,
+    servers::Servers, tell_damaged, Files, JustRead, NextGroupKeys, NextSpaceKey, NoNewKey,
+    ReadSoFar, TeamJustRead, Why,
 };
 use crate::{
-    signed_in::{OpensWith, SpaceKeys},
+    signed_in::{BadList, OpensWith, SpaceKeys, WhyNot},
     Client, NotDone,
 };
 
@@ -21,7 +29,7 @@ pub enum Round {
     ReadAgain,
 }
 
-/// Why a round ended early. The next one begins again with what the lists say then.
+/// Why a step of a round failed, the first one that did. The next round begins again with what the lists say then.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum NotKept {
     #[error(transparent)]
@@ -45,85 +53,189 @@ impl From<NotDone> for NotKept {
 ///
 /// # Errors
 ///
-/// See [`NotKept`].
+/// See [`NotKept`]. The other steps of the round were done all the same.
 pub async fn keep_groups(
     client: &Client,
     lists: &TeamJustRead<'_>,
     person: &OpensWith,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<Round, NotKept> {
-    // The envelopes that gave this person no key of a group. After that the servers name her as one who misses it.
-    tell_damaged(client, person.damaged()).await?;
-    let due = lists.next_groups()?;
-    if !due.is_empty() {
-        let groups: Vec<_> = due.iter().map(|due| due.group).collect();
-        let next = NextGroupKeys::make(lists, &groups, ent)?;
-        client.add_to_team(next.ask(), next.change()).await?;
-        for part in next.later() {
-            client.add_keys(part).await?;
-        }
-        return Ok(Round::ReadAgain);
-    }
-    for (group, epoch) in lists.groups_with_a_key(person)? {
-        let missing = match client.missing_keys(KeyOf::Group { group }, epoch).await {
-            Ok(missing) => missing.to_check(),
-            // A newer key is there, or the person is out of this group. The next round knows it.
-            Err(NotDone::Refused(_)) => continue,
-            Err(why) => return Err(why.into()),
-        };
-        for part in lists.group_keys_for_others(person, &group, &missing, ent)? {
-            client.add_keys(&part).await?;
-        }
-    }
-    Ok(Round::Done)
+    round_of_groups(client, lists, person, ent).await
 }
 
-/// The same for one space. `after` is the last entry of the log of the space that this device has read and checked
-/// ([`Files::after`]).
+pub(super) async fn round_of_groups(
+    servers: &impl Servers,
+    lists: &TeamJustRead<'_>,
+    person: &OpensWith,
+    ent: &mut (dyn Entropy + Send),
+) -> Result<Round, NotKept> {
+    let made = due_groups(servers, lists, &mut *ent).await;
+    if let Ok(Round::ReadAgain) = made {
+        return made;
+    }
+    let mut all = made;
+    // The envelopes that gave this person no key of a group. After that the servers name her as one who misses it.
+    let told = tell_damaged(servers, person.damaged()).await;
+    all = all.and_then(|round| told.map(|()| round).map_err(NotKept::from));
+    for (group, epoch) in lists.groups_with_a_key(person)? {
+        let given = group_for_others(servers, lists, person, (group, epoch), &mut *ent).await;
+        all = all.and_then(|round| given.map(|()| round));
+    }
+    all
+}
+
+async fn due_groups(
+    servers: &impl Servers,
+    lists: &TeamJustRead<'_>,
+    ent: &mut (dyn Entropy + Send),
+) -> Result<Round, NotKept> {
+    let due = lists.next_groups()?;
+    if due.is_empty() {
+        return Ok(Round::Done);
+    }
+    let groups: Vec<_> = due.iter().map(|due| due.group).collect();
+    let next = NextGroupKeys::make(lists, &groups, ent)?;
+    servers.change_team(&next).await?;
+    // The keys count by now. Whoever does not get his envelope here is named in the next round.
+    let _in_the_next_round = add_all(servers, next.later()).await;
+    Ok(Round::ReadAgain)
+}
+
+async fn group_for_others(
+    servers: &impl Servers,
+    lists: &TeamJustRead<'_>,
+    person: &OpensWith,
+    (group, epoch): (GroupId, Epoch),
+    ent: &mut (dyn Entropy + Send),
+) -> Result<(), NotKept> {
+    let missing = who_misses(servers, KeyOf::Group { group }, epoch).await?;
+    let parts = lists.group_keys_for_others(person, &group, &missing, ent)?;
+    Ok(add_all(servers, &parts).await?)
+}
+
+/// The same for one space. `read` says how far this device has read the files and the conversations of the space.
 ///
-/// It is called when the member list or the team log has new entries, and before a program writes into the space. Nobody
-/// waits for the new key. Example: Bob is out, and only Anna manages "Plans". Ben may not make the key, so he writes on with
-/// the newest one that the list names until Anna's laptop is awake. The servers have refused Bob since the first moment.
+/// A program calls it for each space of the person: when the member list or the team log has new entries, once a day, and
+/// before it writes into the space. The daily round is for spaces that nobody opens. Example: Carol lost every device and has a
+/// new key since. She gets the key of the archive of 2019 from the first colleague whose computer goes round.
+///
+/// Nobody waits for the new key. Example: Bob is out, and only Anna manages "Plans". Ben may not make the key, so he writes on
+/// with the newest one that the list names until Anna's laptop is awake. The servers have refused Bob since the first moment.
 ///
 /// # Errors
 ///
-/// See [`NotKept`]. [`NoNewKey::NotMine`]: nobody has given the newest key to this person yet.
+/// See [`NotKept`]. The other steps of the round were done all the same. [`NoNewKey::NotMine`]: nobody has given the newest
+/// key to this person yet.
 pub async fn keep_space(
     client: &Client,
     lists: &JustRead<'_>,
     keys: &SpaceKeys,
-    after: UpTo,
+    read: &ReadSoFar<'_>,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<Round, NotKept> {
-    tell_damaged(client, keys.damaged()).await?;
-    let epoch = lists.newest(keys).map_err(NoNewKey::from)?.epoch;
-    let space = keys.space();
-    // First those who miss the key. When it is due as well, they get the next one with it.
-    match client.missing_keys(KeyOf::Space { space }, epoch).await {
-        Ok(missing) => {
-            for part in lists.space_keys_for_others(keys, &missing.to_check(), ent)? {
-                client.add_keys(&part).await?;
-            }
-        }
-        // A newer key is there. The next round knows it.
-        Err(NotDone::Refused(_)) => return Ok(Round::Done),
-        Err(why) => return Err(why.into()),
+    round_of_space(client, lists, keys, read, ent).await
+}
+
+pub(super) async fn round_of_space(
+    servers: &impl Servers,
+    lists: &JustRead<'_>,
+    keys: &SpaceKeys,
+    read: &ReadSoFar<'_>,
+    ent: &mut (dyn Entropy + Send),
+) -> Result<Round, NotKept> {
+    let made = due_key(servers, lists, keys, read, &mut *ent).await;
+    if let Ok(Round::ReadAgain) = made {
+        return made;
     }
+    let told = tell_damaged(servers, keys.damaged()).await;
+    let given = space_for_others(servers, lists, keys, &mut *ent).await;
+    let linked = older_keys(servers, lists, keys, ent).await;
+    let round = made?;
+    given?;
+    linked?;
+    told?;
+    Ok(round)
+}
+
+async fn due_key(
+    servers: &impl Servers,
+    lists: &JustRead<'_>,
+    keys: &SpaceKeys,
+    read: &ReadSoFar<'_>,
+    ent: &mut (dyn Entropy + Send),
+) -> Result<Round, NotKept> {
     let due = lists.space_key_due()?;
     let Some(due) = due.first() else {
         return Ok(Round::Done);
     };
-    let ends = client.log_ends(lists.account(), space).await?;
-    let files = Files { after, ends: &ends };
+    let ends = servers.ends(lists.account(), keys.space()).await?;
+    let files = Files {
+        read: *read,
+        ends: &ends,
+    };
     let next = match NextSpaceKey::make(lists, keys, Why::Due(due.reason), &files, ent) {
         Ok(next) => next,
-        // This person does not manage the space. A device of somebody who does makes the key.
-        Err(NoNewKey::Refused(_)) => return Ok(Round::Done),
+        Err(why) if somebody_else_makes_it(&why) => return Ok(Round::Done),
         Err(why) => return Err(why.into()),
     };
-    client.change_space(next.ask(), next.change()).await?;
-    for part in next.later() {
-        client.add_keys(part).await?;
-    }
+    servers.change_space(&next).await?;
+    // The key counts by now. Whoever does not get his envelope here is named in the next round.
+    let _in_the_next_round = add_all(servers, next.later()).await;
     Ok(Round::ReadAgain)
+}
+
+/// Whether the entry of the key is refused because this person does not manage the space. Then a device of somebody who does
+/// makes it. Every other refusal is a fault that has to be heard: the key is due, and this device was the one to make it.
+pub(super) fn somebody_else_makes_it(why: &NoNewKey) -> bool {
+    matches!(
+        why,
+        NoNewKey::Refused(BadList::Entry {
+            why: WhyNot::Space(SpaceRefusal::NotAManager { .. }),
+            ..
+        })
+    )
+}
+
+async fn space_for_others(
+    servers: &impl Servers,
+    lists: &JustRead<'_>,
+    keys: &SpaceKeys,
+    ent: &mut (dyn Entropy + Send),
+) -> Result<(), NotKept> {
+    let epoch = lists.newest(keys).map_err(NoNewKey::from)?.epoch;
+    let space = keys.space();
+    let missing = who_misses(servers, KeyOf::Space { space }, epoch).await?;
+    let parts = lists.space_keys_for_others(keys, &missing, ent)?;
+    Ok(add_all(servers, &parts).await?)
+}
+
+async fn older_keys(
+    servers: &impl Servers,
+    lists: &JustRead<'_>,
+    keys: &SpaceKeys,
+    ent: &mut (dyn Entropy + Send),
+) -> Result<(), NotKept> {
+    let parts = lists.older_keys_again(keys, ent)?;
+    Ok(add_all(servers, &parts).await?)
+}
+
+/// Who misses this key, by the word of a server. Nobody, when it knows a newer key: then the next round asks for that one.
+async fn who_misses(
+    servers: &impl Servers,
+    of: KeyOf,
+    key: Epoch,
+) -> Result<Vec<MissingWrap>, NotDone> {
+    match servers.missing(of, key).await {
+        Err(NotDone::Refused(why)) if matches!(why.to_ask_next(), Refusal::Conflict(_)) => {
+            Ok(Vec::new())
+        }
+        answer => answer,
+    }
+}
+
+async fn add_all(servers: &impl Servers, parts: &[NewWraps]) -> Result<(), NotDone> {
+    for part in parts {
+        servers.add(part).await?;
+    }
+    Ok(())
 }

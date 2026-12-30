@@ -344,6 +344,8 @@ pub fn node_shape(kind: BuildKind, cfg: &NodeToml, flags: &[String]) -> Vec<Stri
 pub struct Node {
     /// node.toml as s3d read it at start (its `[dev]` part only in a dev build).
     pub cfg: NodeToml,
+    /// What signs the rows of this server and names its disks. The seed itself is with the keyholder.
+    pub store_keys: azlin_proto::keys::StoreKeys,
     /// Where [`Node::cfg`] comes from, for `/admin/status` `node_toml`: the security suite checks that it
     /// is a file the guest cannot change (ARCH27 K9-3).
     pub node_toml: PathBuf,
@@ -2413,7 +2415,8 @@ async fn start_beside(
     // listener, in a loop. Only the first small reads of the disks (the owner marks, the state
     // home's marker) come before it, so that an inconsistent start is refused before any port is
     // opened; everything that takes time comes after.
-    let identity = cfg.seed.identity();
+    let store_keys = azlin_proto::keys::HasStoreKeys::store_keys(&cfg.seed);
+    let identity = store_keys.identity();
     let (cert, key) = cluster::tls::node_identity(&identity, &name)
         .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
     let admin_tls =
@@ -2693,12 +2696,15 @@ async fn start_beside(
     // its group it speaks only the base protocol, so no entry of a newer format is logged in that
     // window either (X-DELTA-NODE2-4). Without init (process mode) nothing is ever pending.
     raft.set_upgrade_pending(!platform.is_process());
-    // the time servers stand in the settings of the cluster. They are looked up for every round, so a change needs no restart
+    // the time servers stand in the map of the cluster. They are looked up for every round, so a new map needs no restart
     raft.time().begin(raft::clock::ask::SignedServers::new(
         {
             let (control, kind) = (control.clone(), a.kind);
             move || {
-                raft::clock::servers::listed(control.get().config(raft::clock::servers::KEY), kind)
+                control.map().map_or_else(
+                    || raft::clock::servers::listed(None, kind),
+                    |map| raft::clock::servers::by_the_map(&map.held(), kind),
+                )
             }
         },
         dns.clone(),
@@ -2725,7 +2731,7 @@ async fn start_beside(
     let burnin_cfg = burnin::config_for(health_files.process_mode());
     let burnins = burnin::BurnIns::new(
         node_id,
-        cfg.seed.clone(),
+        store_keys.clone(),
         health_files,
         store.faults.clone(),
         burnin_cfg,
@@ -2748,6 +2754,7 @@ async fn start_beside(
     }
     let node = Arc::new(Node {
         admin,
+        store_keys,
         node_id,
         name: name.clone(),
         release,
@@ -3778,7 +3785,7 @@ pub(crate) fn relay_ca_config(policy: &crate::util::trust::TrustPolicy) -> iroh:
 #[cfg(feature = "iroh")]
 async fn s3_serve_iroh(node: Arc<Node>) {
     pub const IROH_ALPN: &[u8] = azlin_proto::s3req::IROH_ALPN;
-    let sk = iroh::SecretKey::from_bytes(&node.cfg.seed.identity().to_bytes());
+    let sk = iroh::SecretKey::from_bytes(&node.store_keys.identity().to_bytes());
     let builder = match iroh_builder(&node.cfg.iroh) {
         Ok(b) => b,
         Err(e) => {

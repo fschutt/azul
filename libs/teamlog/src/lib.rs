@@ -140,8 +140,9 @@ pub use ops::{
     APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, NAMES_DOMAIN, NOTE_DOMAIN, SEALED_MAX,
 };
 pub use order::{
-    wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY, BEFORE_THE_ACCOUNT_IS_DELETED,
-    NEW_IN_THE_ROLE, ONE_DEVICE_ALONE, WITH_THE_PAPER, WITH_TWO_CONTACTS,
+    counts_in_the_order, wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY,
+    BEFORE_THE_ACCOUNT_IS_DELETED, NEW_IN_THE_ROLE, ONE_DEVICE_ALONE, WITH_THE_PAPER,
+    WITH_TWO_CONTACTS,
 };
 pub use passkeys::{BadPasskeyKey, PasskeyKey, PasskeyParty, PasskeyRefusal, PASSKEY_KEY_MOST};
 pub use past::{Counts, DeviceThen, Loss, LostBy, MemberThen, NotReadSoFar, Then};
@@ -151,10 +152,10 @@ pub use proposal::{
     TEAM_LOG_DOMAIN,
 };
 pub use receivers::{Claim, KeysNow, NewestKey, SealsTo};
-pub use replay::{apply_stored, replay, replay_stored};
+pub use replay::{apply_stored, replay, replay_stored, Heads};
 pub use roles::{MemberKind, Role};
 pub use sealed::{open_names, seal_names, SealError, SealKey};
-pub use settle::{settle, settle_and_hold, settle_to_head, EntryAfterHead};
+pub use settle::{next_end, settle, settle_and_hold, settle_to_head, EntryAfterHead};
 pub use state::{
     Delegation, EntitlementFacts, Life, MayBeErased, PendingOpen, RefusedKey, StateView, TeamState,
     MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS, MAX_GROUPS_PER_MEMBER,

@@ -764,6 +764,10 @@ pub struct RetentionCutoffs {
 /// `no_window`. None while this node's clock sync fails (`time_sync_failed`): a leader whose clock
 /// may run ahead purges nothing, since a cutoff from a clock ahead takes deleted versions still
 /// inside their window. `trash` says from when the time counts ([`Trash::over_before`]).
+///
+/// The bucket of an account (azlin/1) is in neither list. How long a deleted file can come back there says its space, and a
+/// hold can keep it for years: the registry alone gives it up ([`given_up`]). Its row in the control database has days like every
+/// other one, and nobody asks for them here.
 pub fn retention_cutoffs(
     t: i64,
     buckets: &[(String, Option<azlin_proto::units::Secs>)],
@@ -775,7 +779,8 @@ pub fn retention_cutoffs(
         return None;
     }
     let mut cut = RetentionCutoffs::default();
-    for (name, window) in buckets {
+    let of_s3 = |name: &str| Bucket::parse(name).is_none();
+    for (name, window) in buckets.iter().filter(|(name, _)| of_s3(name)) {
         // a dev build's window is its own choice: it stands where the row's window is none
         match dev_window.or(*window) {
             Some(span) => cut.purge.push((name.clone(), trash.over_before(t, span))),
@@ -1453,7 +1458,7 @@ pub async fn restore_requests(node: &Node, plan: RestorePlan<'_>) {
                 speaks: node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await,
                 t,
                 page_keys: RESTORE_PAGE_KEYS,
-                signer: Some((&node.cfg.seed, node.node_id)),
+                signer: Some((node.store_keys.clone(), node.node_id)),
             }
         },
         |page, rid| node.propose_with_id(page, rid),
@@ -1597,8 +1602,8 @@ pub struct RestoreRound<'a> {
     pub t: i64,
     /// Keys per page ([`RESTORE_PAGE_KEYS`]).
     pub page_keys: u32,
-    /// The node's identity seed and id: a report is signed with them; none, no report is written (a test of the decisions alone).
-    pub signer: Option<(&'a azlin_proto::keys::Seed, u64)>,
+    /// The key of the node and its id: a report is signed with them; none, no report is written (a test of the decisions alone).
+    pub signer: Option<(azlin_proto::keys::StoreKeys, u64)>,
 }
 
 /// The furthest VERIFIED latch of `request` among the rows its page entry carries: a terminal row the leader's `Trust` accepts for this
@@ -1655,14 +1660,14 @@ async fn write_report<S, G>(
     S: FnMut(&'static str, Vec<azlin_proto::hrana::Value>, String) -> G,
     G: std::future::Future<Output = ()>,
 {
-    let Some((seed, node_id)) = round.signer else {
+    let Some((keys, node_id)) = &round.signer else {
         return;
     };
     let done_at = status
         .terminal()
         .then_some(azlin_proto::units::UnixSecs::<azlin_proto::units::NodeClock>::new(round.t));
     let report = RestoreReport {
-        node_id,
+        node_id: *node_id,
         request_id: request.id.clone(),
         digest: rl::request_digest(request),
         status,
@@ -1670,10 +1675,10 @@ async fn write_report<S, G>(
         objects,
         error: error.map(cut_error),
     };
-    let sig = azlin_proto::nodesig::NodeSigned::sign(report.clone(), seed)
+    let sig = azlin_proto::nodesig::NodeSigned::sign(report.clone(), keys)
         .sig()
         .to_string();
-    let node = i64::try_from(node_id).unwrap_or(-1);
+    let node = i64::try_from(*node_id).unwrap_or(-1);
     let id = request.id.clone();
     if status.terminal() {
         let values = azlin_proto::args![
