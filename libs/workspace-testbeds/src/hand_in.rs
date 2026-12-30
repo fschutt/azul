@@ -76,10 +76,8 @@ fn hand_in_at(place: (&str, u16), from: &str, to: &str, letter: &str) -> Result<
         said = talk.say(&line)?;
     }
     if said == Handed::Taken {
-        // the letter is with the other side already, whatever it says to this
-        match talk.say("QUIT") {
-            Ok(_) | Err(_) => {}
-        }
+        // drop: the letter is with the other side already, whatever it says to this
+        let _ = talk.say("QUIT");
     }
     Ok(said)
 }
