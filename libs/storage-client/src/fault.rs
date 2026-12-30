@@ -12,7 +12,7 @@
 //!
 //! When an earlier attempt of a write got lost, most of these become [`NotDone::Unknown`]. A reason that
 //! a person has to do something about stays as it is: [`NotDone::Refused`], [`NotDone::NoRightAnyMore`],
-//! and for an upload that is older than this start of the program also the final ones
+//! and for an upload that is older than this call also the final ones
 //! ([`NotDone::is_final`]) among [`NotDone::NoNode`] and [`NotDone::Map`]. An example: objects are deleted,
 //! the answer gets lost, and the repeat hears `revoked`. The last attempt has done nothing, and the one
 //! before it has.

@@ -11,8 +11,8 @@ use azlin_content::{pack::SealedPack, PackId};
 use azlin_contract::native::{Status, Verb};
 use azlin_seams::SpaceId;
 use azlin_wire::{
-    ids::{ObjectName, ObjectVersion, RepositoryName},
-    refuse::{Conflict, Forbidden, Lost as LostTo, RetryAfter, WhyForbidden, WhyWait},
+    ids::{MapEpoch, ObjectName, ObjectVersion, RepositoryName},
+    refuse::{Conflict, Forbidden, Lost as LostTo, MapStale, RetryAfter, WhyForbidden, WhyWait},
     values::Wait,
     verbs::{After, Deleted, ObjectClass, Rest},
 };
@@ -292,23 +292,62 @@ async fn after_a_restart_an_upload_may_have_been_committed_before() {
     }
 }
 
-/// The node with the bytes is gone, and the others refuse this device. That stays so at each call until
-/// a person does something, so he hears the reason.
+/// After the start the node wants the commit under a newer map, and no answer comes to the question for
+/// that map. That question only reads, but the pack may have been committed before the program ended.
 #[tokio::test(flavor = "multi_thread")]
-async fn after_a_restart_a_person_hears_why_he_is_refused() {
-    let storage = Storage::start(2);
+async fn a_map_that_does_not_come_says_nothing_of_an_older_commit() {
+    let storage = Storage::start(1);
     let folder = Room::new("client");
     let pack = sealed(SPACE, b"a file");
-    let node = ends_after_the_put(&storage, &folder, &pack).await;
-    storage.state().leader = 1 - node;
-    storage.kill(node);
-    let refused = Fate::Refused(no_reader().into());
-    storage.state().fate(Verb::ObjectGet, refused);
+    ends_after_the_put(&storage, &folder, &pack).await;
+    let epoch = MapEpoch::new(2).unwrap();
+    {
+        let mut state = storage.state();
+        state.fate(Verb::PackCommit, Fate::Refused(MapStale { epoch }.into()));
+        for _ in 0..LIMITS.attempts {
+            state.fate(Verb::MapGet, Fate::QuestionLost);
+            state.fate(Verb::ObjectGet, too_few());
+        }
+    }
 
     let next = after_the_restart(&storage, &folder).await;
-    let stored = next.store(SPACE, pack).await;
-    assert_eq!(stored, Err(NotDone::Refused(no_reader().into())));
+    let stored = next.store(SPACE, pack.clone()).await;
+    assert_eq!(stored, Err(NotDone::Unknown(Lost::Earlier)));
+
+    storage.state().no_more_fates();
+    next.store(SPACE, pack).await.unwrap();
+    assert_eq!(storage.state().commits.len(), 1);
     next.stop().await;
+}
+
+/// The node with the bytes does not answer, or it was taken out of the storage, and the others refuse
+/// this device. That stays so at each call until a person does something, so he hears the reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_a_person_hears_why_he_is_refused() {
+    for was_taken_out in [false, true] {
+        let storage = Storage::start(2);
+        let folder = Room::new("client");
+        let pack = sealed(SPACE, b"a file");
+        let node = ends_after_the_put(&storage, &folder, &pack).await;
+        storage.state().leader = 1 - node;
+        let next = after_the_restart(&storage, &folder).await;
+        if was_taken_out {
+            storage.state().taken_out.insert(node);
+            storage.publish_map(2);
+            // The first node that it asks names the newer map.
+            next.ping().await.unwrap();
+        } else {
+            storage.kill(node);
+        }
+        let refused = Fate::Refused(no_reader().into());
+        storage.state().fate(Verb::ObjectGet, refused);
+
+        let stored = next.store(SPACE, pack).await;
+        let what = if was_taken_out { "taken out" } else { "silent" };
+        let expected = NotDone::Refused(no_reader().into());
+        assert_eq!(stored, Err(expected), "the node is {what}");
+        next.stop().await;
+    }
 }
 
 /// The first commit of a pack finds too few servers. Nothing was done, and the caller hears that. The

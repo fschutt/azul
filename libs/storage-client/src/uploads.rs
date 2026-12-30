@@ -346,18 +346,28 @@ impl Client {
             Ok(Commit::Gone) => NotDone::Unknown(Lost::Earlier),
             Err(why) if why.is_final() => return Err(why),
             Err(why @ (NotDone::Unknown(_) | NotDone::NoNode(_))) => why,
-            Err(why @ (NotDone::Later { .. } | NotDone::NoMapYet | NotDone::Map(_))) => {
-                match before {
-                    Before::NoCommit => return Err(why),
-                    Before::PerhapsACommit => why,
-                }
-            }
-            Err(why) => return Err(why),
+            // No answer: to the question for a newer map, which this commit needed first.
+            Err(
+                why @ (NotDone::Later { .. }
+                | NotDone::NoAnswer(_)
+                | NotDone::NoMapYet
+                | NotDone::Map(_)),
+            ) => match before {
+                Before::NoCommit => return Err(why),
+                Before::PerhapsACommit => why,
+            },
+            Err(
+                why @ (NotDone::Refused(_)
+                | NotDone::NoRightAnyMore
+                | NotDone::Stopped
+                | NotDone::Disk(_)),
+            ) => return Err(why),
         };
         match self.find(parcel).await {
             Ok(Some(version)) => Ok(Some(version)),
             Ok(None) => match of_commit {
-                // It can take long until this node is back, and another one takes the bytes now.
+                // It can take long until this node is back, or it was taken out of the storage. Another
+                // one takes the bytes now.
                 NotDone::Unknown(_) | NotDone::NoNode(_) => Ok(None),
                 // The node still has the bytes and only cannot commit them now.
                 why => Err(why),
@@ -391,8 +401,6 @@ impl Client {
             Err(Unanswered::Refused(why, _)) if why.status() == Status::NotFound => {
                 Ok(Commit::Gone)
             }
-            // The node was taken out of the storage.
-            Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => Ok(Commit::Gone),
             Err(why) => Err(why.into_not_done()),
         }
     }
@@ -500,8 +508,8 @@ fn could_not_look(of_commit: NotDone, before: Before, of_find: NotDone) -> NotDo
     }
     match (of_commit, before) {
         (NotDone::Unknown(lost), _) => NotDone::Unknown(lost),
-        // This call has committed nothing, and the note says the same after each restart. Without this
-        // line a person would never hear that he has to sign in again, as long as the node is away.
+        // This commit never counted, and the note says "perhaps" at every call. Without this line a
+        // person would never hear that he has to sign in again, as long as the node is away.
         (_, Before::PerhapsACommit) if of_find.is_final() => of_find,
         (_, Before::PerhapsACommit) => NotDone::Unknown(Lost::Earlier),
         (of_commit, Before::NoCommit) => match of_find {
