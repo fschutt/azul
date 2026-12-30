@@ -31,6 +31,10 @@ pub(crate) fn put(filter: &[Step], flags: libc::c_ulong) -> io::Result<libc::c_l
     if done < 0 { Err(io::Error::last_os_error()) } else { Ok(done) }
 }
 
+pub(crate) fn here() -> io::Result<Machine> {
+    Machine::here().ok_or_else(|| io::ErrorKind::Unsupported.into())
+}
+
 /// [`put`] over all threads of this process. Without it a thread that runs already, for example one of a library, keeps every call of the system.
 pub(crate) fn put_on_all(filter: &[Step], flags: libc::c_ulong) -> io::Result<()> {
     match put(filter, flags | ALL_THREADS)? {
@@ -38,10 +42,6 @@ pub(crate) fn put_on_all(filter: &[Step], flags: libc::c_ulong) -> io::Result<()
         // the kernel answers with the number of a thread that has a filter which this one has not, and has changed nothing
         thread => Err(io::Error::other(format!("the thread {thread} of this process has a filter of its own"))),
     }
-}
-
-pub(crate) fn here() -> io::Result<Machine> {
-    Machine::here().ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 
 /// The filter of `who` over all threads of this process, and nobody hears of what it refuses.
